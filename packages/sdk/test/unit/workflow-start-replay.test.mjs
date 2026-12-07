@@ -30,8 +30,9 @@ function hostWith(pinnedBy, { yaml = null, running = 0, requests = false } = {})
         nestingLevel: async () => 0,
     };
     // PRS-002: these sessions are in no Workflow (the definitions guard reads the lineage first).
-    const store = new Proxy({ sessionDefinitions, readWorkflowLineage: async () => null, readDefinition: async () => (pinnedBy === "row"
-        ? { workflowSessionId: "w", parentSessionId: "chat", state: "published", sessionDefinitionId: "def-1", sessionRevision: 1 } : null) },
+    const store = new Proxy({ sessionDefinitions, readWorkflowLineage: async () => ({ sessionId: "chat", level: 0, hasWorkflow: false, agentRoot: null, deleted: false }),
+        readDefinition: async () => (pinnedBy === "row"
+            ? { workflowSessionId: "w", parentSessionId: "chat", state: "published", sessionDefinitionId: "def-1", sessionRevision: 1 } : null) },
     { get: (target, name) => { if (name in target) return target[name]; throw new Error(`store.${String(name)} was used`); } });
     const catalog = new Proxy({ getSessionCreationConfig: async () => (pinnedBy === "claim"
         ? { workflow: { fingerprint: 1, requestSha256: "x", operationId: "start:op", sessionPin: { definitionId: "def-1", revision: 1 } } } : null) },
@@ -62,6 +63,22 @@ test("S2RT-F5: a repeated Start goes on with its pinned revision 1, not the newe
             assert.match(String((await start(host, extra))?.message), /was used$/, JSON.stringify(extra));
         }
     }
+});
+
+test("a repeated explicit no-folder Start also compares inherited defaults", async () => {
+    const defaults = { workingFolder: { root: "home", folder: "alice", required: false }, extra: [] };
+    const { host } = hostWith("row");
+    host.catalog.getSessionCreationConfig = async () => ({ workflowWorkspace: { workspace: null, defaults } });
+    const error = await start(host, { workspace: null, workspaceDefaults: null });
+    assert.equal(error?.code, "OPERATION_CONFLICT");
+    assert.match(error.message, /different workspace/);
+
+    assert.match(String((await start(host, { workspace: null, workspaceDefaults: defaults }))?.message), /was used$/);
+    host.catalog.getSessionCreationConfig = async () => ({ workflowWorkspace: { workspace: null, defaults: null } });
+    assert.match(String((await start(host, { workspace: null, workspaceDefaults: null }))?.message), /was used$/);
+    host.catalog.getSessionCreationConfig = async () => ({ workflowWorkspace: { workspace: null, defaults } });
+    assert.match(String((await start(host, { workspaceInherited: true, workspace: { schema: 1, root: "repos", folder: "moved" },
+        workspaceDefaults: null }))?.message), /was used$/);
 });
 
 test("S2RT-F5: a repeated Start that names another revision, definition or Workflow to run again is refused", async () => {

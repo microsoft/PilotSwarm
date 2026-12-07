@@ -266,3 +266,35 @@ test("signal inspection is a read; legacy events use the typed signal route", as
     assert.equal(calls[1].url, `https://portal.example.com${API_PREFIX}/sessions/s1/signals/legacy`);
     assert.deepEqual(JSON.parse(calls[1].options.body), { data: { answer: "data, not an answer" } });
 });
+
+test("artifact transport forwards create-only uploads without changing overwrite defaults", async () => {
+    const { transport, calls } = createTransport({ responses: [
+        jsonResponse({ ok: true, result: { filename: "new.md" } }),
+        jsonResponse({ ok: true, result: { filename: "existing.md" } }),
+        jsonResponse({ ok: false, error: { code: "ARTIFACT_ALREADY_EXISTS", message: "Artifact already exists: raced.md" } }, { status: 409 }),
+    ] });
+    await transport.uploadArtifactContent("s1", "new.md", "new", "text/markdown", undefined, true);
+    await transport.uploadArtifactContent("s1", "existing.md", "replacement", "text/markdown");
+    assert.equal(JSON.parse(calls[0].options.body).ifAbsent, true);
+    assert.equal(JSON.parse(calls[1].options.body).ifAbsent, false);
+    await assert.rejects(
+        transport.uploadArtifactContent("s1", "raced.md", "new", "text/markdown", undefined, true),
+        error => error.code === "ARTIFACT_ALREADY_EXISTS" && error.status === 409,
+    );
+});
+
+// Review of be5d3faf, bug 1: the page's capability came only from the bootstrap taken at start.
+test("refreshWorkflowCapabilities reads a new bootstrap and keeps its workflows field as the transport's copy", async () => {
+    const decision = { available: true, defaultModel: "team:decision", models: ["team:decision"], reason: null };
+    const { transport, calls } = createTransport({ responses: [
+        jsonResponse({ ok: true, mode: "remote", workflows: { testMode: false, decision } }),
+        jsonResponse({ ok: true, mode: "remote", workflows: null }),
+    ] });
+    transport.bootstrap = { mode: "remote", workerCount: 3, workflows: { testMode: false, decision: { available: false, reason: "no_cluster_decision_default" } } };
+    assert.deepEqual(await transport.refreshWorkflowCapabilities(), { testMode: false, decision });
+    assert.equal(calls[0].url, `https://portal.example.com${API_PREFIX}/bootstrap`);
+    assert.equal(calls[0].options.method, "GET");
+    assert.deepEqual(await transport.getWorkflowCapabilities(), { testMode: false, decision });
+    assert.equal(transport.getWorkerCount(), 3, "only the workflows field is replaced");
+    assert.equal(await transport.refreshWorkflowCapabilities(), null);
+});

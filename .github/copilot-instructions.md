@@ -54,8 +54,7 @@ Correlate execution and external-tool events by their call/request IDs within
 the durable session; completion updates the existing row. Keep bulk history,
 live append, and backward paging consistent, and preserve disclosure identity.
 Render raw arguments/results as text. Empty-response diagnostics remain only
-in Activity; do not turn them back into chat warnings. The TUI keeps calls in
-its Activity view.
+in Activity; do not turn them back into chat warnings.
 
 ## Authorization for commits and deployments
 
@@ -127,7 +126,7 @@ AKS Dockerfiles copy the explicit checked-in deploy catalog, never the private
 gitignored `.model_providers.json`. Verify the type catalog inside running
 worker/portal images plus the viewer-scoped runtime `listModels()` surface.
 Provider/budget schema changes follow the normal stored-procedure migration
-rules and must keep management client, Web API, MCP, TUI/portal, docs, and tests
+rules and must keep management client, Web API, MCP, portal, docs, and tests
 in parity.
 
 `.env` and `.env.horizondb` are standalone configs. No test provider flag means the complete stock PostgreSQL suite. `--with-horizondb` (also `--with horizondb`) loads `.env.horizondb` and routes CMS, orchestration, facts and graphs to HDB. `--all-providers` runs the complete stock PostgreSQL baseline once, then additive HDB provider and SDK storage coverage; new SDK files default into HDB until explicitly excluded after review. Eight test files run concurrently by default. The config's plain `DATABASE_URL` remains available only for missing-extension negative controls; application/harvester routing is unchanged. See `.github/CI.md`. Keep `.env.horizondb.example` in sync.
@@ -183,7 +182,6 @@ src/
 test/
   sdk.test.js        — Integration test suite
 examples/
-  tui.js             — Terminal UI with sequence diagram visualization
   chat.js            — Simple CLI chat
   worker.js          — Standalone worker process
 ```
@@ -227,42 +225,30 @@ The same freeze rule applies to the Workflow controller. Freeze the released gen
 Follow [Duroxide's versioning best practices](https://github.com/microsoft/duroxide/blob/main/docs/versioning-best-practices.md) and [the contributor versioning procedures](../docs/developer/contributing/working-on-pilotswarm.md#changing-the-workflow-controller-orchestration). **`ControllerInput` must stay backwards compatible; that is the one requirement of the hand-off. Never remove, rename or reinterpret a `ControllerInput` or `ControllerState` field. A new field is optional, and its absence means the older version's behavior: the parser supplies that default.** The latest controller must resume correctly from every point where an older registered version continues as new, and for any plan the older compiler could produce it must schedule what the older version schedules (`workflow-controller-handoff.test.mjs`).
 
 The stored `controllerVersion` is the run's admission version for its whole life. It gates carry and approval in the shared activities, so a moved run keeps its admitted definition's meaning; it does not name the controller that runs the current execution (read that from the Duroxide instance). Keep a frozen version registered while an execution of it can still run or replay: a run that ends before its first continue-as-new finishes on its admission version. Each registered version must replay every history it recorded; tests must state their actual coverage rather than claim that a bounded history corpus is exhaustive. A moved run cannot run on an older release, so deployments remain stop-all.
-### Durable signals
 
-Signal-aware sessions require orchestration 1.0.86+ and capability-routed
-`pilotswarm.signals.v1` turn activities. Keep old run-turn descriptors and
-declarations unchanged. `raiseSignal` is the start-aware, validated path;
-`sendEvent`/`sendSessionEvent` are signal wrappers, never raw queue escape hatches.
-Preserve a signal wait's ID and absolute deadline through user interruption and
-continue-as-new. Payloads stay in bounded durable slots, while status and audit
-events expose metadata only. Keep public clients, API/MCP, tuner inspection,
-shared UI, and the [signal guide](../docs/developer/building/durable-signals.md)
-in parity. Signals, `wait_for_any` and webhook prompt dispatch share the single
-1.0.86 release; preserve upstream's tool-composition-capable, non-signal 1.0.85 freeze without retaining
-intermediate draft handlers. Preserve one typed race winner,
-Stop/cancel > accepted input > matching signal > timeout precedence, and explicit
-loser disposition across replay and continue-as-new.
-The existing Stop action also cancels parked, non-interrupted signal waits,
-not ordinary timers. CMS-only list timestamps must not clear authoritative
-signal-wait metadata; a current rich status snapshot can clear an ended wait.
+### Durable signals and webhooks
 
-Webhook ingress is opt-in. Mount raw `/hooks` routes before JSON middleware,
-verify GitHub HMAC over exact bytes and ADO Basic auth over trusted HTTPS, and
-keep capability URLs out of logs/traces. Credentials are operator-owned secret
-references. Use the canonical management methods and durable receipt/outbox
-procedures; payloads must never choose owner/agent/model/namespace/tools or
-targets. Reauthorize on routing/replay; admin break-glass does not authorize an
-automated target. Prompt consumption means dispatch into a 1.0.86+ turn, not
-model success. Keep [the webhook guide](../docs/developer/building/webhooks.md),
-MCP, shared UI and tuner reads in parity. Provider registration, CI runs, tunnels
-and deployments require separate explicit operator permission.
+Signals, `wait_for_any` and webhook prompt dispatch require orchestration
+1.0.87+ and explicit `pilotswarm.signals.v1` turn routing. Historical V4/V5/V6
+activity names, inputs and tools remain unchanged, regardless of session
+configuration. Preserve upstream's released 1.0.82–1.0.86 trees and the
+1.0.82 compatibility floor; do not retain intermediate draft signal handlers.
+Preserve wait IDs and absolute deadlines across interruption and continue-as-new,
+bounded payload slots, metadata-only status/audit, typed winners, explicit loser
+dispositions and Stop > accepted input > matching signal > timeout precedence.
+Stop cancels parked signal waits, not ordinary timers. Source attribution never
+changes caller data. Keep clients, API/MCP, tuner inspection and browser UI aligned.
 
-Webhook retention defaults to 30-day terminal history and a fixed 30-day replay
-window. Cleanup is CMS-owned, bounded and independent of ingress enablement.
-Preserve queued/outbox work, delivery dedupe and creation tombstones; never
-extend captured replay deadlines on duplicates/replay/policy edits. Expose
-policy, cleanup counts and expiry through management/MCP/tuner/shared Health.
-Endpoint expiry/revocation warns beside a live wait but never cancels it.
+Webhook ingress is opt-in and provider-neutral. Mount raw `/hooks` routes before
+JSON middleware; authenticate exact GitHub bytes and ADO Basic auth over trusted
+HTTPS. Credentials are operator secret references; routing policies never come
+from payloads. Reauthorize on routing/replay and keep capability URLs out of
+logs, store actions, profiles and statuses. Retention is CMS-owned and independent
+of ingress: default terminal history and captured replay windows are 30 days.
+Preserve queued/outbox work, dedupe and creation tombstones; duplicates, replay
+and edits never extend captured deadlines. Expiry warns beside live waits but
+does not cancel them. Expose policy, cleanup and expiry via management/MCP/tuner
+and browser Health. See the signal and webhook building guides.
 
 ### Docker / AKS Build Convention
 
@@ -278,13 +264,9 @@ Three areas are covered: the durable session orchestration (`packages/sdk/src/or
 
 Rule (owner, 2026-11-08): a change to any of these must be modelled in TLA+, or the existing models updated; TLC must run on the changed models; every issue found must be fixed; and tests must be added for the fixes (a regression test that fails without the fix). Follow [`.github/skills/tla-formal-validation/SKILL.md`](skills/tla-formal-validation/SKILL.md). The models, their runners, their code binding and their last results are indexed in [`docs/formal/README.md`](../docs/formal/README.md). Cases are tabled, not written as files: each folder's `cases.tsv` and `cases.json` (the case's TLC settings under `tlc`) with `tlc-templates.json`; the TLC settings files (`.cfg`) are generated by `docs/formal/tlc_cases.py` and are never committed (`docs/formal/.gitignore`). TLC runs locally or on demand with each folder's `run-tlc.sh`, which generates the settings first; it does not run in CI. A TLC pass is a bounded check of a model, not a proof: state the bounds, the bound code head and what is not covered.
 
-## TUI Boundary Rule
+## Host & Portal Boundary Rule
 
-The TUI (`packages/app/tui/`) must interact with PilotSwarm **exclusively through the public `PilotSwarmClient`, `PilotSwarmWorker`, and management APIs**. It must never import or call internal runtime modules (`session-manager.ts`, `managed-session.ts`, `cms.ts`, `session-proxy.ts`, `orchestration.ts`, etc.) directly. The only exception is logging/diagnostics (for example reading duroxide trace logs for display). If the TUI needs new data or capabilities, expose them through the client/worker API surface first.
-
-## Portal Boundary Rule
-
-The portal (`packages/app/web/`) must interact with PilotSwarm **exclusively through the public `PilotSwarmClient`, `PilotSwarmWorker`, `PilotSwarmManagementClient`, and the CLI's `PortalRuntime` API**. It must never import or call internal SDK modules (`session-manager.ts`, `managed-session.ts`, `cms.ts`, `session-proxy.ts`, `orchestration.ts`, etc.) directly.
+The portal (`packages/app/web/`), host glue (`packages/app/host/`), and CLI (`packages/app/cli/`) must interact with PilotSwarm **exclusively through the public `PilotSwarmClient`, `PilotSwarmWorker`, `PilotSwarmManagementClient`, and `PortalRuntime` APIs**. They must never import or call internal SDK modules (`session-manager.ts`, `managed-session.ts`, `cms.ts`, `session-proxy.ts`, `orchestration.ts`, etc.) directly. The only exception is logging/diagnostics (for example reading duroxide trace logs for display). If a surface needs new data or capabilities, expose them through the client/worker API surface first.
 
 Portal auth is provider-based (`packages/app/web/auth/`). Auth providers live in `auth/providers/`, token normalization in `auth/normalize/`, and authorization policy in `auth/authz/engine.js`. Configuration uses **canonical env vars only**: `PORTAL_AUTH_*` and `PORTAL_AUTHZ_*` — never legacy `ENTRA_*` aliases.
 
@@ -321,63 +303,22 @@ Rules, in order:
 
 Known violations to fix rather than copy:
 
-- `packages/app/tui/src/agents-cli.js` (`pilotswarm agents`) breaks (1) and (2):
-  it constructs `PgSessionCatalog` directly and has no Web API mode, so it needs
-  database credentials and bypasses the Web API's creator-or-admin authz.
-- Agent packages break (3): ten Web API routes with **zero**
-  `PilotSwarmManagementClient` methods behind them.
-- No layer exposes a package **artifact download**; the tarball is reachable
-  only file-by-file through the tree/file routes.
+- `packages/app/cli/src/agents-cli.js` (`pilotswarm agents`) must stay layered
+  on `PilotSwarmManagementClient` and default to Web API mode (`--store` is
+  break-glass only).
+- Agent packages must keep `PilotSwarmManagementClient` methods behind every
+  Web API route.
 
-### TUI Keybindings
+## Portal UI Maintenance
 
-If you add or change a TUI keybinding, you must update all user-facing keybinding surfaces together:
-
-- the actual binding in host input handling
-- the contextual status hints that mention that key
-- prompt placeholder or prompt-affordance copy when send/newline behavior changes
-- modal, footer, detail, or inline pane-title copy that references that key
-- the startup keybinding hint/splash content or help dialog/modal content, if that host has them
-
-Do not change a TUI keybinding in code without keeping those surfaces in sync.
-
-Current overlap to preserve unless intentionally changed:
-
-- `n` fast-starts a generic session with the default model when generic sessions are allowed; if generic sessions are disabled, it falls back to the model-first creation flow when models are available, or the agent picker
-- `Shift+N` opens the model picker, then reasoning effort when applicable, then the generic/named-agent picker
-- Agent picker availability comes from `transport.listCreatableAgents()` / portal `/api/bootstrap.creatableAgents`. In remote mode, if `session-policy.json.creation.bundledAgents` opts into SDK-bundled agents such as `generic-crawler`, the CLI transport must expand those names from `packages/sdk/plugins/default-agents/`; worker logs alone are not enough to prove the TUI/portal picker can show them.
-- `f` in the sessions pane opens the session owner filter
-- `Ctrl+G` in the sessions pane opens the move-to-group picker for the selected top-level non-system sessions, or for the active top-level non-system session when multi-select is off
-- `t` in the sessions pane opens the rename-title dialog
-- `P` in the sessions pane pins or unpins the active top-level session (system sessions, child sub-agent sessions, and sessions contained in a group cannot be pinned; if a pinned session is moved into a group its pin is dropped automatically)
-- `v` in the sessions pane cycles an owned non-system session tree through private, shared-read, and shared-write visibility; `Shift+S` opens targeted user sharing. The portal exposes equivalent selected-session controls. Keep lowercase `v`, uppercase `S`, and uppercase `V` (multi-select) distinct.
-- `V` in the sessions pane toggles multi-select; `Space` toggles selection on the active row; `c` cancels, `d` completes, and `D` hard-deletes the selected non-system non-group sessions in one confirmation; `Ctrl+G` moves selected top-level non-system sessions to a group; `Esc` exits select mode. The portal `Terminate (n)` action opens the three-disposition picker for Complete, Cancel, and Hard Delete.
-- `t` in the logs inspector toggles log tailing
-- `s` in the chat pane toggles between the transcript and the current session summary view
-- `Ctrl+A` in the prompt opens the attach-file dialog
-- `x` in the files inspector deletes the selected artifact after confirmation
-- `o` in the files inspector opens the selected file in the OS default app
-- `f` in the logs inspector opens the log-filter dialog, `f` in the files inspector opens the files-filter dialog, and `f` in the stats inspector cycles between session, fleet, and users views
-- `Shift+A` opens or closes the Admin Console; in My Providers, `e` adds a personal provider and `Shift+U` updates the selected provider credential in place. The portal exposes the same action as `Update Key`. Keep credential drafts masked and clear them before awaiting the request; `r` refreshes and `Esc` returns to the workspace.
-- In Admin Console, `h` opens shared Webhooks: `1`–`6`/Tab/arrows switch pages, `j/k` selects, `Ctrl+U/D` scrolls, `n/e/d` creates/edits/confirm-revokes, `c` on Connectors copies the public delivery URL or labeled relative path, `t` dry-runs a binding, `s/u` chooses a session/raises a signal, `f` filters receipts, `[/]` pages, `p` confirms replay, `o` selects the receipt session, and `v` opens related receipts. Forms use Tab for fields, arrows for choices, Ctrl+J for JSON newlines, Enter to submit, Esc to cancel. A one-time capability uses `c` for explicit copy and Esc to erase. Keep [the webhook UI guide](../docs/user-guide/webhook-management.md), native help and portal actions aligned. Auth/CRUD remain server-owned; edits require the captured revision, replay requires confirmation, JSON is inert, and minted tokens/URLs must never enter store actions, selectors, profile settings, logs or general statuses.
-
-## TUI Maintenance
-
-The shared terminal UI is a maintained product surface, not an experiment.
-
-The native TUI and the browser portal are a single shared UX surface by default. When a change affects shared behavior, layout semantics, inspector behavior, themes, keybindings, prompt ergonomics, or visible help text, keep the TUI and portal in complete sync unless that is genuinely impossible or the user explicitly asks for a divergence.
-
-If a change leaves the TUI and portal out of sync, say so explicitly in your response and note the reason for the mismatch rather than implying parity.
-
-When you change the terminal/shared UI stack in:
+When you change the portal/shared UI stack in:
 
 - `packages/app/ui/core/`
 - `packages/app/ui/react/`
-- `packages/app/tui/`
+- `packages/app/host/`
 - `packages/app/web/`
-- `run.sh`
 
-you must also keep [`.github/skills/pilotswarm-tui/SKILL.md`](./skills/pilotswarm-tui/SKILL.md) current if the change affects architecture, layout, visual conventions, status semantics, prompt/question behavior, message-card behavior, or keybinding expectations.
+keep agent picker availability (`transport.listCreatableAgents()` / portal `/api/bootstrap.creatableAgents`), session creation policies, and Admin Console credential masking consistent. In remote mode, if `session-policy.json.creation.bundledAgents` opts into SDK-bundled agents such as `generic-crawler`, the host transport must expand those names from `packages/sdk/plugins/default-agents/`; worker logs alone are not enough to prove the portal picker can show them.
 
 ### Portal UX changes are tested in every mode they reach
 
@@ -389,9 +330,7 @@ during a turn) **and** after a page reload, before **and** after a Settings roun
 for the full matrix and how to seed each mode in a spec, and state the modes
 you covered when you report the change.
 
-For the native TUI files inspector, keep the standard outer inspector shell as the top-level pane chrome. Do not reintroduce a second files-specific top-level shell around the tab body.
-
-Pane headers in the shared UI should stay compact. Keep title text data plain; the portal may use a slim card header, while the TUI should render pane titles without a highlighted header background. When a pane narrows, prefer dropping low-priority title metadata such as session ids or recent-window labels before squeezing content.
+Pane headers in the shared UI should stay compact. Keep title text data plain; the portal may use a slim card header. When a pane narrows, prefer dropping low-priority title metadata such as session ids or recent-window labels before squeezing content.
 
 Session rows should show interval cron as `[cron <duration>]` and wall-clock cron as `[cron <next client-local time>]`; do not expose the internal `cron_at` tool name in row badges. The sequence and activity panes should render wall-clock `cron_at` lifecycle events with the same visible `cron` label and magenta styling as interval cron, including a visible wake-up indicator when `session.cron_at_fired` arrives.
 
@@ -405,13 +344,11 @@ Portal `?session=<id>` deep links are explicit navigation. The linked session mu
 
 The portal diagnostics column's vertical Inspector/Activity divider must allow either pane to reach zero height so the other fully covers the column, while leaving the divider visible for restoration.
 
-System sessions render with the machinery marker `⚙` in yellow. Leave one text space after the marker in title-bearing rows/headers; the terminal renderer already gives this symbol enough visual width.
+System sessions render with the machinery marker `⚙` in yellow. Leave one text space after the marker in title-bearing rows/headers.
 
 System session actions are restart actions. Done prompts for `Complete & Restart`, Cancel prompts for `Terminate & Restart`, and Delete prompts for `Hard Delete & Restart`; all route through `restartSystemSession`. In the portal Sessions pane, the ordinary `Terminate` button becomes `Restart` for system sessions and opens a disposition picker with those three restart choices. If the hard-delete restart fails with `NOT_FOUND` (no agent to restart), the controller offers `Remove Orphaned System Session`, which calls `restartSystemSession(sessionId, { disposition: "hard_delete", startReplacement: false })`.
 
-Session groups are shared TUI/portal pure-container rows, not fake agent sessions and not bulk-operation sessions. Render them as top-level `🗂` rows that can be pinned independently and open a group details view instead of a chat transcript. Session ordering bands are: system sessions first, pinned groups, pinned single sessions, unpinned groups, then unpinned sessions. On fresh page/app load, seed the stable row order inside each band and inside groups from session last-updated time, most recent first; after that, preserve the stable row order during live refreshes so timestamp updates do not churn the visible list. Sessions inside a group are not pinnable; child rows sort by the stable order alone. The timestamp shown at the end of a session row is the session's last-updated time, rendered in the client's local timezone via `formatDisplayDateTime` (no hard-coded zone). When no stored selection/expansion config exists, default to the main PilotSwarm system session selected and all groups/parent sessions collapsed; persist exact `activeSessionId` and `collapsedSessionIds` in portal `users.profile_settings` and native TUI user config. Leave two text spaces after the marker so terminal renderers do not crowd the title. Sessions move into or out of groups through the move-to-group picker (`[New Group]`, existing groups, `[No Group]`). Groups are private per-user organization: the catalog returns only the viewer's own groups, session rows carry the viewer's own placement (`viewerGroupId` on the wire), placement requires only read access to the session (mixed-owner selections are allowed and every one of the viewer's groups is offered), and organizing a session never changes what any other viewer sees. When a group is selected, inspector and activity panes should show a generic prompt to select a session for details. Group cancel/complete actions are not available; group deletion clears only the viewer's placements (sessions are untouched), so non-empty groups delete cleanly.
-
-Use the `pilotswarm-tui` agent/skill for TUI-specific work. Treat it as the canonical short-form memory for the current TUI design choices and maintenance preferences.
+Session groups are shared portal pure-container rows, not fake agent sessions and not bulk-operation sessions. Render them as top-level `🗂` rows that can be pinned independently and open a group details view instead of a chat transcript. Session ordering bands are: system sessions first, pinned groups, pinned single sessions, unpinned groups, then unpinned sessions. On fresh page/app load, seed the stable row order inside each band and inside groups from session last-updated time, most recent first; after that, preserve the stable row order during live refreshes so timestamp updates do not churn the visible list. Sessions inside a group are not pinnable; child rows sort by the stable order alone. The timestamp shown at the end of a session row is the session's last-updated time, rendered in the client's local timezone via `formatDisplayDateTime` (no hard-coded zone). When no stored selection/expansion config exists, default to the main PilotSwarm system session selected and all groups/parent sessions collapsed; persist exact `activeSessionId` and `collapsedSessionIds` in portal `users.profile_settings`. Sessions move into or out of groups through the move-to-group picker (`[New Group]`, existing groups, `[No Group]`). Groups are private per-user organization: the catalog returns only the viewer's own groups, session rows carry the viewer's own placement (`viewerGroupId` on the wire), placement requires only read access to the session (mixed-owner selections are allowed and every one of the viewer's groups is offered), and organizing a session never changes what any other viewer sees. When a group is selected, inspector and activity panes should show a generic prompt to select a session for details. Group cancel/complete actions are not available; group deletion clears only the viewer's placements (sessions are untouched), so non-empty groups delete cleanly.
 
 ## Builder Agent Templates
 
@@ -521,9 +458,9 @@ When you add or change an observability surface, follow this checklist:
    is registered only on tuner sessions. Mirror the existing patterns:
    `read_session_*` for per-session, `read_session_tree_*` for spawn
    trees, `read_fleet_*` for fleet-wide.
-4. **Surface it in the TUI/portal stats pane** if it is operator-grade.
+4. **Surface it in the portal stats pane** if it is operator-grade.
    Selectors live in [`packages/app/ui/core/src/selectors.js`](../packages/app/ui/core/src/selectors.js)
-   and render in both the native TUI and the portal automatically.
+   and render in the portal automatically.
 5. **Test it.** A `*-stats.test.js` (or similar) under `test/local/` that
    seeds data and verifies the management API + the inspect-tool
    handler.
@@ -548,7 +485,7 @@ prevent.
 
 ## Duroxide Bugs
 
-When a bug is identified as originating in **duroxide** (the Rust-based durable orchestration runtime), do NOT attempt to work around it in the runtime or TUI layer. Instead:
+When a bug is identified as originating in **duroxide** (the Rust-based durable orchestration runtime), do NOT attempt to work around it in the runtime or portal layer. Instead:
 
 1. Clearly explain the bug and its root cause in duroxide.
 2. Insist on fixing the issue in the duroxide codebase itself.
@@ -660,7 +597,8 @@ write/maintain/admin permission, and never evaluates comment text as code.
 Only authorized test jobs reserve the CI database concurrency group; unrelated
 comments must not displace queued provider runs. Resolve and show the exact head
 before environment approval; keep control scripts on main and candidate source
-separate, run PRs only on hosted runners, and report the result on that SHA.
+separate, and report the result on that SHA. A candidate's baseline run uses a
+hosted runner; its live HorizonDB run uses the Azure runner (see `.github/CI.md`).
 Approval trusts candidate install/build/test code with CI credentials; it is
 not a sandbox. Do not expose this path through `pull_request_target`, silently
 retarget an approved run, or reuse PR results as merged-release qualification.
@@ -669,11 +607,28 @@ or an existing published `release_tag`. All Azure mutations for deployments and
 CI infrastructure run through GitHub Actions; local commands are for read-only
 inspection and local development only.
 
-**Create release** validates the prepared package version, requires the complete
+**Create release** validates the prepared stable package version on main, requires the complete
 baseline and real HorizonDB coverage, publishes three GitHub Release package tarballs
 plus checksums, then deploys the same tested source commit to the Azure test
-environment. One environment approval precedes testing; no second gate separates
-publication from the automatic deployment. A missing/skipped HorizonDB preflight
+environment. Separate **Create dev release** (`release-dev.yml`) pins a repository `source_branch`
+before approval, then allocates the next `0.0.0-dev.N` beyond remote tags and
+visible releases (tagged drafts included; untagged drafts cannot reserve numbers
+with the read-only token) under separate `release-dev` concurrency. Both workflows
+run from main; blank `source_branch` uses captured main and explicit branches
+select source only; non-main sources must match an open PR to main, rechecked
+after approval. Approval authorizes public prerelease publication and trusts
+source code with the VM and its managed identity, not branch
+workflow controls. Packing runs without the GitHub write token and publication
+does not execute package scripts. Environment policies stay unchanged. Only dev
+uses the split `release-common.yml`; stable retains main's single write-token VM
+job and one approval through qualification, publication and deployment. Captured controls
+create a version-only snapshot commit, test and tag that commit, and publish it
+as a non-latest prerelease without deploying or modifying the source branch.
+Dev reruns must be new dispatches; stable releases remain main-only.
+For dev, environment approval precedes read-only qualification/packing; publication
+imports verified artifacts in a fresh write-token job without executing source.
+The hosted publisher verifies the exact generated metadata-only snapshot changes.
+Publish-only reruns reuse the original qualification artifact name. A missing/skipped HorizonDB preflight
 fails CI. Keep `scripts/run-tests.sh` general-purpose for external users. See
 `.github/CI.md` and the release skill. Never publish npm packages or starter
 images; the Azure environment uses its configured ACR for deployment images.
@@ -777,9 +732,9 @@ When a new version of `duroxide` is published to npm (after the Node.js SDK is u
 
 When asked to update Copilot SDK dependencies, update **both** `@github/copilot-sdk` and `@github/copilot` together. Do not bump only one package: the SDK's permission protocol, built-in tools, and generated RPC schemas must stay aligned with the bundled Copilot CLI package. After updating, verify `packages/sdk/package.json` and `package-lock.json` resolve compatible versions of both packages.
 
-Pin both dependencies exactly in the published SDK manifest, not only the workspace lockfile. SDK 1.0.13 bundles its own platform runtime (CLI 1.0.83); verify `getStatus().version` from a fresh tarball install on the target platform. Do not omit optional platform dependencies. Route production client creation through `src/copilot-client.ts`: its explicit stdio connection preserves process/environment isolation, and its OpenAI/Azure completions-only `snippy` workaround must never reach native GitHub Copilot or Anthropic clients. The durable client pool separates those transports even for the same credential.
+Pin both dependencies exactly in the published SDK manifest, not only the workspace lockfile. SDK 1.0.34 starts its own platform runtime, version 1.0.112/protocol 3; verify `getStatus()` from a fresh tarball install on the target platform. Keep the SDK's optional platform dependencies. Route production client creation through `src/copilot-client.ts`: its explicit stdio connection preserves process and environment isolation. Runtime 1.0.112 no longer sends the old BYOK `snippy` field, so do not patch installed SDK files or rewrite `vscode-jsonrpc` imports. The remaining request handler is only for explicitly opted-in typed tool-catalog overflow and must stay off native GitHub Copilot and Anthropic transports. Exclude newly added runtime built-ins that PilotSwarm has not adopted.
 
-Run `./scripts/run-tests.sh --all-providers`, including `copilot-provider-compatibility` (real SDK/CLI, synthetic model endpoints), and the separate credentialed `test/live-copilot-providers.mjs` gate for available model providers. Storage-provider phases are not model-provider coverage. Record missing live credentials explicitly; do not claim synthetic Anthropic WIF exchanges validate real identity federation. See [the 1.0.13 migration record](../docs/developer/contributing/copilot-sdk-migration-1.0.13.md) for commands, boundaries and the removal criterion for the shim.
+Run `./scripts/run-tests.sh --all-providers`, including `copilot-provider-compatibility`, `copilot-runtime-migration` and `runtime-loss` (real SDK/CLI, synthetic model endpoints), plus the separate credentialed `test/live-copilot-providers.mjs` gate for available model providers. `runtime-loss` must pass on every SDK or Node upgrade: it guards the runtime-child detection behind issue 329, which relies on Node's experimental `child_process` diagnostics channel and the SDK's `--headless --stdio` arguments. Storage-provider phases are not model-provider coverage. Record missing live credentials explicitly; do not claim synthetic Anthropic WIF exchanges validate real identity federation. See [the 1.0.34 migration record](../docs/developer/contributing/copilot-sdk-migration-1.0.34.md) for the compatibility checks and release evidence. The [1.0.13 migration record](../docs/developer/contributing/copilot-sdk-migration-1.0.13.md) remains historical evidence for the previous pair.
 
 When a new version of the Copilot SDK is pulled in, run the tool-collision regression check **before** rolling the new version to production:
 

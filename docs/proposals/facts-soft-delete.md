@@ -255,7 +255,7 @@ not just a Facts Manager log. Wire it the standard way:
 - persist via `facts_tombstone_stats()` (both stores)
 - `getFactsTombstoneStats()` on `PilotSwarmManagementClient`
 - a `read_facts_tombstone_stats` inspect tool (manager/tuner sessions)
-- a stats-pane selector in `ui-core/selectors.js` (native TUI + portal)
+- a stats-pane selector in `ui-core/selectors.js` (portal)
 - a `*-stats.test.js` covering the proc + management API + inspect tool
 
 ## Concurrency & Lost Updates

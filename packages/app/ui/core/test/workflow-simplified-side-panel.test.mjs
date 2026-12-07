@@ -84,13 +84,14 @@ test("beside the graph: the panel follows it in a split; closed, a strip of stac
     assert.match(open, /class="ps-wf-panel-resize is-vertical"/);
     assert.match(open, /aria-label="Close the panel"/);
     assert.ok(open.includes("LOG BODY"));
-    for (const name of ["Node", "Log", "Variables"]) assert.match(open, new RegExp(`role="tab"[^>]*>${name}<`));
+    // Owner 2026-11-30T04:30Z: icon tabs named by their words.
+    for (const name of ["Node", "Log", "Variables"]) assert.match(open, new RegExp(`aria-label="${name}"[^>]*role="tab"`));
     // Side, closed: the strip, its tabs stacked, no body.
     const closed = render(React.createElement(WorkflowStage, { side: true,
         panel: React.createElement(BottomPanel, { controller, panels: ["node", "revisions"], panel: null, onPanel() {}, mobile: false, side: true }, "BODY") }, graph));
-    assert.match(closed, /<div class="ps-wf-panel is-side is-closed"><div class="ps-wf-panel-tabs" role="tablist" aria-label="Workflow panel" aria-orientation="vertical">/);
+    assert.match(closed, /<div class="ps-wf-panel is-side is-closed"><div class="ps-wf-panel-tabs is-icons" role="tablist" aria-label="Workflow panel" aria-orientation="vertical">/);
     assert.ok(!closed.includes("BODY"));
-    assert.match(closed, />Revisions</);
+    assert.match(closed, /aria-label="Revisions"[^>]*role="tab"/);
     // Normal mode: no split; the panel under the graph with its height and its horizontal handle, exactly as before.
     const normal = render(React.createElement("div", { className: "ps-wf-body" }, React.createElement(WorkflowStage, { side: false,
         panel: React.createElement(BottomPanel, { controller, panels, panel: "node", onPanel() {}, mobile: false, side: false }, "NODE BODY") }, graph, replay)));
@@ -115,8 +116,10 @@ test("each view that has the panel takes the side place and fits its graph by it
     const sessionTab = fs.readFileSync(new URL("../../react/src/workflow-session-tab.js", import.meta.url), "utf8");
     assert.equal((tab.match(/const side = workflowPanelIsSide\(displayMode, mobile\);/g) ?? []).length, 2, "DefinitionView and WorkflowRunView");
     assert.equal((sessionTab.match(/const side = workflowPanelIsSide\(displayMode, mobile\);/g) ?? []).length, 1, "SessionDefinitionView");
-    assert.equal((tab.match(/h\(WorkflowStage, \{ side, panel: h\(BottomPanel, \{/g) ?? []).length, 2);
-    assert.equal((sessionTab.match(/h\(WorkflowStage, \{ side, panel: h\(BottomPanel, \{/g) ?? []).length, 1);
+    assert.equal((tab.match(/h\(WorkflowStage, \{ side, sheet: compact, covered: Boolean\(panel\), panel: h\(BottomPanel, \{/g) ?? []).length, 2);
+    assert.equal((sessionTab.match(/h\(WorkflowStage, \{ side, sheet: compact, covered: Boolean\(panel\), panel: h\(BottomPanel, \{/g) ?? []).length, 1);
+    // UX test 2026-11-30: a phone's panes do not refit the graph (it keeps its zoom; WorkflowFlow keeps its focus in view);
+    // only a desktop's side panel does.
     assert.equal((tab.match(/mode: workflowGraphMode\(displayMode, side, Boolean\(panel\)\)/g) ?? []).length, 2);
     assert.equal((sessionTab.match(/mode: workflowGraphMode\(displayMode, side, Boolean\(panel\)\)/g) ?? []).length, 1);
     // Every BottomPanel is given its place.

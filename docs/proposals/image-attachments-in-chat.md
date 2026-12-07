@@ -1,4 +1,4 @@
-# Proposal: Image Attachments in Chat (Portal, TUI, MCP/API — Model-Visible)
+# Proposal: Image Attachments in Chat (portal, MCP/API — Model-Visible)
 
 **Status:** Accepted
 **Date:** 2026-07-21
@@ -21,7 +21,7 @@ The concrete demand: paste a screenshot (desktop **or phone**) into the chat and
 1. Attach one or more images to a chat message from the **portal** — clipboard paste (Ctrl/Cmd+V), drag-and-drop, and an explicit picker — on desktop and mobile browsers (photo library / camera on phones).
 2. The model receives the images as **true multimodal content**, not a path hack.
 3. Every attached image is persisted as a **session binary artifact** — the artifact is the source of truth; messages carry references.
-4. The same capability is reachable from the **TUI**, the **MCP server**, and the **Web API / SDK** directly.
+4. The same capability is reachable from the **portal**, the **MCP server**, and the **Web API / SDK** directly.
 5. **Graceful degradation** on non-vision models: image stays in the transcript and artifact store; the model call proceeds text-only with an explicit note.
 6. Safe rollout across a mixed-version fleet (old workers + new portal and vice versa).
 
@@ -29,7 +29,7 @@ The concrete demand: paste a screenshot (desktop **or phone**) into the chat and
 
 - **Agents producing images for the user** (tracked separately; this is user → model only).
 - **Tool results carrying images** (tool results stay text-only in v1).
-- **Terminal pixel rendering** (no Sixel/iTerm2 escapes; the TUI renders text chips).
+- **Terminal pixel rendering** (no Sixel/iTerm2 escapes; the portal renders text chips).
 - **Video, audio, PDF-as-image.** Static raster only: PNG, JPEG, GIF, WebP.
 - **HEIC transcoding** (v1 rejects HEIC; most mobile browsers hand us JPEG/PNG on paste anyway).
 
@@ -71,7 +71,7 @@ Image **bytes** travel exactly once, over the existing artifact upload path. Eve
 
 ```
 ┌──────────────────────────────────────────────┐
-│ Composer (portal paste/drop/pick, TUI path,  │
+│ Composer (portal paste/drop/pick, portal path,  │
 │ MCP upload_artifact, SDK caller)             │
 └──────────────────┬───────────────────────────┘
                    │ (1) PUT /api/v1/sessions/:id/artifacts/:filename
@@ -193,11 +193,11 @@ All three input paths feed the controller's existing (currently dormant) prompt-
 
 **Capability gating**: paste/drop/picker are active only when the worker reports `prompt.imageAttachments` (and, if known, the selected model reports vision — otherwise the chip row shows a "model can't see images" hint rather than blocking the send).
 
-## TUI
+## portal
 
-Terminals cannot deliver clipboard image bytes through stdin, so the TUI path is **attach-by-path**, reusing the shared controller state (which makes the send path identical to the portal's):
+Terminals cannot deliver clipboard image bytes through stdin, so the portal path is **attach-by-path**, reusing the shared controller state (which makes the send path identical to the portal's):
 
-1. A composer keybinding opens an "Attach image" path input (the TUI's existing overlay/dialog machinery). The path is read from local disk by the node transport, uploaded via `uploadArtifactContent` ([`packages/app/tui/src/node-sdk-transport.js`](../../packages/app/tui/src/node-sdk-transport.js)), and pushed onto `ui.promptAttachments`.
+1. A composer keybinding opens an "Attach image" path input (the portal's existing overlay/dialog machinery). The path is read from local disk by the node transport, uploaded via `uploadArtifactContent` ([`packages/app/host/src/node-sdk-transport.js`](../../packages/app/host/src/node-sdk-transport.js)), and pushed onto `ui.promptAttachments`.
 2. Pending attachments render as text chips in the composer: `[image: build.png · 312 KB] ✕`.
 3. Transcript user messages with refs render `[image: attach-….png · image/png · 312 KB]` chips; `o` on a focused chip opens the downloaded artifact externally (existing open-externally plumbing).
 4. **Best-effort clipboard**: when a helper binary exists, a "paste image from clipboard" action shells out to `pngpaste` (macOS), `wl-paste`/`xclip -t image/png` (Linux), or PowerShell `Get-Clipboard` (Windows), writes a temp file, and joins the same path. Absent helper → the action is hidden. Never a hard dependency.
@@ -240,7 +240,7 @@ send_message {
 
 - **String prompts are untouched** at every layer; `attachments` is optional everywhere and absent-by-default in every serialized payload.
 - **Orchestration versioning**: the live dir ships as **1.0.65** after freezing today's 1.0.64 snapshot (`orchestration_1_0_64/`, registry entry, version bump — the same mechanical freeze as every prior release). In-flight sessions continue-as-new onto 1.0.65 at their next handoff.
-- **Mixed fleet**: an old worker that dequeues a payload with `attachments` ignores the unknown field and runs text-only — degraded, never broken. The portal/TUI hide the attach UI unless `getCapabilities()` reports `prompt.imageAttachments`, so this window only exists for raw API/MCP callers.
+- **Mixed fleet**: an old worker that dequeues a payload with `attachments` ignores the unknown field and runs text-only — degraded, never broken. The portal hide the attach UI unless `getCapabilities()` reports `prompt.imageAttachments`, so this window only exists for raw API/MCP callers.
 - **Old clients** reading `user.message` events with an `attachments` field ignore it (additive JSON).
 - Sessions dehydrated before this feature hydrate cleanly; nothing new is in their history.
 
@@ -254,7 +254,7 @@ send_message {
 
 **Phase 3 — rendering.** Transcript image blocks (authenticated thumbnails) in portal; Files-pane inline image preview.
 
-**Phase 4 — TUI + MCP.** Attach-by-path overlay + chips; `send_message`/`send_and_wait` attachments param.
+**Phase 4 — portal + MCP.** Attach-by-path overlay + chips; `send_message`/`send_and_wait` attachments param.
 
 **Phase 5 — polish.** EXIF strip via `sharp`; HEIC decision from mobile QA; `create_session` attachments; mobile device QA matrix (iOS Safari paste/long-press/picker/camera, Android Chrome all paths, iPad ⌘V).
 

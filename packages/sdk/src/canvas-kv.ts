@@ -18,6 +18,7 @@
 
 import type { SessionCatalog, SessionAccessSnapshot } from "./cms.js";
 import { normalizeCanvasKvManifest } from "./canvas-app-manifest.js";
+import { CANVAS_SLOT_ERROR, isCanvasSlot } from "../api/src/canvas-slots.js";
 
 // ─── Limits (Part I) ─────────────────────────────────────────────
 
@@ -97,8 +98,7 @@ export function validateCanvasKvKey(key: unknown): string | null {
 
 export function validateCanvasKvSlot(slot: unknown): number | null {
     const n = Number(slot);
-    if (!Number.isInteger(n) || n < 1 || n > 5) return null;
-    return n;
+    return isCanvasSlot(n) ? n : null;
 }
 
 /** `app/task/*` matches `app/task/x` and `app/task/x/y`; `*` alone matches everything. */
@@ -235,7 +235,7 @@ function rowToEntry(row: { key: string; value: any; rev: number }): CanvasKvEntr
 }
 
 async function viewerFor(store: CanvasKvStore, sessionId: string, slot: number, principal: CanvasKvPrincipal): Promise<CanvasKvViewer> {
-    if (validateCanvasKvSlot(slot) === null) throw new CanvasKvError("INVALID_REQUEST", "slot must be an integer 1-5");
+    if (validateCanvasKvSlot(slot) === null) throw new CanvasKvError("INVALID_REQUEST", CANVAS_SLOT_ERROR);
     let snapshot: SessionAccessSnapshot | null = null;
     if (principal.kind === "user") {
         snapshot = await store.getSessionAccess(sessionId, { provider: principal.provider, subject: principal.subject });
@@ -290,13 +290,17 @@ export async function readCanvasKv(
     };
 }
 
-/** Door-agnostic write: one or more ops, each answered individually. */
+/**
+ * Door-agnostic write: one or more ops, each answered individually. `beforeWrite` runs synchronously right before
+ * each store write; a throw stops the write and every later op (a turn's fence, review S5 #376).
+ */
 export async function writeCanvasKv(
     store: CanvasKvStore,
     sessionId: string,
     slot: number,
     principal: CanvasKvPrincipal,
     ops: CanvasKvWriteOp[],
+    beforeWrite?: () => void,
 ): Promise<{ results: CanvasKvWriteResult[]; me: CanvasKvMe }> {
     const viewer = await viewerFor(store, sessionId, slot, principal);
     const results: CanvasKvWriteResult[] = [];
@@ -329,6 +333,7 @@ export async function writeCanvasKv(
         const envelope = op.op === "delete"
             ? null
             : { v: decision.value === undefined ? null : decision.value, by: { kind: by.kind, id: by.id, label: by.label }, at: new Date().toISOString() };
+        beforeWrite?.();
         const outcome = await store.canvasKvWrite(sessionId, slot, op.key, envelope, ifMatch, {
             maxKeys: CANVAS_KV_MAX_KEYS, maxBytes: CANVAS_KV_MAX_BYTES, maxValueBytes: CANVAS_KV_VALUE_MAX_BYTES,
         });

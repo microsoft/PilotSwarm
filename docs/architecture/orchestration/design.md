@@ -456,6 +456,142 @@ The same classifier handles both `runTurn` throws and `TurnResult` of type
 toward the same retry budget as thrown errors; returned authentication failures
 stop immediately with the fix-your-key guidance rather than entering retry.
 
+#### Copilot runtime loss
+
+When the Copilot runtime child of a pooled client exits during a turn (an OOM
+kill, for example), the turn ends within moments, not at the 300 s inactivity
+watchdog. The SDK has no public exit hook, so the worker watches each runtime it
+starts through Node's `child_process` diagnostics channel (documented, but
+marked experimental in Node) and the SDK's undocumented runtime arguments
+(`--headless --stdio`), in `copilot-runtime-monitor.ts`, and races every turn
+against that runtime's exit. If a stdio client start binds no runtime (a Node
+or SDK change broke the binding), the worker warns once and counts it as
+`pilotswarm.copilot_runtime.exits{outcome="unclaimed"}`: that client runs
+unwatched, as before #329. `runtime-loss.test.js` kills a runtime found by its
+process tree, not through the monitor, so it catches such a break. An exit
+after startup is logged with its pid, exit code, signal, the `oom_score_adj`
+the worker gave it (if `copilotRuntimeOomScoreAdj` is set) and the warm sessions
+on that runtime, and counted on `pilotswarm.copilot_runtime.exits`. An exit
+heard while the SDK is starting the same client is decided when the start
+settles: the SDK's own restart stops the previous runtime first.
+
+The turn returns `Copilot runtime exited (pid …, code …, signal …) during the
+turn: Connection is closed.`; a disposed or not-connected connection, or a
+session the SDK marked disconnected, gets the same `Connection is closed`
+wording. Either way the turn takes the connection-closed retry above, without a
+change to the orchestration. The worker decides the loss once, from typed
+evidence: the runtime's recorded exit (waiting up to 1.5 s for it, because stdio
+can close before the process's exit event) or the SDK's disconnect errors. The
+result carries `transportLoss: true`; a provider error that merely quotes the
+wording is not a loss and commits normally. A result the turn already had
+before the exit keeps its type. Before it returns, the worker:
+
+- removes the dead client from the client pool and force-stops it;
+- drops the warm session (`invalidateWarmSession`, with a bounded destroy);
+- skips the snapshot commit and leaves the turn sentinel dirty, emitting
+  `session.snapshot_unpublished { reason: "transport_loss" }`.
+
+Other warm sessions on the same runtime are dropped when they are next used, by
+a turn or by a spawn or workflow capture. The idle eviction sweep, the one
+live legacy publish path, never publishes a local dir whose turn sentinel is
+dirty or whose turn was cut: it deletes the dir with a warning trace, and the
+last committed snapshot stays authoritative.
+
+At the exit, the worker kills the tool shells (sync or background) of every
+session on that runtime that were still running at the session's last
+listing (#385). It also kills the daemons left in a shell's own process
+session or group, when that session or group could be bound at a listing.
+Shells run in their own session, so they outlive the runtime, and no runtime
+is left to cancel them. The worker lists each session's shells while the
+runtime runs (on `session.background_tasks_changed`), because only then can a
+shell's session be told apart from the runtime's. A list answered after the
+exit, including a teardown's or a shutdown's, binds and cancels nothing. A
+kill counts as done only when every process it had to check was signalled or
+proven gone; otherwise the shell stays listed and is killed again at the
+session's next teardown. When the handle is still open and the exit cannot
+read the process table in full before it signals anything, it signals nothing
+and leaves every bound shell to the next kill: the teardown, or the handle's
+close when the teardown ran no kill after the exit. During a worker shutdown's
+stop, it leaves the shutdown's kill only the shells that kill tries in full:
+those the shutdown's list found with the handle's scope, when the handle has
+one, and bound either to the handle's process or to no process (the
+shutdown's kill then uses the handle's). It kills the others as far as the
+table can be read. A child left out of the table would otherwise be lost once
+its shell died and it was re-parented.
+The shell also keeps the processes below it that the
+kill could not read or signal; the next kill tries each by its own pid and
+start time, so it is still reached after the shell died and it was
+re-parented. Each process is walked once per shell, and once the deadline has
+passed a kept process is kept without a walk. A process the worker cannot
+read (a `/proc` that hides it) is not found. Each signal reads its target
+again first (`/proc`, or `ps -p` elsewhere), so a pid that changed hands since
+the table was read is spared. The kill of listed shells sweeps a shell's
+session or group whose leader is gone only when it saw that leader, with its
+recorded start, before it signalled anything (in its first table, or by a read
+of that pid; a zombie leader counts). Otherwise the id may lead another
+session or group by now: it skips that sweep, though it still kills the
+shell's own tree, and when live processes remain there the shell stays
+unconfirmed (#453). A kill with a deadline starts no read after it:
+a `ps` read gives up at it, and a `/proc` table read finishes the file it is
+reading and reads no more; rows left unread leave the kill unconfirmed. The
+reads that bind a teardown's shells and a shutdown's listed shells, and the
+checks that each still runs, have the same deadline. A shell is bound only
+from a table whose read started in time, and a task that reports a new pid
+loses its old binding until one is read. A shutdown list whose table is not
+read in full by its deadline uses the shells listed earlier. On Linux, a
+start becomes a time with the boot time (`/proc/stat`) and the clock tick
+rate (`/proc/self/auxv`). Both are read once, before the first table or
+process read in time whose starts are converted, and never after a deadline;
+a kill compares raw starts and never reads them. A start that cannot be
+converted in time leaves its shell unbound, and its task counts as
+running. A
+teardown's kill has the teardown's deadline, shared with its cancel, and a
+kill at the handle's close has its caller's deadline when there is one; the
+kill at the exit has none. A teardown is the session's last kill: it signals
+what a partial table shows, and what it cannot confirm in time is logged as a
+warning and not retried. A listed shell that
+could not be bound is not signalled; the exit logs it as a warning. Shells on
+a handle already closed (destroyed before the exit kill ran) are killed as far
+as the table can be read, and what is left is logged as a warning and not
+retried. At a worker shutdown, the
+shutdown's own kill tries the shells its list before the stop found, with the
+processes their handle kept since; a shell that list could not bind again
+keeps its earlier process identity, not its earlier scope. The shutdown's kill
+logs only what it ended.
+Not covered: a shell started just before the exit, a daemon whose shell had
+already ended, a daemon in a session or group whose leader ended and was
+reaped before the kill (for example, an earlier kill ended it, or the shell led
+it and ended after it was last listed), a session or group id that passes to a
+new leader during one kill and whose new leader exits before the sweep, a
+child that a kept process starts after the first kill, once that process dies,
+a child left out of a partial process table at the session's last kill, and,
+during a worker shutdown, a daemon in the scope of a shell the shutdown's list
+bound differently when the exit cannot read that scope. Ending the whole
+process tree on an exit belongs in the SDK. POSIX only.
+
+With a versioned session store, the retry starts a fresh runtime and its
+preamble resumes from the last committed snapshot on whichever worker takes
+it. When the lost turn was the session's first, nothing was committed, so the
+retry starts the conversation afresh instead of recording a lossy hand-off; a
+worker reads that from the lost turn's `snapshot_unpublished` event
+(`freshChain`). The turn after a stopped first turn starts fresh the same way.
+A record from an older worker, or a failed read of the records, gives no
+proof, and the lossy hand-off still runs. Without a versioned session store
+there is no commit gate: a retry on the same worker resumes the dead runtime's
+local dir. A runtime that stays alive but stops answering still ends at the
+inactivity watchdog.
+
+A tool call in flight when the runtime dies is not awaited. A worker tool's
+`turnSignal` is aborted, and the inline control tools stop before their next
+external step: sub-agent and agent-session management (`spawn_agent`,
+`message_agent`, `complete_agent`, `manage_agent_session` and the like),
+cross-session messages, model and context changes, the `check_agents` memo and
+the canvas writes. Each check is made right before its write, after any await
+that precedes it; a canvas draw whose event is recorded is published, and its
+cache writes finish. Reads and the Workflow tools are not fenced. The retry
+re-runs the turn from the last commit, so an effect completed before the loss
+can run again: tool effects are at-least-once.
+
 ### handleTurnResult
 
 The big switch on `result.type`. Two pre-passes:
@@ -474,7 +610,7 @@ The big switch on `result.type`. Two pre-passes:
 | `cron` | `applyCronAction` — set or cancel `cronSchedule` in state |
 | `cron_at` | `applyCronAtAction` — set or cancel the wall-clock schedule (`cronAtSchedule`) in state |
 | `input_required` | write the question and set `pendingInputQuestion`; with persistence, arm input grace when positive or the idle hold directly when zero; no timer without persistence or with a negative grace; an answer within the hold lands warm |
-| `cancelled` | trace and return |
+| `cancelled` | trace and return. The worker saved nothing; the duroxide retry runs the turn again from the last saved snapshot, except a Workflow agent turn whose visit was already reported, which is not run and whose conversation is recorded as lost |
 | `stopped` | record `session.turn_stopped` with the turn index and client message ids, write idle, reset retry count, and resume timers/cron; no automatic turn retry and no legacy system Stop message |
 | `spawn_agent` / `message_agent` / `check_agents` / `list_sessions` / `wait_for_agents` / `complete_agent` / `cancel_agent` / `delete_agent` | `handleSubAgentAction(runtime, result)` |
 | `error` | retry classifier (above) |
@@ -549,6 +685,13 @@ duplicate window, when its prompt is dropped. Before this, a retry's
 continue-as-new lost the set, so a replaced or cancelled message could run.
 
 ### Rolling deployment and rollback
+
+A turn cut by a lost activity lock is never saved, and a saved `cancelled`
+result (from a build before this rule) is run again rather than adopted. If
+an older worker saves a `cancelled` attempt after a newer one started the same
+turn, the newer one returns its result unpublished
+(`foreign_cancelled_winner`) and the retry runs on top of the older commit.
+Stop every worker before an upgrade to rule this out.
 
 The frozen 1.0.80 tree keeps its literal version and original Stop race. New
 sessions use 1.0.81; old sessions move to the latest version only through the
@@ -730,6 +873,8 @@ A warm session has an in-memory `CopilotSession` on a worker. The turn activity
 commits its snapshot through the configured session store. The in-memory copy is
 a cache, not the durable truth. Normal turns restore from the store in the
 worker's preamble; they do not ask the orchestration for a hydration probe.
+A warm session whose Copilot runtime has exited is never reused: the next turn
+drops it and resumes on a fresh client (see Copilot runtime loss in section 6).
 
 ### When to release affinity
 
@@ -754,6 +899,78 @@ This protocol does not add a turn-control-specific workspace attach or release.
 persistence availability, wait duration, and `idleTimeout`. Short waits keep the
 worker warm; longer waits release it. An input question enters the same hold
 window after any configured grace period.
+
+### Idle Copilot runtimes and tool shells
+
+A worker keeps one Copilot client, and so one `copilot` runtime process, per
+credential, transport and workspace root. A runtime is in use while a warm
+session runs on it or a short-lived caller holds a lease on it: a model list,
+a session delete, a session's open (its create or resume, with any hydration
+or state reset), or the dehydrate retry. Leases are counted; the runtime stays
+until the last one is released.
+
+**Idle stop.** When a runtime has had no sessions and no leases for
+`copilotClientIdleStopMs` (default 30 s; see
+[configuration](../../developer/reference/configuration.md)), the worker
+removes it from the pool, then calls `stop()`. If `stop()` fails or outlasts
+the shutdown deadline, it calls `forceStop()`. The next session for that key
+starts a fresh runtime and resumes from its committed snapshot.
+
+- A session that moves to another key releases the old one.
+- A client the caller supplied is never stopped for being idle.
+- A model's vision lookup uses the session's runtime, or the key it last ran
+  on, and skips a runtime that is stopping or has exited.
+- The orchestration does not change. A runtime goes idle only after a
+  teardown has dropped its last warm session, usually in the eviction sweep.
+
+**Teardown.** Every teardown of a warm session cancels its background tasks
+(`rpc.tasks.cancel`) before it destroys the session: a dehydrate, an idle
+eviction, a destroy (complete, cancel or delete), the invalidation of a dead
+or replaced session, a state reset, an epoch start and a model rebind.
+Stopping a runtime does not end them, because a tool shell runs in its own
+process session (`setsid`). So a detached shell no longer survives an
+eviction, a dehydrate or a shutdown.
+
+Except on Windows, the worker also kills what each shell left behind:
+
+- Before the cancel, it records the shell's pid, the start time the kernel
+  reports for it, and its process session (Linux) or process group.
+- After the cancel, it sends `SIGKILL` to that session or group. If the
+  runtime does not confirm the cancel (CLI 1.0.83 answers `cancelled: false`
+  after an abort), it also kills the shell and its descendants.
+- It signals a pid only while that pid has the recorded start time, and
+  nothing when the start time cannot be read.
+- A session's cancels are sent together, so one that never answers holds
+  back neither the others nor the kills.
+- One deadline covers a teardown's cancels and disconnect: 20 s, or 5 s when
+  the runtime may be gone (after a lost connection) or a turn was dropped or
+  stopped by force. A Stop's cancel has 1.5 s. Every cancel gets its caller's
+  deadline, so nothing is signalled after the caller gives up.
+- An eviction sweep tears down up to eight sessions at a time.
+
+This also works when the worker is PID 1 of its container, as in the deploy
+images. A killed process whose parent has gone is reaped only if PID 1 is a
+reaping init, such as `tini` or `docker run --init`. Otherwise it stays a
+zombie, which holds only its PID slot.
+
+**Shutdown.** A running turn must still be ended by `CopilotClient.stop()`,
+which aborts it so the attempt saves nothing. Cancelling its shells first
+would end the turn's tool call before that. So a shutdown lists and records
+each warm session's shells (bounded at 5 s, its process reads included),
+stops the runtimes, and kills each runtime's listed shells as soon as that
+runtime has stopped. These kills have no deadline.
+
+**Not covered.** These need support in the Copilot runtime:
+
+- a shell started between the shutdown's list and the stop;
+- a process that starts its own session;
+- a daemon left by a shell that had ended before the teardown (the runtime
+  reports the shell completed, so the worker never saw it run);
+- a daemon in a listed shell's session or group whose leader had ended
+  before the kill began, since that id may lead another session or group by
+  then (#453);
+- a session or group id that passes to a new leader between a teardown's
+  record and its sweep, when that leader exits before the sweep.
 
 ### Lossy handoff
 
@@ -849,8 +1066,9 @@ src/orchestration/            ← current latest (1.0.83: 1.0.82 plus the durabl
 
 All registered versions are listed in
 [`orchestration-registry.ts`](../../../packages/sdk/src/orchestration-registry.ts).
-The registry retains versions down to the compatibility floor (`1.0.47`).
-Older version files may remain for tests, but they are not registered.
+The registry retains versions down to the compatibility floor (`1.0.82`).
+Versions `1.0.26`..`1.0.81` are retired and registered only as fast-fail
+sentinels; see `docs/developer/legacy-orchestration-build.md` for one-off drain builds.
 
 A frozen version is replay-only. New starts and every CAN target the current
 latest. The latest must accept `OrchestrationInput` produced by the oldest

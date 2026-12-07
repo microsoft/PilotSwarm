@@ -1,8 +1,9 @@
 import { INSPECTOR_TABS, FOCUS_REGIONS } from "./commands.js";
 import { canReadMotd } from "./motd.js";
 import { chatCallLine, firstCallLine } from "./chat-activity.js";
-import { canvasKey as canvasSlotKey, parseCanvasKey } from "./state.js";
+import { CANVAS_SLOT_MAX, canvasKey as canvasSlotKey, parseCanvasKey } from "./state.js";
 import { buildSessionTree, isManuallyOrderableSession, isUnstartedWorkflowChild } from "./session-tree.js";
+import { isFailedSession, isTerminatedMember, isVirtualSessionRowId, terminatedRowId, terminatedRowWords } from "./terminated-group.js";
 import {
     buildSessionSearchDocument,
     parseSessionSearchQuery,
@@ -40,7 +41,7 @@ import { canonicalSystemTitle } from "./system-titles.js";
 import { isWorkflowSession, WORKFLOW_SESSION_GLYPH } from "./workflow-sessions.js";
 import { isWorkflowChild, sessionGrowsWorkflows, WORKFLOW_OWNER_MARK_TITLE, workflowHighlightedSessionId, workflowNodeSessionTitle, workflowRowTitle, workflowStateOf,
 } from "./workflow-owner.js";
-import { selectWorkflowInputNote } from "./workflow-tui.js";
+import { selectWorkflowInputNote } from "./workflow-projection.js";
 import { matchesSessionError } from "./session-warning.js";
 import { normalizeQuestionForDisplay } from "./question-display.js";
 import { withSessionWarnings, isActivityOnlySessionError } from "./session-errors.js";
@@ -67,7 +68,7 @@ export { selectSessionSignalWait };
  * even though they cannot share the function.
  */
 export function providerTypeUsesWorkloadIdentity(type) {
-    return type === "anthropic-wif";
+    return type === "anthropic-wif" || type === "foundry-wif";
 }
 
 /** What the add-provider form says where the key field would be. */
@@ -589,8 +590,7 @@ export const OWNER_BADGE_HUES = 12;
 export function ownerBadgeHue(key) {
     const text = String(key || "").trim().toLowerCase();
     if (!text) return 0;
-    // FNV-1a: tiny, dependency-free, and stable across processes — a hash that
-    // changed between the TUI and the portal would defeat the whole purpose.
+    // FNV-1a: tiny, dependency-free, and stable across processes and reloads.
     let hash = 0x811c9dc5;
     for (let i = 0; i < text.length; i += 1) {
         hash ^= text.charCodeAt(i);
@@ -878,9 +878,14 @@ function flattenRunsText(runs) {
     return (runs || []).map((run) => run?.text || "").join("");
 }
 
+/**
+ * `terminatedRowOf` maps each finished child to the Terminated row that lists it (Plan 3), so the [+N] counts of a
+ * Terminated row come from the same passes as a parent's: the row holds its members and their descendants.
+ */
 function buildChildMaps(byId) {
     const childMap = new Map();
     const parentMap = new Map();
+    const terminatedRowOf = new Map();
 
     for (const session of Object.values(byId || {})) {
         const parentId = session?.parentSessionId;
@@ -890,13 +895,14 @@ function buildChildMaps(byId) {
         parentMap.set(session.sessionId, parentId);
         if (!childMap.has(parentId)) childMap.set(parentId, []);
         childMap.get(parentId).push(session.sessionId);
+        if (isTerminatedMember(session, byId[parentId])) terminatedRowOf.set(session.sessionId, terminatedRowId(parentId));
     }
 
-    return { childMap, parentMap };
+    return { childMap, parentMap, terminatedRowOf };
 }
 
 function buildTotalDescendantCounts(byId) {
-    const { childMap } = buildChildMaps(byId);
+    const { childMap, terminatedRowOf } = buildChildMaps(byId);
     const counts = new Map();
 
     // `visiting` bounds a malformed parent chain (self-parent, cycle). Without
@@ -919,19 +925,64 @@ function buildTotalDescendantCounts(byId) {
         countFor(sessionId);
     }
 
+    // A Terminated row holds its members and everything under them (R8).
+    for (const [memberId, rowId] of terminatedRowOf) {
+        counts.set(rowId, (counts.get(rowId) || 0) + 1 + (counts.get(memberId) || 0));
+    }
+
     return counts;
 }
 
+/**
+ * How many rows of `flat` sit anywhere under each session, and under each Terminated row (R8). Linear in the rows and
+ * their ancestors, never rows × depth:
+ * 1. every listed row counts once for its parent;
+ * 2. the walk up from each listed row stops at an ancestor already reached, so each ancestor is reached once;
+ * 3. an ancestor adds its total to its parent once all its children that are ancestors have added theirs (children
+ *    before parents). An ancestor in a malformed cycle never gets there, so its count is partial rather than endless.
+ * A Terminated row then gets what its members have: each listed member once, plus each member's own count.
+ */
 function buildVisibleDescendantCounts(flat = [], byId = {}) {
-    const { parentMap } = buildChildMaps(byId);
+    const { parentMap, terminatedRowOf } = buildChildMaps(byId);
     const counts = new Map();
-
+    const listed = new Map();
     for (const entry of flat) {
-        let currentParentId = parentMap.get(entry.sessionId);
-        while (currentParentId) {
-            counts.set(currentParentId, (counts.get(currentParentId) || 0) + 1);
-            currentParentId = parentMap.get(currentParentId);
+        const parentId = parentMap.get(entry.sessionId);
+        if (parentId === undefined) continue;
+        listed.set(entry.sessionId, (listed.get(entry.sessionId) || 0) + 1);
+        counts.set(parentId, (counts.get(parentId) || 0) + 1);
+    }
+
+    const ancestors = new Set();
+    for (const sessionId of listed.keys()) {
+        for (let parentId = parentMap.get(sessionId); parentId !== undefined && !ancestors.has(parentId); parentId = parentMap.get(parentId)) {
+            ancestors.add(parentId);
         }
+    }
+    const waitingFor = new Map();
+    for (const sessionId of ancestors) {
+        const parentId = parentMap.get(sessionId);
+        if (parentId !== undefined) waitingFor.set(parentId, (waitingFor.get(parentId) || 0) + 1);
+    }
+    const ready = [];
+    for (const sessionId of ancestors) if (!waitingFor.has(sessionId)) ready.push(sessionId);
+    while (ready.length > 0) {
+        const sessionId = ready.pop();
+        const parentId = parentMap.get(sessionId);
+        if (parentId === undefined) continue;
+        counts.set(parentId, (counts.get(parentId) || 0) + (counts.get(sessionId) || 0));
+        const left = waitingFor.get(parentId) - 1;
+        waitingFor.set(parentId, left);
+        if (left === 0) ready.push(parentId);
+    }
+
+    for (const [sessionId, times] of listed) {
+        const rowId = terminatedRowOf.get(sessionId);
+        if (rowId) counts.set(rowId, (counts.get(rowId) || 0) + times);
+    }
+    for (const sessionId of ancestors) {
+        const rowId = terminatedRowOf.get(sessionId);
+        if (rowId) counts.set(rowId, (counts.get(rowId) || 0) + (counts.get(sessionId) || 0));
     }
 
     return counts;
@@ -1056,17 +1107,168 @@ const WORKFLOW_STATE_COLORS = Object.freeze({
     running: "cyan", waiting: "yellow", paused: "gray", canceling: "gray", canceled: "gray", failed: "red", completed: "green",
 });
 
+function sessionRowDepthPrefix(depth) {
+    return depth > 0 ? `${"  ".repeat(Math.max(0, depth - 1))}└ ` : "";
+}
+
+/**
+ * The members of a Terminated row that pass the owner filter or a deep link's exception, and how many of them failed
+ * (R10). Nothing else admits a member: a member shown only as a search match's ancestor is not counted.
+ */
+function terminatedMembersPassingOwnerFilter(memberIds, byId, ownerFilter, auth, filterExceptionIds) {
+    let count = 0;
+    let failed = 0;
+    for (const memberId of memberIds || []) {
+        const member = byId[memberId];
+        if (!member) continue;
+        if (!filterExceptionIds?.has(memberId) && !matchesOwnerFilter(member, ownerFilter, auth, byId)) continue;
+        count += 1;
+        if (isFailedSession(member)) failed += 1;
+    }
+    return { count, failed };
+}
+
+// The owner filter applied to a list projection, one pass per projection (keyed by the flat list the rows come from).
+const ownerFilterViewCache = new WeakMap();
+
+/**
+ * Which rows of `sessionFlat` the owner filter hides, computed once per list projection and inputs, never per row.
+ * Null with no owner filter: every row shows and the Terminated rows use the counts the tree took.
+ *
+ * - A session row shows when it passes the filter or a deep link's exception. Under search every row shows: the search
+ *   has already kept only the matches and their ancestors.
+ * - A Terminated row shows when the row shown just above it one level up is its parent and at least one direct member
+ *   passes (R10). Its counts are of those members. When it is hidden, everything inside it is hidden too, however deep.
+ * - The rows hidden with a Terminated row are descendants not shown, so the parents' visible-descendant counts leave
+ *   them out and a parent's [+N] counts them, as it counts the members of a closed Terminated row (R8). Other rows the
+ *   filter hides keep today's badge.
+ */
+function ownerFilterView(sessionFlat, sessions, ownerFilter, auth, filterExceptionIds, searching) {
+    if (!ownerFilter || ownerFilter.all === true) return null;
+    const byId = sessions?.byId || {};
+    const deps = [byId, ownerFilter, auth, sessions?.filterExceptionId, searching];
+    const cached = ownerFilterViewCache.get(sessionFlat);
+    if (cached && sameRowDeps(cached.deps, deps)) return cached.view;
+    const terminatedCounts = new Map();
+    const hiddenIds = new Set();
+    const insideHiddenTerminated = new Set();
+    const shownIdAtDepth = [];
+    let hiddenTerminatedDepth = Infinity;
+    for (const entry of sessionFlat) {
+        if (entry.depth > hiddenTerminatedDepth) {
+            hiddenIds.add(entry.sessionId);
+            if (!entry.virtual) insideHiddenTerminated.add(entry.sessionId);
+            continue;
+        }
+        hiddenTerminatedDepth = Infinity;
+        let shown;
+        if (entry.virtual) {
+            const counts = terminatedMembersPassingOwnerFilter(entry.virtual.memberIds, byId, ownerFilter, auth, filterExceptionIds);
+            terminatedCounts.set(entry.sessionId, counts);
+            shown = counts.count > 0 && entry.depth > 0 && shownIdAtDepth[entry.depth - 1] === entry.virtual.parentSessionId;
+            if (!shown) hiddenTerminatedDepth = entry.depth;
+        } else {
+            shown = searching
+                || Boolean(filterExceptionIds?.has(entry.sessionId))
+                || matchesOwnerFilter(byId[entry.sessionId], ownerFilter, auth, byId);
+        }
+        if (!shown) hiddenIds.add(entry.sessionId);
+        shownIdAtDepth[entry.depth] = shown ? entry.sessionId : null;
+    }
+    const visibleDescendantCounts = insideHiddenTerminated.size > 0
+        ? buildVisibleDescendantCounts(sessionFlat.filter(entry => !insideHiddenTerminated.has(entry.sessionId)), byId)
+        : null;
+    const view = { terminatedCounts, hiddenIds, visibleDescendantCounts };
+    ownerFilterViewCache.set(sessionFlat, { deps, view });
+    return view;
+}
+
+/**
+ * A session row's right-column context %: on every row that has usage. Compaction in flight takes precedence; else green
+ * normally, amber ≥70, red ≥85.
+ */
+function sessionCtxRuns(session) {
+    const ctxRuns = [];
+    const compactionState = session?.contextUsage?.compaction?.state;
+    const ctxPercent = computeContextPercent(session?.contextUsage);
+    if (session?.isGroup) {
+        if (session?.memberCount != null) ctxRuns.push({ text: `${session.memberCount}`, color: "gray" });
+    } else if (compactionState === "running") {
+        ctxRuns.push({ text: "⇊", color: "magenta" });
+    } else if (compactionState === "failed") {
+        ctxRuns.push({ text: "!", color: "red" });
+    } else if (ctxPercent != null) {
+        ctxRuns.push({ text: `${ctxPercent}%`, color: ctxPercent >= 85 ? "red" : ctxPercent >= 70 ? "yellow" : "green" });
+    } else {
+        ctxRuns.push({ text: "—", color: "gray" });
+    }
+    return ctxRuns;
+}
+
+/**
+ * The Terminated row (R4, R5, R8): a disclosure mark and its words, muted, then the same [+N] run a parent row ends its
+ * title with (`collapseBadge`, from getCollapseBadge), so the portal pins it and the host prints it as it does a parent's.
+ * No status mark, owner, pin or session detail: it is not a session. `role: "disclosure"` lets the portal draw its own
+ * chevron in place of the host's ▸/▾.
+ * `ctxSpace` is the text of its parent's context column. The portal keeps that column's place with it, never shows it,
+ * so the [+N] sits where its parent's does; it is not part of the row's runs or text.
+ */
+function buildTerminatedRowView(entry, counts, selectMode, collapseBadge, ctxSpace) {
+    const words = terminatedRowWords(counts);
+    const runs = [];
+    const depthPrefix = sessionRowDepthPrefix(entry.depth);
+    if (depthPrefix) runs.push({ text: depthPrefix, color: "gray", role: "depth" });
+    runs.push({ text: `${entry.collapsed ? "▸" : "▾"} `, color: "gray", role: "disclosure" });
+    runs.push({ text: words.label, color: "gray", role: "terminated" });
+    if (words.failed) {
+        runs.push({ text: " · ", color: "gray" });
+        runs.push({ text: words.failed, color: "red", role: "terminatedFailed" });
+    }
+    if (collapseBadge) {
+        runs.push({ text: ` ${collapseBadge.text}`, color: collapseBadge.color, bold: collapseBadge.bold, role: "collapseBadge" });
+    }
+    return {
+        runs,
+        titleRuns: [...runs],
+        ctxRuns: [],
+        ctxSpace,
+        metaRuns: [],
+        badgeRuns: [],
+        selectedMetaRuns: [],
+        detailRuns: [],
+        childCount: 0,
+        chrome: {
+            kind: "terminated",
+            title: words.text,
+            untitled: false,
+            statusColor: null,
+            accentColor: "gray",
+            pinned: false,
+            selectMode,
+            checked: false,
+            owner: null,
+            childBadge: collapseBadge ? { text: collapseBadge.text, color: collapseBadge.color } : null,
+            pause: null,
+            cron: false,
+            age: null,
+            model: null,
+            shortId: null,
+            ctx: null,
+            workflowState: null,
+            terminated: { count: counts.count, failed: counts.failed, label: words.label, failedText: words.failed },
+        },
+    };
+}
+
 function buildSessionRowView(entry, session, state, totalDescendantCounts, visibleDescendantCounts) {
     const prefixRuns = [];
     const mode = state.connection?.mode || "local";
-    const depthPrefix = entry.depth > 0
-        ? `${"  ".repeat(Math.max(0, entry.depth - 1))}└ `
-        : "";
+    const depthPrefix = sessionRowDepthPrefix(entry.depth);
 
     if (depthPrefix) {
         // `role` lets a host drop this run without losing the rest: the portal
         // draws nesting as a surface (the "well") and would otherwise show a
-        // box-drawing character inside it. The TUI renders text+colour and
+        // box-drawing character inside it. the host renders text+colour and
         // ignores the field, so its glyphs are untouched.
         prefixRuns.push({ text: depthPrefix, color: "gray", role: "depth" });
     }
@@ -1086,7 +1288,7 @@ function buildSessionRowView(entry, session, state, totalDescendantCounts, visib
     // so the bar there was pure duplication that cost one column: selected
     // rows truncated one character earlier than their neighbours, which
     // clipped the pin/folder/system icon on any row whose glyph happened to
-    // land on the boundary. The TUI ignores the tag and keeps the bar.
+    // land on the boundary. the host ignores the tag and keeps the bar.
     if (isSelected) {
         prefixRuns.push({ text: "▌", color: "cyan", bold: true, role: "selection" });
     }
@@ -1119,7 +1321,7 @@ function buildSessionRowView(entry, session, state, totalDescendantCounts, visib
         const icon = sessionStatusIcon(session, mode);
         // role:"status" so a host can render this as a MARK rather than a
         // character — the portal draws a dot, since "~" vs "*" is unreadable
-        // without a legend. The TUI renders text+colour and ignores the field.
+        // without a legend. the host renders text+colour and ignores the field.
         prefixRuns.push({
             text: icon ? `${icon} ` : "  ",
             color: sessionStatusColor(session, mode),
@@ -1175,17 +1377,17 @@ function buildSessionRowView(entry, session, state, totalDescendantCounts, visib
         const isMine = Boolean(viewerKey && ownerKeyForOwner(effectiveOwner) === viewerKey);
         const initials = effectiveOwner ? ownerInitials(effectiveOwner) : "?";
         // Tagged so the PORTAL can drop this run and draw a real avatar in its
-        // place, while the TUI — which can only print text — keeps the chip.
+        // place, while the host — which can only print text — keeps the chip.
         // Both read from the same descriptor, so they cannot disagree.
         titleRuns.push({ text: `[${initials}] `, color: isMine ? "green" : "cyan", bold: true, ownerChip: true });
     }
     // OF-S2-5: a session (a sub-agent too) that has grown Workflows says so beside its title. Tagged so the portal draws
-    // the Workflow glyph with its tooltip; the TUI prints the mark. After the title, in gray: never a Workflow row's mark.
+    // the Workflow glyph with its tooltip; the host prints the mark. After the title, in gray: never a Workflow row's mark.
     const ownerMark = !session?.isSystem && sessionGrowsWorkflows(state, session?.sessionId) ? workflowOwnerMarkRun() : null;
     if (hasRealTitle) {
         titleRuns.push({ text: rawTitle, color: mainColor, bold: Boolean(session?.isSystem || session?.isGroup) });
         if (ownerMark) titleRuns.push(ownerMark);
-        // A Workflow's own state, in words (S2, 05). Tagged so the portal draws it as a chip; the TUI prints it.
+        // A Workflow's own state, in words (S2, 05). Tagged so the portal draws it as a chip; the host prints it.
         if (workflowState) titleRuns.push({ text: ` ${workflowState.label}`, color: WORKFLOW_STATE_COLORS[workflowState.tone] || "gray", role: "workflowState" });
     } else {
         // Untitled → id · age · model on one line (no wasted title line). OF-S2-5-F1: the mark right after the id, its title.
@@ -1202,7 +1404,7 @@ function buildSessionRowView(entry, session, state, totalDescendantCounts, visib
         // hidden children exists ONLY here — when the title is ellipsized the
         // badge is the first thing cut, and a parent with four hidden
         // sub-agents then reads exactly like a leaf. Renderers that do not
-        // clip (the TUI's flat runs) keep it inline, in place, as before.
+        // clip (the host's flat runs) keep it inline, in place, as before.
         titleRuns.push({
             text: ` ${collapseBadge.text}`,
             color: collapseBadge.color,
@@ -1243,22 +1445,7 @@ function buildSessionRowView(entry, session, state, totalDescendantCounts, visib
         titleRuns.push({ text: " ⏱", color: "magenta" });
     }
 
-    // Right-column context %: on every row that has usage. Compaction in
-    // flight takes precedence; else green normally, amber ≥70, red ≥85.
-    const ctxRuns = [];
-    const compactionState = session?.contextUsage?.compaction?.state;
-    const ctxPercent = computeContextPercent(session?.contextUsage);
-    if (session?.isGroup) {
-        if (session?.memberCount != null) ctxRuns.push({ text: `${session.memberCount}`, color: "gray" });
-    } else if (compactionState === "running") {
-        ctxRuns.push({ text: "⇊", color: "magenta" });
-    } else if (compactionState === "failed") {
-        ctxRuns.push({ text: "!", color: "red" });
-    } else if (ctxPercent != null) {
-        ctxRuns.push({ text: `${ctxPercent}%`, color: ctxPercent >= 85 ? "red" : ctxPercent >= 70 ? "yellow" : "green" });
-    } else {
-        ctxRuns.push({ text: "—", color: "gray" });
-    }
+    const ctxRuns = sessionCtxRuns(session);
 
     // Kept for backward-compat consumers; groups carry a member/time meta.
     const metaRuns = [];
@@ -1307,7 +1494,7 @@ function buildSessionRowView(entry, session, state, totalDescendantCounts, visib
         }
     }
 
-    // Flat runs for the TUI: title + (for titled rows) dim age + context.
+    // Flat runs for the host: title + (for titled rows) dim age + context.
     const runs = [
         ...titleRuns,
         ...(hasRealTitle && relTime && !session?.isGroup ? [{ text: "  ", color: "gray" }, { text: relTime, color: "gray" }] : []),
@@ -1329,13 +1516,13 @@ function buildSessionRowView(entry, session, state, totalDescendantCounts, visib
         // NOTE: `detailRuns` above computes its own childCount by indexing this
         // Map with brackets, which always yields undefined — so its "N children"
         // segment has never rendered. Left alone deliberately: fixing it would
-        // change TUI and mobile output.
+        // change host and mobile output.
         childCount: totalDescendantCounts?.get?.(session?.sessionId) || 0,
         // Structured row description for renderers that draw real chrome
         // instead of terminal runs (the portal's rich session list): status
         // becomes a dot, depth becomes indentation, the owner/child/cron
         // badges become chips. Purely additive — `runs`/`titleRuns` above
-        // stay the terminal's source of truth and the TUI ignores this.
+        // stay the terminal's source of truth and the host ignores this.
         chrome: {
             kind: session?.isGroup ? "group"
                 : session?.isSystem ? "system"
@@ -1357,7 +1544,7 @@ function buildSessionRowView(entry, session, state, totalDescendantCounts, visib
                 }
                 : null,
             childBadge: collapseBadge ? { text: collapseBadge.text, color: collapseBadge.color } : null,
-            // The pause as a CHIP: the portal draws one, the TUI already has
+            // The pause as a CHIP: the portal draws one, the host already has
             // the same words in titleRuns above and ignores this.
             // { kind, label, reason, provider, period, resetsAtUtc, color } or null.
             pause: pauseMark,
@@ -1411,38 +1598,61 @@ function sessionSearchOwner(session, byId) {
     return null;
 }
 
+/**
+ * A row's band in its parent's child list, as the tree orders it (R2): in a real session's child list, live Workflows
+ * (0), the other live children (1), then the Terminated row (2); inside a Terminated row, Workflows (0), then the
+ * others (1). Top-level rows and folder members are one band (0). Search orders rows by relevance only within a band
+ * (R9a).
+ */
+function sessionSearchBand(entry, parentEntry, byId) {
+    if (!parentEntry) return 0;
+    const session = byId[entry.sessionId] || entry.standIn;
+    if (parentEntry.virtual) return isWorkflowChild(session) ? 0 : 1;
+    const parent = byId[parentEntry.sessionId] || parentEntry.standIn;
+    if (!parent || parent.isGroup) return 0;
+    if (entry.virtual) return 2;
+    return isWorkflowChild(session) ? 0 : 1;
+}
+
 function sessionSearchIndex(state) {
     const byId = state.sessions?.byId || {};
     const deps = [state.sessions?.orderById, state.sessions?.pinnedIds, (state.sessions?.sortMode && state.sessions.sortMode !== "saved" ? state.sessions.sortSnapshot : state.sessions?.manualOrder)];
     const cached = sessionSearchIndexCache.get(byId);
     if (cached && sameRowDeps(cached.deps, deps)) return cached;
+    // Every Terminated row open (R9): a match inside one shows under it, with its real ancestors.
     const expanded = buildSessionTree(
         Object.values(byId),
         new Set(),
         state.sessions?.orderById,
         state.sessions?.pinnedIds,
         (state.sessions?.sortMode && state.sessions.sortMode !== "saved" ? state.sessions.sortSnapshot : state.sessions?.manualOrder),
+        { openAllTerminated: true },
     );
     const parentById = new Map();
     const entryById = new Map();
     const baseIndex = new Map();
+    const bandById = new Map();
     const stack = [];
     for (let index = 0; index < expanded.length; index += 1) {
         const entry = expanded[index];
         stack[entry.depth] = entry.sessionId;
         stack.length = entry.depth + 1;
-        parentById.set(entry.sessionId, entry.depth > 0 ? stack[entry.depth - 1] : null);
+        const parentId = entry.depth > 0 ? stack[entry.depth - 1] : null;
+        parentById.set(entry.sessionId, parentId);
         entryById.set(entry.sessionId, entry);
         baseIndex.set(entry.sessionId, index);
+        // A parent precedes its children in the tree, so its entry is already known.
+        bandById.set(entry.sessionId, sessionSearchBand(entry, parentId ? entryById.get(parentId) : null, byId));
     }
 
-    const documents = new Map(expanded.map(entry => {
+    // A virtual row (a Terminated row) has no search document: it is never a match.
+    const documents = new Map(expanded.filter(entry => !entry.virtual).map(entry => {
         const session = byId[entry.sessionId] || entry.standIn;
         return [entry.sessionId, buildSessionSearchDocument(session, {
             owner: sessionSearchOwner(session, byId), groupTitle: sessionGroupTitle(session, byId),
         })];
     }));
-    const index = { deps, expanded, parentById, entryById, baseIndex, documents };
+    const index = { deps, expanded, parentById, entryById, baseIndex, bandById, documents };
     sessionSearchIndexCache.set(byId, index);
     return index;
 }
@@ -1457,28 +1667,52 @@ function buildSearchedSessionFlat(state, query) {
 
     const byId = state.sessions?.byId || {};
     const parsed = parseSessionSearchQuery(query);
-    const { expanded, parentById, entryById, baseIndex, documents } = sessionSearchIndex(state);
+    const { expanded, parentById, entryById, baseIndex, bandById, documents } = sessionSearchIndex(state);
 
+    const ownerFilter = state.sessions?.ownerFilter;
     const directScores = new Map();
     for (const entry of expanded) {
+        if (entry.virtual) continue;
         const session = byId[entry.sessionId] || entry.standIn;
-        if (!session || !matchesOwnerFilter(session, state.sessions?.ownerFilter, state.auth || {}, byId)) continue;
+        if (!session || !matchesOwnerFilter(session, ownerFilter, state.auth || {}, byId)) continue;
         const score = scoreSessionSearchDocument(documents.get(entry.sessionId), parsed);
         if (score > 0) directScores.set(entry.sessionId, score);
     }
     const matchedIds = new Set(directScores.keys());
     // A just-created or deep-linked session may be admitted explicitly while
     // the user's prior query still excludes it. Preserve that established
-    // visibility contract and rank the exception first until the user edits
-    // the search (which clears filterExceptionId in the reducer).
-    const exceptionId = state.sessions?.filterExceptionId;
+    // visibility contract and rank the exception first in its band (R9a)
+    // until the user edits the search (which clears filterExceptionId in the
+    // reducer). Only a real session can be the exception (R9b): a virtual row
+    // (a folder or a Terminated row) never creates or ranks a result.
+    const exceptionId = realFilterExceptionId(state.sessions);
     if (exceptionId && entryById.has(exceptionId)) {
         directScores.set(exceptionId, Number.MAX_SAFE_INTEGER);
     }
 
+    // Under an owner filter, a Terminated row with no member that passes is hidden with everything inside it (R10), so
+    // a match inside one is not a result, and its ancestors are not kept for it.
+    const filtering = Boolean(ownerFilter) && ownerFilter.all !== true;
+    const filterExceptionIds = filtering ? collectFilterExceptionIds(state.sessions) : null;
+    const terminatedShown = new Map();
+    const insideHiddenTerminated = (sessionId) => {
+        if (!filtering) return false;
+        for (let current = parentById.get(sessionId); current; current = parentById.get(current)) {
+            const virtual = entryById.get(current)?.virtual;
+            if (!virtual) continue;
+            if (!terminatedShown.has(current)) {
+                terminatedShown.set(current, terminatedMembersPassingOwnerFilter(
+                    virtual.memberIds, byId, ownerFilter, state.auth || {}, filterExceptionIds).count > 0);
+            }
+            if (!terminatedShown.get(current)) return true;
+        }
+        return false;
+    };
+
     const included = new Set();
     const subtreeScores = new Map();
     for (const [sessionId, score] of directScores) {
+        if (insideHiddenTerminated(sessionId)) continue;
         let current = sessionId;
         const seen = new Set();
         while (current && !seen.has(current)) {
@@ -1495,8 +1729,12 @@ function buildSearchedSessionFlat(state, query) {
         if (!children.has(parentId)) children.set(parentId, []);
         children.get(parentId).push(sessionId);
     }
+    // The bands hold (R9a): relevance (the best match in a row's subtree) orders rows only within their band, so a
+    // strong finished match never lifts the Terminated row above live children. Top-level rows and folder members are
+    // one band, so they keep plain relevance order.
     for (const siblings of children.values()) {
-        siblings.sort((a, b) => (subtreeScores.get(b) || 0) - (subtreeScores.get(a) || 0)
+        siblings.sort((a, b) => (bandById.get(a) || 0) - (bandById.get(b) || 0)
+            || (subtreeScores.get(b) || 0) - (subtreeScores.get(a) || 0)
             || (baseIndex.get(a) || 0) - (baseIndex.get(b) || 0));
     }
 
@@ -1524,13 +1762,24 @@ function buildSearchedSessionFlat(state, query) {
     return result;
 }
 
+/**
+ * The deep-link / just-created exception (`filterExceptionId`) when it names a real session in the catalog, else null
+ * (R9b). A virtual row (a folder or a Terminated row) is never the exception, even when the catalog holds its row: it
+ * admits, creates and ranks nothing, and no notice speaks of it.
+ */
+function realFilterExceptionId(sessions) {
+    const exceptionId = sessions?.filterExceptionId || null;
+    if (!exceptionId || isVirtualSessionRowId(exceptionId) || !sessions?.byId?.[exceptionId]) return null;
+    return exceptionId;
+}
+
 // The transient deep-link filter exception covers the linked session AND its
 // ancestor chain (real parents plus the synthetic group:<id> row) so the
 // linked row renders with its tree context instead of as an orphan.
 function collectFilterExceptionIds(sessions) {
-    const exceptionId = sessions?.filterExceptionId || null;
-    const byId = sessions?.byId || {};
-    if (!exceptionId || !byId[exceptionId]) return null;
+    const exceptionId = realFilterExceptionId(sessions);
+    if (!exceptionId) return null;
+    const byId = sessions.byId;
     const ids = new Set([exceptionId]);
     let current = byId[exceptionId];
     let hops = 0;
@@ -1547,6 +1796,16 @@ function collectFilterExceptionIds(sessions) {
         hops += 1;
     }
     return ids;
+}
+
+/**
+ * The row the list highlights: the Terminated row the keyboard selection is on (Plan 3, R11) while it is among `rows`,
+ * else the selected Workflow row or the active session (S4). `rows` are the list's rows or flat entries, in any order.
+ */
+export function sessionListHighlightedId(sessions, rows) {
+    const terminatedId = sessions?.selectedTerminatedRowId || null;
+    if (terminatedId && (rows || []).some((row) => row?.sessionId === terminatedId)) return terminatedId;
+    return workflowHighlightedSessionId(sessions);
 }
 
 // Per-row memo, keyed by the `flat` list so it survives selection changes but
@@ -1566,19 +1825,42 @@ function sameRowDeps(a, b) {
     return true;
 }
 
+/** Whether the list shows this entry of its (searched) tree. The one rule selectSessionRows and isSessionListed apply. */
+function isListedEntry(entry, byId, ownerView) {
+    // A row whose session is in neither place can render nothing but an
+    // owner chip and a dash - the "[?]" ghost. Drop it rather than show it.
+    return Boolean(byId[entry.sessionId] || entry.standIn)
+        // The owner filter, with the Terminated rows it hides and everything inside them (R10).
+        && !ownerView?.hiddenIds.has(entry.sessionId);
+}
+
+/**
+ * Whether this id is one of selectSessionRows(state), without building the rows (Plan 3, R7: the reducer asks it of a
+ * tree it builds only to answer this, so no row is built for a list nobody draws).
+ */
+export function isSessionListed(state, sessionId) {
+    const query = String(state.sessions?.filterQuery || "").trim();
+    const sessionFlat = buildSearchedSessionFlat(state, query);
+    const entry = sessionFlat.find((candidate) => candidate.sessionId === sessionId);
+    if (!entry) return false;
+    const ownerView = ownerFilterView(sessionFlat, state.sessions, state.sessions?.ownerFilter || { all: true }, state.auth || {},
+        collectFilterExceptionIds(state.sessions), Boolean(query));
+    return isListedEntry(entry, state.sessions.byId, ownerView);
+}
+
 export function selectSessionRows(state) {
     // Keep field punctuation and quotes for the parser (`author:"Ada Lovelace"`).
     // Individual values are normalized inside session-search.
     const query = String(state.sessions?.filterQuery || "").trim();
     const sessionFlat = buildSearchedSessionFlat(state, query);
-    const totalDescendantCounts = getTotalDescendantCounts(state.sessions.byId);
-    const visibleDescendantCounts = getVisibleDescendantCounts(sessionFlat, state.sessions.byId);
     const ownerFilter = state.sessions?.ownerFilter || { all: true };
     const auth = state.auth || {};
+    const filterExceptionIds = collectFilterExceptionIds(state.sessions);
+    const ownerView = ownerFilterView(sessionFlat, state.sessions, ownerFilter, auth, filterExceptionIds, Boolean(query));
+    const totalDescendantCounts = getTotalDescendantCounts(state.sessions.byId);
+    const visibleDescendantCounts = ownerView?.visibleDescendantCounts || getVisibleDescendantCounts(sessionFlat, state.sessions.byId);
     const pinnedSet = new Set(Array.isArray(state.sessions?.pinnedIds) ? state.sessions.pinnedIds : []);
     const selectedSet = new Set(Array.isArray(state.sessions?.selectedIds) ? state.sessions.selectedIds : []);
-    const filterExceptionIds = collectFilterExceptionIds(state.sessions);
-    const highlightedId = workflowHighlightedSessionId(state.sessions);
 
     let memo = sessionRowMemo.get(sessionFlat);
     if (!memo) {
@@ -1586,11 +1868,9 @@ export function selectSessionRows(state) {
         sessionRowMemo.set(sessionFlat, memo);
     }
 
-    return sessionFlat.filter((entry) => (
-        // A row whose session is in neither place can render nothing but an
-        // owner chip and a dash - the "[?]" ghost. Drop it rather than show it.
-        Boolean(state.sessions.byId[entry.sessionId] || entry.standIn)
-    )).map((entry) => {
+    const shown = sessionFlat.filter((entry) => isListedEntry(entry, state.sessions.byId, ownerView));
+    const highlightedId = sessionListHighlightedId(state.sessions, shown);
+    return shown.map((entry) => {
         const session = state.sessions.byId[entry.sessionId] || entry.standIn;
         // The LIST highlight can be cleared (click empty space) without
         // detaching the session — the chat and inspector panes keep it.
@@ -1598,6 +1878,46 @@ export function selectSessionRows(state) {
         // marked as the chat on screen (Workflow Simplified, S4).
         const active = entry.sessionId === highlightedId
             && !state.sessions.listDeselected;
+        if (entry.virtual) {
+            // Under an owner filter its counts are of the members that pass it (R10), taken once for the list.
+            const counts = ownerView?.terminatedCounts.get(entry.sessionId) || { count: entry.virtual.count, failed: entry.virtual.failed };
+            // Its [+N] is a parent's (R8): the same rule over the same per-list counts, which hold an entry for it.
+            const collapseBadge = getCollapseBadge(entry.sessionId, entry, totalDescendantCounts, visibleDescendantCounts);
+            // ...and it sits where its parent's does: the row keeps the place of its parent's context column.
+            const ctxSpace = flattenRunsText(sessionCtxRuns(state.sessions.byId[entry.virtual.parentSessionId]));
+            const deps = [entry, active, counts.count, counts.failed, state.sessions.selectMode, collapseBadge?.text, ctxSpace];
+            const cached = memo.get(entry.sessionId);
+            if (cached && sameRowDeps(cached.deps, deps)) return cached.row;
+            const rowView = buildTerminatedRowView(entry, counts, Boolean(state.sessions.selectMode), collapseBadge, ctxSpace);
+            const row = {
+                sessionId: entry.sessionId,
+                text: flattenRunsText(rowView.runs),
+                ...rowView,
+                depth: entry.depth,
+                status: null,
+                statusColor: "gray",
+                active,
+                chatOwner: false,
+                groupId: null,
+                isSystem: false,
+                isGroup: false,
+                hasChildren: entry.hasChildren,
+                collapsed: entry.collapsed,
+                pinned: false,
+                selected: false,
+                canPin: false,
+                ownerBadge: null,
+                orderable: false,
+                orderContainer: null,
+                canvasMark: null,
+                pause: null,
+                searchMatch: false,
+                searchScore: 0,
+                virtual: { kind: entry.virtual.kind, parentSessionId: entry.virtual.parentSessionId, count: counts.count, failed: counts.failed },
+            };
+            memo.set(entry.sessionId, { deps, row });
+            return row;
+        }
         const chatOwner = highlightedId !== state.sessions.activeSessionId && entry.sessionId === state.sessions.activeSessionId
             && !state.sessions.listDeselected;
         const pinned = pinnedSet.has(entry.sessionId);
@@ -1690,50 +2010,24 @@ export function selectSessionRows(state) {
         };
         memo.set(entry.sessionId, { deps, row });
         return row;
-    }).filter((row) => {
-        if (query) return true; // searchedSessionFlat already contains only matches and their ancestors.
-        if (filterExceptionIds?.has(row.sessionId)) return true;
-        const session = state.sessions.byId[row.sessionId];
-        if (!matchesOwnerFilter(session, ownerFilter, auth, state.sessions.byId)) return false;
-        const effectiveOwner = effectiveSessionOwner(session, state.sessions.byId);
-        const ownerSearchText = effectiveOwner
-            ? `${ownerDisplayName(effectiveOwner, "")} ${effectiveOwner.email || ""}`
-            : "";
-        return matchesSearchQuery(row.text, query)
-            || matchesSearchQuery(row.sessionId, query)
-            || matchesSearchQuery(ownerSearchText, query);
     });
 }
 
+/**
+ * The host's window on the session list: at most `maxRows` rows around the highlighted one. It is sized, placed and cut
+ * from the exact rows selectSessionRows returns, in their order (R9c): under search those are the searched rows,
+ * including matches inside Terminated rows opened for the search, which the stored (closed) `flat` does not hold.
+ */
 export function selectVisibleSessionRows(state, maxRows = 8) {
     const rows = selectSessionRows(state);
-    if (rows.length === 0) return [];
+    if (rows.length <= maxRows) return rows;
 
-    const filteredSessionIds = new Set(rows.map((row) => row.sessionId));
-    const flat = (Array.isArray(state.sessions?.flat) ? state.sessions.flat : [])
-        .filter((entry) => filteredSessionIds.has(entry.sessionId));
-
-    const highlightedId = workflowHighlightedSessionId(state.sessions);
-    const activeIndexRaw = flat.findIndex((entry) => entry.sessionId === highlightedId);
-    const activeIndex = Math.max(0, activeIndexRaw);
-    if (flat.length <= maxRows) {
-        return rows;
-    }
-
+    const highlightedId = sessionListHighlightedId(state.sessions, rows);
+    const activeIndex = Math.max(0, rows.findIndex((row) => row.sessionId === highlightedId));
     const half = Math.floor(maxRows / 2);
-    let start = Math.max(0, activeIndex - half);
-    let end = Math.min(flat.length, start + maxRows);
-
-    if (end > flat.length) {
-        end = flat.length;
-        start = Math.max(0, end - maxRows);
-    }
-
-    const visibleEntries = flat.slice(start, end);
-    const totalDescendantCounts = getTotalDescendantCounts(state.sessions.byId);
-    const visibleDescendantCounts = getVisibleDescendantCounts(flat, state.sessions.byId);
-
-    return rows.filter((row) => visibleEntries.some((entry) => entry.sessionId === row.sessionId));
+    const start = Math.max(0, activeIndex - half);
+    const end = Math.min(rows.length, start + maxRows);
+    return rows.slice(start, end);
 }
 
 export function selectActiveSession(state) {
@@ -1780,8 +2074,7 @@ export function selectSessionFilterExceptionNotice(state) {
         const owner = state.sessions.byId[admitted.sessionId]?.owner;
         return `Added ${ownerDisplayName(owner, "its owner")} to your session filters so the linked session is listed.`;
     }
-    const exceptionId = state.sessions?.filterExceptionId || null;
-    if (!exceptionId || !state.sessions?.byId?.[exceptionId]) return null;
+    if (!realFilterExceptionId(state.sessions)) return null;
     return "Showing linked session outside your current filters.";
 }
 
@@ -2297,7 +2590,7 @@ function describeChatMessageHeader(message, options = {}) {
     const mergedMessages = isUser && !sender && Number.isSafeInteger(message?.mergedMessages) && message.mergedMessages >= 2;
     const roleLabel = mergedMessages ? "Several messages arrived together" : isAgentKickoffMessage(message)
         // Belt and braces: the chat pane collapses a kickoff before it reaches
-        // here, but the TUI and any other renderer share this labeling, and
+        // here, but the host and any other renderer share this labeling, and
         // "You" is the one label this message must never carry.
         ? (sender?.display || "System")
         : isUser
@@ -2825,7 +3118,8 @@ function splashArtWidth(text) {
 const chatMessageLinesCache = new WeakMap();
 function buildChatMessageLines(message, maxWidth, options = {}) {
     if (!message || typeof message !== "object") return buildChatMessageLinesUncached(message, maxWidth, options);
-    const key = JSON.stringify([maxWidth, options]);
+    const cacheWidth = options?.tableMode === "sentinel" && !message?.splash ? 0 : maxWidth;
+    const key = JSON.stringify([cacheWidth, options]);
     let entries = chatMessageLinesCache.get(message);
     if (entries?.has(key)) return entries.get(key);
     const lines = buildChatMessageLinesUncached(message, maxWidth, options);
@@ -2870,7 +3164,7 @@ function buildChatMessageLinesUncached(message, maxWidth, options = {}) {
     // answer. Its identity is not evidence of streaming: durable history uses
     // this shell too, including turns created with PILOTSWARM_LIVE_TURN=0.
     // Only actual transient content may use preview labels/status. The native
-    // TUI keeps its line-oriented rendering of these same durable messages.
+    // host keeps its line-oriented rendering of these same durable messages.
     if ((message?.liveTurn || message?.streamSettling || message?.assistantPreview) && options.tableMode === "sentinel") {
         // streamSettling also preserves DOM through durable arrival; it does
         // not mean those saved bytes are still provisional.
@@ -2878,7 +3172,7 @@ function buildChatMessageLinesUncached(message, maxWidth, options = {}) {
         // Carry raw markdown: collapsed previews never parse their hidden body.
         return [{
             kind: "assistantPreview",
-            width: maxWidth,
+            width: 120,
             text: provisional ? "Message preview" : "Agent update",
             statusText: !provisional ? "" : message?.liveTurn
                 ? (message?.text ? "Responding" : "Thinking")
@@ -3097,7 +3391,7 @@ function appendStreamingCaret(lines) {
 
 // Image attachment chips under a message. In sentinel mode (browser portal)
 // a single structured line carries the refs so the web renderer can show
-// authenticated thumbnails; everywhere else (TUI) each file renders as a
+// authenticated thumbnails; everywhere else (host) each file renders as a
 // `[image: name · 312 KB]` text chip.
 function buildAttachmentChipLines(message, options = {}) {
     const attachments = Array.isArray(message?.attachments) ? message.attachments : [];
@@ -3232,7 +3526,7 @@ function liveActivityPhaseText(item) {
 // Single-line live activity status: while a turn is running, one dim line —
 // spinner + "Working" + elapsed + a high-level phase. Replaces the old
 // bordered multi-line card: hosts pin it OUTSIDE the scrolling transcript
-// (portal: bottom-sticky strip above the composer; TUI: appended below the
+// (portal: bottom-sticky strip above the composer; host: appended below the
 // transcript, which autoscroll keeps at the bottom). Assistant messages can
 // land before the turn is actually done (streamed/tool-interleaved replies),
 // so visibility is governed by session status rather than transcript role.
@@ -3324,7 +3618,7 @@ export function selectLiveActivityLines(state, options = {}) {
 //      comment claimed the poll rebuilds the session object every time. It does
 //      not, and that wrong assumption is what made the bug possible.)
 //   2. This memo is module-level and shared by callers that pass DIFFERENT
-//      state shapes: the TUI's ChatPane passes a synthetic single-session byId
+//      state shapes: the host's ChatPane passes a synthetic single-session byId
 //      while the controller's scroll math passes the real full state. Every
 //      other key field can match between them, so whichever missed first
 //      populated one entry for both, and the member list flipped depending on
@@ -3462,6 +3756,50 @@ export function selectChatLines(state, maxWidth = 80, options = {}) {
     return memoize(lines.length > 0 ? lines : [{ text: "No messages yet.", color: "gray" }]);
 }
 
+export function buildTranscriptMessageEntryLines(message, sessionId, maxWidth = 120, buildOptions = { tableMode: "sentinel" }) {
+    const lines = [];
+    if (message?.kind === "native-task-group") {
+        if (buildOptions.tableMode === "sentinel") {
+            lines.push({ kind: "nativeTasks", group: message });
+        } else {
+            const labels = { starting: "Starting", running: "Running", waiting: "Waiting", completed: "Done",
+                failed: "Failed", cancelled: "Cancelled", interrupted: "Interrupted" };
+            appendChatBlockLines(lines, buildChatMessageLines({ ...message, cardTitle: "Native tasks",
+                cardTitleColor: "cyan", cardBorderColor: "cyan",
+                text: message.tasks.map(task => `[${labels[task.status] || task.status}] ${task.title}`
+                    + (task.toolCalls ? ` · ${task.toolCalls} calls` : "")
+                    + (task.error || task.result || task.preview ? `\n  ${String(task.error || task.result || task.preview).replace(/\s+/g, " ").slice(0, 240)}` : "")).join("\n\n"),
+            }, maxWidth, buildOptions));
+        }
+    } else if (message?.kind === "epoch-divider") {
+        lines.push(buildEpochDividerLine(message, maxWidth));
+    } else if (message?.kind === "regen-refused") {
+        lines.push(buildRegenRefusedLine(message, maxWidth));
+    } else if (message?.kind === "regen-failed") {
+        lines.push(buildRegenFailedLine(message, maxWidth));
+    } else if (message?.kind === "canvas-update") {
+        lines.push(buildCanvasUpdateLine(message, message.sessionId || sessionId));
+    } else if (message?.kind === "canvas-action") {
+        lines.push(buildCanvasActionLine(message));
+    } else if (message?.kind === "turn-control" || message?.kind === "turn-stop-legacy") {
+        appendChatBlockLines(lines, buildTurnControlLines(message, maxWidth, buildOptions));
+    } else {
+        const messageLines = buildChatMessageLines(message, maxWidth, buildOptions);
+        appendChatBlockLines(lines, messageLines);
+        if (buildOptions.tableMode === "sentinel" && isTranscriptUserMessage(message) && messageLines.length > 0) {
+            lines.splice(lines.length - messageLines.length, 0, {
+                kind: "groupStart",
+                group: "transcript-user-message",
+                clientMessageIds: Array.isArray(message.clientMessageIds) ? message.clientMessageIds : [],
+            });
+            lines.push({ kind: "groupEnd", group: "transcript-user-message" });
+        }
+    }
+    return lines;
+}
+
+export { shouldInsertChatSpacer, createBlankLine, flattenLineText };
+
 // An agent's message renders as a call row inside an activity run, not as a
 // person's message: wrapping it would split that run.
 function isTranscriptUserMessage(message) {
@@ -3484,7 +3822,7 @@ const TURN_CONTROL_OUTCOME_COLORS = {
 };
 
 /**
- * A Stop or Steer transcript item. The TUI renders the runs; the portal
+ * A Stop or Steer transcript item. the host renders the runs; the portal
  * renders the `turnControl` sentinel line as its own element (the
  * data-testid contract lives there). Both read the same resolved outcome.
  */
@@ -3556,7 +3894,7 @@ export function selectTurnStateLabel({ status, acceptsControls = false, stopping
         : TURN_STATE_LABELS[key] || words.charAt(0).toUpperCase() + words.slice(1);
 }
 
-/** Stop and Steer state of one session, for the composer and the TUI status line. */
+/** Stop and Steer state of one session, for the composer and the host status line. */
 export function selectTurnControlView(state, sessionId = state?.sessions?.activeSessionId) {
     const session = sessionId ? state?.sessions?.byId?.[sessionId] || null : null;
     const entry = sessionId ? state?.turnControl?.bySessionId?.[sessionId] || null : null;
@@ -3602,6 +3940,13 @@ export function selectSteerAction(state, sessionId = state?.sessions?.activeSess
         sending: view.steer?.phase === "sending" || view.steeringQueue
             || outbox.some((item) => item?.phase === "steering" && item.convert && item.convert.steerSeq == null) };
     const promptEdit = sessionId && state?.ui?.promptEdit?.sessionId === sessionId ? state.ui.promptEdit : null;
+    if (selectPromptUploadInFlight(state, sessionId)) {
+        return {
+            ...action,
+            target: promptEdit ? "selected" : String(state?.ui?.prompt || "").trim() ? "text" : "none",
+            blocked: "Wait for the attachment upload to finish before steering",
+        };
+    }
     if (promptEdit) {
         const item = outbox.find((candidate) => candidate.id === promptEdit.itemId);
         if (item?.phase !== "queued") return { ...action, target: "selected", blocked: "Only a queued message can be steered" };
@@ -3620,7 +3965,7 @@ export function selectSteerAction(state, sessionId = state?.sessions?.activeSess
  *
  * The line is flagged `canvasUpdate: true`; the portal's chat renderer skips
  * flagged lines outright (there, the canvas pane updating is the whole
- * signal), while the TUI renders it as an ordinary artifact link, press-a
+ * signal), while the host renders it as an ordinary artifact link, press-a
  * affordance and all — a host that cannot render the canvas needs the link.
  */
 /**
@@ -3645,7 +3990,7 @@ export function sessionCanvasMark(state, sessionId) {
     // Aggregate across the session's slots: ANY unseen slot lights the dot;
     // any drawn slot at all marks the row. Slot 1 is the bare id key.
     let mark = null;
-    for (let slot = 1; slot <= 5; slot += 1) {
+    for (let slot = 1; slot <= CANVAS_SLOT_MAX; slot += 1) {
         const key = canvasSlotKey(sessionId, slot);
         const entry = state?.canvas?.bySessionId?.[key];
         const prefs = state?.canvas?.prefs?.[key];
@@ -3701,13 +4046,14 @@ export function selectCanvasView(state) {
 function computeCanvasView(state) {
     const sessionId = state?.sessions?.activeSessionId || null;
     // The pane shows ONE slot at a time. An out-of-range or never-drawn slot
-    // falls back to 1 so a stale selection can never strand the pane.
+    // falls back to the first drawn slot, so a lone non-default canvas does
+    // not strand the pane on empty slot 1.
     const wantedSlot = Number(state?.ui?.canvasSlot) || 1;
     const bySessionId = state?.canvas?.bySessionId || {};
     // Every drawn slot of the active session, for the selector and arrows.
     const slots = [];
     if (sessionId) {
-        for (let slot = 1; slot <= 5; slot += 1) {
+        for (let slot = 1; slot <= CANVAS_SLOT_MAX; slot += 1) {
             const e = bySessionId[canvasSlotKey(sessionId, slot)];
             if (!e || (e.latestRev || 0) <= 0 || e.sizeBytes === 0) continue;
             const p = state?.canvas?.prefs?.[canvasSlotKey(sessionId, slot)];
@@ -3720,7 +4066,7 @@ function computeCanvasView(state) {
             });
         }
     }
-    const slot = slots.some((s2) => s2.slot === wantedSlot) ? wantedSlot : 1;
+    const slot = slots.some((s2) => s2.slot === wantedSlot) ? wantedSlot : (slots[0]?.slot ?? 1);
     const key = sessionId ? canvasSlotKey(sessionId, slot) : null;
     const entry = key ? bySessionId[key] : null;
     const prefs = key ? state?.canvas?.prefs?.[key] : null;
@@ -3763,7 +4109,7 @@ function computeCanvasView(state) {
 
 /**
  * A validated canvas response on its way to the agent. Flagged `canvasAction`
- * so each host renders it its own way: the TUI prints the compact dim line
+ * so each host renders it its own way: the host prints the compact dim line
  * below, while the portal collapses it to a single row that opens to show the
  * payload. Both need the same facts, so the action name and the full payload
  * ride on the line rather than only inside the truncated runs.
@@ -3917,7 +4263,7 @@ const OUTBOX_PHASE_LABELS = { steering: "steering", cancelling: "Cancelling…" 
 /**
  * The outbox strip of the active session: its header line and one block per
  * message (its transcript lines, its phase label and its notice). The portal
- * renders the blocks; the TUI renders the flattened lines. Steer and Cancel
+ * renders the blocks; the host renders the flattened lines. Steer and Cancel
  * act on the selected message or the queue from the composer.
  * `revision` changes with everything a block shows, so a view that keeps the
  * strip after its transcript follows any change of it.
@@ -3975,7 +4321,7 @@ export function selectOutboxOverlayBlocks(state, maxWidth = 80, options = {}) {
     return { header, blocks, revision };
 }
 
-/** The strip as lines (TUI): each block's lines, then its phase and notice. */
+/** The strip as lines (host): each block's lines, then its phase and notice. */
 export function selectOutboxOverlayLines(state, maxWidth = 80, options = {}) {
     const { header, blocks } = selectOutboxOverlayBlocks(state, maxWidth, options);
     if (!header) return [];
@@ -4035,19 +4381,30 @@ function shortBucketModelLabel(model) {
 
 /**
  * OF-S2-5: the mark beside the title of a session that has grown Workflows (sessionGrowsWorkflows): the Workflow glyph in
- * the portal (role "workflowOwner", with its tooltip), " ◇" in the TUI, gray and after the title, where a Workflow row's
+ * the portal (role "workflowOwner", with its tooltip), " ◇" in the host, gray and after the title, where a Workflow row's
  * own mark is magenta and before it.
  */
 function workflowOwnerMarkRun() {
     return { text: ` ${WORKFLOW_SESSION_GLYPH}`, color: "gray", role: "workflowOwner", title: WORKFLOW_OWNER_MARK_TITLE };
 }
 
-export function selectChatPaneChrome(state, options = {}) {
-    const session = selectActiveSession(state);
+export function selectSessionCollapseBadgeCount(state, sessionId) {
+    if (!sessionId) return 0;
     const sessionsById = state.sessions?.byId || {};
     const sessionsFlat = Array.isArray(state.sessions?.flat) ? state.sessions.flat : [];
     const totalDescendantCounts = getTotalDescendantCounts(sessionsById);
     const visibleDescendantCounts = getVisibleDescendantCounts(sessionsFlat, sessionsById);
+    const entry = sessionsFlat.find((item) => item.sessionId === sessionId);
+    const totalDescendants = totalDescendantCounts.get(sessionId) || 0;
+    const visibleDescendants = visibleDescendantCounts.get(sessionId) || 0;
+    const hiddenDescendants = Math.max(0, totalDescendants - visibleDescendants);
+    return entry?.collapsed ? totalDescendants : hiddenDescendants;
+}
+
+export function selectChatPaneChrome(state, options = {}) {
+    const session = selectActiveSession(state);
+    const sessionsById = state.sessions?.byId || {};
+    const sessionsFlat = Array.isArray(state.sessions?.flat) ? state.sessions.flat : [];
     const compactSecondaryMeta = shouldCompactPaneTitleMetadata(options?.width);
 
     if (!session) {
@@ -4069,10 +4426,19 @@ export function selectChatPaneChrome(state, options = {}) {
     );
 
     // OF-S2-5: the session's title says it has grown Workflows, as its list row does.
-    if (!session.isSystem && sessionGrowsWorkflows(state, session.sessionId)) title.push(workflowOwnerMarkRun());
+    const growsWorkflows = typeof options?.growsWorkflows === "boolean"
+        ? options.growsWorkflows
+        : sessionGrowsWorkflows(state, session.sessionId);
+    if (!session.isSystem && growsWorkflows) title.push(workflowOwnerMarkRun());
 
-    const activeEntry = sessionsFlat.find((entry) => entry.sessionId === session.sessionId);
-    const collapseBadge = getCollapseBadge(session.sessionId, activeEntry, totalDescendantCounts, visibleDescendantCounts);
+    const collapseBadge = Number.isFinite(options?.collapseBadgeCount)
+        ? (options.collapseBadgeCount > 0 ? { text: `[+${options.collapseBadgeCount}]`, color: "cyan" } : null)
+        : (() => {
+            const totalDescendantCounts = getTotalDescendantCounts(sessionsById);
+            const visibleDescendantCounts = getVisibleDescendantCounts(sessionsFlat, sessionsById);
+            const activeEntry = sessionsFlat.find((entry) => entry.sessionId === session.sessionId);
+            return getCollapseBadge(session.sessionId, activeEntry, totalDescendantCounts, visibleDescendantCounts);
+        })();
     if (collapseBadge) {
         title.push({ text: ` ${collapseBadge.text}`, color: collapseBadge.color });
     }
@@ -4398,10 +4764,11 @@ export function selectFileSessionIdsForScope(state, scope = selectFilesScope(sta
     const fileSessionIds = Object.keys(state.files?.bySessionId || {}).filter(Boolean);
 
     if (scope === "allSessions") {
+        // Folder and Terminated rows are list rows, not sessions: they have no files (R4).
         return [...new Set([
             ...flatSessionIds,
             ...fileSessionIds,
-        ])];
+        ])].filter((sessionId) => !isVirtualSessionRowId(sessionId));
     }
 
     const scopedSessionIds = buildDescendantSessionIdSet(activeSessionId, state.sessions?.byId || {});
@@ -4439,14 +4806,11 @@ export function selectChatOrderedArtifactIds(state) {
     const events = history?.events || [];
     const seen = new Set();
     const ordered = [];
-    const re = /artifact:\/\/([a-f0-9-]+)\/([^\s"'{})\]]+)/g;
     for (const event of events) {
         const text = typeof event?.data?.content === "string" ? event.data.content : "";
         if (!text) continue;
-        re.lastIndex = 0;
-        let m;
-        while ((m = re.exec(text)) !== null) {
-            const id = `${m[1]}/${m[2]}`;
+        for (const link of extractArtifactLinks(text)) {
+            const id = `${link.sessionId}/${link.filename}`;
             if (seen.has(id)) continue;
             seen.add(id);
             ordered.push(id);
@@ -4553,7 +4917,7 @@ export function selectFilesView(state, options = {}) {
     const allSessionIds = [...new Set([
         ...(Array.isArray(state.sessions?.flat) ? state.sessions.flat.map((entry) => entry?.sessionId || entry) : []),
         ...Object.keys(state.files?.bySessionId || {}),
-    ])].filter(Boolean);
+    ])].filter((id) => id && !isVirtualSessionRowId(id));
     const allSessionsLoading = scope === "allSessions" && allSessionIds.some((id) => !state.files?.bySessionId?.[id]?.loaded || state.files?.bySessionId?.[id]?.loading);
     const allSessionsError = scope === "allSessions"
         ? allSessionIds.map((id) => state.files?.bySessionId?.[id]?.error).find(Boolean) || null
@@ -4731,7 +5095,7 @@ export function selectFilesView(state, options = {}) {
 
 /**
  * Project the Admin Console view-model. Returns the props needed to
- * render the admin pane in either the native TUI or the portal: the
+ * render the admin pane in the portal: the
  * current principal label, the GitHub Copilot key state (configured /
  * editing / saving / error), and a small set of "actions" describing
  * what keybindings or buttons are currently meaningful.
@@ -4826,6 +5190,7 @@ export function selectAdminConsole(state) {
     const modelProviderState = admin.modelProviders || {};
     const providerRows = Array.isArray(modelProviderState.providers) ? modelProviderState.providers : [];
     const modelRows = Array.isArray(modelProviderState.models) ? modelProviderState.models : [];
+    const decisionModelRows = Array.isArray(modelProviderState.decisionModels) ? modelProviderState.decisionModels : [];
     const ownProviderRows = providerRows.filter((provider) => provider?.class !== "shared"
         && (provider?.mine === true || provider?.usableByMe === true));
     const sharedProviderRows = providerRows.filter((provider) => provider?.class === "shared");
@@ -4847,6 +5212,17 @@ export function selectAdminConsole(state) {
                 defaultContextTier: model?.defaultContextTier || null,
             };
         }));
+    const sharedProviderNames = new Set(sharedProviderRows.map(provider => provider.name));
+    const decisionChoices = isAdmin ? decisionModelRows.flatMap((model) => {
+        const provider = String(model?.providerId ?? "").trim();
+        const qualifiedName = String(model?.qualifiedName ?? "").trim();
+        const modelName = String(model?.modelName ?? model?.name ?? qualifiedName.split(":").pop() ?? "").trim();
+        if (!sharedProviderNames.has(provider) || !qualifiedName || !modelName) return [];
+        return [{
+            provider, providerClass: "shared", model: modelName, qualifiedName,
+            description: typeof model?.description === "string" ? model.description : null,
+        }];
+    }).sort((left, right) => left.qualifiedName.localeCompare(right.qualifiedName)) : [];
     const defaults = modelProviderState.defaults || {};
     const providerTypeMap = new Map();
     for (const model of modelRows) {
@@ -4860,13 +5236,19 @@ export function selectAdminConsole(state) {
             usesWorkloadIdentity: providerTypeUsesWorkloadIdentity(model.providerType),
         });
     }
+    const decisionProviderTypes = new Map(decisionModelRows.flatMap(model => {
+        const provider = String(model?.providerId ?? "").trim();
+        const type = String(model?.providerType ?? "").trim();
+        return provider && type ? [[provider, type]] : [];
+    }));
     const providerSummary = (provider) => ({
         name: provider.name,
         typeId: provider.typeId || provider.type || null,
         // There is no key on this one to rotate, so the screens that offer
         // "Update key" leave it off rather than offering an action the server
         // refuses.
-        usesWorkloadIdentity: providerTypeMap.get(provider.typeId || provider.type)?.usesWorkloadIdentity === true,
+        usesWorkloadIdentity: providerTypeMap.get(provider.typeId || provider.type)?.usesWorkloadIdentity === true
+            || providerTypeUsesWorkloadIdentity(decisionProviderTypes.get(provider.name)),
         class: provider.class === "shared" ? "shared" : "personal",
         hasCredential: Boolean(provider.hasCredential),
         usableByMe: provider.usableByMe !== false,
@@ -4926,12 +5308,14 @@ export function selectAdminConsole(state) {
             ...ownProviderRows.filter((provider) => provider.usableByMe !== false),
         ]),
         clusterChoices: isAdmin ? choiceRows(sharedProviderRows) : [],
+        decisionChoices,
         systemChoices: isAdmin ? choiceRows([
             ...sharedProviderRows,
             ...ownProviderRows.filter((provider) => provider.systemUseEnabled === true),
         ]) : [],
         mySessionDefault: defaults.userSession || { configured: null, effective: null },
         clusterSessionDefault: isAdmin ? (defaults.clusterSession || { configured: null, effective: null }) : null,
+        clusterDecisionDefault: isAdmin ? (defaults.clusterDecision || { configured: null, effective: null, error: null }) : null,
         systemSessionDefault: isAdmin ? (defaults.system || { configured: null, effective: null }) : null,
         systemAgentOverrides: overrides,
         systemAgentRoutes: isAdmin ? systemAgentRoutes.map((route) => ({
@@ -5476,6 +5860,8 @@ export function selectAdminConsole(state) {
         actions.push({ id: "cycleUserDefault", label: "Cycle my default", key: "u" });
         if (isAdmin) {
             actions.push({ id: "cycleClusterDefault", label: "Cycle cluster default", key: "l" });
+            if (decisionChoices.length || modelProviders.clusterDecisionDefault?.configured?.model)
+                actions.push({ id: "cycleDecisionDefault", label: "Cycle Cluster Decision Default", key: "D" });
             actions.push({ id: "cycleSystemDefault", label: "Cycle system default", key: "s" });
             actions.push({ id: "toggleSystemUse", label: "Toggle system use", key: "t" });
             actions.push({ id: "cycleSystemOverride", label: "Cycle system-agent override", key: "o" });
@@ -5570,8 +5956,8 @@ export function selectAdminConsole(state) {
 }
 
 /**
- * Native-TUI view-model for the GitHub Copilot key editor overlay.
- * Returns `null` when the user is not currently editing — the TUI
+ * shared UI view-model for the GitHub Copilot key editor overlay.
+ * Returns `null` when the user is not currently editing — the host
  * mounts the overlay only when this returns a value, mirroring the
  * `selectRenameSessionModal` pattern.
  *
@@ -5999,17 +6385,25 @@ export function selectUsageAgents(state) {
     const agents = (Array.isArray(data?.agents) ? data.agents : []).map((a) => {
         const turns = Number(a.turns) || 0;
         const total = Number(a.total) || 0;
+        const operations = Number(a.operations) || 0;
+        const unknownUsageOperations = Number(a.unknownUsageOperations) || 0;
+        const turnTokens = a?.turnTokens !== undefined && a?.turnTokens !== null
+            ? Number(a.turnTokens) || 0
+            : operations === 0 ? total : 0;
         return {
             agent: String(a.agent || "(none)"),
             models: Array.isArray(a.models) ? a.models.map(String) : [],
             turns,
+            turnTokens,
+            operations,
+            unknownUsageOperations,
             sessions: Number(a.sessions) || 0,
             input: Number(a.input) || 0,
             output: Number(a.output) || 0,
             cacheRead: Number(a.cacheRead) || 0,
             cacheWrite: Number(a.cacheWrite) || 0,
             total,
-            perTurn: turns > 0 ? total / turns : 0,
+            perTurn: turns > 0 ? turnTokens / turns : 0,
             daily: Array.isArray(a.daily) ? a.daily : [],
         };
     });
@@ -6080,7 +6474,10 @@ export function selectUsageSummary(state) {
             cacheRead: Number(d.cacheRead) || 0,
             cacheWrite: Number(d.cacheWrite) || 0,
             total: Number(d.total) || 0,
+            turnTokens: Number(d.turnTokens) || 0,
             turns: Number(d.turns) || 0,
+            operations: Number(d.operations) || 0,
+            unknownUsageOperations: Number(d.unknownUsageOperations) || 0,
         };
     });
     const windowTotal = series.reduce((sum, d) => sum + d.total, 0);
@@ -6091,6 +6488,9 @@ export function selectUsageSummary(state) {
             model: String(m.model || "?"),
             providers: Number(m.providers) || 0,
             turns: Number(m.turns) || 0,
+            turnTokens: Number(m.turnTokens) || 0,
+            operations: Number(m.operations) || 0,
+            unknownUsageOperations: Number(m.unknownUsageOperations) || 0,
             input: Number(m.input) || 0,
             output: Number(m.output) || 0,
             cacheRead: Number(m.cacheRead) || 0,
@@ -6105,7 +6505,9 @@ export function selectUsageSummary(state) {
         return {
             input: Number(w.input) || 0, output: Number(w.output) || 0,
             cacheRead: Number(w.cacheRead) || 0, cacheWrite: Number(w.cacheWrite) || 0,
-            total: Number(w.total) || 0, turns: Number(w.turns) || 0, sessions: Number(w.sessions) || 0,
+            total: Number(w.total) || 0, turnTokens: Number(w.turnTokens) || 0,
+            turns: Number(w.turns) || 0, sessions: Number(w.sessions) || 0,
+            operations: Number(w.operations) || 0, unknownUsageOperations: Number(w.unknownUsageOperations) || 0,
         };
     };
     return {
@@ -6123,7 +6525,9 @@ export function selectUsageSummary(state) {
         windowTotal,
         models,
         classes: (Array.isArray(data?.classes) ? data.classes : []).map((c) => ({
-            chargeClass: String(c.chargeClass || "?"), total: Number(c.total) || 0, turns: Number(c.turns) || 0,
+            chargeClass: String(c.chargeClass || "?"), total: Number(c.total) || 0,
+            turnTokens: Number(c.turnTokens) || 0, turns: Number(c.turns) || 0,
+            operations: Number(c.operations) || 0, unknownUsageOperations: Number(c.unknownUsageOperations) || 0,
         })),
     };
 }
@@ -6254,7 +6658,10 @@ export function selectProviderTable(state) {
             dayUtc,
             label: dayUtc.slice(5),
             tokens: Number(row?.tokensTotal) || 0,
+            turnTokens: Number(row?.turnTokens) || 0,
             turns: Number(row?.turns) || 0,
+            operations: Number(row?.operations) || 0,
+            unknownUsageOperations: Number(row?.unknownUsageOperations) || 0,
         });
     }
     const peak = chartDays.reduce((max, day) => Math.max(max, day.tokens), 0);
@@ -6293,7 +6700,8 @@ export function selectProviderTable(state) {
         failed: Boolean(seriesError) && !seriesLoaded,
         stale: Boolean(seriesError) && seriesLoaded,
         // Nothing to draw. The view says so instead of drawing an empty axis.
-        empty: seriesLoaded && !seriesError && peak === 0,
+        empty: seriesLoaded && !seriesError && peak === 0
+            && chartDays.every((day) => day.operations === 0),
         // The bars and the dashed line are now the SAME scope in both
         // states — the request carries `mine` when the tick is off — so there
         // is nothing left to warn about. Kept as a field because the view
@@ -6306,6 +6714,11 @@ export function selectProviderTable(state) {
         && systemState.provider === selectedProvider
         && (systemState.scope || "*") === selectedScope
         && (systemState.rangeDays || BUDGET_SERIES_DAYS) === rangeDays;
+    const systemTotal = Number(systemMatches ? systemState.totals?.tokensTotal : 0) || 0;
+    const systemOperations = Number(systemMatches ? systemState.totals?.operations : 0) || 0;
+    const rawSystemTurnTokens = systemMatches ? systemState.totals?.turnTokens : null;
+    const systemTurnTokens = rawSystemTurnTokens !== undefined && rawSystemTurnTokens !== null
+        ? Number(rawSystemTurnTokens) || 0 : systemOperations === 0 ? systemTotal : 0;
     const systemSpend = !isAdmin || !selected ? null : {
         loading: systemMatches && systemState.loading === true,
         loaded: systemMatches && systemState.loaded === true,
@@ -6313,16 +6726,22 @@ export function selectProviderTable(state) {
         stale: systemMatches && Boolean(systemState.error) && systemState.loaded === true,
         rangeDays,
         rangeLabel: `Last ${rangeDays} days`,
-        tokens: Number(systemMatches ? systemState.totals?.tokensTotal : 0) || 0,
-        tokensLabel: formatCompactNumber(Number(systemMatches ? systemState.totals?.tokensTotal : 0) || 0),
+        tokens: systemTotal,
+        tokensLabel: formatCompactNumber(systemTotal),
+        turnTokens: systemTurnTokens,
         turns: Number(systemMatches ? systemState.totals?.turns : 0) || 0,
+        operations: systemOperations,
+        unknownUsageOperations: Number(systemMatches ? systemState.totals?.unknownUsageOperations : 0) || 0,
         models: (systemMatches && Array.isArray(systemState.breakdown) ? systemState.breakdown : [])
             .map((row) => ({
                 key: String(row?.key || row?.label || "unknown"),
                 label: String(row?.label || row?.key || "Unknown model"),
                 tokens: Number(row?.tokensTotal) || 0,
                 tokensLabel: formatCompactNumber(Number(row?.tokensTotal) || 0),
+                turnTokens: Number(row?.turnTokens) || 0,
                 turns: Number(row?.turns) || 0,
+                operations: Number(row?.operations) || 0,
+                unknownUsageOperations: Number(row?.unknownUsageOperations) || 0,
             }))
             .sort((left, right) => right.tokens - left.tokens || left.label.localeCompare(right.label)),
     };
@@ -7189,7 +7608,7 @@ function formatSeqCount(value) {
 }
 
 // Turn index -> turn_completed event data, mirroring the portal's per-turn
-// completion model so the TUI sequence tab can show the same detail.
+// completion model so the host sequence tab can show the same detail.
 export function buildSequenceCompletionByTurn(events) {
     const map = new Map();
     for (const event of events || []) {
@@ -7202,7 +7621,7 @@ export function buildSequenceCompletionByTurn(events) {
 }
 
 // The magenta "Mod: ..." divider (+ optional detail lines) inserted under a
-// completed-turn row when the TUI sequence tab is showing turn expansion.
+// completed-turn row when the host sequence tab is showing turn expansion.
 function buildSequenceTurnLines(data, { expanded, selected, maxWidth }) {
     const caret = expanded ? "v" : ">";
     const model = shortModelForSequence(data?.model);
@@ -8181,20 +8600,23 @@ export function selectShareSessionModal(state, maxWidth = 76) {
     const shares = Array.isArray(modal.shares) ? modal.shares : [];
     const detailsLines = [
         [{
-            text: "General: ",
+            text: modal.isSystem
+                ? `General: deployment policy (${modal.systemVisibility === "admin"
+                    ? "admins only" : modal.systemVisibility === "read" ? "readable" : "mode not reported"})`
+                : "General: ",
             color: "gray",
-        }, {
+        }, ...(modal.isSystem ? [] : [{
             text: String(modal.visibility || "private"),
             color: "white",
             bold: true,
-        }],
+        }])],
         ...(shares.length === 0
             ? [[{ text: "No individual grants.", color: "gray" }]]
             : shares.map((row) => [{
                 text: `${row.displayName || row.subject}  `,
                 color: "white",
             }, {
-                text: `can ${row.access}`,
+                text: modal.isSystem ? `inactive (${row.access})` : `can ${row.access}`,
                 color: "gray",
             }])),
     ];
@@ -8203,15 +8625,19 @@ export function selectShareSessionModal(state, maxWidth = 76) {
         title: modal.title || "Share Session",
         value,
         cursorIndex: Math.max(0, Math.min(Number(modal.cursorIndex) || 0, value.length)),
-        placeholder: "Name, email, or id",
+        placeholder: modal.isSystem ? "Existing grant name to revoke (-name)" : "Name, email, or id",
         helpTitle: "Share Rules",
         helpLines: [
             [{
-                text: "name-or-email [r|w] grants · -name revokes · Enter apply · Esc close",
+                text: modal.isSystem
+                    ? "-name revokes · Enter apply · Esc close"
+                    : "name-or-email [r|w] grants · -name revokes · Enter apply · Esc close",
                 color: "gray",
             }],
             [{
-                text: "Grantee needn't have signed in — an email grant binds at their first sign-in.",
+                text: modal.isSystem
+                    ? "System-session grants are inactive; removal cannot be undone after Apply."
+                    : "Grantee needn't have signed in — an email grant binds at their first sign-in.",
                 color: "gray",
             }],
         ],
@@ -10061,7 +10487,7 @@ export function buildHelpModalRows() {
     return rows;
 }
 
-// TUI-only help overlay (the portal relies on tooltips). Reuses the single
+// terminal-only help overlay (the portal relies on tooltips). Reuses the single
 // modal slot; opened with `?` and dismissed with `?`/Esc.
 export function selectHelpModal(state, maxWidth = 88) {
     const modal = state.ui?.modal;
@@ -10102,8 +10528,8 @@ export function selectThemePickerModal(state, maxWidth = 80) {
 
     const detailsLines = selectedItem
         ? [
-            [{ text: `theme: ${selectedItem.description || "Shared theme for the portal and native TUI."}`, color: "white" }],
-            // The portal draws group headings between rows; the TUI list is a
+            [{ text: `theme: ${selectedItem.description || "Shared theme for the PilotSwarm portal."}`, color: "white" }],
+            // The portal draws group headings between rows; the host list is a
             // flat scroller with no room for them, so the group is surfaced
             // here instead. The ORDER still clusters by group in both.
             ...(selectedItem.group ? [[{ text: `group: ${selectedItem.group}`, color: "gray" }]] : []),
@@ -10115,15 +10541,15 @@ export function selectThemePickerModal(state, maxWidth = 80) {
                 color: previewingTheme ? "yellow" : "green",
             }],
             buildThemeSwatchRuns([
-                { label: "bg", color: selectedItem.tui?.background || selectedItem.terminal?.background || "#000000" },
-                { label: "surface", color: selectedItem.tui?.surface || selectedItem.terminal?.background || "#000000" },
-                { label: "fg", color: selectedItem.tui?.white || selectedItem.terminal?.foreground || "#ffffff" },
+                { label: "bg", color: selectedItem.palette?.background || selectedItem.terminal?.background || "#000000" },
+                { label: "surface", color: selectedItem.palette?.surface || selectedItem.terminal?.background || "#000000" },
+                { label: "fg", color: selectedItem.palette?.white || selectedItem.terminal?.foreground || "#ffffff" },
             ]),
             buildThemeSwatchRuns([
-                { label: "blue", color: selectedItem.tui?.blue || selectedItem.terminal?.blue || "#5555ff" },
-                { label: "green", color: selectedItem.tui?.green || selectedItem.terminal?.green || "#55ff55" },
-                { label: "magenta", color: selectedItem.tui?.magenta || selectedItem.terminal?.magenta || "#ff55ff" },
-                { label: "yellow", color: selectedItem.tui?.yellow || selectedItem.terminal?.yellow || "#ffff55" },
+                { label: "blue", color: selectedItem.palette?.blue || selectedItem.terminal?.blue || "#5555ff" },
+                { label: "green", color: selectedItem.palette?.green || selectedItem.terminal?.green || "#55ff55" },
+                { label: "magenta", color: selectedItem.palette?.magenta || selectedItem.terminal?.magenta || "#ff55ff" },
+                { label: "yellow", color: selectedItem.palette?.yellow || selectedItem.terminal?.yellow || "#ffff55" },
             ]),
             { text: "", color: "gray" },
             [{ text: "Selecting previews immediately. Apply Theme keeps it; Cancel restores the previous theme.", color: "gray" }],
@@ -10148,4 +10574,13 @@ export function selectConfirmModal(state) {
         message: modal.message || "Are you sure?",
         confirmLabel: modal.confirmLabel || "Confirm",
     };
+}
+export const COMPOSER_UPLOAD_INTENT_SESSION_ID = "__composer_default_session__";
+
+export function selectPromptUploadInFlight(state, sessionId = state?.sessions?.activeSessionId || null) {
+    const uploads = state?.ui?.promptUploads || {};
+    return Boolean(
+        (sessionId && uploads[sessionId]?.count)
+        || (!sessionId && uploads[COMPOSER_UPLOAD_INTENT_SESSION_ID]?.count),
+    );
 }

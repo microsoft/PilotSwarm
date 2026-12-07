@@ -44,7 +44,8 @@ typed messages, requests for an answer, agent steps and fan-out.
 Models learn the details from the Workflow skills in
 `packages/sdk/plugins/workflow/skills/`: `workflow-authoring`,
 `workflow-reference` (every field, and what the engine guarantees on retries,
-restarts, timers, joins and stops), `workflow-tools` and `workflow-patterns`.
+restarts, timers, joins and stops), `workflow-tools`, `workflow-patterns` and
+`workflow-limits` (one table of the size limits a run meets).
 
 How Workflows compare with GitHub Actions, GitHub Agentic Workflows and
 Copilot dynamic workflows: [Workflows and GitHub Copilot](./workflows-and-github-copilot.md).
@@ -151,13 +152,39 @@ A stop that lets started nodes finish reads **Stopped**; **Cancel now** reads
   has no tabs of its own; the Log has the runs. The read model gives each graph
   state its `about` (description, inline prompt) and each visit its
   `enteredAt` and `endedAt` for this.
-- **Agent sessions: `session: continue | new`** (owner 2026-11-09). `continue`
-  (the default) keeps one agent session per run and state (its id derived
-  from the run and the state): each later visit's prompt arrives in that
-  session as cycle N, with the input, the variables now, which changed and the
-  previous result. `new` gives each visit of an agent node a new agent
-  session; inside a For each or a parallel branch it is the default and the
-  only choice (`session: continue` is refused there). The compiler writes the
+- **The visit in the Node panel** (owner 2026-11-20). Under its facts the Node
+  panel shows one visit: `Visit 2 of 3 · entered 17:42:01 · ended 17:42:05`
+  (`· running` while it runs), then its **Input** and its **Output** (or its
+  error) as formatted JSON. A Decision visit's Output is its semantic result
+  in words (`Uncertain · selected engineering · 75% confidence · threshold
+  80% · …`), never its raw output. Live it is the node's current visit (a
+  chosen branch's, or the visit chosen with the portal's `[` `]`); while that
+  visit runs, the latest earlier result is shown apart as `Result · visit 1`.
+  Each node execution row of a read has `inputPreview` (500 characters, as
+  `outputPreview`); a cut preview says "Start only." and **Show all** reads
+  the visit's whole input and output with one execution read
+  (`execution.input` beside `execution.result`). The portal's details show the
+  same visit's `Input:` line beside its `Output:` line, and `f` reads a cut
+  input whole.
+- **Agent sessions: `session: continue | new`** (owner 2026-11-09; I8). `continue`
+  (the default outside parallel states) keeps one agent session per run and
+  state (its id derived from the run and the state): each later visit's prompt
+  arrives in that session as cycle N, with the input, the variables now, which
+  changed and the previous result. `new` gives each visit of an agent node a
+  new agent session. Inside named parallel `branches:`, `new` remains the
+  default when `session` is omitted (so existing definitions re-compile with
+  identical hashes at Start), while explicit `session: continue` is allowed
+  (one continued session per run and state across both intra-branch loops and
+  outer-loop re-entries of the enclosing `parallel` state). Inside a `forEach`
+  body, `new` is still the only choice (`session: continue` is refused, and
+  `enter` rejects corrupt non-named branch scopes with `WORKFLOW_STORE_CORRUPT`).
+  Because per-scope `n.ordinal` resets to `1` on outer-loop `parallel`
+  re-entry, continued-session store queries and Portal views rank visits by
+  composite `(COALESCE(p.ordinal, 0), n.ordinal)` joining the enclosing
+  parallel execution parsed from `scope_id`. Upgrade and rollback: any revision
+  saved invalid before I8 must be saved again as a new revision to start;
+  worker rollouts remain stop-all because pre-I8 workers lack composite visit
+  ordering and refuse `session: continue` in `branches:`. The compiler writes the
   default into the IR (an agent state outside a parallel state's body that does
   not set `session` compiles to `session: "continue"`; absent is `new`). A Start, Run again or test compiles
   the revision's YAML again, so a revision saved without the key before the
@@ -165,24 +192,117 @@ A stop that lets started nodes finish reads **Stopped**; **Cancel now** reads
   compiled the same way, so its **Agent session** line says what a Start
   does. Session lifecycle: every completion of a continued agent
   session must name its visit (`node_execution_id`); a missing or foreign id
-  is refused. A decided visit stops the session's running turn, not the
-  session; the session ends when the run ends, and a graceful stop ends an
-  idle one at once. If the session ended on its own, the next open visit
+  is refused. A visit decided by its time limit, a cancel, or a run that is
+  stopping or ended stops the session's running turn, not the session. A
+  visit its agent completed (`complete_workflow_node`) while the run is active
+  sends no Stop (issue I1): the turn that reported goes on to write its reply,
+  ends by itself, and its snapshot is committed, so the next visit remembers
+  it ("what you did in earlier cycles is above" is true for a visit its agent
+  completed; see the known limits for the cases where it is not). A stopped turn
+  commits nothing, so a Stop there would lose the visit's work. Once the
+  visit is decided, the turn's later model messages cannot start a tool: the
+  Workflow tools and wrapped user tools refuse as before, and the CLI's own
+  tools (shell, file edits, sub-agents) are refused by a pre-tool hook
+  (`withWorkflowVisitDeny`); the model can only finish its reply. A call
+  already admitted in the same model message as the report may still
+  run. The background tasks the turn started (a shell or a sub-agent still
+  running, which keep the turn open) are cancelled when the visit is
+  decided, as a Stop cancels them, and again 2 seconds later for work a
+  call in the report's own message started, each pass bounded at 1.5
+  seconds and only while the same turn runs; so the reply can finish and
+  its snapshot be committed. Tasks of earlier turns are kept. All of this
+  applies to every agent step, `session: new` included, as does the reply
+  limit below. A completion whose write
+  failed with anything but a store refusal may have committed: the worker
+  reads the turn's visit under a row lock that waits for a decision still in
+  flight (its COMMIT, up to 10 seconds), and a visit that reads decided, or
+  that cannot be read, closes the turn's tools and arms its reply limit as an
+  acknowledged result does; a visit that reads pending lets the agent complete
+  it again. The next visit's prompt waits behind that
+  turn (a session takes a Workflow prompt only between turns) and starts a
+  new turn bound to the new visit. The reply is bounded: 5 minutes after the
+  report (`WORKFLOW_AGENT_REPLY_SETTLE`, also when `turnTimeoutMs` is 0) a
+  reply still running is stopped as a Stop stops it. Each stage of that stop
+  is bounded on its own: the turn's task cancel (1.5 seconds) and grace (8
+  seconds) before the turn is settled by force, the wait for that settle (2
+  seconds), then, when the warm session
+  is dropped, its task cancel and disconnect (5 seconds together), so the
+  session lock is released even when the CLI no longer
+  answers. Dropping the handle does not repair a CLI runtime that stopped
+  answering. The abort acts only on that turn's own run, never on the next turn that may have
+  started on the same warm session. A reply lost with its Copilot session (a
+  lost live session, a corrupted transcript) is not run again: each recovery
+  reads the visit before it resets anything and again before its model run,
+  and a decided visit ends the turn. Neither is committed. A turn retried
+  after its visit was decided (a lost runtime, a worker restart, a failed
+  read) is not run either: the turn-start fence below, which for a
+  `session: new` step reads the step's own visit. When a continued visit's
+  conversation is lost after its report all the same (the reply limit, a
+  stop that had to settle the turn by force, a lost Copilot session or
+  worker, a snapshot not committed) while the run is active (a stopping run
+  included: a later visit it started still runs), the turn
+  records it before it ends: the event `workflow.agent_cycle_memory_lost` on
+  the Workflow session, with the visit, its cycle and a reason
+  (`reply_limit`, `forced_stop`, `session_lost`, `stopped`,
+  `not_committed`). `read_workflow` shows it as the visit's
+  `agent.memoryLost` (`cycle`, `reason`, `at`), and the next cycle's prompt
+  says that cycle's conversation is not available instead of "what you did
+  in earlier cycles is above". The worker rewrites that sentence when the
+  next cycle's turn starts, the first point where the loss is known (the
+  prompt is sent while the earlier reply may still run); the session's
+  stored prompt keeps the original words. The session ends when the run ends, and a
+  graceful stop ends an idle one at once; before it sends the session's end,
+  the run's end stops whichever turn still runs (request id
+  `workflow-session-stop:<session>`, which names no visit), except on the
+  later retry of an end that was owed because the session was not visible
+  yet at the run's end (that retry sends no Stop; the reply limit bounds the
+  wait). If the session ended on its own, the next open visit
   starts a new agent session and says so. `workflow_agent_invocations` has one
   row per visit (`child_session_id` is not unique).
   Each turn of a continued agent session works for one visit, its turn visit:
   the open visit its prompt names, or, for a turn a timer or a sub-agent's
   update starts, the visit of the session's newest visit prompt. A turn whose
-  visit is already decided does not run (no model call). A decided visit's
+  visit is already decided does not run (no model call), and neither does a
+  turn of a `session: new` step whose own visit is decided (issue I1). The
+  turn's visit is read again at admission under a row lock that waits for a
+  decision still committing (up to 10 seconds; past it the turn fails and is
+  retried), so a retry on another worker does not run a visit whose result
+  was being written when the first worker was lost. A decided visit's
   Stop (request id `workflow-cycle-stop:<visit>`) is applied only to a turn of
   that visit; a person's Stop applies as always. The step reminder and the
   completion name only the turn's own visit. When the run ends before the
   agent session exists, but a spawn attempt began, the session's end stays
   owed; the next check that finds the session (the spawn's own, the run's
   cleanup, recovery) ends it.
-  **Known limits:** after a visit times out, the next visit's prompt can wait
-  behind the old turn until its abort lands, and the next visit's time limit
-  runs during that wait. Results stay correct: each binds to its own visit.
+  **Known limits:** the next visit's prompt can wait behind the earlier
+  visit's turn: until the abort of a timed-out turn lands, or until a
+  completed visit's turn finishes its reply (usually seconds; past the
+  5-minute reply limit the stop starts, and its bounded stages above add to
+  the wait). The next visit's time limit runs during that wait;
+  that visit's Stop names the next visit and does not end the earlier turn.
+  Results stay correct: each binds to its own visit. A tool call made in the
+  same model message as the report is not refused (the CLI runs a message's
+  pre-tool hooks before any handler), so an agent should call
+  `complete_workflow_node` alone in its message; the tool's description
+  says so. The session remembers a
+  visit once that visit's turn has committed its snapshot: a reply that is
+  stopped (the run's end, the reply limit), lost with its Copilot session, or
+  cut by a worker crash before the commit is not remembered (while the run
+  is active the visit records it, above). A turn whose activity fails for
+  good after the report (its retries spent, for example a store that cannot
+  be reached) records nothing, and the next cycle's prompt then still says
+  the earlier cycles are above. Two older cases are not recorded either, and
+  the prompt says the same: a visit decided by its time limit or a cancel
+  while its turn runs (its cycle Stop ends that turn unsaved, as before I1),
+  and a recovery that starts a fresh conversation (a corrupted transcript's
+  reset, a missing snapshot), which drops every earlier cycle. Accepted by the owner (26 Nov): a visit its
+  agent completes before its spawn is recorded (a very fast finish) gets no
+  Stop from the spawn's re-check either, and its turn ends by itself as any
+  completed visit's does; the run's end stops whichever turn still runs, so
+  it can cut the last visit's reply (after the run ended no later cycle
+  needs it, so nothing is recorded; during a graceful stop it is recorded);
+  and the reply limit is a fixed 5 minutes
+  (`WORKFLOW_AGENT_REPLY_SETTLE`), not configurable.
   An update from a sub-agent or a timer that arrives between visits is
   recorded in the agent session but is not given to the model; the next
   visit's prompt carries the current state.
@@ -245,7 +365,7 @@ A stop that lets started nodes finish reads **Stopped**; **Cancel now** reads
   **Load older** (that session's older page); **Load older visits** reads the
   run's older history. A later visit of a continued agent session names the visit whose base
   instructions it carries instead of repeating them.
-- **Removed** from the Workflow tab, the session list and the terminal UI:
+- **Removed** from the Workflow tab and the session list:
   the Notices bell and the Publish review (and the draft and publish words of
   the YAML editors). Each notice moved to where it applies (the revision line,
   one line over the graph, the Workflow state, the Log) or went away. The
@@ -256,7 +376,7 @@ A stop that lets started nodes finish reads **Stopped**; **Cancel now** reads
   its time ("Running · 2:45"): the Workflow picker shortens first, and when
   the row still cannot hold them, the run's buttons move to a line of their
   own. Fitting the graph keeps it clear of its zoom controls at the bottom.
-- **Terminal UI:** the same model. `w` opens the Workflow pane for the session
+- **Shared controller:** the same projection model underpins the portal Workflow tab
   (its selected Workflow, an agent session's own Workflow at that node, else
   its newest Workflow); Esc goes back to the session. In the session list, `c`,
   `d` and `D` act on the highlighted Workflow row (`c` and `d` open its
@@ -281,8 +401,11 @@ A stop that lets started nodes finish reads **Stopped**; **Cancel now** reads
   the server cannot tell. A parent asked by its child to change a definition
   must decide on its own.
   Any other session may hand prescriptive work to a Workflow; the base
-  guidance says so. Sessions inside a Workflow stop at level 3 below the
-  top-level session, and each refusal says so in words.
+  guidance says so. Nothing goes past effective level 2: the first Workflow in
+  a delegation segment is free (`+0`), each later Workflow and each sub-agent
+  is `+1`, an agent step sits at its Workflow's level (`+0`), and top-level
+  platform system sessions and their system children reset their segment root
+  to `0`. Every refusal states this rule in plain words.
 - **Test mode is hidden** (see [Test mode (hidden)](#test-mode-hidden)).
 
 ## A definition belongs to the session (stage 2.1)
@@ -290,8 +413,12 @@ A stop that lets started nodes finish reads **Stopped**; **Cancel now** reads
 A session owns named **Workflow Definitions**; each save is a new, immutable
 **revision** (1, 2, 3) that records who saved it (`by the session`, `by <person>`)
 and the revision it was based on. A Workflow runs the revision it
-started with; a later save never changes it. The session changes and starts its
-definitions with its `workflow_definition` tool. `spawn_workflow` is no
+started with; a later save never changes it. The session changes, starts and deletes its own definitions with its
+`workflow_definition` tool (`delete` refuses package definitions with
+`DEFINITION_LOCKED` and active Workflows — or active Workflows of the session,
+including spawned child Workflows and parallel lanes, whose running revision
+has a `spawn` state naming the definition — with `DEFINITION_IN_USE`, naming
+the active Workflows and spawn states). `spawn_workflow` is no
 longer declared to a model; its handler stays one release for a stale call,
 mapped to save then start (a repeat with the same `key` and YAML is answered
 as before, and a corrected YAML under the same `key` saves the next revision
@@ -304,18 +431,25 @@ Workflow tab), then Start that revision. An exact repeat of `spawn_workflow`
 (the same key and YAML) is answered from its save's receipt; after a crash
 between its save and its start, the repeat starts the revision that save made.
 
-Start keeps `spawn_agent`'s limits (stage 2.4): a Workflow is one level deeper
-than its session, so a session at the deepest level (2) starts none
-(`WORKFLOW_NESTING_LIMIT`). The session's level is read from its stored lineage
-for every Start, a person's included. A session's sub-agents (pending or
-running) and its active Workflows (a live run admitted, running or paused, or
-a Start claimed and not admitted yet) share one budget of 50 (`CHILD_LIMIT`,
-429). `spawn_agent` and Start count it with the same rule, under an exclusive
-lock on the session, in the transaction that makes the child, so two at the same
-moment cannot both take the 50th place. Workflows are always on, so this
-budget always applies. System children are not counted, and a system child is
-created without the atomic budget; a calling system agent is not exempt: its
-`spawn_agent` is still refused once its counted children reach 50.
+Start keeps `spawn_agent`'s limits (stage 2.4, unified on `effectiveLevel`):
+nothing goes past level 2 (`WORKFLOW_NESTING_LIMIT`). Because the first
+Workflow in a chain is free (`+0`) while each later Workflow adds `+1`, a
+level-2 sub-agent with no prior Workflow can start one Workflow (at level 2,
+whose agent steps cannot delegate), and Workflows may nest up to three deep
+(`0 -> 1 -> 2`; a fourth is refused at level 3). The session's effective level
+and `hasWorkflow` flag are read from its stored lineage for every Start, a
+person's included (failing closed on missing or broken lineage); the fallback
+`spawn_agent` path enforces the same stored-chain rule inside the
+`captureSpawnToolsV1` activity with no orchestration version change. A
+session's sub-agents (pending or running) and its active Workflows (a live run
+admitted, running or paused, or a Start claimed and not admitted yet) share one
+budget of 50 (`CHILD_LIMIT`, 429). `spawn_agent` and Start count it with the
+same rule, under an exclusive lock on the session, in the transaction that
+makes the child, so two at the same moment cannot both take the 50th place.
+Workflows are always on, so this budget always applies.
+System children are not counted, and a system child is created without the
+atomic budget; a calling system agent is not exempt: its `spawn_agent` is still
+refused once its counted children reach 50.
 
 **Models of agent nodes (OF-S2-7).** A definition never names a model,
 reasoning effort or context tier (a `model` key stays `WORKFLOW_FIELD_UNKNOWN`),
@@ -349,11 +483,22 @@ from the session). The Node panel and the node's tooltip show it
 (`Model: … · chosen at start` or `· from the session`); before a visit has run,
 an inherited model reads `from the session · now …`, the session's current one.
 The agent's Log shows the model each visit's agent session used (`Model now: …` when
-only the session's current one is known), the TUI's node details have a
+only the session's current one is known), the portal's node details have a
 `Model:` line, the start receipt names the chosen models, and a person's
 Start dialog lists what each agent node will use (a person does not choose
 models there; Run again reuses its Workflow's). A session leaves the map out unless the person asks for a model or the
 package card's `modelHints` ask for a kind of model for that node.
+
+**Models of Decision nodes.** Decision nodes do not inherit the session model.
+The `decision_models` tool/command alias and HTTP/SDK `decisionModels` field map
+only Decision state ids to `{ model }`. The portal forwards that separate map;
+`agentModels` remains the chat-Agent compatibility map. Both maps must be
+disjoint and are merged into the same stored effective model map. The Cluster
+Decision Default is required even with an explicit override, and Start
+revalidates both the default and every pinned model against the current eligible
+`decisionModels` catalog. Unknown usage remains visible on each node and in
+provider usage reports as `operations`/`unknownUsageOperations`, not as a
+fabricated token count.
 
 A Start is receipt-first: the same operation again answers the Workflow it
 made, with the revision it pinned then, even after a later save; naming
@@ -411,7 +556,12 @@ lists them; a connection without them keeps the stage 1 grouping above):
 - **Compare** shows any two revisions side by side.
 - **Delete…** asks first. It is refused while one of the definition's
   Workflows runs, in the server's words. Its revisions stay, so a finished
-  Workflow keeps its copy.
+  Workflow keeps its copy. A Start at the same moment is either admitted
+  first, and the delete is then refused while that run is still active, or it
+  meets the committed delete and is refused `DEFINITION_DELETED` with no run.
+  A Start refused this way, or one
+  interrupted before its admission, no longer counts against the session's 50
+  running children once the definition is deleted.
 - The **Workflows** view lists each Workflow with the revision it runs. A
   Workflow's own view says its revision and offers **Run again…**: a new
   Workflow from the same revision, filled with that Workflow's inputs when
@@ -420,27 +570,73 @@ lists them; a connection without them keeps the stage 1 grouping above):
   YAML, and the input schema and errors without what their author wrote; Start,
   Delete and Run again are off and say why.
 - **Timeline** (the replay of stage 2.4, FU-26, as a viewing mode). Every
-  Workflow, running or ended, has a timeline under its graph: **Step back**,
-  **Play**/**Pause**, **Step on**, a slider over its visits (arrow keys, Page
-  Up and Page Down by ten, Home, End) and **Live**, which reads **Latest**
-  once the run has ended. With no visit yet its controls are off and it says
-  "No steps yet". The slider's scale is time: each visit sits at the moment
+  Workflow, running or ended, has a timeline under its graph: five icons
+  that never move (**Full rewind**, **Step back**, **Play**/**Pause**, **Step
+  forward**, **Full forward**), then a slider over its visits (arrow keys, Page
+  Up and Page Down by ten, Home, End). A control that cannot act is off, not
+  hidden. A status on the graph's top-left says **● Live**, **Latest** (an
+  ended run at its end) or **Replay · time · step visit n**. Its words are read
+  aloud from a separate status line that changes only when the mode changes
+  (Live, Latest, Replay) or after a step the person moved to, not on Play's
+  steps or new live visits. A fit keeps the graph clear of the status and of
+  the zoom controls in any graph height; to do so it may zoom out as far as
+  0.05. With no visit yet the controls are off and the slider's
+  value says "No steps yet". The slider's scale is time: each visit sits at the moment
   it began, between the run's start (its session's creation) and the newest
   visit (UXP-TL-04). A visit therefore keeps its place while older visits
   load and new ones arrive; only the scale's growth at the right end moves it
-  a little to the left. The words beside the slider have a width of their
-  own, so the slider's length does not change with them.
+  a little to the left. A click or tap on the track before the oldest visit
+  loaded loads the older visits and shows the one begun at that moment.
   - **Live** is the default. The slider's right end is the newest visit; the
     graph shows the Workflow as it is now and follows new visits. Live never
     changes the step a person selected.
   - **History.** **Step back** from Live shows the visit before the newest;
-    **Step back** and **Step on** move one visit, and the slider any. **Step
-    on** from the visit before the newest, the slider at its right end, End, or
-    **Live** returns to Live. At a visit the graph shows each step as it stood
+    **Step back** and **Step forward** move one visit, and the slider any.
+    **Step forward** from the visit before the newest, the slider at its right
+    end, End, or **Full forward** returns to Live. **Full rewind** shows the
+    first visit, loading older ones first (at most 25 pages per press). It
+    reaches the start only when the server says no older page is left and the
+    timeline still keeps the first visit (it keeps 20,000).
+  - **Seeking older visits.** A tap on the track before the oldest visit
+    loaded, **Full rewind** (the run's start) and **Step back** from the
+    oldest visit loaded (the visit sorted just before it, by its id: time,
+    then visit number, then id, so one begun in the same millisecond is not
+    skipped) are one kind of step: a seek (`workflow-timeline-seek.js`, one
+    pure reducer that also owns the loader: one read at a time, by
+    generation). While it loads, the view stays where it was (Live, Latest or
+    the visit shown), the thumb waits at the moment sought, and **Full
+    forward** is on (also from Live) to end it. Each read joins one already
+    under way (the controller answers a second caller with the read in
+    flight; there is no polling). A newer seek replaces the moment sought and
+    the read goes on; only the latest moves the view. Where a seek lands is
+    read from the visits the timeline KEEPS (at most 20,000), after each
+    render and each read answered: a moment is reached when a kept visit began
+    before it (every visit of a millisecond is then loaded) or none older is
+    left. A moment older than the oldest visit kept, once older ones were let
+    go, lands on the oldest kept at once, never reading on. If a page fails,
+    25 pages run out or the moment was let go, the seek ends and the status
+    adds "— the start could not be loaded", with the reason in its tooltip;
+    another press goes on. Full forward, Live, Play, a step or a node
+    chosen ends a seek; so does leaving the run (another Workflow, another
+    view). Pages that arrive afterwards only load. The guarantee: after that
+    cleanup the UI starts no new paging batch. A
+    controller request already in flight may still finish reading its
+    sections (executions, then any other section with an older cursor); its
+    answer is kept for that run and does not move the view. The status
+    line read aloud empties a few seconds after each announcement; the badge
+    is the current status while browsing. The timeline never
+    selects a node: the Node panel and **Step re-run** use the node the person
+    selected, and only without one the visit shown. At a visit the graph shows each step as it stood
     when that visit began (a visit that ended later is shown running, one that
     began later is not reached, and a send's delivery and the recipient's check
     show only from when they happened), and the Node panel follows that visit:
-    for a visit in a branch it shows that branch and its agent session. The run
+    for a visit in a branch it shows that branch and its agent session. On the
+    shown visit's node it shows that visit; on another node, that node's latest
+    visit by then; each with its own Input and Output. A visit that ended later
+    shows as running, and nothing it recorded when it ended (a Decision's
+    result and provider-call evidence included) is shown as known then; its
+    Output is still shown, labelled `Recorded 2026-11-20 15:13:33 UTC, after
+    this point`. Another visit's result is never shown in its place. The run
     keeps running meanwhile: the timeline is kept by visit, so new visits
     lengthen the slider while the visit shown stays, and history never returns
     to Live by itself.
@@ -470,13 +666,13 @@ lists them; a connection without them keeps the stage 1 grouping above):
     reads older events, page by page, until it is there (the portal keeps at
     most about 3,000 events of a session); otherwise it says "This visit's
     line is not among the Log lines loaded".
-  - The timeline reads the stored visits only; **Load older visits** reads a
-    long run's older ones (a running run's too). It keeps every visit of the
+  - The timeline reads the stored visits only; **Full rewind** and **Step
+    back** read a long run's older ones (a running run's too). It keeps every visit of the
     run it has seen, so a visit shown never leaves it while the loaded pages
     and events move on with a long run; **Step back** from the oldest visit
     seen loads the older ones first, then shows the one before.
   - On a phone the timeline is one row of 44 px targets ("Older" for **Load
-    older visits**). The terminal UI draws no graph, so it has no timeline and
+    older visits**).
     no lit transitions; its run views are unchanged.
 
 **An agent's test of a revision, on request (stage 2.2).** Testing is
@@ -548,11 +744,17 @@ whether the caller may change it); a person's changes are
 `saveSessionWorkflowDefinition`, `startSessionWorkflowDefinition` and
 `deleteSessionWorkflowDefinition` (see the [API reference](../../api/reference.md)).
 
-**Known limits:** the terminal UI still groups a session's Workflows by name, as
-in stage 1, and has no revision picker, save or Compare; the MCP server has no
-definition tools. A person starts a Workflow of a session's definition with no
-tool binding of the session's, so its scripts' `callTool` finds no permitted
-tool.
+**Known limits:** legacy views group a session's Workflows by name, as
+in stage 1, and has no revision picker, save or Compare. A person (via Web API,
+portal, or MCP `workflow_definition` `start`) starts a Workflow of a
+session's definition with no captured session tool grant: literal `callTool`
+requirements (other than `child_workflows`) fail at Start with
+`409 WORKFLOW_TOOLS_UNAVAILABLE`, and successful MCP starts of revisions with a
+`script` state calling `callTool` append warning `WORKFLOW_PERSON_START_NO_TOOL_BINDING`. MCP `update_workflow`
+`approval_respond` answers an approval as the person, the same as the portal.
+SF-2 (`originatingSessionId`) refuses session-definition mutations/starts and
+`create_session_for_workflow` from inside a Workflow (`403 WORKFLOW_DEFINITION_TOOLS_REFUSED`);
+known limit: `create_session` + `send_message` is not blocked by SF-2.
 
 The rest of this page describes the workflow child underneath, its graph and
 the workflow screen a Master of Agents panel still shows.
@@ -576,7 +778,9 @@ workflow, a link) instead of its cron.
   an unrelated step. The graph is fitted to its area once, the first time it
   is shown. After that, when the area changes size (a pane opens, closes or is
   resized), the zoom stays and the graph's top-left stays in place; only **Fit
-  to screen** fits it again. Its zoom and position are kept for this workflow,
+  to screen** fits it again. On a phone, opening or closing the panes keeps
+  the zoom too, and moves the selected step (else the replay's or the latest
+  one) into view when it is not. Its zoom and position are kept for this workflow,
   so switching tabs, panels or sessions and back shows it exactly as you left
   it. Use **Zoom in**, **Zoom out** and **Fit to screen** at its bottom left. With **Move the
   graph** (the hand, on by default) drag the background to move the graph,
@@ -619,7 +823,7 @@ workflow, a link) instead of its cron.
   Everyone who can read the graph can read its labels and notes: do not put
   secrets there. The graph's Notes marker has a hover title; the Node panel
   shows the complete state and route notes on desktop and phone. Definition
-  notes open above the graph. The TUI details and structured tool reads also
+  notes open above the graph. The portal details and structured tool reads also
   include notes. Agents must preserve these fields when rewriting YAML unless
   asked to change them.
   Optional fields stay absent when unwritten, so old compiled hashes stay
@@ -758,7 +962,8 @@ states:
 | Data | By default each state's output is the next state's input. With `carry`, every route gets `{ carry, result }` instead. A binding is one whole string, such as `"${input.count}"` or `"${inputs.keyPattern}"`. |
 | Carry | Optional object template on a nonterminal, for example `carry: { loop: "${input.loop}" }`. Admission freezes it before input mapping; replay and later KV changes cannot replace it. All routes retain it, including errors and receipts. |
 | Inputs | `inputs.schema` is a JSON Schema 2020-12 document. A start whose inputs do not match is refused. |
-| Size limits | YAML and a state's output at most 256 KiB. Carry at most 64 KiB; the combined `{ carry, result }` at most 256 KiB of canonical UTF-8 JSON. An oversized wrapper fails the receiver with `invalid_input` before input mapping. Store larger data as a fact or artifact and pass its key. |
+| Size limits | YAML and a state's output at most 256 KiB. Carry at most 64 KiB; the combined `{ carry, result }` at most 256 KiB of canonical UTF-8 JSON. An oversized wrapper fails the receiver with `invalid_input` before input mapping. Store larger data as a fact or artifact and pass its key. The `workflow-limits` skill lists every limit a run meets. |
+| Child results | A child's `WorkflowEnded@1` carries its whole output up to 195,584 bytes (outputs from about 16 KiB up used to arrive as metadata only, `outputTruncated: true`). The received value, passed on as is with a carry of up to 64 KiB, fits the next state's 256 KiB input; the next state's own input mapping and later limits are still checked as usual. A fan-out parent that passes whole outputs on can fail a parallel join (256 KiB, `invalid_output`), a collecting script's output (256 KiB), a `send` (16 KiB, `invalid_input`) or its run output (256 KiB). Keep only what you need from each child; a script reads the whole result with `child_workflows` `read` `full_output: true`. Saving warns `WORKFLOW_ENDED_WHOLE_OUTPUT` (`compiler.ts` `warnWholeChildOutputs`) when a whole output reaches a `send` or `request` message, a branch output joined with others, or (two or more) a root terminal's output with no mapping in between: through waits with no `input:` or carry, and through `${states.<receive>.output}` of a single-contract receive. |
 | Run limits | `limits.maxNodeExecutions` (default 1,000, at most 10,000) bounds the visits of a run, so a loop cannot run forever. `limits.timeoutSeconds` is an optional deadline of up to 30 days. |
 
 The `workflow-reference` skill has every field of every state type. A type
@@ -796,8 +1001,27 @@ An authenticated person uses the existing commands endpoint:
 
 The host stamps the actor; the body cannot. The person must match both the
 pinned owner and current owner under the session lock. Management access,
-administrator status and sharing do not grant consent. Agent provenance,
-anonymous/system actors and MCP forwarding are refused.
+administrator status and sharing do not grant consent; anonymous and system
+actors are refused. MCP forwards the same command. The immediate parent may
+get a `type=approval` notice. Any session that may control the Workflow answers
+with `update_workflow` `approval_respond` as its own owner, and only that path
+records the session as `viaSessionId` in the receipt; a person's command
+records `null`, even with an `originatingSessionId`. `viaSessionId` is not in
+the request digest, so a retry through another surface replays the first
+receipt.
+
+The `type=approval` notice is best effort. It may reach the immediate parent
+session when that parent is live, is not a Workflow, and has the same
+effective owner; an ended parent is skipped, and none is sent when the
+Workflow has no parent. The runtime sends it after the
+admission transaction commits; a worker lost between that commit and the
+enqueue sends none, because the retried admission finds the step already open.
+A parent whose session has not started yet gets no deferred notice (end
+notices are kept as a note; this one is not). When the send throws, the runtime
+tries to record `workflow.approval_notice_failed`; that event is a best-effort
+record of thrown notification errors only. A lost notice is not a lost approval: the
+approval stays readable and answerable through every surface until it is
+decided or times out.
 
 Migration 0091 adds `workflow_approvals` and the test-interception operation.
 Snapshot identity and an accepted decision are immutable. Under one locked
@@ -808,10 +1032,17 @@ backstop and deadline processing also recover a lost wake. An exact authorized
 retry returns the original receipt, including after the run ends.
 
 Reads include the approval on execution rows and details, including old open
-executions outside history pages. The human projection adds per-caller
-`personCommands.approvals[].mayAnswer`; an unqualified direct read never
-assumes consent authority. The portal shows the full proposal before its
-controls. The TUI directs the person to the portal. Test answers are simulated
+executions outside history pages. `workflowApprovalAnswers` sets each row's
+`approval.mayAnswer` for the caller from the same rules as the write path
+(caller, pinned and current owner, control, live run, stop, branch, deadline),
+with `approval.answerReason` when it is false. The run, branch and deadline
+are judged by PostgreSQL's clock, with the write path's inclusive deadline
+test; a missing branch parent is closed. Web applies only its viewer access
+gate on top. The write-time check stays authoritative. It is the one field every
+surface reads (agent, SDK, Web, MCP, portal), on the overview, history pages
+and a single execution alike; there is no second copy. An
+unqualified direct read never assumes consent authority. The portal shows the full proposal before its
+controls. The portal directs the person to the portal. Test answers are simulated
 interceptions and create no live consent audit. Consent does not grant
 permission for downstream protected operations.
 
@@ -827,7 +1058,8 @@ parsed object named `context`:
 | `kv` | The Workflow's variables, as they were when this state started. |
 | `branch` | In a parallel branch: its `item` and `index`, or its `name` in a named branch. |
 | `attempt` | 1 at first; above 1 when a worker failure ran the script again. |
-| `node` (the state id), `step`, `nodeExecutionId`, `workflow`, `version`, `runId`, `sessionId` | Where the script runs. |
+| `parentSessionId` | The agent that started the Workflow (null if the Workflow has no parent): the session that `session_id: "parent"` names in a canvas call. |
+| `node` (the state id), `step`, `nodeExecutionId`, `workflow`, `version`, `runId`, `sessionId`, `workflowSessionId` | Where the script runs. `sessionId` and `workflowSessionId` are both the Workflow's id. |
 
 It calls a tool with `await callTool(name, args)` and reports its result with
 `await setResult(outcome, output)`. The last `setResult` counts. Without one,
@@ -858,6 +1090,7 @@ live parent handle or send a model prompt.
 | Fact tools, and graph tools when a graph store is configured | `store_fact`, `read_facts`, `facts_search`, ... |
 | Session tools | `list_sessions` and `read_agent_events` (and the usage reads). These return JSON, not the text an agent sees. |
 | MCP servers | Captured parent-authorized servers/tools through the CLI; `<server>/<tool>` aliases must resolve uniquely |
+| Canvas tools | `draw_canvas`, `update_canvas`, `show_canvas`, `read_canvas` and `canvas_kv`, on the agent that started the Workflow (see [Canvas tools](#canvas-tools)) |
 
 Not available: turn-control tools (`wait`, `cron`, `ask_user`, `spawn_agent`,
 `spawn_workflow`, native `task`), lifecycle and capability-changing tools,
@@ -877,10 +1110,20 @@ removal or a changed source binding can stop later calls, but newly added
 parent tools do not enlarge an admitted run.
 
 MCP sampling is refused: an MCP tool cannot request an extra model turn.
-Native shell `detach: true` is also refused. A Workflow draws no canvas of
-its own (the Workflow tab shows it), so its scripts may use any canvas slot.
-The captured workspace stays
-fixed if the parent navigates to another folder. A terminal or deleted parent,
+Native shell `detach: true` is also refused. A Workflow has no canvas of its
+own (the Workflow tab shows it): a script's canvas calls must name the agent
+that started it, `session_id: "parent"`, or an agent above it (see
+[Canvas tools](#canvas-tools)).
+Every Workflow has one workspace selection captured at Start. It includes the
+parent's effective working folder and attached default/extra folders. Scripts
+and agent nodes, including later visits and their normal sub-agents, use that
+same selection. Omit `workspace` to inherit the effective record and captured
+defaults; pass `{ root, folder?, extra? }` to choose a record while keeping the
+captured defaults; pass `null` for no workspace record while keeping the
+captured defaults; or pass `"none"` to remove the record and defaults. Real-agent
+test runs use `"none"`. Nodes cannot call `set_session_workspace`. The captured
+workspace stays fixed if the parent navigates to another folder or the
+deployment's default folders change. A terminal or deleted parent,
 revoked capability, changed tool schema or changed package binding stops later
 tool calls. A named parent's agent identity supplies the same authorization
 context; the child session remains the source of execution events and facts.
@@ -898,13 +1141,120 @@ environment; pass what a server needs through its configuration.
 A failed tool call is raised in the script as a JavaScript `Error`, so the
 script can catch it.
 
+### Canvas tools
+
+A script may call `draw_canvas`, `update_canvas`, `show_canvas`,
+`read_canvas` and `canvas_kv` (every operation). They run the same handlers
+and checks as an agent's canvas tools, with the Workflow session as the
+writer.
+
+- `publish_canvas_app` and `find_canvas_app` are refused: `Canvas tool
+  '<name>' cannot run in a Workflow script.`
+- Only the bare system tools are captured. An MCP or package tool whose
+  name, leaf name or `mcpToolName` is a canvas tool name is refused, so
+  `callTool("draw_canvas")` never runs it.
+- When the starting agent cannot use one of the five tools (its ceiling or
+  exclusions remove it), Start refuses a script that names it:
+  `Canvas tool '<name>' is not available to this Workflow: the agent that
+  starts it cannot use it.`
+
+**Target.** A script must pass `session_id`: `"parent"` (the agent that
+started the Workflow, `context.parentSessionId`) or the id of an agent above
+it. A Workflow is never a canvas target.
+
+| Case | Message |
+|---|---|
+| No `session_id` | `A Workflow script must name a canvas: pass session_id "parent" (the agent that started this Workflow) or the session id of an agent above it.` |
+| A Workflow id, the script's own included | `session_id <id8> is a Workflow, and a Workflow has no canvas. Use session_id "parent" to write to the agent that started it.` |
+| `"parent"` from a session with no parent | `session_id "parent": this session has no parent agent.` |
+
+`<id8>` is the first 8 characters of the id. Agent steps and their
+sub-agents reach the same canvases with `session_id: "parent"`: inside a
+Workflow it always means the agent that started it. Outside a Workflow it
+means the direct parent. An agent session that leaves `session_id` out still
+writes to its own canvas.
+
+**Slot.** `slot` picks one of the parent's ten canvases (1-10). If you leave
+it out, the slot is 1, which is usually the parent agent's main canvas. To
+keep that canvas intact, pass another slot, for example `slot: 7`.
+
+```js
+const drawn = await callTool("draw_canvas", { session_id: "parent", slot: 7, html }); // drawn.slot === 7
+await callTool("update_canvas", { session_id: "parent", slot: 7, patch: { done: 3 } });
+await callTool("update_canvas", { session_id: "parent", patch: { status: "ok" } }); // slot 1
+```
+
+**Results.** For the five canvas tools, a result whose text is a JSON object
+is returned to the script as that object (`structuredContent`), for example
+`{ drawn: true, slot: 7, ... }`. Other text, such as `No canvas has been
+drawn on this session yet.`, is returned as a string. A failure throws. A
+`canvas_kv` store error starts with its code, for example `CONFLICT: rev
+mismatch (current 3)`, so a script can recognise it.
+
+**Writers and pacing.** Draw and data events and KV rows that a script
+writes name the Workflow session as the writer. The KV principal is
+`{ kind: "agent", sessionId: <workflowSessionId> }`. Writes to one target
+keep their call order on a worker. Ticks to one slot are at least 100 ms
+apart for every writer on that worker: a script's tick waits for its turn,
+and an agent's tick that comes too early is refused. A parent agent and a
+script on different workers do not share this pacing.
+
+**Retries.** A script restarts on retry, its tool calls included.
+
+- Tick with absolute values (set, never add); such a tick is safe to repeat.
+- A `canvas_kv put` of an absolute value without `ifMatch` is safe to
+  repeat. With `ifMatch`, a retried put after a successful first try gets
+  `CONFLICT`: `get` the key, and treat the put as done when the stored value
+  is the one you wrote.
+- A repeated `draw_canvas` makes a new revision and resets the slot's live
+  data. Draw once, early, then tick.
+
+**Several writers.** Several Workflows, also of one definition, and the
+parent agent can write to one slot, and the last write wins. Give each
+Workflow its own slot, or patch a subtree keyed by
+`context.workflowSessionId`.
+
+**People and agent steps.**
+
+- Canvas buttons (`responseContract`) on a canvas that a script drew send
+  `[canvas-action]` messages to the targeted agent's chat, never to the
+  script. A script gets a person's input only through `canvas_kv`. It reads
+  every row, including rows a person typed, and may pass them to an agent
+  step as input or write them again as its own rows.
+- An agent step and its sub-agents see only `canvas_kv` rows that agents
+  wrote. A row that a person or a share link wrote, or an older row with no
+  writer, is "not found" to `get` and is left out of `list`. The `list`
+  cursor `nextAfter` is always the key of a returned row, set only when
+  another agent row follows. If writes keep adding hidden rows, `list` stops
+  after 7 store pages with an error that asks to call it again. If the
+  session lineage cannot be read, `get` and `list` return
+  `could not verify the session lineage: ...`. Writes are unchanged, so a
+  `put` with `ifMatch: 0` can still show that a hidden key exists.
+- `read_canvas` from an agent step returns a document only when its SHA-256
+  is the one that the last `draw_canvas` on that slot recorded. Otherwise it
+  asks for a redraw.
+
+**Tests.** In a Workflow test, a script's canvas calls are ordinary tool
+calls. A fixture answers them, and they never draw. The argument checks are
+the same as in a live run (`session_id` present, `slot` 1-10); the target's
+lineage is checked only in a live run. An agent step's canvas tools are
+intercepted, as before.
+
+**Rollout.** A worker older than this release refuses script canvas calls,
+and that step fails. Finish rolling out the workers before you rely on it.
+
 ## Starting a workflow
 
 - **From an agent:** `workflow_definition` `save` (the YAML) and `start`
   (`inputs`, `notify_on_completion?`) make the Workflow a **child** of the
   agent session; `start` returns at once. The agent receives the result as a
-  message when the Workflow ends. A user can describe the steps in words; the
-  agent writes the YAML. In a session where Workflows are off, the agent
+  message when the Workflow ends. Before Start, select the checkout and extra
+  folders the Workflow needs. Omit `workspace` to pin the agent's effective
+  record and defaults, pass `{ root, folder?, extra? }` for a different record
+  with those defaults, pass `null` for no record but the captured defaults, or
+  pass `"none"` for no record and no defaults. Every script and agent node shares
+  that one immutable selection and no node can change it. A user can describe the steps
+  in words; the agent writes the YAML. In a session where Workflows are off, the agent
   calls `enable_workflows` first, when the person asks for a Workflow or
   agrees to its suggestion of one (see [Workflows on demand](#workflows-on-demand-per-session)).
 - **On a schedule:** ask an agent to repeat it ("every night at 2, run ...").
@@ -935,6 +1285,58 @@ start after a catalog/start interruption. A different definition or owner
 conflicts; a completed run does not restart. There is no automatic sweep for
 a pending creation that is never retried.
 
+## Re-running from a step
+
+A re-run starts a new Workflow from an ended one (the source). The steps
+before the chosen visit are copied as **reused** visits and never run again;
+the source never changes. Three modes:
+
+- `run_again`: the chosen step runs again on the target revision.
+- `continue`: the chosen step keeps its result; the step it routes to runs.
+- `supply`: a completed top-level `script`, `agent` or `decision` step
+  (without `supply: never`) does not run; the caller gives its
+  `{ outcome, output? }` and a required `note`, recorded as **supplied**.
+  Decision supply takes only the outcome. Use a declared choice label,
+  `yes` or `no` for `noul`, `scored` for `score`, or `uncertain` if routed.
+  Never give `error` or caller output.
+  A supplied decision has its outcome and selection; its model fields are null.
+  Selection is `null` for `uncertain` and is not a field of score output.
+
+The surfaces take the same arguments:
+
+| Surface | Plan (changes nothing) | Start |
+|---|---|---|
+| Agent tools | `read_workflow { workflow_id, rerun_plan: { execution_id?, mode?, revision?, outcome? } }` | `workflow_definition { operation: "start", rerun_from: { workflow_id, execution_id?, mode?, result?, note? } }` |
+| Web API, SDK | `readWorkflow(sessionId, { rerunPlan })` | `startSessionWorkflowDefinition(ownerSessionId, { rerunFrom })` |
+| MCP | `read_workflow { session_id, rerun_plan }` | `workflow_definition { operation: "start", owner_session_id, rerun_from }` |
+
+- The revision defaults to the source's revision. `name` and `definition_id`
+  may be omitted with `rerun_from`; `inputs`, `workspace` and `run_again_of`
+  are refused (`400 RERUN_ARGUMENT_REFUSED`): a re-run takes the source's
+  inputs and workspace.
+- A plan takes an `outcome` only, never an `output`, and is a read of its own.
+  For a decision, `supplyContract.outcomeOnly` is `true`; its contract lists
+  the allowed outcomes, with no output schema or `maxOutputBytes`.
+- Omitting `execution_id` auto-picks the visit and mode from how the source
+  ended (never `supply`). A reused `spawn` whose child was cancelled when the
+  source ended moves the cut back to that `spawn` (or its `parallel` step),
+  and every step after it runs again.
+- A re-run carries only unread messages. To keep a message a step already
+  received, re-run from the step after it.
+- Answered approvals before the cut are reused only by the owner starting
+  directly (`403 RERUN_APPROVAL_REUSED` for an agent session, a call with
+  `originatingSessionId`, and every MCP call: `viaMcp`). A person's direct
+  Start inherits the source's session tool grant only as the owner, without
+  `originatingSessionId` (`409 WORKFLOW_TOOLS_UNAVAILABLE` otherwise).
+- Reads show `visit.reused`, `visit.supplied`, `run.rerunOf` and, on the
+  source, `reruns`.
+- A web client sends `rerunFrom` and `rerunPlan` only to a portal whose
+  `/bootstrap` advertises `workflows.rerun` (else `501 WORKFLOW_API_UNAVAILABLE`).
+
+The `workflow-rerun` skill has every refusal, the fit rules and the v1
+limits. Migration `0104` adds the re-run columns; see
+[the AKS upgrade note](../deploy/aks.md) before you apply or roll it back.
+
 ## Reading the saved definition revision
 
 The overview returned by `read_workflow` and `readWorkflow` exposes an
@@ -950,8 +1352,10 @@ The local fields `definition.currentRevision`,
 use them. A Workflow without the stored session-definition pin returns
 `definition.source: null`. Do not infer a source from a matching name or
 the owner's current definition. Portal and terminal labels say
-"Saved definition revision 2"; a local number beside it is called
-"Workflow copy revision 1".
+"Saved definition revision 2" (the portal's Workflow header shows "Rev 2",
+with the full words as its tooltip and accessible name; a narrow phone shows
+it in the state's details); a local number
+beside it is called "Workflow copy revision 1".
 
 ## Finite change watchers
 
@@ -1091,21 +1495,23 @@ replaced by the cancel. On a run that already ended, the request is recorded
 with that end and changes nothing. Whatever ended the run first decides who
 is told: a later command that lost changes nothing.
 
-A Workflow session, including a finished live run, is kept until
-it is explicitly deleted or an ancestor session is deleted. It is never an
-independent Sweeper cleanup candidate, even with a zero-minute grace or after
-its controller instance is pruned. `read_workflow` can recover the saved
-status, output and execution records while the session remains. The end
-notice states this retention rule. This is not a permanent archive: save
-important results before deleting the Workflow or its owning session.
-An ended or missing parent alone does not delete a Workflow row.
-Test benches keep their existing separate limit: only the newest 5 ended
-tests per definition are retained, as described above; ordinary draft test
-runs also keep their existing test-retention policy.
-Keeping finished live Workflows increases storage with the number and size
-of saved runs and results. A person can delete an old Workflow session from
-the session list (or press `D` in its TUI view), after saving any needed
-results. Deleting its owning session also removes its Workflows.
+A finished live Workflow writes its complete terminal result to the owning
+session's child-outcome row in the same transaction that ends the run. The row
+keeps the run id, pinned definition identity, status, outcome, full output and
+redacted error. The Sweeper can then treat the terminal Workflow session like a
+completed sub-agent: it is eligible after the normal grace period, and its
+controller history can be pruned. A legacy finished Workflow gets the same
+owner result during the guarded cleanup transaction before its session is
+deleted. `read_workflow` remains the full execution view only while the Workflow
+session exists; `getChildOutcome` and `listChildOutcomes` read the retained
+terminal result from the owner after cleanup. Deleting the owning session
+removes those owner-scoped outcomes and its Workflows.
+
+An active run, a draft with no own live run, and a definition test bench are
+not independent cleanup candidates. A run whose controller is gone still goes
+through `recover`. Test benches keep their existing limit: only the newest 5
+ended tests per definition are retained, as described above; ordinary draft
+test runs also keep their existing test-retention policy.
 
 A run whose controller is gone, or ended while the run is still active, is
 `update_workflow` operation `recover`'s to dispatch again or to end, not the
@@ -1164,17 +1570,31 @@ A Workflow belongs to the session that coordinates it, and it cannot move to ano
 
 ### The model: a Workflow belongs to its session
 
-- A Workflow belongs to the session that coordinates it. That session starts it and is told when it ends. Of all sessions, only that one can read it or control it.
+- A Workflow belongs to the session that coordinates it. That session starts it and is told when it ends. Of all sessions, only that one and the sessions above it can read it or control it; its own agent steps can read it.
 - Sessions are meant to be long-lived. When the work is done, leave the session idle. Do not complete it, and do not delete it. An idle session runs no turns, and the Sweeper never cleans it up: it cleans up only a session whose own orchestration ended (`sweeper-tools.ts:170-176, 224-256`, this release).
-- A finished Workflow's result stays readable for as long as its session exists. In this release a Workflow is never cleaned up by itself. It goes only when it is deleted, or when a session above it is deleted or cleaned up (`sweeper-tools.ts:215-222, 309`, this release). In 0.8.11 the Sweeper could also clean up a finished Workflow by itself, after its grace (`sweeper-tools.ts:219-229`).
+- A finished live Workflow records its complete terminal outcome under its owning session before the run can end successfully. The Workflow session is then an ordinary Sweeper candidate after its terminal grace period, like a completed sub-agent. Definition test benches keep their separate retention. The owner-scoped outcome remains readable after the Workflow session is gone and is removed with the owning session (`workflow/store.ts`, `sweeper-tools.ts`, migration 0096).
 
 | Who | Can read or control a Workflow | Source |
 |---|---|---|
-| The parent session | Yes. `read_workflow` gives the status, the output and the record of each step. `update_workflow` changes variables, pauses, resumes, cancels and recovers | `workflow/tools.ts:548-552, 601-606, 1570-1573` |
+| The parent session | Yes. `read_workflow` gives the status, the output and the record of each step. `update_workflow` changes variables, pauses, resumes, stops, cancels and recovers, and changes, tests and starts the definition | `workflow/access.ts` |
+| A session above the parent in the same owner's tree (a grandparent of a child Workflow, and up), when no session between them is deleted | Yes: `read_workflow`, and the `update_workflow` run operations and `recover`. Not the definition operations | `workflow/access.ts` |
+| The Workflow's own agent step, and the sub-agents of that step (owner decision 26 Nov: every session under the step reads the Workflow's definition, variables and step outputs) | Read only: `read_workflow` | `workflow/access.ts` |
 | A person who can use the session | Yes: the Workflow tab of the portal, or `readWorkflow` and `updateWorkflow` of the management API | `management-client.ts:2008, 2079`; `workflow/human-commands.ts:217-249` |
-| Every other session, also one of the same user, also a replacement coordinator | No. The call is refused `FORBIDDEN`: "Only the agent that created this workflow may change or read it with this tool." | `workflow/tools.ts:283-291`; for `read_workflow` in this release, `workflow/tools.ts:1594-1597` |
+| Every other session, also one of the same user, also a replacement coordinator | No. The call is refused `FORBIDDEN`, with a message that names the rule, for example "Only a session above this Workflow (the session that started it, or one above that) may read or control it with this tool; its own agent steps may read it." | `workflow/access.ts` |
 
-The notice of a run's end carries only a preview of the output, at most 1,000 characters (`workflow/runtime.ts:4112-4116`). `read_workflow` gives the whole output.
+"The same owner" compares owner identities exactly: a user's provider and subject, "system" for a system session
+(`is_system`), or "none" for a session without an owner (`ownerIdentity`, `workflow/access.ts`). Two kinds of tree follow
+from that, and they are kept as they are (owner decision 26 Nov):
+
+- **A tree without owners.** Every ownerless session has the identity "none", so in an all-unowned chain a session above
+  a nested Workflow reads and controls it (it may cancel it). Typed input stays with the parent there
+  (`send_workflow_input` allows no one beyond the parent when the owner is unknown or system).
+- **A system tree.** The system root (`is_system`) is "system", but the sessions it spawns carry the System user
+  principal and are not `is_system` (`resolveEffectiveSpawnOwner`). So the root reads and controls only the Workflows it
+  started, and is refused (`otherOwner`) on a Workflow below its direct child, as another owner is; the System-principal
+  sessions between them match one another.
+
+The notice of a run's end carries only a preview of the output, at most 1,000 characters (`workflow/runtime.ts`). The owning session's child-outcome row keeps the exact canonical terminal output/error text (`outputText` and `errorText`), including escaped NUL and lone surrogates. `read_workflow` returns that retained outcome after the Workflow session is swept and gives the whole execution record while it still exists.
 
 **The one exception.** A session that holds a Workflow whose result still matters must not be completed, cancelled, deleted or archived until one of these is true:
 
@@ -1327,7 +1747,7 @@ This is a design principle, not a missing feature.
 - A session's parent is set when the session is created. No update changes it (`cms.ts:258-281` has no parent field).
 - A Workflow's definition, inputs, owner, parent and tool grant are fixed at its first Start (see [Starting a workflow](#starting-a-workflow)). The parent is recorded then in the Workflow's definition, in its tool grant and in each agent step's record, and none of these is updated (`workflow/store.ts:2557-2563, 3972-3979`; `workflow/service.ts:810`).
 - A Workflow's tools are its parent's tools, captured at Start (`session-manager.ts:3862-3896`). Each tool call checks the parent again: a parent that is missing, deleted or ended stops the call (`session-manager.ts:3906-3915`).
-- Only the parent session reads or controls a Workflow with the agent tools. `read_workflow` and `update_workflow` refuse every other session (`workflow/tools.ts:283-291`). A person can do both, in the portal or through the management API.
+- With the agent tools, the parent session and every session above it in the same owner's tree read and control a Workflow, and its own agent step and that step's sub-agents read it (`workflow/access.ts`; the table in [The model: a Workflow belongs to its session](#the-model-a-workflow-belongs-to-its-session)). `read_workflow` and `update_workflow` refuse every other session. A person can do both, in the portal or through the management API.
 - A start key is scoped to the session that starts, so a new session cannot adopt a Workflow by its key.
 - No operation moves a Workflow, an agent session or a sub-agent to another parent.
 
@@ -1338,7 +1758,7 @@ Design for this: keep the coordinator alive and idle (the model and pattern 1), 
 ### Workflows are always on, with the full engine
 
 Workflows need no setting (owner decisions, 2026-11-08): every worker, the
-portal, the MCP server and the terminal UI have them, with the full engine.
+portal and the MCP server have them, with the full engine.
 Every worker serves session orchestration 1.0.83 (the latest version) and
 the Workflow controller (1.1.0 for new runs, and 1.0.0 for runs started at
 it), so every Workflow can use agent, parallel and
@@ -1362,10 +1782,14 @@ and a person can send workflow commands.
   `workflow-testing` only with test mode. `load_skill` serves them to every
   session. The skills index lists them where Workflows are on in the session (a
   Base V1 session's index, and Base V2's), and not while they are off.
-- The portal and the terminal UI always show the Workflow button, tab, pane,
+- The portal always shows the Workflow button, tab, pane,
   `w` key and Workflow rows.
-- MCP always registers `read_workflow` and `update_workflow`; the portal and
-  MCP take a person's workflow commands.
+- MCP always registers `read_workflow`, `list_creatable_workflows`,
+  `create_session_for_workflow`, and `read_workflow_skill`, projects
+  `session_kind` on `list_sessions`, and registers `update_workflow` and
+  `workflow_definition` (`list`, `read`, `save`, `start`, `delete`, `copy`,
+  `card`, `validate`) unless `workflowCommands: null` is passed in tests; the
+  portal and MCP take a person's workflow commands.
 - The bootstrap's `workflows` keeps its `enabled` field and always says
   `true`, so an older portal or client keeps working; today's clients do not
   read it.
@@ -1441,7 +1865,7 @@ and its tests stay. One deployment flag shows it again:
 
 | Setting | Effect |
 |---|---|
-| `PILOTSWARM_WORKFLOW_TEST_MODE=on` (exactly `on`; off by default) | The `update_workflow` operations `test`, `test_respond` and `test_advance` are declared to agents and taken from them; a person's workflow commands (Web API, MCP) take them and the bootstrap lists them, so the portal and the terminal UI show test controls and test runs. The base guidance mentions the test notice. |
+| `PILOTSWARM_WORKFLOW_TEST_MODE=on` (exactly `on`; off by default) | The `update_workflow` operations `test`, `test_respond` and `test_advance` are declared to agents and taken from them; a person's workflow commands (Web API, MCP) take them and the bootstrap lists them, so the portal show test controls and test runs. The base guidance mentions the test notice. |
 
 Off, agents are not declared the test operations, and an agent's tool answers
 one exactly as an operation that does not exist (the unknown operation's
@@ -1449,7 +1873,7 @@ refusal, with no word of testing); so does a person's command (Web API, MCP).
 "Absent" means an unknown operation, not an unknown route: there is no test
 route, so `POST /api/v1/sessions/{id}/workflow/commands` with a test operation
 answers `400 WORKFLOW_COMMAND_INVALID`, exactly as any unknown operation does
-(an unknown route would be 404). The portal and the terminal UI show no test
+(an unknown route would be 404). the portal show no test
 control or test run: a workflow read says `testMode: true` only while the flag
 is on, and the screens show test runs only on that word. Stored test
 runs are kept but not shown: the workflow read (SDK, Web API, MCP) does not
@@ -1659,8 +2083,10 @@ Isolation, in this version:
   filesystem grants limited to its own bootstrap/scratch directory, without direct child-process, worker-thread
   or native-addon permission. This prevents accidental direct filesystem
   access; it is **not** a hostile-code or network sandbox.
-- Network: on the worker's Node (24.x) the permission model does not limit
-  the network. A script can reach whatever the worker pod can: the cluster's
+- Network: a script's network is not limited. Node 24's permission model has
+  no network permission; Node 26's has one, and the runner grants it with
+  `--allow-net` (Node 26 then prints an experimental-flag warning on the
+  script's stderr). A script can reach whatever the worker pod can: the cluster's
   services and the internet. The shipped worker templates (the GitOps worker
   base and `deploy/k8s/worker-network-policy.yaml`) carry a NetworkPolicy that
   denies the worker pods the instance metadata address (169.254.169.254),

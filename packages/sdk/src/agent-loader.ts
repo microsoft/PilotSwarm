@@ -112,7 +112,7 @@ export interface AgentConfig {
     title?: string;
     /** Parent system agent ID slug (e.g. "pilotswarm"). Makes this a sub-agent of the parent. */
     parent?: string;
-    /** Splash banner (terminal markup) shown in the TUI when the session is selected. */
+    /** Splash banner (terminal markup) shown in the portal when the session is selected. */
     splash?: string;
     /** Narrow-viewport splash variant, swapped in when the main splash art is wider than the pane (mobile portal, narrow terminals). */
     splashMobile?: string;

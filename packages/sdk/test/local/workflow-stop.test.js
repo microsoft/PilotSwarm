@@ -118,6 +118,19 @@ async function stopFixture(env) {
 }
 
 describe("workflow graceful stop: the store", () => {
+    it("masks a person in the terminal result but keeps the private stop actor", { timeout: TIMEOUT }, async () => {
+        const h = await stopFixture(getEnv());
+        try {
+            const run = await h.workflow(WORKFLOW_CONTROLLER_VERSION);
+            const actor = { kind: "user", provider: "test", subject: "private-stop-subject" };
+            await h.store.requestRunStop(stopRequest(run, { actor, graceSeconds: 0 }));
+            const ended = await h.store.finishStoppedRun({ runId: run.runId, projection: stoppedProjection });
+            expect(ended.run.stop.actor).toEqual(actor);
+            expect(ended.run.terminalError.details.actor).toEqual({ by: "a person" });
+        } finally {
+            await h.stop();
+        }
+    });
     it("accepts a stop once per operation; a stopping run admits nothing and is neither paused nor resumed", { timeout: TIMEOUT }, async () => {
         const h = await stopFixture(getEnv());
         try {
@@ -178,6 +191,10 @@ describe("workflow graceful stop: the store", () => {
             const ended = await h.store.finishStoppedRun({ runId: settled.runId, projection: stoppedProjection });
             expect(ended).toMatchObject({ result: "ended", graceExpired: false, cancelled: [], run: { status: "stopped", pausedFrom: null } });
             expect(ended.run.finishedAt).not.toBeNull();
+            expect((await h.catalog.getChildOutcome(settled.workflowSessionId))?.resultJson?.current).toMatchObject({
+                parentSessionId: h.parent, status: "stopped", outputText: null,
+                errorText: expect.stringContaining('"code":"stopped"'),
+            });
             expect(ended.run.terminalError).toMatchObject({ code: "stopped", message: "wrap up", details: {
                 operationId: "stop-1", graceSeconds: 3600, graceExpired: false, cancelledCount: 0, cancelled: [] } });
             expect(await h.store.readNodeExecution(work)).toMatchObject({ outcome: "ok", resultKind: "business", winner: "effect" });

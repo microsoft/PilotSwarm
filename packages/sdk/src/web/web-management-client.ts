@@ -1,4 +1,4 @@
-import type { ApiClient } from "pilotswarm-sdk/api";
+import { requireWorkflowRerun, sendsWorkflowRerun, type ApiClient } from "pilotswarm-sdk/api";
 import {
     PilotSwarmWebOptions,
     createApiClientFromOptions,
@@ -18,6 +18,7 @@ import {
     type RaiseSignalResult,
     type SessionSignalState,
 } from "../session-signals.js";
+import type { SendWorkflowInputRequest, WorkflowInputSendReceipt } from "../workflow/human-commands.js";
 
 const WAIT_SLICE_MS = 25_000;
 
@@ -64,7 +65,18 @@ export class WebPilotSwarmManagementClient {
 
     constructor(options: PilotSwarmWebOptions) {
         this._api = createApiClientFromOptions(options);
-        this.ops = createManagementOps((name, params) => this._api.call(name, params));
+        this.ops = createManagementOps((name, params) => this._call(name, params));
+    }
+
+    /**
+     * Phase 3 I7 (M1): the dispatch of `ops` and of the Workflow methods. A call that sends rerunFrom or rerunPlan goes only to a
+     * server that advertises workflows.rerun: an older server ignores rerunFrom and would start a fresh run from step 1, so a
+     * missing advert, one without rerun, or a bootstrap that cannot be read fails closed (501 WORKFLOW_API_UNAVAILABLE) before
+     * anything is sent.
+     */
+    private async _call(name: string, params: Record<string, unknown>): Promise<any> {
+        if (sendsWorkflowRerun(name, params)) await requireWorkflowRerun(() => this.getWorkflowCapabilities());
+        return this._api.call(name, params);
     }
 
     async start(): Promise<void> {
@@ -85,13 +97,14 @@ export class WebPilotSwarmManagementClient {
         return this._api.call("listSessions");
     }
 
-    async listSessionsPage(opts: { limit?: number; cursor?: { updatedAt: number; sessionId: string } | null; includeDeleted?: boolean; systemFilter?: "all" | "only" | "exclude"; viewerOnly?: boolean } = {}): Promise<any> {
+    async listSessionsPage(opts: { limit?: number; cursor?: { updatedAt: number; sessionId: string } | null; includeDeleted?: boolean; systemFilter?: "all" | "only" | "exclude"; viewerOnly?: boolean; updatedAfter?: number | null } = {}): Promise<any> {
         return this._api.call("listSessionsPage", {
             limit: opts.limit,
             cursor: opts.cursor ?? undefined,
             includeDeleted: opts.includeDeleted,
             systemFilter: opts.systemFilter,
             viewerOnly: opts.viewerOnly,
+            updatedAfter: opts.updatedAfter ?? undefined,
         });
     }
 
@@ -274,6 +287,11 @@ export class WebPilotSwarmManagementClient {
         throw webModeUnsupported("listGroupSessions", "filter listSessions/listSessionsPage by viewerGroupId instead");
     }
 
+    /** @internal */
+    _sharedClientStorage(): never {
+        throw webModeUnsupported("_sharedClientStorage", "internal datastore pool sharing is only available in direct mode");
+    }
+
     // ── Child contracts ─────────────────────────────────────────────────
 
     async getChildOutcome(childSessionId: string): Promise<any> {
@@ -438,7 +456,7 @@ export class WebPilotSwarmManagementClient {
      * and any other value is sent for the server to check. The session id is always the argument's.
      */
     async readWorkflow(sessionId: string, options: WorkflowReadOptions = {}): Promise<any> {
-        return this._api.call("readWorkflow", { ...options, sessionId });
+        return this._call("readWorkflow", { ...options, sessionId });
     }
 
     /** Stage 2.1: a session's Workflow Definitions (listSessionWorkflowDefinitions, session:read). */
@@ -452,21 +470,43 @@ export class WebPilotSwarmManagementClient {
             ...(ref.name ? { name: ref.name } : {}), ...(ref.revision != null ? { revision: ref.revision } : {}) });
     }
 
+    /** Phase 4: read one package Workflow Definition's interface card in a session (readSessionWorkflowCard, session:manage). */
+    async readSessionWorkflowCard(ownerSessionId: string, ref: { name: string }): Promise<any> {
+        return this._api.call("readSessionWorkflowCard", { sessionId: ownerSessionId, name: ref.name });
+    }
+
     /** Stage 2.1: a person saves a revision (saveSessionWorkflowDefinition, session:manage); the server stamps the caller. */
     async saveSessionWorkflowDefinition(ownerSessionId: string, request: { name: string; yaml: string; definitionId?: string | null; expectedRevision?: number | null;
-        operationId: string }, _options: Record<string, unknown> = {}): Promise<any> {
-        return this._api.call("saveSessionWorkflowDefinition", { sessionId: ownerSessionId, ...request });
+        operationId: string }, options: { originatingSessionId?: string | null } = {}): Promise<any> {
+        return this._api.call("saveSessionWorkflowDefinition", {
+            sessionId: ownerSessionId,
+            ...request,
+            ...(typeof options?.originatingSessionId === "string" ? { originatingSessionId: options.originatingSessionId } : {}),
+        });
     }
 
     /** Stage 2.1: a person starts a Workflow from a revision (startSessionWorkflowDefinition, session:manage). */
-    async startSessionWorkflowDefinition(ownerSessionId: string, request: { definitionId: string; revision?: number | null; runAgainOf?: string | null; agentModels?: unknown;
-        inputs?: unknown; vars?: Record<string, unknown> | null; notifyParent?: boolean; operationId: string; key?: string }, _options: Record<string, unknown> = {}): Promise<any> {
-        return this._api.call("startSessionWorkflowDefinition", { sessionId: ownerSessionId, ...request });
+    async startSessionWorkflowDefinition(ownerSessionId: string, request: { definitionId?: string | null; name?: string | null; revision?: number | null; runAgainOf?: string | null;
+        agentModels?: unknown; decisionModels?: unknown; inputs?: unknown; vars?: Record<string, unknown> | null; notifyParent?: boolean;
+        operationId: string; key?: string; workspace?: unknown;
+        /** Phase 3 I7: re-run an ended Workflow of this definition from a step; only a server that advertises workflows.rerun takes it. */
+        rerunFrom?: { workflowId: string; executionId?: string | null; mode?: "run_again" | "continue" | "supply" | null; result?: unknown; note?: unknown } | null;
+        viaMcp?: boolean }, options: { originatingSessionId?: string | null } = {}): Promise<any> {
+        return this._call("startSessionWorkflowDefinition", {
+            sessionId: ownerSessionId,
+            ...request,
+            ...(typeof options?.originatingSessionId === "string" ? { originatingSessionId: options.originatingSessionId } : {}),
+        });
     }
 
     /** Stage 2.1: a person deletes a definition (deleteSessionWorkflowDefinition, session:manage). */
-    async deleteSessionWorkflowDefinition(ownerSessionId: string, request: { definitionId: string; operationId: string }, _options: Record<string, unknown> = {}): Promise<any> {
-        return this._api.call("deleteSessionWorkflowDefinition", { sessionId: ownerSessionId, ...request });
+    async deleteSessionWorkflowDefinition(ownerSessionId: string, request: { definitionId?: string | null; name?: string | null; operationId: string },
+        options: { originatingSessionId?: string | null } = {}): Promise<any> {
+        return this._api.call("deleteSessionWorkflowDefinition", {
+            sessionId: ownerSessionId,
+            ...request,
+            ...(typeof options?.originatingSessionId === "string" ? { originatingSessionId: options.originatingSessionId } : {}),
+        });
     }
 
     /** Stage 2.3: the package Workflow Definitions the caller can make a session for (listCreatableWorkflows); the server scopes them. */
@@ -474,15 +514,49 @@ export class WebPilotSwarmManagementClient {
         return this._api.call("listCreatableWorkflows", {});
     }
 
+    /** Phase 4: create a coordinating session for a package Workflow Definition (createSessionForWorkflow, session:create). */
+    async createSessionForWorkflow(ref: string, options: { model?: string; reasoningEffort?: string; contextTier?: string; groupId?: string | null; visibility?: string | null; originatingSessionId?: string | null } = {}): Promise<any> {
+        return this._api.call("createSessionForWorkflow", {
+            ref,
+            ...(options.model !== undefined ? { model: options.model } : {}),
+            ...(options.reasoningEffort !== undefined ? { reasoningEffort: options.reasoningEffort } : {}),
+            ...(options.contextTier !== undefined ? { contextTier: options.contextTier } : {}),
+            ...(options.groupId !== undefined ? { groupId: options.groupId } : {}),
+            ...(options.visibility !== undefined ? { visibility: options.visibility } : {}),
+            ...(typeof options.originatingSessionId === "string" ? { originatingSessionId: options.originatingSessionId } : {}),
+        });
+    }
+
+    /** Phase 4: read Workflow skills packaged with this deployment (readWorkflowSkills, authed). */
+    async readWorkflowSkills(options: { name?: string | null } = {}): Promise<any> {
+        return this._api.call("readWorkflowSkills", {
+            ...(options?.name !== undefined && options?.name !== null ? { name: options.name } : {}),
+        });
+    }
+
+    /** Phase 4: pure no-write validation of Workflow YAML (validateWorkflowDefinition, authed). */
+    async validateWorkflowDefinition(yaml: string): Promise<any> {
+        return this._api.call("validateWorkflowDefinition", { yaml });
+    }
+
     /** Stage 2.3: a person attaches a package's newer version for the next Workflow (updateSessionWorkflowPackage, session:manage). */
-    async updateSessionWorkflowPackage(ownerSessionId: string, request: { definitionId: string; operationId: string }, _options: Record<string, unknown> = {}): Promise<any> {
-        return this._api.call("updateSessionWorkflowPackage", { sessionId: ownerSessionId, ...request });
+    async updateSessionWorkflowPackage(ownerSessionId: string, request: { definitionId?: string | null; name?: string | null; operationId: string },
+        options: { originatingSessionId?: string | null } = {}): Promise<any> {
+        return this._api.call("updateSessionWorkflowPackage", {
+            sessionId: ownerSessionId,
+            ...request,
+            ...(typeof options?.originatingSessionId === "string" ? { originatingSessionId: options.originatingSessionId } : {}),
+        });
     }
 
     /** Stage 2.3: a person's Make a copy of a package's definition (copySessionWorkflowDefinition, session:manage). */
-    async copySessionWorkflowDefinition(ownerSessionId: string, request: { definitionId: string; revision?: number | null; operationId: string },
-        _options: Record<string, unknown> = {}): Promise<any> {
-        return this._api.call("copySessionWorkflowDefinition", { sessionId: ownerSessionId, ...request });
+    async copySessionWorkflowDefinition(ownerSessionId: string, request: { definitionId?: string | null; name?: string | null; revision?: number | null; operationId: string },
+        options: { originatingSessionId?: string | null } = {}): Promise<any> {
+        return this._api.call("copySessionWorkflowDefinition", {
+            sessionId: ownerSessionId,
+            ...request,
+            ...(typeof options?.originatingSessionId === "string" ? { originatingSessionId: options.originatingSessionId } : {}),
+        });
     }
 
     /**
@@ -497,6 +571,22 @@ export class WebPilotSwarmManagementClient {
         // The signed-in caller is the actor; the session the command comes from, when given, is passed on (review SF-2).
         return this._api.call("updateWorkflow", { sessionId, command,
             ...(typeof options?.originatingSessionId === "string" ? { originatingSessionId: options.originatingSessionId } : {}) });
+    }
+
+    /**
+     * Workflow: deliver a typed message to a Workflow waiting at an open receive step
+     * (POST /api/v1/sessions/:sessionId/workflow/inputs, session:manage).
+     */
+    async sendWorkflowInput(
+        sessionId: string,
+        input: SendWorkflowInputRequest,
+        options: { originatingSessionId?: string | null } = {},
+    ): Promise<WorkflowInputSendReceipt> {
+        return this._api.call("sendWorkflowInput", {
+            ...(input && typeof input === "object" ? input : {}),
+            sessionId,
+            ...(typeof options?.originatingSessionId === "string" ? { originatingSessionId: options.originatingSessionId } : {}),
+        });
     }
 
     /**
@@ -1039,8 +1129,8 @@ export class WebPilotSwarmManagementClient {
         return this.ops.updateSharedProviderCredential({ name: input.name, credentials: input.credentials });
     }
 
-    async deleteProvider(_viewer: unknown, name: string): Promise<any> {
-        return this.ops.deleteProvider({ name });
+    async deleteProvider(_viewer: unknown, input: string | { name: string }): Promise<any> {
+        return this.ops.deleteProvider({ name: typeof input === "string" ? input : input.name });
     }
 
     async deleteMyProvider(_viewer: unknown, name: string): Promise<any> {
@@ -1079,7 +1169,11 @@ export class WebPilotSwarmManagementClient {
         return this.ops.listModels();
     }
 
-    async setModelDefault(_viewer: unknown, input: { scope: "user" | "cluster"; provider: string | null; model: string | null; reasoningEffort?: string | null; contextTier?: string | null }): Promise<any> {
+    async listRuntimeDecisionModels(_viewer?: unknown): Promise<any> {
+        return this.ops.listRuntimeDecisionModels();
+    }
+
+    async setModelDefault(_viewer: unknown, input: { scope: "user" | "cluster" | "cluster_decision"; provider: string | null; model: string | null; reasoningEffort?: string | null; contextTier?: string | null }): Promise<any> {
         return this.ops.setModelDefault(input);
     }
 

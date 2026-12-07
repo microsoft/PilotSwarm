@@ -5,10 +5,10 @@ description: Workflow YAML fields, limits and guarantees for authors. Design in 
 
 # Workflow reference
 
-Ids: letter, then at most 63 letters/digits/`_`/`-`. State ids are unique across bodies/branches.
-Contracts: `Name@N`, e.g. `BuildEvent@1`.
+Ids: letter, then at most 63 letters/digits/`_`/`-`; unique across bodies/branches.
+Contracts: `Name@N` (`BuildEvent@1`).
 
-Start `key`: deduplicate per owning session, not script effects. See workflow-tools.
+Start `key` deduplicates. `workspace`: omit/object = record+defaults, `null` = defaults, `"none"` = neither; nodes cannot change it. See workflow-tools.
 
 ## Root keys
 
@@ -20,13 +20,13 @@ Start `key`: deduplicate per owning session, not script effects. See workflow-to
 | `description` | Text. |
 | `notes` | Optional literal text; see States. |
 | `inputs` | Optional `{ schema }`: the run's static inputs must match it. |
-| `outputSchema` | Optional: the output of a `succeeded` terminal must match it. |
+| `outputSchema` | Optional: a `succeeded` terminal's output must match it. |
 | `initial` | The first state; not a terminal. |
-| `initialInput` | Optional JSON template (bindings: `inputs`, `kv`); the first state's input. Default null. |
-| `limits` | Optional `{ maxNodeExecutions?, timeoutSeconds?, onExceeded? }`. `maxNodeExecutions`: 1 to 10,000 per run, default 1,000. `timeoutSeconds`: the run's deadline, 1 to 2,592,000 seconds from when it begins. `onExceeded`: `expired` (the only policy). |
-| `catchAll` | Optional state that takes a runtime error no route takes; not `initial`; at most once per run. |
+| `initialInput` | Optional JSON template (`inputs`, `kv`); first-state input; default null. |
+| `limits` | Optional `{ maxNodeExecutions?, timeoutSeconds?, onExceeded? }`. `maxNodeExecutions`: 1 to 10,000 per run, default 1,000. `timeoutSeconds`: run deadline, 1 to 2,592,000 seconds from its start. `onExceeded`: `expired` (only policy). |
+| `catchAll` | Optional non-initial state for an unrouted runtime error; at most once per run. |
 | `schemas` | Named JSON Schema 2020-12 documents; refer to one as `{ $ref: "#/schemas/Name" }`. |
-| `contracts` | `Name@N: { schema, description?, response?: { schema, description? } }`. A request's contract needs `response`. |
+| `contracts` | `Name@N: { schema, description?, response?: { schema, description? } }`; requests need `response`. |
 | `states` | 1 to 100 states, body states included. |
 
 Schema fields: inline, or `$ref` to `schemas`.
@@ -36,7 +36,9 @@ Schema fields: inline, or `$ref` to `schemas`.
 A binding is one whole string `"${root.path}"` or `"${root.path ?? <JSON literal>}"`.
 Roots: `inputs`, `input`, `kv`, `runtime` (`runtime.error`), `branch`
 (`branch.item`, `branch.index`; `branch.name` in named branches; branch
-states only). Path segments: `.name`,
+states only), `states` (`${states.<id>.output}`: latest result of `<id>`; failed visits
+don't replace it; same branch or root only, else compile error; `null` if none;
+frozen at entry). Path segments: `.name`,
 `[index]`, `["any key"]`. A template is any JSON value whose strings may be
 bindings.
 
@@ -48,48 +50,47 @@ schemas get `WORKFLOW_INPUT_MISMATCH`.
 ## States
 
 Every state except a terminal has `transition: { next: { <route>: <state> } }`.
-A route is an outcome of the state, a runtime error code or `failure` (any
-runtime error that has no route of its own). All states take an optional
+A route is a state outcome, a runtime error code or `failure` (any
+runtime error without its own route). All states take an optional
 `description` (graph label; id stays visible). Root and states take optional
 `notes`; `transition.notes: { <route>: <text> }` annotates existing routes.
 Each note: at most 16 KiB UTF-8, no NUL/lone surrogates, never executed.
-Notes are shared with graph readers; no secrets. Absent keys stay absent;
+Graph readers see notes; no secrets. Absent keys stay absent;
 editing notes makes a new revision/hash, not a run change.
 
-Nonterminals except approval may set `carry: { name: "${input.field}" }`. Before input
-mapping, entry freezes that object (64 KiB). Each route then brings
-`{ carry: snapshot, result: outputOrError }` (256 KiB combined);
-`runtime.error` stays raw. No carry: no wrapper. Failures, parallel states
-and an example: load `workflow-carry`. New 1.1.0 runs only, not 1.0.0.
+Nonterminals take `maxVisits` (1–10,000; forbids business outcome `exhausted`):
+visit N+1 skips carry/input/effect and ends at entry with `exhausted` (route
+required) and incoming value as output.
+Nonterminals except approval take `carry`: load `workflow-carry`.
+Script and agent take `supply: never`. So does decision.
 
 ### approval
 
-Owner consent: load `workflow-approval`. Agents cannot answer it.
+Owner consent: load `workflow-approval`.
 
 ### script
 
 | Field | Rule |
 |---|---|
-| `source` | Required. Node ES module text; syntax errors are saved as `WORKFLOW_SCRIPT_SYNTAX` errors and refuse Start. Use top-level await, not top-level return. |
+| `source` | Required. Node ES module text; syntax errors save as `WORKFLOW_SCRIPT_SYNTAX` and refuse Start. Use top-level await, not top-level return. |
 | `runtime` | Optional; `node` only. |
 | `timeoutSeconds` | 1 to 3,600; default 300. |
-| `input` | Optional template; default: the value that arrived. |
+| `input` | Optional template; default: the arrived value. |
 | `inputSchema`, `outputSchema` | Optional. |
-| `outcomes` | Optional list; default: its routes that are not runtime routes. |
+| `outcomes` | Optional list; default: its non-runtime routes. |
 
 Output: the `setResult` output. Errors: `invalid_input`, `invalid_output`
 (undeclared outcome, non-JSON or mismatched output), `execution_failed`
 (non-zero exit without a result), `timed_out`, `cancelled`.
 
-Await tools sequentially (`for...of`, not `Promise.all`); the runtime
-refuses overlap. Diagnostics: `workflow-tools`.
+Await tools sequentially (`for...of`, not `Promise.all`). Diagnostics: `workflow-tools`.
 
 ### wait
 
 | Field | Rule |
 |---|---|
 | `seconds` | 1 to 2,592,000 (30 days), or one binding (checked at entry: `invalid_input`). Required unless `at`. A literal longer than the run timeout warns. |
-| `at` | Instead of `seconds`: `{ minute, hour?, day_of_week? (0-6, Sunday 0) or day_of_month? (1-31), tz }`; a day needs `hour`, and `minute` alone is every hour. Waits until the next such time in the IANA zone `tz` (daylight saving included), decided at entry. |
+| `at` | Instead of `seconds`: `{ minute, hour?, day_of_week? (0-6, Sunday 0) or day_of_month? (1-31), tz }`; a day needs `hour`; `minute` alone is hourly. Waits for the next such time in IANA zone `tz` (daylight saving aware), decided at entry. |
 | `input` | Optional template. |
 
 Outcome: `elapsed` (route required). Output: its input.
@@ -98,22 +99,24 @@ Outcome: `elapsed` (route required). Output: its input.
 
 | Field | Rule |
 |---|---|
-| `contract` | Required. A root contract. |
-| `from` | Optional: `{ parent: true }`, a session id, or `{ sessionId }` (may be a binding). Without it, any permitted sender. |
+| `contract` | Required. One root contract (or `WorkflowEnded@1`), or a list of 2–8 distinct names. |
+| `from` | Optional: `{ parent: true }`, session id, or `{ sessionId }` (binding ok); default any permitted sender, people included (SDK, Web API, MCP); with `from:`, person input is refused (`409 UNSUPPORTED_CONTRACT`). |
 | `correlate` | Optional template object; a message's `correlation` must equal it. |
-| `wait` | Optional `{ seconds }` (1 to 86,400, or a binding): the receive races a durable timer. |
+| `wait` | Optional `{ seconds }` (per visit) or `{ totalSeconds }` (never resets in a run/branch execution; binding read once on first start; use `seconds` in outer loops), 1–86,400; never both. |
 | `input` | Optional template. |
 
-Outcomes: `received` (output: the message payload) and, with `wait`,
-`elapsed` (output: its input). Routes for both are required. A message given
-before the state starts is taken too.
+One name: `received` (payload). List: each contract is an outcome (no `received`),
+output `{ contract, from, payload }`, earliest match (person input: `from` is
+`person:user:<provider>:<subject>` or `person:system:<name>`, not a session id;
+never use it as `from:` or `send.recipient`). With `wait`, `elapsed`
+(input) is required; spent `totalSeconds` fires `elapsed` at entry.
 
 ### messaging, mode send
 
 | Field | Rule |
 |---|---|
 | `contract` | Required. |
-| `recipient` | Required: `{ parent: true }`, a session id, or `{ sessionId }` (may be a binding). |
+| `recipient` | Required: `{ parent: true }`, session id, or `{ sessionId }` (binding ok). |
 | `correlate` | Optional template object. |
 | `input` | Optional template; the message. At most 16 KB, valid for the contract. |
 
@@ -131,7 +134,7 @@ the other is null), `attempts`, `deliveredAt` (UTC). Errors:
 
 | Field | Rule |
 |---|---|
-| `contract` | Required. Its contract declares `response`. |
+| `contract` | Required; must declare `response`. |
 | `recipient` | Required, as for send. |
 | `timeoutSeconds` | Required. 1 to 86,400, or one binding. |
 | `correlate` | Optional template object. |
@@ -141,6 +144,53 @@ Outcomes: `responded` (schema-valid response) and `declined` (`{ reason }`);
 route both. Only that output reaches the next state. Deadline:
 `timed_out`. Answer with `respond_session_request`, not session text.
 
+### decision
+
+Use it only when `workflows.decision.available` is `true`.
+Fields: `input` (optional template; default: the arrived value), optional
+`inputSchema`, required static `question`, optional `confidence`, and
+`timeoutSeconds` (literal integer 1 to 86,400; default 30).
+Instructions/descriptions are non-empty literal UTF-8 of at most 32 KiB; no
+bindings or dynamic options. YAML never names a model.
+
+| `question.type` | `criteria` | Exact business routes |
+|---|---|---|
+| `choice` | Object, at least two static route-label keys with descriptions; keys cannot be `failure`, `uncertain`, `scored`, or a runtime code. | Every criterion; `uncertain` exactly when `confidence` exists. |
+| `noul` | Omit, or exactly `{ true: <description>, false: <description> }`. | `yes`, `no`; `uncertain` exactly when `confidence` exists. |
+| `score` | Ordered array of at least two distinct static labels. | `scored` only; `confidence` is invalid. |
+
+Missing/extra business routes are invalid; runtime routes and `failure` may be
+added. `confidence` is `{ minimumProbability: <finite literal 0..1> }`.
+Choice confidence is the selected label's probability, even if not the
+largest. `noul` selects `yes` at provider `p >= 0.5`, else `no`, with confidence
+`max(p, 1-p)`. Confidence strictly below the threshold takes `uncertain`;
+equality does not. Score keeps the provider's finite score (`0..last level`)
+and ordered levels, never banded or re-derived.
+
+Provider probabilities are finite in `0..1`. Choice needs exactly the declared
+option keys, `noul` exactly raw `true`/`false`, score exactly level indexes
+`0..n-1`; a supplied legend must match the labels in order.
+
+Output (`qualified`: `provider:model`):
+
+| Type | Output |
+|---|---|
+| `choice` | `{ questionType: "choice", outcome: <label \| "uncertain">, selection: <label>, confidence, probabilities: { <label>: number }, policy: { minimumProbability: number \| null, uncertain }, model: { qualified } }` |
+| `noul` | `{ questionType: "noul", outcome: "yes" \| "no" \| "uncertain", selection: "yes" \| "no", confidence, probability, probabilities: { yes, no }, policy: { minimumProbability: number \| null, uncertain }, model: { qualified } }` |
+| `score` | `{ questionType: "score", outcome: "scored", score, levels: [{ label, probability }], model: { qualified } }` |
+
+A supplied decision has its outcome and selection; its model fields are null.
+Decision output excludes transport metadata and raw bodies.
+
+The Cluster Decision Default is a hard gate, not a fallback: without an
+eligible default Save marks the revision invalid and fresh Start refuses with
+`WORKFLOW_DECISION_MODEL_UNAVAILABLE`. An override must be in the current
+Decision catalog, cannot bypass the default, and never falls back to chat or
+first available. Start persists one effective map for every Decision node;
+Run again reuses and revalidates it. `decision_models` is the additive,
+Decision-only `{ model }` Start alias. Decision entries never take reasoning/context.
+See workflow-tools for merge rules.
+
 ### agent
 
 | Field | Rule |
@@ -149,13 +199,13 @@ route both. Only that output reaches the next state. Deadline:
 | `timeoutSeconds` | Required. 1 to 86,400, or one binding. |
 | `input` | Optional template; checked against `inputSchema`. |
 | `inputSchema`, `outputSchema` | Optional. |
-| `outcomes` | Optional list of business outcomes; default: its routes that are not runtime routes. |
-| `session` | Optional. `continue` (default) or `new`. In a parallel body (For each or branch) only `new`, its default there. (`chat` is no longer a field.) |
+| `outcomes` | Optional business outcomes; default: its non-runtime routes. |
+| `session` | Optional. `continue` (default outside parallel) or `new`. Named `branches:` default `new` (`continue` allowed); `forEach` only `new`. |
 | `tools` | `none`/tool names: the whole subtree's ceiling (plus `complete_workflow_node`). |
 | `requiredTools` | Optional 1-16 exact tool names; call each per visit. See workflow-tools. |
 | `grant` | `all`/`none`/selectors (tool, `package:`, `mcp:`); default named `none`, inline `all`. See workflow-tools. |
 
-Output: the agent's validated output. The agent may report `needs_input` or
+Output: the validated output. The agent may report `needs_input` or
 `execution_failed`. The workflow decides `timed_out`, `invalid_output` (three
 invalid completions), `unavailable`, `forbidden` and `cancelled`.
 
@@ -165,9 +215,9 @@ the variables now, which changed, and the previous result. The step
 remembers earlier cycles (no repeats, incremental work); its context grows,
 so it costs more. Use `session: new` (a fresh agent session each visit: clean,
 cheaper, no drift) only when the person asks for it, or the visits are
-independent and the person wants that. In a For each or a parallel branch
-each visit has its own agent session: `new` is the default there and
-`continue` is refused. Another Workflow (Run again) starts new agent
+independent and the person wants that. In named `branches:`, `new` is
+default and `continue` is allowed (one session per run and state);
+`forEach` allows only `new`. Another Workflow (Run again) starts new agent
 sessions. Each completion gives `node_execution_id` from its prompt.
 Session lifecycle: the time limit is per visit; the agent session ends with
 the Workflow (a stop ends an idle one at once). An agent session that ended
@@ -176,28 +226,27 @@ on its own is replaced, and the prompt says so.
 Multi-day work: short visits, a sleep outcome routed to a wait; call
 `load_skill` with name `workflow-long-agent`. A timeout self-loop warns.
 
-`interface: <name>@<version>` (for example `review_change@1`) names the
-workflow interface its package agent exports. `ps_list_agents` lists it as
-the entry's `workflowInterface` (`ref`, `outcomes`, `inputSchema`,
-`outputSchema`, `digest`); set `package` to the entry's `namespace`. The
-state must declare `outputSchema`. At publication and at start,
-the state's outcomes and `outputSchema` must equal the interface's,
-and `inputSchema` too when the interface has one. Copy each interface
-schema into `schemas` unchanged (no `$ref` inside the copy) and refer to it
-from the state; a stricter or looser schema does not match. A
-mismatch refuses with `CONTRACT_MISMATCH` and its `problems`; a match pins
-the interface's digest with the package revision.
+`interface: <name>@<version>` (e.g. `review_change@1`) names the workflow
+interface its package agent exports; `ps_list_agents` lists it as the entry's
+`workflowInterface` (`ref`, `outcomes`, `inputSchema`, `outputSchema`,
+`digest`); set `package` to the entry's `namespace`. The state must declare
+`outputSchema`. At publication and start, its outcomes, `outputSchema` and
+(if the interface has one) `inputSchema` must equal the interface's: copy
+each schema unchanged into `schemas` (no `$ref` inside) and refer to it;
+stricter or looser does not match. A mismatch refuses with
+`CONTRACT_MISMATCH` and its `problems`; a match pins the interface's digest
+with the package revision.
 
 ### parallel
 
 | Field | Rule |
 |---|---|
 | `forEach` | One binding that gives a list, or a list; at most 64 items. |
-| `branches` | Instead of `forEach` and `body`: `{ <name>: { initial, states, input? } }`, 1 to 64, each its own graph from its `initial`, with its `input` (default: the value that arrived). `concurrency` defaults to their number; above 16, set it. |
+| `branches` | Instead of `forEach` and `body`: `{ <name>: { initial, states, input? } }`, 1 to 64, each its own graph from its `initial` and `input` (default: the arrived value). `concurrency` defaults to their number; above 16, set it. |
 | `concurrency` | 1 to 16; default 1. |
-| `join` | Optional: `all` (default; `all_required` is the same) or `{ first: k }`, k from 1 to 64 and at most the items of a literal list. |
-| `failFast` | Optional boolean; default false. Cancels the other branches once the join can no longer succeed. |
-| `timeoutSeconds` | Optional: the state's own time limit, 1 to 86400 or one binding. Needs a `timed_out` route. |
+| `join` | Optional: `all` (default; alias `all_required`) or `{ first: k }`, k from 1 to 64 and at most the items of a literal list. |
+| `failFast` | Optional boolean (default false): cancels the other branches once the join can no longer succeed. |
+| `timeoutSeconds` | Optional state time limit, 1 to 86400 or one binding; needs a `timed_out` route. |
 | `inputSchema` | Optional: checks the whole list. |
 | `outputSchema` | Optional: checks the joined output, never a report. |
 | `body` | With `forEach`: `{ initial, states }`. No parallel state inside. |
@@ -205,9 +254,8 @@ the interface's digest with the package revision.
 Outcomes: `joined` and `blocked`. Routes for both are required.
 
 - `joined` with `all`: the branch outputs in list order. With `{ first: k }`:
-  `[{ index, output }]` of the first k successes, in the order the store
-  saved them (ties: lower index first); the other branches are cancelled or
-  not started. Named branches: `{ <name>: output }`, the winners only; a
+  `[{ index, output }]` of the first k successes, in store save order (ties:
+  lower index first); the others are cancelled or not started. Named branches: `{ <name>: output }`, the winners only; a
   report's branches add `name`. Without `timeoutSeconds`, a named branch
   with an agent state, or a receive with no wait, warns
   `WORKFLOW_BRANCH_UNBOUNDED`.
@@ -215,21 +263,16 @@ Outcomes: `joined` and `blocked`. Routes for both are required.
   than k items, at once). Output: `{ joined: false, timedOut, total, needed,
   succeeded, failFast, branches: [{ index, ended, nodeExecutionId, outcome,
   resultKind, output or error, cancelledBy?, late? }] }`. `ended` is
-  `terminal`, `error`, `cancelled`, `not_started` or `finished` (its last
-  step's result was saved, and kept, but its next step never started). `cancelledBy` is `failFast`, `join` or `timeout`. `late` marks a
-  success saved after the time limit. A report too large to store drops
+  `terminal`, `error`, `cancelled`, `not_started` or `finished` (last
+  step's result saved and kept; next step never started). `cancelledBy` is `failFast`, `join` or `timeout`. `late` marks a
+  success saved after the time limit. An oversized report drops
   every `output` and `error` and adds `truncated: true`.
-- With `timeoutSeconds`: a success counts only when it was saved at or
-  before the time limit. A branch step whose own deadline
-  equals the time limit ends just after it, so it does not count. When the time limit passes with k such successes,
-  the state still joins. With fewer, it ends with the runtime error
-  `timed_out`, whose `details` is the same report with `timedOut: true`;
-  if k could already no longer happen then, it is `blocked` with
-  `timedOut: true` instead.
-- Worker slots: each running script holds one of the worker's slots
-  (`PILOTSWARM_WORKER_CONCURRENCY`; the duroxide default is 2) for its whole
-  run, and the controller needs one too: keep `concurrency` below the slot
-  count, with room to spare.
+- With `timeoutSeconds`, only timely successes count; fewer than k ends `timed_out` (or `blocked` if k was already unreachable) with `timedOut: true`. Keep `concurrency` below `PILOTSWARM_WORKER_CONCURRENCY`.
+
+### spawn
+
+`definition` (name or `<package>/<name>`), `inputs` (object), `revision` (fixed int; else newest), `agentModels`, `carry`; `started` outputs `{ workflowId, runId, definition, revision }`. Child end: `WorkflowEnded@1` `{ workflowId, runId, definition, revision, spawnedBy, status, outcome, stateId, output, outputTruncated, error }` to an active parent, no correlation: match with `from: "${states.<spawn>.output.workflowId}"` (never `correlate:`) and a `wait`. `status`: `completed` (`outcome` `succeeded` or `blocked`), `failed`, `cancelled` or `stopped`; `outcome`: the terminal state's, else `null`. Over ~190 KiB, `output` is left out (`outputTruncated`); `child_workflows` `read` `full_output: true` gets it. Never declare or `send` it. A receive with no `from` does not take a cut branch's child end; name it with `from` or give the receive a `wait`. Parent end cancels children; direct delete sends no notice (`cancel`/`stop` do).
+Fan-out: keep only what you need from each child; size limits: `workflow-limits`.
 
 ### terminal
 
@@ -250,42 +293,26 @@ Outcomes: `joined` and `blocked`. Routes for both are required.
 ## Semantics
 
 - **Durable.** The store keeps runs, visits, variables and accepted messages.
-  Worker restarts resume saved work.
 - **Order.** Starts at `initial`. Outside parallel branches, one state runs
   at a time and takes one route. Every visit counts toward
   `maxNodeExecutions`; exhaustion fails with `limit_exceeded`.
 - **One result per visit.** The first saved result wins. Effects are not undone.
 
-| Effect | On a retry or a worker restart |
+| Effect | On retry or worker restart |
 |---|---|
-| script | Restarts (`context.attempt` above 1), including tools: make effects safe to repeat. |
-| agent | Same session, no repeated prompt. First accepted `complete_workflow_node` decides; later ones are refused. |
+| script | Restarts (`context.attempt` above 1), including tools: make effects safe to repeat. Canvas: absolute ticks and `put`s; a `CONFLICT` where `get` shows your value is success; draw once, then tick. |
+| decision | Attempts 1–2 call the provider; attempt 3 records `unavailable`. First stored result wins. |
+| spawn | Keyed Start (`spawn:<nodeExecutionId>`): retries replay the same child, never a second. |
+| agent | Same session, no repeated prompt. First accepted `complete_workflow_node` decides; later ones refused. |
 | send | Agents may get duplicates (recent ids deduplicate). Workflows take it once. |
 | request | At least once, one id. First answer decides; none after deadline. |
-| receive | Takes each message once, in the order the run accepted it. |
+| receive | Takes each message once, in accepted order. |
 | wait | Elapses once, by the store's clock. |
 
-- **Timers.** Wait/receive/request/agent/parallel/run deadlines are durable,
-  fixed at state/run start; restarts and pauses do not stop them.
-- **Joins.** Read `forEach` once at entry; at most `concurrency` branches
-  run. Only timely stored successes count. Stopping scripts is best-effort:
-  a cancelled branch may finish, but its result does not count.
-- **Pause.** No starts or routing until `resume`. Started work keeps its
-  result; expired deadlines route after resume.
-- **Stop.** No new starts. Started work settles; then `stopped`. Grace
-  expiry cancels pending work.
-- **Cancel, delete.** The run ends when it is accepted: pending visits are
-  cancelled, then scripts are stopped and agent sessions ended. A delete tells
-  no one.
-- **Run deadline.** Pending work is cancelled and the run fails `timed_out`,
-  paused or not.
-- **Failure.** A runtime error takes its code's route, else `failure`, else
-  `catchAll` (once per run; a later route to it fails the run), else the
-  run fails. In a branch it ends the branch without success. A run whose
-  controller stopped shows `needsRecovery`; `recover` ends it failed.
-- **Versions.** Started revisions and named-agent versions stay pinned.
-  Changes need a new Workflow. Only variables change (`set_vars`), read at
-  step start.
+- **Timers.** Deadlines are durable; restarts and pauses don't stop them.
+- **Pause / Stop / Cancel.** Pause holds new admissions; stop drains active work until grace ends; cancel/delete end pending work and children.
+- **Failure.** Errors route by code, then `failure`, then `catchAll` once, else fail the run.
+- **Versions.** Started revisions and agent pins stay fixed; only variables (`set_vars`) change.
 
 ## Not supported: do not write
 
@@ -296,8 +323,7 @@ receive, `parentNotification`, the request field `request` and the route
 
 ## Tools
 
-`workflow-tools`: arguments/refusals. Scripts lack a canvas bridge;
-use an agent step or parent send.
+`workflow-tools`: read fields, refusals, canvas calls.
 Use `read_workflow`, not `list_sessions`, for a Workflow's status.
 
 ## Example: bounded review
@@ -307,138 +333,41 @@ Use `read_workflow`, not `list_sessions`, for a Workflow's status.
 apiVersion: pilotswarm.dev/v1
 kind: Workflow
 metadata: { name: change-review, version: "1.0.0" }
-description: Parallel review with bounded rework and parent approval.
-inputs:
-  schema: { $ref: "#/schemas/ReviewInputs" }
-outputSchema: { $ref: "#/schemas/Decision" }
-initial: review_changes
-initialInput: "${inputs.changes}"
-schemas:
-  Change:
-    type: object
-    additionalProperties: false
-    required: [workId, head, authorSessionId, round]
-    properties:
-      workId: { type: string, minLength: 1 }
-      head: { type: string, minLength: 40, maxLength: 40 }
-      authorSessionId: { type: string, minLength: 1 }
-      round: { type: integer, minimum: 1, maximum: 3 }
-  ReviewInputs:
-    type: object
-    additionalProperties: false
-    required: [changes]
-    properties:
-      changes: { type: array, minItems: 1, maxItems: 16, items: { $ref: "#/schemas/Change" } }
-  ReviewResult:
-    type: object
-    additionalProperties: false
-    required: [workId, head, findings]
-    properties:
-      workId: { type: string }
-      head: { type: string }
-      findings: { type: array, items: { type: string } }
-  NewHead:
-    type: object
-    additionalProperties: false
-    required: [head]
-    properties:
-      head: { type: string, minLength: 40, maxLength: 40 }
-  ReviewedSet:
-    type: array
-    items: { $ref: "#/schemas/ReviewResult" }
-  Decision:
-    type: object
-    additionalProperties: false
-    required: [approved]
-    properties:
-      approved: { type: boolean }
-      note: { type: string }
-contracts:
-  Rework@1:
-    schema: { $ref: "#/schemas/ReviewResult" }
-    response: { schema: { $ref: "#/schemas/NewHead" } }
-  Approve@1:
-    schema: { $ref: "#/schemas/ReviewedSet" }
-    response: { schema: { $ref: "#/schemas/Decision" } }
+description: Bounded review with explicit accepted and rejected routes.
+initial: review
 states:
-  review_changes:
-    type: parallel
-    forEach: "${input}"
-    concurrency: 4
-    outputSchema: { $ref: "#/schemas/ReviewedSet" }
-    body:
-      initial: review
-      states:
-        review:
-          type: agent
-          invoke: { agent: { name: code-reviewer, package: review-kit, version: "1.2.0" } }
-          inputSchema: { $ref: "#/schemas/Change" }
-          outputSchema: { $ref: "#/schemas/ReviewResult" }
-          outcomes: [accepted, changes_required]
-          timeoutSeconds: 900
-          transition:
-            next: { accepted: accepted, changes_required: ask_rework, invalid_input: blocked, needs_input: blocked, failure: blocked }
-        ask_rework:
-          type: messaging
-          mode: request
-          contract: Rework@1
-          recipient: { sessionId: "${branch.item.authorSessionId}" }
-          timeoutSeconds: 3600
-          transition:
-            next: { responded: next_round, declined: blocked, failure: blocked }
-        next_round:
-          type: script
-          timeoutSeconds: 120
-          outcomes: [verified]
-          source: |
-            const item = context.branch.item;
-            const checked = await callTool("verify_review_round", { workId: item.workId, head: context.input.head });
-            await setResult("verified", { ...item, head: context.input.head, round: checked.round });
-          transition:
-            next: { verified: review, failure: blocked }
-        accepted:
-          type: terminal
-          outcome: succeeded
-          output: "${input}"
-        blocked:
-          type: terminal
-          outcome: blocked
-          output: "${input}"
-    transition:
-      next: { joined: approve, blocked: stuck, failure: failed }
-  approve:
-    type: messaging
-    mode: request
-    contract: Approve@1
-    recipient: { parent: true }
-    timeoutSeconds: 86400
-    transition:
-      next: { responded: decide, declined: rejected, timed_out: rejected, failure: failed }
-  decide:
-    type: script
-    outcomes: [approved, rejected]
-    source: |
-      await setResult(context.input.approved ? "approved" : "rejected", context.input);
-    transition:
-      next: { approved: done, rejected: rejected, failure: failed }
-  done:
-    type: terminal
-    outcome: succeeded
-    output: "${input}"
-  rejected:
-    type: terminal
-    outcome: blocked
-    output: "${input}"
-  stuck:
-    type: terminal
-    outcome: blocked
-    output: "${input}"
-  failed:
-    type: terminal
-    outcome: failed
-    output: "${runtime.error}"
+  review:
+    type: agent
+    invoke: { prompt: "Review the input and return accepted or rejected." }
+    outcomes: [accepted, rejected]
+    timeoutSeconds: 900
+    transition: { next: { accepted: done, rejected: blocked, failure: failed } }
+  done: { type: terminal, outcome: succeeded }
+  blocked: { type: terminal, outcome: blocked }
+  failed: { type: terminal, outcome: failed }
 ```
 
-Replace `review-kit/code-reviewer` and `verify_review_round` with your agent
-and tool. Round 4 fails the input schema (`invalid_input`), blocking its
-branch; a blocked join reaches `stuck` with every branch's result.
+## Example: child Workflow
+
+```yaml
+# example: child-dispatch
+apiVersion: pilotswarm.dev/v1
+kind: Workflow
+metadata: { name: child-dispatch, version: "1.0.0" }
+initial: go
+states:
+  go:
+    type: spawn
+    definition: worker-task
+    inputs: { item: "alpha" }
+    transition: { next: { started: wait, failure: fail } }
+  wait:
+    type: messaging
+    mode: receive
+    contract: WorkflowEnded@1
+    from: "${states.go.output.workflowId}"
+    wait: { seconds: 300 }
+    transition: { next: { received: done, elapsed: fail, failure: fail } }
+  done: { type: terminal, outcome: succeeded, output: "${input}" }
+  fail: { type: terminal, outcome: failed, output: "${runtime.error}" }
+```

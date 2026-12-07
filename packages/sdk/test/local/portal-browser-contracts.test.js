@@ -81,7 +81,7 @@ describe("portal browser contracts", () => {
         const browserTransport = readRepoFile("packages/app/web/src/browser-transport.js");
         const httpTransport = readRepoFile("packages/sdk/api/src/http-api-transport.js");
         const runtime = readRepoFile("packages/app/web/runtime.js");
-        const nodeTransport = readRepoFile("packages/app/tui/src/node-sdk-transport.js");
+        const nodeTransport = readRepoFile("packages/app/host/src/node-sdk-transport.js");
         const server = readRepoFile("packages/app/web/server.js");
         const controller = readRepoFile("packages/app/ui/core/src/controller.js");
         const state = readRepoFile("packages/app/ui/core/src/state.js");
@@ -94,7 +94,9 @@ describe("portal browser contracts", () => {
         // filenameOverride lets image attachments upload under deterministic
         // attach-<id>-<n>.<ext> names so a retried send overwrites instead of
         // duplicating (docs/proposals/image-attachments-in-chat.md).
-        assertIncludes(browserTransport, "async uploadArtifactFromFile(sessionId, file, filenameOverride = null)", "browser transport should upload dropped/selected files with an optional filename override");
+        assertIncludes(browserTransport, "async uploadArtifactFromFile(sessionId, file, filenameOverride = null, contentTypeOverride = null, ifAbsent = false)", "browser transport should upload dropped/selected files with optional filename and content-type overrides");
+        assertIncludes(browserTransport, "async uploadPromptArtifactFromFile(sessionId, file, filenameOverride = null)", "composer uploads should normalize MIME and accept collision-safe names without changing Files-pane uploads");
+        assertIncludes(browserTransport, "PROMPT_ARTIFACT_UPLOAD_MAX_BYTES", "composer uploads should preflight against the shared route-derived size bound");
         assertIncludes(browserTransport, "supportsPromptImageAttachments()", "browser transport should advertise the composer's image-attachment capability");
         assertIncludes(httpTransport, "async deleteArtifact(sessionId, filename)", "web transport should expose single-artifact deletion for the viewer");
         assertIncludes(browserTransport, "await file.arrayBuffer()", "browser transport should read uploaded files as raw bytes instead of text");
@@ -103,6 +105,9 @@ describe("portal browser contracts", () => {
         assertIncludes(runtime, 'case "uploadArtifact":', "portal runtime should expose artifact upload RPC");
         assertIncludes(runtime, 'case "deleteArtifact":', "portal runtime should expose single-artifact deletion RPC");
         assertIncludes(runtime, "safeParams.contentEncoding", "portal runtime should forward upload contentEncoding to the node transport");
+        assertIncludes(runtime, "safeParams.ifAbsent === true", "portal runtime should forward opt-in create-only semantics");
+        assertIncludes(browserTransport, "contentType, true", "composer generic uploads should be create-only");
+        assertIncludes(nodeTransport, "{ ifAbsent: ifAbsent === true }", "node transport should forward create-only semantics to artifact stores");
         assertIncludes(runtime, "async downloadArtifactBinary(sessionId, filename", "portal runtime should expose a raw-byte artifact download path for HTTP downloads");
         assertIncludes(httpTransport, "async getUserStats(opts)", "web transport should expose user stats");
         assertIncludes(runtime, 'case "getUserStats":', "portal runtime should expose user stats RPC");
@@ -122,14 +127,15 @@ describe("portal browser contracts", () => {
         assertIncludes(nodeTransport, "this.mgmt.listSessionsPage({ ...safeOpts", "node transport should delegate bounded session paging to management (threading the placement viewer)");
         assertIncludes(nodeTransport, "async getTopEventEmitters(opts)", "node transport should expose top event emitter diagnostics");
         assertIncludes(nodeTransport, "return this.mgmt.getTopEventEmitters(opts);", "node transport should delegate top emitter diagnostics to management");
-        assertIncludes(controller, 'loadSessionCatalogPages(transport, "only")', "shared controller should load system sessions through an independent page stream");
-        assertIncludes(controller, 'loadSessionCatalogPages(transport, "exclude")', "shared controller should load every regular session through its own page stream");
+        assertIncludes(controller, 'loadSessionCatalogPages(transport, "only", options)', "shared controller should load system sessions through an independent page stream");
+        assertIncludes(controller, 'loadSessionCatalogPages(transport, "exclude", options)', "shared controller should load every regular session through its own page stream");
         assertIncludes(controller, "viewerOnly: true", "shared controller should request only sessions visible to the signed-in viewer");
         assertIncludes(nodeTransport, "async uploadArtifactContent(sessionId, filename, content, contentType", "node transport should accept browser-supplied artifact content");
         assertIncludes(nodeTransport, "async deleteArtifact(sessionId, filename)", "node transport should expose single-artifact deletion against the artifact store");
         assertIncludes(nodeTransport, 'if (contentEncoding === "base64")', "node transport should decode base64 upload payloads back to raw bytes");
         assertIncludes(nodeTransport, "return Array.isArray(artifacts)", "node transport should preserve artifact metadata records for shared UI callers");
         assertIncludes(server, "const artifact = await runtime.downloadArtifactBinary(sessionId, filename, req.auth);", "portal download route should fetch raw artifact bytes from the runtime");
+        assertIncludes(server, "ARTIFACT_UPLOAD_JSON_BODY_LIMIT", "the artifact route and composer preflight should share the named 8 MB body limit");
         assertIncludes(server, "res.send(artifact.body);", "portal download route should send raw bytes instead of text strings");
         assertIncludes(controller, "findArtifactEntry(current?.entries, filename)", "shared controller should look up artifact metadata before previewing a file");
         assertIncludes(controller, "entry?.isBinary === true", "shared controller should skip downloadArtifact when metadata already marks a file binary");
@@ -143,11 +149,7 @@ describe("portal browser contracts", () => {
     it("keeps portal-only UI features aligned with browser constraints", () => {
         const portalApp = readRepoFile("packages/app/web/src/App.jsx");
         const webApp = readRepoFile("packages/app/ui/react/src/web-app.js");
-        const sharedTui = readRepoFile("packages/app/ui/react/src/components.js");
-        const cliPlatform = readRepoFile("packages/app/tui/src/platform.js");
-        const cliApp = readRepoFile("packages/app/tui/src/app.js");
-        const cliIndex = readRepoFile("packages/app/tui/src/index.js");
-        const nodeTransport = readRepoFile("packages/app/tui/src/node-sdk-transport.js");
+        const nodeTransport = readRepoFile("packages/app/host/src/node-sdk-transport.js");
         const layout = readRepoFile("packages/app/ui/core/src/layout.js");
         const state = readRepoFile("packages/app/ui/core/src/state.js");
         const selectors = readRepoFile("packages/app/ui/core/src/selectors.js");
@@ -155,8 +157,6 @@ describe("portal browser contracts", () => {
 
         assertIncludes(portalApp, "portal-header-version", "portal header should render a version indicator near sign-out");
         assertIncludes(webApp, 'controller.handleCommand(UI_COMMANDS.OPEN_MODEL_PICKER)', "web app should expose new-session model selection");
-        assertIncludes(sharedTui, "selectReasoningEffortPickerModal", "native TUI should render the reasoning-effort picker overlay");
-        assertIncludes(sharedTui, "ReasoningEffortPickerModalContainer", "native TUI should mount the reasoning-effort picker container");
         assertIncludes(webApp, "presentation.rowItemIndexes", "portal list modal should support row-to-item mapping for grouped pickers");
         assertIncludes(webApp, 'querySelector(".ps-list-button.is-selected")', "portal list modals should keep the selected row visible in the browser");
         assertIncludes(webApp, 'selected.scrollIntoView({ block: "nearest" });', "portal list modals should scroll the selected option into view");
@@ -212,8 +212,14 @@ describe("portal browser contracts", () => {
         // that looks like "it never saved": placements survived until reload.
         assertIncludes(webApp, `sessionOrder: hasOwn(normalizedRemote, "sessionOrder")`,
             "the startup profile merge must carry sessionOrder through, or reload erases placements");
-        assertIncludes(webApp, "controller.uploadArtifactFiles(nextFiles)", "portal uploads should flow through the shared artifact-upload controller path");
-        assert(!webApp.includes("controller.uploadPromptAttachmentFiles(nextFiles)"), "prompt composer should no longer own browser artifact uploads");
+        assertIncludes(webApp, "controller.uploadArtifactFiles(nextFiles)", "Files-pane uploads should keep their shared artifact-upload controller path");
+        assertIncludes(webApp, "controller.uploadPromptAttachmentFiles(artifacts, {", "prompt composer generic files should upload and finalize as prompt attachments");
+        assert(!webApp.includes('accept: "image/*"'), "prompt composer picker should not filter out generic files");
+        assertIncludes(webApp, "partitionPromptFiles(", "prompt composer should partition supported raster images from generic artifacts");
+        assertIncludes(webApp, "classifyPromptImageContentType", "empty-MIME raster filenames should retain the image staging path");
+        assertIncludes(webApp, "handleComposerFileDrop(event", "prompt composer drops should use the behaviorally tested file-drop guard");
+        assertIncludes(webApp, "attachComposerFiles(files)", "prompt composer drops should keep the same mixed-file routing as the picker");
+        assertIncludes(webApp, "selectPromptUploadInFlight(state, activeSessionId || null)", "composer busy state should use the shared scoped upload selector");
         assertIncludes(webApp, "clearBrowserPreferenceCache()", "portal should purge legacy browser preference cache at startup");
         assertIncludes(webApp, "LEGACY_BROWSER_PREFERENCE_STORAGE_KEYS", "portal should know the old localStorage preference keys to clear");
         assertIncludes(webApp, "LEGACY_BROWSER_PREFERENCE_COOKIE_NAMES", "portal should know the old preference cookies to clear");
@@ -250,7 +256,7 @@ describe("portal browser contracts", () => {
         assert(!webApp.includes("PromptOverlay"), "portal prompt overlay should be removed");
         assertIncludes(webApp, "controller.acceptPromptReferenceAutocomplete()", "portal prompt should accept @ / @@ autocomplete on Tab");
         assertIncludes(webApp, 'modal.sessionOptions?.mode === "switchModel" ? "Switch Model" : "Create Session"', "portal switch-model picker should label its confirm action as Switch Model");
-        assertIncludes(nodeTransport, "async getSessionTokensByModel(sessionId)", "node transport should expose per-session model buckets to portal and TUI stats");
+        assertIncludes(nodeTransport, "async getSessionTokensByModel(sessionId)", "node transport should expose per-session model buckets to portal stats");
         assertIncludes(nodeTransport, "return this.mgmt.getSessionTokensByModel(sessionId);", "node transport should forward per-session model buckets to management API");
         assertIncludes(webApp, 'controller.handleCommand(UI_COMMANDS.DOWNLOAD_SELECTED_FILE)', "portal files pane should download the selected artifact");
         assertIncludes(webApp, 'controller.handleCommand(UI_COMMANDS.DELETE_SELECTED_FILE)', "portal files pane should delete the selected artifact through the shared command");
@@ -264,7 +270,7 @@ describe("portal browser contracts", () => {
         assertIncludes(webApp, "MarkdownPreviewPanel", "portal should render markdown previews through a dedicated component");
         assertIncludes(webApp, "ps-markdown-preview", "portal markdown previews should use the rich markdown container");
         assertIncludes(webApp, "const isExternalHref = /^https?:\\/\\//i.test(href)", "portal chat runs should treat external hrefs as clickable anchors");
-        assertIncludes(webApp, 'renderInlineMarkdown(row[cellIndex] || "", theme, `chat-table:${index}:${rowIndex}:${cellIndex}`)', "portal structured chat tables should render inline markdown inside body cells");
+        assertIncludes(webApp, 'renderInlineMarkdown(row[cellIndex] || "", theme, `${tableKey}:${rowIndex}:${cellIndex}`)', "portal structured chat tables should render inline markdown inside body cells");
         assertIncludes(webApp, 'stickyBottom: inspector.activeTab === "logs"', "portal log pane should use sticky follow-bottom scroll semantics");
         assertIncludes(webApp, "const PROGRAMMATIC_SCROLL_TOLERANCE_PX = SCROLL_BOTTOM_EPSILON_PX", "portal live panes should not ignore visible user scroll movement while auto-scrolling");
         assertIncludes(webApp, 'const observer = new ResizeObserver(() => {', "portal live panes should reapply their scroll anchor when sticky layout changes the viewport size");
@@ -273,8 +279,7 @@ describe("portal browser contracts", () => {
         assertIncludes(webApp, 'type: "code"', "portal chat renderer should recognize code fence blocks");
         assertIncludes(webApp, "ps-chat-code-block", "portal chat renderer should render code fences with a dedicated code block style");
         assertIncludes(webApp, "controller.adjustSessionPaneSplit", "web app should support resizing the session list vertically");
-        // The portal seam is pixel-continuous (ui/diagnosticsSplitAdjust); the
-        // row-quantized adjustActivityPaneSplit stays TUI-only. Pinning the
+        // The portal seam is pixel-continuous (ui/diagnosticsSplitAdjust). Pinning the
         // dispatch AND the minmax template catches both halves regressing.
         assertIncludes(webApp, 'type: "ui/diagnosticsSplitAdjust"', "web app should support resizing the inspector/activity split vertically");
         // minmax(0px, ...) — zero ON PURPOSE: either pane can be dragged
@@ -287,12 +292,6 @@ describe("portal browser contracts", () => {
         assertIncludes(state, "themeId: getTheme(themeId)?.id || DEFAULT_THEME_ID", "shared initial state should honor persisted theme ids and fall back when a saved theme no longer ships");
         assertIncludes(state, "...initialLayoutAdjustments", "shared initial state should hydrate persisted pane-size adjustments into ui.layout");
         assertIncludes(state, "followBottom:", "shared UI state should track follow-bottom scroll mode for live panes");
-        assertIncludes(sharedTui, "buildSessionTitleRightRuns", "shared TUI shell should compose RSS and version chrome");
-        assertIncludes(sharedTui, 'title: [{ text: "Sessions", color: "yellow", bold: true }]', "terminal host should keep the Sessions title data plain while the TUI pane chrome stays unhighlighted");
-        assert(!cliPlatform.includes('activeHighlightBackground'), "terminal pane chrome should not tint the title row background");
-        assertIncludes(cliApp, "PILOTSWARM_CLI_VERSION_LABEL", "TUI host should pass its version label into the shared app");
-        assertIncludes(cliIndex, "layoutAdjustments: userConfig.layoutAdjustments", "native TUI should restore persisted pane sizes from its config file");
-        assertIncludes(cliIndex, "patch.layoutAdjustments = currentLayoutAdjustments", "native TUI should persist pane-size adjustments back to its config file");
         assertIncludes(css, "linear-gradient(", "portal panels should paint the full header strip with a card-like gradient");
         assertIncludes(css, "border-bottom: 1px solid color-mix(in srgb, var(--ps-panel-accent, var(--ps-border)) 28%, transparent);", "portal panels should separate the painted header strip from the pane body");
         assertIncludes(css, "min-height: 30px;", "portal panels should keep the card header compact");

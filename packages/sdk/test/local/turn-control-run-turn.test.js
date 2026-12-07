@@ -568,7 +568,7 @@ describe("the turn after a stopped turn that left no committed snapshot", () => 
 
     const lossyCases = [
         ["the dir saved a turn before (marker v2), and the store lost it", { marker: { version: 2, turnKey: "k1", contentHash: "h" } }],
-        ["another worker: no local evidence", { local: false }],
+        ["another worker, and the stopped turn's record is missing", { local: false }],
         ["an earlier attempt of this same turn left the sentinel", { sentinel: { turnKey: "k2", freshChain: true } }],
         ["the conversation was not created fresh (a legacy or warm dir)", { sentinel: { turnKey: "stopped-turn-key", freshChain: false } }],
     ];
@@ -582,6 +582,214 @@ describe("the turn after a stopped turn that left no committed snapshot", () => 
             expect(t.h.session.runTurn.mock.calls[0][0]).toMatch(/^\[SYSTEM: The runtime is replaying this turn/);
         });
     }
+});
+
+describe("issue 329 (review S11): the turn after a first turn that lost its runtime or was stopped, on another worker", () => {
+    /**
+     * Workers with their own session-state dirs share one snapshot store and one CMS event log, as on a real fleet.
+     * getOrCreate behaves like the real one: a turn > 0 resumes a local dir, and without one it is missing state.
+     */
+    function fleet() {
+        const root = fs.mkdtempSync(path.join(os.tmpdir(), "ps-s11-"));
+        roots.push(root);
+        const sessionId = `s11-${randomUUID()}`;
+        const events = [];
+        const catalogExtras = {
+            recordEvents: vi.fn(async (_id, recorded) => {
+                for (const event of recorded) events.push({ seq: events.length + 1, ...event });
+            }),
+            getSessionEventsBefore: vi.fn(async (_id, beforeSeq, limit, types) => events
+                .filter((e) => e.seq < beforeSeq && (!types || types.includes(e.eventType)))
+                .sort((a, b) => b.seq - a.seq)
+                .slice(0, limit ?? 1000)),
+        };
+        const worker = (name) => {
+            const sessionStateDir = path.join(root, name);
+            fs.mkdirSync(sessionStateDir, { recursive: true });
+            const store = new FilesystemSessionStore(path.join(root, "session-store"), sessionStateDir);
+            const opened = [];
+            let lockLost = false;
+            const h = makeRunTurnHarness({
+                sessionStore: store, sessionStateDir, catalogExtras,
+                cancelled: () => lockLost,
+                turn: async () => { makeSessionLayout(sessionStateDir, sessionId); return { type: "completed", content: "ok" }; },
+            });
+            h.sessionManager.getOrCreate.mockImplementation(async (_id, _config, opts) => {
+                opened.push(opts);
+                if (opts.turnIndex > 0 && !opts.epochStart && !fs.existsSync(path.join(sessionStateDir, sessionId, "workspace.yaml"))) {
+                    throw new Error(`${SESSION_STATE_MISSING_PREFIX} turn ${opts.turnIndex} expected resumable Copilot session state for ${sessionId}, but none was found in memory, on disk, or in the session store.`);
+                }
+                return h.session;
+            });
+            const run = (turnIndex) => h.runTurn(sessionId, { turnIndex, prompt: "next prompt", snapshot: { turnKey: `k${turnIndex}` } });
+            const loseRuntimeNextTurn = () => h.session.runTurn.mockImplementationOnce(async () => {
+                makeSessionLayout(sessionStateDir, sessionId);
+                return { type: "error", message: "Connection is closed.", transportLoss: true };
+            });
+            const stopNextTurn = () => h.session.runTurn.mockImplementationOnce(async () => {
+                makeSessionLayout(sessionStateDir, sessionId);
+                return { type: "stopped", reason: "stop" };
+            });
+            // The attempt's activity lock is lost during the run: it returns cancelled, and duroxide runs it again.
+            const cutNextTurn = () => h.session.runTurn.mockImplementationOnce(async () => {
+                makeSessionLayout(sessionStateDir, sessionId);
+                lockLost = true;
+                return { type: "completed", content: "ok" };
+            });
+            return { h, opened, run, loseRuntimeNextTurn, stopNextTurn, cutNextTurn, store };
+        };
+        const of = (type) => events.filter((e) => e.eventType === type);
+        const emptyStore = () => fs.rmSync(path.join(root, "session-store"), { recursive: true, force: true });
+        // The read of the turns' unpublished records fails from now on (other event reads still answer).
+        const failRecordReads = () => {
+            catalogExtras.getSessionEventsBefore.mockImplementation(async (_id, beforeSeq, limit, types) => {
+                if (types?.includes("session.snapshot_unpublished")) throw new Error("CMS unavailable");
+                return events.filter((e) => e.seq < beforeSeq && (!types || types.includes(e.eventType)))
+                    .sort((a, b) => b.seq - a.seq).slice(0, limit ?? 1000);
+            });
+        };
+        return { sessionId, worker, of, emptyStore, failRecordReads };
+    }
+
+    it("another worker starts the retry as a fresh conversation, quietly, and saves it", async () => {
+        const f = fleet();
+        const a = f.worker("a");
+        a.loseRuntimeNextTurn();
+        expect((await a.run(0)).type).toBe("error");
+        expect(f.of("session.snapshot_unpublished").map((e) => e.data)).toEqual([expect.objectContaining({
+            reason: "transport_loss", turnIndex: 0, baseVersion: 0, freshChain: true, transcriptEpoch: 0,
+        })]);
+
+        const b = f.worker("b");
+        expect((await b.run(1)).snapshotVersion).toBe(1);
+        expect(b.opened).toEqual([expect.objectContaining({ turnIndex: 1, epochStart: true })]);
+        expect(f.of("session.lossy_handoff")).toEqual([]);
+        expect(f.of("system.message").filter((e) => /worker restart/.test(String(e.data?.content)))).toEqual([]);
+        expect(b.h.session.runTurn.mock.calls[0][0]).toBe("next prompt");
+    });
+
+    it("a lost retry on a fresh conversation keeps the chain fresh for the next worker", async () => {
+        const f = fleet();
+        const a = f.worker("a");
+        a.loseRuntimeNextTurn();
+        await a.run(0);
+        const b = f.worker("b");
+        b.loseRuntimeNextTurn();
+        expect((await b.run(1)).type).toBe("error");
+        const c = f.worker("c");
+        expect((await c.run(2)).snapshotVersion).toBe(1);
+        expect(c.opened).toEqual([expect.objectContaining({ turnIndex: 2, epochStart: true })]);
+        expect(f.of("session.lossy_handoff")).toEqual([]);
+    });
+
+    it("a first turn stopped on one worker: the next turn, on another, starts a fresh conversation, quietly, and saves it", async () => {
+        const f = fleet();
+        const a = f.worker("a");
+        a.stopNextTurn();
+        expect((await a.run(0)).type).toBe("stopped");
+        expect(f.of("session.snapshot_unpublished").map((e) => e.data)).toEqual([expect.objectContaining({
+            reason: "stopped", turnIndex: 0, baseVersion: 0, freshChain: true, transcriptEpoch: 0,
+        })]);
+
+        const b = f.worker("b");
+        expect((await b.run(1)).snapshotVersion).toBe(1);
+        expect(b.opened).toEqual([expect.objectContaining({ turnIndex: 1, epochStart: true })]);
+        expect(f.of("session.lossy_handoff")).toEqual([]);
+        expect(f.of("system.message").filter((e) => /worker restart/.test(String(e.data?.content)))).toEqual([]);
+        expect(b.h.session.runTurn.mock.calls[0][0]).toBe("next prompt");
+    });
+
+    // Review TH-2 (#382): only the preceding turn's own record is the witness. A cut attempt's record can land after its
+    // retry's, and an earlier attempt of this turn says nothing about the turn before it.
+    const freshAgain = async (f, next, turnIndex) => {
+        expect((await next.run(turnIndex)).snapshotVersion).toBe(1);
+        expect(next.opened).toEqual([expect.objectContaining({ turnIndex, epochStart: true })]);
+        expect(f.of("session.lossy_handoff")).toEqual([]);
+        expect(f.of("system.message").filter((e) => /worker restart/.test(String(e.data?.content)))).toEqual([]);
+    };
+
+    it("a cut attempt of the first turn, recorded after its retry lost the runtime, does not hide that retry's record", async () => {
+        const f = fleet();
+        const b = f.worker("b");
+        b.loseRuntimeNextTurn();
+        expect((await b.run(0)).type).toBe("error");
+        const a = f.worker("a");
+        a.cutNextTurn();
+        expect((await a.run(0)).type).toBe("cancelled");
+        expect(f.of("session.snapshot_unpublished").map((e) => e.data.reason)).toEqual(["transport_loss", "cancelled"]);
+        await freshAgain(f, f.worker("c"), 1);
+    });
+
+    it("an earlier attempt of the same turn, cut or with its runtime lost, does not hide the first turn's record", async () => {
+        for (const lose of ["cutNextTurn", "loseRuntimeNextTurn"]) {
+            const f = fleet();
+            const a = f.worker("a");
+            a.loseRuntimeNextTurn();
+            await a.run(0);
+            const b = f.worker("b");
+            b[lose]();
+            expect((await b.run(1)).type).toBe(lose === "cutNextTurn" ? "cancelled" : "error");
+            expect(f.of("session.snapshot_unpublished").map((e) => [e.data.turnIndex, e.data.turnKey])).toEqual([[0, "k0"], [1, "k1"]]);
+            await freshAgain(f, f.worker("c"), 1);
+        }
+    });
+
+    // Negative controls: an empty store at turn N+1 that no unsaved predecessor explains is a lost snapshot.
+    const lossCases = [
+        ["the first turn saved, and the store lost it", async (f) => {
+            expect((await f.worker("a").run(0)).snapshotVersion).toBe(1);
+            f.emptyStore();
+            return 1;
+        }],
+        ["the record names an older turn: the retry saved, and the store lost it", async (f) => {
+            const a = f.worker("a");
+            a.loseRuntimeNextTurn();
+            await a.run(0);
+            expect((await f.worker("b").run(1)).snapshotVersion).toBe(1);
+            f.emptyStore();
+            return 2;
+        }],
+        ["the record comes from an older worker (no freshChain)", async (f) => {
+            const a = f.worker("a");
+            a.loseRuntimeNextTurn();
+            await a.run(0);
+            for (const e of f.of("session.snapshot_unpublished")) delete e.data.freshChain;
+            return 1;
+        }],
+        ["a stopped first turn's record comes from an older worker (no freshChain)", async (f) => {
+            const a = f.worker("a");
+            a.stopNextTurn();
+            await a.run(0);
+            for (const e of f.of("session.snapshot_unpublished")) delete e.data.freshChain;
+            return 1;
+        }],
+    ];
+    for (const [name, setup] of lossCases) {
+        it(`${name}: still the lossy replay`, async () => {
+            const f = fleet();
+            const turnIndex = await setup(f);
+            const next = f.worker("next");
+            expect((await next.run(turnIndex)).type).toBe("completed");
+            expect(next.opened.map((o) => [o.turnIndex, o.epochStart === true])).toEqual([[turnIndex, false], [0, false]]);
+            expect(f.of("session.lossy_handoff")).toHaveLength(1);
+            expect(f.of("system.message").filter((e) => /worker restart/.test(String(e.data?.content)))).toHaveLength(1);
+        });
+    }
+
+    it("a stopped first turn, and the read of its record fails: no proof, so still the lossy replay", async () => {
+        const f = fleet();
+        const a = f.worker("a");
+        a.stopNextTurn();
+        await a.run(0);
+        expect(f.of("session.snapshot_unpublished")).toHaveLength(1);
+        f.failRecordReads();
+        const next = f.worker("next");
+        expect((await next.run(1)).type).toBe("completed");
+        expect(next.opened.map((o) => [o.turnIndex, o.epochStart === true])).toEqual([[1, false], [0, false]]);
+        expect(f.of("session.lossy_handoff")).toHaveLength(1);
+        expect(f.of("system.message").filter((e) => /worker restart/.test(String(e.data?.content)))).toHaveLength(1);
+        expect(next.h.traces.info).toContainEqual(expect.stringContaining("reading the unpublished-turn records failed: CMS unavailable"));
+    });
 });
 
 describe("auto-titling ignores runtime notices", () => {
@@ -666,5 +874,306 @@ describe("runTurnV4: workspace sessions report the attach on every result", () =
         const h = workspaceHarness(v4, async () => ({ type: "completed", content: "done" }));
         const result = await h.runTurn("s", workspaceInput(), "runTurnV4");
         expect(result).toMatchObject({ type: "stopped", workspaceAttached: true });
+    });
+});
+
+describe("runTurnV4: a turn whose activity lock is lost (review SF-5, #382)", () => {
+    const carriedSteers = [{ seq: 5, text: "carried guidance" }];
+
+    /** Two workers' session-state dirs over one shared filesystem snapshot store. */
+    function twoWorkers() {
+        const root = fs.mkdtempSync(path.join(os.tmpdir(), "ps-tc-lost-lock-"));
+        roots.push(root);
+        const storeDir = path.join(root, "session-store");
+        const dirA = path.join(root, "worker-a");
+        const dirB = path.join(root, "worker-b");
+        fs.mkdirSync(dirA, { recursive: true });
+        fs.mkdirSync(dirB, { recursive: true });
+        return {
+            storeDir, dirA, dirB,
+            storeA: new FilesystemSessionStore(storeDir, dirA),
+            storeB: new FilesystemSessionStore(storeDir, dirB),
+        };
+    }
+
+    /** A turn body that writes into the session's dir, as the CLI does. */
+    function appendEvent(dir, sessionId, line) {
+        if (!fs.existsSync(path.join(dir, sessionId, "workspace.yaml"))) makeSessionLayout(dir, sessionId);
+        fs.appendFileSync(path.join(dir, sessionId, "events.jsonl"), `${JSON.stringify({ m: line })}\n`);
+    }
+
+    it("the cut attempt commits nothing and its retry on another worker runs the turn from the last commit", { timeout: 15_000 }, async () => {
+        const { dirA, dirB, storeA, storeB } = twoWorkers();
+        const sessionId = `tc-${randomUUID()}`;
+        let lockLostA = false;
+        let aborted;
+        const abortedOnce = new Promise((resolve) => { aborted = resolve; });
+        let releaseB;
+        const gateB = new Promise((resolve) => { releaseB = resolve; });
+        let bReachedBody;
+        const bStarted = new Promise((resolve) => { bReachedBody = resolve; });
+        const markTurnCut = vi.fn();
+        const vA = turnControlCatalog({ writeback: false });
+        const vB = turnControlCatalog({ writeback: false });
+        const turn2 = { turnIndex: 2, prompt: "the original prompt", snapshot: { turnKey: "k2" }, carriedSteers };
+
+        const hB = makeRunTurnHarness({
+            catalogExtras: vB.extras, sessionStore: storeB, sessionStateDir: dirB,
+            turn: async () => {
+                bReachedBody();
+                await gateB;
+                appendEvent(dirB, sessionId, "b-turn2");
+                return { type: "completed", content: "turn 2 on worker B" };
+            },
+        });
+        let bRun;
+        let aRuns = 0;
+        const hA = makeRunTurnHarness({
+            catalogExtras: vA.extras, sessionStore: storeA, sessionStateDir: dirA,
+            cancelled: () => lockLostA,
+            sessionExtras: { abort: vi.fn(() => aborted()) },
+            managerExtras: { currentGeneration: () => 7, markTurnCut, clearTurnCut: vi.fn() },
+            turn: async () => {
+                aRuns += 1;
+                if (aRuns === 1) {
+                    appendEvent(dirA, sessionId, "a-turn1");
+                    return { type: "completed", content: "turn 1" };
+                }
+                // Turn 2: the lock is lost mid-run, duroxide hands the turn to worker B, and the run here returns only
+                // when the cancellation poll aborts it.
+                appendEvent(dirA, sessionId, "a-partial");
+                lockLostA = true;
+                bRun = hB.runTurn(sessionId, turn2, "runTurnV4");
+                await bStarted;
+                await abortedOnce;
+                return { type: "completed", content: "aborted run" };
+            },
+        });
+
+        expect((await hA.runTurn(sessionId, { turnIndex: 1, snapshot: { turnKey: "k1" } }, "runTurnV4")).type).toBe("completed");
+        expect((await storeA.probeSnapshot(sessionId)).version).toBe(1);
+
+        const cut = await hA.runTurn(sessionId, turn2, "runTurnV4");
+        expect(cut.type).toBe("cancelled");
+        expect((await storeA.probeSnapshot(sessionId)).version).toBe(1);
+        expect(readTurnSentinel(path.join(dirA, sessionId))).not.toBeNull();
+        expect(markTurnCut).toHaveBeenCalledWith(sessionId, 7);
+        expect(hA.recordedEvents).toContainEqual(expect.objectContaining({
+            eventType: "session.snapshot_unpublished",
+            data: expect.objectContaining({ reason: "cancelled", modelMemoryCommitted: false }),
+        }));
+        expect(vA.calls.some((c) => c[0] === "turnEnd")).toBe(false);
+        expect(cut.carriedSteersConsumed).toBeUndefined();
+
+        releaseB();
+        const retried = await bRun;
+        expect(retried.type).toBe("completed");
+        expect(retried.snapshotVersion).toBe(2);
+        expect(hB.session.runTurn).toHaveBeenCalledTimes(1);
+        // The retry runs the original prompt with its carried steer (and the rehydration notice, since B hydrated).
+        const retriedPrompt = hB.session.runTurn.mock.calls[0][0];
+        expect(retriedPrompt.startsWith("carried guidance\n\n")).toBe(true);
+        expect(retriedPrompt.endsWith("the original prompt")).toBe(true);
+        expect((await storeB.probeSnapshot(sessionId)).version).toBe(2);
+        const events = fs.readFileSync(path.join(dirB, sessionId, "events.jsonl"), "utf8");
+        expect(events).toContain("a-turn1");
+        expect(events).toContain("b-turn2");
+        expect(events).not.toContain("a-partial");
+        expect(vB.calls.at(-1)).toEqual(["turnEnd", sessionId, 2, 0, "other", [5]]);
+        expect(retried.carriedSteersConsumed).toBe(true);
+    });
+
+    it("a lock lost before the send starts no run and commits nothing (review SF-3)", async () => {
+        const { dirA, storeA } = twoWorkers();
+        const sessionId = `tc-${randomUUID()}`;
+        let lockLost = false;
+        const markTurnCut = vi.fn();
+        const v4 = turnControlCatalog({ writeback: false });
+        const h = makeRunTurnHarness({
+            catalogExtras: v4.extras, sessionStore: storeA, sessionStateDir: dirA,
+            cancelled: () => lockLost,
+            managerExtras: { currentGeneration: () => 7, markTurnCut, clearTurnCut: vi.fn() },
+            turn: async () => { appendEvent(dirA, sessionId, "ran"); return { type: "completed", content: "ok" }; },
+        });
+        await h.runTurn(sessionId, { turnIndex: 1, snapshot: { turnKey: "k1" } }, "runTurnV4");
+        lockLost = true;
+        const result = await h.runTurn(sessionId, { turnIndex: 2, snapshot: { turnKey: "k2" }, carriedSteers }, "runTurnV4");
+        expect(result.type).toBe("cancelled");
+        expect(result.carriedSteersConsumed).toBeUndefined();
+        expect(h.session.runTurn).toHaveBeenCalledTimes(1);
+        expect((await storeA.probeSnapshot(sessionId)).version).toBe(1);
+        expect(markTurnCut).toHaveBeenCalledWith(sessionId, 7);
+        expect(h.recordedEvents).toContainEqual(expect.objectContaining({
+            eventType: "session.snapshot_unpublished",
+            data: expect.objectContaining({ reason: "cancelled" }),
+        }));
+    });
+
+    it("an older build's cancelled commit that won the CAS leaves the turn unpublished, uncredited and its carried steers kept (review SF-2)", async () => {
+        const { dirA, storeA, storeDir, dirB } = twoWorkers();
+        const oldBuild = new FilesystemSessionStore(storeDir, dirB);
+        const sessionId = `tc-${randomUUID()}`;
+        let starts = 0;
+        const v4 = turnControlCatalog({
+            start: () => (++starts === 2 ? { stopped: false, controls: [control(31, "steer")] } : { stopped: false, controls: [] }),
+            writeback: true,
+        });
+        const h = makeRunTurnHarness({
+            catalogExtras: v4.extras, sessionStore: storeA, sessionStateDir: dirA,
+            turn: async () => {
+                if (starts === 2) {
+                    // An older worker build ran a cancelled attempt of this turn and committed it under the turn's key.
+                    await oldBuild.hydrateSnapshot(sessionId);
+                    appendEvent(dirB, sessionId, "old-build-cancelled-attempt");
+                    fs.writeFileSync(path.join(dirB, sessionId, ".ps-turn-commit.json"), JSON.stringify({ turnKey: "k2", result: { type: "cancelled" } }));
+                    await oldBuild.commitSnapshot(sessionId, { baseVersion: 1, turnKey: "k2" });
+                }
+                appendEvent(dirA, sessionId, `turn-${starts}`);
+                return { type: "completed", content: "ok" };
+            },
+        });
+        await h.runTurn(sessionId, { turnIndex: 1, snapshot: { turnKey: "k1" } }, "runTurnV4");
+        const result = await h.runTurn(sessionId, { turnIndex: 2, snapshot: { turnKey: "k2" }, carriedSteers }, "runTurnV4");
+        expect(result.type).toBe("completed");
+        expect(result.snapshotVersion).toBe(2);
+        expect(result.carriedSteersConsumed).toBeUndefined();
+        expect(v4.calls.at(-1)).toEqual(["turnEnd", sessionId, 2, 0, "other", []]);
+        expect(h.recordedEvents).toContainEqual(expect.objectContaining({
+            eventType: "session.snapshot_unpublished",
+            data: expect.objectContaining({ reason: "foreign_cancelled_winner", modelMemoryCommitted: false }),
+        }));
+    });
+
+    it("a cancellation latched after the commit published marks nothing (review SF-1)", { timeout: 15_000 }, async () => {
+        const { dirA, storeA } = twoWorkers();
+        const sessionId = `tc-${randomUUID()}`;
+        let lockLost = false;
+        let aborted;
+        const abortedOnce = new Promise((resolve) => { aborted = resolve; });
+        const markTurnCut = vi.fn();
+        const clearTurnCut = vi.fn();
+        const v4 = turnControlCatalog({
+            writeback: true,
+            // The lock is lost after the snapshot commit, while the turn end runs: the poll latches the cancellation.
+            end: async () => { lockLost = true; await abortedOnce; return { stopped: false, late: [] }; },
+        });
+        const h = makeRunTurnHarness({
+            catalogExtras: v4.extras, sessionStore: storeA, sessionStateDir: dirA,
+            cancelled: () => lockLost,
+            sessionExtras: { abort: vi.fn(() => aborted()) },
+            managerExtras: { currentGeneration: () => 7, markTurnCut, clearTurnCut },
+            turn: async () => { appendEvent(dirA, sessionId, "turn-1"); return { type: "completed", content: "ok" }; },
+        });
+        const result = await h.runTurn(sessionId, { turnIndex: 1, snapshot: { turnKey: "k1" } }, "runTurnV4");
+        expect(result.type).toBe("completed");
+        expect((await storeA.probeSnapshot(sessionId)).version).toBe(1);
+        expect(h.session.abort).toHaveBeenCalled();
+        expect(markTurnCut).not.toHaveBeenCalled();
+        expect(clearTurnCut).toHaveBeenCalledTimes(2);
+    });
+
+    it("a retry here whose store read fails leaves the cut mark in place (review MF-2)", async () => {
+        const { dirA, storeA } = twoWorkers();
+        const sessionId = `tc-${randomUUID()}`;
+        let probeFails = false;
+        const store = Object.create(storeA);
+        store.probeSnapshot = (...args) => (probeFails ? Promise.reject(new Error("store unavailable")) : storeA.probeSnapshot(...args));
+        const clearTurnCut = vi.fn();
+        const h = makeRunTurnHarness({
+            catalogExtras: turnControlCatalog({ writeback: false }).extras, sessionStore: store, sessionStateDir: dirA,
+            managerExtras: { currentGeneration: () => 7, markTurnCut: vi.fn(), clearTurnCut },
+            turn: async () => { appendEvent(dirA, sessionId, "ran"); return { type: "completed", content: "ok" }; },
+        });
+        await h.runTurn(sessionId, { turnIndex: 1, snapshot: { turnKey: "k1" } }, "runTurnV4");
+        clearTurnCut.mockClear();
+        probeFails = true;
+        await expect(h.runTurn(sessionId, { turnIndex: 2, snapshot: { turnKey: "k2" } }, "runTurnV4")).rejects.toThrow("store unavailable");
+        expect(clearTurnCut).not.toHaveBeenCalled();
+        expect(h.session.runTurn).toHaveBeenCalledTimes(1);
+        probeFails = false;
+        expect((await h.runTurn(sessionId, { turnIndex: 2, snapshot: { turnKey: "k2" } }, "runTurnV4")).type).toBe("completed");
+        expect(clearTurnCut).toHaveBeenCalled();
+    });
+
+    // Review TH-7 (#382): each exit reads the cancellation now, not the poll's last sample (taken every 2 s).
+    const lostLockHarness = (turn) => {
+        const { dirA, storeA } = twoWorkers();
+        const sessionId = `tc-${randomUUID()}`;
+        const state = { lockLost: false };
+        const markTurnCut = vi.fn();
+        const h = makeRunTurnHarness({
+            catalogExtras: turnControlCatalog({ writeback: false }).extras, sessionStore: storeA, sessionStateDir: dirA,
+            cancelled: () => state.lockLost,
+            managerExtras: { currentGeneration: () => 7, markTurnCut, clearTurnCut: vi.fn() },
+            turn: (opts) => turn(opts, { dirA, sessionId, state }),
+        });
+        return { h, storeA, sessionId, state, markTurnCut };
+    };
+
+    it("a lock lost while the reply is written commits nothing and returns cancelled (review TH-7)", async () => {
+        let runs = 0;
+        const t = lostLockHarness(async (opts, { dirA, sessionId }) => {
+            runs += 1;
+            appendEvent(dirA, sessionId, `turn-${runs}`);
+            if (runs === 2) opts.onEvent({ eventType: "assistant.message", data: { content: "ok" } });
+            return { type: "completed", content: "ok" };
+        });
+        // The lock is lost after the run returned, while the activity writes its reply, before the poll samples it again.
+        t.h.catalog.recordEvents.mockImplementation(async (_id, events) => {
+            t.h.recordedEvents.push(...events);
+            if (events.some((e) => e.eventType === "assistant.message")) {
+                await new Promise((resolve) => setTimeout(resolve, 50));
+                t.state.lockLost = true;
+            }
+        });
+        expect((await t.h.runTurn(t.sessionId, { turnIndex: 1, snapshot: { turnKey: "k1" } }, "runTurnV4")).type).toBe("completed");
+        const result = await t.h.runTurn(t.sessionId, { turnIndex: 2, snapshot: { turnKey: "k2" } }, "runTurnV4");
+        expect(result.type).toBe("cancelled");
+        expect((await t.storeA.probeSnapshot(t.sessionId)).version).toBe(1);
+        expect(t.markTurnCut).toHaveBeenCalledWith(t.sessionId, 7);
+        expect(t.h.recordedEvents).toContainEqual(expect.objectContaining({
+            eventType: "session.snapshot_unpublished",
+            data: expect.objectContaining({ reason: "cancelled" }),
+        }));
+    });
+
+    const fatalRecoveries = [
+        ["a lost session", (id) => `Session not found: ${id}`, true],
+        ["an inconsistent transcript", () => "assistant message with 'tool_calls' must be followed by tool messages responding to each 'tool_call_id'", false],
+    ];
+    for (const [name, message, recordsFailure] of fatalRecoveries) {
+        it(`a lock lost while ${name}'s recovery fails records no failure and returns cancelled (review TH-7)`, async () => {
+            for (const cut of [true, false]) {
+                const t = lostLockHarness(async (_opts, { dirA, sessionId }) => {
+                    appendEvent(dirA, sessionId, "ran");
+                    return { type: "error", message: message(sessionId) };
+                });
+                let opened = 0;
+                t.h.sessionManager.getOrCreate.mockImplementation(async () => {
+                    opened += 1;
+                    if (opened === 1) return t.h.session;
+                    // The recovery cannot reopen the session, and the lock is lost meanwhile.
+                    t.state.lockLost = cut;
+                    throw new Error(`${SESSION_STATE_MISSING_PREFIX} gone`);
+                });
+                const result = await t.h.runTurn(t.sessionId, { turnIndex: 1, snapshot: { turnKey: "k1" } }, "runTurnV4");
+                expect(opened).toBe(2);
+                expect(result.type).toBe(cut ? "cancelled" : "error");
+                const failed = t.h.catalog.updateSession.mock.calls.filter(([, patch]) => patch?.state === "failed");
+                expect(failed).toHaveLength(!cut && recordsFailure ? 1 : 0);
+            }
+        });
+    }
+
+    it("a body that throws after its runtime is lost, with its lock lost, marks the cut and drops the warm session (review TH-7)", async () => {
+        const t = lostLockHarness(async (_opts, { dirA, sessionId, state }) => {
+            appendEvent(dirA, sessionId, "ran");
+            state.lockLost = true;
+            throw new Error("Connection is closed.");
+        });
+        await expect(t.h.runTurn(t.sessionId, { turnIndex: 1, snapshot: { turnKey: "k1" } }, "runTurnV4")).rejects.toThrow(/Connection is closed/);
+        expect(t.markTurnCut).toHaveBeenCalledWith(t.sessionId, 7);
+        expect(t.h.sessionManager.invalidateWarmSession).toHaveBeenCalled();
+        expect((await t.storeA.probeSnapshot(t.sessionId)).exists).toBe(false);
     });
 });

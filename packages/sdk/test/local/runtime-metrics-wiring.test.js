@@ -79,7 +79,10 @@ describe("actual runTurn metric wiring", () => {
     });
 
     it.each([false, true])("records thrown partial usage once, cancelled=%s", async cancelled => {
-        const h = makeRunTurnHarness({ cancelled: () => cancelled, turn: async opts => {
+        // The cancellation lands while the model runs: a cancellation read before the send starts no run (review SF-3, #382).
+        let cancelledNow = false;
+        const h = makeRunTurnHarness({ cancelled: () => cancelledNow, turn: async opts => {
+            cancelledNow = cancelled;
             opts.onEvent({ eventType: "assistant.usage", data: { inputTokens: 17, outputTokens: 2 } });
             throw new Error("test failure");
         } });
@@ -130,19 +133,7 @@ describe("actual runTurn metric wiring", () => {
     });
 });
 
-describe("legacy lifecycle activity metric wiring", () => {
-    it.each(["completed", "error", "lossy_handoff", "checkpoint_fallback"])("dehydrate records %s rather than false success", async result => {
-        const h = makeRunTurnHarness({ managerExtras: { dehydrate: async (_id, _reason, options) => {
-            if (result === "error") throw new Error("test store failure");
-            if (result === "lossy_handoff") throw new Error("Session state directory not ready during dehydrate");
-            if (result === "checkpoint_fallback") options.onCheckpointFallback();
-        } } });
-        const call = h.handlers.dehydrateSession(context, { sessionId: "private-id", reason: "private-reason" });
-        if (result === "error") await expect(call).rejects.toThrow("test store failure");
-        else await call;
-        expect(records("pilotswarm.lifecycle.operations").map(record => record.attributes))
-            .toEqual([{ operation: "dehydration", result }]);
-    });
+describe("retained hydrate activity metric wiring", () => {
     it.each(["completed", "error"])("hydrate records %s", async result => {
         const h = makeRunTurnHarness({ managerExtras: { hydrate: async () => {
             if (result === "error") throw new Error("test store failure");

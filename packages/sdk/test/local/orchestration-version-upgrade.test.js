@@ -163,9 +163,9 @@ describe("orchestration version upgrades", () => {
         }, "manager");
     });
 
-    // 1.0.79 is the version frozen when session workspaces opened 1.0.80
-    // (test C4): its sessions carry no config.workspace into 1.0.80.
-    for (const sourceVersion of ["1.0.40", "1.0.41", "1.0.42", "1.0.79", "1.0.80", "1.0.81", "1.0.82"]) {
+    // Every retained older orchestration version (1.0.82..1.0.85) must upgrade
+    // cleanly into the latest version on continue-as-new.
+    for (const sourceVersion of ["1.0.82", "1.0.83", "1.0.84", "1.0.85"]) {
         it(`upgrades ${sourceVersion} snapshots into the latest orchestration`, async () => {
             const values = new Map();
             const { DURABLE_SESSION_LATEST_VERSION } = await import("../../src/orchestration-version.ts");
@@ -182,9 +182,7 @@ describe("orchestration version upgrades", () => {
                 }),
             ]);
 
-            // Recent versions start mid-life, so the turn index must survive (T4).
-            const recent = ["1.0.79", "1.0.80"].includes(sourceVersion);
-            const startIteration = recent ? 5 : 0;
+            const startIteration = sourceVersion === "1.0.82" ? 5 : 0;
             const sourceGen = sourceHandler(sourceCtx, {
                 sessionId: `upgrade-${sourceVersion}`,
                 config: { model: "github-copilot:gpt-5.4" },
@@ -232,47 +230,27 @@ describe("orchestration version upgrades", () => {
                 },
             });
             expect(latestResult.done).toBe(false);
-            // Test C4: a session without a workspace makes no workspace call after upgrade.
+            // A session without a workspace makes no workspace calls on upgrade.
             expect(latestCalls.filter((call) => /workspace/i.test(call))).toEqual([]);
-            if (recent) {
-                // The old handler asks for one turn on the new model; latest runs it
-                // at the carried turn index, with no workspace fields on the wire.
-                expect(latestTurns).toHaveLength(1);
-                expect(latestTurns[0][0]).toMatch(/^Continue on github-copilot:gpt-5\.4-mini\./);
-                expect(latestTurns[0][2]).toBe(5);
-                const turnMeta = latestTurns[0][3] ?? {};
-                expect("workspaceRevision" in turnMeta || "workspaceNotice" in turnMeta).toBe(false);
-            }
+            expect(latestTurns).toHaveLength(1);
+            expect(latestTurns[0][0]).toMatch(/^Continue on github-copilot:gpt-5\.4-mini\./);
+            expect(latestTurns[0][2]).toBe(startIteration);
+            const turnMeta = latestTurns[0][3] ?? {};
+            expect("workspaceRevision" in turnMeta || "workspaceNotice" in turnMeta).toBe(false);
         });
     }
 
     const inheritedInput = (sessionId) => ({
         sessionId,
         config: { model: "github-copilot:gpt-5.4" },
-        sourceOrchestrationVersion: "1.0.81",
+        sourceOrchestrationVersion: "1.0.82",
         iteration: 3,
         isSystem: true,
         blobEnabled: false,
         cronSchedule: { intervalSeconds: 3600, reason: "hourly" },
     });
 
-    it("issue 192 positive control: on 1.0.81 an inherited [timer, timer, P1, P2] FIFO runs P1 alone and leaves P2 behind the hourly cron", async () => {
-        const values = new Map();
-        inheritedFifo(values);
-        const turns = [];
-        const ctx = createCtx(values, [], turns);
-        const handler = await loadHandler("1.0.81");
-        const result = driveUntilParked(handler(ctx, inheritedInput("fifo-1.0.81")), ctx);
-        // Defect B: the timer item at the head stops the merge, so P1 runs alone.
-        expect(turns).toHaveLength(1);
-        expect(turns[0][0]).toMatch(/P1/);
-        expect(turns[0][0]).not.toMatch(/P2/);
-        // Defect A: the turn armed the hourly cron, and P2 waits behind it.
-        expect(result.parkedOnTimerMs).toBe(3_600_000);
-        expect(readFifo(values).filter((item) => item.kind === "prompt").map((item) => item.prompt)).toEqual(["P2"]);
-    });
-
-    it("R9: 1.0.82 drains an inherited 1.0.81 FIFO [timer, timer, P1, P2] in two turns, then waits on the cron", async () => {
+    it("R9: 1.0.82 drains an inherited FIFO [timer, timer, P1, P2] in two turns, then waits on the cron", async () => {
         const values = new Map();
         inheritedFifo(values);
         const turns = [];

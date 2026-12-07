@@ -1,23 +1,18 @@
 import { applyNativeTaskSnapshot } from "./native-tasks.js";
+import { normalizeWorkflowDecisionCapability } from "./workflow-decision.js";
 import { workflowDefinition, workflowReadModelView, workflowExecutionValueKey, workflowKvApplied, workflowKvRevisionKey, workflowOlderStart, workflowRunHistory, workflowRunRows, workflowShownExecution } from "./workflow-view.js";
+import { workflowVisitValueText } from "./workflow-visit-io.js";
 import {
-    normalizeWorkflowInputPolicy, selectWorkflowInputCheck, selectWorkflowInputNote, WORKFLOW_INPUT_CHECKING_TEXT, selectWorkflowViewModal, selectWorkflowViewSelection, workflowInputPolicyApplies,
-    workflowViewDefaultNode, workflowViewNodes, workflowViewPanelWidth, workflowViewProjectionFor, workflowViewRunControlFor,
-    workflowViewDraftRefusal, workflowViewPublicationRefusal, workflowViewTestRefusal, workflowViewVariablesFor, WORKFLOW_PUBLICATION_KEYS,
-    workflowPublicationChange, workflowPublicationConfirm, workflowPublicationPin, workflowTestChange, workflowTestConfirm, workflowTestPin,
-    WORKFLOW_TEST_ANSWER_KINDS, workflowViewTestAnswerRefusal, workflowViewTestClockRefusal, workflowViewExecutionStep,
-} from "./workflow-tui.js";
+    normalizeWorkflowInputPolicy, selectWorkflowInputCheck, selectWorkflowInputNote, WORKFLOW_INPUT_CHECKING_TEXT,
+    workflowInputPolicyApplies, workflowViewProjectionFor,
+} from "./workflow-projection.js";
 import {
-    workflowCommandNamesRun, workflowJsonObjectDraft, workflowRunCommandAccepted, workflowRunCommandArgs, workflowRunCommandConfirm,
-    workflowRunCommandFailure, workflowRunCommandNotice, workflowRunCommandWire, workflowScenarioDraft, workflowVariableBatchDraft,
-    workflowVariableDraft, workflowVariableRemoval, workflowVariableEditBehind, workflowVariableExactRetry, workflowVariableListed,
-    workflowVariableLoad, WORKFLOW_VARIABLE_EARLIER_SAVED,
-    workflowAdvanceDraft, workflowTestAnswerTemplate, workflowTestResponseDraft,
-    workflowRevisionCompare, workflowAskParentSent, workflowHeldCallQuestion, workflowParentSessionId, workflowStepInputKey, workflowStepQuestion,
-    workflowTestModeListed,
+    workflowCommandNamesRun, workflowRunCommandAccepted, workflowRunCommandArgs, workflowRunCommandConfirm,
+    workflowRunCommandFailure, workflowRunCommandNotice, workflowRunCommandWire,
+    workflowAskParentSent, workflowHeldCallQuestion, workflowParentSessionId, workflowStepInputKey, workflowStepQuestion,
 } from "./workflow-commands.js";
 import { UI_COMMANDS, FOCUS_REGIONS, INSPECTOR_TABS, cycleValue } from "./commands.js";
-import { BUDGET_SERIES_DAYS, BUDGET_SERIES_RANGES, canvasKey as canvasPrefKey } from "./state.js";
+import { BUDGET_SERIES_DAYS, BUDGET_SERIES_RANGES, CANVAS_SLOT_MAX, canvasKey as canvasPrefKey, canvasSlotOf, isCanvasSlot } from "./state.js";
 import { parseAgentSourceLink } from "./repo-links.js";
 import { importPackageFilesFromLink, readImportedPackageName } from "./repo-import.js";
 import { randomUuid } from "./random-id.js";
@@ -55,7 +50,7 @@ import {
     COLLAPSE_RIGHT_THRESHOLD,
     normalizeFocusRegion,
 } from "./layout.js";
-import { parseTerminalMarkupRuns } from "./formatting.js";
+import { artifactUri, parseTerminalMarkupRuns } from "./formatting.js";
 import {
     canStopSessionTurn,
     selectActiveArtifactLinks,
@@ -74,17 +69,22 @@ import {
     selectSessionRows,
     selectSelectedFileBrowserItem,
     selectSteerAction,
+    selectPromptUploadInFlight,
+    COMPOSER_UPLOAD_INTENT_SESSION_ID,
     selectTurnControlView,
     canConvertQueuedItem,
     formatConvertNotice,
     selectVisibleSessionRows,
+    sessionListHighlightedId,
 } from "./selectors.js";
 import { findArtifactEntry } from "./state.js";
+import { isTerminatedRowId, isVirtualSessionRowId, terminatedRowParentId } from "./terminated-group.js";
 import {
     selectWorkflowTabContext, workflowActiveChildIds, workflowAttentionChildIds, workflowChildModel, workflowDefinitionName, workflowDefinitionsOf, workflowHighlightedSessionId, workflowNumberOf, workflowOwnerId,
     workflowPaneTarget, workflowRowTitle, workflowSelectionTarget, workflowStartAnotherText, workflowStateOf,
 } from "./workflow-owner.js";
 import { sessionDefinitionFailure, sessionDefinitionReadKey } from "./workflow-session-definitions.js";
+import { workflowRerunPlanQuery, workflowRerunStartProblems } from "./workflow-rerun.js";
 import { getTheme, listThemes } from "./themes/index.js";
 
 function preserveNativeTaskProgress(history, current, sessionId) {
@@ -193,6 +193,22 @@ function isSessionGroupRowId(sessionId) {
     return sessionGroupIdFromRowId(sessionId) !== null;
 }
 
+// Plan 3 (R4, R11): the session-row commands a Terminated row refuses while it is the selected row.
+const TERMINATED_ROW_REFUSED_COMMANDS = new Set([
+    UI_COMMANDS.OPEN_RENAME_SESSION,
+    UI_COMMANDS.CYCLE_SESSION_VISIBILITY,
+    UI_COMMANDS.OPEN_SHARE_SESSION,
+    UI_COMMANDS.OPEN_TERMINATE_PICKER,
+    UI_COMMANDS.OPEN_MOVE_TO_GROUP,
+    UI_COMMANDS.CANCEL_SESSION,
+    UI_COMMANDS.DONE_SESSION,
+    UI_COMMANDS.DELETE_SESSION,
+    UI_COMMANDS.REGENERATE_SESSION,
+    UI_COMMANDS.PIN_SESSION,
+    UI_COMMANDS.TOGGLE_SESSION_SELECTION,
+]);
+const TERMINATED_ROW_COMMAND_NOTE = "Terminated is a group of finished sessions, not a session. Open it and choose one.";
+
 // Per-row placement skip reasons ('system', 'not_found') folded into a short
 // status-bar suffix, e.g. "2 system, 1 not found".
 function summarizePlacementSkips(rows) {
@@ -226,20 +242,45 @@ function isSessionGoneError(error) {
     return status === 404 || status === 403 || code === "NOT_FOUND" || code === "FORBIDDEN";
 }
 
-async function loadSessionCatalogPages(transport, systemFilter) {
+function parseTimestampMs(value) {
+    if (typeof value === "number" && Number.isFinite(value)) return value;
+    if (typeof value === "string" && value.trim()) {
+        const parsed = Date.parse(value);
+        if (Number.isFinite(parsed)) return parsed;
+    }
+    return 0;
+}
+
+function sessionUpdatedAtMs(session) {
+    if (!session || typeof session !== "object") return 0;
+    return Math.max(
+        parseTimestampMs(session.updatedAt),
+        parseTimestampMs(session.deletedAt),
+        parseTimestampMs(session.lastActiveAt),
+    );
+}
+
+const ACTIVE_DETAIL_SYNC_STATUSES = new Set(["running", "pending", "waiting", "awaiting_children"]);
+
+async function loadSessionCatalogPages(transport, systemFilter, options = {}) {
     if (typeof transport.listSessionsPage !== "function") {
         return transport.listSessions();
     }
 
     const sessions = [];
-    let cursor = null;
+    let cursor = options.startCursor ?? null;
     const seenCursors = new Set();
+    if (cursor) {
+        seenCursors.add(`${Number(cursor.updatedAt)}\0${String(cursor.sessionId || "")}`);
+    }
     for (;;) {
         const page = await transport.listSessionsPage({
             limit: SESSION_REFRESH_PAGE_LIMIT,
             cursor,
             systemFilter,
             viewerOnly: true,
+            ...(options.includeDeleted ? { includeDeleted: true } : {}),
+            ...(options.updatedAfter != null ? { updatedAfter: options.updatedAfter } : {}),
         });
         const pageSessions = Array.isArray(page?.sessions) ? page.sessions : [];
         sessions.push(...pageSessions);
@@ -257,7 +298,48 @@ async function loadSessionCatalogPages(transport, systemFilter) {
     return sessions;
 }
 
-async function loadSessionCatalog(transport) {
+function dedupeCatalogRows(rows) {
+    const byId = new Set();
+    return rows.filter((session) => {
+        const sessionId = String(session?.sessionId || "");
+        if (!sessionId || byId.has(sessionId)) return false;
+        byId.add(sessionId);
+        return true;
+    });
+}
+
+async function loadSessionCatalogPageOne(transport) {
+    const [onlyPage, excludePage] = await Promise.all([
+        transport.listSessionsPage({
+            limit: SESSION_REFRESH_PAGE_LIMIT,
+            cursor: null,
+            systemFilter: "only",
+            viewerOnly: true,
+        }),
+        transport.listSessionsPage({
+            limit: SESSION_REFRESH_PAGE_LIMIT,
+            cursor: null,
+            systemFilter: "exclude",
+            viewerOnly: true,
+        }),
+    ]);
+    if ((onlyPage?.hasMore && !onlyPage?.nextCursor) || (excludePage?.hasMore && !excludePage?.nextCursor)) {
+        throw new Error("Session catalog page reported more rows without a next cursor");
+    }
+    const onlySessions = Array.isArray(onlyPage?.sessions) ? onlyPage.sessions : [];
+    const excludeSessions = Array.isArray(excludePage?.sessions) ? excludePage.sessions : [];
+    return {
+        onlySessions,
+        excludeSessions,
+        sessions: dedupeCatalogRows([...onlySessions, ...excludeSessions]),
+        hasMoreOnly: Boolean(onlyPage?.hasMore),
+        nextCursorOnly: onlyPage?.nextCursor || null,
+        hasMoreExclude: Boolean(excludePage?.hasMore),
+        nextCursorExclude: excludePage?.nextCursor || null,
+    };
+}
+
+async function loadSessionCatalog(transport, options = {}) {
     if (typeof transport.listSessionsPage !== "function") {
         return transport.listSessions();
     }
@@ -267,16 +349,10 @@ async function loadSessionCatalog(transport) {
     // independently, then combine them without changing either stream's
     // order. Every page still goes through the transport's viewer-scoped API.
     const [systemSessions, regularSessions] = await Promise.all([
-        loadSessionCatalogPages(transport, "only"),
-        loadSessionCatalogPages(transport, "exclude"),
+        loadSessionCatalogPages(transport, "only", options),
+        loadSessionCatalogPages(transport, "exclude", options),
     ]);
-    const byId = new Set();
-    return [...systemSessions, ...regularSessions].filter((session) => {
-        const sessionId = String(session?.sessionId || "");
-        if (!sessionId || byId.has(sessionId)) return false;
-        byId.add(sessionId);
-        return true;
-    });
+    return dedupeCatalogRows([...systemSessions, ...regularSessions]);
 }
 
 function groupModelsByProvider(models = []) {
@@ -491,7 +567,7 @@ const TURN_CONTROL_NOTICE_MS = 8_000;
 const FALLBACK_DISPATCH_PASS_LIMIT = 20;
 const noticeKey = (kind) => (kind === "stop" ? "stopNotice" : "steerNotice");
 /**
- * Re-check UI-RC3-2: the next edit generation of a TUI variables form (its typing, a copied variable, Keep or Load). An
+ * Re-check UI-RC3-2: the next edit generation of a host variables form (its typing, a copied variable, Keep or Load). An
  * answer closes the form only at the generation it was sent from, so a newer edit that came back to the same text is kept.
  */
 const workflowFormGeneration = (modal) => (Number.isSafeInteger(modal?.generation) ? modal.generation : 0) + 1;
@@ -1238,106 +1314,8 @@ export function workflowPickerItems(workflows = []) {
     });
 }
 
-/** @deprecated the grouped shape; kept only for the TUI's collapse tests. */
-export function buildGroupedAgentPickerItems(catalog = [], collapsedKeys = [], genericItem = null) {
-    const collapsed = new Set(collapsedKeys);
-    const items = [];
-
-    const builtins = catalog.filter((agent) => agent.builtin);
-    const packaged = catalog.filter((agent) => !agent.builtin);
-
-    // Generic sits ABOVE everything, outside both sections and outside every
-    // collapse. It is not an agent — it is the absence of one — and it is the
-    // most common pick, so it must never be a click away behind a twisty.
-    if (genericItem) items.push({ ...genericItem, depth: 0 });
-
-    if (builtins.length > 0) {
-        const builtinAgents = orderAgentsByComposition(builtins);
-        items.push({
-            id: `section:${AGENT_PICKER_BUILTIN_KEY}`,
-            kind: "section",
-            sectionKind: "builtin",
-            sectionKey: AGENT_PICKER_BUILTIN_KEY,
-            title: "Built-in",
-            meta: `${builtinAgents.length} agent${builtinAgents.length === 1 ? "" : "s"}`,
-            collapsed: collapsed.has(AGENT_PICKER_BUILTIN_KEY),
-            depth: 0,
-        });
-        if (!collapsed.has(AGENT_PICKER_BUILTIN_KEY)) {
-            // One level in from the header, so the section reads as a
-            // container rather than as a label floating above a flat list.
-            items.push(...builtinAgents.map((agent) => ({ ...agent, depth: agent.depth + 1 })));
-        }
-    }
-
-    // An empty category is omitted entirely rather than shown reading "0
-    // packages" — a heading whose only content is its own emptiness is noise.
-    for (const [sectionKey, title, belongs] of [
-        [AGENT_PICKER_SHARED_KEY, "Installed · Shared", (agent) => agent.group !== "mine"],
-        [AGENT_PICKER_MINE_KEY, "Installed · Yours", (agent) => agent.group === "mine"],
-    ]) {
-        const members = packaged.filter(belongs);
-        if (members.length === 0) continue;
-
-        const groups = new Map();
-        for (const agent of members) {
-            const key = agentPickerPackageKey(agent);
-            if (!groups.has(key)) groups.set(key, []);
-            groups.get(key).push(agent);
-        }
-        items.push({
-            id: `section:${sectionKey}`,
-            kind: "section",
-            sectionKind: "installed",
-            sectionKey,
-            title,
-            meta: `${groups.size} package${groups.size === 1 ? "" : "s"}`,
-            collapsed: collapsed.has(sectionKey),
-            depth: 0,
-        });
-        if (collapsed.has(sectionKey)) continue;
-
-        const keys = [...groups.keys()].sort((a, b) => {
-            const at = groups.get(a)[0];
-            const bt = groups.get(b)[0];
-            return String(at.packageTitle || at.packageName || "")
-                .localeCompare(String(bt.packageTitle || bt.packageName || ""));
-        });
-        for (const key of keys) {
-            const packageAgents = orderAgentsByComposition(groups.get(key));
-            const first = packageAgents[0] || {};
-            const entries = packageAgents.filter((agent) => agent.depth === 0).length;
-            items.push({
-                id: `section:${key}`,
-                kind: "section",
-                sectionKind: "package",
-                sectionKey: key,
-                title: first.packageTitle || first.packageName || "Package",
-                packageName: first.packageName || null,
-                packageSemver: first.packageSemver || null,
-                packageScope: first.packageScope || null,
-                ownerLabel: first.ownerLabel || null,
-                mine: first.group === "mine",
-                // No scope badge: the section it sits in already says which
-                // shelf this is, and repeating "[shared]" on every row under
-                // "Installed · Shared" is the kind of noise that makes a list
-                // harder to scan, not easier.
-                meta: `${entries} ${entries === 1 ? "entry" : "entries"} · ${packageAgents.length} agent${packageAgents.length === 1 ? "" : "s"}`,
-                collapsed: collapsed.has(key),
-                depth: 1,
-            });
-            if (collapsed.has(key)) continue;
-            // Package rows sit one level in from their section header, so
-            // their sub-agents start at depth 2.
-            items.push(...packageAgents.map((agent) => ({ ...agent, depth: agent.depth + 2 })));
-        }
-    }
-
-    return items;
-}
-
 function buildPromptAttachmentToken(filename) {
-    return `📎 ${String(filename || "").trim()}`;
+    return `📎 ${JSON.stringify(String(filename ?? ""))}`;
 }
 
 function extractPromptReferenceContext(prompt, cursorIndex) {
@@ -1418,17 +1396,103 @@ export const IMAGE_PROMPT_ATTACHMENT_TYPES = new Set(["image/png", "image/jpeg",
 export const IMAGE_PROMPT_ATTACHMENT_MAX_BYTES = 4 * 1024 * 1024;
 export const IMAGE_PROMPT_ATTACHMENT_MAX_COUNT = 4;
 
+const PROMPT_ARTIFACT_UPLOAD_MAX_ATTEMPTS = 10;
+
+function isArtifactAlreadyExistsError(error) {
+    if (error?.code) return error.code === "ARTIFACT_ALREADY_EXISTS";
+    return Number(error?.status ?? error?.statusCode) === 409;
+}
+
+const IMAGE_PROMPT_ATTACHMENT_EXTENSION_TYPES = new Map([
+    [".png", "image/png"],
+    [".jpg", "image/jpeg"],
+    [".jpeg", "image/jpeg"],
+    [".gif", "image/gif"],
+    [".webp", "image/webp"],
+]);
+
+export function classifyPromptImageContentType(file) {
+    const contentType = String(file?.type || "").trim().toLowerCase();
+    if (IMAGE_PROMPT_ATTACHMENT_TYPES.has(contentType)) return contentType;
+    if (contentType) return null;
+    const filename = String(file?.name || "").toLowerCase();
+    for (const [extension, inferredType] of IMAGE_PROMPT_ATTACHMENT_EXTENSION_TYPES) {
+        if (filename.endsWith(extension)) return inferredType;
+    }
+    return null;
+}
+
+function splitPromptArtifactFilename(filename) {
+    const safeName = String(filename || "attachment").replace(/[/\\]/g, "_").trim() || "attachment";
+    const compound = /\.tar\.(?:gz|bz2|xz|zst)$/i.exec(safeName);
+    if (compound) return { stem: safeName.slice(0, -compound[0].length), extension: compound[0] };
+    const dot = safeName.lastIndexOf(".");
+    if (dot <= 0) return { stem: safeName, extension: "" };
+    return { stem: safeName.slice(0, dot), extension: safeName.slice(dot) };
+}
+
+function nextPromptArtifactFilename(filename, usedNames) {
+    const { stem, extension } = splitPromptArtifactFilename(filename);
+    let candidate = `${stem}${extension}`;
+    for (let suffix = 2; usedNames.has(candidate); suffix += 1) {
+        candidate = `${stem} (${suffix})${extension}`;
+    }
+    usedNames.add(candidate);
+    return candidate;
+}
+
+function attachUploadToPromptDraft(draft, upload, sessionId) {
+    const prompt = String(draft?.prompt || "");
+    const attachments = Array.isArray(draft?.attachments) ? draft.attachments.filter(Boolean) : [];
+    const filename = String(upload?.filename ?? "");
+    const token = buildPromptAttachmentToken(filename);
+    const existingAttachmentIndex = attachments.findIndex((attachment) => (
+        attachment?.sessionId === sessionId && attachment?.filename === filename
+    ));
+    const existingToken = existingAttachmentIndex >= 0 ? attachments[existingAttachmentIndex]?.token : null;
+    const insertion = existingAttachmentIndex === -1 || !prompt.includes(existingToken || token)
+        ? insertPromptTextAtCursor(prompt, Number.isFinite(draft?.cursor) ? draft.cursor : prompt.length, `${token} `)
+        : { prompt, cursor: Number.isFinite(draft?.cursor) ? draft.cursor : prompt.length };
+    const nextAttachment = {
+        id: `${sessionId}/${filename}`,
+        sessionId,
+        filename,
+        resolvedPath: upload.resolvedPath || upload.localPath || filename,
+        sizeBytes: upload.sizeBytes,
+        token,
+    };
+    return {
+        prompt: insertion.prompt,
+        cursor: insertion.cursor,
+        attachments: existingAttachmentIndex >= 0
+            ? attachments.map((attachment, index) => (index === existingAttachmentIndex
+                ? { ...attachment, ...nextAttachment }
+                : attachment))
+            : [...attachments, nextAttachment],
+        existingAttachmentIndex,
+        token,
+    };
+}
+
+function sanitizePromptAttachmentLabel(filename) {
+    return String(filename ?? "")
+        .replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/gu, "�")
+        .replace(/\[/gu, "［")
+        .replace(/\]/gu, "］")
+        .replace(/\\/gu, "＼");
+}
+
 function expandPromptAttachments(prompt, attachments = []) {
     const validAttachments = Array.isArray(attachments)
         // Image attachments are model-visible (sent as blob attachments by the
-        // worker) — they inject NO text ref. Only legacy artifact references
-        // still expand into artifact:// pointers.
+        // worker) — they inject NO text ref. Generic artifact attachments
+        // expand into session-qualified artifact:// pointers.
         ? attachments.filter((attachment) => attachment?.sessionId && attachment?.filename && attachment?.kind !== "image")
         : [];
     if (validAttachments.length === 0) return String(prompt || "");
 
     const attachmentRefs = validAttachments.map((attachment) => (
-        `[Attached file: ${attachment.filename} — artifact://${attachment.sessionId}/${attachment.filename}]`
+        `[Attached file: ${sanitizePromptAttachmentLabel(attachment.filename)} — ${artifactUri(attachment.sessionId, attachment.filename)}]`
     ));
     const cleanedPrompt = stripPromptAttachmentTokens(prompt, validAttachments);
     return attachmentRefs.join("\n") + (cleanedPrompt ? `\n\n${cleanedPrompt}` : "");
@@ -1579,7 +1643,7 @@ function movePromptCursorVertically(prompt, cursor, direction) {
 // explicitly. Exported so a surface can SHOW that control — the portal had no
 // way to trigger EXPAND_HISTORY at all, so on a busy session (tens of thousands
 // of events) scrolling up simply died with a status line telling the user to
-// press a key that only exists in the TUI.
+// press a key that only exists in the host.
 export const AUTO_HISTORY_EVENT_SOFT_CAP = 3_000;
 const INSPECTOR_BOTTOM_ANCHORED_TABS = new Set(["logs", "sequence"]);
 const FILE_PREVIEW_CHAR_LIMIT = 200_000;
@@ -1847,11 +1911,9 @@ function boundedWorkflowReadError(error) {
 }
 
 export class PilotSwarmUiController {
-    constructor({ store, transport, terminal = false }) {
+    constructor({ store, transport }) {
         this.store = store;
         this.transport = transport;
-        /** Hosted by the terminal UI, which draws no Terminate picker: its row shortcuts use the confirm dialog (review UI-D1). */
-        this.terminalHost = terminal === true;
         this.catalogTimer = null;
         this.activeSessionUnsub = null;
         this.activeSessionSubscriptionId = null;
@@ -1882,8 +1944,110 @@ export class PilotSwarmUiController {
         return this.store.dispatch(action);
     }
 
+    batch(fn) {
+        return typeof this.store?.batch === "function" ? this.store.batch(fn) : fn();
+    }
+
     setStatus(text) {
         this.dispatch({ type: "ui/status", text });
+    }
+
+    setSessionStatus(sessionId, text) {
+        if (!sessionId) {
+            this.setStatus(text);
+            return;
+        }
+        this.dispatch({ type: "ui/sessionStatus", sessionId, text });
+    }
+
+    beginPromptUpload(sessionId, count, kind = "attachment") {
+        this._promptUploadGeneration = (this._promptUploadGeneration || 0) + 1;
+        const generation = `prompt-upload:${this._promptUploadGeneration}`;
+        this.dispatch({
+            type: "ui/promptUpload",
+            upload: { sessionId, generation, count, kind },
+        });
+        return generation;
+    }
+
+    endPromptUpload(sessionId, generation) {
+        this.dispatch({ type: "ui/promptUpload", sessionId, generation });
+    }
+
+    transferPromptUploads(fromSessionId, toSessionId) {
+        if (!fromSessionId || !toSessionId || fromSessionId === toSessionId) return;
+        const generations = this.getState().ui.promptUploads?.[fromSessionId]?.generations || {};
+        for (const [generation, upload] of Object.entries(generations)) {
+            this.dispatch({ type: "ui/promptUpload", sessionId: fromSessionId, generation });
+            this.dispatch({
+                type: "ui/promptUpload",
+                upload: {
+                    sessionId: toSessionId,
+                    generation,
+                    count: Number(upload?.count) || 0,
+                    kind: upload?.kind || "attachment",
+                },
+            });
+        }
+    }
+
+    isPromptUploadInFlight(sessionId) {
+        return selectPromptUploadInFlight(this.getState(), sessionId || null);
+    }
+
+    hasPromptUploadIntent(sessionId) {
+        return this.isPromptUploadInFlight(sessionId);
+    }
+
+    async reservePromptArtifactFilenames(sessionId, files) {
+        this._knownPromptArtifactNames ||= new Map();
+        this._reservedPromptArtifactNames ||= new Map();
+        const known = this._knownPromptArtifactNames.get(sessionId) || new Set();
+        const reserved = this._reservedPromptArtifactNames.get(sessionId) || new Set();
+        this._knownPromptArtifactNames.set(sessionId, known);
+        this._reservedPromptArtifactNames.set(sessionId, reserved);
+
+        for (const entry of this.getState().files.bySessionId?.[sessionId]?.entries || []) {
+            if (entry?.filename) known.add(String(entry.filename));
+        }
+        if (typeof this.transport.listArtifacts === "function") {
+            try {
+                for (const entry of await this.transport.listArtifacts(sessionId) || []) {
+                    if (entry?.filename) known.add(String(entry.filename));
+                }
+            } catch {
+                // Upload still has server-side error handling; cached names and
+                // in-flight reservations prevent collisions visible to this client.
+            }
+        }
+
+        const used = new Set([...known, ...reserved]);
+        return files.map((file) => {
+            const filename = nextPromptArtifactFilename(file.name, used);
+            reserved.add(filename);
+            return { file, filename };
+        });
+    }
+
+    reserveNextPromptArtifactFilename(sessionId, originalFilename) {
+        this._knownPromptArtifactNames ||= new Map();
+        this._reservedPromptArtifactNames ||= new Map();
+        const known = this._knownPromptArtifactNames.get(sessionId) || new Set();
+        const reserved = this._reservedPromptArtifactNames.get(sessionId) || new Set();
+        this._knownPromptArtifactNames.set(sessionId, known);
+        this._reservedPromptArtifactNames.set(sessionId, reserved);
+        const filename = nextPromptArtifactFilename(originalFilename, new Set([...known, ...reserved]));
+        reserved.add(filename);
+        return filename;
+    }
+
+    releasePromptArtifactFilename(sessionId, filename, { committed = false } = {}) {
+        this._reservedPromptArtifactNames?.get(sessionId)?.delete(filename);
+        if (committed) {
+            const known = this._knownPromptArtifactNames?.get(sessionId) || new Set();
+            known.add(filename);
+            this._knownPromptArtifactNames?.set(sessionId, known);
+        }
     }
 
     getPromptAttachments() {
@@ -1896,6 +2060,7 @@ export class PilotSwarmUiController {
             type: "ui/promptAttachments",
             attachments: Array.isArray(attachments) ? attachments : [],
         });
+        this.updateComposerDefaultDraftOwnership();
     }
 
     getSessionOutbox(sessionId) {
@@ -1953,6 +2118,10 @@ export class PilotSwarmUiController {
 
     enterPendingPromptEdit(sessionId, itemId) {
         if (!sessionId || !itemId) return false;
+        if (this.hasPromptUploadIntent(sessionId)) {
+            this.setSessionStatus(sessionId, "Wait for the attachment upload to finish before editing queued messages");
+            return false;
+        }
         const navigableItems = this.getNavigableOutboxItems(sessionId);
         const item = navigableItems.find((candidate) => candidate.id === itemId);
         if (!item) return false;
@@ -1967,10 +2136,14 @@ export class PilotSwarmUiController {
                 phase: item.phase,
                 draftPrompt: currentUi.prompt,
                 draftCursor: currentUi.promptCursor,
+                draftAttachments: Array.isArray(currentUi.promptAttachments)
+                    ? currentUi.promptAttachments
+                    : [],
             };
 
         this.dispatch({ type: "ui/promptEdit", promptEdit });
         this.setPrompt(item.text, item.text.length);
+        this.setPromptAttachments([]);
         this.setFocus(FOCUS_REGIONS.PROMPT);
         return true;
     }
@@ -1979,17 +2152,29 @@ export class PilotSwarmUiController {
         const promptEdit = this.getState().ui.promptEdit;
         if (!promptEdit) return false;
 
-        this.dispatch({ type: "ui/promptEdit", promptEdit: null });
-        if (restoreDraft) {
-            this.setPrompt(
-                promptEdit.draftPrompt || "",
-                Number.isFinite(promptEdit.draftCursor) ? promptEdit.draftCursor : String(promptEdit.draftPrompt || "").length,
-            );
-        }
+        this.dispatch({
+            type: "ui/promptEdit",
+            promptEdit: null,
+            restoreDraft: restoreDraft
+                ? {
+                    prompt: promptEdit.draftPrompt || "",
+                    promptCursor: Number.isFinite(promptEdit.draftCursor)
+                        ? promptEdit.draftCursor
+                        : String(promptEdit.draftPrompt || "").length,
+                    attachments: Array.isArray(promptEdit.draftAttachments)
+                        ? promptEdit.draftAttachments
+                        : [],
+                }
+                : null,
+        });
         return true;
     }
 
     selectPreviousPendingPrompt(sessionId = this.getState().sessions.activeSessionId) {
+        if (this.hasPromptUploadIntent(sessionId)) {
+            this.setSessionStatus(sessionId, "Wait for the attachment upload to finish before editing queued messages");
+            return false;
+        }
         const navigableItems = this.getNavigableOutboxItems(sessionId);
         if (navigableItems.length === 0) return false;
 
@@ -2004,6 +2189,10 @@ export class PilotSwarmUiController {
     }
 
     selectNextPendingPrompt(sessionId = this.getState().sessions.activeSessionId) {
+        if (this.hasPromptUploadIntent(sessionId)) {
+            this.setSessionStatus(sessionId, "Wait for the attachment upload to finish before editing queued messages");
+            return false;
+        }
         const navigableItems = this.getNavigableOutboxItems(sessionId);
         const promptEdit = this.getPromptEditSessionMatch(sessionId);
         if (!promptEdit) return false;
@@ -2141,15 +2330,23 @@ export class PilotSwarmUiController {
      * Client-side pre-validation only — the API edge re-validates on send.
      * Returns { accepted, rejected: [{name, reason}] } for UI feedback.
      */
-    addPendingImageFiles(files) {
+    addPendingImageFiles(files, { suppressStatus = false, sessionId = null } = {}) {
+        const sourceSessionId = sessionId || this.getPromptDraftSessionId();
+        if (this.getState().ui.promptEdit) {
+            this.setSessionStatus(
+                sourceSessionId,
+                "Finish editing the selected queued message before attaching files",
+            );
+            return { accepted: 0, rejected: [] };
+        }
         const incoming = Array.from(files || []).filter(Boolean);
         const current = this.getPromptAttachments();
         const existingImages = current.filter((a) => a?.kind === "image");
         const accepted = [];
         const rejected = [];
         for (const file of incoming) {
-            const contentType = String(file.type || "").toLowerCase();
-            if (!IMAGE_PROMPT_ATTACHMENT_TYPES.has(contentType)) {
+            const contentType = classifyPromptImageContentType(file);
+            if (!contentType) {
                 rejected.push({ name: file.name || "image", reason: "unsupported type" });
                 continue;
             }
@@ -2172,11 +2369,11 @@ export class PilotSwarmUiController {
         if (accepted.length > 0) {
             this.setPromptAttachments([...current, ...accepted]);
         }
-        if (rejected.length > 0) {
-            this.dispatch({
-                type: "ui/status",
-                text: `Skipped ${rejected.map((r) => `${r.name} (${r.reason})`).join(", ")}`,
-            });
+        if (rejected.length > 0 && !suppressStatus) {
+            this.setSessionStatus(
+                sourceSessionId,
+                `Skipped ${rejected.map((r) => `${r.name} (${r.reason})`).join(", ")}`,
+            );
         }
         return { accepted: accepted.length, rejected };
     }
@@ -2184,7 +2381,7 @@ export class PilotSwarmUiController {
     /**
      * Stage an already-uploaded raster artifact as a prompt image attachment
      * (uploaded:true entries skip re-upload at send). Returns whether staged.
-     * Shared by the TUI upload modal and clipboard paste.
+     * Shared by the host upload modal and clipboard paste.
      */
     stageUploadedImageAttachment(result, sessionId) {
         const contentType = String(result?.contentType || "").toLowerCase();
@@ -2207,11 +2404,18 @@ export class PilotSwarmUiController {
     }
 
     /**
-     * TUI Ctrl+V: read an image off the OS clipboard (the transport shells to
-     * the platform clipboard tool — terminals never deliver image bytes),
+     * Read an image off the OS clipboard when supported by the transport,
      * upload it as a session artifact, and stage it on the next message.
      */
     async pasteImageFromClipboard() {
+        const sourceSessionId = this.getPromptDraftSessionId();
+        if (this.getState().ui.promptEdit) {
+            this.setSessionStatus(
+                sourceSessionId,
+                "Finish editing the selected queued message before attaching files",
+            );
+            return false;
+        }
         if (typeof this.transport.captureClipboardImage !== "function"
             || typeof this.transport.uploadArtifactFromPath !== "function") {
             this.dispatch({ type: "ui/status", text: "Clipboard image paste is not supported by this transport" });
@@ -2257,7 +2461,7 @@ export class PilotSwarmUiController {
      * Upload staged image attachments as session artifacts and return send
      * refs. Filenames are derived from the outbox client-message id so a
      * retry overwrites the same artifact instead of duplicating it.
-     * Entries staged from an already-uploaded artifact (TUI attach-by-path,
+     * Entries staged from an already-uploaded artifact (host attach-by-path,
      * marked uploaded:true with no File) skip the upload and ref directly.
      */
     async uploadPendingImageAttachments(sessionId, images, clientMessageId) {
@@ -2746,17 +2950,27 @@ export class PilotSwarmUiController {
      * Review SF-D5: whether the server says workflow test mode is on (its workflow capabilities' `testMode: true`),
      * kept as state.ui.workflowTestMode; a missing, older or failed answer is off. Never throws.
      */
-    async readWorkflowTestMode() {
+    /**
+     * Read the server's Workflow support. `fresh`: read it from the server again (after an admin change), where a
+     * transport can; otherwise its start-time copy. A fresh read that fails keeps test mode as it is and closes Decision.
+     */
+    async readWorkflowTestMode({ fresh = false } = {}) {
         let on = false;
+        let decision = normalizeWorkflowDecisionCapability(null);
+        const refresh = fresh && typeof this.transport.refreshWorkflowCapabilities === "function";
         // Workflows are always on (owner 2026-11-08T08:03Z): the capabilities' `enabled` is not read.
         try {
-            const capabilities = typeof this.transport.getWorkflowCapabilities === "function"
-                ? await this.transport.getWorkflowCapabilities() : null;
+            const capabilities = refresh
+                ? await this.transport.refreshWorkflowCapabilities()
+                : typeof this.transport.getWorkflowCapabilities === "function"
+                    ? await this.transport.getWorkflowCapabilities() : null;
             on = capabilities?.testMode === true;
+            decision = normalizeWorkflowDecisionCapability(capabilities?.workflows?.decision ?? capabilities?.decision);
         } catch {
-            on = false;
+            on = refresh ? this.getState().ui?.workflowTestMode === true : false;
         }
         this.dispatch({ type: "ui/workflowTestMode", on });
+        this.dispatch({ type: "ui/workflowDecision", decision });
     }
 
     async start({ initialSessionId = null } = {}) {
@@ -2802,17 +3016,26 @@ export class PilotSwarmUiController {
         // Agent display titles decide how a named agent session's title reads
         // in the list; fetched once, off the start path.
         void this.loadAgentTitles().catch(() => {});
+        if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+            this._visibilityChangeHandler = () => {
+                if (document.visibilityState !== "visible") return;
+                if (this.catalogPollInFlight || this._catalogBackfillPromise) return;
+                this.catalogPollInFlight = true;
+                const mode = this.getState().sessions.listingSeen ? "delta" : "full";
+                this.refreshSessions({ mode }).catch(() => {}).finally(() => {
+                    this.catalogPollInFlight = false;
+                });
+            };
+            document.addEventListener("visibilitychange", this._visibilityChangeHandler);
+        }
         this.catalogTimer = setInterval(() => {
-            // Do not queue more catalog traffic behind a slow periodic read.
-            if (this.catalogPollInFlight) return;
-            this.catalogPollInFlight = true;
-            this.refreshSessions().catch((error) => {
+            this.pollCatalogTick().catch((error) => {
                 this.dispatch({
                     type: "connection/error",
                     error: error?.message || String(error),
                     statusText: SESSION_REFRESH_FAILED_STATUS,
                 });
-            }).finally(() => { this.catalogPollInFlight = false; });
+            });
         }, 4000);
     }
 
@@ -2820,12 +3043,20 @@ export class PilotSwarmUiController {
         disposeWebhookController(this);
         this._featureRefreshSerial = (this._featureRefreshSerial || 0) + 1;
         this._featureUserSerial = (this._featureUserSerial || 0) + 1;
+        this._catalogBackfillSeq = (this._catalogBackfillSeq || 0) + 1;
+        this._catalogBackfillPromise = null;
+        this._backfillGoneIds = null;
         for (const timer of this._liveTurnIdleTimers?.values() || []) clearTimeout(timer);
         this._liveTurnIdleTimers?.clear();
         for (const timer of this._outboxRecheckTimers || []) clearTimeout(timer);
         this._outboxRecheckTimers?.clear();
         if (this.catalogTimer) clearInterval(this.catalogTimer);
         this.catalogTimer = null;
+        if (this._visibilityChangeHandler && typeof document !== "undefined" && typeof document.removeEventListener === "function") {
+            document.removeEventListener("visibilitychange", this._visibilityChangeHandler);
+        }
+        this._visibilityChangeHandler = null;
+        this._lastDetailSyncedAt?.clear();
         if (this.activeSessionDetailTimer) clearTimeout(this.activeSessionDetailTimer);
         this.activeSessionDetailTimer = null;
         this.activeSessionDetailSessionId = null;
@@ -2842,6 +3073,7 @@ export class PilotSwarmUiController {
         // Timers belong to the subscription, not to a future visit to this session.
         const sessionId = this.activeSessionSubscriptionId;
         if (sessionId) {
+            this._pendingLiveEventsBySession?.delete(sessionId);
             clearTimeout(this._liveTurnIdleTimers?.get(sessionId));
             this._liveTurnIdleTimers?.delete(sessionId);
             const history = this.getState().history.bySessionId.get(sessionId);
@@ -2865,10 +3097,11 @@ export class PilotSwarmUiController {
     handleSessionGone(sessionId) {
         if (!sessionId) return;
         // A folder row can never be "gone" from the session catalog: it is not
-        // a session. Only sessions/groupsLoaded may remove one.
-        if (isSessionGroupRowId(sessionId)) return;
+        // a session. Only sessions/groupsLoaded may remove one. Nor can a Terminated row (R4).
+        if (isVirtualSessionRowId(sessionId)) return;
         // An older in-flight catalog read must not undo an access revocation.
         this.sessionRefreshSeq = (this.sessionRefreshSeq || 0) + 1;
+        if (this._backfillGoneIds) this._backfillGoneIds.add(sessionId);
         if (this.activeSessionSubscriptionId === sessionId) {
             this.detachActiveSession();
         }
@@ -2877,6 +3110,9 @@ export class PilotSwarmUiController {
             this.activeSessionDetailTimer = null;
             this.activeSessionDetailSessionId = null;
         }
+        this._knownPromptArtifactNames?.delete(sessionId);
+        this._reservedPromptArtifactNames?.delete(sessionId);
+        this._lastDetailSyncedAt?.delete(sessionId);
         this.dispatch({ type: "sessions/gone", sessionId });
     }
 
@@ -2887,7 +3123,53 @@ export class PilotSwarmUiController {
         }
     }
 
-    async refreshSessions() {
+    recordCatalogHighWater(sessions) {
+        let highWater = Number(this.catalogHighWaterMs) || 0;
+        for (const session of sessions || []) {
+            const ts = sessionUpdatedAtMs(session);
+            if (ts > highWater) highWater = ts;
+        }
+        this.catalogHighWaterMs = highWater;
+    }
+
+    isLiveSessionStreamOpen() {
+        if (typeof this.transport?.isSessionStreamConnected === "function") {
+            return Boolean(this.transport.isSessionStreamConnected());
+        }
+        const api = this.transport?.api;
+        if (api && typeof api === "object") {
+            const openState = api.WebSocketImpl?.OPEN ?? 1;
+            return Boolean(api.socket && api.socket.readyState === openState);
+        }
+        return true;
+    }
+
+    shouldSyncSessionDetail(sessionId) {
+        if (!sessionId || isVirtualSessionRowId(sessionId)) return false;
+        const session = this.getState().sessions.byId[sessionId];
+        if (!session || session.isGroup) return false;
+        const status = String(session.status || "").toLowerCase();
+        if (ACTIVE_DETAIL_SYNC_STATUSES.has(status)) return true;
+        if (!this._lastDetailSyncedAt || !this._lastDetailSyncedAt.has(sessionId)) return true;
+        return this._lastDetailSyncedAt.get(sessionId) !== sessionUpdatedAtMs(session);
+    }
+
+    async pollCatalogTick() {
+        if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+        // Do not queue more catalog traffic behind a slow periodic read or an
+        // in-flight cold-boot background backfill.
+        if (this.catalogPollInFlight || this._catalogBackfillPromise) return;
+        this.catalogPollInFlight = true;
+        try {
+            this.catalogPollTickCount = (this.catalogPollTickCount || 0) + 1;
+            const mode = this.catalogPollTickCount % 6 === 0 ? "full" : "delta";
+            await this.refreshSessions({ mode });
+        } finally {
+            this.catalogPollInFlight = false;
+        }
+    }
+
+    async refreshSessions({ mode = "auto" } = {}) {
         // FIRST, above every early return below (a selected group or a
         // navigation-intent branch returns before the tail): the worker
         // registry must refresh on every tick of the loop that provably runs.
@@ -2907,11 +3189,92 @@ export class PilotSwarmUiController {
         // its members reflow to the top level, and the next tick puts it back.
         // That is the flicker. Stamp each run and let only the newest apply.
         const refreshSeq = (this.sessionRefreshSeq = (this.sessionRefreshSeq || 0) + 1);
+        if (mode === "full") {
+            // An explicit full refresh supersedes any in-flight cold-boot backfill.
+            this._catalogBackfillSeq = (this._catalogBackfillSeq || 0) + 1;
+            this._catalogBackfillPromise = null;
+            this._backfillGoneIds = null;
+        }
         const preRefreshState = this.getState();
         const recoveringConnection = !preRefreshState.connection.connected || Boolean(preRefreshState.connection.error);
         const shouldClearRefreshFailureBanner = preRefreshState.ui.statusText === SESSION_REFRESH_FAILED_STATUS;
         const previousActive = this.getState().sessions.activeSessionId;
         const previousNavigationGeneration = this.navigationGeneration;
+        const pendingIntent = preRefreshState.sessions.navigationIntent;
+
+        // Incremental delta path: steady-state ticks 1..5 of every 6 ticks fetch
+        // only rows updated since catalogHighWaterMs (with a 15s safety overlap)
+        // plus soft-deleted tombstones (includeDeleted: true). Tick 6 runs a full
+        // catalog reconciliation to prune revoked shares or side-table changes.
+        const canDeltaSync = mode === "delta"
+            && preRefreshState.sessions.listingSeen === true
+            && Number(this.catalogHighWaterMs) > 0
+            && typeof this.transport.listSessionsPage === "function"
+            && pendingIntent?.status !== "pending";
+
+        if (canDeltaSync) {
+            const updatedAfter = Math.max(1, Number(this.catalogHighWaterMs) - 15_000);
+            const deltaGroupRowsPromise = typeof this.transport.listSessionGroups === "function"
+                ? Promise.resolve().then(() => this.transport.listSessionGroups())
+                    .then(groups => (Array.isArray(groups) ? groups : []).map(sessionGroupToRow).filter(Boolean))
+                    .catch(error => {
+                        console.warn(`[PilotSwarmUi] session-group fetch failed, keeping the known folders: ${error?.message || error}`);
+                        return null;
+                    })
+                : Promise.resolve(null);
+            const [deltaRaw, pendingGroupRows] = await Promise.all([
+                loadSessionCatalog(this.transport, {
+                    includeDeleted: true,
+                    updatedAfter,
+                }),
+                deltaGroupRowsPromise,
+            ]);
+            const deltaSessions = deltaRaw.map(normalizeSessionListRow);
+            if (refreshSeq !== this.sessionRefreshSeq) return;
+            this.recordCatalogHighWater(deltaSessions);
+            const deletedActive = previousActive
+                ? deltaSessions.find((row) => row?.sessionId === previousActive && (row.deletedAt != null || row.deleted === true))
+                : null;
+            this.batch(() => {
+                if (recoveringConnection) {
+                    this.dispatch({
+                        type: "connection/ready",
+                        workersOnline: typeof this.transport.getWorkerCount === "function" ? this.transport.getWorkerCount() : null,
+                        ...(shouldClearRefreshFailureBanner ? { statusText: "Connected" } : {}),
+                    });
+                }
+                const canvasSeed = [];
+                for (const row of deltaSessions) {
+                    if (row?.deletedAt != null || row?.deleted === true) continue;
+                    for (const c of Array.isArray(row?.canvases) ? row.canvases : []) {
+                        canvasSeed.push({ sessionId: row.sessionId, slot: c.slot, name: c.name, latestRev: c.latestRev, sizeBytes: c.sizeBytes });
+                    }
+                }
+                if (canvasSeed.length) this.dispatch({ type: "canvas/seed", entries: canvasSeed });
+                if (deltaSessions.length > 0) {
+                    this.dispatch({ type: "sessions/deltaLoaded", sessions: deltaSessions });
+                }
+                if (pendingGroupRows) {
+                    const nextSessions = Object.values(this.getState().sessions.byId);
+                    this.dispatch({ type: "sessions/groupsLoaded", groups: pendingGroupRows, sessions: nextSessions });
+                }
+            });
+            if (deletedActive) {
+                this.handleSessionGone(previousActive);
+            }
+            if (deltaSessions.length > 0) {
+                this.refreshBudgetPausesIfStale(deltaSessions).catch(() => {});
+                this.refreshOpenSessionOwnerFilterModal();
+            }
+            await this._finalizePostCatalogRefresh({
+                previousActive,
+                previousNavigationGeneration,
+                isSteadyPoll: true,
+                forceActiveDetailSync: false,
+            });
+            return;
+        }
+
         // The folder catalog is independent of the session pages: overlap its RTT.
         const groupRowsPromise = typeof this.transport.listSessionGroups === "function"
             ? Promise.resolve().then(() => this.transport.listSessionGroups())
@@ -2921,31 +3284,210 @@ export class PilotSwarmUiController {
                     return null;
                 })
             : Promise.resolve(null);
-        let sessions = (await loadSessionCatalog(this.transport)).map(normalizeSessionListRow);
-        // Folders are NOT merged into the session payload any more: they live
-        // in their own state slice, so a session refresh cannot drop them. A
-        // failed fetch is "no news" and simply leaves the slice alone.
-        //
-        // This still dispatches BEFORE sessions/loaded, and must: sessions/loaded
-        // seeds default collapse state and the default selection from the rows
-        // it can see, so with no folder rows in state it collapses nothing and
-        // auto-selects a folder MEMBER — which then holds the folder open
-        // forever to keep the selection visible. What it could not do from
-        // state alone is judge which folders are still claimed, since the store
-        // still holds the PREVIOUS membership at this point; the incoming rows
-        // ride along on the action for exactly that.
-        const pendingGroupRows = await groupRowsPromise;
-        // A pending deep-link target may be readable but absent from the
-        // paged catalog window — fetch it explicitly. A definitive failure
-        // (unknown or unshared: identical 404 shapes) fails the intent; the
-        // reducer then refuses fallback selection so the renderer can show
-        // the nav error instead of silently landing somewhere else.
-        const pendingIntent = preRefreshState.sessions.navigationIntent;
+
+        // Cold-boot fast page-1 path: on initial load with a paged transport,
+        // render page 1 + any deep-link target immediately while draining pages
+        // 2..N in the background without flipping listingSeen prematurely.
+        const canFastColdBoot = !preRefreshState.sessions.listingSeen
+            && mode !== "full"
+            && typeof this.transport.listSessionsPage === "function";
+
+        let sessions = null;
+        let pendingGroupRows = null;
+
+        if (canFastColdBoot) {
+            const page1 = await loadSessionCatalogPageOne(this.transport);
+            const canSeedPageOne = (page1.hasMoreOnly || page1.hasMoreExclude)
+                && page1.sessions.length > 0
+                && (!page1.hasMoreOnly || page1.onlySessions.length > 0)
+                && (!page1.hasMoreExclude || page1.excludeSessions.length > 0);
+            if (canSeedPageOne) {
+                let seedSessions = page1.sessions.map(normalizeSessionListRow);
+                pendingGroupRows = await groupRowsPromise;
+                seedSessions = await this._resolveCatalogIntentAndActive(seedSessions, pendingIntent, pendingGroupRows, preRefreshState, previousActive);
+                if (refreshSeq !== this.sessionRefreshSeq) return;
+                this.batch(() => {
+                    if (recoveringConnection) {
+                        this.dispatch({
+                            type: "connection/ready",
+                            workersOnline: typeof this.transport.getWorkerCount === "function" ? this.transport.getWorkerCount() : null,
+                            ...(shouldClearRefreshFailureBanner ? { statusText: "Connected" } : {}),
+                        });
+                    }
+                    if (pendingGroupRows) {
+                        this.dispatch({ type: "sessions/groupsLoaded", groups: pendingGroupRows, sessions: seedSessions });
+                    }
+                    const canvasSeed = [];
+                    for (const row of seedSessions) {
+                        for (const c of Array.isArray(row?.canvases) ? row.canvases : []) {
+                            canvasSeed.push({ sessionId: row.sessionId, slot: c.slot, name: c.name, latestRev: c.latestRev, sizeBytes: c.sizeBytes });
+                        }
+                    }
+                    if (canvasSeed.length) this.dispatch({ type: "canvas/seed", entries: canvasSeed });
+                    this.dispatch({ type: "sessions/initialPageSeed", sessions: seedSessions });
+                });
+
+                // Start a single background backfill with its own sequence so
+                // concurrent auto-refreshes (e.g. user actions) cannot cancel
+                // or restart the drain. Only mode === "full" or stop() cancels it.
+                if (!this._catalogBackfillPromise) {
+                    const backfillSeq = (this._catalogBackfillSeq = (this._catalogBackfillSeq || 0) + 1);
+                    const backfillGoneIds = new Set();
+                    this._backfillGoneIds = backfillGoneIds;
+                    const seedExtraRows = seedSessions.filter((row) => !page1.sessions.some((p) => p?.sessionId === row?.sessionId));
+                    const backfillPromise = (async () => {
+                        const [moreOnly, moreExclude] = await Promise.all([
+                            page1.hasMoreOnly
+                                ? loadSessionCatalogPages(this.transport, "only", { startCursor: page1.nextCursorOnly })
+                                : Promise.resolve([]),
+                            page1.hasMoreExclude
+                                ? loadSessionCatalogPages(this.transport, "exclude", { startCursor: page1.nextCursorExclude })
+                                : Promise.resolve([]),
+                        ]);
+                        if (backfillSeq !== this._catalogBackfillSeq) return;
+                        const currentById = this.getState().sessions.byId || {};
+                        const catalogPageRows = [
+                            ...page1.onlySessions,
+                            ...moreOnly,
+                            ...page1.excludeSessions,
+                            ...moreExclude,
+                        ];
+                        const fetched = dedupeCatalogRows([
+                            ...catalogPageRows,
+                            ...seedExtraRows,
+                        ]).map(normalizeSessionListRow);
+                        const fetchedIds = new Set(fetched.map((row) => row?.sessionId).filter(Boolean));
+                        // Preserve any sessions created or fetched into the store while
+                        // the background backfill was draining, while respecting deletions.
+                        const concurrentlyAdded = [];
+                        for (const row of Object.values(currentById)) {
+                            if (!row?.sessionId || row.isGroup || isVirtualSessionRowId(row.sessionId)) continue;
+                            if (backfillGoneIds.has(row.sessionId) || fetchedIds.has(row.sessionId)) continue;
+                            concurrentlyAdded.push(row);
+                        }
+                        const mergedFetched = [];
+                        for (const row of fetched) {
+                            if (!row?.sessionId || backfillGoneIds.has(row.sessionId)) continue;
+                            const current = currentById[row.sessionId];
+                            if (current && !current.isGroup && !isVirtualSessionRowId(current.sessionId)
+                                && sessionUpdatedAtMs(current) > sessionUpdatedAtMs(row)) {
+                                const merged = { ...row };
+                                for (const [key, value] of Object.entries(current)) {
+                                    if (value !== undefined) merged[key] = value;
+                                }
+                                mergedFetched.push(merged);
+                            } else {
+                                mergedFetched.push(row);
+                            }
+                        }
+                        const fullSessions = [
+                            ...mergedFetched,
+                            ...concurrentlyAdded,
+                        ];
+                        this.recordCatalogHighWater(catalogPageRows);
+                        this.batch(() => {
+                            const canvasSeed = [];
+                            for (const row of fullSessions) {
+                                for (const c of Array.isArray(row?.canvases) ? row.canvases : []) {
+                                    canvasSeed.push({ sessionId: row.sessionId, slot: c.slot, name: c.name, latestRev: c.latestRev, sizeBytes: c.sizeBytes });
+                                }
+                            }
+                            if (canvasSeed.length) this.dispatch({ type: "canvas/seed", entries: canvasSeed });
+                            this.dispatch({ type: "sessions/loaded", sessions: fullSessions });
+                        });
+                        this.refreshBudgetPausesIfStale(fullSessions).catch(() => {});
+                        this.refreshOpenSessionOwnerFilterModal();
+                    })()
+                        .catch((error) => {
+                            console.warn(`[PilotSwarmUi] background catalog backfill failed: ${error?.message || error}`);
+                        })
+                        .finally(() => {
+                            if (this._catalogBackfillPromise === backfillPromise) {
+                                this._catalogBackfillPromise = null;
+                                this._backfillGoneIds = null;
+                            }
+                        });
+                    this._catalogBackfillPromise = backfillPromise;
+                }
+
+                await this._finalizePostCatalogRefresh({
+                    previousActive,
+                    previousNavigationGeneration,
+                    isSteadyPoll: false,
+                    forceActiveDetailSync: false,
+                });
+                return;
+            }
+            if (page1.hasMoreOnly || page1.hasMoreExclude) {
+                const [moreOnly, moreExclude] = await Promise.all([
+                    page1.hasMoreOnly
+                        ? loadSessionCatalogPages(this.transport, "only", { startCursor: page1.nextCursorOnly })
+                        : Promise.resolve([]),
+                    page1.hasMoreExclude
+                        ? loadSessionCatalogPages(this.transport, "exclude", { startCursor: page1.nextCursorExclude })
+                        : Promise.resolve([]),
+                ]);
+                sessions = dedupeCatalogRows([
+                    ...page1.onlySessions,
+                    ...moreOnly,
+                    ...page1.excludeSessions,
+                    ...moreExclude,
+                ]).map(normalizeSessionListRow);
+            } else {
+                sessions = page1.sessions.map(normalizeSessionListRow);
+            }
+        } else {
+            sessions = (await loadSessionCatalog(this.transport)).map(normalizeSessionListRow);
+        }
+
+        pendingGroupRows = await groupRowsPromise;
+        sessions = await this._resolveCatalogIntentAndActive(sessions, pendingIntent, pendingGroupRows, preRefreshState, previousActive);
+        // Everything above is READ-ONLY on the store (bar the navigation-intent
+        // failures, which are keyed to a specific session and stay true). From
+        // here down the run WRITES, so a run that a newer one has overtaken
+        // must stop: its snapshot is older than what the store already holds.
+        if (refreshSeq !== this.sessionRefreshSeq) return;
+        this.recordCatalogHighWater(sessions);
+        this.batch(() => {
+            if (recoveringConnection) {
+                this.dispatch({
+                    type: "connection/ready",
+                    workersOnline: typeof this.transport.getWorkerCount === "function" ? this.transport.getWorkerCount() : null,
+                    ...(shouldClearRefreshFailureBanner ? { statusText: "Connected" } : {}),
+                });
+            }
+            if (pendingGroupRows) {
+                this.dispatch({ type: "sessions/groupsLoaded", groups: pendingGroupRows, sessions });
+            }
+            // Canvas summaries ride the list rows (session_canvases join) — seed
+            // the store so rows mark on cold load, before any session is selected
+            // or any live event arrives. Never regresses what live events already
+            // know; see the canvas/seed reducer.
+            const canvasSeed = [];
+            for (const row of sessions) {
+                for (const c of Array.isArray(row?.canvases) ? row.canvases : []) {
+                    canvasSeed.push({ sessionId: row.sessionId, slot: c.slot, name: c.name, latestRev: c.latestRev, sizeBytes: c.sizeBytes });
+                }
+            }
+            if (canvasSeed.length) this.dispatch({ type: "canvas/seed", entries: canvasSeed });
+            this.dispatch({ type: "sessions/loaded", sessions });
+        });
+        // A row that says only "waiting" says nothing anyone can act on. Which
+        // limit, whose allowance, which hold, which missing name — that lives
+        // in the provider reads, so take them while the list holds a wait.
+        this.refreshBudgetPausesIfStale(sessions).catch(() => {});
+        this.refreshOpenSessionOwnerFilterModal();
+        await this._finalizePostCatalogRefresh({
+            previousActive,
+            previousNavigationGeneration,
+            isSteadyPoll: mode === "full",
+            forceActiveDetailSync: mode === "full",
+        });
+    }
+
+    async _resolveCatalogIntentAndActive(sessions, pendingIntent, pendingGroupRows, preRefreshState, previousActive) {
+        let resolved = sessions;
         if (pendingIntent?.status === "pending" && isSessionGroupRowId(pendingIntent.sessionId)) {
-            // A folder link ("group:<uuid>") is not a session: never ask the
-            // server for it. A known folder stays pending, and the reducer
-            // selects it. Any other folder is not found. When the folder fetch
-            // failed, we cannot tell, so the link fails as retryable.
             const folderRows = pendingGroupRows || preRefreshState.sessions.groupRows || [];
             if (!folderRows.some((row) => row?.sessionId === pendingIntent.sessionId)) {
                 const folderFetchFailed = !pendingGroupRows && typeof this.transport.listSessionGroups === "function";
@@ -2957,13 +3499,13 @@ export class PilotSwarmUiController {
             }
         } else if (
             pendingIntent?.status === "pending"
-            && !sessions.some((session) => session?.sessionId === pendingIntent.sessionId)
+            && !resolved.some((session) => session?.sessionId === pendingIntent.sessionId)
             && typeof this.transport.getSession === "function"
         ) {
             try {
                 const intentSession = await this.transport.getSession(pendingIntent.sessionId);
                 if (intentSession?.sessionId) {
-                    sessions = [...sessions, normalizeSessionListRow(intentSession)];
+                    resolved = [...resolved, normalizeSessionListRow(intentSession)];
                 } else {
                     this.dispatch({
                         type: "sessions/navigationIntentFailed",
@@ -2982,52 +3524,24 @@ export class PilotSwarmUiController {
         const active = previousActive;
         if (
             active
-            && !isSessionGroupRowId(active)
-            && !sessions.some((session) => session?.sessionId === active)
+            && !isVirtualSessionRowId(active)
+            && !resolved.some((session) => session?.sessionId === active)
             && typeof this.transport.getSession === "function"
         ) {
             const activeSession = await this.transport.getSession(active).catch(() => null);
             if (activeSession?.sessionId) {
-                sessions = [...sessions, normalizeSessionListRow(activeSession)];
+                resolved = [...resolved, normalizeSessionListRow(activeSession)];
             }
         }
-        // Everything above is READ-ONLY on the store (bar the navigation-intent
-        // failures, which are keyed to a specific session and stay true). From
-        // here down the run WRITES, so a run that a newer one has overtaken
-        // must stop: its snapshot is older than what the store already holds.
-        if (refreshSeq !== this.sessionRefreshSeq) return;
-        if (recoveringConnection) {
-            this.dispatch({
-                type: "connection/ready",
-                workersOnline: typeof this.transport.getWorkerCount === "function" ? this.transport.getWorkerCount() : null,
-                ...(shouldClearRefreshFailureBanner ? { statusText: "Connected" } : {}),
-            });
-        }
-        if (pendingGroupRows) {
-            this.dispatch({ type: "sessions/groupsLoaded", groups: pendingGroupRows, sessions });
-        }
-        // Canvas summaries ride the list rows (session_canvases join) — seed
-        // the store so rows mark on cold load, before any session is selected
-        // or any live event arrives. Never regresses what live events already
-        // know; see the canvas/seed reducer.
-        const canvasSeed = [];
-        for (const row of sessions) {
-            for (const c of Array.isArray(row?.canvases) ? row.canvases : []) {
-                canvasSeed.push({ sessionId: row.sessionId, slot: c.slot, name: c.name, latestRev: c.latestRev, sizeBytes: c.sizeBytes });
-            }
-        }
-        if (canvasSeed.length) this.dispatch({ type: "canvas/seed", entries: canvasSeed });
-        this.dispatch({ type: "sessions/loaded", sessions });
-        // A row that says only "waiting" says nothing anyone can act on. Which
-        // limit, whose allowance, which hold, which missing name — that lives
-        // in the provider reads, so take them while the list holds a wait.
-        this.refreshBudgetPausesIfStale(sessions).catch(() => {});
-        this.refreshOpenSessionOwnerFilterModal();
+        return resolved;
+    }
+
+    async _finalizePostCatalogRefresh({ previousActive, previousNavigationGeneration, isSteadyPoll = false, forceActiveDetailSync = false }) {
         const selected = this.getState().sessions.activeSessionId;
         const syncedIds = new Set();
         if (selected) {
             if (selected !== previousActive) {
-                if (!this.getState().sessions.byId[selected]?.isGroup) {
+                if (!isVirtualSessionRowId(selected)) {
                     const selectedIntent = this.getState().sessions.navigationIntent;
                     if (selectedIntent && selectedIntent.sessionId === selected && selectedIntent.status !== "failed") {
                         try {
@@ -3045,11 +3559,11 @@ export class PilotSwarmUiController {
                 }
                 return;
             }
-            if (this.getState().sessions.byId[selected]?.isGroup) {
+            if (isVirtualSessionRowId(selected)) {
                 return;
             }
             const existingHistory = this.getState().history.bySessionId.get(selected);
-            if (!existingHistory?.events?.length) {
+            if (!Array.isArray(existingHistory?.events)) {
                 await this.ensureSessionHistory(selected, { force: true }).catch(() => {});
             }
             if (this.getState().sessions.activeSessionId !== selected
@@ -3059,11 +3573,16 @@ export class PilotSwarmUiController {
             // sessions refresh is a race), so the canvas snapshot must be
             // armed here too. Memoized — refreshes after the first are free.
             this.ensureCanvasSnapshot(selected).catch(() => {});
-            if (this.activeSessionSubscriptionId !== selected) {
+            const hasLiveSub = this.activeSessionSubscriptionId === selected && Boolean(this.activeSessionUnsub);
+            if (!hasLiveSub) {
                 this.attachActiveSession(selected);
             }
-            await this.syncSessionDetail(selected).catch(() => {});
-            await this.syncSessionEvents(selected).catch(() => {});
+            if (!isSteadyPoll || forceActiveDetailSync || this.shouldSyncSessionDetail(selected)) {
+                await this.syncSessionDetail(selected).catch(() => {});
+            }
+            if (!hasLiveSub || !this.isLiveSessionStreamOpen()) {
+                await this.syncSessionEvents(selected).catch(() => {});
+            }
             // Review UI2-F1: the Workflow button's dot reads the Workflows' models; read changed ones whether or not shown.
             this.refreshWorkflowAttention();
             syncedIds.add(selected);
@@ -3073,13 +3592,13 @@ export class PilotSwarmUiController {
                 const siblingIds = Object.values(state.sessions.byId)
                     .filter((session) => session?.parentSessionId === activeSession.parentSessionId)
                     .map((session) => session.sessionId)
-                    .filter((sessionId) => sessionId && sessionId !== selected)
+                    .filter((sessionId) => sessionId && sessionId !== selected && (!isSteadyPoll || this.shouldSyncSessionDetail(sessionId)))
                     .slice(0, 6);
                 await Promise.all(siblingIds.map((sessionId) => this.syncSessionDetail(sessionId).catch(() => {})));
                 for (const sessionId of siblingIds) syncedIds.add(sessionId);
             }
         }
-        await this.syncVisibleSessionDetails(syncedIds).catch(() => {});
+        await this.syncVisibleSessionDetails(syncedIds, { onlyChangedOrActive: isSteadyPoll }).catch(() => {});
         this.ensureInspectorData().catch(() => {});
         this.evictStaleSessionState();
     }
@@ -3174,7 +3693,7 @@ export class PilotSwarmUiController {
         }
     }
 
-    async syncVisibleSessionDetails(excludedIds = new Set()) {
+    async syncVisibleSessionDetails(excludedIds = new Set(), { onlyChangedOrActive = false } = {}) {
         if (typeof this.transport.getSession !== "function") return;
 
         const state = this.getState();
@@ -3194,8 +3713,11 @@ export class PilotSwarmUiController {
         const sessionIds = [...new Set(
             visibleRows
                 .map((row) => row.sessionId)
-                // Folder rows are visible rows but not sessions.
-                .filter((sessionId) => sessionId && !isSessionGroupRowId(sessionId) && !excludedIds.has(sessionId)),
+                // Folder and Terminated rows are visible rows but not sessions (R4).
+                .filter((sessionId) => sessionId
+                    && !isVirtualSessionRowId(sessionId)
+                    && !excludedIds.has(sessionId)
+                    && (!onlyChangedOrActive || this.shouldSyncSessionDetail(sessionId))),
         )];
         if (sessionIds.length === 0) return;
 
@@ -3240,28 +3762,31 @@ export class PilotSwarmUiController {
                 Array.isArray(history.events) ? history.events.length : 0,
             ),
         };
-        this.dispatch({ type: "history/set", sessionId, history });
-        for (const event of newEvents) {
-            this.reconcileOutboxAgainstEvent(sessionId, event, { exact: !appended.has(event) });
-        }
-        const derivedModel = extractSessionModelFromEvents(newEvents);
-        const currentSession = this.getState().sessions.byId[sessionId] || { sessionId };
-        const derivedContextUsage = extractSessionContextUsageFromEvents(currentSession.contextUsage, newEvents);
-        if (derivedModel || derivedContextUsage) {
-            this.dispatch({
-                type: "sessions/merged",
-                session: {
-                    sessionId,
-                    ...(derivedModel || {}),
-                    ...(derivedContextUsage ? { contextUsage: derivedContextUsage } : {}),
-                },
-            });
-        }
+        this.batch(() => {
+            this.dispatch({ type: "history/set", sessionId, history });
+            for (const event of newEvents) {
+                this.reconcileOutboxAgainstEvent(sessionId, event, { exact: !appended.has(event) });
+            }
+            const derivedModel = extractSessionModelFromEvents(newEvents);
+            const currentSession = this.getState().sessions.byId[sessionId] || { sessionId };
+            const derivedContextUsage = extractSessionContextUsageFromEvents(currentSession.contextUsage, newEvents);
+            if (derivedModel || derivedContextUsage) {
+                this.dispatch({
+                    type: "sessions/merged",
+                    session: {
+                        sessionId,
+                        ...(derivedModel || {}),
+                        ...(derivedContextUsage ? { contextUsage: derivedContextUsage } : {}),
+                    },
+                });
+            }
+        });
         return history;
     }
 
     async ensureSessionHistory(sessionId, options = {}) {
-        if (!sessionId) return null;
+        // Folder and Terminated rows are not sessions: they have no history (R4).
+        if (!sessionId || isVirtualSessionRowId(sessionId)) return null;
         if (this.sessionHistoryLoads.has(sessionId)) return this.sessionHistoryLoads.get(sessionId);
         const existing = this.getState().history.bySessionId.get(sessionId);
         if (!options.force && existing?.events && existing?.loadState !== "failed") return existing;
@@ -3348,33 +3873,35 @@ export class PilotSwarmUiController {
                 }
             }
             history = preserveNativeTaskProgress(history, current, sessionId);
-            this.dispatch({
-                type: "history/set",
-                sessionId,
-                history,
-            });
-            // Bulk-loaded events bypass mergeSessionEvent, so reconcile the
-            // outbox here too. Without this, an outbox item whose durable
-            // user.message arrived before the page subscribed (e.g., because
-            // ensureSessionHistory ran first on attach, or after a force
-            // refresh) stays stuck as "queued" or "cancelling" forever.
-            // Historical events: exact client message ids only.
-            for (const event of events || []) {
-                this.reconcileOutboxAgainstEvent(sessionId, event, { exact: true });
-            }
-            const derivedModel = extractSessionModelFromEvents(events);
-            const currentSession = this.getState().sessions.byId[sessionId] || { sessionId };
-            const derivedContextUsage = extractSessionContextUsageFromEvents(currentSession.contextUsage, events);
-            if (derivedModel || derivedContextUsage) {
+            this.batch(() => {
                 this.dispatch({
-                    type: "sessions/merged",
-                    session: {
-                        sessionId,
-                        ...(derivedModel || {}),
-                        ...(derivedContextUsage ? { contextUsage: derivedContextUsage } : {}),
-                    },
+                    type: "history/set",
+                    sessionId,
+                    history,
                 });
-            }
+                // Bulk-loaded events bypass mergeSessionEvent, so reconcile the
+                // outbox here too. Without this, an outbox item whose durable
+                // user.message arrived before the page subscribed (e.g., because
+                // ensureSessionHistory ran first on attach, or after a force
+                // refresh) stays stuck as "queued" or "cancelling" forever.
+                // Historical events: exact client message ids only.
+                for (const event of events || []) {
+                    this.reconcileOutboxAgainstEvent(sessionId, event, { exact: true });
+                }
+                const derivedModel = extractSessionModelFromEvents(events);
+                const currentSession = this.getState().sessions.byId[sessionId] || { sessionId };
+                const derivedContextUsage = extractSessionContextUsageFromEvents(currentSession.contextUsage, events);
+                if (derivedModel || derivedContextUsage) {
+                    this.dispatch({
+                        type: "sessions/merged",
+                        session: {
+                            sessionId,
+                            ...(derivedModel || {}),
+                            ...(derivedContextUsage ? { contextUsage: derivedContextUsage } : {}),
+                        },
+                    });
+                }
+            });
             return history;
         })();
         return loadPromise;
@@ -3417,7 +3944,8 @@ export class PilotSwarmUiController {
             const sessionIds = [...new Set(
                 visibleRows
                     .map((row) => row.sessionId)
-                    .filter(Boolean),
+                    // Folder and Terminated rows have no history (R4).
+                    .filter((sessionId) => sessionId && !isVirtualSessionRowId(sessionId)),
             )];
             if (sessionIds.length === 0) return;
             await Promise.allSettled(sessionIds.map((sessionId) => this.ensureSessionHistory(sessionId)));
@@ -3685,12 +4213,16 @@ export class PilotSwarmUiController {
         }
         this.dispatch({ type: "admin/modelProviders/loading" });
         try {
-            const [providerResult, modelResult, defaults] = await Promise.all([
+            const [providerResult, modelResult, defaults, decisionModels] = await Promise.all([
                 this.transport.listProviders(),
                 typeof this.transport.getModelsByProvider === "function"
                     ? this.transport.getModelsByProvider()
                     : this.transport.listModels(),
+                // A defaults read that fails fails the load: the screen keeps its last defaults and shows the error, so a
+                // cycle never starts from an empty value. The server reports a Decision default problem inside the answer.
                 this.transport.getModelDefaults(),
+                typeof this.transport.listRuntimeDecisionModels === "function"
+                    ? Promise.resolve(this.transport.listRuntimeDecisionModels()).catch(() => []) : [],
             ]);
             const models = Array.isArray(modelResult)
                 && modelResult.some((entry) => Array.isArray(entry?.models))
@@ -3707,9 +4239,10 @@ export class PilotSwarmUiController {
                 type: "admin/modelProviders/loaded",
                 providers,
                 models: Array.isArray(models) ? models : [],
+                decisionModels: Array.isArray(decisionModels) ? decisionModels : [],
                 defaults,
             });
-            return { providers, models, defaults };
+            return { providers, models, defaults, decisionModels: Array.isArray(decisionModels) ? decisionModels : [] };
         } catch (error) {
             this.dispatch({ type: "admin/modelProviders/loadFailed", error: error?.message || String(error) });
             return null;
@@ -3731,6 +4264,8 @@ export class PilotSwarmUiController {
             const result = await run();
             this.dispatch({ type: "admin/modelProviders/mutationDone" });
             await this.refreshAdminModelProviders();
+            // A provider or default change can open or close Decision authoring: read it from the server, not the page's start.
+            await this.readWorkflowTestMode({ fresh: true });
             return { ok: true, result: result ?? null, error: null };
         } catch (error) {
             const message = error?.message || String(error);
@@ -4025,12 +4560,23 @@ export class PilotSwarmUiController {
     }
 
     async cycleAdminModelDefault(scope, { restartDisposition = null } = {}) {
+        // The defaults were never read: a cycle would start from an empty value and overwrite the real one.
+        if (!this.getState().admin?.modelProviders?.defaults) {
+            const error = "The model defaults could not be read. Reload them before changing a default.";
+            this.dispatch({ type: "admin/modelProviders/mutationFailed", error });
+            return { ok: false, result: null, error };
+        }
         const providers = selectAdminConsole(this.getState()).modelProviders;
         const choices = scope === "user" ? providers.userChoices
-            : scope === "cluster" ? providers.clusterChoices : providers.systemChoices;
+            : scope === "cluster" ? providers.clusterChoices
+                : scope === "cluster_decision" ? providers.decisionChoices : providers.systemChoices;
         const current = scope === "user" ? providers.mySessionDefault?.configured?.model
             : scope === "cluster" ? providers.clusterSessionDefault?.configured?.model
-                : providers.systemSessionDefault?.configured?.model;
+                : scope === "cluster_decision" ? providers.clusterDecisionDefault?.configured?.model
+                    : providers.systemSessionDefault?.configured?.model;
+        if (scope === "cluster_decision" && current && choices.length === 0) {
+            return this.setAdminModelDefault(scope, null);
+        }
         const values = [null, ...choices];
         const index = Math.max(0, values.findIndex((choice) => choice?.qualifiedName === current));
         const next = values[(index + 1) % values.length];
@@ -4727,7 +5273,7 @@ export class PilotSwarmUiController {
         ]);
     }
 
-    /** TUI keyboard selection: move through the settings-tree package rows. */
+    /** host keyboard selection: move through the settings-tree package rows. */
     async stepAdminPackageSelection(delta) {
         const pkgs = this.getState().admin?.packages;
         if (!pkgs?.list?.length) return;
@@ -5637,6 +6183,8 @@ export class PilotSwarmUiController {
 
     async ensureFilesForSession(sessionId, { force = false } = {}) {
         if (!sessionId || typeof this.transport.listArtifacts !== "function") return null;
+        // Folder and Terminated rows are not sessions: they have no files (R4).
+        if (isVirtualSessionRowId(sessionId)) return null;
 
         const current = this.getState().files.bySessionId[sessionId];
         if (!force && current?.loading) return current;
@@ -6343,6 +6891,12 @@ export class PilotSwarmUiController {
 
     async loadSession(requestedId, { keepWorkflowRow = false } = {}) {
         if (!requestedId) return;
+        // Plan 3 (R4, R11): a Terminated row is not a session. Choosing it moves the list selection onto it and loads
+        // nothing; the active session and its chat stay, and a load of it still in flight is not cancelled.
+        if (isTerminatedRowId(requestedId)) {
+            this.dispatch({ type: "sessions/selected", sessionId: requestedId });
+            return;
+        }
         const navigationGeneration = this.navigationGeneration = (this.navigationGeneration || 0) + 1;
         // MoA panel controllers run no catalog loop: a panel reads the
         // viewer's steering decision when it loads its session.
@@ -6368,7 +6922,7 @@ export class PilotSwarmUiController {
                 this.dispatch({ type: "ui/sequenceSelectedTurn", turn: null });
             }
         }
-        if (this.getState().sessions.byId[sessionId]?.isGroup) {
+        if (this.getState().sessions.byId[sessionId]?.isGroup || isVirtualSessionRowId(sessionId)) {
             this.detachActiveSession();
             return;
         }
@@ -6480,11 +7034,15 @@ export class PilotSwarmUiController {
         if (Number.isFinite(createdAt) && Date.now() - createdAt > PRESENTED_ARTIFACT_FRESHNESS_MS) {
             return false;
         }
+        const revealKey = event?.seq != null ? `${sessionId}:${event.seq}` : null;
+        if (revealKey && this.revealedPresentedArtifacts?.has(revealKey)) return false;
+        if (revealKey) (this.revealedPresentedArtifacts ||= new Set()).add(revealKey);
 
-        // Same destination a user click reaches: the artifact reader, with the
-        // chat still beside it. `fullscreen` from the tool means "give it the
-        // whole window" and stays the phone/fullscreen path.
-        const fullscreen = event?.data?.fullscreen === true;
+        // Same destination a user click reaches: desktop gets the reader column
+        // (unless fullscreen was explicitly requested), while a phone always
+        // presents in its full-viewport overlay rather than mutating desktop
+        // column state.
+        const fullscreen = event?.data?.fullscreen === true || Boolean(this.mobileView);
         this.revealArtifact(sessionId, filename, fullscreen
             ? { fullscreen: true }
             : { pane: true }).catch(() => {});
@@ -6503,8 +7061,8 @@ export class PilotSwarmUiController {
     applyCanvasUpdate(sessionId, event) {
         const rev = Number(event?.data?.rev);
         if (!sessionId || !Number.isFinite(rev) || rev <= 0) return false;
-        const rawSlot = Number(event?.data?.slot);
-        const slot = Number.isInteger(rawSlot) && rawSlot >= 1 && rawSlot <= 5 ? rawSlot : 1;
+        const slot = canvasSlotOf(event?.data?.slot);
+        if (slot === null) return false;
         const key = canvasPrefKey(sessionId, slot);
         const previousRev = this.getState().canvas.bySessionId[key]?.latestRev || 0;
         // A sessions-list seed can learn this revision before its event.
@@ -6562,7 +7120,7 @@ export class PilotSwarmUiController {
      */
     submitCanvasAction(sessionId, message, slot = 1) {
         if (!sessionId) return Promise.resolve({ ok: false, reason: "no session" });
-        if (!Number.isInteger(slot) || slot < 1 || slot > 5) return Promise.resolve({ ok: false, reason: "invalid canvas slot" });
+        if (!isCanvasSlot(slot)) return Promise.resolve({ ok: false, reason: "invalid canvas slot" });
         // A session in a workflow agent state's subtree takes no person's input, a canvas action included (design 03;
         // the server refuses it too): its recorded refusal answers here, and nothing is sent.
         const inputNote = selectWorkflowInputNote(this.getState(), sessionId);
@@ -6762,7 +7320,7 @@ export class PilotSwarmUiController {
         if (!sessionId || typeof this.transport?.readWorkflow !== "function") return;
         const state = this.getState();
         const session = state.sessions.byId[sessionId];
-        if (session?.sessionKind !== "workflow") return;
+        if (session && session.sessionKind !== "workflow") return;
         if (!this.workflowReadModels) this.workflowReadModels = new Map();
         const entry = this.workflowReadModels.get(sessionId) || { generation: 0, inFlight: null, again: false, forceAgain: false };
         this.workflowReadModels.set(sessionId, entry);
@@ -6785,8 +7343,10 @@ export class PilotSwarmUiController {
             entry.inFlight = null;
             const now = this.getState();
             const current = now.ui.workflowViews?.[sessionId] || {};
+            const session = now.sessions.byId[sessionId];
+            const retained = !session;
             const own = generation === entry.generation
-                && now.sessions.byId[sessionId]?.sessionKind === "workflow"
+                && (session?.sessionKind === "workflow" || retained)
                 && (current.selectedRunId ?? null) === identity.runId;
             if (own && outcome.error) {
                 // Review UI3-F2: a failed read records its attempt and when it failed; the model it keeps is as fresh as the
@@ -6805,7 +7365,8 @@ export class PilotSwarmUiController {
                     : { readModel, readModelRunId: identity.runId, readModelAfterSeq: identity.afterSeq, readModelAttempt: identity,
                         readModelAt: identity.sessionUpdatedAt, readModelError: null, readModelFailedAt: null, readModelUnavailable: false } });
             }
-            const again = entry.again || !own;
+            const identityChanged = !workflowReadAttemptCurrent(current.readModelAttempt, this.workflowReadIdentity(sessionId));
+            const again = entry.again || (!own && identityChanged);
             const forceAgain = entry.forceAgain;
             entry.again = false;
             entry.forceAgain = false;
@@ -6845,10 +7406,10 @@ export class PilotSwarmUiController {
      * Workflow: one kept read of a workflow, as the definition revisions, a run's variables and an execution's whole
      * value are read: `{ ...identity, phase, [field], error }` under `key` of the view's `slot` (the `cap` newest kept),
      * loading, then the value `accept` takes from the answer (it throws for an answer that is not the one asked for), or
-     * the failure as `describe` words it. Returns { ok, entry } or { ok: false, reason: "failed", error, entry }. Reading
-     * changes nothing. Never throws.
+     * the failure as `describe` words it, and with it what `more` takes from the same answer (fields of its own). Returns
+     * { ok, entry } or { ok: false, reason: "failed", error, entry }. Reading changes nothing. Never throws.
      */
-    async _readWorkflowKept(sessionId, { slot, key, cap, identity = {}, field, options, accept, describe }) {
+    async _readWorkflowKept(sessionId, { slot, key, cap, identity = {}, field, options, accept, describe, more = null }) {
         const write = entry => {
             const reads = { ...(this.getState().ui.workflowViews?.[sessionId]?.[slot] ?? {}) };
             delete reads[key];
@@ -6861,8 +7422,9 @@ export class PilotSwarmUiController {
         };
         write({ phase: "loading", [field]: null, error: null });
         try {
-            const value = accept(await this.transport.readWorkflow(sessionId, options));
-            return { ok: true, entry: write({ phase: "loaded", [field]: value, error: null }) };
+            const answer = await this.transport.readWorkflow(sessionId, options);
+            const value = accept(answer);
+            return { ok: true, entry: write({ phase: "loaded", [field]: value, ...(more ? more(answer) : {}), error: null }) };
         } catch (error) {
             return { ok: false, reason: "failed", error, entry: write({ phase: "failed", [field]: null, error: describe(error) }) };
         }
@@ -7075,7 +7637,12 @@ export class PilotSwarmUiController {
             return { ok: false, reason: "no run" };
         }
         const previous = !restart && view.olderHistory?.runId === run.runId ? view.olderHistory : null;
-        if (previous?.loading) return { ok: false, reason: "pending" };
+        // Review ux-tester-fixes round 3 (A): a read of this run's older history already under way is joined (its answer is
+        // this one's), never answered "pending" for a caller to poll.
+        if (previous?.loading) {
+            const flight = this.workflowOlderHistoryFlights?.get(sessionId);
+            return flight && flight.runId === run.runId ? flight.promise : { ok: false, reason: "pending" };
+        }
         // UXP-TL-04 (`continueOlder`, the timeline's Step back): the next page older than the oldest loaded, even when the run's
         // newest page has moved on since (the timeline keeps what it read; the read view leaves an older page out until it
         // joins again).
@@ -7097,6 +7664,18 @@ export class PilotSwarmUiController {
         if (!this.workflowOlderHistoryReads) this.workflowOlderHistoryReads = new Map();
         const generation = (this.workflowOlderHistoryReads.get(sessionId) ?? 0) + 1;
         this.workflowOlderHistoryReads.set(sessionId, generation);
+        if (!this.workflowOlderHistoryFlights) this.workflowOlderHistoryFlights = new Map();
+        const promise = this.readOlderWorkflowHistoryPages(sessionId, run, start, history, generation);
+        this.workflowOlderHistoryFlights.set(sessionId, { runId: run.runId, generation, promise });
+        try {
+            return await promise;
+        } finally {
+            if (this.workflowOlderHistoryFlights.get(sessionId)?.generation === generation) this.workflowOlderHistoryFlights.delete(sessionId);
+        }
+    }
+
+    /** The pages of one read of a run's older history (loadOlderWorkflowHistory), its generation; never throws. */
+    async readOlderWorkflowHistoryPages(sessionId, run, start, history, generation) {
         const sections = { ...start.sections };
         this.dispatch({ type: "ui/workflowView", sessionId, view: { olderHistory: { runId: run.runId, sections, loading: true, error: null } } });
         let error = null;
@@ -7125,7 +7704,8 @@ export class PilotSwarmUiController {
     }
 
     /**
-     * Workflow: read one execution's whole output or error (readWorkflow with its run and execution id: design 04
+     * Workflow: read one execution's whole output or error, and its whole input (`input`, beside `result`: owner
+     * 2026-11-20, a visit's input in its details), (readWorkflow with its run and execution id: design 04
      * read_workflow; mock M10 "Inspect typed output"; D07, at most 256 KiB) into the view's `executionValues`, by run
      * and execution (workflowExecutionValueKey; the four read last are kept). It is read for exactly that run, never
      * the live run in its place, and an answer for another execution or run is refused. A failure is recorded with its
@@ -7147,7 +7727,9 @@ export class PilotSwarmUiController {
                     throw new Error(`The read did not answer with execution ${executionId} of run ${runId}.`);
                 }
                 return execution.result && typeof execution.result === "object" ? execution.result : null;
-            } });
+            },
+            more: read => ({ input: read.execution.input && typeof read.execution.input === "object" && !Array.isArray(read.execution.input)
+                ? read.execution.input : null }) });
         return result;
     }
 
@@ -7163,9 +7745,7 @@ export class PilotSwarmUiController {
      * exact `definitionHash` shown), publish_and_start (the same, with
      * `inputs` and optional `vars`) or start (the published `definitionHash`,
      * `inputs`, optional `vars`). Stop, cancel and an update that removes
-     * variables open the confirm dialog first; one opened from the TUI's
-     * workflow view or its variables form (modals) returns to it when it
-     * closes, sent or not. One
+     * variables open the confirm dialog first. One
      * command per session at a time: the view records it as `runCommand` ({
      * operation, runId, operationId, args, phase, message, code }). Accepted:
      * the record is cleared, the status line says what was accepted, and the
@@ -7195,10 +7775,8 @@ export class PilotSwarmUiController {
         if (previous?.phase === "pending") return { ok: false, reason: "pending" };
         const confirm = confirmed ? null : workflowRunCommandConfirm(operation, run, args);
         if (confirm) {
-            const returnModal = ["workflowView", "workflowVariable", "workflowVariableBatch"].includes(state.ui.modal?.type) ? state.ui.modal : null;
             this.dispatch({ type: "ui/modal", modal: { type: "confirm", ...confirm, action: "workflowRunCommand",
-                workflowRunCommand: { sessionId, operation, runId: run, ...(args ?? {}) }, previousFocus: state.ui.focusRegion,
-                ...(returnModal ? { returnModal } : {}) } });
+                workflowRunCommand: { sessionId, operation, runId: run, ...(args ?? {}) }, previousFocus: state.ui.focusRegion } });
             return { ok: false, reason: "confirming" };
         }
         const same = previous?.phase === "unconfirmed" && previous.operation === operation && (previous.runId ?? null) === run
@@ -7234,956 +7812,7 @@ export class PilotSwarmUiController {
         this.dispatch({ type: "ui/workflowView", sessionId, view: { runCommand: null } });
     }
 
-    /**
-     * The TUI's workflow view: a person's run control (pause, resume, stop or
-     * cancel; design 04, 07, mocks M04, M16; R17, R26; INACTIVE: only a
-     * deployment that takes a person's workflow commands offers any) for the
-     * run the view shows, sent as the portal's run controls send it
-     * (sendWorkflowRunCommand: stop and cancel open the confirm dialog first,
-     * which returns to the view; one command at a time; after an answer that
-     * never came, the same control sends the same command again). A control
-     * the view does not offer, or offers but not now, is not sent: the status
-     * line says why, as it says why a sent one was refused. The server decides
-     * every command again. Never throws.
-     */
-    async sendWorkflowViewRunControl(operation) {
-        const selection = selectWorkflowViewSelection(this.getState());
-        if (!selection) return { ok: false, reason: "closed" };
-        const decided = workflowViewRunControlFor(selection, operation);
-        if (!decided.ok) {
-            this.dispatch({ type: "ui/status", text: decided.reason });
-            return { ok: false, reason: "unavailable" };
-        }
-        const sessionId = selection.modal.sessionId;
-        const result = await this.sendWorkflowRunCommand(sessionId, { operation, runId: decided.runId });
-        if (!result.ok && (result.reason === "failed" || result.reason === "unconfirmed")) {
-            const notice = workflowRunCommandNotice(this.getState().ui.workflowViews?.[sessionId]?.runCommand);
-            if (notice) this.dispatch({ type: "ui/status", text: notice.text });
-        }
-        return result;
-    }
-
-    /**
-     * The TUI's workflow view: open the variables form (v) for the run it
-     * shows (R04, R05; mock M15; INACTIVE: only a run whose workflow takes a
-     * person's set_vars), when the portal's variables panel would let a person
-     * change them; otherwise the status line says why. The form returns to the
-     * view. Nothing is sent.
-     */
-    openWorkflowVariableForm() {
-        const state = this.getState();
-        const selection = selectWorkflowViewSelection(state);
-        if (!selection) return;
-        const decided = workflowViewVariablesFor(selection);
-        if (!decided.ok) {
-            this.dispatch({ type: "ui/status", text: decided.reason });
-            return;
-        }
-        // R2-UI-1: the form keeps the revision its edit started from (baseRevision), and sends at it.
-        this.dispatch({ type: "ui/modal", modal: { type: "workflowVariable", sessionId: selection.modal.sessionId, runId: decided.runId,
-            field: "name", name: "", nameCursor: 0, value: "", valueCursor: 0, pick: -1, error: null, baseRevision: this.workflowVariablesRevision(selection.modal.sessionId),
-            formId: this.nextWorkflowFormId(), generation: 0, returnModal: selection.modal, previousFocus: state.ui.focusRegion } });
-        this.dispatch({ type: "ui/status", text: "Variables — Tab name/value · ↑↓ copy a listed variable · Enter set · ctrl-r remove · Esc back" });
-    }
-
-    /** The variables form: change its own state (what is typed, the field, the copied variable). */
-    updateWorkflowVariableForm(patch) {
-        const modal = this.getState().ui.modal;
-        if (!modal || modal.type !== "workflowVariable") return;
-        this.dispatch({ type: "ui/modal", modal: { ...modal, ...patch } });
-    }
-
-    /** The variables form's focused field ("name" or "value"), its text and its cursor. */
-    workflowVariableField() {
-        const modal = this.getState().ui.modal;
-        if (!modal || modal.type !== "workflowVariable") return null;
-        const field = modal.field === "value" ? "value" : "name";
-        return { field, text: String(modal[field] ?? ""), cursor: Number(modal[`${field}Cursor`]) || 0 };
-    }
-
-    /** The variables form: type into the focused field; a name keeps exactly what is typed (spaces included). */
-    insertWorkflowVariableText(text) {
-        const focused = this.workflowVariableField();
-        if (!focused) return;
-        const next = insertPromptTextAtCursor(focused.text, focused.cursor, String(text ?? ""));
-        this.updateWorkflowVariableForm(this.workflowVariableTyped(focused.field, next.prompt, next.cursor));
-    }
-
-    /**
-     * The patch for the one-variable form after its `field` became `text` (R2-UI-1 and re-check RC-1): a clean form takes the
-     * revision shown now as its own; when its edit starts or its name changes, whether that name is a listed variable at the
-     * edit's own revision (true, false, or null when not known); what the last Load said is cleared. A changed text is a
-     * newer edit (re-check UI-RC3-2: workflowFormGeneration).
-     */
-    workflowVariableTyped(field, text, cursor) {
-        const modal = this.getState().ui.modal;
-        const rebase = this.workflowVariableRebase();
-        const patch = { ...rebase, [field]: text, [`${field}Cursor`]: cursor, error: null, loadNotice: null, saveNotice: null };
-        if (!modal || modal.type !== "workflowVariable") return patch;
-        if (text !== String(modal[field] ?? "")) patch.generation = workflowFormGeneration(modal);
-        const name = field === "name" ? text : String(modal.name ?? "");
-        const value = field === "value" ? text : String(modal.value ?? "");
-        if (!name && !value) return { ...patch, listed: null };
-        if (Object.hasOwn(rebase, "baseRevision") || name !== String(modal.name ?? "")) {
-            const variables = workflowViewProjectionFor(this.getState(), modal.sessionId).runVariables;
-            const base = Object.hasOwn(rebase, "baseRevision") ? rebase.baseRevision : modal.baseRevision;
-            const sameRevision = variables?.runId === modal.runId && Number.isSafeInteger(base) && base === variables.revision;
-            patch.listed = sameRevision ? workflowVariableListed(variables, name) : null;
-        }
-        return patch;
-    }
-
-    /** The KV revision the workflow view shows for a session's run now (its variables'), or null (R2-UI-1). */
-    workflowVariablesRevision(sessionId) {
-        const revision = workflowViewProjectionFor(this.getState(), sessionId).runVariables?.revision;
-        return Number.isSafeInteger(revision) ? revision : null;
-    }
-
-    /**
-     * R2-UI-1: a variables form (one or several) with nothing typed takes the revision shown now as the one its edit starts
-     * from; one with an edit keeps its own. The patch to apply with the next change, or none.
-     */
-    workflowVariableRebase() {
-        const modal = this.getState().ui.modal;
-        if (!modal) return {};
-        const clean = modal.type === "workflowVariable" ? !String(modal.name ?? "") && !String(modal.value ?? "")
-            : modal.type === "workflowVariableBatch" ? !String(modal.set ?? "").trim() && !String(modal.remove ?? "").trim() : false;
-        return clean ? { baseRevision: this.workflowVariablesRevision(modal.sessionId) } : {};
-    }
-
-    /**
-     * R2-UI-1: a variables form (one or several) whose edit started at an older revision than the view shows now: `keep`
-     * (ctrl-k) keeps the edit, to be saved over the new values at the new revision; `reload` (ctrl-l) loads the new values
-     * (the one-variable form: workflowVariableLoad, re-check RC-1: the named variable's value now; a removed one's old
-     * value cleared; nothing loaded, and the edit still behind, when the list cannot be read whole; the several-variables
-     * form: empty fields) at the new revision. Nothing is sent.
-     */
-    resolveWorkflowVariableEdit(choice) {
-        const state = this.getState();
-        const modal = state.ui.modal;
-        if (!modal || (modal.type !== "workflowVariable" && modal.type !== "workflowVariableBatch")) return;
-        const variables = workflowViewProjectionFor(state, modal.sessionId).runVariables;
-        if (!variables || variables.runId !== modal.runId) return;
-        const behind = workflowVariableEditBehind(modal.baseRevision, variables.revision);
-        if (!behind) {
-            this.dispatch({ type: "ui/status", text: "The form already edits the variables shown." });
-            return;
-        }
-        // Re-check UI-RC3-2: keeping the edit over the new values, or loading them, is a newer edit of the form.
-        let patch = { baseRevision: variables.revision, error: null, generation: workflowFormGeneration(modal) };
-        let status = choice !== "reload" ? `Your edit is kept; it is saved over revision ${variables.revision}.` : `Started over at revision ${variables.revision}.`;
-        if (choice !== "reload" && modal.type === "workflowVariable") {
-            patch = { ...patch, listed: workflowVariableListed(variables, String(modal.name ?? "")), loadNotice: null };
-        } else if (choice === "reload" && modal.type === "workflowVariable") {
-            // Re-check RC-1: Load takes only what it can read; it never keeps the old value while taking the new revision.
-            const loaded = workflowVariableLoad({ key: modal.name, value: modal.value, base: modal.baseRevision, listed: modal.listed }, variables);
-            patch = { ...patch, baseRevision: loaded.base, value: loaded.value, valueCursor: loaded.value.length, listed: loaded.listed, loadNotice: loaded.notice };
-            status = loaded.notice ?? `Loaded the variables of revision ${variables.revision}.`;
-        } else if (choice === "reload") {
-            patch = { ...patch, set: "", setCursor: 0, remove: "", removeCursor: 0 };
-        }
-        this.dispatch({ type: "ui/modal", modal: { ...modal, ...patch } });
-        this.dispatch({ type: "ui/status", text: status });
-    }
-
-    deleteWorkflowVariableChar() {
-        const focused = this.workflowVariableField();
-        if (!focused) return;
-        const next = deletePromptCharBackward(focused.text, focused.cursor);
-        this.updateWorkflowVariableForm(this.workflowVariableTyped(focused.field, next.prompt, next.cursor));
-    }
-
-    moveWorkflowVariableCursor(delta) {
-        const focused = this.workflowVariableField();
-        if (!focused) return;
-        this.updateWorkflowVariableForm({ [`${focused.field}Cursor`]: clampPromptCursor(focused.text, focused.cursor + delta) });
-    }
-
-    moveWorkflowVariableCursorToBoundary(kind) {
-        const focused = this.workflowVariableField();
-        if (!focused) return;
-        this.updateWorkflowVariableForm({ [`${focused.field}Cursor`]: kind === "start" ? 0 : focused.text.length });
-    }
-
-    /** The variables form: Tab moves between its name and value fields. */
-    switchWorkflowVariableField() {
-        const focused = this.workflowVariableField();
-        if (!focused) return;
-        this.updateWorkflowVariableForm({ field: focused.field === "name" ? "value" : "name" });
-    }
-
-    /** The variables form: ↑↓ copy the previous or next listed variable (its name and its whole JSON value) into the fields. */
-    pickWorkflowVariable(delta) {
-        const state = this.getState();
-        const modal = state.ui.modal;
-        if (!modal || modal.type !== "workflowVariable") return;
-        const variables = workflowViewProjectionFor(state, modal.sessionId).runVariables;
-        const entries = variables?.runId === modal.runId ? variables.entries : [];
-        if (!entries.length) {
-            this.dispatch({ type: "ui/status", text: "No listed variable to copy" });
-            return;
-        }
-        const current = Number.isSafeInteger(modal.pick) && modal.pick >= 0 && modal.pick < entries.length ? modal.pick : (delta > 0 ? -1 : entries.length);
-        const next = Math.max(0, Math.min(current + delta, entries.length - 1));
-        const entry = entries[next];
-        // A copied variable is an edit of the revision shown now (R2-UI-1), and a newer edit of the form (re-check UI-RC3-2).
-        this.updateWorkflowVariableForm({ pick: next, name: entry.key, nameCursor: entry.key.length, value: entry.valueText,
-            valueCursor: entry.valueText.length, error: null, baseRevision: variables.revision, listed: true, loadNotice: null, saveNotice: null,
-            generation: workflowFormGeneration(modal) });
-    }
-
-    /**
-     * The variables form: send what it names as one set_vars update of the
-     * run it was opened for, as the portal's panel sends it
-     * (sendWorkflowRunCommand), at the revision the view shows now: Enter
-     * sets the name to the JSON value (workflowVariableDraft), ctrl-r
-     * (`remove`) removes the name (workflowVariableRemoval) after the
-     * confirm dialog. What was typed is checked first and the form says what
-     * is wrong; nothing is sent while another command is, for a run the view
-     * no longer shows, or when the variables cannot be changed. Accepted: back
-     * to the view. Refused, or no answer: the form stays, with the reason (a
-     * changed revision reads the workflow again, so the next try uses the new
-     * one). The server decides every update again. Never throws.
-     */
-    async submitWorkflowVariable({ remove = false } = {}) {
-        const state = this.getState();
-        const modal = state.ui.modal;
-        if (!modal || modal.type !== "workflowVariable") return { ok: false, reason: "closed" };
-        const refuse = error => {
-            this.updateWorkflowVariableForm({ error });
-            return { ok: false, reason: "invalid" };
-        };
-        const variables = workflowViewProjectionFor(state, modal.sessionId).runVariables;
-        if (!variables || variables.runId !== modal.runId) {
-            return refuse("The view no longer shows the Workflow this form was opened for, so nothing was sent. Esc goes back.");
-        }
-        if (!variables.editable) return refuse(variables.reason);
-        if (variables.busy) return refuse("Another command for this Workflow is being sent.");
-        const draft = remove ? workflowVariableRemoval(modal.name) : workflowVariableDraft(modal.name, modal.value);
-        if (!draft.ok) return refuse(draft.error);
-        const base = this.workflowVariableBase(modal, variables, remove ? { delete: draft.delete } : { set: draft.set });
-        if (base.behind) return refuse(`${base.behind.text} Nothing was sent: ctrl-l loads the new values, or ctrl-k keeps your edit to save it over them.`);
-        this.updateWorkflowVariableForm({ error: null });
-        const result = await this.sendWorkflowRunCommand(modal.sessionId, { operation: "set_vars", runId: modal.runId,
-            expectedKvRevision: base.revision, ...(remove ? { delete: draft.delete } : { set: draft.set }) });
-        this.afterWorkflowVariableUpdate(modal, result);
-        return result;
-    }
-
-    /**
-     * R2-UI-1: the revision a variables form sends its update at (the one its edit started from; the view's for a form
-     * opened before that was kept), and whether its edit is behind the view's. An update whose answer never came is sent
-     * again as itself, at its own revision, whatever the view shows now (its operation id lets the server apply it once);
-     * only that exact update (R3-UI-2: the same run, revision, set and delete, `payload` here): an edited one is behind.
-     */
-    workflowVariableBase(modal, variables, payload = null) {
-        const revision = Number.isSafeInteger(modal.baseRevision) ? modal.baseRevision : variables.revision;
-        const command = this.getState().ui.workflowViews?.[modal.sessionId]?.runCommand ?? null;
-        const retrying = payload !== null && workflowVariableExactRetry(command, modal.runId, { expectedKvRevision: revision, ...payload });
-        return { revision, behind: retrying ? null : workflowVariableEditBehind(revision, variables.revision) };
-    }
-
-    /**
-     * A new id for a variables form opened now, so an answer finds only the form it was sent from (re-check UI-RC2-6); within
-     * the form, its generation counts its edits (re-check UI-RC3-2: workflowFormGeneration).
-     */
-    nextWorkflowFormId() {
-        this.workflowFormIds = (this.workflowFormIds ?? 0) + 1;
-        return this.workflowFormIds;
-    }
-
-    /**
-     * After an update sent from a variables form `form` (the one-variable form, or the several-variables form, as it was
-     * when sent): accepted, back to the workflow view, but only from that same form (its id, session and run) at the same
-     * edit (its generation, re-check UI-RC3-2; and with the same text, re-check UI-RC2-6). A person who edited on meanwhile
-     * keeps the newer edit, even one that came back to the same text (1, 12, 1), and the form says the earlier change was
-     * saved; a form opened since is not touched, and the status line says it. Refused or unanswered, the form stays with
-     * what was typed, and the status line says so too.
-     */
-    afterWorkflowVariableUpdate(form, result) {
-        const current = this.getState().ui.modal;
-        if (result?.ok) {
-            const same = current?.type === form.type && current.sessionId === form.sessionId && current.runId === form.runId && current.formId === form.formId;
-            const typed = modal => JSON.stringify(modal.type === "workflowVariable" ? [modal.name ?? "", modal.value ?? ""] : [modal.set ?? "", modal.remove ?? ""]);
-            if (same && (current.generation ?? 0) === (form.generation ?? 0) && typed(current) === typed(form)) {
-                this.dispatch({ type: "ui/modal", modal: current.returnModal ?? null });
-            } else if (same) {
-                this.dispatch({ type: "ui/modal", modal: { ...current, saveNotice: WORKFLOW_VARIABLE_EARLIER_SAVED } });
-                this.dispatch({ type: "ui/status", text: WORKFLOW_VARIABLE_EARLIER_SAVED });
-            } else {
-                this.dispatch({ type: "ui/status", text: "The earlier variables update was saved." });
-            }
-            return;
-        }
-        if (result?.reason === "failed" || result?.reason === "unconfirmed") {
-            const notice = workflowRunCommandNotice(this.getState().ui.workflowViews?.[form.sessionId]?.runCommand);
-            if (notice) this.dispatch({ type: "ui/status", text: notice.text });
-        }
-    }
-
-    /**
-     * The TUI's workflow view: open the several-variables form (V) for the
-     * run it shows (design 02 open KV: set_vars as one batch; R04, R05;
-     * INACTIVE likewise), where the portal's variables panel would let a
-     * person change them (workflowViewVariablesFor); otherwise the status
-     * line says why. It takes a JSON object of names and values to set and a
-     * JSON list of names to remove, sent as one update. It returns to the
-     * view. Nothing is sent.
-     */
-    openWorkflowVariableBatch() {
-        const state = this.getState();
-        const selection = selectWorkflowViewSelection(state);
-        if (!selection) return;
-        const decided = workflowViewVariablesFor(selection);
-        if (!decided.ok) {
-            this.dispatch({ type: "ui/status", text: decided.reason });
-            return;
-        }
-        this.dispatch({ type: "ui/modal", modal: { type: "workflowVariableBatch", sessionId: selection.modal.sessionId, runId: decided.runId,
-            field: "set", set: "", setCursor: 0, remove: "", removeCursor: 0, error: null, baseRevision: this.workflowVariablesRevision(selection.modal.sessionId),
-            formId: this.nextWorkflowFormId(), generation: 0, returnModal: selection.modal, previousFocus: state.ui.focusRegion } });
-        this.dispatch({ type: "ui/status", text: "Several variables — Tab set/remove · Enter send as one update (a removal asks first) · Esc back" });
-    }
-
-    /**
-     * The several-variables form's two fields, Set (a JSON object) and Remove (a JSON list of names; editWorkflowModalField).
-     * A changed text is a newer edit (re-check UI-RC3-2: workflowFormGeneration).
-     */
-    editWorkflowVariableBatchField(action = {}) {
-        const before = this.getState().ui.modal;
-        if (before?.type !== "workflowVariableBatch") return;
-        // R2-UI-1: typing into an empty form starts an edit of the revision shown now.
-        if (action.type === "insert") {
-            const rebase = this.workflowVariableRebase();
-            if (Object.keys(rebase).length) this.updateWorkflowModal("workflowVariableBatch", rebase);
-        }
-        if (this.getState().ui.modal?.saveNotice) this.updateWorkflowModal("workflowVariableBatch", { saveNotice: null });
-        this.editWorkflowModalField("workflowVariableBatch", ["set", "remove"], action);
-        const after = this.getState().ui.modal;
-        if (after?.type === "workflowVariableBatch" && (String(after.set ?? "") !== String(before.set ?? "") || String(after.remove ?? "") !== String(before.remove ?? ""))) {
-            this.updateWorkflowModal("workflowVariableBatch", { generation: workflowFormGeneration(after) });
-        }
-    }
-
-    /**
-     * The several-variables form: send what it names as one set_vars update
-     * of the run it was opened for (the server applies all of it or none), as
-     * the portal's panel sends an update (sendWorkflowRunCommand), at the
-     * revision the view shows now: Set's names with their values and
-     * Remove's names (workflowVariableBatchDraft); an update that removes
-     * any asks first in the confirm dialog, which returns to the form. What
-     * was typed is checked first and the form says what is wrong; nothing is
-     * sent while another command is, for a run the view no longer shows, or
-     * when the variables cannot be changed. Accepted: back to the view.
-     * Refused, or no answer: the form stays with what was typed and the
-     * reason (a changed revision reads the workflow again, so the next try
-     * uses the new one; the same update after an answer that never came
-     * reuses its operation id). The server decides every update again.
-     * Never throws.
-     */
-    async submitWorkflowVariableBatch() {
-        const state = this.getState();
-        const modal = state.ui.modal;
-        if (!modal || modal.type !== "workflowVariableBatch") return { ok: false, reason: "closed" };
-        const refuse = error => {
-            this.updateWorkflowModal("workflowVariableBatch", { error });
-            return { ok: false, reason: "invalid" };
-        };
-        const variables = workflowViewProjectionFor(state, modal.sessionId).runVariables;
-        if (!variables || variables.runId !== modal.runId) {
-            return refuse("The view no longer shows the Workflow this form was opened for, so nothing was sent. Esc goes back.");
-        }
-        if (!variables.editable) return refuse(variables.reason);
-        if (variables.busy) return refuse("Another command for this Workflow is being sent.");
-        const draft = workflowVariableBatchDraft(modal.set, modal.remove);
-        if (!draft.ok) return refuse(draft.error);
-        const base = this.workflowVariableBase(modal, variables, { set: draft.set, delete: draft.delete });
-        if (base.behind) return refuse(`${base.behind.text} Nothing was sent: ctrl-l loads the new values, or ctrl-k keeps your edit to save it over them.`);
-        this.updateWorkflowModal("workflowVariableBatch", { error: null });
-        const result = await this.sendWorkflowRunCommand(modal.sessionId, { operation: "set_vars", runId: modal.runId,
-            expectedKvRevision: base.revision, set: draft.set, delete: draft.delete });
-        this.afterWorkflowVariableUpdate(modal, result);
-        return result;
-    }
-
-    /**
-     * The TUI's workflow view: open the draft editor (e; design 04
-     * replace_definition; mocks M01, M02; R03, R17, R26; INACTIVE: only a
-     * draft whose YAML the read model gives a person who may change it, the
-     * portal's workflowDraftEditor) on the edit the view keeps, or on the
-     * current revision; otherwise the status line says why. It returns to the
-     * view. Nothing is sent.
-     */
-    openWorkflowDraftEditor() {
-        const state = this.getState();
-        const selection = selectWorkflowViewSelection(state);
-        if (!selection) return;
-        const refusal = workflowViewDraftRefusal(selection);
-        if (refusal) {
-            this.dispatch({ type: "ui/status", text: refusal });
-            return;
-        }
-        this.dispatch({ type: "ui/modal", modal: { type: "workflowDraft", sessionId: selection.modal.sessionId, returnModal: selection.modal,
-            previousFocus: state.ui.focusRegion } });
-        this.dispatch({ type: "ui/status", text: "YAML editor — ctrl-o save · ctrl-r discard edits · Esc close (edits kept)" });
-    }
-
-    /** The open draft editor's session, editor model, effective edit and what that edit is; null when it is not open or has no draft. */
-    workflowDraftContext() {
-        const state = this.getState();
-        const modal = state.ui.modal;
-        if (!modal || modal.type !== "workflowDraft") return null;
-        const projection = workflowViewProjectionFor(state, modal.sessionId);
-        if (!projection.draftEditor || !projection.draftBuffer || !projection.draftEdit) return null;
-        return { sessionId: modal.sessionId, modal, editor: projection.draftEditor, buffer: projection.draftBuffer, edit: projection.draftEdit };
-    }
-
-    /**
-     * The draft editor: type into the YAML at the cursor (`insert`: a pasted
-     * CR or CRLF is a new line; Enter is "\n" and Tab two spaces), delete
-     * backward (`backspace`), or move the cursor (`move`: `chars`, or `lines`
-     * keeping the column; `edge`: the line's start or end). The edit is kept
-     * in the view, so closing the editor loses nothing.
-     */
-    editWorkflowDraft(action = {}) {
-        const context = this.workflowDraftContext();
-        if (!context) return;
-        const { buffer } = context;
-        let text = buffer.text;
-        let cursor = buffer.cursor;
-        if (action.type === "insert") {
-            const inserted = insertPromptTextAtCursor(text, cursor, String(action.text ?? "").replace(/\r\n?/g, "\n"));
-            text = inserted.prompt;
-            cursor = inserted.cursor;
-        } else if (action.type === "backspace") {
-            const deleted = deletePromptCharBackward(text, cursor);
-            text = deleted.prompt;
-            cursor = deleted.cursor;
-        } else if (action.type === "move") {
-            const position = getPromptCursorPosition(text, cursor);
-            cursor = Number(action.lines)
-                ? getPromptCursorIndex(text, position.line + Number(action.lines), position.column)
-                : clampPromptCursor(text, cursor + (Number(action.chars) || 0));
-        } else if (action.type === "edge") {
-            const position = getPromptCursorPosition(text, cursor);
-            cursor = getPromptCursorIndex(text, position.line, action.edge === "start" ? 0 : Number.MAX_SAFE_INTEGER);
-        } else {
-            return;
-        }
-        this.dispatch({ type: "ui/workflowView", sessionId: context.sessionId, view: { draftEdit: { base: buffer.base, text, cursor } } });
-    }
-
-    /**
-     * The draft editor: save the edit (ctrl-o) as one replace_definition at
-     * the revision it started from, as the portal's editor saves it
-     * (sendWorkflowRunCommand), when workflowDraftEdit says it can be
-     * saved; otherwise the status line says why (nothing changed, empty, too
-     * large, a newer revision, a command being sent). Accepted: the edit now
-     * starts from the new revision and the editor stays open (the workflow is
-     * read again; a revision with compile errors shows them). Refused or
-     * unanswered: the edit stays, with the reason in the editor and on the
-     * status line; a newer revision (409) also reads the workflow again. The
-     * server decides every save again. Never throws.
-     */
-    async saveWorkflowDraft() {
-        const context = this.workflowDraftContext();
-        if (!context) return { ok: false, reason: "closed" };
-        const { sessionId, editor, buffer, edit } = context;
-        if (!edit.canSave) {
-            this.dispatch({ type: "ui/status", text: edit.reason
-                ?? (editor.pending ? "The YAML is being saved; wait for its answer" : "Another command for this Workflow is being sent.") });
-            return { ok: false, reason: "invalid" };
-        }
-        const result = await this.sendWorkflowRunCommand(sessionId, { operation: "replace_definition", expectedRevision: buffer.base.revision,
-            yaml: buffer.text });
-        if (result.ok && Number.isSafeInteger(result.receipt?.revision)) {
-            // The saved text is the new revision's YAML; what was typed while it was sent stays, on that revision.
-            const kept = this.getState().ui.workflowViews?.[sessionId]?.draftEdit;
-            const text = typeof kept?.text === "string" ? kept.text : buffer.text;
-            const cursor = Number.isSafeInteger(kept?.cursor) ? kept.cursor : buffer.cursor;
-            this.dispatch({ type: "ui/workflowView", sessionId, view: { draftEdit: {
-                base: { revision: result.receipt.revision, yaml: buffer.text }, text, cursor } } });
-        } else if (result.reason === "failed" || result.reason === "unconfirmed") {
-            const notice = workflowRunCommandNotice(this.getState().ui.workflowViews?.[sessionId]?.runCommand);
-            if (notice) this.dispatch({ type: "ui/status", text: notice.text });
-        }
-        return result;
-    }
-
-    /**
-     * The draft editor: discard the edit (ctrl-r), as the portal's editor
-     * does: the text goes back to the revision it started from, or, in a
-     * conflict, the newer revision is loaded instead. An edit with changes
-     * asks first, in the confirm dialog, which returns to the editor. Nothing
-     * is sent.
-     */
-    discardWorkflowDraftEdits({ confirmed = false } = {}) {
-        const context = this.workflowDraftContext();
-        if (!context) return;
-        const { sessionId, editor, buffer, edit, modal } = context;
-        if (editor.pending) {
-            this.dispatch({ type: "ui/status", text: "The YAML is being saved; wait for its answer" });
-            return;
-        }
-        const target = edit.conflict ? { revision: editor.revision, yaml: editor.yaml } : buffer.base;
-        if (!confirmed && (edit.changed || edit.conflict)) {
-            this.dispatch({ type: "ui/modal", modal: { type: "confirm", title: edit.conflict ? `Load Revision ${target.revision}` : "Discard Edits",
-                confirmLabel: edit.conflict ? "Load" : "Discard",
-                message: `Discard your edits and show revision ${target.revision} as it is saved? Nothing is sent, and no saved revision changes.`,
-                action: "discardWorkflowDraftEdits", returnModal: modal, previousFocus: this.getState().ui.focusRegion } });
-            return;
-        }
-        this.dispatch({ type: "ui/workflowView", sessionId, view: { draftEdit: { base: { revision: target.revision, yaml: target.yaml },
-            text: target.yaml, cursor: Math.min(buffer.cursor, target.yaml.length) } } });
-        this.dispatch({ type: "ui/status", text: `Showing revision ${target.revision} as it is saved` });
-    }
-
-    /** The draft editor, in a conflict: keep the edit on the newer revision (ctrl-k); saving then makes a revision after that one. */
-    keepWorkflowDraftEdits() {
-        const context = this.workflowDraftContext();
-        if (!context) return;
-        const { sessionId, editor, edit, buffer } = context;
-        if (editor.pending) {
-            this.dispatch({ type: "ui/status", text: "The YAML is being saved; wait for its answer" });
-            return;
-        }
-        if (!edit.conflict) {
-            this.dispatch({ type: "ui/status", text: "There is no newer revision to move your edits onto" });
-            return;
-        }
-        this.dispatch({ type: "ui/workflowView", sessionId, view: { draftEdit: {
-            base: { revision: editor.revision, yaml: editor.yaml }, text: buffer.text, cursor: buffer.cursor } } });
-        this.dispatch({ type: "ui/status", text: `Your edits now apply to revision ${editor.revision}; ctrl-o saves them as a new revision after it` });
-    }
-
-    /**
-     * The TUI's workflow view: open the publication review (P; design 04
-     * publish, publish_and_start, start; mocks M01, M03; R17, R18, R26, R28;
-     * INACTIVE: only where the portal's publication panel offers a person a
-     * command, workflowDefinitionControls) of exactly the revision and
-     * definition hash the view shows now (its pin): a draft's current
-     * revision, or a published definition without its live run. Otherwise the
-     * status line says why. It returns to the view. Nothing is sent.
-     */
-    openWorkflowPublicationReview() {
-        const state = this.getState();
-        const selection = selectWorkflowViewSelection(state);
-        if (!selection) return;
-        const refusal = workflowViewPublicationRefusal(selection);
-        if (refusal) {
-            this.dispatch({ type: "ui/status", text: refusal });
-            return;
-        }
-        const publication = selection.projection.publication;
-        this.dispatch({ type: "ui/modal", modal: { type: "workflowPublish", sessionId: selection.modal.sessionId, pin: workflowPublicationPin(publication),
-            field: "inputs", inputs: "{}", inputsCursor: 2, vars: "", varsCursor: 0, error: null,
-            returnModal: selection.modal, previousFocus: state.ui.focusRegion } });
-        // The Start form (UI-4): no publish-only action.
-        this.dispatch({ type: "ui/status", text: "Start — ctrl-r start (asks first) · Tab inputs/variables · Esc back" });
-        // A draft's named agents: the versions publishing would lock now (owner decision q1).
-        if (publication.state === "draft" && publication.agents?.length) {
-            this.loadWorkflowAgentVersions(selection.modal.sessionId, { revision: publication.revision }).catch(() => {});
-        }
-    }
-
-    /** A workflow review modal of `type` (the publication or test review): change its own state. */
-    updateWorkflowModal(type, patch) {
-        const modal = this.getState().ui.modal;
-        if (!modal || modal.type !== type) return;
-        this.dispatch({ type: "ui/modal", modal: { ...modal, ...patch } });
-    }
-
-    /**
-     * A workflow review modal's text fields (`fields`, in Tab order; each
-     * kept as typed until sent, with its own cursor): type at the cursor
-     * (`insert`; a pasted line break is a space), delete backward
-     * (`backspace`), move the cursor (`move`: `chars`; `edge`: the start or
-     * the end), or go to the next field (`switch`, Tab). What changes the text
-     * clears the review's own message.
-     */
-    editWorkflowModalField(type, fields, action = {}) {
-        const modal = this.getState().ui.modal;
-        if (!modal || modal.type !== type) return;
-        const field = fields.includes(modal.field) ? modal.field : fields[0];
-        if (action.type === "switch") {
-            this.updateWorkflowModal(type, { field: fields[(fields.indexOf(field) + 1) % fields.length] });
-            return;
-        }
-        const text = String(modal[field] ?? "");
-        const cursor = clampPromptCursor(text, Number(modal[`${field}Cursor`]) || 0);
-        let next;
-        if (action.type === "insert") next = insertPromptTextAtCursor(text, cursor, String(action.text ?? "").replace(/\r\n?|\n/g, " "));
-        else if (action.type === "backspace") next = deletePromptCharBackward(text, cursor);
-        else if (action.type === "move") next = { prompt: text, cursor: clampPromptCursor(text, cursor + (Number(action.chars) || 0)) };
-        else if (action.type === "edge") next = { prompt: text, cursor: action.edge === "start" ? 0 : text.length };
-        else return;
-        this.updateWorkflowModal(type, { [field]: next.prompt, [`${field}Cursor`]: next.cursor, ...(next.prompt !== text ? { error: null } : {}) });
-    }
-
-    /** The publication review: change its own state (what is typed, the field, its pin, its message). */
-    updateWorkflowPublicationReview(patch) {
-        this.updateWorkflowModal("workflowPublish", patch);
-    }
-
-    /** The publication review's two fields, the live run's inputs and its initial variables (JSON objects; editWorkflowModalField). */
-    editWorkflowPublicationField(action = {}) {
-        this.editWorkflowModalField("workflowPublish", ["inputs", "vars"], action);
-    }
-
-    /**
-     * The publication review: ask to send its action (`kind` "publish", ctrl-p:
-     * publish only; "run", ctrl-r: publish and start a draft, or start a
-     * published definition's live run) for exactly the revision and
-     * definition hash the review is of, as the portal's publication panel
-     * sends it (sendWorkflowRunCommand). Nothing is sent for a review whose
-     * workflow changed meanwhile (ctrl-l reviews it again), for an action the
-     * workflow does not offer or not now (compile errors, a viewer the portal
-     * refuses, a command being sent; the portal's reasons), or for inputs or
-     * initial variables that are not JSON objects: the review says why and
-     * keeps what was typed. Otherwise the confirm dialog says exactly what
-     * happens and returns to the review; confirmed, the command is sent.
-     * Accepted, the review returns to the view; refused (a stale revision or
-     * hash reads the workflow again; inputs the definition's schema refuses
-     * list their problems) or unanswered (the same key, once confirmed, sends
-     * the same command again), it stays with what was typed. The server
-     * decides every command again. Never throws.
-     */
-    requestWorkflowPublication(kind) {
-        const state = this.getState();
-        const modal = state.ui.modal;
-        if (!modal || modal.type !== "workflowPublish") return { ok: false, reason: "closed" };
-        const refuse = error => {
-            this.updateWorkflowPublicationReview({ error });
-            this.dispatch({ type: "ui/status", text: error });
-            return { ok: false, reason: "invalid" };
-        };
-        const publication = workflowViewProjectionFor(state, modal.sessionId).publication;
-        const change = workflowPublicationChange(modal.pin, publication);
-        if (change) return refuse(change);
-        const pin = modal.pin;
-        // Spec draft 3 (D4, F-7; review UI-4): Start only; publishing alone is not offered on any surface.
-        if (kind === "publish") return refuse("Only Start is offered: it starts this revision.");
-        const operation = pin.state === "draft" ? "publish_and_start" : "start";
-        const label = "Start";
-        const control = publication.controls.find(item => item.operation === operation) ?? null;
-        if (!control) return refuse(`${label} is not offered here.${publication.note ? ` ${publication.note}` : ""}`);
-        if (!control.enabled) return refuse(`${label} is not available now. ${control.title}`);
-        let run = {};
-        if (operation !== "publish") {
-            const inputs = workflowJsonObjectDraft(modal.inputs, { label: "Inputs" });
-            const vars = workflowJsonObjectDraft(modal.vars, { label: "Initial variables", optional: true });
-            const refused = !inputs.ok ? inputs : !vars.ok ? vars : null;
-            if (refused) return refuse(refused.error);
-            run = { inputs: inputs.value, ...(vars.value !== undefined ? { vars: vars.value } : {}) };
-        }
-        const args = operation === "start" ? { definitionHash: pin.definitionHash, ...run }
-            : { expectedRevision: pin.revision, definitionHash: pin.definitionHash, ...run };
-        if (!workflowRunCommandArgs(operation, args).ok) return refuse("The revision or its definition hash is not known; read the workflow again.");
-        this.updateWorkflowPublicationReview({ error: null });
-        this.dispatch({ type: "ui/modal", modal: { type: "confirm", ...workflowPublicationConfirm(operation, pin, publication, args),
-            action: "workflowRunCommand", workflowRunCommand: { sessionId: modal.sessionId, operation, runId: null, ...args },
-            returnModal: this.getState().ui.modal, previousFocus: state.ui.focusRegion } });
-        return { ok: false, reason: "confirming" };
-    }
-
-    /** The publication review of a workflow that changed meanwhile: review it as it is now (ctrl-l); what was typed stays. */
-    reviewWorkflowPublicationAgain() {
-        const state = this.getState();
-        const modal = state.ui.modal;
-        if (!modal || modal.type !== "workflowPublish") return;
-        const publication = workflowViewProjectionFor(state, modal.sessionId).publication;
-        if (!workflowPublicationChange(modal.pin, publication)) {
-            this.dispatch({ type: "ui/status", text: "This review already shows the workflow as it is now" });
-            return;
-        }
-        const pin = workflowPublicationPin(publication);
-        if (!pin) {
-            this.dispatch({ type: "ui/status", text: "The workflow can no longer be started here" });
-            return;
-        }
-        this.updateWorkflowPublicationReview({ pin, error: null });
-        this.dispatch({ type: "ui/status", text: `Reviewing revision ${pin.revision ?? "not known"} as it is now` });
-    }
-
-    /**
-     * After a command sent from the publication review `review`: accepted, back to the workflow view; refused or
-     * unanswered, the review stays with what was typed (its own earlier message gives way to the command's notice) and
-     * the status line says so too.
-     */
-    afterWorkflowPublication(review, result) {
-        const current = this.getState().ui.modal;
-        const open = current?.type === "workflowPublish" && current.sessionId === review.sessionId;
-        if (result?.ok) {
-            if (open) this.dispatch({ type: "ui/modal", modal: current.returnModal ?? null });
-            return;
-        }
-        if (result?.reason === "failed" || result?.reason === "unconfirmed") {
-            if (open && current.error) this.updateWorkflowPublicationReview({ error: null });
-            const notice = workflowRunCommandNotice(this.getState().ui.workflowViews?.[review.sessionId]?.runCommand);
-            if (notice) this.dispatch({ type: "ui/status", text: notice.text });
-        }
-    }
-
-    /**
-     * The TUI's workflow view: open the test review (t; design 05 test; mocks
-     * M18 to M20; R19, R20, R26, R28; INACTIVE: only where the portal's test
-     * review offers a person a test, workflowTestControls) of exactly the
-     * current revision and definition hash the view shows now (its pin), with
-     * mocked agents to start with; otherwise the status line says why. It
-     * returns to the view. Nothing is sent.
-     */
-    openWorkflowTestReview() {
-        const state = this.getState();
-        const selection = selectWorkflowViewSelection(state);
-        if (!selection) return;
-        // Test mode hidden (spec 16): t does nothing unless the server lists a test operation for this workflow.
-        if (!workflowTestModeListed(selection.projection?.definitionModel)) return;
-        const refusal = workflowViewTestRefusal(selection);
-        if (refusal) {
-            this.dispatch({ type: "ui/status", text: refusal });
-            return;
-        }
-        this.dispatch({ type: "ui/modal", modal: { type: "workflowTest", sessionId: selection.modal.sessionId,
-            pin: workflowTestPin(selection.projection.testControls), agentMode: "mocked", field: "inputs", inputs: "{}", inputsCursor: 2, vars: "",
-            varsCursor: 0, scenario: "", scenarioCursor: 0, error: null, returnModal: selection.modal, previousFocus: state.ui.focusRegion } });
-        this.dispatch({ type: "ui/status", text: "Test review — ctrl-t start the test (asks first) · ctrl-a agents mocked/real · Esc back" });
-    }
-
-    /** The test review: change its own state (what is typed, the field, the agent mode, its pin, its message). */
-    updateWorkflowTestReview(patch) {
-        this.updateWorkflowModal("workflowTest", patch);
-    }
-
-    /** The test review's three fields: the run's inputs and initial variables (JSON objects) and a scenario name (editWorkflowModalField). */
-    editWorkflowTestField(action = {}) {
-        this.editWorkflowModalField("workflowTest", ["inputs", "vars", "scenario"], action);
-    }
-
-    /** The test review: switch its agent states between mocked (the parent answers each) and real agents, which spend model tokens (ctrl-a). */
-    toggleWorkflowTestAgents() {
-        const modal = this.getState().ui.modal;
-        if (!modal || modal.type !== "workflowTest") return;
-        const agentMode = modal.agentMode === "real" ? "mocked" : "real";
-        this.updateWorkflowTestReview({ agentMode, error: null });
-        this.dispatch({ type: "ui/status", text: agentMode === "real"
-            ? "Agent nodes: real agents. They spend model tokens; their Workflow tool calls are mocked"
-            : "Agent nodes: mocked. The parent answers for each agent node" });
-    }
-
-    /**
-     * The test review: ask to start the test (ctrl-t) of exactly the revision
-     * and definition hash the review is of, with its agent mode, inputs,
-     * optional initial variables and scenario name, as the portal's test
-     * review starts it (sendWorkflowRunCommand, operation test). Nothing is
-     * sent for a review whose workflow changed meanwhile (ctrl-l reviews it
-     * again), when the portal's test review would not start it now (compile
-     * errors, a viewer the portal refuses, an unknown revision or hash, a
-     * command being sent), or for inputs or variables that are not JSON
-     * objects or a scenario name over 128 characters: the review says why and
-     * keeps what was typed. Otherwise the confirm dialog says exactly what is
-     * tested and how, with the test notices, and returns to the review;
-     * confirmed, the test is sent. Started: the view shows the new test run;
-     * refused (a stale revision or hash reads the workflow again; inputs the
-     * definition's schema refuses list their problems) or unanswered (ctrl-t,
-     * once confirmed, sends the same test again), the review stays with what
-     * was typed. The server decides every test again. Never throws.
-     */
-    requestWorkflowTest() {
-        const state = this.getState();
-        const modal = state.ui.modal;
-        if (!modal || modal.type !== "workflowTest") return { ok: false, reason: "closed" };
-        const refuse = error => {
-            this.updateWorkflowTestReview({ error });
-            this.dispatch({ type: "ui/status", text: error });
-            return { ok: false, reason: "invalid" };
-        };
-        const tests = workflowViewProjectionFor(state, modal.sessionId).testControls;
-        const change = workflowTestChange(modal.pin, tests);
-        if (change) return refuse(change);
-        if (!tests.control.enabled) return refuse(`Test not started: ${tests.control.title}`);
-        const inputs = workflowJsonObjectDraft(modal.inputs, { label: "Inputs" });
-        const vars = workflowJsonObjectDraft(modal.vars, { label: "Initial variables", optional: true });
-        const scenario = workflowScenarioDraft(modal.scenario);
-        const refused = [inputs, vars, scenario].find(item => !item.ok);
-        if (refused) return refuse(refused.error);
-        const args = { expectedRevision: modal.pin.revision, definitionHash: modal.pin.definitionHash, inputs: inputs.value,
-            agentMode: modal.agentMode === "real" ? "real" : "mocked",
-            ...(vars.value !== undefined ? { vars: vars.value } : {}), ...(scenario.value !== undefined ? { scenario: scenario.value } : {}) };
-        if (!workflowRunCommandArgs("test", args).ok) return refuse("The revision or its definition hash is not known; read the workflow again.");
-        this.updateWorkflowTestReview({ error: null });
-        this.dispatch({ type: "ui/modal", modal: { type: "confirm", ...workflowTestConfirm({ ...modal.pin, state: tests.state }, tests, args),
-            action: "workflowRunCommand", workflowRunCommand: { sessionId: modal.sessionId, operation: "test", runId: null, ...args },
-            returnModal: this.getState().ui.modal, previousFocus: state.ui.focusRegion } });
-        return { ok: false, reason: "confirming" };
-    }
-
-    /** The test review of a workflow that changed meanwhile: review its current revision (ctrl-l); what was typed and the agent mode stay. */
-    reviewWorkflowTestAgain() {
-        const state = this.getState();
-        const modal = state.ui.modal;
-        if (!modal || modal.type !== "workflowTest") return;
-        const tests = workflowViewProjectionFor(state, modal.sessionId).testControls;
-        if (!workflowTestChange(modal.pin, tests)) {
-            this.dispatch({ type: "ui/status", text: "This review already shows the workflow as it is now" });
-            return;
-        }
-        const pin = workflowTestPin(tests);
-        if (!pin) {
-            this.dispatch({ type: "ui/status", text: "The workflow can no longer be tested here" });
-            return;
-        }
-        this.updateWorkflowTestReview({ pin, error: null });
-        this.dispatch({ type: "ui/status", text: `Reviewing revision ${pin.revision ?? "not known"} as it is now` });
-    }
-
-    /**
-     * After a test started from the test review `review`: started, back to
-     * the workflow view, which now shows the new test run (as the portal's
-     * review does); refused or unanswered, the review stays with what was
-     * typed (its own earlier message gives way to the command's notice) and
-     * the status line says so too.
-     */
-    afterWorkflowTest(review, result) {
-        const current = this.getState().ui.modal;
-        const open = current?.type === "workflowTest" && current.sessionId === review.sessionId;
-        if (result?.ok) {
-            if (!open) return;
-            const runId = typeof result.receipt?.run?.runId === "string" && result.receipt.run.runId ? result.receipt.run.runId : null;
-            const view = current.returnModal ?? null;
-            if (runId) this.dispatch({ type: "ui/workflowView", sessionId: review.sessionId, view: { selectedRunId: runId } });
-            this.dispatch({ type: "ui/modal", modal: view && runId ? { ...view, occurrenceIndex: 0, detailsScroll: 0 } : view });
-            if (runId) this.ensureWorkflowReadModel(review.sessionId).catch(() => {});
-            return;
-        }
-        if (result?.reason === "failed" || result?.reason === "unconfirmed") {
-            if (open && current.error) this.updateWorkflowTestReview({ error: null });
-            const notice = workflowRunCommandNotice(this.getState().ui.workflowViews?.[review.sessionId]?.runCommand);
-            if (notice) this.dispatch({ type: "ui/status", text: notice.text });
-        }
-    }
-
-    /**
-     * The TUI's workflow view: open the answer form (a; design 05
-     * test_respond; mock M18; R19, R20, R26; INACTIVE: only where the portal's
-     * answer form lets a person answer, workflowTestResponder) bound to the
-     * test run the view shows and one of its held calls that waits
-     * for the parent: the selected state's, else the first. It starts from
-     * the effect's own template (an agent state's first outcome, a request's
-     * response, null). Otherwise the status line says why. It returns to the
-     * view. Nothing is sent.
-     */
-    openWorkflowTestAnswer() {
-        const state = this.getState();
-        const selection = selectWorkflowViewSelection(state);
-        if (!selection) return;
-        // Test mode hidden (spec 16): a does nothing unless the server lists a test operation for this workflow.
-        if (!workflowTestModeListed(selection.projection?.definitionModel)) return;
-        const refusal = workflowViewTestAnswerRefusal(selection);
-        if (refusal) {
-            this.dispatch({ type: "ui/status", text: refusal });
-            return;
-        }
-        const responder = selection.projection.testResponder;
-        const waiting = responder.waiting.find(entry => entry.stateId && entry.stateId === selection.selected?.id) ?? responder.waiting[0];
-        const value = workflowTestAnswerTemplate(waiting);
-        this.dispatch({ type: "ui/modal", modal: { type: "workflowTestAnswer", sessionId: selection.modal.sessionId, runId: responder.runId,
-            interceptionId: waiting.interceptionId, kind: "success", value, valueCursor: value.length, error: null,
-            returnModal: selection.modal, previousFocus: state.ui.focusRegion } });
-        this.dispatch({ type: "ui/status", text: "Answer — Enter send · ctrl-p to the parent agent · Tab success/error/cancel · ↑↓ another waiting call · Esc back" });
-    }
-
-    /** The answer form's JSON value: type, delete, move the cursor (editWorkflowModalField). */
-    editWorkflowTestAnswerField(action = {}) {
-        if (action.type === "switch") return;
-        this.editWorkflowModalField("workflowTestAnswer", ["value"], action);
-    }
-
-    /** The answer form: the next kind of answer (Tab): success, error, cancel. What was typed stays. */
-    cycleWorkflowTestAnswerKind() {
-        const modal = this.getState().ui.modal;
-        if (!modal || modal.type !== "workflowTestAnswer") return;
-        const at = WORKFLOW_TEST_ANSWER_KINDS.indexOf(modal.kind);
-        this.updateWorkflowModal("workflowTestAnswer", { kind: WORKFLOW_TEST_ANSWER_KINDS[(Math.max(0, at) + 1) % WORKFLOW_TEST_ANSWER_KINDS.length], error: null });
-    }
-
-    /**
-     * The answer form: bind it to the previous or next effect of its test run
-     * that waits for an answer (↑↓), which starts from its own template, as
-     * the portal's form does for another interception.
-     */
-    pickWorkflowTestInterception(delta) {
-        const state = this.getState();
-        const modal = state.ui.modal;
-        if (!modal || modal.type !== "workflowTestAnswer") return;
-        const responder = workflowViewProjectionFor(state, modal.sessionId).testResponder;
-        const waiting = responder?.runId === modal.runId ? responder.waiting : [];
-        if (!waiting.length) {
-            this.dispatch({ type: "ui/status", text: "No call of this test run waits for an answer" });
-            return;
-        }
-        const current = waiting.findIndex(entry => entry.interceptionId === modal.interceptionId);
-        const next = current < 0 ? (delta > 0 ? 0 : waiting.length - 1) : Math.max(0, Math.min(current + delta, waiting.length - 1));
-        if (next === current) {
-            this.dispatch({ type: "ui/status", text: waiting.length === 1 ? "No other call waits for an answer" : "No more calls that wait in this direction" });
-            return;
-        }
-        const value = workflowTestAnswerTemplate(waiting[next]);
-        this.updateWorkflowModal("workflowTestAnswer", { interceptionId: waiting[next].interceptionId, kind: "success", value, valueCursor: value.length,
-            error: null });
-    }
-
-    /**
-     * The answer form: send its answer (Enter) as one test_respond for exactly
-     * the test run and interception it is bound to, as the portal's form
-     * sends it (sendWorkflowRunCommand). What was typed is checked first
-     * (workflowTestResponseDraft) and the form says what is wrong; nothing is
-     * sent for a run the view no longer shows, an interception that is not
-     * one of the run's, a run that ended or a viewer the portal refuses, or
-     * while a command is sent. The server decides the rest and the form keeps
-     * what was typed: an answer its contract refuses names the fields
-     * (TEST_RESPONSE_INVALID), another answer to an answered effect is
-     * refused (TEST_RESPONSE_CONFLICT) while the same answer again is the
-     * same answer, and a state that already ended refuses it (NODE_CLOSED);
-     * a refused conflict reads the workflow again. After an answer that never
-     * came, Enter sends the same answer again (the same operation id).
-     * Accepted: back to the view, the status line saying how the state ended.
-     */
-    async sendWorkflowTestAnswer() {
-        const state = this.getState();
-        const modal = state.ui.modal;
-        if (!modal || modal.type !== "workflowTestAnswer") return { ok: false, reason: "closed" };
-        const refuse = error => {
-            this.updateWorkflowModal("workflowTestAnswer", { error });
-            this.dispatch({ type: "ui/status", text: error });
-            return { ok: false, reason: "invalid" };
-        };
-        const projection = workflowViewProjectionFor(state, modal.sessionId);
-        const responder = projection.testResponder;
-        if (!responder || responder.runId !== modal.runId) {
-            return refuse("The view no longer shows the test this form was opened for, so nothing was sent. Esc goes back.");
-        }
-        const items = workflowRunRows(projection.runReadModel?.run ?? null).interceptions;
-        if (!items.some(item => item?.interceptionId === modal.interceptionId)) {
-            return refuse(`Call ${modal.interceptionId} is not one of this test run's calls, so nothing was sent.`);
-        }
-        if (!responder.respond) return refuse(responder.reason ?? "This workflow takes no test answers from people.");
-        if (responder.busy) return refuse(responder.pending === "test_respond" ? "The answer is being sent; wait for its reply." : "Another command for this Workflow is being sent.");
-        const draft = workflowTestResponseDraft(modal.kind, modal.value);
-        if (!draft.ok) return refuse(draft.error);
-        this.updateWorkflowModal("workflowTestAnswer", { error: null });
-        const result = await this.sendWorkflowRunCommand(modal.sessionId, { operation: "test_respond", runId: modal.runId,
-            interceptionId: modal.interceptionId, response: draft.response });
-        this.afterWorkflowTestCommand(modal, result);
-        return result;
-    }
-
-    /**
-     * Workflow: send a person's message to the workflow's parent agent (owner decisions q12, q16): an ordinary message
-     * in the parent's session (`text`, built by workflowAskParentMessage), which the parent answers with its own tools.
-     * People still cannot write to a step's own session. Refused before anything is sent for a session that is not a
-     * workflow, a workflow with no parent, an empty message, or a parent whose input policy refuses a person; the server
-     * decides again. Never throws.
-     */
+    /** Ask the workflow's parent agent by enqueueing a user message into the parent session. Never throws. */
     async askWorkflowParent(sessionId, text) {
         const state = this.getState();
         if (state.sessions.byId[sessionId]?.sessionKind !== "workflow") return { ok: false, reason: "not a workflow" };
@@ -8351,12 +7980,15 @@ export class PilotSwarmUiController {
 
     /**
      * Stage 2.1b (Q10): a person starts a new Workflow from a revision of a session's definition; Run again (`runAgainOf`)
-     * starts the revision of the Workflow it repeats. { ok, receipt: { workflowId, revision, … } } or a failure as
+     * starts the revision of the Workflow it repeats. A new run may carry eligible per-node model overrides. { ok, receipt:
+     * { workflowId, revision, … } } or a failure as
      * saveSessionWorkflowDefinition's. The new Workflow's row is read at once. Never throws.
      */
-    async startSessionWorkflowDefinition(ownerId, { definitionId, revision = null, runAgainOf = null, inputs = {}, vars = null } = {}) {
+    async startSessionWorkflowDefinition(ownerId, { definitionId, revision = null, runAgainOf = null, inputs = {}, vars = null,
+        agentModels = null, decisionModels = null } = {}) {
         const request = { definitionId, revision: Number.isSafeInteger(revision) ? revision : null, runAgainOf: runAgainOf ?? null,
-            inputs: inputs ?? {}, vars: vars ?? null };
+            inputs: inputs ?? {}, vars: vars ?? null,
+            ...(agentModels ? { agentModels } : {}), ...(decisionModels ? { decisionModels } : {}) };
         const result = await this._sendSessionDefinitionOperation("start", ownerId, request,
             operationId => this.transport.startSessionWorkflowDefinition(ownerId, { ...request, operationId }));
         if (result.ok) {
@@ -8365,6 +7997,52 @@ export class PilotSwarmUiController {
             this.refreshSessions?.().catch?.(() => {});
         }
         return result;
+    }
+
+    /**
+     * Phase 3 I7 (design §7.2): the plan of a re-run of ended Workflow `sessionId` from one of its visits, as Start would make
+     * it now (readWorkflow's rerunPlan). M6: it names a visit, mode, revision and, in supply, an outcome; never an output.
+     * { ok, plan } or { ok: false, phase, code, message }. Never throws.
+     */
+    async readWorkflowRerunPlan(sessionId, query = {}) {
+        if (!sessionId || typeof this.transport?.readWorkflow !== "function") {
+            return { ok: false, phase: "failed", code: null, message: "This connection cannot read a re-run plan." };
+        }
+        try {
+            const read = await this.transport.readWorkflow(sessionId, { rerunPlan: workflowRerunPlanQuery(query) });
+            const plan = read?.rerunPlan;
+            if (!plan || typeof plan !== "object" || !plan.from || typeof plan.from !== "object" || !plan.revision || typeof plan.revision !== "object") {
+                return { ok: false, phase: "failed", code: null, message: "The re-run plan has an unknown format." };
+            }
+            return { ok: true, plan };
+        } catch (error) {
+            return { ok: false, ...workflowRunCommandFailure(error) };
+        }
+    }
+
+    /**
+     * Phase 3 I7: a person's Start of a re-run (`request`: workflowRerunStartRequest's { definitionId, revision, operationId,
+     * rerunFrom }). The sheet owns the operation id (N5): the same request again is answered with the first receipt. A refused
+     * supplied output's problems come back as `problems` (Start's 422 RERUN_SUPPLIED_RESULT_INVALID). { ok, receipt } or { ok:
+     * false, phase, code, message, problems }. The session's definitions are read again. Never throws.
+     */
+    async startWorkflowRerun(ownerId, request) {
+        if (!ownerId || typeof this.transport?.startSessionWorkflowDefinition !== "function") {
+            return { ok: false, phase: "failed", code: null, message: "This connection cannot start a Workflow.", problems: [] };
+        }
+        if (!request?.rerunFrom || typeof request.operationId !== "string" || !request.operationId) {
+            return { ok: false, phase: "failed", code: null, message: "A re-run needs its source and an operation id.", problems: [] };
+        }
+        try {
+            const receipt = await this.transport.startSessionWorkflowDefinition(ownerId, request);
+            this.dispatch({ type: "ui/status", text: `Started ${receipt?.name ?? "the Workflow"} again from ${request.rerunFrom.mode === "supply" ? "a supplied step" : "a step"}.` });
+            this.refreshSessions?.().catch?.(() => {});
+            return { ok: true, receipt };
+        } catch (error) {
+            return { ok: false, ...sessionDefinitionFailure(error), problems: workflowRerunStartProblems(error), error };
+        } finally {
+            await this.ensureSessionWorkflowDefinitions(ownerId, { force: true }).catch(() => {});
+        }
     }
 
     /**
@@ -8402,33 +8080,6 @@ export class PilotSwarmUiController {
         const result = await this._sendSessionDefinitionOperation("delete", ownerId, request,
             operationId => this.transport.deleteSessionWorkflowDefinition(ownerId, { ...request, operationId }));
         if (result.ok) this.dispatch({ type: "ui/status", text: `Deleted ${result.receipt?.name ?? "the definition"}. Its finished Workflows keep their copies.` });
-        return result;
-    }
-
-    /**
-     * The answer form (TUI, ctrl-p; the portal's "Send to the parent agent instead"): send the answer drafted in the form
-     * to the workflow's parent agent as a suggestion instead of answering the held call (owner decision q12; mock M18).
-     * The draft is checked first, as for Enter; the form closes once the message is sent. Nothing is sent to the test run.
-     */
-    async askParentAboutWorkflowTestAnswer() {
-        const state = this.getState();
-        const modal = state.ui.modal;
-        if (!modal || modal.type !== "workflowTestAnswer") return { ok: false, reason: "closed" };
-        const refuse = error => {
-            this.updateWorkflowModal("workflowTestAnswer", { error });
-            this.dispatch({ type: "ui/status", text: error });
-            return { ok: false, reason: "invalid" };
-        };
-        const projection = workflowViewProjectionFor(state, modal.sessionId);
-        const items = workflowRunRows(projection.runReadModel?.run ?? null).interceptions;
-        const call = items.find(item => item?.interceptionId === modal.interceptionId) ?? null;
-        if (!call) return refuse(`Call ${modal.interceptionId} is not one of this test run's calls, so nothing was sent.`);
-        const draft = workflowTestResponseDraft(modal.kind, modal.value);
-        if (!draft.ok) return refuse(draft.error);
-        const result = await this.askParentAboutHeldCall(modal.sessionId, { runId: modal.runId, interceptionId: modal.interceptionId, response: draft.response });
-        if (!result.ok) return refuse(result.reason);
-        // askWorkflowParent already said where it was sent.
-        this.afterWorkflowTestCommand(modal, { ok: true });
         return result;
     }
 
@@ -8473,112 +8124,6 @@ export class PilotSwarmUiController {
             call, response, note }));
     }
 
-    /**
-     * The TUI's workflow view: open the virtual clock form (+; design 05
-     * test_advance; mock M19; R08, R19, R26; INACTIVE: only where the portal's
-     * clock lets a person advance it, workflowTestResponder) bound to the
-     * test run the view shows; otherwise the status line says why. It returns
-     * to the view. Nothing is sent.
-     */
-    openWorkflowTestClock() {
-        const state = this.getState();
-        const selection = selectWorkflowViewSelection(state);
-        if (!selection) return;
-        // Test mode hidden (spec 16): + does nothing unless the server lists a test operation for this workflow.
-        if (!workflowTestModeListed(selection.projection?.definitionModel)) return;
-        const refusal = workflowViewTestClockRefusal(selection);
-        if (refusal) {
-            this.dispatch({ type: "ui/status", text: refusal });
-            return;
-        }
-        this.dispatch({ type: "ui/modal", modal: { type: "workflowTestClock", sessionId: selection.modal.sessionId,
-            runId: selection.projection.testResponder.runId, seconds: "60", secondsCursor: 2, error: null, returnModal: selection.modal,
-            previousFocus: state.ui.focusRegion } });
-        this.dispatch({ type: "ui/status", text: "Virtual clock — Enter advance by the seconds given · Esc back" });
-    }
-
-    /** The virtual clock form's seconds: type, delete, move the cursor (editWorkflowModalField). */
-    editWorkflowTestClockField(action = {}) {
-        if (action.type === "switch") return;
-        this.editWorkflowModalField("workflowTestClock", ["seconds"], action);
-    }
-
-    /**
-     * The virtual clock form: advance the clock (Enter) of exactly the test run
-     * it is bound to by the seconds given, as one test_advance, as the
-     * portal's clock sends it (sendWorkflowRunCommand); nothing else moves it,
-     * and script clocks stay real. The seconds are checked first (a whole
-     * number from 1 to 30 days); nothing is sent for a run the view no longer
-     * shows, a run that ended, a viewer the portal refuses, or while a command
-     * is sent. The server decides the rest (a refusal stays in the form with
-     * what was typed). After an answer that never came, Enter sends the same
-     * advance again (the same operation id). Accepted: back to the view, the
-     * status line saying which deadlines came due and how each state ended.
-     */
-    async advanceWorkflowTestClock() {
-        const state = this.getState();
-        const modal = state.ui.modal;
-        if (!modal || modal.type !== "workflowTestClock") return { ok: false, reason: "closed" };
-        const refuse = error => {
-            this.updateWorkflowModal("workflowTestClock", { error });
-            this.dispatch({ type: "ui/status", text: error });
-            return { ok: false, reason: "invalid" };
-        };
-        const responder = workflowViewProjectionFor(state, modal.sessionId).testResponder;
-        if (!responder || responder.runId !== modal.runId) {
-            return refuse("The view no longer shows the test this form was opened for, so nothing was sent. Esc goes back.");
-        }
-        if (!responder.advance) return refuse(responder.reason ?? "This workflow takes no clock advances from people.");
-        if (responder.busy) return refuse(responder.pending === "test_advance" ? "The advance is being sent; wait for its reply." : "Another command for this Workflow is being sent.");
-        const draft = workflowAdvanceDraft(modal.seconds);
-        if (!draft.ok) return refuse(draft.error);
-        this.updateWorkflowModal("workflowTestClock", { error: null });
-        const result = await this.sendWorkflowRunCommand(modal.sessionId, { operation: "test_advance", runId: modal.runId, seconds: draft.seconds });
-        const decided = result.ok && Array.isArray(result.receipt?.decided)
-            ? result.receipt.decided.filter(item => item && typeof item === "object" && typeof item.stateId === "string") : [];
-        if (decided.length) {
-            const shown = decided.slice(0, 3).map(item => `'${item.stateId}' ${typeof item.outcome === "string" ? item.outcome : "ended"}`);
-            this.dispatch({ type: "ui/status", text: `${workflowRunCommandAccepted("test_advance", modal.runId, result.receipt, { seconds: draft.seconds })} `
-                + `Came due: ${shown.join(", ")}${decided.length > 3 ? ` and ${decided.length - 3} more` : ""}.` });
-        }
-        this.afterWorkflowTestCommand(modal, result);
-        return result;
-    }
-
-    /**
-     * After a test answer or clock advance sent from `form` (the answer form or
-     * the clock form): accepted, back to the workflow view; refused or
-     * unanswered, the form stays with what was typed (its own earlier message
-     * gives way to the command's notice) and the status line says so too.
-     */
-    afterWorkflowTestCommand(form, result) {
-        const current = this.getState().ui.modal;
-        const open = current?.type === form.type && current.sessionId === form.sessionId && current.runId === form.runId;
-        if (result?.ok) {
-            if (open) this.dispatch({ type: "ui/modal", modal: current.returnModal ?? null });
-            return;
-        }
-        if (result?.reason === "failed" || result?.reason === "unconfirmed") {
-            if (open && current.error) this.updateWorkflowModal(form.type, { error: null });
-            const notice = workflowRunCommandNotice(this.getState().ui.workflowViews?.[form.sessionId]?.runCommand);
-            if (notice) this.dispatch({ type: "ui/status", text: notice.text });
-        }
-    }
-
-    /** The TUI's workflow view: clear the notice about its last run command (nothing is sent or undone). */
-    dismissWorkflowViewRunCommand() {
-        const selection = selectWorkflowViewSelection(this.getState());
-        if (!selection) return;
-        const sessionId = selection.modal.sessionId;
-        const command = this.getState().ui.workflowViews?.[sessionId]?.runCommand;
-        if (!command || command.phase === "pending") {
-            this.dispatch({ type: "ui/status", text: command ? "The command is still being sent" : "No notice to dismiss" });
-            return;
-        }
-        this.dismissWorkflowRunCommand(sessionId);
-        this.dispatch({ type: "ui/status", text: "Notice dismissed" });
-    }
-
     async ensureCanvasSnapshot(sessionId) {
         if (!sessionId) return;
         if (this.getState().canvas.bySessionId[sessionId]?.snapshotLoaded) return;
@@ -8589,15 +8134,16 @@ export class PilotSwarmUiController {
             return;
         }
         try {
-            // A 30-event window, not 1: five interleaved slots mean the top
+            // A 60-event window, not 1: ten interleaved slots mean the top
             // event only describes the most recently drawn slot. Latest per
             // slot wins; every drawn slot gets its snapshot.
             const rows = await this.transport.getSessionEventsBefore(
-                sessionId, Number.MAX_SAFE_INTEGER, 30, ["session.canvas_updated"],
+                sessionId, Number.MAX_SAFE_INTEGER, 6 * CANVAS_SLOT_MAX, ["session.canvas_updated"],
             );
             const bySlot = new Map();
             for (const row of Array.isArray(rows) ? rows : []) {
-                const slot = Number(row?.data?.slot) || 1;
+                const slot = canvasSlotOf(row?.data?.slot);
+                if (slot === null) continue;
                 const rev = Number(row?.data?.rev) || 0;
                 if (!bySlot.has(slot) || rev > (Number(bySlot.get(slot)?.data?.rev) || 0)) bySlot.set(slot, row);
             }
@@ -8624,11 +8170,12 @@ export class PilotSwarmUiController {
             // agent.
             if (anyDrawn) {
                 const dataRows = await this.transport.getSessionEventsBefore(
-                    sessionId, Number.MAX_SAFE_INTEGER, 30, ["session.canvas_data"],
+                    sessionId, Number.MAX_SAFE_INTEGER, 6 * CANVAS_SLOT_MAX, ["session.canvas_data"],
                 ).catch(() => []);
                 const tickBySlot = new Map();
                 for (const row of Array.isArray(dataRows) ? dataRows : []) {
-                    const slot = Number(row?.data?.slot) || 1;
+                    const slot = canvasSlotOf(row?.data?.slot);
+                    if (slot === null) continue;
                     const dr = Number(row?.data?.dataRev) || 0;
                     if (!tickBySlot.has(slot) || dr > (Number(tickBySlot.get(slot)?.data?.dataRev) || 0)) tickBySlot.set(slot, row);
                 }
@@ -8658,9 +8205,8 @@ export class PilotSwarmUiController {
      * the view), and the user's manual dismissal of that slot still wins.
      */
     applyCanvasPresented(sessionId, event) {
-        const rawSlot = Number(event?.data?.slot);
-        const slot = Number.isInteger(rawSlot) && rawSlot >= 1 && rawSlot <= 5 ? rawSlot : 1;
-        if (!sessionId) return false;
+        const slot = canvasSlotOf(event?.data?.slot);
+        if (!sessionId || slot === null) return false;
         const state = this.getState();
         if (sessionId !== state.sessions.activeSessionId) return false;
         if (state.canvas.prefs[canvasPrefKey(sessionId, slot)]?.optedOut) return false;
@@ -8987,12 +8533,46 @@ export class PilotSwarmUiController {
                 throw error;
             }
             if (!Array.isArray(events) || events.length === 0) return;
-            for (const event of events) {
-                this.mergeSessionEvent(sessionId, event);
-            }
+            this.mergeSessionEvents(sessionId, events);
             if (events.length < SYNC_PAGE || maxPages <= 1) return;
         }
         await this.ensureSessionHistory(sessionId, { force: true });
+    }
+
+    mergeSessionEvents(sessionId, events) {
+        if (!sessionId || !Array.isArray(events) || events.length === 0) return 0;
+        let merged = 0;
+        this.batch(() => {
+            for (const event of events) {
+                if (this.mergeSessionEvent(sessionId, event)) merged += 1;
+            }
+        });
+        return merged;
+    }
+
+    queueLiveSessionEvent(sessionId, event) {
+        if (!sessionId || !event) return;
+        if (!this._pendingLiveEventsBySession) this._pendingLiveEventsBySession = new Map();
+        let queue = this._pendingLiveEventsBySession.get(sessionId);
+        const scheduleFlush = !queue;
+        if (!queue) {
+            queue = [];
+            this._pendingLiveEventsBySession.set(sessionId, queue);
+        }
+        queue.push(event);
+        if (scheduleFlush) {
+            queueMicrotask(() => {
+                this.flushPendingLiveEvents(sessionId);
+            });
+        }
+    }
+
+    flushPendingLiveEvents(sessionId) {
+        const queued = this._pendingLiveEventsBySession?.get(sessionId);
+        if (!queued || queued.length === 0) return 0;
+        this._pendingLiveEventsBySession.delete(sessionId);
+        if (this.activeSessionSubscriptionId !== sessionId) return 0;
+        return this.mergeSessionEvents(sessionId, queued);
     }
 
     attachActiveSession(sessionId) {
@@ -9002,7 +8582,7 @@ export class PilotSwarmUiController {
         this.detachActiveSession();
         this.activeSessionSubscriptionId = sessionId;
         this.activeSessionUnsub = this.transport.subscribeSession(sessionId, (event) => {
-            this.mergeSessionEvent(sessionId, event);
+            this.queueLiveSessionEvent(sessionId, event);
         }, () => {
             // After a reconnect: read the events missed during the gap.
             this.syncSessionEvents(sessionId).catch(() => {});
@@ -9012,7 +8592,7 @@ export class PilotSwarmUiController {
 
     scheduleSessionDetailSync(sessionId, delayMs = 250) {
         if (typeof this.transport.getSession !== "function" || !sessionId) return;
-        if (isSessionGroupRowId(sessionId)) return;
+        if (isVirtualSessionRowId(sessionId)) return;
         if (this.activeSessionDetailTimer) clearTimeout(this.activeSessionDetailTimer);
         this.activeSessionDetailSessionId = sessionId;
         this.activeSessionDetailTimer = setTimeout(() => {
@@ -9033,7 +8613,7 @@ export class PilotSwarmUiController {
 
     async syncSessionDetail(sessionId) {
         if (typeof this.transport.getSession !== "function" || !sessionId) return;
-        if (isSessionGroupRowId(sessionId)) return;
+        if (isVirtualSessionRowId(sessionId)) return;
         let session = null;
         try {
             session = await this.transport.getSession(sessionId);
@@ -9046,6 +8626,8 @@ export class PilotSwarmUiController {
         }
         if (!session) return;
         const previousSession = this.getState().sessions.byId[sessionId] || null;
+        if (!this._lastDetailSyncedAt) this._lastDetailSyncedAt = new Map();
+        this._lastDetailSyncedAt.set(sessionId, Math.max(sessionUpdatedAtMs(previousSession), sessionUpdatedAtMs(session)));
         const patch = buildSessionMergePatch(previousSession, session);
         if (patch || previousSession?.rowVisualStatusCandidate) {
             this.dispatch({ type: "sessions/merged", session: patch || { sessionId } });
@@ -9062,6 +8644,13 @@ export class PilotSwarmUiController {
         this.sessionRefreshSeq = (this.sessionRefreshSeq || 0) + 1;
         if (this.getState().ui.promptEdit) this.exitPendingPromptEdit({ restoreDraft: true });
         this.dispatch({ type: "sessions/selected", sessionId });
+        if (options.initialPromptDraft) {
+            this.dispatch({
+                type: "ui/promptDraft",
+                sessionId,
+                ...options.initialPromptDraft,
+            });
+        }
         this.dispatch({ type: "ui/sequenceExpandedTurns", turns: [] });
         this.dispatch({ type: "ui/sequenceSelectedTurn", turn: null });
         this.dispatch({ type: "sessions/navigationIntent", sessionId });
@@ -9147,7 +8736,7 @@ export class PilotSwarmUiController {
     /**
      * Post-create placement follow-up. createSession's groupId only places
      * when an owner principal reaches the catalog (web mode places
-     * server-side; the local TUI passes no owner), so when a group was
+     * server-side; the local host passes no owner), so when a group was
      * requested, place explicitly — idempotent where the server already did.
      * Skipped when the create response already reports the placement.
      */
@@ -10313,119 +9902,7 @@ export class PilotSwarmUiController {
         this.dispatch({ type: "ui/status", text: "Keybindings — ? or Esc to close" });
     }
 
-    /**
-     * Workflow sessions: open the read-only workflow view (TUI; design 02
-     * "Portal/TUI: graph, observed state, read-only child sessions"; T115) for
-     * the active session: its states in graph order, the selected state's
-     * details and an agent state's child sessions (workflow-tui.js). It asks
-     * for the same reads the portal's workflow pane makes
-     * (ensureWorkflowDefinition, which also reads the read model) and
-     * sends nothing; another kind of session gets a status line instead.
-     */
-    openWorkflowViewModal() {
-        const state = this.getState();
-        // Workflow Simplified (18): the terminal UI keeps the session and opens a Workflow pane for it, as the portal's Workflow
-        // tab does: the Workflow the session's tab would show (a selected Workflow row of this session, an agent node session's own
-        // Workflow with that node selected), else the session's newest Workflow. A workflow that is active itself opens itself.
-        const target = workflowPaneTarget(state);
-        if (!target) {
-            this.dispatch({ type: "ui/status", text: state.sessions.activeSessionId ? "This session has no Workflows yet" : "No session is selected" });
-            return;
-        }
-        const sessionId = target.workflowId;
-        // A Workflow that is not the active session is kept live while its pane is open (released when it closes).
-        this.releaseWorkflowPaneWatch();
-        if (sessionId !== state.sessions.activeSessionId) this.workflowPaneWatch = this.watchWorkflow(sessionId);
-        // A definition already in the loaded history is applied at once; the read model arrives later.
-        this.ensureWorkflowDefinition(sessionId).catch(() => {});
-        const projection = workflowViewProjectionFor(this.getState(), sessionId);
-        const selectedNodeId = target.nodeStateId ?? workflowViewDefaultNode(projection, workflowViewNodes(projection));
-        this.dispatch({
-            type: "ui/modal",
-            modal: { type: "workflowView", sessionId, selectedNodeId, occurrenceIndex: 0, previousFocus: state.ui.focusRegion },
-        });
-        this.dispatch({ type: "ui/status", text: "Workflow — ↑↓ node · PgUp/PgDn details · Tab agent session · Enter open · Esc back to the session" });
-    }
-
-    /** Stop keeping the Workflow pane's Workflow live (openWorkflowViewModal), if it was. */
-    releaseWorkflowPaneWatch() {
-        const release = this.workflowPaneWatch;
-        this.workflowPaneWatch = null;
-        if (typeof release === "function") release();
-    }
-
-    /** The workflow view: select the state `delta` rows away, in graph order (clamped), and its newest agent session. */
-    moveWorkflowViewSelection(delta) {
-        const selection = selectWorkflowViewSelection(this.getState());
-        if (!selection || selection.nodes.length === 0) return;
-        const next = Math.max(0, Math.min(selection.selectedIndex + delta, selection.nodes.length - 1));
-        this.dispatch({ type: "ui/modal", modal: { ...selection.modal, selectedNodeId: selection.nodes[next].id, occurrenceIndex: 0, detailsScroll: 0 } });
-    }
-
-    /**
-     * The workflow view: scroll the selected state's details by `pages`
-     * pages (PgUp/PgDn), within what the details panel can show at the
-     * terminal size the state records (its last line is the last shown).
-     */
-    scrollWorkflowViewDetails(pages) {
-        const state = this.getState();
-        const selection = selectWorkflowViewSelection(state);
-        if (!selection) return;
-        const layout = state.ui.layout || {};
-        const view = selectWorkflowViewModal(state, workflowViewPanelWidth(layout.viewportWidth), layout.viewportHeight);
-        if (!view) return;
-        const page = Math.max(1, view.detailsHeight - 3);
-        const next = Math.max(0, Math.min(view.detailsScroll + pages * page, view.detailsMaxScroll));
-        if (next === view.detailsScroll) return;
-        this.dispatch({ type: "ui/modal", modal: { ...selection.modal, detailsScroll: next } });
-    }
-
-    /** The workflow view: choose another occurrence of the selected agent state (Tab, Shift-Tab), cycling. */
-    moveWorkflowViewOccurrence(delta) {
-        const selection = selectWorkflowViewSelection(this.getState());
-        if (!selection || selection.occurrences.length === 0) return;
-        const count = selection.occurrences.length;
-        const next = (selection.occurrenceIndex + delta + count) % count;
-        this.dispatch({ type: "ui/modal", modal: { ...selection.modal, selectedNodeId: selection.selected.id, occurrenceIndex: next } });
-    }
-
-    /**
-     * The workflow view: show the run `delta` options away (←→), among the
-     * portal's run picker options (the live run, then the workflow's runs),
-     * without wrapping. Only the selection changes (selectedRunId, as the
-     * portal's picker sets it, null for the live run); the controller then
-     * reads that run's read model, and the view shows only its own run.
-     */
-    moveWorkflowViewRun(delta) {
-        const selection = selectWorkflowViewSelection(this.getState());
-        if (!selection) return;
-        const picker = selection.projection.runPicker;
-        if (!picker || picker.options.length < 2) {
-            // Review 19:27Z: the Workflow, not a run.
-            this.dispatch({ type: "ui/status", text: picker ? "Nothing else to show" : "This Workflow has nothing to choose" });
-            return;
-        }
-        const current = Math.max(0, picker.options.findIndex(option => option.value === picker.value));
-        const next = Math.max(0, Math.min(current + delta, picker.options.length - 1));
-        if (next === current) return;
-        const option = picker.options[next];
-        const sessionId = selection.modal.sessionId;
-        this.dispatch({ type: "ui/workflowView", sessionId, view: { selectedRunId: option.value || null } });
-        this.dispatch({ type: "ui/modal", modal: { ...selection.modal, occurrenceIndex: 0, detailsScroll: 0 } });
-        this.dispatch({ type: "ui/status", text: `Showing ${option.label}` });
-        this.ensureWorkflowReadModel(sessionId).catch(() => {});
-    }
-
-    /**
-     * Choose the execution whose own result the workflow views show (the
-     * portal's History tab, the TUI's [ ]): exactly `{ runId, stateId,
-     * executionId }` of the shown run, or null for the latest result again.
-     * For a branch step it also keeps the parallel visit that was current
-     * (`parallelExecutionId`) and the branch chosen in Details (`branchIndex`)
-     * when it was chosen: a new parallel visit or another branch ends the
-     * choice (re-check RC-6, workflowShownExecution). It applies only to
-     * that run and state; nothing is read or sent.
-     */
+    /** Choose one loaded execution for a workflow state in the portal view. */
     selectWorkflowExecution(sessionId, selection) {
         if (!sessionId || this.getState().sessions.byId[sessionId]?.sessionKind !== "workflow") return;
         const valid = selection === null || (selection !== null && typeof selection === "object" && typeof selection.executionId === "string"
@@ -10440,152 +9917,16 @@ export class PilotSwarmUiController {
     }
 
     /**
-     * The TUI's workflow view: i compares the variables the visit the details show applied with the run's accepted ones
-     * (mock M15 "Inspect update", "Compare snapshots"; compareWorkflowKvRevisions), for exactly the shown run.
-     */
-    async inspectWorkflowViewVariables() {
-        const selection = selectWorkflowViewSelection(this.getState());
-        if (!selection) return;
-        const node = selection.selected?.node ?? null;
-        const runId = selection.projection.flow?.runId ?? null;
-        const shown = node ? workflowShownExecution(node, runId, selection.projection.selectedExecution) : null;
-        const kv = workflowKvApplied(shown?.execution, selection.projection.flow?.readModel?.run);
-        if (typeof runId !== "string" || !runId || !kv || kv.accepted === null) {
-            this.dispatch({ type: "ui/status", text: "This visit names no variables revision to compare" });
-            return;
-        }
-        const read = await this.compareWorkflowKvRevisions(selection.modal.sessionId, { runId, from: kv.applied, to: kv.accepted });
-        this.dispatch({ type: "ui/status", text: read.ok
-            ? `Variables of revision ${kv.applied} (applied) and ${kv.accepted} (accepted now) are in the details (PgUp/PgDn scroll)`
-            : "The variables could not be read; the details say why" });
-    }
-
-    /**
-     * The TUI's workflow view: compare two versions of the draft as formatted YAML (owner decision q4; the portal's
-     * "Compare versions"). C (`delta` 0) opens the comparison of the version before the latest with the latest, or closes
-     * it; , and . (-1, 1) compare an older or newer first version with the latest. Only a draft this person may change
-     * has versions to compare (its revisions are read as the draft's YAML, loadWorkflowDefinitionRevision). Reads only.
-     */
-    async compareWorkflowViewVersions(delta) {
-        const selection = selectWorkflowViewSelection(this.getState());
-        if (!selection) return;
-        const sessionId = selection.modal.sessionId;
-        const editor = selection.projection.draftEditor;
-        if (!editor) {
-            this.dispatch({ type: "ui/status", text: "Only a definition you may change has versions to compare" });
-            return;
-        }
-        const latest = editor.revision;
-        if (latest < 2) {
-            this.dispatch({ type: "ui/status", text: "This definition has one version, so there is nothing to compare yet" });
-            return;
-        }
-        const open = selection.projection.revisionCompare;
-        const shown = open && open.to === latest && Number.isSafeInteger(open.from) && open.from >= 1 && open.from < latest ? open.from : null;
-        if (delta === 0 && shown !== null) {
-            this.dispatch({ type: "ui/workflowView", sessionId, view: { revisionCompare: null } });
-            this.dispatch({ type: "ui/status", text: "Closed the comparison" });
-            return;
-        }
-        const from = shown === null ? latest - 1 : Math.min(latest - 1, Math.max(1, shown + delta));
-        if (shown !== null && from === shown) {
-            this.dispatch({ type: "ui/status", text: delta < 0 ? "Revision 1 is the oldest version" : `Revision ${from} is the newest version before the latest` });
-            return;
-        }
-        this.dispatch({ type: "ui/workflowView", sessionId, view: { revisionCompare: { from, to: latest } } });
-        this.dispatch({ type: "ui/status", text: `Reading revisions ${from} and ${latest}…` });
-        await Promise.all([this.loadWorkflowDefinitionRevision(sessionId, from), this.loadWorkflowDefinitionRevision(sessionId, latest)]);
-        const reads = this.getState().ui.workflowViews?.[sessionId]?.definitionRevisions ?? null;
-        const compare = workflowRevisionCompare(reads, from, latest);
-        this.dispatch({ type: "ui/status", text: compare.failed ? compare.summary : `${compare.summary} — in the details (PgUp/PgDn scroll)` });
-    }
-
-    /** The TUI's workflow view: show the own result of an older ([, `delta` 1) or newer (], -1) visit of the selected state (workflowViewExecutionStep). */
-    moveWorkflowViewExecution(delta) {
-        const selection = selectWorkflowViewSelection(this.getState());
-        if (!selection) return;
-        const step = workflowViewExecutionStep(selection, delta);
-        if (step.ok) this.selectWorkflowExecution(selection.modal.sessionId, step.selection);
-        this.dispatch({ type: "ui/status", text: step.status });
-    }
-
-    /**
-     * The TUI's workflow view: o reads the shown run's older history (loadOlderWorkflowHistory), from the read model's
-     * cursors again when rows loaded before have changed since (staleOlder).
-     */
-    async loadWorkflowViewOlderHistory() {
-        const selection = selectWorkflowViewSelection(this.getState());
-        if (!selection) return;
-        const history = selection.projection.flow?.readModel?.run?.history ?? null;
-        await this.loadOlderWorkflowHistory(selection.modal.sessionId, { restart: Boolean(history?.staleOlder) });
-    }
-
-    /**
-     * The TUI's workflow view: f reads the whole output or error of the visit whose result the details show (the one
-     * chosen with [ ], else the latest), for exactly the shown run (loadWorkflowExecutionValue).
-     */
-    async loadWorkflowViewExecutionValue() {
-        const selection = selectWorkflowViewSelection(this.getState());
-        if (!selection) return;
-        const node = selection.selected?.node ?? null;
-        const runId = selection.projection.flow?.runId ?? null;
-        const shown = node ? workflowShownExecution(node, runId, selection.projection.selectedExecution) : null;
-        const execution = shown?.execution ?? null;
-        if (typeof runId !== "string" || !runId || typeof execution?.id !== "string" || !execution.id) {
-            this.dispatch({ type: "ui/status", text: shown?.missing ? "The chosen visit is not loaded, so its value is not read"
-                : "This node has no visit whose value can be read" });
-            return;
-        }
-        if (execution.status === "pending") {
-            this.dispatch({ type: "ui/status", text: "This visit has not ended; it has no value yet" });
-            return;
-        }
-        this.dispatch({ type: "ui/status", text: `Reading the whole value of visit ${Number.isSafeInteger(execution.ordinal) ? execution.ordinal : "—"}…` });
-        const read = await this.loadWorkflowExecutionValue(selection.modal.sessionId, { runId, executionId: execution.id });
-        this.dispatch({ type: "ui/status", text: read.ok ? "Read the whole value; it is in the details (PgUp/PgDn scroll)"
-            : read.reason === "pending" ? "That value is being read" : "The whole value could not be read; the details say why" });
-    }
-
-    /**
-     * The workflow view: open the chosen occurrence's child session, the
-     * agent's actual session (T115), as the portal's node details open it
-     * (loadSession). It changes nothing: people can read the session, and the
-     * server refuses their prompts, answers and steers to it. A state without
-     * a child session keeps the view open with a status line.
-     */
-    async openWorkflowViewChild() {
-        const selection = selectWorkflowViewSelection(this.getState());
-        if (!selection) return;
-        const occurrence = selection.occurrence;
-        if (!occurrence?.childSessionId) {
-            this.dispatch({ type: "ui/status", text: selection.selected
-                ? `Node ${selection.selected.id} has no agent session to open`
-                : "No node is selected" });
-            return;
-        }
-        this.dispatch({ type: "ui/modal", modal: null });
-        this.releaseWorkflowPaneWatch();
-        if (selection.modal.previousFocus) this.setFocus(selection.modal.previousFocus);
-        this.dispatch({ type: "ui/status", text: `Opened the agent session of ${selection.selected.id}`
-            + `${occurrence.ordinal === null ? "" : ` (visit ${occurrence.ordinal})`}: people can read it; the server refuses their input to it` });
-        await this.loadSession(occurrence.childSessionId);
-    }
-
-    /**
-     * Human input to a workflow agent state's subtree (design 03; T115, T116
-     * in the TUI): read what a person may send to `sessionId` from the
-     * server, once per session (its lineage never changes), and record it
-     * (ui.workflowInputPolicies), so the TUI's composer is read-only where
-     * the server refuses input. The server decides: getWorkflowInputPolicy
-     * (the TUI's direct transport) or the session access the Web API
-     * reports (its API mode). Only a session that may be in such a subtree
-     * by its loaded ancestry is asked about (workflowInputPolicyApplies): a
-     * root session, an ordinary agent tree and a workflow session never are.
-     * While it is asked, and after a read that failed or answered something
-     * unreadable, the session's check is "checking" or "failed"
-     * (selectWorkflowInputCheck): the composer shows that instead of the
-     * message box, and nothing is sent (owner decision q18); a failed read
-     * records no policy and the next call asks again. Never throws.
+     * Human input to a workflow agent state's subtree: read what a person may
+     * send to `sessionId` from the server once per session (its lineage never
+     * changes) and record it (`ui.workflowInputPolicies`), so the composer is
+     * read-only where the server refuses input. The server decides via
+     * `getWorkflowInputPolicy` (direct transport) or `getSessionAccess` (Web API).
+     * Only a session that may be in such a subtree by its loaded ancestry is
+     * asked about (`workflowInputPolicyApplies`): a root session, an ordinary
+     * agent tree, and a workflow session never are. While it is asked, and after
+     * a read that failed or answered something unreadable, the session's check
+     * is "checking" or "failed" (`selectWorkflowInputCheck`). Never throws.
      */
     async ensureWorkflowInputPolicy(sessionId) {
         const state = this.getState();
@@ -10648,7 +9989,7 @@ export class PilotSwarmUiController {
             group: theme.group,
             page: theme.page,
             terminal: theme.terminal,
-            tui: theme.tui,
+            palette: theme.palette,
         }));
         if (themes.length === 0) {
             this.dispatch({ type: "ui/status", text: "No themes available" });
@@ -10757,6 +10098,145 @@ export class PilotSwarmUiController {
         this.setArtifactUploadValue(modal.value || "", kind === "start" ? 0 : String(modal.value || "").length);
     }
 
+    captureComposerDraftOwnership() {
+        const state = this.getState();
+        return {
+            activeSessionId: state.sessions.activeSessionId || null,
+            selectionRevision: Number(state.sessions.selectionRevision) || 0,
+            draft: {
+                prompt: String(state.ui.prompt || ""),
+                promptCursor: state.ui.promptCursor,
+                attachments: this.getPromptAttachments(),
+            },
+        };
+    }
+
+    updateComposerDefaultDraftOwnership() {
+        if (!this._composerDefaultDraftOwnership) return;
+        const state = this.getState();
+        if ((Number(state.sessions.selectionRevision) || 0)
+            !== this._composerDefaultDraftOwnership.selectionRevision) {
+            this._composerDefaultDraftOwnership.departed = true;
+        }
+        if (this._composerDefaultDraftOwnership.departed || state.sessions.activeSessionId) return;
+        this._composerDefaultDraftOwnership.draft = {
+            prompt: String(state.ui.prompt || ""),
+            promptCursor: state.ui.promptCursor,
+            attachments: this.getPromptAttachments(),
+        };
+    }
+
+    resolveComposerDraftOwnership(ownership) {
+        const state = this.getState();
+        const unchanged = (state.sessions.activeSessionId || null) === ownership.activeSessionId
+            && (Number(state.sessions.selectionRevision) || 0) === ownership.selectionRevision;
+        if (!unchanged) return ownership.draft;
+        return {
+            prompt: String(state.ui.prompt || ""),
+            promptCursor: state.ui.promptCursor,
+            attachments: this.getPromptAttachments(),
+        };
+    }
+
+    resolvePromptDraftForSession(sessionId, ownership) {
+        const state = this.getState();
+        if (state.sessions.activeSessionId === sessionId) {
+            return {
+                prompt: String(state.ui.prompt || ""),
+                promptCursor: state.ui.promptCursor,
+                attachments: this.getPromptAttachments(),
+            };
+        }
+        const stored = state.ui.promptDraftBySession?.[sessionId];
+        if (stored) {
+            return {
+                prompt: String(stored.prompt || ""),
+                promptCursor: stored.promptCursor,
+                attachments: Array.isArray(stored.attachments) ? stored.attachments.filter(Boolean) : [],
+            };
+        }
+        return ownership.draft;
+    }
+
+    clearSentPromptDraft(sessionId, sentDraft) {
+        const state = this.getState();
+        const sentAttachments = new Set(sentDraft.attachments || []);
+        if (state.sessions.activeSessionId === sessionId) {
+            if (state.ui.prompt === sentDraft.prompt) this.setPrompt("", 0);
+            this.setPromptAttachments(this.getPromptAttachments()
+                .filter((attachment) => !sentAttachments.has(attachment)));
+            return;
+        }
+        const stored = state.ui.promptDraftBySession?.[sessionId];
+        if (!stored) return;
+        this.dispatch({
+            type: "ui/promptDraft",
+            sessionId,
+            prompt: stored.prompt === sentDraft.prompt ? "" : stored.prompt,
+            promptCursor: stored.prompt === sentDraft.prompt ? 0 : stored.promptCursor,
+            attachments: (stored.attachments || [])
+                .filter((attachment) => !sentAttachments.has(attachment)),
+        });
+    }
+
+    restorePromptDraft(sessionId, draft) {
+        const state = this.getState();
+        const current = state.sessions.activeSessionId === sessionId
+            ? {
+                prompt: state.ui.prompt,
+                promptCursor: state.ui.promptCursor,
+                attachments: this.getPromptAttachments(),
+            }
+            : state.ui.promptDraftBySession?.[sessionId];
+        if (current?.prompt || current?.attachments?.length) return;
+        this.dispatch({
+            type: "ui/promptDraft",
+            sessionId,
+            prompt: draft.prompt,
+            promptCursor: draft.promptCursor,
+            attachments: draft.attachments,
+        });
+    }
+
+    async ensureComposerDefaultSessionId() {
+        const activeSessionId = this.getState().sessions.activeSessionId;
+        if (activeSessionId) return activeSessionId;
+
+        if (!this._composerDefaultSessionPromise) {
+            const ownership = this.captureComposerDraftOwnership();
+            this._composerDefaultDraftOwnership = ownership;
+            this.dispatch({ type: "ui/status", text: "Creating a session..." });
+            this._composerDefaultSessionPromise = (async () => {
+                try {
+                    const requestOptions = this.applyActiveGroupDefault({});
+                    const created = await this.transport.createSession(requestOptions);
+                    if (!created?.sessionId) throw new Error("Could not create a session");
+                    this._composerDefaultTargetSessionId = created.sessionId;
+                    // Attach may join a Send-initiated create after Send is
+                    // already awaiting this promise. Move the synchronous
+                    // no-session gate before the promise can resolve so every
+                    // waiter observes it on the created target.
+                    this.transferPromptUploads(COMPOSER_UPLOAD_INTENT_SESSION_ID, created.sessionId);
+                    await this.placeCreatedSessionInGroup(created, requestOptions.groupId ?? null);
+                    const initialPromptDraft = this.resolveComposerDraftOwnership(ownership);
+                    await this.openCreatedSession(created, {
+                        ...requestOptions,
+                        initialPromptDraft,
+                    });
+                    return created.sessionId;
+                } catch (error) {
+                    this.dispatch({ type: "ui/status", text: error?.message || String(error) || "Failed to create session" });
+                    throw error;
+                } finally {
+                    this._composerDefaultSessionPromise = null;
+                    this._composerDefaultDraftOwnership = null;
+                    this._composerDefaultTargetSessionId = null;
+                }
+            })();
+        }
+        return this._composerDefaultSessionPromise;
+    }
+
     async ensurePromptAttachmentSessionId() {
         const existingAttachmentSessionId = this.getPromptAttachments()[0]?.sessionId || null;
         if (existingAttachmentSessionId) {
@@ -10766,12 +10246,7 @@ export class PilotSwarmUiController {
             return existingAttachmentSessionId;
         }
 
-        const activeSessionId = this.getState().sessions.activeSessionId;
-        if (activeSessionId) return activeSessionId;
-
-        const created = await this.createSession({});
-        if (!created?.sessionId) throw new Error("Create a session before attaching files");
-        return created.sessionId;
+        return this.ensureComposerDefaultSessionId();
     }
 
     /**
@@ -10787,17 +10262,22 @@ export class PilotSwarmUiController {
         fullscreen = false,
         pane = false,
         preserveSession = false,
+        origin = "chat",
     } = {}) {
         const resolvedSessionId = sessionId || this.getState().sessions.activeSessionId;
         const name = String(filename || "").trim();
         if (!resolvedSessionId || !name) return false;
 
-        // Capture the list's current selection BEFORE we move it, so backing
-        // out of a chat-opened preview leaves the artifact list untouched.
+        // Capture the list's current selection, phone pane, and inspector tab
+        // BEFORE we move anything, so backing out of a chat-opened preview
+        // leaves the artifact list and Diagnostics tab untouched.
+        const priorState = this.getState();
         this.dispatch({
             type: "files/previewOrigin",
-            origin: "chat",
-            restoreArtifactId: this.getState().files.selectedArtifactId || null,
+            origin,
+            restoreArtifactId: origin === "chat" ? (priorState.files.selectedArtifactId || null) : null,
+            restoreMobilePane: origin === "chat" && this.mobileView ? (this.mobileView.get?.() || "workspace") : null,
+            restoreInspectorTab: origin === "chat" && !pane ? (priorState.ui.inspectorTab || null) : null,
         });
 
         if (!preserveSession && this.getState().sessions.activeSessionId !== resolvedSessionId) {
@@ -10827,11 +10307,11 @@ export class PilotSwarmUiController {
             const wasHidden = Boolean(this.getCurrentLayout()?.rightHidden);
             if (wasHidden) this.expandRightColumn();
             this.dispatch({ type: "files/pane", open: true, restoresToHidden: wasHidden });
-        } else {
-            // Focus the inspector, not just the tab. On desktop this makes j/k
-            // drive the artifact list immediately; on mobile the visible pane is
-            // derived from focusRegion, so without this the preview would open on
-            // a pane the user cannot see.
+        } else if (!fullscreen || !this.mobileView) {
+            // Focus the inspector on host and desktop web so Esc / v / j / k
+            // drive the fullscreen or inline Files preview. Skip only for a
+            // phone overlay (this.mobileView present), where inspector focus
+            // switches mobilePane away from chat onto the Files list.
             this.setFocus("inspector");
         }
         await this.ensureFilesForSession(resolvedSessionId, { force }).catch(() => null);
@@ -10912,6 +10392,8 @@ export class PilotSwarmUiController {
         }
 
         const restoreId = state.files.restoreArtifactId;
+        const restoreMobilePane = state.files.restoreMobilePane || "workspace";
+        const restoreInspectorTab = state.files.restoreInspectorTab;
         if (restoreId) {
             const slash = String(restoreId).indexOf("/");
             if (slash > 0) {
@@ -10924,7 +10406,13 @@ export class PilotSwarmUiController {
         } else {
             this.dispatch({ type: "files/select", sessionId: null, filename: null });
         }
+        if (restoreInspectorTab && restoreInspectorTab !== state.ui.inspectorTab) {
+            this.dispatch({ type: "ui/inspectorTab", inspectorTab: restoreInspectorTab });
+        }
         this.dispatch({ type: "files/previewOrigin", origin: null });
+        if (this.mobileView && this.mobileView.get?.() !== restoreMobilePane) {
+            this.mobileView.set(restoreMobilePane);
+        }
         // Dispatch the focus DIRECTLY rather than via setFocus: that runs the
         // region through normalizeFocusRegion, which falls back to order[0]
         // when the region is missing from the current layout's focus order —
@@ -10983,6 +10471,7 @@ export class PilotSwarmUiController {
         if (!resolvedSessionId || !upload?.filename) {
             throw new Error("Upload did not return a session id and filename");
         }
+        if (this.getState().sessions.goneIds?.includes(resolvedSessionId)) return null;
 
         if (this.getState().sessions.activeSessionId !== resolvedSessionId) {
             await this.loadSession(resolvedSessionId);
@@ -11009,78 +10498,81 @@ export class PilotSwarmUiController {
         };
     }
 
-    async applyUploadedPromptAttachment(upload, { sessionId = null, suppressStatus = false } = {}) {
+    async applyUploadedPromptAttachment(upload, {
+        sessionId = null,
+        suppressStatus = false,
+        activateSession = true,
+    } = {}) {
         const resolvedSessionId = sessionId || upload?.sessionId || await this.ensurePromptAttachmentSessionId();
         if (!resolvedSessionId || !upload?.filename) {
             throw new Error("Upload did not return a session id and filename");
         }
 
-        const token = buildPromptAttachmentToken(upload.filename);
-        const currentPrompt = this.getState().ui.prompt;
-        const currentCursor = this.getState().ui.promptCursor;
-        const previousAttachments = this.getPromptAttachments();
-        const existingAttachmentIndex = previousAttachments.findIndex((attachment) => (
-            attachment?.sessionId === resolvedSessionId
-            && attachment?.filename === upload.filename
-        ));
-
-        if (this.getState().sessions.activeSessionId !== resolvedSessionId) {
+        if (activateSession && this.getState().sessions.activeSessionId !== resolvedSessionId) {
             await this.loadSession(resolvedSessionId);
         }
 
-        if (existingAttachmentIndex === -1 || !currentPrompt.includes(previousAttachments[existingAttachmentIndex]?.token || token)) {
-            const insertion = insertPromptTextAtCursor(currentPrompt, currentCursor, `${token} `);
-            this.setPrompt(insertion.prompt, insertion.cursor);
-        }
-
-        const nextAttachments = existingAttachmentIndex >= 0
-            ? previousAttachments.map((attachment, index) => (index === existingAttachmentIndex
-                ? {
-                    ...attachment,
-                    sessionId: resolvedSessionId,
-                    filename: upload.filename,
-                    resolvedPath: upload.resolvedPath || upload.localPath || upload.filename,
-                    sizeBytes: upload.sizeBytes,
-                    token,
-                }
-                : attachment))
-            : [
-                ...previousAttachments,
-                {
-                    id: `${resolvedSessionId}/${upload.filename}`,
-                    sessionId: resolvedSessionId,
-                    filename: upload.filename,
-                    resolvedPath: upload.resolvedPath || upload.localPath || upload.filename,
-                    sizeBytes: upload.sizeBytes,
-                    token,
+        const state = this.getState();
+        const active = state.sessions.activeSessionId === resolvedSessionId;
+        const promptEdit = active ? this.getPromptEditSessionMatch(resolvedSessionId) : null;
+        const storedDraft = state.ui.promptDraftBySession?.[resolvedSessionId] || null;
+        const nextDraft = attachUploadToPromptDraft({
+            prompt: promptEdit
+                ? promptEdit.draftPrompt
+                : active ? state.ui.prompt : storedDraft?.prompt,
+            cursor: promptEdit
+                ? promptEdit.draftCursor
+                : active ? state.ui.promptCursor : storedDraft?.promptCursor,
+            attachments: promptEdit
+                ? promptEdit.draftAttachments
+                : active ? this.getPromptAttachments() : storedDraft?.attachments,
+        }, upload, resolvedSessionId);
+        if (promptEdit) {
+            this.dispatch({
+                type: "ui/promptEdit",
+                promptEdit: {
+                    ...promptEdit,
+                    draftPrompt: nextDraft.prompt,
+                    draftCursor: nextDraft.cursor,
+                    draftAttachments: nextDraft.attachments,
                 },
-            ];
-        this.setPromptAttachments(nextAttachments);
+            });
+        } else {
+            this.dispatch({
+                type: "ui/promptDraft",
+                sessionId: resolvedSessionId,
+                prompt: nextDraft.prompt,
+                promptCursor: nextDraft.cursor,
+                attachments: nextDraft.attachments,
+            });
+        }
 
         await this.ensureFilesForSession(resolvedSessionId, { force: true }).catch(() => null);
-        this.dispatch({
-            type: "files/select",
-            sessionId: resolvedSessionId,
-            filename: upload.filename,
-        });
-        if (this.getState().ui.inspectorTab === "files") {
-            await this.ensureFilePreview(resolvedSessionId, upload.filename, { force: true }).catch(() => null);
+        if (active) {
+            this.dispatch({
+                type: "files/select",
+                sessionId: resolvedSessionId,
+                filename: upload.filename,
+            });
+            if (this.getState().ui.inspectorTab === "files") {
+                await this.ensureFilePreview(resolvedSessionId, upload.filename, { force: true }).catch(() => null);
+            }
+            this.setFocus(FOCUS_REGIONS.PROMPT);
         }
 
-        this.setFocus(FOCUS_REGIONS.PROMPT);
         if (!suppressStatus) {
-            this.dispatch({
-                type: "ui/status",
-                text: existingAttachmentIndex >= 0
+            this.setSessionStatus(
+                resolvedSessionId,
+                nextDraft.existingAttachmentIndex >= 0
                     ? `Re-attached ${upload.filename}`
                     : `Attached ${upload.filename}`,
-            });
+            );
         }
 
         return {
             sessionId: resolvedSessionId,
-            existingAttachmentIndex,
-            token,
+            existingAttachmentIndex: nextDraft.existingAttachmentIndex,
+            token: nextDraft.token,
         };
     }
 
@@ -11139,8 +10631,201 @@ export class PilotSwarmUiController {
         return uploads;
     }
 
-    async uploadPromptAttachmentFiles(files = []) {
-        return this.uploadArtifactFiles(files);
+    async uploadPromptAttachmentFiles(files = [], { rejectedImages = [] } = {}) {
+        const fileList = Array.isArray(files)
+            ? files.filter((file) => file && typeof file.name === "string")
+            : [];
+        if (fileList.length === 0) {
+            this.dispatch({ type: "ui/status", text: "No files selected" });
+            return [];
+        }
+        if (typeof this.transport.uploadPromptArtifactFromFile !== "function") {
+            this.dispatch({ type: "ui/status", text: "Collision-safe composer file uploads are not supported by this transport" });
+            return [];
+        }
+
+        const entryState = this.getState();
+        const entrySessionId = this.getPromptDraftSessionId();
+        if (entrySessionId && this.getPromptEditSessionMatch(entrySessionId)) {
+            this.setSessionStatus(
+                entrySessionId,
+                "Finish editing the selected queued message before attaching files",
+            );
+            return [];
+        }
+
+        // This is deliberately synchronous and precedes every await. A send or
+        // queued-message edit racing first-session creation must see the intent.
+        let intentSessionId = entrySessionId
+            || this._composerDefaultTargetSessionId
+            || COMPOSER_UPLOAD_INTENT_SESSION_ID;
+        let generation = this.beginPromptUpload(intentSessionId, fileList.length, "artifact");
+        let resolvedSessionId = null;
+        let sourceSelectionRevision = entrySessionId
+            ? Number(entryState.sessions.selectionRevision) || 0
+            : null;
+        let plans = [];
+        const attached = [];
+        const failures = [];
+        try {
+            resolvedSessionId = await this.ensurePromptAttachmentSessionId();
+            if (intentSessionId === COMPOSER_UPLOAD_INTENT_SESSION_ID) {
+                const transferred = this.getState().ui.promptUploads?.[resolvedSessionId]
+                    ?.generations?.[generation];
+                if (transferred) {
+                    intentSessionId = resolvedSessionId;
+                } else {
+                    this.endPromptUpload(intentSessionId, generation);
+                    intentSessionId = resolvedSessionId;
+                    generation = this.beginPromptUpload(intentSessionId, fileList.length, "artifact");
+                }
+            }
+            if (sourceSelectionRevision == null) {
+                sourceSelectionRevision = Number(this.getState().sessions.selectionRevision) || 0;
+            }
+            if (this.getPromptEditSessionMatch(resolvedSessionId)) {
+                this.setSessionStatus(
+                    resolvedSessionId,
+                    "Finish editing the selected queued message before attaching files",
+                );
+                return [];
+            }
+            this.setSessionStatus(
+                resolvedSessionId,
+                fileList.length === 1
+                    ? `Uploading ${fileList[0].name}...`
+                    : `Uploading ${fileList.length} attachments...`,
+            );
+            if (this.getState().sessions.goneIds?.includes(resolvedSessionId)) return [];
+            plans = await this.reservePromptArtifactFilenames(resolvedSessionId, fileList);
+            if (this.getState().sessions.goneIds?.includes(resolvedSessionId)) return [];
+
+            for (const [index, plan] of plans.entries()) {
+                if (this.getState().sessions.goneIds?.includes(resolvedSessionId)) break;
+                if (this.getState().sessions.activeSessionId !== resolvedSessionId
+                    || (Number(this.getState().sessions.selectionRevision) || 0) !== sourceSelectionRevision) {
+                    for (const skipped of plans.slice(index)) {
+                        this.releasePromptArtifactFilename(resolvedSessionId, skipped.filename);
+                        failures.push({
+                            name: skipped.file.name,
+                            message: "not uploaded because the active session changed",
+                        });
+                    }
+                    break;
+                }
+
+                const uploadMethod = this.transport.uploadPromptArtifactFromFile;
+                let upload = null;
+                for (let attempt = 1; attempt <= PROMPT_ARTIFACT_UPLOAD_MAX_ATTEMPTS; attempt += 1) {
+                    if (this.getState().sessions.goneIds?.includes(resolvedSessionId)) break;
+                    try {
+                        upload = await uploadMethod.call(
+                            this.transport,
+                            resolvedSessionId,
+                            plan.file,
+                            plan.filename,
+                        );
+                        if (this.getState().sessions.goneIds?.includes(resolvedSessionId)) {
+                            this.releasePromptArtifactFilename(resolvedSessionId, plan.filename);
+                            upload = null;
+                            break;
+                        }
+                        // The create-only write succeeded. Keep the name known
+                        // even if local prompt finalization subsequently fails.
+                        this.releasePromptArtifactFilename(resolvedSessionId, plan.filename, { committed: true });
+                        if (upload?.filename && upload.filename !== plan.filename) {
+                            this.releasePromptArtifactFilename(resolvedSessionId, upload.filename, { committed: true });
+                        }
+                        break;
+                    } catch (error) {
+                        if (this.getState().sessions.goneIds?.includes(resolvedSessionId)) {
+                            this.releasePromptArtifactFilename(resolvedSessionId, plan.filename);
+                            break;
+                        }
+                        if (isArtifactAlreadyExistsError(error)) {
+                            // A conflict proves this exact case-sensitive name
+                            // exists. Release our reservation, remember it, and
+                            // try the next suffix — never overwrite it.
+                            this.releasePromptArtifactFilename(resolvedSessionId, plan.filename, { committed: true });
+                            if (attempt < PROMPT_ARTIFACT_UPLOAD_MAX_ATTEMPTS) {
+                                plan.filename = this.reserveNextPromptArtifactFilename(
+                                    resolvedSessionId,
+                                    plan.file.name,
+                                );
+                                continue;
+                            }
+                        } else {
+                            this.releasePromptArtifactFilename(resolvedSessionId, plan.filename);
+                        }
+                        failures.push({
+                            name: plan.file.name,
+                            message: error?.message || String(error),
+                        });
+                        break;
+                    }
+                }
+
+                if (upload) {
+                    try {
+                        const applied = await this.applyUploadedPromptAttachment(upload, {
+                            sessionId: resolvedSessionId,
+                            suppressStatus: true,
+                            activateSession: false,
+                        });
+                        if (applied) attached.push(upload);
+                    } catch (error) {
+                        failures.push({
+                            name: plan.file.name,
+                            message: error?.message || String(error),
+                        });
+                    }
+                }
+
+                if ((this.getState().sessions.activeSessionId !== resolvedSessionId
+                    || (Number(this.getState().sessions.selectionRevision) || 0) !== sourceSelectionRevision)
+                    && index < plans.length - 1) {
+                    for (const skipped of plans.slice(index + 1)) {
+                        this.releasePromptArtifactFilename(resolvedSessionId, skipped.filename);
+                        failures.push({
+                            name: skipped.file.name,
+                            message: "not uploaded because the active session changed",
+                        });
+                    }
+                    break;
+                }
+            }
+        } catch (error) {
+            failures.push({
+                name: fileList[0]?.name || "attachment",
+                message: error?.message || String(error),
+            });
+        } finally {
+            for (const plan of plans) {
+                this.releasePromptArtifactFilename(resolvedSessionId, plan.filename);
+            }
+            this.endPromptUpload(intentSessionId, generation);
+        }
+        if (resolvedSessionId && this.getState().sessions.goneIds?.includes(resolvedSessionId)) {
+            return [];
+        }
+
+        const statusParts = [];
+        if (failures.length > 0) {
+            const failureText = failures.map((failure) => `${failure.name}: ${failure.message}`).join("; ");
+            statusParts.push(attached.length > 0
+                ? `Attached ${attached.length}/${fileList.length} file(s); failed: ${failureText}`
+                : `Attachment upload failed: ${failureText}`);
+        } else {
+            statusParts.push(attached.length === 1
+                ? `Attached ${attached[0].filename}`
+                : `Attached ${attached.length} files`);
+        }
+        const imageRejections = Array.isArray(rejectedImages) ? rejectedImages.filter(Boolean) : [];
+        if (imageRejections.length > 0) {
+            statusParts.push(`Skipped ${imageRejections.map((item) => `${item.name} (${item.reason})`).join(", ")}`);
+        }
+        this.setSessionStatus(resolvedSessionId, statusParts.join("; "));
+        return attached;
     }
 
     async confirmArtifactUploadModal() {
@@ -11166,7 +10851,7 @@ export class PilotSwarmUiController {
             const upload = await this.transport.uploadArtifactFromPath(sessionId, filePath);
             const result = await this.finalizeArtifactUpload(upload, { sessionId, suppressStatus: true });
             this.dispatch({ type: "ui/modal", modal: null });
-            // TUI attach-by-path: an uploaded raster image is also staged as a
+            // host attach-by-path: an uploaded raster image is also staged as a
             // prompt attachment so the next message shows it to the model —
             // same send path as the portal's paste/drop chips.
             if (this.stageUploadedImageAttachment(result, sessionId)) {
@@ -11383,7 +11068,7 @@ export class PilotSwarmUiController {
     /**
      * Workflow Simplified, review UI-1: the Workflow row the session list's actions target. A Workflow row selected under
      * its session keeps the session active (the session stays in the middle) and is highlighted; the Terminate button, and the
-     * shortcuts c, d and D in the portal and the terminal UI, then act on that Workflow, never on its session. Null when no
+     * shortcuts c, d and D in the portal, then act on that Workflow, never on its session. Null when no
      * Workflow row is highlighted, or in select mode (its selection is the target).
      */
     highlightedWorkflowRow(state = this.getState()) {
@@ -11404,61 +11089,12 @@ export class PilotSwarmUiController {
         if (!workflowId) return false;
         if (action === "delete") {
             await this.terminateWorkflowRow(workflowId, "delete", workflowRowTitle(state.sessions.byId, state.sessions.byId[workflowId], state.ui.workflowViews));
-        } else if (this.terminalHost) {
-            // The terminal UI has no Terminate picker: d stops the Workflow (started nodes finish), c cancels it now, each
-            // through the confirm dialog the terminal draws (review UI-D1).
-            this.confirmWorkflowRowRun(workflowId, action === "done" ? "stop" : "cancel");
         } else {
             await this.openTerminatePickerModal();
         }
         return true;
     }
 
-    /**
-     * Review UI-D1: the terminal UI's c (cancel now) or d (stop: started nodes finish) on a highlighted Workflow row: the
-     * confirm dialog (Enter or y sends, Esc or n closes), bound to that Workflow's id and its live run, as the portal's
-     * Stop dialog sends it. An ended Workflow, or one not read yet, says so on the status line.
-     */
-    confirmWorkflowRowRun(workflowId, operation) {
-        const state = this.getState();
-        const row = state.sessions.byId[workflowId];
-        if (!row || (operation !== "stop" && operation !== "cancel")) return;
-        const name = workflowRowTitle(state.sessions.byId, row, state.ui.workflowViews);
-        const view = state.ui.workflowViews?.[workflowId] ?? null;
-        if (["completed", "failed", "canceled"].includes(workflowStateOf(row, view)?.key)) {
-            this.dispatch({ type: "ui/status", text: `${name} has already ended.` });
-            return;
-        }
-        const model = view?.readModel ?? null;
-        const live = model?.run && model.run.mode !== "test" ? model.run.runId
-            : Array.isArray(model?.runs) ? model.runs.find((run) => run?.mode === "live")?.runId : null;
-        if (typeof live !== "string" || !live) {
-            this.dispatch({ type: "ui/status", text: `${name} is not read yet. Try again in a moment.` });
-            this.ensureWorkflowReadModel(workflowId, { force: true }).catch(() => {});
-            return;
-        }
-        const stop = operation === "stop";
-        this.dispatch({
-            type: "ui/modal",
-            modal: {
-                type: "confirm",
-                title: stop ? "Stop Workflow" : "Cancel Workflow",
-                message: stop
-                    ? `Stop ${name}? No new node starts; nodes already started may finish, then it ends. Effects that already happened stay.`
-                    : `Cancel ${name} now? Nodes still running are interrupted. Effects that already happened stay.`,
-                confirmLabel: stop ? "Let running nodes finish" : "Cancel now",
-                action: "workflowRunCommand",
-                workflowRunCommand: { sessionId: workflowId, operation, runId: live },
-                previousFocus: state.ui.focusRegion,
-            },
-        });
-    }
-
-    /**
-     * Pick one of the three terminate actions. Closes the picker and
-     * dispatches the corresponding action command, which will then
-     * open the existing per-action confirm modal.
-     */
     async pickTerminateAction(action) {
         const modal = this.getState().ui.modal;
         if (!modal || modal.type !== "terminatePicker") return;
@@ -11680,12 +11316,28 @@ export class PilotSwarmUiController {
             this.dispatch({ type: "ui/status", text: "No session selected" });
             return;
         }
-        if (session.isSystem) {
-            this.dispatch({ type: "ui/status", text: "System sessions are always private" });
-            return;
-        }
         if (session.isGroup) {
             this.dispatch({ type: "ui/status", text: "Groups don't have visibility" });
+            return;
+        }
+        if (typeof this.transport.getSessionAccess !== "function") {
+            this.dispatch({ type: "ui/status", text: "Cannot verify sharing policy for this session" });
+            return;
+        }
+        let access = null;
+        try {
+            access = await this.transport.getSessionAccess(sessionId);
+        } catch (error) {
+            this.dispatch({ type: "ui/status", text: error?.message || String(error) });
+            return;
+        }
+        if (this.getState().sessions.activeSessionId !== sessionId) return;
+        if (!access) {
+            this.dispatch({ type: "ui/status", text: "Session access could not be resolved" });
+            return;
+        }
+        if (access.isSystem) {
+            this.dispatch({ type: "ui/status", text: "System session visibility is controlled by deployment policy" });
             return;
         }
         if (typeof this.transport.setSessionVisibility !== "function") {
@@ -11721,23 +11373,29 @@ export class PilotSwarmUiController {
             this.dispatch({ type: "ui/status", text: "No session selected" });
             return;
         }
-        if (session.isSystem) {
-            this.dispatch({ type: "ui/status", text: "System sessions are always private" });
-            return;
-        }
         if (session.isGroup) {
             this.dispatch({ type: "ui/status", text: "Groups can't be shared" });
             return;
         }
-        if (typeof this.transport.listSessionShares !== "function") {
-            this.dispatch({ type: "ui/status", text: "Session sharing is not supported by this transport" });
+        if (typeof this.transport.getSessionAccess !== "function" || typeof this.transport.listSessionShares !== "function") {
+            this.dispatch({ type: "ui/status", text: "Session sharing policy is not available on this transport" });
             return;
         }
-        let shares;
+        const request = (this._shareModalOpenRequest = (this._shareModalOpenRequest || 0) + 1);
+        let access, shares;
         try {
-            shares = await this.transport.listSessionShares(sessionId);
+            [access, shares] = await Promise.all([
+                this.transport.getSessionAccess(sessionId),
+                this.transport.listSessionShares(sessionId),
+            ]);
         } catch (error) {
             this.dispatch({ type: "ui/status", text: error?.message || String(error) });
+            return;
+        }
+        const latest = this.getState();
+        if (request !== this._shareModalOpenRequest || latest.sessions.activeSessionId !== sessionId) return;
+        if (!access) {
+            this.dispatch({ type: "ui/status", text: "Session access could not be resolved" });
             return;
         }
         this.dispatch({
@@ -11750,10 +11408,15 @@ export class PilotSwarmUiController {
                 value: "",
                 cursorIndex: 0,
                 shares: Array.isArray(shares) ? shares : [],
-                visibility: session.visibility || "private",
+                visibility: access.visibility || "private",
+                isSystem: Boolean(access.isSystem),
+                systemVisibility: access.systemVisibility ?? null,
+                openRequest: request,
             },
         });
-        this.dispatch({ type: "ui/status", text: "name [r|w] grants · -name revokes · Enter apply" });
+        this.dispatch({ type: "ui/status", text: access.isSystem
+            ? "System policy: -name revokes an existing grant; new grants are disabled"
+            : "name [r|w] grants · -name revokes · Enter apply" });
     }
 
     updateShareSessionModal(updater) {
@@ -11848,6 +11511,28 @@ export class PilotSwarmUiController {
             return;
         }
 
+        if (typeof this.transport.getSessionAccess !== "function") {
+            this.dispatch({ type: "ui/status", text: "Cannot verify sharing policy for this session" });
+            return;
+        }
+        let policy = null;
+        try {
+            policy = await this.transport.getSessionAccess(sessionId);
+        } catch (error) {
+            this.dispatch({ type: "ui/status", text: error?.message || String(error) });
+            return;
+        }
+        const currentModal = this.getState().ui.modal;
+        if (!currentModal || currentModal.type !== "shareSession" || currentModal.sessionId !== sessionId
+            || currentModal.openRequest !== modal.openRequest || currentModal.value !== modal.value) return;
+        if (this.getState().sessions.activeSessionId !== sessionId) return;
+        if (!policy || policy.isSystem) {
+            this.dispatch({ type: "ui/status", text: policy?.isSystem
+                ? "System session grants are controlled by deployment policy; only revocation is allowed"
+                : "Session access could not be resolved" });
+            return;
+        }
+
         // Grant: an optional trailing access token picks read/write.
         const tokens = raw.split(/\s+/);
         const accessByToken = { r: "read", read: "read", w: "write", write: "write" };
@@ -11909,39 +11594,13 @@ export class PilotSwarmUiController {
     closeModal() {
         const modal = this.getState().ui.modal;
         if (!modal) return;
-        // A confirm opened from the TUI's workflow view, its variables forms, its draft editor, its publication review or its
-        // test review returns to it, and what it asked about was not done; the variables forms, the draft editor and the two
-        // reviews return to the view (the draft's edit is kept).
-        if (modal.returnModal && ["confirm", "workflowVariable", "workflowVariableBatch", "workflowDraft", "workflowPublish", "workflowTest",
-            "workflowTestAnswer", "workflowTestClock"].includes(modal.type)) {
-            this.dispatch({ type: "ui/modal", modal: modal.returnModal });
-            const operation = modal.type === "confirm" ? modal.workflowRunCommand?.operation : null;
-            const labels = { stop: "Stop", cancel: "Cancel", set_vars: "The removal", publish: "Start", publish_and_start: "Start", start: "Start",
-                test: "The test" };
-            // An update that also sets variables is one update: none of it was sent.
-            const setsToo = operation === "set_vars" && modal.workflowRunCommand?.set && typeof modal.workflowRunCommand.set === "object"
-                && Object.keys(modal.workflowRunCommand.set).length > 0;
-            const label = setsToo ? "The variables update" : Object.hasOwn(labels, operation ?? "") ? labels[operation] : "The command";
-            const unsaved = modal.type === "workflowDraft" && workflowViewProjectionFor(this.getState(), modal.sessionId).draftEdit?.changed;
-            this.dispatch({ type: "ui/status", text: ["workflowVariable", "workflowVariableBatch", "workflowTestAnswer", "workflowTestClock"].includes(modal.type)
-                ? "Back to the workflow view"
-                : modal.type === "workflowDraft" ? (unsaved ? "Closed the YAML editor; your unsaved edits are kept (e shows them)" : "Closed the YAML editor")
-                    : modal.type === "workflowPublish" ? "Closed the Start form"
-                        : modal.type === "workflowTest" ? "Closed the test review"
-                            : modal.action === "discardWorkflowDraftEdits" ? "Your edits are kept" : `${label} was not sent` });
-            return;
-        }
         this.dispatch({ type: "ui/modal", modal: null });
-        // The Workflow pane kept its Workflow live while it was open (openWorkflowViewModal).
-        if (modal.type === "workflowView") this.releaseWorkflowPaneWatch();
         if (modal.type === "themePicker" && modal.currentThemeId) {
             this.dispatch({ type: "ui/theme", themeId: modal.currentThemeId });
         }
         if (modal.previousFocus) {
             this.setFocus(modal.previousFocus);
         }
-        // Closing the Clear confirm (a click outside, Escape, Cancel)
-        // cancels it: say so, or the person may think it was cleared.
         const text = modal.type === "confirm" && modal.action === "clearSessionWorkspace"
             ? "Workspace not cleared (cancelled)"
             : "Connected";
@@ -12053,14 +11712,6 @@ export class PilotSwarmUiController {
     moveModalSelection(delta) {
         const modal = this.getState().ui.modal;
         if (!modal) return;
-        if (modal.type === "workflowView") {
-            this.moveWorkflowViewSelection(delta);
-            return;
-        }
-        if (modal.type === "workflowVariable") {
-            this.pickWorkflowVariable(delta);
-            return;
-        }
         if (modal.type === "help") {
             const current = Math.max(0, Number(modal.selectedIndex) || 0);
             this.dispatch({ type: "ui/modalSelection", index: Math.max(0, current + delta) });
@@ -12102,10 +11753,6 @@ export class PilotSwarmUiController {
 
     moveModalPane(delta) {
         const modal = this.getState().ui.modal;
-        if (modal?.type === "workflowView") {
-            this.moveWorkflowViewOccurrence(delta);
-            return;
-        }
         if (modal?.type === "sessionAgentPicker") {
             this.moveAgentPickerSection(delta);
             return;
@@ -12134,27 +11781,14 @@ export class PilotSwarmUiController {
             this.closeModal();
             return;
         }
-        if (modal.type === "workflowView") {
-            await this.openWorkflowViewChild();
-            return;
-        }
-        if (modal.type === "workflowVariable") {
-            await this.submitWorkflowVariable();
-            return;
-        }
-        if (modal.type === "workflowVariableBatch") {
-            await this.submitWorkflowVariableBatch();
-            return;
-        }
         if (modal.type === "confirm") {
             if (modal.action === "webhookRevoke" || modal.action === "webhookReplay") {
                 await this.confirmWebhookAction(modal);
                 return;
             }
             const previousFocus = modal.previousFocus;
-            // A confirm opened from the TUI's workflow view returns to it.
-            this.dispatch({ type: "ui/modal", modal: modal.returnModal ?? null });
-            if (previousFocus && !modal.returnModal) this.setFocus(previousFocus);
+            this.dispatch({ type: "ui/modal", modal: null });
+            if (previousFocus) this.setFocus(previousFocus);
             if (modal.action === "cancelSession") {
                 await this.cancelActiveSession({ confirmed: true });
             } else if (modal.action === "completeSession") {
@@ -12175,23 +11809,10 @@ export class PilotSwarmUiController {
                 await this.deleteMarkedArtifacts({ confirmed: true });
             } else if (modal.action === "deleteAdminProvider") {
                 await this.deleteSelectedAdminProvider();
-            } else if (modal.action === "discardWorkflowDraftEdits") {
-                this.discardWorkflowDraftEdits({ confirmed: true });
             } else if (modal.action === "workflowRunCommand") {
                 const { sessionId, ...command } = modal.workflowRunCommand || {};
                 const result = await this.sendWorkflowRunCommand(sessionId, { ...command, confirmed: true });
-                // A removal confirmed from one of the TUI's variables forms goes back to the view once accepted; the TUI also says a
-                // refusal on the status line (the portal shows its notice beside the graph).
-                if (modal.returnModal?.type === "workflowVariable" || modal.returnModal?.type === "workflowVariableBatch") {
-                    this.afterWorkflowVariableUpdate(modal.returnModal, result);
-                } else if (modal.returnModal?.type === "workflowPublish") {
-                    this.afterWorkflowPublication(modal.returnModal, result);
-                } else if (modal.returnModal?.type === "workflowTest") {
-                    this.afterWorkflowTest(modal.returnModal, result);
-                } else if (!result.ok && (result.reason === "failed" || result.reason === "unconfirmed")) {
-                    // Review UI-F1: with or without a view to return to (a terminal row's Stop or Cancel has none), the status
-                    // line says a refusal with its reason, or that the command may not have arrived (sending it again keeps
-                    // its operation id).
+                if (!result.ok && (result.reason === "failed" || result.reason === "unconfirmed")) {
                     const notice = workflowRunCommandNotice(this.getState().ui.workflowViews?.[sessionId]?.runCommand);
                     if (notice) this.dispatch({ type: "ui/status", text: notice.text });
                 }
@@ -12484,17 +12105,35 @@ export class PilotSwarmUiController {
     }
 
     async sendPrompt() {
-        const state = this.getState();
-        const rawPrompt = state.ui.prompt;
-        const promptAttachments = this.getPromptAttachments();
+        const sendOwnership = this.captureComposerDraftOwnership();
+        let state = this.getState();
+        let sessionId = state.sessions.activeSessionId;
+        if (!sessionId) {
+            try {
+                sessionId = await this.ensureComposerDefaultSessionId();
+            } catch {
+                return;
+            }
+            // Session creation is shared with attachment selection. Re-read
+            // everything after it settles: an attachment intent may have joined
+            // the same promise and must finish before this draft can be sent.
+            state = this.getState();
+        }
+        if (this.isPromptUploadInFlight(sessionId)) {
+            this.setSessionStatus(sessionId, "Wait for the attachment upload to finish before sending");
+            return;
+        }
+
+        const ownedDraft = this.resolvePromptDraftForSession(sessionId, sendOwnership);
+        const rawPrompt = ownedDraft.prompt;
+        const promptAttachments = ownedDraft.attachments;
         const attachmentSessionId = promptAttachments[0]?.sessionId || null;
         const prompt = expandPromptAttachments(rawPrompt, promptAttachments);
-
-        let sessionId = state.sessions.activeSessionId;
         if (attachmentSessionId) {
             sessionId = attachmentSessionId;
             if (state.sessions.activeSessionId !== attachmentSessionId) {
                 await this.loadSession(attachmentSessionId);
+                state = this.getState();
             }
         }
         let activeSession = sessionId ? state.sessions.byId[sessionId] || null : null;
@@ -12520,13 +12159,6 @@ export class PilotSwarmUiController {
             this.dispatch({ type: "ui/status", text: inputCheck === "failed" ? "Checking again whether you can send messages here…" : WORKFLOW_INPUT_CHECKING_TEXT });
             return;
         }
-        if (!sessionId) {
-            const created = await this.createSession({});
-            if (!created?.sessionId) return;
-            sessionId = created.sessionId;
-            activeSession = this.getState().sessions.byId[sessionId] || null;
-        }
-
         // Empty Enter on a session with pending outbox items forces an immediate
         // dispatch of any pending merge group; this is the "send batch" affordance.
         // Staged image attachments make an empty prompt sendable (a default
@@ -12553,8 +12185,7 @@ export class PilotSwarmUiController {
                 this.exitPendingPromptEdit({ restoreDraft: true });
                 return;
             }
-            this.setPrompt("", 0);
-            this.setPromptAttachments([]);
+            this.clearSentPromptDraft(sessionId, ownedDraft);
             await this.dispatchPendingOutbox(sessionId).catch(() => {});
             return;
         }
@@ -12569,8 +12200,10 @@ export class PilotSwarmUiController {
                 answeredAt,
                 pendingPhase: "pending",
             };
-            this.setPrompt("", 0);
-            this.setPromptAttachments([]);
+            this.clearSentPromptDraft(sessionId, ownedDraft);
+            if (promptAttachments.some((attachment) => attachment?.kind !== "image")) {
+                this.setSessionStatus(sessionId, "");
+            }
             this.dispatch({
                 type: "sessions/merged",
                 session: {
@@ -12608,9 +12241,7 @@ export class PilotSwarmUiController {
                     type: "sessions/merged",
                     session: { sessionId, pendingQuestion: activePendingQuestion },
                 });
-                if (!String(this.getState().ui.prompt || "").trim()) {
-                    this.setPrompt(prompt, String(prompt || "").length);
-                }
+                this.restorePromptDraft(sessionId, ownedDraft);
                 this.dispatch({ type: "ui/status", text: error?.message || String(error) });
             }
             return;
@@ -12630,7 +12261,6 @@ export class PilotSwarmUiController {
         // and the staged images — a message never goes out half-attached.
         // The composer keeps its text and images until an upload ends, so any
         // submit meanwhile would send the same message again.
-        if (this._attachmentUploadInFlight) return;
         const pendingImages = promptAttachments.filter((a) => a?.kind === "image");
         let attachmentRefs = null;
         if (pendingImages.length > 0) {
@@ -12639,19 +12269,17 @@ export class PilotSwarmUiController {
                 this.dispatch({ type: "ui/status", text: "This transport does not support image attachments." });
                 return;
             }
-            this._attachmentUploadInFlight = true;
-            this.dispatch({ type: "ui/promptUpload", upload: { sessionId, count: pendingImages.length } });
+            const uploadGeneration = this.beginPromptUpload(sessionId, pendingImages.length, "image-send");
             const uploadItem = this.buildOutboxItem("", "pending");
-            this.dispatch({ type: "ui/status", text: `Uploading ${pendingImages.length} image${pendingImages.length > 1 ? "s" : ""}...` });
+            this.setSessionStatus(sessionId, `Uploading ${pendingImages.length} image${pendingImages.length > 1 ? "s" : ""}...`);
             try {
                 attachmentRefs = await this.uploadPendingImageAttachments(sessionId, pendingImages, uploadItem.id);
-                this.dispatch({ type: "ui/status", text: "" });
+                this.setSessionStatus(sessionId, "");
             } catch (error) {
-                this.dispatch({ type: "ui/status", text: `Image upload failed: ${error?.message || error}` });
+                this.setSessionStatus(sessionId, `Image upload failed: ${error?.message || error}`);
                 return;
             } finally {
-                this._attachmentUploadInFlight = false;
-                this.dispatch({ type: "ui/promptUpload", upload: null });
+                this.endPromptUpload(sessionId, uploadGeneration);
             }
         }
         const outboundPrompt = prompt.trim()
@@ -12659,9 +12287,10 @@ export class PilotSwarmUiController {
             : (attachmentRefs && attachmentRefs.length > 0 ? "See the attached image(s)." : prompt);
         this.queuePromptInOutbox(sessionId, outboundPrompt, attachmentRefs ? { attachments: attachmentRefs } : null);
         // Clear what was sent; keep a draft or images added during an upload.
-        if (this.getState().ui.prompt === rawPrompt) this.setPrompt("", 0);
-        const sent = new Set(promptAttachments);
-        this.setPromptAttachments(this.getPromptAttachments().filter((attachment) => !sent.has(attachment)));
+        this.clearSentPromptDraft(sessionId, ownedDraft);
+        if (promptAttachments.some((attachment) => attachment?.kind !== "image")) {
+            this.setSessionStatus(sessionId, "");
+        }
         await this.dispatchPendingOutbox(sessionId).catch(() => {});
     }
 
@@ -12686,6 +12315,7 @@ export class PilotSwarmUiController {
             this.setSessionOutboxItems(currentUi.promptEdit.sessionId, nextItems);
         }
         this.dispatch({ type: "ui/prompt", prompt: nextPrompt, promptCursor: nextCursor });
+        this.updateComposerDefaultDraftOwnership();
         this.syncPromptReferenceBrowser();
     }
 
@@ -13005,8 +12635,8 @@ export class PilotSwarmUiController {
         const state = this.getState();
         const rows = selectSessionRows(state);
         if (rows.length === 0) return;
-        // The highlighted row: a selected Workflow row, else the active session (S4).
-        const currentId = workflowHighlightedSessionId(state.sessions) || rows[0].sessionId;
+        // The highlighted row: a Terminated row the keyboard is on (R11), a selected Workflow row, else the active session (S4).
+        const currentId = sessionListHighlightedId(state.sessions, rows) || rows[0].sessionId;
         const currentIndex = Math.max(0, rows.findIndex((row) => row.sessionId === currentId));
         const nextIndex = Math.max(0, Math.min(rows.length - 1, currentIndex + delta));
         const nextId = rows[nextIndex].sessionId;
@@ -13028,6 +12658,12 @@ export class PilotSwarmUiController {
      */
     navigateToSession(sessionId) {
         if (!sessionId) return;
+        // Plan 3 (R4, R11): onto a Terminated row the selection moves like onto a folder, but nothing loads: the active
+        // session and its chat stay. A load still settling for the row the keyboard just left is kept.
+        if (isTerminatedRowId(sessionId)) {
+            this.dispatch({ type: "sessions/selected", sessionId });
+            return;
+        }
         // A Workflow row selects its session's chat (S4): the reducer maps it; choosing the session again clears the row.
         const sessions = this.getState().sessions;
         const target = workflowSelectionTarget(sessions.byId, sessionId);
@@ -13041,6 +12677,11 @@ export class PilotSwarmUiController {
                 this.dispatch({ type: "ui/sequenceExpandedTurns", turns: [] });
                 this.dispatch({ type: "ui/sequenceSelectedTurn", turn: null });
             }
+        } else if (sessions.selectedTerminatedRowId) {
+            // Back from a Terminated row onto the row already on screen (R11): a choice of that row. The list highlight
+            // moves back and the Terminated rows that hold it open (R7 a); the chat stays as it is. The load that settles
+            // below only reads the session again and selects nothing, so it never reopens a row closed after this move.
+            this.dispatch({ type: "sessions/listReselect" });
         }
         if (this.sessionNavSettleTimer) clearTimeout(this.sessionNavSettleTimer);
         this.sessionNavSettleTimer = setTimeout(() => {
@@ -13091,7 +12732,7 @@ export class PilotSwarmUiController {
         const maxOffset = this.getPaneMaxScrollOffset(pane, state);
         // fromViewport: the offset was measured off the real DOM (scrollTop /
         // row height), which the browser has already bounded. Clamping it
-        // against the CONTROLLER's max — counted in TUI render-metric rows, a
+        // against the CONTROLLER's max — counted in host render-metric rows, a
         // different unit — teleported the pane on the first wheel tick: one
         // 100px notch re-applied as metric-max × 16px, thousands of pixels
         // away. The two row spaces must never clamp each other.
@@ -13104,6 +12745,15 @@ export class PilotSwarmUiController {
                 : options.atBottom !== undefined
                     ? Boolean(options.atBottom)
                     : nextOffset >= maxOffset;
+            // Keyboard / programmatic chat scroll moves away from whatever DOM
+            // anchor a prior native scroll captured; drop it so a subsequent
+            // resize or session switch cannot snap back to the stale anchor.
+            if (pane === "chat" && !options.fromViewport) {
+                const activeSessionId = state.sessions?.activeSessionId;
+                if (activeSessionId && state.ui.chatScrollAnchorBySession?.[activeSessionId] != null) {
+                    this.dispatch({ type: "ui/chatScrollAnchor", sessionId: activeSessionId, anchor: null });
+                }
+            }
             this.dispatch({ type: "ui/followBottom", pane, followBottom });
             this.dispatch({ type: "ui/scroll", pane, offset: followBottom ? 0 : nextOffset });
             return nextOffset;
@@ -13122,13 +12772,44 @@ export class PilotSwarmUiController {
         this.scrollPaneTo(pane, offset);
     }
 
+    setChatScrollAnchor(sessionId, anchor) {
+        const resolved = sessionId || this.getState().sessions.activeSessionId;
+        if (!resolved) return;
+        this.dispatch({ type: "ui/chatScrollAnchor", sessionId: resolved, anchor: anchor || null });
+    }
+
+    getChatScrollAnchor(sessionId = this.getState().sessions.activeSessionId) {
+        if (!sessionId) return null;
+        return this.getState().ui.chatScrollAnchorBySession?.[sessionId] || null;
+    }
+
+    /**
+     * Plan 3 (R11): the Terminated row the keyboard selection is on, while the list shows it selected; else null
+     * (also after an empty-space deselect). The row commands then act on that row, never on the active session behind it.
+     */
+    selectedTerminatedRow(state = this.getState()) {
+        const rowId = state.sessions.selectedTerminatedRowId;
+        if (!rowId || state.sessions.listDeselected) return null;
+        return sessionListHighlightedId(state.sessions, selectSessionRows(state)) === rowId ? rowId : null;
+    }
+
     expandActiveSession() {
+        const terminatedRow = this.selectedTerminatedRow();
+        if (terminatedRow) {
+            this.dispatch({ type: "sessions/terminatedOpen", parentSessionId: terminatedRowParentId(terminatedRow) });
+            return;
+        }
         const sessionId = this.getState().sessions.activeSessionId;
         if (!sessionId) return;
         this.dispatch({ type: "sessions/expand", sessionId });
     }
 
     collapseActiveSession() {
+        const terminatedRow = this.selectedTerminatedRow();
+        if (terminatedRow) {
+            this.dispatch({ type: "sessions/terminatedClose", parentSessionId: terminatedRowParentId(terminatedRow) });
+            return;
+        }
         const sessionId = this.getState().sessions.activeSessionId;
         if (!sessionId) return;
         this.dispatch({ type: "sessions/collapse", sessionId });
@@ -13675,14 +13356,16 @@ export class PilotSwarmUiController {
                 };
             }
             history = preserveNativeTaskProgress(history, this.getState().history.bySessionId.get(sessionId), sessionId);
-            this.dispatch({
-                type: "history/set",
-                sessionId,
-                history,
+            this.batch(() => {
+                this.dispatch({
+                    type: "history/set",
+                    sessionId,
+                    history,
+                });
+                for (const event of history?.events || []) {
+                    this.reconcileOutboxAgainstEvent(sessionId, event, { exact: true });
+                }
             });
-            for (const event of history?.events || []) {
-                this.reconcileOutboxAgainstEvent(sessionId, event, { exact: true });
-            }
 
             const hadChatBefore = Array.isArray(currentHistory?.chat) && currentHistory.chat.length > 0;
             if (preserveChatView && !hadChatBefore) {
@@ -13852,8 +13535,8 @@ export class PilotSwarmUiController {
     /**
      * Merge extra inputs (distilling instructions, distill mode) into the open
      * confirm modal. The portal's regenerate confirm renders a textarea + mode
-     * select bound here; the TUI renders the same modal as a plain confirm and
-     * simply submits the defaults — graceful degradation, no TUI-side wiring.
+     * select bound here; the host renders the same modal as a plain confirm and
+     * simply submits the defaults — graceful degradation, no host-side wiring.
      */
     updateConfirmExtras(patch) {
         const modal = this.getState().ui.modal;
@@ -14097,8 +13780,8 @@ export class PilotSwarmUiController {
     }
 
     /**
-     * Give up every unresolved Stop/Steer of the session (the TUI's Alt+T;
-     * the portal dismisses each notice). Steer text is kept, never dropped.
+     * Clear every unresolved Stop/Steer notice of the session.
+     * Steer text is kept, never dropped.
      */
     giveUpTurnControl(sessionId = this.getState().sessions.activeSessionId) {
         if (!sessionId) return false;
@@ -14177,6 +13860,10 @@ export class PilotSwarmUiController {
             this.dispatch({ type: "ui/status", text: WORKFLOW_INPUT_CHECKING_TEXT });
             return;
         }
+        if (this.isPromptUploadInFlight(sessionId)) {
+            this.dispatch({ type: "ui/status", text: "Wait for the attachment upload to finish before steering" });
+            return;
+        }
         if (typeof this.transport.steerSessionTurn !== "function") {
             this.dispatch({ type: "ui/status", text: "Steer is not supported by this transport" });
             return;
@@ -14230,15 +13917,21 @@ export class PilotSwarmUiController {
             else await this.steerQueuedMessages(sessionId, action.itemIds);
             return;
         }
-        const text = String(state.ui.prompt || "");
+        const promptAttachments = this.getPromptAttachments();
+        const text = expandPromptAttachments(state.ui.prompt, promptAttachments);
         if (!text.trim()) {
             this.dispatch({ type: "ui/status", text: "Type the guidance to steer the running turn" });
             return;
         }
         const request = { requestId: this._newTurnControlRequestId(), kind: "steer", text, phase: "sending" };
         this._setTurnControl(sessionId, { steer: request, steerNotice: null });
-        // The text moves into the request: it is immutable until an answer.
+        // The text and generic artifact refs move into the request. Staged
+        // images cannot travel in a text-only Steer, so keep them for Send.
         this.setPrompt("", 0);
+        this.setPromptAttachments(promptAttachments.filter((attachment) => attachment?.kind === "image"));
+        if (promptAttachments.some((attachment) => attachment?.kind !== "image")) {
+            this.setSessionStatus(sessionId, "");
+        }
         await this._sendSteer(sessionId, request);
     }
 
@@ -14621,9 +14314,9 @@ export class PilotSwarmUiController {
         this.dispatch({ type: "sessions/selectToggle", sessionId });
     }
 
-    setSessionSelection(sessionIds) {
+    setSessionSelection(sessionIds, preferredSessionId = null) {
         const ids = Array.isArray(sessionIds) ? sessionIds : [];
-        this.dispatch({ type: "sessions/selectSet", sessionIds: ids });
+        this.dispatch({ type: "sessions/selectSet", sessionIds: ids, preferredSessionId });
     }
 
     clearSessionSelection() {
@@ -14941,6 +14634,12 @@ export class PilotSwarmUiController {
     }
 
     async handleCommand(command) {
+        // Plan 3 (R4, R11): a row command while the keyboard is on a Terminated row would otherwise act on the active
+        // session behind it. A Terminated row is never renamed, pinned, shared, moved, selected, ended or deleted.
+        if (TERMINATED_ROW_REFUSED_COMMANDS.has(command) && this.selectedTerminatedRow()) {
+            this.dispatch({ type: "ui/status", text: TERMINATED_ROW_COMMAND_NOTE });
+            return;
+        }
         switch (command) {
             case UI_COMMANDS.REFRESH:
                 await this.refreshSessions();
@@ -15064,129 +14763,6 @@ export class PilotSwarmUiController {
                 return;
             case UI_COMMANDS.OPEN_HELP:
                 this.openHelpModal();
-                return;
-            case UI_COMMANDS.OPEN_WORKFLOW_VIEW:
-                this.openWorkflowViewModal();
-                return;
-            case UI_COMMANDS.WORKFLOW_VIEW_PREV_RUN:
-                this.moveWorkflowViewRun(-1);
-                return;
-            case UI_COMMANDS.WORKFLOW_VIEW_NEXT_RUN:
-                this.moveWorkflowViewRun(1);
-                return;
-            case UI_COMMANDS.WORKFLOW_VIEW_DETAILS_UP:
-                this.scrollWorkflowViewDetails(-1);
-                return;
-            case UI_COMMANDS.WORKFLOW_VIEW_DETAILS_DOWN:
-                this.scrollWorkflowViewDetails(1);
-                return;
-            case UI_COMMANDS.WORKFLOW_VIEW_PAUSE_RUN:
-                await this.sendWorkflowViewRunControl("pause");
-                return;
-            case UI_COMMANDS.WORKFLOW_VIEW_RESUME_RUN:
-                await this.sendWorkflowViewRunControl("resume");
-                return;
-            case UI_COMMANDS.WORKFLOW_VIEW_STOP_RUN:
-                await this.sendWorkflowViewRunControl("stop");
-                return;
-            case UI_COMMANDS.WORKFLOW_VIEW_CANCEL_RUN:
-                await this.sendWorkflowViewRunControl("cancel");
-                return;
-            case UI_COMMANDS.WORKFLOW_VIEW_DISMISS_NOTICE:
-                this.dismissWorkflowViewRunCommand();
-                return;
-            case UI_COMMANDS.WORKFLOW_VIEW_EDIT_VARIABLES:
-                this.openWorkflowVariableForm();
-                return;
-            case UI_COMMANDS.WORKFLOW_VARIABLE_REMOVE:
-                await this.submitWorkflowVariable({ remove: true });
-                return;
-            case UI_COMMANDS.WORKFLOW_VIEW_UPDATE_VARIABLES:
-                this.openWorkflowVariableBatch();
-                return;
-            case UI_COMMANDS.WORKFLOW_VARIABLE_BATCH_SEND:
-                await this.submitWorkflowVariableBatch();
-                return;
-            case UI_COMMANDS.WORKFLOW_VARIABLE_KEEP:
-                this.resolveWorkflowVariableEdit("keep");
-                return;
-            case UI_COMMANDS.WORKFLOW_VARIABLE_RELOAD:
-                this.resolveWorkflowVariableEdit("reload");
-                return;
-            case UI_COMMANDS.WORKFLOW_VIEW_EDIT_DRAFT:
-                this.openWorkflowDraftEditor();
-                return;
-            case UI_COMMANDS.WORKFLOW_DRAFT_SAVE:
-                await this.saveWorkflowDraft();
-                return;
-            case UI_COMMANDS.WORKFLOW_DRAFT_DISCARD:
-                this.discardWorkflowDraftEdits();
-                return;
-            case UI_COMMANDS.WORKFLOW_DRAFT_KEEP:
-                this.keepWorkflowDraftEdits();
-                return;
-            case UI_COMMANDS.WORKFLOW_VIEW_PUBLICATION_REVIEW:
-                this.openWorkflowPublicationReview();
-                return;
-            case UI_COMMANDS.WORKFLOW_PUBLICATION_PUBLISH:
-                this.requestWorkflowPublication("publish");
-                return;
-            case UI_COMMANDS.WORKFLOW_PUBLICATION_RUN:
-                this.requestWorkflowPublication("run");
-                return;
-            case UI_COMMANDS.WORKFLOW_PUBLICATION_RELOAD:
-                this.reviewWorkflowPublicationAgain();
-                return;
-            case UI_COMMANDS.WORKFLOW_VIEW_TEST_REVIEW:
-                this.openWorkflowTestReview();
-                return;
-            case UI_COMMANDS.WORKFLOW_TEST_START:
-                this.requestWorkflowTest();
-                return;
-            case UI_COMMANDS.WORKFLOW_TEST_AGENTS:
-                this.toggleWorkflowTestAgents();
-                return;
-            case UI_COMMANDS.WORKFLOW_TEST_RELOAD:
-                this.reviewWorkflowTestAgain();
-                return;
-            case UI_COMMANDS.WORKFLOW_VIEW_TEST_ANSWER:
-                this.openWorkflowTestAnswer();
-                return;
-            case UI_COMMANDS.WORKFLOW_TEST_ANSWER_SEND:
-                await this.sendWorkflowTestAnswer();
-                return;
-            case UI_COMMANDS.WORKFLOW_TEST_ANSWER_ASK_PARENT:
-                await this.askParentAboutWorkflowTestAnswer();
-                return;
-            case UI_COMMANDS.WORKFLOW_VIEW_TEST_CLOCK:
-                this.openWorkflowTestClock();
-                return;
-            case UI_COMMANDS.WORKFLOW_TEST_CLOCK_ADVANCE:
-                await this.advanceWorkflowTestClock();
-                return;
-            case UI_COMMANDS.WORKFLOW_VIEW_OLDER_EXECUTION:
-                this.moveWorkflowViewExecution(1);
-                return;
-            case UI_COMMANDS.WORKFLOW_VIEW_NEWER_EXECUTION:
-                this.moveWorkflowViewExecution(-1);
-                return;
-            case UI_COMMANDS.WORKFLOW_VIEW_OLDER_HISTORY:
-                await this.loadWorkflowViewOlderHistory();
-                return;
-            case UI_COMMANDS.WORKFLOW_VIEW_WHOLE_VALUE:
-                await this.loadWorkflowViewExecutionValue();
-                return;
-            case UI_COMMANDS.WORKFLOW_VIEW_INSPECT_VARIABLES:
-                await this.inspectWorkflowViewVariables();
-                return;
-            case UI_COMMANDS.WORKFLOW_VIEW_COMPARE_VERSIONS:
-                await this.compareWorkflowViewVersions(0);
-                return;
-            case UI_COMMANDS.WORKFLOW_VIEW_COMPARE_OLDER:
-                await this.compareWorkflowViewVersions(-1);
-                return;
-            case UI_COMMANDS.WORKFLOW_VIEW_COMPARE_NEWER:
-                await this.compareWorkflowViewVersions(1);
                 return;
             case UI_COMMANDS.SEQUENCE_SELECT_PREV:
                 this.moveSequenceSelection(-1);

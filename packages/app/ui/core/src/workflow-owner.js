@@ -19,6 +19,7 @@
 
 import { workflowErrorDetails, workflowErrorLeavesOut, workflowServerErrorWords } from "./workflow-error-words.js";
 import { WORKFLOW_RUN_STATE_WORDS } from "./workflow-words.js";
+import { isTerminalSession } from "./terminated-group.js";
 
 /** The side pane's Workflow tab (L1): it shares the right block with the canvas, one at a time. */
 export const WORKFLOW_SIDE_TAB = "workflow";
@@ -124,9 +125,19 @@ export function isWorkflowChild(session) {
     return session?.sessionKind === "workflow" && !session?.isGroup;
 }
 
-/** The session that owns a workflow child: its parent session id, or null. */
-export function workflowOwnerId(session) {
-    return isWorkflowChild(session) ? text(session.parentSessionId) : null;
+/** The non-workflow session that owns a workflow child (walks up past parent Workflows when byId is given), or null. */
+export function workflowOwnerId(session, byId = null) {
+    if (!isWorkflowChild(session)) return null;
+    let cursor = text(session.parentSessionId);
+    if (!byId || !cursor) return cursor;
+    const seen = new Set([session.sessionId]);
+    while (cursor && !seen.has(cursor)) {
+        seen.add(cursor);
+        const parent = byId[cursor];
+        if (!parent || !isWorkflowChild(parent)) return cursor;
+        cursor = text(parent.parentSessionId);
+    }
+    return cursor;
 }
 
 /**
@@ -902,7 +913,7 @@ export function workflowNodeSessionTitle(byId, session) {
  */
 export function workflowSelectionTarget(byId, sessionId) {
     const session = byId?.[sessionId] ?? null;
-    const ownerId = workflowOwnerId(session);
+    const ownerId = workflowOwnerId(session, byId);
     if (!ownerId || !byId?.[ownerId] || byId[ownerId].isGroup) return null;
     return { ownerId, workflowId: sessionId };
 }
@@ -922,18 +933,34 @@ export function selectWorkflowTabContext(state) {
     const active = activeId ? byId[activeId] : null;
     const none = { ownerId: null, workflowId: null, nodeSessionId: null, nodeStateId: null };
     if (!active || active.isGroup) return none;
-    if (isWorkflowChild(active)) return { ...none, ownerId: workflowOwnerId(active), workflowId: activeId };
+    if (isWorkflowChild(active)) return { ...none, ownerId: workflowOwnerId(active, byId), workflowId: activeId };
     const ancestor = workflowAncestorOf(byId, activeId);
     if (ancestor) {
         const nodeSession = byId[ancestor.nodeSessionId];
-        return { ownerId: workflowOwnerId(byId[ancestor.workflowId]), workflowId: ancestor.workflowId, nodeSessionId: ancestor.nodeSessionId,
+        return { ownerId: workflowOwnerId(byId[ancestor.workflowId], byId), workflowId: ancestor.workflowId, nodeSessionId: ancestor.nodeSessionId,
             nodeStateId: workflowNodeStateOfSession(nodeSession) };
     }
     const focus = state?.sessions?.workflowRowId ?? null;
-    const focused = focus && byId[focus] && workflowOwnerId(byId[focus]) === activeId ? focus : null;
+    const focused = focus && byId[focus] && workflowOwnerId(byId[focus], byId) === activeId ? focus : null;
     const remembered = state?.ui?.workflowTabs?.[activeId]?.workflowId ?? null;
-    const workflowId = focused ?? (remembered && byId[remembered] && workflowOwnerId(byId[remembered]) === activeId ? remembered : null);
+    const workflowId = focused ?? (remembered && byId[remembered] && workflowOwnerId(byId[remembered], byId) === activeId ? remembered : null);
     return { ...none, ownerId: activeId, workflowId };
+}
+
+/**
+ * Review ux-tester-fixes round 3 (B): the one rule for what a Workflow tab shows, used by both of its renderers and by the
+ * portal's Back and Forward: from its chosen view (`tabView`: "definition", "list", "workflows" or none) and the Workflow
+ * it would show (`runId`: one its definition lists, known not gone; else null). "list" is the Workflows icon (the list,
+ * the Workflow kept); "workflows" (a row or the Run icon) shows the Workflow when there is one, else the list; with none
+ * chosen, a Workflow shown, else the Definition view. Returns { view: "definition" | "workflows", listed, screen:
+ * "definition" | "list" | "run", runId: the Workflow its Run shows, or null }. Pure.
+ */
+export function workflowTabScreenOf({ tabView = null, runId = null, found = true } = {}) {
+    const listed = tabView === "list";
+    const view = tabView === "definition" ? "definition" : listed || tabView === "workflows" ? "workflows" : runId ? "workflows" : "definition";
+    // `found`: the Workflow is one its definition lists (the first stage's renderer shows its list otherwise).
+    const run = view === "workflows" && !listed && Boolean(runId) && found;
+    return { view, listed, screen: view === "definition" ? "definition" : run ? "run" : "list", runId: run ? runId : null };
 }
 
 /** Whether two tab contexts (selectWorkflowTabContext) are the same. */
@@ -943,11 +970,10 @@ export function workflowTabContextEqual(a, b) {
 }
 
 /**
- * What the terminal UI's Workflow pane opens (18: the session plus a Workflow pane toggle, the portal's model): the
- * Workflow the active session's Workflow tab shows (selectWorkflowTabContext: a selected Workflow row of this session, the
- * one its tab last showed, an agent node session's own Workflow with that node, or a workflow child that is active itself),
- * else this session's newest started Workflow, else its newest definition. { workflowId, nodeStateId } or null when the
- * session has none. Pure.
+ * Which Workflow the session's Workflow pane targets: the Workflow the active session's Workflow tab shows
+ * (selectWorkflowTabContext: a selected Workflow row of this session, the one its tab last showed, an agent node
+ * session's own Workflow with that node, or a workflow child that is active itself), else this session's newest
+ * started Workflow, else its newest definition. { workflowId, nodeStateId } or null when the session has none. Pure.
  */
 export function workflowPaneTarget(state) {
     const context = selectWorkflowTabContext(state);
@@ -1012,13 +1038,13 @@ export function workflowHighlightedSessionId(sessions) {
     const focus = sessions?.workflowRowId ?? null;
     if (!focus || !activeId) return activeId;
     const row = sessions?.byId?.[focus];
-    return workflowOwnerId(row) === activeId ? focus : activeId;
+    return workflowOwnerId(row, sessions?.byId) === activeId ? focus : activeId;
 }
 
 /** The ids of a session's Workflows that are still running (their read models carry what the badge needs), newest first, at most `limit`. */
 export function workflowActiveChildIds(byId, ownerId, limit = 10) {
     return workflowChildrenOf(byId, ownerId)
-        .filter(session => !["completed", "failed", "cancelled", "error"].includes(session.status))
+        .filter(session => !isTerminalSession(session))
         .map(session => session.sessionId)
         .reverse()
         .slice(0, limit);
@@ -1033,7 +1059,7 @@ export function workflowActiveChildIds(byId, ownerId, limit = 10) {
 export function workflowAttentionChildIds(byId, ownerId, views = {}, limit = 10) {
     return workflowChildrenOf(byId, ownerId)
         .filter(session => {
-            if (!["completed", "failed", "cancelled", "error"].includes(session.status)) return true;
+            if (!isTerminalSession(session)) return true;
             const view = views?.[session.sessionId] ?? null;
             const attempt = view?.readModelAttempt;
             // Review UI3-F2: an ended row whose last read failed stays wanted (the controller retries after a pause).
@@ -1112,6 +1138,8 @@ export function workflowTabButtonTip(kind, { name = null, number = null, revisio
     switch (kind) {
         case "definition": return "the definition's graph";
         case "workflows": return "every Workflow started from this definition";
+        // The phone's compact header (2026-11-29): ‹, named "Back to Workflows".
+        case "back": return "the list of this definition's Workflows";
         case "start": return `start Workflow${which} from this definition`;
         case "start-another": return `ask the session to start ${text(name) ?? "this definition"}${which} from this definition`;
         case "yaml": return "show the definition's YAML instead of its graph";
@@ -1119,6 +1147,8 @@ export function workflowTabButtonTip(kind, { name = null, number = null, revisio
         case "pause": return "no new node starts; started nodes finish";
         case "resume": return "nodes start again where it paused";
         case "stop": return "let started nodes finish, or cancel now";
+        // Phase 3 I7: Re-run from here… starts the next Workflow, reusing this one's steps before the chosen one.
+        case "rerun": return `start Workflow${which} reusing the steps before this one`;
         case "save": return Number.isSafeInteger(revision) ? `save as a new revision after revision ${revision}` : "save as a new revision";
         case "discard": return "go back to the saved revision";
         // Owner, 2026-11-06T19:40Z (F7): full screen's way out, where Full screen was pressed.

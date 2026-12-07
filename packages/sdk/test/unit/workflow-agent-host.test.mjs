@@ -22,7 +22,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-    clientWorkflowAgentChildCreator, createWorkflowAgentNodeHost, sessionLevel, WORKFLOW_AGENT_PROMPT_SENDER, WORKFLOW_MAX_DESCENDANT_LEVEL,
+    clientWorkflowAgentChildCreator, createWorkflowAgentNodeHost, sessionLevel, SESSION_MAX_NESTING_LEVEL, WORKFLOW_AGENT_PROMPT_SENDER,
 } from "../../dist/workflow/agent-host.js";
 
 const OWNER = { provider: "test", subject: "alice", email: null, displayName: null };
@@ -44,11 +44,12 @@ function request(fields = {}) {
     };
 }
 
-function hostOver(sessions, definitions = {}) {
+function hostOver(sessions, definitions = {}, creationConfig = null) {
     const created = [];
     const resolved = [];
     const host = createWorkflowAgentNodeHost({
         getSession: async id => sessions[id] ?? null,
+        getSessionCreationConfig: async () => creationConfig,
         resolveAgent: async (name, caller, packageName) => {
             resolved.push({ name, caller, ...(packageName ? { packageName } : {}) });
             return definitions[name] ?? null;
@@ -58,24 +59,42 @@ function hostOver(sessions, definitions = {}) {
     return { host, created, resolved };
 }
 
-test("a session's level counts its parents; a missing or cyclic lineage has none", async () => {
-    const sessions = rows({ C: { parentSessionId: "W" }, X: { parentSessionId: "Y" }, Y: { parentSessionId: "X" } });
+test("a session's level uses effectiveLevel (first Workflow free, platform system reset); a missing or cyclic lineage has none", async () => {
+    const sessions = rows({
+        C: { parentSessionId: "W" },
+        W2: { parentSessionId: "W", sessionKind: "workflow" },
+        W3: { parentSessionId: "W2", sessionKind: "workflow" },
+        W4: { parentSessionId: "W3", sessionKind: "workflow" },
+        SYS_ROOT: { parentSessionId: null, isSystem: true },
+        SYS_CHILD: { parentSessionId: "SYS_ROOT", isSystem: true },
+        SYS_W: { parentSessionId: "SYS_CHILD", sessionKind: "workflow" },
+        USER_SPAWNED_SYS: { parentSessionId: "C", isSystem: true },
+        X: { parentSessionId: "Y" },
+        Y: { parentSessionId: "X" },
+    });
     const get = async id => sessions[id] ?? null;
     assert.equal(await sessionLevel(get, "P"), 0);
-    assert.equal(await sessionLevel(get, "W"), 1);
-    assert.equal(await sessionLevel(get, "C"), 2);
+    assert.equal(await sessionLevel(get, "W"), 0);
+    assert.equal(await sessionLevel(get, "C"), 1);
+    assert.equal(await sessionLevel(get, "W2"), 1);
+    assert.equal(await sessionLevel(get, "W3"), 2);
+    assert.equal(await sessionLevel(get, "W4"), 3);
+    assert.equal(await sessionLevel(get, "SYS_ROOT"), 0);
+    assert.equal(await sessionLevel(get, "SYS_CHILD"), 0);
+    assert.equal(await sessionLevel(get, "SYS_W"), 0);
+    assert.equal(await sessionLevel(get, "USER_SPAWNED_SYS"), 2);
     assert.equal(await sessionLevel(get, "missing"), null);
     assert.equal(await sessionLevel(get, "X"), null);
     assert.equal(await sessionLevel(async id => (id === "Z" ? { parentSessionId: "gone" } : null), "Z"), null);
-    assert.equal(WORKFLOW_MAX_DESCENDANT_LEVEL, 3);
+    assert.equal(SESSION_MAX_NESTING_LEVEL, 2);
 });
 
-test("an inline prompt's child is the workflow's child one level down, owned by the lineage, with the controlling agent's model", async () => {
+test("an inline prompt's child is at its Workflow's effective level (0 for a top-level Workflow), owned by the lineage, with the controlling agent's model", async () => {
     const { host, created, resolved } = hostOver(rows());
     assert.deepEqual(await host.spawn(request()), { spawned: true });
     assert.equal(resolved.length, 0);
     assert.deepEqual(created, [{
-        sessionId: "child-1", parentSessionId: "W", nestingLevel: 2, owner: OWNER, model: "azure-openai:gpt-test", reasoningEffort: "high",
+        sessionId: "child-1", parentSessionId: "W", nestingLevel: 0, owner: OWNER, model: "azure-openai:gpt-test", reasoningEffort: "high",
         title: "Workflow step: review", prompt: "[SYSTEM: wrapper]\n{}", clientMessageId: "workflow:W:run-1:agent:nx-1",
         sender: { kind: "agent", sessionId: "W", display: WORKFLOW_AGENT_PROMPT_SENDER },
     }]);
@@ -86,17 +105,66 @@ test("an inline prompt's child is the workflow's child one level down, owned by 
     assert.equal(bare.created[0].reasoningEffort, undefined);
 });
 
+test("an agent node receives the Workflow's Start-time workspace, including pinned defaults", async () => {
+    const workspace = { schema: 1, root: "repos", folder: "project" };
+    const defaults = { workingFolder: null, extra: [{ name: "shared", root: "shared", required: false }] };
+    const { host, created } = hostOver(rows(), {}, { workflowWorkspace: { workspace, defaults } });
+    await host.spawn(request());
+    assert.deepEqual(created[0].workspace, workspace);
+    assert.deepEqual(created[0].workspaceDefaults, defaults);
+
+    await host.spawn(request({ testRun: true }));
+    assert.equal(created[1].workspace, null);
+    assert.equal(created[1].workspaceDefaults, null);
+
+    const raw = hostOver(rows(), {}, { workflowWorkspace: { workspace: null, defaults: null, workingDirectory: "/ws/raw-parent" } });
+    await raw.host.spawn(request());
+    assert.equal(raw.created[0].workspace, null);
+    assert.equal(raw.created[0].workspaceDefaults, null);
+    assert.equal(raw.created[0].workspaceWorkingDirectory, "/ws/raw-parent");
+});
+
 test("a child deeper than the descendant limit, or of an unreadable lineage, is refused and nothing is created", async () => {
-    // A workflow at level 3 (its parent at level 2): its agent's child would be at level 4.
-    const deep = hostOver(rows({ A: { parentSessionId: null }, B: { parentSessionId: "A" }, C: { parentSessionId: "B" }, D: { parentSessionId: "C" } }));
-    const refused = await deep.host.spawn(request({ workflowSessionId: "D" }));
+    // 4-deep Workflow chain P -> W1 (0) -> W2 (1) -> W3 (2) -> W4 (3): W4's step would be at level 3 (refused).
+    const chainSessions = rows({
+        W2: { parentSessionId: "W", sessionKind: "workflow" },
+        W3: { parentSessionId: "W2", sessionKind: "workflow" },
+        W4: { parentSessionId: "W3", sessionKind: "workflow" },
+    });
+    const deep = hostOver(chainSessions);
+    const refused = await deep.host.spawn(request({ workflowSessionId: "W4" }));
     assert.equal(refused.refused.code, "forbidden");
-    assert.match(refused.refused.message, /level 4/);
+    assert.match(refused.refused.message, /level 3/);
+    assert.match(refused.refused.message, /nothing goes past level 2/);
+    assert.match(refused.refused.message, /the first Workflow in a chain is free/);
     assert.equal(deep.created.length, 0);
-    // A workflow at level 2: its agent's child is at level 3, the last allowed.
-    const last = hostOver(rows({ A: { parentSessionId: null }, B: { parentSessionId: "A" }, C: { parentSessionId: "B" } }));
-    assert.deepEqual(await last.host.spawn(request({ workflowSessionId: "C" })), { spawned: true });
-    assert.equal(last.created[0].nestingLevel, 3);
+    // 3-deep Workflow chain P -> W (0) -> W2 (1) -> W3 (2): W3's step sits at level 2 (last allowed).
+    const last = hostOver(chainSessions);
+    assert.deepEqual(await last.host.spawn(request({ workflowSessionId: "W3" })), { spawned: true });
+    assert.equal(last.created[0].nestingLevel, 2);
+    // Soft-deleted ancestor hidden by getSession is still resolved when readLineage is supplied.
+    const softDeletedCreated = [];
+    const softDeletedHost = createWorkflowAgentNodeHost({
+        getSession: async id => (id === "W3" ? { parentSessionId: "W2-deleted", sessionKind: "workflow", owner: OWNER } : null),
+        readLineage: async id => (id === "W3" ? { sessionId: "W3", level: 2, hasWorkflow: true, agentRoot: null, deleted: false } : null),
+        resolveAgent: async () => null,
+        createChild: async spec => { softDeletedCreated.push(spec); },
+    });
+    assert.deepEqual(await softDeletedHost.spawn(request({ workflowSessionId: "W3", controllingSessionId: null })), { spawned: true });
+    assert.equal(softDeletedCreated[0].nestingLevel, 2);
+    // Unreadable or deleted workflow lineage via readLineage fails closed as unavailable before createChild.
+    for (const bad of [
+        { sessionId: "W", level: null, hasWorkflow: true, agentRoot: null, deleted: false },
+        { sessionId: "W", level: 0, hasWorkflow: true, agentRoot: null, deleted: true },
+    ]) {
+        const unreadableHost = createWorkflowAgentNodeHost({
+            getSession: async id => rows()[id] ?? null,
+            readLineage: async () => bad,
+            resolveAgent: async () => null,
+            createChild: async () => { throw new Error("not reached"); },
+        });
+        assert.equal((await unreadableHost.spawn(request())).refused?.code, "unavailable", JSON.stringify(bad));
+    }
     const lost = hostOver({});
     assert.equal((await lost.host.spawn(request())).refused.code, "unavailable");
     assert.equal(lost.created.length, 0);
@@ -178,15 +246,18 @@ test("the client-based creator starts a client, creates the child, titles it and
     });
     const catalog = { updateSession: async (id, update) => { calls.push(["title", id, update]); } };
     const spec = {
-        sessionId: "child-1", parentSessionId: "W", nestingLevel: 2, owner: OWNER, model: "azure-openai:gpt-test", title: "Workflow step: review",
+        sessionId: "child-1", parentSessionId: "W", nestingLevel: 1, owner: OWNER, model: "azure-openai:gpt-test", title: "Workflow step: review",
         prompt: "wrapper", clientMessageId: "cm-1", sender: { kind: "agent", sessionId: "W", display: WORKFLOW_AGENT_PROMPT_SENDER },
         boundAgentName: "kit:reviewer", toolNames: ["read_file"], agentId: "reviewer",
+        workspace: { schema: 1, root: "repos", folder: "project" },
+        workspaceDefaults: { workingFolder: null, extra: [{ name: "shared", root: "shared", required: false }] },
     };
     await clientWorkflowAgentChildCreator(() => client(), catalog)(spec);
     assert.deepEqual(calls, [
         "start",
         // Review DRR-1: the child is never brought back from a deletion.
-        ["create", { sessionId: "child-1", parentSessionId: "W", nestingLevel: 2, owner: OWNER, refuseDeleted: true, model: "azure-openai:gpt-test",
+        ["create", { sessionId: "child-1", parentSessionId: "W", nestingLevel: 1, owner: OWNER, refuseDeleted: true, model: "azure-openai:gpt-test",
+            workspace: spec.workspace, workspaceDefaults: spec.workspaceDefaults,
             boundAgentName: "kit:reviewer", agentId: "reviewer", toolNames: ["read_file"] }],
         ["title", "child-1", { title: "Workflow step: review" }],
         ["send", "wrapper", { clientMessageIds: ["cm-1"], sender: spec.sender }],

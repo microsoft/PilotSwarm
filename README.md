@@ -16,8 +16,6 @@ If you are building layered apps on top of PilotSwarm, this repo now ships distr
 
 These are not active agents in this repo. They are templates intended to be copied into a user repo under `.github/agents/` and `.github/skills/`.
 
-<img width="630" height="239" alt="image" src="https://github.com/user-attachments/assets/807cdf40-b228-41c1-bfe2-8100230544c9" />
-
 ## Quick Start
 
 ### Run from source
@@ -34,10 +32,10 @@ npm run build
 cp .env.example .env
 cp .model_providers.example.json .model_providers.json
 # Edit .env and .model_providers.json for your PostgreSQL and model provider.
-./run.sh local --db
+npm run portal:start
 ```
 
-The local command starts the TUI with embedded workers and uses the PostgreSQL
+The local command starts the browser portal with embedded workers and uses the PostgreSQL
 connection configured in `.env`. See [Configuration](./docs/developer/reference/configuration.md)
 for the available settings.
 
@@ -137,15 +135,15 @@ PilotSwarm's own framework prompt and management plugins ship embedded inside `p
 
 Already have a PilotSwarm deployment (see [Deploying to AKS](./docs/developer/deploy/aks.md))? The portal hosts a versioned Web API (HTTP `/api/v1` + WebSocket `/api/v1/ws`), so clients need the portal URL.
 
-From a built checkout, attach the TUI with:
+From a built checkout, sign in to the Web API or manage agent packages with the CLI:
 
 ```bash
-node packages/app/tui/bin/tui.js remote --api-url https://portal.example.com
+node packages/app/cli/bin/cli.js auth login --api-url https://portal.example.com
 ```
 
-Logs stream over the API. If the deployment uses Entra authentication, the TUI
-opens a browser for interactive sign-in. The `auth login|status|logout`
-subcommands on the same entry point manage that sign-in; use `--device-code`
+If the deployment uses Entra authentication, the CLI opens a browser for
+interactive sign-in. The `auth login|status|logout` subcommands manage that
+sign-in; use `--device-code`
 for headless hosts.
 
 Or connect from your own app with the SDK's web mode:
@@ -166,7 +164,7 @@ hours or runs a recurring schedule, the worker has to be a long-running
 process — typically:
 
 - one or more `PilotSwarmWorker`s in their own service (locally with `npm run worker`, in production on Kubernetes), and
-- clients (CLI, TUI, browser portal, or your app) connecting through the portal's [Web API](docs/api/reference.md)
+- clients (CLI, browser portal, MCP, or your app) connecting through the portal's [Web API](docs/api/reference.md)
 
 The agent then calls `wait(...)` for one-shot delays, or `cron(...)` for
 recurring schedules. Long waits dehydrate the session to blob storage; any
@@ -212,7 +210,7 @@ Client                        PostgreSQL                     Worker Pods
 | Example | Description | Command |
 |---------|-------------|---------|
 | [Chat](packages/sdk/examples/chat.js) | Interactive console chat | `npm run chat` |
-| [TUI](packages/app/tui/bin/tui.js) | Multi-session terminal UI with logs | `npm run tui` |
+| [Web Portal](packages/app/web/server.js) | Browser portal + Web API server | `npm run portal:start` |
 | [Worker](packages/sdk/examples/worker.js) | Headless worker for K8s | `npm run worker` |
 | [Tests](packages/sdk/test/sdk.test.js) | Automated test suite | `npm test` |
 
@@ -224,23 +222,23 @@ Start with the documentation hub:
 
 Common entry points:
 
-- [User Guide](docs/user-guide/README.md) — scenario-based walkthroughs of the TUI and browser portal, simple to advanced
-- [Working On PilotSwarm](./docs/developer/contributing/working-on-pilotswarm.md) — contributors working on the SDK, TUI, providers, prompts, or orchestration
+- [User Guide](docs/user-guide/README.md) — scenario-based walkthroughs of the browser portal, simple to advanced
+- [Working On PilotSwarm](./docs/developer/contributing/working-on-pilotswarm.md) — contributors working on the SDK, portal, providers, prompts, or orchestration
 - [Builder Agent Templates](./docs/developer/building/builder-agents.md) — copyable Copilot custom agents for users building apps on top of PilotSwarm
 - [Building Packages](./docs/building-agent-packages.md) — author uploadable skills, tools, MCP integrations, and agent workflows; zero-agent packages are valid; written to be handed straight to a coding assistant
 - [Building SDK Apps](./docs/developer/building/sdk-apps.md) — app developers using `PilotSwarmClient` and `PilotSwarmWorker`
 - [Building Agents For SDK Apps](./docs/developer/building/sdk-agents.md) — the clearest path for authoring `default.agent.md`, named agents, skills, and tools
-- [Building CLI Apps](./docs/developer/building/cli-apps.md) — plugin- and worker-module-driven apps on the shipped TUI
-- [Building Agents For CLI Apps](./docs/developer/building/cli-agents.md) — the CLI-focused agent-authoring guide
+- [Building Portal & CLI Apps](./docs/developer/building/cli-apps.md) — plugin- and worker-extension-driven apps on the shipped portal and CLI
+- [Building Agents For Layered Apps](./docs/developer/building/cli-agents.md) — agent-authoring guide for layered apps
 - [Example Applications](./docs/developer/building/examples.md) — includes the DevOps Command Center sample for layered apps
-- [Web API Reference](docs/api/reference.md) — the versioned HTTP + WebSocket API (`/api/v1`) behind SDK web mode, `pilotswarm remote --api-url`, and the browser portal
+- [Web API Reference](docs/api/reference.md) — the versioned HTTP + WebSocket API (`/api/v1`) behind SDK web mode, the CLI (`pilotswarm auth` / `pilotswarm agents`), MCP, and the browser portal
 - [Configuration](./docs/developer/reference/configuration.md) — environment variables, blob storage, worker/client options
 - [Deploying to AKS](./docs/developer/deploy/aks.md) — Kubernetes deployment, scaling, and rolling updates
 - [Architecture](./docs/architecture/system.md) — internal design and runtime flow
 
 ## Requirements
 
-- Node.js 24.22.1+ within 24.x, or 26.12.1+ (CI and images pin 24.22.1 LTS)
+- Node.js 24.22.1+ within 24.x, or 26.12.1+ (CI and images pin 24.22.1 LTS; one CI job also runs the workflow script tests on 26.13.0)
 - PostgreSQL
 - GitHub Copilot access token (worker-side only)
 - Azure Blob Storage (optional, for session dehydration across nodes)

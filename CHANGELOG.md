@@ -1,5 +1,1392 @@
 # Changelog
 
+## 0.8.23 — 2026-12-05
+
+**Upgrade: rolling deploy from 0.8.22 works.** No migration and no
+orchestration or Workflow controller version.
+
+### A shell kill after a runtime loss no longer signals another session
+
+When a Copilot runtime is lost, or the worker shuts down, the worker kills the
+tool shells it listed and the daemons left in a shell's own process session or
+group (#385). When that session's leader had exited, its id could pass to a
+new session or group, and the kill then signalled that session's processes.
+Now such a kill sweeps a session or group whose leader is gone only when it
+saw that leader, with its recorded start, before it signalled anything (#453).
+Otherwise it skips that sweep, though it still kills the shell's own tree, and
+when live processes remain there the shell counts as not confirmed. So a
+daemon is left when its session's leader ended and was reaped before the kill,
+for example when an earlier kill ended it, or the shell led that session and
+ended after it was last listed. An id that passes to a new leader during one
+kill, whose new leader then exits before the sweep, is not covered. Cancelling
+a session's shells while its runtime runs is unchanged.
+
+### A killed Copilot runtime takes its tool shells with it
+
+When a Copilot runtime exits, for example after an out-of-memory kill, the
+worker now kills its sessions' tool shells, sync or background, and the
+daemons left in a shell's own process session or group, when that session or
+group could be bound (#385). Before, they kept running beside the retry,
+because no runtime was left to cancel them. The worker lists each session's
+shells while the runtime runs, and kills the ones still running at the last
+listing. A kill counts as done only when every process it had to check was
+signalled or proven gone; otherwise the session's next teardown tries again
+within its own deadline, also on the processes below the shell that the first
+kill could not signal. When the session is still open and the exit cannot
+read the process table in full before it signals anything, it signals nothing
+for the shells a later kill will try in full, and leaves them to that kill: the
+session's teardown or its close. During a worker shutdown, those are only the
+shells the shutdown's own list found with the handle's scope, if it has one,
+and bound either to the handle's process or to no process; the exit kills the
+others as far as the table shows. Except at a worker shutdown, what the last
+kill cannot confirm is logged as a warning.
+Not covered: a shell started just before the exit, a daemon whose shell had
+already ended, a child that a kept process starts after the first kill, and a
+child left out of a partial process table at the last kill. POSIX only.
+
+### The OOM killer can prefer the Copilot runtime
+
+New opt-in worker option `copilotRuntimeOomScoreAdj` (env
+`PILOTSWARM_COPILOT_RUNTIME_OOM_SCORE_ADJ`), a whole number from -999 to 1000
+(#441). On Linux, the worker writes it to each Copilot runtime's
+`oom_score_adj` as the runtime starts; tools the runtime starts inherit it.
+With `1000`, an out-of-memory kill usually takes a runtime, which the worker
+replaces (#329), rather than the worker, which drops every session. It does
+not help where the kernel kills the container's processes together, and then
+a node-wide shortage can take the whole worker container. A value below the
+worker's own score is not written; when the worker cannot read its own score,
+only 0 or more is written. Unset changes nothing. The worker tries to kill the
+tool shells it last listed for a killed runtime (#385, above), with the limits
+that entry lists, and a runtime killed again and again can repeat a turn
+(#384). See [configuration](docs/developer/reference/configuration.md) for the
+limits.
+
+### Shell binding keeps the teardown's deadline
+
+A teardown's cancel and a worker shutdown's shell list now start no
+process-table or process read after their deadline (#456). Before, the reads
+that bind each shell and check that it still runs had none, so on a slow host
+they could run past it. A shutdown list whose process table is not read in
+full by its deadline uses the shells listed earlier, as when its timer fires.
+A shell not bound in time is not signalled by the pid it listed, though a
+shutdown can still use an identity it verified earlier; a teardown still asks
+the runtime to cancel it. On Linux, the boot time and clock tick rate that
+turn a process's start into a time are now read from files, once, and not
+after the deadline; the tick rate no longer runs `getconf`.
+
+## 0.8.22 — 2026-12-01
+
+**Upgrade: rolling deploy from 0.8.21 works.** No migration and no
+orchestration or Workflow controller version. Stopping every worker first
+also avoids one rare upgrade case; see "Upgrades" under "A turn whose activity
+lock was lost runs again".
+
+### Idle Copilot runtimes stop
+
+A worker now stops a pooled Copilot runtime after 30 seconds with no session
+and no short-lived user, such as a model list (#331). The next session for
+that key starts a fresh runtime and resumes from its saved state. Set
+`copilotClientIdleStopMs` or `PILOTSWARM_COPILOT_CLIENT_IDLE_STOP_MS` to change
+the period, or `0` to keep idle runtimes; see
+[configuration](docs/developer/reference/configuration.md). A client the caller
+supplied is never stopped for being idle.
+
+### Session teardown ends tool shells
+
+**Behavior change:** a background shell no longer survives its session's
+eviction, complete, cancel or delete, or its worker's shutdown.
+Every teardown of a warm session now cancels the session's shells. Before,
+only workspace sessions, a user Stop and Workflow script tasks did, and
+stopping a runtime never did. Except on Windows, the worker also kills the
+processes each shell left behind, and signals a pid only while it still
+belongs to the process it recorded. No cancel or kill runs after its caller's
+deadline, so a Stop's cancel ends within 1.5 s. A shutdown still lets the
+runtime's stop end a running turn, and kills the shells after it. Killed
+orphans are reaped only when the container runs a reaping init, such as
+`tini`, as PID 1. The default agent prompts say so. See
+[the design](docs/architecture/orchestration/design.md#idle-copilot-runtimes-and-tool-shells).
+
+### Title summaries are bounded
+
+Writing a session's title summary now gives up after 60 seconds instead of
+waiting forever, and always stops its Copilot client.
+
+### A turn whose activity lock was lost runs again
+
+Since v0.6.0, a turn with snapshots on whose activity lock was lost outside a
+drain was saved with the result `cancelled`. Its retry, on any worker, took
+that as the finished turn and ended without running it, so the prompt was
+dropped. (0.8.16 fixed this for a drain, #367.) Now a cancelled attempt is
+never saved (`session.snapshot_unpublished { reason: "cancelled" }`), and a
+saved `cancelled` result is never adopted: the retry runs the turn from the
+last saved snapshot. Without a session store nothing is saved, so a retry on
+the same worker continues the warm session with what the cut attempt left in
+it.
+
+One exception: a Workflow agent step that has already reported its result
+is not run again. If the lock is lost in the reply after the report, the
+Workflow keeps the result, and the step's conversation is recorded as lost
+(`session_lost`), so its next visit is told so.
+
+- **Dropped prompts are not recovered.** To find one, look in the session's
+  duroxide history for a `runTurn` that completed with `cancelled` (traced as
+  `[session] turn cancelled`) for a turn nobody stopped, cancelled or deleted.
+- **Side effects may repeat.** If the lock is lost after tools ran, the
+  retry may repeat their side effects, as after a worker crash.
+- **The activity checks for a cancel before every send.** After a lost lock,
+  a cancel or a delete, it starts no model run, sends no steer or corrective
+  prompt, does not reset the stored session state and reports no failure.
+- **A cut session's local files are never published.** The worker treats the
+  session as cut until a retry here has loaded it from the store. During a
+  graceful shutdown the worker keeps a cut session's workspace and local copy;
+  only an eviction the sweep started before the shutdown may still finish. On
+  a running worker, the eviction sweep reclaims a cut session after its idle
+  period (35 minutes by default): it cancels the session's background tasks,
+  releases its workspace and deletes the local copy without publishing it.
+  The sweep deletes an unfinished turn's files the same way; the store keeps
+  its last commit. The mark clears when such a retry (or, without snapshots,
+  any retry) starts here, when the session is cancelled or deleted, or when
+  the sweep reclaims it. It stays if the retry's store read fails.
+- **The `cancelled` message promises a retry only for a lost lock.** The
+  activity cannot tell a lost lock from a cancel or delete.
+- **Upgrades.** A `cancelled` result that an older build saved is found
+  and run again, whether or not the workers were stopped. Stopping every
+  worker first only keeps an older worker from saving a `cancelled` attempt
+  after this release has started the same turn. If that happens, this release
+  returns its own result unpublished (`session.snapshot_unpublished { reason:
+  "foreign_cancelled_winner" }`) and does not mark its turn controls or
+  carried steers consumed. The retry runs on top of the older commit, so the
+  model may see the partial attempt and then the same prompt again. If that
+  turn is a Workflow agent step that already reported its result, its lost
+  conversation is not recorded as `session_lost` either, so its next visit
+  is not told (#433).
+
+## 0.8.21 — 2026-11-30
+
+**Upgrade: rolling deploy from 0.8.20 is safe once no session older than
+orchestration `1.0.82` (`v0.8.5`) remains running.** Additive CMS migration
+`0105` (`idx_sessions_updated_at_id` on `sessions` plus `notify_session_event_live()`
+on `session_events` for the `pilotswarm_live` `LISTEN/NOTIFY` channel) runs
+automatically when the first `0.8.21` worker or portal starts; keep it in place
+on rollback (`0.8.20` ignores `pilotswarm_live` notifications and benefits from
+the index). Current replayed orchestrations are unchanged: session orchestration
+stays `1.0.86`, the Workflow controller stays `1.3.0` and the workflow-effect
+versions stay at `1.0.0` to `1.2.0`.
+
+- **Legacy session orchestrations `1.0.26..1.0.81` retired (`#424`):** Frozen
+  session orchestration handlers `1.0.26` through `1.0.81` (`v0.8.4` and older)
+  are removed (`DURABLE_SESSION_COMPATIBILITY_FLOOR_VERSION = "1.0.82"`),
+  shrinking the packed `pilotswarm-sdk` tarball by ~40% (`6.54 MB` to
+  `3.93 MB`). Any remaining `< 1.0.82` session fails fast with
+  `ORCHESTRATION_VERSION_RETIRED` (`HTTP 409`) on SDK, Web API, and MCP
+  commands and terminates cleanly through a worker sentinel without blocking
+  worker queues. Sessions on `1.0.82..1.0.86` replay and upgrade with no action.
+  Deployments upgrading across `v0.8.4` or older with live `< 1.0.82` sessions
+  can drain them first on `0.8.20` or build a temporary drain image from
+  `waldemort/archive-tui-and-legacy-orchestrations` (see
+  [`docs/developer/legacy-orchestration-build.md`](docs/developer/legacy-orchestration-build.md)).
+- **Interactive terminal UI and starter SSH removed; host and headless CLI
+  extracted (`#425`):** Removed the legacy interactive Ink terminal UI
+  (`packages/app/tui`, `PORTAL_TUI_MODE`) and starter container `openssh-server`
+  (`port 2222`). Shared portal/runtime configuration and plugin loaders now live
+  in `packages/app/host` (`pilotswarm/host`, default plugin directory
+  `/app/packages/app/host/plugins`, with automatic fallback if `PLUGIN_DIRS`
+  still points at `/app/packages/app/tui/plugins`), and `pilotswarm` /
+  `pilotswarm-cli` (`packages/app/cli`) provides headless `pilotswarm auth` and
+  `pilotswarm agents` commands alongside `pilotswarm-web` (`PORTAL_MODE`) and
+  `pilotswarm-mcp`.
+- **Portal UX and live-data performance (`#426`):**
+  - Built-in `node:zlib` Brotli (`q=5`) and Gzip asset compression (`ETag` and
+    `Vary: Accept-Encoding`) plus SSR-safe browser lazy-chunk splitting for
+    secondary surfaces (`WorkflowInspector`, `WorkflowLogsView`, `SequenceView`,
+    `NodeMapView`, `CanvasViewer`, `FilesViewer`, `DatabaseBrowserModal`, and
+    `SystemStatsView`), cutting cold Portal JS transfer by **82.4%**
+    (`2,945 KB` to `518 KB` over Brotli; `-31.8%` raw eager JS).
+  - Memoized `WeakMap` transcript block and markdown rendering, isolated leaf
+    spinners, `store.batch()` multi-signal coalescing, and `O(limit)`
+    `WorkflowLog` reverse windowing (`Show older (+500)`).
+  - Fast page-1 cold catalog boot (`loadSessionCatalogPageOne`, `limit=200`
+    with targeted ancestor backfill; **4.16×** faster on `1,000` sessions) and
+    incremental `?updatedAfter=` delta catalog refresh (**9.3×** faster
+    steady-state sync).
+  - Sub-`20 ms` (`1.63 ms` median, **208×** faster than `500 ms` polling)
+    PostgreSQL `LISTEN/NOTIFY` `SessionEventWake` hub for live WebSocket
+    session streams, `TurnEventBatcher` write coalescing (`85` to `29`
+    `appendEvent` calls per turn), and shared Portal PostgreSQL connection
+    pools (`max 20` to `14`, `-30%`).
+
+### A Start refused by a definition delete no longer holds a child slot
+
+A Start of a session's Workflow definition that ran at the same moment as a
+delete of that definition was already refused `DEFINITION_DELETED`
+and made no run, but the Workflow session it had claimed still counted against
+the session's 50 running sub-agents and Workflows (#409, #411). The same was
+true of a Start interrupted before its admission whose definition was deleted
+later. Such a claim can never run, and it is no longer counted.
+
+### Workflow portal layout, timeline and dialogs (#427)
+
+- Portal: a selected Workflow node's ring is thicker (2.5 px inside, 1 px
+  outside, with a soft glow; 3 px on an end and a join bar) and its colour
+  is the theme's cyan a quarter of the way to its text: brighter on a dark
+  theme, darker on a light one (github-dark 10.3:1, github-light 6.2:1 on the
+  graph's ground). The node does not move. The keyboard's focus has its own
+  marker, a dashed line in the foreground colour, so a focused node never
+  looks selected and a focused, selected node shows both; an end shows it
+  around its ring, and a parallel's join shows its selection and focus on
+  itself.
+- Portal (phones): a long failure's open details scroll in a box measured
+  from the room the tab has, maximized or restored, so the timeline stays in
+  view; in a tab too short for the graph's 120 px and the timeline (a phone
+  held sideways, restored), the view scrolls and the graph keeps its 120 px.
+- Portal: the Workflow panel's tabs follow the WAI-ARIA tabs pattern (one
+  Tab stop; the arrow keys, Home and End move along them; Enter or Space
+  shows one and the focus stays on it, also when the panel opens or closes).
+  Back and Forward treat Run, the Workflows list and the Definition view as
+  three places. A narrowing header hides "Workflow", then "Definition" and
+  "Rev", and only then the clock. The run row's Re-run of and Spawned by
+  chips show the keyboard's focus. On phones, the ✕ of Link copied, Manage
+  session and Share canvas is a 44 x 44 px target.
+- Portal: Back and Forward keep one place per screen shown (Definition, the
+  Workflows list or Run, keyed on what the Workflow tab rendered, a Run
+  opened from the session list too). The current place is reconciled to what
+  is shown; a deleted Workflow's Runs are dropped, while a Definition or list
+  reached from it stays (under its owner); places next to each other that
+  become the same are merged, keeping the newest, also after a reload. A
+  place keeps the definition and revision it displayed, so Back shows it even
+  if another definition has become the default since.
+- Portal (phones): opening or closing the panes keeps the graph's zoom (it
+  had fitted the whole graph into the room left, 10 x 3 px nodes on a 320 px
+  phone) and moves the selected step, else the replay's or the latest one,
+  into view; Fit still shows the whole graph. A selected end has the
+  selection's 3 px ring around its own ring, set off by a gap, with a glow.
+  Compare's From and To are drawn in the theme (WebKit drew them white). The
+  Definition view's words give way as whole parts (who saved it, then the
+  version, then the time), never cut. The Definition picker keeps one width
+  in every view. Row two keeps row one's padding at 320 px. A click or tap
+  on the timeline where the visits are not loaded yet loads them and shows
+  the visit begun then (it showed the oldest one loaded); the view stays
+  and the thumb waits at that place while they load, and a newer step (a
+  second place, Full forward) wins.
+
+- Portal (phones): Panes is an icon toggle (its name and tooltip say
+  "Panes — Node, Log, Variables"); it opens the panes at the one shown last
+  and closes them. The panes' bar has × at its right end instead of
+  "← Graph"; Back still closes them, and closing returns the focus to Panes.
+  Open panes no longer cover the graph: they share the screen with it (under
+  the graph and its timeline; beside them, on the right, on a phone held
+  sideways). Nothing is inert: a tap selects a node (an open Node pane shows
+  it), zoom, Fit and the timeline work, and the graph keeps at least 120 px.
+  Every close (×, Panes, Back) returns the focus to Panes; a long failure's
+  open details scroll in their own box. A tablet's overlay panel (800 px) has
+  × instead of "← Graph" too.
+
+- Portal: the Workflow timeline is one row of five icons and the slider: Full
+  rewind (the first step, loading older visits as needed), Step back, Play or
+  Pause, Step forward and Full forward (the newest). The icons never move; one
+  that cannot act is off. On a touch screen (a tablet too) they are 44 px. The
+  words beside the slider, Latest, Load older visits and the timeline's Re-run
+  from here… are gone. A status on the graph's top-left says "● Live" (a
+  running Workflow following new steps), "Latest" (an ended run at its end) or
+  "Replay · 19:11:51 · pr_ready visit 1". A screen reader hears it when the
+  mode changes or after a step you moved to, not on each step Play shows. Fit
+  keeps the graph clear of the status and of the zoom controls, even in a short
+  graph. Full rewind reaches the start only when every older page is read.
+  Full rewind, a Step back from the oldest step loaded and a tap on the track
+  before it are one seek of older steps: the view stays where it was while
+  they load (Full forward, on also from Live, ends it), a newer seek replaces
+  the moment sought, and only the latest moves the view. If a page fails or
+  25 pages run out, the view stays and the status adds "the start could not
+  be loaded" (press again to go on). A moment older than the 20,000 steps the
+  timeline keeps shows the oldest kept at once, with the same words. Step back
+  shows the step just before, also one begun in the same millisecond. A node
+  selected, another Workflow or leaving the view also ends a seek; pages
+  arriving after it only load.
+- Portal: a Workflow's Re-run split (⟳ ▾) is two icons at the end of its
+  second header row, in the style of VS Code's debug toolbar: Step re-run
+  ("Re-run from <node> (visit n)…") and Full re-run (Run again…, Restart in
+  the success colour) at the right end. Step re-run uses the node you selected;
+  only with no node selected does it use the step a replay shows. It is off
+  when neither applies. The timeline no longer selects a node. The Node panel no longer has Re-run
+  from here…; the failure banner keeps its own.
+- Portal: selecting a node (a click, a tap, a second tap or the keyboard) only
+  selects it. The Node, Log and Variables panel opens only from its tabs (Panes
+  on a phone); an open Node panel shows the node selected. The panel's tabs are
+  icons (Node, Log, Variables; Revisions and Test in the Definition view), each
+  named by its word, with a hint in its tooltip.
+- Portal: the Definition view has two header rows. Its second row holds Rev,
+  YAML, Compare, Start…, Delete… and, when they apply, Make a copy and Use it
+  for the next Workflow as icons; then the revision's words ("by the session ·
+  23:41 · version 1.0.2 · newest"), muted. The words give way in order (who
+  saved it, the version, the time; newest or older last), and the whole is the
+  tooltip. The line of words under the row is gone. The stage 1 view's "Not the
+  newest: show the newest" is an icon in its row.
+- Portal (phones only, maximized or not): the Workflow screen gives the graph
+  more room. A Workflow's controls are two rows: the Definition picker, the
+  Workflow picker ("#2/2"), the view icons and maximize; then the state with
+  its time, "Rev 3" only when it fits beside the whole state (for example an
+  ended Workflow at 390 px, or a phone held sideways; never at 320 px), Pause,
+  Stop…, Step re-run, Full re-run and Panes,
+  all 44 px targets at 320 px too. The state is a
+  button: a tap shows the whole state, the start, the revision and the
+  Workflow's lineage (Re-run of, Re-run as, Spawned by). Each state has its own
+  shape, so colour is never the only cue. Panes opens the bottom sheet at the pane shown
+  last and moves the focus to its tab; Node, Log and Variables are tabs inside
+  it, and the row of tabs under the graph is gone. The Definition view has the
+  same two rows (Rev in the first, next to the Definition picker; YAML,
+  Compare, Start…, Delete… and Panes in the second; a package's Make a copy and
+  Use it for the next Workflow, when both apply, behind one Package icon), and
+  the Workflows list has Start… in its header. The graph's controls are one
+  strip at its bottom-right corner: Zoom out, Zoom in, Fit and ⓘ for the
+  definition's notes, without the React Flow label. At 390 × 844, maximized, the graph of a running Workflow grows from
+  559 px to 693 px.
+- Portal (every layout: desktop, tablet and phone, maximized or not): the
+  Workflow panel's header is two rows. The view icons are Definition,
+  Workflows and Run, at the end of the first row in every view. Workflows
+  (and "All Workflows" in the Workflow picker) always shows the list of
+  Workflows, and Run opens the Workflow shown last again, as its row in the
+  list does: its row is selected and Back returns to the list. Run is off
+  until a Workflow is opened, and again when that Workflow is deleted. They
+  replace the "Back to Workflows" line and the phone's ‹. Outside the
+  phone's compact layout, the Workflow's second row has the Workflow picker,
+  the state and "Rev 3 · 19:11:33 · 0:19" instead of "Saved definition
+  revision 3 · …"; the full words are its tooltip and its name. Re-run sits
+  at the end of that row instead of on a line of its own. The Definition
+  view's Rev picker, YAML, Compare, Start… and Delete… are its second row.
+  When the panel is narrow, the words "Workflow" (under 720 px), then the
+  clock time (under 560 px), then "Definition" and "Rev" (under 480 px) go
+  first; Rev, the time taken and the buttons stay, and the buttons do not
+  move when the state changes. Back, Forward and a reload keep the
+  definition a list shows. On a touch screen, Zen and Full screen in the
+  panel's header are 44 px targets.
+- Portal: a dialog taller than the screen scrolls again, so its main action
+  stays reachable. The dialog's frame stays put and its body scrolls between
+  the title and the buttons. Before, the Start and Run again dialogs of a
+  Workflow with many inputs cut off Start, also on a desktop. Link copied,
+  Share canvas and the budget sheets keep the same pinned frame, and
+  Regenerate Context and Session Lifecycle scroll as one body. On a phone, the
+  title and ✕ share one row, and the text of every dialog (Link copied,
+  Manage session, Share canvas, the budget sheets, the Master of Agents
+  dialogs and the Message of the day too) is 1 px smaller. On any touch
+  screen, a tablet too, dialog fields are 16 px or more, so iOS does not
+  zoom; before, Regenerate Context's text box was 13 px, Share canvas's access
+  select about 11 px and the budget sheets' inputs 13 px. Tablet text keeps
+  its size. While the phone's bottom sheet is open, the
+  graph and the timeline under it are out of the Tab order, also when they
+  appear after it opened; a tablet's panel leaves them working. A Re-run item
+  that cannot be offered because the Workflow could not be read, or was not
+  found, says so.
+
+## 0.8.20 — 2026-11-29
+
+**Upgrade: stop every worker, the portal and the MCP server, deploy, then start
+them. Do not roll the workers.** Additive CMS migration 0104 (the re-run
+columns of `workflow_runs`, `workflow_node_executions` and `workflow_inbox`)
+runs when the first new worker starts; keep it in place on rollback. No
+replayed code changed: session orchestration stays 1.0.86, the Workflow
+controller stays 1.3.0 and the workflow-effect versions stay at 1.0.0 to 1.2.0,
+with the same code as 0.8.19, so a worker replays existing histories as before.
+0104 only adds nullable columns and checks that accept rows with no re-run
+data, so it is not the reason to stop either. The stop is for workers of two
+versions that run Workflow activities at the same time:
+
+- A child Workflow's `WorkflowEnded@1` notice to its parent now has a new form
+  (`runId`, and outputs up to 195,584 bytes). A 0.8.20 worker accepts a retry
+  of a notice in either form. A 0.8.19 worker that retries a notice that a
+  0.8.20 worker already stored fails with `OPERATION_CONFLICT`, because the
+  stored notice differs from the one it builds. The parent has the message, but
+  a parent that waits in a `receive` may not wake.
+- Only 0.8.20 activities know a re-run's reused visits. A 0.8.19 worker that
+  takes a step of a re-run fails it, and a 0.8.20 portal or MCP server can
+  start a re-run while 0.8.19 workers still run.
+
+**Rollback:** let every active re-run finish or cancel it, and drain child end
+notices: let running child Workflows finish and keep the new workers up until
+every ended child has told its parent (no child end notice pending or
+retrying). Then stop every worker, deploy the older release, and start them.
+See "Upgrading to whole child Workflow results" and "Upgrading to Workflow
+re-run from a step" in
+[`docs/developer/deploy/aks.md`](docs/developer/deploy/aks.md).
+
+- **Workflow re-run:** Choose a different outcome for a completed decision
+  step and give a reason. The re-run follows that route without calling the
+  Decision model again.
+- **Workflow re-run options in the Portal:** a **Re-run options** arrow next
+  to **Run again…** offers the visit shown in timeline history, then the
+  selected node's visit, or the failure when no node is selected. On a desktop,
+  **Re-run from here…**, **Live** or **Latest** and **Load older visits** sit
+  in a row above the timeline's transport, so **Step back** stays under the
+  pointer. A phone keeps one compact row and has no timeline re-run button.
+
+**Behaviour change for existing Workflow parents.** Child outputs from about
+16 KiB to 195,584 bytes, which `0.8.19` left out of `WorkflowEnded@1`
+(`outputTruncated: true`), now arrive whole. The notice's budget covers only
+the receiving state's own input. Later limits still apply and can now be hit: a
+parallel join's output (256 KiB, the parallel state fails `invalid_output`), a
+collecting script's output (256 KiB), a `send` state's message (16 KiB, the
+state fails `invalid_input`), and the run's output (256 KiB). Review fan-out
+parents that end branches with a received `WorkflowEnded@1` or forward it with
+`send`, and test them with realistic child output sizes before the upgrade.
+Keep only what you need from each child (for example
+`output: { outcome: "${input.outcome}" }`); a script reads the whole result
+with `child_workflows` `read` `full_output: true`. Saving now warns
+`WORKFLOW_ENDED_WHOLE_OUTPUT` where a child's whole output reaches one of those
+limits as it arrived.
+
+**Behaviour change for `workflow_definition`.** `workflow_definition` (and the Web API it uses) now refuses a `definition_id` together with a different `name` with `WORKFLOW_COMMAND_INVALID`; before, the id won.
+
+- **Typed Workflow `receive` input across SDK, Web API, and MCP:** Added
+  `sendWorkflowInput` on `PilotSwarmManagementClient`,
+  `WebPilotSwarmManagementClient`, `HttpApiTransport`, and `NodeSdkTransport`,
+  exposed `POST /api/v1/sessions/:sessionId/workflow/inputs` (`session:manage`,
+  enforced even when ownership enforcement is off), advertised
+  `workflows.input: true` in `GET /api/v1/bootstrap` (and fail-closed
+  `workflow_tools.input` in MCP `get_capabilities`), and added the MCP
+  `send_workflow_input` tool (accepting `workflow_id` or `session_id`, refusing
+  conflicts with `400`, calls declaring an originating session with
+  `403 FORBIDDEN`, `from:`-bound-only contracts with `409 UNSUPPORTED_CONTRACT`,
+  enforcing the engine's 256 KiB / depth-64 payload and 4 KiB correlation caps,
+  and adding `send_workflow_input` to `WORKFLOW_DEFINITION_MCP_TOOLS`). Reuses the single
+  `workflow_inbox` table, lock order, and idempotency/rate-limit rules with
+  canonical `person:*` sender IDs and zero SQL migrations.
+
+### Workflows: the controlling session answers approvals
+
+An approval step can now be answered for its owner by any session that may
+control the Workflow, with `update_workflow` `approval_respond`. The immediate
+parent may get a `[WORKFLOW_UPDATE … type=approval]` notice when the step opens
+(question, a context preview of at most 1,500 characters, deadline, run id,
+approval id and the exact call).
+Every surface sends the same `approval_respond` (`run_id`, `approval_id`,
+`context_sha256`, `decision`, `reason`, `operation_id`) to the same check: the
+portal node (unchanged), the Web API and SDK `updateWorkflow`, MCP
+`update_workflow` (no longer refused; `reason` may be `null`) and the agent
+tool. Each approval row's `mayAnswer` (with `answerReason` when false) says
+whether the reader can answer it now; it is the one field on every surface,
+on overview, page and single-execution reads. The
+owner checks, the first-answer-wins rule and the errors
+(`APPROVAL_CONTEXT_CHANGED`, `APPROVAL_CLOSED`, `APPROVAL_EXPIRED`,
+`APPROVAL_NOT_FOUND`, `OPERATION_CONFLICT`, `FORBIDDEN`,
+`WORKFLOW_COMMAND_INVALID`) are unchanged. Only a session's own
+`update_workflow` records `viaSessionId` in the receipt, which every surface
+shows with `decidedBy` as "a person" and a name, as for pause and resume. No migration and no controller version
+change; turns frozen at 1.0.82 keep their old `update_workflow` declaration.
+The notice is best effort. It may reach the immediate parent session when
+that parent is live, is not a Workflow, and has the same effective owner; an
+ended parent is skipped. A worker lost between the admission commit and the
+enqueue sends none; a parent not started yet gets no deferred notice. The approval stays readable and
+answerable without it.
+
+### Workflows: the same reads on every surface; people are not identified
+
+- Workflow overviews include ISO UTC `createdAt` and `finishedAt` (`null`
+  until the run ends) on `runs[]` and `run`. Definition list and detail
+  responses, and the Workflow overview, include `number`, the Portal's 1-based
+  position among the definition's started Workflows (`null` for drafts).
+- Agent execution rows include `agentModel` (`{ model, reasoningEffort,
+  contextTier, source }`) when a spawn recorded it. Variable history reads
+  include `kv.change` (actor and timestamp) for the revision.
+- Approval owners, approval answers, Workflow event actors, new answers in
+  `${states.<approval>.output.decidedBy}` and answer receipts show a person as
+  `{ by: "a person", name? }`, never a sign-in provider or subject. Typed-input
+  events and inbox reads use `sender` instead of a person's
+  `senderSessionId`. Reads also mask legacy approval identities and person
+  sender IDs carried in variables, run inputs, outbox and event previews, and
+  re-run recaps. The server still checks approval ownership against the
+  private record; typed-input delivery and matching do not change.
+
+### Workflows: re-run from a step
+
+A person or agent can start a new Workflow from an ended one at a chosen step.
+The steps before it are reused and do not run again; the source never changes.
+Modes: `run_again` (the step runs again), `continue` (it keeps its result) and
+`supply` (a top-level `script` or `agent` step does not run; the caller gives
+its checked result and a note, recorded as supplied). The revision defaults to
+the source's. Surfaces: agent tools (`workflow_definition` `start` with
+`rerun_from`, `read_workflow` `rerun_plan`), the Web API and SDK (`rerunFrom`,
+`rerunPlan`, `/bootstrap` `workflows.rerun`) and MCP (`rerun_from`,
+`rerun_plan`; MCP never reuses an answered approval). Reads show
+`visit.reused`, `visit.supplied`, `run.rerunOf` and `reruns`. The new
+`workflow-rerun` skill has the fit rules, every refusal and the v1 limits; see
+"Go on from a step that failed" in
+[the Workflows guide](docs/user-guide/workflows.md).
+
+**Upgrade: migration `0104` (stop, deploy, start).** Scale every worker, the
+portal and any Web-mode MCP deployment to `0` before `0104` is applied, then
+deploy and start them. **Rollback:** let every active re-run finish or cancel
+it first (`SELECT count(*) FROM workflow_runs WHERE rerun_of_run_id IS NOT NULL
+AND status IN ('admitted', 'running', 'paused')` must be `0`), then stop every
+worker and deploy the older release. See "Upgrading to Workflow re-run from a
+step" in [`docs/developer/deploy/aks.md`](docs/developer/deploy/aks.md).
+
+### Workflows over MCP
+
+An external LLM connected only through `pilotswarm-mcp` can now discover and
+start packaged Workflows, read the deployment's packaged Workflow authoring
+skills on demand, distinguish Workflow sessions in `list_sessions`, and
+validate, author, save, start, copy, read, and delete session Workflow
+Definitions in both direct and Web API modes — with zero SQL migrations and no
+session orchestration or Workflow controller version changes:
+
+- **SDK & Web API:** Exported `compileWorkflow`, `scriptToolRequirements`, and
+  pure no-write `validateWorkflowYaml` from `pilotswarm-sdk`; added SDK
+  validation warning `WORKFLOW_SCRIPT_CONTEXT_VARS` when script states read
+  `context.vars` instead of `context.kv`; moved `createSessionForWorkflow`
+  (preserving S2SF-F3 delete-on-attach-failure and separate `principal` vs
+  `owner`) onto `PilotSwarmManagementClient` and `WebPilotSwarmManagementClient`;
+  added `readWorkflowSkills` (`GET /api/v1/workflow-definitions/skills`),
+  `validateWorkflowDefinition` (`POST /api/v1/workflow-definitions/validate`),
+  and `readSessionWorkflowCard` (`GET /api/v1/sessions/:sessionId/workflow-definitions/card`,
+  enforced `session:manage`); added name-based lookup with receipt-first
+  `operation_id` replay safety across `start`, `delete` (sharing
+  `resolveDeleteTarget`), `copy`, and `updateSessionWorkflowPackage`; enforced
+  SF-2 (`403 WORKFLOW_DEFINITION_TOOLS_REFUSED`) on `originatingSessionId`
+  inside a Workflow (and on `create_session_for_workflow` plus MCP-only A1
+  tool filtering).
+- **MCP Server:** Wired direct-mode `artifactStore` in `context.ts` for package
+  Workflows; projected `session_kind` on `list_sessions`; added
+  `list_creatable_workflows`, `create_session_for_workflow`,
+  `read_workflow_skill` (with MCP adaptation `note` at the top of the reply),
+  and `workflow_definition` (`validate`, `list`, `read`, `card`, `save`, `start`
+  with conditional `WORKFLOW_PERSON_START_NO_TOOL_BINDING` warning when a
+  script calls a non-`child_workflows` tool via `callTool`, `update: true`,
+  `delete`, `copy`); typed `update_workflow.command` per operation (now taking
+  only `pause`, `resume`, `stop`, `cancel`, and `set_vars`; definition
+  operations `replace_definition`, `publish`, `publish_and_start`, and `start`
+  are rejected — use `workflow_definition`); accepted `session_id` on
+  `get_agent_tree` (keeping `root_session_id` as an alias); expanded
+  `workflow_tools` capabilities and added `501 WORKFLOW_API_UNAVAILABLE`
+  fallback when `pilotswarm-mcp` is upgraded ahead of an older portal.
+
+### Workflows: `session: continue` in named parallel branches
+
+Agent states inside named parallel `branches:` may now declare `session: continue`,
+keeping one durable agent session per `(runId, stateId)` across both
+intra-branch loops and outer-loop re-entries of the enclosing `parallel` state
+(building on continued-session memory commits). Omitting `session:` inside a
+named branch still defaults to `session: new` so existing definitions recompile
+unchanged at Start; `forEach` bodies remain `session: new` only (enforced by the
+compiler and a `WORKFLOW_STORE_CORRUPT` guard on non-named branch scopes in
+`enter`). Continued-session store queries and Portal Agent Log / Node Summary
+views now rank visits by composite `(enclosing parallel ordinal, node ordinal)`
+so outer-loop re-entries that reset per-scope ordinals preserve cycle order,
+replacement numbering, and graceful-stop `Q5` semantics, and the Agent Log
+displays ` · cycle N` on re-entered forks. Previously saved invalid revisions
+that used `session: continue` in `branches:` must be saved as a new revision to
+start; worker rollouts remain stop-all.
+
+### Workflows: single level-2 depth rule (first Workflow free)
+
+All four session and Workflow depth checks (`spawn_agent` inline, Workflow
+Start / `spawn` steps, Workflow agent-step host, and fallback
+`captureSpawnToolsV1` with no session orchestration version bump) now share one
+`effectiveLevel` helper over stored lineage: nothing goes past level `2`, the
+first Workflow in a chain is free (`+0`), each later Workflow and sub-agent
+adds `+1`, an agent step sits at its Workflow's level (`+0`), and platform
+system sessions (with all-system ancestry) reset to `0`. Chains without a
+Workflow are unchanged (except all-system platform chains). A child
+Workflow's agent step now sits at level `1` and can spawn a level-`2`
+sub-agent, and Workflows may nest up to three deep (`0 -> 1 -> 2`). Refusal
+messages, `docs/user-guide/workflows.md` (*How deep can sessions and Workflows
+go?*), `docs/developer/building/workflow-sessions.md`, and the
+`workflow-limits` / `workflow-authoring` skills all state the same rule.
+
+### Workflow definition cleanup
+
+- `workflow_definition` now supports `operation: "delete"` (`definition_id` or
+  `name`, optional `operation_id`) so a session can delete its own throwaway or
+  unused definitions. Package definitions (`<package>/<name>`, locked) are
+  refused with `DEFINITION_LOCKED`, sessions inside a Workflow keep their
+  existing refusal, and definitions with active Workflows — or named by any
+  `spawn` state (including inside parallel lanes) of an active Workflow of the
+  owning session (including spawned child Workflows) — are refused across every
+  surface (agent tool, SDK management clients, Web API, and portal) with
+  `DEFINITION_IN_USE` naming the Workflows (name and number) and spawn states
+  and instructing to stop or cancel them first or wait for them to end.
+  Finished Workflows keep their pinned revision copies.
+
+### Workflows: every session above a Workflow reads and controls it
+
+`read_workflow` and `update_workflow` now work on Workflows nested below the
+session's own: a grandparent reads, pauses, resumes, stops, cancels, recovers
+and sets the variables of a child Workflow of its batch, through any number of
+nested Workflows, when every session between is live and has the same owner.
+Changing, testing and starting a definition, and controlling a test run, stay
+with the session that started the Workflow. A Workflow's own agent step, and
+its sub-agents, read the Workflow (its definition, variables and step outputs)
+but do not control it. Each refusal names its rule. A cleaned-up Workflow's
+kept outcome is readable by the same sessions above it. Owners compare exactly:
+in a tree of sessions without an owner, a session above a nested Workflow may
+read and cancel it; a system session is refused on the Workflows below its
+direct child, as another owner is, because the sessions it spawns belong to
+the System user.
+
+### Workflows: whole child results
+
+A child Workflow's `WorkflowEnded@1` message now carries its whole output up to
+195,584 bytes (was 16 KiB), measured on the widest form a receiving state passes
+on, and names the child's `runId`. `outputTruncated` is `true` only when the
+output was left out; then `child_workflows` `read` with `full_output: true`
+returns it whole, also after the child was cleaned up. Saving a receive of
+`WorkflowEnded@1` with a non-empty `correlate:` now warns
+`WORKFLOW_ENDED_CORRELATE`: the message has no correlation; match a child with
+`from:`. The received value, passed on as is with a carry of up to 64 KiB,
+fits the next state's 256 KiB input; the next state's own input mapping and
+later limits (a join, a `send`, the run's output) are still checked as usual.
+Saving warns `WORKFLOW_ENDED_WHOLE_OUTPUT` when a child's whole output reaches
+a `send` or `request` message, a parallel branch's output that is joined with
+others, or (two or more of them) the run's output, with no mapping in between.
+The new `workflow-limits` skill lists the size limits a run meets.
+`workflow-reference` now gives the message's values: `status` is `completed`
+(`outcome` `succeeded` or `blocked`), `failed`, `cancelled` or `stopped`;
+`outcome` is the terminal state's, else `null`.
+
+### Workflows: an agent step remembers its earlier visits
+
+A `session: continue` agent step now remembers what it did in earlier visits.
+When the agent reports its result (`complete_workflow_node`) while the run is
+active, its turn is no longer stopped: it finishes its reply and is saved, and
+the next visit's prompt starts a new turn after it ("what you did in earlier
+cycles is above" is now true for a visit its agent completed). A time limit, a
+cancel and the run's end still stop the turn. Once the result is recorded, every
+tool call of that turn is refused, the shell, file edits and sub-agents
+included, and the background tasks the turn started (a shell or a sub-agent
+still running, also one started in the result's own message) are cancelled, so
+the reply can finish and be saved. This applies to every agent step,
+`session: new` included: the refusal, the cancel and the reply limit below
+(before, a `session: new` step's reply was bounded only by `turnTimeoutMs`).
+`complete_workflow_node` tells the agent to call it alone and last. A reply still running
+5 minutes after the result is stopped (also with `turnTimeoutMs: 0`), and the
+run's end stops a reply that still runs before it ends the session. A turn whose
+result is recorded is never run again: not after a lost Copilot session or a
+corrupted transcript, and not when a worker retries it (also for
+`session: new` steps). A turn that is stopped or lost before it is saved is not
+remembered; its result is kept. While the run is active, such a visit records
+it (event `workflow.agent_cycle_memory_lost`, shown by `read_workflow` as the
+visit's `agent.memoryLost` with a reason), and the next visit's prompt says that
+visit's conversation is not available instead of saying it is above.
+
+Known limits, accepted: a visit that finishes before its spawn is recorded gets
+no Stop either (its turn ends by itself, as any finished visit's does); the
+run's end can cut the last visit's reply, and an end retried later for a
+session that was not visible yet at the run's end sends no Stop (the reply
+limit bounds it); and the reply limit is a fixed 5 minutes. A turn whose
+activity fails for good after the result records no lost memory. Two older
+cases are not recorded either, and the next cycle's prompt still says the
+earlier cycles are above: a visit decided by its time limit or a cancel (its
+Stop ends its turn unsaved), and a recovery that starts a fresh conversation
+(a corrupted transcript, a missing snapshot).
+
+### Portal transcript
+
+- When queued canvas button presses are merged by the session queue with each
+  other or with typed user messages in the same turn, the transcript now splits
+  same-sender turns in order into canvas-action cards and ordinary user messages
+  instead of rendering the raw `[canvas-action] {...}` JSON as chat text.
+  Cross-sender merged turns (whether flagged with `mergedMessages` or carrying
+  unattributed `[FROM:]` headers) stay unsplit.
+- The chat keeps its place, on a phone and a desktop, when you open and close
+  an artifact preview, the phone's maximized chat, Files, Diagnostics, the
+  canvas or the Workflow tab.
+- A Workflow's live Log shows new entries, failures included, without a
+  reopen: the SDK's `subscribeSessionEvents(sessionId, handler)` subscribes to
+  a session's durable events without resuming its conversation, and
+  subscribers of one session share one event poll.
+- A recorded JSON `null` output shows as `null` in the Portal.
+- A session summary title no longer names the title prompt itself ("Session
+  Title Generation"): the summarizer gets the transcript in a delimited block.
+
+### Decision cleanups
+
+- For an unanswered yes-or-no Decision call, a Workflow test report now
+  suggests the fixture `{ type: "noul", noul: 1 }`, the shape the live service
+  sends. It no longer adds a `probabilities` object. A fixture that gives
+  `probabilities` still works.
+- Migration 0098 (the Cluster Decision Default) writes the schema name with any
+  double quote escaped, like the other Decision migrations. Its SQL is the same
+  for every schema name without a double quote, so nothing runs again.
+
+### Workflow child notices
+
+- A `receive` with no `from` no longer takes the `WorkflowEnded@1` notice of a
+  child Workflow started by a cut parallel branch; name the child with `from`
+  or give the receive a `wait`.
+
+## 0.8.19 — 2026-11-25
+
+**Upgrade: stop every worker, the portal and the MCP server, deploy, then start
+them. Do not roll the workers.** New Workflow runs start at Workflow controller
+1.3.0 (and spawn effects at workflow-effect 1.2.0), which older workers do not
+have. Session orchestration stays 1.0.86. Additive CMS migration 0103
+(`workflow_child_workflows`, extending `workflow_test_interceptions` to allow
+`spawn`) runs when the first new worker starts; keep it in place on rollback
+and drain or stop active 1.3.0 runs before restoring older workers.
+
+### Workflows: simpler loops
+
+Three additions remove bookkeeping scripts and `carry` unwrapping from Workflow
+loops: (1) a `receive` state accepts a list of 2 to 8 contracts (including
+`WorkflowEnded@1`), routing directly on each contract name with output
+`{ contract, from, payload }`; (2) `${states.<id>.output}` reads the latest
+finished result of an earlier state in the same run and branch (or from root),
+frozen at state entry; (3) `maxVisits` bounds visits per non-terminal state
+(routing visit N+1 to `exhausted` before `carry` or `input:` with incoming input
+as output) and `wait: { totalSeconds }` sets one fixed deadline across all
+visits of a `receive` state from its first wait start. At acceptance, a list
+receive refuses any payload whose wrapped envelope exceeds the depth or size
+limit, and the `WorkflowEnded@1` 16 KiB truncation check counts the envelope.
+This change adds no migration and no controller version of its own. A worker
+without it ignores `maxVisits` and `wait.totalSeconds`; the upgrade rule above
+(no rolling deploy) prevents that.
+
+### Workflows: child Workflows
+
+A Workflow can now start another saved Workflow in the background with a `spawn`
+state (newest valid revision at entry, or a fixed `revision`) and continue
+without blocking. When a child run finishes, the runtime delivers a built-in
+`WorkflowEnded@1` message to its spawning parent run while that parent run is
+active, exempt from the standard inbox cap and truncating outputs above 16 KiB.
+Scripts and agent steps inside a parent Workflow can inspect and control direct
+children with the `child_workflows` tool (`list`, `read`, `stop`, `cancel`);
+only the parent Workflow can read a child through this tool. Ending a parent run
+automatically cancels its active child Workflows, and nesting is capped at level
+2 (a child Workflow cannot spawn another Workflow).
+
+### A model step that fails without output no longer ends the turn as completed
+
+A model step can end with `finishReason: "error"` and with neither text nor a
+tool call, and the Copilot runtime reports no `session.error` (seen with Gemini
+models in long tool loops). The turn then ended as completed, with
+`(no response)` or with an earlier progress line, and the session stopped in
+the middle of its task. The turn now sends one continuation prompt that asks
+the model to go on from where it stopped and not to repeat finished tool
+calls. If that step fails the same way, the turn ends with an error, which the
+existing turn retry takes. Accepted workspace changes are kept.
+
+### Workflow scripts run on Node 26
+
+On Node 26 the permission model also limits the network, so a workflow script
+could not reach its own loopback endpoint: every script node that called
+`setResult` or a tool failed with `fetch failed` (`ERR_ACCESS_DENIED`), and
+only scripts that reported through their final stdout line or exit code were
+unaffected. The runner now passes `--allow-net` where
+the worker's Node has that flag, so a script reaches the network on Node 26 as
+it does on Node 24, as documented. Node 26 prints an experimental-flag warning
+on the script's stderr.
+
+### A dead Copilot runtime is not reused
+
+When a worker's Copilot runtime process dies during a turn (an OOM kill, for
+example), the turn now ends within seconds with a connection-closed error
+instead of waiting for the 300 s inactivity watchdog (#329). The worker logs the
+runtime's pid, exit code, signal and the warm sessions on it, counts the exit on
+the new `pilotswarm.copilot_runtime.exits` metric, and removes the dead client
+from its pool. The turn's warm session is dropped at once, and any other warm
+session that ran on that runtime is dropped at its next turn, spawn or workflow
+capture. The turn's partial local state is not committed
+(`session.snapshot_unpublished { reason: "transport_loss" }`), so the existing
+connection-closed retry starts a fresh runtime and, with a versioned session
+store, resumes from the last committed snapshot, on any worker. A lost first
+turn is retried as a fresh conversation, not as a lossy hand-off. Before, the
+retry reused the dead warm session until its retries ran out and it fell back
+to a lossy hand-off. The turn after a stopped first turn also starts fresh on
+any worker; before, a worker without the stopped turn's local files reported a
+false lossy hand-off. A turn recorded by an older worker, or a failed read of
+the turn records, still takes the lossy hand-off.
+
+A disposed or not-connected Copilot connection, and a Copilot session the SDK
+marked disconnected, now take the same retry instead of the generic error retry.
+A provider error that only quotes that wording is not treated as a loss.
+
+A legacy dehydrate, checkpoint or idle eviction no longer writes local session
+files that hold a turn that never committed: the store keeps its last commit.
+A refused dehydrate records `session.snapshot_unpublished { reason: "dirty_turn" }`.
+
+A tool call in flight when the runtime dies is not awaited, and the retry runs
+the turn again, so tool effects are at-least-once. A worker tool's `turnSignal`
+is aborted at the loss, and the inline control tools stop before their next
+external step: sub-agent and agent-session management, cross-session messages,
+model and context changes, the `check_agents` memo and the canvas writes. The
+Workflow tools are not fenced yet.
+
+The binding to the runtime process uses Node's experimental `child_process`
+diagnostics channel. If a client start binds no runtime, the worker warns once
+and counts `outcome="unclaimed"`; that client runs unwatched, as before.
+
+### A migration's session settings end with it
+
+CMS migrations 0036 and 0070 set a 5 s `lock_timeout` for the whole database
+session, and the runner applies every pending migration on one connection. When
+either ran in the same upgrade as 0088, 0088's index build failed with
+"canceling statement due to lock timeout" if any older transaction was open in
+the database. The connection also went back to the catalog's pool with the 5 s
+limit. The runner now records the connection's settings before the first
+migration and puts back any a migration changed, so a migration's settings no
+longer reach later migrations or the pooled connection, nor the bookkeeping row
+of a migration that runs as separate steps. Settings that the pool's own connect
+hook made are kept; a setting the connection inherited (from its startup
+options or the server configuration) is reset rather than pinned, so a later
+configuration reload still reaches it.
+
+### Portal: the Workflow definition delete button is on the Workflow line
+
+In the portal's Definition view, the `Delete…` button sat on the wrapping revision
+info line and could drop onto its own row at phone width. When a latest Workflow
+status line is shown, `Delete…` now sits at the right end of that line; when no
+Workflow exists yet, it stays inline on the revision info line with single-line
+text truncation, keeping its 44 px touch target on narrow screens. No upgrade
+action beyond deploying the portal.
+
+## 0.8.18 — 2026-11-25
+
+No CMS migration and no session orchestration or Workflow controller version change.
+
+### System agents and session regeneration start again when an agent name has two copies
+
+- Since 0.8.16, a session without native tasks failed at turn start on a deployment where one agent name is in two
+  enabled packages, for example a shared package and a user's own copy of it:
+  `Invalid customAgents: custom agent "<name>" is defined more than once; custom agent names must be unique`. The
+  sessions without native tasks are the system agents and the `regen-distiller` and `agent-tuner` sessions. So no
+  system agent could run a turn and no session could be regenerated. After three attempts the turn was dropped, and a
+  system agent's cron did not fire again.
+- Cause: these sessions got the worker's whole agent list as the Copilot SDK's `customAgents`. The list holds every
+  loaded copy of a name: a deployment agent, a shared package and each user's private package. Copilot runtime 1.0.112
+  refuses a list that repeats a name; runtime 1.0.83 accepted it.
+- These sessions now get an empty `customAgents` list. The runtime's `task` tool is excluded for them, so the runtime
+  never used the list: PilotSwarm binds a session to its agent and starts agents with its own tools. The runtime
+  process of such a session also no longer receives every loaded agent's prompt and MCP server settings. Sessions with
+  native tasks are unchanged.
+- After the upgrade, restart a system agent whose cron stopped (`restartSystemSession`).
+
+## 0.8.17 — 2026-11-24
+
+No CMS migration and no session orchestration or Workflow controller version change.
+
+### Workflows: back to the 0.8.14 rule
+
+- Base V2 rule 11 and the paragraph a session gets while Workflows are off are back to their 0.8.14 text. Rule 11 no
+  longer sends mechanical, repetitive or prescriptive work to a Workflow or asks the user to turn Workflows on. The
+  paragraph again says: when the user asks for a Workflow, call `enable_workflows`; when one would suit the task,
+  suggest it in one sentence and ask. This reverts the consent wording of 0.8.15 and 0.8.16 (PRs 355, 363 and 366).
+  On a 0.8.16 test cluster, a real model asked the user to turn Workflows on for "a dad joke every 40s", then answered
+  "no workflows" with "I can't automate this" instead of using `cron`.
+- The `workflow-decision` and `workflow-schedules` skills and their pointers from 0.8.15 stay.
+
+## 0.8.16 — 2026-11-23
+
+No CMS migration and no session orchestration or Workflow controller version change.
+
+### Copilot SDK 1.0.34 and runtime 1.0.112
+
+- Pin `@github/copilot-sdk` 1.0.34 and `@github/copilot` 1.0.112 exactly in the
+  published SDK and HorizonDB-store manifests and in the lockfile. The SDK starts
+  its own bundled runtime; `getStatus()` reports version 1.0.112 and protocol 3.
+  This is the last `@github/copilot-sdk` release; the renamed 2.0.0 package is out
+  of scope.
+- Remove the obsolete postinstall rewrite of `vscode-jsonrpc/node` and retire the
+  `snippy` request shim. SDK 1.0.34 uses `vscode-jsonrpc` 10, whose exports no
+  longer contain `node.js`, and runtime 1.0.112 no longer sends `snippy`. The
+  request handler remains only for explicitly opted-in tool-catalog overflow.
+- Treat stricter runtime input and session ownership as fail-closed behavior:
+  reject duplicate external tool names and invalid catalog options, combine tool
+  allow and deny lists, keep new runtime-only built-ins out of PilotSwarm, and
+  give title-summary and context-distillation sessions no tool access. Add
+  real-runtime coverage for 1.0.83 session resume, concurrent ownership and
+  recovery after an unclean worker stop. Preserve pre-upgrade Workflow grants
+  for the seven native tools whose schemas changed only in descriptions,
+  activate Workflows from a bound agent's package declaration, and synchronize
+  steering handoff before a blocked tool releases.
+- Do not save the result of a turn that a worker shutdown cut. SDK 1.0.34 aborts
+  each session when its client stops, and the aborted model run can return as
+  completed ("(no response)"). That result was saved, so the next attempt
+  adopted it instead of running the turn again: the client got the wrong answer
+  or waited until its timeout, and a workspace session never got the
+  partial-changes note. A model run that returns after its worker began
+  shutting down now fails its attempt before the turn result is written back or
+  committed. Events already recorded and tool effects remain. The
+  workspace-moves test M3b reproduces the cut deterministically.
+- Do not save a turn that the worker's drain cancelled either. During a
+  graceful shutdown the runtime cancels a turn still running at the end of the
+  drain budget; runTurn saved it as `cancelled`, the worker then released its
+  workspace as idle, and the next worker adopted the saved `cancelled` result
+  and never ran the turn again (the workspace-moves M4 failures: "the cut turn's
+  session was not released", or a 240 s wait). A cancellation seen once the
+  worker's runtime generation drains is now a cut: runTurn checks for it
+  before each model send, before the CMS writeback and before the snapshot
+  commit, and from that check on writes back and commits nothing; neither the
+  idle release nor the eviction sweep releases that session. A model request
+  or write already started when the cancellation lands is not undone. A lock
+  steal outside a drain is unchanged. The workspace-moves test M4b forces the
+  race.
+
+### Workflows off: a request for a Workflow is the user's agreement
+
+- Base V2 rule 11 and the paragraph a session gets while Workflows are off now say that a user who asks to build, save,
+  start or change a Workflow has already agreed: the session calls `enable_workflows` at once. A repeated task that
+  names no Workflow is not such a request: it still gets a one-sentence suggestion and a question first, which rule 11
+  marks as an exception to rule 7.
+
+### CI: the Azure runner and the release gate
+
+- **`/test all` and Create release run live HorizonDB coverage again** (providers `all`): the complete PostgreSQL
+  baseline plus the additive HorizonDB coverage, on the Azure runner. Create release signs in to Azure before its gate,
+  and again after publication, before the deployment.
+- **OS updates no longer cut a running job.** The runner machine's updater never restarts the runner, Docker or
+  containerd, and skips the daily update while a job runs. `maintenance.sh` installs updates and reboots only while no
+  job runs. The job hook waits for an update in progress, and after a job removes every container and the runner
+  account's files in `/tmp`.
+- **The runner identity's role grants are code.** `manage.mjs grant` applies Contributor and Role Based Access Control
+  Administrator on the stamp's resource group, and Reader on the HorizonDB location when the stamp uses HorizonDB
+  (`roles.bicep`, `roles-horizondb.bicep`). It prints the object ID for `AZURE_DEPLOY_PRINCIPAL_OBJECT_ID`.
+
+## 0.8.15 — 2026-11-22
+
+No CMS migration and no session orchestration or Workflow controller version change.
+
+### Azure deploy: Microsoft Entra ID sign-in for the AKS cluster
+
+- **New stamp setting `AKS_ENTRA_ID_AUTH`.** With `true`, callers of the cluster's API (kubectl, flux) sign in with
+  Microsoft Entra ID, and Azure role assignments on the cluster decide what they may do. New stamps have it on. An env
+  file without the key keeps its cluster as it is. In GitHub Actions the value can come from the deploy environment's
+  variable of the same name.
+- **Why.** Some tenants refuse to create or update an AKS cluster without it (Azure Policy). The deploy then fails at
+  `base-infra bicep`, and its diagnostic line now says "Azure Policy refused a resource".
+- **Upgrade note.** Turning it on is one-way: AKS cannot turn Entra ID sign-in off again on a cluster. The deployment
+  principal gets the role Azure Kubernetes Service RBAC Cluster Admin from Bicep. People who use kubectl need a role on
+  the cluster and `kubelogin`. Pods and service accounts in the cluster are not affected.
+- **Deploy.** The `rollout` step rewrites its kubeconfig with `kubelogin` to use the Azure CLI's sign-in, and waits for
+  the identity's role before it calls flux. It needs the `kubelogin` tool; the deploy Action installs it.
+
+### CI: jobs that need Azure run on a runner in Azure
+
+- The workflows that deploy, release, provision the CI database and run live HorizonDB tests now run on one
+  self-hosted runner machine in Azure and sign in as its managed identity (`azure/login` with `auth-type: IDENTITY`).
+  No workflow trades a GitHub token for an Azure sign-in any more. A job hook on the machine accepts only these
+  workflow files from `main`. Setup: `deploy/providers/azure/ci/runner/README.md`; the whole picture:
+  `.github/CI-TOPOLOGY.md`.
+- The **Manage Azure CI runner** workflow is gone. An operator sets the machine up with
+  `deploy/providers/azure/ci/runner/manage.mjs`.
+
+### Opt-in CORS for the REST API
+
+- **`PORTAL_API_CORS_ALLOWED_ORIGINS`** (new portal setting, off by default): a JSON array of exact HTTPS origins that
+  browsers may call `/api/v1` from. Static pages, legacy RPC and WebSockets are not covered. Preflight requests need no
+  token; actual requests keep authentication, roles and ownership checks. Cookies and other browser credentials are
+  never allowed. An invalid value stops the portal at startup with an error that names the setting. See
+  "Cross-origin REST API clients" in `packages/app/README.md`.
+
+### Workflow skills for Decision states and schedules
+
+- **`workflow-decision`** (new skill): when to use a `decision` state instead of an `agent` or a `script`, and when to
+  call the `decide` tool instead. It covers the `choice`, `noul` and `score` routes, `confidence` and `uncertain`,
+  `input` and `timeoutSeconds`, and what Save and Start need: an eligible Cluster Decision Default, which an
+  administrator sets in Admin Settings or with `set_model_default` scope `cluster`, purpose `decision`. Pitfalls and two
+  compiled examples: classify and route, and a `noul` guard before `approval`.
+- **`workflow-schedules`** (new skill): several fire times in one Workflow. It covers offsets from Start (+1h, +1h30m,
+  +24h) as a carried list and a wait whose `seconds` is a binding, and clock times with `at:` (several a day, weekly,
+  monthly, time zones and daylight saving). It also covers an interval with a stop, the bounds (30 days per wait, the
+  visit budget, the run deadline) and when `cron` or `cron_at` still fits. Two compiled examples.
+- **Pointers.**
+  - `workflow-authoring` points a `decision` state to `workflow-decision`, in place of the `workflows.decision.available`
+    sentence.
+  - The Workflow guidance names `workflow-decision` with the other skills and adds "Several fire or clock times:
+    `workflow-schedules`." The clock-wait line now ends "(also weekly or monthly)".
+  - The `cron` and `cron_at` hint names `workflow-schedules`. Its variant for sessions with Workflows off says that
+    several fire times fit one Workflow too.
+  - Every guidance budget is unchanged.
+- **Workflows for mechanical work.**
+  - Base V2 (rule 11) sends mechanical, repetitive or prescriptive work (a repeated or scheduled check, the same steps for
+    each item, a fixed procedure with waits) to a Workflow. If Workflows are off, the model says so and asks the user to turn them on.
+  - The paragraph a session gets while Workflows are off now says this first. It still calls `enable_workflows` only
+    after the user agrees.
+
+### Agent `decide` tool
+
+Every agent can ask a Decision model one typed question during its turn: `decide` takes the Workflow Decision node's
+`choice`, `noul` or `score` question (the same validator and reserved labels), optional JSON `context` (64 KiB at most),
+an optional `minimum_probability`, `model` and `timeout_seconds` (default 30, at most 120), and returns the Decision
+node's own answer object plus `model_source`, `usage` and `latency_ms`. Failures are coded
+(`decision_model_unavailable`, `invalid_input`, `budget_exceeded`, `forbidden`,
+`unavailable`, `timed_out`, `cancelled`, `invalid_output`, `execution_failed`) and say whether a retry can help. An
+explicit `model` must be a live shared Decision model (it never falls back to the default); without one the tool uses
+the Cluster Decision Default.
+
+- The tool and the Decision node run one shared core (`executeDecisionCall`): budget admission, the provider pin, one
+  provider call, the confidence policy and the inference ledger. A parity test requires byte-equal output.
+- The model is resolved when the tool is called, from the CMS (cached for at most 5 s): the `model` argument if it is a
+  live shared Decision model, else the Cluster Decision Default. No prompt text states availability.
+- Every call is admitted against the budget and ledgered once under `decide:<session>:<tool call id>`, with the
+  session's agent and purpose `Agent decide tool`; system sessions are charged as `system`. At most 20 calls per turn.
+- Reach: every session with the system tool layer; a `tools` ceiling or a Workflow state's `tools:` removes it unless
+  it names `decide`; never the regen distiller, native tasks or Workflow scripts; Workflow
+  test runs intercept it. `decide` is a reserved tool name. Without an eligible Cluster Decision Default (and no
+  `model` argument) it answers `decision_model_unavailable` and makes no Decision provider call. A worker with no CMS
+  provider store has no Decision models and does not declare `decide`.
+- A turn's Stop (or its end) cancels a call in flight; `timeout_seconds` bounds the whole call. A refusal before the
+  claim (arguments, model, budget, cap, stop or deadline) makes no ledger row. A stop or deadline seen after the claim
+  but before the request is sent skips the request; the claim is then settled with unknown usage (best effort, as
+  every settlement). Stopping a request already sent cancels the wait, not the request.
+- Qualified live against Microsoft Decision 1.1 (`ps-decision-1-1`) for `choice`, `noul` and `score`, through the
+  tool's handler and through a real worker turn; the recorded bodies are unit-test fixtures
+  (`PS_DECISION_LIVE_RECORD=1 npm run test:live:decide` re-records them).
+
+### Fixes from the 0.8.14 CHK rollout
+
+- **`set_model_default` takes a `purpose` on MCP and the agent tool.** The Cluster Decision Default could be set from
+  the portal and the HTTP API, but not from the MCP tool or the Token Manager's in-session tool. Both now take `scope`
+  (`cluster` or `user`, as before) and an optional `purpose` (`chat`, the default, or `decision`), listed in one SDK
+  table (`MODEL_DEFAULT_PURPOSES`) that names each purpose's setter per scope, so a later purpose is one entry plus its
+  setter, and a scope a purpose has no setter for is refused. `scope: cluster, purpose: decision` sets the
+  Cluster Decision Default (administrators only) with the management client's rules: an exact shared Decision model
+  `provider:model` that the provider's type declares and its credential can serve, both provider and model or neither
+  to clear it, and no reasoning or context, checked in the management client's order against the provider rows at the
+  time of the call. `scope: user, purpose: decision` is refused before any write. Storage, the management client, the
+  HTTP API and the portal are unchanged. The provider surface parity test covers both tools.
+- **The Workflow guidance no longer states Decision availability.** A session's system message carried the worker's
+  cached Decision capability ("Decision nodes are unavailable ..." or "... available with default ..."), and a warm
+  session is not rebuilt, so a session started before the Cluster Decision Default was set kept saying Decision was
+  unavailable. A prompt built by this release carries one static line instead: "Save flags and Start refuses Decision
+  states without an eligible Cluster Decision Default." Both already read availability live. The worker no longer
+  passes a Decision capability to the session manager.
+
+## 0.8.14 — 2026-11-21
+
+**Upgrade: stop every worker, the portal and the MCP server, deploy, then start
+them. Do not roll the workers.** New Workflow runs start at Workflow controller
+1.2.0, and a worker of 0.8.13 does not have it. Session orchestration stays
+1.0.86. CMS migrations 0097-0102 run when the first new worker starts. To upgrade:
+
+1. Stop every worker, the portal and the MCP server, and wait until none is
+   left.
+2. Deploy the new images.
+3. Start the workers, then the portal and the MCP server.
+
+Never reset data. Workflow Decision stays off until an operator adds a
+`decisionModels` catalog entry and an administrator sets the Cluster Decision
+Default; everything else works as before without them. For rollback, see the
+Decision notes below: keep migrations 0097-0102 and their data.
+
+### Workflow Decision catalog and accounting (migrations 0097-0102)
+
+Workflow Decision is optional and disabled unless the model catalog declares an
+eligible `decisionModels` entry **and** an administrator configures a shared
+Cluster Decision Default. Decision models never enter chat model pickers,
+chat defaults, or first-model fallback. A catalog-only deployment remains a
+normal chat/Workflow deployment; a Decision default read or model-list failure
+is fail-closed for Decision only and does not remove ordinary Workflow support.
+Usage reports add Decision inference operations to token totals, keep `turns`
+and `sessions` chat-only, and expose `operations` plus
+`unknownUsageOperations` so an omitted provider usage block is visible rather
+than counted as zero-token evidence. `turnTokens` keeps portal Tok/turn chat-only
+instead of dividing Decision operation tokens by chat turns.
+
+The release applies six additive CMS migrations after the outcome-retention migration 0096: **0097** creates
+`provider_inference_operations` and unifies usage reporting; **0098** adds the
+Cluster Decision Default columns and setter; **0099** lets Workflow test runs
+intercept the existing `decision` operation; **0100** gives provider rows an immutable ID;
+**0101** adds `latency_ms`, the provider call's own duration, to each inference operation.
+**0102** makes the Cluster Decision Default count as provider routing: deleting the provider it names is refused
+(`PROVIDER_IN_USE`), and clearing that provider's routing also clears the Decision default (`decisionDefault`).
+New live Decision runs pin the provider row ID (0100) at Start and use it for claims and settlement.
+Existing runs are not backfilled by provider name. 0097-0102 run on startup before a worker is used. The catalog is deployment configuration; the runtime provider instance and Cluster Decision Default are CMS/admin configuration and therefore must be reconciled independently after the catalog rollout.
+
+**Upgrade:** if upgrading from 0099, stop new Starts and drain live Decision runs
+and outstanding claims before stopping the old workers. After 0100, a new worker
+returns `invalid_input` for a live Decision without a stored provider binding.
+Deploy the type catalog first so it contains the
+qualified Foundry Decision provider type and separate `decisionModels`. Start
+the workers to apply 0097-0102, then the portal and MCP server. In Admin
+Settings, create or verify the shared runtime provider and its credential, select
+an eligible Decision model as the Cluster Decision Default, and verify that the
+Decision capability is available and the separate `/api/v1/models/decision`
+catalog is nonempty. Live Microsoft Foundry qualification remains `NOT_RUN`;
+synthetic protocol/fixture tests do not prove endpoint or RBAC behavior.
+
+**Rollback:** stop new Starts and drain or stop live Decision runs. Keep 0097-0102
+and their data in place; do not down-migrate. The 0099 worker supports controller
+1.2.0, but its 12-argument claim returns false for `decision` on 0100. That worker
+reports `execution_failed` ("already claimed") without sending the inference
+request. This message does not prove a duplicate. Clear the Cluster Decision
+Default to disable Decision authoring. Before restoring an image without Decision
+support, give every catalog entry a `models` array (`"models": []` is enough) or
+remove it: that release cannot load an entry without one. Rollback does not establish live provider qualification.
+
+### Workflow controller 1.2.0
+
+New Workflow runs start at 1.2.0, which supports Decision states. The released
+1.0.0 and 1.1.0 handlers stay frozen and registered so their executions can
+replay unchanged. At continue-as-new, a running Workflow moves to 1.2.0 and
+keeps its stored admission version. Script effect starts keep the same input
+as in earlier releases.
+
+**Upgrade:** stop all old workers before starting the new workers.
+**Rollback:** before restoring workers that lack controller 1.2.0, drain or stop
+both runs awaiting a 1.2.0 start and executions already on 1.2.0. The stored
+admission version alone does not identify a run that moved at continue-as-new.
+
+### Other changes in this release
+
+These changes came with the Decision work but also apply without a Decision.
+
+- **Admin Settings asks no key for `foundry-wif`.** The portal's copy of the
+  workload-identity rule (`providerTypeUsesWorkloadIdentity` in
+  `packages/app/ui/core`) now names `foundry-wif` as well as `anthropic-wif`,
+  as the SDK rule already did. Adding a `foundry-wif` provider shows "Use the
+  Workload Identity configured in the worker" instead of a key field, and the
+  provider offers no "Update key".
+- **A repeat of the same publish, publish-and-start or start is replayed
+  before the Decision catalog check.** `applyWorkflowUpdate` reads the stored
+  receipt for the operation id and a hash of the request before it checks the
+  revision against the Decision catalog again. When that operation id was
+  stored for the same request, the call returns the original result, even if
+  the Cluster Decision Default changed in between. An operation id already
+  used for a different request is refused with `OPERATION_CONFLICT`. A `start`
+  on a deleted Workflow that has no Decision is refused with `WORKFLOW_DELETED`
+  before the receipt is read.
+- **A repeated Workflow test reuses its test bench.** A repeated `test` call
+  with the same operation id uses the definition, revision and `expect` that
+  its bench already claimed, not the current default revision. A repeat that
+  names another revision or `expect` is refused with `WORKFLOW_EXISTS`, and
+  nothing is tested.
+- **A runtime provider resolves only the models its type lists.**
+  `resolveProviderCredential` gives no credential for a model name that the
+  model-providers file does not list under the provider's type. Before, it did
+  not check that the type lists the model: an unlisted model name still
+  resolved when the type was known and the instance had the credential and
+  endpoint that its type needs.
+- **The worker keeps a cluster default model only when a shared provider can
+  run it.** `buildRuntimeRegistry` keeps the configured cluster default only
+  when it is a chat model that a shared provider instance resolves. Otherwise
+  the worker uses the first shared runtime model. Before, any default whose
+  provider name matched a runtime provider was kept.
+
+## 0.8.13 — 2026-11-20
+
+**Upgrade: stop every worker, the portal and the MCP server, deploy, then start
+them. Do not roll the workers.** New sessions start at session orchestration
+1.0.86, and a worker of 0.8.12 does not have it. Such a worker that picks up a
+1.0.86 session gives it back and tries again, and after 10 tries the session
+fails. To upgrade:
+
+1. Stop every worker, the portal and the MCP server (scale them to zero; on the
+   GitOps path, suspend the Flux Kustomization first) and wait until none of
+   their pods runs.
+2. Deploy this release.
+3. Start the workers, then the portal and the MCP server.
+
+The commands are the ones for 0.8.11 in `deploy/scripts/README.md`
+("Upgrading to this release: stop, deploy, start").
+
+CMS migrations 0095 and 0096 run when the new release starts. Migration 0095
+widens the canvas slot checks to 1-10 on `session_canvases`,
+`canvas_live`, `canvas_share_links` and `canvas_kv`. Existing rows are
+unaffected. **Rollback:** never roll the database back below 0095 once a slot
+from 6 to 10 is in use; older code refuses those slots cleanly. A session at
+1.0.86 does not run on 0.8.12.
+
+**Session orchestration 1.0.86.** New sessions start at 1.0.86, and every
+session moves to it at its next continue-as-new. 1.0.85 is frozen as 0.8.12
+shipped it and stays registered for histories recorded on it. 1.0.86 carries
+the workspace choice of a spawned child (see "Workflow workspace inheritance"):
+when the orchestration creates the child, it applies the four `workspace`
+values, and a sub-agent of a Workflow agent step is told that attached
+workspace folders are shared. Both change what a spawn passes to its
+activities, so they have their own version: a 1.0.85 history replays with the
+inputs it recorded.
+
+### Ten canvas slots
+
+Every session now has canvas slots 1-10 (was 1-5) for `draw_canvas`,
+`update_canvas`, `show_canvas`, `read_canvas`, `canvas_kv` and
+`publish_canvas_app`, in the portal's canvas picker, Master of Agents, share
+links and saved views. Slot 6-10 artifacts are `canvas6.html` to
+`canvas10.html`. The limit is one constant in `pilotswarm-sdk/api`
+(`CANVAS_SLOT_MAX`, `canvas-slots.js`).
+
+A slot outside 1-10 in an event, tick, live-plane row or saved layout is now
+dropped instead of being shown as slot 1. Lookups of a slot's latest draw scan
+60 events instead of 30.
+
+While a rollout is in progress, a worker of 0.8.12 refuses slots 6-10 with its
+own error, and a portal tab opened before the upgrade shows a slot 6-10 draw as
+slot 1 until it is reloaded.
+
+### Finished Workflow cleanup
+
+A finished live Workflow now saves its complete terminal result under the
+owning session before its run ends. The Sweeper can then clean the terminal
+Workflow session after the same grace period used for completed sub-agents.
+The full output, redacted error, status and pinned definition identity remain
+available through the owner's child outcomes after the Workflow session is
+gone. Active runs, drafts and definition test benches keep their existing
+recovery and retention rules. CMS migration 0096 removes owner-owned outcome
+rows when the owner itself is deleted.
+
+### Workflow workspace inheritance
+
+A Workflow now captures one workspace choice at Start. Omit `workspace` to
+inherit the parent session's effective workspace and default folders; pass
+`{ root, folder?, extra? }` to choose another workspace while keeping the
+captured defaults; pass `null` for no workspace record while keeping the
+captured defaults; or pass `"none"` to remove both the record and defaults.
+Scripts, agent nodes, continued visits and their ordinary sub-agents use the
+same pinned choice. Real-agent test runs use `"none"`. Workflow nodes cannot
+change it with `set_session_workspace`; select the checkout before Start. An
+older Workflow keeps its legacy workspace behavior.
+
+**A person's Start needs the session's default folders on record.** A turn
+records them when it begins, even when the session has none. So a person's
+Start (the portal, the API or the MCP server) on a session that has not begun
+a turn on this release is refused with `400 WORKFLOW_COMMAND_INVALID`: "Send
+one turn in the session, then start it again." Nothing is started. Send one
+message in the session, then start again. This also covers a session of
+0.8.12 with no default folders: 0.8.12 recorded them only when there were
+some. `workspace: "none"` skips the check, because it asks for no workspace
+and no default folders. A Workflow that an agent starts in its own turn is
+not affected.
+
+`spawn_agent` uses the same four values: omitted inherits the parent's record
+and folders; an object selects a record and keeps deployment defaults; `null`
+clears only the record; and `"none"` clears the record and defaults for that
+child and its descendants unless a later child explicitly passes `workspace`.
+
+### Workflows write to the canvases of the agent that started them
+
+**Rollout: finish rolling out the workers before you rely on this.** A worker
+of an older release refuses a script's canvas calls, and that script step
+fails. A Workflow started before the upgrade keeps its captured tool grant and
+never gains the canvas tools; start a new one.
+
+A Workflow script can call `draw_canvas`, `update_canvas`, `show_canvas`,
+`read_canvas` and `canvas_kv` (every operation) with `callTool`. A Workflow has
+no canvas of its own, so a script must name its target: `session_id: "parent"`
+(the agent that started the Workflow) or the id of an agent above it. `slot`
+works as it does for agents: 1-10, and slot 1 when it is left out, which is
+usually the parent agent's main canvas. Agent steps and their sub-agents reach
+the same canvases with `session_id: "parent"`.
+
+- `session_id: "parent"` is a new target for every canvas tool and every
+  session. Inside a Workflow (a script, an agent step or its sub-agent) it is
+  the agent that started the Workflow; elsewhere it is the direct parent.
+- The script context gains `parentSessionId`.
+- Script writes name the Workflow session as the writer. The `canvas_kv`
+  principal is `{ kind: "agent", sessionId: <workflowSessionId> }`.
+- For the five canvas tools, a result whose text is a JSON object reaches the
+  script as that object; other text is a string. A `canvas_kv` store error that
+  a script catches starts with its code, for example `CONFLICT: ...`.
+- The 100 ms minimum between ticks is now kept per target and slot for every
+  writer on a worker (it was per turn). A script's tick waits for its turn; an
+  agent's tick that comes too early is still refused.
+- In a Workflow test, a script's canvas call takes a fixture like any tool and
+  draws nothing.
+- Only the system canvas tools are captured for a script. An MCP or package
+  tool whose name, leaf name or `mcpToolName` is a canvas tool name is not.
+
+New refusals (`<id8>` is the first 8 characters of the session id):
+
+| When | Message |
+|---|---|
+| `"parent"` from a session with no parent | `session_id "parent": this session has no parent agent.` |
+| Any writer names a Workflow session (a draw there used to succeed where nobody could see it) | `session_id <id8> is a Workflow, and a Workflow has no canvas. Use session_id "parent" to write to the agent that started it.` |
+| A script call without `session_id` | `A Workflow script must name a canvas: pass session_id "parent" (the agent that started this Workflow) or the session id of an agent above it.` |
+| A script calls `publish_canvas_app` or `find_canvas_app` (Save warns with `WORKFLOW_TOOL_LIVE_SESSION`, Start refuses with `WORKFLOW_TOOLS_UNAVAILABLE`; both codes are unchanged, and this replaces the "needs a live agent session" text) | `Canvas tool '<name>' cannot run in a Workflow script.` |
+| Start, when the starting agent cannot use a canvas tool that a script names (code `WORKFLOW_TOOLS_UNAVAILABLE`) | `Canvas tool '<name>' is not available to this Workflow: the agent that starts it cannot use it.` |
+
+**Agent steps do not read canvas data that a person typed.** Inside a Workflow
+agent step and its sub-agents:
+
+- `canvas_kv` `get` and `list` see only rows that agents wrote. A row that a
+  person or a share link wrote, or an older row with no writer, is "not found"
+  to `get` and is left out of `list`. The `list` cursor is always the key of a
+  returned row. Under heavy write churn, `list` can return an error that asks
+  you to call it again. If the session lineage cannot be read, `get` and `list`
+  return `could not verify the session lineage: ...`.
+- `read_canvas` returns a document only when it is the last `draw_canvas` on
+  that slot; otherwise it asks for a redraw.
+
+Scripts, and readers outside agent steps, are unchanged. A script may pass what
+a person typed to an agent step as input.
+
+**Behavior change for every caller: `draw_canvas({ fromArtifact })`.** A source
+artifact that is not valid UTF-8 is now refused, and nothing is drawn:
+`artifact <f> is not valid UTF-8 text; nothing was drawn. Save it as UTF-8 and
+draw again.` Before, it was drawn with U+FFFD replacement characters.
+`expectedSha256` and the result's `source.sha256` are the source artifact's own
+SHA-256 (its `sha256`); for a valid UTF-8 source this is the same value as
+before.
+### Session list
+
+**Workflows first; finished children under "Terminated".** In the portal and
+the TUI, every list of a session's children shows its Workflows first, then
+its other sub-agents. Children that have finished (completed, cancelled or
+failed) move under one "Terminated" row at the end of that list, at every
+level. The row says how many failed, and has the same `[+N]` badge as every
+other parent row. Closed, N counts every session it holds, for example
+`Terminated · 1 failed [+8]`. Open, N counts the sessions it still hides
+(under a collapsed session, say); with none hidden, it has no badge.
+It starts closed. Click or tap it to open or close
+it (on a phone and in the Master of Agents picker too), or press `+` and `-`
+in the TUI; opening it does not change the chat. Each session's row stays
+open or closed as you left it, also after a reload. When you choose a session
+inside a closed Terminated row (a click, the keyboard or a link), or the
+session you are looking at finishes, the rows that hold it open. If you then
+close such a row, it stays closed, and the chat keeps that session.
+
+**Exact session ranges for bulk actions.** In the portal, Shift-click ranges from the last chosen visible row. Ctrl/Cmd-click sets the range anchor; keyboard, deep-link or filter navigation replaces a stale anchor with the currently highlighted row. Parent/child normalization keeps only one side of a family, so a bulk action cannot receive both an ancestor and its descendant. Synthetic "Terminated" rows are never range members or bulk targets.
+
+**Full names in the desktop session list.** The portal's desktop list no longer cuts a name with "…": a row shows the full name, then the Workflows mark, the Workflow's state, the `[+N]` badge, the pause and timer marks and the context %, and the list scrolls sideways when a row is wider than the column (a sideways swipe never moves it up or down).
+
+### Composer file attachments
+
+The portal composer's paperclip and drag-and-drop now take any file, for
+example a `.tar.gz`. PNG, JPEG, GIF and WebP images still upload as images,
+with the same limits and thumbnails. Any other file uploads as a session
+artifact, and Send or Steer puts an `artifact://<session>/<filename>`
+reference for it at the start of the message.
+
+- The composer creates artifacts create-only, on both the filesystem and Blob
+  stores. If the name is taken, it retries a few times with a new name. The
+  Files pane still overwrites, as before.
+- A file over the server's text or binary limit is refused before the browser
+  reads it.
+- Drafts, the cursor, staged images and upload status survive creating,
+  hydrating and switching sessions. Send, Steer and edit wait for uploads that
+  are still running.
+- Dropping or pasting a file while editing a message stays in the portal. The
+  browser no longer opens the file.
+- The file name the model sees is cleaned up. The `artifact://` reference keeps
+  the exact name.
+
+### System-session sharing
+
+A system session tree now follows the deployment's policy. Its visibility
+cannot change, and no new share can be added. Existing shares can still be
+revoked. Ordinary sessions are unchanged.
+
+- Changing visibility or adding a share on a system tree returns
+  `409 SYSTEM_SESSION_PROTECTED`. The catalog, the management client, the
+  portal (REST and legacy RPC) and MCP all return it. A caller who is not
+  allowed, or a session that does not exist, still gets 403 or 404 first.
+  Every refusal is written to the audit log.
+- `getSessionAccess` has a new `systemVisibility` field: `read` or `admin` for
+  a system tree, otherwise `null`.
+- The portal's Access tab shows a system tree's effective policy instead of
+  the visibility choices. Stored shares show as inactive, and there is no Add.
+  A Remove can be undone until Apply.
+- In the TUI, share and visibility actions use the root's access (a child
+  follows its root). On a system tree they only allow revoking.
+- MCP errors now carry `code` and `status`.
+
+No schema, migration or orchestration change.
+
+### CI
+
+- `/test all` on a PR and the **Create release** gate run the complete
+  PostgreSQL baseline only, while CI cannot sign in to Azure. Live HorizonDB
+  coverage is paused, so this release is qualified on the baseline. The note
+  in `.github/CI.md` has the undo steps.
+- GitHub Actions are pinned to full commit SHAs.
+
 ## 0.8.12 — 2026-11-15
 
 **Upgrade: stop every worker, the portal and the MCP server, deploy, then start

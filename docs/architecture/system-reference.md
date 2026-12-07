@@ -21,8 +21,8 @@ A complete source-level map of the PilotSwarm codebase. Complements `architectur
 npm run build          # TypeScript → dist/
 npm test               # Integration tests (needs DB + GITHUB_TOKEN)
 npm run db:reset       # Drop duroxide + CMS schemas
-./run.sh               # Dev quick-start (local mode, remote PG)
-./run.sh remote        # AKS client mode
+npm run portal:start   # Dev quick-start (local portal with embedded workers)
+npm run portal:start -- remote   # Client-only portal against AKS workers
 ```
 
 ---
@@ -43,7 +43,7 @@ npm run db:reset       # Drop duroxide + CMS schemas
 | `managed-session.ts` | Single-turn LLM execution | `ManagedSession` |
 | `cms.ts` | PostgreSQL session catalog | `SessionCatalogProvider` interface, PG implementation |
 | `blob-store.ts` | Azure Blob dehydration/hydration | `SessionBlobStore` |
-| `management-client.ts` | Admin/TUI management API | `PilotSwarmManagementClient` |
+| `management-client.ts` | Admin/portal management API | `PilotSwarmManagementClient` |
 | `model-providers.ts` | Multi-provider LLM registry | `ModelProviderRegistry`, `loadModelProviders()` |
 | `agent-loader.ts` | `.agent.md` file parser | `loadAgentFiles()`, `systemAgentUUID()`, `systemChildAgentUUID()` |
 | `skills.ts` | `SKILL.md` loader | `loadSkills()` |
@@ -52,18 +52,18 @@ npm run db:reset       # Drop duroxide + CMS schemas
 | `resourcemgr-tools.ts` | Resource monitor tools | `createResourceManagerTools()` |
 | `artifact-tools.ts` | Agent artifact read/write | `createArtifactTools()` |
 
-### CLI & TUI (`packages/app/tui/`)
+### Application Package (`packages/app/`)
 
-| File | Responsibility |
+| Path | Responsibility |
 |------|---------------|
-| `bin/tui.js` | CLI entry point, argument parsing, env loading |
-| `src/index.js` | Terminal host bootstrap, render lifecycle, controller wiring |
-| `src/app.js` | Input handling, shortcut routing, mouse/prompt behavior |
-| `src/platform.js` | Terminal platform adapter and panel rendering |
+| `cli/bin/cli.js` | Headless CLI entry point (`pilotswarm auth`, `pilotswarm agents`) |
+| `host/src/index.js` | Node runtime host glue, SDK transport, plugin/config resolution |
+| `web/server.js` | Browser portal HTTP/WebSocket server (`/api/v1`, `/api/v1/ws`, static assets) |
+| `mcp/src/server.ts` | MCP server (`pilotswarm-mcp`) over Web API or direct store |
+| `ui/core/` | Framework-free UI state, controller, reducers, and selectors |
+| `ui/react/` | Shared browser React component tree and workspace views |
 
-Shared UI state/render layers live in `packages/app/ui/core/` and
-`packages/app/ui/react/`; the portal server and Web API live in
-`packages/app/web/`; the wire client in `packages/sdk/api/`.
+The wire client lives in `packages/sdk/api/`.
 
 ### Examples
 
@@ -85,17 +85,16 @@ Shared UI state/render layers live in `packages/app/ui/core/` and
 | File | Purpose |
 |------|---------|
 | `scripts/db-reset.js` | Drop duroxide + CMS schemas |
-| `scripts/postinstall.js` | Post-npm-install hook |
 | `scripts/_debug_*.js` | Debug utilities (orchestrations, sessions, events) |
 | `scripts/_test_local_400.js` | Stress test: 400 concurrent local sessions |
-| `run.sh` | Dev quick-start launcher |
+| `scripts/portal-start.sh` | Dev quick-start portal launcher (`npm run portal:start`) |
 | `scripts/deploy-aks.sh` | AKS deployment (image build/push + K8s rollout + secret refresh) |
 
 ### Plugin System
 
 | Path | Purpose |
 |------|---------|
-| `<plugin>/plugin.json` | Plugin metadata (+ TUI/portal branding) |
+| `<plugin>/plugin.json` | Plugin metadata (+ portal branding) |
 | `<plugin>/.mcp.json` | MCP server configuration |
 | `<plugin>/agents/*.agent.md` | Agent definitions (YAML frontmatter + markdown) |
 | `<plugin>/skills/*/SKILL.md` | Reusable knowledge modules |
@@ -312,7 +311,7 @@ and [Durable workflows](../developer/building/workflow-sessions.md).
 | Tool | Parameters | Behavior |
 |------|-----------|----------|
 | `enable_workflows` | — | **Ends turn.** Turns Workflows on for the session; the next turn starts at once with the Workflow tools. |
-| `workflow_definition` | operation: list \| read \| save \| start \| test \| card, name?, definition_id?, expected_revision?, yaml?, revision?, inputs?, vars?, agent_models?, notify_on_completion?, fixtures?, test_id?, update? | Inline. The session's Workflow Definitions; `start` creates a Workflow session under this one. Not offered inside a Workflow. |
+| `workflow_definition` | operation: list \| read \| save \| start \| test \| card, name?, definition_id?, expected_revision?, yaml?, revision?, inputs?, vars?, agent_models?, decision_models?, notify_on_completion?, fixtures?, test_id?, update? | Inline. The session's Workflow Definitions; `start` creates a Workflow session under this one. Not offered inside a Workflow. |
 | `read_workflow` | workflow_id, run_id?, limit?, cursor?, execution_id?, … | Inline. A Workflow's graph, runs, steps and variables. |
 | `update_workflow` | workflow_id, operation: pause \| resume \| stop \| cancel \| set_vars \| recover, operation_id, reason?, grace_seconds?, set?, delete?, expected_kv_revision? | Inline. Controls one of the session's Workflows. Not offered inside a Workflow. |
 | `send_workflow_input` | workflow_id, contract, payload, operation_id, correlation?, run_id?, ttl_seconds? | Inline. Typed input for a waiting `receive` step. |
@@ -515,7 +514,7 @@ Plugins are directories loaded by `PilotSwarmWorker` on startup. Each directory 
 
 ```
 <plugin>/
-  plugin.json           # { name, description, version } + tui/portal branding
+  plugin.json           # { name, description, version } + portal branding
   .mcp.json             # MCP server configurations (top-level keys = servers)
   agents/
     default.agent.md    # App-wide base overlay
@@ -576,36 +575,30 @@ Skills are loaded via `loadSkills()` and injected into CopilotSession system mes
 
 ---
 
-## 12. TUI Architecture
+## 12. Portal Architecture
 
-The TUI is a shared three-layer stack:
+The browser portal is a layered stack inside `packages/app/`:
 
-- `packages/app/ui/core/` for state, reducers, selectors, history shaping, and view models
-- `packages/app/ui/react/` for shared React components/layout
-- `packages/app/tui/` for the terminal host
+- `packages/app/ui/core/` for framework-free state, reducers, selectors, history shaping, and view models
+- `packages/app/ui/react/` for the browser React component tree, lazy inspector/canvas chunks, and Master of Agents workspace
+- `packages/app/host/` for server-side SDK transport, embedded worker startup (`PORTAL_MODE=local`), and plugin/config resolution
+- `packages/app/web/` for the Express + `ws` portal server (`/api/v1` + `/api/v1/ws`) and static asset delivery
 
 ### Layout
 
 ```
 ┌──────────────────────────┬──────────────────────────────────┐
-│  Sessions List (25%)     │  Right Panel (55%)                │
-│  ├─ Parent sessions      │  Mode-dependent:                  │
-│  │  └─ Child sessions    │   • workers: per-pod log panes   │
-│  └─ Status icons         │   • orchestration: single log    │
-│     ✓ idle               │   • sequence: swimlane diagram   │
-│     * running            │   • nodemap: worker grid         │
-│     ~ waiting            │                                   │
-│     ? input_required     ├──────────────────────────────────┤
-│     ! error              │  Activity Pane (sticky bottom)    │
-│     z dehydrated         │  Tool calls, reasoning, events    │
-├──────────────────────────┤                                   │
-│  Chat Pane (75%)         │                                   │
-│  Markdown-rendered       │                                   │
-│  messages with artifact  │                                   │
-│  links                   │                                   │
-├──────────────────────────┤                                   │
-│  Input Bar               │                                   │
-│  Slash commands, prompts │                                   │
+│  Sessions Pane           │  Inspector / Workspace           │
+│  ├─ System sessions      │   • Workflows (Graph, Node, Log) │
+│  ├─ Groups & pinned      │   • Canvas (live HTML apps, KV)  │
+│  └─ Parent / child tree  │   • Activity & Stats             │
+├──────────────────────────┤   • Sequence & Node Map          │
+│  Chat + Activity         │   • Logs & Files                 │
+│  Markdown, tables,       │                                  │
+│  tool previews, canvas   │                                  │
+├──────────────────────────┤                                  │
+│  Composer                │                                  │
+│  Prompts, @/@@ refs      │                                  │
 └──────────────────────────┴──────────────────────────────────┘
 ```
 
@@ -613,28 +606,16 @@ The TUI is a shared three-layer stack:
 
 | System | Mechanism |
 |--------|-----------|
-| **Session tracking** | `activeOrchId`, `orchIdOrder`, `sessionChatBuffers`, `orchHasChanges` |
-| **Live status** | Async `waitForStatusChange()` loops per session |
-| **Event streaming** | CMS poller via `session.on()` |
-| **Context visibility** | Active-header context meter, session-list warning badges, compaction activity lines |
-| **Rendering** | 100ms frame loop, coalesced via `_screenDirty` flag (10fps max) |
-| **Tree collapse** | `collapsedParents`, `orchChildrenOf`, `orchChildToParent` |
-| **Artifact system** | Detects `artifact://sessionId/filename` URIs, downloads to `~/pilotswarm-exports/` |
-| **Markdown** | `marked` + `marked-terminal` with bright color theme |
-| **Performance** | `dumps/perf-trace.jsonl` tracing, 30s memory summaries |
+| **Catalog sync** | Fast page-1 bootstrap (`limit=200` + ancestor backfill) plus incremental `?updatedAfter=` delta refresh |
+| **Live events** | Multiplexed `/api/v1/ws` subscriptions backed by PostgreSQL `LISTEN/NOTIFY` (`pilotswarm_live`) |
+| **Context visibility** | Active-header context meter, session-list warning badges, compaction activity cards |
+| **Rendering** | Memoized transcript block cards (`marked` + `DOMPurify` + `mermaid`), `store.batch()` signal coalescing, lazy secondary views |
+| **Tree & groups** | Collapsible parent trees, private per-viewer session groups, and saved/recency sort modes |
+| **Artifact system** | Inline preview and download over authenticated `/api/v1/sessions/:id/artifacts/*` endpoints |
 
-### Modes
+### Portal Boundary Rule
 
-| Mode | Key | Display |
-|------|-----|---------|
-| **workers** | `m` | Per-worker log panes, stacked vertically |
-| **orchestration** | `m` | Single orchestration log, colored by source pod |
-| **sequence** | `m` | Swimlane diagram (time + activity events) |
-| **nodemap** | `m` | Worker nodes as columns, sessions per node |
-
-### TUI Boundary Rule
-
-The TUI interacts with PilotSwarm **exclusively through the public API** (`PilotSwarmClient`, `PilotSwarmWorker`, `PilotSwarmManagementClient`). It never imports internal modules directly. The only exception is logging (duroxide trace logs).
+The portal interacts with PilotSwarm **exclusively through the public API** (`PilotSwarmClient`, `PilotSwarmWorker`, `PilotSwarmManagementClient`, and `HttpApiTransport` over `/api/v1`). It never imports SDK internal modules directly.
 
 ---
 
@@ -646,7 +627,7 @@ The TUI interacts with PilotSwarm **exclusively through the public API** (`Pilot
 ┌─────────────────────────────────────┐
 │         Single Node.js Process       │
 │                                      │
-│  TUI ─── Client ──┐                 │
+│  portal ─── Client ──┐                 │
 │                    ├── PostgreSQL     │
 │  Workers (4) ──────┘                 │
 │   └── SessionManager                │
@@ -658,7 +639,7 @@ The TUI interacts with PilotSwarm **exclusively through the public API** (`Pilot
 
 ```
 ┌──────────────┐     ┌────────────────────────────────┐
-│  Local TUI   │     │  AKS Cluster                    │
+│  local portal   │     │  AKS Cluster                    │
 │              │     │                                  │
 │  Client ─────┼─PG──┤  Worker Pod 1 ─── SessionMgr    │
 │  Management  │     │  Worker Pod 2 ─── SessionMgr    │
@@ -696,7 +677,7 @@ ENTRYPOINT ["node", "examples/worker.js"]
 
 ## 14. Management Client API
 
-`PilotSwarmManagementClient` provides admin operations for the TUI:
+`PilotSwarmManagementClient` provides admin operations for the portal:
 
 | Method | Purpose |
 |--------|---------|
@@ -852,8 +833,9 @@ Shared UI surfaces display wall-clock cron as `cron` with the next fire in the c
 | 1.0.27 | — | Compatibility freeze during SQL prompt rollback follow-up |
 | 1.0.28 | — | Context-usage status plumbing prerequisites |
 | 1.0.29 | — | Surfaces `contextUsage` and compaction state in status |
-| 1.0.47 … 1.0.55 | — | Frozen, replay-only (registered for in-flight sessions; compatibility floor 1.0.47) |
-| **1.0.56** | — | **Current** — durable stop-turn race + latest loop (see [orchestration design](./orchestration/design.md)) |
+| 1.0.26 … 1.0.81 | — | Retired (archived on `waldemort/archive-tui-and-legacy-orchestrations`; fast-fail sentinels only) |
+| 1.0.82 … 1.0.85 | — | Frozen, replay-only (registered for in-flight sessions; compatibility floor `1.0.82`) |
+| **1.0.86** | — | **Current** — latest durable session orchestration (see [orchestration design](./orchestration/design.md)) |
 
 **Versioning rule:** Changing yield sequences requires a new version. Existing
 in-flight orchestrations replay against their recorded version; the registry

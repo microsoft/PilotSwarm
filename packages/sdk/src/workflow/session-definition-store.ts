@@ -7,8 +7,10 @@
  * - save: the session row (FOR NO KEY UPDATE: saves only on a live session, Q7), then the definition row (FOR UPDATE); the guard
  *   names the definition and its revision (Q1): a stale save, or one on a deleted definition, is refused and writes
  *   nothing; a first save of a name relies on the live (session, name) key;
- * - delete (a person's, Q8): the session row (FOR SHARE), then the definition row (FOR UPDATE); refused while one of its
- *   Workflows is active (R6);
+ * - delete: the session (its own definitions only) or a person deletes a definition; the session row (FOR NO KEY UPDATE,
+ *   serializing against concurrent Start's FOR SHARE on the owner session), then the definition row (FOR UPDATE); refused
+ *   while one of its Workflows is active or while any active Workflow of the owning session (including spawned child
+ *   Workflows) runs a revision whose static `spawn` states (including parallel lanes) name it by name or id (R6);
  * - Start (WorkflowStore.createDefinition with a session pin, requireSessionStartLocked): the session row (FOR SHARE: live), the
  *   definition row (FOR SHARE: not deleted), the revision (valid, the YAML being stored), before the Workflow's own rows.
  * An owner session that ends ends its Workflows (migration 0088's trigger, R5 and F2).
@@ -22,7 +24,7 @@ import type { Pool, PoolClient } from "pg";
 import { randomUUID } from "node:crypto";
 import { canonicalJson, sha256Hex, type JsonValue } from "./json.js";
 import type { WorkflowCompileResult, WorkflowDiagnostic, WorkflowIR } from "./compiler.js";
-import { WorkflowStoreError, revisionIrFrom } from "./store.js";
+import { WorkflowStoreError, revisionIrFrom, type WorkflowLineage } from "./store.js";
 import { packageVersionIsNewer } from "./session-packages.js";
 import { childBudgetCountSql, childBudgetWords } from "../child-budget.js";
 
@@ -139,6 +141,7 @@ export interface SessionWorkflowRow {
     definitionId: string;
     revision: number;
     runStatus: string | null;
+    number: number | null;
     createdAt: string;
 }
 
@@ -241,19 +244,57 @@ export function lockedRefusal(definition: Pick<SessionDefinitionRow, "definition
 /** "the session", a person's name, or "the system", for the stale-save words (E2-3). */
 export function sessionActorWords(actor: SessionDefinitionActor): string {
     if (actor.kind === "session") return "the session";
-    if (actor.kind === "user") return actor.display?.trim() || actor.subject;
+    if (actor.kind === "user") return actor.display?.trim() || "a person";
     return actor.name === "imported" ? "the import of stage 1 Workflows" : "the system";
 }
 
-export class SessionDefinitionStore {
-    private readonly t: { definitions: string; revisions: string; operations: string; seen: string; notes: string; sessions: string; wfDefinitions: string; runs: string };
+/**
+ * Static `spawn` targets declared in a compiled Workflow IR (top-level states, parallel `forEach` body states, and named
+ * parallel branch states — all live in `ir.nodes`). Dynamic expressions (`${...}`, currently rejected by the compiler)
+ * are ignored defensively.
+ */
+export function spawnTargetsOfIr(ir: unknown): Array<{ stateId: string; definition: string }> {
+    if (!ir || typeof ir !== "object" || Array.isArray(ir)) return [];
+    const nodes = (ir as { nodes?: unknown }).nodes;
+    if (!nodes || typeof nodes !== "object" || Array.isArray(nodes)) return [];
+    const targets: Array<{ stateId: string; definition: string }> = [];
+    for (const [key, value] of Object.entries(nodes as Record<string, unknown>)) {
+        if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+        const node = value as { id?: unknown; type?: unknown; definition?: unknown };
+        if (node.type !== "spawn") continue;
+        if (typeof node.definition !== "string" || !node.definition.trim() || node.definition.includes("${")) continue;
+        const stateId = typeof node.id === "string" && node.id.trim() ? node.id : key;
+        targets.push({ stateId, definition: node.definition });
+    }
+    return targets;
+}
 
-    constructor(private readonly pool: Pool, readonly schema: string) {
+/** State ids of static `spawn` nodes in `ir` that name `target` by its definition name or definition id. */
+export function matchingSpawnStatesOfIr(ir: unknown, target: { definitionId: string; name: string }): string[] {
+    return spawnTargetsOfIr(ir)
+        .filter(item => item.definition === target.name || item.definition === target.definitionId)
+        .map(item => item.stateId);
+}
+
+function cleanShortLabel(value: unknown): string | null {
+    if (typeof value !== "string") return null;
+    const cleaned = value.replace(/\s+/g, " ").trim();
+    return cleaned ? [...cleaned].slice(0, 80).join("") : null;
+}
+
+export class SessionDefinitionStore {
+    private readonly t: { definitions: string; revisions: string; operations: string; seen: string; notes: string; sessions: string; wfDefinitions: string; wfRevisions: string; runs: string };
+
+    constructor(
+        private readonly pool: Pool,
+        readonly schema: string,
+        private readonly readLineage?: (sessionId: string) => Promise<WorkflowLineage | null>,
+    ) {
         const s = `"${schema}"`;
         this.t = {
             definitions: `${s}.session_workflow_definitions`, revisions: `${s}.session_workflow_revisions`, operations: `${s}.session_workflow_operations`,
             seen: `${s}.session_workflow_seen`, notes: `${s}.session_workflow_notes`, sessions: `${s}.sessions`,
-            wfDefinitions: `${s}.workflow_definitions`, runs: `${s}.workflow_runs`,
+            wfDefinitions: `${s}.workflow_definitions`, wfRevisions: `${s}.workflow_revisions`, runs: `${s}.workflow_runs`,
         };
     }
 
@@ -279,12 +320,18 @@ export class SessionDefinitionStore {
     }
 
     /** Lock the session's row (`mode`) and require it live: not deleted, not completed, canceled or failed (Q7). */
-    private async lockLiveOwnerSession(client: PoolClient, ownerSessionId: string, mode: "FOR SHARE" | "FOR NO KEY UPDATE"): Promise<void> {
+    private async lockLiveOwnerSession(client: PoolClient, ownerSessionId: string, mode: "FOR SHARE" | "FOR NO KEY UPDATE",
+        allowWorkflowParent = false): Promise<void> {
         const { rows } = await client.query(`SELECT state, deleted_at, session_kind FROM ${this.t.sessions} WHERE session_id = $1 ${mode}`, [ownerSessionId]);
         const row = rows[0];
         if (!row || row.deleted_at !== null) throw new WorkflowStoreError("SESSION_NOT_FOUND", "This session does not exist or was deleted.");
-        if (row.session_kind === "workflow") throw new WorkflowStoreError("SESSION_NOT_FOUND", "A Workflow does not own Workflow Definitions; its session does.");
+        if (row.session_kind === "workflow" && !allowWorkflowParent) {
+            throw new WorkflowStoreError("SESSION_NOT_FOUND", "A Workflow does not own Workflow Definitions; its session does.");
+        }
         if (OWNER_SESSION_ENDED_STATES.includes(String(row.state))) {
+            if (row.session_kind === "workflow") {
+                throw new WorkflowStoreError("RUN_ENDED", `Parent Workflow ${ownerSessionId} has ended; nothing was started.`, { state: String(row.state) });
+            }
             throw new WorkflowStoreError("SESSION_NOT_LIVE", `This session has ${row.state === "failed" ? "failed" : `been ${row.state === "cancelled" ? "canceled" : row.state}`}: `
                 + "its Workflow Definitions can be read, not changed or started.", { state: String(row.state) });
         }
@@ -392,9 +439,10 @@ export class SessionDefinitionStore {
         return rows[0]?.revision === null || rows[0]?.revision === undefined ? null : Number(rows[0].revision);
     }
 
-    /** A valid revision's compiled IR (checked against its stored hash). */
-    async readRevisionIr(definitionId: string, revision: number): Promise<WorkflowIR> {
-        const { rows } = await this.pool.query(`SELECT ir, ir_sha256 FROM ${this.t.revisions} WHERE definition_id = $1 AND revision = $2`, [definitionId, revision]);
+    /** A valid revision's compiled IR (checked against its stored hash); null for an existing invalid revision. */
+    async readRevisionIr(definitionId: string, revision: number): Promise<WorkflowIR | null> {
+        const { rows } = await this.pool.query(`SELECT valid, ir, ir_sha256 FROM ${this.t.revisions} WHERE definition_id = $1 AND revision = $2`, [definitionId, revision]);
+        if (rows[0] && rows[0].valid === false) return null;
         return revisionIrFrom(rows[0], revision, undefined);
     }
 
@@ -409,11 +457,32 @@ export class SessionDefinitionStore {
                JOIN ${this.t.sessions} s ON s.session_id = d.workflow_session_id AND s.deleted_at IS NULL
               WHERE ${where}
               ORDER BY d.created_at, d.workflow_session_id`, [filter.definitionId ?? filter.ownerSessionId]);
-        return rows.map((row: Row) => ({ workflowSessionId: String(row.workflow_session_id), definitionId: String(row.session_definition_id),
-            revision: Number(row.session_revision), runStatus: row.run_status === null || row.run_status === undefined ? null : String(row.run_status),
-            createdAt: iso(row.created_at) }));
+        const counts = new Map<string, number>();
+        return rows.map((row: Row) => {
+            const definitionId = String(row.session_definition_id);
+            const runStatus = row.run_status == null ? null : String(row.run_status);
+            const number = runStatus === null ? null : (counts.get(definitionId) ?? 0) + 1;
+            if (number !== null) counts.set(definitionId, number);
+            return { workflowSessionId: String(row.workflow_session_id), definitionId, revision: Number(row.session_revision),
+                runStatus, number, createdAt: iso(row.created_at) };
+        });
     }
 
+    /** Same visible, started rows and ordering as listWorkflows, without loading the definition's history. */
+    async readWorkflowNumber(workflowSessionId: string): Promise<number | null> {
+        const { rows } = await this.pool.query(
+            `SELECT COUNT(*) AS number
+               FROM ${this.t.wfDefinitions} target
+               JOIN ${this.t.sessions} ts ON ts.session_id = target.workflow_session_id AND ts.deleted_at IS NULL
+               JOIN ${this.t.wfDefinitions} d ON d.session_definition_id = target.session_definition_id
+                  AND (d.created_at, d.workflow_session_id) <= (target.created_at, target.workflow_session_id)
+               JOIN ${this.t.sessions} s ON s.session_id = d.workflow_session_id AND s.deleted_at IS NULL
+              WHERE target.workflow_session_id = $1
+                AND EXISTS (SELECT 1 FROM ${this.t.runs} r WHERE r.workflow_session_id = target.workflow_session_id AND r.mode = 'live')
+                AND EXISTS (SELECT 1 FROM ${this.t.runs} r WHERE r.workflow_session_id = d.workflow_session_id AND r.mode = 'live')`,
+            [workflowSessionId]);
+        return Number(rows[0].number) || null;
+    }
     /**
      * Stage 2.2: a session's agent tests (its test benches: service_kind workflow-test), newest first, each with its newest test
      * run; of one definition when `definitionId` is given. Deleted test benches are not listed.
@@ -487,7 +556,7 @@ export class SessionDefinitionStore {
      * (requireBenchLiveLocked).
      */
     async requireChildBudgetLocked(client: PoolClient, ownerSessionId: string, workflowSessionId: string, max: number): Promise<void> {
-        await this.lockLiveOwnerSession(client, ownerSessionId, "FOR NO KEY UPDATE");
+        await this.lockLiveOwnerSession(client, ownerSessionId, "FOR NO KEY UPDATE", true);
         const { rows } = await client.query(childBudgetCountSql(`"${this.schema}"`), [ownerSessionId, workflowSessionId]);
         const count = Number(rows[0]?.n ?? 0);
         if (count >= max) {
@@ -496,18 +565,14 @@ export class SessionDefinitionStore {
     }
 
     /**
-     * S2RT-F4: a session's nesting level from its stored lineage (0 the root, 1 its child, 2 a grandchild), as spawn_agent
-     * counts it; at most 16 levels are followed.
+     * S2RT-F4 / I9: a session's effective level from its stored lineage, delegated to `effectiveLevel` via
+     * `readWorkflowLineage` in TypeScript (never duplicating the depth formula in SQL).
      */
-    async nestingLevel(sessionId: string): Promise<number> {
-        const { rows } = await this.pool.query(
-            `WITH RECURSIVE up(session_id, parent_session_id, depth) AS (
-                 SELECT session_id, parent_session_id, 0 FROM ${this.t.sessions} WHERE session_id = $1
-                 UNION ALL
-                 SELECT p.session_id, p.parent_session_id, up.depth + 1 FROM ${this.t.sessions} p JOIN up ON p.session_id = up.parent_session_id
-                  WHERE up.depth < 16)
-             SELECT max(depth)::int AS level FROM up`, [sessionId]);
-        return Number(rows[0]?.level ?? 0);
+    async nestingLevel(sessionId: string): Promise<number | null> {
+        if (!this.readLineage) {
+            throw new Error("SessionDefinitionStore.nestingLevel requires a readLineage callback.");
+        }
+        return (await this.readLineage(sessionId))?.level ?? null;
     }
 
     /** The newest revision of a definition the session itself has seen (its saves and reads), or null (Q2). */
@@ -741,32 +806,129 @@ export class SessionDefinitionStore {
     }
 
     /**
-     * Delete a definition (a person's, Q8). Refused while one of its Workflows is active (R6: DEFINITION_IN_USE, naming
-     * them); its revisions stay, so a finished Workflow keeps its pinned copy. A repeated operation is answered from its
-     * receipt.
+     * Delete a definition (by the session for its own definitions, or by a person). Refused while one of its Workflows is
+     * active or while any active Workflow of the owning session (including spawned child Workflows) runs a revision whose
+     * static `spawn` states (including parallel lanes) name this definition by name or id (R6: DEFINITION_IN_USE, naming
+     * them); its revisions stay, so a finished Workflow keeps its pinned copy. Takes FOR NO KEY UPDATE on the owner session
+     * row so a concurrent Start (which holds FOR SHARE on the owner session row while admitting its live run) cannot slip
+     * past the spawn-reference check. When `allowLocked` is false (the session's tool), package definitions (`locked: true`)
+     * are refused with DEFINITION_LOCKED. A repeated operation is answered from its receipt.
      */
-    async deleteDefinition(input: { ownerSessionId: string; definitionId: string; actor: SessionDefinitionActor; operationId: string; requestSha256: string })
+    async deleteDefinition(input: { ownerSessionId: string; definitionId: string; actor: SessionDefinitionActor; operationId: string; requestSha256: string; allowLocked?: boolean })
         : Promise<StoredSessionOperation<SessionDeleteReceipt>> {
         return this.transaction(async client => {
             const prior = await this.priorOperation<SessionDeleteReceipt>(client, input.ownerSessionId, input.operationId, "delete", input.requestSha256);
             if (prior) return { receipt: prior, replayed: true };
-            await this.lockLiveOwnerSession(client, input.ownerSessionId, "FOR SHARE");
+            await this.lockLiveOwnerSession(client, input.ownerSessionId, "FOR NO KEY UPDATE");
+            // Formal L3: a concurrent repeat stored its receipt while this one waited for the owner session lock.
+            const stored = await this.priorOperation<SessionDeleteReceipt>(client, input.ownerSessionId, input.operationId, "delete", input.requestSha256);
+            if (stored) return { receipt: stored, replayed: true };
             const { rows } = await client.query(`SELECT * FROM ${this.t.definitions} WHERE definition_id = $1 FOR UPDATE`, [input.definitionId]);
             const found = rows[0] ? definitionFrom(rows[0]) : null;
             if (!found || found.ownerSessionId !== input.ownerSessionId) {
                 throw new WorkflowStoreError("DEFINITION_NOT_FOUND", `This session has no Workflow Definition ${input.definitionId}.`);
             }
+            if (input.allowLocked === false && found.locked) {
+                throw new WorkflowStoreError("DEFINITION_LOCKED",
+                    `${found.name} comes from the package ${found.packageName ?? "it was published in"} and is locked: a session can only delete its own definitions, not package definitions. Nothing was deleted.`,
+                    { definitionId: found.definitionId, packageName: found.packageName });
+            }
             if (found.deletedAt !== null) throw new WorkflowStoreError("DEFINITION_DELETED", `${found.name} was already deleted.`, { definitionId: found.definitionId });
             const active = await client.query(
-                `SELECT d.workflow_session_id, s.title FROM ${this.t.wfDefinitions} d
-                   JOIN ${this.t.runs} r ON r.workflow_session_id = d.workflow_session_id AND r.mode = 'live' AND r.status = ANY($2::text[])
-                   JOIN ${this.t.sessions} s ON s.session_id = d.workflow_session_id AND s.deleted_at IS NULL
-                  WHERE d.session_definition_id = $1 ORDER BY d.created_at`, [input.definitionId, ACTIVE]);
-            if (active.rows.length) {
-                const ids = active.rows.map((row: Row) => String(row.workflow_session_id));
-                throw new WorkflowStoreError("DEFINITION_IN_USE",
-                    `${found.name} has ${ids.length === 1 ? "a Workflow" : `${ids.length} Workflows`} still running. Stop ${ids.length === 1 ? "it" : "them"} first, then delete it.`,
-                    { definitionId: found.definitionId, workflowSessionIds: ids });
+                `WITH RECURSIVE wf_tree(session_id, depth) AS (
+                     SELECT s.session_id, 1
+                       FROM ${this.t.sessions} s
+                      WHERE s.parent_session_id = $1 AND s.session_kind = 'workflow' AND s.deleted_at IS NULL
+                     UNION ALL
+                     SELECT c.session_id, t.depth + 1
+                       FROM ${this.t.sessions} c
+                       JOIN wf_tree t ON c.parent_session_id = t.session_id
+                      WHERE c.session_kind = 'workflow' AND c.deleted_at IS NULL AND t.depth < 16
+                 ),
+                 candidates AS (
+                     SELECT d.workflow_session_id, d.session_definition_id, d.created_at, sd.name AS def_name
+                       FROM ${this.t.definitions} sd
+                       JOIN ${this.t.wfDefinitions} d ON d.session_definition_id = sd.definition_id
+                      WHERE sd.owner_session_id = $1
+                     UNION ALL
+                     SELECT d.workflow_session_id, d.session_definition_id, d.created_at, NULL::text AS def_name
+                       FROM wf_tree t
+                       JOIN ${this.t.wfDefinitions} d ON d.workflow_session_id = t.session_id
+                      WHERE d.session_definition_id IS NULL
+                 )
+                 SELECT c.workflow_session_id, c.session_definition_id, s.title, c.def_name, rev.name AS rev_name, rev.ir,
+                        CASE WHEN c.session_definition_id IS NOT NULL THEN (
+                            SELECT count(*)::int
+                              FROM ${this.t.wfDefinitions} d2
+                              JOIN ${this.t.sessions} s2 ON s2.session_id = d2.workflow_session_id AND s2.deleted_at IS NULL
+                             WHERE d2.session_definition_id = c.session_definition_id
+                               AND EXISTS (SELECT 1 FROM ${this.t.runs} r2 WHERE r2.workflow_session_id = d2.workflow_session_id AND r2.mode = 'live')
+                               AND (d2.created_at < c.created_at OR (d2.created_at = c.created_at AND d2.workflow_session_id <= c.workflow_session_id))
+                        ) ELSE NULL END AS workflow_number
+                   FROM candidates c
+                   JOIN ${this.t.runs} r ON r.workflow_session_id = c.workflow_session_id AND r.mode = 'live' AND r.status = ANY($2::text[])
+                   JOIN ${this.t.sessions} s ON s.session_id = c.workflow_session_id AND s.deleted_at IS NULL
+                   JOIN ${this.t.wfRevisions} rev ON rev.workflow_session_id = r.workflow_session_id AND rev.revision = r.revision
+                  ORDER BY c.created_at, c.workflow_session_id`,
+                [input.ownerSessionId, ACTIVE],
+            );
+            const seenWf = new Set<string>();
+            const directRows: Row[] = [];
+            const spawnRefs: Array<{ workflowSessionId: string; name: string; number: number | null; spawnStates: string[] }> = [];
+            for (const row of active.rows as Row[]) {
+                const wfId = String(row.workflow_session_id);
+                if (seenWf.has(wfId)) continue;
+                seenWf.add(wfId);
+                if (row.session_definition_id === found.definitionId) {
+                    directRows.push(row);
+                    continue;
+                }
+                const ir = parse<unknown>(row.ir, null);
+                const spawnStates = matchingSpawnStatesOfIr(ir, found);
+                if (spawnStates.length > 0) {
+                    const wfName = cleanShortLabel(row.def_name) ?? cleanShortLabel(row.rev_name) ?? cleanShortLabel(row.title) ?? wfId;
+                    const wfNumber = row.workflow_number !== null && row.workflow_number !== undefined ? Number(row.workflow_number) : null;
+                    spawnRefs.push({ workflowSessionId: wfId, name: wfName, number: wfNumber, spawnStates });
+                }
+            }
+            if (directRows.length || spawnRefs.length) {
+                const directIds = directRows.map(row => String(row.workflow_session_id));
+                const allIds = [...directIds, ...spawnRefs.map(ref => ref.workflowSessionId)];
+                const directLabels = directRows.slice(0, 5).map(row => {
+                    const id = String(row.workflow_session_id);
+                    const title = cleanShortLabel(row.title);
+                    return title ? `${title} (${id})` : id;
+                }).join(", ") + (directRows.length > 5 ? ` (and ${directRows.length - 5} more)` : "");
+                const refLabels = spawnRefs.slice(0, 5).map(ref => {
+                    const shownStates = ref.spawnStates.slice(0, 5).join(", ")
+                        + (ref.spawnStates.length > 5 ? ` (and ${ref.spawnStates.length - 5} more)` : "");
+                    const stateWord = ref.spawnStates.length === 1 ? "spawn state" : "spawn states";
+                    const num = ref.number !== null ? ` #${ref.number}` : "";
+                    return `${ref.name}${num} (${ref.workflowSessionId}; ${stateWord}: ${shownStates})`;
+                }).join(", ") + (spawnRefs.length > 5 ? ` (and ${spawnRefs.length - 5} more)` : "");
+
+                let message: string;
+                if (directRows.length && !spawnRefs.length) {
+                    message = `${found.name} has ${directIds.length === 1 ? `an active Workflow: ${directLabels}` : `${directIds.length} active Workflows: ${directLabels}`}. `
+                        + `Stop or cancel ${directIds.length === 1 ? "it" : "them"} first, then delete ${found.name}.`;
+                } else if (!directRows.length && spawnRefs.length) {
+                    const refLead = spawnRefs.length === 1
+                        ? `an active Workflow's ${spawnRefs[0].spawnStates.length === 1 ? "spawn state" : "spawn states"}: ${refLabels}`
+                        : `${spawnRefs.length} active Workflows' spawn states: ${refLabels}`;
+                    const pronoun = spawnRefs.length === 1 ? "it" : "them";
+                    message = `${found.name} is named by ${refLead}. Stop or cancel ${pronoun} first, or wait for ${pronoun} to end, then delete ${found.name}.`;
+                } else {
+                    const directPhrase = directIds.length === 1 ? `an active Workflow: ${directLabels}` : `${directIds.length} active Workflows: ${directLabels}`;
+                    const refPhrase = spawnRefs.length === 1
+                        ? `an active Workflow's ${spawnRefs[0].spawnStates.length === 1 ? "spawn state" : "spawn states"}: ${refLabels}`
+                        : `${spawnRefs.length} active Workflows' spawn states: ${refLabels}`;
+                    message = `${found.name} has ${directPhrase}, and is named by ${refPhrase}. Stop or cancel them first, or wait for them to end, then delete ${found.name}.`;
+                }
+                throw new WorkflowStoreError("DEFINITION_IN_USE", message, {
+                    definitionId: found.definitionId,
+                    workflowSessionIds: allIds,
+                    ...(spawnRefs.length ? { referencedBy: spawnRefs } : {}),
+                });
             }
             const { rows: deleted } = await client.query(
                 `UPDATE ${this.t.definitions} SET deleted_at = now(), deleted_by = $2, updated_at = now() WHERE definition_id = $1 RETURNING deleted_at`,

@@ -5,23 +5,23 @@ description: Use before Workflow design, editing, publishing, running or diagnos
 
 # Workflow authoring
 
-A Workflow is your child session running a declared state graph without
-model turns. Save its YAML with `workflow_definition`; each save is a
-revision. `start` runs that revision, unchanged by later saves.
+A Workflow runs a child graph without model turns. Each `workflow_definition save` makes a revision; `start` runs it unchanged.
 
 Call `load_skill` with name `workflow-reference` for fields and name
 `workflow-tools` for tool arguments.
 
 ## 1. Decide if a workflow is the right tool
 
-Use a workflow for authorized finite steps, branches, waits or repeated
-checks. Do simple one-offs directly; use ordinary sub-agents for open-ended
-work. Permissions do not expand: scripts use your tools; agent steps also
-get selected package tools (workflow-tools).
+Use a workflow for finite steps, branches, waits or repeated
+checks. Do simple one-offs directly; use sub-agents for open-ended
+work. Permissions do not expand: scripts use your tools; agent steps get
+selected package tools (workflow-tools).
 
 Nothing runs before Start. Preserve descriptions (graph labels) and root/state/route notes when rewriting YAML unless asked to change them.
 
 ## 2. Choose the state type
+
+For a `decision` state, call `load_skill` with name `workflow-decision`.
 
 | You need | Use | Do not use |
 |---|---|---|
@@ -30,29 +30,22 @@ Nothing runs before Start. Preserve descriptions (graph labels) and root/state/r
 | A durable delay | `wait` | `sleep` or timers in a script |
 | A check every N minutes or days | `wait`, check, repeat; load `workflow-polling` first | `cron`, a `receive` |
 | The owner's consent | `approval` | an agent's answer |
-| A typed message from a session or a workflow, maybe with a time limit | `messaging`, `mode: receive` | a polling loop in a script |
-| A one-way typed message to a session or a workflow | `messaging`, `mode: send` | reply text |
-| A typed answer from a session before a deadline | `messaging`, `mode: request` | a send and a receive |
-| The same steps for each item of a list, then one join | `parallel` | many agent states copied by hand |
+| A typed message (optional time limit) | `messaging`, `mode: receive` | a polling loop in a script |
+| A one-way typed message | `messaging`, `mode: send` | reply text |
+| A typed answer before a deadline | `messaging`, `mode: request` | a send and a receive |
+| Same steps per list item, then join | `parallel` | many agent states copied by hand |
 | Different nodes at once (a prompt or a model for each branch), then one join | `parallel` with named `branches` | several Workflows |
+| Start a saved Workflow async, collect `WorkflowEnded@1` | `spawn` | a blocking agent step in a loop |
 | The end of the run, with its outcome | `terminal` | — |
-
-Scripts compute facts; agents judge. Both outcomes obey your schema.
 
 ## 3. Design a bounded graph
 
-- Keep it small: few states and a straight common path. Give corner cases,
-  parsing and many-way decisions to an agent with a clear task, not
-  conditions or scripts: scripts do work, not decisions.
-- Every reachable state must be able to reach a terminal; the compiler
-  refuses a graph that cannot finish.
-- Route every outcome. Handle runtime errors by code (`workflow-reference`
-  lists them), or route all with `failure`.
-- Root `catchAll: <state>` takes unhandled errors, at most once per run.
-  With no route or catch-all, a runtime error fails the run.
-- Bound every loop. Count rounds in the data the loop carries, or let a
-  schema refuse the next round (`maximum: 3`). `limits.maxNodeExecutions`
-  (default 1,000) is the last safety limit, not the design.
+- Every reachable state must reach a terminal.
+- Route every outcome; handle errors by code (`workflow-reference`) or `failure`.
+- Root `catchAll` takes unhandled errors once per run; otherwise they fail the run.
+- Bound loops with `maxVisits` (route `exhausted` out; doesn't bound one wait) or receive `wait: { totalSeconds: 120 }` (route `elapsed` out); not interchangeable. `limits.maxNodeExecutions` (default 1,000) is the visit budget.
+- Child Workflows: `spawn` (`started`) outputs `{ workflowId, runId, definition, revision }`; `from: "${states.<spawn>.output.workflowId}"`; end sends `WorkflowEnded@1`; `child_workflows`; max level 2.
+- Fan-out: keep only what you need per child; size limits: `workflow-limits`.
 - A deadline (`limits: { timeoutSeconds: 3600 }`) cancels pending work and
   fails the run with `timed_out`, paused or not.
 - Terminal `output` is null unless bound. Root `outputSchema` checks
@@ -60,21 +53,21 @@ Scripts compute facts; agents judge. Both outcomes obey your schema.
 
 ## 4. Move data through the graph
 
-By default each state's output is the next state's input. Without `carry`,
-after `sent` it gets only the receipt; after `responded`, only the response;
-after `declined`, only `{reason}`; after a runtime error, only its envelope.
-To keep entry fields, add `carry: { loop: "${input.loop}" }` to a nonterminal.
-Every route (failure too) delivers `{ carry, result }`; each target
-maps it (`input: { n: "${input.carry.n}" }`) or fails `invalid_input`.
-More: load `workflow-carry`.
+Without `carry`, after `sent` it gets only the receipt; after `responded`,
+only the response; after `declined`, only `{reason}`; after an error, its
+envelope. Do not add a script only to copy data: read earlier output with
+`${states.<id>.output}` (via `input:` in scripts). Use `carry` only to
+freeze entry data across failures; load `workflow-carry`.
 
 | Name | What it is | Binding | In a script |
 |---|---|---|---|
 | inputs | The run's static inputs, checked against `inputs.schema` | `${inputs.x}` | `context.inputs` |
-| input | Previous output or error, wrapped as `{ carry, result }` if declared; first state: `initialInput` (default null). | `${input.x}` | `context.input` |
+| input | Previous output or error (`{ carry, result }` if carried); first state: `initialInput` (default null). | `${input.x}` | `context.input` |
 | kv | The run's open key-value map, as of the state's start | `${kv.x}`, `${kv["any key"]}` | `context.kv` |
+| states | Latest finished result of `<id>` (errors don't replace; same branch or root only; `null` if none) | `${states.<id>.output}` | via `input:` |
 | runtime.error | The error envelope on an error route | `${runtime.error}` | — |
 | branch | A parallel branch's item and index, or its name (branch states only) | `${branch.item}`, `${branch.index}`, `${branch.name}` | `context.branch` |
+| parentSessionId | You, the agent that started it | — | `context.parentSessionId` |
 
 - A binding is a whole string: `"${input.count}"`. Text around a binding is
   an error; build such strings in a script. `${input.x ?? 0}` gives a default
@@ -95,42 +88,43 @@ More: load `workflow-carry`.
   with `input:`, or let its `inputSchema` take those fields: a closed schema
   (`additionalProperties: false`) refuses extra ones, such as `ciState`.
   Call `load_skill` with name `workflow-patterns` for a polling loop.
-- Only the parent (`vars` at start, `set_vars`) and the person (Variables)
-  set KV; no state writes it. Read a KV key with a default (`kv.x ?? 30`),
-  and only keys they set: name the person's keys in the description. A value
-  the run needs is a required input, not KV.
+- The parent (`vars` at start, `set_vars`), its ancestors (`set_vars`)
+  and the person (Variables) set KV; no state does. Read keys with a
+  default (`kv.x ?? 30`), only keys they set; name the person's keys in the
+  description. A value the run needs is a required input, not KV.
 
 ## 5. Write scripts
 
 ```js
-const prior = context.input;               // the value that arrived
-const limit = context.kv.pollLimit ?? 12;  // KV, with a default
+const prior = context.input; // the value that arrived
+const limit = context.kv.pollLimit ?? 12; // KV, with a default
 const status = await callTool("get_build_status", { buildId: context.inputs.buildId });
 await setResult(status.state === "running" ? "running" : "finished", { status, limit });
 ```
 
 - A script is a Node ES module. Use top-level `await`. Do not `return`.
   Save checks syntax without running it; syntax errors prevent Start.
-- `setResult(outcome, output)`: the outcome must be a declared outcome, and
-  the output must be plain JSON (at most 256 KB) that matches the state's
-  `outputSchema`. Otherwise the state fails with `invalid_output`.
-- `callTool(name, args)`: one call at a time, at most 100 calls in one state,
-  only the tools your session could use when the workflow was created.
-  Scheduling, delegation, `ask_user` and workflow tools are not available.
-  Await calls in sequence (`for...of`), never with `Promise.all`; the
-  runtime refuses overlapping calls.
-- A script that exits non-zero without a result fails with
-  `execution_failed`. A script past its `timeoutSeconds` (default 300, at most
-  3,600) fails with `timed_out`.
+- `setResult(outcome, output)`: a declared outcome, and plain JSON (at most
+  256 KB) that matches the state's `outputSchema`; else `invalid_output`.
+- `callTool(name, args)`: one call at a time, capped (`workflow-limits`),
+  only the tools your session could use when the workflow was created (not
+  scheduling, delegation, `ask_user` or workflow tools). Await calls in
+  sequence (`for...of`), never with `Promise.all`; the runtime refuses overlap.
+- Exiting non-zero without a result fails `execution_failed`; running past
+  `timeoutSeconds` (default 300, at most 3,600) fails `timed_out`.
 - A worker failure can run a script again (`context.attempt` above 1): make
   tool calls safe to repeat, or check before you change something.
+- Canvas: `callTool("update_canvas", { session_id: "parent", slot: 7, patch })`
+  patches your canvas in slot 7 (of 1-10). A call without `slot` uses slot 1,
+  usually your main canvas; pass another slot to keep it intact
+  (`workflow-tools`).
 
 ## 6. Declare typed contracts
 
 - Put JSON Schema 2020-12 documents under `schemas` and refer to them as
-  `{ $ref: "#/schemas/Name" }`. Only local references to a whole schema work
-  (nothing after the name). `$id`, `$schema`, `$anchor` and `dependencies`
-  are refused (use `dependentSchemas` or `dependentRequired`).
+  `{ $ref: "#/schemas/Name" }`. Only local references to a whole schema work.
+  `$id`, `$schema`, `$anchor` and `dependencies` are refused (use
+  `dependentSchemas` or `dependentRequired`).
 - `pattern` and `patternProperties` are refused too: use `enum` or `const`,
   `minLength` and `maxLength`, or check the text in an agent step.
 - Make payloads strict: `additionalProperties: false` and `required`.
@@ -139,7 +133,7 @@ await setResult(status.state === "running" ? "running" : "finished", { status, l
   `response: { schema: ... }`.
 - The runtime authenticates every sender and responder. A sender field in a
   payload is not identity. Use `from` on a receive to require a sender.
-- `correlate` on a receive selects the messages whose `correlation` equals it.
+- A receive's `correlate` selects messages whose `correlation` equals it.
 
 ## 7. Agent states
 
@@ -151,16 +145,15 @@ An agent state runs one task and waits for its typed result.
   (`publishedAgentPins`); a live run uses it.
 - The agent session gets a wrapper with its input, schemas, outcomes,
   deadline and controlling parent agent (you). Only its
-  `complete_workflow_node` call finishes the state: one of the declared
-  outcomes with a valid output, or `needs_input` or `execution_failed`. Its
-  final message does not. Three invalid completions fail the state with
-  `invalid_output`.
+  `complete_workflow_node` call (not its final message) finishes the state:
+  a declared outcome with a valid output, or `needs_input` or
+  `execution_failed`. Three invalid completions fail it with `invalid_output`.
 - `timeoutSeconds` (1 to 86,400) is the outer deadline (`timed_out`).
 - For long work, use short visits with a sleep outcome and a Workflow wait
   between them. Call `load_skill` with name `workflow-long-agent`.
-- `session: continue` (default): one agent session keeps the step's memory
-  across visits. `session: new` (a fresh one each visit) only if the
-  person asks; For each and branches: `new`. Session lifecycle:
+- `session: continue` (default): keeps step memory across visits (allowed
+  in `branches:`, default `new`). `session: new` (fresh visit) only if
+  asked, and only choice in `forEach`. Session lifecycle:
   workflow-reference. Limit: after a visit times out, the next visit's
   prompt can wait behind the old turn until its abort lands, and the next
   visit's time limit runs during that wait.
@@ -170,26 +163,24 @@ An agent state runs one task and waits for its typed result.
 - `tools: none` or a list limits the agent and its sub-agents to those
   tools (plus `complete_workflow_node`).
 - Put indispensable tools in `requiredTools`; a lost package drops only its own pinned tools.
-- Use `grant` to add held tools; `tools` only limits. Named steps default to `none`, inline steps to `all`. Details: `workflow-tools`.
-- An agent session whose turn ends with its state open and nothing
-  pending is reminded to call `complete_workflow_node`, at most 3 times.
-- You may message it with `message_agent` (that neither completes the
-  state nor moves the deadline), and it may message you.
+- Keep it small: few states and a straight common path (scripts do work, not decisions). Bound every loop. Use `grant` to add held tools; `tools` only limits. Named: `none`, inline: `all`.
+- An agent session that ends a turn with its state open and nothing
+  pending is reminded to complete, at most 3 times.
+- Message it with `message_agent` (that neither completes the state nor
+  moves the deadline); it may message you.
 - People can read the agent session. They cannot prompt, answer or steer it,
   and it cannot use `ask_user`: it consults you or completes with
   `needs_input`. Route `needs_input` to a state that asks the parent.
-- The agent session may delegate; its children are level 3, the deepest.
+- Step sits at its Workflow's level; first Workflow free, max level 2.
 
 ## 8. Parallel states
 
-A parallel state runs its `body` once for each item of `forEach`, or its
-named `branches`, and joins the branches.
+Runs `body` per `forEach` item, or named `branches`, then joins.
 
-- `forEach`: one binding that gives a list, or a list (at most 64 items),
-  read once when the state starts.
+- `forEach`: list or binding (max 64 items), evaluated once at entry.
 - `concurrency` (1 to 16, default 1): the most branches active at once. Keep
-  it below the worker's slots (`PILOTSWARM_WORKER_CONCURRENCY`): with full
-  slots, a race's losers stop late and may finish their side effects.
+  it below the worker's slots (`PILOTSWARM_WORKER_CONCURRENCY`), or a race's
+  losers may stop late and finish their side effects.
 - A branch starts at `body.initial` with its item as input; body routes stay
   in the body, and body states do not use `catchAll`. A body terminal with
   outcome `succeeded` is success; any other terminal, or a result with no
@@ -202,11 +193,9 @@ named `branches`, and joins the branches.
   branch and `needed`.
 - `failFast: true` cancels the other branches once the join can no longer
   succeed; without it they run to their end, then the join blocks.
-- `timeoutSeconds` (optional): the state's own time limit from its start;
-  it needs a `timed_out` route. At the limit running branches are
-  cancelled: with k successes saved by then it joins, else it fails
-  `timed_out` (or is `blocked`); `workflow-reference` has the details. A
-  pause does not stop it.
+- `timeoutSeconds`: state limit (needs `timed_out` route); cancels running
+  branches (joins if k already succeeded, else `timed_out`/`blocked`). Pause
+  does not stop it.
 
 Named branches run different nodes at once (a prompt or a model for each):
 `branches: { <name>: { initial, states, input? } }` instead of `forEach` and
@@ -220,14 +209,15 @@ Never use several Workflows for this; `workflow-patterns` has an example.
 ## 9. The lifecycle
 
 Read Save's warnings and errors. Start refuses missing literal tools;
-dynamic names stay unchecked. Canvas needs an agent step or a parent send.
+dynamic names stay unchecked.
 
-1. `workflow_definition` `save` (`name`, `yaml`) saves revision 1; read its
-   errors in the answer. Show the person the revision (`read`). Change it with
-   `save`, its `definition_id` and the `expected_revision` you read: that is
-   the next revision. A save based on an older revision is refused.
-2. `start` makes a Workflow from the newest valid revision (`inputs`,
-   `vars?`). A revision with errors cannot start. To start another Workflow,
+1. `save` (`name`, `yaml`) makes revision 1; read its errors. Change it with
+   `definition_id` and the read `expected_revision`; an older revision is refused.
+2. Create/select the checkout first (`create_session_clone`, then
+   `set_session_workspace`), then start (`inputs`, `vars?`, `workspace?`). Omit:
+   record+defaults; object: chosen record+defaults; `null`: defaults only;
+   `"none"`: neither. One writer for every node and child. Invalid revisions do
+   not start. To start another Workflow,
    call `start` again; never rename the definition. Optional `key` deduplicates
    retries; a fresh key or no key on a new call makes a new attempt.
 3. Control the run with `update_workflow`: `pause`, `resume`, `stop`,
@@ -237,6 +227,10 @@ dynamic names stay unchecked. Canvas needs an agent step or a parent send.
 4. Test only when the person asks: `test` with `inputs`, `fixtures`
    (prepared answers) and `expect` (the end it must reach); a failed test's
    report gives the fixture to add.
+5. Delete unused definitions you own with `delete` (`name` or `definition_id`,
+   optional `operation_id`). Package defs and active-Workflow defs
+   (`DEFINITION_IN_USE`) are refused; never cancel a running Workflow on your
+   own, and keep defs named by active `spawn` states.
 
 ## 10. Diagnose a failure
 
@@ -245,17 +239,17 @@ dynamic names stay unchecked. Canvas needs an agent step or a parent send.
 - Keep the kinds apart: a definition error (diagnostics), a runtime error
   (its code), a tool error, an agent's result, and a host or infrastructure
   failure. Quote the actual error.
-- An agent state that fails `unavailable` at once can mean that this host
-  does not create workflow agent children. Report it; do not retry it.
+- An agent state that fails `unavailable` at once can mean this host does
+  not create workflow agent children: report it, do not retry it.
 - Keep the first failure's evidence. Never change the definition and rerun
   until it passes: a failure does not authorize a repair and rerun outside
   the user's scope.
 
 ## 11. Fork, review and join work
 
-For review or SDLC work, give each branch pinned facts: the repository, the
-exact base and head commits, and the round. Return evidence (reviewed
-commit, findings, test receipt) in typed outputs, not in messages. A request's
+For review or SDLC work, give each branch pinned facts (repository, exact
+base and head commits, round) and return evidence (reviewed commit,
+findings, test receipt) in typed outputs, not messages. A request's
 `approved: true` is the responder's authenticated decision; if a person must
 approve, get that approval the normal way first. Opening, merging and
 publishing remain separate authorized actions. `workflow-reference` has a
@@ -269,11 +263,11 @@ decision itself into the graph:
 
 - Direct human consent: load `workflow-approval`; never answer it.
 - An agent's decision: a `request` state to `{ parent: true }` whose response contract
-  carries the decision (for example `approved: boolean`), with routes for
+  carries the decision (`approved: boolean`), with routes for
   `responded`, `declined` and `timed_out`; a script reads the decision and
   routes `approved` or `rejected`.
-- Rework: route a review's "changes required" outcome to a `request` for the
-  rework (to the author's session, or to the parent), then back to the review
+- Rework: route a review's "changes required" outcome to a `request` for
+  rework (to the author's session or the parent), then back to the review
   with the new input. Bound the rounds (a schema, or a counter in the data the
   loop carries) so the loop ends.
 
@@ -287,10 +281,9 @@ decision itself into the graph:
   (for a failure, its step and cause) and start no other run unless asked.
   `message`: use or relay it as the user asked. `request`: answer once
   with `respond_session_request` before its deadline, never as plain text.
-- For a status question, use `read_workflow` for that workflow (its run),
-  not `list_sessions`.
+- For status, use `read_workflow` for that workflow (its run), not `list_sessions`.
 - If notifications are off (`definition.notifyOnCompletion` is false),
-  nothing will arrive: read the run with `read_workflow` when the user asks.
+  nothing will arrive: read the run with `read_workflow` when asked.
 - If a status read fails, quote the actual error (its code and message) and
   try once more; if it fails again, report it plainly.
 - Pass `notify_on_completion: false` to `workflow_definition` `start` to
@@ -363,9 +356,10 @@ states:
   poll:
     type: script
     timeoutSeconds: 60
+    input: { polls: "${states.poll.output.polls ?? 0}" }
     outcomes: [running, finished, gave_up]
     source: |
-      const polls = (context.input.polls ?? 0) + 1;
+      const polls = context.input.polls + 1;
       const buildId = context.inputs.buildId;
       const status = await callTool("get_build_status", { buildId });
       if (status.state !== "running") await setResult("finished", { buildId, state: status.state });
@@ -394,9 +388,7 @@ states:
     output: "${runtime.error}"
 ```
 
-`get_build_status` stands for a read-only tool of your own. The parent gives
-the run a `BuildEvent@1` with `send_workflow_input` (`correlation:
-{ buildId }`), before or after the receive starts; without one, its wait
-elapses after 300 seconds and the run polls once. A test of it gives that
-event as a fixture: `{ operation: receive, state: await_event, response:
+`get_build_status` is a read-only tool. Send `BuildEvent@1` via
+`send_workflow_input` (`correlation: { buildId }`); if none arrives in 300 s,
+it polls. Test fixture: `{ operation: receive, state: await_event, response:
 { kind: success, value: { buildId: 7, state: succeeded } } }`, `expect: done`.

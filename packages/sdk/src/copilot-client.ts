@@ -1,11 +1,17 @@
 import { CopilotClient, CopilotRequestHandler, RuntimeConnection } from "@github/copilot-sdk";
-import type { CopilotClientOptions, CopilotRequestContext } from "@github/copilot-sdk";
+import type { CopilotClientOptions, CopilotRequestContext, CopilotSession } from "@github/copilot-sdk";
 import { createParser } from "eventsource-parser";
 import { normalizeToolCatalog, type ToolCatalogCapability } from "./model-providers.js";
 
 type JsonObject = Record<string, any>;
 type ToolGroup = { body: JsonObject; name: string; toolNames: Set<string> };
 export type ToolCatalogPolicyResolver = (request: Request, context: CopilotRequestContext, model: string) => ToolCatalogCapability | undefined;
+
+/** One-shot inference helpers answer from the prompt alone and must not receive runtime tools. */
+export function textOnlyCopilotSessionOptions(): { availableTools: string[] } {
+    return { availableTools: [] };
+}
+
 const SCHEMA_DOCUMENT_KEYS = new Set(["$ref", "$id", "$schema", "$anchor", "$dynamicRef", "$dynamicAnchor", "$recursiveRef", "$recursiveAnchor"]);
 
 function isObject(value: unknown): value is JsonObject {
@@ -177,7 +183,7 @@ async function restoreGroupedResponse(response: Response, group: ToolGroup): Pro
     return new Response(response.body.pipeThrough(stream), { status: response.status, statusText: response.statusText, headers });
 }
 
-/** Only OpenAI-compatible BYOK clients need the CLI 1.0.83 workaround. */
+/** Only OpenAI-compatible Chat Completions clients support typed catalog overflow. */
 export function needsByokRequestCompatibility(provider: unknown): boolean {
     if (!provider || typeof provider !== "object") return false;
     const { type, wireApi } = provider as { type?: string; wireApi?: string };
@@ -185,17 +191,10 @@ export function needsByokRequestCompatibility(provider: unknown): boolean {
 }
 
 /**
- * CLI 1.0.83 leaks CAPI's `snippy: { enabled: false }` into BYOK chat
- * completions for GPT-5.6 models. Azure rejects the request before inference.
- * Keep this shim at the model HTTP boundary, not in prompts or model aliases.
- *
- * Attach ONLY to a dedicated OpenAI/Azure BYOK client: requestHandler forwards
- * all model traffic through Node, including WebSockets. Never attach it to a
- * GitHub Copilot client (native transport/auth and CAPI parameters must remain
- * intact), or an Anthropic/WIF client. Remove once the provider compatibility
- * tests pass without it. An explicit toolCatalog capability may group catalogs
- * above its declared limit through a typed dispatch function; restore calls
- * before the runtime's permission/tool hooks. Deployment names never enable it.
+ * Adapts OpenAI/Azure Chat Completions requests for catalog entries with an
+ * explicit typed-dispatch overflow policy. Restore grouped calls before the
+ * runtime's permission and tool hooks. Native providers and providers without
+ * an opt-in receive no request handler.
  */
 export class ByokRequestCompatibility extends CopilotRequestHandler {
     private readonly toolCatalog?: ToolCatalogCapability | ToolCatalogPolicyResolver;
@@ -215,16 +214,14 @@ export class ByokRequestCompatibility extends CopilotRequestHandler {
             // Invalid/non-object JSON remains the upstream's responsibility.
             const body = await request.clone().json().catch(() => null) as Record<string, unknown> | null;
             if (isObject(body)) {
-                const hasSnippy = Object.prototype.hasOwnProperty.call(body, "snippy");
-                if (hasSnippy) delete body.snippy;
                 const policy = typeof this.toolCatalog === "function"
                     ? (typeof body.model === "string" ? normalizeToolCatalog(this.toolCatalog(request, context, body.model)) : undefined)
                     : this.toolCatalog;
                 group = groupOverflowTools(body, policy);
-                if (hasSnippy || group) {
+                if (group) {
                     const headers = new Headers(request.headers);
                     headers.delete("content-length");
-                    request = new Request(request, { headers, body: JSON.stringify(group?.body ?? body) });
+                    request = new Request(request, { headers, body: JSON.stringify(group.body) });
                 }
             }
         }
@@ -248,10 +245,79 @@ export function createCopilotClient(
         // worker into the experimental process-global in-process transport.
         // Stdio uses the pinned SDK runtime and honors COPILOT_CLI_PATH.
         connection: RuntimeConnection.forStdio(),
-        ...(needsByokRequestCompatibility(provider) ? { requestHandler: new ByokRequestCompatibility(toolCatalog) } : {}),
+        ...(toolCatalog && needsByokRequestCompatibility(provider) ? { requestHandler: new ByokRequestCompatibility(toolCatalog) } : {}),
     });
 }
 
 // A separate pool slot keeps the shim off native GHCP/Anthropic clients.
 // NUL cannot occur in a GitHub token; this namespace cannot collide with one.
 export const BYOK_CLIENT_PREFIX = "byok-openai\0";
+
+/** How long `CopilotClient.stop()` may take before the client's local process is forced to stop. */
+export const COPILOT_CLIENT_STOP_TIMEOUT_MS = 10_000;
+
+/**
+ * @internal Stop a client within `timeoutMs`. When stop() fails or is late,
+ * force its local process to stop. Never throws.
+ */
+export async function stopCopilotClient(
+    client: CopilotClient,
+    timeoutMs = COPILOT_CLIENT_STOP_TIMEOUT_MS,
+    logPrefix = "[PilotSwarm]",
+): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+        const errors = await Promise.race([
+            client.stop(),
+            new Promise<never>((_, reject) => {
+                timer = setTimeout(() => reject(new Error("Copilot shutdown timed out")), timeoutMs);
+            }),
+        ]);
+        if (errors?.length) throw errors[0];
+    } catch {
+        console.warn(`${logPrefix} Copilot did not shut down cleanly; forcing its local process to stop.`);
+        try { await client.forceStop(); }
+        catch { console.warn(`${logPrefix} Copilot force-stop failed.`); }
+    } finally {
+        if (timer) clearTimeout(timer);
+    }
+}
+
+/** How long a timed-out one-shot prompt waits for its abort. */
+const PROMPT_ABORT_TIMEOUT_MS = 5_000;
+
+/**
+ * @internal Send one prompt and resolve with the last assistant message once
+ * the session is idle. Rejects on a session error, a failed send, or when
+ * `timeoutMs` passes first; a timed-out turn is aborted (bounded). The
+ * caller owns the session and its client.
+ */
+export async function sendCopilotPrompt(session: CopilotSession, prompt: string, timeoutMs?: number): Promise<string> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let timedOut = false;
+    try {
+        return await new Promise<string>((resolve, reject) => {
+            let text = "";
+            session.on("assistant.message", event => { text = event.data.content ?? ""; });
+            session.on("session.idle", () => resolve(text.trim()));
+            session.on("session.error", event => reject(new Error(event.data?.message || "Auxiliary model session failed")));
+            if (timeoutMs !== undefined) {
+                timer = setTimeout(() => {
+                    timedOut = true;
+                    reject(new Error("Auxiliary model operation timed out"));
+                }, timeoutMs);
+            }
+            Promise.resolve(session.send({ prompt })).catch(reject);
+        });
+    } finally {
+        if (timer) clearTimeout(timer);
+        if (timedOut) {
+            let abortTimer: ReturnType<typeof setTimeout> | undefined;
+            await Promise.race([
+                Promise.resolve().then(() => session.abort()).catch(() => undefined),
+                new Promise<void>(resolve => { abortTimer = setTimeout(resolve, PROMPT_ABORT_TIMEOUT_MS); }),
+            ]);
+            if (abortTimer) clearTimeout(abortTimer);
+        }
+    }
+}

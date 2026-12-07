@@ -5,7 +5,7 @@
  * - context usage becomes available through orchestration custom status
  * - session.getInfo() exposes the same snapshot
  * - management getSession() exposes the same snapshot
- * - CMS persists usage events that the TUI can consume
+ * - CMS persists usage events that the host can consume
  */
 
 import { beforeAll, describe, it } from "vitest";

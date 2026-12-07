@@ -9,7 +9,8 @@ import { AGENT_HANDOFF_CAPABILITY, TURN_CONTROL_CAPABILITY, WORKSPACE_CAPABILITY
 import { SIGNAL_ACTIVITY_CAPABILITY } from "./session-signals.js";
 import { resolveNativeSubagents } from "./native-subagents.js";
 import { FeatureFlagCache } from "./feature-flag-cache.js";
-import { SessionManager, packageAgentKey, agentOwnerKey, type AgentCopyEntry, type AgentPromptEntry } from "./session-manager.js";
+import { SessionManager, packageAgentKey, agentOwnerKey, DEFAULT_COPILOT_CLIENT_IDLE_STOP_MS, type AgentCopyEntry, type AgentPromptEntry } from "./session-manager.js";
+import { oomScorePreferenceWarning, parseOomScoreAdj, readOwnOomScoreAdj } from "./oom-score.js";
 import { loadAdminScope, ADMIN_SCOPE_POLICY_VERSION } from "../api/src/admin-scope.js";
 import { SessionBlobStore, createSessionBlobStore } from "./blob-store.js";
 import { FilesystemArtifactStore, FilesystemSessionStore, type ArtifactStore, type SessionStateStore } from "./session-store.js";
@@ -17,6 +18,8 @@ import { registerActivities } from "./session-proxy.js";
 import {
     DURABLE_SESSION_ORCHESTRATION_NAME,
     DURABLE_SESSION_ORCHESTRATION_REGISTRY,
+    DURABLE_SESSION_RETIRED_ORCHESTRATION_SENTINELS,
+    createRetiredOrchestrationSentinel,
 } from "./orchestration-registry.js";
 import { PgSessionCatalog, resolveEffectiveSpawnOwner } from "./cms.js";
 import { createAgentDiscoveryTool } from "./agent-discovery.js";
@@ -26,6 +29,7 @@ import { loadAgentFiles, validateAgentDefinition } from "./agent-loader.js";
 import { composeDeclaredSkillsPrompt, loadSkillsSync, type Skill } from "./skills.js";
 import { resolveSystemAgentSessionPlans, startSystemAgents } from "./system-agents.js";
 import { firstRuntimeModel } from "./provider-catalog.js";
+import { createDecisionProvider } from "./decision-provider.js";
 import { loadMcpConfig, mcpAllowlistAdmits, type McpAllowlistAgent } from "./mcp-loader.js";
 
 import { createModelProvidersReloader, type ModelProviderRegistry } from "./model-providers.js";
@@ -161,6 +165,60 @@ export function resolveWorkerTurnTimeoutMs(
     return parseNonNegativeInt(envValue) ?? DEFAULT_TURN_TIMEOUT_MS;
 }
 
+/**
+ * @internal Resolve the idle-runtime stop delay: explicit option > deployment env > SDK default (0 = never).
+ * Only a whole number of milliseconds is accepted; anything else ("30s", "1e3", -1) is ignored with a warning.
+ */
+export function resolveCopilotClientIdleStopMs(
+    explicitValue: unknown,
+    envValue: unknown = process.env.PILOTSWARM_COPILOT_CLIENT_IDLE_STOP_MS,
+): number {
+    const strict = (raw: unknown): number | undefined => {
+        if (typeof raw === "number") return Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : undefined;
+        if (typeof raw === "string" && /^\s*\d+\s*$/.test(raw)) return Math.min(Number(raw.trim()), Number.MAX_SAFE_INTEGER);
+        return undefined;
+    };
+    const [raw, name] = explicitValue !== undefined
+        ? [explicitValue, "copilotClientIdleStopMs"]
+        : [envValue, "PILOTSWARM_COPILOT_CLIENT_IDLE_STOP_MS"];
+    if (raw === undefined || raw === null || raw === "") return DEFAULT_COPILOT_CLIENT_IDLE_STOP_MS;
+    const ms = strict(raw);
+    if (ms !== undefined) return ms;
+    console.warn(
+        `[PilotSwarmWorker] ignoring ${name}=${JSON.stringify(raw)}: expected a whole number of milliseconds (0 disables); ` +
+        `using the default ${DEFAULT_COPILOT_CLIENT_IDLE_STOP_MS} ms.`,
+    );
+    return DEFAULT_COPILOT_CLIENT_IDLE_STOP_MS;
+}
+
+/**
+ * @internal Resolve the Copilot runtime's oom_score_adj (issue 441): explicit option > deployment env > none.
+ * Only a whole number from -999 to 1000 is accepted; anything else is ignored with a warning and sets none. An
+ * option of null is unset and does not fall back to the env var.
+ */
+export function resolveCopilotRuntimeOomScoreAdj(
+    explicitValue: unknown,
+    envValue: unknown = process.env.PILOTSWARM_COPILOT_RUNTIME_OOM_SCORE_ADJ,
+): number | undefined {
+    const [raw, name] = explicitValue !== undefined
+        ? [explicitValue, "copilotRuntimeOomScoreAdj"]
+        : [envValue, "PILOTSWARM_COPILOT_RUNTIME_OOM_SCORE_ADJ"];
+    if (raw === undefined || raw === null || (typeof raw === "string" && raw.trim() === "")) return undefined;
+    const value = parseOomScoreAdj(raw);
+    if (value !== undefined) return value;
+    let shown: string;
+    try {
+        shown = typeof raw === "string" ? JSON.stringify(raw) : String(raw);
+    } catch {
+        shown = `(${typeof raw})`;
+    }
+    console.warn(
+        `[PilotSwarmWorker] ignoring ${name}=${shown}: expected a whole number from -999 to 1000; ` +
+        "the Copilot runtime keeps its inherited oom_score_adj.",
+    );
+    return undefined;
+}
+
 export { buildSystemAgentBootstrapPayload } from "./system-agents.js";
 
 /**
@@ -233,7 +291,7 @@ interface PackageDirProvenance {
 }
 
 export class PilotSwarmWorker {
-    private config: PilotSwarmWorkerOptions & { waitThreshold: number };
+    private config: Omit<PilotSwarmWorkerOptions, "copilotRuntimeOomScoreAdj"> & { waitThreshold: number; copilotRuntimeOomScoreAdj?: number };
     private sessionManager: SessionManager;
     private sessionStore: SessionStateStore | null = null;
     private blobStore: SessionBlobStore | null = null;
@@ -249,6 +307,7 @@ export class PilotSwarmWorker {
     private _started = false;
     private _runtimeStartup: Promise<void> | null = null;
     private _stopRequested = false;
+    private _spawnSdkClient: Promise<{ stop(): Promise<void>; _workflowAgentModelCheck(): any; _workflowDecisionCapability(): any; _workflowDecisionProviderBindings(): any }> | null = null;
     /** Worker-level tool registry — name → Tool. */
     private toolRegistry = new Map<string, Tool<any>>();
     /** Loaded skill directories from plugins + direct config. */
@@ -387,6 +446,8 @@ export class PilotSwarmWorker {
             ...options,
             waitThreshold: options.waitThreshold ?? 30,
             turnTimeoutMs: resolveWorkerTurnTimeoutMs(options.turnTimeoutMs),
+            copilotClientIdleStopMs: resolveCopilotClientIdleStopMs(options.copilotClientIdleStopMs),
+            copilotRuntimeOomScoreAdj: resolveCopilotRuntimeOomScoreAdj(options.copilotRuntimeOomScoreAdj),
         };
         const effectiveSessionStateDir = options.sessionStateDir ?? DEFAULT_SESSION_STATE_DIR;
 
@@ -484,10 +545,13 @@ export class PilotSwarmWorker {
                 modelProviders: this._modelProviders ?? undefined,
                 turnTimeoutMs: this.config.turnTimeoutMs,
                 turnInactivityTimeoutMs: options.turnInactivityTimeoutMs,
+                copilotClientIdleStopMs: this.config.copilotClientIdleStopMs,
+                copilotRuntimeOomScoreAdj: this.config.copilotRuntimeOomScoreAdj,
             },
             effectiveSessionStateDir,
         );
         this.sessionManager.setModelProvidersRefresher(() => this._refreshProviderRegistry());
+        this.sessionManager.setModelProviderTypes(this._modelProviderTypes);
         this.sessionManager.setWorkspaceProvider(options.workspaceProvider
             ?? (options.workspaceRoots?.length ? createBuiltInWorkspaceProvider(options.workspaceRoots) : null),
         this.config.workerNodeId ?? undefined);
@@ -524,6 +588,7 @@ export class PilotSwarmWorker {
                 if (this._modelProvidersReloader?.checkAndReload()) {
                     this._modelProviders = this._modelProvidersReloader.current;
                     this._modelProviderTypes = this._modelProvidersReloader.types;
+                    this.sessionManager.setModelProviderTypes(this._modelProviderTypes);
                     console.log(
                         `[PilotSwarmWorker] model providers reloaded from ${this._modelProvidersReloader.path} ` +
                         `(${this._modelProviders?.allModels.length ?? 0} models)`,
@@ -561,7 +626,8 @@ export class PilotSwarmWorker {
             ]);
             this._modelProviders = buildRuntimeRegistry(
                 this._modelProviderTypes, credentials, defaults.cluster.model);
-            this.sessionManager.setModelProviders(this._modelProviders);
+            // Decision availability is never cached for prompts: Save and Start read it live (CHK 0.8.14 rollout).
+            this.sessionManager.setModelProviders(this._modelProviders, { unavailable: false });
         } catch (err) {
             // Provider identity and credentials are authoritative in CMS.
             // Clear the runtime registry so a turn fails closed instead of
@@ -572,6 +638,25 @@ export class PilotSwarmWorker {
             this.sessionManager.setModelProviders(this._modelProviders, { unavailable: true });
             console.warn(`[PilotSwarmWorker] provider registry refresh failed: ${String((err as Error)?.message ?? err)}`);
         }
+    }
+
+    /**
+     * A Decision provider for one exact shared incarnation and credential version, read fresh from the CMS: null when the
+     * row changed, is not shared, or does not serve the model. Workflow Decision nodes and the agent decide tool use it.
+     */
+    private async _decisionProviderFor(qualifiedModel: string, providerInstanceId: string, providerUpdatedAt: string | null) {
+        const providers = this._catalog?.providers;
+        if (!providers) return null;
+        const credential = await providers.getCredentialByInstanceId(providerInstanceId);
+        if (!credential || credential.class !== "shared" || !this._modelProviderTypes
+            || credential.instanceId !== providerInstanceId
+            || credential.updatedAt !== (providerUpdatedAt ?? undefined)) return null;
+        const colon = qualifiedModel.indexOf(":");
+        if (colon < 1 || credential.name !== qualifiedModel.slice(0, colon)) return null;
+        const { resolveRuntimeDecisionProvider } = await import("./provider-catalog.js");
+        const resolved = resolveRuntimeDecisionProvider(this._modelProviderTypes, credential,
+            qualifiedModel, providerInstanceId, providerUpdatedAt);
+        return resolved ? createDecisionProvider(resolved) : null;
     }
 
     // ─── Public API ──────────────────────────────────────────
@@ -718,6 +803,7 @@ export class PilotSwarmWorker {
         this._stopRequested = false;
         // Workflow tools are available again after a stop of this worker (E1-R4).
         this.sessionManager.startWorkflowTools();
+        this.sessionManager.startGeneration();
 
         const trace = this.config.traceWriter ?? (() => {});
         const store = this.config.store;
@@ -896,8 +982,20 @@ export class PilotSwarmWorker {
             `[worker] runtime storage provider=${storage.runtime.provider}, enhancedFacts=${enhancedFactStore ? "on" : "off"}, graph=${this.graphStore ? "on" : "off"}; ` +
             `postgres pools: duroxidePgPoolMax=${process.env.DUROXIDE_PG_POOL_MAX ?? "(unset)"}, ` +
             `cmsPoolMax=${cmsPoolMax}, factsPoolMax=${factsPoolMax}; ` +
-            `turnTimeoutMs=${this.config.turnTimeoutMs}`,
+            `turnTimeoutMs=${this.config.turnTimeoutMs}, copilotClientIdleStopMs=${this.config.copilotClientIdleStopMs}, ` +
+            `copilotRuntimeOomScoreAdj=${this.config.copilotRuntimeOomScoreAdj ?? "(unset)"}`,
         );
+        if (this.config.copilotRuntimeOomScoreAdj !== undefined) {
+            const configured = this.config.copilotRuntimeOomScoreAdj;
+            const own = readOwnOomScoreAdj();
+            console.log(
+                `[PilotSwarmWorker] Copilot runtime oom_score_adj configured: ${configured}` +
+                (process.platform !== "linux" ? ` (ignored: ${process.platform} is not Linux)`
+                    : own === undefined ? " (this worker's own score is unreadable)" : ` (this worker's own: ${own})`),
+            );
+            const warning = oomScorePreferenceWarning(configured, own);
+            if (warning) console.warn(warning);
+        }
         this.sessionManager.setFactStore(this.factStore);
         this.sessionManager.setGraphStore(this.graphStore);
 
@@ -918,6 +1016,16 @@ export class PilotSwarmWorker {
             this.sessionManager.setLineageSessionLookup(async (sessionId) => (
                 resolveSpawnTreeSessionIds(sessionId, this._catalog!)
             ));
+            // The agent decide tool's host: the same provider store and provider factory as Workflow Decision nodes.
+            const providers = this._catalog.providers;
+            if (providers) {
+                this.sessionManager.setDecideToolHost({
+                    providerStore: providers,
+                    providerTypes: () => this._modelProviderTypes,
+                    providerFor: (qualifiedModel, providerInstanceId, providerUpdatedAt) =>
+                        this._decisionProviderFor(qualifiedModel, providerInstanceId, providerUpdatedAt),
+                });
+            }
         }
 
         // Inspect tools (e.g. agent-tuner read tools) need a duroxide client
@@ -1003,6 +1111,67 @@ export class PilotSwarmWorker {
             this.config.testOptions?.intakeAdmissionRetryDelaysMs ? { intakeAdmissionRetryDelaysMs: this.config.testOptions.intakeAdmissionRetryDelaysMs } : undefined,
         );
 
+        // Fast-fail sentinels for retired orchestration versions (1.0.26..1.0.81).
+        // Registered BEFORE active versions so Duroxide receives versions in
+        // strictly increasing semver order, and kept out of
+        // DURABLE_SESSION_ORCHESTRATION_REGISTRY so worker capabilities
+        // advertise only active supported versions.
+        //
+        // I1: Duroxide's finalize_turn can overwrite a step-0 generator throw
+        // with a Nondeterminism cancellation mismatch when the retired history
+        // holds cancelled race futures. Persist the actionable error durably to
+        // CMS (state="error", lastError, session.error event) via a best-effort
+        // observer whenever a sentinel fires so the operator/user always sees
+        // ORCHESTRATION_VERSION_RETIRED + the archive branch/guide pointer.
+        const onRetiredSentinelTriggered = ({ version, sessionId, error }: {
+            version: string;
+            sessionId?: string;
+            error: ReturnType<typeof import("./orchestration-version.js").retiredSessionOrchestrationError>;
+        }) => {
+            if (!sessionId || !this._catalog) return;
+            const catalog = this._catalog;
+            const nodeId = this.config.workerNodeId;
+            void (async () => {
+                // N4: skip CMS writes when the session was already soft-deleted
+                // (for example, deleteSession soft-deletes before cancelling).
+                try {
+                    const existing = await catalog.getSession(sessionId);
+                    if (!existing || existing.deletedAt) return;
+                } catch {
+                    return;
+                }
+                try {
+                    await catalog.updateSession(sessionId, {
+                        state: "error",
+                        lastError: error.message,
+                        waitReason: null,
+                        lastActiveAt: new Date(),
+                    });
+                } catch {}
+                try {
+                    await catalog.recordEvents(sessionId, [{
+                        eventType: "session.error",
+                        data: {
+                            code: error.code,
+                            version,
+                            message: error.message,
+                            retiredRange: error.retiredRange,
+                            supportedRange: error.supportedRange,
+                            archiveBranch: error.archiveBranch,
+                            archiveUrl: error.archiveUrl,
+                            buildGuide: error.buildGuide,
+                        },
+                    }], nodeId);
+                } catch {}
+            })();
+        };
+        for (const sentinel of DURABLE_SESSION_RETIRED_ORCHESTRATION_SENTINELS) {
+            this.runtime.registerOrchestrationVersioned(
+                DURABLE_SESSION_ORCHESTRATION_NAME,
+                sentinel.version,
+                createRetiredOrchestrationSentinel(sentinel.version, onRetiredSentinelTriggered),
+            );
+        }
         for (const registration of DURABLE_SESSION_ORCHESTRATION_REGISTRY) {
             this.runtime.registerOrchestrationVersioned(
                 DURABLE_SESSION_ORCHESTRATION_NAME,
@@ -1057,6 +1226,48 @@ export class PilotSwarmWorker {
                 deleteSession: async (sessionId) => {
                     await this._catalog?.softDeleteSession(sessionId);
                     await this.factStore?.deleteSessionFactsForSession(sessionId);
+                },
+                ...(this._catalog.providers ? { decisionNodes: {
+                    providerStore: this._catalog.providers,
+                    providerFor: (qualifiedModel: string, providerInstanceId: string, providerUpdatedAt: string | null) =>
+                        this._decisionProviderFor(qualifiedModel, providerInstanceId, providerUpdatedAt),
+                } } : {}),
+                spawnChildHost: async (client) => {
+                    const [{ PilotSwarmClient }, { createWorkflowAgentResolver }, { createPackageWorkflowSource }, { readWorkflowPackagePins }, { workflowTestModeFromEnv }] = await Promise.all([
+                        import("./client.js"),
+                        import("./workflow/agent-resolver.js"),
+                        import("./workflow/session-packages.js"),
+                        import("./workflow/package-pins.js"),
+                        import("./workflow/test-mode-switch.js"),
+                    ]);
+                    if (!this._provider || !this._catalog || !this.factStore) {
+                        throw new Error("Workflow spawn host requires the worker's shared provider, catalog, and fact store.");
+                    }
+                    this._spawnSdkClient ??= (async () => {
+                        const sdkClient = new PilotSwarmClient({ store: storage.duroxide.url, cmsSchema: storage.runtime.cmsSchema, ...internalClientConfig });
+                        await sdkClient._startOnShared({ provider: this._provider!, catalog: this._catalog!, factStore: this.factStore! });
+                        return sdkClient;
+                    })();
+                    const sdkClient = await this._spawnSdkClient;
+                    const packageWorkflows = this.artifactStore
+                        ? createPackageWorkflowSource({ catalog: this._catalog, artifactStore: this.artifactStore }) : undefined;
+                    return {
+                        store: this._catalog.workflowStore!(),
+                        catalog: this._catalog,
+                        duroxideClient: client,
+                        readPackagePins: id => readWorkflowPackagePins(this._catalog!, id),
+                        scripts: workflowScriptSettings.enabled,
+                        ...(packageWorkflows ? { packageWorkflows } : {}),
+                        checkAgentModel: sdkClient._workflowAgentModelCheck(),
+                        decisionCapability: sdkClient._workflowDecisionCapability(),
+                        resolveDecisionProviderBindings: sdkClient._workflowDecisionProviderBindings(),
+                        describeAgentTools: (node, binding, caller, agent) => this.sessionManager.describeWorkflowAgentTools(node, binding, caller, agent),
+                        testMode: workflowTestModeFromEnv(),
+                        resolveAgent: createWorkflowAgentResolver({
+                            catalog: this._catalog,
+                            deploymentAgents: () => ({ userAgents: [...this._rawLoadedAgents], systemAgents: [...this._loadedSystemAgents] }),
+                        }),
+                    };
                 },
                 // This worker's agent host.
                 agentNodes: milestone.workflowMilestoneAgentNodes({
@@ -1173,7 +1384,7 @@ export class PilotSwarmWorker {
         await new Promise(r => setTimeout(r, 200));
 
         // Auto-start system agents defined in plugins (idempotent), but do not
-        // block worker.start() on the bootstrap race. The TUI should become
+        // block worker.start() on the bootstrap race. The portal should become
         // interactive even if first-run system-agent startup is slow.
         // Provider routing was refreshed above, before the runtime started.
         this._reconcileProvidersAndSystemAgents(false);
@@ -1181,6 +1392,8 @@ export class PilotSwarmWorker {
 
     async stop(): Promise<void> {
         this._stopRequested = true;
+        // Before the runtime drain: a turn the drain cancels from here on is cut, not saved (session-proxy runTurn).
+        this.sessionManager.beginDrain();
         this._stopProviderPolling();
         if (this._evictionTimer) {
             clearInterval(this._evictionTimer);
@@ -1191,6 +1404,11 @@ export class PilotSwarmWorker {
             this._agentPackagesTimer = null;
         }
         await this._featureFlags?.stop();
+        if (this._spawnSdkClient) {
+            const clientPromise = this._spawnSdkClient;
+            this._spawnSdkClient = null;
+            try { await (await clientPromise).stop(); } catch {}
+        }
         if (this._eventLoopHist) {
             this._eventLoopHist.disable();
             this._eventLoopHist = null;
@@ -1252,7 +1470,9 @@ export class PilotSwarmWorker {
      *      budget; their snapshot commits land inside the runTurn activity.
      *      (duroxide returns as soon as in-flight work drains; turns still
      *      running at the end of the budget are aborted — crash semantics,
-     *      lossless for every committed turn.)
+     *      lossless for every committed turn. The result of a model run that
+     *      returns once the session manager's shutdown has begun is not
+     *      saved; see SessionManager.shutdownCount.)
      *   3. Evict all — purely local for sessions with a committed marker
      *      (the store already holds their state); legacy dehydrate for
      *      unmarked sessions whose local files may be the only copy.
@@ -1268,6 +1488,8 @@ export class PilotSwarmWorker {
      */
     async gracefulShutdown(): Promise<void> {
         this._stopRequested = true;
+        // Before the runtime drain: a turn the drain cancels from here on is cut, not saved (session-proxy runTurn).
+        this.sessionManager.beginDrain();
         this._stopProviderPolling();
         const rawDrainMs = Number.parseInt(process.env.PILOTSWARM_WORKER_SHUTDOWN_TIMEOUT_MS || "", 10);
         const drainBudgetMs = Number.isFinite(rawDrainMs) && rawDrainMs >= 0 ? rawDrainMs : 60_000;
@@ -2315,6 +2537,7 @@ export class PilotSwarmWorker {
                 ...(agent.baseV2Prompt ? { baseV2Prompt: agent.baseV2Prompt } : {}),
                 toolNames: [...(agent.tools ?? [])],
                 ...(agent.initialRequiredTool ? { initialRequiredTool: agent.initialRequiredTool } : {}),
+                ...(Array.isArray(agent.workflows) && agent.workflows.length > 0 ? { workflows: [...agent.workflows] } : {}),
                 nativeTaskTools: agent.nativeTaskTools,
                 kind: agent.promptLayerKind ?? "app-agent",
                 descriptor: agent.layerDescriptor,

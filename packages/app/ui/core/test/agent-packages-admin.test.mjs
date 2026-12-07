@@ -1,7 +1,7 @@
 /**
  * Agent-packages UI core — picker grouping + the Admin → Agents view-models.
  *
- * Guards the both-hosts contract: everything the web workspace and the TUI
+ * Guards the both-hosts contract: everything the web workspace and the host
  * lines-builder render comes from selectAdminConsole / the picker selector,
  * so these tests are the parity floor for BOTH surfaces.
  */

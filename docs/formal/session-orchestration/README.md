@@ -6,7 +6,16 @@ the turn loop and its queue, the commit of a turn across retries, the timers
 delivery of child updates, and the identity of delivered prompts. A TLC pass is
 a bounded check, not a proof. A FAIL is a model counterexample.
 
-## Status: 1.0.85 is the latest version (Release C); 1.0.84 is frozen
+## Status: 1.0.86 is the latest version; 1.0.85 is frozen
+
+1.0.85 is frozen in `orchestration_1_0_85/` as release 0.8.12 shipped it; 1.0.86
+is the live `orchestration/`. `CORRESPONDENCE-latest-1086.md` records why: a
+spawn's child workspace selection and a Workflow sub-agent's system message
+changed what the orchestration passes to its spawn activities. The 1.0.85 to
+1.0.86 hand-off is the same continue-as-new shape; no model changes.
+The sections below describe the earlier lines.
+
+## Earlier status: 1.0.85 is the latest version (Release C); 1.0.84 is frozen
 
 1.0.84 is frozen in `orchestration_1_0_84/`; 1.0.85 is the live `orchestration/`.
 `CORRESPONDENCE-latest-1085.md` records titles (FB-036/FB-040) and the FB-076
@@ -35,6 +44,10 @@ continue-as-new. Models and batches below name the paths of the commit they were
 | Re-run on v0.8.10 (2026-11-08, `8aaf5435`, `packages/sdk/src` identical to `bb162ed8`) | so2 16 of 16, so3 36 of 36, so5b 48 of 48 as expected (and fork-join fj3 91 of 91) |
 | Latest-1.0.83 batch (2026-11-08, `5d8eaa46` to `4ffbf909`) | 50 cases of `VersionHandoff`, `RollingDeploy`, `DigestWindow`, `MergeRule`, `ForcedRefresh` and `IntakeDrain` with 1.0.83 as the latest version: every case as expected across seven runs (TLC 2.19, two workers, an isolated machine); no new code finding open |
 | Batches so4b, so5, so5b (2026-11-08) | The late-cancel give-back fixes in 1.0.83 (`CarriedGiveBack`): so4b found three gaps, so5 and so5b check their fixes; so5b, 48 cases at `bb162ed8` (`packages/sdk/src` identical at `8aaf5435` on v0.8.10): 48 of 48 as expected |
+| Batch rl1 (2026-11-23 at `936bd2a2`; re-run 2026-11-24 at `261ea6c7`, then at `f4ef5cd8` on main `1f6af957`) | 15 cases of `RuntimeLoss` (issue #329: the Copilot runtime child dies during a turn or between turns): 15 of 15 as expected (3 PASS, 12 expected violations); the fix holds, and the four defects of main (`45a01a81`; the same paths at `ac86a39e`) are reproduced; no orchestration change |
+| Batch rl2 (2026-11-24, `dd1029c6`; re-run at `0b338528` on main `1f6af957`) | 8 more cases of `RuntimeLoss` for review M1 of #376 (the store's head before the turn, the eviction sweep and the legacy publish guard): 23 of 23 as expected with rl1; the sweep that published a lost first turn's dirty dir is reproduced on the code before the guard and holds with it |
+| Batch tc2 (2026-11-24, `63024c6c`) | `TurnCut` (a turn cut by a drain, a lost activity lock or a terminal cancel), with the review of #382; it replaced tc1 (`f9b958c1`): 26 of 26 as expected (5 PASS, 21 expected violations) |
+| Batch tc3 and both fixes (2026-11-30, `e4cc41b7`: #382 with main #410 and its second review) | 3 more `TurnCut` cases: an exit that reads the cancel poll's last sample, the code before the review (`e028109f`), releases, adopts or publishes a cut turn; every case of the folder: 236 of 236 as expected (89 PASS, 147 expected violations), 0 PARTIAL, 0 VOID |
 
 1.0.83 (`src/orchestration/`, the durable Workflow intake) is the latest
 version: new sessions start at it, and every continue-as-new targets it. 1.0.82
@@ -78,6 +91,8 @@ by `RehydrationNotice` and `SnapshotWarmDrop`, bound to `e76a6133`
 | `MergeRule.tla` | decide's prompt batching with the rule that a person's words never share a turn with an agent's or the runtime's prompt, decided by the sender (every runtime enqueue stamps one; a client cannot set one); a prompt with no sender that starts with a runtime header (a runtime prompt queued on 1.0.82, or a person's words quoting one) is of unknown author and merges with nothing | 15 (including 5 references to earlier code, 1 design limit) |
 | `ForcedRefresh.tla` | A turn that ends with a forced continue-as-new (turning Workflows on in a session, `use_package`, loading or unloading an agent, a failed model switch) keeps everything the session holds, an intake write that is due included | 6 (including 3 faults) |
 | `WorkerShutdown.tla` | Every worker: graceful shutdown under one deadline (drain, workspace release, release sweep, close). As written, each step is started even after the deadline, with a zero budget, and only its wait is abandoned, so later steps can overlap a still-running one and the close can cut a legacy upload; the sweep deletes only marked (committed) sessions' local copies and dehydrates unmarked legacy ones | 11 (including 2 faults, 1 comparison and 4 witnesses) |
+| `RuntimeLoss.tla` | Issue #329: the Copilot runtime child behind a pooled client dies during a turn or between turns. The turn settles at the child's exit, not at the inactivity watchdog; the lost turn's local dir is not committed and its turn sentinel stays dirty, so the retry hydrates the last commit; the dead warm session and the dead client are dropped, so the retry starts a fresh runtime, on this worker or on another one; the turn commits when there are fewer deaths than attempts. Batch rl2 adds the store's head before the turn (none, legacy or versioned), the eviction sweep and the legacy publish paths (dehydrate and checkpoint) with the guard that refuses to publish a dir whose turn sentinel is dirty | 23 (including 4 faults, 7 comparisons and 5 witnesses) |
+| `TurnCut.tla` | A runTurn attempt cut by a drain, a lost activity lock or a terminal cancel, and its retry under the same turnKey on any worker. The cut attempt is never saved; the retry never adopts a saved cancelled result (from an earlier release either) and runs from the last commit; a graceful shutdown keeps a cut session's workspace and dir; no legacy dehydrate, checkpoint or sweep publishes the cut files; a live worker reclaims a cut session whose retry ran elsewhere; a session that ends clears its mark. Modes: v0.6.0-0.8.15, 0.8.16/0.8.17, the branch before its review, and upgrades from either release | 26 (including 11 faults, 6 comparisons, 5 witnesses) |
 
 ## 2. The code these models are bound to
 
@@ -119,9 +134,38 @@ Bound to `bb162ed8` (`CORRESPONDENCE-bb162ed8-so5b.md`):
 |---|---|
 | `CarriedGiveBack` | `queue.ts`: `markCarriedWork` 456 (called at 1346), `giveBackCarriedWork` 413 (same pass), `observedChronology` 485, `giveBackDroppedPromptWork` 506 (decide-merge 1589-1590, decide-fifo 1703-1705), `peekNextDispatchFifoItem` 259 and the sweep before the pop (1685-1690); `lifecycle.ts` `restorePendingChildDigest` 486-512 |
 
+Bound to `f4ef5cd8` (`CORRESPONDENCE-f4ef5cd8-rl1.md`, on main `1f6af957`, 0.8.18; mode `"main"` is bound to main `ac86a39e`,
+0.8.17, and `1f6af957` changes none of the code it models):
+
+| Module | Code (`packages/sdk/src/`) |
+|---|---|
+| `RuntimeLoss` | `copilot-runtime-monitor.ts` (the spawn claim and the per-child exit watch 185-201); `session-manager.ts` `ensureClient` 1779-1781, `_startClient` 1847-1869, `_evictClient` 1872, `_onRuntimeLost` 1886, the warm-session drop 3503-3515; `managed-session.ts` the turn's race with the exit 4592-4605 and its catch 4917-4932; `session-proxy.ts` the transport-loss drop 5139-5152 and `snapshot_unpublished` 5462-5474; `session-lifecycle.ts` `runTurnPreamble` 248-365 and `runTurnCommit` 376 (the transport-loss skip 415-427); `orchestration/turn.ts` `handleConnectionClosedRetry` 128-213 (unchanged); `@github/copilot-sdk` 1.0.34 |
+
+Bound to `0b338528` (`CORRESPONDENCE-0b338528-rl2.md`, which re-binds every rl1 row; mode `"main"` stays bound to
+`ac86a39e`). The later commits `bc339020` (the control-bridge fence, review S5), `a62fc500` (a test), `d74443b0`
+(these notes), `fc898539` (a merge of main), `a108c67d` (the canvas fence recheck) and `056eb496` (a merge of main
+bringing in #405, whose model-step continuation races the same runtime-exit guard; it moves the cited
+`managed-session.ts` lines, as the correspondence file records) change no modelled path:
+
+| Module | Code (`packages/sdk/src/`) |
+|---|---|
+| `RuntimeLoss` (rl2) | `session-manager.ts` `sweepIdleSessions` 2209 (a locked or cut session is skipped 2224-2225; the committed marker 2252-2255 and the versioned probe 2262-2267 delete a cache; the guard deletes a dirty dir 2268-2273; otherwise the legacy dehydrate 2274-2277), `_legacyPublishBlocker` 3866, `_dehydrateUnlocked` 3870 (the guard 3889-3904), `checkpoint` 4418 (the guard 4425-4429); `session-proxy.ts` `snapshot_unpublished { reason: "dirty_turn" }` 6015-6038; `session-store.ts` the versioned fences of `dehydrate` 898-907 and `checkpoint` 964-971; the rl1 paths at their `0b338528` lines |
+
+Bound to `e4cc41b7` (`CORRESPONDENCE-e4cc41b7-rltc.md`): the #382 branch with main #410 and the fixes of its second
+review, so `RuntimeLoss` and `TurnCut` are checked in one head. The file also records the eight places where the fixes
+meet each other and main.
+`RuntimeLoss`'s mode `"main"` stays bound to `ac86a39e`. `TurnCut`'s other modes keep their tc2 bindings
+(`CORRESPONDENCE-63024c6c-tc2.md`): `"main"` is `ac86a39e` (0.8.17; 0.8.18 changes no modelled code), and `"head"`, the
+branch before its review, is `f9b958c1` (`CORRESPONDENCE-f9b958c1-tc1.md`).
+
+| Module | Code at `e4cc41b7` (`packages/sdk/src/`) |
+|---|---|
+| `RuntimeLoss` | `session-manager.ts` `ensureClient` 1879, `_startClient` 1971-2008, `_evictClient` 2011, `_onRuntimeLost` 2025, `ensureClientForKey` 2312, `sweepIdleSessions` 2493 (`sweepOne` 2509; the cut skip only while draining 2514 and 2524; the committed marker 2546-2549 and the versioned probe 2550-2561 delete a cache; the guard deletes a dirty dir 2562-2568; otherwise the legacy dehydrate 2569-2573), the warm-session drop 3879-3890, `_legacyPublishBlocker` 4239-4242, `_dehydrateUnlocked` 4244 (the guard 4258-4280), `checkpoint` 4813 (the guard 4818-4824); `managed-session.ts` the exit race 4733-4741 and its catch 5110-5126; `session-proxy.ts` the transport-loss drop 5779-5789, `runBody` 6061-6096, `snapshot_unpublished` 6148-6196; `session-lifecycle.ts` `runTurnPreamble` 275-374 and `runTurnCommit` 403 (the transport-loss skip 463-475) |
+| `TurnCut` | `session-lifecycle.ts` `runTurnCommit` 440-452 (the cancelled skip), `recoverAlreadyCommitted` 199-231 and `commitTurnSnapshot` 481-533 (`foreign_cancelled_winner` 512-533); `session-proxy.ts` `latchCancelled` 2198-2202 and `lockCut` 2206-2213 (read at every exit), `clearTurnCut` 2504 and 2527 (after the preamble), the drain cut 2023-2032 and 6069-6072, `turnSaved` 6140-6146; `session-manager.ts` `markTurnCut`/`clearTurnCut`/`isTurnCut`/`_drainKeepsCut` 4892-4918, `_legacyPublishBlocker` 4239-4242, the sweep's drain skip 2514 and 2524 and its clears 2542 and 2580, `releaseIdleWorkspaces` 4713, `destroySession` 4726 (its clear 4742); `worker.ts` 1323, 1448, 1516 and 1536 |
+
 ## 3. Case taxonomy and expected results
 
-`cases.tsv` lists all 175 cases with their module; `cases.json` gives each case
+`cases.tsv` lists all 236 cases with their module; `cases.json` gives each case
 its `mode`, expected result, `meaning`, constants, invariants and properties.
 `expected` is `PASS`, or `safety` or `liveness` when a violation is expected.
 
@@ -150,6 +194,33 @@ proposed late-cancel fix in 1.0.83 and are to be bound to the fix's commit once 
 The 34 `CarriedGiveBack` cases and the two `impl.rn-late-give-back-83` cases come from batch so5b. `impl` cases are
 bound to `bb162ed8`; `ref.*` cases model earlier code (`67fe212c`, `3eebc211`) and must fail; `cg.old-code*` model the
 code before any give-back; design limits are the markers dropped for size and the accepted older-notice case.
+
+The 15 `RuntimeLoss` cases (batch rl1) are `rl.*` holds (PASS), `comparison.rl-main-*` cases that model main
+`ac86a39e` (meaning `code-main`) and must fail on the rule each names, `fault.rl-*` cases that remove one protection of
+the fix, and `wit.rl-*` witnesses that show a recovery is reachable.
+
+The 8 `RuntimeLoss` cases of batch rl2 use the same modes. `comparison.rl-pr-*` cases model the #376 code before
+review M1's guard (`deb02556`, before the rebase `ce74d928`; meaning `code-before-fix`) and must fail; the `rl.*` holds and the `wit.rl-*`
+witnesses run with the store's head set to none (a first turn), legacy or versioned, and the sweep and the legacy
+publish paths turned on.
+
+The 26 `TurnCut` cases are batch tc2's, which replaced tc1's 15. `tc.*` are the fix (`impl`, PASS), alone and as
+worker B of an upgrade from 0.8.16/0.8.17 (`upgrade-main`) or v0.6.0-0.8.15 (`upgrade-old`). `comparison.tc-main*`
+model 0.8.17: a lost lock drops the turn, and a shutdown keeps a drain-cut session but not one cut by a lost lock
+before it. `comparison.tc-head*` model the branch before its review (`f9b958c1`): a legacy sweep publishes the cut
+files once the retry's failed probe cleared the mark, a live worker never releases a cut session whose retry ran
+elsewhere, and a destroyed session keeps its mark and dir. The eleven `fault.tc-*` each remove one protection and must
+fail. The five `wit.tc-*` witnesses reach: the cut body returning before the shutdown's release; the upgrade residual
+(after 0.8.17 saved the cancelled attempt, the retry on the fix runs the turn on top of it, or leaves it in the store);
+an ordinary lost-lock cut; a shutdown after a lost-lock cut; and the live reclaim of a cut session. tc1's
+`wit.tc-lingering-mark` is retired (`cases-retired.json`): the live sweep now reclaims that copy.
+
+Batch tc3 adds three `comparison.tc-unsampled-*` cases (meaning `code-before-fix`) for the branch before its second
+review (`e028109f`, Fault `"unsampled-exit"`, action `A1Unsampled`): an exit read the cancel poll's last sample, so a
+lost lock or a terminal cancel it had not yet seen left the session unmarked. Each must fail: the shutdown releases
+the cut files (`Inv_ShutdownKeepsCut`), a fatal exit's saved error is adopted (`Inv_TurnNotDropped`), or a live sweep
+publishes the cut files (`Inv_NoAbortedHandOff`). The fix reads the cancellation at every exit, so `tc.safety` and
+`tc.live` cover it.
 
 ## 4. Results
 
@@ -318,6 +389,127 @@ set (`cms_update_session` does not write it). A 1.0.83 turn on a worker with the
 deletion first and runs no model and no tool (review DR2-001, `session-proxy.ts` 2517-2535), so that first message is
 dropped; a frozen version's turn, or a worker without the Workflow store, has no such guard. For a Workflow agent session the same guard is checked by
 `fix.cc-dr2-001-*` and `impl.cc-final-live` in `../workflow/continued-session/`.
+
+### Batch rl1 (2026-11-23, bound to `f4ef5cd8`): a Copilot runtime that dies (issue #329)
+
+First run on 2026-11-23 at `936bd2a2` (main `45a01a81`). Re-run on 2026-11-24 after the rebase onto main `ac86a39e`
+(0.8.17), with the code bound to `261ea6c7`: the same 15 results and the same state counts. #367 moved the bound
+lines and did not change the modelled paths. Re-run again on 2026-11-24 after the rebase onto main `1f6af957` (#392,
+0.8.18), with the code bound to `f4ef5cd8` (`261ea6c7` rebased): the same 15 results and the same PASS state counts.
+`1f6af957` changes no modelled code: it gives a session without native tasks an empty `customAgents` list (session
+configuration), which moves the later `session-manager.ts` lines by 4, and edits doc comments in `types.ts`
+(`CORRESPONDENCE-f4ef5cd8-rl1.md`).
+
+15 cases of `RuntimeLoss`, TLC 2.19 (tla2tools v1.7.4), Java 21, `-workers 2 -Xmx2g`, 300 s per case: 15 of 15 as
+expected, no PARTIAL, no VOID. SANY accepted the module.
+
+| Case | Result |
+|---|---|
+| `rl.safety`, `rl.live`, `rl.live-one-worker` | PASS (107, 107 and 63 distinct states) |
+| `comparison.rl-main-torn`, `-dead-warm`, `-watchdog`, `-sentinel` | safety violation, as expected: main commits the torn dir, reuses the dead warm session, settles at the watchdog and clears the sentinel |
+| `comparison.rl-main-live` | liveness violation, as expected: on one worker, main's retries reuse the dead warm session and the turn never commits |
+| `fault.rl-commit-on-loss`, `-reuse-warm`, `-keep-dead-client`, `-no-exit-watch` | safety violation, as expected: each protection of the fix is needed |
+| `wit.rl-turn-loss-recovered`, `-moved-recovery`, `-idle-loss-recovered` | witness reached, as expected |
+
+Bounds: at most 4 attempts and 3 deaths, a death between turns allowed, at most one move to another worker; one
+session and one turn after a committed one. Fairness: weak fairness on `Start`, `Finish`, `SettleOnExit`,
+`SettleByWatchdog` and `Postamble`; deaths and moves are free.
+
+Not covered: the orchestration's retry count and its lossy hand-off (`OwnedRetry`; the fix does not change them), a
+runtime that hangs without exiting (it still settles at the 300 s watchdog), the bounded wait for the dead session's
+destroy, a first turn with an empty store (batch rl2 covers it), a session that returns to the worker it left, and other sessions on the
+same client (in main a single session's retry reaches its dead warm session before the pool, so the pool rule is
+checked by `fault.rl-keep-dead-client`).
+
+Not changed by the model, and reported with the fix: on one worker the lossy hand-off at `turn.ts` 165-213 resets
+`retryCount` to 0, so a runtime that dies on every attempt is retried without end (each round a lossy hand-off). With
+the fix a death no longer repeats by itself, because each retry starts a fresh runtime.
+
+### Batch rl2 (2026-11-24, bound to `0b338528`): the legacy publish guard (review M1 of #376)
+
+Batch rl1 left out a first turn with an empty store. There the eviction sweep found no committed marker and no
+versioned snapshot, so it took the legacy path and archived the lost turn's dirty local dir over the store, after
+the dehydrate activity had reported the turn unpublished (review M1). The legacy archive excludes the turn sentinel,
+so the next hydration found a clean dir and resumed the torn turn. The fix, `_legacyPublishBlocker`, refuses every
+legacy publish (the sweep, the dehydrate activity, the drain's dehydrate and the safety checkpoint) while the
+session's turn sentinel is dirty; the sweep deletes such a dir and the store keeps its last commit
+(`CORRESPONDENCE-0b338528-rl2.md`).
+
+8 new cases of `RuntimeLoss`, run with the 15 of rl1 under the same settings (TLC 2.19, tla2tools v1.7.4, Java 21,
+`-workers 2 -Xmx2g`, 300 s per case): 23 of 23 as expected, no PARTIAL, no VOID. SANY accepted the module. The rl1
+cases keep their results and state counts. First run at `dd1029c6` on main `ac86a39e`; re-run on 2026-11-24 after the
+rebase onto main `1f6af957`, bound to `0b338528` (`dd1029c6` rebased): the same 23 results, each violation on the same
+invariant, and the PASS cases keep their state counts (an exhaustive search). A violation's or a witness's count is
+where the two-worker search stopped, so it varies by a few states from run to run (9 of the 19 differ from the first
+run; `comparison.rl-pr-sweep-publishes`, for example, gave 52, and five more runs gave 50 to 51, where one worker
+gives 38 every time). The branch's later commits change no modelled path: `bc339020` adds the control-bridge fence
+checks (review S5; an inline control-tool effect, not modelled), `a62fc500` adds a test, `fc898539` merges main,
+`a108c67d` rechecks the fence before each canvas write (the same unmodelled effect) and `056eb496` merges main (#405;
+its continuation races the same runtime-exit guard).
+
+| Case | Result |
+|---|---|
+| `rl.first-turn-safety`, `rl.legacy-head-safety`, `rl.versioned-head-sweep-safety` | PASS (754, 446 and 248 distinct states) |
+| `rl.first-turn-live` | PASS (754 distinct states; `Prop_TurnCommits`) |
+| `comparison.rl-pr-sweep-publishes` | safety violation, as expected: before the guard the sweep publishes a lost first turn's dir over an empty store (`Inv_StoreNeverTorn`, 50 to 53 distinct states with two workers, 38 with one) |
+| `comparison.rl-pr-publish-dirty` | safety violation, as expected: before the guard a dehydrate or checkpoint publishes a dirty dir over a legacy head (`Inv_StoreNeverTorn`, 43 distinct states) |
+| `wit.rl-first-turn-swept`, `wit.rl-refused-publish-recovered` | witness reached, as expected: a swept dirty first turn and a refused publish both still lead to a commit |
+
+Bounds: as rl1 (at most 4 attempts and 3 deaths, a death between turns, at most one move; no move in
+`wit.rl-first-turn-swept`), with the sweep and the legacy publish allowed at any moment the session lock is free.
+
+Not covered: the sweep's idle clock, a sweep with no session store, the drain's turn cut (a cut session is not
+swept), the blob store's own steps (it keeps the same versioned fences as the filesystem store), and the rest of rl1's
+list apart from the first turn. Other sessions on the killed runtime's client and a capture after the parent's
+runtime died are covered by `runtime-loss.test.js` and `orchestration-composition-rebuild.test.js`, not by the
+model.
+
+### Batch tc2 (2026-11-24): a turn whose activity lock was lost
+
+0.8.16 (#367) stopped saving a turn cut by the worker's drain. A turn whose lock was lost outside a drain was still
+saved as `cancelled`, and its retry adopted that result, so the orchestration ended the turn without running it. The
+fix never saves a cancelled attempt, never adopts a stored cancelled result, and marks the session cut until its retry
+starts on this worker. The review of #382 added: a publish guard (`_legacyPublishBlocker`: a dirty turn sentinel or
+the cut mark) on the legacy dehydrate, the checkpoint and the sweep (MF-1, MF-2); a sweep that skips a cut session
+only while the worker drains, so a live worker reclaims it; a shutdown that begins after a lost-lock cut keeps the
+session (SF-6); the mark cleared on destroy (SF-1) and only after the retry's preamble resolved the session; and
+`foreign_cancelled_winner` when an older build's cancelled commit beats the retry (SF-2). `A1Cancel` and `SdBegin` are
+not fair (review C-5), so `Prop_TurnRuns` asks only that a cut that happened leads to the retry running the turn.
+
+Run (TLC 2.19, `-workers 2 -Xmx2g`, 300 s per case, every case under 10 s): 26 of 26 as expected. 5 PASS (`tc.safety`
+and `tc.live`, 632 distinct states each, `tc.live` with `Prop_TurnRuns`, `Prop_LiveRelease` and `Prop_EndReclaims`
+under the stated fairness; `tc.upgrade-main` 862; `tc.upgrade-old` 1,006; `comparison.tc-main-release` 842). 17
+expected safety violations (`comparison.tc-main` `Inv_TurnNotDropped`; `comparison.tc-main-late-shutdown`
+`Inv_ShutdownKeepsCut`; `comparison.tc-head` `Inv_NoCutPublish`; nine faults on their rules; the five witnesses on
+their `W_*` predicates). 4 expected liveness violations (`comparison.tc-head-live` and `fault.tc-sweep-skip-undrained`
+`Prop_LiveRelease`; `comparison.tc-head-end` and `fault.tc-no-destroy-clear` `Prop_EndReclaims`). 0 unexpected,
+0 PARTIAL, 0 VOID. Every counterexample was read and fails for its intended reason.
+
+Bounds: one session, one turn, one cut attempt and one retry; `Init` chooses a first or later turn, with or without
+the lifecycle protocol, cut by a drain, a lost lock or a terminal cancel; full state space. Not covered: an attempt
+that completes before its cancel lands, and the body's sends after a cancel (both unit-tested); a second retry and
+the retry count; a retry on A beside B's, or a shutdown during it; a retry on A, or a terminal cancel, without the
+lifecycle protocol; a worker restart or an in-process stop and start; the dehydrate and checkpoint activities apart
+from the sweep, whose publish rule they share.
+
+### Both fixes together (bound to `e4cc41b7`, 2026-11-30)
+
+`e4cc41b7` holds `RuntimeLoss` (#376) and `TurnCut` with main #410 and the fixes of #382's second review.
+`CORRESPONDENCE-e4cc41b7-rltc.md` binds every rl2 and TurnCut row to this head and records the eight places where the
+fixes meet each other and main. In each, a RuntimeLoss scenario reduces to rl2's binding and a TurnCut scenario to
+tc2's. The review found exits that read the cancel poll's last sample instead of the cancellation itself; batch tc3
+models that code (above) and the fix (every exit reads it), which needs no new rule.
+
+Run of the whole folder (TLC 2.19, tla2tools v1.7.4, Java 21, `-workers 2 -Xmx2g`, 300 s per case, the longest case
+6 s, about 6 minutes in all): SANY accepted all 21 modules; 236 of 236 as expected. 89 PASS, 137 expected safety and 10
+expected liveness violations, each on the rule its case names; 0 unexpected, 0 PARTIAL, 0 VOID. The PASS state counts
+are unchanged (for example `rl.first-turn-safety` 754, `tc.safety` 632, `tc.upgrade-old` 1,006).
+
+Not covered, beyond rl2's and tc2's lists: an attempt that both loses its Copilot runtime and is cut (no model has
+both events; the code skips its commit as cut, after dropping the dead warm handle); the idle stop and shell
+cancellation (no model has a client pool or tool shells); the witness filter of an unsaved preceding turn (TH-2) and
+the lost-conversation record of a cancelled Workflow attempt (TH-5), which tests cover. A release cut from main
+before #382 lands is not a mode of `TurnCut`.
 
 ## 5. How to run
 

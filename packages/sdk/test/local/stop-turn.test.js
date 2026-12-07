@@ -3,6 +3,7 @@ import { CopilotSession } from "@github/copilot-sdk";
 import { ManagedSession } from "../../src/managed-session.js";
 import { SessionManager } from "../../src/session-manager.js";
 import { stopTurnQueueName } from "../../src/types.js";
+import { fakeProcessHost } from "../helpers/fake-process-host.mjs";
 
 /**
  * Stop-turn (docs/proposals-impl/stop-button-turn-abort-plan.md) — deterministic
@@ -368,6 +369,156 @@ describe("SessionManager.abortWarmSessionTurn", () => {
         expect(result.outcome).toBe("stop_forced");
         expect(Date.now() - t0).toBeLessThan(5_000);
         expect((await turnPromise).type).toBe("stopped");
+    });
+
+    // Review 377 (Copilot): the cancel gets the Stop's own deadline. A cancel that never answers still lets the kill run
+    // inside the Stop's budget, and nothing is listed, cancelled or killed after the Stop has moved on.
+    it("V4 Stop: a cancel that never answers is killed within the Stop's budget, and nothing runs after it", { timeout: 10_000 }, async () => {
+        const manager = createBareSessionManager();
+        const copilot = createFakeCopilotSession({ abortFiresIdle: false });
+        const managed = createManagedSession(copilot);
+        manager.sessions.set(managed.sessionId, managed);
+
+        const turnPromise = managed.runTurn("long shell", { turnIndex: 7 });
+        await waitFor(() => managed.getActiveTurn() != null);
+        const T = managed.getActiveTurn().startedAt;
+        // The CLI below this process, and the shell it started in a session of its own.
+        const host = fakeProcessHost({
+            now: () => Date.now(),
+            processes: [
+                { pid: 1000, pgid: 1000, sid: 1000, start: T - 60_000 },
+                { pid: 100, ppid: 1000, pgid: 1000, sid: 1000, start: T - 30_000 },
+                { pid: 200, ppid: 100, pgid: 200, sid: 200, start: T - 5 },
+                { pid: 201, ppid: 200, pgid: 200, sid: 200, start: T - 4 },
+            ],
+        });
+        managed.processHost = host;
+        const events = [];
+        const kill = host.kill;
+        host.kill = (target, signal) => { if (signal !== 0) events.push(["kill", Date.now()]); return kill(target, signal); };
+        copilot.rpc = { tasks: {
+            list: async () => {
+                events.push(["list", Date.now()]);
+                return { tasks: host.table.has(201) ? [{ id: "sh", type: "shell", status: "running", pid: 201, startedAt: new Date(T).toISOString() }] : [] };
+            },
+            cancel: () => { events.push(["cancel", Date.now()]); return new Promise(() => {}); },
+        } };
+
+        const t0 = Date.now();
+        const result = await manager.abortWarmSessionTurn(managed.sessionId, {
+            reason: "Stopped by user", expectedTurnIndex: 7, unwindGraceMs: 100, cancelTurnTasks: true,
+        });
+        expect(result.outcome).toBe("stop_forced");
+        expect((await turnPromise).type).toBe("stopped");
+        // Past the cancel's old wait (2 s) and the pause after it.
+        await sleep(Math.max(0, t0 + 3_000 - Date.now()));
+        const budget = 1_500; // STOP_TASK_CANCEL_DEADLINE_MS
+        expect(events.some(([what]) => what === "kill")).toBe(true);
+        expect(host.table.has(201)).toBe(false);
+        const late = events.filter(([, at]) => at > t0 + budget + 100);
+        expect(late).toEqual([]);
+    });
+
+    // Issue I1, review R2-2: the stopped turn can end while its Stop waits, and the next turn can then run on the same warm
+    // handle. The Stop's escalation acts only on the run it saw.
+    it("a Stop whose turn ends during its task cancel never settles the next turn on the same handle", async () => {
+        const manager = createBareSessionManager();
+        const copilot = createFakeCopilotSession({ abortFiresIdle: false });
+        const managed = createManagedSession(copilot);
+        manager.sessions.set(managed.sessionId, managed);
+
+        const first = managed.runTurn("reply", { turnIndex: 1 });
+        await waitFor(() => managed.getActiveTurn() != null);
+        let releaseList = null;
+        copilot.rpc = { tasks: {
+            list: () => new Promise((resolve) => { releaseList = () => resolve({ tasks: [] }); }),
+            cancel: async () => ({ cancelled: true }),
+        } };
+        const stopping = manager.abortWarmSessionTurn(managed.sessionId, {
+            reason: "reply limit", expectedTurnIndex: 1, unwindGraceMs: 100, cancelTurnTasks: true,
+        });
+        await waitFor(() => releaseList !== null);
+        // The stopped turn ends while the Stop waits on its task list; the next turn starts on the same handle.
+        copilot._emit("session.idle");
+        expect((await first).type).toBe("stopped");
+        const second = managed.runTurn("next visit", { turnIndex: 2 });
+        await waitFor(() => managed.getActiveTurn()?.turnIndex === 2);
+        releaseList();
+
+        expect((await stopping).outcome).toBe("stopped");
+        await sleep(300);
+        expect(managed.getActiveTurn()?.turnIndex).toBe(2);
+        expect(manager.invalidateWarmSessionCalls).toEqual([]);
+        copilot._emit("session.idle");
+        expect((await second).type).toBe("completed");
+    });
+
+    it("a forced settle's own turn drops its handle; the backstop invalidation spares a later run on that handle", async () => {
+        const manager = Object.create(SessionManager.prototype);
+        manager.sessions = new Map();
+        const dropped = [];
+        let lock = Promise.resolve();
+        manager._withSessionLock = (_sessionId, _label, fn) => {
+            const run = lock.then(fn);
+            lock = run.catch(() => {});
+            return run;
+        };
+        manager._cancelWorkspaceShells = async () => {};
+        manager._forgetWarmSession = (sessionId) => { dropped.push(sessionId); manager.sessions.delete(sessionId); };
+        const copilot = createFakeCopilotSession({ abortFiresIdle: false });
+        const managed = createManagedSession(copilot);
+        manager.sessions.set(managed.sessionId, managed);
+
+        // The stopped turn's activity holds the session lock until the test releases it.
+        let releaseLock = () => {};
+        void manager._withSessionLock(managed.sessionId, "runTurn", () => new Promise((resolve) => { releaseLock = resolve; }));
+        const first = managed.runTurn("hung reply", { turnIndex: 1 });
+        await waitFor(() => managed.getActiveTurn() != null);
+        const result = await manager.abortWarmSessionTurn(managed.sessionId, { reason: "reply limit", expectedTurnIndex: 1, unwindGraceMs: 100 });
+        expect(result.outcome).toBe("stop_forced");
+        expect((await first).type).toBe("stopped");
+        // The stopped turn's activity reads this and drops the handle itself, before it releases the lock.
+        expect(managed.takeUnsettledRun()).toBe(true);
+
+        // Had a later run started on the handle first, the queued backstop invalidation leaves it alone.
+        const second = managed.runTurn("next visit", { turnIndex: 2 });
+        await waitFor(() => managed.getActiveTurn()?.turnIndex === 2);
+        releaseLock();
+        await lock;
+        expect(dropped).toEqual([]);
+        expect(manager.sessions.get(managed.sessionId)).toBe(managed);
+        copilot._emit("session.idle");
+        expect((await second).type).toBe("completed");
+    });
+
+    // Issue I1, review R3-3: a CLI that no longer answers the disconnect never holds the session lock.
+    it("a forced stop's invalidation is bounded: a disconnect that never answers releases the session lock", { timeout: 20_000 }, async () => {
+        const manager = Object.create(SessionManager.prototype);
+        manager.sessions = new Map();
+        const forgotten = [];
+        let lock = Promise.resolve();
+        manager._withSessionLock = (_sessionId, _label, fn) => {
+            const run = lock.then(fn);
+            lock = run.catch(() => {});
+            return run;
+        };
+        manager._cancelWorkspaceShells = async () => {};
+        manager._forgetWarmSession = (sessionId) => { forgotten.push(sessionId); manager.sessions.delete(sessionId); };
+        const copilot = createFakeCopilotSession({ abortFiresIdle: false });
+        copilot.disconnect = () => new Promise(() => {});
+        const managed = createManagedSession(copilot);
+        manager.sessions.set(managed.sessionId, managed);
+
+        // The forced stop's backstop invalidation takes the lock, and gives it back after its deadline. (The turn's own drop,
+        // in the activity, passes a deadline too: workflow-simplified-turn-fence.test.js, RT-F1.)
+        const first = managed.runTurn("hung reply", { turnIndex: 1 });
+        await waitFor(() => managed.getActiveTurn() != null);
+        expect((await manager.abortWarmSessionTurn(managed.sessionId, { reason: "reply limit", expectedTurnIndex: 1, unwindGraceMs: 100 })).outcome)
+            .toBe("stop_forced");
+        expect((await first).type).toBe("stopped");
+        const next = await Promise.race([manager._withSessionLock(managed.sessionId, "runTurn", async () => "ran"), sleep(15_000).then(() => "held")]);
+        expect(next).toBe("ran");
+        expect(forgotten).toEqual([managed.sessionId]);
     });
 
     it("never takes the per-session lock (lock-bypass contract)", () => {

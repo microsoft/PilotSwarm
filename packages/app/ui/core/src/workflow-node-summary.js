@@ -2,12 +2,13 @@
  * The Node panel's summary (owner feedback 2026-11-06, finding 7: "There isn't much useful information in this box. I
  * don't know what I'm looking at."): what a node does in one sentence, where it is now in one line, how often it ran,
  * its last result as readable text, what an agent node's agent is told and how its session works, and where each outcome
- * goes in words. One model for the portal and the TUI; plain words, no engine words ("runtime error route"), and no fact
+ * goes in words. One model for the portal; plain words, no engine words ("runtime error route"), and no fact
  * said twice. Pure: `now` only decides whether a time shows its date.
  */
 import { shortSessionId } from "./formatting.js";
-import { formatSeconds, workflowAgentSessionMode, workflowAgentTask, workflowAgentTools, workflowAgentToolsTitle, workflowRouteKind } from "./workflow-view.js";
+import { compareWorkflowVisitRank, formatSeconds, workflowAgentSessionMode, workflowAgentTask, workflowAgentTools, workflowAgentToolsTitle, workflowRouteKind } from "./workflow-view.js";
 import { workflowErrorParts, workflowErrorLeavesOut, workflowServerErrorWords } from "./workflow-error-words.js";
+import { workflowDecisionSummary } from "./workflow-decision.js";
 import { workflowAskAnswerWords, workflowDuration, workflowErrorRouteWords, workflowFailureDetail, workflowOutcomeWord, workflowRunsText, workflowShortTime } from "./workflow-words.js";
 
 const isRecord = value => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -52,6 +53,14 @@ export function workflowNodeWhat(node) {
             const first = workflowFirstSentence(node.about?.prompt);
             return first ? `Asks an agent: “${first}”` : "Asks an agent to do the task in its prompt.";
         }
+        case "decision": {
+            const first = workflowFirstSentence(node.question?.instructions);
+            return first ? `Runs a Decision model: “${first}”` : "Runs a Decision model and routes its semantic result.";
+        }
+        case "spawn":
+            return typeof node.definition === "string" && node.definition
+                ? `Starts child Workflow ${node.definition}${Number.isSafeInteger(node.revision) ? ` (revision ${node.revision})` : ""}.`
+                : "Starts a child Workflow.";
         case "script": return `Runs the script ${node.id}${Number.isFinite(node.timeoutSeconds) ? `, for at most ${formatSeconds(node.timeoutSeconds)}` : ""}.`;
         case "approval": return `Asks the Workflow owner: ${node.question ?? "Read the proposal and decide."}`;
         case "wait": return typeof node.seconds === "number" ? `Waits ${formatSeconds(node.seconds)}.`
@@ -65,7 +74,10 @@ export function workflowNodeWhat(node) {
         }
         case "receive": {
             const limit = seconds(node.waitSeconds);
-            return `Waits for ${an(node.contract)} message from ${party(node.from)}${limit ? `, for at most ${limit}` : ""}.`;
+            const total = seconds(node.waitTotalSeconds);
+            const target = Array.isArray(node.contract) ? node.contract.join(" or ") : an(node.contract);
+            const budget = limit ? `, for at most ${limit}` : total ? `, for at most ${total} total` : "";
+            return `Waits for ${target} message from ${party(node.from)}${budget}.`;
         }
         // Named branches by their names, and a named branch's end.
         case "parallel": return Array.isArray(node.namedBranches)
@@ -113,7 +125,7 @@ function lastEnded(node, execution, ended = undefined) {
     if (ended !== undefined) return ended?.status === "completed" ? ended : null;
     if (typeof node?.parallel === "string") return node.result?.status === "completed" ? node.result : null;
     const done = (Array.isArray(node?.executions) ? node.executions : []).filter(item => item?.status === "completed");
-    return done.reduce((best, item) => (!best || (item.ordinal ?? 0) > (best.ordinal ?? 0) ? item : best), null);
+    return done.reduce((best, item) => (!best || compareWorkflowVisitRank(item, best) > 0 ? item : best), null);
 }
 
 /** Words joined as a Workflow value is: "Running · since 17:40:01 · limit 17:41:34" (an empty part is left out). */
@@ -172,6 +184,18 @@ export function workflowNodeRuns(node, execution, now = Date.now()) {
 export function workflowNodeResult(node, execution, { ended: itemEnded = undefined } = {}) {
     const ended = lastEnded(node, execution, itemEnded);
     if (!ended) return null;
+    if (node?.kind === "decision" || node?.type === "decision") {
+        const summary = workflowDecisionSummary(node, ended);
+        return {
+            label: ended.resultKind === "runtime_error" ? "Error" : "Decision result",
+            text: summary.text,
+            truncated: summary.needsWholeValue,
+            summary: true,
+            executionId: ended.id ?? null,
+            error: ended.resultKind === "runtime_error",
+            semantic: true,
+        };
+    }
     if (ended.resultKind === "runtime_error") {
         // In plain words (workflowErrorWords), with the error's code; the whole error is read on request. Review UI-D7:
         // words that leave out recorded detail are a summary, and the whole error stays readable (`truncated`, `summary`).
@@ -203,7 +227,7 @@ function noResultText(node, execution, ended) {
 function chatOf(node, execution) {
     if (execution?.agent?.childSessionId) return execution.agent.childSessionId;
     const visits = (Array.isArray(node?.executions) ? node.executions : []).filter(item => item?.agent?.childSessionId);
-    const latest = visits.reduce((best, item) => (!best || (item.ordinal ?? 0) > (best.ordinal ?? 0) ? item : best), null);
+    const latest = visits.reduce((best, item) => (!best || compareWorkflowVisitRank(item, best) > 0 ? item : best), null);
     return latest?.agent.childSessionId ?? null;
 }
 
@@ -230,7 +254,7 @@ export function workflowNodeNext(node) {
  * The whole summary of a node for the Node panel: { what, now, runs, result, agent, next }. `execution` is the visit
  * shown (a branch step's chosen branch, else the node's current visit).
  */
-export function workflowNodeSummary(node, { execution = node?.current ?? null, ended = undefined, now = Date.now() } = {}) {
+export function workflowNodeSummary(node, { execution = node?.current ?? null, ended = undefined, now = Date.now(), sessionName = null } = {}) {
     if (!node) return null;
     const agent = node.kind === "agent" ? {
         sessionMode: workflowAgentSessionMode(node),
@@ -246,6 +270,31 @@ export function workflowNodeSummary(node, { execution = node?.current ?? null, e
     return {
         what: workflowNodeWhat(node), now: workflowNodeNow(node, execution, now), runs: workflowNodeRuns(node, execution, now),
         ...(typeof node.about?.notes === "string" ? { notes: node.about.notes } : {}),
+        ...(node.kind === "decision" || node.type === "decision" ? { decision: workflowDecisionSummary(node, execution) } : {}),
+        ...(node.kind === "spawn" || node.type === "spawn" ? {
+            spawn: {
+                definition: typeof node.definition === "string" ? node.definition : null,
+                revision: Number.isSafeInteger(node.revision) ? node.revision : null,
+                children: Array.isArray(node.children) ? node.children : [],
+            },
+        } : {}),
+        ...(node.kind === "receive" ? {
+            receive: (() => {
+                const contracts = Array.isArray(node.contract) ? [...node.contract]
+                    : typeof node.contract === "string" ? [node.contract] : [];
+                const rawSender = execution?.senderSessionId ?? execution?.inbox?.senderSessionId ?? null;
+                const resolvedName = typeof sessionName === "function" && typeof rawSender === "string" && rawSender
+                    ? (sessionName(rawSender)?.trim() || null) : null;
+                const took = execution && execution.status === "completed" && execution.resultKind !== "runtime_error"
+                    && execution.outcome !== "elapsed" && execution.outcome !== "exhausted"
+                    ? {
+                        contract: execution.contract || execution.inbox?.contract
+                            || (execution.outcome && execution.outcome !== "received" ? execution.outcome : (contracts.length === 1 ? contracts[0] : null)),
+                        senderName: resolvedName,
+                    } : null;
+                return { contracts, taken: took };
+            })(),
+        } : {}),
         runsTitle: node.partial && node.runs ? "Older visits not loaded" : null,
         result: workflowNodeResult(node, execution, { ended }), agent, next: workflowNodeNext(node),
         // A chosen item (`ended` given) or a For each step that has no result of its own here says so (review UI-3).

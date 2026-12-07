@@ -1,24 +1,25 @@
 import { COMPOSITION_TURN_ACTIVITY_NAMES, HANDOFF_ACTIVITY_NAMES, SIGNAL_ACTIVITY_NAMES, TURN_CONTROL_ACTIVITY_NAMES, WORKFLOW_INTAKE_TURN_ACTIVITY_NAMES, routeHandoffActivity, routedActivityName, registerHandoffActivity, registerTurnControlActivity, registerWorkflowIntakeTurnActivity, registerToolCompositionTurnActivity, routeToolCompositionActivity, routeTurnControlActivity, routeWorkflowRequestActivity, routeWorkspaceActivity, type ActivityRoutingContract } from "./activity-routing.js";
 import { agentSender, sessionIdOfInstance } from "./message-sender.js";
 import { spawnAgentAdmission, spawnAgentCreationBudget, WORKFLOW_CHILD_BUDGET_MAX } from "./child-budget.js";
-import { sessionTitleChangedForRecord } from "./session-title.js";
-import nodeCrypto from "node:crypto";
-import { createCopilotClient } from "./copilot-client.js";
+import { sessionSummaryTitlePrompt, sessionTitleChangedForRecord } from "./session-title.js";
+import { createCopilotClient, sendCopilotPrompt, stopCopilotClient, textOnlyCopilotSessionOptions } from "./copilot-client.js";
+import { isCopilotTransportLossMessage, transportLossMessage } from "./copilot-runtime-monitor.js";
+import { assertControlBridgeOpen } from "./control-bridge-fence.js";
 import {
     BoundAgentPackageUnavailableError,
+    cancelBackgroundTasksWithin,
     isSessionLockAcquireTimeoutError,
     PackageToolBindingError,
+    STOP_TASK_CANCEL_DEADLINE_MS,
     type SessionManager,
 } from "./session-manager.js";
-import { extractCanvasAppManifest, canvasAppCard, normalizeCanvasResponseContract } from "./canvas-app-manifest.js";
-import { readCanvasKv, writeCanvasKv } from "./canvas-kv.js";
-import { publishCanvasApp, findCanvasApp } from "./canvas-app-catalog.js";
-import { canvasArtifactFilename, normalizeCanvasSlot, eventSlot, latestCanvasEventData, latestCanvasRev } from "./canvas-support.js";
+import { findCanvasApp } from "./canvas-app-catalog.js";
+import { createCanvasOperations } from "./canvas-operations.js";
 import type { SessionStateStore } from "./session-store.js";
 import { resolveEffectiveSpawnOwner, type SessionCatalog } from "./cms.js";
 import { recordSessionEndRequested } from "./session-end-mark.js";
 import { admissionToWait, PROVIDER_BUDGET_WAKE_PROMPT } from "./provider-budgets.js";
-import { applyWorkspaceDefaults, checkWorkspaceForSpawn, defaultsRecordOf, orchestrationSupportsWorkspaces, prepareWorkspace, prepareWorkspaceExtras, readDefaultsRecord, resolveWorkspaceDefaults, sameDefaultsRecord, WORKSPACE_PARTIAL_CHANGES_NOTE, workspaceOpenedKey } from "./workspace.js";
+import { applySessionWorkspaceSelection, applyWorkspaceDefaults, capturedWorkspaceDefaultsRecord, checkWorkspaceForSpawn, defaultsRecordOf, orchestrationSupportsWorkspaces, prepareWorkspace, prepareWorkspaceExtras, readDefaultsRecord, resolveWorkspaceDefaults, sameDefaultsRecord, workflowWorkspaceDefaults, workflowWorkspaceDefaultsSnapshot, WORKSPACE_PARTIAL_CHANGES_NOTE, workspaceOpenedKey } from "./workspace.js";
 import { workingFolderOf } from "./workspace-check.js";
 import { changedExtraNames, sameWorkingFolder } from "./workspace-check.js";
 import { adoptionNote, sameAdoption } from "./workspace-repo-agents.js";
@@ -27,17 +28,22 @@ import { appendSystemContextBlock, splitSystemContextBlock } from "./prompt-syst
 import { buildCheckAgentsReport, CHECK_AGENTS_MEMO_EVENT, type CheckAgentsMemo } from "./check-agents-report.js";
 // One predicate, every surface: the portal, the viewer spine and the control
 // bridge all decide "is this principal an admin?" the same way.
-import { evaluateRoleObservation, isOwnerOnlyArtifact } from "../api/src/session-authz.js";
-import { ARTIFACT_OWNER_ONLY, ownerOnlyArtifactMessage } from "./artifact-tools.js";
+import { evaluateRoleObservation } from "../api/src/session-authz.js";
 import { loadAdminScope } from "../api/src/admin-scope.js";
 import { parseAgentFqn } from "./agent-fqn.js";
 import { decideSessionControl } from "./agent-manager-tools.js";
 import type { StorageConfig } from "./storage-config.js";
 import { SESSION_STATE_MISSING_PREFIX, INTAKE_ENDED_BEFORE_SEND_MESSAGE, sanitizePromptAttachmentRefs, IMAGE_ATTACHMENT_CONTENT_TYPES, ATTACHMENT_MAX_BYTES, ATTACHMENTS_MAX_TOTAL_BYTES, type AbortTurnResult, type PromptAttachmentRef, type ManagedSessionConfig, type SerializableSessionConfig, type TurnResult, type TurnOptions, type OrchestrationInput, type LateSteer, type TurnEndKind, type TurnStartRecord, type TurnControl } from "./types.js";
 import type { ArtifactStore } from "./session-store.js";
+import type { ManagedSession } from "./managed-session.js";
 import type { AgentConfig } from "./agent-loader.js";
 import { systemChildAgentUUID } from "./agent-loader.js";
 import { PilotSwarmClient } from "./client.js";
+import {
+    extractSessionOrchestrationVersion,
+    isRetiredSessionOrchestrationVersion,
+    retiredSessionOrchestrationError,
+} from "./orchestration-version.js";
 import { buildStoredSessionTitle, getNamedAgentTitlePrefix, PilotSwarmManagementClient, type SessionOrchestrationStats } from "./management-client.js";
 import { replyInternalSessionMessage, sendInternalSessionMessage } from "./session-messages.js";
 import { loadKnowledgeIndexFromFactStore } from "./knowledge-index.js";
@@ -45,7 +51,7 @@ import { mergePromptSections } from "./prompt-layering.js";
 import { approvePermissionForSession } from "./permissions.js";
 import { formatSessionTimestamp, sessionTimestampMillis } from "./session-list-timestamps.js";
 import { formatSessionOwnerLabel, getSessionOwnerKind, matchesSessionOwnerFilters } from "./session-owner-utils.js";
-import { cmsRetryBestEffort, cmsRetryCritical } from "./cms-retry.js";
+import { cmsRetryBestEffort, cmsRetryCritical, isTransientCmsError } from "./cms-retry.js";
 import {
     archiveName,
     artifactExists,
@@ -72,10 +78,11 @@ import { createHash, randomUUID } from "node:crypto";
 import { attemptStoreRecovery, runTurnCommit, runTurnPreamble, savedControlCursor, savedTurnVisitFence, type TurnLifecycleContext } from "./session-lifecycle.js";
 import { readTurnCommitFile, supportsVersionedSnapshots, writeTurnSentinel } from "./snapshot-protocol.js";
 import { LiveTurnControl } from "./turn-control.js";
-import { workflowVisitOfStopRequestId, type WorkflowLineage, type WorkflowStore, type WorkflowTurnVisit } from "./workflow/store.js";
+import { workflowVisitOfStopRequestId, type WorkflowAgentMemoryLossReason, type WorkflowLineage, type WorkflowStore, type WorkflowTurnVisit } from "./workflow/store.js";
 import { CapabilityGrantError } from "./tool-grant.js";
 import type { WorkflowAgentToolContext } from "./workflow/tool-policy.js";
 import { WORKFLOW_AGENT_TURN_FAILURE_ACTIVITY } from "./workflow/agent-turn-failure.js";
+import { workflowAgentSessionContinues } from "./workflow/agent-ids.js";
 import { CARRIED_STEERS_WAKE_PROMPT } from "./turn-control-contract.js";
 import { parentControlRequestId, steerChildTurn, stopChildTurn, type MessageAgentDelivery } from "./parent-turn-control.js";
 import { faultPoint, faultPointAsync } from "./fault-injection.js";
@@ -84,10 +91,11 @@ import { STREAMING_EVENT_TYPES, keepOrchestrationTurnEvents, turnResultSizeWarni
 import { MODEL_EVENT_TYPES_RECORDED_WHEN_LOGGING, modelEventLoggingEnabled } from "./model-event-logging.js";
 import type { NativeTasksPayload } from "./native-task-observer.js";
 import { spawnWorkflowFromTool } from "./workflow/spawn.js";
-import { readWorkflowFromTool, sendWorkflowInputFromTool, updateWorkflowFromTool, workflowToolErrorPayload, type WorkflowToolHost } from "./workflow/tools.js";
+import { childWorkflowsFromTool, readWorkflowFromTool, sendWorkflowInputFromTool, updateWorkflowFromTool, workflowToolErrorPayload, type WorkflowToolHost } from "./workflow/tools.js";
 import { WORKFLOW_UPDATE_DATA_LINE, isWorkflowRuntimeSender, parseWorkflowUpdateHeader, workflowRuntimeSender } from "./workflow/parent-messages.js";
 import { respondSessionRequestFromTool, WorkflowResponseWakeDispatcher, workflowRespondFailure } from "./workflow/request-service.js";
-import { completeWorkflowNodeFromTool, workflowCompletionFailure } from "./workflow/agent-node-service.js";
+import { completeWorkflowNodeFromTool, WORKFLOW_AGENT_CYCLE_MEMORY_WORDS, WORKFLOW_AGENT_REPLY_SETTLE, workflowAgentCycleMemoryLostPrompt,
+    workflowCompletionFailure } from "./workflow/agent-node-service.js";
 import { keepWorkflowBaseInstructions, sdkSystemPromptEchoContent, workflowBaseInstructionsRef, workflowBaseInstructionsText } from "./workflow/base-instructions.js";
 import { publishedScheduleActive } from "./workflow/agent-reminder.js";
 import { createWorkflowAgentResolver } from "./workflow/agent-resolver.js";
@@ -96,13 +104,259 @@ import { workflowDefinitionFromTool } from "./workflow/definition-tool.js";
 import { createPackageWorkflowSource, manifestAgentWorkflows } from "./workflow/session-packages.js";
 import { requireWorkflowScriptsInYaml } from "./workflow/scripts-gate.js";
 import { authorizeWorkflowTestNotice, workflowTestAgentScope, workflowTestAgentToolCall } from "./workflow/test-agent-tools.js";
-import { sessionInsideWorkflow, spawnNesting, spawnNestingRefusal, workflowDefinitionToolsRefusal, workflowDefinitionToolsRefused } from "./workflow/input-policy.js";
+import { SESSION_MAX_NESTING_LEVEL, sessionInsideWorkflow, spawnNesting, spawnNestingRefusal, spawnNestingRefusalReason, workflowDefinitionToolsRefusal, workflowDefinitionToolsRefused } from "./workflow/input-policy.js";
 import { applyOperatorCommandToWorkflow, applySessionCommandToWorkflow } from "./workflow/service.js";
 import { composeIntakePrompt, intakeExposedWitness, parseIntakeTurnField, type IntakeTurnField } from "./workflow/intake.js";
 import { admitWorkflowIntake, WorkflowIntakeAdmissionError } from "./workflow/intake-admission.js";
 import type { SpawnWorkflowToolArgs } from "./workflow/tool-spec.js";
 
 const SYSTEM_AGENT_IDS = new Set(["pilotswarm", "sweeper", "resourcemgr", "facts-manager"]);
+
+/** How long summarizeSession's one-shot (runtime start, session create and title prompt together) may take before it uses the fallback title. */
+export const SUMMARIZE_SESSION_TIMEOUT_MS = 60_000;
+
+const TURN_EVENT_BATCH_WINDOW_MS = 12;
+const TURN_EVENT_BATCH_MAX_SIZE = 32;
+const TURN_EVENT_BATCH_MAX_SLICE_SIZE = 128;
+const TURN_EVENT_BATCH_FLUSH_TIMEOUT_MS = 10_000;
+const TURN_EVENT_IMMEDIATE_FLUSH_TYPES = new Set([
+    "session.wait_started",
+    "session.input_required_started",
+    "session.turn_completed",
+    "session.error",
+    "assistant.turn_end",
+]);
+
+function snapshotEventData(data: unknown): unknown {
+    if (data === null || data === undefined || typeof data !== "object") return data;
+    try {
+        return structuredClone(data);
+    } catch {
+        try {
+            return JSON.parse(JSON.stringify(data));
+        } catch {
+            return data;
+        }
+    }
+}
+
+export interface TurnEventBatcherOptions {
+    windowMs?: number;
+    maxBatchSize?: number;
+    maxWriteSliceSize?: number;
+    flushTimeoutMs?: number;
+    isTransientError?: (err: unknown) => boolean;
+    writeBatch: (events: { eventType: string; data: unknown }[]) => Promise<unknown>;
+    writeSingle?: (event: { eventType: string; data: unknown }) => Promise<unknown>;
+    onError?: (err: unknown, events: { eventType: string; data: unknown }[]) => void;
+    onFlushPromise?: (promise: Promise<unknown>) => void;
+}
+
+/**
+ * Per-turn coalescing batcher for durable `session_events` writes.
+ *
+ * Snapshots event payloads on `enqueue`, groups rapid non-terminal turn events
+ * within `windowMs` (default 12 ms), and drives a single-pump writer loop so
+ * events arriving while a DB write or retry is in flight accumulate into one
+ * bounded follow-up slice (up to `maxWriteSliceSize`, default 128) instead of
+ * multiplying serial retry windows. On non-transient batch failure with
+ * `slice.length > 1`, replays the slice event-by-event so one invalid payload
+ * cannot drop valid neighbors; on transient exhaustion, drops and reports the
+ * slice once instead of serializing 128 single timeouts. Call `await flush()`
+ * before recovery-path direct writes and `await close()` before
+ * `completeTurnWriteback` so no late straggler re-arms a timer or lands after
+ * `session.turn_completed`.
+ */
+export class TurnEventBatcher {
+    private readonly windowMs: number;
+    private readonly maxBatchSize: number;
+    private readonly maxWriteSliceSize: number;
+    private readonly flushTimeoutMs: number;
+    private readonly isTransientError: (err: unknown) => boolean;
+    private readonly writeBatch: (events: { eventType: string; data: unknown }[]) => Promise<unknown>;
+    private readonly writeSingle?: (event: { eventType: string; data: unknown }) => Promise<unknown>;
+    private readonly onError?: (err: unknown, events: { eventType: string; data: unknown }[]) => void;
+    private readonly onFlushPromise?: (promise: Promise<unknown>) => void;
+    private pendingBuffer: { eventType: string; data: unknown }[] = [];
+    private timer: ReturnType<typeof setTimeout> | null = null;
+    private pumpPromise: Promise<void> | null = null;
+    private flushRequested = false;
+    private immediatePending = false;
+    private closed = false;
+
+    constructor(options: TurnEventBatcherOptions) {
+        this.windowMs = Math.max(0, options.windowMs ?? TURN_EVENT_BATCH_WINDOW_MS);
+        this.maxBatchSize = Math.max(1, options.maxBatchSize ?? TURN_EVENT_BATCH_MAX_SIZE);
+        this.maxWriteSliceSize = Math.max(
+            this.maxBatchSize,
+            options.maxWriteSliceSize ?? TURN_EVENT_BATCH_MAX_SLICE_SIZE,
+        );
+        this.flushTimeoutMs = Math.max(1, options.flushTimeoutMs ?? TURN_EVENT_BATCH_FLUSH_TIMEOUT_MS);
+        this.isTransientError = options.isTransientError ?? isTransientCmsError;
+        this.writeBatch = options.writeBatch;
+        this.writeSingle = options.writeSingle;
+        this.onError = options.onError;
+        this.onFlushPromise = options.onFlushPromise;
+    }
+
+    enqueue(event: { eventType: string; data: unknown }): void {
+        const snapshot = {
+            eventType: event.eventType,
+            data: snapshotEventData(event.data),
+        };
+        if (this.closed) {
+            this.onError?.(new Error("TurnEventBatcher is closed; late event dropped"), [snapshot]);
+            return;
+        }
+        this.pendingBuffer.push(snapshot);
+        const isImmediate = TURN_EVENT_IMMEDIATE_FLUSH_TYPES.has(snapshot.eventType);
+        if (isImmediate) {
+            this.immediatePending = true;
+        }
+        if (this.pumpPromise) {
+            // Single-pump invariant: accumulate in pendingBuffer while the active write runs.
+            return;
+        }
+        if (this.pendingBuffer.length >= this.maxBatchSize || isImmediate) {
+            this._startPump();
+            return;
+        }
+        this._armTimer();
+    }
+
+    private _armTimer(): void {
+        if (this.timer || this.closed) return;
+        this.timer = setTimeout(() => {
+            this.timer = null;
+            if (!this.closed && this.pendingBuffer.length > 0 && !this.pumpPromise) {
+                this._startPump();
+            }
+        }, this.windowMs);
+        (this.timer as any).unref?.();
+    }
+
+    private _startPump(): void {
+        if (this.timer) {
+            clearTimeout(this.timer);
+            this.timer = null;
+        }
+        if (this.pumpPromise || this.pendingBuffer.length === 0) return;
+
+        const run = (async () => {
+            try {
+                while (this.pendingBuffer.length > 0) {
+                    const slice = this.pendingBuffer.splice(0, this.maxWriteSliceSize);
+                    this.immediatePending = false;
+                    await this._writeSliceWithFallback(slice);
+                    if (this.pendingBuffer.length === 0) break;
+                    if (
+                        this.flushRequested
+                        || this.closed
+                        || this.immediatePending
+                        || this.pendingBuffer.length >= this.maxBatchSize
+                    ) {
+                        continue;
+                    }
+                    this._armTimer();
+                    break;
+                }
+            } finally {
+                this.pumpPromise = null;
+            }
+        })();
+        this.pumpPromise = run;
+        this.onFlushPromise?.(run);
+    }
+
+    private async _writeSliceWithFallback(slice: { eventType: string; data: unknown }[]): Promise<void> {
+        try {
+            await this.writeBatch(slice);
+        } catch (batchErr) {
+            // Only replay event-by-event for non-transient errors (e.g. invalid
+            // payload/constraint). On transient outage exhaustion, report once
+            // and drop the slice instead of serializing up to 128 timeouts.
+            if (slice.length <= 1 || this.isTransientError(batchErr)) {
+                this.onError?.(batchErr, slice);
+                return;
+            }
+            for (const ev of slice) {
+                try {
+                    if (this.writeSingle) {
+                        await this.writeSingle(ev);
+                    } else {
+                        await this.writeBatch([ev]);
+                    }
+                } catch (singleErr) {
+                    this.onError?.(singleErr, [ev]);
+                }
+            }
+        }
+    }
+
+    async flush(timeoutMs: number = this.flushTimeoutMs): Promise<void> {
+        this.flushRequested = true;
+        const deadline = Date.now() + Math.max(1, timeoutMs);
+        try {
+            while (this.pendingBuffer.length > 0 || this.pumpPromise) {
+                if (!this.pumpPromise && this.pendingBuffer.length > 0) {
+                    this._startPump();
+                }
+                const activePump = this.pumpPromise;
+                if (!activePump) break;
+                const remainingMs = deadline - Date.now();
+                if (remainingMs <= 0) {
+                    this.onError?.(
+                        new Error(`TurnEventBatcher flush timed out after ${timeoutMs}ms`),
+                        this.pendingBuffer.slice(),
+                    );
+                    break;
+                }
+                let timedOut = false;
+                let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+                try {
+                    await Promise.race([
+                        activePump,
+                        new Promise<void>((resolve) => {
+                            timeoutHandle = setTimeout(() => {
+                                timedOut = true;
+                                resolve();
+                            }, remainingMs);
+                            (timeoutHandle as any).unref?.();
+                        }),
+                    ]);
+                } finally {
+                    if (timeoutHandle) clearTimeout(timeoutHandle);
+                }
+                if (timedOut) {
+                    this.onError?.(
+                        new Error(`TurnEventBatcher flush timed out after ${timeoutMs}ms`),
+                        this.pendingBuffer.slice(),
+                    );
+                    break;
+                }
+            }
+        } finally {
+            this.flushRequested = false;
+        }
+    }
+
+    async close(timeoutMs: number = this.flushTimeoutMs): Promise<void> {
+        this.closed = true;
+        if (this.timer) {
+            clearTimeout(this.timer);
+            this.timer = null;
+        }
+        await this.flush(timeoutMs);
+    }
+
+    dispose(): void {
+        this.closed = true;
+        if (this.timer) {
+            clearTimeout(this.timer);
+            this.timer = null;
+        }
+    }
+}
 
 /** The trimmed agent definition both resolution paths hand to their callers. */
 export interface ResolvedAgentDefinition {
@@ -365,6 +619,9 @@ const CORRUPTED_TRANSCRIPT_REPLAY_NOTICE =
 const REHYDRATED_SESSION_NOTICE =
     "[SYSTEM: This session was rehydrated on a different worker from its durable snapshot. " +
     "The conversation history is fully preserved. Continue seamlessly.]";
+/** A runTurn attempt whose model run returned after its worker began shutting down: its turn result is not saved. */
+const TURN_CUT_BY_SHUTDOWN_MESSAGE =
+    "The worker began shutting down while this turn ran, so this attempt's result was not saved.";
 
 function normalizeJsonObject(value: unknown): Record<string, unknown> | null {
     if (!value || typeof value !== "object" || Array.isArray(value)) return null;
@@ -464,7 +721,7 @@ export function collectContractViolations(contractJson: Record<string, unknown> 
     return violations;
 }
 
-function buildResultJson(resultInput: unknown, child: { sessionId: string; parentSessionId?: string }, contractJson: Record<string, unknown> | null, existingResultJson: Record<string, unknown> | null, fallbackVerdict: string, missingResultCode?: string): { resultJson: Record<string, unknown>; verdict: string; summary: string; violations: Array<Record<string, unknown>>; strictBlocked: boolean } {
+export function buildResultJson(resultInput: unknown, child: { sessionId: string; parentSessionId?: string }, contractJson: Record<string, unknown> | null, existingResultJson: Record<string, unknown> | null, fallbackVerdict: string, missingResultCode?: string): { resultJson: Record<string, unknown>; verdict: string; summary: string; violations: Array<Record<string, unknown>>; strictBlocked: boolean } {
     const normalized = normalizeJsonObject(resultInput);
     const completedAt = new Date().toISOString();
     const baseResult: Record<string, any> = normalized
@@ -475,6 +732,7 @@ function buildResultJson(resultInput: unknown, child: { sessionId: string; paren
         };
     const result: Record<string, any> = {
         ...baseResult,
+        kind: "agent",
         sessionId: child.sessionId,
         parentSessionId: child.parentSessionId,
         verdict: typeof baseResult.verdict === "string" ? baseResult.verdict : fallbackVerdict,
@@ -647,10 +905,32 @@ function isInternalSystemPrompt(text?: string, sender?: unknown): boolean {
         || /^(spawn_agent|message_agent|check_agents|wait_for_agents|complete_agent|cancel_agent|delete_agent) failed/i.test(normalized);
 }
 
+/**
+ * The live CLI is alive but no longer knows the session: the activity resumes it and re-runs the turn at once.
+ * A closed or disposed connection (issue 329) is not handled here: its runtime is gone, so the activity drops the
+ * warm session, skips the snapshot commit and returns the transport-loss error, and the orchestration's
+ * connection-closed retry resumes the session on a fresh runtime from the last committed snapshot, on any worker.
+ */
 function isLiveSessionLostErrorMessage(message?: string): boolean {
     const normalized = String(message || "");
     return /\bSession not found\b/i.test(normalized);
 }
+
+/** Issue 329: how long a turn that lost its runtime waits for its warm session's disconnect before forgetting it. */
+const TRANSPORT_LOSS_DESTROY_DEADLINE_MS = 5_000;
+
+/**
+ * Issue I1 (reviews R3-3, R4-3): how long a turn that drops its warm session (a run a Stop settled by force, or a decided
+ * visit's turn that lost its Copilot session) waits for the disconnect before forgetting the handle, so the session lock is
+ * released even when the CLI no longer answers. It bounds the disconnect only, not the workspace-task cancel before it.
+ */
+const DROPPED_TURN_DESTROY_DEADLINE_MS = 5_000;
+
+/** Issue I1 (review R3-1): how long the read of a turn's Workflow visit waits for a decision still in flight. */
+const WORKFLOW_VISIT_READ_LOCK_MS = 10_000;
+
+/** Issue I1 (whole-PR review P-1): when the report's second task cancel runs, for work the report's own message started. */
+const WORKFLOW_REPORT_TASK_RECHECK_MS = 2_000;
 
 function isToolCallTranscriptCorruptionErrorMessage(message?: string): boolean {
     const normalized = String(message || "");
@@ -667,10 +947,6 @@ function stripMissingSessionStatePrefix(message?: string): string {
     const index = normalized.indexOf(SESSION_STATE_MISSING_PREFIX);
     if (index < 0) return normalized.trim();
     return normalized.slice(index + SESSION_STATE_MISSING_PREFIX.length).trim();
-}
-
-function isMissingDehydrateSnapshotErrorMessage(message?: string): boolean {
-    return /Session state directory not ready during dehydrate/i.test(String(message || ""));
 }
 
 function buildUnrecoverableSessionLossMessage(sessionId: string, detail: string): string {
@@ -753,6 +1029,51 @@ async function recordLossyHandoffEvent(
     });
 }
 
+/**
+ * Issue 329 (review S11): whether the turn just before `turnIndex` started a fresh conversation, saved nothing and
+ * ended unpublished (its Copilot runtime was lost, or it was stopped), as that turn's own `session.snapshot_unpublished`
+ * record states. The record outlives the dirty dir that holds the same evidence (uncommittedDiscard), so it also serves
+ * a worker that never had that dir, or lost it to the eviction sweep. Only the latest turn record counts, and only one
+ * that names the preceding turn of the same epoch: a later turn that saved, or a record from an older worker without
+ * `freshChain`, leaves the store's emptiness unexplained. A failed read is no witness.
+ */
+async function unsavedFreshPredecessorRecorded(
+    catalog: SessionCatalog,
+    sessionId: string,
+    turnIndex: number,
+    turnKey: string | undefined,
+    transcriptEpoch: number,
+    traceFailure: (message: string) => void,
+): Promise<boolean> {
+    let events: Array<{ seq?: unknown; eventType?: string; data?: any }>;
+    try {
+        events = await catalog.getSessionEventsBefore(sessionId, Number.MAX_SAFE_INTEGER, 20, ["session.snapshot_unpublished"]) as any;
+    } catch (error: unknown) {
+        traceFailure(`reading the unpublished-turn records failed: ${errorMessage(error)}`);
+        return false;
+    }
+    // A dehydrate's record names its dehydrateReason; only the turns' own records count. Review TH-2 (#382): a cancelled
+    // attempt's record (it may land after its retry's) and an earlier attempt of this same turn say nothing about the
+    // preceding turn, so neither can shadow its record.
+    const latest = (events ?? [])
+        .filter((event) => event?.eventType === "session.snapshot_unpublished"
+            && event.data && typeof event.data === "object"
+            && event.data.dehydrateReason === undefined
+            && typeof event.data.turnIndex === "number"
+            && event.data.reason !== "cancelled"
+            && !(turnKey && event.data.turnKey === turnKey))
+        .reduce<{ seq?: unknown; data?: any } | null>((best, event) => (!best || Number(event.seq) > Number(best.seq) ? event : best), null);
+    const data = latest?.data;
+    return Boolean(data)
+        && (data.reason === "transport_loss" || data.reason === "stopped")
+        && data.freshChain === true
+        && data.modelMemoryCommitted === false
+        && data.baseVersion === 0
+        && data.turnIndex === turnIndex - 1
+        && (data.transcriptEpoch ?? 0) === transcriptEpoch
+        && Boolean(data.turnKey) && data.turnKey !== turnKey;
+}
+
 function finiteMetricNumber(value: unknown): number | null {
     const number = Number(value);
     return Number.isFinite(number) ? number : null;
@@ -815,38 +1136,32 @@ function observeToolCompletion(event: { eventType: string; data: unknown }): voi
     } catch {}
 }
 
-async function tryReadSnapshotSizeBytes(sessionStore: SessionStateStore | null | undefined, sessionId: string): Promise<number | undefined> {
-    if (!sessionStore) return undefined;
-
+async function readTargetOrchestrationVersion(
+    duroxideClient: any,
+    targetOrchId: string,
+): Promise<string | null> {
+    if (!duroxideClient || typeof duroxideClient.getInstanceInfo !== "function") return null;
     try {
-        const store = sessionStore as any;
-        if (typeof store.getSnapshotSizeBytes === "function") {
-            const sizeBytes = finiteMetricNumber(await store.getSnapshotSizeBytes(sessionId));
-            if (sizeBytes != null) return sizeBytes;
-        }
+        const info = await duroxideClient.getInstanceInfo(targetOrchId);
+        return extractSessionOrchestrationVersion(info);
+    } catch {
+        return null;
+    }
+}
 
-        if (typeof store.metaPath === "function") {
-            const metadataPath = store.metaPath(sessionId);
-            if (metadataPath && fs.existsSync(metadataPath)) {
-                const metadata = JSON.parse(fs.readFileSync(metadataPath, "utf8"));
-                const sizeBytes = finiteMetricNumber(metadata?.sizeBytes);
-                if (sizeBytes != null) return sizeBytes;
-            }
-        }
-    } catch {}
-
-    try {
-        const store = sessionStore as any;
-        if (typeof store.tarPath === "function") {
-            const tarPath = store.tarPath(sessionId);
-            if (tarPath && fs.existsSync(tarPath)) {
-                const sizeBytes = finiteMetricNumber(fs.statSync(tarPath).size);
-                if (sizeBytes != null) return sizeBytes;
-            }
-        }
-    } catch {}
-
-    return undefined;
+async function assertTargetOrchestrationSupported(
+    duroxideClient: any,
+    targetOrchId: string,
+    targetSessionId: string,
+    operation: string,
+): Promise<void> {
+    const version = await readTargetOrchestrationVersion(duroxideClient, targetOrchId);
+    if (isRetiredSessionOrchestrationVersion(version)) {
+        throw retiredSessionOrchestrationError(version!, {
+            sessionId: targetSessionId,
+            operation,
+        });
+    }
 }
 
 // ─── SessionProxy ────────────────────────────────────────────────
@@ -984,27 +1299,9 @@ export function createSessionProxy(
                 ...(legacyToolNames ? { legacyToolNames: true } : {}),
             }, affinityKey));
         },
-        dehydrate(reason: string, eventData?: Record<string, unknown>) {
-            return ctx.scheduleActivityOnSession(
-                "dehydrateSession",
-                {
-                    sessionId,
-                    reason,
-                    ...(eventData && Object.keys(eventData).length > 0 ? { eventData } : {}),
-                },
-                affinityKey,
-            );
-        },
         hydrate() {
             return ctx.scheduleActivityOnSession(
                 "hydrateSession",
-                { sessionId },
-                affinityKey,
-            );
-        },
-        needsHydration() {
-            return ctx.scheduleActivityOnSession(
-                "needsHydrationSession",
                 { sessionId },
                 affinityKey,
             );
@@ -1031,13 +1328,6 @@ export function createSessionProxy(
                 { sessionId, ...args },
                 affinityKey,
             ));
-        },
-        checkpoint() {
-            return ctx.scheduleActivityOnSession(
-                "checkpointSession",
-                { sessionId },
-                affinityKey,
-            );
         },
         /**
          * Stop-turn fast-path interrupt: lands on the worker owning the warm
@@ -1597,34 +1887,44 @@ export function registerActivities(
         sessionId: string,
         revision: number,
         current: import("./types.js").WorkspaceDefaultsRecord | null,
+        captured: import("./types.js").WorkspaceDefaultsRecord | null,
         trace: (message: string) => void,
     ): Promise<void> => {
         let previous: import("./types.js").WorkspaceDefaultsRecord | null | undefined = session.getRecordedDefaults();
-        if (previous === undefined) {
-            previous = null;
-            if (catalog) {
-                const [latest] = await catalog.getSessionEventsBefore(sessionId, Number.MAX_SAFE_INTEGER, 1, ["session.workspace_defaults"]).catch(() => []);
-                previous = readDefaultsRecord(latest?.data);
-            }
+        let hadPrevious = previous !== undefined;
+        let previousCaptured: import("./types.js").WorkspaceDefaultsRecord | null = null;
+        if (catalog) {
+            const [latest] = await catalog.getSessionEventsBefore(sessionId, Number.MAX_SAFE_INTEGER, 1, ["session.workspace_defaults"]).catch(() => []);
+            if (latest) hadPrevious = true;
+            if (previous === undefined) previous = readDefaultsRecord(latest?.data);
+            previousCaptured = Object.hasOwn(latest?.data ?? {}, "capturedDefaults")
+                ? readDefaultsRecord((latest?.data as any)?.capturedDefaults)
+                : readDefaultsRecord(latest?.data);
         }
-        if (sameDefaultsRecord(previous, current)) {
+        if (hadPrevious && sameDefaultsRecord(previous ?? null, current) && sameDefaultsRecord(previousCaptured, captured)) {
             session.setRecordedDefaults(current);
             return;
         }
         if (catalog) {
-            await cmsRetryBestEffort(
+            const persisted = await cmsRetryBestEffort(
                 `runTurn.recordEvent workspace-defaults session=${sessionId}`,
-                () => catalog!.recordEvents(sessionId, [{
-                    eventType: "session.workspace_defaults",
-                    data: {
-                        revision,
-                        workingFolder: current?.workingFolder ?? null,
-                        extra: current?.extra ?? [],
-                        ...(current?.skipped?.length ? { skipped: current.skipped } : {}),
-                    },
-                }], workerNodeId),
+                async () => {
+                    await catalog!.recordEvents(sessionId, [{
+                        eventType: "session.workspace_defaults",
+                        data: {
+                            revision,
+                            workingFolder: current?.workingFolder ?? null,
+                            extra: current?.extra ?? [],
+                            ...(current?.skipped?.length ? { skipped: current.skipped } : {}),
+                            capturedDefaults: captured,
+                        },
+                    }], workerNodeId);
+                    return true;
+                },
                 trace,
             );
+            if (persisted === true) session.setRecordedDefaults(current);
+            return;
         }
         session.setRecordedDefaults(current);
     };
@@ -1723,6 +2023,24 @@ export function registerActivities(
         const traceWarn = (message: string) => typeof activityCtx.traceWarn === "function"
             ? activityCtx.traceWarn(message)
             : activityCtx.traceInfo(message);
+        // A shutdown of this worker that begins after this point cuts the attempt (see runTurnWithPrompt).
+        const shutdownsAtStart = sessionManager.shutdownCount?.() ?? 0;
+        // A cancellation of this attempt once its runtime generation drains (before or after it started) is a cut: the runtime
+        // gave up on it, and an aborted run can return as completed. A cut attempt writes back and commits nothing and its
+        // session is not released here, so the next worker runs the turn again (a workspace session gets the partial-changes
+        // note). A lease loss during a drain cannot be told apart and is treated as a cut too. Read the native cancellation,
+        // not the poll's latched sample, at every check.
+        const turnGeneration = sessionManager.currentGeneration?.() ?? 0;
+        const drainCut = (): boolean => {
+            if (!sessionManager.isDraining?.(turnGeneration)) return false;
+            try { return activityCtx.isCancelled?.() === true; } catch { return false; }
+        };
+        const throwIfDrainCut = (where: string): void => {
+            if (!drainCut()) return;
+            sessionManager.markTurnCut?.(input.sessionId, turnGeneration);
+            traceWarn(`[runTurn] session=${input.sessionId}: the drain cancelled this attempt (${where}); its result is not saved`);
+            throw new Error(TURN_CUT_BY_SHUTDOWN_MESSAGE);
+        };
 
         const modelSummary = await sessionManager.getModelSummary(input.sessionId);
         const turnTelemetry = Object.assign(turnUsage, {
@@ -1757,7 +2075,7 @@ export function registerActivities(
 
         const hostname = os.hostname();
         const MAX_SUB_AGENTS = WORKFLOW_CHILD_BUDGET_MAX;
-        const MAX_NESTING_LEVEL = 2;
+        const MAX_NESTING_LEVEL = SESSION_MAX_NESTING_LEVEL;
         let fallbackAgentIdentity: string | undefined;
         let catalogSessionRow: any = null;
         // Self-heal older persisted system sessions created before agentIdentity
@@ -1850,25 +2168,60 @@ export function registerActivities(
         runConfig.isHarvester = runConfig.isCrawler;
         const trace = activityTrace(activityCtx, "runTurn");
 
-        const failForMissingState = async (message: string) => {
+        const failForMissingState = async (message: string): Promise<TurnResult> => {
+            throwIfDrainCut("before recording a lost session");
+            // Review TH-7 (#382): a cancelled attempt (a lost lock, a cancel or a delete) records no failure and returns no
+            // fatal result; nothing of it is saved, and a lost lock's retry runs the turn again. Each write attempt re-reads.
+            if (lockCut()) return { type: "cancelled" } as TurnResult;
             if (catalog) {
                 // Best-effort: this fires from already-failed code paths;
                 // we don't want a CMS hiccup to escalate into a thrown activity.
                 await cmsRetryBestEffort(
                     `runTurn.failForMissingState session=${input.sessionId}`,
-                    () => catalog!.updateSession(input.sessionId, {
-                        state: "failed",
-                        lastError: message,
-                    }),
+                    async () => {
+                        if (lockCut()) return;
+                        await catalog!.updateSession(input.sessionId, {
+                            state: "failed",
+                            lastError: message,
+                        });
+                    },
                     (msg) => activityCtx.traceInfo(msg),
                 );
             }
+            if (lockCut()) return { type: "cancelled" } as TurnResult;
             return { type: "error", message } as TurnResult;
         };
 
         let inlineSdkClient: PilotSwarmClient | null = null;
         let inlineSdkClientPromise: Promise<PilotSwarmClient> | null = null;
         let cancelPoll: ReturnType<typeof setInterval> | null = null;
+        // Review SF-1 (#382): set once this attempt's local dir holds a committed snapshot (its own published commit, or a
+        // racing winner it restored). A cancellation read after that leaves nothing unsaved, so it marks nothing.
+        let turnSaved = false;
+        // Cooperative cancellation (a lost lock, a cancel or a delete). A cancelled attempt is retried under the same turnKey
+        // and its result is not saved (runTurnCommit). Until a retry resolves the session here, this worker treats it as cut
+        // (SessionManager.markTurnCut): no legacy path publishes its unsaved dir, and while this worker drains, no sweep
+        // reclaims it and the shutdown does not release its workspace. On a live worker the eviction sweep reclaims it
+        // without publishing it. A terminal cancel or delete is never retried: its mark ends with the session
+        // (destroySession) or with that sweep. One latch serves the whole activity, including its fatal exits and the
+        // body's catch.
+        let cancelled = false;
+        const latchCancelled = () => {
+            if (cancelled) return;
+            cancelled = true;
+            if (!turnSaved) sessionManager.markTurnCut?.(input.sessionId, turnGeneration);
+        };
+        // Review SF-3 (#382): the activity's cancellation, read now rather than the poll's last sample. The poll aborts a
+        // run once and then stops, so a cancellation latched before a run exists aborts nothing: every send, recovery and
+        // exit re-reads it here, and a cancelled activity starts no run, sends nothing, resets nothing and records no failure.
+        const lockCut = (): boolean => {
+            if (!cancelled) {
+                let now = false;
+                try { now = typeof activityCtx.isCancelled === "function" && activityCtx.isCancelled() === true; } catch {}
+                if (now) latchCancelled();
+            }
+            return cancelled;
+        };
         let finalTurnResult: TurnResult | null = null;
         // Stage 2.1 (E2-4, F3): a person's save of one of this session's Workflow Definitions left a note; the session reads the notes
         // at the start of its next turn's prompt (read once per attempt; a save never starts a turn), and they are consumed only
@@ -2017,12 +2370,14 @@ export function registerActivities(
                 () => store.readTurnVisit(input.sessionId, ids), (msg) => activityCtx.traceInfo(msg));
             return visit ? { visit: visit.nodeExecutionId } : null;
         };
-        const finishTurnControl = async (result: TurnResult, cursor: number, opts: { alwaysEnd?: boolean } = {}): Promise<TurnResult> => {
+        const finishTurnControl = async (result: TurnResult, cursor: number, opts: { alwaysEnd?: boolean; noCarriedCredit?: boolean } = {}): Promise<TurnResult> => {
             if (!tc || result.type === "cancelled") return result;
             // A turn that never reached T3 (an error before it) leaves the
             // turn's controls alone, unless an earlier attempt saved it.
             if (!tc.started && !opts.alwaysEnd) return result;
-            const carriedSeqs = tc.carriedTaken ? tc.carried.map((c) => Number(c.seq)) : [];
+            // Review SF-2 (#382): a turn whose model memory an older build's cancelled commit replaced in the store holds
+            // none of its carried steers there, so they are not closed and stay carried to the next turn.
+            const carriedSeqs = tc.carriedTaken && !opts.noCarriedCredit ? tc.carried.map((c) => Number(c.seq)) : [];
             const shouldEnd = opts.alwaysEnd || tc.earlyStop || tc.hasControls !== false || carriedSeqs.length > 0;
             let out: TurnResult = result;
             if (shouldEnd) {
@@ -2054,10 +2409,68 @@ export function registerActivities(
                 // Queued messages that delivered converted steers replaced (migration 0083).
                 if (end.replaced?.length) out = { ...out, replacedClientMessageIds: end.replaced } as TurnResult;
             }
-            if (tc.carriedTaken && tc.carried.length > 0 && out.type !== "error") {
+            if (tc.carriedTaken && tc.carried.length > 0 && out.type !== "error" && !opts.noCarriedCredit) {
                 out = { ...out, carriedSteersConsumed: true } as TurnResult;
             }
             return out;
+        };
+
+        // Issue I1: a Workflow agent step's turn is not stopped when its result is recorded (complete_workflow_node); it
+        // finishes its reply, so its snapshot is committed. Its tools refuse from then on. A reply still running
+        // WORKFLOW_AGENT_REPLY_SETTLE.ms later (a model that keeps going; turnTimeoutMs may be 0) is stopped as a Stop stops a
+        // turn, so the next visit's prompt never waits behind it for long; that reply is not committed.
+        let visitDecidedThisTurn = false;
+        let replySettleTimer: ReturnType<typeof setTimeout> | null = null;
+        // Review D-2: why this turn, whose visit is decided, may end without its snapshot committed (recorded on the visit).
+        let replyLimitHit = false;
+        let runForcedSettled = false;
+        let notRunAgainRan = false;
+        let notRunAtAdmission = false;
+        // Review D-2: the earlier cycles this later cycle's prompt says were lost (recovery runs rebuild the prompt with them).
+        let lostCycles: { cycle: number; lost: number[]; savedEarlier?: number; firstSessionCycle?: number; preCutCount?: number;
+            recapCycle?: number; rerunRecap?: import("./workflow/store.js").WorkflowRerunRecapPayload } | null = null;
+        // The store and the turn's visit, for the record at the commit (set once the turn's Workflow fence exists).
+        let memoryLossFence: { store: WorkflowStore; visit: () => WorkflowTurnVisit | null } | null = null;
+        const withLostCycles = (text: string): string => lostCycles
+            ? workflowAgentCycleMemoryLostPrompt(text, lostCycles.cycle, lostCycles.lost, {
+                ...(lostCycles.firstSessionCycle !== undefined ? { firstSessionCycle: lostCycles.firstSessionCycle } : {}),
+                ...(lostCycles.savedEarlier !== undefined ? { savedEarlier: lostCycles.savedEarlier } : {}),
+                ...(lostCycles.preCutCount !== undefined ? { preCutCount: lostCycles.preCutCount } : {}),
+                ...(lostCycles.recapCycle !== undefined ? { recapCycle: lostCycles.recapCycle } : {}),
+                ...(lostCycles.rerunRecap !== undefined ? { rerunRecap: lostCycles.rerunRecap } : {}),
+            })
+            : text;
+        const noteVisitDecided = (managed: Pick<ManagedSession, "getActiveTurn" | "cancelBackgroundTasks">): void => {
+            visitDecidedThisTurn = true;
+            if (replySettleTimer) return;
+            // Review D-1: the background work this turn started before the report (a shell the turn waits for) ends now, as a
+            // Stop ends it, so the reply can finish and its snapshot be committed. Tasks of earlier turns are kept. Each pass
+            // runs only while this same turn still runs, so its window (the turn's start until now) holds this turn's tasks only;
+            // it is bounded as the Stop's own cancel is.
+            const active = managed.getActiveTurn();
+            const cancelTurnTasks = (when: string): void => {
+                if (!active || managed.getActiveTurn() !== active) return;
+                void cancelBackgroundTasksWithin(managed, "the report's task cancel", STOP_TASK_CANCEL_DEADLINE_MS,
+                    { rounds: 3, pauseMs: 100, startedWithin: { since: active.startedAt, until: Date.now() } },
+                ).then((cancelled) => { if (cancelled > 0) activityCtx.traceInfo(`[runTurn] session=${input.sessionId}: ${when} ended ${cancelled} background task(s) of its turn`); })
+                    .catch((err: any) => traceWarn(`[runTurn] session=${input.sessionId}: ${when} could not end its turn's background tasks: ${err?.message ?? err}`));
+            };
+            cancelTurnTasks("the report");
+            // Whole-PR review P-1: a call in the report's own model message is not refused (the CLI runs a message's pre-tool
+            // hooks before any handler), so it may start background work just after the report. A second pass takes it.
+            const recheck = setTimeout(() => cancelTurnTasks("the check after the report"), WORKFLOW_REPORT_TASK_RECHECK_MS);
+            (recheck as any).unref?.();
+            const reason = "The workflow step's result is recorded, and its turn did not finish its reply in time.";
+            replySettleTimer = setTimeout(() => {
+                // Whole-PR review P-9: a reply that already ended is not stopped, nor counted as stopped at the limit.
+                if (!active || managed.getActiveTurn() !== active) return;
+                replyLimitHit = true;
+                sessionManager.abortWarmSessionTurn(input.sessionId, {
+                    reason, cancelTurnTasks: true, ...(input.turnIndex != null ? { expectedTurnIndex: input.turnIndex } : {}),
+                }).then((outcome) => traceWarn(`[runTurn] session=${input.sessionId}: ${reason} (${outcome.outcome})`))
+                    .catch((err: any) => traceWarn(`[runTurn] session=${input.sessionId}: the reply's stop failed: ${err?.message ?? err}`));
+            }, WORKFLOW_AGENT_REPLY_SETTLE.ms);
+            (replySettleTimer as any).unref?.();
         };
 
         try {
@@ -2095,6 +2508,11 @@ export function registerActivities(
         // The conversation was recreated by the lossy replay: it is not a
         // fresh chain for the next turn's witness (TurnSentinel.freshChain).
         let lossyReplayed = false;
+        // An earlier attempt's cut mark (markTurnCut) keeps its files from being published, and its workspace from a clean
+        // release during a drain, until this attempt owns the session here: at once without the lifecycle protocol, else
+        // once the preamble below has resolved the session from the store. A preamble that throws leaves the cut files as
+        // they were, so the mark stays (review MF-2, #382). A cut of this attempt marks the session again.
+        if (!lifecycle) sessionManager.clearTurnCut?.(input.sessionId);
         // Protocol-native persistence stats: the legacy dehydrate/hydrate
         // activities no longer run, so the preamble/commit paths feed the
         // same CMS summary + events the Stats pane reads. Best-effort only.
@@ -2117,6 +2535,7 @@ export function registerActivities(
         };
         if (lifecycle) {
             const pre = await runTurnPreamble(lifecycle);
+            sessionManager.clearTurnCut?.(input.sessionId);
             if (pre.kind === "already-committed") {
                 activityCtx.traceInfo(
                     `[runTurn] session=${input.sessionId} already-committed recovery at v${pre.version}; ` +
@@ -2147,6 +2566,18 @@ export function registerActivities(
             lifecyclePreambleFresh = pre.kind === "fresh";
             lifecycleUncommittedDiscard = pre.kind === "fresh" && pre.uncommittedDiscard;
             lifecyclePreambleLossy = pre.kind === "fresh" && pre.lossy;
+            // Issue 329 (review S11): a turn that lost its runtime saves nothing, yet the orchestration counts it, so its
+            // retry asks for turn N+1 of a conversation that never saved a turn. Only the worker that ran the lost turn
+            // holds the dirty dir that proves it (uncommittedDiscard); another worker, or this one after the eviction
+            // sweep removed that dir, finds no dir and an empty store. The lost turn's own unpublished record is the same
+            // proof; without it the lossy replay below still runs.
+            if (pre.kind === "fresh" && !pre.lossy && !pre.uncommittedDiscard && !input.epochStart
+                && (input.turnIndex ?? 0) > 0 && catalog
+                && await unsavedFreshPredecessorRecorded(catalog, input.sessionId, input.turnIndex ?? 0,
+                    input.snapshot?.turnKey, input.transcriptEpoch ?? 0, (msg) => activityCtx.traceInfo(`[runTurn] ${msg}`))) {
+                lifecycleUncommittedDiscard = true;
+                trace(`session=${input.sessionId} turn ${input.turnIndex}: the previous turn's record shows it never saved a turn`);
+            }
             if (lifecycleRehydrated) {
                 await recordLifecycleHydration(pre.baseVersion);
             }
@@ -2299,7 +2730,9 @@ export function registerActivities(
         // an extra folder; plus folders every session gets. Applied for this
         // turn only, never saved. Not for an orchestration older than 1.0.80,
         // which cannot hold a turn for a folder.
-        const workspaceDefaults = (runConfig as ManagedSessionConfig).workspaceToolsBlocked ? null
+        const workspaceConfig = runConfig as ManagedSessionConfig;
+        const workspaceDefaults = workspaceConfig.workspaceToolsBlocked ? null
+            : workspaceConfig.workspaceDefaults !== undefined ? workflowWorkspaceDefaults(workspaceConfig.workspaceDefaults)
             : await resolveWorkspaceDefaults(sessionManager.getWorkspaceProvider(), {
                 sessionId: input.sessionId,
                 rootSessionId: catalogSessionRow?.rootSessionId ?? input.sessionId,
@@ -2313,6 +2746,8 @@ export function registerActivities(
         const turnWorkspace = withDefaults.workspace;
         // Section 4.11: the defaults this turn used, once its folders attached.
         let turnDefaults: import("./types.js").WorkspaceDefaultsRecord | null = null;
+        const turnCapturedDefaults = capturedWorkspaceDefaultsRecord(workspaceDefaults);
+        (runConfig as ManagedSessionConfig).resolvedWorkspaceDefaults = turnCapturedDefaults;
         if (turnWorkspace) {
             const workspaceRevision = input.workspaceRevision ?? 1;
             const attachWorker = workerNodeId ?? os.hostname();
@@ -2432,8 +2867,13 @@ export function registerActivities(
                     // Section 4.11: which folders came from the deployment's
                     // defaults, and what the default home folder adopts when it
                     // is an extra folder (the working folder's adoption is above).
-                    ...(withDefaults.homeIsWorkingFolder && workspaceDefaults?.home ? { homeIsWorkingFolder: true } : {}),
+                    ...(withDefaults.homeIsWorkingFolder && workspaceDefaults?.home ? { homeIsWorkingFolder: true,
+                        homeRequired: workspaceDefaults.home.required === true } : {}),
+                    ...(capturedWorkspaceDefaultsRecord(workspaceDefaults) ? {
+                        capturedDefaults: capturedWorkspaceDefaultsRecord(workspaceDefaults)!,
+                    } : {}),
                     ...(withDefaults.defaultNames.length > 0 ? { defaultExtras: [...withDefaults.defaultNames] } : {}),
+                    ...(withDefaults.homeExtra ? { defaultHomeExtra: withDefaults.homeExtra } : {}),
                     ...(homeExtra && homeExtra.ok && homeExtra.adopt ? {
                         home: { name: homeExtra.name, path: homeExtra.attach.path, adopt: homeExtra.adopt, ...(homeExtra.repo ? { repo: homeExtra.repo } : {}) },
                     } : {}),
@@ -2453,6 +2893,11 @@ export function registerActivities(
         // A named visit starts a new schedule scope; a fenced late turn ends the old one.
         const resetsWorkflowSchedule = () => Boolean(workflowTurnVisit?.nodeExecutionId
             && (!workflowTurnVisit.open || !workflowTurnVisit.inherited));
+        // Review S4/S5 (#376): set when this attempt's body exits (runBody); the control-tool bridge checks it.
+        let controlBridgeClosed = false;
+        let activeEventBatcher: TurnEventBatcher | null = null;
+        let activeDrainPendingEventWrites: (() => Promise<void>) | null = null;
+        let activeClosePendingEventWrites: (() => Promise<void>) | null = null;
         const executeTurnBody = async (): Promise<TurnResult> => {
         let session: any = null;
         let effectivePrompt = input.prompt;
@@ -2567,7 +3012,7 @@ export function registerActivities(
         }
         // Workflow agent states: this session's stored lineage. An
         // agent state's own child gets complete_workflow_node; every session in an agent state's subtree gets the ask_user
-        // refusal and nests up to level 3 (design 03 human-input denial and depth), and in a test run's agent state's
+        // refusal and follows the effectiveLevel depth cap of 2 (first Workflow free, agent step +0), and in a test run's agent state's
         // subtree (design 05 agent mode real) its framework tool calls are intercepted. A session outside every agent state
         // gets none of these. A lineage or test scope that cannot be read fails the turn (it is retried): a session in an
         // agent state's subtree never runs a turn without its denial or, under a test, with live tools. Both are read before
@@ -2623,6 +3068,25 @@ export function registerActivities(
         // right after the turn starts: a turn whose visit is decided does not run, only a Stop naming that visit stops it,
         // and its reminder and completion name only that visit. Null for every other session (session: new included).
         const workflowFenceStore = workflowAgentChild && catalog?.workflowStore ? catalog.workflowStore() : null;
+        if (workflowFenceStore) memoryLossFence = { store: workflowFenceStore, visit: () => workflowTurnVisit };
+        // Issue I1 (reviews R1-3, R2-1, R2-3, R3-1): whether the store has this turn's Workflow visit decided. The visit is the
+        // one the turn is bound to: a continued session's turn visit (none when the turn has no visit), or a session: new
+        // step's own visit (oneShotVisit). Null when the turn has no such visit. The read waits for a decision still in flight
+        // (a completion whose COMMIT answer was lost), up to WORKFLOW_VISIT_READ_LOCK_MS; a read that fails throws (after the
+        // store retries a transient failure).
+        const oneShotVisit = (): string | null => {
+            const root = workflowLineage?.agentRoot;
+            return root && root.distance === 0
+                && !workflowAgentSessionContinues({ nodeExecutionId: root.nodeExecutionId, childSessionId: input.sessionId })
+                ? root.nodeExecutionId : null;
+        };
+        const storedTurnVisitDecided = async (): Promise<boolean | null> => {
+            const visit = workflowTurnVisit?.nodeExecutionId ?? oneShotVisit();
+            if (!workflowFenceStore || !visit) return null;
+            const state = await cmsRetryCritical(`runTurn.visitDecided session=${input.sessionId}`,
+                () => workflowFenceStore.readNodeStateAfterWriters(visit, WORKFLOW_VISIT_READ_LOCK_MS), (msg) => activityCtx.traceInfo(msg));
+            return state !== null && state !== "pending";
+        };
         // Conditional epoch init (runTurn2): create a brand-new SDK session
         // ONLY when the epoch's chain is empty (preamble "fresh"). A committed
         // grounding turn recovers via already-committed above; a non-empty
@@ -2798,8 +3262,10 @@ export function registerActivities(
                 scripts: sessionManager.workflowScriptsEnabled,
                 // Stage 2.3: packages' Workflow Definitions, for a session to attach and start.
                 ...(packageWorkflowSource ? { packageWorkflows: packageWorkflowSource } : {}),
-                // OF-S2-7: an agent node's model chosen at start is checked against the owning session's catalog (its owner's).
+                // OF-S2-7: Agent and Decision choices use their separate current catalogs.
                 checkAgentModel: sdkClient._workflowAgentModelCheck(),
+                decisionCapability: sdkClient._workflowDecisionCapability(),
+                resolveDecisionProviderBindings: sdkClient._workflowDecisionProviderBindings(),
                 describeAgentTools: (node, binding, caller, agent) => sessionManager.describeWorkflowAgentTools(node, binding, caller, agent),
                 // The test operations only while workflow test mode is on (spec 16; off by default).
                 testMode: workflowTestModeFromEnv(),
@@ -3019,57 +3485,22 @@ export function registerActivities(
             });
         };
 
-        // Same-turn draw serialization: parallel draw_canvas calls in one
-        // assistant message would otherwise race the derive-write-record
-        // section and mint duplicate revisions.
-        async function latestCanvasDataRev(catalog: any, sessionId: string, slot = 1): Promise<number> {
-    const rows = await catalog.getSessionEventsBefore(
-        sessionId, Number.MAX_SAFE_INTEGER, 30, ["session.canvas_data"],
-    );
-    let latest = 0;
-    for (const row of rows || []) {
-        if (eventSlot(row) !== slot) continue;
-        const rev = Number((row as any)?.data?.dataRev);
-        if (Number.isFinite(rev) && rev > latest && Number.isInteger(rev)) latest = rev;
-    }
-    return latest;
-}
-
-let canvasDrawChain: Promise<void> = Promise.resolve();
-        // Per-slot tick throttle (the plane makes ticks cheap; a runaway
-        // loop must not flood viewers). Execution-scoped, like the chain.
-        // Keys are `${targetSessionId}:${slot}` — a child ticking its own
-        // canvas and its parent's dashboard are separate budgets.
-        const canvasTickClock = new Map<string, number>();
-        const CANVAS_TICK_MIN_INTERVAL_MS = 100;
-        /**
-         * Cross-session canvas targeting: ANCESTORS ONLY. A sub-agent may
-         * draw on its parent's (or grandparent's, or the root's) surface —
-         * never a sibling's, a child's, or a stranger's. Worker-trusted,
-         * the same stance as fromArtifact; the walk is the catalog's parent
-         * chain, capped at the spawn-nesting depth.
-         */
-        const resolveCanvasTarget = async (requested?: unknown): Promise<{ target: string; crossSession: boolean } | { error: string }> => {
-            const requestedId = String(requested ?? "").trim();
-            if (!requestedId || requestedId === input.sessionId) {
-                return { target: input.sessionId, crossSession: false };
+        // Review S4/S5 (#376): the bridge's effectful tools check, before each external step, that the turn that called
+        // them and this activity attempt are still open (control-bridge-fence.ts). The check is synchronous: it reads two
+        // flags and never waits. Covered: spawn_agent, create_agent_session, message_agent, message_agent_session,
+        // manage_agent_session, send_session_message, reply_session_message, regenerate_agent, complete_agent,
+        // cancel_agent, delete_agent, stop_agent_turn, set_session_model, regenerate_context, the check_agents memo, and
+        // the canvas writes (draw, update, show, canvas_kv put/delete, publish_canvas_app). Not covered: reads; the
+        // Workflow tools, whose writes go through the Workflow store and its run admission, which have their own formal
+        // models (a follow-up); and set_session_workspace's check, which only attaches folders on this worker.
+        const bridgeStep = (tool: string, step: string): void => {
+            try {
+                assertControlBridgeOpen(tool, step, controlBridgeClosed);
+            } catch (error) {
+                traceWarn(`[runTurn] session=${input.sessionId}: ${(error as Error).message}`);
+                throw error;
             }
-            let cursor: string | null = input.sessionId;
-            for (let depth = 0; depth < 8 && cursor; depth++) {
-                let row: any;
-                try {
-                    row = await catalog?.getSession?.(cursor);
-                } catch (err: any) {
-                    return { error: `could not verify the session lineage: ${err?.message || String(err)}` };
-                }
-                const parent: string | null = row?.parentSessionId ?? null;
-                if (!parent) break;
-                if (parent === requestedId) return { target: requestedId, crossSession: true };
-                cursor = parent;
-            }
-            return { error: `session_id ${requestedId} is not an ancestor of this session — canvas tools may target only your parent chain (parent, grandparent, root)` };
         };
-
         const controlToolBridge = {
             createSignalWebhook: async (args: { signal_name: string; label?: string; expires_at?: string; max_uses?: number; wake?: boolean }) => {
                 if (!runConfig.webhookEndpoints || !catalog) {
@@ -3129,14 +3560,21 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                     }
 
                     const target = await catalog!.getSession(targetId).catch(() => null);
+                    const sdkClient = await getInlineClient();
+                    const targetOrchId = `session-${targetId}`;
+                    await assertTargetOrchestrationSupported(
+                        (sdkClient as any)._getDuroxideClient(),
+                        targetOrchId,
+                        targetId,
+                        "message_agent_session",
+                    );
                     if (target && ["failed", "terminated"].includes(String(target.state))) {
                         return `[SYSTEM: message_agent_session failed — session ${targetId.slice(0, 8)} is ${target.state} and cannot accept messages.]`;
                     }
-
-                    const sdkClient = await getInlineClient();
+                    bridgeStep("message_agent_session", "queueing the message");
                     // FU-9: an agent's words, from this session, never merged with a person's.
                     await (sdkClient as any)._getDuroxideClient().enqueueEvent(
-                        `session-${targetId}`,
+                        targetOrchId,
                         "messages",
                         JSON.stringify({ prompt: message, sender: agentSender(input.sessionId, `agent ${input.sessionId.slice(0, 8)}`) }),
                     );
@@ -3180,32 +3618,46 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
 
                     const target = await catalog!.getSession(targetId).catch(() => null);
                     const sdkClient = await getInlineClient();
+                    const targetOrchId = `session-${targetId}`;
+                    const targetVersion = await readTargetOrchestrationVersion(sdkClient._getDuroxideClient(), targetOrchId);
+                    const targetRetired = isRetiredSessionOrchestrationVersion(targetVersion);
                     const reason = args.reason ?? `${action} requested by agent-manager`;
 
                     if (action === "delete") {
-                        // A terminal session has no live orchestration to ask,
-                        // so the row is removed directly — mirroring
-                        // deleteAgent rather than inventing a second rule.
-                        if (target && ["completed", "failed", "cancelled", "terminated"].includes(String(target.state))) {
+                        // A terminal or retired session has no supported live
+                        // orchestration to ask, so the row is removed directly.
+                        if (targetRetired || (target && ["completed", "failed", "cancelled", "terminated"].includes(String(target.state)))) {
+                            bridgeStep("manage_agent_session", "deleting the session");
                             await sdkClient.deleteSession(targetId);
-                            return `[SYSTEM: session ${targetId.slice(0, 8)} was already ${target.state} and has been deleted. Reason: ${reason}]`;
+                            return `[SYSTEM: session ${targetId.slice(0, 8)} was already ${targetRetired ? `retired (${targetVersion})` : target!.state} and has been deleted. Reason: ${reason}]`;
                         }
                         const deleteCommand = { type: "cmd", cmd: "delete", id: `delete-mgr-${Date.now()}`, args: { reason } };
                         // S7-DX2 follow-up: a workflow is deleted in its store at once; any other session gets the command queued.
+                        bridgeStep("manage_agent_session", "applying the delete");
                         if (!await operatorCommandApplied(sdkClient, targetId, deleteCommand)) {
-                            await sdkClient._getDuroxideClient().enqueueEvent(`session-${targetId}`, "messages", JSON.stringify(deleteCommand));
+                            bridgeStep("manage_agent_session", "queueing the delete");
+                            await sdkClient._getDuroxideClient().enqueueEvent(targetOrchId, "messages", JSON.stringify(deleteCommand));
                         }
                         return `[SYSTEM: graceful deletion requested for ${targetId}. It cancels its descendants first, then deletes itself. Poll read_session_info to confirm. Reason: ${reason}]`;
                     }
 
+                    if (targetRetired) {
+                        throw retiredSessionOrchestrationError(targetVersion!, {
+                            sessionId: targetId,
+                            operation: `manage_agent_session:${action}`,
+                        });
+                    }
                     const cmd = action === "complete" ? "done" : "cancel";
                     const command = { type: "cmd", cmd, id: `${cmd}-mgr-${Date.now()}`, args: { reason } };
                     // S7-DX2 follow-up: a workflow's active run ends in its store at once; the command is then queued only when
                     // its controller is to finish it (any other session gets it queued as before).
+                    bridgeStep("manage_agent_session", `applying the ${action}`);
                     if (!await operatorCommandApplied(sdkClient, targetId, command)) {
                         // G1 residual: the end is marked on the session before its command is queued (session-end-mark.ts).
+                        // The mark and its command are one step for the fence, so it never leaves a mark without its command.
+                        bridgeStep("manage_agent_session", `queueing the ${action}`);
                         if (catalog) await recordSessionEndRequested(catalog, targetId, command, input.sessionId);
-                        await sdkClient._getDuroxideClient().enqueueEvent(`session-${targetId}`, "messages", JSON.stringify(command));
+                        await sdkClient._getDuroxideClient().enqueueEvent(targetOrchId, "messages", JSON.stringify(command));
                     }
                     return `[SYSTEM: ${action} requested for ${targetId}. It settles on its own schedule — poll read_session_info to confirm. Reason: ${reason}]`;
                 } catch (error: any) {
@@ -3227,6 +3679,7 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                     ? resolveEffectiveSpawnOwner((id) => catalog!.getSession(id), input.sessionId)
                     : null,
                 captureToolBinding: () => sessionManager.captureWorkflowToolBinding(input.sessionId),
+                captureWorkspace: () => sessionManager.captureWorkflowWorkspace(input.sessionId),
                 workflowHost,
             }),
 
@@ -3246,7 +3699,7 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
              * Stage 2.1: workflow_definition, this session's own definitions (definition-tool.ts). The calling session is the session;
              * refused inside a Workflow (A1, by the stored lineage).
              */
-            workflowDefinition: async (args: Record<string, unknown>, call?: { toolCallId?: string }) => {
+            workflowDefinition: async (args: Record<string, unknown>, call?: { toolCallId?: string; workspaceInherited?: boolean }) => {
                 try { if (await definitionToolsRefused()) return workflowDefinitionToolsRefusal(); } catch (error) { return workflowToolErrorPayload(error); }
                 // A save's scripts gate from its YAML alone, before the host is made (e02ec6f8 run); a start's is decided on the
                 // stored revision it starts, before its binding is captured (session-definitions.ts).
@@ -3261,6 +3714,8 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                     // FB-008: a capture that fails is not swallowed here. A Start of a revision with script states is refused
                     // (session-definitions.ts startToolBinding); a test runs without the grant, its calls answered by fixtures.
                     binding: () => sessionManager.captureWorkflowToolBinding(input.sessionId),
+                    workspace: () => sessionManager.captureWorkflowWorkspace(input.sessionId),
+                    workspaceInherited: call?.workspaceInherited === true,
                     // Stage 2.3 (P4): the bound agent's workflows list, from the agent this worker loaded (its package, by id),
                     // else from the agent registry's manifest of that package.
                     agentWorkflows: () => boundAgentWorkflows(runConfig.boundAgentName ?? null, runConfig.boundAgentPackageId ?? null),
@@ -3313,8 +3768,12 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                         store: host.store,
                         authorizeNotice: (workflowSessionId, parentSessionId) => authorizeWorkflowTestNotice(
                             id => catalog!.getSession(id), workflowSessionId, parentSessionId),
-                        notice: (parentSessionId, prompt, clientMessageId) => host.duroxideClient.enqueueEvent(`session-${parentSessionId}`, "messages",
-                            JSON.stringify({ prompt, sender: { kind: "system", display: "workflow test" }, clientMessageIds: [clientMessageId] })),
+                        notice: async (parentSessionId, prompt, clientMessageId) => {
+                            const parentOrchId = `session-${parentSessionId}`;
+                            await assertTargetOrchestrationSupported(host.duroxideClient, parentOrchId, parentSessionId, "workflowTestNotice");
+                            await host.duroxideClient.enqueueEvent(parentOrchId, "messages",
+                                JSON.stringify({ prompt, sender: { kind: "system", display: "workflow test" }, clientMessageIds: [clientMessageId] }));
+                        },
                     }, workflowTestScope, input.sessionId)(tool, args);
                 },
             } : {}),
@@ -3328,10 +3787,19 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                     try { host = await workflowBridgeHost(); } catch (error) { return workflowCompletionFailure(error); }
                     await Promise.all(pendingWorkflowToolCalls);
                     return completeWorkflowNodeFromTool(args, { callerSessionId: input.sessionId, store: host.store, client: host.duroxideClient,
-                        onDecided: () => session.closeWorkflowTools(),
+                        onDecided: () => { session.decideWorkflowVisit(); noteVisitDecided(session); },
+                        visitDecided: storedTurnVisitDecided,
                         // A continued session's turn completes only the visit whose prompt it received (RT-3); a turn with none
                         // (null) completes none (D1).
                         ...(workflowTurnVisit ? { turnVisit: workflowTurnVisit.nodeExecutionId } : {}) });
+                },
+                childWorkflows: async (args: Record<string, unknown>) => {
+                    if (!catalog) return workflowToolErrorPayload(new Error("Workflow session catalog is unavailable."));
+                    const host = await workflowBridgeHost();
+                    return childWorkflowsFromTool(args, {
+                        callerWorkflowSessionId: workflowLineage!.agentRoot!.workflowSessionId,
+                        host: { ...host, catalog },
+                    });
                 },
             } : {}),
 
@@ -3413,6 +3881,7 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                     // No parentSessionId and nestingLevel 0 — that IS what
                     // makes this a root. The sub-agent preamble that
                     // spawnAgent builds is deliberately NOT applied.
+                    bridgeStep("create_agent_session", "creating the session");
                     const created = await sdkClient.createSession({
                         sessionId: newSessionId,
                         nestingLevel: 0,
@@ -3441,6 +3910,7 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                         // sessions instead of leaving them to accumulate as
                         // ordinary top-level rows in the user's list.
                         if (args.test_of) meta.metadata = { testOf: String(args.test_of) };
+                        bridgeStep("create_agent_session", "naming the session");
                         await cmsRetryBestEffort(
                             `createAgentSession.updateSession meta session=${newSessionId}`,
                             () => catalog!.updateSession(newSessionId, meta),
@@ -3459,6 +3929,7 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                     // `kind: "agent"` when a manager supplied the opening line,
                     // `kind: "system"` when it is the agent definition's own.
                     const bootstrapFromManager = typeof args.prompt === "string" && args.prompt.trim().length > 0;
+                    bridgeStep("create_agent_session", "sending the opening prompt");
                     await created.send(bootstrap, {
                         ...bootstrapTurnOptions(agentDef.initialRequiredTool),
                         sender: bootstrapFromManager
@@ -3488,7 +3959,8 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                 title?: string;
                 lock_title?: boolean;
                 contract?: Record<string, unknown>;
-                workspace?: import("./types.js").SessionWorkspace | null;
+                workspace?: import("./types.js").SessionWorkspaceSelection;
+                workspaceInherited?: boolean;
             }) => {
                 let createdChildSessionId: string | undefined;
                 try {
@@ -3505,12 +3977,12 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                     if (args.lock_title === true && !catalog) {
                         return "[SYSTEM: spawn_agent failed: session title storage is unavailable.]";
                     }
-                    // Workflow agent states (R16): a session in an agent state's subtree nests by its stored lineage, up to
-                    // level 3 (an agent state's child at level 2 may spawn one level). Elsewhere the ordinary limit applies.
+                    // I9 depth rule: nothing goes past level 2; first Workflow is free; an agent step is at its Workflow's level.
                     const { childNestingLevel, maxNestingLevel } = spawnNesting(input.nestingLevel ?? 0, MAX_NESTING_LEVEL, workflowLineage);
                     if (childNestingLevel > maxNestingLevel) {
-                        // Spec 14: inside a Workflow the refusal says so, with the levels, in words.
-                        return spawnNestingRefusal(childNestingLevel - 1, maxNestingLevel, workflowDefinitionToolsRefused(workflowLineage));
+                        const callerLevel = workflowLineage === null ? (input.nestingLevel ?? 0) : workflowLineage.level;
+                        const insideWorkflow = Boolean(workflowLineage?.agentRoot || workflowLineage?.hasWorkflow);
+                        return spawnNestingRefusal(callerLevel, maxNestingLevel, insideWorkflow);
                     }
 
                     // S2RT-F3: the shared budget's own count (sub-agents pending or running, and active Workflows), as Start
@@ -3618,7 +4090,7 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                     // on the child's first turn. The child id is assigned
                     // first because the provider attaches per session.
                     let childSessionIdForWorkspace: string | undefined;
-                    if (args.workspace) {
+                    if (args.workspace && args.workspace !== "none") {
                         childSessionIdForWorkspace = randomUUID();
                         const checked = await checkWorkspaceForSpawn(sessionManager.getWorkspaceProvider(), {
                             sessionId: childSessionIdForWorkspace,
@@ -3653,7 +4125,7 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                         toolGrant: _parentToolGrant,
                         ...parentConfig
                     } = input.config;
-                    const childConfig: SerializableSessionConfig = {
+                    let childConfig: SerializableSessionConfig = {
                         ...parentConfig,
                         ...(boundAgentName ? { systemMessage: undefined } : {}),
                         ...(agentModel ? { model: agentModel } : {}),
@@ -3669,11 +4141,7 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                         ...(args.contract ? { childContract: args.contract } : {}),
                         ...(composition ?? {}),
                     };
-                    // Session workspaces: omitted inherits the parent's
-                    // workspace (already in the spread), a record replaces
-                    // it, null gives the child none.
-                    if (args.workspace) childConfig.workspace = args.workspace;
-                    else if (args.workspace === null) delete childConfig.workspace;
+                    childConfig = applySessionWorkspaceSelection(childConfig, args.workspace, args.workspaceInherited === true);
 
                     const parentSystemMsg = typeof childConfig.systemMessage === "string"
                         ? childConfig.systemMessage
@@ -3690,7 +4158,9 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                         `- Your final response is automatically forwarded to the parent. Be thorough but concise — the parent synthesizes results from multiple agents. When your task is complete, provide a clear summary of your findings.\n` +
                         `- If the task implies ongoing monitoring or follow-through, keep yourself alive until the goal is complete: for ANY waiting or scheduling use the \`wait\`, \`wait_on_worker\`, \`cron\`, or \`cron_at\` tools — never setTimeout/sleep, and never poll inside one turn.\n` +
                         `- Prefer using \`store_fact\` for larger structured context handoffs across your session lineage; pass fact keys or \`read_facts\` pointers in messages/prompts instead of pasting large context blobs.\n` +
-                        `- FILESYSTEM ISOLATION: parent, siblings, and sub-agents run on separate worker pods and do NOT share a filesystem — the artifact store is the only shared byte channel (\`write_artifact({fromFile})\` → \`read_artifact({toFile})\`; never inline file bytes through messages). Include returned artifact:// links in your response.\n` +
+                        ((runConfig as ManagedSessionConfig).workflowInsideWorkflow === true
+                            ? `- FILESYSTEM ISOLATION: worker-local scratch files do NOT share a filesystem between pods. Attached durable workspace folders are shared: follow the Workflow's inherited workspace, coordinate edits, and allow only one writer when Git HEAD, index or stash can overlap. Use artifacts for worker-local transfers.\n`
+                            : `- FILESYSTEM ISOLATION: parent, siblings, and sub-agents run on separate worker pods and do NOT share a filesystem — the artifact store is the only shared byte channel (\`write_artifact({fromFile})\` → \`read_artifact({toFile})\`; never inline file bytes through messages). Include returned artifact:// links in your response.\n`) +
                         `- Model overrides: call list_available_models first and use only an exact provider:model value it returns.\n` +
                         `- Worker-managed system agents are not valid spawn targets; if one is missing, report that the workers likely need to be restarted.\n` +
                         (canSpawnMore
@@ -3708,8 +4178,23 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                             { requireQualified: Boolean(agentModel) },
                         )
                         : undefined;
-                    if (normalizedModel) childConfig.model = normalizedModel;
+                    if (normalizedModel) {
+                        childConfig.model = normalizedModel;
+                        const resolvedModel = await sessionManager.resolveModelSwitchConfigForSession(
+                            input.sessionId,
+                            normalizedModel,
+                            agentReasoningEffort,
+                            args.context_tier,
+                        );
+                        if (resolvedModel.reasoningEffort !== undefined) {
+                            childConfig.reasoningEffort = resolvedModel.reasoningEffort ?? undefined;
+                        }
+                        if (resolvedModel.contextTier !== undefined) {
+                            childConfig.contextTier = resolvedModel.contextTier ?? undefined;
+                        }
+                    }
 
+                    bridgeStep("spawn_agent", "creating the child session");
                     const childSession = await sdkClient.createSession({
                         ...(childSessionIdForWorkspace ? { sessionId: childSessionIdForWorkspace } : {}),
                         parentSessionId: input.sessionId,
@@ -3718,6 +4203,8 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                         ...spawnAgentCreationBudget(agentIsSystem, MAX_SUB_AGENTS),
                         ...childModelCreationOptions(childConfig),
                         ...(childConfig.workspace ? { workspace: childConfig.workspace } : {}),
+                        ...(childConfig.workspaceDefaults !== undefined ? { workspaceDefaults: childConfig.workspaceDefaults } : {}),
+                        ...(childConfig.workingDirectory ? { workingDirectory: childConfig.workingDirectory } : {}),
                         systemMessage: childConfig.systemMessage,
                         boundAgentName: childConfig.boundAgentName,
                         boundAgentPackageId: childConfig.boundAgentPackageId,
@@ -3766,6 +4253,7 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                             // A requested lock must be durable before the child's
                             // first prompt can trigger title summarization.
                             const capturedMeta = meta;
+                            bridgeStep("spawn_agent", "naming the child session");
                             await (args.lock_title === true ? cmsRetryCritical : cmsRetryBestEffort)(
                                 `runTurn.spawn.updateSession meta session=${childSession.sessionId}`,
                                 () => catalog!.updateSession(childSession.sessionId, capturedMeta),
@@ -3775,6 +4263,7 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
 
                         const contractJson = buildContractJson(args.contract, input.sessionId, childSession.sessionId);
                         if (contractJson) {
+                            bridgeStep("spawn_agent", "recording the child's contract");
                             await cmsRetryCritical(
                                 `runTurn.spawn.upsertChildOutcome contract child=${childSession.sessionId}`,
                                 () => catalog!.upsertChildOutcome({
@@ -3790,6 +4279,7 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                     // Stamped: a spawned child's opening task is written by
                     // THIS agent, not by whoever later reads the child's
                     // transcript. Unstamped it renders as their own "You:".
+                    bridgeStep("spawn_agent", "sending the child its task");
                     await childSession.send(agentTask, {
                         ...bootstrapTurnOptions(bootstrapRequiredTool),
                         sender: { kind: "agent", sessionId: input.sessionId, display: `${runConfig.agentIdentity || "agent"} · task` },
@@ -3819,7 +4309,12 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                         ? ` Child session ${createdChildSessionId} already exists; do not repeat this spawn. Rename it in the portal, then use message_agent with the original task, or use delete_agent before retrying.` : ""}]`;
                 }
             },
-            setSessionModel: async (args: { model?: string; title?: string; reasoning_effort?: import("./model-providers.js").ReasoningEffort | null }) => {
+            setSessionModel: async (args: {
+                model?: string;
+                title?: string;
+                reasoning_effort?: import("./model-providers.js").ReasoningEffort | null;
+                context_tier?: import("./model-providers.js").ContextTier | null;
+            }) => {
                 const requestedModel = String(args.model || "").trim();
                 const failure = (message: string) => requestedModel
                     ? `[SYSTEM: set_session_model failed: ${message}]`
@@ -3829,6 +4324,7 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                     if (args.model !== undefined && !requestedModel) return failure("model must not be empty.");
                     if (!requestedModel && args.title === undefined) return failure("at least one of model or title is required.");
                     if (!requestedModel && args.reasoning_effort !== undefined) return failure("reasoning_effort requires model.");
+                    if (!requestedModel && args.context_tier !== undefined) return failure("context_tier requires model.");
                     let titleUpdate: { title?: string; titleLocked: boolean } | undefined;
                     if (args.title !== undefined) {
                         if (typeof args.title !== "string" || (args.title !== "" && !args.title.trim())) {
@@ -3866,8 +4362,10 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                         input.sessionId,
                         requestedModel,
                         "reasoning_effort" in args ? args.reasoning_effort ?? null : undefined,
+                        "context_tier" in args ? args.context_tier ?? null : undefined,
                     ) : undefined;
                     if (titleUpdate) {
+                        bridgeStep("set_session_model", "saving the title");
                         await cmsRetryCritical(
                             `runTurn.setSessionTitle.updateSession session=${input.sessionId}`,
                             () => catalog!.updateSession(input.sessionId, titleUpdate!),
@@ -3880,6 +4378,7 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                     const sdkClient = new PilotSwarmClient(internalClientConfig());
                     try {
                         await startInternalClient(sdkClient);
+                        bridgeStep("set_session_model", "queueing the model switch");
                         await (sdkClient as any).duroxideClient.enqueueEvent(
                             `session-${input.sessionId}`,
                             "messages",
@@ -3889,7 +4388,8 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                                 id: `set-model-tool-${randomUUID()}`,
                                 args: {
                                     model: resolved.model,
-                                    reasoningEffort: resolved.reasoningEffort,
+                                    ...(resolved.reasoningEffort !== undefined ? { reasoningEffort: resolved.reasoningEffort } : {}),
+                                    ...(resolved.contextTier !== undefined ? { contextTier: resolved.contextTier } : {}),
                                     source: "tool",
                                 },
                             }),
@@ -3910,6 +4410,7 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                     const sdkClient = new PilotSwarmClient(internalClientConfig());
                     try {
                         await startInternalClient(sdkClient);
+                        bridgeStep("regenerate_context", "queueing the regeneration");
                         await (sdkClient as any).duroxideClient.enqueueEvent(
                             `session-${input.sessionId}`,
                             "messages",
@@ -3941,6 +4442,13 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                 try {
                     const child = await resolveManagedChild(args.agent_id);
                     const sdkClient = await getInlineClient();
+                    await assertTargetOrchestrationSupported(
+                        sdkClient._getDuroxideClient(),
+                        child.orchId,
+                        child.sessionId,
+                        "regenerate_agent",
+                    );
+                    bridgeStep("regenerate_agent", "queueing the regeneration");
                     await sdkClient._getDuroxideClient().enqueueEvent(
                         child.orchId,
                         "messages",
@@ -3991,6 +4499,7 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                         const existing = await catalog.getChildOutcome(child.sessionId);
                         const contractJson = appendContractPatchJson(existing?.contractJson ?? null, args.contract_patch, input.sessionId, child.sessionId);
                         if (contractJson) {
+                            bridgeStep("message_agent", "recording the contract patch");
                             await cmsRetryCritical(
                                 `runTurn.message.upsertChildOutcome contract child=${child.sessionId}`,
                                 () => catalog!.upsertChildOutcome({
@@ -4004,6 +4513,13 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                     }
                     const queue = async () => {
                         const sdkClient = await getInlineClient();
+                        await assertTargetOrchestrationSupported(
+                            sdkClient._getDuroxideClient(),
+                            child.orchId,
+                            child.sessionId,
+                            "message_agent",
+                        );
+                        bridgeStep("message_agent", "queueing the message");
                         await sdkClient._getDuroxideClient().enqueueEvent(
                             child.orchId,
                             "messages",
@@ -4015,6 +4531,7 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                     };
                     if (args.deliver === "now") {
                         const caller = await parentControlCaller();
+                        bridgeStep("message_agent", "steering the child");
                         return await withManagementClient((client) => steerChildTurn(client, {
                             childSessionId: child.sessionId,
                             agentLabel: child.orchId,
@@ -4053,6 +4570,8 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                     }
                     const report = buildCheckAgentsReport(children, memo, { full: args?.full === true });
                     if (catalog) {
+                        // A memo from an ended attempt would turn its retry's first report into a delta it never saw.
+                        bridgeStep("check_agents", "recording what it reported");
                         // Fire-and-forget: a lost memo only costs one extra full report next time.
                         void cmsRetryBestEffort(
                             `runTurn.checkAgents memo session=${input.sessionId}`,
@@ -4151,6 +4670,7 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                     const { requestId } = await sendInternalSessionMessage({
                         catalog,
                         duroxideClient: sdkClient._getDuroxideClient(),
+                        beforeEnqueue: () => bridgeStep("send_session_message", "queueing the message"),
                     }, {
                         fromSessionId: input.sessionId,
                         toSessionId: targetSessionId,
@@ -4177,6 +4697,7 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                     await replyInternalSessionMessage({
                         catalog,
                         duroxideClient: sdkClient._getDuroxideClient(),
+                        beforeEnqueue: () => bridgeStep("reply_session_message", "queueing the reply"),
                     }, {
                         requestId: args.request_id,
                         fromSessionId: input.sessionId,
@@ -4203,7 +4724,8 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                             return `[SYSTEM: complete_agent blocked by strict contract validation for ${child.orchId}: ${builtOutcome.violations.map(v => v.message || v.code).join("; ")}]`;
                         }
                     }
-                    if (catalog && builtOutcome) {
+                    if (catalog && builtOutcome && child.sessionKind !== "workflow") {
+                        bridgeStep("complete_agent", "recording the result");
                         await cmsRetryCritical(
                             `runTurn.complete.upsertChildOutcome result child=${child.sessionId}`,
                             () => catalog!.upsertChildOutcome({
@@ -4218,11 +4740,20 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                         );
                     }
                     const sdkClient = await getInlineClient();
+                    await assertTargetOrchestrationSupported(
+                        sdkClient._getDuroxideClient(),
+                        child.orchId,
+                        child.sessionId,
+                        "complete_agent",
+                    );
                     const cmdId = `done-inline-${Date.now()}`;
                     const command = { type: "cmd", cmd: "done", id: cmdId, args: { reason: "Completed by parent" }, requestedBy: input.sessionId };
                     // S7-DX2: a workflow child's command goes through the store first, as the orchestration's path sends it.
+                    bridgeStep("complete_agent", "applying the command");
                     if (!await workflowChildCommandApplied(activityCtx, child.sessionId, command)) {
                         // G1 residual: the end is marked on the child before its command is queued (session-end-mark.ts).
+                        // The mark and its command are one step for the fence, so it never leaves a mark without its command.
+                        bridgeStep("complete_agent", "queueing the command");
                         if (catalog) await recordSessionEndRequested(catalog, child.sessionId, command, input.sessionId);
                         await sdkClient._getDuroxideClient().enqueueEvent(child.orchId, "messages", JSON.stringify(command));
                     }
@@ -4243,7 +4774,8 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                             builtOutcome = buildResultJson(args.partial_result, child, existing?.contractJson ?? null, existing?.resultJson ?? null, "cancelled", "completed_without_result");
                         }
                     }
-                    if (catalog && builtOutcome) {
+                    if (catalog && builtOutcome && child.sessionKind !== "workflow") {
+                        bridgeStep("cancel_agent", "recording the partial result");
                         await cmsRetryCritical(
                             `runTurn.cancel.upsertChildOutcome partial child=${child.sessionId}`,
                             () => catalog!.upsertChildOutcome({
@@ -4258,11 +4790,20 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                         );
                     }
                     const sdkClient = await getInlineClient();
+                    await assertTargetOrchestrationSupported(
+                        sdkClient._getDuroxideClient(),
+                        child.orchId,
+                        child.sessionId,
+                        "cancel_agent",
+                    );
                     const cmdId = `cancel-inline-${Date.now()}`;
                     const command = { type: "cmd", cmd: "cancel", id: cmdId, args: { reason: args.reason ?? "Cancelled by parent" }, requestedBy: input.sessionId };
                     // S7-DX2: a workflow child's command goes through the store first, as the orchestration's path sends it.
+                    bridgeStep("cancel_agent", "applying the command");
                     if (!await workflowChildCommandApplied(activityCtx, child.sessionId, command)) {
                         // G1 residual: the end is marked on the child before its command is queued (session-end-mark.ts).
+                        // The mark and its command are one step for the fence, so it never leaves a mark without its command.
+                        bridgeStep("cancel_agent", "queueing the command");
                         if (catalog) await recordSessionEndRequested(catalog, child.sessionId, command, input.sessionId);
                         await sdkClient._getDuroxideClient().enqueueEvent(child.orchId, "messages", JSON.stringify(command));
                     }
@@ -4276,6 +4817,7 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                 try {
                     const child = await resolveManagedChild(args.agent_id);
                     const caller = await parentControlCaller();
+                    bridgeStep("stop_agent_turn", "stopping the child's turn");
                     return await withManagementClient((client) => stopChildTurn(client, {
                         childSessionId: child.sessionId,
                         agentLabel: child.orchId,
@@ -4291,14 +4833,18 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                 try {
                     const child = await resolveManagedChild(args.agent_id);
                     const sdkClient = await getInlineClient();
-                    if (child.status === "completed" || child.status === "failed" || child.status === "cancelled") {
+                    const childVersion = await readTargetOrchestrationVersion(sdkClient._getDuroxideClient(), child.orchId);
+                    if (isRetiredSessionOrchestrationVersion(childVersion) || child.status === "completed" || child.status === "failed" || child.status === "cancelled") {
+                        bridgeStep("delete_agent", "deleting the child");
                         await sdkClient.deleteSession(child.sessionId);
                         return `[SYSTEM: Sub-agent ${child.orchId} has been deleted.${args.reason ? ` Reason: ${args.reason}` : ""}]`;
                     }
                     const cmdId = `delete-inline-${Date.now()}`;
                     const command = { type: "cmd", cmd: "delete", id: cmdId, args: { reason: args.reason ?? "Deleted by parent" }, requestedBy: input.sessionId };
                     // S7-DX2: a workflow child's delete is applied in the store, as the orchestration's path sends it.
+                    bridgeStep("delete_agent", "applying the delete");
                     if (!await workflowChildCommandApplied(activityCtx, child.sessionId, command)) {
+                        bridgeStep("delete_agent", "queueing the delete");
                         await sdkClient._getDuroxideClient().enqueueEvent(child.orchId, "messages", JSON.stringify(command));
                     }
                     return `[SYSTEM: Graceful deletion requested for sub-agent ${child.orchId}. ` +
@@ -4307,469 +4853,33 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                     return `[SYSTEM: delete_agent failed: ${err?.message || String(err)}]`;
                 }
             },
-            // ── Canvas (root sessions only) ─────────────────────────────
+            // ── Canvas (every agent session) ────────────────────────────
             //
-            // Three layers of the root gate, because they fail differently:
-            // the DECLARATION is filtered off child sessions in
-            // session-manager (catalog row's parentSessionId); the bridge
-            // methods are absent when THIS execution knows its parent
-            // (input.parentSessionId — absent on frozen pre-1.0.32
-            // orchestration versions, hence the third layer); and each method
-            // re-checks the catalog row itself, which is the authority.
-            //
-            // ATOMICITY: drawCanvas persists the canvas_updated event HERE,
-            // awaited, immediately after the byte write — derive, write, and
-            // record happen inside one serialized section, so parallel tool
-            // calls in one assistant message cannot mint duplicate revs.
-            // session-proxy's generic onEvent persister treats
-            // canvas_updated as already-persisted (see EPHEMERAL_TYPES); the
-            // handler's opts.onEvent emit is the live-push half only.
-            // Every session gets the canvas bridge — root, sub-agent, and
-            // sub-sub-agent alike. Each draws its OWN canvases; there is no
-            // cross-session canvas access here, so a child cannot touch its
-            // parent's surface any more than a stranger's.
-            ...({
-                drawCanvas: async (args: { html?: string; fromArtifact?: { sessionId?: string; filename: string; expectedSha256?: string }; note?: string; responseContract?: Record<string, any>; slot?: number; name?: string; session_id?: string }) => {
-                    if (!artifactStore) return { error: "this worker has no artifact store" };
-                    if (!catalog) return { error: "canvas requires the CMS catalog" };
-                    // Review PRS-001: a Workflow agent's base instructions are the Workflow owner's only; a canvas is no way to read
-                    // them. Refused before anything is read or written, in read_artifact's words, whatever the source session.
-                    if (args.fromArtifact && isOwnerOnlyArtifact(args.fromArtifact.filename)) {
-                        return { error: `${ARTIFACT_OWNER_ONLY}: ${ownerOnlyArtifactMessage(args.fromArtifact.filename)} Nothing was drawn.` };
-                    }
-                    const slot = normalizeCanvasSlot(args.slot);
-                    if (slot === null) return { error: "slot must be an integer 1-5" };
-                    const rawName = args.name === undefined ? undefined : String(args.name).trim();
-                    if (rawName !== undefined && rawName.length > 60) {
-                        return { error: "name must be 60 characters or fewer" };
-                    }
-                    const resolved = await resolveCanvasTarget(args.session_id);
-                    if ("error" in resolved) return { error: resolved.error };
-                    const { target, crossSession } = resolved;
-                    const run = canvasDrawChain.then(async () => {
-                        // Source resolution. fromArtifact pulls bytes store-side —
-                        // the same trust stance as read_artifact/write_artifact's
-                        // cross-session paths (the artifact layer is worker-trusted);
-                        // the model never carries the document.
-                        let html: string;
-                        let source: { kind: "artifact"; sessionId: string; filename: string; sha256: string } | undefined;
-                        if (args.fromArtifact) {
-                            const from = args.fromArtifact;
-                            const sourceSessionId = String(from.sessionId || input.sessionId);
-                            const filename = String(from.filename || "");
-                            let text: string;
-                            try {
-                                text = await artifactStore.downloadArtifactText(sourceSessionId, filename);
-                            } catch (err: any) {
-                                return { error: `could not read artifact ${filename} from session ${sourceSessionId}: ${err?.message || String(err)}` };
-                            }
-                            const fetchedBytes = Buffer.byteLength(text, "utf8");
-                            if (fetchedBytes > 900_000) {
-                                return { error: `artifact ${filename} is ${fetchedBytes} bytes; the canvas cap is 900 KB` };
-                            }
-                            const sha256 = nodeCrypto.createHash("sha256").update(text, "utf8").digest("hex");
-                            if (from.expectedSha256 && sha256 !== from.expectedSha256) {
-                                return { error: `SHA_MISMATCH: artifact ${filename} hashes ${sha256}, expected ${from.expectedSha256}; nothing was drawn` };
-                            }
-                            if (!text.trim()) {
-                                return { error: `artifact ${filename} is empty; to clear the canvas pass html: ""` };
-                            }
-                            html = text;
-                            source = { kind: "artifact", sessionId: sourceSessionId, filename, sha256 };
-                        } else {
-                            html = String(args.html ?? "");
-                        }
-                        // Interface card: extract the embedded manifest, resolve the
-                        // EFFECTIVE contract (explicit argument wins; else the
-                        // manifest's, revalidated by the same normalizer; an invalid
-                        // embedded contract with no explicit override fails the draw
-                        // closed rather than arming nothing silently).
-                        const extraction = html ? extractCanvasAppManifest(html) : { manifest: null };
-                        let effectiveContract = args.responseContract;
-                        let manifestWarning: string | undefined;
-                        if (!effectiveContract && html) {
-                            if (extraction.error && !args.fromArtifact) {
-                                // Inline draw with a broken manifest attempt: tolerate —
-                                // the author is iterating live and passed no contract —
-                                // but SAY SO, or they first learn at reuse time when the
-                                // fromArtifact draw fails closed.
-                                manifestWarning = `CANVAS-APP-MANIFEST attempt is broken (${extraction.error}); drawn without it — fix the comment before saving this as an app.`;
-                            } else if (extraction.error) {
-                                return { error: `the artifact's CANVAS-APP-MANIFEST is broken: ${extraction.error}. Fix the stored app or pass an explicit responseContract.` };
-                            }
-                            if (extraction.manifest?.responseContract !== undefined) {
-                                const normalized = normalizeCanvasResponseContract(extraction.manifest.responseContract);
-                                if (normalized.error) {
-                                    return { error: `the embedded CANVAS-APP-MANIFEST contract is invalid: ${normalized.error}. Fix the stored app or pass an explicit responseContract.` };
-                                }
-                                effectiveContract = normalized.contract;
-                            }
-                        }
-                        const app = canvasAppCard(extraction.manifest);
-                        const note = args.note ? String(args.note) : undefined;
-                        // Atomic rev mint (multi-writer safe), AFTER every
-                        // validation refusal above: the mint writes latest_rev
-                        // into the 0045 cache, and a rev minted for a draw
-                        // that then failed validation would unlock ticks on an
-                        // empty slot (latestCanvasRev is table-first). The
-                        // seed from the table/event read floors legacy
-                        // sessions whose cache row never landed. Residual
-                        // window: an upload/record failure AFTER the mint
-                        // burns a phantom rev — infra-failure only, and the
-                        // next successful draw overwrites it; read_canvas
-                        // stays honest because it is log-first.
-                        const seedRev = await latestCanvasRev(catalog, target, slot);
-                        const rev = typeof (catalog as any).mintCanvasRev === "function"
-                            ? await (catalog as any).mintCanvasRev(target, slot, seedRev)
-                            : seedRev + 1;
-                        await artifactStore.uploadArtifact(
-                            target, canvasArtifactFilename(slot), html, "text/html",
-                            // Pinned on EVERY draw, not just the first: uploads
-                            // replace artifact metadata wholesale, so a pin set
-                            // once at rev 1 was silently erased by rev 2.
-                            { pinned: true } as any,
-                        );
-                        const sizeBytes = Buffer.byteLength(html, "utf8");
-                        // Durable commit BEFORE returning: a rev is only ever
-                        // advertised after both its bytes and its event exist.
-                        // The response contract rides the event so every
-                        // client learns it exactly where it learns the rev —
-                        // live push and cold snapshot alike, no extra fetch.
-                        await catalog.recordEvents(target, [{
-                            eventType: "session.canvas_updated",
-                            data: {
-                                rev,
-                                slot,
-                                ...(rawName !== undefined ? { name: rawName } : {}),
-                                sizeBytes,
-                                ...(note ? { note } : {}),
-                                ...(effectiveContract ? { responseContract: effectiveContract } : {}),
-                                // canvas-ws: the page's declared access, checked
-                                // (null when it declares none). It rides the
-                                // event so the portal reads it with the rev it
-                                // belongs to, never an older page's.
-                                workspace: extraction.manifest?.workspace ?? null,
-                                ...(extraction.error ? { manifestError: String(extraction.error).slice(0, 300) } : {}),
-                                ...(source ? { source } : {}),
-                                // Attribution: who actually drew this revision.
-                                // Only present on cross-session draws, so the
-                                // portal can badge "drawn by sub-agent X".
-                                ...(crossSession ? { by: input.sessionId } : {}),
-                            },
-                        }], workerNodeId);
-                        // The per-slot cache (migration 0045). Non-fatal on
-                        // purpose: the event above is durable, and the next
-                        // draw falls back to the event scan if this row is
-                        // missing — failing the draw over a cache write would
-                        // invert the dependency.
-                        try {
-                            await catalog.upsertSessionCanvas?.(target, slot, rawName ?? null, rev, sizeBytes);
-                        } catch { /* self-heals on the next draw */ }
-                        // The app's half of the KV write switch (Part D.3),
-                        // cached so a KV write never re-reads the document.
-                        // A document with no manifest clears it: the new page
-                        // declares nothing, so collaborators cannot write. A
-                        // failed cache write fails CLOSED: the previous app's
-                        // `viewers` switch must not stay armed for a page that
-                        // declared nothing, so clearing is retried and the
-                        // result tells the agent when neither landed.
-                        let kvManifestWarning: string | undefined;
-                        try {
-                            await (catalog as any).setCanvasKvManifest?.(target, slot, extraction.manifest?.kv ?? null);
-                        } catch {
-                            try {
-                                await (catalog as any).setCanvasKvManifest?.(target, slot, null);
-                            } catch {
-                                kvManifestWarning = "the canvas KV manifest cache could not be written; collaborators may keep the previous app's write access until the next successful draw.";
-                            }
-                        }
-                        if (kvManifestWarning) manifestWarning = manifestWarning ? `${manifestWarning} ${kvManifestWarning}` : kvManifestWarning;
-                        // The data plane (migration 0047): doc pointer for
-                        // live viewers + RESET of the data mirror — the new
-                        // page starts from its own initial state, never the
-                        // old page's stale ticks. Non-fatal: the plane is the
-                        // acceleration path, the event above is the truth.
-                        try {
-                            if (await (catalog as any).canvasLiveAvailable?.()) {
-                                const sha = createHash("sha256").update(html, "utf8").digest("hex");
-                                await (catalog as any).upsertCanvasLiveDoc?.(target, slot, { rev, sha }, input.sessionId);
-                            }
-                        } catch { /* live viewers resync from events */ }
-                        return {
-                            rev,
-                            slot,
-                            ...(rawName !== undefined ? { name: rawName } : {}),
-                            sizeBytes,
-                            ...(source ? { source } : {}),
-                            ...(app ? { app } : {}),
-                            ...(effectiveContract ? { responseContract: effectiveContract } : {}),
-                            ...(manifestWarning ? { manifestWarning } : {}),
-                        };
-                    }).catch((err: any) => ({ error: err?.message || String(err) }));
-                    canvasDrawChain = run.then(() => undefined, () => undefined);
-                    return run;
-                },
-                updateCanvas: async (args: { data?: Record<string, any>; patch?: Record<string, any>; note?: string; slot?: number; session_id?: string }) => {
-                    if (!catalog) return { error: "canvas requires the CMS catalog" };
-                    const slot = normalizeCanvasSlot(args.slot);
-                    if (slot === null) return { error: "slot must be an integer 1-5" };
-                    const resolved = await resolveCanvasTarget(args.session_id);
-                    if ("error" in resolved) return { error: resolved.error };
-                    const { target, crossSession } = resolved;
-                    const isPatch = args.patch !== undefined;
-                    const body = isPatch ? args.patch : args.data;
-                    // Rate limit at the source: the plane makes ticks cheap
-                    // enough that a runaway loop could flood viewers. Applies
-                    // per (target, slot) within this execution.
-                    const now = Date.now();
-                    const tickKey = `${target}:${slot}`;
-                    const lastTick = canvasTickClock.get(tickKey) || 0;
-                    if (now - lastTick < CANVAS_TICK_MIN_INTERVAL_MS) {
-                        return { error: `ticking slot ${slot} faster than ${CANVAS_TICK_MIN_INTERVAL_MS} ms apart — aggregate your changes into fewer, larger ticks` };
-                    }
-                    canvasTickClock.set(tickKey, now);
-                    const run = canvasDrawChain.then(async () => {
-                        if ((await latestCanvasRev(catalog, target, slot)) === 0) {
-                            return { error: `no canvas has been drawn in slot ${slot} — draw_canvas first; ticks patch an existing page` };
-                        }
-                        const planeAvailable = await (catalog as any).canvasLiveAvailable?.().catch(() => false);
-                        // The plane is where merges live. Without it (older
-                        // deployment), a patch has no current state to merge
-                        // against — refuse with the actionable alternative
-                        // instead of guessing.
-                        if (isPatch && !planeAvailable) {
-                            return { error: "this deployment predates the canvas data plane — send data (the whole state) instead of patch" };
-                        }
-                        // Whole state after this write, whoever computes it:
-                        // the plane merges patches server-side; a plain PUT is
-                        // its own whole state.
-                        let mergedPayload: Record<string, unknown> = (body ?? {}) as Record<string, unknown>;
-                        let planeSeq: number | undefined;
-                        if (planeAvailable) {
-                            const live = await (catalog as any).upsertCanvasLiveTick(
-                                target, slot,
-                                isPatch ? { patch: body } : { data: body },
-                                input.sessionId,
-                                32_768,
-                            );
-                            if (live?.refused) {
-                                return {
-                                    error: `the merged canvas state would exceed 32768 bytes`
-                                        + (live.currentSizeBytes != null ? ` (currently ${live.currentSizeBytes} bytes)` : "")
-                                        + `. Aggregate the data, remove stale keys (patch with null deletes), or redraw if the shape truly grew.`,
-                                };
-                            }
-                            mergedPayload = live.payload ?? mergedPayload;
-                            planeSeq = live.seq;
-                        }
-                        const sizeBytes = Buffer.byteLength(JSON.stringify(mergedPayload), "utf8");
-                        // Dual-write phase: the durable event carries the
-                        // MERGED whole state so pre-plane readers (older
-                        // portals, cold loads) stay complete. Flipping
-                        // PILOTSWARM_CANVAS_DURABLE_TICKS=0 ends this — only
-                        // after every reader in the environment prefers the
-                        // plane, and the completion checkpoint ships with
-                        // that flip.
-                        let dataRev: number | undefined;
-                        // The flag only silences durable ticks where the
-                        // plane actually took the write. Plane absent =
-                        // today's path stays, whatever the flag says —
-                        // otherwise a PUT would be written NOWHERE and still
-                        // report success.
-                        if (!planeAvailable || process.env.PILOTSWARM_CANVAS_DURABLE_TICKS !== "0") {
-                            dataRev = (await latestCanvasDataRev(catalog, target, slot)) + 1;
-                            await catalog.recordEvents(target, [{
-                                eventType: "session.canvas_data",
-                                data: {
-                                    dataRev,
-                                    slot,
-                                    sizeBytes,
-                                    payload: mergedPayload,
-                                    ...(planeSeq !== undefined ? { planeSeq } : {}),
-                                    ...(isPatch ? { patched: true } : {}),
-                                    ...(crossSession ? { by: input.sessionId } : {}),
-                                    ...(args.note ? { note: String(args.note) } : {}),
-                                },
-                            }], workerNodeId);
-                        }
-                        return {
-                            ...(dataRev !== undefined ? { dataRev } : {}),
-                            ...(planeSeq !== undefined ? { seq: planeSeq } : {}),
-                            slot,
-                            sizeBytes,
-                            mode: isPatch ? "patch" : "data",
-                        };
-                    }).catch((err: any) => ({ error: err?.message || String(err) }));
-                    canvasDrawChain = run.then(() => undefined, () => undefined);
-                    return run;
-                },
-                // Bring an ALREADY-DRAWN canvas to the user's screen without
-                // redrawing it: no bytes, no new rev, nothing marked unseen.
-                // The portal routes the event through the same flip guards a
-                // draw uses (active session, freshness, per-slot opt-out).
-                showCanvas: async (args: { slot?: number; session_id?: string }) => {
-                    if (!catalog) return { error: "canvas requires the CMS catalog" };
-                    const slot = normalizeCanvasSlot(args.slot);
-                    if (slot === null) return { error: "slot must be an integer 1-5" };
-                    const resolved = await resolveCanvasTarget(args.session_id);
-                    if ("error" in resolved) return { error: resolved.error };
-                    const { target, crossSession } = resolved;
-                    const rev = await latestCanvasRev(catalog, target, slot);
-                    if (rev === 0) {
-                        return { error: `nothing has been drawn in slot ${slot} — draw_canvas first; show_canvas only presents an existing canvas` };
-                    }
-                    await catalog.recordEvents(target, [{
-                        eventType: "session.canvas_presented",
-                        data: { slot, rev, ...(crossSession ? { by: input.sessionId } : {}) },
-                    }], workerNodeId);
-                    return { presented: true, slot, rev };
-                },
-                // Door 3 of the canvas KV store: the agent. Same chokepoint
-                // as the browser doors; the principal is the session itself.
-                canvasKv: async (args: { op: "get" | "put" | "list" | "delete"; key?: string; value?: unknown; prefix?: string; limit?: number; after?: string; ifMatch?: number; slot?: number; session_id?: string }) => {
-                    if (!catalog) return { error: "canvas KV requires the CMS catalog" };
-                    if (typeof (catalog as any).canvasKvWrite !== "function") return { error: "this deployment's catalog predates the canvas KV store (migration 0064)" };
-                    const slot = normalizeCanvasSlot(args.slot);
-                    if (slot === null) return { error: "slot must be an integer 1-5" };
-                    const resolved = await resolveCanvasTarget(args.session_id);
-                    if ("error" in resolved) return { error: resolved.error };
-                    const { target } = resolved;
-                    const principal = { kind: "agent" as const, sessionId: input.sessionId };
-                    const store = catalog as any;
-                    try {
-                        switch (args.op) {
-                            case "get": {
-                                if (!args.key) return { error: "key is required for get (use list with a prefix to browse)" };
-                                const read = await readCanvasKv(store, target, slot, principal, { key: args.key });
-                                return read.entries.length ? { found: true, ...read.entries[0] } : { found: false, key: args.key };
-                            }
-                            case "list": {
-                                const read = await readCanvasKv(store, target, slot, principal, { prefix: args.prefix, limit: args.limit, after: args.after });
-                                return { entries: read.entries, ...(read.nextAfter ? { nextAfter: read.nextAfter } : {}), policy: read.policy };
-                            }
-                            case "put":
-                            case "delete": {
-                                if (!args.key) return { error: "key is required" };
-                                const op = args.op === "put"
-                                    ? { op: "put" as const, key: args.key, value: args.value, ifMatch: args.ifMatch ?? null }
-                                    : { op: "delete" as const, key: args.key, ifMatch: args.ifMatch ?? null };
-                                const written = await writeCanvasKv(store, target, slot, principal, [op]);
-                                const result = written.results[0];
-                                return result.ok
-                                    ? { ok: true, key: result.key, rev: result.rev }
-                                    : { error: `${result.code}: ${result.error}`, key: result.key, ...(result.rev !== undefined ? { rev: result.rev } : {}) };
-                            }
-                            default:
-                                return { error: `op must be get, put, list or delete (got ${String((args as any).op)})` };
-                        }
-                    } catch (err: any) {
-                        return { error: err?.message || String(err) };
-                    }
-                },
-                // The app catalog (interactive-canvas-apps Part F). Publish
-                // copies the canvas bytes to a pinned `app-<name>.html`
-                // artifact and writes ONE shared fact `apps/<name>` whose value
-                // is the card — derived from the document's manifest, never
-                // from the model's memory of it. Find is a ranked search over
-                // that namespace (hybrid on an enhanced store, a plain listing
-                // with a lexical filter on a base store).
-                publishCanvasApp: async (args: { name?: string; description?: string; tags?: string[]; slot?: number; session_id?: string }) => {
-                    const slot = normalizeCanvasSlot(args.slot);
-                    if (slot === null) return { error: "slot must be an integer 1-5" };
-                    const resolved = await resolveCanvasTarget(args.session_id);
-                    if ("error" in resolved) return { error: resolved.error };
-                    return publishCanvasApp(
-                        { artifactStore, catalog, factStore, sessionId: input.sessionId, agentIdentity: runConfig.agentIdentity ?? null, workerNodeId },
-                        { name: args.name, description: args.description, tags: args.tags, slot, target: resolved.target },
-                    );
-                },
-                findCanvasApp: async (args: { query?: string; limit?: number }) => findCanvasApp({ factStore }, args),
-                readCanvas: async (args: { offset?: number; maxBytes?: number; manifestOnly?: boolean; includeData?: boolean; slot?: number; session_id?: string }) => {
-                    if (!artifactStore) return { error: "this worker has no artifact store" };
-                    if (!catalog) return { error: "canvas requires the CMS catalog" };
-                    const slot = normalizeCanvasSlot(args.slot);
-                    if (slot === null) return { error: "slot must be an integer 1-5" };
-                    const resolved = await resolveCanvasTarget(args.session_id);
-                    if ("error" in resolved) return { error: resolved.error };
-                    const { target } = resolved;
-                    // "What is the page showing right now?" — the plane's
-                    // last-value row, one PK read. Opt-in (the payload can be
-                    // 32 KB of model context) and independent of paging.
-                    const liveState = async () => {
-                        if (!args.includeData) return {};
-                        try {
-                            if (!(await (catalog as any).canvasLiveAvailable?.())) return {};
-                            const rows = await (catalog as any).getCanvasLive?.(target);
-                            const hit = (rows || []).find((r: any) => Number(r.slot) === slot);
-                            return hit ? { live: { seq: hit.seq, data: hit.payload, updatedBy: hit.updatedBy, updatedAt: hit.updatedAt } } : {};
-                        } catch { return {}; }
-                    };
-                    try {
-                        // Log FIRST: the event log is the single authority on
-                        // whether a canvas exists. Orphan bytes from a crashed
-                        // half-draw (or a user-uploaded canvas.html) read as
-                        // "not drawn" — the documented conservative answer.
-                        // Known window: a crash BETWEEN byte write and event
-                        // write on a redraw serves rev-N metadata over rev-N+1
-                        // bytes until the next successful draw. Self-healing;
-                        // accepted.
-                        if (args.manifestOnly) {
-                            // The interface card without the bytes: embedded
-                            // manifest summary from the stored document plus the
-                            // ARMED contract from the latest draw event — the
-                            // pair an inheriting agent needs to interpret
-                            // canvas-action messages and author ticks.
-                            const latest = await latestCanvasEventData(catalog, target, slot);
-                            if (latest.rev === 0) return { exists: false };
-                            const docText = await artifactStore.downloadArtifactText(target, canvasArtifactFilename(slot));
-                            const extraction = extractCanvasAppManifest(docText);
-                            const card = canvasAppCard(extraction.manifest);
-                            // Events are writable via send_session_event with no
-                            // validation — the armed contract re-passes the
-                            // normalizer here so an injected megabyte "contract"
-                            // cannot ride a cheap read into model context.
-                            const armed = normalizeCanvasResponseContract(latest.responseContract);
-                            return {
-                                exists: true,
-                                rev: latest.rev,
-                                sizeBytes: Buffer.byteLength(docText, "utf8"),
-                                ...(card ? { app: card } : {}),
-                                ...(armed.contract ? { responseContract: armed.contract } : {}),
-                                ...(extraction.error ? { manifestError: extraction.error } : {}),
-                                ...(await liveState()),
-                            };
-                        }
-                        const rev = await latestCanvasRev(catalog, target, slot);
-                        if (rev === 0) return { exists: false };
-                        const text = await artifactStore.downloadArtifactText(target, canvasArtifactFilename(slot));
-                        const offset = Math.max(0, Math.floor(Number(args.offset) || 0));
-                        const maxChars = Math.min(262_144, Math.max(1, Math.floor(Number(args.maxBytes) || 65_536)));
-                        const content = text.slice(offset, offset + maxChars);
-                        return {
-                            exists: true,
-                            rev,
-                            sizeBytes: Buffer.byteLength(text, "utf8"),
-                            // offset/paging are UTF-16 code units ("characters");
-                            // sizeChars is the value offset reconciles against.
-                            sizeChars: text.length,
-                            offset,
-                            content,
-                            truncated: offset + content.length < text.length,
-                            ...(await liveState()),
-                        };
-                    } catch (err: any) {
-                        return { error: err?.message || String(err) };
-                    }
-                },
+            // The methods live in canvas-operations.ts, which needs no turn.
+            // Every agent session gets the canvas bridge — root, sub-agent,
+            // and sub-sub-agent alike — and has its own canvases. Through
+            // session_id it may also write to an ANCESTOR agent's canvas
+            // (an explicit id, or "parent"); resolveCanvasTarget enforces the
+            // rule, so siblings, children, strangers and Workflow sessions
+            // are refused.
+            ...createCanvasOperations({
+                catalog: catalog ?? null,
+                artifactStore: artifactStore ?? null,
+                factStore: factStore ?? null,
+                writerSessionId: input.sessionId,
+                workerNodeId,
+                agentIdentity: runConfig.agentIdentity ?? null,
+                mode: "agent",
+                fence: bridgeStep,
             }),
+            findCanvasApp: async (args: { query?: string; limit?: number }) => findCanvasApp({ factStore }, args),
         } as const;
 
-        // Cooperative cancellation: poll for lock steal
-        let cancelled = false;
+        // Cooperative cancellation: poll for lock steal (the latch and fresh reader are activity-scoped, above).
         cancelPoll = setInterval(() => {
             if (activityCtx.isCancelled()) {
-                cancelled = true;
-                traceWarn(`[runTurn] activity cancelled for ${input.sessionId} turn ${input.turnIndex ?? 0} (its lock was lost); aborting the turn`);
+                latchCancelled();
+                traceWarn(`[runTurn] activity cancelled for ${input.sessionId} turn ${input.turnIndex ?? 0} (its lock was lost, or the session was cancelled or deleted); aborting the turn`);
                 faultPoint("turn.control.cancel-observed");
                 session?.abort?.();
                 if (cancelPoll) clearInterval(cancelPoll);
@@ -4787,6 +4897,53 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                 if (!promise || typeof (promise as Promise<unknown>).then !== "function") return;
                 pendingEventWrites.push((promise as Promise<unknown>).catch(() => {}));
             };
+            const eventBatcher = catalog
+                ? new TurnEventBatcher({
+                    windowMs: TURN_EVENT_BATCH_WINDOW_MS,
+                    maxBatchSize: TURN_EVENT_BATCH_MAX_SIZE,
+                    maxWriteSliceSize: TURN_EVENT_BATCH_MAX_SLICE_SIZE,
+                    writeBatch: async (events) => {
+                        let lastErr: unknown = null;
+                        const ok = await cmsRetryBestEffort(
+                            `runTurn.onEvent recordEvents (${events.length} events) session=${input.sessionId}`,
+                            async () => {
+                                try {
+                                    await catalog.recordEvents(input.sessionId, events, workerNodeId);
+                                    return true;
+                                } catch (err) {
+                                    lastErr = err;
+                                    throw err;
+                                }
+                            },
+                            (msg) => activityCtx.traceInfo(msg),
+                        );
+                        if (ok !== true) {
+                            throw lastErr ?? new Error("recordEvents batch write failed");
+                        }
+                    },
+                    writeSingle: async (event) => {
+                        await catalog.recordEvents(input.sessionId, [event], workerNodeId);
+                    },
+                    onError: (err, events) => {
+                        activityCtx.traceInfo(
+                            `[runTurn.onEvent] dropped ${events.length} event(s) (${events.map((e) => e.eventType).join(",")}) for session=${input.sessionId}: ${(err as any)?.message ?? err}`,
+                        );
+                    },
+                })
+                : null;
+            const drainPendingEventWrites = async () => {
+                if (eventBatcher) await eventBatcher.flush();
+                const pending = pendingEventWrites.splice(0);
+                if (pending.length > 0) await Promise.allSettled(pending);
+            };
+            const closePendingEventWrites = async () => {
+                if (eventBatcher) await eventBatcher.close();
+                const pending = pendingEventWrites.splice(0);
+                if (pending.length > 0) await Promise.allSettled(pending);
+            };
+            activeEventBatcher = eventBatcher;
+            activeDrainPendingEventWrites = drainPendingEventWrites;
+            activeClosePendingEventWrites = closePendingEventWrites;
             // The CLI's model.* trace events are recorded only while the
             // debug.enable_model_event_logging feature is on for the session
             // owner. Resolved once per turn from the in-memory feature cache.
@@ -4939,18 +5096,19 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                     } else if (event.eventType === "tool.execution_complete" && isFailureToolCompletion(event.data)) {
                         turnTelemetry.toolErrors += 1;
                     }
-                    // Best-effort with one transient retry. trackEventWrite tracks
-                    // the wrapped promise so the post-turn barrier waits for the
-                    // retry to settle before emitting turn_completed.
-                    const writePromise = cmsRetryBestEffort(
-                        `runTurn.onEvent recordEvent ${persistedEvent.eventType} session=${input.sessionId}`,
-                        () => catalog.recordEvents(input.sessionId, [persistedEvent], workerNodeId),
-                        (msg) => activityCtx.traceInfo(msg),
-                    );
                     // Task summaries are a redundant UI projection. The
-                    // original tool/lifecycle events still use the barrier;
+                    // original tool/lifecycle events coalesce through
+                    // eventBatcher and flush at the post-turn barrier;
                     // a stuck projection write must not delay turn commit.
-                    if (event.eventType !== "native.task_updated") trackEventWrite(writePromise);
+                    if (event.eventType === "native.task_updated") {
+                        void cmsRetryBestEffort(
+                            `runTurn.onEvent recordEvent ${persistedEvent.eventType} session=${input.sessionId}`,
+                            () => catalog.recordEvents(input.sessionId, [persistedEvent], workerNodeId),
+                            (msg) => activityCtx.traceInfo(msg),
+                        );
+                    } else {
+                        eventBatcher?.enqueue(persistedEvent);
+                    }
                 }
                 : undefined;
 
@@ -5111,6 +5269,17 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
             };
             const decidedTurnVisit = (): string | null =>
                 workflowTurnVisit?.nodeExecutionId && !workflowTurnVisit.open ? workflowTurnVisit.nodeExecutionId : null;
+            // Issue I1 (reviews R3-2, R4-1): the turn's fixed visit (a continued session's turn visit, or a session: new step's
+            // own visit, which readTurnVisit does not give) is read again ordered after any decision in flight: readTurnVisit's
+            // plain read can see an open visit while a decision of it commits (a retry whose earlier attempt's completion was
+            // still committing when its worker was lost). A turn whose visit is decided does not run; a read that fails or
+            // times out fails the turn (it is retried). The visit chosen and the Stops' routing do not change.
+            const decidedAtAdmission = async (): Promise<string | null> => {
+                const decided = decidedTurnVisit();
+                if (decided) return decided;
+                const visit = workflowTurnVisit ? workflowTurnVisit.nodeExecutionId : oneShotVisit();
+                return visit && await storedTurnVisitDecided() === true ? visit : null;
+            };
 
             // ── Turn control T3: turn start (replaces setActiveTurnIndex) ──
             // Not best-effort: without it no control could reach this turn,
@@ -5130,7 +5299,7 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                 if (workflowAgentTools && workflowTurnVisit?.nodeExecutionId) workflowAgentTools.nodeExecutionId = workflowTurnVisit.nodeExecutionId;
                 // RT-D2 (C1): the end's fence is the visit this admission uses, set before any path can end the turn.
                 tc.visitFence = workflowTurnVisit ? { visit: workflowTurnVisit.nodeExecutionId } : null;
-                const decided = decidedTurnVisit();
+                const decided = await decidedAtAdmission();
                 let start = 0;
                 if (lifecycle && (started.stopped || started.controls.length > 0)) {
                     // The saved cursor is read only when needed. A session
@@ -5146,10 +5315,15 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                     // stopped turn (D6). A continued session's turn whose visit
                     // is decided is ended the same way (the fence: its Stop
                     // may have found no turn and is not sent again).
+                    // Review TH-4 (#382): a cancelled activity ends neither way. It returns cancelled, read again after the
+                    // event drain, so it takes no carried steers and records no turn not run at admission.
+                    if (lockCut()) return { type: "cancelled" } as TurnResult;
+                    await drainPendingEventWrites();
+                    if (lockCut()) return { type: "cancelled" } as TurnResult;
                     tc.earlyStop = true;
                     tc.startCursor = start;
                     tc.carriedTaken = tc.carried.length > 0;
-                    await Promise.allSettled(pendingEventWrites.splice(0));
+                    notRunAtAdmission = Boolean(decided);
                     activityCtx.traceInfo(decided && !started.stopped && !openStop
                         ? `[turn-control] session=${input.sessionId} turn=${tc.turn} not run: its workflow visit ${decided} is decided`
                         : `[turn-control] session=${input.sessionId} turn=${tc.turn} stopped at turn start`);
@@ -5191,12 +5365,29 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                 // No turn control: no Stop reaches a turn, but a turn whose visit is decided still does not run (the fence).
                 workflowTurnVisit = await readWorkflowTurnVisit();
                 if (workflowAgentTools && workflowTurnVisit?.nodeExecutionId) workflowAgentTools.nodeExecutionId = workflowTurnVisit.nodeExecutionId;
-                const decided = decidedTurnVisit();
+                const decided = await decidedAtAdmission();
                 if (decided) {
                     session.closeWorkflowTools();
-                    await Promise.allSettled(pendingEventWrites.splice(0));
+                    // Review TH-4 (#382): as above, a cancelled activity returns cancelled.
+                    if (lockCut()) return { type: "cancelled" } as TurnResult;
+                    await drainPendingEventWrites();
+                    if (lockCut()) return { type: "cancelled" } as TurnResult;
+                    notRunAtAdmission = true;
                     activityCtx.traceInfo(`[runTurn] session=${input.sessionId} not run: its workflow visit ${decided} is decided`);
                     return { type: "stopped", reason: `The workflow already ended cycle ${decided}; this turn was not run.` } as TurnResult;
+                }
+            }
+            // Issue I1, review D-2: a later cycle whose earlier cycles' conversation was lost after their report (recorded when
+            // their turn ended, before this one started) is told so instead of being told those cycles are above.
+            if (workflowFenceStore && workflowTurnVisit?.nodeExecutionId && !workflowTurnVisit.inherited
+                && effectivePrompt.includes(WORKFLOW_AGENT_CYCLE_MEMORY_WORDS)) {
+                const visit = workflowTurnVisit.nodeExecutionId;
+                const lost = await cmsRetryCritical(`runTurn.cyclesLost session=${input.sessionId}`,
+                    () => workflowFenceStore.readAgentCyclesLostBefore(input.sessionId, visit), (msg) => activityCtx.traceInfo(msg));
+                if (lost && lost.lost.length > 0) {
+                    lostCycles = lost;
+                    effectivePrompt = withLostCycles(effectivePrompt);
+                    activityCtx.traceInfo(`[runTurn] session=${input.sessionId}: cycle ${lost.cycle} is told cycles ${lost.lost.join(",")} were lost`);
                 }
             }
 
@@ -5337,13 +5528,12 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                 await noteWorkspaceOpened(session, input.sessionId, input.workspaceRevision ?? 1, { path: openedAttach.path, extraPaths }, (msg) => activityCtx.traceInfo(msg));
             }
 
-            // Section 4.11: the default folders this turn used, recorded when
-            // they change. Only where the provider has defaults at all, so a
-            // worker without them reads nothing more.
-            if (workspaceDefaults !== null || sessionManager.getWorkspaceProvider()?.defaultFolders) {
-                if (typeof session?.getRecordedDefaults === "function") {
-                    await noteWorkspaceDefaults(session, input.sessionId, input.workspaceRevision ?? 1, turnDefaults, (msg) => activityCtx.traceInfo(msg));
-                }
+            // Section 4.11: even an empty resolution is durable. It proves a
+            // real turn completed with no provider folders, rather than that
+            // defaults have not been resolved yet.
+            if (workspaceConfig.workspaceDefaults !== null && typeof session?.getRecordedDefaults === "function") {
+                await noteWorkspaceDefaults(session, input.sessionId, input.workspaceRevision ?? 1, turnDefaults,
+                    turnCapturedDefaults, (msg) => activityCtx.traceInfo(msg));
             }
 
             // Session workspaces (section 4.6): the repo agents and skills this
@@ -5411,7 +5601,10 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                     },
                 }
                 : undefined;
+            // One turn's tool call counts (the decide per-turn cap), shared by the first run and every recovery re-run.
+            const toolCallCounts = new Map<string, number>();
             const runTurnWithPrompt = async (targetSession: any, prompt: string) => {
+                throwIfDrainCut("before the model run");
                 // Workflow intake (runTurnV5, design 5.5; exposure protocol
                 // revision 2, section 4): the carried items come before
                 // whatever prompt this attempt finally sends, after any stash
@@ -5445,10 +5638,7 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                     intakeRun = run;
                     // The activity's cancellation, latched: once read true it stays so for every later run and send of this
                     // activity, and its tail returns cancelled, as when the poll observes it.
-                    const eligible = () => {
-                        if (!cancelled && typeof activityCtx.isCancelled === "function" && activityCtx.isCancelled() === true) cancelled = true;
-                        return !cancelled;
-                    };
+                    const eligible = () => !lockCut();
                     if (!eligible()) {
                         traceWarn(`[runTurn] activity cancelled for ${input.sessionId}; this run of the attempt does not start, and nothing is sent`);
                         return { type: "error", message: INTAKE_ENDED_BEFORE_SEND_MESSAGE } as TurnResult;
@@ -5457,8 +5647,16 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                     // marked read when this turn succeeds).
                     intakeAdmission = intakeAdmissionFor(notedPrompt, run, eligible);
                 }
+                // Again right before the send: the lookups above await, and the drain can cancel the attempt meanwhile.
+                throwIfDrainCut("before the send");
+                // Review SF-3 (#382): so can a lost lock or a terminal cancel; a cancelled activity starts no run.
+                if (lockCut()) {
+                    traceWarn(`[runTurn] activity cancelled for ${input.sessionId} before the send; this run does not start, and nothing is sent`);
+                    return { type: "cancelled" } as TurnResult;
+                }
                 const ran = await targetSession.runTurn(modelPrompt, {
                     ...(intakeAdmission ? { intakeAdmission } : {}),
+                    mayStillSend: () => !lockCut(),
                     onEvent,
                     trace: traceWarn,
                     liveTurn: liveTurnEnabled,
@@ -5473,19 +5671,36 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                     ...(stepReminder ? { stepReminder } : {}),
                     cycleOrigin: input.cycleOrigin,
                     turnIndex: input.turnIndex,
+                    toolCallCounts,
                     controlToolBridge,
                     ...(input.durableSignals ? { durableSignals: true } : {}),
                     ...(runConfig.webhookEndpoints ? { webhookEndpoints: true } : {}),
                     ...(turnAttachmentBlobs.length > 0 ? { attachments: turnAttachmentBlobs } : {}),
                     ...(tc?.live ? { turnControl: tc.live } : {}),
                 });
-                // Review RT-F1: a model run aborted after a turn-control failure that did not settle is not reused or saved
-                // live: its warm session is dropped (destroyed, so the CLI stops and flushes) before the snapshot is committed.
+                // A run that returns after this worker began shutting down is not trusted, whatever it reports: the shutdown
+                // aborts running sessions, and an aborted run can return as completed. Its turn result is neither written
+                // back nor committed. A later attempt runs the turn again unless another attempt already saved a result (a
+                // workspace session gets the partial-changes note). Events already recorded and the run's tool effects
+                // remain. A genuine completion that returns this late is dropped the same way, as a crash at that moment
+                // would drop it.
+                if ((sessionManager.shutdownCount?.() ?? 0) !== shutdownsAtStart) {
+                    sessionManager.markTurnCut?.(input.sessionId, turnGeneration);
+                    traceWarn(`[runTurn] session=${input.sessionId}: this worker began shutting down during the model run `
+                        + `(it returned ${ran.type}); the attempt's result is not saved`);
+                    throw new Error(TURN_CUT_BY_SHUTDOWN_MESSAGE);
+                }
+                throwIfDrainCut("after the model run");
+                // Review RT-F1: a model run aborted after a turn-control failure that did not settle (or, review R2-2 of
+                // issue I1, a run a Stop settled by force) is not reused or saved live: its warm session is dropped
+                // (destroyed, so the CLI stops and flushes) before the snapshot is committed and the session lock is released.
                 const unsettled = (targetSession as { takeUnsettledRun?: () => boolean }).takeUnsettledRun;
                 if (typeof unsettled === "function" && unsettled.call(targetSession)) {
-                    traceWarn(`[runTurn] session=${input.sessionId}: the model run aborted after a turn-control failure did not settle; dropping its warm session`);
+                    runForcedSettled = true;
+                    traceWarn(`[runTurn] session=${input.sessionId}: the model run did not settle after its abort; dropping its warm session`);
                     try {
-                        await sessionManager.invalidateWarmSession(input.sessionId, { lockHeld: true });
+                        // Review R3-3: bounded, so the session lock is released even when the CLI does not answer the disconnect.
+                        await sessionManager.invalidateWarmSession(input.sessionId, { lockHeld: true, destroyDeadlineMs: DROPPED_TURN_DESTROY_DEADLINE_MS });
                     } catch (err: any) {
                         // Review RT-F1-L1: the unsettled session is never committed or reused. invalidateWarmSession forgets
                         // the handle whatever fails; this attempt fails (retryable) so nothing of it is saved.
@@ -5499,7 +5714,30 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
             if (tc) await faultPointAsync("turn.control.before-send", { sessionId: input.sessionId });
             let result = await runTurnWithPrompt(session, effectivePrompt);
 
-            if (result.type === "error" && isLiveSessionLostErrorMessage((result as any).message)) {
+            // Issue I1 (reviews R1-3, R2-1): a turn whose Workflow visit is decided (its result was recorded in this turn, in
+            // any of its runs, or its visit closed meanwhile) is not replayed after a lost live session or a corrupted
+            // transcript: the replay would run the visit's task again with its tools open. Each recovery checks before it
+            // resets anything, and again just before its model run. The turn ends as stopped instead, as a Stop would end it:
+            // nothing of it is committed (the next turn starts from the last committed snapshot), and it is not retried. A
+            // store that cannot be read fails the turn (it is retried, and the turn-start fence reads the visit again).
+            const visitDecidedNow = async (): Promise<boolean> => visitDecidedThisTurn || await storedTurnVisitDecided() === true;
+            const notRunAgain = async (why: string): Promise<TurnResult> => {
+                // Review TH-3 (#382): a cancelled activity drops no warm session and is not recorded as not run again: its
+                // tail returns cancelled, and a lost lock's retry decides the visit afresh.
+                if (lockCut()) return { type: "cancelled" } as TurnResult;
+                notRunAgainRan = true;
+                traceWarn(`[runTurn] session=${input.sessionId}: the turn's workflow visit is decided; it is not run again after: ${why}`);
+                await sessionManager.invalidateWarmSession(input.sessionId, { lockHeld: true, destroyDeadlineMs: DROPPED_TURN_DESTROY_DEADLINE_MS }).catch((err: any) =>
+                    traceWarn(`[runTurn] warm-session invalidation failed (non-fatal): ${err?.message ?? err}`));
+                return { type: "stopped", reason: "The workflow step's result is recorded; the rest of its turn was lost with its "
+                    + "Copilot session, so the turn was not run again." } as TurnResult;
+            };
+            const replayable = (): boolean => result.type === "error" && (result as any).transportLoss !== true
+                && (isLiveSessionLostErrorMessage((result as any).message) || isToolCallTranscriptCorruptionErrorMessage((result as any).message));
+            // Review SF-3 (#382): a cancelled activity recovers nothing (no warm-session drop, no new run); its tail returns cancelled.
+            if (!lockCut() && replayable() && await visitDecidedNow()) result = await notRunAgain((result as any).message);
+
+            if (result.type === "error" && isLiveSessionLostErrorMessage((result as any).message) && !lockCut()) {
                 activityCtx.traceInfo(
                     `[runTurn] live Copilot session lost for ${input.sessionId}; invalidating warm session and attempting recovery`,
                 );
@@ -5509,6 +5747,7 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                 });
 
                 if (catalog) {
+                    await drainPendingEventWrites();
                     await cmsRetryBestEffort(
                         `runTurn.recordEvent system.message-recovery session=${input.sessionId}`,
                         () => catalog!.recordEvents(input.sessionId, [{
@@ -5544,12 +5783,14 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
 
                 // Turn control: the re-run starts from the folded turn prompt,
                 // so the carried and turn-start steers reach the model again.
-                const recoveryBase = tc ? foldTurnControlText(input.prompt, tc.carriedText, tc.foldedSteerText) : input.prompt;
+                const recoveryBase = withLostCycles(tc ? foldTurnControlText(input.prompt, tc.carriedText, tc.foldedSteerText) : input.prompt);
                 const recoveredPrompt = mergePromptSections([SESSION_RECOVERY_NOTICE, recoveryBase]) || recoveryBase;
                 // Turn control: the lost conversation took any steers applied
                 // to it; count from the start again so turn end carries them.
                 tc?.live?.conversationLost();
-                result = await runTurnWithPrompt(session, recoveredPrompt);
+                result = await visitDecidedNow()
+                    ? await notRunAgain("a lost live Copilot session")
+                    : await runTurnWithPrompt(session, recoveredPrompt);
 
                 if (result.type === "error" && isLiveSessionLostErrorMessage((result as any).message)) {
                     const fatalMessage = buildUnrecoverableSessionLossMessage(input.sessionId, (result as any).message);
@@ -5558,7 +5799,33 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                 }
             }
 
-            if (result.type === "error" && isToolCallTranscriptCorruptionErrorMessage((result as any).message)) {
+            // Issue 329: the turn lost its Copilot runtime (the process exited, or its connection closed or was
+            // disposed). The warm session can never run again: drop it now, so no later turn or teardown on this
+            // worker reuses it. The commit below leaves the turn sentinel dirty (session-lifecycle runTurnCommit), and
+            // the orchestration's connection-closed retry resumes on a fresh runtime from the last committed snapshot.
+            // Review S1: ManagedSession's typed flag decides it; the text only shapes the message the frozen
+            // orchestrations' connection-closed check reads.
+            if (result.type === "error" && (result as any).transportLoss === true) {
+                const lostMessage = transportLossMessage(String((result as any).message));
+                traceWarn(`[runTurn] session=${input.sessionId}: the Copilot runtime connection was lost; dropping the warm session (${lostMessage})`);
+                await sessionManager.invalidateWarmSession(input.sessionId, {
+                    lockHeld: true,
+                    destroyDeadlineMs: TRANSPORT_LOSS_DESTROY_DEADLINE_MS,
+                }).catch((err: any) => {
+                    traceWarn(`[runTurn] warm-session invalidation after a transport loss failed (non-fatal): ${err?.message ?? err}`);
+                });
+                result = { ...result, message: lostMessage } as TurnResult;
+            }
+
+            // The live-session recovery's own run may have reported the result (review R2-1), unless the activity is cancelled.
+            if (!lockCut() && replayable() && await visitDecidedNow()) result = await notRunAgain((result as any).message);
+
+            const transcriptCorrupted = result.type === "error" && isToolCallTranscriptCorruptionErrorMessage((result as any).message);
+            if (transcriptCorrupted) throwIfDrainCut("before a transcript reset");
+            // Review SF-3/SF-4 (#382): a cancelled activity (a lost lock or a terminal cancel) never resets the stored session
+            // state (the reset deletes the store snapshot a retry resolves from) and starts no new run; its tail returns
+            // cancelled.
+            if (transcriptCorrupted && !lockCut()) {
                 const transcriptError = (result as any).message;
                 activityCtx.traceInfo(
                     `[runTurn] corrupted live Copilot transcript for ${input.sessionId}; resetting stored session state and attempting fresh-session replay`,
@@ -5568,6 +5835,7 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                     activityCtx.traceInfo(`[runTurn] stored-session reset failed (non-fatal): ${err?.message ?? err}`);
                 });
 
+                await drainPendingEventWrites();
                 await recordLossyHandoffEvent(
                     catalog,
                     input.sessionId,
@@ -5612,15 +5880,19 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                     const fatalMessage =
                         `Live Copilot transcript became inconsistent for ${input.sessionId}, and fresh-session recovery failed. ${recoveryMessage}`;
                     activityCtx.traceInfo(`[runTurn] unrecoverable corrupted transcript for ${input.sessionId}: ${fatalMessage}`);
+                    // Review TH-7 (#382): a cancelled activity returns no fatal result.
+                    if (lockCut()) return { type: "cancelled" } as TurnResult;
                     return { type: "error", message: fatalMessage } as TurnResult;
                 }
 
-                const recoveryBase = tc ? foldTurnControlText(input.prompt, tc.carriedText, tc.foldedSteerText) : input.prompt;
+                const recoveryBase = withLostCycles(tc ? foldTurnControlText(input.prompt, tc.carriedText, tc.foldedSteerText) : input.prompt);
                 const recoveredPrompt = mergePromptSections([CORRUPTED_TRANSCRIPT_REPLAY_NOTICE, recoveryBase]) || recoveryBase;
                 // Turn control: the lost conversation took any steers applied
                 // to it; count from the start again so turn end carries them.
                 tc?.live?.conversationLost();
-                result = await runTurnWithPrompt(session, recoveredPrompt);
+                result = await visitDecidedNow()
+                    ? await notRunAgain("an inconsistent live Copilot transcript")
+                    : await runTurnWithPrompt(session, recoveredPrompt);
             }
 
             if (
@@ -5665,10 +5937,7 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
             // larger sleep.
             if (catalog) {
                 await new Promise((resolve) => setTimeout(resolve, 100));
-                const pendingWritesAtBarrier = pendingEventWrites.splice(0);
-                if (pendingWritesAtBarrier.length > 0) {
-                    await Promise.allSettled(pendingWritesAtBarrier);
-                }
+                await closePendingEventWrites();
                 // Deliberately do not await the live publisher here: an
                 // ephemeral database write must never extend the durable turn
                 // commit path. Its in-flight promise retains the publisher
@@ -5679,8 +5948,13 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                 tc.live.retire();
                 sessionManager.getTurnControlHub?.()?.unregister(tc.live);
             }
-            if (cancelled) return { type: "cancelled" };
+            // A drain cut is not saved (see drainCut), and neither is a lost lock's cancelled result (runTurnCommit): the
+            // retry runs the turn again. Review TH-7 (#382): this is the T-1 boundary, so it reads the cancellation now, not
+            // the poll's last sample; a cancellation after this point leaves the result to the commit.
+            throwIfDrainCut("before the CMS writeback");
+            if (lockCut()) return { type: "cancelled" };
             if (tc) await faultPointAsync("turn.control.before-writeback", { sessionId: input.sessionId });
+            throwIfDrainCut("at the CMS writeback");
 
             // ── Activity-level writeback: sync turn result → CMS ──
             // This lets listSessions() read entirely from CMS without
@@ -5815,9 +6089,49 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
 
         // Session workspaces: every result from here on comes from a turn
         // that got past the workspace check (see WorkspaceAttachCarrier).
+        // A body that throws (a rejected model run, a cut) while the drain cancelled the attempt marks the cut before the
+        // session lock is released, so the idle release and the eviction sweep skip the session.
+        const runBody = async (): Promise<TurnResult> => {
+            try {
+                return await executeTurnBody();
+            } catch (error) {
+                // Review TH-7 (#382): a fresh read, for its side effect only. A lost lock the poll had not yet sampled
+                // still marks the cut before the session lock is released, so no graceful release or sweep takes the
+                // unsaved dir. The error is handled as before.
+                lockCut();
+                if (drainCut()) {
+                    sessionManager.markTurnCut?.(input.sessionId, turnGeneration);
+                    throw error;
+                }
+                // Issue 329 (review S3): a body that threw because its Copilot runtime connection is gone (the warm
+                // session's runtime exited, or the SDK's disconnect wording) drops the warm session like a returned
+                // transport loss, and fails with the connection-closed wording so the orchestration takes that retry,
+                // not the generic one. Nothing was committed, so the sentinel stays dirty for the retry to re-hydrate.
+                const message = (error as any)?.message ?? String(error);
+                const lost = sessionManager.get?.(input.sessionId)?.runtimeLost === true
+                    || isCopilotTransportLossMessage(message);
+                if (!lost) throw error;
+                traceWarn(`[runTurn] session=${input.sessionId}: the turn threw after its Copilot runtime connection was lost; dropping the warm session (${message})`);
+                await sessionManager.invalidateWarmSession(input.sessionId, {
+                    lockHeld: true,
+                    destroyDeadlineMs: TRANSPORT_LOSS_DESTROY_DEADLINE_MS,
+                }).catch((err: any) => {
+                    traceWarn(`[runTurn] warm-session invalidation after a transport loss failed (non-fatal): ${err?.message ?? err}`);
+                });
+                throw new Error(transportLossMessage(message));
+            } finally {
+                // Review S5 (#376): a bridge call still in flight after the attempt's body ends takes no further step.
+                controlBridgeClosed = true;
+                // Flush and close any buffered turn events on every exit/error path so no timer stays armed.
+                await activeClosePendingEventWrites?.().catch(() => {});
+                activeEventBatcher?.dispose();
+            }
+        };
         const fullBodyResult: TurnResult = (runConfig as ManagedSessionConfig).workspaceAttach
-            ? { ...(await executeTurnBody()), workspaceAttached: true }
-            : await executeTurnBody();
+            ? { ...(await runBody()), workspaceAttached: true }
+            : await runBody();
+        // Whole-PR review P-9: the model run has returned, so the reply limit has nothing left to stop.
+        if (replySettleTimer) { clearTimeout(replySettleTimer); replySettleTimer = null; }
 
         // The result is stored durably twice: as this activity's result (the
         // orchestration history) and in .ps-turn-commit.json (the session
@@ -5833,9 +6147,9 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
         // ── Session lifecycle protocol commit (proposal §3.2) ───────────
         // The turn and its snapshot durability are one activity completion:
         // no observable state exists where the turn "happened" but its
-        // snapshot doesn't. Commit on every result the body produced —
-        // matching today's semantics where the warm session keeps whatever
-        // state the turn (even a cancelled/errored one) left behind. The
+        // snapshot doesn't. runTurnCommit decides what is saved: it skips a user-stopped turn, a cancelled attempt (its
+        // retry runs the turn again) and a turn that lost its Copilot runtime (issue 329: the retry re-hydrates on a
+        // fresh runtime), and commits every other result, an errored one included. The
         // layout guard skips paths where no snapshottable session exists:
         // the SDK writes workspace.yaml on session create, so a dir without
         // it (fake test clients, failed creates — possibly containing only
@@ -5854,13 +6168,22 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
             // Review O-L1 (C1): a continued session's turn saves the visit fence it read at T3, so a turn end from this saved
             // result (a retry, or an adopted racing winner) fences with exactly that visit.
             if (tc?.visitFence) toSave = { ...toSave, turnVisitFence: { turn: tc.turn, visit: tc.visitFence.visit } } as TurnResult;
+            throwIfDrainCut("before the snapshot commit");
             const committed = await runTurnCommit(lifecycle, lifecycleBaseVersion, toSave);
+            if (committed.published || committed.alreadyCommitted) {
+                // Review SF-1 (#382): the local dir now holds a committed snapshot (this attempt's, or a racing winner's it
+                // restored), so a cancellation latched during or after the commit leaves nothing unsaved: it marks nothing,
+                // and a mark it already set is cleared. A drain cut never reaches this point (it throws before the commit).
+                turnSaved = true;
+                sessionManager.clearTurnCut?.(input.sessionId);
+            }
             if (tc) await faultPointAsync("turn.control.after-commit", { sessionId: input.sessionId });
             if (!committed.published && catalog) {
-                // Store-wins: the snapshot was NOT advanced — a user stop, or a
-                // discarded/foreign turn superseded this one at the store. The
-                // turn's result still returns; record the memory loss so it is
-                // operator-visible (never a bare heartbeat). Best-effort (P7).
+                // Store-wins: the snapshot was NOT advanced — a user stop, a
+                // cancelled attempt, a lost Copilot runtime (transport_loss),
+                // or a discarded/foreign turn superseded this one at the store.
+                // The turn's result still returns; record the memory loss so it
+                // is operator-visible (never a bare heartbeat). Best-effort (P7).
                 const reason = committed.unpublishedReason ?? "superseded";
                 await cmsRetryBestEffort(
                     `runTurn.recordEvent snapshot-unpublished session=${input.sessionId}`,
@@ -5877,16 +6200,54 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                             baseVersion: lifecycleBaseVersion,
                             turnKey: input.snapshot?.turnKey,
                             ...(input.turnIndex != null ? { turnIndex: input.turnIndex } : {}),
+                            // Review S11 (#376): whether this turn's conversation was created fresh with nothing saved
+                            // (the sentinel's freshChain), and its epoch: the next turn's witness on any worker.
+                            freshChain: lifecyclePreambleFresh && !lifecyclePreambleLossy && !lossyReplayed,
+                            transcriptEpoch: input.transcriptEpoch ?? 0,
                             ...(committed.observedStoreVersion != null ? { observedStoreVersion: committed.observedStoreVersion } : {}),
                             ...(committed.observedStoreTurnKey ? { observedStoreTurnKey: committed.observedStoreTurnKey } : {}),
                             ...(bodyResult?.type ? { resultType: bodyResult.type } : {}),
                             message: reason === "stopped"
                                 ? "User-stopped turn: snapshot not committed (intentional discard)."
+                                : reason === "cancelled"
+                                // Review C-2 (#382): the activity cannot tell a lost lock (its retry runs the turn again)
+                                // from a terminal cancel or delete (nothing runs it again), so the message promises neither.
+                                ? "The turn's activity was cancelled: its model memory was not committed. If the activity's lock "
+                                    + "was lost, the turn runs again from the last committed snapshot; a cancelled or deleted "
+                                    + "session does not run it again."
+                                : reason === "transport_loss"
+                                ? "The turn lost its Copilot runtime connection: snapshot not committed; the retry resumes from the last committed snapshot on a fresh runtime."
+                                : reason === "foreign_cancelled_winner"
+                                ? "An older worker build committed a cancelled attempt of this turn first: this turn's model "
+                                    + "memory was not committed, and its control cursor and carried steers were not credited. "
+                                    + "The next turn continues from the committed snapshot. Stop every worker before an upgrade."
                                 : "Turn snapshot superseded: the store advanced off this turn's base before it committed; the next turn rehydrates the winner.",
                         },
                     }], workerNodeId),
                     (msg) => activityCtx.traceInfo(msg),
                 );
+            }
+            // Issue I1, review D-2: the turn of a continued visit its agent decided ended without its snapshot (its reply stopped
+            // at the limit or by force, its Copilot session or its worker lost, its snapshot not saved). The visit records that
+            // its conversation is lost before this turn ends, so before the next cycle's turn starts and reads it. A turn not run
+            // at admission counts only for the visit whose own prompt it carries: an earlier attempt of it reported and was lost.
+            // Review TH-5 (#382): a cancelled attempt (a lost lock) of a direct prompt leaves the record to its retry, which is
+            // not run at admission and records it; a retry admitted before the report runs and may save the conversation. An
+            // inherited prompt's retry cannot record it, so the cancelled attempt does (as session_lost). The user chose this
+            // trade-off: a false notice if that retry saves the conversation, rather than no notice if it does not.
+            const lossFence = memoryLossFence as { store: WorkflowStore; visit: () => WorkflowTurnVisit | null } | null;
+            const lossVisit = lossFence?.visit() ?? null;
+            const cancelledAttempt = committed.unpublishedReason === "cancelled";
+            if (!committed.published && !committed.alreadyCommitted && lossFence && lossVisit?.nodeExecutionId
+                && !(cancelledAttempt && !lossVisit.inherited)
+                && (visitDecidedThisTurn || notRunAgainRan || (notRunAtAdmission && !lossVisit.inherited))) {
+                const reason: WorkflowAgentMemoryLossReason = replyLimitHit ? (runForcedSettled ? "forced_stop" : "reply_limit")
+                    : notRunAgainRan || notRunAtAdmission || cancelledAttempt || committed.unpublishedReason === "transport_loss" ? "session_lost"
+                        : committed.unpublishedReason === "stopped" ? "stopped" : "not_committed";
+                const visit = lossVisit.nodeExecutionId;
+                await cmsRetryBestEffort(`runTurn.memoryLost session=${input.sessionId}`,
+                    () => lossFence.store.recordAgentCycleMemoryLost({ nodeExecutionId: visit, childSessionId: input.sessionId, reason }),
+                    (msg) => activityCtx.traceInfo(msg));
             }
             if (catalog && committed.sizeBytes != null) {
                 await cmsRetryBestEffort(
@@ -5922,8 +6283,11 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                 return tc ? await finishTurnControl(adopted, savedControlCursor(committed.storedResult, tc.turn), { alwaysEnd: true }) : adopted;
             }
             const saved: TurnResult = { ...toSave, snapshotVersion: committed.version } as TurnResult;
-            // Not published (stopped or superseded): nothing of this turn survives.
-            return tc ? await finishTurnControl(saved, committed.published ? liveCursor : 0) : saved;
+            // Not published (stopped, cancelled, a lost runtime, superseded or replaced by an older build's cancelled
+            // commit): nothing of this turn's model memory survives, so its cursor is not credited, and for the replaced
+            // commit (review SF-2) neither are its carried steers.
+            return tc ? await finishTurnControl(saved, committed.published ? liveCursor : 0,
+                { noCarriedCredit: committed.unpublishedReason === "foreign_cancelled_winner" }) : saved;
         }
         return tc ? await finishTurnControl(bodyResult, liveCursor) : bodyResult;
             }, { trace });
@@ -5975,6 +6339,7 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
             turnSpan.setStatus({ code: SpanStatusCode.ERROR, message: err?.message || String(err) });
             throw err;
         } finally {
+            if (replySettleTimer) clearTimeout(replySettleTimer);
             if (tc?.live) {
                 tc.live.retire();
                 sessionManager.getTurnControlHub?.()?.unregister(tc.live);
@@ -6054,118 +6419,132 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
         parentContext?: { transcriptEpoch: number; workspaceRevision: number; turnIndex?: number };
         grant?: import("./tool-grant.js").CapabilityToolGrant; tools?: import("./tool-grant.js").ToolCeiling;
         agent: ResolvedAgentDefinition | null; legacyToolNames?: boolean;
-    }) => sessionManager.captureSpawnTools(input.parentSessionId, input.childConfig, input.grant, input.tools, input.agent,
-        input.legacyToolNames === true, async () => {
-            const parent = await catalog?.getSession(input.parentSessionId);
-            if (!parent || parent.deletedAt) throw new CapabilityGrantError("The parent session is unavailable. No child was created.");
-            // Older scheduled captures lack parentConfig; never substitute the child's config or an unrestricted default.
-            const config = input.parentConfig ?? await catalog?.getSessionCreationConfig?.(input.parentSessionId);
-            if (!config) throw new CapabilityGrantError("The parent's configuration is unavailable. No child was created.");
-            const turnIndex = input.parentContext?.turnIndex ?? parent.currentIteration ?? 0;
-            const transcriptEpoch = input.parentContext?.transcriptEpoch ?? parent.transcriptEpoch ?? 0;
-            if (turnIndex <= 0 && (fs.existsSync(path.join(sessionManager.getSessionStateDir(), input.parentSessionId))
-                || await sessionStore?.exists(input.parentSessionId, transcriptEpoch))) {
-                throw new CapabilityGrantError("The parent's turn index is unavailable. Its saved conversation was not changed; no child was created.");
-            }
-            const runConfig: ManagedSessionConfig = buildRunTurnConfig(config, os.hostname(), parent.agentId ?? undefined);
-            runConfig.workflowMilestoneTurn = true;
-            runConfig.toolCompositionTurn = true;
-            if (!runConfig.workspace && (input.parentContext?.workspaceRevision ?? 0) > 0) runConfig.workspaceCleared = true;
-            if (parent.model) {
-                if (parent.reasoningEffort != null && !isReasoningEffort(parent.reasoningEffort)) {
-                    throw new CapabilityGrantError("The parent's reasoning effort is invalid. No child was created.");
-                }
-                if (parent.contextTier != null && parent.contextTier !== "default" && parent.contextTier !== "long_context") {
-                    throw new CapabilityGrantError("The parent's context tier is invalid. No child was created.");
-                }
-                runConfig.model = parent.model;
-                runConfig.reasoningEffort = parent.reasoningEffort ?? undefined;
-                runConfig.contextTier = parent.contextTier ?? undefined;
-            }
-            const boundAgent = resolveBoundAgentBackfill(runConfig, parent.agentId, userAgents);
-            if (boundAgent) {
-                runConfig.boundAgentName = boundAgent;
-                if (!runConfig.promptLayering) runConfig.promptLayering = { kind: "app-agent" };
-            }
-            runConfig.isCrawler = resolveCrawlerRole(runConfig.agentIdentity, runConfig.boundAgentName, userAgents, systemAgents);
-            runConfig.isHarvester = runConfig.isCrawler;
-            const store = catalog?.workflowStore?.();
-            const lineage = store ? await store.readWorkflowLineage(input.parentSessionId) : null;
+    }) => {
+        // I9 Check 4: enforce stored-chain effectiveLevel at the top of the capture activity (covering warm and cold
+        // parents alike) so orchestration/agents.ts stays byte-identical with no orchestration version bump.
+        const store = catalog?.workflowStore?.();
+        const lineage = store ? await store.readWorkflowLineage(input.parentSessionId) : null;
+        if (store) {
             if (lineage?.deleted) throw new CapabilityGrantError("The parent session was deleted. No child was created.");
-            const workflowAgentTools = await applyWorkflowToolContext(runConfig, lineage, store);
-            if (store) {
-                if (parent.workflowRef) runConfig.workflowContextTrigger = "lasting";
-                runConfig.workflowContextOwnsCheck = () => store.sessionDefinitions.hasWorkflows(input.parentSessionId);
+            const { childNestingLevel, maxNestingLevel } = lineage === null
+                ? { childNestingLevel: SESSION_MAX_NESTING_LEVEL + 1, maxNestingLevel: SESSION_MAX_NESTING_LEVEL }
+                : spawnNesting(0, SESSION_MAX_NESTING_LEVEL, lineage);
+            if (childNestingLevel > maxNestingLevel) {
+                const callerLevel = lineage !== null && Number.isSafeInteger(lineage.level) ? lineage.level : null;
+                const insideWorkflow = Boolean(lineage?.agentRoot || lineage?.hasWorkflow);
+                throw new CapabilityGrantError(spawnNestingRefusalReason(callerLevel, maxNestingLevel, insideWorkflow));
             }
-            const provider = sessionManager.getWorkspaceProvider();
-            const defaults = await resolveWorkspaceDefaults(provider, {
-                sessionId: input.parentSessionId, rootSessionId: parent.rootSessionId ?? input.parentSessionId,
-                owner: parent.owner, isSystem: parent.isSystem,
-            }, { onError: message => activityCtx.traceInfo(`[captureSpawnTools] ${message}`) });
-            const withDefaults = applyWorkspaceDefaults(runConfig.workspace ?? null, defaults);
-            const workspace = withDefaults.workspace;
-            if (workspace) {
-                const request: import("./types.js").WorkspaceAttachRequest = {
-                    sessionId: input.parentSessionId, rootSessionId: parent.rootSessionId ?? input.parentSessionId,
-                    workspace, revision: input.parentContext?.workspaceRevision || 1, workerNodeId: workerNodeId ?? os.hostname(),
-                    turnIndex, purpose: "turn",
-                };
-                const sent: import("./types.js").WorkspaceAttachRequest[] = [];
-                const onAttach = (request: import("./types.js").WorkspaceAttachRequest) => {
-                    sent.push(request);
-                    sessionManager.holdWorkspaceFolders(input.parentSessionId, sent.map(request => ({
-                        root: request.workspace.root, ...(request.workspace.folder ? { folder: request.workspace.folder } : {}),
-                        ...(request.attachment ? { attachment: request.attachment } : {}),
-                        rootSessionId: request.rootSessionId, revision: request.revision, turnIndex: request.turnIndex,
-                    })));
-                };
-                const prepared = await prepareWorkspace(provider, { ...request, workspace: workingFolderOf(workspace) }, { onAttach });
-                const optionalHome = !runConfig.workspace && withDefaults.homeIsWorkingFolder && defaults?.home?.required !== true;
-                if (!prepared.ok && !optionalHome) throw new CapabilityGrantError(`The parent's workspace is unavailable (${prepared.code}: ${prepared.message}). No child was created.`);
-                if (!prepared.ok) activityCtx.traceInfo(`[captureSpawnTools] optional home unavailable: ${prepared.code} ${prepared.message}`);
-                if (prepared.ok) {
-                    const extras = workspace.extra ? await prepareWorkspaceExtras(provider, request,
-                        { onAttach, ...(withDefaults.homeExtra ? { adoptFrom: withDefaults.homeExtra } : {}) }) : [];
-                    const bad = extras.find(extra => !extra.ok && extra.required);
-                    if (bad && !bad.ok) throw new CapabilityGrantError(`The parent's required extra folder '${bad.name}' is unavailable (${bad.code}: ${bad.message}). No child was created.`);
-                    const homeExtra = withDefaults.homeExtra ? extras.find(extra => extra.ok && extra.name === withDefaults.homeExtra) : undefined;
-                    runConfig.workspaceAttach = {
-                        root: prepared.root.name, rootPath: prepared.root.path, path: prepared.path, realPath: prepared.realPath,
-                        ...(prepared.adopt ? { adopt: prepared.adopt } : {}), ...(prepared.repo ? { repo: prepared.repo } : {}),
-                        ...(withDefaults.homeIsWorkingFolder ? { homeIsWorkingFolder: true } : {}),
-                        ...(withDefaults.defaultNames.length ? { defaultExtras: [...withDefaults.defaultNames] } : {}),
-                        ...(homeExtra?.ok && homeExtra.adopt ? {
-                            home: { name: homeExtra.name, path: homeExtra.attach.path, adopt: homeExtra.adopt, ...(homeExtra.repo ? { repo: homeExtra.repo } : {}) },
-                        } : {}),
-                        ...(prepared.readOnly ? { readOnly: true } : {}),
-                        revision: request.revision, rootSessionId: request.rootSessionId, turnIndex: request.turnIndex,
-                        ...(typeof activityCtx.sessionId === "string" ? { affinityKey: activityCtx.sessionId } : {}),
-                        extras: extras.flatMap(extra => extra.ok ? [extra.attach] : []),
-                        extrasUnavailable: extras.flatMap(extra => extra.ok ? [] : [{
-                            name: extra.name, root: extra.root, ...(extra.folder ? { folder: extra.folder } : {}),
-                            code: extra.code, message: extra.message,
-                        }]),
-                    };
+        }
+        return sessionManager.captureSpawnTools(input.parentSessionId, input.childConfig, input.grant, input.tools, input.agent,
+            input.legacyToolNames === true, async () => {
+                const parent = await catalog?.getSession(input.parentSessionId);
+                if (!parent || parent.deletedAt) throw new CapabilityGrantError("The parent session is unavailable. No child was created.");
+                // Older scheduled captures lack parentConfig; never substitute the child's config or an unrestricted default.
+                const config = input.parentConfig ?? await catalog?.getSessionCreationConfig?.(input.parentSessionId);
+                if (!config) throw new CapabilityGrantError("The parent's configuration is unavailable. No child was created.");
+                const turnIndex = input.parentContext?.turnIndex ?? parent.currentIteration ?? 0;
+                const transcriptEpoch = input.parentContext?.transcriptEpoch ?? parent.transcriptEpoch ?? 0;
+                if (turnIndex <= 0 && (fs.existsSync(path.join(sessionManager.getSessionStateDir(), input.parentSessionId))
+                    || await sessionStore?.exists(input.parentSessionId, transcriptEpoch))) {
+                    throw new CapabilityGrantError("The parent's turn index is unavailable. Its saved conversation was not changed; no child was created.");
                 }
-            }
-            let epochStart = false;
-            if (sessionStore && supportsVersionedSnapshots(sessionStore)) {
-                // Reconcile exactly as a turn does: legacy hydrate cannot open an epoch chain.
-                const preamble = await runTurnPreamble({
-                    store: sessionStore, sessionStateDir: sessionManager.getSessionStateDir(), sessionId: input.parentSessionId,
-                    transcriptEpoch, expectedVersion: 0, turnKey: `capture-spawn:${input.parentSessionId}:${turnIndex}`,
-                    dropWarmSession: () => sessionManager.dropWarmSession(input.parentSessionId),
+                const runConfig: ManagedSessionConfig = buildRunTurnConfig(config, os.hostname(), parent.agentId ?? undefined);
+                runConfig.workflowMilestoneTurn = true;
+                runConfig.toolCompositionTurn = true;
+                if (!runConfig.workspace && (input.parentContext?.workspaceRevision ?? 0) > 0) runConfig.workspaceCleared = true;
+                if (parent.model) {
+                    if (parent.reasoningEffort != null && !isReasoningEffort(parent.reasoningEffort)) {
+                        throw new CapabilityGrantError("The parent's reasoning effort is invalid. No child was created.");
+                    }
+                    if (parent.contextTier != null && parent.contextTier !== "default" && parent.contextTier !== "long_context") {
+                        throw new CapabilityGrantError("The parent's context tier is invalid. No child was created.");
+                    }
+                    runConfig.model = parent.model;
+                    runConfig.reasoningEffort = parent.reasoningEffort ?? undefined;
+                    runConfig.contextTier = parent.contextTier ?? undefined;
+                }
+                const boundAgent = resolveBoundAgentBackfill(runConfig, parent.agentId, userAgents);
+                if (boundAgent) {
+                    runConfig.boundAgentName = boundAgent;
+                    if (!runConfig.promptLayering) runConfig.promptLayering = { kind: "app-agent" };
+                }
+                runConfig.isCrawler = resolveCrawlerRole(runConfig.agentIdentity, runConfig.boundAgentName, userAgents, systemAgents);
+                runConfig.isHarvester = runConfig.isCrawler;
+                const workflowAgentTools = await applyWorkflowToolContext(runConfig, lineage, store);
+                if (store) {
+                    if (parent.workflowRef) runConfig.workflowContextTrigger = "lasting";
+                    runConfig.workflowContextOwnsCheck = () => store.sessionDefinitions.hasWorkflows(input.parentSessionId);
+                }
+                const provider = sessionManager.getWorkspaceProvider();
+                const defaults = await resolveWorkspaceDefaults(provider, {
+                    sessionId: input.parentSessionId, rootSessionId: parent.rootSessionId ?? input.parentSessionId,
+                    owner: parent.owner, isSystem: parent.isSystem,
+                }, { onError: message => activityCtx.traceInfo(`[captureSpawnTools] ${message}`) });
+                const withDefaults = applyWorkspaceDefaults(runConfig.workspace ?? null, defaults);
+                const workspace = withDefaults.workspace;
+                if (workspace) {
+                    const request: import("./types.js").WorkspaceAttachRequest = {
+                        sessionId: input.parentSessionId, rootSessionId: parent.rootSessionId ?? input.parentSessionId,
+                        workspace, revision: input.parentContext?.workspaceRevision || 1, workerNodeId: workerNodeId ?? os.hostname(),
+                        turnIndex, purpose: "turn",
+                    };
+                    const sent: import("./types.js").WorkspaceAttachRequest[] = [];
+                    const onAttach = (request: import("./types.js").WorkspaceAttachRequest) => {
+                        sent.push(request);
+                        sessionManager.holdWorkspaceFolders(input.parentSessionId, sent.map(request => ({
+                            root: request.workspace.root, ...(request.workspace.folder ? { folder: request.workspace.folder } : {}),
+                            ...(request.attachment ? { attachment: request.attachment } : {}),
+                            rootSessionId: request.rootSessionId, revision: request.revision, turnIndex: request.turnIndex,
+                        })));
+                    };
+                    const prepared = await prepareWorkspace(provider, { ...request, workspace: workingFolderOf(workspace) }, { onAttach });
+                    const optionalHome = !runConfig.workspace && withDefaults.homeIsWorkingFolder && defaults?.home?.required !== true;
+                    if (!prepared.ok && !optionalHome) throw new CapabilityGrantError(`The parent's workspace is unavailable (${prepared.code}: ${prepared.message}). No child was created.`);
+                    if (!prepared.ok) activityCtx.traceInfo(`[captureSpawnTools] optional home unavailable: ${prepared.code} ${prepared.message}`);
+                    if (prepared.ok) {
+                        const extras = workspace.extra ? await prepareWorkspaceExtras(provider, request,
+                            { onAttach, ...(withDefaults.homeExtra ? { adoptFrom: withDefaults.homeExtra } : {}) }) : [];
+                        const bad = extras.find(extra => !extra.ok && extra.required);
+                        if (bad && !bad.ok) throw new CapabilityGrantError(`The parent's required extra folder '${bad.name}' is unavailable (${bad.code}: ${bad.message}). No child was created.`);
+                        const homeExtra = withDefaults.homeExtra ? extras.find(extra => extra.ok && extra.name === withDefaults.homeExtra) : undefined;
+                        runConfig.workspaceAttach = {
+                            root: prepared.root.name, rootPath: prepared.root.path, path: prepared.path, realPath: prepared.realPath,
+                            ...(prepared.adopt ? { adopt: prepared.adopt } : {}), ...(prepared.repo ? { repo: prepared.repo } : {}),
+                            ...(withDefaults.homeIsWorkingFolder ? { homeIsWorkingFolder: true } : {}),
+                            ...(withDefaults.defaultNames.length ? { defaultExtras: [...withDefaults.defaultNames] } : {}),
+                            ...(homeExtra?.ok && homeExtra.adopt ? {
+                                home: { name: homeExtra.name, path: homeExtra.attach.path, adopt: homeExtra.adopt, ...(homeExtra.repo ? { repo: homeExtra.repo } : {}) },
+                            } : {}),
+                            ...(prepared.readOnly ? { readOnly: true } : {}),
+                            revision: request.revision, rootSessionId: request.rootSessionId, turnIndex: request.turnIndex,
+                            ...(typeof activityCtx.sessionId === "string" ? { affinityKey: activityCtx.sessionId } : {}),
+                            extras: extras.flatMap(extra => extra.ok ? [extra.attach] : []),
+                            extrasUnavailable: extras.flatMap(extra => extra.ok ? [] : [{
+                                name: extra.name, root: extra.root, ...(extra.folder ? { folder: extra.folder } : {}),
+                                code: extra.code, message: extra.message,
+                            }]),
+                        };
+                    }
+                }
+                let epochStart = false;
+                if (sessionStore && supportsVersionedSnapshots(sessionStore)) {
+                    // Reconcile exactly as a turn does: legacy hydrate cannot open an epoch chain.
+                    const preamble = await runTurnPreamble({
+                        store: sessionStore, sessionStateDir: sessionManager.getSessionStateDir(), sessionId: input.parentSessionId,
+                        transcriptEpoch, expectedVersion: 0, turnKey: `capture-spawn:${input.parentSessionId}:${turnIndex}`,
+                        dropWarmSession: () => sessionManager.dropWarmSession(input.parentSessionId),
+                        trace: activityTrace(activityCtx, "captureSpawnTools"),
+                    });
+                    epochStart = preamble.kind === "fresh" && preamble.uncommittedDiscard && turnIndex > 0;
+                }
+                await sessionManager.getOrCreate(input.parentSessionId, runConfig, {
+                    turnIndex, transcriptEpoch, lockHeld: true,
+                    ...(epochStart ? { epochStart: true } : {}),
                     trace: activityTrace(activityCtx, "captureSpawnTools"),
+                    ...(workflowAgentTools ? { workflowAgentTools } : {}),
                 });
-                epochStart = preamble.kind === "fresh" && preamble.uncommittedDiscard && turnIndex > 0;
-            }
-            await sessionManager.getOrCreate(input.parentSessionId, runConfig, {
-                turnIndex, transcriptEpoch, lockHeld: true,
-                ...(epochStart ? { epochStart: true } : {}),
-                trace: activityTrace(activityCtx, "captureSpawnTools"),
-                ...(workflowAgentTools ? { workflowAgentTools } : {}),
-            });
-        }));
+        });
+    });
     const runSignalTurnHandler = (activityCtx: any, input: Parameters<typeof runTurnImpl>[2] & { intake?: unknown }) =>
         runTurnV6Handler(activityCtx, { ...input, durableSignals: true });
     runtime.registerActivity(SIGNAL_ACTIVITY_NAMES.runTurn, runSignalTurnHandler);
@@ -6195,159 +6574,12 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
         return result;
     });
 
-    // ── LEGACY LIFECYCLE ACTIVITIES (compat surface, not dead code) ──
-    //
-    // dehydrateSession / hydrateSession / needsHydrationSession /
-    // checkpointSession are scheduled ONLY by frozen orchestration versions
-    // (≤ 1.0.56: their processPrompt probes needsHydrationSession before
-    // every turn, their wait policy dehydrates, their warm continue-as-new
-    // checkpoints) and by 1.0.57's one-shot normalization of a legacy CAN
-    // input (hydrateSession when input.needsHydration=true). The lifecycle
-    // protocol itself never schedules any of them — hydrate/commit live
-    // inside the runTurn activity (P5).
-    //
-    // Retirement condition: when the ≤1.0.56 handlers are dropped from
-    // DURABLE_SESSION_ORCHESTRATION_REGISTRY, delete these registrations
-    // (and the session-proxy methods that schedule them) in the same
-    // change. Until then they must stay byte-compatible.
-
-    // ── dehydrateSession ────────────────────────────────────
-    runtime.registerActivity("dehydrateSession", async (
-        activityCtx: any,
-        input: { sessionId: string; reason?: string; eventData?: Record<string, unknown> },
-    ): Promise<{ lossyHandoff?: Record<string, unknown> } | void> => {
-        const reason = input.reason ?? "unknown";
-        const eventData = normalizeEventData(input.eventData);
-        const trace = activityTrace(activityCtx, "dehydrateSession");
-        const finishDehydrationMetrics = runtimeMetrics().startLifecycle("dehydration");
-        let dehydrationResult: "completed" | "error" | "lossy_handoff" | "checkpoint_fallback" = "error";
-        let checkpointFallback = false;
-        const dehydrationSpan = otelTrace.getTracer("pilotswarm-lifecycle").startSpan("session.dehydration", {
-            attributes: {
-                "pilotswarm.session_id": input.sessionId,
-                "pilotswarm.dehydration_reason": reason,
-                "pilotswarm.worker_node_id": workerNodeId,
-            },
-        });
-        trace(`session=${input.sessionId} start reason=${reason}`);
-
-        try {
-            try {
-                await sessionManager.dehydrate(input.sessionId, reason, {
-                    trace,
-                    onCheckpointFallback: () => { checkpointFallback = true; },
-                });
-            } catch (err: any) {
-                const message = err?.message || String(err);
-                if (isMissingDehydrateSnapshotErrorMessage(message)) {
-                    const sessionStoreAttemptCount = Number(err?.sessionStoreAttemptCount) || undefined;
-                    const lossyHandoffData = {
-                        ...(eventData ?? {}),
-                        reason,
-                        cause: "missing_local_session_state_during_dehydrate",
-                        message:
-                            `Worker lost local Copilot session state before dehydrate completed for ${input.sessionId}. ` +
-                            "The next turn will recreate a fresh Copilot session and continue with possible data loss.",
-                        detail:
-                            "Local session files were unavailable during dehydrate, so the latest live Copilot state " +
-                            "could not be durably archived.",
-                        error: message,
-                        recoveryMode: "fresh_session_replay",
-                        nextStep: "recreate_copilot_session_on_next_turn",
-                        ...(sessionStoreAttemptCount ? { sessionStoreAttemptCount } : {}),
-                        ...(typeof err?.sessionStoreError === "string" ? { sessionStoreError: err.sessionStoreError } : {}),
-                    };
-                    trace(`session=${input.sessionId} lossy handoff reason=${reason} error=${message}`);
-                    dehydrationResult = "lossy_handoff";
-                    dehydrationSpan.setAttribute("pilotswarm.dehydration_result", "lossy_handoff");
-                    dehydrationSpan.setAttribute("pilotswarm.lossy_handoff", true);
-                    dehydrationSpan.setStatus({ code: SpanStatusCode.ERROR, message });
-                    await recordLossyHandoffEvent(
-                        catalog,
-                        input.sessionId,
-                        workerNodeId,
-                        lossyHandoffData,
-                        (failureMessage) => activityCtx.traceInfo(`[dehydrateSession] ${failureMessage}`),
-                    );
-                    return { lossyHandoff: lossyHandoffData };
-                }
-                trace(`session=${input.sessionId} failed reason=${reason} error=${message}`);
-                dehydrationSpan.setAttribute("pilotswarm.dehydration_result", "error");
-                dehydrationSpan.recordException(err);
-                dehydrationSpan.setStatus({ code: SpanStatusCode.ERROR, message });
-                if (catalog) {
-                    const sessionStoreAttemptCount = Number(err?.sessionStoreAttemptCount) || undefined;
-                    await catalog.recordEvents(input.sessionId, [{
-                        eventType: "session.error",
-                        data: {
-                            ...(eventData ?? {}),
-                            reason,
-                            message,
-                            ...(sessionStoreAttemptCount ? { sessionStoreAttemptCount } : {}),
-                            ...(typeof err?.sessionStoreError === "string" ? { sessionStoreError: err.sessionStoreError } : {}),
-                        },
-                    }], workerNodeId).catch((catalogErr: any) => {
-                        activityCtx.traceInfo(`[dehydrateSession] CMS failure event write failed: ${catalogErr}`);
-                    });
-                    await catalog.updateSession(input.sessionId, {
-                        lastError: message,
-                        lastActiveAt: new Date(),
-                    }).catch((catalogErr: any) => {
-                        activityCtx.traceInfo(`[dehydrateSession] CMS lastError update failed: ${catalogErr}`);
-                    });
-                }
-                throw err;
-            }
-
-            trace(`session=${input.sessionId} complete reason=${reason}`);
-            dehydrationResult = checkpointFallback ? "checkpoint_fallback" : "completed";
-
-            dehydrationSpan.setAttribute("pilotswarm.dehydration_result", "completed");
-            if (catalog) {
-                const snapshotSizeBytes = await tryReadSnapshotSizeBytes(sessionStore, input.sessionId);
-                if (snapshotSizeBytes != null) {
-                    dehydrationSpan.setAttribute("pilotswarm.snapshot_size_bytes", snapshotSizeBytes);
-                }
-                await catalog.upsertSessionMetricSummary(input.sessionId, {
-                    ...(snapshotSizeBytes != null ? { snapshotSizeBytes } : {}),
-                    dehydrationCountIncrement: 1,
-                    lastDehydratedAt: true,
-                }).catch((err: any) => {
-                    activityCtx.traceInfo(`[dehydrateSession] CMS summary update failed: ${err}`);
-                });
-                await catalog.recordEvents(input.sessionId, [{
-                    eventType: "session.dehydrated",
-                    data: {
-                        reason,
-                        ...(eventData ?? {}),
-                    },
-                }], workerNodeId).catch((err: any) => {
-                    activityCtx.traceInfo(`[dehydrateSession] CMS success event write failed: ${err}`);
-                });
-            }
-        } finally {
-            finishDehydrationMetrics(dehydrationResult);
-            dehydrationSpan.end();
-        }
-    });
-
-    runtime.registerActivity("needsHydrationSession", async (
-        activityCtx: any,
-        input: { sessionId: string },
-    ): Promise<boolean> => {
-        const trace = activityTrace(activityCtx, "needsHydrationSession");
-        trace(`session=${input.sessionId} start`);
-        try {
-            const result = await sessionManager.needsHydration(input.sessionId, { trace });
-            trace(`session=${input.sessionId} result=${result}`);
-            return result;
-        } catch (error: unknown) {
-            trace(`session=${input.sessionId} failed error=${errorMessage(error)}`);
-            throw error;
-        }
-    });
-
     // ── hydrateSession ──────────────────────────────────────
+    // Still referenced by retained 1.0.82..1.0.86 turn.ts when a carried
+    // continue-as-new input arrives with `needsHydration: true`.
+    // Legacy <=1.0.57-only activities (`dehydrateSession`,
+    // `needsHydrationSession`, `checkpointSession`) were retired alongside
+    // orchestration_1_0_26..81; see docs/developer/legacy-orchestration-build.md.
     runtime.registerActivity("hydrateSession", async (
         activityCtx: any,
         input: { sessionId: string },
@@ -6500,27 +6732,6 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
         return result;
     });
 
-    // ── checkpointSession ───────────────────────────────────
-    runtime.registerActivity("checkpointSession", async (
-        activityCtx: any,
-        input: { sessionId: string },
-    ): Promise<void> => {
-        await sessionManager.checkpoint(input.sessionId);
-        if (catalog) {
-            const snapshotSizeBytes = await tryReadSnapshotSizeBytes(sessionStore, input.sessionId);
-            // Best-effort: metric summary is observability only. The blob has
-            // already been written by sessionManager.checkpoint above.
-            await cmsRetryBestEffort(
-                `checkpointSession.upsertSummary session=${input.sessionId}`,
-                () => catalog!.upsertSessionMetricSummary(input.sessionId, {
-                    ...(snapshotSizeBytes != null ? { snapshotSizeBytes } : {}),
-                    lastCheckpointAt: true,
-                }),
-                (msg) => activityCtx.traceInfo(msg),
-            );
-        }
-    });
-
     // ── listModels ──────────────────────────────────────────
     // Always register — the model registry is the authoritative source.
     // Falls back to SDK listModels if a GitHub token is available.
@@ -6661,16 +6872,7 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
             };
 
             const transcript = lines.join("\n");
-            const summaryPrompt =
-                "Write a short, specific title (4-8 words) for this session so it is easy to " +
-                "recognize in a long session list. Capture WHAT the session is about — the task, " +
-                "target system, repo, PR, workflow, or goal — never the latest status update, a " +
-                "greeting, or repeated monitoring chatter. For a recurring/supervision loop, name " +
-                "what it monitors or produces, not the current cycle's progress. Prefer concrete " +
-                "nouns and identifiers from the conversation (repo names, PR/work-item numbers, " +
-                "feature names). Ignore filler or nonsense fragments in the transcript. " +
-                "Return ONLY the title: no quotes, no trailing punctuation, no preamble.\n\n" +
-                transcript;
+            const summaryPrompt = sessionSummaryTitlePrompt(transcript);
 
             // Use a one-shot CopilotSession to generate the title.
             // Prefer the default provider from the registry (works without GitHub token).
@@ -6678,10 +6880,25 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
             const sdk = createCopilotClient({ ...(githubToken ? { gitHubToken: githubToken } : {}) }, defaultProvider?.sdkProvider, defaultProvider?.toolCatalog);
             let title = "";
             let source: "llm" | "fallback" = "llm";
+            // One budget for the whole one-shot: a runtime that stays alive but
+            // stops answering must not hold the start, the create or the prompt.
+            const deadlineAt = Date.now() + SUMMARIZE_SESSION_TIMEOUT_MS;
+            const remainingMs = () => Math.max(0, deadlineAt - Date.now());
+            const withinBudget = <T>(work: Promise<T>, what: string): Promise<T> => {
+                let timer: ReturnType<typeof setTimeout> | undefined;
+                work.catch(() => {});
+                return Promise.race([
+                    work,
+                    new Promise<never>((_, reject) => {
+                        timer = setTimeout(() => reject(new Error(`the title ${what} timed out`)), remainingMs());
+                    }),
+                ]).finally(() => { if (timer) clearTimeout(timer); });
+            };
             try {
-                await sdk.start();
+                await withinBudget(sdk.start(), "runtime start");
                 // Resolve the default model + provider from the registry
                 const sessionOpts: any = {
+                    ...textOnlyCopilotSessionOptions(),
                     onPermissionRequest: approvePermissionForSession,
                 };
                 if (defaultProvider) {
@@ -6691,24 +6908,24 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                     sessionOpts.model = "gpt-4o-mini";
                 } else {
                     activityCtx.traceInfo("[summarizeSession] no provider and no GitHub token — skipping");
-                    await sdk.stop();
                     return "";
                 }
-                const tempSession = await sdk.createSession(sessionOpts);
-                await new Promise<void>((resolve, reject) => {
-                    tempSession.on("assistant.message", (event: any) => {
-                        title = (event.data?.content || "").trim();
-                    });
-                    tempSession.on("session.idle", () => resolve());
-                    tempSession.on("session.error", (event: any) => reject(new Error(event.data?.message || "session error")));
-                    tempSession.send({ prompt: summaryPrompt });
-                });
-                await sdk.stop();
+                const tempSession = await withinBudget(sdk.createSession(sessionOpts), "session create");
+                title = await sendCopilotPrompt(tempSession, summaryPrompt, remainingMs());
             } catch (err: any) {
                 activityCtx.traceInfo(`[summarizeSession] failed: ${err.message}`);
-                try { await sdk.stop(); } catch {}
                 title = buildFallbackSummaryTitle();
                 source = "fallback";
+            } finally {
+                // The one-shot runtime must not outlive the activity, whatever happened above.
+                // A spent budget means the runtime stopped answering: force it instead of
+                // waiting up to another stop timeout for a graceful stop.
+                if (remainingMs() === 0) {
+                    try { await sdk.forceStop(); }
+                    catch (err: any) { activityCtx.traceInfo(`[summarizeSession] force-stop failed: ${err?.message ?? err}`); }
+                } else {
+                    await stopCopilotClient(sdk);
+                }
             }
             // Storage failures must fail the activity, not trigger an unguarded
             // fallback or turn a failed write into a successful summary.
@@ -6832,13 +7049,28 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
             }
 
             // Child sessions may inherit a parent model that was created with a
-            // bare alias such as "gpt-4.1". Normalize it here, but do not
-            // require that the stored value is already provider-qualified.
-            const normalizedModel = sessionManager.normalizeModelRef(input.config.model);
+            // bare alias such as "gpt-4.1". Normalize it, then clear or retarget
+            // inherited settings for a different model before the stricter
+            // runtime sees the new child. The durable activity input predates
+            // this migration, so settings arriving through it are treated as
+            // inherited state and corrected for the target model. Fresh tool
+            // calls reject unsupported explicit settings before this point.
+            const childConfig = { ...input.config };
+            const normalizedModel = sessionManager.normalizeModelRef(childConfig.model);
             if (normalizedModel) {
-                input.config.model = normalizedModel;
+                childConfig.model = normalizedModel;
+                const resolvedModel = await sessionManager.resolveModelSwitchConfigForSession(
+                    input.parentSessionId,
+                    normalizedModel,
+                );
+                if (resolvedModel.reasoningEffort !== undefined) {
+                    childConfig.reasoningEffort = resolvedModel.reasoningEffort ?? undefined;
+                }
+                if (resolvedModel.contextTier !== undefined) {
+                    childConfig.contextTier = resolvedModel.contextTier ?? undefined;
+                }
             }
-            trace(`model normalization done (${input.config.model ?? "inherit"})`);
+            trace(`model normalization done (${childConfig.model ?? "inherit"})`);
 
             // Inherit the lineage's EFFECTIVE owner so the spawned child
             // renders under the same owner-filtered tree the parent already
@@ -6893,8 +7125,10 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
                 nestingLevel: input.nestingLevel,
                 // S2RT-F3: a sub-agent counts toward its parent's budget, checked atomically with its creation (child-budget.ts).
                 ...spawnAgentCreationBudget(input.isSystem === true, WORKFLOW_CHILD_BUDGET_MAX),
-                ...childModelCreationOptions(input.config),
+                ...childModelCreationOptions(childConfig),
                 ...(input.config.workspace ? { workspace: input.config.workspace } : {}),
+                ...(input.config.workspaceDefaults !== undefined ? { workspaceDefaults: input.config.workspaceDefaults } : {}),
+                ...(input.config.workingDirectory ? { workingDirectory: input.config.workingDirectory } : {}),
                 systemMessage: input.config.systemMessage,
                 boundAgentName: input.config.boundAgentName,
                 boundAgentPackageId: input.config.boundAgentPackageId,
@@ -7000,6 +7234,13 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
         const sdkClient = new PilotSwarmClient(internalClientConfig());
         try {
             await startInternalClient(sdkClient);
+            const orchestrationId = `session-${input.sessionId}`;
+            await assertTargetOrchestrationSupported(
+                (sdkClient as any).duroxideClient,
+                orchestrationId,
+                input.sessionId,
+                "sendToSession",
+            );
             const info = await (sdkClient as any)._getSessionInfo(input.sessionId);
             if (info?.status === "failed") {
                 throw new Error(
@@ -7019,7 +7260,6 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
             }
             // Enqueue directly to the orchestration's event queue. FU-9: the calling orchestration is an agent session
             // (a parent's message_agent, a child's failure report), so its prompt is an agent's, never a person's.
-            const orchestrationId = `session-${input.sessionId}`;
             const sender = agentSender(sessionIdOfInstance(activityCtx?.instanceId),
                 input.message.startsWith("[CHILD_UPDATE") ? "sub-agent" : "parent agent");
             await (sdkClient as any).duroxideClient.enqueueEvent(
@@ -7093,6 +7333,23 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
         try {
             await startInternalClient(sdkClient);
             const orchestrationId = `session-${input.sessionId}`;
+            const targetVersion = await readTargetOrchestrationVersion(
+                (sdkClient as any).duroxideClient,
+                orchestrationId,
+            );
+            if (isRetiredSessionOrchestrationVersion(targetVersion)) {
+                if (input.command?.cmd === "delete") {
+                    await sdkClient.deleteSession(input.sessionId);
+                    activityCtx.traceInfo(
+                        `[sendCommandToSession] deleted retired session ${input.sessionId} (${targetVersion})`,
+                    );
+                    return;
+                }
+                throw retiredSessionOrchestrationError(targetVersion!, {
+                    sessionId: input.sessionId,
+                    operation: "sendCommandToSession",
+                });
+            }
             await (sdkClient as any).duroxideClient.enqueueEvent(
                 orchestrationId,
                 "messages",
@@ -7245,6 +7502,8 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
         if (!provider) throw new Error("No provider available");
         const { Client } = (await import("node:module")).createRequire(import.meta.url)("duroxide");
         const client = new Client(provider);
+        const parentSessionId = input.parentOrchId.replace(/^session-/, "");
+        await assertTargetOrchestrationSupported(client, input.parentOrchId, parentSessionId, "notifyParent");
         await client.enqueueEvent(
             input.parentOrchId,
             "child_updates",
@@ -7510,8 +7769,15 @@ let canvasDrawChain: Promise<void> = Promise.resolve();
         const sdkClient = new PilotSwarmClient(internalClientConfig());
         try {
             await startInternalClient(sdkClient);
+            const distillerOrchId = `session-${distillerSessionId}`;
+            await assertTargetOrchestrationSupported(
+                (sdkClient as any).duroxideClient,
+                distillerOrchId,
+                distillerSessionId,
+                `distiller:${cmd}`,
+            );
             await (sdkClient as any).duroxideClient.enqueueEvent(
-                `session-${distillerSessionId}`,
+                distillerOrchId,
                 "messages",
                 JSON.stringify({ type: "cmd", cmd, id: `${idPrefix}-${randomUUID()}` }),
             );

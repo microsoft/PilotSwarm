@@ -8,7 +8,7 @@ import { createJsonRpcError } from "../server.js";
 import { PilotSwarmManagementClient } from "../../../sdk/dist/management-client.js";
 import { SignalValidationError, SIGNAL_STATE_KEY } from "../../../sdk/dist/session-signals.js";
 import { PilotSwarmClient, PilotSwarmSession } from "../../../sdk/dist/client.js";
-import { NodeSdkTransport } from "../../tui/src/node-sdk-transport.js";
+import { NodeSdkTransport } from "../../host/src/node-sdk-transport.js";
 
 const WAIT = { waitId: "wait-1", names: ["build_ready"], reason: "Build",
     startedAt: "2026-09-16T09:00:00.000Z" };
@@ -21,7 +21,7 @@ async function harness() {
     const row = { sessionId: "s1", state: "idle", owner: { provider: "dev", subject: "owner" },
         createdAt: new Date(0), updatedAt: new Date(0) };
     const grants = new Map([["reader", "read"], ["writer", "write"]]);
-    let version = "1.0.86";
+    let version = "1.0.87";
     const mgmt = new PilotSwarmManagementClient({});
     mgmt._started = true;
     mgmt._catalog = {

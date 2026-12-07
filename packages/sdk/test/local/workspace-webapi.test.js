@@ -82,7 +82,7 @@ describe("session workspaces over the Web API", () => {
             PILOTSWARM_FACTS_SCHEMA: env.factsSchema,
             SESSION_STATE_DIR: env.sessionStateDir,
             WORKERS: "0",
-            PORTAL_TUI_MODE: "local",
+            PORTAL_MODE: "local",
             PS_MODEL_PROVIDERS_PATH: modelProvidersPath,
         };
         for (const [key, value] of Object.entries(env_)) {

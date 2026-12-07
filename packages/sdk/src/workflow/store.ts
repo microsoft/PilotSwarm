@@ -2,8 +2,8 @@ import type { Pool, PoolClient } from "pg";
 import type { CapabilityToolGrant } from "../tool-grant.js";
 import { carrySnapshotText, readCarrySnapshot } from "./carry.js";
 import {
-    AGENT_REPORTED_ERROR_CODES, MESSAGE_SENT, parseDiagnostics, parseWorkflowIr, RECEIVE_RECEIVED, REQUEST_DECLINED, REQUEST_RESPONDED, WAIT_ELAPSED, STATE_TIMEOUT_MAX_SECONDS,
-    WORKFLOW_API_VERSION, WORKFLOW_MAX_YAML_BYTES, type WorkflowCompileResult, type WorkflowDiagnostic, type WorkflowIR,
+    AGENT_REPORTED_ERROR_CODES, MESSAGE_SENT, parseDiagnostics, parseWorkflowIr, RECEIVE_RECEIVED, REQUEST_DECLINED, REQUEST_RESPONDED, WAIT_ELAPSED, STATE_TIMEOUT_MAX_SECONDS, WORKFLOW_ENDED_CONTRACT,
+    WORKFLOW_API_VERSION, WORKFLOW_MAX_NODE_EXECUTIONS, WORKFLOW_MAX_YAML_BYTES, type WorkflowCompileResult, type WorkflowDiagnostic, type WorkflowIR,
     type WorkflowIRClockWait, type WorkflowIRNode,
 } from "./compiler.js";
 import { computeCronAtNextFire } from "../cron-at.js";
@@ -16,6 +16,7 @@ import {
     redactErrorThenClip, redactThenClip, redactWorkflowErrorText, redactWorkflowErrorValue, redactWorkflowEventData, redactWorkflowSecrets,
     type WorkflowErrorRedaction,
 } from "./redact.js";
+import { workflowActorView, workflowInputEventView, workflowInputSenderActor, workflowPublicValuePreview, workflowPublicValueView } from "./actor-view.js";
 import { schemaSetFor, WorkflowSchemaSet, type SchemaProblem } from "./schema.js";
 import {
     INTAKE_MAX_HELD, INTAKE_MAX_ID_LENGTH, INTAKE_PROCESSING_OUTCOMES, INTAKE_REFUSED_RECIPIENT_EVENT, INTAKE_REFUSED_WORKFLOW_EVENT, intakeBoundItem,
@@ -24,14 +25,23 @@ import {
 } from "./intake.js";
 import {
     BRANCH_CANCEL_WINNERS, BRANCH_CANCEL_WINNER_VALUES, branchCancelError, branchCancelReasonOf, branchScopeIds, branchScopeNameList, branchScopeNames,
-    parallelBlockedResult, parallelBranchEnd, parallelJoinedOutput,
-    parallelBranchStates, parallelSuccesses, parallelTimeoutResult, parallelVerdict, parseBranchScope, type BranchCancelReason, type ParallelBranchState,
-    type ParallelCommit,
+    parallelBlockedResult, parallelBranchCut, parallelBranchEnd, parallelBranchMetaState, parallelJoinedOutput,
+    parallelBranchStates, parallelSuccesses, parallelTimeoutResult, parallelVerdict, parseBranchScope, type BranchCancelReason, type ParallelBranchNodeMeta,
+    type ParallelBranchState, type ParallelCommit,
 } from "./parallel.js";
 import { SessionDefinitionStore, requireBenchLiveLocked, requireSessionStartLocked } from "./session-definition-store.js";
 import { workflowAgentSessionContinues } from "./agent-ids.js";
 import { approvalOwnerIn, recordApprovalIn, WorkflowApprovalStore } from "./approval.js";
 import { workflowControllerFeatures } from "./controller-features.js";
+import { effectiveLevelDetail } from "./input-policy.js";
+import { promptSafeJson } from "./parent-messages.js";
+import {
+    WORKFLOW_RERUN_MAX_COPY_BYTES,
+    type MappedRerunExecution,
+    type WorkflowRerunKey,
+    type WorkflowRerunMode,
+    type WorkflowRerunResume,
+} from "./rerun.js";
 
 /**
  * PostgreSQL persistence for workflow (tables from migration 0088).
@@ -56,7 +66,7 @@ export type WorkflowActor =
  */
 export interface WorkflowRunControl {
     operation: "pause" | "resume" | "stop" | "cancel" | "set_vars";
-    actor: WorkflowActor;
+    actor: WorkflowActor | JsonObject;
     displayName: string | null;
     at: Date;
     reason: string | null;
@@ -130,12 +140,8 @@ export const WORKFLOW_KV_LIMITS = { maxKeys: 1_000, maxKeyLength: 128, maxValueB
 export const WORKFLOW_TEST_NEEDS_DRAFT_MESSAGE = "Only a draft can be tested, and this workflow is published. "
     + "To test a change, create a new workflow as a draft.";
 
-export class WorkflowStoreError extends Error {
-    constructor(readonly code: string, message: string, readonly details: JsonValue = null) {
-        super(message);
-        this.name = "WorkflowStoreError";
-    }
-}
+import { WorkflowStoreError, nodeExecutionIdFor } from "./store-primitives.js";
+export { WorkflowStoreError, nodeExecutionIdFor };
 
 export interface WorkflowRunReceipt {
     runId: string;
@@ -229,6 +235,7 @@ export interface WorkflowRunRow {
     irSha256: string;
     inputs: JsonValue;
     controllerInstanceId: string;
+    startOperationId: string;
     status: WorkflowRunStatus;
     testAgentMode: "mocked" | "real" | null;
     terminalNodeId: string | null;
@@ -272,6 +279,18 @@ export interface WorkflowRunRow {
      * Null for a run started without any (each node uses the session's).
      */
     agentModels: string | null;
+    /** Private immutable shared-provider bindings for Decision states (migration 0100). */
+    decisionProviderBindings?: string | null;
+    /** Re-run from a chosen visit provenance & cut guard (migration 0104). */
+    rerunOfWorkflowSessionId?: string | null;
+    rerunOfRunId?: string | null;
+    rerunFromExecutionId?: string | null;
+    rerunMode?: WorkflowRerunMode | null;
+    rerunResume?: WorkflowRerunResume | null;
+    rerunResumedAt?: Date | null;
+    rerunReused?: number | null;
+    rerunUnwalked?: number | null;
+    rerunActor?: JsonValue;
 }
 
 /**
@@ -293,6 +312,15 @@ export interface WorkflowRunStop {
 export const WORKFLOW_STOP_MAX_GRACE_SECONDS = 3_600;
 
 export type NodeResultKind = "business" | "runtime_error";
+
+/** The privacy-minimal evidence a Workflow read may expose for one Decision provider attempt. */
+export interface WorkflowDecisionInferenceSummary {
+    nodeExecutionId: string;
+    attempt: number;
+    usageKnown: boolean | null;
+    /** The provider call's own duration (migration 0101); null when not recorded. */
+    latencyMs: number | null;
+}
 
 export interface WorkflowNodeExecutionRow {
     nodeExecutionId: string;
@@ -320,9 +348,89 @@ export interface WorkflowNodeExecutionRow {
     /** A wait state's absolute deadline, fixed at its admission (migration 0088); null for other states. */
     deadlineAt: Date | null;
     /** What a receive state accepts, resolved when it was admitted (migration 0088); null for other states. */
-    receive: { contract: string; from: string | null; correlation: JsonValue } | null;
+    receive: { contract: string | string[]; from: string | null; correlation: JsonValue } | null;
     enteredAt: Date;
     completedAt: Date | null;
+    /** Re-run visit provenance (migration 0104): reused copy origin & supplied result metadata. */
+    reusedFromExecutionId?: string | null;
+    reusedFromRunId?: string | null;
+    reusedFromWorkflowSessionId?: string | null;
+    reusedAt?: Date | null;
+    suppliedFromExecutionId?: string | null;
+    suppliedFromRunId?: string | null;
+    suppliedFromWorkflowSessionId?: string | null;
+    suppliedActor?: JsonValue;
+    suppliedNote?: string | null;
+    suppliedAt?: Date | null;
+}
+
+/** Phase 3 I7: caps for the bounded K+1 rerunRecap carried into a continued agent session. */
+export const WORKFLOW_RERUN_RECAP_MAX_VISITS = 20;
+export const WORKFLOW_RERUN_RECAP_PREVIEW_CHARS = 500;
+export const WORKFLOW_RERUN_RECAP_MAX_BYTES = 24 * 1024;
+
+/** Phase 3 I7: summary of a pre-cut reused or supplied visit of a continued agent state (for K+1 rerunRecap). */
+export interface WorkflowReusedAgentVisit {
+    visit: number;
+    source: "reused" | "supplied";
+    outcome: string | null;
+    resultKind: string | null;
+    output?: JsonValue;
+    outputPreview?: string;
+    truncated?: true;
+    outputChars?: number;
+    error?: { code: string };
+    suppliedNote?: string;
+}
+
+/** Bounded JSON payload embedded in a continued agent prompt's `rerunRecap` field. */
+export interface WorkflowRerunRecapPayload {
+    omitted: number;
+    visits: WorkflowReusedAgentVisit[];
+}
+
+/** Store summary returned by `WorkflowStore.readReusedAgentVisits`. */
+export interface WorkflowReusedAgentVisitsSummary {
+    count: number;
+    reusedCount: number;
+    suppliedCount: number;
+    omitted: number;
+    lastNodeExecutionId: string | null;
+    visits: WorkflowReusedAgentVisit[];
+}
+
+/**
+ * Where a re-run's inbox carry-over cuts its source run (Design §5.4): the entry of a source visit (`run_again`: the chosen
+ * visit; `continue` / `supply`: the first dropped top-level visit), or the source run's end. The store reads that time in SQL
+ * at full microsecond precision (a JavaScript Date keeps only milliseconds). A Date is a fixed cut, for tests.
+ */
+export type RerunInboxCut = { enteredAtOf: string } | { sourceRunEnd: true } | Date;
+
+export interface RerunAdmissionSpec {
+    sourceWorkflowSessionId: string;
+    sourceRunId: string;
+    fromExecutionId: string;
+    mode: WorkflowRerunMode;
+    resume: WorkflowRerunResume;
+    actor: WorkflowActor;
+    mapped: readonly MappedRerunExecution[];
+    unwalkedCount: number;
+    supplied: {
+        newExecutionId: string;
+        newPredecessorId: string | null;
+        sourceExecutionId: string;
+        outcome: string;
+        outputText: string;
+        note: string;
+        at: Date;
+    } | null;
+    cutKvRevision: number;
+    varsOverlay?: Record<string, JsonValue> | null;
+    inboxCutAt: RerunInboxCut;
+    reusedSpawnChildIds: readonly string[];
+    approvalOwnerCheck: { provider: string; subject: string } | null;
+    /** Override max copied bytes (default WORKFLOW_RERUN_MAX_COPY_BYTES = 256 MiB); for tests. */
+    maxCopyBytes?: number;
 }
 
 /**
@@ -383,6 +491,11 @@ export interface WorkflowInboxLimits {
 
 /** How long an unclaimed input stays eligible for a receive state: the default and the most (seconds). A send state's message takes the default. */
 export const WORKFLOW_INPUT_TTL_SECONDS = 86_400;
+
+/** Shared default inbox bounds: 100 unclaimed, 20 per sender, 60 per sender per 10-minute window. */
+export const WORKFLOW_INBOX_LIMITS: WorkflowInboxLimits = {
+    maxUnconsumed: 100, maxUnconsumedPerSender: 20, maxPerSenderPerWindow: 60, windowSeconds: 600,
+};
 
 /**
  * The hash of a typed-input request (send_workflow_input, and a send state's
@@ -536,7 +649,7 @@ function runFrom(row: Row): WorkflowRunRow {
         runId: str(row, "run_id"), workflowSessionId: str(row, "workflow_session_id"), mode,
         revision: int(row, "revision"), yamlSha256: str(row, "yaml_sha256"), irSha256: str(row, "ir_sha256"),
         inputs: parseStoredJson(str(row, "inputs"), "inputs"), controllerInstanceId: str(row, "controller_instance_id"),
-        status, testAgentMode,
+        startOperationId: str(row, "start_operation_id"), status, testAgentMode,
         terminalNodeId: strOrNull(row, "terminal_node_id"), terminalOutcome: strOrNull(row, "terminal_outcome"),
         terminalOutput: jsonOrNull(row, "terminal_output"), terminalError: redactWorkflowErrorValue(jsonOrNull(row, "terminal_error")),
         createdAt: date(row, "created_at"), updatedAt: date(row, "updated_at"), finishedAt: dateOrNull(row, "finished_at"),
@@ -544,8 +657,19 @@ function runFrom(row: Row): WorkflowRunRow {
         controllerVersion: strOrNull(row, "controller_version"), stop: stopOf(row), virtualNow: dateOrNull(row, "virtual_now"),
         testScenario: strOrNull(row, "test_scenario"), deadlineAt: dateOrNull(row, "deadline_at"),
         testAgentPins: jsonOrNull(row, "test_agent_pins"),
-        // A schema before migration 0088 has no column: no choices. The text as stored: parsed where it is used.
+        // A schema before the added migration has no column; the text is parsed where it is used.
         agentModels: Object.hasOwn(row, "agent_models") ? strOrNull(row, "agent_models") : null,
+        decisionProviderBindings: Object.hasOwn(row, "decision_provider_bindings")
+            ? strOrNull(row, "decision_provider_bindings") : null,
+        rerunOfWorkflowSessionId: Object.hasOwn(row, "rerun_of_workflow_session_id") ? strOrNull(row, "rerun_of_workflow_session_id") : null,
+        rerunOfRunId: Object.hasOwn(row, "rerun_of_run_id") ? strOrNull(row, "rerun_of_run_id") : null,
+        rerunFromExecutionId: Object.hasOwn(row, "rerun_from_execution_id") ? strOrNull(row, "rerun_from_execution_id") : null,
+        rerunMode: Object.hasOwn(row, "rerun_mode") ? (strOrNull(row, "rerun_mode") as WorkflowRerunMode | null) : null,
+        rerunResume: Object.hasOwn(row, "rerun_resume") ? (jsonOrNull(row, "rerun_resume") as WorkflowRerunResume | null) : null,
+        rerunResumedAt: Object.hasOwn(row, "rerun_resumed_at") ? dateOrNull(row, "rerun_resumed_at") : null,
+        rerunReused: Object.hasOwn(row, "rerun_reused") ? intOrNull(row, "rerun_reused") : null,
+        rerunUnwalked: Object.hasOwn(row, "rerun_unwalked") ? intOrNull(row, "rerun_unwalked") : null,
+        rerunActor: Object.hasOwn(row, "rerun_actor") ? jsonOrNull(row, "rerun_actor") : null,
     };
 }
 
@@ -591,13 +715,50 @@ function nodeFrom(row: Row): WorkflowNodeExecutionRow {
         deadlineAt: dateOrNull(row, "deadline_at"),
         receive: receiveOf(row),
         enteredAt: date(row, "entered_at"), completedAt: dateOrNull(row, "completed_at"),
+        reusedFromExecutionId: Object.hasOwn(row, "reused_from_execution_id") ? strOrNull(row, "reused_from_execution_id") : null,
+        reusedFromRunId: Object.hasOwn(row, "reused_from_run_id") ? strOrNull(row, "reused_from_run_id") : null,
+        reusedFromWorkflowSessionId: Object.hasOwn(row, "reused_from_workflow_session_id") ? strOrNull(row, "reused_from_workflow_session_id") : null,
+        reusedAt: Object.hasOwn(row, "reused_at") ? dateOrNull(row, "reused_at") : null,
+        suppliedFromExecutionId: Object.hasOwn(row, "supplied_from_execution_id") ? strOrNull(row, "supplied_from_execution_id") : null,
+        suppliedFromRunId: Object.hasOwn(row, "supplied_from_run_id") ? strOrNull(row, "supplied_from_run_id") : null,
+        suppliedFromWorkflowSessionId: Object.hasOwn(row, "supplied_from_workflow_session_id") ? strOrNull(row, "supplied_from_workflow_session_id") : null,
+        suppliedActor: Object.hasOwn(row, "supplied_actor") ? jsonOrNull(row, "supplied_actor") : null,
+        suppliedNote: Object.hasOwn(row, "supplied_note") ? strOrNull(row, "supplied_note") : null,
+        suppliedAt: Object.hasOwn(row, "supplied_at") ? dateOrNull(row, "supplied_at") : null,
     };
 }
 
+function nodeMetaFrom(row: Row): ParallelBranchNodeMeta {
+    const state = str(row, "state");
+    const resultKind = strOrNull(row, "result_kind");
+    if (state !== "pending" && state !== "completed") throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", `Unknown node state ${state}.`);
+    if (resultKind !== null && resultKind !== "business" && resultKind !== "runtime_error") throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", `Unknown result kind ${resultKind}.`);
+    return {
+        nodeExecutionId: str(row, "node_execution_id"), scopeId: str(row, "scope_id"),
+        predecessorId: strOrNull(row, "predecessor_id"), nodeId: str(row, "node_id"),
+        state, winner: strOrNull(row, "winner"), outcome: strOrNull(row, "outcome"), resultKind,
+        enteredAt: date(row, "entered_at"),
+    };
+}
+
+function encodeReceiveContracts(contract: string | readonly string[]): string {
+    return typeof contract === "string" ? contract : contract.join(",");
+}
+
+function parseReceiveContracts(raw: string): string | string[] {
+    return raw.includes(",") ? raw.split(",") : raw;
+}
+
+function receiveClaimResult(isList: boolean, contract: string, senderSessionId: string, payloadText: string): { outcome: string; valueText: string } {
+    if (!isList) return { outcome: RECEIVE_RECEIVED, valueText: payloadText };
+    const payload = parseStoredJson(payloadText, "payload");
+    return { outcome: contract, valueText: canonicalJson({ contract, from: senderSessionId, payload }) };
+}
+
 function receiveOf(row: Row): WorkflowNodeExecutionRow["receive"] {
-    const contract = strOrNull(row, "receive_contract");
-    if (contract === null) return null;
-    return { contract, from: strOrNull(row, "receive_from"), correlation: parseStoredJson(str(row, "receive_correlation"), "receive_correlation") };
+    const raw = strOrNull(row, "receive_contract");
+    if (raw === null) return null;
+    return { contract: parseReceiveContracts(raw), from: strOrNull(row, "receive_from"), correlation: parseStoredJson(str(row, "receive_correlation"), "receive_correlation") };
 }
 
 /** A timestamp column as exact ISO 8601 UTC text with microseconds (a JavaScript Date keeps only milliseconds). */
@@ -738,6 +899,16 @@ export interface WorkflowAgentInvocation {
     endChildStatus: string | null;
 }
 
+/** Issue I1, review D-2: the event on the Workflow session that says a continued visit's conversation was lost after its report. */
+export const WORKFLOW_AGENT_MEMORY_LOST_EVENT = "workflow.agent_cycle_memory_lost";
+/**
+ * Why: reply_limit (the reply was stopped at its limit), forced_stop (that stop had to settle the turn by force), session_lost
+ * (the Copilot session or its worker was lost), stopped (another Stop ended the turn), not_committed (its snapshot was not).
+ */
+export type WorkflowAgentMemoryLossReason = "reply_limit" | "forced_stop" | "session_lost" | "stopped" | "not_committed";
+/** A visit whose conversation was lost after its report: its cycle, why, its session and when it was recorded. */
+export interface WorkflowAgentMemoryLoss { cycle: number; reason: string; childSessionId: string; at: string }
+
 /** The receipt of the complete_workflow_node operation that decided an agent state. */
 export interface WorkflowAgentCompletionReceipt {
     nodeExecutionId: string;
@@ -782,8 +953,10 @@ export type WorkflowAgentCompletionResult =
  */
 export interface WorkflowLineage {
     sessionId: string;
-    /** Its distance from the root (0 for a root); null when its lineage is cyclic, has a missing parent, or is deeper than any allowed. */
+    /** Its effective level from the segment root (0 for a root/system session); null when its lineage is cyclic, has a missing parent, or is deeper than any allowed. */
     level: number | null;
+    /** True when the active delegation segment (at or below its root/system reset) contains at least one Workflow session. */
+    hasWorkflow: boolean;
     /**
      * The nearest of the session and its ancestors that is an agent state's
      * child (distance 0: the session itself), with that state's workflow and
@@ -983,8 +1156,8 @@ export const WORKFLOW_TEST_EPOCH = "9000-01-01T00:00:00.000Z";
 export const WORKFLOW_TEST_ADVANCE_MAX_SECONDS = 30 * 86_400;
 /** The most intercepted effects one test run records; a script that reaches more fails its call. */
 export const WORKFLOW_TEST_MAX_INTERCEPTIONS = 1_000;
-/** The operations a test run intercepts (design 05): a script's tool call, an agent state's agent, a send's delivery, a request. */
-export const WORKFLOW_TEST_OPERATIONS = ["tool.call", "agent", "send", "request", "approval"] as const;
+/** The operations a test run intercepts: tool calls, Decision and agent states, sends, requests and approvals. */
+export const WORKFLOW_TEST_OPERATIONS = ["tool.call", "decision", "agent", "send", "request", "approval", "spawn"] as const;
 export type WorkflowTestOperation = typeof WORKFLOW_TEST_OPERATIONS[number];
 export type WorkflowTestResponseKind = "success" | "error" | "cancel";
 
@@ -1816,10 +1989,7 @@ export function parseDefinitionReceipt(value: JsonValue): WorkflowDefinitionRece
     };
 }
 
-/** Deterministic node execution identity from its history-selected coordinates. */
-export function nodeExecutionIdFor(runId: string, scopeId: string, nodeId: string, ordinal: number): string {
-    return `nx-${sha256Hex(canonicalJson([runId, scopeId, nodeId, ordinal])).slice(0, 40)}`;
-}
+/** Deterministic node execution identity is defined in store-primitives.ts and re-exported above. */
 
 /**
  * A result's text as it is stored (SF-6 verification): a runtime error's has its secrets hidden before it is written,
@@ -1847,14 +2017,16 @@ export class WorkflowStore {
 
     /** Stage 2.1: the session-owned Workflow Definitions (migration 0088), on this store's pool and schema. */
     get sessionDefinitions(): SessionDefinitionStore {
-        if (!this.definitionStore) this.definitionStore = new SessionDefinitionStore(this.pool, this.schema);
+        if (!this.definitionStore) this.definitionStore = new SessionDefinitionStore(this.pool, this.schema, id => this.readWorkflowLineage(id));
         return this.definitionStore;
     }
     private readonly t: {
         definitions: string; revisions: string; operations: string; runs: string; nodes: string; kvRevisions: string; inbox: string; outbox: string;
         requests: string; requestResponses: string; requestOperations: string; responseWakes: string; intake: string; intakeInvocations: string;
         intakeExposures: string; agentInvocations: string; agentCompletions: string; testInterceptions: string;
+        decisionInferenceOperations: string;
         sessions: string; sessionOwners: string; users: string; sessionEvents: string; recordEvents: string; updateSession: string; softDeleteSession: string;
+        recordWorkflowTerminalOutcome: string;
     };
 
     /**
@@ -1872,10 +2044,10 @@ export class WorkflowStore {
             requestOperations: `${s}.workflow_request_operations`, responseWakes: `${s}.workflow_response_wakes`, intake: `${s}.workflow_intake`,
             intakeInvocations: `${s}.workflow_intake_invocations`, intakeExposures: `${s}.workflow_intake_exposures`,
             agentInvocations: `${s}.workflow_agent_invocations`, agentCompletions: `${s}.workflow_agent_completions`,
-            testInterceptions: `${s}.workflow_test_interceptions`,
+            testInterceptions: `${s}.workflow_test_interceptions`, decisionInferenceOperations: `${s}.provider_inference_operations`,
             sessions: `${s}.sessions`, sessionOwners: `${s}.session_owners`, users: `${s}.users`, sessionEvents: `${s}.session_events`,
             recordEvents: `${s}.cms_record_events`, updateSession: `${s}.cms_update_session`,
-            softDeleteSession: `${s}.cms_soft_delete_session`,
+            softDeleteSession: `${s}.cms_soft_delete_session`, recordWorkflowTerminalOutcome: `${s}.workflow_record_terminal_outcome`,
         };
     }
 
@@ -1915,11 +2087,12 @@ export class WorkflowStore {
      * may be repeated with its operation id.
      */
     private async lockInputSessions(client: PoolClient, workflowSessionId: string, senderSessionId: string)
-        : Promise<{ live: boolean; authority: TypedInputAuthority }> {
+        : Promise<{ live: boolean; authority: TypedInputAuthority; senderParentSessionId: string | null }> {
         const locked = await this.lockSessionPair(client, workflowSessionId, senderSessionId);
         return {
             live: locked.workflow !== null && !locked.workflow.deleted,
             authority: decideTypedInputAuthority({ workflow: locked.workflow, definition: locked.definition, sender: locked.other, senderSessionId }),
+            senderParentSessionId: locked.other?.parentSessionId ?? null,
         };
     }
 
@@ -2328,22 +2501,17 @@ export class WorkflowStore {
         );
     }
 
-    /**
-     * The stored receipt of an operation that is not a definition change
-     * (recover), or null. Throws OPERATION_CONFLICT when the id was used for a
-     * different request.
-     */
+    /** The stored receipt of an exact immutable request digest, or null. */
     async readOperationReceipt(workflowSessionId: string, operationId: string, kind: string, requestSha256: string): Promise<JsonValue | null> {
         const { rows } = await this.pool.query(
             `SELECT kind, request_sha256, receipt FROM ${this.t.operations} WHERE workflow_session_id = $1 AND operation_id = $2`,
             [workflowSessionId, operationId],
         );
         if (!rows[0]) return null;
-        if (str(rows[0], "kind") !== kind || str(rows[0], "request_sha256") !== requestSha256) {
-            throw new WorkflowStoreError("OPERATION_CONFLICT", `Operation ${operationId} was already used for a different request.`,
-                { operationId, storedKind: str(rows[0], "kind") });
-        }
-        return parseStoredJson(str(rows[0], "receipt"), "receipt");
+        const row = rows[0], storedKind = str(row, "kind"), storedSha256 = str(row, "request_sha256");
+        if (storedKind === kind && storedSha256 === requestSha256) return parseStoredJson(str(row, "receipt"), "receipt");
+        throw new WorkflowStoreError("OPERATION_CONFLICT", `Operation ${operationId} was already used for a different request.`,
+            { operationId, storedKind });
     }
 
     /**
@@ -2439,7 +2607,7 @@ export class WorkflowStore {
         return revisionFrom(rows[0]);
     }
 
-    private async insertRun(client: PoolClient, definition: WorkflowDefinitionRow, revision: WorkflowRevisionRow, start: RunAdmission, operationId: string): Promise<WorkflowRunReceipt> {
+    private async insertRun(client: PoolClient, definition: WorkflowDefinitionRow, revision: WorkflowRevisionRow, start: RunAdmission, operationId: string, rerun?: RerunAdmissionSpec | null): Promise<WorkflowRunReceipt> {
         if (!revision.valid || !revision.irSha256) throw new WorkflowStoreError("DEFINITION_INVALID", "Only a valid revision can run.");
         if (start.mode === "live") {
             const { rows } = await client.query(
@@ -2460,18 +2628,76 @@ export class WorkflowStore {
             ...(test && typeof start.testAgentPinsText === "string" ? [["test_agent_pins", start.testAgentPinsText] as [string, unknown]] : []),
             // OF-S2-7 (migration 0088): named only by a run started with agent node models.
             ...(typeof start.agentModelsText === "string" ? [["agent_models", start.agentModelsText] as [string, unknown]] : []),
+            ...(typeof start.decisionProviderBindingsText === "string"
+                ? [["decision_provider_bindings", start.decisionProviderBindingsText] as [string, unknown]] : []),
+            ...(rerun ? [
+                ["rerun_of_workflow_session_id", rerun.sourceWorkflowSessionId] as [string, unknown],
+                ["rerun_of_run_id", rerun.sourceRunId] as [string, unknown],
+                ["rerun_from_execution_id", rerun.fromExecutionId] as [string, unknown],
+                ["rerun_mode", rerun.mode] as [string, unknown],
+                ["rerun_resume", canonicalJson(rerun.resume)] as [string, unknown],
+                ["rerun_reused", rerun.mapped.length] as [string, unknown],
+                ["rerun_unwalked", rerun.unwalkedCount] as [string, unknown],
+                ["rerun_actor", canonicalJson(rerun.actor)] as [string, unknown],
+            ] : []),
         ];
+        let runKvText = start.kvText;
+        let runKvRev = 1;
+        let hasVarsOverlay = false;
+        let cutKvRev = 1;
+        if (rerun) {
+            cutKvRev = Math.max(1, rerun.cutKvRevision);
+            const { rows: srcKvRows } = await client.query(
+                `SELECT kv FROM ${this.t.kvRevisions} WHERE run_id = $1 AND revision <= $2 ORDER BY revision DESC LIMIT 1`,
+                [rerun.sourceRunId, cutKvRev],
+            );
+            const kvAtRText = srcKvRows[0] ? str(srcKvRows[0], "kv") : start.kvText;
+            const overlay = rerun.varsOverlay && Object.keys(rerun.varsOverlay).length > 0 ? rerun.varsOverlay : null;
+            if (overlay) {
+                const baseObj = parseStoredJson(kvAtRText, "kv");
+                const merged: JsonObject = { ...(isJsonObject(baseObj) ? baseObj : {}), ...overlay };
+                runKvText = canonicalJson(merged);
+                if (utf8ByteLength(runKvText) > WORKFLOW_PAYLOAD_MAX_BYTES) {
+                    throw new WorkflowStoreError("WORKFLOW_KV_TOO_LARGE", `Merged variables exceed ${WORKFLOW_PAYLOAD_MAX_BYTES} bytes.`);
+                }
+                runKvRev = cutKvRev + 1;
+                hasVarsOverlay = true;
+            } else {
+                runKvText = kvAtRText;
+                runKvRev = cutKvRev;
+            }
+        }
         await client.query(
             `INSERT INTO ${this.t.runs}
                 (run_id, workflow_session_id, mode, revision, yaml_sha256, ir_sha256, inputs, controller_instance_id, status, test_agent_mode, start_operation_id, kv, kv_revision
                  ${extra.map(([column]) => `, ${column}`).join("")})
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'admitted', $9, $10, $11, 1 ${extra.map((_, index) => `, $${12 + index}`).join("")})`,
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'admitted', $9, $10, $11, $12 ${extra.map((_, index) => `, $${13 + index}`).join("")})`,
             [start.runId, definition.workflowSessionId, start.mode, revision.revision, revision.yamlSha256, revision.irSha256,
-                start.inputsText, start.controllerInstanceId, test ? start.testAgentMode : null, operationId, start.kvText,
+                start.inputsText, start.controllerInstanceId, test ? start.testAgentMode : null, operationId, runKvText, runKvRev,
                 ...extra.map(([, value]) => value)],
         );
-        await client.query(`INSERT INTO ${this.t.kvRevisions} (run_id, revision, kv, operation_id) VALUES ($1, 1, $2, $3)`,
-            [start.runId, start.kvText, operationId]);
+        if (rerun) {
+            await client.query(
+                `INSERT INTO ${this.t.kvRevisions} (run_id, revision, kv, operation_id)
+                 SELECT $1, revision, kv, operation_id
+                   FROM ${this.t.kvRevisions}
+                  WHERE run_id = $2 AND revision <= $3
+                  ORDER BY revision ASC`,
+                [start.runId, rerun.sourceRunId, cutKvRev],
+            );
+            if (hasVarsOverlay) {
+                await client.query(
+                    `INSERT INTO ${this.t.kvRevisions} (run_id, revision, kv, operation_id) VALUES ($1, $2, $3, $4)`,
+                    [start.runId, runKvRev, runKvText, operationId],
+                );
+            }
+            await this.copyRerunNodesIn(client, start.runId, rerun);
+            await this.copyRerunInboxIn(client, definition.workflowSessionId, start.runId, rerun);
+            await this.recordRerunEventsIn(client, definition.workflowSessionId, start.runId, rerun);
+        } else {
+            await client.query(`INSERT INTO ${this.t.kvRevisions} (run_id, revision, kv, operation_id) VALUES ($1, 1, $2, $3)`,
+                [start.runId, start.kvText, operationId]);
+        }
         if (start.mode === "live") {
             // Review B1: the row follows its live run from its admission. A draft's test may have left it terminal, with
             // that test's error; the live run starts pending with none. Every caller returns a replayed receipt before
@@ -2596,10 +2822,17 @@ export class WorkflowStore {
         versionGuard?: Parameters<WorkflowStore["requireVersionFree"]>[0] | null;
         /** Stage 2.1: the session revision this Workflow starts (session-definition-store.ts, requireSessionStartLocked). */
         sessionPin?: { ownerSessionId: string; definitionId: string; revision: number } | null;
+        /** Internal spawn mode: locks the exact spawning run and checks the visit before inserting the child. */
+        spawn?: { nodeExecutionId: string } | null;
+        /** Re-run from a chosen visit (I7): locks source #2 FOR SHARE + #3 FOR NO KEY UPDATE in ascending order and copies/supplies visits atomically. */
+        rerun?: RerunAdmissionSpec | null;
     }): Promise<StoredOperation<WorkflowDefinitionReceipt>> {
         requireStoredYamlWithinLimit(input.yaml);
         requirePublishable(input.compiled, input.publish || Boolean(input.start));
         if (input.start && !input.publish) throw new WorkflowStoreError("WORKFLOW_COMMAND_INVALID", "Starting a live run requires publication.");
+        if (input.rerun && (!input.start || input.start.mode !== "live")) {
+            throw new WorkflowStoreError("WORKFLOW_COMMAND_INVALID", "A re-run admission requires a live run start.");
+        }
         return this.transaction(async client => {
             if (input.sessionPin) {
                 // Stage 2.1 (Q3): a replay of a stored Start is answered first (its session may have ended since); otherwise the
@@ -2608,7 +2841,79 @@ export class WorkflowStore {
                 if (replay) return { receipt: replay, replayed: true };
                 await requireSessionStartLocked(client, this.schema, input.sessionPin, input.compiled.yamlSha256);
             }
-            await this.requireLiveSession(client, input.workflowSessionId);
+            if (input.spawn) {
+                // Lock the exact spawning run FOR UPDATE and require it active, then verify the spawn visit is still
+                // pending with a plain read (avoids locking node rows in the reverse order of session-delete triggers).
+                if (!input.sessionPin) {
+                    const replay = await this.priorReceipt(client, input.workflowSessionId, input.operationId, "create", input.requestSha256);
+                    if (replay) return { receipt: replay, replayed: true };
+                }
+                const parentRun = await client.query(
+                    `SELECT r.run_id, r.workflow_session_id, r.status, s.deleted_at
+                       FROM ${this.t.runs} r
+                       JOIN ${this.t.sessions} s ON s.session_id = r.workflow_session_id
+                      WHERE r.run_id = (SELECT run_id FROM ${this.t.nodes} WHERE node_execution_id = $1)
+                        FOR UPDATE OF r`,
+                    [input.spawn.nodeExecutionId]);
+                const live = parentRun.rows[0];
+                if (!live || str(live, "workflow_session_id") !== input.parentSessionId || live.deleted_at !== null
+                    || !ACTIVE_RUN_STATUSES.includes(str(live, "status") as WorkflowRunStatus)) {
+                    throw new WorkflowStoreError("RUN_ENDED",
+                        `Parent Workflow ${input.parentSessionId} has no active live run for spawn ${input.spawn.nodeExecutionId}; nothing was started.`,
+                        { status: live ? str(live, "status") : null });
+                }
+                const visit = await client.query(
+                    `SELECT state FROM ${this.t.nodes} WHERE node_execution_id = $1`,
+                    [input.spawn.nodeExecutionId]);
+                if (!visit.rows[0] || str(visit.rows[0], "state") !== "pending") {
+                    throw new WorkflowStoreError("RUN_ENDED",
+                        `Spawn visit ${input.spawn.nodeExecutionId} is no longer pending; nothing was started.`,
+                        { state: visit.rows[0] ? str(visit.rows[0], "state") : null });
+                }
+            }
+            if (input.rerun) {
+                if (!input.sessionPin && !input.spawn) {
+                    const replay = await this.priorReceipt(client, input.workflowSessionId, input.operationId, "create", input.requestSha256);
+                    if (replay) return { receipt: replay, replayed: true };
+                }
+                // Lock #3 (FOR NO KEY UPDATE) and #2 (FOR SHARE) in sessionPairLockOrder (ascending session_id) to prevent deadlocks
+                // with OwnerEnded (0096), SweeperDirect, and DeleteWorkflow (R2-M1 / §4.4).
+                const locked = await this.lockSessionPair(client, input.workflowSessionId, input.rerun.sourceWorkflowSessionId);
+                if (!locked.workflow || locked.workflow.deleted) {
+                    throw new WorkflowStoreError(
+                        "WORKFLOW_DELETED",
+                        "The Workflow for this key was deleted before it started. Use a new key or operationId for another attempt.",
+                    );
+                }
+                if (!locked.other || locked.other.deleted) {
+                    throw new WorkflowStoreError(
+                        "RERUN_SOURCE_GONE",
+                        "The source Workflow was cleaned up. Only its result is kept. Use Run again.",
+                        { sourceWorkflowId: input.rerun.sourceWorkflowSessionId },
+                    );
+                }
+                const { rows: srcRunRows } = await client.query(
+                    `SELECT status FROM ${this.t.runs} WHERE run_id = $1 AND workflow_session_id = $2`,
+                    [input.rerun.sourceRunId, input.rerun.sourceWorkflowSessionId],
+                );
+                if (!srcRunRows[0]) {
+                    throw new WorkflowStoreError(
+                        "RERUN_SOURCE_GONE",
+                        "The source Workflow run was cleaned up. Only its result is kept. Use Run again.",
+                        { sourceWorkflowId: input.rerun.sourceWorkflowSessionId, sourceRunId: input.rerun.sourceRunId },
+                    );
+                }
+                if (ACTIVE_RUN_STATUSES.includes(str(srcRunRows[0], "status") as WorkflowRunStatus)) {
+                    throw new WorkflowStoreError(
+                        "RERUN_SOURCE_ACTIVE",
+                        "The source Workflow is still running. Stop it first.",
+                        { sourceWorkflowId: input.rerun.sourceWorkflowSessionId, status: str(srcRunRows[0], "status") },
+                    );
+                }
+                await this.verifyRerunLimitsAndApprovalsIn(client, input.rerun);
+            } else {
+                await this.requireLiveSession(client, input.workflowSessionId);
+            }
             const created = await client.query(
                 `INSERT INTO ${this.t.definitions}
                     (workflow_session_id, parent_session_id, api_version, semver, state, current_revision, notify_parent)
@@ -2644,7 +2949,7 @@ export class WorkflowStore {
                 definition = definitionFrom(rows[0]);
             }
             const revision = await this.readRevisionRow(client, input.workflowSessionId, 1);
-            if (input.start) run = await this.insertRun(client, definition, revision, input.start, input.operationId);
+            if (input.start) run = await this.insertRun(client, definition, revision, input.start, input.operationId, input.rerun);
             if (input.delegatedTools !== undefined) {
                 const events = [{ eventType: "workflow.tools_delegated",
                     data: jsonbSafeValue(redactWorkflowEventData({ delegated: input.delegatedTools })) }];
@@ -2661,6 +2966,513 @@ export class WorkflowStore {
             await this.recordReceipt(client, input.workflowSessionId, input.operationId, "create", input.requestSha256, receipt);
             return { receipt, replayed: false };
         });
+    }
+
+    /**
+     * Key-only read of all node executions of a run for rerun planning and admission (never reads full JSON blobs).
+     * Computes carryByteLength, carrySha256 (built-in PG sha256), total byteLength, and G-R1 multi-generation spawn
+     * flags (`COALESCE(n.reused_from_run_id, n.run_id)` per R2-S5).
+     */
+    async listRerunKeys(runId: string, client?: PoolClient): Promise<WorkflowRerunKey[]> {
+        const runner = client ?? this.pool;
+        const { rows } = await runner.query(
+            `WITH base AS (
+                SELECT
+                    n.node_execution_id,
+                    n.run_id,
+                    n.scope_id,
+                    n.node_id,
+                    n.ordinal,
+                    n.node_type,
+                    n.predecessor_id,
+                    n.arrival_route,
+                    n.state,
+                    n.outcome,
+                    n.result_kind,
+                    n.winner,
+                    n.kv_revision,
+                    n.entered_at,
+                    n.completed_at,
+                    n.input_sha256,
+                    (n.carry_snapshot IS NOT NULL) AS has_carry,
+                    COALESCE(octet_length(n.carry_snapshot), 0)::bigint AS carry_byte_length,
+                    CASE WHEN n.carry_snapshot IS NULL THEN NULL
+                         ELSE encode(sha256(convert_to(n.carry_snapshot, 'UTF8')), 'hex') END AS carry_sha256,
+                    (COALESCE(octet_length(n.input), 0)
+                     + COALESCE(octet_length(n.output), 0)
+                     + COALESCE(octet_length(n.error), 0)
+                     + COALESCE(octet_length(n.carry_snapshot), 0))::bigint AS byte_length,
+                    n.reused_from_execution_id,
+                    n.reused_from_run_id,
+                    n.reused_from_workflow_session_id,
+                    n.supplied_from_execution_id,
+                    n.supplied_from_run_id,
+                    n.supplied_from_workflow_session_id,
+                    n.supplied_note,
+                    CASE WHEN n.node_type = 'spawn' AND n.outcome = 'started' THEN
+                        COALESCE(
+                            (SELECT cr.workflow_session_id
+                               FROM ${this.t.runs} cr
+                              WHERE cr.start_operation_id = ('spawn:' || COALESCE(n.reused_from_execution_id, n.node_execution_id))
+                                AND cr.mode = 'live'
+                              LIMIT 1),
+                            CASE WHEN n.output IS NOT NULL AND left(btrim(n.output), 1) = '{'
+                                 THEN (n.output::jsonb ->> 'workflowId') ELSE NULL END
+                        )
+                    ELSE NULL END AS spawn_child_workflow_id
+                  FROM ${this.t.nodes} n
+                 WHERE n.run_id = $1
+            )
+            SELECT b.*,
+                   CASE WHEN b.spawn_child_workflow_id IS NULL THEN FALSE ELSE EXISTS (
+                       SELECT 1 FROM ${this.t.operations} op
+                        WHERE op.workflow_session_id = b.spawn_child_workflow_id
+                          AND op.operation_id IN (
+                              'parent-end:' || COALESCE(b.reused_from_run_id, b.run_id),
+                              'parent-delete:' || COALESCE(b.reused_from_run_id, b.run_id)
+                          )
+                   ) END AS spawn_child_cancelled_by_source_end,
+                   CASE WHEN b.spawn_child_workflow_id IS NULL THEN FALSE ELSE EXISTS (
+                       SELECT 1 FROM ${this.t.inbox} ib
+                        WHERE ib.run_id = b.run_id
+                          AND ib.contract = $2
+                          AND ib.sender_session_id = b.spawn_child_workflow_id
+                   ) END AS spawn_child_has_notice
+              FROM base b
+             ORDER BY b.entered_at ASC, b.ordinal ASC, b.node_execution_id ASC`,
+            [runId, WORKFLOW_ENDED_CONTRACT],
+        );
+        return rows.map(row => ({
+            nodeExecutionId: str(row, "node_execution_id"),
+            runId: str(row, "run_id"),
+            scopeId: str(row, "scope_id"),
+            nodeId: str(row, "node_id"),
+            ordinal: int(row, "ordinal"),
+            nodeType: str(row, "node_type"),
+            predecessorId: strOrNull(row, "predecessor_id"),
+            arrivalRoute: strOrNull(row, "arrival_route"),
+            state: str(row, "state"),
+            outcome: strOrNull(row, "outcome"),
+            resultKind: strOrNull(row, "result_kind"),
+            winner: strOrNull(row, "winner"),
+            kvRevision: intOrNull(row, "kv_revision"),
+            enteredAt: date(row, "entered_at"),
+            completedAt: dateOrNull(row, "completed_at"),
+            inputSha256: str(row, "input_sha256"),
+            carrySha256: strOrNull(row, "carry_sha256"),
+            hasCarry: row.has_carry === true,
+            carryByteLength: Number(row.carry_byte_length ?? 0),
+            byteLength: Number(row.byte_length ?? 0),
+            reusedFromExecutionId: strOrNull(row, "reused_from_execution_id"),
+            reusedFromRunId: strOrNull(row, "reused_from_run_id"),
+            reusedFromWorkflowSessionId: strOrNull(row, "reused_from_workflow_session_id"),
+            suppliedFromExecutionId: strOrNull(row, "supplied_from_execution_id"),
+            suppliedFromRunId: strOrNull(row, "supplied_from_run_id"),
+            suppliedFromWorkflowSessionId: strOrNull(row, "supplied_from_workflow_session_id"),
+            suppliedNote: strOrNull(row, "supplied_note"),
+            spawnChildWorkflowId: strOrNull(row, "spawn_child_workflow_id"),
+            spawnChildCancelledBySourceEnd: row.spawn_child_cancelled_by_source_end === true,
+            spawnChildHasNotice: row.spawn_child_has_notice === true,
+        }));
+    }
+
+    /**
+     * R2-S6: count and distinct contract names of inbox messages that a re-run will carry into #3,
+     * using the exact predicate of copyRerunInboxIn without reading message payload bodies.
+     */
+    async summarizeRerunCarriedInbox(
+        runId: string,
+        cut: RerunInboxCut,
+        reusedSpawnChildIds: readonly string[],
+        client?: PoolClient,
+    ): Promise<{ count: number; contracts: string[] }> {
+        const runner = client ?? this.pool;
+        const cutAt = await this.resolveRerunInboxCut(runner, runId, cut);
+        const { rows } = await runner.query(
+            `SELECT contract, COUNT(*)::int AS cnt
+               FROM ${this.t.inbox}
+              WHERE run_id = $1
+                AND consumed_by IS NULL
+                AND (
+                    (contract <> $3 AND COALESCE(origin_accepted_at, accepted_at) <= $2::timestamptz AND expires_at > $2::timestamptz)
+                    OR (contract = $3 AND sender_session_id = ANY($4::text[]))
+                )
+              GROUP BY contract
+              ORDER BY contract ASC`,
+            [runId, cutAt, WORKFLOW_ENDED_CONTRACT, [...reusedSpawnChildIds]],
+        );
+        let count = 0;
+        const contracts: string[] = [];
+        for (const row of rows) {
+            count += int(row, "cnt");
+            contracts.push(str(row, "contract"));
+        }
+        return { count, contracts };
+    }
+
+    /** Read only bounded previews for dropped visits, then mask legacy identity before returning them. */
+    async readDroppedVisitPreviews(runId: string, nodeExecutionIds: readonly string[]): Promise<Map<string, string | null>> {
+        if (nodeExecutionIds.length === 0) return new Map();
+        const { rows } = await this.pool.query(
+            `SELECT node_execution_id, left(output, 300) AS preview FROM ${this.t.nodes}
+              WHERE run_id = $1 AND node_execution_id = ANY($2::text[])`, [runId, [...new Set(nodeExecutionIds)]]);
+        return new Map(rows.map(row => {
+            const text = strOrNull(row, "preview");
+            return [str(row, "node_execution_id"), text === null ? null : workflowPublicValuePreview(text, 300)];
+        }));
+    }
+
+    /**
+     * I7 plan read: the dropped visits (of run `runId`) that delivered a message, and the messages they took, for a plan's
+     * messages_sent and inputs_taken warnings. Ids only; no payload is read. A re-run carries only unread messages, so every
+     * message a dropped visit took stays behind.
+     */
+    async readRerunDroppedTraffic(runId: string, nodeExecutionIds: readonly string[])
+        : Promise<{ deliveredExecIds: Set<string>; consumedMessageIds: Set<string> }> {
+        const ids = [...new Set(nodeExecutionIds)];
+        if (ids.length === 0) return { deliveredExecIds: new Set(), consumedMessageIds: new Set() };
+        const [sent, taken] = await Promise.all([
+            this.pool.query(`SELECT DISTINCT node_execution_id FROM ${this.t.outbox}
+                WHERE run_id = $1 AND state = 'delivered' AND node_execution_id = ANY($2::text[])`, [runId, ids]),
+            this.pool.query(`SELECT message_id FROM ${this.t.inbox} WHERE run_id = $1 AND consumed_by = ANY($2::text[])`, [runId, ids]),
+        ]);
+        return {
+            deliveredExecIds: new Set(sent.rows.map(row => str(row, "node_execution_id"))),
+            consumedMessageIds: new Set(taken.rows.map(row => str(row, "message_id"))),
+        };
+    }
+
+    /** The ids among `sessionIds` whose session no longer exists or was deleted (a swept re-run origin). */
+    async listGoneSessions(sessionIds: readonly string[]): Promise<Set<string>> {
+        const ids = [...new Set(sessionIds)];
+        if (ids.length === 0) return new Set();
+        const { rows } = await this.pool.query(
+            `SELECT session_id FROM ${this.t.sessions} WHERE session_id = ANY($1::text[]) AND deleted_at IS NULL`, [ids]);
+        const live = new Set(rows.map(row => str(row, "session_id")));
+        return new Set(ids.filter(id => !live.has(id)));
+    }
+
+    /** Recent re-runs created from `sourceWorkflowSessionId`, newest first (uses partial index workflow_runs_by_rerun_of_workflow). */
+    async listWorkflowReruns(sourceWorkflowSessionId: string, limit = 50): Promise<Array<{
+        workflowSessionId: string;
+        runId: string;
+        mode: WorkflowRerunMode;
+        fromExecutionId: string;
+        status: WorkflowRunStatus;
+        createdAt: Date;
+    }>> {
+        const { rows } = await this.pool.query(
+            `SELECT workflow_session_id, run_id, rerun_mode, rerun_from_execution_id, status, created_at
+               FROM ${this.t.runs}
+              WHERE rerun_of_workflow_session_id = $1
+              ORDER BY created_at DESC, run_id DESC
+              LIMIT $2`,
+            [sourceWorkflowSessionId, limit],
+        );
+        return rows.map(row => ({
+            workflowSessionId: str(row, "workflow_session_id"),
+            runId: str(row, "run_id"),
+            mode: str(row, "rerun_mode") as WorkflowRerunMode,
+            fromExecutionId: str(row, "rerun_from_execution_id"),
+            status: str(row, "status") as WorkflowRunStatus,
+            createdAt: date(row, "created_at"),
+        }));
+    }
+
+    /** Reads answered approval provenance for reused approval visits (checks both workflow_approvals and output.decidedBy; fails closed if missing). */
+    async readReusedApprovalsForRerun(
+        runId: string,
+        nodeExecutionIds: readonly string[],
+        client?: PoolClient,
+    ): Promise<Array<{
+        executionId: string;
+        stateId: string;
+        visit: number;
+        question: string;
+        outcome: string;
+        decidedBy: { provider: string; subject: string } | null;
+        decidedAt: string | null;
+    }>> {
+        if (nodeExecutionIds.length === 0) return [];
+        const runner = client ?? this.pool;
+        const approvalsTable = `"${this.schema.replace(/"/g, "\"\"")}".workflow_approvals`;
+        const { rows } = await runner.query(
+            `SELECT n.node_execution_id, n.node_id, n.ordinal, n.outcome, n.output,
+                    a.node_execution_id AS approval_id, a.snapshot AS approval_snapshot,
+                    a.decided_by AS approval_decided_by, a.decided_at AS approval_decided_at
+               FROM ${this.t.nodes} n
+               LEFT JOIN ${approvalsTable} a
+                 ON a.node_execution_id = COALESCE(n.reused_from_execution_id, n.node_execution_id)
+              WHERE n.run_id = $1 AND n.node_execution_id = ANY($2::text[]) AND n.node_type = 'approval'
+              ORDER BY n.entered_at ASC, n.ordinal ASC`,
+            [runId, [...new Set(nodeExecutionIds)]],
+        );
+        return rows.map(row => {
+            const outJson = jsonOrNull(row, "output");
+            const outObj = isJsonObject(outJson) ? outJson : null;
+            const snapJson = jsonOrNull(row, "approval_snapshot");
+            const snapObj = isJsonObject(snapJson) ? snapJson : null;
+            // Only historical visits without an audit row can use the old raw engine result.
+            const decidedByRaw = row.approval_id === null ? (outObj?.decidedBy ?? null) : jsonOrNull(row, "approval_decided_by");
+            const decidedByObj = isJsonObject(decidedByRaw) ? decidedByRaw : null;
+            const decidedBy = decidedByObj && typeof decidedByObj.provider === "string" && typeof decidedByObj.subject === "string"
+                ? { provider: decidedByObj.provider, subject: decidedByObj.subject }
+                : null;
+            const decidedAtDate = dateOrNull(row, "approval_decided_at");
+            const decidedAt = decidedAtDate ? decidedAtDate.toISOString()
+                : (outObj && typeof outObj.decidedAt === "string" ? outObj.decidedAt : null);
+            const question = (snapObj && typeof snapObj.question === "string" ? snapObj.question : null)
+                ?? (outObj && typeof outObj.question === "string" ? outObj.question : str(row, "node_id"));
+            return {
+                executionId: str(row, "node_execution_id"),
+                stateId: str(row, "node_id"),
+                visit: int(row, "ordinal"),
+                question,
+                outcome: strOrNull(row, "outcome") ?? "unknown",
+                decidedBy,
+                decidedAt,
+            };
+        });
+    }
+
+    private async verifyRerunLimitsAndApprovalsIn(client: PoolClient, rerun: RerunAdmissionSpec): Promise<void> {
+        const maxCopyBytes = rerun.maxCopyBytes ?? WORKFLOW_RERUN_MAX_COPY_BYTES;
+        const reusedIds = rerun.mapped.map(m => m.source.nodeExecutionId);
+        let totalBytes = 0;
+        if (reusedIds.length > 0) {
+            const { rows } = await client.query(
+                `SELECT COALESCE(SUM(
+                    COALESCE(octet_length(input), 0)
+                    + COALESCE(octet_length(output), 0)
+                    + COALESCE(octet_length(error), 0)
+                    + COALESCE(octet_length(carry_snapshot), 0)
+                 ), 0)::bigint AS total_bytes,
+                 COUNT(*)::int AS matched_count,
+                 COUNT(*) FILTER (WHERE state <> 'completed')::int AS non_completed_count
+                   FROM ${this.t.nodes}
+                  WHERE run_id = $1 AND node_execution_id = ANY($2::text[])`,
+                [rerun.sourceRunId, reusedIds],
+            );
+            if (int(rows[0], "matched_count") !== reusedIds.length) {
+                throw new WorkflowStoreError("RERUN_VISIT_NOT_FOUND", "One or more reused visits are missing from the source run.");
+            }
+            if (int(rows[0], "non_completed_count") > 0) {
+                throw new WorkflowStoreError("RERUN_VISIT_NOT_ALLOWED", "Every reused visit must be completed.", { reason: "not_completed" });
+            }
+            totalBytes += Number(rows[0].total_bytes ?? 0);
+        }
+        if (rerun.supplied) {
+            const { rows } = await client.query(
+                `SELECT state,
+                        (COALESCE(octet_length(input), 0) + COALESCE(octet_length(carry_snapshot), 0))::bigint AS base_bytes
+                   FROM ${this.t.nodes}
+                  WHERE run_id = $1 AND node_execution_id = $2`,
+                [rerun.sourceRunId, rerun.supplied.sourceExecutionId],
+            );
+            if (!rows[0]) {
+                throw new WorkflowStoreError("RERUN_VISIT_NOT_FOUND", `Supplied source visit ${rerun.supplied.sourceExecutionId} is missing.`);
+            }
+            if (str(rows[0], "state") !== "completed") {
+                throw new WorkflowStoreError("RERUN_VISIT_NOT_ALLOWED", "Supplied visit must be completed in the source run.", { reason: "not_completed" });
+            }
+            totalBytes += Number(rows[0].base_bytes ?? 0) + utf8ByteLength(rerun.supplied.outputText);
+        }
+        if (totalBytes > maxCopyBytes) {
+            const actualMB = (totalBytes / (1024 * 1024)).toFixed(1);
+            const limitMB = Math.round(maxCopyBytes / (1024 * 1024));
+            throw new WorkflowStoreError(
+                "RERUN_TOO_LARGE",
+                `The reused steps hold ${actualMB} MB; the limit is ${limitMB} MB. Choose an earlier step or use Run again.`,
+                { bytes: totalBytes, maxBytes: maxCopyBytes },
+            );
+        }
+        const reusedApprovalIds = rerun.mapped
+            .filter(m => m.source.nodeType === "approval" && (m.source.outcome === "approved" || m.source.outcome === "rejected"))
+            .map(m => m.source.nodeExecutionId);
+        if (reusedApprovalIds.length > 0) {
+            const approvals = await this.readReusedApprovalsForRerun(rerun.sourceRunId, reusedApprovalIds, client);
+            for (const ap of approvals) {
+                if (
+                    !rerun.approvalOwnerCheck
+                    || !ap.decidedBy
+                    || ap.decidedBy.provider !== rerun.approvalOwnerCheck.provider
+                    || ap.decidedBy.subject !== rerun.approvalOwnerCheck.subject
+                ) {
+                    throw new WorkflowStoreError(
+                        "RERUN_APPROVAL_REUSED",
+                        `Choose ${ap.stateId} · visit ${ap.visit} or an earlier step. Only the owner in the portal can reuse an approval.`,
+                        { executionId: ap.executionId, stateId: ap.stateId, visit: ap.visit },
+                    );
+                }
+            }
+        }
+    }
+
+    private async copyRerunNodesIn(client: PoolClient, newRunId: string, rerun: RerunAdmissionSpec): Promise<void> {
+        const nowIso = new Date().toISOString();
+        const CHUNK = 1_000;
+        for (let offset = 0; offset < rerun.mapped.length; offset += CHUNK) {
+            const slice = rerun.mapped.slice(offset, offset + CHUNK);
+            const oldIds = slice.map(m => m.source.nodeExecutionId);
+            const newIds = slice.map(m => m.newId);
+            const newScopes = slice.map(m => m.newScopeId);
+            const newPreds = slice.map(m => m.newPredecessorId);
+            const ords = slice.map((_, idx) => offset + idx);
+            await client.query(
+                `INSERT INTO ${this.t.nodes} (
+                    node_execution_id, run_id, scope_id, predecessor_id, node_id, ordinal, node_type, arrival_route,
+                    input, input_sha256, carry_snapshot, state, outcome, result_kind, output, error, winner,
+                    effect_attempts, entered_at, completed_at, kv_revision, deadline_at,
+                    receive_contract, receive_from, receive_correlation,
+                    reused_from_execution_id, reused_from_run_id, reused_from_workflow_session_id, reused_at,
+                    supplied_from_execution_id, supplied_from_run_id, supplied_from_workflow_session_id,
+                    supplied_actor, supplied_note, supplied_at
+                 )
+                 SELECT m.new_id, $1, m.new_scope, m.new_pred, s.node_id, s.ordinal, s.node_type, s.arrival_route,
+                        s.input, s.input_sha256, s.carry_snapshot, s.state, s.outcome, s.result_kind, s.output, s.error, s.winner,
+                        s.effect_attempts, s.entered_at, s.completed_at, s.kv_revision, NULL,
+                        s.receive_contract, s.receive_from, s.receive_correlation,
+                        COALESCE(s.reused_from_execution_id, s.node_execution_id),
+                        COALESCE(s.reused_from_run_id, s.run_id),
+                        COALESCE(s.reused_from_workflow_session_id, $2),
+                        $3::timestamptz,
+                        s.supplied_from_execution_id, s.supplied_from_run_id, s.supplied_from_workflow_session_id,
+                        s.supplied_actor, s.supplied_note, s.supplied_at
+                 FROM unnest($4::text[], $5::text[], $6::text[], $7::text[], $8::int[])
+                      AS m(old_id, new_id, new_scope, new_pred, ord)
+                 JOIN ${this.t.nodes} s ON s.run_id = $9 AND s.node_execution_id = m.old_id
+                 ORDER BY m.ord ASC`,
+                [newRunId, rerun.sourceWorkflowSessionId, nowIso, oldIds, newIds, newScopes, newPreds, ords, rerun.sourceRunId],
+            );
+        }
+        if (rerun.supplied) {
+            const sup = rerun.supplied;
+            await client.query(
+                `INSERT INTO ${this.t.nodes} (
+                    node_execution_id, run_id, scope_id, predecessor_id, node_id, ordinal, node_type, arrival_route,
+                    input, input_sha256, carry_snapshot, state, outcome, result_kind, output, error, winner,
+                    effect_attempts, entered_at, completed_at, kv_revision, deadline_at,
+                    supplied_from_execution_id, supplied_from_run_id, supplied_from_workflow_session_id,
+                    supplied_actor, supplied_note, supplied_at
+                 )
+                 SELECT $1, $2, 'root', $3, s.node_id, s.ordinal, s.node_type, s.arrival_route,
+                        s.input, s.input_sha256, s.carry_snapshot, 'completed', $4, 'business', $5, NULL, 'supplied',
+                        0, s.entered_at, GREATEST($6::timestamptz, s.entered_at), s.kv_revision, NULL,
+                        s.node_execution_id, s.run_id, $7, $8, $9, $6::timestamptz
+                 FROM ${this.t.nodes} s
+                 WHERE s.run_id = $10 AND s.node_execution_id = $11`,
+                [
+                    sup.newExecutionId, newRunId, sup.newPredecessorId, sup.outcome, sup.outputText,
+                    sup.at.toISOString(), rerun.sourceWorkflowSessionId, canonicalJson(rerun.actor), sup.note,
+                    rerun.sourceRunId, sup.sourceExecutionId,
+                ],
+            );
+        }
+    }
+
+    /**
+     * The exact time of a re-run's inbox cut (RerunInboxCut) as microsecond UTC text: read from the source visit's entry or
+     * the source run's end, never through a JavaScript Date (review D-I1).
+     */
+    private async resolveRerunInboxCut(runner: Pool | PoolClient, sourceRunId: string, cut: RerunInboxCut): Promise<string> {
+        if (cut instanceof Date) return cut.toISOString();
+        const { rows } = "enteredAtOf" in cut
+            ? await runner.query(`SELECT ${isoUtc("entered_at")} AS at FROM ${this.t.nodes} WHERE node_execution_id = $1 AND run_id = $2`,
+                [cut.enteredAtOf, sourceRunId])
+            : await runner.query(`SELECT ${isoUtc("finished_at")} AS at FROM ${this.t.runs} WHERE run_id = $1`, [sourceRunId]);
+        const at = rows[0] ? strOrNull(rows[0], "at") : null;
+        if (at === null) {
+            throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", "enteredAtOf" in cut
+                ? `Source visit ${cut.enteredAtOf} of run ${sourceRunId} has no entry time for the re-run's inbox cut.`
+                : `Source run ${sourceRunId} has no end time for the re-run's inbox cut.`);
+        }
+        return at;
+    }
+
+    /**
+     * Copies eligible waiting inbox messages + the WorkflowEnded@1 notices of reused spawn children from source run #2 into
+     * #3 in seq ASC order with fresh message_id / operation_id and restarted TTL (`now() + (expires_at - accepted_at)`).
+     * Only unread messages are carried (Design §5.4): a message any step read stays with #2, so a re-run that starts before
+     * the step that read it waits for a new one. A waiting message is an ordinary one (never a WorkflowEnded@1 notice:
+     * review I-INBOX) accepted by the cut and unexpired at it. A carried row keeps its first acceptance time in
+     * origin_accepted_at (review RR-1): copied visits keep their entry times, so a later re-run that cuts inside this run's
+     * copied prefix compares that time, not the copy's, with the cut.
+     */
+    private async copyRerunInboxIn(client: PoolClient, newWorkflowSessionId: string, newRunId: string, rerun: RerunAdmissionSpec): Promise<void> {
+        const cutAt = await this.resolveRerunInboxCut(client, rerun.sourceRunId, rerun.inboxCutAt);
+        await client.query(
+            `INSERT INTO ${this.t.inbox} (
+                message_id, workflow_session_id, run_id, sender_session_id, operation_id, contract, correlation, payload,
+                request_sha256, accepted_at, expires_at, consumed_by, consumed_at, origin_accepted_at
+             )
+             SELECT
+                'msg-' || substr(encode(sha256(convert_to($2 || ':' || s.message_id, 'UTF8')), 'hex'), 1, 36),
+                $1, $2, s.sender_session_id, 'rerun-carry:' || s.message_id, s.contract, s.correlation, s.payload,
+                s.request_sha256, now(), now() + GREATEST(s.expires_at - s.accepted_at, interval '1 second'), NULL, NULL,
+                COALESCE(s.origin_accepted_at, s.accepted_at)
+               FROM ${this.t.inbox} s
+              WHERE s.run_id = $3
+                AND s.consumed_by IS NULL
+                AND (
+                    (s.contract <> $5 AND COALESCE(s.origin_accepted_at, s.accepted_at) <= $4::timestamptz AND s.expires_at > $4::timestamptz)
+                    OR (s.contract = $5 AND s.sender_session_id = ANY($6::text[]))
+                )
+              ORDER BY s.seq ASC`,
+            [newWorkflowSessionId, newRunId, rerun.sourceRunId, cutAt, WORKFLOW_ENDED_CONTRACT, [...rerun.reusedSpawnChildIds]],
+        );
+    }
+
+    /** Records batched (<=1,000/chunk) workflow.state_reused events and one workflow.state_supplied event on #3's session_events. */
+    private async recordRerunEventsIn(client: PoolClient, newWorkflowSessionId: string, newRunId: string, rerun: RerunAdmissionSpec): Promise<void> {
+        const events: SessionEventRecord[] = rerun.mapped.map(m => ({
+            eventType: "workflow.state_reused",
+            data: jsonbSafeValue(redactWorkflowEventData({
+                runId: newRunId,
+                nodeExecutionId: m.newId,
+                stateId: m.source.nodeId,
+                scopeId: m.newScopeId,
+                ordinal: m.source.ordinal,
+                type: m.source.nodeType,
+                outcome: m.source.outcome,
+                resultKind: m.source.resultKind,
+                reusedFrom: {
+                    workflowId: m.source.reusedFromWorkflowSessionId ?? rerun.sourceWorkflowSessionId,
+                    runId: m.source.reusedFromRunId ?? m.source.runId,
+                    executionId: m.source.reusedFromExecutionId ?? m.source.nodeExecutionId,
+                },
+                ...(m.source.suppliedFromExecutionId !== null ? { supplied: true } : {}),
+                originalEnteredAt: m.source.enteredAt.toISOString(),
+                originalCompletedAt: m.source.completedAt ? m.source.completedAt.toISOString() : null,
+            })) as JsonObject,
+        }));
+        if (rerun.supplied) {
+            const sup = rerun.supplied;
+            events.push({
+                eventType: "workflow.state_supplied",
+                data: jsonbSafeValue(redactWorkflowEventData({
+                    runId: newRunId,
+                    nodeExecutionId: sup.newExecutionId,
+                    stateId: rerun.resume.fromStateId,
+                    scopeId: "root",
+                    ordinal: rerun.resume.fromVisit,
+                    outcome: sup.outcome,
+                    resultKind: "business",
+                    suppliedFrom: {
+                        workflowId: rerun.sourceWorkflowSessionId,
+                        runId: rerun.sourceRunId,
+                        executionId: sup.sourceExecutionId,
+                    },
+                    by: await this.eventActorIn(client, rerun.actor),
+                    note: sup.note,
+                    suppliedAt: sup.at.toISOString(),
+                })) as JsonObject,
+            });
+        }
+        const CHUNK = 1_000;
+        for (let offset = 0; offset < events.length; offset += CHUNK) {
+            const slice = events.slice(offset, offset + CHUNK);
+            await client.query(`SELECT ${this.t.recordEvents}($1, $2, $3)`, [newWorkflowSessionId, JSON.stringify(slice), null]);
+        }
     }
 
     /** Replace a draft's YAML at the expected revision (one semantic version per workflow child). */
@@ -2718,6 +3530,49 @@ export class WorkflowStore {
             const receipt = this.receiptFor("replace_definition", updated, await this.readRevisionRow(client, input.workflowSessionId, nextRevision), null);
             await this.recordReceipt(client, input.workflowSessionId, input.operationId, "replace_definition", input.requestSha256, receipt);
             return { receipt, replayed: false };
+        });
+    }
+
+    /** Persist a failed host revalidation on the exact draft revision without promoting or running it. */
+    async invalidateDraftRevision(input: {
+        workflowSessionId: string;
+        expectedRevision: number;
+        definitionHash: string;
+        operation: "publish" | "publish_and_start";
+        compiled: WorkflowCompileResult;
+    }): Promise<WorkflowDefinitionReceipt> {
+        if (input.compiled.valid) {
+            throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", "A valid compilation cannot invalidate a draft revision.");
+        }
+        return this.transaction(async client => {
+            await this.requireLiveSession(client, input.workflowSessionId);
+            const definition = await this.lockDefinition(client, input.workflowSessionId);
+            assertNotDeleted(definition);
+            requireNotSessionPinned(definition, input.operation);
+            if (definition.state === "published") {
+                throw new WorkflowStoreError("DEFINITION_IMMUTABLE", "This workflow is already published.",
+                    { publishedRevision: definition.publishedRevision });
+            }
+            if (definition.currentRevision !== input.expectedRevision) {
+                throw new WorkflowStoreError("REVISION_CONFLICT", `The draft is at revision ${definition.currentRevision}, not ${input.expectedRevision}.`,
+                    { currentRevision: definition.currentRevision });
+            }
+            const revision = await this.readRevisionRow(client, input.workflowSessionId, input.expectedRevision);
+            if (revision.yamlSha256 !== input.definitionHash || input.compiled.yamlSha256 !== revision.yamlSha256) {
+                throw new WorkflowStoreError("DEFINITION_HASH_MISMATCH", "The definition hash does not match the reviewed revision.",
+                    { revision: revision.revision, yamlSha256: revision.yamlSha256 });
+            }
+            if (revision.valid) {
+                await client.query(
+                    `UPDATE ${this.t.revisions}
+                        SET valid = false, diagnostics = $3, ir = NULL, ir_sha256 = NULL
+                      WHERE workflow_session_id = $1 AND revision = $2`,
+                    [input.workflowSessionId, input.expectedRevision, canonicalJson(input.compiled.diagnostics)],
+                );
+                await client.query(`UPDATE ${this.t.definitions} SET updated_at = now() WHERE workflow_session_id = $1`, [input.workflowSessionId]);
+            }
+            return this.receiptFor(input.operation, definition,
+                await this.readRevisionRow(client, input.workflowSessionId, input.expectedRevision), null);
         });
     }
 
@@ -2882,7 +3737,7 @@ export class WorkflowStore {
             await client.query(`INSERT INTO ${this.t.kvRevisions} (run_id, revision, kv, operation_id) VALUES ($1, $2, $3, $4)`,
                 [run.runId, revision, kvText, input.operationId]);
             await this.project(client, { sessionId: input.workflowSessionId, events: [{ eventType: "workflow.vars_set", data: {
-                runId: run.runId, kvRevision: revision, set: Object.keys(input.set), deleted: input.delete, actor: actorJson(input.actor),
+                runId: run.runId, kvRevision: revision, set: Object.keys(input.set), deleted: input.delete, actor: await this.eventActorIn(client, input.actor),
             } }], update: { touch: true } });
             const receipt: WorkflowRunCommandReceipt = { workflowSessionId: input.workflowSessionId, operation: "set_vars", runId: run.runId, status: run.status, kvRevision: revision };
             await this.recordReceipt(client, input.workflowSessionId, input.operationId, "set_vars", input.requestSha256, receipt);
@@ -2935,7 +3790,7 @@ export class WorkflowStore {
             const updated = runFrom(rows[0]);
             await this.project(client, { sessionId: input.workflowSessionId, events: [{
                 eventType: input.pause ? "workflow.paused" : "workflow.resumed",
-                data: { runId: run.runId, actor: actorJson(input.actor), ...(input.reason ? { reason: redactThenClip(input.reason, 500) } : {}) },
+                data: { runId: run.runId, actor: await this.eventActorIn(client, input.actor), ...(input.reason ? { reason: redactThenClip(input.reason, 500) } : {}) },
             }], update: { state: updated.status === "paused" ? "waiting" : updated.status === "admitted" ? "pending" : "running", touch: true } }, run);
             const receipt: WorkflowRunCommandReceipt = { workflowSessionId: input.workflowSessionId, operation: kind, runId: run.runId, status: updated.status, kvRevision: updated.kvRevision };
             await this.recordReceipt(client, input.workflowSessionId, input.operationId, kind, input.requestSha256, receipt);
@@ -2996,7 +3851,7 @@ export class WorkflowStore {
                 [run.runId, input.graceSeconds, request]);
             const updated = runFrom(rows[0]);
             await this.project(client, { sessionId: input.workflowSessionId, events: [{ eventType: "workflow.stop_requested", data: {
-                runId: run.runId, actor: actorJson(input.actor), graceSeconds: input.graceSeconds, deadlineAt: updated.stop!.deadlineAt.toISOString(),
+                runId: run.runId, actor: await this.eventActorIn(client, input.actor), graceSeconds: input.graceSeconds, deadlineAt: updated.stop!.deadlineAt.toISOString(),
                 ...(input.reason ? { reason: redactThenClip(input.reason, 500) } : {}),
             } }], update: { touch: true } });
             const receipt: WorkflowRunCommandReceipt = { workflowSessionId: input.workflowSessionId, operation: "stop", runId: run.runId, status: updated.status, kvRevision: updated.kvRevision };
@@ -3076,24 +3931,28 @@ export class WorkflowStore {
         if (repaired) marks.repaired = true;
         // requestedBy was not recorded with the request; it is attributed from the entry point named here.
         if (input.attributedFrom !== undefined) marks.attributedFrom = input.attributedFrom;
+        // Review MSG-1: the end time is read after the caller's locks (lockedClockText), as endRunIn reads it.
+        const at = await this.lockedClockText(client);
         const { rows } = await client.query(
             `UPDATE ${this.t.runs}
                 SET status = 'cancelled', terminal_node_id = NULL, terminal_outcome = NULL, terminal_output = NULL, terminal_error = $2,
-                    paused_from = NULL, updated_at = now(), finished_at = now()
+                    paused_from = NULL, updated_at = now(), finished_at = $3::timestamptz
               WHERE run_id = $1 RETURNING *`,
             // SF-6 verification: the reason is a person's or an agent's text; its secrets are hidden before it is stored.
             [run.runId, redactWorkflowErrorText(canonicalJson({ code: "cancelled", message: redactThenClip(input.reason, 4_000), details: {
                 command, requestedBy: input.requestedBy, ...marks,
-            } }), canonicalJson)]);
+            } }), canonicalJson), at]);
         // No node execution exists before begin; one that did would lose to the cancel, as when the controller cancels.
         await client.query(
             `UPDATE ${this.t.nodes}
                 SET state = 'completed', outcome = 'cancelled', result_kind = 'runtime_error', error = $2, output = NULL,
-                    winner = 'cancel', completed_at = now()
+                    winner = 'cancel', completed_at = $3::timestamptz
               WHERE run_id = $1 AND state = 'pending'`,
-            [run.runId, canonicalJson({ code: "cancelled", message: "The workflow run was cancelled." })]);
+            [run.runId, canonicalJson({ code: "cancelled", message: "The workflow run was cancelled." }), at]);
+        await this.recordLiveTerminalOutcomeIn(client, run.runId);
         await this.project(client, { sessionId: input.workflowSessionId, events: [{ eventType: "workflow.cancelled", data: {
-            runId: run.runId, reason: redactThenClip(input.reason, 500), command, ...marks, ...(input.actor ? { actor: actorJson(input.actor) } : {}),
+            runId: run.runId, reason: redactThenClip(input.reason, 500), command, ...marks,
+            ...(input.actor ? { actor: await this.eventActorIn(client, input.actor) } : {}),
         } }], update: { state: "cancelled", lastError: redactThenClip(input.reason, 500), touch: true } }, run);
         return runFrom(rows[0]);
     }
@@ -3460,6 +4319,181 @@ export class WorkflowStore {
         return revisionIrFrom(rows[0], revision, expectedIrSha256);
     }
 
+    /** The workflow's active live run, if any. */
+    async readActiveLiveRun(workflowSessionId: string): Promise<WorkflowRunRow | null> {
+        const { rows } = await this.pool.query(
+            `SELECT * FROM ${this.t.runs} WHERE workflow_session_id = $1 AND mode = 'live' AND status = ANY($2::text[])
+              ORDER BY created_at DESC, run_id DESC LIMIT 1`,
+            [workflowSessionId, ACTIVE_RUN_STATUSES]);
+        return rows[0] ? runFrom(rows[0]) : null;
+    }
+
+    /** Direct child Workflow sessions of a parent Workflow, newest first, filtered and paginated in SQL. */
+    async listChildWorkflows(parentWorkflowSessionId: string, options: {
+        status?: "active" | "ended" | "all";
+        definition?: string | null;
+        limit?: number | null;
+        offset?: number;
+        includeDeleted?: boolean;
+        /** Only children whose definition also names this parent (child_workflows; I2 review r1). */
+        requireDefinitionParent?: boolean;
+    } = {}): Promise<Array<{
+        workflowSessionId: string;
+        deletedAt: Date | null;
+        sessionDefinitionId: string | null;
+        definitionName: string | null;
+        revision: number | null;
+        runId: string | null;
+        status: WorkflowRunStatus | null;
+        controllerInstanceId: string | null;
+        startOperationId: string | null;
+        startedAt: Date | null;
+        endedAt: Date | null;
+        terminalOutcome: string | null;
+        currentStateId: string | null;
+        currentStateType: string | null;
+    }>> {
+        const params: unknown[] = [parentWorkflowSessionId];
+        const where: string[] = ["s.parent_session_id = $1", "s.session_kind = 'workflow'"];
+        if (options.includeDeleted === false) where.push("s.deleted_at IS NULL");
+        if (options.requireDefinitionParent === true) where.push("d.parent_session_id = $1");
+        if (options.status === "active") {
+            params.push(ACTIVE_RUN_STATUSES);
+            where.push(`r.status = ANY($${params.length}::text[])`);
+        } else if (options.status === "ended") {
+            params.push(ACTIVE_RUN_STATUSES);
+            where.push(`NOT (r.status = ANY($${params.length}::text[]))`);
+        }
+        if (options.definition) {
+            params.push(options.definition);
+            where.push(`COALESCE(sd.name, rev.name) = $${params.length}`);
+        }
+        let paging = "";
+        if (typeof options.limit === "number" && Number.isSafeInteger(options.limit) && options.limit >= 1) {
+            params.push(options.limit);
+            paging += ` LIMIT $${params.length}`;
+        }
+        if (typeof options.offset === "number" && Number.isSafeInteger(options.offset) && options.offset > 0) {
+            params.push(options.offset);
+            paging += ` OFFSET $${params.length}`;
+        }
+        const { rows } = await this.pool.query(
+            `SELECT s.session_id, s.deleted_at, d.session_definition_id, COALESCE(sd.name, rev.name) AS definition_name,
+                    COALESCE(d.session_revision, r.revision) AS revision,
+                    r.run_id, r.status, r.controller_instance_id, r.start_operation_id,
+                    r.created_at AS started_at, r.finished_at AS ended_at, r.terminal_outcome,
+                    n.node_id AS current_state_id, n.node_type AS current_state_type
+               FROM ${this.t.sessions} s
+               LEFT JOIN ${this.t.definitions} d ON d.workflow_session_id = s.session_id
+               LEFT JOIN "${this.schema}".session_workflow_definitions sd
+                 ON sd.definition_id = d.session_definition_id
+               INNER JOIN LATERAL (
+                   SELECT run_id, revision, status, controller_instance_id, start_operation_id, created_at, finished_at, terminal_outcome
+                     FROM ${this.t.runs}
+                    WHERE workflow_session_id = s.session_id AND mode = 'live'
+                    ORDER BY created_at DESC, run_id DESC LIMIT 1
+               ) r ON true
+               LEFT JOIN LATERAL (
+                   SELECT name FROM ${this.t.revisions}
+                    WHERE workflow_session_id = s.session_id AND revision = COALESCE(r.revision, d.current_revision)
+                    LIMIT 1
+               ) rev ON true
+               LEFT JOIN LATERAL (
+                   SELECT node_id, node_type FROM ${this.t.nodes}
+                    WHERE run_id = r.run_id
+                    ORDER BY CASE WHEN state = 'pending' THEN 0 ELSE 1 END, entered_at DESC, node_execution_id DESC
+                    LIMIT 1
+               ) n ON true
+              WHERE ${where.join(" AND ")}
+              ORDER BY COALESCE(r.created_at, s.created_at) DESC, s.session_id DESC${paging}`,
+            params);
+        return rows.map((row: Row) => ({
+            workflowSessionId: str(row, "session_id"),
+            deletedAt: dateOrNull(row, "deleted_at"),
+            sessionDefinitionId: strOrNull(row, "session_definition_id"),
+            definitionName: strOrNull(row, "definition_name"),
+            revision: row.revision == null ? null : int(row, "revision"),
+            runId: strOrNull(row, "run_id"),
+            status: strOrNull(row, "status") as WorkflowRunStatus | null,
+            controllerInstanceId: strOrNull(row, "controller_instance_id"),
+            startOperationId: strOrNull(row, "start_operation_id"),
+            startedAt: dateOrNull(row, "started_at"),
+            endedAt: dateOrNull(row, "ended_at"),
+            terminalOutcome: strOrNull(row, "terminal_outcome"),
+            currentStateId: strOrNull(row, "current_state_id"),
+            currentStateType: strOrNull(row, "current_state_type"),
+        }));
+    }
+
+    /** Bare child Workflow session claims (no workflow_definitions row yet) under a parent Workflow, for delete cleanup. */
+    /** Read non-deleted child Workflows spawned by a specific set of spawn start operation ids ('spawn:<nodeExecutionId>'). */
+    async listSpawnChildrenByExecutions(parentSessionId: string, spawnOperationIds: string[]): Promise<Array<{
+        workflowSessionId: string;
+        runId: string;
+        definitionName: string;
+        revision: number;
+        status: WorkflowRunStatus;
+        terminalOutcome: string | null;
+        nodeExecutionId: string;
+        stateId: string;
+        visit: number;
+        startedAt: string | null;
+        endedAt: string | null;
+    }>> {
+        if (spawnOperationIds.length === 0) return [];
+        const res = await this.pool.query(
+            `SELECT s.session_id AS workflow_session_id,
+                    r.run_id,
+                    COALESCE(sd.name, rev.name, '') AS definition_name,
+                    COALESCE(d.session_revision, r.revision) AS revision,
+                    r.status,
+                    r.terminal_outcome,
+                    n.node_execution_id,
+                    n.node_id AS state_id,
+                    n.ordinal AS visit,
+                    r.created_at AS started_at,
+                    r.finished_at AS ended_at
+               FROM ${this.t.sessions} s
+               JOIN ${this.t.definitions} d ON d.workflow_session_id = s.session_id
+               JOIN ${this.t.runs} r ON r.workflow_session_id = s.session_id AND r.mode = 'live'
+               JOIN ${this.t.nodes} n ON n.node_execution_id = substr(r.start_operation_id, 7)
+               LEFT JOIN "${this.schema}".session_workflow_definitions sd ON sd.definition_id = d.session_definition_id
+               LEFT JOIN LATERAL (
+                   SELECT name FROM ${this.t.revisions}
+                    WHERE workflow_session_id = s.session_id AND revision = COALESCE(r.revision, d.current_revision)
+                    LIMIT 1
+               ) rev ON true
+              WHERE s.parent_session_id = $1
+                AND s.session_kind = 'workflow'
+                AND s.deleted_at IS NULL
+                AND r.start_operation_id = ANY($2::text[])
+              ORDER BY r.created_at DESC, s.session_id DESC`,
+            [parentSessionId, spawnOperationIds]);
+        return res.rows.map((row: Row) => ({
+            workflowSessionId: str(row, "workflow_session_id"),
+            runId: str(row, "run_id"),
+            definitionName: str(row, "definition_name"),
+            revision: int(row, "revision"),
+            status: str(row, "status") as WorkflowRunStatus,
+            terminalOutcome: strOrNull(row, "terminal_outcome"),
+            nodeExecutionId: str(row, "node_execution_id"),
+            stateId: str(row, "state_id"),
+            visit: int(row, "visit"),
+            startedAt: dateOrNull(row, "started_at")?.toISOString() ?? null,
+            endedAt: dateOrNull(row, "ended_at")?.toISOString() ?? null,
+        }));
+    }
+
+    async listBareChildWorkflowClaims(parentWorkflowSessionId: string): Promise<string[]> {
+        const { rows } = await this.pool.query(
+            `SELECT s.session_id FROM ${this.t.sessions} s
+               LEFT JOIN ${this.t.definitions} d ON d.workflow_session_id = s.session_id
+              WHERE s.parent_session_id = $1 AND s.session_kind = 'workflow' AND s.deleted_at IS NULL
+                AND d.workflow_session_id IS NULL`,
+            [parentWorkflowSessionId]);
+        return rows.map((row: Row) => str(row, "session_id"));
+    }
+
     async listRuns(workflowSessionId: string): Promise<WorkflowRunRow[]> {
         const { rows } = await this.pool.query(
             `SELECT * FROM ${this.t.runs} WHERE workflow_session_id = $1 ORDER BY created_at, run_id`, [workflowSessionId]);
@@ -3505,7 +4539,7 @@ export class WorkflowStore {
      * session can be created under a locked one). Then those are soft-deleted and the session last; the deletion triggers
      * end what each owned, in the same transaction. A failed statement rolls it all back.
      */
-    async sweeperSoftDelete(input: { sessionId: string; version: string; cascade: boolean; orchestrationNotFound: boolean }): Promise<
+    async sweeperSoftDelete(input: { sessionId: string; version: string; cascade: boolean; orchestrationNotFound: boolean; bareClaimShell?: boolean }): Promise<
         | { deleted: string[] }
         | { refused: { status: "Changed" | "System" | "ActiveRun" | "StartUnresolved" | "Busy"; detail: string; runId?: string; runStatus?: WorkflowRunStatus } }> {
         const s = `"${this.schema}"`;
@@ -3533,13 +4567,31 @@ export class WorkflowStore {
                         return { refused: { status: "ActiveRun" as const, runId: str(active.rows[0], "run_id"), runStatus,
                             detail: `its run ${str(active.rows[0], "run_id")} is ${runStatus} in the store` } };
                     }
+                    // R2-S1: when sweeping a bare claim shell, re-verify under the FOR NO KEY UPDATE session lock that
+                    // neither a workflow_definitions row nor any workflow_runs row (live or test) exists.
+                    if (input.bareClaimShell) {
+                        const defOrRun = await client.query(
+                            `SELECT EXISTS (SELECT 1 FROM ${this.t.definitions} WHERE workflow_session_id = $1) AS has_def,
+                                    EXISTS (SELECT 1 FROM ${this.t.runs} WHERE workflow_session_id = $1) AS has_run`,
+                            [input.sessionId],
+                        );
+                        if (defOrRun.rows[0]?.has_def === true || defOrRun.rows[0]?.has_run === true) {
+                            return { refused: { status: "Changed" as const,
+                                detail: "a workflow definition or run was created for this claim shell before the Sweeper locked it" } };
+                        }
+                    }
                 }
                 const enumerate = async (): Promise<string[]> => {
                     const { rows: affected } = input.cascade
                         ? await client.query(`SELECT session_id FROM ${s}.cms_get_descendant_session_ids($1)`, [input.sessionId])
-                        : workflow ? { rows: [] as Array<Record<string, unknown>> }
-                            : await client.query(`SELECT session_id FROM ${this.t.sessions}
-                                WHERE parent_session_id = $1 AND session_kind = 'workflow' AND deleted_at IS NULL`, [input.sessionId]);
+                        : await client.query(
+                            `SELECT session_id FROM ${this.t.sessions}
+                              WHERE session_kind = 'workflow' AND deleted_at IS NULL
+                                AND (parent_session_id = $1
+                                     OR parent_session_id IN (
+                                         SELECT session_id FROM ${this.t.sessions}
+                                          WHERE parent_session_id = $1 AND session_kind = 'workflow' AND deleted_at IS NULL
+                                     ))`, [input.sessionId]);
                     return affected.map(item => str(item, "session_id"));
                 };
                 const ids = await enumerate();
@@ -3565,6 +4617,11 @@ export class WorkflowStore {
                 if (added.length > 0) {
                     return { refused: { status: "Changed" as const, detail: `its subtree changed while it was read (${added.length} session(s) were created under it)` } };
                 }
+                if (workflow) {
+                    const latestLive = await client.query(`SELECT run_id FROM ${this.t.runs}
+                        WHERE workflow_session_id = $1 AND mode = 'live' ORDER BY created_at DESC, run_id DESC LIMIT 1`, [input.sessionId]);
+                    if (latestLive.rows[0]) await this.recordLiveTerminalOutcomeIn(client, str(latestLive.rows[0], "run_id"));
+                }
                 for (const sessionId of locked) {
                     await client.query(`SELECT ${this.t.softDeleteSession}(session_id) FROM ${this.t.sessions}
                         WHERE session_id = $1 AND deleted_at IS NULL`, [sessionId]);
@@ -3581,6 +4638,31 @@ export class WorkflowStore {
     }
 
     /**
+     * RR-4: after its admission was refused (and rolled back), a Start soft-deletes the claim shell it holds, in a transaction
+     * of its own, under the shell's row lock (FOR NO KEY UPDATE: the lock an admission and the Sweeper take). Only a bare shell
+     * of this request is deleted: a live Workflow session with no definition and no run, whose claim records this operation and
+     * request hash. A concurrent delivery of the same request that committed its admission first keeps its Workflow, and a
+     * claim of another request is never touched. Returns whether it deleted the shell.
+     */
+    async softDeleteRefusedClaimShell(input: { workflowSessionId: string; operationId: string; requestSha256: string | null }): Promise<boolean> {
+        return this.transaction(async client => {
+            const { rows } = await client.query(
+                `SELECT session_kind, is_system, deleted_at, creation_config->'workflow'->>'operationId' AS operation_id,
+                        creation_config->'workflow'->>'requestSha256' AS request_sha256
+                   FROM ${this.t.sessions} WHERE session_id = $1 FOR NO KEY UPDATE`, [input.workflowSessionId]);
+            const row = rows[0];
+            if (!row || row.deleted_at !== null || row.is_system === true || row.session_kind !== "workflow") return false;
+            if (row.operation_id !== input.operationId || (row.request_sha256 ?? null) !== input.requestSha256) return false;
+            const { rows: [held] } = await client.query(
+                `SELECT EXISTS (SELECT 1 FROM ${this.t.definitions} WHERE workflow_session_id = $1) AS has_def,
+                        EXISTS (SELECT 1 FROM ${this.t.runs} WHERE workflow_session_id = $1) AS has_run`, [input.workflowSessionId]);
+            if (held?.has_def === true || held?.has_run === true) return false;
+            await client.query(`SELECT ${this.t.softDeleteSession}($1)`, [input.workflowSessionId]);
+            return true;
+        });
+    }
+
+    /**
      * UXP-AD-01: a run's latest control action that names who took it: the newest of its Workflow's workflow.paused,
      * workflow.resumed, workflow.vars_set, workflow.stop_requested and workflow.cancelled events (a cancel command's; a
      * "done" is no control action) whose data names an actor, with the reason as it was stored and, for a person, the
@@ -3588,6 +4670,15 @@ export class WorkflowStore {
      * nothing, and an actor of another shape is not shown.
      */
     async readLastRunControl(workflowSessionId: string, runId: string): Promise<WorkflowRunControl | null> {
+        return this.readRunControl(workflowSessionId, runId);
+    }
+
+    /** The recorded change that produced this KV revision, if any. */
+    async readKvRevisionChange(workflowSessionId: string, runId: string, revision: number): Promise<WorkflowRunControl | null> {
+        return this.readRunControl(workflowSessionId, runId, revision);
+    }
+
+    private async readRunControl(workflowSessionId: string, runId: string, revision?: number): Promise<WorkflowRunControl | null> {
         const { rows } = await this.pool.query(
             `SELECT e.event_type, e.data, e.created_at, u.display_name
                FROM ${this.t.sessionEvents} e
@@ -3596,18 +4687,39 @@ export class WorkflowStore {
               WHERE e.session_id = $1 AND e.event_type = ANY($2::text[]) AND e.data ->> 'runId' = $3
                 AND jsonb_typeof(e.data -> 'actor') = 'object'
                 AND (e.event_type <> 'workflow.cancelled' OR COALESCE(e.data ->> 'command', 'cancel') = 'cancel')
+                ${revision === undefined ? "" : "AND e.data ->> 'kvRevision' = $4"}
               ORDER BY e.seq DESC
               LIMIT 1`,
-            [workflowSessionId, Object.keys(RUN_CONTROL_EVENTS), runId]);
+            revision === undefined ? [workflowSessionId, Object.keys(RUN_CONTROL_EVENTS), runId]
+                : [workflowSessionId, ["workflow.vars_set"], runId, String(revision)]);
         const row = rows[0];
         if (!row) return null;
         const data = isJsonObject(row.data) ? row.data : {};
-        const actor = storedActor(data.actor);
+        const displayName = typeof row.display_name === "string" ? row.display_name : null;
+        const actor = workflowActorView(data.actor, null, displayName);
         const operation = RUN_CONTROL_EVENTS[str(row, "event_type")];
         if (!actor || !operation) return null;
-        const displayName = actor.kind === "user" && typeof row.display_name === "string" && row.display_name.trim()
-            ? jsonbSafeText(row.display_name.trim(), 200) : null;
         return { operation, actor, displayName, at: new Date(row.created_at), reason: typeof data.reason === "string" ? data.reason : null };
+    }
+
+    private async eventActorIn(client: PoolClient, actor: WorkflowActor | JsonValue): Promise<JsonObject | null> {
+        const { rows } = isJsonObject(actor) && actor.kind === "user" ? await client.query(
+            `SELECT display_name FROM ${this.t.users} WHERE provider = $1 AND subject = $2`, [actor.provider, actor.subject]) : { rows: [] };
+        return workflowActorView(actor, null, rows[0]?.display_name ?? null);
+    }
+
+    /** Resolve person display names for a bounded inbox page, without returning the sign-in identity. */
+    async readInputSenderViews(messages: readonly WorkflowInboxMessage[]): Promise<Map<string, JsonObject>> {
+        const people = [...new Set(messages.map(message => message.senderSessionId))].flatMap(id => {
+            const actor = workflowInputSenderActor(id);
+            return actor?.kind === "user" ? [{ id, provider: actor.provider, subject: actor.subject }] : [];
+        });
+        if (!people.length) return new Map();
+        const { rows } = await this.pool.query(
+            `SELECT p.id, u.display_name
+               FROM jsonb_to_recordset($1::jsonb) AS p(id text, provider text, subject text)
+               JOIN ${this.t.users} u ON u.provider = p.provider AND u.subject = p.subject`, [JSON.stringify(people)]);
+        return new Map(rows.map(row => [str(row, "id"), workflowActorView({ kind: "user", display: strOrNull(row, "display_name") })!]));
     }
 
     /**
@@ -3625,6 +4737,15 @@ export class WorkflowStore {
         const { rows } = await client.query(`SELECT * FROM ${this.t.runs} WHERE run_id = $1 FOR UPDATE`, [runId]);
         if (!rows[0]) throw new WorkflowStoreError("RUN_NOT_FOUND", `Workflow run ${runId} does not exist.`);
         return runFrom(rows[0]);
+    }
+
+    /**
+     * The store's clock, read in the caller's transaction after its locks, as exact SQL text (a JavaScript Date keeps only
+     * milliseconds). now() is the transaction's start, which can be earlier than a write that committed while it waited.
+     */
+    private async lockedClockText(client: PoolClient): Promise<string> {
+        const { rows } = await client.query(`SELECT clock_timestamp()::text AS at`);
+        return str(rows[0], "at");
     }
 
     /**
@@ -3767,6 +4888,13 @@ export class WorkflowStore {
          */
         waitSeconds: number | null;
         /**
+         * Total wait budget evaluated on visit 1 of a receive state; visit 1 stores its absolute deadline_at
+         * (even if it finishes at entry) and later visits pass waitTotalInherit: true to reuse it.
+         */
+        waitTotalSeconds?: number | null;
+        /** Visit > 1 of a wait.totalSeconds receive: read visit 1's stored deadline_at without re-evaluating totalSeconds. */
+        waitTotalInherit?: boolean;
+        /**
          * Stage 2.4: a clock wait's time, instead of waitSeconds: its deadline is the next time it names after the
          * admission's accepted-entry reading of the store's clock (a test run's virtual clock), DST-safe (cron-at.ts).
          */
@@ -3780,7 +4908,7 @@ export class WorkflowStore {
          * and its projection, by refusal.
          */
         receive?: {
-            contract: string;
+            contract: string | string[];
             from: string | null;
             correlationText: string;
             refused: Readonly<Record<Exclude<TypedInputAuthority, "allowed">, { result: NodeResultInput; projection?: SessionProjection }>> | null;
@@ -3803,16 +4931,16 @@ export class WorkflowStore {
          */
         agent?: AgentSpecInput | null;
         /**
-         * A test run's intercepted effect (migration 0088; design 05): an
-         * agent, send or request state admitted pending without its live
-         * record (no child session, outbox message or request record); its
+         * A test run's intercepted effect (migration 0088; design 05): a
+         * Decision, agent, send, request or approval state admitted pending
+         * without its live work; its
          * interception record is written in this transaction, awaiting the
          * parent. An agent's or a request's deadline is waitSeconds, counted
          * from the run's virtual clock as every deadline of a test run is.
          * Only a test run's admission passes one; null otherwise and for a
          * state that failed at admission.
          */
-        intercept?: { operation: "agent" | "send" | "request" | "approval"; argumentsText: string; responseSchema: string | null } | null;
+        intercept?: { operation: "decision" | "agent" | "send" | "request" | "approval" | "spawn"; argumentsText: string; responseSchema: string | null } | null;
         approval?: { question: string; timeoutSeconds: number; forbidden: boolean } | null;
         immediate: NodeResultInput | null;
         projection?: SessionProjection;
@@ -3833,10 +4961,20 @@ export class WorkflowStore {
                 const node = nodeFrom(existing.rows[0]);
                 // An input evaluated with another KV revision may differ; the stored admission stands.
                 const sameBasis = node.kvRevision === input.kvRevision;
-                if (node.runId !== input.runId || node.scopeId !== input.scopeId || node.nodeId !== input.nodeId || node.ordinal !== input.ordinal
-                    || node.predecessorId !== input.predecessorId || node.arrivalRoute !== input.arrivalRoute
-                    || (sameBasis && (node.inputSha256 !== inputSha256
-                        || (node.carrySnapshot === null ? null : canonicalJson(node.carrySnapshot)) !== carryText))) {
+                const coordMismatch = node.runId !== input.runId || node.scopeId !== input.scopeId || node.nodeId !== input.nodeId || node.ordinal !== input.ordinal
+                    || node.predecessorId !== input.predecessorId || node.arrivalRoute !== input.arrivalRoute;
+                const payloadMismatch = sameBasis && (node.inputSha256 !== inputSha256
+                    || (node.carrySnapshot === null ? null : canonicalJson(node.carrySnapshot)) !== carryText);
+                if (coordMismatch || payloadMismatch) {
+                    if (coordMismatch && run.rerunResume && run.rerunResumedAt === null && live && ACTIVE_RUN_STATUSES.includes(run.status)) {
+                        const ended = await this.failRerunDivergedIn(client, run, {
+                            reason: "pre_cut_coord_mismatch",
+                            nodeExecutionId: input.nodeExecutionId,
+                            expected: { predecessorId: node.predecessorId, arrivalRoute: node.arrivalRoute },
+                            actual: { predecessorId: input.predecessorId, arrivalRoute: input.arrivalRoute },
+                        });
+                        return { admitted: false as const, reason: "inactive" as const, run: ended };
+                    }
                     throw new WorkflowStoreError("NONDETERMINISTIC_ADMISSION", `Node execution ${input.nodeExecutionId} was admitted with different coordinates.`);
                 }
                 return { admitted: true as const, inserted: false, node };
@@ -3864,6 +5002,24 @@ export class WorkflowStore {
                     return { admitted: false as const, reason: "cut" as const, run };
                 }
             }
+            // I7 §5.2: First new visit cut guard — placed strictly AFTER expired/stopping/inactive/kv_changed/cut
+            // and BEFORE any insert so a mismatch fails rerun_diverged with 0 rows or side effects written.
+            if (run.rerunResume && run.rerunResumedAt === null) {
+                const mismatch = this.checkRerunCutGuardMismatch(run.rerunResume, {
+                    scopeId: input.scopeId,
+                    nodeId: input.nodeId,
+                    ordinal: input.ordinal,
+                    predecessorId: input.predecessorId,
+                    arrivalRoute: input.arrivalRoute,
+                    kvRevision: input.kvRevision,
+                    inputSha256,
+                    carrySha256: carryText === null ? null : sha256Hex(carryText),
+                });
+                if (mismatch !== null) {
+                    const ended = await this.failRerunDivergedIn(client, run, mismatch);
+                    return { admitted: false as const, reason: "inactive" as const, run: ended };
+                }
+            }
             let immediate = input.immediate;
             let receive = input.receive ?? null;
             let send = input.send ?? null;
@@ -3887,8 +5043,11 @@ export class WorkflowStore {
             // A test run's interception replaces the live record of its agent, send or request state (migration 0088), and
             // every deadline of a test run is counted from its virtual clock.
             const intercept = input.intercept ?? null;
-            if (intercept !== null && (run.mode !== "test" || immediate !== null
-                || input.nodeType !== (intercept.operation === "agent" ? "agent" : intercept.operation === "approval" ? "approval" : "messaging")
+            const interceptedNodeType = intercept === null ? null
+                : intercept.operation === "agent" ? "agent"
+                : intercept.operation === "approval" ? "approval"
+                : intercept.operation === "decision" ? "decision" : intercept.operation === "spawn" ? "spawn" : "messaging";
+            if (intercept !== null && (run.mode !== "test" || immediate !== null || input.nodeType !== interceptedNodeType
                 || (intercept.operation === "approval" && !workflowControllerFeatures(run.controllerVersion ?? "1.0.0").approval))) {
                 throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", `Node execution ${input.nodeExecutionId} has an invalid test interception.`);
             }
@@ -3941,15 +5100,21 @@ export class WorkflowStore {
             }
             // A wait admitted pending has a whole number of seconds; a receive may
             // race a wait (then it has them too); an intercepted agent or request has its deadline's; a parallel state may
-            // have its own time limit; nothing else has any.
+            // have its own time limit; nothing else has any. A Decision test interception waits for the parent instead of
+            // starting a simulated provider timer; its live timeout remains in the immutable interception arguments.
             const waitAt = input.waitAt ?? null;
             const waits = input.nodeType === "wait" && immediate === null;
-            const deadlined = intercept !== null && intercept.operation !== "send";
+            const deadlined = intercept !== null && intercept.operation !== "send" && intercept.operation !== "decision" && intercept.operation !== "spawn";
             let waitSeconds = approval !== null ? immediate === null ? approval.timeoutSeconds : null : input.waitSeconds;
+            const waitTotalSeconds = input.waitTotalSeconds ?? null;
+            let waitTotalInherit = input.waitTotalInherit === true;
             const mayWait = waits || receive !== null || deadlined || (approval !== null && immediate === null) || (input.nodeType === "parallel" && immediate === null);
             if ((waitAt !== null && (!waits || waitSeconds !== null))
                 || (((waits && waitAt === null) || deadlined) && waitSeconds === null) || (!mayWait && waitSeconds !== null)
-                || (waitSeconds !== null && !(Number.isSafeInteger(waitSeconds) && waitSeconds >= 1))) {
+                || (waitSeconds !== null && !(Number.isSafeInteger(waitSeconds) && waitSeconds >= 1))
+                || (waitTotalSeconds !== null && (input.nodeType !== "messaging" || waitSeconds !== null || waitTotalInherit
+                    || !(Number.isSafeInteger(waitTotalSeconds) && waitTotalSeconds >= 1 && waitTotalSeconds <= STATE_TIMEOUT_MAX_SECONDS)))
+                || (waitTotalInherit && (receive === null || input.ordinal <= 1 || waitSeconds !== null))) {
                 throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", `Node execution ${input.nodeExecutionId} has invalid wait seconds.`);
             }
             // The receive's sender, decided under the session locks: one that
@@ -3964,6 +5129,7 @@ export class WorkflowStore {
                 projection = refusal.projection;
                 receive = null;
                 waitSeconds = null;
+                waitTotalInherit = false;
             }
             // The send's recipient, decided under the session locks the same way:
             // one that may not be sent to fails the state now, and nothing is stored.
@@ -4001,26 +5167,77 @@ export class WorkflowStore {
             // and the reading is its entered_at (and completed_at when it
             // takes one, or the start of its wait's seconds).
             let decidedAt: string | null = null;
-            let claim: { messageId: string; payloadText: string; contract: string; senderSessionId: string } | null = null;
-            if (receive) {
+            let clockDeadline: string | null = null;
+            let totalExpired = false;
+            let claim: { messageId: string; payloadText: string; contract: string; senderSessionId: string; outcome: string; valueText: string } | null = null;
+            const receiveIsList = receive ? Array.isArray(receive.contract) : false;
+            const receiveContractText = receive ? encodeReceiveContracts(receive.contract) : null;
+            // E1/V1: totalSeconds anchor is set once by the first visit that evaluates totalSeconds successfully
+            // (lowest ordinal with non-null deadline_at in this run and scope), kept after completion in BOTH live and test modes.
+            let establishedAnchor = false;
+            if (waitTotalSeconds !== null || waitTotalInherit) {
                 const { rows: clock } = await client.query(`SELECT clock_timestamp()::text AS at`);
                 decidedAt = str(clock[0], "at");
-                const { rows: messages } = await client.query(
-                    `SELECT message_id, payload, contract, sender_session_id FROM ${this.t.inbox}
-                      WHERE run_id = $1 AND consumed_by IS NULL AND contract = $2 AND ($3::text IS NULL OR sender_session_id = $3)
-                        AND correlation = $4 AND expires_at > $5::timestamptz
-                      ORDER BY seq LIMIT 1 FOR UPDATE`,
-                    [input.runId, receive.contract, receive.from, receive.correlationText, decidedAt]);
-                claim = messages[0] ? {
-                    messageId: str(messages[0], "message_id"), payloadText: str(messages[0], "payload"),
-                    contract: str(messages[0], "contract"), senderSessionId: str(messages[0], "sender_session_id"),
-                } : null;
+                const nowText = run.mode === "test" && run.virtualNow !== null ? run.virtualNow.toISOString() : decidedAt;
+                const { rows: prior } = await client.query(
+                    `SELECT deadline_at::text AS deadline_at
+                     FROM ${this.t.nodes}
+                     WHERE run_id = $1 AND scope_id = $2 AND node_id = $3 AND deadline_at IS NOT NULL
+                     ORDER BY ordinal ASC
+                     LIMIT 1`,
+                    [input.runId, input.scopeId, input.nodeId]);
+                const anchor = prior[0]?.deadline_at ? str(prior[0], "deadline_at") : null;
+                if (anchor !== null) {
+                    if (receive) {
+                        const { rows: dl } = await client.query(
+                            `SELECT ($1::timestamptz <= $2::timestamptz) AS expired`,
+                            [anchor, nowText]);
+                        if (dl[0].expired === true) {
+                            totalExpired = true;
+                            immediate = { outcome: WAIT_ELAPSED, resultKind: "business", valueText: input.inputText, winner: "controller" };
+                            clockDeadline = null;
+                        } else {
+                            clockDeadline = anchor;
+                        }
+                    }
+                } else if (waitTotalSeconds !== null) {
+                    const { rows: dl } = await client.query(
+                        `SELECT ($1::timestamptz + $2::integer * interval '1 second')::text AS deadline`,
+                        [nowText, waitTotalSeconds]);
+                    clockDeadline = str(dl[0], "deadline");
+                    establishedAnchor = true;
+                }
+            }
+            if (receive) {
+                if (decidedAt === null) {
+                    const { rows: clock } = await client.query(`SELECT clock_timestamp()::text AS at`);
+                    decidedAt = str(clock[0], "at");
+                }
+                if (!totalExpired) {
+                    const contractsList = Array.isArray(receive.contract) ? receive.contract : [receive.contract];
+                    const chosen = receive.from === null && contractsList.includes(WORKFLOW_ENDED_CONTRACT)
+                        ? await this.findEligibleReceiveMessageIn(client, run, contractsList, receive.correlationText, decidedAt)
+                        : (await client.query(
+                            `SELECT message_id, payload, contract, sender_session_id FROM ${this.t.inbox}
+                              WHERE run_id = $1 AND consumed_by IS NULL AND contract = ANY($2::text[]) AND ($3::text IS NULL OR sender_session_id = $3)
+                                AND correlation = $4 AND expires_at > $5::timestamptz
+                              ORDER BY seq LIMIT 1 FOR UPDATE`,
+                            [input.runId, contractsList, receive.from, receive.correlationText, decidedAt])).rows[0] ?? null;
+                    if (chosen) {
+                        const contract = str(chosen, "contract");
+                        const senderSessionId = str(chosen, "sender_session_id");
+                        const payloadText = str(chosen, "payload");
+                        const claimedRes = receiveClaimResult(receiveIsList, contract, senderSessionId, payloadText);
+                        claim = { messageId: str(chosen, "message_id"), payloadText, contract, senderSessionId, ...claimedRes };
+                        // The visit that established the totalSeconds anchor keeps its deadline_at after completion; later visits clear it on claim.
+                        if (!establishedAnchor) clockDeadline = null;
+                    }
+                }
             }
             const result: NodeResultInput | null = immediate
-                ?? (claim ? { outcome: RECEIVE_RECEIVED, resultKind: "business", valueText: claim.payloadText, winner: "message" } : null);
+                ?? (claim ? { outcome: claim.outcome, resultKind: "business", valueText: claim.valueText, winner: "message" } : null);
             // Stage 2.4: a clock wait's deadline, decided once from the accepted-entry reading (a test run's virtual clock):
             // the next time its schedule names after it, DST-safe.
-            let clockDeadline: string | null = null;
             if (waitAt !== null && result === null) {
                 let base: string;
                 if (run.mode === "test" && run.virtualNow !== null) base = run.virtualNow.toISOString();
@@ -4061,10 +5278,17 @@ export class WorkflowStore {
                     result?.resultKind === "business" ? storedResultText(result) : null,
                     result?.resultKind === "runtime_error" ? storedResultText(result) : null,
                     result?.winner ?? null, input.kvRevision, claim ? null : waitSeconds,
-                    receive?.contract ?? null, receive?.from ?? null, receive?.correlationText ?? null, decidedAt,
+                    receiveContractText, receive?.from ?? null, receive?.correlationText ?? null, decidedAt,
                     run.mode === "test" && run.virtualNow !== null ? run.virtualNow.toISOString() : null, clockDeadline, carryText],
             );
             const node = nodeFrom(rows[0]);
+            if (run.rerunResume && run.rerunResumedAt === null) {
+                await client.query(
+                    `UPDATE ${this.t.runs} SET rerun_resumed_at = clock_timestamp(), updated_at = now()
+                      WHERE run_id = $1 AND rerun_resumed_at IS NULL`,
+                    [input.runId],
+                );
+            }
             if (approval !== null && approvalOwner !== null && node.state === "pending") {
                 await recordApprovalIn(client, this.schema, run, node, approval.question, approvalOwner);
             }
@@ -4125,16 +5349,34 @@ export class WorkflowStore {
                     [claim.messageId, node.nodeExecutionId, decidedAt]);
                 if (!claimed[0]) throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", `Message ${claim.messageId} was claimed under its lock.`);
                 if (projection) {
-                    projection = { ...projection, events: [...(projection.events ?? []), { eventType: "workflow.state_completed", data: {
+                    projection = { ...projection, events: [...(projection.events ?? []), { eventType: "workflow.state_completed", data: workflowInputEventView({
                         runId: node.runId, nodeExecutionId: node.nodeExecutionId, stateId: node.nodeId, step: node.ordinal,
-                        outcome: RECEIVE_RECEIVED, resultKind: "business", messageId: claim.messageId, contract: claim.contract,
-                        senderSessionId: claim.senderSessionId, outputPreview: jsonbSafeText(claim.payloadText, 1_000),
-                    } }] };
+                        outcome: claim.outcome, resultKind: "business", messageId: claim.messageId, contract: claim.contract,
+                        senderSessionId: claim.senderSessionId, outputPreview: jsonbSafeText(claim.valueText, 1_000),
+                    }, await this.eventActorIn(client, workflowInputSenderActor(claim.senderSessionId))) }] };
                 }
+            }
+            if (totalExpired && projection) {
+                projection = { ...projection, events: [...(projection.events ?? []), { eventType: "workflow.state_completed", data: {
+                    runId: node.runId, nodeExecutionId: node.nodeExecutionId, stateId: node.nodeId, step: node.ordinal,
+                    outcome: WAIT_ELAPSED, resultKind: "business", outputPreview: jsonbSafeText(input.inputText, 1_000),
+                } }] };
             }
             await this.project(client, projection);
             return { admitted: true as const, inserted: true, node };
         });
+    }
+
+    /** Earliest stored deadline_at for a receive state in this run and scope (V1 totalSeconds anchor). */
+    async readReceiveTotalDeadline(runId: string, scopeId: string, nodeId: string): Promise<Date | null> {
+        const { rows } = await this.pool.query(
+            `SELECT deadline_at
+             FROM ${this.t.nodes}
+             WHERE run_id = $1 AND scope_id = $2 AND node_id = $3 AND deadline_at IS NOT NULL
+             ORDER BY ordinal ASC
+             LIMIT 1`,
+            [runId, scopeId, nodeId]);
+        return rows[0] ? dateOrNull(rows[0], "deadline_at") : null;
     }
 
     async readNodeExecution(nodeExecutionId: string): Promise<WorkflowNodeExecutionRow | null> {
@@ -4142,10 +5384,66 @@ export class WorkflowStore {
         return rows[0] ? nodeFrom(rows[0]) : null;
     }
 
+    /**
+     * Node executions' state and whether each deadline has passed (null: none), judged as approvals.respond() judges it: at one
+     * reading of PostgreSQL's clock, or at `at` (a test's frozen instant), with the deadline instant itself passed.
+     */
+    async readNodeDeadlines(ids: readonly string[], at?: string): Promise<Map<string, { state: string; due: boolean | null }>> {
+        if (ids.length === 0) return new Map();
+        const { rows } = await this.pool.query(`WITH c AS (SELECT COALESCE($2::timestamptz, clock_timestamp()) AS at)
+            SELECT node_execution_id, state, deadline_at <= (SELECT at FROM c) AS due FROM ${this.t.nodes} WHERE node_execution_id = ANY($1::text[])`,
+            [[...ids], at ?? null]);
+        return new Map(rows.map(row => [String(row.node_execution_id), { state: String(row.state), due: row.due === null ? null : row.due === true }]));
+    }
+
+    /**
+     * Issue I1 (review R3-1): a node execution's state, read under a row lock that conflicts with the lock a decision takes
+     * (FOR UPDATE, as completeAgentNode's), so the read is ordered after any decision still in flight: a COMMIT whose
+     * answer was lost is waited for, not read around. `lockTimeoutMs` bounds the wait; past it the read fails (SQLSTATE
+     * 55P03). Null: no such node execution.
+     */
+    async readNodeStateAfterWriters(nodeExecutionId: string, lockTimeoutMs: number): Promise<WorkflowNodeExecutionRow["state"] | null> {
+        return this.transaction(async client => {
+            await client.query("SELECT set_config('lock_timeout', $1, true)", [`${Math.max(1, Math.floor(lockTimeoutMs))}ms`]);
+            const { rows } = await client.query(`SELECT state FROM ${this.t.nodes} WHERE node_execution_id = $1 FOR SHARE`, [nodeExecutionId]);
+            return rows[0] ? (str(rows[0], "state") as WorkflowNodeExecutionRow["state"]) : null;
+        });
+    }
+
     async listNodeExecutions(runId: string, limit = 500): Promise<WorkflowNodeExecutionRow[]> {
         const { rows } = await this.pool.query(
             `SELECT * FROM ${this.t.nodes} WHERE run_id = $1 ORDER BY entered_at, node_execution_id LIMIT $2`, [runId, limit]);
         return rows.map(nodeFrom);
+    }
+
+    /**
+     * Latest finished business output per referenced state id in `runId`, visible from `scopeId`
+     * (its own branch scope or root scope). States without a finished business visit get `{}` so
+     * `${states.<id>.output}` resolves to `null` (or its `??` default).
+     */
+    async latestStateOutputs(runId: string, scopeId: string, nodeIds: readonly string[]): Promise<Record<string, { output?: JsonValue }>> {
+        if (!nodeIds.length) return {};
+        const distinct = [...new Set(nodeIds)];
+        const out: Record<string, { output?: JsonValue }> = Object.fromEntries(distinct.map(id => [id, {}]));
+        const { rows } = await this.pool.query(
+            `SELECT DISTINCT ON (node_id) node_id, output
+             FROM ${this.t.nodes}
+             WHERE run_id = $1
+               AND state = 'completed'
+               AND result_kind = 'business'
+               AND node_id = ANY($2::text[])
+               AND (scope_id = $3 OR scope_id = $4)
+             ORDER BY node_id,
+               CASE WHEN scope_id = $3 THEN 0 ELSE 1 END,
+               ordinal DESC,
+               completed_at DESC NULLS LAST,
+               node_execution_id DESC`,
+            [runId, distinct, scopeId, "root"],
+        );
+        for (const row of rows) {
+            out[str(row, "node_id")] = { output: jsonOrNull(row, "output") };
+        }
+        return out;
     }
 
     // ─── Read pages (design 04 read_workflow "bounded history pagination"; R01) ───
@@ -4185,6 +5483,26 @@ export class WorkflowStore {
         return rows.map(nodeFrom);
     }
 
+    /** Sanitized provider-attempt state for the Decision executions in one run view. */
+    async listDecisionInferenceForNodes(runId: string, nodeExecutionIds: readonly string[]): Promise<WorkflowDecisionInferenceSummary[]> {
+        if (nodeExecutionIds.length === 0) return [];
+        const { rows } = await this.pool.query(
+            `SELECT node_execution_id, attempt,
+                    CASE WHEN settled_at IS NULL THEN NULL ELSE tokens_total IS NOT NULL END AS usage_known,
+                    latency_ms
+               FROM ${this.t.decisionInferenceOperations}
+              WHERE workflow_run_id = $1 AND capability = 'decision'
+                AND node_execution_id = ANY($2::text[])
+              ORDER BY node_execution_id, attempt`,
+            [runId, [...new Set(nodeExecutionIds)]]);
+        return rows.map(row => ({
+            nodeExecutionId: str(row, "node_execution_id"),
+            attempt: int(row, "attempt"),
+            usageKnown: row.usage_known === null || row.usage_known === undefined ? null : row.usage_known === true,
+            latencyMs: row.latency_ms === null || row.latency_ms === undefined ? null : Number(row.latency_ms),
+        }));
+    }
+
     /** One page of a run's typed input inbox, newest first by its sequence. */
     async pageInbox(runId: string, limit: number, afterSeq: string | null): Promise<{ rows: WorkflowInboxMessage[]; more: boolean }> {
         const { rows } = await this.pool.query(
@@ -4193,11 +5511,14 @@ export class WorkflowStore {
         return { rows: rows.slice(0, limit).map(inboxFrom), more: rows.length > limit };
     }
 
-    /** A run's typed input that no receive state has taken and that has not expired (its current input), oldest first. */
+    /** An active run's typed input that no receive state has taken and that has not expired (its current input), oldest first. */
     async listOpenInbox(runId: string, limit: number): Promise<{ rows: WorkflowInboxMessage[]; more: boolean }> {
         const { rows } = await this.pool.query(
-            `SELECT ${INBOX_COLUMNS} FROM ${this.t.inbox} WHERE run_id = $1 AND consumed_by IS NULL AND expires_at > now() ORDER BY seq LIMIT $2`,
-            [runId, limit + 1]);
+            `SELECT ${INBOX_COLUMNS} FROM ${this.t.inbox}
+              WHERE run_id = $1 AND consumed_by IS NULL AND expires_at > now()
+                AND EXISTS (SELECT 1 FROM ${this.t.runs} r WHERE r.run_id = $1 AND r.status = ANY($3::text[]))
+              ORDER BY seq LIMIT $2`,
+            [runId, limit + 1, ACTIVE_RUN_STATUSES]);
         return { rows: rows.slice(0, limit).map(inboxFrom), more: rows.length > limit };
     }
 
@@ -4258,13 +5579,12 @@ export class WorkflowStore {
     }
 
     /**
-     * The entry boundary of a script. In one transaction under the session,
-     * run and node locks: count the attempt of a pending node execution of an
-     * active run of a live workflow, and start the script while the locks are
-     * held (`start` runs synchronously inside the transaction). A deletion or
-     * cancellation therefore commits either first, and the script never
-     * starts, or after the script started, and the running script's liveness
-     * check stops it. No script starts after a deletion or cancellation commits.
+     * The entry boundary of an effect. In one transaction under the session,
+     * run and node locks, count the attempt of a pending script or Decision
+     * execution and admit its start while the locks are held. Existing script
+     * callers keep this method name. A deletion or cancellation commits either
+     * first, so no effect starts, or after entry, so its late result must win the
+     * node's terminal compare-and-swap.
      */
     async enterScript(nodeExecutionId: string, start: (attempt: number) => void): Promise<{ entered: boolean; attempt: number }> {
         return this.transaction(async client => {
@@ -4429,19 +5749,37 @@ export class WorkflowStore {
         limits: WorkflowInboxLimits;
         /** The exchange id of the send state whose message this input is; only the send's delivery passes it. */
         sendExchangeId?: string | null;
+        /** True only for runtime-generated WorkflowEnded@1 notices: bypasses the 100-message inbox cap and rate limit. */
+        bypassInboxLimits?: boolean;
+        /** True only for host-authenticated person senders (`person:*`): skips sender session lookup while keeping full inbox limits. */
+        trustedPersonSender?: boolean;
     }): Promise<{ receipt: WorkflowInputReceipt; replayed: boolean; run: WorkflowRunRow }> {
         if (!Number.isSafeInteger(input.ttlSeconds) || input.ttlSeconds < 1) {
             throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", `Message ${input.messageId} has an invalid ttl.`);
         }
+        if (input.trustedPersonSender === true) {
+            if (input.bypassInboxLimits === true || Boolean(input.sendExchangeId) || !input.senderSessionId.startsWith("person:")) {
+                throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT",
+                    "trustedPersonSender requires a person: sender without bypassInboxLimits or sendExchangeId.");
+            }
+        }
         return this.idempotentTransaction(async client => {
-            const decided = await this.lockInputSessions(client, input.workflowSessionId, input.senderSessionId);
+            const decided = input.trustedPersonSender === true
+                ? { live: await this.lockLiveSession(client, input.workflowSessionId), authority: "allowed" as const, senderParentSessionId: null }
+                : await this.lockInputSessions(client, input.workflowSessionId, input.senderSessionId);
             if (!decided.live) throw new WorkflowStoreError("WORKFLOW_DELETED", "This workflow was deleted.");
             const { rows: priorRows } = await client.query(
-                `SELECT run_id, request_sha256, receipt FROM ${this.t.inbox}
+                `SELECT run_id, request_sha256, receipt, contract FROM ${this.t.inbox}
                   WHERE workflow_session_id = $1 AND sender_session_id = $2 AND operation_id = $3`,
                 [input.workflowSessionId, input.senderSessionId, input.operationId]);
             if (priorRows[0]) {
-                if (str(priorRows[0], "request_sha256") !== input.requestSha256) {
+                // I6: a child's end notice is one message per child run, whatever its form. A retry by a newer runtime may build
+                // it in a newer form (runId, a whole output) than the one an older runtime already stored under the same
+                // operation id; it is the same notice from the same child to the same parent, so the stored one is its receipt.
+                const sameEndNotice = input.bypassInboxLimits === true && input.contract === WORKFLOW_ENDED_CONTRACT
+                    && input.operationId.startsWith("ended:") && str(priorRows[0], "contract") === WORKFLOW_ENDED_CONTRACT
+                    && decided.senderParentSessionId === input.workflowSessionId;
+                if (str(priorRows[0], "request_sha256") !== input.requestSha256 && !sameEndNotice) {
                     throw new WorkflowStoreError("OPERATION_CONFLICT", `Operation ${input.operationId} was already used for a different input.`,
                         { operationId: input.operationId });
                 }
@@ -4454,7 +5792,20 @@ export class WorkflowStore {
                 if (!runRows[0]) throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", `Input ${input.operationId} names a missing run.`);
                 return { receipt: parseInputReceipt(parseStoredJson(receiptText, "receipt")), replayed: true, run: runFrom(runRows[0]) };
             }
-            if (decided.authority !== "allowed") throw new WorkflowStoreError("FORBIDDEN", TYPED_INPUT_REFUSALS[decided.authority]);
+            let trustedChild: { runId: string; startOperationId: string | null } | null = null;
+            if (input.bypassInboxLimits === true && input.contract === WORKFLOW_ENDED_CONTRACT
+                && input.operationId.startsWith("ended:") && decided.senderParentSessionId === input.workflowSessionId) {
+                const childRunId = input.operationId.slice("ended:".length);
+                const { rows: childRuns } = await client.query(
+                    `SELECT status, start_operation_id FROM ${this.t.runs} WHERE run_id = $1 AND workflow_session_id = $2`,
+                    [childRunId, input.senderSessionId]);
+                if (childRuns[0] && !ACTIVE_RUN_STATUSES.includes(str(childRuns[0], "status") as WorkflowRunStatus)) {
+                    trustedChild = { runId: childRunId, startOperationId: strOrNull(childRuns[0], "start_operation_id") };
+                }
+            }
+            if (decided.authority !== "allowed" && trustedChild === null) {
+                throw new WorkflowStoreError("FORBIDDEN", TYPED_INPUT_REFUSALS[decided.authority]);
+            }
             if (input.sendExchangeId) await this.requireUndecidedSend(client, { ...input, sendExchangeId: input.sendExchangeId });
             const run = await this.lockRun(client, input.runId);
             if (run.workflowSessionId !== input.workflowSessionId) throw new WorkflowStoreError("RUN_NOT_FOUND", `Run ${input.runId} is not a run of this workflow.`);
@@ -4463,22 +5814,24 @@ export class WorkflowStore {
             }
             const { rows: clock } = await client.query(`SELECT clock_timestamp()::text AS at`);
             const at = str(clock[0], "at");
-            const { rows: counts } = await client.query(
-                `SELECT
-                    (count(*) FILTER (WHERE run_id = $1 AND consumed_by IS NULL AND expires_at > $4::timestamptz))::int AS unconsumed,
-                    (count(*) FILTER (WHERE run_id = $1 AND consumed_by IS NULL AND expires_at > $4::timestamptz AND sender_session_id = $3))::int AS sender_unconsumed,
-                    (count(*) FILTER (WHERE sender_session_id = $3 AND accepted_at > $4::timestamptz - $5::integer * interval '1 second'))::int AS sender_recent
-                   FROM ${this.t.inbox} WHERE workflow_session_id = $2`,
-                [run.runId, input.workflowSessionId, input.senderSessionId, at, input.limits.windowSeconds]);
-            const count = counts[0] ?? {};
-            if (int(count, "unconsumed") >= input.limits.maxUnconsumed || int(count, "sender_unconsumed") >= input.limits.maxUnconsumedPerSender) {
-                throw new WorkflowStoreError("INBOX_FULL", `Run ${run.runId} holds as many unclaimed inputs as it may (${input.limits.maxUnconsumed}, `
-                    + `${input.limits.maxUnconsumedPerSender} per sender); nothing was stored.`,
-                    { unconsumed: int(count, "unconsumed"), senderUnconsumed: int(count, "sender_unconsumed") });
-            }
-            if (int(count, "sender_recent") >= input.limits.maxPerSenderPerWindow) {
-                throw new WorkflowStoreError("INBOX_RATE_LIMITED", `This sender gave this workflow ${input.limits.maxPerSenderPerWindow} inputs in the last `
-                    + `${input.limits.windowSeconds} s; nothing was stored.`, { windowSeconds: input.limits.windowSeconds });
+            if (trustedChild === null) {
+                const { rows: counts } = await client.query(
+                    `SELECT
+                        (count(*) FILTER (WHERE run_id = $1 AND consumed_by IS NULL AND expires_at > $4::timestamptz AND NOT (contract = $6 AND operation_id LIKE 'ended:%')))::int AS unconsumed,
+                        (count(*) FILTER (WHERE run_id = $1 AND consumed_by IS NULL AND expires_at > $4::timestamptz AND sender_session_id = $3 AND NOT (contract = $6 AND operation_id LIKE 'ended:%')))::int AS sender_unconsumed,
+                        (count(*) FILTER (WHERE sender_session_id = $3 AND accepted_at > $4::timestamptz - $5::integer * interval '1 second' AND NOT (contract = $6 AND operation_id LIKE 'ended:%')))::int AS sender_recent
+                       FROM ${this.t.inbox} WHERE workflow_session_id = $2`,
+                    [run.runId, input.workflowSessionId, input.senderSessionId, at, input.limits.windowSeconds, WORKFLOW_ENDED_CONTRACT]);
+                const count = counts[0] ?? {};
+                if (int(count, "unconsumed") >= input.limits.maxUnconsumed || int(count, "sender_unconsumed") >= input.limits.maxUnconsumedPerSender) {
+                    throw new WorkflowStoreError("INBOX_FULL", `Run ${run.runId} holds as many unclaimed inputs as it may (${input.limits.maxUnconsumed}, `
+                        + `${input.limits.maxUnconsumedPerSender} per sender); nothing was stored.`,
+                        { unconsumed: int(count, "unconsumed"), senderUnconsumed: int(count, "sender_unconsumed") });
+                }
+                if (int(count, "sender_recent") >= input.limits.maxPerSenderPerWindow) {
+                    throw new WorkflowStoreError("INBOX_RATE_LIMITED", `This sender gave this workflow ${input.limits.maxPerSenderPerWindow} inputs in the last `
+                        + `${input.limits.windowSeconds} s; nothing was stored.`, { windowSeconds: input.limits.windowSeconds });
+                }
             }
             const { rows: inserted } = await client.query(
                 `INSERT INTO ${this.t.inbox}
@@ -4488,21 +5841,37 @@ export class WorkflowStore {
                  RETURNING ${isoUtc("accepted_at")} AS accepted_at_iso, ${isoUtc("expires_at")} AS expires_at_iso`,
                 [input.messageId, input.workflowSessionId, run.runId, input.senderSessionId, input.operationId, input.requestSha256,
                     input.contract, input.correlationText, input.payloadText, at, input.ttlSeconds]);
+            let cutChild = false;
+            if (trustedChild !== null && trustedChild.startOperationId !== null && trustedChild.startOperationId.startsWith("spawn:")) {
+                const { rows: anonWait } = await client.query(
+                    `SELECT 1 FROM ${this.t.nodes}
+                      WHERE run_id = $1 AND state = 'pending' AND node_type = 'messaging'
+                        AND (receive_contract = $2 OR $2 = ANY(string_to_array(receive_contract, ',')))
+                        AND receive_from IS NULL AND receive_correlation = $3
+                        AND (deadline_at IS NULL OR deadline_at > $4::timestamptz)
+                      LIMIT 1`,
+                    [run.runId, input.contract, input.correlationText, at]);
+                if (anonWait[0]) cutChild = await this.cutSpawnIn(client, run, trustedChild.startOperationId);
+            }
             const { rows: waiting } = await client.query(
-                `SELECT node_execution_id FROM ${this.t.nodes}
-                  WHERE run_id = $1 AND state = 'pending' AND node_type = 'messaging' AND receive_contract = $2
-                    AND (receive_from IS NULL OR receive_from = $3) AND receive_correlation = $4
+                `SELECT node_execution_id, receive_contract FROM ${this.t.nodes}
+                  WHERE run_id = $1 AND state = 'pending' AND node_type = 'messaging'
+                    AND (receive_contract = $2 OR $2 = ANY(string_to_array(receive_contract, ',')))
+                    AND ((NOT $6::boolean AND receive_from IS NULL) OR receive_from = $3) AND receive_correlation = $4
                     AND (deadline_at IS NULL OR deadline_at > $5::timestamptz)
                   ORDER BY entered_at, node_execution_id LIMIT 1 FOR UPDATE`,
-                [run.runId, input.contract, input.senderSessionId, input.correlationText, at]);
+                [run.runId, input.contract, input.senderSessionId, input.correlationText, at, cutChild]);
             let claimed: WorkflowNodeExecutionRow | null = null;
+            let claimedResult: { outcome: string; valueText: string } | null = null;
             if (waiting[0]) {
+                const isList = str(waiting[0], "receive_contract").includes(",");
+                claimedResult = receiveClaimResult(isList, input.contract, input.senderSessionId, input.payloadText);
                 const { rows: completed } = await client.query(
                     `UPDATE ${this.t.nodes}
                         SET state = 'completed', outcome = $2, result_kind = 'business', output = $3, error = NULL, winner = 'message',
                             completed_at = $4::timestamptz
                       WHERE node_execution_id = $1 AND state = 'pending' RETURNING *`,
-                    [str(waiting[0], "node_execution_id"), RECEIVE_RECEIVED, input.payloadText, at]);
+                    [str(waiting[0], "node_execution_id"), claimedResult.outcome, claimedResult.valueText, at]);
                 if (!completed[0]) throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", "A pending receive changed under its lock.");
                 claimed = nodeFrom(completed[0]);
                 await client.query(`UPDATE ${this.t.inbox} SET consumed_by = $2, consumed_at = $3::timestamptz WHERE message_id = $1`,
@@ -4515,16 +5884,17 @@ export class WorkflowStore {
                 claimedBy: claimed ? { nodeExecutionId: claimed.nodeExecutionId, stateId: claimed.nodeId } : null,
             };
             await client.query(`UPDATE ${this.t.inbox} SET receipt = $2 WHERE message_id = $1`, [input.messageId, canonicalJson(receipt)]);
-            const events: SessionEventRecord[] = [{ eventType: "workflow.input_accepted", data: {
+            const sender = await this.eventActorIn(client, workflowInputSenderActor(input.senderSessionId));
+            const events: SessionEventRecord[] = [{ eventType: "workflow.input_accepted", data: workflowInputEventView({
                 runId: run.runId, messageId: input.messageId, contract: input.contract, senderSessionId: input.senderSessionId,
                 claimedBy: claimed ? claimed.nodeExecutionId : null,
-            } }];
-            if (claimed) {
-                events.push({ eventType: "workflow.state_completed", data: {
+            }, sender) }];
+            if (claimed && claimedResult) {
+                events.push({ eventType: "workflow.state_completed", data: workflowInputEventView({
                     runId: run.runId, nodeExecutionId: claimed.nodeExecutionId, stateId: claimed.nodeId, step: claimed.ordinal,
-                    outcome: RECEIVE_RECEIVED, resultKind: "business", messageId: input.messageId, contract: input.contract,
-                    senderSessionId: input.senderSessionId, outputPreview: jsonbSafeText(input.payloadText, 1_000),
-                } });
+                    outcome: claimedResult.outcome, resultKind: "business", messageId: input.messageId, contract: input.contract,
+                    senderSessionId: input.senderSessionId, outputPreview: jsonbSafeText(claimedResult.valueText, 1_000),
+                }, sender) });
             }
             await this.project(client, { sessionId: input.workflowSessionId, events, update: { touch: true } });
             return { receipt, replayed: false, run };
@@ -6125,6 +7495,12 @@ export class WorkflowStore {
         } : null;
     }
 
+    /** Join enclosing parallel execution `parallelAlias` from a branch node's `scope_id` (`<parallelNx>#<index>`), NULL for root (I8). */
+    private parallelJoinSql(nodeAlias: string, parallelAlias: string): string {
+        return `LEFT JOIN ${this.t.nodes} ${parallelAlias} ON ${parallelAlias}.run_id = ${nodeAlias}.run_id `
+            + `AND ${parallelAlias}.node_execution_id = CASE WHEN strpos(${nodeAlias}.scope_id, '#') > 1 THEN split_part(${nodeAlias}.scope_id, '#', 1) ELSE NULL END`;
+    }
+
     /**
      * A session's workflow lineage (design 03 human-input denial and depth;
      * R13, R16): one recursive read of the session rows from the session up
@@ -6137,30 +7513,33 @@ export class WorkflowStore {
         if (!storableId(sessionId)) return null;
         const lineageSql = (withInvocations: boolean) => `
             WITH RECURSIVE lineage AS (
-                SELECT session_id, parent_session_id, 0 AS distance, deleted_at IS NOT NULL AS deleted FROM ${this.t.sessions} WHERE session_id = $1
+                SELECT session_id, parent_session_id, ${withInvocations ? "session_kind, " : ""}is_system, 0 AS distance, deleted_at IS NOT NULL AS deleted FROM ${this.t.sessions} WHERE session_id = $1
                 UNION ALL
-                SELECT parent.session_id, parent.parent_session_id, lineage.distance + 1, parent.deleted_at IS NOT NULL
+                SELECT parent.session_id, parent.parent_session_id, ${withInvocations ? "parent.session_kind, " : ""}parent.is_system, lineage.distance + 1, parent.deleted_at IS NOT NULL
                   FROM ${this.t.sessions} parent JOIN lineage ON parent.session_id = lineage.parent_session_id
                  WHERE lineage.distance < ${WORKFLOW_LINEAGE_MAX_DEPTH}
             )
-            SELECT lineage.session_id, lineage.parent_session_id, lineage.distance, lineage.deleted,
+            SELECT lineage.session_id, lineage.parent_session_id, ${withInvocations ? "lineage.session_kind, " : ""}lineage.is_system, lineage.distance, lineage.deleted,
                    ${withInvocations ? "invocation.node_execution_id, invocation.workflow_session_id, invocation.controlling_session_id"
                        : "NULL::text AS node_execution_id, NULL::text AS workflow_session_id, NULL::text AS controlling_session_id"}
               FROM lineage
               ${withInvocations ? `LEFT JOIN LATERAL (
                   -- One row per lineage session (review RT-4): a session that continues has one invocation per visit, and
-                  -- a join of them all repeated the session (read as a cycle). Its open visit, else its newest.
+                  -- a join of them all repeated the session (read as a cycle). Its open visit, else its newest (composite
+                  -- rank (COALESCE(p.ordinal, 0), n.ordinal) across outer-loop parallel re-entries, I8).
                   SELECT i.node_execution_id, i.workflow_session_id, i.controlling_session_id
                     FROM ${this.t.agentInvocations} i LEFT JOIN ${this.t.nodes} n ON n.node_execution_id = i.node_execution_id
+                    ${this.parallelJoinSql("n", "p")}
                    WHERE i.child_session_id = lineage.session_id
-                   ORDER BY COALESCE(n.state = 'pending', false) DESC, n.ordinal DESC NULLS LAST, i.created_at DESC, i.node_execution_id DESC
+                   ORDER BY COALESCE(n.state = 'pending', false) DESC, COALESCE(p.ordinal, 0) DESC, n.ordinal DESC NULLS LAST, i.created_at DESC, i.node_execution_id DESC
                    LIMIT 1) invocation ON true` : ""}
              ORDER BY lineage.distance`;
         let rows: Row[];
         try {
             ({ rows } = await this.pool.query(lineageSql(true), [sessionId]));
         } catch (error) {
-            if ((error as { code?: unknown })?.code !== "42P01") throw error;
+            const code = (error as { code?: unknown })?.code;
+            if (code !== "42P01" && code !== "42703") throw error;
             ({ rows } = await this.pool.query(lineageSql(false), [sessionId]));
         }
         if (!rows[0]) return null;
@@ -6177,9 +7556,60 @@ export class WorkflowStore {
                     controllingSessionId: strOrNull(row, "controlling_session_id"), distance: int(row, "distance") };
             }
         }
-        const top = rows[rows.length - 1];
-        const level = !cyclic && strOrNull(top, "parent_session_id") === null ? int(top, "distance") : null;
-        return { sessionId, level, agentRoot, deleted: rows[0].deleted === true };
+        const detail = cyclic ? null : effectiveLevelDetail(rows.map(row => ({
+            sessionId: str(row, "session_id"),
+            parentSessionId: strOrNull(row, "parent_session_id"),
+            isWorkflow: strOrNull(row, "session_kind") === "workflow",
+            isSystem: row.is_system === true,
+            isAgentStep: strOrNull(row, "node_execution_id") !== null,
+        })));
+        return { sessionId, level: detail?.level ?? null, hasWorkflow: detail?.hasWorkflow ?? false, agentRoot, deleted: rows[0].deleted === true };
+    }
+
+    /**
+     * I6: a Workflow's newest live run and its result, read in one statement so its status and its output are of the same
+     * moment (review r2): the output is the stored canonical JSON text exactly, "null" for a JSON null output and null when
+     * the run has none (readRun parses both to null). Null when the Workflow has no live run.
+     */
+    async readLiveRunResult(workflowSessionId: string): Promise<{
+        runId: string; status: WorkflowRunStatus; outcome: string | null; terminalState: string | null; outputText: string | null; error: JsonValue;
+    } | null> {
+        const { rows } = await this.pool.query(
+            `SELECT run_id, status, terminal_outcome, terminal_node_id, terminal_output, terminal_error FROM ${this.t.runs}
+              WHERE workflow_session_id = $1 AND mode = 'live' ORDER BY created_at DESC, run_id DESC LIMIT 1`, [workflowSessionId]);
+        if (!rows[0]) return null;
+        const status = str(rows[0], "status");
+        if (!isRunStatus(status)) throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", `Unknown run status ${status}.`);
+        return {
+            runId: str(rows[0], "run_id"), status, outcome: strOrNull(rows[0], "terminal_outcome"), terminalState: strOrNull(rows[0], "terminal_node_id"),
+            outputText: strOrNull(rows[0], "terminal_output"), error: redactWorkflowErrorValue(jsonOrNull(rows[0], "terminal_error")),
+        };
+    }
+
+    /**
+     * I2: a session and the sessions above it, nearest first, in one recursive read of the session rows (soft-deleted rows
+     * included, so a deleted link is seen as deleted, not as missing), each with its owner as the typed-input rule reads it.
+     * At most WORKFLOW_LINEAGE_MAX_DEPTH sessions above it; empty when the session row does not exist. A cycle repeats rows:
+     * the caller stops at the first repeat.
+     */
+    async readSessionAncestry(sessionId: string): Promise<Array<AuthoritySession & { sessionId: string }>> {
+        if (!storableId(sessionId)) return [];
+        const { rows } = await this.pool.query(`
+            WITH RECURSIVE chain AS (
+                SELECT session_id, parent_session_id, 0 AS distance FROM ${this.t.sessions} WHERE session_id = $1
+                UNION ALL
+                SELECT parent.session_id, parent.parent_session_id, chain.distance + 1
+                  FROM ${this.t.sessions} parent JOIN chain ON parent.session_id = chain.parent_session_id
+                 WHERE chain.distance < ${WORKFLOW_LINEAGE_MAX_DEPTH}
+            )
+            SELECT s.session_id, s.deleted_at, s.is_system, s.session_kind, s.parent_session_id,
+                   u.provider AS owner_provider, u.subject AS owner_subject
+              FROM chain
+              JOIN ${this.t.sessions} s ON s.session_id = chain.session_id
+              LEFT JOIN ${this.t.sessionOwners} so ON so.session_id = s.session_id
+              LEFT JOIN ${this.t.users} u ON u.user_id = so.user_id
+             ORDER BY chain.distance`, [sessionId]);
+        return rows.map(row => ({ sessionId: str(row, "session_id"), ...authoritySessionFrom(row) }));
     }
 
     // ─── Agent states (migration 0088) ──
@@ -6273,13 +7703,16 @@ export class WorkflowStore {
 
     /**
      * The newest invocation whose child agent session is `childSessionId` (a session that continues has one per visit), or
-     * null. Newest by the visit's ordinal (review PRR-3: the database clock can step back between two visits), then time.
+     * null. Newest by composite (COALESCE(p.ordinal, 0), n.ordinal) rank (PRR-3 + I8: clock-skew-immune and monotonic
+     * across outer-loop parallel re-entries), then time.
      */
     async readAgentInvocationByChild(childSessionId: string): Promise<WorkflowAgentInvocation | null> {
         if (!storableId(childSessionId)) return null;
         const { rows } = await this.pool.query(
             `SELECT i.* FROM ${this.t.agentInvocations} i LEFT JOIN ${this.t.nodes} n ON n.node_execution_id = i.node_execution_id
-              WHERE i.child_session_id = $1 ORDER BY n.ordinal DESC NULLS LAST, i.created_at DESC, i.node_execution_id DESC LIMIT 1`, [childSessionId]);
+               ${this.parallelJoinSql("n", "p")}
+              WHERE i.child_session_id = $1
+              ORDER BY COALESCE(p.ordinal, 0) DESC, n.ordinal DESC NULLS LAST, i.created_at DESC, i.node_execution_id DESC LIMIT 1`, [childSessionId]);
         return rows[0] ? agentInvocationFrom(rows[0]) : null;
     }
 
@@ -6336,8 +7769,9 @@ export class WorkflowStore {
             if (ids.length === 0) return null;
             const { rows } = await this.pool.query(
                 `SELECT i.node_execution_id, n.state FROM ${this.t.agentInvocations} i JOIN ${this.t.nodes} n ON n.node_execution_id = i.node_execution_id
+                   ${this.parallelJoinSql("n", "p")}
                   WHERE i.child_session_id = $1 AND i.node_execution_id = ANY($2::text[])
-                  ORDER BY (n.state = 'pending') DESC, n.ordinal DESC, i.created_at DESC, i.node_execution_id DESC LIMIT 1`, [childSessionId, [...new Set(ids)]]);
+                  ORDER BY (n.state = 'pending') DESC, COALESCE(p.ordinal, 0) DESC, n.ordinal DESC, i.created_at DESC, i.node_execution_id DESC LIMIT 1`, [childSessionId, [...new Set(ids)]]);
             return rows[0] ? { id: str(rows[0], "node_execution_id"), open: str(rows[0], "state") === "pending" } : null;
         };
         const own = await visitsOf(promptClientMessageIds.map(workflowVisitOfPromptId).filter((id): id is string => id !== null));
@@ -6405,12 +7839,280 @@ export class WorkflowStore {
         const { rows } = await this.pool.query(
             `SELECT count(*) OVER () AS visits, i.* FROM ${this.t.agentInvocations} i
                JOIN ${this.t.nodes} n ON n.node_execution_id = i.node_execution_id
+               ${this.parallelJoinSql("n", "p")}
               WHERE i.run_id = $1 AND n.node_id = $2
-                AND ($3::text IS NULL OR (n.ordinal, i.created_at, i.node_execution_id) <
-                     (SELECT bn.ordinal, b.created_at, b.node_execution_id FROM ${this.t.agentInvocations} b
-                        JOIN ${this.t.nodes} bn ON bn.node_execution_id = b.node_execution_id WHERE b.node_execution_id = $3))
-              ORDER BY n.ordinal DESC, i.created_at DESC, i.node_execution_id DESC LIMIT 1`, [runId, stateId, beforeNodeExecutionId]);
+                AND ($3::text IS NULL OR (COALESCE(p.ordinal, 0), n.ordinal, i.created_at, i.node_execution_id) <
+                     (SELECT COALESCE(bp.ordinal, 0), bn.ordinal, b.created_at, b.node_execution_id FROM ${this.t.agentInvocations} b
+                        JOIN ${this.t.nodes} bn ON bn.node_execution_id = b.node_execution_id
+                        ${this.parallelJoinSql("bn", "bp")}
+                       WHERE b.node_execution_id = $3))
+              ORDER BY COALESCE(p.ordinal, 0) DESC, n.ordinal DESC, i.created_at DESC, i.node_execution_id DESC LIMIT 1`, [runId, stateId, beforeNodeExecutionId]);
         return rows[0] ? { count: int(rows[0], "visits"), previous: agentInvocationFrom(rows[0]) } : { count: 0, previous: null };
+    }
+
+    /**
+     * Phase 3 I7: lightweight count of pre-cut reused and supplied agent visits for `stateId` in `runId` (avoids reading
+     * output payloads on count-only hot paths such as S7 memory-loss numbering and normal K+2+ cycles).
+     */
+    async countReusedAgentVisits(runId: string, stateId: string): Promise<number> {
+        const { rows } = await this.pool.query(
+            `SELECT count(*)::int AS cnt
+               FROM ${this.t.nodes} n
+              WHERE n.run_id = $1 AND n.node_id = $2 AND n.node_type = 'agent'
+                AND (n.reused_from_execution_id IS NOT NULL OR n.supplied_from_execution_id IS NOT NULL)`,
+            [runId, stateId],
+        );
+        return rows[0] ? int(rows[0], "cnt") : 0;
+    }
+
+    /**
+     * Phase 3 I7, review I-2: the earlier visits of a run's state `stateId` that went to agent session `childSessionId`, before
+     * visit `nodeExecutionId`, numbered among the state's visits in the run as readAgentVisitsBefore orders them (1 for the
+     * run's first live visit). A session's visits are consecutive: a state moves to a new session and never back.
+     * - `first`: the first of them (null when none).
+     * - `firstRan`: the first whose turn is known to have run, because its agent reported its result (winner agent); null
+     *   when none. A recorded spawn is not that evidence: it says the prompt was queued, not that its turn ran (review I-2
+     *   residual). Its prompt is the first of the session that carried the pre-cut recap.
+     * - `firstRanLost`: whether `firstRan`'s conversation was lost after its report (it is in `lostNodeExecutionIds`).
+     * - `saved`: how many of them ran and were not lost, so their conversation is in the session.
+     */
+    async readAgentSessionVisitsBefore(runId: string, stateId: string, childSessionId: string, nodeExecutionId: string,
+        lostNodeExecutionIds: readonly string[])
+        : Promise<{ first: number | null; firstRan: number | null; firstRanLost: boolean; saved: number }> {
+        const { rows } = await this.pool.query(
+            `WITH ranked AS (
+                 SELECT i.node_execution_id, i.child_session_id, (n.winner IS NOT DISTINCT FROM 'agent') AS ran,
+                        row_number() OVER (ORDER BY COALESCE(p.ordinal, 0), n.ordinal, i.created_at, i.node_execution_id)::int AS visit
+                   FROM ${this.t.agentInvocations} i
+                   JOIN ${this.t.nodes} n ON n.node_execution_id = i.node_execution_id
+                   ${this.parallelJoinSql("n", "p")}
+                  WHERE i.run_id = $1 AND n.node_id = $2
+             ), mine AS (
+                 SELECT r.node_execution_id, r.ran, r.visit, (r.node_execution_id = ANY($5::text[])) AS lost
+                   FROM ranked r
+                  WHERE r.child_session_id = $3
+                    AND r.visit < (SELECT c.visit FROM ranked c WHERE c.node_execution_id = $4)
+             ), first_ran AS (
+                 SELECT m.visit, m.lost FROM mine m WHERE m.ran ORDER BY m.visit LIMIT 1
+             )
+             SELECT (SELECT min(m.visit) FROM mine m)::int AS first,
+                    (SELECT f.visit FROM first_ran f)::int AS first_ran,
+                    COALESCE((SELECT f.lost FROM first_ran f), FALSE) AS first_ran_lost,
+                    (SELECT count(*) FROM mine m WHERE m.ran AND NOT m.lost)::int AS saved`,
+            [runId, stateId, childSessionId, nodeExecutionId, [...lostNodeExecutionIds]],
+        );
+        const row = rows[0];
+        return {
+            first: row && row.first !== null ? int(row, "first") : null,
+            firstRan: row && row.first_ran !== null ? int(row, "first_ran") : null,
+            firstRanLost: row?.first_ran_lost === true,
+            saved: row ? int(row, "saved") : 0,
+        };
+    }
+
+    /**
+     * Phase 3 I7: bounded summary of pre-cut reused and supplied agent visits of `stateId` in a re-run, ordered by
+     * `(COALESCE(p.ordinal, 0), n.ordinal)` so I8 named-branch continued agents see visits in execution order. Keeps at most
+     * the last `WORKFLOW_RERUN_RECAP_MAX_VISITS` visits, selects only a 500-char preview in SQL (never fetching huge output
+     * TEXT blobs), includes `error: { code }` for `runtime_error` visits, and trims oldest visits into `omitted` so the
+     * prompt-safe serialized payload stays within `WORKFLOW_RERUN_RECAP_MAX_BYTES` (24 KiB). Leaves `readAgentVisitsBefore`
+     * untouched.
+     */
+    async readReusedAgentVisits(runId: string, stateId: string): Promise<WorkflowReusedAgentVisitsSummary> {
+        const { rows } = await this.pool.query(
+            `WITH ranked AS (
+                 SELECT n.node_execution_id,
+                        n.reused_from_execution_id,
+                        n.supplied_from_execution_id,
+                        n.outcome,
+                        n.result_kind,
+                        length(n.output)::int AS output_chars,
+                        left(n.output, $3) AS output_head,
+                        left(n.error, $3) AS error_head,
+                        n.supplied_note,
+                        row_number() OVER (
+                            ORDER BY COALESCE(p.ordinal, 0) ASC, n.ordinal ASC, n.entered_at ASC, n.node_execution_id ASC
+                        )::int AS visit_num,
+                        count(*) OVER ()::int AS total_count,
+                        sum(CASE WHEN n.supplied_from_execution_id IS NOT NULL THEN 1 ELSE 0 END) OVER ()::int AS supplied_count
+                   FROM ${this.t.nodes} n
+                   ${this.parallelJoinSql("n", "p")}
+                  WHERE n.run_id = $1 AND n.node_id = $2 AND n.node_type = 'agent'
+                    AND (n.reused_from_execution_id IS NOT NULL OR n.supplied_from_execution_id IS NOT NULL)
+             )
+             SELECT *
+               FROM ranked
+              WHERE visit_num > total_count - $4
+              ORDER BY visit_num ASC`,
+            [runId, stateId, WORKFLOW_RERUN_RECAP_PREVIEW_CHARS, WORKFLOW_RERUN_RECAP_MAX_VISITS],
+        );
+        if (rows.length === 0) {
+            return { count: 0, reusedCount: 0, suppliedCount: 0, omitted: 0, lastNodeExecutionId: null, visits: [] };
+        }
+        const totalCount = int(rows[0], "total_count");
+        const suppliedCount = int(rows[0], "supplied_count");
+        const lastNodeExecutionId = str(rows[rows.length - 1], "node_execution_id");
+        const visits: WorkflowReusedAgentVisit[] = rows.map((row) => {
+            const isSupplied = typeof row.supplied_from_execution_id === "string" && row.supplied_from_execution_id.length > 0;
+            const resultKind = typeof row.result_kind === "string" ? row.result_kind : null;
+            const entry: WorkflowReusedAgentVisit = {
+                visit: int(row, "visit_num"),
+                source: isSupplied ? "supplied" : "reused",
+                outcome: typeof row.outcome === "string" ? row.outcome : null,
+                resultKind,
+            };
+            const outputChars = typeof row.output_chars === "number" ? row.output_chars
+                : typeof row.output_chars === "string" ? Number.parseInt(row.output_chars, 10) : null;
+            const outputHead = typeof row.output_head === "string" ? row.output_head : null;
+            if (outputChars !== null && outputHead !== null) {
+                if (outputChars <= WORKFLOW_RERUN_RECAP_PREVIEW_CHARS) {
+                    try { entry.output = workflowPublicValueView(JSON.parse(outputHead), outputHead); }
+                    catch (error) {
+                        if (!(error instanceof SyntaxError)) throw error;
+                        entry.outputPreview = workflowPublicValuePreview(outputHead, WORKFLOW_RERUN_RECAP_PREVIEW_CHARS);
+                        entry.truncated = true;
+                        entry.outputChars = outputChars;
+                    }
+                } else {
+                    entry.outputPreview = workflowPublicValuePreview(outputHead, WORKFLOW_RERUN_RECAP_PREVIEW_CHARS);
+                    entry.truncated = true;
+                    entry.outputChars = outputChars;
+                }
+            }
+            if (resultKind === "runtime_error" && typeof row.error_head === "string") {
+                let code: string | null = null;
+                try {
+                    const parsed = JSON.parse(row.error_head) as unknown;
+                    if (isJsonObject(parsed) && typeof parsed.code === "string" && parsed.code.length > 0) code = parsed.code;
+                } catch {
+                    const m = /"code"\s*:\s*"([^"]+)"/.exec(row.error_head);
+                    if (m) code = m[1];
+                }
+                if (code) entry.error = { code };
+            }
+            if (isSupplied && typeof row.supplied_note === "string") {
+                entry.suppliedNote = row.supplied_note;
+            }
+            return entry;
+        });
+        let omitted = Math.max(0, totalCount - visits.length);
+        while (visits.length > 0 && utf8ByteLength(promptSafeJson({ omitted, visits } as unknown as JsonValue)) > WORKFLOW_RERUN_RECAP_MAX_BYTES) {
+            visits.shift();
+            omitted += 1;
+        }
+        return {
+            count: totalCount,
+            reusedCount: Math.max(0, totalCount - suppliedCount),
+            suppliedCount,
+            omitted,
+            lastNodeExecutionId,
+            visits,
+        };
+    }
+
+    /**
+     * Issue I1, review D-2: a continued session's visit whose conversation was not saved after its agent reported its result
+     * (`reason`: its reply stopped at the reply limit or by force, its Copilot session lost, or its snapshot not committed).
+     * Recorded once, on the Workflow session (workflow.agent_cycle_memory_lost), for a visit its agent decided, while the run
+     * is active (a stopping run included: a later visit it started still runs); a run that ended has no later cycle to tell.
+     * The next cycle's prompt and read_workflow read it.
+     */
+    async recordAgentCycleMemoryLost(input: { nodeExecutionId: string; childSessionId: string; reason: WorkflowAgentMemoryLossReason })
+        : Promise<{ recorded: boolean }> {
+        const invocation = await this.readAgentInvocation(input.nodeExecutionId);
+        if (!invocation || invocation.childSessionId !== input.childSessionId || !workflowAgentSessionContinues(invocation)) return { recorded: false };
+        const node = await this.readNodeExecution(input.nodeExecutionId);
+        if (!node || node.state !== "completed" || node.winner !== "agent") return { recorded: false };
+        const run = await this.readRun(invocation.runId);
+        if (!run || !ACTIVE_RUN_STATUSES.includes(run.status)) return { recorded: false };
+        if ((await this.readAgentCycleMemoryLost(invocation.workflowSessionId)).has(input.nodeExecutionId)) return { recorded: false };
+        const [{ count }, preCutCount] = await Promise.all([
+            this.readAgentVisitsBefore(invocation.runId, node.nodeId, input.nodeExecutionId),
+            this.countReusedAgentVisits(invocation.runId, node.nodeId),
+        ]);
+        await this.recordSessionEvents(invocation.workflowSessionId, [{ eventType: WORKFLOW_AGENT_MEMORY_LOST_EVENT, data: {
+            runId: invocation.runId, nodeExecutionId: input.nodeExecutionId, stateId: node.nodeId, childSessionId: input.childSessionId,
+            cycle: preCutCount + count + 1, reason: input.reason,
+        } }]);
+        return { recorded: true };
+    }
+
+    /** The latest recorded spawn model for each requested visit, not the current child session's model. */
+    async readAgentSpawnedModels(workflowSessionId: string, runId: string, nodeExecutionIds: readonly string[]): Promise<Map<string, JsonObject>> {
+        const { rows } = await this.pool.query(
+            `SELECT DISTINCT ON (data ->> 'nodeExecutionId') data ->> 'nodeExecutionId' AS execution_id, data -> 'model' AS model
+               FROM ${this.t.sessionEvents}
+              WHERE session_id = $1 AND event_type = 'workflow.agent_spawned' AND data ->> 'runId' = $2
+                AND data ->> 'nodeExecutionId' = ANY($3::text[])
+                AND jsonb_typeof(data #> '{model,model}') = 'string' AND data #>> '{model,model}' <> ''
+              ORDER BY data ->> 'nodeExecutionId', seq DESC`, [workflowSessionId, runId, nodeExecutionIds]);
+        const models = new Map<string, JsonObject>();
+        for (const { execution_id, model } of rows) {
+            models.set(execution_id, { model: model.model,
+                reasoningEffort: typeof model.reasoningEffort === "string" ? model.reasoningEffort : null,
+                contextTier: typeof model.contextTier === "string" ? model.contextTier : null,
+                source: model.source === "start" ? "start" : "session" });
+        }
+        return models;
+    }
+
+    /** Review D-2: the visits of Workflow `workflowSessionId` whose conversation was lost after their report, by node execution id. */
+    async readAgentCycleMemoryLost(workflowSessionId: string): Promise<Map<string, WorkflowAgentMemoryLoss>> {
+        const lost = new Map<string, WorkflowAgentMemoryLoss>();
+        if (!storableId(workflowSessionId)) return lost;
+        const { rows } = await this.pool.query(`SELECT data, created_at FROM ${this.t.sessionEvents}
+            WHERE session_id = $1 AND event_type = '${WORKFLOW_AGENT_MEMORY_LOST_EVENT}' ORDER BY seq`, [workflowSessionId]);
+        for (const row of rows) {
+            const data = row.data && typeof row.data === "object" ? row.data as Record<string, unknown> : {};
+            if (typeof data.nodeExecutionId !== "string" || lost.has(data.nodeExecutionId)) continue;
+            lost.set(data.nodeExecutionId, {
+                cycle: typeof data.cycle === "number" ? data.cycle : 0, reason: typeof data.reason === "string" ? data.reason : "not_committed",
+                childSessionId: typeof data.childSessionId === "string" ? data.childSessionId : "", at: date(row, "created_at").toISOString(),
+            });
+        }
+        return lost;
+    }
+
+    /**
+     * Review D-2: for the turn of visit `nodeExecutionId` of continued session `childSessionId`, its cycle and the earlier cycles
+     * of that session whose conversation was lost after their report. Null when the visit is not that session's.
+     * `firstSessionCycle` (given when it is not 1) is this session's first cycle: earlier cycles ran in an ended session or
+     * (a re-run, Phase 3 I7) were reused or supplied, so none of them is above. `savedEarlier` counts the earlier cycles of
+     * this session whose conversation is above: their agent reported a result (the turn ran) and it was not lost (review I-2
+     * residual; a cycle refused or timed out before it reported is not counted). In a re-run with pre-cut cycles 1..K
+     * (`preCutCount`), the first cycle of this session that ran carried their summary (review I-2): when that cycle
+     * (`recapCycle`) was lost, `rerunRecap` carries the summary again.
+     */
+    async readAgentCyclesLostBefore(childSessionId: string, nodeExecutionId: string)
+        : Promise<{ cycle: number; lost: number[]; savedEarlier?: number; firstSessionCycle?: number; preCutCount?: number;
+            recapCycle?: number; rerunRecap?: WorkflowRerunRecapPayload } | null> {
+        const invocation = await this.readAgentInvocation(nodeExecutionId);
+        if (!invocation || invocation.childSessionId !== childSessionId) return null;
+        const lostOfSession = [...(await this.readAgentCycleMemoryLost(invocation.workflowSessionId)).entries()]
+            .filter(([id, item]) => id !== nodeExecutionId && item.childSessionId === childSessionId);
+        const lost = lostOfSession.map(([, item]) => item.cycle);
+        if (lost.length === 0) return { cycle: 0, lost };
+        const node = await this.readNodeExecution(nodeExecutionId);
+        if (!node) return null;
+        const [{ count }, preCutCount, inSession] = await Promise.all([
+            this.readAgentVisitsBefore(invocation.runId, node.nodeId, nodeExecutionId),
+            this.countReusedAgentVisits(invocation.runId, node.nodeId),
+            this.readAgentSessionVisitsBefore(invocation.runId, node.nodeId, childSessionId, nodeExecutionId, lostOfSession.map(([id]) => id)),
+        ]);
+        const cycle = preCutCount + count + 1;
+        const firstSessionCycle = inSession.first !== null ? preCutCount + inSession.first : cycle;
+        const recapCycle = inSession.firstRan !== null ? preCutCount + inSession.firstRan : null;
+        let rerunRecap: WorkflowRerunRecapPayload | undefined;
+        if (preCutCount > 0 && recapCycle !== null && inSession.firstRanLost) {
+            const preCut = await this.readReusedAgentVisits(invocation.runId, node.nodeId);
+            rerunRecap = { omitted: preCut.omitted, visits: preCut.visits };
+        }
+        return {
+            cycle, lost, savedEarlier: inSession.saved,
+            ...(firstSessionCycle !== 1 ? { firstSessionCycle } : {}),
+            ...(preCutCount > 0 ? { preCutCount } : {}),
+            ...(rerunRecap ? { recapCycle: recapCycle!, rerunRecap } : {}),
+        };
     }
 
     /**
@@ -6420,7 +8122,9 @@ export class WorkflowStore {
     async listAgentInvocationsOfState(runId: string, stateId: string, limit = 1_000): Promise<WorkflowAgentInvocation[]> {
         const { rows } = await this.pool.query(
             `SELECT i.* FROM ${this.t.agentInvocations} i JOIN ${this.t.nodes} n ON n.node_execution_id = i.node_execution_id
-              WHERE i.run_id = $1 AND n.node_id = $2 ORDER BY n.ordinal, i.created_at, i.node_execution_id LIMIT $3`, [runId, stateId, limit]);
+               ${this.parallelJoinSql("n", "p")}
+              WHERE i.run_id = $1 AND n.node_id = $2
+              ORDER BY COALESCE(p.ordinal, 0), n.ordinal, i.created_at, i.node_execution_id LIMIT $3`, [runId, stateId, limit]);
         return rows.map(agentInvocationFrom);
     }
 
@@ -7009,11 +8713,98 @@ export class WorkflowStore {
         });
     }
 
+    /** Keep a live run's full terminal result with its owner in the same transaction as the terminal writer. */
+    private async recordLiveTerminalOutcomeIn(client: PoolClient, runId: string): Promise<void> {
+        await client.query(`SELECT ${this.t.recordWorkflowTerminalOutcome}($1)`, [runId]);
+    }
+
     /**
      * finishRun's end of `run`, in the caller's transaction, which holds the session and run locks and found the run live
      * and active: the run's terminal columns, its terminal node, its pending node executions and its pending sends to
      * workflows, and the projection. Returns the ended run.
      */
+    /**
+     * Ends an active pre-cut re-run run with `code: "rerun_diverged"` (zero new rows or effects started).
+     * Called by enterNode on cut-guard mismatch and by runtime.enterNodeActivity on pre-cut coordinate mismatch.
+     */
+    async failRerunDiverged(runId: string, details: JsonObject): Promise<WorkflowRunRow> {
+        return this.transaction(async client => {
+            const live = await this.lockLiveSession(client, await this.workflowOfRun(client, runId));
+            const run = await this.lockRun(client, runId);
+            if (!live || !ACTIVE_RUN_STATUSES.includes(run.status)) return run;
+            return this.failRerunDivergedIn(client, run, details);
+        });
+    }
+
+    private checkRerunCutGuardMismatch(
+        resume: WorkflowRerunResume,
+        actual: {
+            scopeId: string;
+            nodeId: string;
+            ordinal: number;
+            predecessorId: string | null;
+            arrivalRoute: string | null;
+            kvRevision: number;
+            inputSha256: string;
+            carrySha256: string | null;
+        },
+    ): JsonObject | null {
+        if (actual.scopeId !== "root") {
+            return { reason: "scope_mismatch", mode: resume.mode, expectedScope: "root", actualScope: actual.scopeId };
+        }
+        if (actual.predecessorId !== resume.predecessorId) {
+            return { reason: "predecessor_mismatch", mode: resume.mode, expectedPredecessorId: resume.predecessorId, actualPredecessorId: actual.predecessorId };
+        }
+        if (resume.mode === "run_again" || resume.mode === "supply") {
+            if (actual.nodeId !== resume.stateId || actual.ordinal !== resume.ordinal || actual.arrivalRoute !== resume.arrivalRoute) {
+                return {
+                    reason: "cut_coord_mismatch",
+                    mode: resume.mode,
+                    expected: { stateId: resume.stateId, ordinal: resume.ordinal, arrivalRoute: resume.arrivalRoute },
+                    actual: { stateId: actual.nodeId, ordinal: actual.ordinal, arrivalRoute: actual.arrivalRoute },
+                };
+            }
+        }
+        if (resume.mode === "run_again" && resume.sameIr && actual.kvRevision === resume.cutKvRevision && resume.expectedInputSha256 !== null) {
+            if (actual.inputSha256 !== resume.expectedInputSha256 || actual.carrySha256 !== resume.expectedCarrySha256) {
+                return {
+                    reason: "same_ir_input_hash_mismatch",
+                    mode: resume.mode,
+                    expectedInputSha256: resume.expectedInputSha256,
+                    actualInputSha256: actual.inputSha256,
+                    expectedCarrySha256: resume.expectedCarrySha256,
+                    actualCarrySha256: actual.carrySha256,
+                };
+            }
+        }
+        return null;
+    }
+
+    private async failRerunDivergedIn(client: PoolClient, run: WorkflowRunRow, details: JsonObject): Promise<WorkflowRunRow> {
+        const message = "Re-run pass-over diverged from the expected cut point; stopped before starting new work.";
+        return this.endRunIn(client, run, {
+            status: "failed",
+            terminalNodeId: null,
+            terminalOutcome: null,
+            outputText: null,
+            errorText: canonicalJson({ code: "rerun_diverged", message, details }),
+            endPending: { winner: "controller", message },
+            projection: {
+                sessionId: run.workflowSessionId,
+                events: [{
+                    eventType: "workflow.failed",
+                    data: jsonbSafeValue(redactWorkflowEventData({
+                        runId: run.runId,
+                        code: "rerun_diverged",
+                        message,
+                        details,
+                    })) as JsonObject,
+                }],
+                update: { state: "failed", lastError: message, touch: true },
+            },
+        });
+    }
+
     private async endRunIn(client: PoolClient, run: WorkflowRunRow, input: {
         status: "completed" | "failed" | "cancelled";
         terminalNodeId: string | null;
@@ -7024,13 +8815,17 @@ export class WorkflowStore {
         terminalNode?: { nodeExecutionId: string; result: NodeResultInput } | null;
         projection?: SessionProjection;
     }): Promise<WorkflowRunRow> {
+        // Review MSG-1: the end time is the store's clock read after the session and run locks, as an input's acceptance and a
+        // visit's entry read it, never now() (this transaction's start): an input accepted while this end waited for the locks
+        // was accepted before the run ended, so a re-run that cuts at the run's end carries it.
+        const at = await this.lockedClockText(client);
         const { rows } = await client.query(
             `UPDATE ${this.t.runs}
                 SET status = $2, terminal_node_id = $3, terminal_outcome = $4, terminal_output = $5, terminal_error = $6,
-                    paused_from = NULL, updated_at = now(), finished_at = now()
+                    paused_from = NULL, updated_at = now(), finished_at = $7::timestamptz
               WHERE run_id = $1 RETURNING *`,
             [run.runId, input.status, input.terminalNodeId, input.terminalOutcome, input.outputText,
-                input.errorText === null ? null : redactWorkflowErrorText(input.errorText, canonicalJson)]);
+                input.errorText === null ? null : redactWorkflowErrorText(input.errorText, canonicalJson), at]);
         if (input.terminalNode) {
             const { result } = input.terminalNode;
             await client.query(
@@ -7038,17 +8833,18 @@ export class WorkflowStore {
                     SET state = 'completed', outcome = $2, result_kind = $3,
                         output = CASE WHEN $3 = 'business' THEN $4 END,
                         error = CASE WHEN $3 = 'runtime_error' THEN $4 END,
-                        winner = $5, completed_at = now()
+                        winner = $5, completed_at = $7::timestamptz
                   WHERE node_execution_id = $1 AND run_id = $6 AND state = 'pending'`,
-                [input.terminalNode.nodeExecutionId, result.outcome, result.resultKind, storedResultText(result), result.winner, run.runId]);
+                [input.terminalNode.nodeExecutionId, result.outcome, result.resultKind, storedResultText(result), result.winner, run.runId, at]);
         }
         await client.query(
             `UPDATE ${this.t.nodes}
                 SET state = 'completed', outcome = 'cancelled', result_kind = 'runtime_error', error = $2, output = NULL,
-                    winner = $3, completed_at = now()
+                    winner = $3, completed_at = $4::timestamptz
               WHERE run_id = $1 AND state = 'pending'`,
-            [run.runId, canonicalJson({ code: "cancelled", message: input.endPending.message }), input.endPending.winner]);
+            [run.runId, canonicalJson({ code: "cancelled", message: input.endPending.message }), input.endPending.winner, at]);
         await this.decidePendingSendsIn(client, run.workflowSessionId, run.runId);
+        await this.recordLiveTerminalOutcomeIn(client, run.runId);
         await this.project(client, input.projection, run);
         return runFrom(rows[0]);
     }
@@ -7074,7 +8870,7 @@ export class WorkflowStore {
             endPending: { winner: "cancel", message: "The workflow run was cancelled." },
             projection: { sessionId: run.workflowSessionId, events: [{ eventType: "workflow.cancelled", data: {
                 runId: run.runId, reason: redactThenClip(input.reason, 500), command: input.command, ...marks,
-                ...(input.actor ? { actor: actorJson(input.actor) } : {}),
+                ...(input.actor ? { actor: await this.eventActorIn(client, input.actor) } : {}),
             } }], update: { state: "cancelled", lastError: redactThenClip(input.reason, 500), touch: true } },
         });
     }
@@ -7133,7 +8929,9 @@ export class WorkflowStore {
             const stop = run.stop;
             // SF-6 verification: the stop's reason is stored with its secrets hidden.
             const errorText = redactWorkflowErrorText(canonicalJson({ code: "stopped", message: redactThenClip(stop.reason ?? "Stopped", 4_000), details: {
-                operationId: stop.operationId, actor: stop.actor, graceSeconds: stop.graceSeconds,
+                // Older workers use the agent actor in this error to suppress a notice back to the requesting parent.
+                operationId: stop.operationId, actor: isJsonObject(stop.actor) && stop.actor.kind === "user"
+                    ? await this.eventActorIn(client, stop.actor) : stop.actor, graceSeconds: stop.graceSeconds,
                 requestedAt: stop.requestedAt.toISOString(), deadlineAt: stop.deadlineAt.toISOString(),
                 graceExpired, cancelledCount: cancelled.length, cancelled: cancelled.slice(0, 100),
             } }), canonicalJson);
@@ -7144,6 +8942,7 @@ export class WorkflowStore {
                   WHERE run_id = $1 RETURNING *`,
                 [run.runId, errorText, at]);
             await this.decidePendingSendsIn(client, run.workflowSessionId, run.runId);
+            await this.recordLiveTerminalOutcomeIn(client, run.runId);
             const ended = { run: runFrom(rows[0]), graceExpired, cancelled };
             await this.project(client, input.projection(ended), run);
             return { result: "ended" as const, ...ended };
@@ -7224,6 +9023,7 @@ export class WorkflowStore {
                   WHERE run_id = $1 RETURNING *`,
                 [run.runId, errorText]);
             await this.decidePendingSendsIn(client, run.workflowSessionId, run.runId);
+            await this.recordLiveTerminalOutcomeIn(client, run.runId);
             const ended = { run: runFrom(rows[0]), cancelled };
             await this.project(client, input.projection(ended), run);
             return { result: "ended" as const, ...ended };
@@ -7491,6 +9291,154 @@ export class WorkflowStore {
             if (row.completed_at !== null) committed.set(str(row, "node_execution_id"), { rank: Number(row.commit_rank), inTime: row.in_time === true });
         }
         return parallelBranchStates(ir, node.nodeExecutionId, total, rows.map(row => nodeFrom(row)), committed, notStarted);
+    }
+
+    /**
+     * Whether a child Workflow end notice (`ended:<childRunId>` from `senderSessionId`)
+     * belongs to a cut parallel branch of `run`. Runs inside the caller's transaction
+     * (which already holds `run`'s session and run locks) without locking any child row
+     * or reading/deserializing any branch payload columns.
+     */
+    private async cutChildIn(
+        client: PoolClient,
+        run: WorkflowRunRow,
+        childRunId: string,
+        senderSessionId: string,
+        cache?: { ir?: WorkflowIR; branchCut: Map<string, boolean> },
+    ): Promise<boolean> {
+        const { rows: childRows } = await client.query(
+            `SELECT r.start_operation_id, r.status
+               FROM ${this.t.runs} r
+               JOIN ${this.t.sessions} s ON s.session_id = r.workflow_session_id
+              WHERE r.run_id = $1
+                AND r.workflow_session_id = $2
+                AND s.parent_session_id = $3`,
+            [childRunId, senderSessionId, run.workflowSessionId]);
+        if (!childRows[0] || ACTIVE_RUN_STATUSES.includes(str(childRows[0], "status") as WorkflowRunStatus)) return false;
+        return this.cutSpawnIn(client, run, strOrNull(childRows[0], "start_operation_id"), cache);
+    }
+
+    /**
+     * Classify whether `startOperationId` (`spawn:<nx>`) started a child inside a cut
+     * parallel branch of `run`, reading only scalar branch metadata (cut-winner existence,
+     * terminal existence, and the last visit's routing fields) — never branch payloads.
+     */
+    private async cutSpawnIn(
+        client: PoolClient,
+        run: WorkflowRunRow,
+        startOperationId: string | null,
+        cache?: { ir?: WorkflowIR; branchCut: Map<string, boolean> },
+    ): Promise<boolean> {
+        if (startOperationId === null || !startOperationId.startsWith("spawn:")) return false;
+        const spawnNodeExecutionId = startOperationId.slice("spawn:".length);
+        const { rows: spawnRows } = await client.query(
+            `SELECT scope_id FROM ${this.t.nodes}
+              WHERE node_execution_id = $1 AND run_id = $2 AND node_type = 'spawn'`,
+            [spawnNodeExecutionId, run.runId]);
+        if (!spawnRows[0]) return false;
+        const scopeId = str(spawnRows[0], "scope_id");
+        const scope = parseBranchScope(scopeId);
+        if (scope === null) return false;
+        if (cache?.branchCut.has(scopeId)) return cache.branchCut.get(scopeId)!;
+        const { rows } = await client.query(
+            `WITH scope_nodes AS (
+                SELECT node_execution_id, scope_id, predecessor_id, node_id, node_type,
+                       state, winner, outcome, result_kind, entered_at
+                  FROM ${this.t.nodes}
+                 WHERE run_id = $1 AND scope_id = $2
+             ),
+             referenced AS (
+                SELECT DISTINCT predecessor_id AS id
+                  FROM scope_nodes
+                 WHERE predecessor_id IS NOT NULL
+             )
+             SELECT
+                (SELECT state FROM ${this.t.nodes}
+                  WHERE node_execution_id = $3 AND run_id = $1 AND node_type = 'parallel') AS fork_state,
+                EXISTS (SELECT 1 FROM scope_nodes WHERE state = 'completed' AND winner = ANY($4::text[])) AS has_cut_winner,
+                EXISTS (SELECT 1 FROM scope_nodes WHERE node_type = 'terminal') AS has_terminal,
+                last.node_execution_id,
+                last.scope_id,
+                last.predecessor_id,
+                last.node_id,
+                last.state,
+                last.winner,
+                last.outcome,
+                last.result_kind,
+                last.entered_at
+               FROM (
+                SELECT s.*
+                  FROM scope_nodes s
+                  LEFT JOIN referenced r ON r.id = s.node_execution_id
+                 ORDER BY (r.id IS NULL) DESC, s.entered_at DESC, s.node_execution_id DESC
+                 LIMIT 1
+               ) last`,
+            [run.runId, scopeId, scope.parallelNodeExecutionId, BRANCH_CANCEL_WINNER_VALUES]);
+        const row = rows[0];
+        if (!row || row.fork_state === null) return false;
+        let cut: boolean;
+        if (row.has_cut_winner === true) {
+            cut = true;
+        } else if (str(row, "fork_state") !== "completed" || row.has_terminal === true) {
+            cut = false;
+        } else {
+            const ir = cache?.ir ?? await this.revisionIrIn(client, run.workflowSessionId, run.revision, run.irSha256);
+            if (cache) cache.ir = ir;
+            cut = parallelBranchCut(parallelBranchMetaState(ir, [nodeMetaFrom(row)]), true, false);
+        }
+        cache?.branchCut.set(scopeId, cut);
+        return cut;
+    }
+
+    /**
+     * Oldest unclaimed inbox message eligible for a senderless receive that lists
+     * WorkflowEnded@1: skips end notices whose child belongs to a cut parallel branch,
+     * scanning in bounded pages up to the run's inbox + node-execution cap and locking
+     * only the chosen row FOR UPDATE.
+     */
+    private async findEligibleReceiveMessageIn(
+        client: PoolClient,
+        run: WorkflowRunRow,
+        contractsList: string[],
+        correlationText: string,
+        decidedAt: string,
+    ): Promise<Row | null> {
+        const maxScan = WORKFLOW_INBOX_LIMITS.maxUnconsumed + WORKFLOW_MAX_NODE_EXECUTIONS;
+        const pageSize = 200;
+        const cache: { ir?: WorkflowIR; branchCut: Map<string, boolean> } = { branchCut: new Map() };
+        let scanned = 0;
+        let lastSeq: string | null = null;
+        while (scanned < maxScan) {
+            const limit = Math.min(pageSize, maxScan - scanned);
+            const { rows } = await client.query(
+                `SELECT message_id, seq::text AS seq_text, contract, sender_session_id, operation_id
+                   FROM ${this.t.inbox}
+                  WHERE run_id = $1 AND consumed_by IS NULL AND contract = ANY($2::text[])
+                    AND correlation = $3 AND expires_at > $4::timestamptz
+                    AND ($5::bigint IS NULL OR seq > $5::bigint)
+                  ORDER BY seq LIMIT $6`,
+                [run.runId, contractsList, correlationText, decidedAt, lastSeq, limit]);
+            if (rows.length === 0) return null;
+            for (const row of rows) {
+                scanned++;
+                lastSeq = str(row, "seq_text");
+                const contract = str(row, "contract");
+                const opId = str(row, "operation_id");
+                if (contract === WORKFLOW_ENDED_CONTRACT && opId.startsWith("ended:")) {
+                    const cut = await this.cutChildIn(client, run, opId.slice("ended:".length), str(row, "sender_session_id"), cache);
+                    if (cut) continue;
+                }
+                const { rows: locked } = await client.query(
+                    `SELECT message_id, payload, contract, sender_session_id
+                       FROM ${this.t.inbox}
+                      WHERE message_id = $1 AND consumed_by IS NULL
+                      FOR UPDATE`,
+                    [str(row, "message_id")]);
+                if (locked[0]) return locked[0];
+            }
+            if (rows.length < limit) return null;
+        }
+        return null;
     }
 
     /**
@@ -8024,6 +9972,8 @@ export interface RunAdmission {
     testAgentPinsText?: string | null;
     /** OF-S2-7: the agent nodes' models chosen at start as canonical JSON (migration 0088); only a start that chose any. */
     agentModelsText?: string | null;
+    /** Immutable shared-provider incarnations for the run's Decision states (migration 0100). */
+    decisionProviderBindingsText?: string | null;
 }
 
 /** The receipt of a run command (set_vars, pause, resume, cancel). */
@@ -8081,16 +10031,6 @@ const RUN_CONTROL_EVENTS: Readonly<Record<string, WorkflowRunControl["operation"
     "workflow.cancelled": "cancel",
     "workflow.vars_set": "set_vars",
 });
-
-/** An actor as actorJson stored it; null for any other shape. */
-function storedActor(value: unknown): WorkflowActor | null {
-    if (!isJsonObject(value)) return null;
-    const text = (key: string) => (typeof value[key] === "string" && value[key] ? value[key] as string : null);
-    if (value.kind === "agent" && text("sessionId")) return { kind: "agent", sessionId: text("sessionId")! };
-    if (value.kind === "user" && text("provider") && text("subject")) return { kind: "user", provider: text("provider")!, subject: text("subject")! };
-    if (value.kind === "system" && text("name")) return { kind: "system", name: text("name")! };
-    return null;
-}
 
 function actorJson(actor: WorkflowActor): JsonValue {
     if (actor.kind === "agent") return { kind: "agent", sessionId: actor.sessionId };

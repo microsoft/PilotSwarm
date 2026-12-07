@@ -109,6 +109,16 @@ function makeWorld({ turnResults, queue, maxTimers = 16 }) {
                 return { effect: "PARKED" };
             }
             default: {
+                if (effect.effect === "session.runTurn") {
+                    turnsRun += 1;
+                    const [prompt, bootstrap, turnIndex, opts] = effect.args;
+                    record(`runTurn(${JSON.stringify({ prompt, bootstrap: Boolean(bootstrap), turnIndex, opts: opts ?? {} })})`);
+                    return script.shift() ?? { type: "completed", content: "idle" };
+                }
+                if (effect.effect === "session.captureSpawnTools") {
+                    record(`session.captureSpawnTools()`);
+                    return {};
+                }
                 record(`${effect.effect}(${JSON.stringify(effect.args ?? [])})`);
                 switch (effect.effect) {
                     case "manager.spawnChildSession": return "child-session-1";
@@ -185,38 +195,30 @@ async function run(version, maxSegments = 8) {
 }
 
 describe("sessions without a workspace (C2)", () => {
-    it("1.0.79 and 1.0.80 yield the same activities, timers and races, segment by segment", async () => {
-        // 1.0.81 opened turn control, so C2 compares two frozen handlers: the
-        // one that introduced workspaces and the one before it.
+    it("retained versions 1.0.82 through 1.0.86 run wait, cron, child spawn, and set_model without workspace activities", async () => {
         const { DURABLE_SESSION_LATEST_VERSION } = await import("../../src/orchestration-version.ts");
         const { DURABLE_SESSION_ORCHESTRATION_REGISTRY } = await import("../../src/orchestration-registry.ts");
-        const { durableSessionOrchestration_1_0_80: frozen180 } = await import("../../src/orchestration_1_0_80/index.ts");
-        expect(DURABLE_SESSION_LATEST_VERSION).not.toBe("1.0.80");
-        expect(frozen180.name).toBe("durableSessionOrchestration_1_0_80");
-        expect(DURABLE_SESSION_ORCHESTRATION_REGISTRY.find((e) => e.version === "1.0.80")?.handler).toBe(frozen180);
-        expect(await loadHandler("1.0.80")).toBe(frozen180);
-        const frozen = await run("1.0.79");
-        const latest = await run("1.0.80");
+        expect(DURABLE_SESSION_ORCHESTRATION_REGISTRY.map((e) => e.version)).toEqual([
+            "1.0.82",
+            "1.0.83",
+            "1.0.84",
+            "1.0.85",
+            "1.0.86",
+            DURABLE_SESSION_LATEST_VERSION,
+        ]);
 
-        // The run covers what C2 names: the wait timer, the cron, the child
-        // spawn, the idle release, and at least one continue-as-new.
-        const all = latest.segments.flat().join("\n");
-        expect(all).toContain("timer(120000)");
-        expect(all).toContain("manager.spawnChildSession(");
-        expect(all).toMatch(/runTurn\(.*The 120 second wait is now complete/);
-        expect(all).toContain("session.cron_started");
-        expect(all).toMatch(/runTurn\(.*Scheduled cron wake-up for/);
-        // The idle-hold release, the one place 1.0.80 adds a step for a
-        // workspace session (T11).
-        expect(all).toMatch(/manager\.recordSessionEvent\(.*"session\.affinity_released".*"reason":"idle"/);
-        expect(latest.outcomes.filter((k) => k === "continueAsNew").length).toBeGreaterThan(0);
-        expect(latest.segments.at(-1).join("\n")).toMatch(/runTurn\(.*Continue on fixture:model-2\./);
-
-        expect(latest.outcomes).toEqual(frozen.outcomes);
-        expect(latest.segments.length).toBe(frozen.segments.length);
-        latest.segments.forEach((segment, index) => {
-            expect(segment, `segment ${index}`).toEqual(frozen.segments[index]);
-        });
-        expect(latest.canInputs).toEqual(frozen.canInputs);
+        for (const version of ["1.0.82", "1.0.83", "1.0.84", "1.0.85", "1.0.86", DURABLE_SESSION_LATEST_VERSION]) {
+            const result = await run(version);
+            const all = result.segments.flat().join("\n");
+            expect(all, `${version} wait timer`).toContain("timer(120000)");
+            expect(all, `${version} child spawn`).toContain("manager.spawnChildSession(");
+            expect(all, `${version} wait resume`).toMatch(/runTurn\(.*The 120 second wait is now complete/);
+            expect(all, `${version} cron started`).toContain("session.cron_started");
+            expect(all, `${version} cron wake`).toMatch(/runTurn\(.*Scheduled cron wake-up for/);
+            expect(all, `${version} idle affinity release`).toMatch(/manager\.recordSessionEvent\(.*"session\.affinity_released".*"reason":"idle"/);
+            expect(all, `${version} no workspace activities`).not.toMatch(/checkWorkspace|releaseWorkspace/);
+            expect(result.outcomes.filter((k) => k === "continueAsNew").length).toBeGreaterThan(0);
+            expect(result.segments.at(-1).join("\n")).toMatch(/runTurn\(.*Continue on fixture:model-2\./);
+        }
     });
 });

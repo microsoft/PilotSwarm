@@ -8,8 +8,12 @@ import { jsonResult, errorResult, withToolErrors } from "../util/respond.js";
 
 // Cache session objects so send_and_wait can reuse them instead of
 // calling resumeSession() which incorrectly assumes the orchestration
-// is already running. Mirrors the TUI pattern of holding onto sess.
+// is already running. Mirrors the host pattern of holding onto sess.
 const sessionCache = new Map<string, PilotSwarmSession>();
+
+export function cacheSessionHandle(session: PilotSwarmSession): void {
+    sessionCache.set(session.sessionId, session);
+}
 
 export function registerSessionTools(server: McpServer, ctx: ServerContext) {
     // 1. create_session — Create a new PilotSwarm session
@@ -446,10 +450,18 @@ export function registerSessionTools(server: McpServer, ctx: ServerContext) {
         if (ctx.api) return ctx.api.call(op, params);
         return (ctx.mgmt as any)[op]?.(...positional);
     };
-    const shareError = (err: unknown, session_id: string) => ({
-        content: [{ type: "text" as const, text: JSON.stringify({ error: err instanceof Error ? err.message : String(err), session_id }) }],
-        isError: true,
-    });
+    const shareError = (err: unknown, session_id: string) => {
+        const detail = err as { code?: unknown; status?: unknown } | null;
+        return {
+            content: [{ type: "text" as const, text: JSON.stringify({
+                error: err instanceof Error ? err.message : String(err),
+                session_id,
+                ...(typeof detail?.code === "string" ? { code: detail.code } : {}),
+                ...(typeof detail?.status === "number" ? { status: detail.status } : {}),
+            }) }],
+            isError: true,
+        };
+    };
 
     server.registerTool(
         "set_session_visibility",
@@ -634,6 +646,7 @@ export function registerSessionTools(server: McpServer, ctx: ServerContext) {
 
                 const data = sessions.map((s: any) => ({
                     session_id: s.sessionId,
+                    session_kind: s.sessionKind ?? "agent",
                     title: s.title ?? null,
                     status: s.status,
                     orchestration_status: s.orchestrationStatus ?? null,

@@ -46,7 +46,7 @@ export type TurnAction =
     | { type: "cron_at"; action: "set"; schedule: import("./cron-at.js").CronAtSchedule; events?: CapturedEvent[] }
     | { type: "cron_at"; action: "cancel"; events?: CapturedEvent[] }
     | { type: "input_required"; question: string; choices?: string[]; allowFreeform?: boolean; events?: CapturedEvent[] }
-    | { type: "spawn_agent"; task: string; model?: string; reasoningEffort?: ReasoningEffort; contextTier?: ContextTier; systemMessage?: string | { mode: "append" | "replace"; content: string }; toolNames?: string[]; grant?: import("./tool-grant.js").CapabilityToolGrant; tools?: import("./tool-grant.js").ToolCeiling; agentName?: string; /** Historical spawn selector, retained only to deserialize frozen orchestration histories. New requests reject it. */ requiredTool?: string; title?: string; lockTitle?: boolean; contract?: Record<string, unknown>; content?: string; events?: CapturedEvent[]; /** Session workspaces (1.0.80): omitted inherits, a record is used, null gives none. */ workspace?: SessionWorkspace | null }
+    | { type: "spawn_agent"; task: string; model?: string; reasoningEffort?: ReasoningEffort; contextTier?: ContextTier; systemMessage?: string | { mode: "append" | "replace"; content: string }; toolNames?: string[]; grant?: import("./tool-grant.js").CapabilityToolGrant; tools?: import("./tool-grant.js").ToolCeiling; agentName?: string; /** Historical spawn selector, retained only to deserialize frozen orchestration histories. New requests reject it. */ requiredTool?: string; title?: string; lockTitle?: boolean; contract?: Record<string, unknown>; content?: string; events?: CapturedEvent[]; /** Session workspaces: omitted inherits; null keeps default folders; "none" clears record and defaults. */ workspace?: SessionWorkspaceSelection; workspaceInherited?: boolean }
     | { type: "message_agent"; agentId: string; message: string; contractPatch?: Record<string, unknown>; events?: CapturedEvent[] }
     | { type: "check_agents"; events?: CapturedEvent[] }
     | { type: "wait_for_agents"; agentIds: string[]; events?: CapturedEvent[] }
@@ -180,7 +180,7 @@ type TurnResultVariant =
     | ({ type: "cron_at"; action: "set"; schedule: import("./cron-at.js").CronAtSchedule; events?: CapturedEvent[] } & QueuedTurnActionCarrier)
     | ({ type: "cron_at"; action: "cancel"; events?: CapturedEvent[] } & QueuedTurnActionCarrier)
     | ({ type: "input_required"; question: string; choices?: string[]; allowFreeform?: boolean; events?: CapturedEvent[] } & QueuedTurnActionCarrier)
-    | ({ type: "spawn_agent"; task: string; model?: string; reasoningEffort?: ReasoningEffort; contextTier?: ContextTier; systemMessage?: string | { mode: "append" | "replace"; content: string }; toolNames?: string[]; grant?: import("./tool-grant.js").CapabilityToolGrant; tools?: import("./tool-grant.js").ToolCeiling; agentName?: string; /** Historical spawn selector, retained only to deserialize frozen orchestration histories. New requests reject it. */ requiredTool?: string; title?: string; lockTitle?: boolean; contract?: Record<string, unknown>; content?: string; events?: CapturedEvent[]; /** Session workspaces (1.0.80): omitted inherits, a record is used, null gives none. */ workspace?: SessionWorkspace | null } & QueuedTurnActionCarrier)
+    | ({ type: "spawn_agent"; task: string; model?: string; reasoningEffort?: ReasoningEffort; contextTier?: ContextTier; systemMessage?: string | { mode: "append" | "replace"; content: string }; toolNames?: string[]; grant?: import("./tool-grant.js").CapabilityToolGrant; tools?: import("./tool-grant.js").ToolCeiling; agentName?: string; /** Historical spawn selector, retained only to deserialize frozen orchestration histories. New requests reject it. */ requiredTool?: string; title?: string; lockTitle?: boolean; contract?: Record<string, unknown>; content?: string; events?: CapturedEvent[]; /** Session workspaces: omitted inherits; null keeps default folders; "none" clears record and defaults. */ workspace?: SessionWorkspaceSelection; workspaceInherited?: boolean } & QueuedTurnActionCarrier)
     | ({ type: "message_agent"; agentId: string; message: string; contractPatch?: Record<string, unknown>; events?: CapturedEvent[] } & QueuedTurnActionCarrier)
     | ({ type: "check_agents"; events?: CapturedEvent[] } & QueuedTurnActionCarrier)
     | ({ type: "wait_for_agents"; agentIds: string[]; events?: CapturedEvent[] } & QueuedTurnActionCarrier)
@@ -192,12 +192,39 @@ type TurnResultVariant =
     | ({ type: "set_workspace_extra"; extra: Record<string, SessionWorkspaceExtra | null>; path?: string | null; extraPaths?: Record<string, string>; events?: CapturedEvent[] } & QueuedTurnActionCarrier)
     | { type: "cancelled" }
     | { type: "stopped"; reason?: string; events?: CapturedEvent[] }
-    | { type: "error"; message: string; retryable?: boolean; events?: CapturedEvent[] };
+    // `transportLoss` (issue 329): the turn ended because its Copilot runtime connection was lost (the runtime
+    // exited, or the SDK reported the connection gone when the turn's error was raised). Only ManagedSession sets it,
+    // from typed evidence; the activity then drops the warm session and does not commit. The orchestration never
+    // reads it: the message names the connection as closed, which selects the retry.
+    | { type: "error"; message: string; retryable?: boolean; transportLoss?: true; events?: CapturedEvent[] };
 
 /** A raw event captured from CopilotSession.on() during a turn. */
 export interface CapturedEvent {
     eventType: string;
     data: unknown;
+}
+
+// ─── Tool invocation ─────────────────────────────────────────────
+
+/**
+ * What PilotSwarm adds to the Copilot SDK's invocation (the handler's second argument) for a worker-registered tool.
+ * The SDK's own fields (`sessionId`, `toolCallId`, `signal`, ...) are still there.
+ */
+export interface PilotSwarmToolInvocationContext {
+    /** The calling PilotSwarm session (the SDK's `sessionId` is its internal session id). */
+    durableSessionId: string;
+    /** Tool-private facts of the calling session, when the worker has a facts store. */
+    facts?: import("./tool-facts-accessor.js").ToolFactsAccessor;
+    /**
+     * Aborted when the turn that called the tool ends: its normal end, a Stop, an abort, a forced settle, or the loss
+     * of its Copilot runtime. The SDK does not wait for a handler after that, and a turn whose runtime was lost is not
+     * committed: the retry runs it again from the last committed turn, so the model may ask for the same call again.
+     * A handler with external effects should check this signal before each effect; effects it completes before the
+     * loss are delivered at least once.
+     */
+    turnSignal?: AbortSignal;
+    /** Counts this call against the tool's per-turn calls and returns the count so far. */
+    countTurnCall?: () => number;
 }
 
 // ─── Turn Options ────────────────────────────────────────────────
@@ -219,6 +246,11 @@ export interface TurnOptions {
     liveTurn?: boolean;
     /** Orchestration turn index for this turn — used by stop-turn targeting. */
     turnIndex?: number;
+    /**
+     * Calls per tool name in this turn (the `decide` per-turn cap). The runTurn activity passes one map to every run it
+     * makes, so a run on a recovered handle keeps counting the same turn; without one, the run counts on its own.
+     */
+    toolCallCounts?: Map<string, number>;
     /**
      * Session turn control (runTurnV4): the running turn's live control loop.
      * Enables the send gate; controls that arrive before the initial prompt
@@ -252,6 +284,13 @@ export interface TurnOptions {
         promptWithoutIntake: string;
         eligible?: () => boolean;
     };
+    /**
+     * Whether the turn's activity may still send: false once its cancellation (a lost lock or a terminal cancel) was
+     * read. Read immediately before the initial prompt, before each corrective or reminder prompt and before each steer.
+     * A run that may no longer send ends `cancelled` without a send; a corrective prompt or steer is not sent. Absent:
+     * sends are unchanged.
+     */
+    mayStillSend?: () => boolean;
     /** Model summary text for the list_available_models tool. */
     modelSummary?: string;
     /** Internal: startup/bootstrap turn that should not be recorded as a user message. */
@@ -335,7 +374,7 @@ export interface TurnOptions {
          */
         spawnWorkflow?(
             args: import("./workflow/tool-spec.js").SpawnWorkflowToolArgs,
-            call?: { toolCallId?: string },
+            call?: { toolCallId?: string; workspaceInherited?: boolean },
         ): Promise<string>;
         /** Workflow: change a draft/published child workflow this session created. Returns JSON. */
         updateWorkflow?(args: Record<string, unknown>): Promise<string>;
@@ -356,6 +395,8 @@ export interface TurnOptions {
          *. Returns JSON.
          */
         completeWorkflowNode?(args: Record<string, unknown>): Promise<string>;
+        /** Direct agent step only: list, read, stop, or cancel child Workflows owned by this step's Workflow. */
+        childWorkflows?(args: Record<string, unknown>): Promise<string>;
         /**
          * Workflow agent states: this session is in an agent state's
          * subtree (its stored lineage), so ask_user is refused with guidance
@@ -383,7 +424,7 @@ export interface TurnOptions {
          */
         workflowMilestone?: boolean;
         /** Stage 2.1: workflow_definition (list, read, save, start) for this session's own definitions; JSON. */
-        workflowDefinition?(args: Record<string, unknown>, call?: { toolCallId?: string }): Promise<string>;
+        workflowDefinition?(args: Record<string, unknown>, call?: { toolCallId?: string; workspaceInherited?: boolean }): Promise<string>;
         spawnAgent(args: {
             agent_name?: string;
             task?: string;
@@ -397,10 +438,12 @@ export interface TurnOptions {
             title?: string;
             lock_title?: boolean;
             contract?: Record<string, unknown>;
-            /** Session workspaces: omitted inherits, a record is used, null gives none. Text-checked by the tool handler. */
-            workspace?: SessionWorkspace | null;
+            /** Session workspaces: omitted inherits, null keeps defaults, "none" clears the record and defaults. */
+            workspace?: SessionWorkspaceSelection;
+            /** Internal: the tool omitted workspace and inherited the turn's current record/defaults. */
+            workspaceInherited?: boolean;
         }): Promise<string>;
-        setSessionModel(args: { model?: string; title?: string; reasoning_effort?: ReasoningEffort | null }): Promise<string>;
+        setSessionModel(args: { model?: string; title?: string; reasoning_effort?: ReasoningEffort | null; context_tier?: ContextTier | null }): Promise<string>;
         /** Session regeneration: enqueue the durable regenerate cmd for THIS session (sender-stamped server-side). */
         regenerateContext?(args: { handoff?: string }): Promise<string>;
         /** Session regeneration: enqueue the durable regenerate cmd for a DIRECT child (requestedBy-stamped). */
@@ -475,6 +518,9 @@ export interface SessionWorkspace {
      */
     extra?: Record<string, SessionWorkspaceExtra>;
 }
+
+/** A child/Workflow workspace argument: a record, no record, or no record and no deployment defaults. */
+export type SessionWorkspaceSelection = SessionWorkspace | null | "none";
 
 /** One extra folder of a session's workspace. */
 export interface SessionWorkspaceExtra {
@@ -662,9 +708,9 @@ export interface WorkspaceReleaseRequest extends WorkspaceAttachRequest {
  */
 export interface WorkspaceDefaultsRecord {
     /** The person's folder, when it is the working folder because the record has none. */
-    workingFolder: { root: string; folder?: string } | null;
+    workingFolder: { name?: string; root: string; folder?: string; required?: boolean } | null;
     /** Default extra folders; `home: true` marks the person's folder as an extra folder. */
-    extra: Array<{ name: string; root: string; folder?: string; home?: true }>;
+    extra: Array<{ name: string; root: string; folder?: string; home?: true; required?: boolean }>;
     /**
      * Default folders the turn left out, and why. For example the person's
      * folder ("home") while an extra folder of the record is inside it: its
@@ -687,6 +733,14 @@ export interface WorkspaceAdoptionReport {
     personal?: { agents: string[]; skills: string[] };
     /** Section 4.12: agents and skills loaded by path (load_agent, load_skill), sorted. */
     loaded?: { agents: string[]; skills: string[] };
+}
+
+/** One Workflow Start's durable base workspace and deployment-default folders. */
+export interface WorkflowWorkspace {
+    workspace: SessionWorkspace | null;
+    defaults: WorkspaceDefaultsRecord | null;
+    /** A parent's raw working directory when it has no managed workspace record. */
+    workingDirectory?: string;
 }
 
 /** What getSessionWorkspace reports, read from the session's latest workspace events. */
@@ -734,11 +788,26 @@ export const WORKSPACE_ERROR_CODES = {
     SESSION_NOT_STARTED: "WORKSPACE_SESSION_NOT_STARTED",
 } as const;
 
-/**
- * Error code for a refused delete, cancel, complete or rename of a system
- * session. Workers create system sessions, so these calls do not apply.
- */
+/** Fixed error code for a refused lifecycle or sharing mutation on a system session. */
 export const SYSTEM_SESSION_PROTECTED = "SYSTEM_SESSION_PROTECTED";
+
+/** The stable 409 returned when deployment policy refuses system-tree sharing changes. */
+export function systemSessionSharingError(): Error {
+    return Object.assign(new Error("System session sharing is controlled by deployment policy and cannot be changed."), {
+        code: SYSTEM_SESSION_PROTECTED,
+        status: 409,
+    });
+}
+
+/** PostgreSQL uses these messages for the two stored-procedure sharing guards. */
+export function isSystemSessionSharingRefusal(error: unknown): boolean {
+    const candidate = error as { code?: unknown; message?: unknown } | null;
+    if (candidate?.code === SYSTEM_SESSION_PROTECTED) return true;
+    if (candidate?.code !== "P0001") return false;
+    const message = String(candidate?.message ?? "").trim();
+    return message === "Cannot change visibility of a system session"
+        || message === "Cannot share a system session";
+}
 
 /**
  * Error code for a refused removal of a system session: a live worker still
@@ -791,6 +860,13 @@ export interface SerializableSessionConfig {
      * The attach path is per-turn data and is never written to config.
      */
     workspace?: SessionWorkspace;
+    /**
+     * Internal immutable provider-default snapshot. A Workflow Start and its agent nodes use this to keep the same
+     * home/shared folders across turns; undefined means ordinary sessions resolve defaults on every turn.
+     */
+    workspaceDefaults?: WorkspaceDefaultsRecord | null;
+    /** Runtime-only provider defaults resolved for this turn; not persisted as an immutable child selection. */
+    resolvedWorkspaceDefaults?: WorkspaceDefaultsRecord | null;
     /** Wait threshold in seconds. Waits shorter than this sleep in-process. */
     waitThreshold?: number;
     /** Internal: bound definition lookup key. New static bindings retain namespace:name; published bindings use name plus packageId. */
@@ -956,6 +1032,12 @@ export interface ManagedSessionConfig extends SerializableSessionConfig {
         homeIsWorkingFolder?: boolean;
         /** Section 4.11: the names of the extra folders that came from the deployment's defaults. */
         defaultExtras?: string[];
+        /** The full resolved provider defaults, independent of overlap with the session record. */
+        capturedDefaults?: WorkspaceDefaultsRecord;
+        /** The default home folder's extra name, even when that folder adopts nothing. */
+        defaultHomeExtra?: string;
+        /** The default home folder's required flag, when it is the working folder. */
+        homeRequired?: boolean;
         /** Section 4.11: the default home folder as an extra folder, and what it adopts. */
         home?: { name: string; path: string; adopt: WorkspaceAdopt; repo?: import("./workspace-check.js").RepoScan };
     };
@@ -1720,6 +1802,31 @@ export interface PilotSwarmWorkerOptions {
     turnInactivityTimeoutMs?: number;
 
     /**
+     * How long a pooled Copilot runtime (one `copilot` process per credential,
+     * transport and workspace root) may sit with no warm session and no
+     * short-lived user (a model list, a session delete) before the worker
+     * stops it, in milliseconds. The next session for that key starts a fresh
+     * runtime and resumes from its saved state. 0 = never stop idle runtimes;
+     * undefined = PILOTSWARM_COPILOT_CLIENT_IDLE_STOP_MS or 30 seconds.
+     */
+    copilotClientIdleStopMs?: number;
+
+    /**
+     * The Linux `oom_score_adj` (a whole number from -999 to 1000) for each
+     * Copilot runtime process the worker starts. Processes the runtime starts
+     * after the write, including its tools, inherit it. 1000 makes a runtime,
+     * which is replaced, the OOM killer's likelier victim than the worker. It
+     * is a preference, not a guarantee; see the configuration reference for
+     * its limits. A value below the worker's own score is not written; when
+     * the worker cannot read its own score, only 0 or more is written. The
+     * worker's own score never changes. undefined =
+     * PILOTSWARM_COPILOT_RUNTIME_OOM_SCORE_ADJ or none; null = none, without
+     * reading the env var. Ignored elsewhere than Linux and without a runtime
+     * process.
+     */
+    copilotRuntimeOomScoreAdj?: number | null;
+
+    /**
      * Base directory for local session state files.
      * Default: `~/.copilot/session-state`.
      */
@@ -1852,8 +1959,10 @@ export interface PilotSwarmWorkerOptions {
      *   - `.mcp.json` file with MCP server configs
      *   - `plugin.json` manifest (optional metadata)
      *
-     * The worker reads these at startup. Skills and agents pass through
-     * the SDK's `skillDirectories` / `customAgents` session config fields.
+     * The worker reads these at startup. Skills pass through the SDK's
+     * `skillDirectories` session config field. Agents are PilotSwarm agents:
+     * the worker binds sessions to them and starts them with its own tools.
+     * They are not passed to the SDK's `customAgents`.
      * `.mcp.json` servers form the deployment MCP CATALOG: a session
      * receives a server only via its bound agent's `mcpServers:` /
      * `inheritDefaultMcpServers:` frontmatter (or a base-agent opt-in) —
@@ -1870,7 +1979,7 @@ export interface PilotSwarmWorkerOptions {
 
     /**
      * Additional custom agents (beyond plugins).
-     * Passed directly to the SDK's `customAgents` config.
+     * Loaded like plugin agents; not passed to the SDK's `customAgents`.
      */
     customAgents?: Array<{
         name: string;

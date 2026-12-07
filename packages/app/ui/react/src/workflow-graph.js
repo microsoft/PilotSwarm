@@ -26,6 +26,10 @@ const NODE_GLYPHS = {
     send: () => glyph(h("path", { d: "M21 3L10 14" }), h("path", { d: "M21 3l-7 18-4-7-7-4z" })),
     receive: () => glyph(h("path", { d: "M4 13v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5" }), h("path", { d: "M12 4v10" }), h("path", { d: "M8 10l4 4 4-4" })),
     parallel: () => glyph(h("rect", { x: "3", y: "8", width: "13", height: "11", rx: "2" }), h("path", { d: "M7 8V5h13v11h-4" })),
+    // A flowchart decision: a diamond with a fork inside (one way in, two ways out).
+    decision: () => glyph(h("path", { d: "M12 2l10 10-10 10L2 12z" }), h("path", { d: "M12 16.5V13l-2.5-3.5M12 13l2.5-3.5" })),
+    // A child workflow spawn: parent node branching out to a launched child diamond.
+    spawn: () => glyph(h("circle", { cx: "6", cy: "6", r: "2.5" }), h("path", { d: "M6 8.5v7a2 2 0 0 0 2 2h4" }), h("path", { d: "M16 12.5l4.5 4.5-4.5 4.5-4.5-4.5z" })),
 };
 
 /**
@@ -36,7 +40,8 @@ const NODE_GLYPHS = {
  * carries the Start marker (F4); an end is a ring, filled once the Workflow reached it, in its outcome's colour; a node
  * the Workflow did not reach is dimmed (W7). Owner 2026-11-09 (the timeline): `litCount` and `litAge`, how often the last
  * four transitions entered it and how long ago (workflowLitTransitions), and `current`, the step of the visit shown; the
- * stylesheet draws them (data-lit, data-lit-age, data-current) apart from the selection.
+ * stylesheet draws them (data-lit, data-lit-age, data-current) apart from the selection. Phase 3 I7: a re-run's reused step
+ * (data-reused, "Reused from #2", muted) and its supplied step (data-supplied, "✎ Supplied (outcome)", a dashed accent edge).
  */
 export function WorkflowStepCard({ node, selected = false, onSelect, litCount = 0, litAge = null, current = false }) {
     const terminal = node.type === "terminal";
@@ -64,6 +69,8 @@ export function WorkflowStepCard({ node, selected = false, onSelect, litCount = 
             + `${reached ? " is-reached" : ""}${notReached ? " is-not-reached" : ""}${node.initial ? " is-initial" : ""}${label ? " has-label" : ""}`,
         "data-phase": node.phase, "data-kind": kind, ...(terminal ? { "data-outcome": node.outcome ?? "" } : {}), "data-node-id": node.id,
         ...litAttributes(litCount, litAge), ...(current ? { "data-current": "true" } : {}),
+        // Phase 3 I7: a re-run's reused or supplied step (its card's words say which; never as a step that ran).
+        ...(card?.provenance === "reused" || card?.provenance === "supplied" ? { [`data-${card.provenance}`]: "true" } : {}),
         role: "button", tabIndex: 0,
         "aria-label": `Inspect ${node.id}${label ? `: ${label}` : ""}`, "aria-pressed": selected,
         title: card?.title ?? `${node.id} · ${node.label} · ${node.stateLabel}`,
@@ -223,6 +230,21 @@ function loadFlow() {
     return flowLoading;
 }
 
+/** Review R4-4: how long an announcement stays in the status line before it is emptied (it was read; it would go stale). */
+const ANNOUNCE_CLEAR_MS = 3_000;
+
+/** The graph status's live line: each announcement (a new `seq`) is put in, then emptied after ANNOUNCE_CLEAR_MS. */
+function StatusAnnouncer({ announce }) {
+    const [text, setText] = React.useState("");
+    React.useEffect(() => {
+        if (!announce?.text) return undefined;
+        setText(announce.text);
+        const timer = setTimeout(() => setText(""), ANNOUNCE_CLEAR_MS);
+        return () => clearTimeout(timer);
+    }, [announce?.seq]);
+    return h("p", { className: "ps-sr-only", role: "status", "data-field": "graph-status-announce" }, text);
+}
+
 /**
  * The graph area's content: React Flow once it is loaded, the plain picture until then. The flow is keyed by `scope` (the
  * workflow's session) and the graph, so another workflow or a new definition or revision starts a new view while a run's
@@ -236,7 +258,7 @@ function loadFlow() {
  * the phone query (PHONE_MEDIA_QUERY, as the tab's own) the flow is fitted clear of its controls (UXP-TL-02).
  */
 export function WorkflowGraph({ definition, nodes, selected, select, scope = null, viewport = null, onViewport = null, places = null, onPlaces = null,
-    mode = "normal", lit = null, mobile = false }) {
+    mode = "normal", lit = null, mobile = false, status = null, anchor = undefined, panes = false }) {
     const key = workflowGraphKey(definition);
     const phone = useMediaQuery(PHONE_MEDIA_QUERY) && mobile;
     // The key holds everything of the definition the layout reads.
@@ -250,10 +272,25 @@ export function WorkflowGraph({ definition, nodes, selected, select, scope = nul
         loadFlow().then(module => { if (live) setFlow(() => module.WorkflowFlow); }, () => {});
         return () => { live = false; };
     }, [Flow]);
-    return h("div", { className: "ps-workflow-graph", role: "group", "aria-label": "Workflow graph", "data-renderer": Flow ? "flow" : "static" },
-        definition.notes ? h("details", { className: "ps-workflow-definition-notes" },
-            h("summary", null, "Definition notes"), h("div", { className: "ps-workflow-notes" }, definition.notes)) : null,
-        Flow ? h(Flow, { key: `${scope ?? ""}\u0000${key}`, layout, nodes, selected, select, viewport: remembered, onViewport: report, places, onPlaces, mode, lit,
-            phone })
+    // Phone (owner, 2026-11-29): the notes open from an ⓘ button in the graph's control strip, not a labelled box over the graph.
+    const [notesOpen, setNotesOpen] = React.useState(false);
+    const notesId = `wf-notes-${React.useId().replace(/:/g, "")}`;
+    const notesByButton = phone && Boolean(Flow) && Boolean(definition.notes);
+    return h("div", { className: `ps-workflow-graph${status ? " has-status" : ""}`, role: "group", "aria-label": "Workflow graph", "data-renderer": Flow ? "flow" : "static" },
+        // Owner 2026-11-30T04:30Z: the run's status on the graph's top-left, words (a status, not a button): "● Live",
+        // "Latest", or "Replay · 19:11:51 · pr_ready visit 1".
+        // Review R3-7: what it says is read aloud from its own status line, which changes only on a change of mode or a step
+        // the person moved to (`status.announce`: { text, seq }), not on each step Play shows or each new live visit. R4-4:
+        // the badge is the one current status a screen reader finds while browsing; the status line empties once it spoke.
+        status ? h("p", { className: "ps-wf-graph-status", "data-mode": status.mode, title: status.title ?? undefined },
+            status.text, status.more ? h("span", { className: "ps-sr-only" }, status.more) : null) : null,
+        status ? h(StatusAnnouncer, { announce: status.announce ?? null }) : null,
+        notesByButton
+            ? (notesOpen ? h("div", { id: notesId, className: "ps-workflow-definition-notes is-popover", role: "region", "aria-label": "Definition notes" },
+                h("div", { className: "ps-workflow-notes" }, definition.notes)) : null)
+            : definition.notes ? h("details", { className: "ps-workflow-definition-notes" },
+                h("summary", null, "Definition notes"), h("div", { className: "ps-workflow-notes" }, definition.notes)) : null,
+        Flow ? h(Flow, { key: `${scope ?? ""}\u0000${key}`, layout, nodes, selected, select, viewport: remembered, onViewport: report, places, onPlaces, mode, lit, anchor, panes,
+            phone, notes: notesByButton ? { open: notesOpen, id: notesId, onToggle: () => setNotesOpen(open => !open) } : null })
             : h(WorkflowGraphStatic, { layout, nodes, selected, select, lit }));
 }

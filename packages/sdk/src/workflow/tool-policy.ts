@@ -4,6 +4,7 @@ import type { CapabilityState } from "../capability-catalog.js";
 import type { SerializableSessionConfig, SessionOwnerInfo } from "../types.js";
 import { sessionApprovalForPermissionRequest } from "../permissions.js";
 import type { WorkflowPackageLabel } from "./package-pins.js";
+import { CANVAS_SLOT_ERROR, WORKFLOW_SCRIPT_MUST_NAME_CANVAS, normalizeCanvasSlot } from "../canvas-support.js";
 
 export const WORKFLOW_TOOL_POLICY = "node-parent-tools-v1" as const;
 export type WorkflowToolMetadata = NonNullable<Awaited<ReturnType<CopilotSession["rpc"]["tools"]["getCurrentMetadata"]>>["tools"]>[number];
@@ -31,6 +32,8 @@ export interface WorkflowToolBinding {
     parentSessionId: string;
     owner: SessionOwnerInfo;
     config: SerializableSessionConfig;
+    /** The immutable effective workspace selection admitted with this Start; absent on legacy bindings. */
+    workspace?: import("../types.js").WorkflowWorkspace;
     capabilities: CapabilityState;
     tools: WorkflowToolGrant[];
     sourceRevisions: Record<string, string>;
@@ -186,6 +189,9 @@ const controls = new Set([
     "run_factory", "factories_manage", "execute_sampling", "mcp_sampling",
     "manage_system_session_model", "force_terminate_session", "cleanup_session", "prune_orchestrations",
     "manage_embedder", "context_health",
+    // The agent decide tool answers inside a live turn, once per tool call; a script uses a Decision state, which completes
+    // durably (docs/proposals/agent-decide-tool.md).
+    "decide",
     // Review PRW-T1: a Workflow's tool and script states never edit definitions, answer a Workflow's request or complete a
     // Workflow agent state through the parent's grant.
     "workflow_definition", "respond_session_request", "complete_workflow_node",
@@ -219,18 +225,65 @@ export function isWorkflowControlTool(name: string): boolean {
         || /^(?:session[._])?(?:factory|schedule)[._]/.test(leaf);
 }
 
-const liveSessionCanvasTools = new Set([
+/** The seven canvas tools. Agent steps get them as system tools, so agent-step grants never carry them. */
+export const WORKFLOW_CANVAS_TOOLS: readonly string[] = Object.freeze([
     "draw_canvas", "update_canvas", "show_canvas", "read_canvas", "canvas_kv", "publish_canvas_app", "find_canvas_app",
 ]);
 
-/** These handlers need the live agent session's bridge, which a script's delegated tool session does not have. */
-export function isWorkflowLiveSessionTool(name: string): boolean {
-    return liveSessionCanvasTools.has(name) || liveSessionCanvasTools.has(name.split(/[/.]/).pop() ?? name);
+/** The canvas tools a script may call, as bare system tools only. */
+export const WORKFLOW_SCRIPT_CANVAS_TOOLS: readonly string[] = Object.freeze([
+    "draw_canvas", "update_canvas", "show_canvas", "read_canvas", "canvas_kv",
+]);
+
+const canvasTools = new Set(WORKFLOW_CANVAS_TOOLS);
+const scriptCanvasTools = new Set(WORKFLOW_SCRIPT_CANVAS_TOOLS);
+const toolLeaf = (name: string): string => name.split(/[/.]/).pop() ?? name;
+
+/** A canvas tool by name or leaf name. */
+export function isWorkflowCanvasTool(name: string): boolean {
+    return canvasTools.has(name) || canvasTools.has(toolLeaf(name));
 }
 
-export function workflowLiveSessionToolMessage(name: string): string {
-    return `Canvas tool '${name}' needs a live agent session and cannot run in a Workflow script. `
-        + "Use an agent step, or send the update to the parent session.";
+/**
+ * The one rule for a script's canvas call, at Start, in a live run and in a test run (M4): a canvas tool by name or leaf
+ * name that is not exactly one of the five bare script canvas tools. So publish_canvas_app, find_canvas_app and every
+ * namespaced or aliased canvas name (x/draw_canvas, functions.update_canvas, ...) are refused.
+ */
+export function isWorkflowScriptRefusedCanvasTool(name: string): boolean {
+    return isWorkflowCanvasTool(name) && !scriptCanvasTools.has(name);
+}
+
+export function workflowScriptCanvasToolMessage(name: string): string {
+    return `Canvas tool '${name}' cannot run in a Workflow script.`;
+}
+
+export function workflowCanvasToolMissingMessage(name: string): string {
+    return `Canvas tool '${name}' is not available to this Workflow: the agent that starts it cannot use it.`;
+}
+
+// The canvas_kv handler's failure text is `canvas_kv <op> failed: <reason>`; a store refusal's reason starts with its code.
+const CANVAS_KV_CODED_FAILURE = /^(?:Tool failed: )?canvas_kv (?:get|put|list|delete) failed: ([A-Z][A-Z_]*: [\s\S]*)$/;
+
+/**
+ * What a script receives from a canvas tool's handler (D3). For the five script canvas tools, JSON object text becomes
+ * that object, and a canvas_kv failure that carries a store code (CONFLICT, QUOTA, ...) rejects with a message that
+ * starts with the code, so a script can tell a retried write apart from other errors (D7). Anything else is unchanged.
+ */
+export function workflowScriptCanvasResult(name: string, result: unknown): unknown {
+    if (!scriptCanvasTools.has(name)) return result;
+    if (typeof result === "string") {
+        let parsed: unknown;
+        try { parsed = JSON.parse(result); } catch { return result; }
+        if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return result;
+        return { resultType: "success" as const, textResultForLlm: result, structuredContent: parsed };
+    }
+    if (name === "canvas_kv" && result !== null && typeof result === "object" && (result as { resultType?: unknown }).resultType === "failure") {
+        const failure = result as { error?: unknown; textResultForLlm?: unknown };
+        const text = typeof failure.error === "string" && failure.error ? failure.error : failure.textResultForLlm;
+        const coded = typeof text === "string" ? CANVAS_KV_CODED_FAILURE.exec(text) : null;
+        if (coded) return { ...failure, error: coded[1], textResultForLlm: coded[1] };
+    }
+    return result;
 }
 
 function canonical(value: unknown): string {
@@ -253,6 +306,24 @@ export function workflowToolGrant(tool: Pick<WorkflowToolMetadata, "name" | "nam
     };
 }
 
+/** Exact full-schema hashes for native tools whose only 1.0.112 change was descriptive text. */
+const COPILOT_1_0_83_TO_1_0_112_DESCRIPTION_HASHES: Readonly<Record<string, readonly [string, string]>> = Object.freeze({
+    bash: ["de9a6dbe0300eebdfe7976b7b2367630b99546b38e2d705609fc815b99ad8085", "5db74b79a5e05b8a0f54daaa62923c48f50fdd79e7207a6320c4bf9570e20f0a"],
+    view: ["1b5436ad5eccd3bf96183b575b48da5ebd8e87116bc116b82f5e4f199b179354", "b2d2b351a1be053146222c0cbd811ad136ebb471db5fc765e1fca792553d7566"],
+    read_agent: ["1dfd22165312ae0ebc28f39a4f8fbd76adc6453cc36f1c4d767d089fc503136e", "55f6dc774b78cc05ee474d375a8bcc68d20deaeed8763315dc32dcd3ff83b18b"],
+    list_agents: ["becb310386a127abc0b2a438215f7700fd20ce6f70810c63e582d70d5d95179f", "702ed8b66a078cbf05ee0a43f1254b593ccb9fa0ea864a8404e3fc28f4af920d"],
+    grep: ["95715f7661a4e27fb33e9a4d93a72bf539008d7d9606dc8d2376f9daa9fe8216", "8bb8c25d84058c7861c6edf46ba784f0b69dd2f484606ab7257c8d5717c26245"],
+    glob: ["2612f9b088ad7bfe75352c59ba4b922ed6e011bb621a9a1dfc73ab1167b5a84c", "253d0d09d029c2176f6f9087c08afbc8a056c2d7db528def1e99cdc2d72c2121"],
+    task: ["5b3c7bdcea9eada072c73a59dec6093bfe58aac5d950c2553ac55440a6d19c6b", "d27540c4d761723840d3a1ff2d7c33740801de1ca17b30234c49945ae39d1ed6"],
+});
+
+export function workflowToolGrantHashMatches(grant: WorkflowToolGrant, currentHash: string): boolean {
+    if (grant.schemaHash === currentHash) return true;
+    if (grant.namespacedName || grant.mcpServerName || grant.mcpToolName) return false;
+    const migration = COPILOT_1_0_83_TO_1_0_112_DESCRIPTION_HASHES[grant.name];
+    return migration?.[0] === grant.schemaHash && migration[1] === currentHash;
+}
+
 export function workflowToolAliases(tool: Pick<WorkflowToolGrant, "name" | "namespacedName" | "mcpServerName" | "mcpToolName">): string[] {
     return [...new Set([
         tool.name,
@@ -262,8 +333,11 @@ export function workflowToolAliases(tool: Pick<WorkflowToolGrant, "name" | "name
 }
 
 export function allowedWorkflowTool(tool: Pick<WorkflowToolGrant, "name" | "namespacedName" | "mcpServerName" | "mcpToolName">): boolean {
-    const unavailable = (name: string) => isWorkflowControlTool(name) || isWorkflowLiveSessionTool(name);
-    return !workflowToolAliases(tool).some(unavailable) && !(tool.mcpToolName && unavailable(tool.mcpToolName));
+    const names = [...workflowToolAliases(tool), ...(tool.mcpToolName ? [tool.mcpToolName] : [])];
+    if (names.some(isWorkflowControlTool)) return false;
+    if (!names.some(isWorkflowCanvasTool)) return true;
+    // Canvas overrides are keyed by bare name, so only the bare system tool is admitted: never an MCP or package tool of that name.
+    return scriptCanvasTools.has(tool.name) && !tool.namespacedName && !tool.mcpServerName && !tool.mcpToolName;
 }
 
 function isExcluded(tool: WorkflowToolGrant, exclusions: readonly string[]): boolean {
@@ -281,7 +355,7 @@ export function resolveWorkflowTool(
     exclusions: readonly string[] = [],
 ): WorkflowToolMetadata {
     if (isWorkflowControlTool(name)) throw new Error(`Workflow control tool '${name}' is not permitted.`);
-    if (isWorkflowLiveSessionTool(name)) throw new Error(workflowLiveSessionToolMessage(name));
+    if (isWorkflowScriptRefusedCanvasTool(name)) throw new Error(workflowScriptCanvasToolMessage(name));
     const admitted = grants.filter(grant => allowedWorkflowTool(grant) && !isExcluded(grant, exclusions) && workflowToolAliases(grant).includes(name));
     if (admitted.length !== 1) throw new Error(`Tool '${name}' is not uniquely admitted for this workflow.`);
     const grant = admitted[0];
@@ -289,7 +363,7 @@ export function resolveWorkflowTool(
         && tool.namespacedName === grant.namespacedName
         && tool.mcpServerName === grant.mcpServerName
         && tool.mcpToolName === grant.mcpToolName);
-    if (matches.length !== 1 || workflowToolGrant(matches[0]).schemaHash !== grant.schemaHash) {
+    if (matches.length !== 1 || !workflowToolGrantHashMatches(grant, workflowToolGrant(matches[0]).schemaHash)) {
         throw new Error(`Tool '${name}' is unavailable or its contract changed since workflow admission.`);
     }
     return matches[0];
@@ -302,7 +376,7 @@ export function resolveWorkflowTool(
  */
 export function admittedWorkflowToolGrant(name: string, grants: WorkflowToolGrant[], exclusions: readonly string[] = []): WorkflowToolGrant {
     if (isWorkflowControlTool(name)) throw new Error(`Workflow control tool '${name}' is not permitted.`);
-    if (isWorkflowLiveSessionTool(name)) throw new Error(workflowLiveSessionToolMessage(name));
+    if (isWorkflowScriptRefusedCanvasTool(name)) throw new Error(workflowScriptCanvasToolMessage(name));
     const admitted = grants.filter(grant => allowedWorkflowTool(grant) && !isExcluded(grant, exclusions) && workflowToolAliases(grant).includes(name));
     if (admitted.length !== 1) throw new Error(`Tool '${name}' is not uniquely admitted for this workflow.`);
     return admitted[0];
@@ -319,6 +393,11 @@ export function validateWorkflowToolArguments(name: string, args: Record<string,
 
     if (name === "send_session_message" && args.expects_response === true) {
         throw new Error("Workflow sessions cannot receive conversational replies.");
+    }
+    // Checked here, on live and test runs alike; lineage (an ancestor, not a Workflow) needs the catalog and is checked live.
+    if (scriptCanvasTools.has(name)) {
+        if (typeof args.session_id !== "string" || !args.session_id.trim()) throw new Error(WORKFLOW_SCRIPT_MUST_NAME_CANVAS);
+        if (args.slot !== undefined && normalizeCanvasSlot(args.slot) === null) throw new Error(CANVAS_SLOT_ERROR);
     }
 }
 

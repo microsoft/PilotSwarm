@@ -2,11 +2,13 @@ import { WORKFLOW_COMMAND_QUEUE } from "./commands.js";
 import { AGENT_REPORTED_ERROR_CODES, WORKFLOW_AGENT_COMPLETION_TOOL } from "./compiler.js";
 import { workflowStoreFailure } from "./failure.js";
 import { jsonbSafeText, type JsonValue } from "./json.js";
+import { promptSafeJson } from "./parent-messages.js";
 import { redactWorkflowErrorValue } from "./redact.js";
 import {
     WORKFLOW_AGENT_MAX_INVALID_COMPLETIONS,
     WorkflowStoreError,
     type WorkflowAgentCompletionRefusal,
+    type WorkflowRerunRecapPayload,
     type WorkflowStore,
 } from "./store.js";
 
@@ -30,7 +32,7 @@ export const COMPLETE_WORKFLOW_NODE_TOOL_SPEC = {
         + "completions are taken), OUTPUT_ATTEMPTS_EXHAUSTED (the state failed invalid_output), NODE_EXPIRED (its deadline passed), "
         + "NODE_CLOSED (the workflow ended the state), COMPLETION_CONFLICT (it was completed with another result), OPERATION_CONFLICT "
         + "(this operation_id gave another result), COMPLETION_INVALID (the call's shape) or AGENT_NODE_NOT_FOUND (this session runs no "
-        + "workflow state).",
+        + "workflow state). Call it alone and last: after it no tool runs in this turn, and background work this turn started is stopped.",
     parameters: {
         type: "object",
         properties: {
@@ -92,6 +94,108 @@ export function workflowCompletionFailure(error: unknown): string {
         ...(error instanceof WorkflowStoreError && failure.details !== undefined ? { details: failure.details } : {}) } });
 }
 
+/**
+ * Issue I1: how long a Workflow agent step's turn may go on writing its reply after its result is recorded before it is
+ * stopped (session-proxy's runTurn). Not turned off by `turnTimeoutMs: 0`; tests shorten `ms`.
+ */
+export const WORKFLOW_AGENT_REPLY_SETTLE = { ms: 5 * 60_000 };
+
+/** A later cycle's prompt says the earlier cycles' conversation is in the session (issue I1: it is, once committed). */
+export const WORKFLOW_AGENT_CYCLE_MEMORY_WORDS = "in this same agent session: what you did in earlier cycles is above.";
+
+/**
+ * Review R3-M1: the words used instead of WORKFLOW_AGENT_CYCLE_MEMORY_WORDS in a re-run cycle when no earlier cycle of its
+ * session finished (each prompt was refused, or queued and decided without its result): no work of theirs is said to be above.
+ */
+export const WORKFLOW_AGENT_CYCLE_NOT_RUN_WORDS = "in this same agent session, but no earlier cycle of this session finished, so no "
+    + "finished work of theirs is above; previousResult and the variables in the JSON say where the earlier cycles ended.";
+
+/**
+ * Design §5.4 sentence appended to a later cycle's prompt when pre-cut cycles 1..K were reused or supplied before this re-run:
+ * their summary is in the prompt of `recapCycle`, the first cycle of this agent session (K+1, or the first cycle of a
+ * replacement session; review I-2).
+ */
+export function workflowAgentPreCutMemorySentence(preCutCount: number, recapCycle = preCutCount + 1): string {
+    if (!Number.isSafeInteger(preCutCount) || preCutCount <= 0) return "";
+    if (preCutCount === 1) {
+        return ` Cycle 1 was reused or supplied before this re-run started; its summary is in cycle ${recapCycle}'s prompt above.`;
+    }
+    return ` Cycles 1 to ${preCutCount} were reused or supplied before this re-run started; their summary is in cycle ${recapCycle}'s prompt above.`;
+}
+
+/**
+ * Review I-2: the sentence that replaces workflowAgentPreCutMemorySentence when cycle `recapCycle`, whose prompt carried the
+ * pre-cut summary, lost its conversation: rerunRecap in the JSON carries the summary again.
+ */
+export function workflowAgentPreCutRecapLostSentence(preCutCount: number, recapCycle: number): string {
+    if (!Number.isSafeInteger(preCutCount) || preCutCount <= 0) return "";
+    return preCutCount === 1
+        ? ` Cycle 1 was reused or supplied before this re-run started; because cycle ${recapCycle}'s conversation was lost, rerunRecap in the JSON carries its summary again.`
+        : ` Cycles 1 to ${preCutCount} were reused or supplied before this re-run started; because cycle ${recapCycle}'s conversation was lost, rerunRecap in the JSON carries their summary again.`;
+}
+
+/**
+ * Issue I1, review D-2: a later cycle's prompt when the conversation of earlier cycles `lost` of its session was not saved
+ * after they reported their result (a reply stopped at its limit or by force, a lost Copilot session or worker, a snapshot
+ * not committed). It says plainly that their conversation is not available instead of saying it is above. The worker applies
+ * it as the cycle's turn starts, the first point where a loss is known (the prompt is sent while the earlier reply may still run).
+ * Cycles before `firstSessionCycle` (this session's first cycle: earlier ones ran in an ended session, or were reused or
+ * supplied before a re-run) are not counted as "other earlier cycles above". `savedEarlier`, when given, is the number of
+ * earlier cycles of this session whose conversation is above (their turn ran and was not lost; review I-2 residual): the
+ * other earlier cycles are said to be above only when it is not 0. Without it, every earlier cycle of the session that was
+ * not lost counts. In a re-run with pre-cut cycles 1..`preCutCount`, when `recapCycle` (default `firstSessionCycle`: the
+ * cycle whose prompt carried their summary) was lost, the "summary is in cycle R's prompt above" note is replaced and
+ * `rerunRecap` is carried again in the JSON line (review I-2).
+ */
+export function workflowAgentCycleMemoryLostPrompt(
+    prompt: string,
+    cycle: number,
+    lost: readonly number[],
+    options?: { firstSessionCycle?: number; savedEarlier?: number; preCutCount?: number; recapCycle?: number;
+        rerunRecap?: WorkflowRerunRecapPayload | null },
+): string {
+    const firstSessionCycle = options?.firstSessionCycle !== undefined
+        && Number.isSafeInteger(options.firstSessionCycle) && options.firstSessionCycle >= 1
+        ? options.firstSessionCycle : 1;
+    const preCutCount = options?.preCutCount !== undefined && Number.isSafeInteger(options.preCutCount) && options.preCutCount > 0
+        ? options.preCutCount : 0;
+    const recapCycle = options?.recapCycle !== undefined && Number.isSafeInteger(options.recapCycle) ? options.recapCycle : firstSessionCycle;
+    const cycles = [...new Set(lost)]
+        .filter(n => Number.isSafeInteger(n) && n >= firstSessionCycle && n < cycle)
+        .sort((a, b) => a - b);
+    if (cycles.length === 0 || !prompt.includes(WORKFLOW_AGENT_CYCLE_MEMORY_WORDS)) return prompt;
+    const one = cycles.length === 1;
+    const named = one ? `cycle ${cycles[0]}` : `cycles ${cycles.slice(0, -1).join(", ")} and ${cycles[cycles.length - 1]}`;
+    const savedEarlier = options?.savedEarlier !== undefined && Number.isSafeInteger(options.savedEarlier) && options.savedEarlier >= 0
+        ? options.savedEarlier : Math.max(0, cycle - firstSessionCycle - cycles.length);
+    const others = savedEarlier > 0 ? " What you did in the other earlier cycles is above." : "";
+    let out = prompt.replace(WORKFLOW_AGENT_CYCLE_MEMORY_WORDS, `in this same agent session. The conversation of ${named} is not available: it `
+        + `was lost after ${one ? "that cycle" : "those cycles"} reported ${one ? "its" : "their"} result, before it was saved, so it is not `
+        + `above. previousResult and the variables in the JSON say where the earlier cycles ended.${others}`);
+    if (preCutCount > 0 && cycles.includes(recapCycle)) {
+        const preCutAbove = workflowAgentPreCutMemorySentence(preCutCount, recapCycle);
+        const replacement = workflowAgentPreCutRecapLostSentence(preCutCount, recapCycle);
+        if (preCutAbove && out.includes(preCutAbove)) {
+            out = out.replace(preCutAbove, replacement);
+        }
+        if (options?.rerunRecap) {
+            const lines = out.split("\n");
+            if (lines.length >= 2) {
+                try {
+                    const parsed = JSON.parse(lines[1]) as Record<string, JsonValue>;
+                    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+                        lines[1] = promptSafeJson({ ...parsed, rerunRecap: options.rerunRecap as unknown as JsonValue });
+                        out = lines.join("\n");
+                    }
+                } catch {
+                    // Leave JSON line untouched if caller passed a non-standard test prompt.
+                }
+            }
+        }
+    }
+    return out;
+}
+
 export async function completeWorkflowNodeFromTool(args: Record<string, unknown>, context: {
     callerSessionId: string;
     store: Pick<WorkflowStore, "completeAgentNode">;
@@ -100,6 +204,12 @@ export async function completeWorkflowNodeFromTool(args: Record<string, unknown>
     turnVisit?: string | null;
     /** Close local tool admission before waiting for the controller wake. */
     onDecided?: () => void;
+    /**
+     * Issue I1 (review R2-3): whether the store has the turn's visit decided, read after a completion write whose outcome is
+     * unknown (it failed with anything but a store refusal, so it may have committed). True or a read that fails: onDecided
+     * runs (the visit is decided, or that cannot be verified: no more tools run in the turn). False: the call can be retried.
+     */
+    visitDecided?: () => Promise<boolean | null>;
 }): Promise<string> {
     try {
         const call: Record<string, unknown> = {};
@@ -144,6 +254,10 @@ export async function completeWorkflowNodeFromTool(args: Record<string, unknown>
         if (result.attemptsLeft !== null) error.attemptsLeft = result.attemptsLeft;
         return JSON.stringify({ ok: false, replayed: result.replayed, error, state: result.state });
     } catch (error) {
+        if (!(error instanceof WorkflowStoreError) && context.visitDecided && context.onDecided) {
+            const decided = await context.visitDecided().catch(() => null);
+            if (decided !== false) context.onDecided();
+        }
         return workflowCompletionFailure(error);
     }
 }

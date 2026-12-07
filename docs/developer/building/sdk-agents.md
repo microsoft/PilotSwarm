@@ -136,7 +136,7 @@ Use the same `write_artifact` surface for both text and binary outputs.
 - Consumers use `read_artifact` with `toFile` for large/binary artifacts, `metaOnly: true` to verify provenance, or bounded inline content for text.
 - In the browser portal, non-text artifacts are download-only; they do not render inline as markdown previews.
 
-This keeps builder-facing artifact workflows consistent across SDK, TUI, and portal hosts.
+This keeps builder-facing artifact workflows consistent across SDK, portal, and CLI/MCP hosts.
 
 ## External-event waits
 
@@ -148,7 +148,7 @@ call `PilotSwarmSession.raiseSignal` or
 commands. Signals can arrive before the wait. User interruption preserves the
 original deadline, and payloads are untrusted data.
 
-Use `wait_for_any` on 1.0.86+ when accepted user input should win the race
+Use `wait_for_any` on 1.0.87+ when accepted user input should win the race
 instead of interrupting and re-arming a signal wait. See
 [Durable signals](./durable-signals.md) for typed winners, limits and
 mixed-version requirements. [Webhook ingress](./webhooks.md) adds opt-in
@@ -207,7 +207,7 @@ You clean up stale sessions and report cluster hygiene.
 
 Use system agents only when you want durable background behavior. Most apps only need named agents.
 
-`initialPrompt` for a system agent is bootstrap startup content. It is sent automatically when the session is created, but it should not be treated as an ordinary user-authored chat line in the CLI/TUI.
+`initialPrompt` for a system agent is bootstrap startup content. It is sent automatically when the session is created, but it should not be treated as an ordinary user-authored chat line in the CLI/portal.
 
 ## Step 6: Create sessions that can use the agents
 

@@ -1,11 +1,11 @@
 [
   {
     "path": "src/cms-migrations.ts",
-    "blob": "7e450b3bf5e792eeba81d000ec057df15c2cd8ce"
+    "blob": "9bf05b1a7d3970db72d53312826030a4c51374d5"
   },
   {
     "path": "src/facts-migrations.ts",
-    "blob": "8670c4cbfb95da63efaa5e6ad6536ff61bc2b746"
+    "blob": "325d22d5c52f9f5990d296af5c7e6f4d5c84cd2d"
   },
   {
     "path": "src/migrations/0002_facts_diff.md",
@@ -256,8 +256,32 @@
     "blob": "6c711a626d784878ae0dade0c78e5384c71fcf12"
   },
   {
+    "path": "src/migrations/0095_diff.md",
+    "blob": "0197943a310647cf8f6d9239f929b4c83cc644d9"
+  },
+  {
     "path": "src/migrations/base-agent-v2-0079.ts",
     "blob": "43e8d89bb3bb63bbfd93992f99d3d93f3ccb8c1d"
+  },
+  {
+    "path": "src/migrations/canvas-ten-slots-0095.ts",
+    "blob": "5cc0db6ea7d7bedfb8297a652967207c9a2c4ccc"
+  },
+  {
+    "path": "src/migrations/catalog-and-event-wake-0105.ts",
+    "blob": "3f19102f5271fcea55413343fd44288e9775378a"
+  },
+  {
+    "path": "src/migrations/cluster-decision-default-0098.ts",
+    "blob": "017b1c9388fd41c5d8f09f51035b3d7df079544f"
+  },
+  {
+    "path": "src/migrations/decision-default-provider-routing-0102.ts",
+    "blob": "dfdb4f071533bfc1d59016a1c7244c03d584980d"
+  },
+  {
+    "path": "src/migrations/decision-provider-identity-0100.ts",
+    "blob": "9416f3792d441f352141b03e38382036dff8aeb2"
   },
   {
     "path": "src/migrations/facts-0003_diff.md",
@@ -304,6 +328,14 @@
     "blob": "b7ff174c449e0dffa8911f5bbdd93d6977470be4"
   },
   {
+    "path": "src/migrations/provider-inference-latency-0101.ts",
+    "blob": "53b592a79ea0870d4c9a1ff0e93b540af205ec35"
+  },
+  {
+    "path": "src/migrations/provider-inference-operations-0097.ts",
+    "blob": "7cf2a0699760e96df254bb20c34cbfa10c25b50a"
+  },
+  {
     "path": "src/migrations/session-resurrection-0094.ts",
     "blob": "c065d64a44518683cd8ed6c89d491cd13fbf1431"
   },
@@ -330,6 +362,22 @@
   {
     "path": "src/migrations/workflow-carry-0090.ts",
     "blob": "f3149ffcf5a88fcfeb6b5511230ba983326c35d9"
+  },
+  {
+    "path": "src/migrations/workflow-child-workflows-0103.ts",
+    "blob": "2b96812d43c204ac811ac574731595adda517af0"
+  },
+  {
+    "path": "src/migrations/workflow-decision-runtime-0099.ts",
+    "blob": "82925801eb5b63526052f7f8852da907ba8a7d93"
+  },
+  {
+    "path": "src/migrations/workflow-outcome-retention-0096.ts",
+    "blob": "2d362fc3db07e58225bc26dda3d5304ecff64a95"
+  },
+  {
+    "path": "src/migrations/workflow-rerun-0104.ts",
+    "blob": "665c5cd5e8983a2d9cd38c3e74dddd35e0290264"
   },
   {
     "path": "src/migrations/workflow-session-names-0089.ts",

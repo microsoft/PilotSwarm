@@ -198,6 +198,26 @@
     }
   },
   {
+    "id": "scope.code-retarget",
+    "module": "WaitScopes",
+    "config": "scope.code-retarget.cfg",
+    "expected": "violation of ScopedCancellation",
+    "note": "Implementation-shaped comparison: before the merge fix, a version-check await precedes observing the wait, so Stop targets its replacement. scope.correct models capturing the original wait before that await; session-signals.test.mjs reproduces the failing-then-passing code path.",
+    "tlc": {
+      "comment": "violation of ScopedCancellation: pre-fix Stop retargets a replacement across the version-check await.",
+      "spec": "Spec",
+      "constants": {
+        "Fault": "\"stop\""
+      },
+      "invariants": [
+        "TypeOK",
+        "ScopedCancellation"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
     "id": "scope.fault-turn",
     "module": "WaitScopes",
     "config": "scope.fault-turn.cfg",
@@ -222,9 +242,9 @@
     "module": "SignalHandoff",
     "config": "handoff.correct.cfg",
     "expected": "PASS",
-    "note": "85->86: 19 field tokens, two unread inputs below the engine carry cap; fair deploy, replay and CAN.",
+    "note": "86->87: 19 field tokens, two unread inputs below the engine carry cap; fair deploy, replay and CAN.",
     "tlc": {
-      "comment": "PASS: 85->86: 19 field tokens, two unread inputs below the engine carry cap; fair deploy, replay and CAN.",
+      "comment": "PASS: 86->87: 19 field tokens, two unread inputs below the engine carry cap; fair deploy, replay and CAN.",
       "spec": "LiveSpec",
       "constants": {
         "RegistryOK": "TRUE",
@@ -317,9 +337,9 @@
     "module": "RollingDeploy",
     "config": "deploy.recreate.cfg",
     "expected": "PASS",
-    "note": "Reuse the existing generic deployment model: symbols 82/83 stand for 1.0.85/1.0.86; two workers, abandon cap 2.",
+    "note": "Reuse the existing generic deployment model: symbols 82/83 stand for 1.0.86/1.0.87; two workers, abandon cap 2.",
     "tlc": {
-      "comment": "PASS: Reuse the existing generic deployment model: symbols 82/83 stand for 1.0.85/1.0.86; two workers, abandon cap 2.",
+      "comment": "PASS: Reuse the existing generic deployment model: symbols 82/83 stand for 1.0.86/1.0.87; two workers, abandon cap 2.",
       "spec": "LiveSpec",
       "constants": {
         "Strategy": "\"recreate\"",
@@ -342,9 +362,9 @@
     "module": "RollingDeploy",
     "config": "deploy.two-phase.cfg",
     "expected": "PASS",
-    "note": "Reuse the existing generic deployment model: symbols 82/83 stand for 1.0.85/1.0.86; two workers, abandon cap 2.",
+    "note": "Reuse the existing generic deployment model: symbols 82/83 stand for 1.0.86/1.0.87; two workers, abandon cap 2.",
     "tlc": {
-      "comment": "PASS: Reuse the existing generic deployment model: symbols 82/83 stand for 1.0.85/1.0.86; two workers, abandon cap 2.",
+      "comment": "PASS: Reuse the existing generic deployment model: symbols 82/83 stand for 1.0.86/1.0.87; two workers, abandon cap 2.",
       "spec": "LiveSpec",
       "constants": {
         "Strategy": "\"two-phase\"",
@@ -367,9 +387,9 @@
     "module": "RollingDeploy",
     "config": "deploy.one-phase.cfg",
     "expected": "violation of Inv_NoPoison",
-    "note": "Reuse the existing generic deployment model: symbols 82/83 stand for 1.0.85/1.0.86; two workers, abandon cap 2.",
+    "note": "Reuse the existing generic deployment model: symbols 82/83 stand for 1.0.86/1.0.87; two workers, abandon cap 2.",
     "tlc": {
-      "comment": "violation of Inv_NoPoison: Reuse the existing generic deployment model: symbols 82/83 stand for 1.0.85/1.0.86; two workers, abandon cap 2.",
+      "comment": "violation of Inv_NoPoison: Reuse the existing generic deployment model: symbols 82/83 stand for 1.0.86/1.0.87; two workers, abandon cap 2.",
       "spec": "Spec",
       "constants": {
         "Strategy": "\"one-phase\"",

@@ -4,7 +4,7 @@
  * Provides public APIs for listing sessions, renaming, cancelling,
  * deleting, model listing, session dumps, and status watching.
  *
- * This is the management surface for TUI and admin tools.
+ * This is the management surface for the portal and admin tools.
  * It replaces direct usage of private client internals, raw duroxide
  * client handles, and raw CMS catalog handles.
  *
@@ -13,11 +13,20 @@
 
 import { isWorkflowTestBench } from "./workflow/test-bench.js";
 import {
+    DURABLE_SESSION_LEGACY_ARCHIVE_BRANCH,
+    ORCHESTRATION_VERSION_RETIRED_CODE,
+    extractSessionOrchestrationVersion,
+    isRetiredSessionOrchestrationVersion,
+    retiredSessionOrchestrationError,
+} from "./orchestration-version.js";
+import {
     RESPONSE_LATEST_KEY,
     commandResponseKey,
     stopTurnQueueName,
     sanitizePromptAttachmentRefs,
+    isSystemSessionSharingRefusal,
     systemSessionProtectedError,
+    systemSessionSharingError,
     SYSTEM_AGENT_LOADED,
 } from "./types.js";
 import type {
@@ -41,6 +50,7 @@ import type {
     WorkflowReadOptions,
 } from "./types.js";
 import { validateWorkspaceText } from "./workspace-check.js";
+import { CANVAS_SLOT_ERROR, isCanvasSlot } from "../api/src/canvas-slots.js";
 import { readDefaultsRecord } from "./workspace.js";
 import {
     DEFAULT_WORKSPACE_FILE_MAX_BYTES,
@@ -110,7 +120,7 @@ import { MotdError, type MotdCreateInput, type MotdViewer } from "./motd-store.j
 import { MOTD_OPERATION_SPECS, runMotdStoreOperation, type MotdArgs, type MotdOperationSpec } from "./motd-tools.js";
 import type { MessageSender } from "./message-sender.js";
 import { normalizeMessageSender } from "./message-sender.js";
-import { PilotSwarmClient, requireSignalExecution } from "./client.js";
+import { requireSignalExecution } from "./client.js";
 import {
     SIGNAL_STATE_KEY,
     SIGNAL_BUFFER_LIMIT,
@@ -153,6 +163,7 @@ import type {
     SessionAccessSnapshot,
     AuthzAuditEntry,
     KnownUserInfo,
+    SessionShareAuditActor,
 } from "./cms.js";
 import type {
     FactStore, EnhancedFactStore, FactsStatsRow, FactsTombstoneStats, FactRecord, StoreFactInput,
@@ -170,7 +181,9 @@ import { getDuroxideStorageProvider, getRuntimeStorageProvider } from "./storage
 import { SessionDumper } from "./session-dumper.js";
 import { computeSessionFootprint, FootprintCache, type SessionFootprint } from "./footprint.js";
 import { catalogModelNames, loadModelProviders, loadModelProviderTypes, providerTypeUsesWorkloadIdentity, type ModelProviderRegistry, type ModelDescriptor, type ReasoningEffort, type ContextTier } from "./model-providers.js";
-import { bootstrapProviders, resolveProviderCredential, resolveRuntimeModelSelection } from "./provider-catalog.js";
+import { bootstrapProviders, resolveClusterDecisionCapability, resolveProviderCredential,
+    resolveQualifiedDecisionProviderCredential, resolveRuntimeDecisionProviderBinding, resolveRuntimeModelSelection, runtimeDecisionModels,
+    type ClusterDecisionCapability, type RuntimeDecisionProviderBinding } from "./provider-catalog.js";
 import {
     resolvePendingQuestion, deriveStatusFromCmsAndRuntime, shouldRecordWorkflowControllerFailed, shouldSyncCompletedStatus, shouldSyncFailedStatus,
     resolveStaleRunningRowRecovery,
@@ -191,14 +204,22 @@ import { createFactTools } from "./facts-tools.js";
 import { workflowAgentToolOffer } from "./workflow/agent-tools.js";
 import { COPILOT_NATIVE_TOOL_NAMES } from "./reserved-tool-names.js";
 import { NATIVE_EXCLUDED_TOOLS } from "./native-subagents.js";
-import { readWorkflowModel, workflowExclusiveRead } from "./workflow/tools.js";
-import { WORKFLOW_READ_STATUS } from "./workflow/read-pages.js";
-import { updateWorkflowForPerson, workflowCapabilities, workflowCommandsForPerson, workflowCommandStatus } from "./workflow/human-commands.js";
+import { readWorkflowModel, retainedWorkflowReadModel, workflowApprovalAnswers, workflowApprovalState, workflowExclusiveRead } from "./workflow/tools.js";
+import { WORKFLOW_RERUN_READ_STATUS, workflowReadStatus } from "./workflow/read-pages.js";
+import { PilotSwarmClient, type PilotSwarmSession } from "./client.js";
+import { loadSkillsSync } from "./skills.js";
+import {
+    sendWorkflowInputForPerson, updateWorkflowForPerson, workflowCapabilities, workflowCommandsForPerson, workflowCommandStatus,
+    type SendWorkflowInputRequest, type WorkflowInputSendReceipt,
+} from "./workflow/human-commands.js";
 import {
     attachSessionPackageWorkflow, copySessionPackageWorkflow, deleteSessionWorkflowDefinition, findPackageWorkflow, listSessionWorkflowDefinitions,
-    packageWorkflowFacts,
-    readSessionWorkflowDefinition, requireSessionDefinitionsWritable, saveSessionWorkflowDefinition, startSessionWorkflowDefinition, withPackageUpdates,
+    packageWorkflowFacts, readPackageWorkflowCard, readSessionWorkflowDefinition, refuseSessionDefinitionFromInsideWorkflow, requirePackageRef,
+    requireSessionDefinitionsWritable, saveSessionWorkflowDefinition, startSessionWorkflowDefinition, withPackageUpdates,
 } from "./workflow/session-definitions.js";
+import type { SessionAttachReceipt } from "./workflow/session-definition-store.js";
+import { WORKFLOW_SKILLS_DIR, WORKFLOW_TEST_MODE_SKILLS_DIR } from "./workflow/guidance.js";
+import { validateWorkflowYaml, type WorkflowValidationResult } from "./workflow/validation.js";
 import { createPackageWorkflowSource, type PackageViewer, type PackageWorkflowSource } from "./workflow/session-packages.js";
 import { coordinatingInstructions, workflowEffectFactsWords, workflowModelHintWords } from "./workflow/package-card.js";
 import { resolveWorkflowTestMode } from "./workflow/test-mode-switch.js";
@@ -226,6 +247,46 @@ import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 const { SqliteProvider, Client } = require("duroxide");
 
+export interface CreateSessionForWorkflowOptions {
+    model?: string;
+    reasoningEffort?: ReasoningEffort | string;
+    contextTier?: ContextTier | string;
+    /** Session row owner, passed to createSession only when given (unchanged behavior). */
+    owner?: SessionOwnerInfo | null;
+    /** Package viewer and attach actor. Defaults to owner when it has provider and subject, else null. */
+    principal?: { provider: string; subject: string; displayName?: string | null } | null;
+    groupId?: string | null;
+    visibility?: SessionVisibility | string | null;
+    /** When proxied for an agent session, refuses if that session is inside a Workflow (403 WORKFLOW_DEFINITION_TOOLS_REFUSED) (proposed; owner to confirm). */
+    originatingSessionId?: string | null;
+    /** Direct mode only: reuse caller's started PilotSwarmClient instead of opening a temporary client. */
+    client?: Pick<PilotSwarmClient, "createSession">;
+    /** Direct mode only: invoked with the live PilotSwarmSession handle ONLY when options.client was supplied and attach succeeded. */
+    onSession?: (session: PilotSwarmSession) => void;
+}
+
+export interface CreatedWorkflowCoordinatingSession {
+    sessionId: string;
+    model: string | null;
+    reasoningEffort?: string;
+    workflowRef: string;
+    title: string;
+}
+
+const cachedBaseWorkflowSkills: { loaded: ReturnType<typeof loadSkillsSync> | null } = { loaded: null };
+const cachedTestModeWorkflowSkills: { loaded: ReturnType<typeof loadSkillsSync> | null } = { loaded: null };
+
+function loadCachedWorkflowSkills(testMode: boolean): ReturnType<typeof loadSkillsSync> {
+    if (!cachedBaseWorkflowSkills.loaded) {
+        cachedBaseWorkflowSkills.loaded = loadSkillsSync(WORKFLOW_SKILLS_DIR);
+    }
+    if (!testMode) return cachedBaseWorkflowSkills.loaded;
+    if (!cachedTestModeWorkflowSkills.loaded) {
+        cachedTestModeWorkflowSkills.loaded = loadSkillsSync(WORKFLOW_TEST_MODE_SKILLS_DIR);
+    }
+    return [...cachedBaseWorkflowSkills.loaded, ...cachedTestModeWorkflowSkills.loaded];
+}
+
 const STATUS_WAIT_SLICE_MS = 10_000;
 // The longest title a person may give a session. A named agent's prefix
 // ("Agent Smith: ") is extra: it never shortens what the person typed.
@@ -237,6 +298,49 @@ const DEFAULT_SESSION_PAGE_LIMIT = 50;
 const MAX_SESSION_PAGE_LIMIT = 200;
 const DEFAULT_TOP_EVENT_EMITTER_LIMIT = 20;
 const MAX_TOP_EVENT_EMITTER_LIMIT = 100;
+
+const RERUN_FROM_FIELDS = ["workflowId", "executionId", "mode", "result", "note"];
+
+/**
+ * Phase 3 I7: a person's Start's rerunFrom, only its own fields, or null when absent. A re-run takes its source Workflow's
+ * inputs and workspace and names no other Workflow to repeat, so those arguments (and any other rerunFrom field, such as a
+ * child) are refused before anything is read (400 RERUN_ARGUMENT_REFUSED).
+ */
+function personRerunFrom(request: { rerunFrom?: unknown; inputs?: unknown; workspace?: unknown; runAgainOf?: unknown })
+    : { workflowId: string; executionId?: string | null; mode?: "run_again" | "continue" | "supply" | null; result?: unknown; note?: unknown } | null {
+    const value = request.rerunFrom;
+    if (value === undefined || value === null) return null;
+    const refused = (message: string) => new WorkflowStoreError("RERUN_ARGUMENT_REFUSED", message);
+    if (!isJsonObject(value)) throw refused("rerunFrom must be { workflowId, executionId?, mode?, result?, note? }.");
+    const extra = Object.keys(value).filter(key => !RERUN_FROM_FIELDS.includes(key));
+    if (extra.length) throw refused(`rerunFrom takes ${RERUN_FROM_FIELDS.join(", ")}; leave out ${extra.join(", ")}.`);
+    if (typeof value.workflowId !== "string" || !value.workflowId.trim()) throw refused("rerunFrom.workflowId must name an ended Workflow.");
+    if (value.executionId !== undefined && value.executionId !== null && (typeof value.executionId !== "string" || !value.executionId.trim())) {
+        throw refused("rerunFrom.executionId, when given, must be a node execution id.");
+    }
+    const inputs = request.inputs;
+    if (inputs !== undefined && inputs !== null && !(isJsonObject(inputs) && Object.keys(inputs).length === 0)) {
+        throw refused("A re-run takes the source Workflow's inputs: omit inputs with rerunFrom.");
+    }
+    if (Object.hasOwn(request, "workspace")) throw refused("A re-run keeps the source Workflow's workspace: omit workspace with rerunFrom.");
+    if (request.runAgainOf !== undefined && request.runAgainOf !== null) throw refused("rerunFrom cannot be combined with runAgainOf.");
+    return Object.fromEntries(RERUN_FROM_FIELDS.filter(key => value[key] !== undefined).map(key => [key, value[key]])) as {
+        workflowId: string; executionId?: string | null; mode?: "run_again" | "continue" | "supply" | null; result?: unknown; note?: unknown };
+}
+
+/**
+ * Phase 3 I7: who reads a re-run plan (`rerunPlan`), for its allowed and grantSource fields: `context.principal` (a user), or
+ * the management client as a system caller; `context.originatingSessionId` marks an agent-proxied call (M3).
+ */
+function workflowReaderOf(context: { principal?: { provider?: string | null; subject?: string | null; displayName?: string | null } | null;
+    originatingSessionId?: string | null }): { actor: WorkflowActor; originatingSessionId: string | null } {
+    const provider = String(context.principal?.provider ?? "").trim();
+    const subject = String(context.principal?.subject ?? "").trim();
+    const actor: WorkflowActor = provider && subject
+        ? { kind: "user", provider, subject, ...(context.principal?.displayName ? { name: context.principal.displayName } : {}) } as WorkflowActor
+        : { kind: "system", name: "management-client" };
+    return { actor, originatingSessionId: context.originatingSessionId ?? null };
+}
 
 function clampInteger(value: number | undefined, defaultValue: number, min: number, max: number): number {
     if (value == null) return defaultValue;
@@ -293,6 +397,7 @@ function isIgnorableCancelError(error: unknown): boolean {
 }
 
 function isIgnorableRestartCommandError(error: unknown): boolean {
+    if ((error as any)?.code === ORCHESTRATION_VERSION_RETIRED_CODE) return true;
     const message = String((error as any)?.message || error || "");
     return isIgnorableCancelError(error) || /not started|status=(?:missing|notfound|unknown)/i.test(message);
 }
@@ -496,6 +601,7 @@ function sessionViewFromCmsRow(row: SessionRow): PilotSwarmSessionView {
         orchestrationVersion: undefined,
         createdAt: row.createdAt.getTime(),
         updatedAt: row.updatedAt?.getTime(),
+        ...(row.deletedAt ? { deletedAt: row.deletedAt.getTime() } : {}),
         iterations: row.currentIteration ?? 0,
         parentSessionId: row.parentSessionId ?? undefined,
         viewerGroupId: row.groupId ?? undefined,
@@ -538,6 +644,7 @@ export interface PilotSwarmSessionView {
     orchestrationVersion?: string;
     createdAt: number;
     updatedAt?: number;
+    deletedAt?: number;
     iterations?: number;
     parentSessionId?: string;
     /** The requesting viewer's private group placement for this session's root. */
@@ -614,6 +721,20 @@ export interface ListSessionsPageOptions {
     includeDeleted?: boolean;
     /** Restrict the page to system sessions, regular sessions, or keep both. */
     systemFilter?: "all" | "only" | "exclude";
+    /**
+     * Optional inclusive lower bound (epoch ms or Date) on `updated_at` for
+     * incremental delta sync.
+     *
+     * Delta callers MUST:
+     * 1. Pass `includeDeleted: true` to receive soft-delete tombstones (`deletedAt`),
+     *    because soft deletion updates both `deleted_at` and `updated_at` and the
+     *    default `includeDeleted: false` hides deleted rows.
+     * 2. Subtract a safety overlap window (`>= 2,000 ms`, e.g. `lastCutoffMs - 2_000`)
+     *    and deduplicate by `sessionId`, because `sessions.updated_at` uses
+     *    PostgreSQL transaction-start `now()` so a transaction that started before
+     *    the cutoff and committed after it carries `updated_at < cutoff`.
+     */
+    updatedAfter?: number | Date | null;
     /** When set, restrict rows to what this principal can read (viewer-scoped listing). */
     viewer?: { provider: string; subject: string; systemVisible?: boolean } | null;
     /** When set, root rows carry this principal's private group placement as viewerGroupId. */
@@ -688,7 +809,7 @@ export interface ProviderCredentialUpdateInput {
 }
 
 export interface ModelDefaultInput {
-    scope: "user" | "cluster";
+    scope: "user" | "cluster" | "cluster_decision";
     provider: string | null;
     model: string | null;
     reasoningEffort?: ReasoningEffort | null;
@@ -708,7 +829,7 @@ export interface ResolvedModelDefault {
     model: string;
     reasoningEffort: ReasoningEffort | null;
     contextTier: ContextTier | null;
-    source: "user_default" | "cluster_default" | "system_default" | "first_available";
+    source: "user_default" | "cluster_default" | "system_default" | "first_available" | "cluster_decision_default";
 }
 
 /** Which limit on which provider: one per (period, scope). */
@@ -756,47 +877,72 @@ export interface ProviderUsageQuery extends UsageFilters {
 /** The whole usage view in one answer: totals, the daily chart, one breakdown. */
 /** What the cluster summary is asked for. */
 export interface ProviderUsageSummaryQuery {
-    /** Days of history for the chart and the model table: 1–365, default 14. */
+    /** Days of history for the chart and the model table: 1-365, default 14. */
     days?: number;
     /** Only these providers; empty or absent means all of them. */
     providers?: string[];
 }
 
-/** One window's four-way token split. */
-export interface ProviderUsageSummaryWindow {
-    input: number; output: number; cacheRead: number; cacheWrite: number;
-    total: number; turns: number; sessions: number;
+/** Counts and token semantics shared by every settled-usage projection. */
+export interface ProviderUsageOperationCounts {
+    /** Settled non-chat inference operations. */
+    operations: number;
+    /** Settled operations whose provider omitted a complete usage count. */
+    unknownUsageOperations: number;
 }
 
-/** The cluster summary, as `cms_provider_usage_summary` builds it. */
+/** A window token split and separate chat/operation counts. */
+export interface ProviderUsageSummaryWindow extends ProviderUsageOperationCounts {
+    input: number; output: number; cacheRead: number; cacheWrite: number;
+    total: number;
+    /** Tokens from chat turns only, so Tok/turn never includes Decision operations. */
+    turnTokens: number;
+    turns: number; sessions: number;
+}
+
+/** The cluster summary, as cms_provider_usage_summary builds it. */
 export interface ProviderUsageSummary {
     days: number;
-    /** The UTC day the windows and series count as "today". */
+    /** The UTC day the windows and series count as today. */
     today: string;
-    /** "cluster" for an admin, "mine" for everyone else. */
+    /** cluster for an admin, mine for everyone else. */
     scope: "cluster" | "mine";
     windows: { day: ProviderUsageSummaryWindow; week: ProviderUsageSummaryWindow; month: ProviderUsageSummaryWindow };
-    daily: Array<{ day: string; input: number; output: number; cacheRead: number; cacheWrite: number; total: number; turns: number }>;
+    daily: Array<{ day: string; input: number; output: number; cacheRead: number; cacheWrite: number;
+        total: number; turnTokens: number; turns: number } & ProviderUsageOperationCounts>;
     /** Pivoted on the model NAME, across providers, efforts and context tiers. */
     models: Array<{
-        model: string; providers: number; turns: number;
+        model: string; providers: number; turns: number; turnTokens: number;
         input: number; output: number; cacheRead: number; cacheWrite: number; total: number;
         daily: Array<{ day: string; total: number }>;
-    }>;
-    classes: Array<{ chargeClass: string; total: number; turns: number }>;
+    } & ProviderUsageOperationCounts>;
+    classes: Array<{ chargeClass: string; total: number; turns: number; turnTokens: number } & ProviderUsageOperationCounts>;
+}
+
+/** Per-agent usage over the same rows and filter as the cluster summary. */
+export interface ProviderUsageAgent extends ProviderUsageOperationCounts {
+    agent: string; models: string[]; turns: number; turnTokens: number; sessions: number;
+    input: number; output: number; cacheRead: number; cacheWrite: number; total: number;
+    daily: Array<{ day: string; total: number }>;
+}
+
+export interface ProviderUsageAgents {
+    days: number; today: string; scope: "cluster" | "mine";
+    agents: ProviderUsageAgent[];
+    daily: Array<{ day: string; agent: string; total: number; turnTokens: number; turns: number } & ProviderUsageOperationCounts>;
 }
 
 export interface ProviderUsageReport {
-    totals: { tokensTotal: number; turns: number; sessions: number };
+    totals: { tokensTotal: number; turnTokens: number; turns: number; sessions: number } & ProviderUsageOperationCounts;
     daily: Array<{
-        dayUtc: string; tokensTotal: number; turns: number;
+        dayUtc: string; tokensTotal: number; turnTokens: number; turns: number;
         /** The four parts of tokensTotal. */
         tokensInput: number; tokensOutput: number; tokensCacheRead: number; tokensCacheWrite: number;
-    }>;
-    breakdown: Array<{ key: string; label: string; tokensTotal: number; turns: number }>;
+    } & ProviderUsageOperationCounts>;
+    breakdown: Array<{ key: string; label: string; tokensTotal: number; turnTokens: number; turns: number } & ProviderUsageOperationCounts>;
     /** The dimension actually grouped by, which is the default when the request named an unknown one. */
     dimension: ProviderUsageDimension;
-    /** True when more rows exist than `limit` returned. */
+    /** True when more rows exist than limit returned. */
     truncated: boolean;
 }
 
@@ -917,7 +1063,7 @@ export interface PilotSwarmManagementClientOptions {
 
 function normalizeShareSlot(slot: unknown): number {
     const n = Math.floor(Number(slot));
-    if (!Number.isInteger(n) || n < 1 || n > 5) throw new Error("slot must be an integer 1-5");
+    if (!isCanvasSlot(n)) throw new Error(CANVAS_SLOT_ERROR);
     return n;
 }
 
@@ -926,6 +1072,7 @@ export class PilotSwarmManagementClient {
     private _catalog: SessionCatalog | null = null;
     private _factStore: FactStore | null = null;
     private _graphStore: GraphStore | null = null;
+    private _provider: any = null;
     private _duroxideClient: any = null;
     private _modelProviders: ModelProviderRegistry | null = null;
     private _systemAgents: AgentConfig[] = [];
@@ -1015,6 +1162,7 @@ export class PilotSwarmManagementClient {
         } else {
             throw new Error(`Unsupported duroxide store URL: ${storage.duroxide.url}`);
         }
+        this._provider = provider;
         this._duroxideClient = new Client(provider);
 
         // Create CMS catalog
@@ -1084,9 +1232,26 @@ export class PilotSwarmManagementClient {
             this._catalog = null;
         }
         this._duroxideClient = null;
+        this._provider = null;
         this._started = false;
         const failedWebhookStop = webhookStops.find(result => result.status === "rejected");
         if (failedWebhookStop?.status === "rejected") throw failedWebhookStop.reason;
+    }
+
+    /**
+     * @internal Expose initialized storage pools so a co-located PilotSwarmClient
+     * can bind via `_startOnShared(...)` without opening duplicate PG pools.
+     */
+    _sharedClientStorage(): { provider: any; catalog: SessionCatalog; factStore: FactStore } {
+        this._ensureStarted();
+        if (!this._provider || !this._catalog || !this._factStore) {
+            throw new Error("PilotSwarmManagementClient shared storage is not initialized.");
+        }
+        return {
+            provider: this._provider,
+            catalog: this._catalog,
+            factStore: this._factStore,
+        };
     }
 
     private async _readJsonValue<T>(sessionId: string, key: string, strict = false): Promise<T | null> {
@@ -1118,7 +1283,9 @@ export class PilotSwarmManagementClient {
         throw new Error(`Timed out waiting for session ${sessionId.slice(0, 8)} to settle`);
     }
 
-    private async _forceDeleteSession(sessionId: string, reason?: string): Promise<void> {
+    private async _forceDeleteSession(sessionId: string, reason?: string, visited: Set<string> = new Set()): Promise<void> {
+        if (visited.has(sessionId)) return;
+        visited.add(sessionId);
         const session = await this._catalog!.getSession(sessionId);
         if (session?.isSystem) {
             throw systemSessionProtectedError("delete");
@@ -1132,6 +1299,21 @@ export class PilotSwarmManagementClient {
         }).catch(() => {});
 
         await this._catalog!.softDeleteSession(sessionId);
+
+        if (session?.sessionKind === "workflow") {
+            const wfStore = this._catalog!.workflowStore?.();
+            if (wfStore) {
+                const postChildren = await wfStore.listChildWorkflows(sessionId, { includeDeleted: false });
+                const postBare = await wfStore.listBareChildWorkflowClaims(sessionId);
+                for (const childId of [...postChildren.map(c => c.workflowSessionId), ...postBare]) {
+                    const nested = await this._catalog!.getDescendantSessionIds(childId);
+                    for (const nid of nested) {
+                        if (!visited.has(nid)) await this._forceDeleteSession(nid, `Ancestor ${sessionId} deleted: ${reason ?? "Deleted by management client"}`, visited);
+                    }
+                    if (!visited.has(childId)) await this._forceDeleteSession(childId, `Ancestor ${sessionId} deleted: ${reason ?? "Deleted by management client"}`, visited);
+                }
+            }
+        }
 
         if (this._factStore) {
             try {
@@ -1252,12 +1434,21 @@ export class PilotSwarmManagementClient {
             if (!cursorSessionId) throw new Error("cursor.sessionId must be a non-empty string");
         }
 
+        let updatedAfterDate: Date | null = null;
+        if (opts.updatedAfter != null) {
+            updatedAfterDate = opts.updatedAfter instanceof Date
+                ? opts.updatedAfter
+                : new Date(opts.updatedAfter);
+            assertValidDate(updatedAfterDate, "updatedAfter");
+        }
+
         const rows = await this._catalog!.listSessionsPage({
             limit: limit + 1,
             cursorUpdatedAt,
             cursorSessionId,
             includeDeleted: opts.includeDeleted,
             systemFilter,
+            updatedAfter: updatedAfterDate,
             viewer: opts.viewer ?? null,
             placement: opts.placement ?? null,
         });
@@ -1313,9 +1504,18 @@ export class PilotSwarmManagementClient {
     }
 
     /** Set the sharing level on the ROOT of the given session's tree. */
-    async setSessionVisibility(sessionId: string, visibility: SessionVisibility): Promise<void> {
+    async setSessionVisibility(
+        sessionId: string,
+        visibility: SessionVisibility,
+        auditActor?: SessionShareAuditActor | null,
+    ): Promise<void> {
         this._ensureStarted();
-        await this._catalog!.setSessionVisibility(sessionId, visibility);
+        try {
+            await this._catalog!.setSessionVisibility(sessionId, visibility, auditActor);
+        } catch (error) {
+            if (isSystemSessionSharingRefusal(error)) throw systemSessionSharingError();
+            throw error;
+        }
     }
 
     /** Grant (or update) a targeted share on the session's tree root. */
@@ -1324,19 +1524,26 @@ export class PilotSwarmManagementClient {
         grantee: { provider: string; subject: string; email?: string | null; displayName?: string | null },
         access: "read" | "write",
         grantedBy?: { provider: string; subject: string } | null,
+        auditActor?: SessionShareAuditActor | null,
     ): Promise<void> {
         this._ensureStarted();
-        await this._catalog!.grantSessionShare(
-            sessionId,
-            {
-                provider: grantee.provider,
-                subject: grantee.subject,
-                email: grantee.email ?? null,
-                displayName: grantee.displayName ?? null,
-            },
-            access,
-            grantedBy ? { provider: grantedBy.provider, subject: grantedBy.subject, email: null, displayName: null } : null,
-        );
+        try {
+            await this._catalog!.grantSessionShare(
+                sessionId,
+                {
+                    provider: grantee.provider,
+                    subject: grantee.subject,
+                    email: grantee.email ?? null,
+                    displayName: grantee.displayName ?? null,
+                },
+                access,
+                grantedBy ? { provider: grantedBy.provider, subject: grantedBy.subject, email: null, displayName: null } : null,
+                auditActor,
+            );
+        } catch (error) {
+            if (isSystemSessionSharingRefusal(error)) throw systemSessionSharingError();
+            throw error;
+        }
     }
 
     /** Revoke a targeted share on the session's tree root. */
@@ -1498,6 +1705,18 @@ export class PilotSwarmManagementClient {
             latestResponseType: latestResponse?.type,
         };
 
+        const existingLastError = typeof row.lastError === "string" && row.lastError.trim()
+            ? row.lastError.trim()
+            : null;
+        const preserveRetiredLastError = Boolean(
+            existingLastError
+            && (
+                existingLastError.includes(ORCHESTRATION_VERSION_RETIRED_CODE)
+                || existingLastError.includes("retired orchestration version")
+                || existingLastError.includes(DURABLE_SESSION_LEGACY_ARCHIVE_BRANCH)
+            ),
+        );
+
         if (shouldSyncCompletedStatus(terminalStatusInput)) {
             await this._catalog!.updateSession(sessionId, {
                 state: "completed",
@@ -1505,12 +1724,11 @@ export class PilotSwarmManagementClient {
                 waitReason: null,
             }).catch(() => {});
         } else if (shouldSyncFailedStatus(terminalStatusInput)) {
-            const failureMessage =
-                (typeof customStatus?.error === "string" && customStatus.error.trim())
+            const failureMessage = preserveRetiredLastError
+                ? existingLastError
+                : (typeof customStatus?.error === "string" && customStatus.error.trim())
                     ? customStatus.error.trim()
-                    : (typeof row.lastError === "string" && row.lastError.trim())
-                        ? row.lastError.trim()
-                        : null;
+                    : existingLastError;
             await this._catalog!.updateSession(sessionId, {
                 state: "failed",
                 waitReason: null,
@@ -1542,7 +1760,7 @@ export class PilotSwarmManagementClient {
         }
 
         const effectiveError = (liveStatus === "error" || liveStatus === "failed")
-            ? (customStatus.error ?? row.lastError ?? undefined)
+            ? (preserveRetiredLastError ? existingLastError! : (customStatus.error ?? row.lastError ?? undefined))
             : undefined;
 
         return {
@@ -1836,9 +2054,12 @@ export class PilotSwarmManagementClient {
             throw systemSessionProtectedError("delete");
         }
         const deleteReason = reason ?? "Deleted by management client";
+        const orchVersion = await this._readOrchestrationVersion(`session-${sessionId}`);
+        const isRetiredOrchestration = isRetiredSessionOrchestrationVersion(orchVersion);
 
         if (
-            session.status === "pending"
+            isRetiredOrchestration
+            || session.status === "pending"
             || session.orchestrationStatus === "Unknown"
             || session.orchestrationStatus == null
             || session.status === "completed"
@@ -1857,16 +2078,17 @@ export class PilotSwarmManagementClient {
             } catch (err) {
                 console.error(`[PilotSwarmManagementClient] descendant enumeration failed for ${sessionId}:`, err);
             }
+            const visited = new Set<string>();
             for (const descendantId of descendants) {
                 try {
-                    await this._forceDeleteSession(descendantId, `Ancestor ${sessionId} deleted: ${deleteReason}`);
+                    await this._forceDeleteSession(descendantId, `Ancestor ${sessionId} deleted: ${deleteReason}`, visited);
                 } catch (err) {
                     // Non-fatal (e.g. a system/service descendant): keep
                     // going so one refusal doesn't strand its siblings.
                     console.error(`[PilotSwarmManagementClient] failed to delete descendant ${descendantId} of ${sessionId}:`, err);
                 }
             }
-            await this._forceDeleteSession(sessionId, deleteReason);
+            await this._forceDeleteSession(sessionId, deleteReason, visited);
             return;
         }
 
@@ -1930,36 +2152,42 @@ export class PilotSwarmManagementClient {
             .find((candidate) => candidate.modelName === modelName);
         if (!match) throw new Error(`Unknown model: ${selection.model}`);
         const resolvedModel = selection.model;
-        // Reasoning effort is applied ONLY when the caller asked for one.
-        // When omitted, the key is left out of the command args entirely so
-        // the orchestration's set_model handler PRESERVES the session's
-        // current effort (args.reasoningEffort === undefined → keep old).
-        // Injecting the model descriptor's defaultReasoningEffort here used
-        // to silently override the session's effort on every switch.
+        // Preserve a compatible current effort when the caller omits it.
+        // Runtime 1.0.112 rejects an inherited value the target model does not
+        // support, so clear or retarget only that incompatible case. Never inject
+        // a descriptor default into an otherwise compatible session.
         const hasExplicitEffort = !!opts && "reasoningEffort" in opts;
-        const nextReasoningEffort = hasExplicitEffort ? (opts!.reasoningEffort ?? null) : undefined;
-        if (nextReasoningEffort) {
-            const supported = match.supportedReasoningEfforts ?? [];
-            if (!supported.includes(nextReasoningEffort)) {
-                throw new Error(`Model ${resolvedModel} does not support reasoning effort '${nextReasoningEffort}'`);
-            }
+        const supportedEfforts = match.supportedReasoningEfforts ?? [];
+        const currentEffortIsUnsupported = !hasExplicitEffort && session.reasoningEffort != null
+            && !supportedEfforts.includes(session.reasoningEffort as ReasoningEffort);
+        const writesReasoningEffort = hasExplicitEffort || currentEffortIsUnsupported;
+        const nextReasoningEffort: ReasoningEffort | null | undefined = hasExplicitEffort
+            ? (opts!.reasoningEffort ?? null)
+            : (currentEffortIsUnsupported ? selection.reasoning as ReasoningEffort | null : undefined);
+        if (nextReasoningEffort && !supportedEfforts.includes(nextReasoningEffort)) {
+            throw new Error(`Model ${resolvedModel} does not support reasoning effort '${nextReasoningEffort}'`);
         }
-        // Context-window tier follows the same preserve-when-omitted contract.
+        // Preserve a compatible current setting. Runtime 1.0.112 refuses a stale
+        // tier on a model that does not support it, so clear or retarget only an
+        // incompatible inherited value; an omitted compatible value stays absent.
         const hasExplicitContextTier = !!opts && "contextTier" in opts;
-        const nextContextTier = hasExplicitContextTier ? (opts!.contextTier ?? null) : undefined;
-        if (nextContextTier) {
-            const supported = match.supportedContextTiers ?? [];
-            if (!supported.includes(nextContextTier)) {
-                throw new Error(`Model ${resolvedModel} does not support context tier '${nextContextTier}'`);
-            }
+        const supportedTiers = match.supportedContextTiers ?? [];
+        const currentTierIsUnsupported = !hasExplicitContextTier && session.contextTier != null
+            && !supportedTiers.includes(session.contextTier as ContextTier);
+        const writesContextTier = hasExplicitContextTier || currentTierIsUnsupported;
+        const nextContextTier: ContextTier | null | undefined = hasExplicitContextTier
+            ? (opts!.contextTier ?? null)
+            : (currentTierIsUnsupported ? selection.context as ContextTier | null : undefined);
+        if (nextContextTier && !supportedTiers.includes(nextContextTier)) {
+            throw new Error(`Model ${resolvedModel} does not support context tier '${nextContextTier}'`);
         }
         await this.sendCommand(sessionId, {
             cmd: "set_model",
             id: buildLifecycleCommandId("set-model"),
             args: {
                 model: resolvedModel,
-                ...(hasExplicitEffort ? { reasoningEffort: nextReasoningEffort } : {}),
-                ...(hasExplicitContextTier ? { contextTier: nextContextTier } : {}),
+                ...(writesReasoningEffort ? { reasoningEffort: nextReasoningEffort } : {}),
+                ...(writesContextTier ? { contextTier: nextContextTier } : {}),
                 source: opts?.source ?? "user",
             },
         });
@@ -2038,7 +2266,9 @@ export class PilotSwarmManagementClient {
      * each section pages on (run.pages), bounded as the read_workflow tool
      * bounds them; the YAML is omitted. `cursor` (a nextCursor a read
      * returned, given back as it was) reads that section's next, older page
-     * instead, and `executionId` one node execution's whole output or error;
+     * instead, and `executionId` one node execution's whole input
+     * (`execution.input`) and whole output or error (`execution.result`;
+     * each node execution row has an `inputPreview` beside its preview);
      * `limit` (1 to 200) sets the rows per page, and `kvRevision` (with an
      * optional `kvKey`) reads one revision of the run's variables
      * (readWorkflowView; a revision it does not have is
@@ -2065,16 +2295,18 @@ export class PilotSwarmManagementClient {
      * A store that cannot be reached or has no room now is
      * WORKFLOW_STORE_UNAVAILABLE (503) with its reason (batch 7, n-3).
      */
-    async readWorkflow(sessionId: string, options: WorkflowReadOptions = {})
+    async readWorkflow(sessionId: string, options: WorkflowReadOptions = {},
+        context: { principal?: { provider?: string | null; subject?: string | null; displayName?: string | null } | null; originatingSessionId?: string | null } = {})
         : Promise<Record<string, unknown>> {
         try {
-            return await this._readWorkflow(sessionId, options);
+            return await this._readWorkflow(sessionId, options, context);
         } catch (error) {
             throw workflowAdapterFailure(error);
         }
     }
 
-    private async _readWorkflow(sessionId: string, options: WorkflowReadOptions)
+    private async _readWorkflow(sessionId: string, options: WorkflowReadOptions,
+        context: { principal?: { provider?: string | null; subject?: string | null; displayName?: string | null } | null; originatingSessionId?: string | null } = {})
         : Promise<Record<string, unknown>> {
         this._ensureStarted();
         const failure = (code: string, status: number, message: string): Error => Object.assign(new Error(message), { code, status });
@@ -2083,7 +2315,25 @@ export class PilotSwarmManagementClient {
             throw failure("INVALID_REQUEST", 400, "runId must be a run id of 1 to 256 characters.");
         }
         const session = await this._catalog!.getSession(sessionId);
-        if (!session || session.deletedAt) throw failure("NOT_FOUND", 404, "Session not found.");
+        if (!session || session.deletedAt) {
+            const retained = await this._catalog!.getChildOutcome(sessionId);
+            if (retained) {
+                try {
+                    return retainedWorkflowReadModel(sessionId, retained, { ...options,
+                        ...(options?.runId !== undefined ? { run_id: options.runId } : {}),
+                    });
+                } catch (error) {
+                    const status = error instanceof WorkflowStoreError ? workflowReadStatus(error.code) : undefined;
+                    if (error instanceof WorkflowStoreError && status !== undefined) {
+                        // A cleaned-up Workflow's re-run refusal (I7) shows its kept outcome.
+                        Object.assign(error, { status, ...(Object.hasOwn(WORKFLOW_RERUN_READ_STATUS, error.code) ? { exposeDetails: true } : {}) });
+                        throw error;
+                    }
+                    throw error;
+                }
+            }
+            throw failure("NOT_FOUND", 404, "Session not found.");
+        }
         const store = this._catalog!.workflowStore?.();
         if (session.sessionKind !== "workflow" || !store) throw failure("WORKFLOW_NOT_FOUND", 404, "This session is not a durable Workflow.");
         const request = { ...options, runId };
@@ -2094,39 +2344,53 @@ export class PilotSwarmManagementClient {
             // and a step's proposed inputs (q6) compiled as its saves compile them. The portal reads a definition revision's and a
             // step's YAML only for a person who may change the workflow; this client is trusted.
             // With test mode off, test runs are not shown or found (review SF-5): this client's own test mode, or else the flag.
-            view = await readWorkflowModel({ store,
+            view = await readWorkflowModel({ store, catalog: this._catalog!,
                 readPackagePins: id => import("./workflow/package-pins.js").then(module => module.readWorkflowPackagePins(this._catalog!, id)),
                 ...(typeof enabled?.testMode === "boolean" ? { testMode: enabled.testMode } : {}), ...(enabled
-                ? { resolveAgent: createRegistryWorkflowAgentResolver(this._catalog!) } : {}) }, sessionId, request, "api");
+                ? { resolveAgent: createRegistryWorkflowAgentResolver(this._catalog!) } : {}) }, sessionId, request, "api", workflowReaderOf(context));
         } catch (error) {
-            const status = error instanceof WorkflowStoreError ? WORKFLOW_READ_STATUS[error.code] : undefined;
-            if (error instanceof WorkflowStoreError && status !== undefined) throw failure(error.code, status, error.message);
+            const status = error instanceof WorkflowStoreError ? workflowReadStatus(error.code) : undefined;
+            if (error instanceof WorkflowStoreError && status !== undefined) {
+                // A re-run plan's refusal (I7) keeps its details (the visit, its reason) for the caller, as Start's do.
+                throw Object.hasOwn(WORKFLOW_RERUN_READ_STATUS, error.code)
+                    ? Object.assign(failure(error.code, status, error.message), { details: error.details, exposeDetails: true })
+                    : failure(error.code, status, error.message);
+            }
             throw error;
         }
         // The read never depends on the option: absent (or no options at all, as for a host that lends this adapter its
         // catalog), the view is exactly the tool's. A page, an execution's value or a read of its own is not the view: it has
         // no commands.
         const given = (value: unknown) => value !== undefined && value !== null;
-        if (!enabled || workflowExclusiveRead(request) !== null || given(request.cursor) || given(request.executionId)
-            || given(request.kvRevision) || given(request.kvKey)) return view;
+        // Each approval row's mayAnswer (workflowApprovalAnswers), on a page and one execution as on the view.
+        const reader = workflowReaderOf(context).actor;
+        const callerIsOwner = reader.kind === "user" && session.owner?.provider === reader.provider && session.owner?.subject === reader.subject;
+        const state = await workflowApprovalState(store, view);
+        const testMode = resolveWorkflowTestMode(enabled?.testMode);
+        if (workflowExclusiveRead(request) !== null || given(request.cursor) || given(request.executionId)
+            || given(request.kvRevision) || given(request.kvKey)) {
+            if (state) {
+                const operations = enabled ? (await workflowCommandsForPerson(store, sessionId,
+                    { runId: typeof view.runId === "string" ? view.runId : null, testMode })).operations as string[] : [];
+                workflowApprovalAnswers(view, { state, callerIsOwner, acceptsAnswer: operations.includes("approval_respond") });
+            }
+            return view;
+        }
+        // A deployment that takes no person's command takes no person's approval answer either.
+        if (!enabled) {
+            workflowApprovalAnswers(view, { acceptsAnswer: false, callerIsOwner: false, state });
+            return view;
+        }
         const run = view.run as { runId?: unknown } | null | undefined;
         const shown = run !== null && typeof run === "object" && typeof run.runId === "string" ? run.runId : null;
         // A draft's current revision: its YAML is what a person who may change the draft edits.
         const definition = view.definition as { state?: unknown; currentRevision?: unknown } | null | undefined;
         const draftRevision = definition?.state === "draft" && typeof definition.currentRevision === "number" ? definition.currentRevision : null;
         const personCommands = await workflowCommandsForPerson(store, sessionId,
-            { runId: shown, draftRevision, published: definition?.state === "published",
-                testMode: resolveWorkflowTestMode(enabled.testMode) });
-        const visibleRun = isJsonObject(view.run) ? view.run : null;
-        const approvalExecutions = visibleRun === null ? [] : [...(Array.isArray(visibleRun.nodeExecutions) ? visibleRun.nodeExecutions : []),
-            ...(Array.isArray(visibleRun.openExecutions) ? visibleRun.openExecutions : [])];
-        const approvals = new Map<string, JsonValue>();
-        for (const execution of approvalExecutions) {
-            if (!isJsonObject(execution) || !isJsonObject(execution.approval) || typeof execution.approval.approvalId !== "string") continue;
-            approvals.set(execution.approval.approvalId, { approvalId: execution.approval.approvalId, runId: shown,
-                mayAnswer: false, reason: "Answer directly as the pinned Workflow owner in the portal." });
-        }
-        return { ...view, personCommands: { ...personCommands, ...(approvals.size > 0 ? { approvals: [...approvals.values()] } : {}) } };
+            { runId: shown, draftRevision, published: definition?.state === "published", testMode });
+        workflowApprovalAnswers(view, { state, callerIsOwner,
+            acceptsAnswer: (personCommands.operations as string[]).includes("approval_respond") });
+        return { ...view, personCommands };
     }
 
     /**
@@ -2136,8 +2400,8 @@ export class PilotSwarmManagementClient {
      * WORKFLOW_COMMANDS_UNAVAILABLE, 501, and nothing changes. The command is
      * the update_workflow tool's: `operation`, `operation_id` and the
      * operation's arguments (replace_definition, publish, publish_and_start,
-     * start, set_vars, pause, resume, cancel; stop, and the test operations
-     * while workflow test mode is on), run by the same implementation
+     * start, set_vars, pause, resume, cancel, approval_respond; stop, and the
+     * test operations while workflow test mode is on), run by the same implementation
      * (human-commands.ts). Authorization is the caller's (the portal gates
      * the session before this runs; the direct client is trusted), and its
      * actor is `options.principal` (a user) or, without one, this client as
@@ -2187,6 +2451,8 @@ export class PilotSwarmManagementClient {
             // OF7-R2: a person's real-agent test, start or publish_and_start with agent models is checked against the owning
             // session's catalog before anything is admitted.
             checkAgentModel: (choice, owner) => this._checkWorkflowAgentModel(choice, owner),
+            decisionCapability: () => this._workflowDecisionCapability(),
+            resolveDecisionProviderBindings: models => this._workflowDecisionProviderBindings(models),
         };
         try {
             // A command that names the session it comes from is refused a definition operation from inside a Workflow (SF-2).
@@ -2195,6 +2461,63 @@ export class PilotSwarmManagementClient {
         } catch (error) {
             // The details of a refusal (field errors, the conflicting revision, the controlling agent) are safe to show over the
             // Web API (exposeDetails), as its message is.
+            if (error instanceof WorkflowStoreError) {
+                throw Object.assign(failure(error.code, workflowCommandStatus(error.code), error.message, error.details), { exposeDetails: true });
+            }
+            if ((error as { code?: unknown })?.code === "WORKFLOW_HUMAN_INPUT_DENIED") throw Object.assign(error as Error, { exposeDetails: true });
+            throw error;
+        }
+    }
+
+    /**
+     * Deliver a typed message to a Workflow waiting at an open receive step
+     * (human-commands.ts: sendWorkflowInputForPerson). Returns the stored
+     * acceptance receipt; refusals carry their code, HTTP status, and
+     * safe details (`exposeDetails: true`).
+     */
+    async sendWorkflowInput(
+        sessionId: string,
+        input: SendWorkflowInputRequest,
+        options: { principal?: { provider?: string | null; subject?: string | null } | null; originatingSessionId?: string | null } = {},
+    ): Promise<WorkflowInputSendReceipt> {
+        try {
+            return await this._sendWorkflowInput(sessionId, input, options);
+        } catch (error) {
+            throw workflowAdapterFailure(error);
+        }
+    }
+
+    private async _sendWorkflowInput(
+        sessionId: string,
+        input: SendWorkflowInputRequest,
+        options: { principal?: { provider?: string | null; subject?: string | null } | null; originatingSessionId?: string | null },
+    ): Promise<WorkflowInputSendReceipt> {
+        this._ensureStarted();
+        const failure = (code: string, status: number, message: string, details?: unknown): Error =>
+            Object.assign(new Error(message), { code, status, ...(details !== undefined ? { details } : {}) });
+        const enabled = this.config.workflowCommands;
+        if (!enabled) {
+            throw Object.assign(failure("WORKFLOW_COMMANDS_UNAVAILABLE", 501,
+                "This deployment does not take workflow input from people yet; an agent session sends it with send_workflow_input."), { expose: true });
+        }
+        const session = await this._catalog!.getSession(sessionId);
+        if (!session || session.deletedAt) throw failure("NOT_FOUND", 404, "Session not found.");
+        const store = this._catalog!.workflowStore?.();
+        if (session.sessionKind !== "workflow" || !store) throw failure("WORKFLOW_NOT_FOUND", 404, "This session is not a durable Workflow.");
+        const provider = typeof options.principal?.provider === "string" ? options.principal.provider.trim() : "";
+        const subject = typeof options.principal?.subject === "string" ? options.principal.subject.trim() : "";
+        const actor: WorkflowActor = provider && subject ? { kind: "user", provider, subject } : { kind: "system", name: "management-client" };
+        const host: WorkflowHost = {
+            catalog: this._catalog!, store, duroxideClient: this._duroxideClient,
+            ...(typeof this.config.workflowScripts === "boolean" ? { scripts: this.config.workflowScripts } : {}),
+            testMode: resolveWorkflowTestMode(enabled.testMode),
+        };
+        try {
+            return await sendWorkflowInputForPerson(input, {
+                host, workflowSessionId: sessionId, actor,
+                ...(options.originatingSessionId !== undefined ? { originatingSessionId: options.originatingSessionId } : {}),
+            });
+        } catch (error) {
             if (error instanceof WorkflowStoreError) {
                 throw Object.assign(failure(error.code, workflowCommandStatus(error.code), error.message, error.details), { exposeDetails: true });
             }
@@ -2239,11 +2562,31 @@ export class PilotSwarmManagementClient {
             ...(packages ? { packageWorkflows: packages } : {}),
             // OF-S2-7: an agent node's model chosen at start is checked against the owning session's catalog (its owner's).
             checkAgentModel: (choice, owner) => this._checkWorkflowAgentModel(choice, owner),
+            decisionCapability: () => this._workflowDecisionCapability(),
+            resolveDecisionProviderBindings: models => this._workflowDecisionProviderBindings(models),
             // A person's Start has no parent grant; only the step's defaults and its agent's own declarations are available.
             describeAgentTools: async (node, _binding, _caller, agent) => ({ ...workflowAgentToolOffer(node, null, [],
                 [...defaults, ...(agent?.tools ?? []).map(name => ({ name }))], {}, agent,
                 COPILOT_NATIVE_TOOL_NAMES.filter(name => !NATIVE_EXCLUDED_TOOLS.includes(name) && name !== "task")), unchecked: true }),
         };
+    }
+
+    /** Fresh shared Decision availability; save and Start never rely on a cached chat default or first model. */
+    private async _workflowDecisionCapability(): Promise<ClusterDecisionCapability> {
+        const store = this._catalog?.providers;
+        if (!store || !this._modelProviders) {
+            return { available: false, defaultModel: null, models: [], reason: "no_cluster_decision_default" };
+        }
+        const [credentials, configured] = await Promise.all([store.allCredentials(), store.getClusterDecisionDefault()]);
+        return resolveClusterDecisionCapability(this._modelProviders, credentials, configured);
+    }
+
+    private async _workflowDecisionProviderBindings(models: string[]): Promise<Record<string, RuntimeDecisionProviderBinding | null>> {
+        const store = this._catalog?.providers;
+        if (!store || !this._modelProviders) return Object.fromEntries(models.map(model => [model, null]));
+        const credentials = await store.allCredentials();
+        return Object.fromEntries(models.map(model => [model,
+            resolveRuntimeDecisionProviderBinding(this._modelProviders, credentials, model)]));
     }
 
     /**
@@ -2343,16 +2686,44 @@ export class PilotSwarmManagementClient {
     }
 
     /**
+     * Phase 4: Read one package Workflow Definition's interface card in the context of an owning session.
+     * Uses the owning session's owner as package viewer (matching Start).
+     */
+    async readSessionWorkflowCard(ownerSessionId: string, ref: { name: string }): Promise<Record<string, unknown>> {
+        try {
+            const host = await this._sessionForDefinitions(ownerSessionId);
+            const name = typeof ref?.name === "string" && ref.name.trim() ? ref.name.trim() : null;
+            if (!name) throw new WorkflowStoreError("WORKFLOW_COMMAND_INVALID", "card needs name: <package>/<name>.");
+            const card = await readPackageWorkflowCard(host, ownerSessionId, requirePackageRef(name).ref, await this._sessionViewer(ownerSessionId));
+            return {
+                name: card.ref,
+                package: card.packageName,
+                version: card.semver,
+                attached: card.attached !== null,
+                ...(card.newerVersion ? { newerVersion: card.newerVersion } : {}),
+                inputsSchema: card.interface?.inputSchema ?? null,
+                exampleInputs: card.card.inputs.example,
+                outcomes: card.card.outcomes,
+                card: card.words,
+            };
+        } catch (error) {
+            throw this._definitionFailure(error);
+        }
+    }
+
+    /**
      * Stage 2.1: a person saves a revision (the YAML tab's Save; E2-1..E2-4). `definitionId` and `expectedRevision` name the
      * revision the edit was based on (Q1); without them, the first save of `name`. The session gets a note on its next turn
      * ("<person> saved <name> revision N."); nothing wakes it.
      */
     async saveSessionWorkflowDefinition(ownerSessionId: string, request: { name: string; yaml: string; definitionId?: string | null; expectedRevision?: number | null;
-        operationId: string }, options: { principal?: { provider?: string | null; subject?: string | null; displayName?: string | null; email?: string | null } | null } = {})
+        operationId: string }, options: { principal?: { provider?: string | null; subject?: string | null; displayName?: string | null; email?: string | null } | null;
+        originatingSessionId?: string | null } = {})
         : Promise<Record<string, unknown>> {
         try {
             this._requirePersonCommands();
             const host = await this._sessionForDefinitions(ownerSessionId);
+            await refuseSessionDefinitionFromInsideWorkflow(host.store, options.originatingSessionId);
             const provider = String(options.principal?.provider ?? "").trim();
             const subject = String(options.principal?.subject ?? "").trim();
             const display = String(options.principal?.displayName ?? options.principal?.email ?? "").trim() || null;
@@ -2368,25 +2739,73 @@ export class PilotSwarmManagementClient {
     }
 
     /** Stage 2.1: a person starts a Workflow from a revision (Start; Run again names the Workflow it repeats). */
-    async startSessionWorkflowDefinition(ownerSessionId: string, request: { definitionId: string; revision?: number | null; runAgainOf?: string | null;
+    async startSessionWorkflowDefinition(ownerSessionId: string, request: { definitionId?: string | null; name?: string | null; revision?: number | null; runAgainOf?: string | null;
         inputs?: unknown; vars?: Record<string, unknown> | null; notifyParent?: boolean; operationId: string; key?: string;
-        /** OF-S2-7: agent node models chosen at start, by state id (agent-models.ts); absent with runAgainOf: the repeated one's. */
-        agentModels?: unknown },
-        options: { principal?: { provider?: string | null; subject?: string | null } | null } = {}): Promise<Record<string, unknown>> {
+        workspace?: SessionWorkspace | { root: string; folder?: string; extra?: Record<string, unknown> } | null | "none";
+        /** Agent node models chosen at start, by state id (agent-models.ts); absent with runAgainOf: the repeated one's. */
+        agentModels?: unknown;
+        /** Additive Decision-node model overrides; absent with Run again retains the repeated effective bindings. */
+        decisionModels?: unknown;
+        /** Phase 3 I7: re-run an ended Workflow of this definition from a step (its inputs and workspace are the source's). */
+        rerunFrom?: { workflowId: string; executionId?: string | null; mode?: "run_again" | "continue" | "supply" | null; result?: unknown; note?: unknown } | null;
+        /** Phase 3 I7 (OQ5): an MCP server's call; it never reuses an answered approval. */
+        viaMcp?: boolean },
+        options: { principal?: { provider?: string | null; subject?: string | null } | null; originatingSessionId?: string | null } = {}): Promise<Record<string, unknown>> {
         try {
             this._requirePersonCommands();
+            const rerunFrom = personRerunFrom(request);
             const host = await this._sessionForDefinitions(ownerSessionId);
+            await refuseSessionDefinitionFromInsideWorkflow(host.store, options.originatingSessionId);
             const provider = String(options.principal?.provider ?? "").trim();
             const subject = String(options.principal?.subject ?? "").trim();
             const actor: WorkflowActor = provider && subject ? { kind: "user", provider, subject } : { kind: "system", name: "management-client" };
             const inputs = request.inputs === undefined ? {} : request.inputs;
-            return (await startSessionWorkflowDefinition(host, { ownerSessionId: ownerSessionId, definition: { definitionId: request.definitionId },
+            const [workspaceView, creationConfig, latestDefaultsEvents, latestWorkspaceEvents] = await Promise.all([
+                this.getSessionWorkspace(ownerSessionId),
+                this._catalog!.getSessionCreationConfig?.(ownerSessionId) ?? Promise.resolve(null),
+                this._catalog!.getSessionEventsBefore(ownerSessionId, Number.MAX_SAFE_INTEGER, 1, ["session.workspace_defaults"]),
+                this._catalog!.getSessionEventsBefore(ownerSessionId, Number.MAX_SAFE_INTEGER, 1, ["session.workspace_changed"]),
+            ]);
+            const inheritedWorkspace = !Object.hasOwn(request, "workspace");
+            const creation = creationConfig && typeof creationConfig === "object" ? creationConfig as Record<string, unknown> : null;
+            const latestWorkspaceEvent = latestWorkspaceEvents.find(event => event.eventType === "session.workspace_changed") as any;
+            const workspaceRevision = Number(latestWorkspaceEvent?.data?.revision ?? workspaceView.revision ?? 0) || 0;
+            const latestWorkspace = latestWorkspaceEvent
+                ? (latestWorkspaceEvent.data?.workspace && typeof latestWorkspaceEvent.data.workspace === "object"
+                    ? latestWorkspaceEvent.data.workspace as SessionWorkspace : null)
+                : workspaceView.workspace;
+            const capturedWorkspace = latestWorkspace
+                ?? (inheritedWorkspace && workspaceRevision === 0 && creation?.workspace && typeof creation.workspace === "object"
+                    ? creation.workspace as SessionWorkspace : null);
+            const defaultsEvent = latestDefaultsEvents.find(event => event.eventType === "session.workspace_defaults") as any;
+            const hasCreationDefaults = creation !== null && Object.hasOwn(creation, "workspaceDefaults");
+            // A re-run keeps its source Workflow's workspace, so a session with no turn yet may start one (S9).
+            if (!rerunFrom && request.workspace !== "none" && !defaultsEvent && !hasCreationDefaults) {
+                throw new WorkflowStoreError("WORKFLOW_COMMAND_INVALID", "The Workflow was not started because this session's effective "
+                    + "default folders have not been captured yet. Send one turn in the session, then start it again. Nothing was started.");
+            }
+            const capturedDefaults = defaultsEvent
+                ? readDefaultsRecord(Object.hasOwn(defaultsEvent.data ?? {}, "capturedDefaults")
+                    ? defaultsEvent.data.capturedDefaults : defaultsEvent.data)
+                : hasCreationDefaults ? readDefaultsRecord(creation.workspaceDefaults) : null;
+            const capturedWorkingDirectory = inheritedWorkspace && workspaceRevision === 0 && capturedWorkspace === null
+                && typeof creation?.workingDirectory === "string" && creation.workingDirectory
+                ? creation.workingDirectory : undefined;
+            return (await startSessionWorkflowDefinition(host, { ownerSessionId: ownerSessionId,
+                definition: { definitionId: request.definitionId ?? null, name: request.name ?? null },
                 revision: request.revision ?? null, runAgainOf: request.runAgainOf ?? null, inputs: inputs as JsonValue,
                 vars: (request.vars ?? null) as { [key: string]: JsonValue } | null, notifyParent: request.notifyParent !== false, actor,
                 operationId: request.operationId,
                 ...(request.key !== undefined ? { key: request.key } : {}),
+                workspace: inheritedWorkspace ? capturedWorkspace : (request.workspace ?? null),
+                workspaceDefaults: request.workspace === "none" ? null : capturedDefaults,
+                ...(capturedWorkingDirectory ? { workspaceWorkingDirectory: capturedWorkingDirectory } : {}),
+                workspaceInherited: inheritedWorkspace,
                 // OF7-R4: kept as given, an explicit {} included (it clears Run again's choices); the start parses and checks it.
                 ...(request.agentModels !== undefined && request.agentModels !== null ? { agentModels: request.agentModels } : {}),
+                ...(request.decisionModels !== undefined && request.decisionModels !== null ? { decisionModels: request.decisionModels } : {}),
+                // Phase 3 I7: OQ5 (viaMcp) and M3 (originatingSessionId) decide approval reuse and the OQ1 tool grant.
+                ...(rerunFrom ? { rerunFrom, viaMcp: request.viaMcp === true, originatingSessionId: options.originatingSessionId ?? null } : {}),
             })) as unknown as Record<string, unknown>;
         } catch (error) {
             throw this._definitionFailure(error);
@@ -2394,18 +2813,172 @@ export class PilotSwarmManagementClient {
     }
 
     /** Stage 2.1: a person deletes a definition (Q8); refused while one of its Workflows is active (R6). */
-    async deleteSessionWorkflowDefinition(ownerSessionId: string, request: { definitionId: string; operationId: string },
-        options: { principal?: { provider?: string | null; subject?: string | null; displayName?: string | null } | null } = {}): Promise<Record<string, unknown>> {
+    async deleteSessionWorkflowDefinition(ownerSessionId: string, request: { definitionId?: string | null; name?: string | null; operationId: string },
+        options: { principal?: { provider?: string | null; subject?: string | null; displayName?: string | null } | null; originatingSessionId?: string | null } = {}): Promise<Record<string, unknown>> {
         try {
             this._requirePersonCommands();
             const host = await this._sessionForDefinitions(ownerSessionId);
+            await refuseSessionDefinitionFromInsideWorkflow(host.store, options.originatingSessionId);
             const provider = String(options.principal?.provider ?? "").trim();
             const subject = String(options.principal?.subject ?? "").trim();
             const actor = provider && subject ? { kind: "user" as const, provider, subject, display: options.principal?.displayName ?? null }
                 : { kind: "system" as const, name: "management-client" };
-            const stored = await deleteSessionWorkflowDefinition(host, { ownerSessionId: ownerSessionId, definitionId: request.definitionId, actor,
-                operationId: request.operationId });
+            const stored = await deleteSessionWorkflowDefinition(host, {
+                ownerSessionId: ownerSessionId,
+                definitionId: request.definitionId ?? null,
+                name: request.name ?? null,
+                actor,
+                operationId: request.operationId,
+            });
             return { ...stored.receipt, replayed: stored.replayed } as unknown as Record<string, unknown>;
+        } catch (error) {
+            throw this._definitionFailure(error);
+        }
+    }
+
+    /**
+     * Phase 4: Read Workflow skills packaged with this deployment (exact name match, never path-joined).
+     * Lists all available Workflow skills when `name` is omitted; returns `{ name, description, content }` when given.
+     */
+    async readWorkflowSkills(options: { name?: string | null } = {})
+        : Promise<{ skills: Array<{ name: string; description: string }> } | { name: string; description: string; content: string }> {
+        this._ensureStarted();
+        try {
+            const testMode = resolveWorkflowTestMode(this.config.workflowCommands?.testMode);
+            const loaded = loadCachedWorkflowSkills(testMode);
+            const byName = new Map<string, (typeof loaded)[number]>();
+            for (const skill of loaded) {
+                if (!byName.has(skill.name)) byName.set(skill.name, skill);
+            }
+            const sorted = [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
+            if (options?.name === undefined || options?.name === null) {
+                return { skills: sorted.map(skill => ({ name: skill.name, description: skill.description })) };
+            }
+            if (typeof options.name !== "string" || !options.name.trim()) {
+                throw new WorkflowStoreError("WORKFLOW_COMMAND_INVALID", "name must be a non-empty Workflow skill name.");
+            }
+            const requested = options.name.trim();
+            const found = sorted.find(skill => skill.name === requested);
+            if (!found) {
+                throw new WorkflowStoreError(
+                    "WORKFLOW_SKILL_NOT_FOUND",
+                    `No Workflow skill '${requested}' is available on this deployment. Available skills: ${sorted.map(s => s.name).join(", ")}.`,
+                );
+            }
+            return { name: found.name, description: found.description, content: found.prompt };
+        } catch (error) {
+            throw this._definitionFailure(error);
+        }
+    }
+
+    /**
+     * Phase 4: Pure no-write validation of Workflow YAML against this deployment's compiler, scripts posture,
+     * and Cluster Decision Default capability.
+     */
+    async validateWorkflowDefinition(yaml: string): Promise<WorkflowValidationResult> {
+        this._ensureStarted();
+        try {
+            if (typeof yaml !== "string") {
+                throw new WorkflowStoreError("WORKFLOW_COMMAND_INVALID", "yaml must be a string.");
+            }
+            return await validateWorkflowYaml(yaml, {
+                ...(this.config.workflowScripts !== undefined ? { scripts: this.config.workflowScripts } : {}),
+                decisionCapability: () => this._workflowDecisionCapability(),
+            });
+        } catch (error) {
+            throw this._definitionFailure(error);
+        }
+    }
+
+    /**
+     * Phase 4 / Stage 2.3: Create a coordinating session for a package Workflow Definition `<package>/<name>`:
+     * prepare (version-pinned) -> createSession -> attachSessionWorkflowPackage (delete on failure, S2SF-F3) -> kickoff send.
+     *
+     * Callers that already hold a started `PilotSwarmClient` (Portal, MCP direct mode) should pass `options.client`
+     * to avoid the per-call cost of starting and initializing a temporary `PilotSwarmClient`.
+     */
+    async createSessionForWorkflow(ref: string, options: CreateSessionForWorkflowOptions = {}): Promise<CreatedWorkflowCoordinatingSession> {
+        this._ensureStarted();
+        try {
+            if (options.originatingSessionId !== undefined && options.originatingSessionId !== null) {
+                await refuseSessionDefinitionFromInsideWorkflow(this._catalog?.workflowStore?.() ?? null, options.originatingSessionId);
+            }
+            const principal = options.principal !== undefined
+                ? options.principal
+                : (options.owner?.provider && options.owner?.subject
+                    ? { provider: options.owner.provider, subject: options.owner.subject, displayName: options.owner.displayName ?? options.owner.email ?? null }
+                    : null);
+            const prepared = await this.prepareSessionForWorkflow(ref, principal);
+            let tempClient: PilotSwarmClient | null = null;
+            let sessionClient: Pick<PilotSwarmClient, "createSession">;
+            if (options.client) {
+                sessionClient = options.client;
+            } else {
+                tempClient = new PilotSwarmClient({
+                    store: this.config.store!,
+                    ...(this.config.storageConfig ? { storageConfig: this.config.storageConfig } : {}),
+                    ...(this.config.useManagedIdentity !== undefined ? { useManagedIdentity: this.config.useManagedIdentity } : {}),
+                    ...(this.config.cmsFactsDatabaseUrl ? { cmsFactsDatabaseUrl: this.config.cmsFactsDatabaseUrl } : {}),
+                    ...(this.config.aadDbUser ? { aadDbUser: this.config.aadDbUser } : {}),
+                    ...(this.config.cmsSchema ? { cmsSchema: this.config.cmsSchema } : {}),
+                    ...(this.config.duroxideSchema ? { duroxideSchema: this.config.duroxideSchema } : {}),
+                    ...(this.config.factsSchema ? { factsSchema: this.config.factsSchema } : {}),
+                    ...(this.config.factsProvider ? { factsProvider: this.config.factsProvider } : {}),
+                    ...(this.config.enhancedFactsDatabaseUrl ? { enhancedFactsDatabaseUrl: this.config.enhancedFactsDatabaseUrl } : {}),
+                    ...(this.config.enhancedFactsSchema ? { enhancedFactsSchema: this.config.enhancedFactsSchema } : {}),
+                    ...(this.config.modelProvidersPath ? { modelProvidersPath: this.config.modelProvidersPath } : {}),
+                    ...(this.config.traceWriter ? { traceWriter: this.config.traceWriter } : {}),
+                } as any);
+                await tempClient.start();
+                sessionClient = tempClient;
+            }
+            try {
+                const session = await sessionClient.createSession({
+                    ...(options.model ? { model: options.model } : {}),
+                    ...(options.reasoningEffort ? { reasoningEffort: options.reasoningEffort } : {}),
+                    ...(options.contextTier ? { contextTier: options.contextTier } : {}),
+                    systemMessage: prepared.systemMessage,
+                    ...(options.owner ? { owner: options.owner } : {}),
+                    ...(options.groupId ? { groupId: options.groupId } : {}),
+                    ...(options.visibility ? { visibility: options.visibility } : {}),
+                } as any);
+                try {
+                    await this.attachSessionWorkflowPackage(
+                        session.sessionId,
+                        {
+                            ref: prepared.ref,
+                            operationId: `session-for-workflow:${session.sessionId}`,
+                            coordinating: true,
+                            title: prepared.title,
+                            packageId: prepared.packageId,
+                            sha256: prepared.sha256,
+                        },
+                        { principal },
+                    );
+                } catch (error) {
+                    await this.deleteSession(session.sessionId).catch(() => {});
+                    throw error;
+                }
+                if (options.client) {
+                    options.onSession?.(session);
+                }
+                await session.send(prepared.kickoff, {
+                    bootstrap: true,
+                    sender: { kind: "system", display: `${prepared.ref} kickoff`, origin: "api" },
+                });
+                const created = await this.getSession(session.sessionId).catch(() => null);
+                return {
+                    sessionId: session.sessionId,
+                    model: created?.model || null,
+                    reasoningEffort: created?.reasoningEffort || (options.reasoningEffort as string | undefined) || undefined,
+                    workflowRef: prepared.ref,
+                    title: prepared.title,
+                };
+            } finally {
+                if (tempClient) {
+                    await tempClient.stop().catch(() => {});
+                }
+            }
         } catch (error) {
             throw this._definitionFailure(error);
         }
@@ -2504,16 +3077,42 @@ export class PilotSwarmManagementClient {
     }
 
     /** P6: a person attaches the package's newer version to a locked definition, for the session's next Workflow. */
-    async updateSessionWorkflowPackage(ownerSessionId: string, request: { definitionId: string; operationId: string },
-        options: { principal?: { provider?: string | null; subject?: string | null; displayName?: string | null } | null } = {}): Promise<Record<string, unknown>> {
+    async updateSessionWorkflowPackage(ownerSessionId: string, request: { definitionId?: string | null; name?: string | null; operationId: string },
+        options: { principal?: { provider?: string | null; subject?: string | null; displayName?: string | null } | null; originatingSessionId?: string | null } = {}): Promise<Record<string, unknown>> {
         try {
             this._requirePersonCommands();
             const host = await this._sessionForDefinitions(ownerSessionId);
+            await refuseSessionDefinitionFromInsideWorkflow(host.store, options.originatingSessionId);
             // Review PRS-002: refused for a session inside a Workflow before the definition is looked up (as the attach it makes).
             await requireSessionDefinitionsWritable(host, ownerSessionId);
-            const definition = await host.store.sessionDefinitions.readDefinition(request.definitionId);
+            const reqDefId = typeof request.definitionId === "string" && request.definitionId.trim() ? request.definitionId.trim() : null;
+            const reqName = typeof request.name === "string" && request.name.trim() ? request.name.trim() : null;
+            if (!reqDefId && !reqName) {
+                throw new WorkflowStoreError("WORKFLOW_COMMAND_INVALID", "updateSessionWorkflowPackage needs definitionId or name.");
+            }
+            const storedOp = await host.store.sessionDefinitions.readStoredOperation?.<SessionAttachReceipt>(ownerSessionId, request.operationId);
+            if (storedOp) {
+                if (storedOp.kind !== "attach") {
+                    throw new WorkflowStoreError("OPERATION_CONFLICT", `Operation ${request.operationId} was used for a different request; use another operation id.`);
+                }
+                const matchesId = !reqDefId || storedOp.receipt.definitionId === reqDefId;
+                const matchesName = !reqName || storedOp.receipt.name === reqName;
+                if (!matchesId || !matchesName) {
+                    throw new WorkflowStoreError("OPERATION_CONFLICT", `Operation ${request.operationId} was used for a different request; use another operation id.`);
+                }
+                return { ...storedOp.receipt, replayed: true } as unknown as Record<string, unknown>;
+            }
+            const definition = reqDefId
+                ? await host.store.sessionDefinitions.readDefinition(reqDefId)
+                : await host.store.sessionDefinitions.readDefinitionByName(ownerSessionId, reqName!);
+            if (reqDefId && reqName && definition && definition.ownerSessionId === ownerSessionId && definition.name !== reqName) {
+                throw new WorkflowStoreError("WORKFLOW_COMMAND_INVALID",
+                    `definition_id ${reqDefId} is ${definition.name}, not ${reqName}. Pass either definition_id or name, or matching values.`);
+            }
             if (!definition || definition.ownerSessionId !== ownerSessionId || definition.deletedAt !== null || !definition.locked) {
-                throw new WorkflowStoreError("DEFINITION_NOT_FOUND", "This session has no package Workflow Definition with that id.");
+                throw new WorkflowStoreError("DEFINITION_NOT_FOUND", reqName
+                    ? `This session has no package Workflow Definition named ${reqName}.`
+                    : "This session has no package Workflow Definition with that id.");
             }
             // S2SF-F6 / L4: only the same package's strictly greater version (PACKAGE_NOT_NEWER for a rollback or another package).
             return await this.attachSessionWorkflowPackage(ownerSessionId, { ref: definition.name, operationId: request.operationId, newerOnly: true }, options);
@@ -2523,18 +3122,26 @@ export class PilotSwarmManagementClient {
     }
 
     /** E2-7, P5: a person's Make a copy of a locked definition: an editable definition of the session's own, at revision 1. */
-    async copySessionWorkflowDefinition(ownerSessionId: string, request: { definitionId: string; revision?: number | null; operationId: string },
-        options: { principal?: { provider?: string | null; subject?: string | null; displayName?: string | null; email?: string | null } | null } = {})
+    async copySessionWorkflowDefinition(ownerSessionId: string, request: { definitionId?: string | null; name?: string | null; revision?: number | null; operationId: string },
+        options: { principal?: { provider?: string | null; subject?: string | null; displayName?: string | null; email?: string | null } | null; originatingSessionId?: string | null } = {})
         : Promise<Record<string, unknown>> {
         try {
             this._requirePersonCommands();
             const host = await this._sessionForDefinitions(ownerSessionId);
+            await refuseSessionDefinitionFromInsideWorkflow(host.store, options.originatingSessionId);
             const provider = String(options.principal?.provider ?? "").trim();
             const subject = String(options.principal?.subject ?? "").trim();
             const display = String(options.principal?.displayName ?? options.principal?.email ?? "").trim() || null;
             const actor = provider && subject ? { kind: "user" as const, provider, subject, display } : { kind: "system" as const, name: "management-client" };
-            const stored = await copySessionPackageWorkflow(host, { ownerSessionId: ownerSessionId, definitionId: request.definitionId, revision: request.revision ?? null,
-                actor, operationId: request.operationId, personWords: display ?? (subject || "A person") });
+            const stored = await copySessionPackageWorkflow(host, {
+                ownerSessionId: ownerSessionId,
+                definitionId: request.definitionId ?? null,
+                name: request.name ?? null,
+                revision: request.revision ?? null,
+                actor,
+                operationId: request.operationId,
+                personWords: display ?? (subject || "A person"),
+            });
             return { ...stored.receipt, replayed: stored.replayed } as unknown as Record<string, unknown>;
         } catch (error) {
             throw this._definitionFailure(error);
@@ -2542,9 +3149,23 @@ export class PilotSwarmManagementClient {
     }
 
     async getWorkflowCapabilities(): Promise<Record<string, unknown> | null> {
+        let decision: ClusterDecisionCapability | undefined;
+        const store = this._catalog?.providers;
+        if (store) {
+            try {
+                const [credentials, configured] = await Promise.all([store.allCredentials(), store.getClusterDecisionDefault()]);
+                decision = resolveClusterDecisionCapability(this._modelProviders,
+                    credentials.sort((a, b) => a.name.localeCompare(b.name)), configured);
+            } catch {
+                // Decision is an optional catalog capability. A failed provider/default read must not remove the
+                // ordinary Workflow capability advertisement. Admission remains fail-closed.
+                decision = { available: false, defaultModel: null, models: [], reason: "cluster_decision_default_ineligible" };
+            }
+        }
         return workflowCapabilities({
             read: typeof this._catalog?.workflowStore === "function",
             commands: this.config?.workflowCommands ?? null,
+            decision,
         });
     }
 
@@ -3158,6 +3779,7 @@ export class PilotSwarmManagementClient {
                 { code: "REGENERATE_UNSUPPORTED" },
             );
         }
+        await this._assertOrchestrationVersionSupported(`session-${sessionId}`, sessionId, "regenerateSession");
         const store = this._requireProviders();
         if (!this._modelProviders) throw new Error("Provider type catalog is unavailable");
         const actor = session.owner ? await store.lookupUserId(session.owner) : null;
@@ -3297,6 +3919,7 @@ export class PilotSwarmManagementClient {
         }
         // A person's steer into a workflow agent state's subtree is refused; a parent agent's (agent-stamped) passes.
         await assertWorkflowHumanInputAllowed(this._workflowStoreOrNull(), sessionId, "steer", opts?.caller?.sender);
+        await this._assertOrchestrationVersionSupported(`session-${sessionId}`, sessionId, "steerSessionTurn");
         // The flag gates new steers only. The catalog checks it under the
         // session row lock after its request-id retry lookup, so a retry of
         // an already recorded request id still gets its first answer (or
@@ -3353,14 +3976,17 @@ export class PilotSwarmManagementClient {
         if (target?.sessionKind === "workflow") {
             return { outcome: "no_active_turn", detail: "a Workflow session has no turn; stop or cancel its Workflow instead" };
         }
+        // Capture the wait before version/storage awaits can replace it.
+        const observedStatus = target?.state === "waiting" ? await this.getSessionStatus(sessionId) : undefined;
+        await this._assertOrchestrationVersionSupported(`session-${sessionId}`, sessionId, "stopSessionTurn");
         const added = await this._turnControlAdd(sessionId, "stop", reason, requestId, opts?.caller);
         if ("refused" in added) {
             if (added.refused === "legacy_turn") {
-                return this._legacyStopSessionTurn(sessionId, { reason, timeoutMs });
+                return this._legacyStopSessionTurn(sessionId, { reason, timeoutMs, observedStatus });
             }
             if (added.refused === "no_turn") {
                 if (target?.state === "waiting") {
-                    return this._legacyStopSessionTurn(sessionId, { reason, timeoutMs, parkedOnly: true });
+                    return this._legacyStopSessionTurn(sessionId, { reason, timeoutMs, parkedOnly: true, observedStatus });
                 }
                 return { outcome: "no_active_turn", detail: "no turn is running" };
             }
@@ -3452,7 +4078,7 @@ export class PilotSwarmManagementClient {
      */
     private async _legacyStopSessionTurn(
         sessionId: string,
-        opts?: { reason?: string; timeoutMs?: number; parkedOnly?: boolean },
+        opts?: { reason?: string; timeoutMs?: number; parkedOnly?: boolean; observedStatus?: SessionStatusChange },
     ): Promise<StopTurnResult> {
         this._ensureStarted();
         const row = await this._catalog!.getSession(sessionId);
@@ -3462,7 +4088,7 @@ export class PilotSwarmManagementClient {
         const turnIndex = !opts?.parkedOnly && row.state === "running" ? row.activeTurnIndex ?? undefined : undefined;
         let waitId: string | undefined;
         if (turnIndex === undefined && (row.state === "waiting" || (!opts?.parkedOnly && row.state === "running"))) {
-            const status = await this.getSessionStatus(sessionId);
+            const status = opts?.observedStatus ?? await this.getSessionStatus(sessionId);
             const pending = status.customStatus?.signalWait;
             if (pending?.waitId && !status.customStatus?.signalWaitInterrupted) {
                 const execution = await requireSignalExecution(this._duroxideClient, sessionId);
@@ -4888,6 +5514,11 @@ export class PilotSwarmManagementClient {
         }
         // A workflow agent state's subtree takes no human prompts (R13); an agent-stamped message passes.
         await assertWorkflowHumanInputAllowed(this._workflowStoreOrNull(), sessionId, "prompt", options?.sender);
+        const orchId = `session-${sessionId}`;
+        // Boundary 3: check retired version BEFORE terminal-state checks so a
+        // session already failed by a retired sentinel still returns the
+        // actionable ORCHESTRATION_VERSION_RETIRED error.
+        await this._assertOrchestrationVersionSupported(orchId, sessionId, "sendMessage");
         if (session.status === "failed" || session.status === "cancelled") {
             throw new Error(
                 `Session ${sessionId.slice(0, 8)} is a terminal orchestration and cannot accept new messages.`,
@@ -4904,7 +5535,6 @@ export class PilotSwarmManagementClient {
                 `Session ${sessionId.slice(0, 8)} is a completed terminal orchestration and cannot accept new messages.`,
             );
         }
-        const orchId = `session-${sessionId}`;
         await this._assertOrchestrationLive(orchId, sessionId, "sendMessage");
         await this._catalog!.updateSession(sessionId, {
             state: "running",
@@ -5038,6 +5668,29 @@ export class PilotSwarmManagementClient {
      * caller sees an actionable error and can retry through the start-aware
      * path (`PilotSwarmSession.send` → `_ensureOrchestrationAndSend`).
      */
+    private async _readOrchestrationVersion(orchId: string): Promise<string | null> {
+        if (!this._duroxideClient || typeof this._duroxideClient.getInstanceInfo !== "function") {
+            return null;
+        }
+        try {
+            const info = await this._duroxideClient.getInstanceInfo(orchId);
+            return extractSessionOrchestrationVersion(info);
+        } catch {
+            return null;
+        }
+    }
+
+    private async _assertOrchestrationVersionSupported(
+        orchId: string,
+        sessionId: string,
+        operation: string,
+    ): Promise<void> {
+        const version = await this._readOrchestrationVersion(orchId);
+        if (isRetiredSessionOrchestrationVersion(version)) {
+            throw retiredSessionOrchestrationError(version!, { sessionId, operation });
+        }
+    }
+
     private async _assertOrchestrationLive(
         orchId: string,
         sessionId: string,
@@ -5066,6 +5719,7 @@ export class PilotSwarmManagementClient {
                 `Use PilotSwarmSession.send (which starts the orchestration on the first turn) instead of the management enqueue path.`,
             ), { orchestrationNotStarted: true });
         }
+        await this._assertOrchestrationVersionSupported(orchId, sessionId, operation);
     }
 
     /**
@@ -5258,7 +5912,7 @@ export class PilotSwarmManagementClient {
         actor: number | null,
         isAdmin: boolean,
         tuple: DefaultTuple,
-        scope: "user" | "cluster" | "system",
+        scope: "user" | "cluster" | "system" | "cluster_decision",
     ): Promise<DefaultTuple> {
         if (!tuple.provider) return normalizeDefaultTuple(null);
         const rows = await store.listProviders(actor, isAdmin);
@@ -5267,19 +5921,36 @@ export class PilotSwarmManagementClient {
         if (scope === "user" && !row.usableByMe) {
             throw new ProviderError("PROVIDER_NOT_FOUND", `There is no provider named "${tuple.provider}".`);
         }
-        if (scope === "cluster" && row.class !== "shared") {
-            throw new ProviderError("PROVIDER_INVALID", "The cluster default must be a shared provider.");
+        if ((scope === "cluster" || scope === "cluster_decision") && row.class !== "shared") {
+            throw new ProviderError("PROVIDER_INVALID", scope === "cluster_decision"
+                ? "The Cluster Decision Default must be a shared provider."
+                : "The cluster default must be a shared provider.");
         }
         if (scope === "system" && !row.systemEligible) {
             throw new ProviderError("PROVIDER_INVALID", `Provider "${row.name}" is not enabled for system sessions.`);
         }
-        const normalized = this._normalizeProviderTuple(row, tuple);
+        let normalized: DefaultTuple;
+        if (scope === "cluster_decision") {
+            const prefix = `${row.name}:`;
+            const modelName = tuple.model?.startsWith(prefix) ? tuple.model.slice(prefix.length) : "";
+            if (!modelName || !this._modelProviders?.getDecisionDescriptor(`${row.typeId}:${modelName}`)) {
+                throw new ProviderError("PROVIDER_INVALID", `The model must name an exact Decision model offered by "${row.name}": "${row.name}:<model>".`);
+            }
+            if (tuple.reasoning || tuple.context) {
+                throw new ProviderError("PROVIDER_INVALID", "Decision models do not offer chat reasoning efforts or context tiers.");
+            }
+            normalized = { provider: row.name, model: `${row.name}:${modelName}`, reasoning: null, context: null };
+        } else {
+            normalized = this._normalizeProviderTuple(row, tuple);
+        }
         const credential = scope === "system"
             ? await store.getSystemCredential(row.name)
             : await store.getCredential(row.name, actor);
         const modelName = normalized.model!.slice(normalized.model!.indexOf(":") + 1);
         if (!credential || !this._modelProviders
-            || !resolveProviderCredential(this._modelProviders, credential, modelName)) {
+            || !(scope === "cluster_decision"
+                ? resolveQualifiedDecisionProviderCredential(this._modelProviders, credential, modelName)
+                : resolveProviderCredential(this._modelProviders, credential, modelName))) {
             throw new ProviderError("PROVIDER_INVALID", `Provider "${row.name}" does not have a usable credential and endpoint.`);
         }
         return normalized;
@@ -5527,7 +6198,8 @@ export class PilotSwarmManagementClient {
      * Remove a shared provider. Its sessions are not moved anywhere: they
      * wait on a name that no longer resolves, and the count says how many.
      */
-    async deleteProvider(viewer: ProviderViewer, name: string): Promise<{ name: string; waitingSessions: number }> {
+    async deleteProvider(viewer: ProviderViewer, input: string | { name: string }): Promise<{ name: string; waitingSessions: number }> {
+        const name = typeof input === "string" ? input : input.name;
         const { store, actor, isAdmin } = await this._providerActor(viewer);
         const result = { name, waitingSessions: await store.deleteProvider(name, actor, isAdmin) };
         await this._auditProviderMutation(viewer, "deleteProvider", name, { waitingSessions: result.waitingSessions });
@@ -5670,11 +6342,17 @@ export class PilotSwarmManagementClient {
 
     async setModelDefault(viewer: ProviderViewer, input: ModelDefaultInput): Promise<DefaultTuple> {
         const { store, actor, isAdmin } = await this._providerActor(viewer);
-        if (input.scope !== "user" && input.scope !== "cluster") {
-            throw new ProviderError("PROVIDER_INVALID", "scope must be user or cluster.");
+        if (input.scope !== "user" && input.scope !== "cluster" && input.scope !== "cluster_decision") {
+            throw new ProviderError("PROVIDER_INVALID", "scope must be user, cluster or cluster_decision.");
         }
-        if (input.scope === "cluster" && !isAdmin) {
-            throw new ProviderError("PROVIDER_FORBIDDEN", "Only an administrator can set the cluster default.");
+        if (input.scope !== "user" && !isAdmin) {
+            throw new ProviderError("PROVIDER_FORBIDDEN", input.scope === "cluster_decision"
+                ? "Only an administrator can set the Cluster Decision Default."
+                : "Only an administrator can set the cluster default.");
+        }
+        if (input.scope === "cluster_decision"
+            && Boolean(String(input.provider ?? "").trim()) !== Boolean(String(input.model ?? "").trim())) {
+            throw new ProviderError("PROVIDER_INVALID", "The Cluster Decision Default needs both a provider and model, or neither to clear it.");
         }
         const requested = normalizeDefaultTuple({
             provider: input.provider,
@@ -5683,7 +6361,8 @@ export class PilotSwarmManagementClient {
             context: input.contextTier ?? null,
         });
         const next = await this._validatedDefaultTuple(store, actor, isAdmin, requested, input.scope);
-        if (input.scope === "cluster") await store.setClusterDefault(next, isAdmin);
+        if (input.scope === "cluster_decision") await store.setClusterDecisionDefault(next, isAdmin);
+        else if (input.scope === "cluster") await store.setClusterDefault(next, isAdmin);
         else await store.setUserDefault(actor, next);
         await this._auditProviderMutation(viewer, "setModelDefault", next.provider, {
             scope: input.scope, model: next.model, cleared: next.provider === null,
@@ -5739,6 +6418,7 @@ export class PilotSwarmManagementClient {
     async getModelDefaults(viewer: ProviderViewer): Promise<{
         userSession: { configured: DefaultTuple; effective: ResolvedModelDefault | null; error: string | null };
         clusterSession: { configured: DefaultTuple; effective: ResolvedModelDefault | null; error: string | null };
+        clusterDecision: { configured: DefaultTuple; effective: ResolvedModelDefault | null; error: string | null };
         system: { configured: DefaultTuple; effective: ResolvedModelDefault | null; error: string | null; updatedBy: number | null; updatedAt: string | null };
         systemOverrides: SystemAgentModelOverride[];
     }> {
@@ -5798,6 +6478,18 @@ export class PilotSwarmManagementClient {
                 (credential) => credential.class === "shared" || credential.systemUseEnabled === true,
                 systemFallback)
             : { tuple: null, source: "first_available" as const, error: "Provider type catalog is unavailable." };
+        let configuredDecision = normalizeDefaultTuple(null);
+        let decision: ClusterDecisionCapability = { available: false, defaultModel: null, models: [], reason: "cluster_decision_default_ineligible" };
+        let decisionError: string | null = null;
+        try {
+            configuredDecision = normalizeDefaultTuple(configured.clusterDecision);
+            decision = resolveClusterDecisionCapability(this._modelProviders, credentials, configuredDecision);
+            if (decision.reason === "cluster_decision_default_ineligible") {
+                decisionError = "The configured Cluster Decision Default is not an eligible shared Decision model.";
+            }
+        } catch {
+            decisionError = "The Decision model catalog or Cluster Decision Default could not be read.";
+        }
         return {
             userSession: {
                 configured: configured.mine,
@@ -5808,6 +6500,11 @@ export class PilotSwarmManagementClient {
                 configured: configured.cluster,
                 effective: this._resolvedDefault(clusterResolution.tuple, clusterResolution.source),
                 error: clusterResolution.error,
+            },
+            clusterDecision: {
+                configured: configuredDecision,
+                effective: decision.available ? this._resolvedDefault(configuredDecision, "cluster_decision_default") : null,
+                error: decisionError,
             },
             system: {
                 configured: isAdmin ? configured.system : normalizeDefaultTuple(null),
@@ -6025,11 +6722,11 @@ export class PilotSwarmManagementClient {
      * agent (with '(none)' for unbound sessions) plus a day×agent series.
      * Same viewer scoping as getProviderUsageSummary.
      */
-    async getProviderUsageAgents(viewer: ProviderViewer, query: ProviderUsageSummaryQuery = {}): Promise<Record<string, unknown>> {
+    async getProviderUsageAgents(viewer: ProviderViewer, query: ProviderUsageSummaryQuery = {}): Promise<ProviderUsageAgents> {
         const { store, actor, isAdmin } = await this._providerActor(viewer);
         const days = clampInteger(query.days ?? undefined, 14, 1, 365);
         const providers = Array.isArray(query.providers) ? query.providers : null;
-        return await store.usageAgents(actor, isAdmin, days, providers, viewer.adminScope === "cluster" && isAdmin) as Record<string, unknown>;
+        return await store.usageAgents(actor, isAdmin, days, providers, viewer.adminScope === "cluster" && isAdmin) as unknown as ProviderUsageAgents;
     }
 
     /** Sessions waiting on a limit right now, with what is holding each one. */
@@ -6526,6 +7223,15 @@ export class PilotSwarmManagementClient {
             }
         }
         return out;
+    }
+
+    async listRuntimeDecisionModels(viewer: ProviderViewer): Promise<ModelSummary[]> {
+        const { store, actor, isAdmin } = await this._providerActor(viewer);
+        const [providers, credentials] = await Promise.all([store.listProviders(actor, isAdmin), store.allCredentials()]);
+        const usable = new Set(providers.filter((provider) => provider.class === "shared" && provider.usableByMe).map((provider) => provider.name));
+        return runtimeDecisionModels(this._modelProviders, credentials.filter((credential) => usable.has(credential.name)))
+            .map((model) => ({ ...model, catalogKind: "runtime_provider" as const, credentialAvailable: true }))
+            .sort((a, b) => a.qualifiedName.localeCompare(b.qualifiedName));
     }
 
     /**

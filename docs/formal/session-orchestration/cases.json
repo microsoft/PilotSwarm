@@ -7284,5 +7284,1742 @@
    "properties": [],
    "deadlock": true
   }
+ },
+ {
+  "id": "rl.safety",
+  "module": "RuntimeLoss",
+  "config": "rl.safety.cfg",
+  "mode": "reviewed",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_StoreNeverTorn",
+   "Inv_NoDeadWarmReuse",
+   "Inv_NoDeadClientUse",
+   "Inv_PromptSettle",
+   "Inv_LossLeavesSentinelDirty"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Up to three runtime deaths (during a turn, between attempts, after the run) and a move to another worker: nothing torn is committed, no dead warm session or dead client is used, a lost turn settles at the exit and leaves its sentinel dirty.",
+  "batch": "rl1",
+  "tlc": {
+   "comment": "rl.safety (rl1; expected PASS): Up to three runtime deaths (during a turn, between attempts, after the run) and a move to another worker: nothing torn is committed, no dead warm session or dead client is used, a lost turn settles at the exit and leaves its sentinel dirty.",
+   "spec": "Spec",
+   "constants": {
+    "MaxTries": "4",
+    "MaxLoss": "3",
+    "AllowIdleLoss": "TRUE",
+    "AllowMove": "TRUE",
+    "Head": "\"versioned\"",
+    "AllowSweep": "FALSE",
+    "AllowPublish": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_StoreNeverTorn",
+    "Inv_NoDeadWarmReuse",
+    "Inv_NoDeadClientUse",
+    "Inv_PromptSettle",
+    "Inv_LossLeavesSentinelDirty"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "rl.live",
+  "module": "RuntimeLoss",
+  "config": "rl.live.cfg",
+  "mode": "reviewed",
+  "meaning": "confirmed",
+  "spec": "LiveSpec",
+  "expected": "PASS",
+  "invariants": [],
+  "properties": [
+   "Prop_TurnCommits"
+  ],
+  "deadlock": true,
+  "note": "Fewer runtime deaths (3) than attempts (4), with a possible move: the turn commits. Fairness on Start, Finish, SettleOnExit, SettleByWatchdog and Postamble; Die and Move are free.",
+  "batch": "rl1",
+  "tlc": {
+   "comment": "rl.live (rl1; expected PASS): Fewer runtime deaths (3) than attempts (4), with a possible move: the turn commits. Fairness on Start, Finish, SettleOnExit, SettleByWatchdog and Postamble; Die and Move are free.",
+   "spec": "LiveSpec",
+   "constants": {
+    "MaxTries": "4",
+    "MaxLoss": "3",
+    "AllowIdleLoss": "TRUE",
+    "AllowMove": "TRUE",
+    "Head": "\"versioned\"",
+    "AllowSweep": "FALSE",
+    "AllowPublish": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [],
+   "properties": [
+    "Prop_TurnCommits"
+   ],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "rl.live-one-worker",
+  "module": "RuntimeLoss",
+  "config": "rl.live-one-worker.cfg",
+  "mode": "reviewed",
+  "meaning": "confirmed",
+  "spec": "LiveSpec",
+  "expected": "PASS",
+  "invariants": [],
+  "properties": [
+   "Prop_TurnCommits"
+  ],
+  "deadlock": true,
+  "note": "One worker (no move): every retry resumes on a fresh runtime here and the turn commits.",
+  "batch": "rl1",
+  "tlc": {
+   "comment": "rl.live-one-worker (rl1; expected PASS): One worker (no move): every retry resumes on a fresh runtime here and the turn commits.",
+   "spec": "LiveSpec",
+   "constants": {
+    "MaxTries": "4",
+    "MaxLoss": "3",
+    "AllowIdleLoss": "TRUE",
+    "AllowMove": "FALSE",
+    "Head": "\"versioned\"",
+    "AllowSweep": "FALSE",
+    "AllowPublish": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [],
+   "properties": [
+    "Prop_TurnCommits"
+   ],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "comparison.rl-main-torn",
+  "module": "RuntimeLoss",
+  "config": "comparison.rl-main-torn.cfg",
+  "mode": "comparison",
+  "meaning": "code-main",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_StoreNeverTorn"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "Main before the fix commits a lost turn's local dir, including what the dying runtime wrote of the turn.",
+  "batch": "rl1",
+  "tlc": {
+   "comment": "comparison.rl-main-torn (rl1; expected safety): Main before the fix commits a lost turn's local dir, including what the dying runtime wrote of the turn.",
+   "spec": "Spec",
+   "constants": {
+    "MaxTries": "4",
+    "MaxLoss": "3",
+    "AllowIdleLoss": "TRUE",
+    "AllowMove": "TRUE",
+    "Head": "\"versioned\"",
+    "AllowSweep": "FALSE",
+    "AllowPublish": "FALSE",
+    "Mode": "\"main\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "Inv_StoreNeverTorn"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "comparison.rl-main-dead-warm",
+  "module": "RuntimeLoss",
+  "config": "comparison.rl-main-dead-warm.cfg",
+  "mode": "comparison",
+  "meaning": "code-main",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_NoDeadWarmReuse"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "Main reuses the warm session whose runtime exited: its send fails at once with Connection is closed.",
+  "batch": "rl1",
+  "tlc": {
+   "comment": "comparison.rl-main-dead-warm (rl1; expected safety): Main reuses the warm session whose runtime exited: its send fails at once with Connection is closed.",
+   "spec": "Spec",
+   "constants": {
+    "MaxTries": "4",
+    "MaxLoss": "3",
+    "AllowIdleLoss": "TRUE",
+    "AllowMove": "TRUE",
+    "Head": "\"versioned\"",
+    "AllowSweep": "FALSE",
+    "AllowPublish": "FALSE",
+    "Mode": "\"main\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "Inv_NoDeadWarmReuse"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "comparison.rl-main-watchdog",
+  "module": "RuntimeLoss",
+  "config": "comparison.rl-main-watchdog.cfg",
+  "mode": "comparison",
+  "meaning": "code-main",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_PromptSettle"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "Main settles a turn whose runtime died only at the 300 s inactivity watchdog.",
+  "batch": "rl1",
+  "tlc": {
+   "comment": "comparison.rl-main-watchdog (rl1; expected safety): Main settles a turn whose runtime died only at the 300 s inactivity watchdog.",
+   "spec": "Spec",
+   "constants": {
+    "MaxTries": "4",
+    "MaxLoss": "3",
+    "AllowIdleLoss": "TRUE",
+    "AllowMove": "TRUE",
+    "Head": "\"versioned\"",
+    "AllowSweep": "FALSE",
+    "AllowPublish": "FALSE",
+    "Mode": "\"main\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "Inv_PromptSettle"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "comparison.rl-main-sentinel",
+  "module": "RuntimeLoss",
+  "config": "comparison.rl-main-sentinel.cfg",
+  "mode": "comparison",
+  "meaning": "code-main",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_LossLeavesSentinelDirty"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "Main commits after a transport loss, clearing the turn sentinel, so the retry does not hydrate the last committed snapshot.",
+  "batch": "rl1",
+  "tlc": {
+   "comment": "comparison.rl-main-sentinel (rl1; expected safety): Main commits after a transport loss, clearing the turn sentinel, so the retry does not hydrate the last committed snapshot.",
+   "spec": "Spec",
+   "constants": {
+    "MaxTries": "4",
+    "MaxLoss": "3",
+    "AllowIdleLoss": "TRUE",
+    "AllowMove": "TRUE",
+    "Head": "\"versioned\"",
+    "AllowSweep": "FALSE",
+    "AllowPublish": "FALSE",
+    "Mode": "\"main\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "Inv_LossLeavesSentinelDirty"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "comparison.rl-main-live",
+  "module": "RuntimeLoss",
+  "config": "comparison.rl-main-live.cfg",
+  "mode": "comparison",
+  "meaning": "code-main",
+  "spec": "LiveSpec",
+  "expected": "liveness",
+  "invariants": [],
+  "properties": [
+   "Prop_TurnCommits"
+  ],
+  "deadlock": false,
+  "note": "Main on one worker: after one turn loss every retry reuses the dead warm session and the turn never commits (the lossy hand-off that ends this on main is not modelled).",
+  "batch": "rl1",
+  "tlc": {
+   "comment": "comparison.rl-main-live (rl1; expected liveness): Main on one worker: after one turn loss every retry reuses the dead warm session and the turn never commits (the lossy hand-off that ends this on main is not modelled).",
+   "spec": "LiveSpec",
+   "constants": {
+    "MaxTries": "4",
+    "MaxLoss": "3",
+    "AllowIdleLoss": "TRUE",
+    "AllowMove": "FALSE",
+    "Head": "\"versioned\"",
+    "AllowSweep": "FALSE",
+    "AllowPublish": "FALSE",
+    "Mode": "\"main\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [],
+   "properties": [
+    "Prop_TurnCommits"
+   ],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.rl-commit-on-loss",
+  "module": "RuntimeLoss",
+  "config": "fault.rl-commit-on-loss.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_StoreNeverTorn"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "The postamble commits a lost turn (runTurnCommit without the transport-loss skip): a torn turn reaches the store.",
+  "batch": "rl1",
+  "tlc": {
+   "comment": "fault.rl-commit-on-loss (rl1; expected safety): The postamble commits a lost turn (runTurnCommit without the transport-loss skip): a torn turn reaches the store.",
+   "spec": "Spec",
+   "constants": {
+    "MaxTries": "4",
+    "MaxLoss": "3",
+    "AllowIdleLoss": "TRUE",
+    "AllowMove": "TRUE",
+    "Head": "\"versioned\"",
+    "AllowSweep": "FALSE",
+    "AllowPublish": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"commit-on-loss\""
+   },
+   "invariants": [
+    "Inv_StoreNeverTorn"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.rl-reuse-warm",
+  "module": "RuntimeLoss",
+  "config": "fault.rl-reuse-warm.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_NoDeadWarmReuse"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "Neither the transport-loss block nor getOrCreate drops a warm session whose runtime exited; a death between turns leaves it to be reused (needs AllowIdleLoss: after a turn loss the dirty sentinel drops it anyway).",
+  "batch": "rl1",
+  "tlc": {
+   "comment": "fault.rl-reuse-warm (rl1; expected safety): Neither the transport-loss block nor getOrCreate drops a warm session whose runtime exited; a death between turns leaves it to be reused (needs AllowIdleLoss: after a turn loss the dirty sentinel drops it anyway).",
+   "spec": "Spec",
+   "constants": {
+    "MaxTries": "4",
+    "MaxLoss": "3",
+    "AllowIdleLoss": "TRUE",
+    "AllowMove": "TRUE",
+    "Head": "\"versioned\"",
+    "AllowSweep": "FALSE",
+    "AllowPublish": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"reuse-warm\""
+   },
+   "invariants": [
+    "Inv_NoDeadWarmReuse"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.rl-keep-dead-client",
+  "module": "RuntimeLoss",
+  "config": "fault.rl-keep-dead-client.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_NoDeadClientUse"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "The runtime's exit does not take its client out of the pool: the retry resumes on the dead client.",
+  "batch": "rl1",
+  "tlc": {
+   "comment": "fault.rl-keep-dead-client (rl1; expected safety): The runtime's exit does not take its client out of the pool: the retry resumes on the dead client.",
+   "spec": "Spec",
+   "constants": {
+    "MaxTries": "4",
+    "MaxLoss": "3",
+    "AllowIdleLoss": "TRUE",
+    "AllowMove": "TRUE",
+    "Head": "\"versioned\"",
+    "AllowSweep": "FALSE",
+    "AllowPublish": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"keep-dead-client\""
+   },
+   "invariants": [
+    "Inv_NoDeadClientUse"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.rl-no-exit-watch",
+  "module": "RuntimeLoss",
+  "config": "fault.rl-no-exit-watch.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_PromptSettle"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "No exit watch on the turn: a lost turn settles only at the inactivity watchdog.",
+  "batch": "rl1",
+  "tlc": {
+   "comment": "fault.rl-no-exit-watch (rl1; expected safety): No exit watch on the turn: a lost turn settles only at the inactivity watchdog.",
+   "spec": "Spec",
+   "constants": {
+    "MaxTries": "4",
+    "MaxLoss": "3",
+    "AllowIdleLoss": "TRUE",
+    "AllowMove": "TRUE",
+    "Head": "\"versioned\"",
+    "AllowSweep": "FALSE",
+    "AllowPublish": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"no-exit-watch\""
+   },
+   "invariants": [
+    "Inv_PromptSettle"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "wit.rl-turn-loss-recovered",
+  "module": "RuntimeLoss",
+  "config": "wit.rl-turn-loss-recovered.cfg",
+  "mode": "reviewed",
+  "meaning": "witness",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_NoTurnLossRecovered"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Reachable: on one worker a turn whose runtime died is retried on a fresh runtime from the last committed snapshot and commits.",
+  "batch": "rl1",
+  "tlc": {
+   "comment": "wit.rl-turn-loss-recovered (rl1; expected safety): Reachable: on one worker a turn whose runtime died is retried on a fresh runtime from the last committed snapshot and commits.",
+   "spec": "Spec",
+   "constants": {
+    "MaxTries": "4",
+    "MaxLoss": "3",
+    "AllowIdleLoss": "TRUE",
+    "AllowMove": "FALSE",
+    "Head": "\"versioned\"",
+    "AllowSweep": "FALSE",
+    "AllowPublish": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "W_NoTurnLossRecovered"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.rl-moved-recovery",
+  "module": "RuntimeLoss",
+  "config": "wit.rl-moved-recovery.cfg",
+  "mode": "reviewed",
+  "meaning": "witness",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_NoMovedRecovery"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Reachable: a turn whose runtime died is retried on another worker and commits there.",
+  "batch": "rl1",
+  "tlc": {
+   "comment": "wit.rl-moved-recovery (rl1; expected safety): Reachable: a turn whose runtime died is retried on another worker and commits there.",
+   "spec": "Spec",
+   "constants": {
+    "MaxTries": "4",
+    "MaxLoss": "3",
+    "AllowIdleLoss": "TRUE",
+    "AllowMove": "TRUE",
+    "Head": "\"versioned\"",
+    "AllowSweep": "FALSE",
+    "AllowPublish": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "W_NoMovedRecovery"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.rl-idle-loss-recovered",
+  "module": "RuntimeLoss",
+  "config": "wit.rl-idle-loss-recovered.cfg",
+  "mode": "reviewed",
+  "meaning": "witness",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_NoIdleLossRecovered"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Reachable: a runtime that died between turns is replaced and the next turn commits on the fresh runtime.",
+  "batch": "rl1",
+  "tlc": {
+   "comment": "wit.rl-idle-loss-recovered (rl1; expected safety): Reachable: a runtime that died between turns is replaced and the next turn commits on the fresh runtime.",
+   "spec": "Spec",
+   "constants": {
+    "MaxTries": "4",
+    "MaxLoss": "3",
+    "AllowIdleLoss": "TRUE",
+    "AllowMove": "TRUE",
+    "Head": "\"versioned\"",
+    "AllowSweep": "FALSE",
+    "AllowPublish": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "W_NoIdleLossRecovered"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "rl.first-turn-safety",
+  "module": "RuntimeLoss",
+  "config": "rl.first-turn-safety.cfg",
+  "mode": "reviewed",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_StoreNeverTorn",
+   "Inv_NoDirtyPublish",
+   "Inv_NoDeadWarmReuse",
+   "Inv_NoDeadClientUse",
+   "Inv_PromptSettle",
+   "Inv_LossLeavesSentinelDirty"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "A first turn (an empty store) with the eviction sweep, the dehydrate activity and the safety checkpoint free to run between attempts, up to three runtime deaths and a move: no legacy path publishes a dirty dir, nothing torn reaches the store.",
+  "batch": "rl2",
+  "tlc": {
+   "comment": "rl.first-turn-safety (rl2; expected PASS): A first turn (an empty store) with the eviction sweep, the dehydrate activity and the safety checkpoint free to run between attempts, up to three runtime deaths and a move: no legacy path publishes a dirty dir, nothing torn reaches the store.",
+   "spec": "Spec",
+   "constants": {
+    "MaxTries": "4",
+    "MaxLoss": "3",
+    "AllowIdleLoss": "TRUE",
+    "AllowMove": "TRUE",
+    "Head": "\"none\"",
+    "AllowSweep": "TRUE",
+    "AllowPublish": "TRUE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_StoreNeverTorn",
+    "Inv_NoDirtyPublish",
+    "Inv_NoDeadWarmReuse",
+    "Inv_NoDeadClientUse",
+    "Inv_PromptSettle",
+    "Inv_LossLeavesSentinelDirty"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "rl.legacy-head-safety",
+  "module": "RuntimeLoss",
+  "config": "rl.legacy-head-safety.cfg",
+  "mode": "reviewed",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_StoreNeverTorn",
+   "Inv_NoDirtyPublish",
+   "Inv_NoDeadWarmReuse",
+   "Inv_NoDeadClientUse",
+   "Inv_PromptSettle",
+   "Inv_LossLeavesSentinelDirty"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "The same over a legacy (unversioned) snapshot: the guard keeps a lost turn's dir from overwriting it.",
+  "batch": "rl2",
+  "tlc": {
+   "comment": "rl.legacy-head-safety (rl2; expected PASS): The same over a legacy (unversioned) snapshot: the guard keeps a lost turn's dir from overwriting it.",
+   "spec": "Spec",
+   "constants": {
+    "MaxTries": "4",
+    "MaxLoss": "3",
+    "AllowIdleLoss": "TRUE",
+    "AllowMove": "TRUE",
+    "Head": "\"legacy\"",
+    "AllowSweep": "TRUE",
+    "AllowPublish": "TRUE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_StoreNeverTorn",
+    "Inv_NoDirtyPublish",
+    "Inv_NoDeadWarmReuse",
+    "Inv_NoDeadClientUse",
+    "Inv_PromptSettle",
+    "Inv_LossLeavesSentinelDirty"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "rl.versioned-head-sweep-safety",
+  "module": "RuntimeLoss",
+  "config": "rl.versioned-head-sweep-safety.cfg",
+  "mode": "reviewed",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_StoreNeverTorn",
+   "Inv_NoDirtyPublish",
+   "Inv_NoDeadWarmReuse",
+   "Inv_NoDeadClientUse",
+   "Inv_PromptSettle",
+   "Inv_LossLeavesSentinelDirty"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "The same over a versioned head: the sweep only reclaims the dir and the legacy paths write nothing.",
+  "batch": "rl2",
+  "tlc": {
+   "comment": "rl.versioned-head-sweep-safety (rl2; expected PASS): The same over a versioned head: the sweep only reclaims the dir and the legacy paths write nothing.",
+   "spec": "Spec",
+   "constants": {
+    "MaxTries": "4",
+    "MaxLoss": "3",
+    "AllowIdleLoss": "TRUE",
+    "AllowMove": "TRUE",
+    "Head": "\"versioned\"",
+    "AllowSweep": "TRUE",
+    "AllowPublish": "TRUE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_StoreNeverTorn",
+    "Inv_NoDirtyPublish",
+    "Inv_NoDeadWarmReuse",
+    "Inv_NoDeadClientUse",
+    "Inv_PromptSettle",
+    "Inv_LossLeavesSentinelDirty"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "rl.first-turn-live",
+  "module": "RuntimeLoss",
+  "config": "rl.first-turn-live.cfg",
+  "mode": "reviewed",
+  "meaning": "confirmed",
+  "spec": "LiveSpec",
+  "expected": "PASS",
+  "invariants": [],
+  "properties": [
+   "Prop_TurnCommits"
+  ],
+  "deadlock": false,
+  "note": "A first turn with the sweep, dehydrate and checkpoint free (none of them fair): fewer deaths than attempts, so the turn commits.",
+  "batch": "rl2",
+  "tlc": {
+   "comment": "rl.first-turn-live (rl2; expected PASS): A first turn with the sweep, dehydrate and checkpoint free (none of them fair): fewer deaths than attempts, so the turn commits.",
+   "spec": "LiveSpec",
+   "constants": {
+    "MaxTries": "4",
+    "MaxLoss": "3",
+    "AllowIdleLoss": "TRUE",
+    "AllowMove": "TRUE",
+    "Head": "\"none\"",
+    "AllowSweep": "TRUE",
+    "AllowPublish": "TRUE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [],
+   "properties": [
+    "Prop_TurnCommits"
+   ],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "comparison.rl-pr-sweep-publishes",
+  "module": "RuntimeLoss",
+  "config": "comparison.rl-pr-sweep-publishes.cfg",
+  "mode": "comparison",
+  "meaning": "code-before-fix",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_StoreNeverTorn"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "The PR before review M1 (deb02556, before the rebase ce74d928): the eviction sweep archives a first turn's dirty dir (an empty store, so no versioned head), and what the dying runtime wrote becomes the session's snapshot.",
+  "batch": "rl2",
+  "tlc": {
+   "comment": "comparison.rl-pr-sweep-publishes (rl2; expected safety): The PR before review M1 (deb02556, before the rebase ce74d928): the eviction sweep archives a first turn's dirty dir (an empty store, so no versioned head), and what the dying runtime wrote becomes the session's snapshot.",
+   "spec": "Spec",
+   "constants": {
+    "MaxTries": "4",
+    "MaxLoss": "3",
+    "AllowIdleLoss": "TRUE",
+    "AllowMove": "TRUE",
+    "Head": "\"none\"",
+    "AllowSweep": "TRUE",
+    "AllowPublish": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"no-publish-guard\""
+   },
+   "invariants": [
+    "Inv_StoreNeverTorn"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "comparison.rl-pr-publish-dirty",
+  "module": "RuntimeLoss",
+  "config": "comparison.rl-pr-publish-dirty.cfg",
+  "mode": "comparison",
+  "meaning": "code-before-fix",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_StoreNeverTorn"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "The PR before review M1 (deb02556, before the rebase ce74d928): the dehydrate activity or the safety checkpoint archives a lost turn's dirty dir over a legacy snapshot.",
+  "batch": "rl2",
+  "tlc": {
+   "comment": "comparison.rl-pr-publish-dirty (rl2; expected safety): The PR before review M1 (deb02556, before the rebase ce74d928): the dehydrate activity or the safety checkpoint archives a lost turn's dirty dir over a legacy snapshot.",
+   "spec": "Spec",
+   "constants": {
+    "MaxTries": "4",
+    "MaxLoss": "3",
+    "AllowIdleLoss": "TRUE",
+    "AllowMove": "TRUE",
+    "Head": "\"legacy\"",
+    "AllowSweep": "FALSE",
+    "AllowPublish": "TRUE",
+    "Mode": "\"fix\"",
+    "Fault": "\"no-publish-guard\""
+   },
+   "invariants": [
+    "Inv_StoreNeverTorn"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.rl-first-turn-swept",
+  "module": "RuntimeLoss",
+  "config": "wit.rl-first-turn-swept.cfg",
+  "mode": "reviewed",
+  "meaning": "witness",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_NoSweptDirtyRecovered"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Reachable: a first turn's runtime dies, the sweep deletes the dirty dir, and the retry starts from the empty store and commits.",
+  "batch": "rl2",
+  "tlc": {
+   "comment": "wit.rl-first-turn-swept (rl2; expected safety): Reachable: a first turn's runtime dies, the sweep deletes the dirty dir, and the retry starts from the empty store and commits.",
+   "spec": "Spec",
+   "constants": {
+    "MaxTries": "4",
+    "MaxLoss": "3",
+    "AllowIdleLoss": "TRUE",
+    "AllowMove": "FALSE",
+    "Head": "\"none\"",
+    "AllowSweep": "TRUE",
+    "AllowPublish": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "W_NoSweptDirtyRecovered"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.rl-refused-publish-recovered",
+  "module": "RuntimeLoss",
+  "config": "wit.rl-refused-publish-recovered.cfg",
+  "mode": "reviewed",
+  "meaning": "witness",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_NoRefusedPublishRecovered"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Reachable: dehydrate or checkpoint refuses a lost turn's dirty dir over a legacy snapshot, and the retry hydrates that snapshot and commits.",
+  "batch": "rl2",
+  "tlc": {
+   "comment": "wit.rl-refused-publish-recovered (rl2; expected safety): Reachable: dehydrate or checkpoint refuses a lost turn's dirty dir over a legacy snapshot, and the retry hydrates that snapshot and commits.",
+   "spec": "Spec",
+   "constants": {
+    "MaxTries": "4",
+    "MaxLoss": "3",
+    "AllowIdleLoss": "TRUE",
+    "AllowMove": "FALSE",
+    "Head": "\"legacy\"",
+    "AllowSweep": "FALSE",
+    "AllowPublish": "TRUE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "W_NoRefusedPublishRecovered"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tc.safety",
+  "module": "TurnCut",
+  "config": "tc.safety.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_NoCancelledCommit",
+   "Inv_TurnNotDropped",
+   "Inv_NoAbortedHandOff",
+   "Inv_ShutdownKeepsCut",
+   "Inv_NoCutPublish"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "The fix, a first or a later turn, with or without the lifecycle protocol, cut by a drain, a lost lock or a terminal cancel, retried on either worker unless terminal, a shutdown beginning with the cut or after it, the cut body returning before or after the shutdown's release and sweep, a failed probe on A, the live eviction sweep and destroySession: no cancelled result is saved, the turn is never dropped, the retry never runs on the cut content, no shutdown releases a cut session, and no legacy path publishes the cut files.",
+  "batch": "tc2",
+  "tlc": {
+   "comment": "tc.safety (tc2; expected PASS): The fix, a first or a later turn, with or without the lifecycle protocol, cut by a drain, a lost lock or a terminal cancel, retried on either worker unless terminal, a shutdown beginning with the cut or after it, the cut body returning before or after the shutdown's release and sweep, a failed probe on A, the live eviction sweep and destroySession: no cancelled result is saved, the turn is never dropped, the retry never runs on the cut content, no shutdown releases a cut session, and no legacy path publishes the cut files.",
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"fix\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_NoCancelledCommit",
+    "Inv_TurnNotDropped",
+    "Inv_NoAbortedHandOff",
+    "Inv_ShutdownKeepsCut",
+    "Inv_NoCutPublish"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tc.live",
+  "module": "TurnCut",
+  "config": "tc.live.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "LiveSpec",
+  "expected": "PASS",
+  "invariants": [],
+  "properties": [
+   "Prop_TurnRuns",
+   "Prop_LiveRelease",
+   "Prop_EndReclaims"
+  ],
+  "deadlock": true,
+  "note": "The fix: a cut that is not terminal leads to the retry running the turn; a live A releases a cut session whose retry went to B; the dir of a session destroyed on A is reclaimed. Fairness on the steps after the cancel, the shutdown once begun, the eviction sweep and the retry; the cancel, a later shutdown, destroySession and a failed probe are not fair (review C-5).",
+  "batch": "tc2",
+  "tlc": {
+   "comment": "tc.live (tc2; expected PASS): The fix: a cut that is not terminal leads to the retry running the turn; a live A releases a cut session whose retry went to B; the dir of a session destroyed on A is reclaimed. Fairness on the steps after the cancel, the shutdown once begun, the eviction sweep and the retry; the cancel, a later shutdown, destroySession and a failed probe are not fair (review C-5).",
+   "spec": "LiveSpec",
+   "constants": {
+    "Mode": "\"fix\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [],
+   "properties": [
+    "Prop_TurnRuns",
+    "Prop_LiveRelease",
+    "Prop_EndReclaims"
+   ],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tc.upgrade-main",
+  "module": "TurnCut",
+  "config": "tc.upgrade-main.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_TurnNotDropped",
+   "Inv_DrainKeepsCut"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Upgrade window from 0.8.16 or 0.8.17: A saves a lost lock's cancelled result and marks only a drain cut, B runs the fix. B never drops the turn (its recovery re-runs on a stored cancelled result and its commit does not adopt one), and A's shutdown keeps its drain-cut session. A shutdown that begins after an ordinary cut on A releases it (comparison.tc-main-late-shutdown).",
+  "batch": "tc2",
+  "tlc": {
+   "comment": "tc.upgrade-main (tc2; expected PASS): Upgrade window from 0.8.16 or 0.8.17: A saves a lost lock's cancelled result and marks only a drain cut, B runs the fix. B never drops the turn (its recovery re-runs on a stored cancelled result and its commit does not adopt one), and A's shutdown keeps its drain-cut session. A shutdown that begins after an ordinary cut on A releases it (comparison.tc-main-late-shutdown).",
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"upgrade-main\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_TurnNotDropped",
+    "Inv_DrainKeepsCut"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tc.upgrade-old",
+  "module": "TurnCut",
+  "config": "tc.upgrade-old.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_TurnNotDropped"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Upgrade window from 0.8.15 or earlier: A saves every cut attempt's cancelled result and sets no mark, B runs the fix. B never drops the turn.",
+  "batch": "tc2",
+  "tlc": {
+   "comment": "tc.upgrade-old (tc2; expected PASS): Upgrade window from 0.8.15 or earlier: A saves every cut attempt's cancelled result and sets no mark, B runs the fix. B never drops the turn.",
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"upgrade-old\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_TurnNotDropped"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "comparison.tc-main",
+  "module": "TurnCut",
+  "config": "comparison.tc-main.cfg",
+  "mode": "comparison",
+  "meaning": "code-main",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_TurnNotDropped"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "Main (0.8.17, #367): a lost lock outside a drain saves the cut attempt's cancelled result under the turnKey and the retry adopts it, so the turn ends without running.",
+  "batch": "tc2",
+  "tlc": {
+   "comment": "comparison.tc-main (tc2; expected safety): Main (0.8.17, #367): a lost lock outside a drain saves the cut attempt's cancelled result under the turnKey and the retry adopts it, so the turn ends without running.",
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"main\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "Inv_TurnNotDropped"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "comparison.tc-main-release",
+  "module": "TurnCut",
+  "config": "comparison.tc-main-release.cfg",
+  "mode": "comparison",
+  "meaning": "code-main",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_DrainKeepsCut"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Main (0.8.17, #367) already keeps a drain-cut session at shutdown: the drain cut marks it and the release and the sweeps skip it, whether its body returned before the release or after it.",
+  "batch": "tc2",
+  "tlc": {
+   "comment": "comparison.tc-main-release (tc2; expected PASS): Main (0.8.17, #367) already keeps a drain-cut session at shutdown: the drain cut marks it and the release and the sweeps skip it, whether its body returned before the release or after it.",
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"main\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_DrainKeepsCut"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "comparison.tc-main-late-shutdown",
+  "module": "TurnCut",
+  "config": "comparison.tc-main-late-shutdown.cfg",
+  "mode": "comparison",
+  "meaning": "code-main",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_ShutdownKeepsCut"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "Main (0.8.17, #367): a shutdown that begins after an ordinary lost-lock cut finds the session unmarked and releases its workspace cleanly (review SF-6).",
+  "batch": "tc2",
+  "tlc": {
+   "comment": "comparison.tc-main-late-shutdown (tc2; expected safety): Main (0.8.17, #367): a shutdown that begins after an ordinary lost-lock cut finds the session unmarked and releases its workspace cleanly (review SF-6).",
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"main\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "Inv_ShutdownKeepsCut"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "comparison.tc-head",
+  "module": "TurnCut",
+  "config": "comparison.tc-head.cfg",
+  "mode": "comparison",
+  "meaning": "code-before-fix",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_NoCutPublish"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "This branch before its review (35a68656): the retry on A clears the mark before its preamble's probe; when the probe fails, the eviction sweep publishes a cut first turn's dir the legacy way (review MF-2).",
+  "batch": "tc2",
+  "tlc": {
+   "comment": "comparison.tc-head (tc2; expected safety): This branch before its review (35a68656): the retry on A clears the mark before its preamble's probe; when the probe fails, the eviction sweep publishes a cut first turn's dir the legacy way (review MF-2).",
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"head\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "Inv_NoCutPublish"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "comparison.tc-head-live",
+  "module": "TurnCut",
+  "config": "comparison.tc-head-live.cfg",
+  "mode": "comparison",
+  "meaning": "code-before-fix",
+  "spec": "LiveSpec",
+  "expected": "liveness",
+  "invariants": [],
+  "properties": [
+   "Prop_LiveRelease"
+  ],
+  "deadlock": false,
+  "note": "This branch before its review (35a68656): every sweep skips a marked session, so a live A keeps a lost-lock cut session's workspace, shells and dir after its retry went to B (review MF-1).",
+  "batch": "tc2",
+  "tlc": {
+   "comment": "comparison.tc-head-live (tc2; expected liveness): This branch before its review (35a68656): every sweep skips a marked session, so a live A keeps a lost-lock cut session's workspace, shells and dir after its retry went to B (review MF-1).",
+   "spec": "LiveSpec",
+   "constants": {
+    "Mode": "\"head\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [],
+   "properties": [
+    "Prop_LiveRelease"
+   ],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "comparison.tc-head-end",
+  "module": "TurnCut",
+  "config": "comparison.tc-head-end.cfg",
+  "mode": "comparison",
+  "meaning": "code-before-fix",
+  "spec": "LiveSpec",
+  "expected": "liveness",
+  "invariants": [],
+  "properties": [
+   "Prop_EndReclaims"
+  ],
+  "deadlock": false,
+  "note": "This branch before its review (35a68656): destroySession keeps the mark, so after a terminal cancel every sweep skips the session and its dir is never reclaimed (review SF-1).",
+  "batch": "tc2",
+  "tlc": {
+   "comment": "comparison.tc-head-end (tc2; expected liveness): This branch before its review (35a68656): destroySession keeps the mark, so after a terminal cancel every sweep skips the session and its dir is never reclaimed (review SF-1).",
+   "spec": "LiveSpec",
+   "constants": {
+    "Mode": "\"head\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [],
+   "properties": [
+    "Prop_EndReclaims"
+   ],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "comparison.tc-unsampled-release",
+  "module": "TurnCut",
+  "config": "comparison.tc-unsampled-release.cfg",
+  "mode": "comparison",
+  "meaning": "code-before-fix",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_ShutdownKeepsCut"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "This branch before its second review (e028109f): an exit reads the cancel poll's last sample, which has not yet seen a lost lock or a terminal cancel, so the session is not marked; a shutdown that begins later releases the cut session's workspace as idle (review TH-3, TH-4).",
+  "batch": "tc3",
+  "tlc": {
+   "comment": "comparison.tc-unsampled-release (tc3; expected safety): This branch before its second review (e028109f): an exit reads the cancel poll's last sample, which has not yet seen a lost lock or a terminal cancel, so the session is not marked; a shutdown that begins later releases the cut session's workspace as idle (review TH-3, TH-4).",
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"fix\"",
+    "Fault": "\"unsampled-exit\""
+   },
+   "invariants": [
+    "Inv_ShutdownKeepsCut"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "comparison.tc-unsampled-error",
+  "module": "TurnCut",
+  "config": "comparison.tc-unsampled-error.cfg",
+  "mode": "comparison",
+  "meaning": "code-before-fix",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_TurnNotDropped"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "This branch before its second review (e028109f): an exit reads the cancel poll's last sample, which has not yet seen a lost lock or a terminal cancel, so the session is not marked; failForMissingState or the transcript's fatal error returns an error that the commit saves under the turnKey, and the retry adopts it instead of running the turn (review TH-7).",
+  "batch": "tc3",
+  "tlc": {
+   "comment": "comparison.tc-unsampled-error (tc3; expected safety): This branch before its second review (e028109f): an exit reads the cancel poll's last sample, which has not yet seen a lost lock or a terminal cancel, so the session is not marked; failForMissingState or the transcript's fatal error returns an error that the commit saves under the turnKey, and the retry adopts it instead of running the turn (review TH-7).",
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"fix\"",
+    "Fault": "\"unsampled-exit\""
+   },
+   "invariants": [
+    "Inv_TurnNotDropped"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "comparison.tc-unsampled-publish",
+  "module": "TurnCut",
+  "config": "comparison.tc-unsampled-publish.cfg",
+  "mode": "comparison",
+  "meaning": "code-before-fix",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_NoAbortedHandOff"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "This branch before its second review (e028109f): an exit reads the cancel poll's last sample, which has not yet seen a lost lock or a terminal cancel, so the session is not marked; a turn without the lifecycle protocol writes no sentinel, so the live eviction sweep publishes its cut dir the legacy way and the retry on B runs on it (review TH-7).",
+  "batch": "tc3",
+  "tlc": {
+   "comment": "comparison.tc-unsampled-publish (tc3; expected safety): This branch before its second review (e028109f): an exit reads the cancel poll's last sample, which has not yet seen a lost lock or a terminal cancel, so the session is not marked; a turn without the lifecycle protocol writes no sentinel, so the live eviction sweep publishes its cut dir the legacy way and the retry on B runs on it (review TH-7).",
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"fix\"",
+    "Fault": "\"unsampled-exit\""
+   },
+   "invariants": [
+    "Inv_NoAbortedHandOff"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.tc-commit-cut",
+  "module": "TurnCut",
+  "config": "fault.tc-commit-cut.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_NoCancelledCommit"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "runTurnCommit without the cancelled skip: a lost lock's cut attempt reaches the store.",
+  "batch": "tc2",
+  "tlc": {
+   "comment": "fault.tc-commit-cut (tc2; expected safety): runTurnCommit without the cancelled skip: a lost lock's cut attempt reaches the store.",
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"fix\"",
+    "Fault": "\"commit-cut\""
+   },
+   "invariants": [
+    "Inv_NoCancelledCommit"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.tc-adopt-recover",
+  "module": "TurnCut",
+  "config": "fault.tc-adopt-recover.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_TurnNotDropped"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "Upgrade window with recoverAlreadyCommitted adopting a stored cancelled result: the retry ends the turn without running it.",
+  "batch": "tc2",
+  "tlc": {
+   "comment": "fault.tc-adopt-recover (tc2; expected safety): Upgrade window with recoverAlreadyCommitted adopting a stored cancelled result: the retry ends the turn without running it.",
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"upgrade-main\"",
+    "Fault": "\"adopt-recover\""
+   },
+   "invariants": [
+    "Inv_TurnNotDropped"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.tc-adopt-commit",
+  "module": "TurnCut",
+  "config": "fault.tc-adopt-commit.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_TurnNotDropped"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "Upgrade window with commitTurnSnapshot adopting a stored cancelled result: the older cut body saves after the retry resolved, and the retry returns cancelled.",
+  "batch": "tc2",
+  "tlc": {
+   "comment": "fault.tc-adopt-commit (tc2; expected safety): Upgrade window with commitTurnSnapshot adopting a stored cancelled result: the older cut body saves after the retry resolved, and the retry returns cancelled.",
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"upgrade-main\"",
+    "Fault": "\"adopt-commit\""
+   },
+   "invariants": [
+    "Inv_TurnNotDropped"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.tc-no-lock-mark",
+  "module": "TurnCut",
+  "config": "fault.tc-no-lock-mark.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_NoAbortedHandOff"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "A lost lock that does not mark the session: the cut attempt is not saved and a turn without the lifecycle protocol writes no sentinel, so the live eviction sweep publishes its cut dir the legacy way and the retry on B runs on it.",
+  "batch": "tc2",
+  "tlc": {
+   "comment": "fault.tc-no-lock-mark (tc2; expected safety): A lost lock that does not mark the session: the cut attempt is not saved and a turn without the lifecycle protocol writes no sentinel, so the live eviction sweep publishes its cut dir the legacy way and the retry on B runs on it.",
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"fix\"",
+    "Fault": "\"no-lock-mark\""
+   },
+   "invariants": [
+    "Inv_NoAbortedHandOff"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.tc-no-release-skip",
+  "module": "TurnCut",
+  "config": "fault.tc-no-release-skip.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_ShutdownKeepsCut"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "releaseIdleWorkspaces without the cut-mark skip: a cut body that returned first lets the shutdown release the cut session.",
+  "batch": "tc2",
+  "tlc": {
+   "comment": "fault.tc-no-release-skip (tc2; expected safety): releaseIdleWorkspaces without the cut-mark skip: a cut body that returned first lets the shutdown release the cut session.",
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"fix\"",
+    "Fault": "\"no-release-skip\""
+   },
+   "invariants": [
+    "Inv_ShutdownKeepsCut"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.tc-no-sweep-skip",
+  "module": "TurnCut",
+  "config": "fault.tc-no-sweep-skip.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_ShutdownKeepsCut"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "sweepIdleSessions without the cut-mark skip: the shutdown sweep releases the cut session's workspace before reclaiming its dir.",
+  "batch": "tc2",
+  "tlc": {
+   "comment": "fault.tc-no-sweep-skip (tc2; expected safety): sweepIdleSessions without the cut-mark skip: the shutdown sweep releases the cut session's workspace before reclaiming its dir.",
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"fix\"",
+    "Fault": "\"no-sweep-skip\""
+   },
+   "invariants": [
+    "Inv_ShutdownKeepsCut"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.tc-sweep-skip-undrained",
+  "module": "TurnCut",
+  "config": "fault.tc-sweep-skip-undrained.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "LiveSpec",
+  "expected": "liveness",
+  "invariants": [],
+  "properties": [
+   "Prop_LiveRelease"
+  ],
+  "deadlock": false,
+  "note": "The eviction sweep skips a marked session on a live worker too: A keeps a lost-lock cut session after its retry went to B (review MF-1).",
+  "batch": "tc2",
+  "tlc": {
+   "comment": "fault.tc-sweep-skip-undrained (tc2; expected liveness): The eviction sweep skips a marked session on a live worker too: A keeps a lost-lock cut session after its retry went to B (review MF-1).",
+   "spec": "LiveSpec",
+   "constants": {
+    "Mode": "\"fix\"",
+    "Fault": "\"sweep-skip-undrained\""
+   },
+   "invariants": [],
+   "properties": [
+    "Prop_LiveRelease"
+   ],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.tc-no-publish-guard",
+  "module": "TurnCut",
+  "config": "fault.tc-no-publish-guard.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_NoCutPublish"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "No legacy publish guard: the live eviction sweep publishes a cut dir that holds no committed snapshot (review MF-1, MF-2).",
+  "batch": "tc2",
+  "tlc": {
+   "comment": "fault.tc-no-publish-guard (tc2; expected safety): No legacy publish guard: the live eviction sweep publishes a cut dir that holds no committed snapshot (review MF-1, MF-2).",
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"fix\"",
+    "Fault": "\"no-publish-guard\""
+   },
+   "invariants": [
+    "Inv_NoCutPublish"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.tc-sentinel-only-guard",
+  "module": "TurnCut",
+  "config": "fault.tc-sentinel-only-guard.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_NoCutPublish"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "A publish guard on the dirty turn sentinel alone: a cut turn without the lifecycle protocol writes no sentinel, and the live eviction sweep publishes its cut dir (review MF-1).",
+  "batch": "tc2",
+  "tlc": {
+   "comment": "fault.tc-sentinel-only-guard (tc2; expected safety): A publish guard on the dirty turn sentinel alone: a cut turn without the lifecycle protocol writes no sentinel, and the live eviction sweep publishes its cut dir (review MF-1).",
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"fix\"",
+    "Fault": "\"sentinel-only-guard\""
+   },
+   "invariants": [
+    "Inv_NoCutPublish"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.tc-clear-before-probe",
+  "module": "TurnCut",
+  "config": "fault.tc-clear-before-probe.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_ShutdownKeepsCut"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "The retry on A clears the mark before its preamble's probe: when the probe fails and a shutdown begins, the shutdown releases the cut session cleanly (review MF-2).",
+  "batch": "tc2",
+  "tlc": {
+   "comment": "fault.tc-clear-before-probe (tc2; expected safety): The retry on A clears the mark before its preamble's probe: when the probe fails and a shutdown begins, the shutdown releases the cut session cleanly (review MF-2).",
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"fix\"",
+    "Fault": "\"clear-before-probe\""
+   },
+   "invariants": [
+    "Inv_ShutdownKeepsCut"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.tc-no-destroy-clear",
+  "module": "TurnCut",
+  "config": "fault.tc-no-destroy-clear.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "LiveSpec",
+  "expected": "liveness",
+  "invariants": [],
+  "properties": [
+   "Prop_EndReclaims"
+  ],
+  "deadlock": false,
+  "note": "destroySession keeps the mark: a shutdown that begins before the eviction sweep reclaimed the destroyed session skips it, and its dir stays (review SF-1).",
+  "batch": "tc2",
+  "tlc": {
+   "comment": "fault.tc-no-destroy-clear (tc2; expected liveness): destroySession keeps the mark: a shutdown that begins before the eviction sweep reclaimed the destroyed session skips it, and its dir stays (review SF-1).",
+   "spec": "LiveSpec",
+   "constants": {
+    "Mode": "\"fix\"",
+    "Fault": "\"no-destroy-clear\""
+   },
+   "invariants": [],
+   "properties": [
+    "Prop_EndReclaims"
+   ],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "wit.tc-return-before-release",
+  "module": "TurnCut",
+  "config": "wit.tc-return-before-release.cfg",
+  "mode": "impl",
+  "meaning": "witness",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_NoReturnBeforeRelease"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Reachable with the fix: the cut body returns before the shutdown's workspace release, and the retry still runs the turn.",
+  "batch": "tc2",
+  "tlc": {
+   "comment": "wit.tc-return-before-release (tc2; expected safety): Reachable with the fix: the cut body returns before the shutdown's workspace release, and the retry still runs the turn.",
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"fix\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "W_NoReturnBeforeRelease"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.tc-upgrade-residual",
+  "module": "TurnCut",
+  "config": "wit.tc-upgrade-residual.cfg",
+  "mode": "impl",
+  "meaning": "witness",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_NoUpgradeResidual"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Reachable in the upgrade window: the retry runs on, or leaves in the store, the content an older worker saved for its cut attempt. The documented residual.",
+  "batch": "tc2",
+  "tlc": {
+   "comment": "wit.tc-upgrade-residual (tc2; expected safety): Reachable in the upgrade window: the retry runs on, or leaves in the store, the content an older worker saved for its cut attempt. The documented residual.",
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"upgrade-main\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "W_NoUpgradeResidual"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.tc-lease-cut",
+  "module": "TurnCut",
+  "config": "wit.tc-lease-cut.cfg",
+  "mode": "impl",
+  "meaning": "witness",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_NoLeaseCut"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Reachable with the fix: an ordinary lost lock cuts the attempt. The cancel is an external step, not one forced by fairness (review C-5).",
+  "batch": "tc2",
+  "tlc": {
+   "comment": "wit.tc-lease-cut (tc2; expected safety): Reachable with the fix: an ordinary lost lock cuts the attempt. The cancel is an external step, not one forced by fairness (review C-5).",
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"fix\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "W_NoLeaseCut"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.tc-late-shutdown",
+  "module": "TurnCut",
+  "config": "wit.tc-late-shutdown.cfg",
+  "mode": "impl",
+  "meaning": "witness",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_NoLateShutdown"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Reachable with the fix: a shutdown begins after an ordinary lost-lock cut and keeps the cut session through its release and sweep, while the retry runs the turn on B (review SF-6).",
+  "batch": "tc2",
+  "tlc": {
+   "comment": "wit.tc-late-shutdown (tc2; expected safety): Reachable with the fix: a shutdown begins after an ordinary lost-lock cut and keeps the cut session through its release and sweep, while the retry runs the turn on B (review SF-6).",
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"fix\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "W_NoLateShutdown"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.tc-live-reclaim",
+  "module": "TurnCut",
+  "config": "wit.tc-live-reclaim.cfg",
+  "mode": "impl",
+  "meaning": "witness",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_NoLiveReclaim"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Reachable with the fix: on a live A the eviction sweep reclaims a cut session (releases its workspace, drops its handle, deletes its dir) whose retry ran on B (review MF-1). The model has no time: the sweep runs once the session has been idle for evictAfterMs.",
+  "batch": "tc2",
+  "tlc": {
+   "comment": "wit.tc-live-reclaim (tc2; expected safety): Reachable with the fix: on a live A the eviction sweep reclaims a cut session (releases its workspace, drops its handle, deletes its dir) whose retry ran on B (review MF-1). The model has no time: the sweep runs once the session has been idle for evictAfterMs.",
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"fix\"",
+    "Fault": "\"none\""
+   },
+   "invariants": [
+    "W_NoLiveReclaim"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
  }
 ]

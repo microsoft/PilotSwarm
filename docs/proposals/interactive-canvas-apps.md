@@ -150,7 +150,7 @@ small writes, and the single-approver ceiling disappears with policy
 | A link bearer writing anything | **missing, refused by design today** |
 | A second person writing the canvas at all | **missing** — actions are creator-only |
 | An app catalog anyone can search | **missing** |
-| Any canvas signal in the TUI | **missing — and silently so** |
+| Any canvas signal in the portal | **missing — and silently so** |
 
 ## 3. The life of an app
 
@@ -1161,11 +1161,11 @@ the *only* thing a bearer can reach — the restricted WebSocket branch in
 `ws.js` already refuses everything except subscribing to its own canvas, and
 that stays true.
 
-## G.3 The TUI — fail loudly, stay out of the way
+## G.3 The portal — fail loudly, stay out of the way
 
-**The TUI has no canvas surface at all.** There is no `draw_canvas` handling in
-`packages/app/tui/`; the only canvas reference anywhere in it is
-`resetCanvasShareLink` in the transport. So a TUI session that draws a canvas
+**The portal has no canvas surface at all.** There is no `draw_canvas` handling in
+`packages/app/host/`; the only canvas reference anywhere in it is
+`resetCanvasShareLink` in the transport. So a portal session that draws a canvas
 succeeds server-side and the user sees nothing. That is the worst failure mode:
 silent.
 
@@ -1189,10 +1189,10 @@ succeeds — building an app to share by link from a terminal is legitimate, and
 must keep working.
 
 **3. It stays out of the way.** No new pane, no new keybinding, no startup
-cost, no prompt. Output appears only when a session actually draws. A TUI user
+cost, no prompt. Output appears only when a session actually draws. A portal user
 who never touches canvases sees nothing new, ever.
 
-A TUI user cannot be a canvas collaborator. That is fine — they have chat, and
+A portal user cannot be a canvas collaborator. That is fine — they have chat, and
 they can mint a link for people who do have a browser.
 
 ---
@@ -1309,7 +1309,7 @@ everything else is optional relative to it.
    admits anonymous writers, and `readers` already covers the internal case.
    (~2 d)
 
-5. **TUI loud failure.** Canvas event lines with the portal URL,
+5. **portal loud failure.** Canvas event lines with the portal URL,
    `show_canvas` honesty. Independent of everything and cheap — but this fleet
    is portal-first, so it is a correctness fix, not a value unlock. (~0.5 d)
 
@@ -1341,7 +1341,7 @@ dropped to last; and phase 1 grew the relay branch it actually needs (C.4).
 - **CRDT text merge.** The answer to concurrent editing is finer keys.
 - **Waking the agent on writes.** Brings back the durable-event flood the data
   plane removed, and hands writers a way to spend the owner's tokens.
-- **A canvas renderer in the TUI.** The terminal cannot run the page. A loud
+- **A canvas renderer in the portal.** The terminal cannot run the page. A loud
   line and a URL is the honest answer.
 - **A bulk read channel from the page (`canvas-fetch`).** Removed by decision
   on 2026-08-24. It would have been a fourth postMessage type resolved by the

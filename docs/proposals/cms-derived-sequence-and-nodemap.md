@@ -5,13 +5,13 @@
 
 ## Problem
 
-The TUI's sequence diagram and node map currently derive all data by **parsing raw duroxide log lines** (`parseSeqEvent()` in `tui.js`). This approach has serious limitations:
+The portal's sequence diagram and node map originally derived all data by **parsing raw duroxide log lines** (`parseSeqEvent()` in the client). This approach had serious limitations:
 
 1. **Log-dependent**: Only works when log streams are accessible (kubectl logs / local subprocess stdout). The portal web UI has no access to raw logs.
 2. **Fragile parsing**: 30+ regex patterns scrape unstructured log text. Any log format change silently breaks the diagram.
-3. **Incomplete on startup**: Events before the TUI connected are lost — no backfill.
+3. **Incomplete on startup**: Events before the portal connected are lost — no backfill.
 4. **No persistence**: Switching sessions clears the diagram. There's no way to view historical sequence data.
-5. **Worker node tracking is log-derived**: `seqLastActivityNode` is populated by matching `worker_id=` patterns in logs. If the TUI misses a log line, the node map shows sessions in "(unknown)".
+5. **Worker node tracking is log-derived**: `seqLastActivityNode` is populated by matching `worker_id=` patterns in logs. If the portal misses a log line, the node map shows sessions in "(unknown)".
 
 ## Solution
 
@@ -109,7 +109,7 @@ Events can be batched (array) to minimize yields where multiple events occur at 
 
 Phase 1c adds yields → freeze `orchestration.ts` to `orchestration_1_0_30.ts`, register in `orchestration-registry.ts`, bump to `1.0.31`.
 
-## Phase 2: Sequence Diagram from CMS Events (TUI)
+## Phase 2: Sequence Diagram from CMS Events (portal)
 
 ### Data Model
 
@@ -140,7 +140,7 @@ async function loadSeqTimeline(sessionId) {
 }
 ```
 
-This solves "no history before TUI connected."
+This solves "no history before portal connected."
 
 ### Live Updates
 
@@ -154,7 +154,7 @@ Worker columns derived from distinct `workerNodeId` values in the timeline. Hand
 
 Reuse existing `seqLine()` column-based rendering with new `SeqEvent` shape. Same visual output.
 
-## Phase 3: Node Map from CMS Events (TUI)
+## Phase 3: Node Map from CMS Events (portal)
 
 **Worker assignment**: last `worker_node_id` from that session's CMS events.  
 **Session status**: `mgmt.getSessionStatus()` (already used).
@@ -194,11 +194,11 @@ Log streaming stays for "Workers" and "Orchestration" raw log views.
 | **1b** | Turn/dehydrate/hydrate events (inline in activities) | `session-proxy.ts` | No |
 | **1c** | `recordSessionEvent` activity + orch-level events | `session-proxy.ts`, `orchestration.ts` | **Yes** |
 | **1d** | Freeze orchestration, register, bump version | `orchestration-registry.ts` | — |
-| **2** | Sequence diagram from CMS | `tui.js` or new `tui-sequence.js` | No |
-| **3** | Node map from CMS | `tui.js` or new `tui-nodemap.js` | No |
-| **4** | Delete log parsing for seq/nodemap | `tui.js` | No |
+| **2** | Sequence diagram from CMS | `portal-sequence.js` | No |
+| **3** | Node map from CMS | `portal-nodemap.js` | No |
+| **4** | Delete log parsing for seq/nodemap | UI client | No |
 
-Phases 1a–1b ship independently. Phase 1c–1d ship together. Phases 2–4 are one logical TUI change.
+Phases 1a–1b ship independently. Phase 1c–1d ship together. Phases 2–4 are one logical portal change.
 
 ---
 
@@ -302,7 +302,7 @@ Phases 1a–1b ship independently. Phase 1c–1d ship together. Phases 2–4 are
 ### Phase 4: Deletion
 
 **Contract test** (static):
-- `parseSeqEvent`, `seqLastActivityNode`, `seqEventBuffers`, `injectSeqUserEvent` do not exist in `tui.js`
+- `parseSeqEvent`, `seqLastActivityNode`, `seqEventBuffers`, `injectSeqUserEvent` do not exist in UI client code
 
 **Manual E2E**:
 - Sequence diagram backfills on session switch

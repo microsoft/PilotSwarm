@@ -1,8 +1,7 @@
 # Webhook management in Settings / Admin Console
 
-The native TUI and portal use the same webhook state, forms, validation and
-controller actions. In the TUI, open **Admin Console** with `Shift+A`, then
-press `h`. In the portal, open **Settings** (ordinary users) or **Admin**, then
+The portal uses shared webhook state, forms, validation and
+controller actions. Open **Settings** (ordinary users) or **Admin**, then
 select **Webhooks** in the settings tree. This is not a separate application.
 
 All lists and health aggregates are scoped by the server to the current viewer.
@@ -47,7 +46,7 @@ and copies only `/hooks/c/<connectorId>`; it never invents a hostname or infers
 one from the browser, environment or private transport options.
 
 Use **Copy delivery URL** / **Copy relative path** in the portal, or `c` on the
-native Connectors page. This is a **public connector ID, not a bearer
+Connectors page. This is a **public connector ID, not a bearer
 capability**: the address remains available when the connector is listed again,
 and provider authentication is still required. Copying does not open the URL,
 fetch it or test a delivery. Disabled ingress does not prevent viewing/copying
@@ -116,7 +115,7 @@ The server applies its additional quotas and target policy.
 A successful endpoint mint displays its URL and token **once**. Anyone holding
 them can send the configured signal. The URL is plain text, never a link to
 open or a request to execute. Copy occurs only through **Copy capability URL**
-or native `c`.
+using the dialog's explicit Copy action.
 
 The controller keeps the secret outside shared state, selectors, profile
 settings, events and status messages. Closing, switching pages/sessions,
@@ -179,25 +178,13 @@ but never ages out queued signals, pending routing work, delivery duplicate
 protection or session-creation tombstones. Receipt status counts cover retained
 history; deletion counters are cumulative. Indefinite waits are unaffected.
 
-## Native interaction
+## Browser interaction
 
-Within Webhooks, `1`–`6`, `Tab`/`Shift+Tab` or left/right arrows change page.
-`j`/`k` (or arrows) select a resource; `Ctrl+U`/`Ctrl+D` or PageUp/PageDown
-scroll details. On Connectors, `c` copies the selected delivery URL/relative path.
-`n` creates, `e` edits (the retention policy on Health), `d` requests revocation, `t` opens a
-binding dry run, `s` chooses a session, `u` raises a signal, `f` edits receipt
-filters, `p` requests replay, `o` selects the receipt's session, and `v` opens
-related receipts. `[`/`]` page receipts newer/older. `r` refreshes, `m` returns
-to My Providers, and `Esc` closes the console.
+Choose a page from the settings tree, then use its labeled actions to create,
+edit, revoke, dry-run, inspect, or replay. Forms support keyboard navigation;
+JSON remains inert text. Copy a one-time capability explicitly and close its
+dialog to erase it from view.
 
-In a form, `Tab`/`Shift+Tab` changes field, arrows choose enum/session
-suggestions, left/right/Home/End moves the text cursor, Backspace deletes,
-`Ctrl+J` adds a JSON newline, `Enter` submits and `Esc` cancels. Typed workspace
-shortcuts (including `q`) are text, not hidden session actions. In the
-one-time capability view, `c` copies, PageUp/PageDown or `Ctrl+U`/`Ctrl+D`
-scroll, and `Esc` erases the view.
-
-See [Keybindings](keybindings.md) for the full terminal reference and the
-[backend webhook guide](../developer/building/webhooks.md) for deployment and
+See the [backend webhook guide](../developer/building/webhooks.md) for deployment and
 ingress contracts. This UI does not register providers, test external
 deliveries or deploy ingress.

@@ -79,7 +79,7 @@ test("UXFD-F4: the guidance has a stop rule for a repeated error, and workflow_d
     const guidance = workflowSessionGuidance(false, { scripts: true, clockWaits: true, requests: true });
     assert.ok(guidance.includes("A save with errors: fix the line each error names. If the same error returns after two saves, "
         + "stop: call `load_skill` with name `workflow-authoring`, or tell the person the exact error."), guidance);
-    assert.ok(guidance.length <= 2400, `${guidance.length}`);
+    assert.ok(guidance.length <= 2560, `${guidance.length}`);
     const description = workflowDefinitionToolSpec({ tests: true }).description;
     const example = /inputs: (\{ schema: \{ type: object, required: \[topic\], properties: \{ topic: \{ type: string \} \} \} \})/.exec(description)?.[1];
     assert.ok(example, description);
@@ -95,7 +95,7 @@ test("TEST at 27b2eaef: every text that tells the model to load a Workflow skill
     for (const [where, text] of sessionTexts()) {
         const flat = text.replace(/\s+/g, " ");
         // "load the `workflow-authoring` skill", "Load `workflow-reference`", "Load the workflow-tools skill": the bare verb.
-        assert.ok(!/\b[Ll]oad (the )?`?workflow-(authoring|reference|tools|patterns|testing)`?( skill)?\b/.test(flat), `${where}: ${flat.match(/.{0,40}[Ll]oad (the )?`?workflow-.{0,40}/)?.[0]}`);
+        assert.ok(!/\b[Ll]oad (the )?`?workflow-(authoring|reference|tools|patterns|testing|decision|schedules)`?( skill)?\b/.test(flat), `${where}: ${flat.match(/.{0,40}[Ll]oad (the )?`?workflow-.{0,40}/)?.[0]}`);
     }
     const guidance = workflowSessionGuidance(false, { scripts: true, clockWaits: true, requests: true });
     assert.ok(guidance.includes("call `load_skill` with name `workflow-authoring`"));

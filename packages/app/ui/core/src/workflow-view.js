@@ -12,12 +12,14 @@
  * ticks are not read at all: a Workflow does not draw a workflow canvas.
  */
 import { formatLocalTime } from "./formatting.js";
+import { workflowDecisionInferenceEvidence, workflowDecisionModel, workflowDecisionOutputSummary } from "./workflow-decision.js";
 import { WORKFLOW_RUN_STATE_WORDS, workflowAgentModel, workflowSpawnedModels, workflowErrorRouteWords, workflowAskAnswerWords, workflowReasonShown,
     workflowDuration, workflowFailureDetail, workflowNodeCardWords, workflowOutcomeWord, workflowRunStateWord, workflowShortTime, workflowTimeTitle, workflowVisitBadge,
 } from "./workflow-words.js";
+import { workflowRerunCardWords, workflowVisitProvenance } from "./workflow-rerun.js";
 
 // Agent and parallel states and stopped runs are read here as every other state and status is.
-const STATE_TYPES = new Set(["script", "wait", "approval", "messaging", "agent", "parallel", "terminal"]);
+const STATE_TYPES = new Set(["script", "wait", "approval", "messaging", "agent", "parallel", "decision", "spawn", "terminal"]);
 const MESSAGING_MODES = new Set(["receive", "send", "request"]);
 const TERMINAL_OUTCOMES = new Set(["succeeded", "blocked", "failed", "cancelled"]);
 const RUN_STATUSES = new Set(["admitted", "running", "paused", "completed", "failed", "cancelled", "stopped"]);
@@ -66,16 +68,26 @@ function checkState(node) {
     }
     if (!isRecord(node.next)) throw invalidState(node, "it has no next nodes");
     for (const target of Object.values(node.next)) if (typeof target !== "string") throw invalidState(node, "a next node is not a node id");
-    if (!Array.isArray(node.outcomes) || node.outcomes.some(outcome => typeof outcome !== "string")) throw invalidState(node, "it lists no outcomes");
+    if (node.type !== "decision" && (!Array.isArray(node.outcomes) || node.outcomes.some(outcome => typeof outcome !== "string"))) {
+        throw invalidState(node, "it lists no outcomes");
+    }
     // Stage 2.4: a clock wait has its time (`at`) instead of seconds.
     if (node.type === "wait" && typeof node.seconds !== "number" && typeof node.seconds !== "string" && !isRecord(node.at)) {
         throw invalidState(node, "it has no duration");
     }
-    if (node.type === "messaging" && (!MESSAGING_MODES.has(node.mode) || typeof node.contract !== "string")) {
+    const validContract = typeof node.contract === "string"
+        || (node.mode === "receive" && Array.isArray(node.contract) && node.contract.length >= 2 && node.contract.every(c => typeof c === "string"));
+    if (node.type === "messaging" && (!MESSAGING_MODES.has(node.mode) || !validContract)) {
         throw invalidState(node, "its messaging mode or message type is unknown");
     }
     if (node.type === "agent" && (!isRecord(node.invoke) || (node.invoke.source !== "prompt" && node.invoke.source !== "agent"))) {
         throw invalidState(node, "it has no task");
+    }
+    if (node.type === "decision" && (!isRecord(node.question) || !["choice", "noul", "score"].includes(node.question.type))) {
+        throw invalidState(node, "its question is unknown");
+    }
+    if (node.type === "spawn" && (typeof node.definition !== "string" || !node.definition)) {
+        throw invalidState(node, "it names no child definition");
     }
     if (node.type === "parallel" && (!isRecord(node.body) || typeof node.body.initial !== "string" || !Array.isArray(node.body.states)
         || !Number.isSafeInteger(node.concurrency))) {
@@ -174,13 +186,13 @@ export function workflowAgentTask(node) {
         : "Inline prompt";
 }
 
-/** An agent state's session mode in words (owner decision agent-node-continue-20261106), the same in the portal and the TUI. */
+/** An agent state's session mode in words (owner decision agent-node-continue-20261106), the same in the portal. */
 export function workflowAgentSessionMode(node) {
     return node?.session === "continue" ? "Same each visit" : "New each visit";
 }
 
 /**
- * FU-17: an agent state's tool limit in words, the same in the portal and the TUI: "None" (workflowAgentToolsTitle says
+ * FU-17: an agent state's tool limit in words, the same in the portal: "None" (workflowAgentToolsTitle says
  * what that means), the tools listed, or null for a state that sets no limit (its agent has its session's tools).
  */
 export function workflowAgentTools(node) {
@@ -224,7 +236,7 @@ export function workflowAgentBinding(node, source = null) {
     return { interface: named, pinnedBy: pin ? source.by : null, mocked: source?.by === "mocked", pin };
 }
 
-/** The binding as `[label, value]` rows for a state's details, in the same words in the portal and the TUI. */
+/** The binding as `[label, value]` rows for a state's details, in the same words in the portal. */
 export function workflowAgentBindingRows(binding) {
     if (!binding) return [];
     const rows = [];
@@ -257,10 +269,12 @@ export function workflowNodeLabel(node) {
         case "approval": return "Owner approval";
         case "wait": return typeof node.seconds === "number" ? `Wait · ${formatSeconds(node.seconds)}`
             : workflowClockWaitShort(node.at) ? `Wait · ${workflowClockWaitShort(node.at)}` : "Wait";
-        case "receive": return `Receive · ${node.contract}`;
+        case "receive": return `Receive · ${Array.isArray(node.contract) ? node.contract.join(", ") : node.contract}`;
         case "send": return `Send · ${node.contract}`;
         case "request": return `Ask · ${node.contract}`;
         case "agent": return node.invoke?.source === "agent" ? `Agent · ${node.invoke.name}` : "Agent";
+        case "decision": return "Decision";
+        case "spawn": return typeof node.definition === "string" && node.definition ? `Spawn · ${node.definition}` : "Spawn";
         // A parallel step with named branches says "Branches" and how many run at once.
         case "parallel": return Array.isArray(node.namedBranches) ? `Branches · ${namedBranchPace(node)}`
             : `For each · ${node.concurrency === 1 ? "one item at a time" : `up to ${node.concurrency} at a time`}`;
@@ -290,12 +304,16 @@ function workflowNodeCard(view, node, context) {
         runs: view.runs, partial: view.partial, itemsShown: Boolean(view.itemCounts),
         seconds: typeof node.seconds === "number" ? node.seconds : undefined, secondsText: typeof node.seconds === "number" ? formatSeconds(node.seconds) : undefined,
         clock: kind === "wait" ? workflowClockWaitShort(node.at) : null, deadline: view.pending?.deadline ?? null,
-        contract: node.contract, agentName: node.invoke?.source === "agent" ? node.invoke.name : null, items,
+        contract: node.contract, definition: node.definition, agentName: node.invoke?.source === "agent" ? node.invoke.name : null, items,
     });
     const badge = words.badge ?? (view.itemCounts ? null : workflowVisitBadge(view.runs, view.partial));
     // A For each at work says how many of its items succeeded, as its card does ("Running · 1/2 items").
     if (kind === "parallel" && view.stateLabel === "Running" && /^\d+\/\d+ ok$/.test(words.fact ?? "")) view.stateLabel = `Running · ${words.fact}`;
-    const title = [node.id, view.label, view.stateLabel, badge ? badge.title : null, view.model ? view.model.text : null].filter(Boolean).join(" · ");
+    // Phase 3 I7: a visit a re-run reused or was supplied says so, never as one that ran here.
+    const rerun = view.pending ? null : workflowRerunCardWords(view.current, { numberOf: context.numberOf });
+    const title = [node.id, view.label, view.stateLabel, rerun ? rerun.title : null, badge ? badge.title : null, view.model ? view.model.text : null]
+        .filter(Boolean).join(" · ");
+    if (rerun) return { ...words, fact: rerun.fact, mark: rerun.mark ?? words.mark, row2: true, provenance: rerun.provenance, badge, title };
     return { ...words, badge, title };
 }
 
@@ -323,9 +341,24 @@ function itemKind(node, visit, run) {
     return "ok";
 }
 
+/** The runtime-error routes a state can take (the compiler's RUNTIME_ERROR_CODES and the failure catch route). */
+const WORKFLOW_RUNTIME_ROUTES = new Set(["failure", "invalid_input", "invalid_output", "timed_out", "cancelled", "forbidden",
+    "unavailable", "unsupported_contract", "delivery_failed", "budget_exceeded", "needs_input", "execution_failed"]);
+
+/** A Decision's business routes, from its question: a choice's options, yes/no, scored, and uncertain. */
+function decisionBusinessRoute(node, label) {
+    const question = node?.question && typeof node.question === "object" ? node.question : null;
+    if (label === "uncertain") return true;
+    if (question?.type === "choice") return Boolean(question.criteria && typeof question.criteria === "object" && Object.hasOwn(question.criteria, label));
+    if (question?.type === "noul") return label === "yes" || label === "no";
+    if (question?.type === "score") return label === "scored";
+    return false;
+}
+
 /** A business outcome of the state, or a runtime-error route (failure and error codes). */
 export function workflowRouteKind(node, label) {
     if (!node || node.type === "terminal") return "outcome";
+    if (node.type === "decision") return !decisionBusinessRoute(node, label) && WORKFLOW_RUNTIME_ROUTES.has(label) ? "error" : "outcome";
     return Array.isArray(node.outcomes) && node.outcomes.includes(label) ? "outcome" : "error";
 }
 
@@ -719,6 +752,8 @@ export function projectWorkflowReadModel(model, { older = null, now = Date.now()
         publishedRevision: lifecycle.publishedRevision ?? null, validRevision: revision.valid, runs: model.runs,
         // What publication pinned each named agent state to (migration 0088; only a definition with any has them).
         publishedAgentPins: isRecord(lifecycle.publishedAgentPins) ? lifecycle.publishedAgentPins : null,
+        ...(isRecord(model.spawnedBy) && typeof model.spawnedBy.workflowId === "string" ? { spawnedBy: model.spawnedBy } : {}),
+        ...(Array.isArray(model.run?.spawnChildren) ? { spawnChildren: model.run.spawnChildren } : {}),
         // The server's word that its test runs are shown (review UI-5; workflowTestRunsShown).
         ...(model.testMode === true ? { testMode: true } : {}),
     };
@@ -775,6 +810,32 @@ function branchOfScope(scopeId) {
 }
 
 /**
+ * Composite visit rank `[parallelOrdinal, ordinal]` for an execution (I8): `parallelOrdinal` is the enclosing
+ * parallel execution's ordinal (from `executions`, or stamped `execution.parallelOrdinal` from `projectWorkflow`),
+ * or `0` for root-scope visits. Keeps visits monotonically ordered even when an outer loop re-enters a parallel
+ * state and resets per-scope `ordinal` to `1`. Pure.
+ */
+export function workflowVisitRank(execution, executions = null) {
+    const parallelId = execution?.branch?.parallelNodeExecutionId
+        ?? branchOfScope(execution?.scopeId)?.parallelNodeExecutionId
+        ?? null;
+    let parallelOrdinal = 0;
+    if (parallelId) {
+        const parent = Array.isArray(executions) ? executions.find(item => item?.id === parallelId) : null;
+        if (Number.isSafeInteger(parent?.ordinal)) parallelOrdinal = parent.ordinal;
+        else if (Number.isSafeInteger(execution?.parallelOrdinal)) parallelOrdinal = execution.parallelOrdinal;
+    }
+    return [parallelOrdinal, Number.isSafeInteger(execution?.ordinal) ? execution.ordinal : 0];
+}
+
+/** Ascending comparator over composite visit rank `[parallelOrdinal, ordinal]` (I8). Pure. */
+export function compareWorkflowVisitRank(a, b, executions = null) {
+    const [pa, oa] = workflowVisitRank(a, executions);
+    const [pb, ob] = workflowVisitRank(b, executions);
+    return (pa - pb) || (oa - ob);
+}
+
+/**
  * A visit as a state event tells it. Re-check RC-3: an event that names its scope keeps it, and a branch scope gives the
  * visit its branch as a read row would, so a visit known only from live events is grouped with its own branch; a
  * completion that names none takes its start's (they are one visit: collectExecutions merges them by node execution).
@@ -811,9 +872,16 @@ export function workflowExecutionOfRow(row) {
     if (!isRecord(row) || typeof row.nodeExecutionId !== "string" || typeof row.stateId !== "string" || (row.state !== "pending" && row.state !== "completed")) {
         return null;
     }
+    const decisionInference = workflowDecisionInferenceEvidence(
+        row.decisionInference ?? row.inferenceOperations ?? row.inferenceOperation ?? row.inference ?? row);
+    const decisionSummary = workflowDecisionOutputSummary(row.decisionSummary, isRecord(row.supplied));
     return { id: row.nodeExecutionId, stateId: row.stateId, ordinal: Number.isSafeInteger(row.ordinal) ? row.ordinal : undefined,
         status: row.state, outcome: text(row.outcome), resultKind: row.resultKind ?? undefined, outputPreview: row.outputPreview,
         errorPreview: row.errorPreview, errorWords: text(row.errorWords) ?? undefined, winner: text(row.winner),
+        // The visit's input as it was entered (a bounded preview; an execution read gives it whole), for its Node details.
+        inputPreview: typeof row.inputPreview === "string" ? row.inputPreview : undefined,
+        ...(decisionInference ? { decisionInference } : {}),
+        ...(decisionSummary ? { decisionSummary } : {}),
         attempts: Number.isSafeInteger(row.attempts) ? row.attempts : undefined,
         kvRevision: row.kvRevision ?? undefined, deadline: text(row.deadline), completedAt: text(row.completedAt),
         enteredAt: text(row.enteredAt), endedAt: text(row.endedAt),
@@ -821,8 +889,12 @@ export function workflowExecutionOfRow(row) {
         receive: isRecord(row.receive) ? row.receive : undefined,
         approval: isRecord(row.approval) ? row.approval : undefined,
         agent: isRecord(row.agent) && typeof row.agent.childSessionId === "string" ? row.agent : undefined,
+        spawnChild: isRecord(row.spawnChild) && typeof row.spawnChild.workflowId === "string" ? row.spawnChild : undefined,
         scopeId: text(row.scopeId), branch: isRecord(row.branch) ? row.branch : undefined,
-        branches: Number.isSafeInteger(row.branches) ? row.branches : undefined };
+        branches: Number.isSafeInteger(row.branches) ? row.branches : undefined,
+        // Phase 3 I7: a re-run's visit copied from an earlier run, or given at Start (never ran); only on such a visit.
+        ...(isRecord(row.reused) ? { reused: row.reused } : {}),
+        ...(isRecord(row.supplied) ? { supplied: row.supplied } : {}) };
 }
 
 function collectExecutions(events, runId, run, overlay) {
@@ -869,6 +941,7 @@ function collectExecutions(events, runId, run, overlay) {
         for (const message of run.inbox) {
             const found = message.claimedBy ? executions.get(message.claimedBy) : null;
             if (found) found.inbox = { messageId: message.messageId, contract: message.contract, senderSessionId: message.senderSessionId,
+                ...definedOnly({ sender: message.sender }),
                 acceptedAt: message.acceptedAt, claimedAt: message.claimedAt, payloadPreview: message.payloadPreview };
         }
     }
@@ -902,7 +975,7 @@ export function workflowRunStatus({ run = null, events = [], runId = null, readM
         // Review 19:27Z (D-W13, row 3): one word; a failure's why is its own line (workflowFailure), never a raw code here.
         const label = end.status === "completed" ? (end.outcome && end.outcome !== "succeeded" ? `Completed · ${workflowOutcomeWord(end.outcome)}` : "Completed")
             : end.status === "cancelled" || end.status === "stopped" ? "Canceled" : "Failed";
-        // Review 18:45Z (D-W1): a stop either way reads Canceled; how it was stopped is the tooltip, and the TUI's detail line.
+        // Review 18:45Z (D-W1): a stop either way reads Canceled; how it was stopped is the tooltip, and the host's detail line.
         const title = end.status === "stopped" ? "Canceled after started nodes finished" : end.status === "cancelled" ? "Canceled at once" : null;
         return { phase: end.status, ended: true, label: mode + label, ...(title ? { title, detail: title } : {}), businessOutcome: business ? end.outcome : null,
             error: end.error, terminalState: end.stateId };
@@ -916,7 +989,7 @@ export function workflowRunStatus({ run = null, events = [], runId = null, readM
     if (contradicts) {
         const modelSays = run.status === "paused" ? "paused" : run.status;
         const eventsSay = control.kind === "paused" ? "paused" : "resumed";
-        // Review 19:27Z (D-W13): one word; its reason is a detail line (the TUI) and the banner.
+        // Review 19:27Z (D-W13): one word; its reason is a detail line (the host) and the banner.
         return { phase: "unverified", ended: false, stale: true, conflict: { readModel: modelSays, events: eventsSay },
             label: `${mode}${WORKFLOW_RUN_STATE_WORDS.notCertain}`, detail: `Not certain · its data says ${modelSays}, its latest event says ${eventsSay}` };
     }
@@ -984,13 +1057,17 @@ export function describeWorkflowExecution(node, execution, sessionName = null) {
         else if (execution.outcome === "elapsed") lines.push("The wait elapsed.");
     } else if (kind === "receive") {
         const wanted = execution.receive ? { contract: execution.receive.contract, from: execution.receive.from } : { contract: node.contract, from: node.from };
+        const wantedText = Array.isArray(wanted.contract) ? wanted.contract.join(" or ") : wanted.contract;
         if (pending) {
-            lines.push(`Waiting for ${wanted.contract} from ${party(wanted.from)}.`);
+            lines.push(`Waiting for ${wantedText} from ${party(wanted.from)}.`);
             if (execution.deadline) lines.push(`If none arrives by ${workflowShortTime(execution.deadline) ?? execution.deadline}, the node continues on elapsed.`);
-        } else if (execution.outcome === "received") {
+        } else if (execution.outcome === "elapsed") {
+            lines.push("The wait limit passed before a matching message arrived.");
+        } else if (execution.outcome === "received" || (execution.outcome && execution.outcome !== "exhausted" && execution.resultKind !== "runtime_error")) {
+            const tookContract = execution.contract || execution.inbox?.contract || (execution.outcome !== "received" ? execution.outcome : null) || wantedText;
             const from = sessionNamed(sessionName, execution.senderSessionId ?? execution.inbox?.senderSessionId);
-            lines.push(`Received ${execution.contract || wanted.contract}${from ? ` from ${from}` : ""}.`);
-        } else if (execution.outcome === "elapsed") lines.push("The wait limit passed before a matching message arrived.");
+            lines.push(`Received ${tookContract}${from ? ` from ${from}` : ""}.`);
+        }
     } else if (kind === "send") {
         const to = recipient(execution.recipientSessionId || execution.outbox?.recipientSessionId);
         if (pending && execution.outbox?.state !== "delivered") lines.push(`Sending ${node.contract} to ${to}.`);
@@ -1133,7 +1210,7 @@ function compareEnded(a, b) {
 }
 
 /**
- * The latest of ended visits (R3-UI-1: one end-time order for a step's result, which the graph, Output and the TUI's f
+ * The latest of ended visits (R3-UI-1: one end-time order for a step's result, which the graph, Output and the host's f
  * show, and for its branch picker's default ended branch): the one that ended last (compareEnded). Only when no end time
  * tells does each keep its own earlier rule: the step's result the higher visit number, then the one listed last
  * (`byNumber`); the branch picker the one listed last (its highest-numbered branch, review UI7-6). Null when none. Pure.
@@ -1181,7 +1258,7 @@ function visitScopes(list, parallelVisit) {
 
 function nodeView(node, executions, context) {
     const kind = workflowKind(node);
-    const list = executions.filter(item => item.stateId === node.id).sort((a, b) => (a.ordinal ?? 0) - (b.ordinal ?? 0));
+    const list = executions.filter(item => item.stateId === node.id).sort((a, b) => compareWorkflowVisitRank(a, b));
     // R2-UI-4: visit numbers count within a scope (the root, or one branch of one parallel visit). Each scope's pending
     // visit is stale only against an ended visit of the same scope, and a branch step says its branches' state in the
     // parallel step's shown visit: running while any of them runs, else its latest ended visit there.
@@ -1236,11 +1313,14 @@ function nodeView(node, executions, context) {
     // Every loaded visit, newest first: older history a person loaded reaches any visit of the state.
     const history = [...list].reverse();
     const binding = workflowAgentBinding(node, context.pins);
-    // OF-S2-7: an agent node's model (chosen at start, or from the session), for its Node panel, its tooltip and the TUI.
+    // OF-S2-7: an agent node's model (chosen at start, or from the session), plus a Decision node's effective eligible model.
+    // Both reach the Node panel, its tooltip and the host; a Decision node never reads the session's chat model.
     const shownVisit = pending || latestDone;
-    const model = kind === "agent" ? workflowAgentModel(isRecord(context.agentModels?.[node.id]) ? context.agentModels[node.id] : null, context.sessionModel,
-        typeof shownVisit?.id === "string" ? context.spawnedModels?.get(shownVisit.id) ?? null : null,
-        { unreadable: context.agentModelsUnreadable === true }) : null;
+    const model = kind === "agent"
+        ? workflowAgentModel(isRecord(context.agentModels?.[node.id]) ? context.agentModels[node.id] : null, context.sessionModel,
+            typeof shownVisit?.id === "string" ? context.spawnedModels?.get(shownVisit.id) ?? null : null,
+            { unreadable: context.agentModelsUnreadable === true })
+        : kind === "decision" ? workflowDecisionModel(context.agentModels?.[node.id] ?? null) : null;
     const view = {
         ...node, kind, label: workflowNodeLabel(node), state, phase, stateLabel, runs,
         // Workflow Simplified (10, W7): whether the shown graph has a run (a node it did not reach is dimmed), and the
@@ -1257,6 +1337,9 @@ function nodeView(node, executions, context) {
         description: [...describeWorkflowExecution(node, pending || latestDone, context.sessionName), ...branchProgressLines(node, pending || latestDone, context),
             ...(notReachedView ? [workflowNotReachedText(notReachedView)] : [])],
         ...(node.type === "parallel" ? { evidence: workflowBranchEvidence(context.executions, context.states, pending || latestDone, context.complete, node) } : {}),
+        // Phase 3 I7: where the shown visit came from when a re-run reused or was supplied it (workflowVisitProvenance).
+        ...(!pending && latestDone && (latestDone.reused || latestDone.supplied)
+            ? { provenance: workflowVisitProvenance(latestDone, { numberOf: context.numberOf }) } : {}),
     };
     view.card = workflowNodeCard(view, node, context);
     // Owner batch 7 (H2): a parallel step's branch box and join bar; a branch step's visit in each branch, for its picker.
@@ -1301,7 +1384,7 @@ function agentPinSource(shared, run, bound, active) {
  * (epoch milliseconds) decides only whether a waiting reply has expired.
  */
 export function projectWorkflow({ definition = null, readModel = null, workflowModel = null, selectedRunId = null, events = [], readModelAfterSeq = null,
-    olderHistory = null, now = Date.now(), asOf = null, sessionName = null, sessionModel = null } = {}) {
+    olderHistory = null, now = Date.now(), asOf = null, sessionName = null, sessionModel = null, numberOf = null } = {}) {
     const model = readModel ? projectWorkflowReadModel(readModel, { older: olderHistory, now }) : null;
     const wide = model || !workflowModel ? null : projectWorkflowReadModel(workflowModel, { now });
     // The workflow-wide source: the selection's own model, else another selection's model that projects.
@@ -1339,6 +1422,18 @@ export function projectWorkflow({ definition = null, readModel = null, workflowM
         collected.executions = collected.executions.map(item => (isRecord(item.branch) && branchNames.has(item.stateId)
             ? { ...item, branch: { ...item.branch, name: branchNames.get(item.stateId) } } : item));
     }
+    // I8: stamp each branch execution with its enclosing parallel execution's ordinal so downstream views
+    // (AgentNodeLog, workflowNodeSummary) rank visits by [parallelOrdinal, ordinal] across outer-loop re-entries.
+    const parallelOrdinals = new Map(collected.executions
+        .filter(item => typeof item?.id === "string" && Number.isSafeInteger(item.ordinal) && !isRecord(item.branch))
+        .map(item => [item.id, item.ordinal]));
+    if (parallelOrdinals.size) {
+        collected.executions = collected.executions.map(item => {
+            const parentId = item?.branch?.parallelNodeExecutionId ?? branchOfScope(item?.scopeId)?.parallelNodeExecutionId ?? null;
+            const parentOrd = parentId ? parallelOrdinals.get(parentId) : undefined;
+            return Number.isSafeInteger(parentOrd) ? { ...item, parallelOrdinal: parentOrd } : item;
+        });
+    }
     const { ignoredEvents, ignoredRows } = collected;
     // Stage 2.4 (the replay): the visits as they stood at `asOf` (epoch milliseconds); every visit loaded stays in allExecutions.
     const replaying = Number.isFinite(asOf) && collected.executions.length > 0;
@@ -1358,7 +1453,7 @@ export function projectWorkflow({ definition = null, readModel = null, workflowM
         status = { ...status, ended: false, terminalState: null, label: `Replay · ${workflowEventTime(new Date(asOf).toISOString()) ?? ""}`.trim() };
     }
     if (status.phase === "unverified") {
-        // Review 19:27Z: the not-certain reason in the Workflow's words; the TUI prints it as its notice line.
+        // Review 19:27Z: the not-certain reason in the Workflow's words; the host prints it as its notice line.
         banners.push({ level: "warning", text: `Not certain: its data says ${status.conflict.readModel}, its latest event says ${status.conflict.events}. Refresh to read it again.` });
     }
     if (ignoredEvents) banners.push({ level: "warning", text: `${ignoredEvents} workflow event${ignoredEvents === 1 ? "" : "s"} had an unknown format and ${ignoredEvents === 1 ? "was" : "were"} ignored.` });
@@ -1370,6 +1465,8 @@ export function projectWorkflow({ definition = null, readModel = null, workflowM
         terminalState: bound && !(replaying && status.terminalState === null && asOf < workflowLastMoment(collected.executions))
             ? status.terminalState ?? run?.terminalState ?? null : null,
         complete: Boolean(run && bound && run.history.complete), stateless: !bound && runId ? "Not shown on the graph" : undefined, sessionName,
+        // Phase 3 I7: a Workflow's number by its id, for the words of a re-run's reused and supplied visits ("Reused from #2").
+        numberOf: typeof numberOf === "function" ? numberOf : null,
         // Every open row is listed (R2-UI-7): the branches running now are all known even when older history is not loaded.
         openComplete: Boolean(run && bound && run.history.openComplete),
         pins: agentPinSource(shared, run, bound, active),
@@ -1393,9 +1490,21 @@ export function projectWorkflow({ definition = null, readModel = null, workflowM
         new Map(executions.filter(item => item.stateId === node.id && typeof item.id === "string" && Number.isSafeInteger(item.ordinal))
             .map(item => [item.id, item.ordinal]))]));
     // Workflow Simplified (F4): the node a Workflow starts at carries the Start marker.
-    const nodes = (active?.states || []).map(node => ({ ...nodeView(node, executions, context), initial: node.id === active.initial }));
+    const spawnChildren = Array.isArray(shared?.spawnChildren) ? shared.spawnChildren : [];
+    const nodes = (active?.states || []).map(node => {
+        const view = { ...nodeView(node, executions, context), initial: node.id === active.initial };
+        if (node.type === "spawn") {
+            const fromRun = spawnChildren.filter(child => isRecord(child) && child.stateId === node.id);
+            const fromVisits = (view.executions || []).map(ex => ex.spawnChild).filter(Boolean);
+            const byId = new Map();
+            for (const c of [...fromRun, ...fromVisits]) if (typeof c?.workflowId === "string" && !byId.has(c.workflowId)) byId.set(c.workflowId, c);
+            view.children = [...byId.values()];
+        }
+        return view;
+    });
     return {
         status, definition: active, nodes, banners, readModel: model, runId, bound,
+        ...(shared?.spawnedBy ? { spawnedBy: shared.spawnedBy } : {}),
         // Stage 2.4: every visit loaded (the replay's frames), and the replay's moment when one is shown.
         allExecutions: collected.executions, asOf: replaying ? asOf : null,
         historyComplete: Boolean(run && bound && run.history.complete), historyStale: Boolean(run && bound && run.history.staleOlder),
@@ -1971,7 +2080,10 @@ const parsedJson = value => {
 /** Who acted, from an event's actor record, in plain words; null when the event names nobody. Pure. */
 export function workflowActorText(actor) {
     if (!isRecord(actor)) return null;
-    if (actor.kind === "user") return text(actor.displayName) ?? text(actor.email) ?? text(actor.subject) ?? "a person";
+    if (actor.by === "a person") return text(actor.name) ?? "a person";
+    if (actor.by === "this session" || actor.by === "another session") return "an agent";
+    if (actor.by === "system") return text(actor.name) ?? "the system";
+    if (actor.kind === "user") return text(actor.display) ?? text(actor.displayName) ?? "a person";
     // Review 18:45Z: no raw session id where a person reads it.
     if (actor.kind === "agent") return "an agent";
     if (actor.kind === "system") return text(actor.name) ?? "the system";
@@ -1980,7 +2092,7 @@ export function workflowActorText(actor) {
 
 /**
  * An event's or a deadline's time as people read it (owner decision local-time-20261104): "YYYY-MM-DD HH:MM:SS <zone>"
- * in the reader's own time zone, the browser's (the terminal machine's in the TUI), with the zone's short name
+ * in the reader's own time zone, the browser's (the terminal machine's in the host), with the zone's short name
  * (formatLocalTime); null for no time. `timeZone` (an IANA name) fixes the zone, for tests. Stored data stays ISO UTC.
  */
 export function workflowEventTime(value, timeZone = undefined) {
@@ -2152,6 +2264,19 @@ const WORKFLOW_EVENT_TEXT = {
         },
     },
     "workflow.state_cancelled": { short: data => ({ text: `⊘ ${nodeOf(data)} canceled`, level: "warning" }) },
+    // Phase 3 I7 (design §7.2): a re-run's visit copied from an earlier run (the Log folds these), and the one given at Start.
+    "workflow.state_reused": {
+        short: data => ({ text: `✓ ${nodeOf(data)}${Number.isSafeInteger(data.ordinal) && data.ordinal > 1 ? ` · visit ${data.ordinal}` : ""} reused` }),
+    },
+    "workflow.state_supplied": {
+        short: data => {
+            // The event records a person by account ids only: a name when it has one, never the ids.
+            const who = isRecord(data.by) && data.by.kind === "user"
+                ? text(data.by.displayName) ?? text(data.by.name) ?? text(data.by.email) ?? "a person" : workflowActorText(data.by);
+            return { text: `✎ ${nodeOf(data)} · visit ${Number.isSafeInteger(data.ordinal) ? data.ordinal : "?"} supplied → ${text(data.outcome) ?? "?"}`
+                + `${who ? ` by ${who}` : ""}${filled(data.note) ? ` (“${clipped(data.note.replace(/\s+/g, " ").trim(), 120)}”)` : ""}`, level: "warning" };
+        },
+    },
     "workflow.agent_spawned": {
         // session: continue (owner decision agent-node-continue-20261106): a later visit's prompt goes to the same session.
         // Review 18:45Z: the agent node Log's own words, with the node first; no raw session id.
@@ -2255,7 +2380,9 @@ export function workflowReplayFrames(executions) {
             ordinal: Number.isSafeInteger(item.ordinal) ? item.ordinal : null,
             branchIndex: isRecord(item.branch) && Number.isSafeInteger(item.branch.index) ? item.branch.index : null,
             // A visit in a named branch, its branch's name.
-            branchName: isRecord(item.branch) && typeof item.branch.name === "string" && item.branch.name ? item.branch.name : null }))
+            branchName: isRecord(item.branch) && typeof item.branch.name === "string" && item.branch.name ? item.branch.name : null,
+            // Phase 3 I7: a re-run's reused or supplied visit (the timeline's band).
+            ...(isRecord(item.supplied) ? { supplied: true } : isRecord(item.reused) ? { reused: true } : {}) }))
         .sort((a, b) => a.atMs - b.atMs || (a.ordinal ?? 0) - (b.ordinal ?? 0) || a.nodeExecutionId.localeCompare(b.nodeExecutionId));
 }
 
@@ -2290,7 +2417,10 @@ function deliveryAt(item, atMs, ended) {
 
 /**
  * The loaded visits as they stood at `atMs`: the ones entered by then, a visit that ended later shown still running, and
- * a send's delivery (and the recipient's check) only from when it happened. Pure.
+ * a send's delivery (and the recipient's check) only from when it happened. A visit still running then has none of what
+ * was recorded when it ended: its result, a Decision's semantic summary and provider evidence, and its effect's attempts
+ * (owner 2026-11-20: a score node's entry said "Running" beside the score it gave later). Its input, recorded when it
+ * was entered, stays. Pure.
  */
 export function workflowExecutionsAt(executions, atMs) {
     return (Array.isArray(executions) ? executions : []).flatMap(item => {
@@ -2299,7 +2429,8 @@ export function workflowExecutionsAt(executions, atMs) {
         const ended = visitMs(item.endedAt ?? item.completedAt);
         if (item.status !== "completed" || (ended !== null && ended <= atMs)) return [deliveryAt(item, atMs, item.status === "completed")];
         return [deliveryAt({ ...item, status: "pending", outcome: undefined, resultKind: undefined, outputPreview: undefined, errorPreview: undefined,
-            errorWords: undefined, winner: undefined, endedAt: undefined, completedAt: undefined }, atMs, false)];
+            errorWords: undefined, winner: undefined, endedAt: undefined, completedAt: undefined,
+            decisionSummary: undefined, decisionInference: undefined, attempts: undefined }, atMs, false)];
     });
 }
 
@@ -2359,7 +2490,10 @@ export function workflowActivity(events, { runId = null, nodeExecutionId = null,
         rows.push({ seq: Number.isSafeInteger(event.seq) ? event.seq : null, at: workflowShortTime(event.createdAt), atTitle: workflowTimeTitle(event.createdAt), what: line.text,
             who: workflowActorText(data.actor), level: line.level ?? "info", ...(line.title ? { title: line.title } : {}),
             // Stage 2.4: the visit a line is about (the replay moves to it, and it to the replay's visit).
-            eventType: event.eventType, nodeExecutionId: typeof data.nodeExecutionId === "string" ? data.nodeExecutionId : null });
+            eventType: event.eventType, nodeExecutionId: typeof data.nodeExecutionId === "string" ? data.nodeExecutionId : null,
+            // Phase 3 I7: the Workflow a reused visit came from, for the Log's folded row (workflowRerunLogRows).
+            ...(event.eventType === "workflow.state_reused" && isRecord(data.reusedFrom) && text(data.reusedFrom.workflowId)
+                ? { reusedFrom: data.reusedFrom.workflowId } : {}) });
     }
     return rows.reverse().slice(0, Math.max(0, limit));
 }
@@ -2401,6 +2535,77 @@ export function workflowLogEvents(events, { runId = null, runs = null } = {}) {
         if (runId !== null && id !== runId) return false;
         return live !== null ? live.has(id) : runId !== null && !tests.has(id);
     });
+}
+
+/**
+ * Windowed Workflow Log formatter: preserves exact workflowLogEvents + workflowActivity + workflowLogWindow semantics
+ * while slicing the <= `limit` displayed events BEFORE running string/Intl date formatting. Pure.
+ */
+export function workflowLogWindowedActivity(events, { runId = null, runs = null, current = null, limit = WORKFLOW_LOG_LIMIT } = {}) {
+    const list = Array.isArray(events) ? events : [];
+    const safeLimit = Math.max(0, Number.isFinite(limit) ? limit : WORKFLOW_LOG_LIMIT);
+    const live = Array.isArray(runs)
+        ? new Set(runs.filter(run => isRecord(run) && run.mode === "live" && typeof run.runId === "string").map(run => run.runId))
+        : null;
+    const tests = new Set();
+    if (live === null) {
+        for (const event of list) {
+            if (event?.eventType === "workflow.started" && isRecord(event.data) && event.data.mode && event.data.mode !== "live") {
+                tests.add(event.data.runId);
+            }
+        }
+    }
+    const eligible = [];
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+        const event = list[i];
+        if (!isRecord(event) || typeof event.eventType !== "string") continue;
+        const rowSpec = Object.hasOwn(WORKFLOW_EVENT_TEXT, event.eventType) ? WORKFLOW_EVENT_TEXT[event.eventType] : null;
+        if (!rowSpec || typeof rowSpec.short !== "function") continue;
+        const data = isRecord(event.data) ? event.data : {};
+        const id = data.runId ?? null;
+        if (id !== null) {
+            if (runId !== null && id !== runId) continue;
+            if (live !== null ? !live.has(id) : (runId === null || tests.has(id))) continue;
+        }
+        eligible.push(event);
+    }
+    let at = -1;
+    if (current) {
+        for (let i = 0; i < eligible.length; i += 1) {
+            const event = eligible[i];
+            if (event.eventType === "workflow.state_started" && event.data?.nodeExecutionId === current) {
+                at = i;
+                break;
+            }
+        }
+    }
+    let start = 0;
+    let around = false;
+    if (at >= safeLimit) {
+        start = Math.max(0, Math.min(at - Math.floor(safeLimit / 2), eligible.length - safeLimit));
+        around = true;
+    }
+    const slice = eligible.slice(start, start + safeLimit);
+    const rows = [];
+    for (const event of slice) {
+        const data = isRecord(event.data) ? event.data : {};
+        const line = workflowEventText(event.eventType, data, "short");
+        if (!line) continue;
+        rows.push({
+            seq: Number.isSafeInteger(event.seq) ? event.seq : null,
+            at: workflowShortTime(event.createdAt),
+            atTitle: workflowTimeTitle(event.createdAt),
+            what: line.text,
+            who: workflowActorText(data.actor),
+            level: line.level ?? "info",
+            ...(line.title ? { title: line.title } : {}),
+            eventType: event.eventType,
+            nodeExecutionId: typeof data.nodeExecutionId === "string" ? data.nodeExecutionId : null,
+            ...(event.eventType === "workflow.state_reused" && isRecord(data.reusedFrom) && text(data.reusedFrom.workflowId)
+                ? { reusedFrom: data.reusedFrom.workflowId } : {}),
+        });
+    }
+    return { rows, found: at >= 0, around };
 }
 
 const ENDED_STATUSES = new Set(["completed", "failed", "cancelled", "stopped"]);

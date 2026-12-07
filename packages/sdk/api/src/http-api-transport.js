@@ -1,5 +1,6 @@
 import { ApiClient } from "./api-client.js";
 import { createCanvasLiveMirror } from "./canvas-live-mirror.js";
+import { requireWorkflowRerun, sendsWorkflowRerun } from "./workflow-rerun-guard.js";
 
 /**
  * Flatten an agent-package copy selector into wire params.
@@ -57,7 +58,7 @@ function unsupported(name, hint) {
 
 /**
  * The shared-UI transport surface (what `pilotswarm/ui-core` consumes) over
- * the PilotSwarm Web API. Used by the browser portal and by the TUI's API
+ * the PilotSwarm Web API. Used by the browser portal and by the host's API
  * mode; both inject their environment-specific conveniences (artifact
  * save-to-disk / browser download, open-in-app) via `options.host`.
  */
@@ -117,6 +118,17 @@ export class HttpApiTransport {
         if (typeof workflows === "object" && !Array.isArray(workflows)) return workflows;
         throw Object.assign(new Error(`The server's bootstrap advertises workflows as ${Array.isArray(workflows) ? "a list" : `a ${typeof workflows}`}, `
             + "not an object, so its workflow support is unknown."), { code: "WORKFLOW_CAPABILITIES_MALFORMED" });
+    }
+
+    /**
+     * Workflow support read from the server again: the `workflows` field of a new bootstrap, kept as this
+     * transport's copy. An admin change (the Cluster Decision Default, a provider) changes what the server
+     * advertises after the page started; the start-time copy does not show it.
+     */
+    async refreshWorkflowCapabilities() {
+        const fresh = await this.api.getBootstrap();
+        this.bootstrap = { ...(this.bootstrap || {}), workflows: fresh?.workflows ?? null };
+        return this.getWorkflowCapabilities();
     }
 
     getAuthContext() {
@@ -183,6 +195,7 @@ export class HttpApiTransport {
             includeDeleted: opts?.includeDeleted,
             systemFilter: opts?.systemFilter,
             viewerOnly: opts?.viewerOnly,
+            updatedAfter: opts?.updatedAfter,
         });
     }
 
@@ -300,12 +313,30 @@ export class HttpApiTransport {
      * and any other value is sent for the server to check. The session id is always the argument's.
      */
     async readWorkflow(sessionId, options = {}) {
-        return this.api.call("readWorkflow", { ...options, sessionId });
+        return this._callWorkflow("readWorkflow", { ...options, sessionId });
+    }
+
+    /**
+     * Phase 3 I7 (M1): a Workflow call that sends a re-run (rerunFrom, rerunPlan) goes only to a server whose bootstrap, read
+     * again now, advertises workflows.rerun: true (501 WORKFLOW_API_UNAVAILABLE, nothing sent, otherwise); any other is sent as it is.
+     */
+    async _callWorkflow(name, params) {
+        if (sendsWorkflowRerun(name, params)) await requireWorkflowRerun(() => this.refreshWorkflowCapabilities());
+        return this.api.call(name, params);
     }
 
     /** Workflow: a person's command to a workflow session (updateWorkflow, session:manage; inactive unless the deployment enables it). */
     async updateWorkflow(sessionId, command) {
         return this.api.call("updateWorkflow", { sessionId, command });
+    }
+
+    /** Workflow: deliver a typed message to a workflow session waiting at an open receive step (sendWorkflowInput, session:manage). */
+    async sendWorkflowInput(sessionId, input = {}, options = {}) {
+        return this.api.call("sendWorkflowInput", {
+            ...(input && typeof input === "object" ? input : {}),
+            sessionId,
+            ...(typeof options?.originatingSessionId === "string" ? { originatingSessionId: options.originatingSessionId } : {}),
+        });
     }
 
     /** Stage 2.1: a session's Workflow Definitions (listSessionWorkflowDefinitions, session:read). */
@@ -327,7 +358,7 @@ export class HttpApiTransport {
 
     /** Stage 2.1: a person starts a Workflow from a revision (startSessionWorkflowDefinition, session:manage). */
     async startSessionWorkflowDefinition(sessionId, request) {
-        return this.api.call("startSessionWorkflowDefinition", { sessionId, ...request });
+        return this._callWorkflow("startSessionWorkflowDefinition", { sessionId, ...request });
     }
 
     /** Stage 2.1: a person deletes a definition (deleteSessionWorkflowDefinition, session:manage). */
@@ -562,6 +593,10 @@ export class HttpApiTransport {
         return this.api.call("listModels");
     }
 
+    async listRuntimeDecisionModels() {
+        return this.api.call("listRuntimeDecisionModels");
+    }
+
     // ── Provider budgets (docs/proposals/providers-and-budgets.md) ──────
     // One method per capability in
     // docs/proposals/providers-and-budgets-surface.md. Nothing here decides
@@ -725,8 +760,8 @@ export class HttpApiTransport {
         return this.api.call("downloadArtifact", { sessionId, filename });
     }
 
-    async uploadArtifactContent(sessionId, filename, content, contentType, contentEncoding) {
-        return this.api.call("uploadArtifact", { sessionId, filename, content, contentType, contentEncoding });
+    async uploadArtifactContent(sessionId, filename, content, contentType, contentEncoding, ifAbsent = false) {
+        return this.api.call("uploadArtifact", { sessionId, filename, content, contentType, contentEncoding, ifAbsent });
     }
 
     async readArtifactBase64(sessionId, filename, maxBytes) {

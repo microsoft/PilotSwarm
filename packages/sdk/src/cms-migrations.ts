@@ -24,8 +24,19 @@ import { workflowCarryMigration } from "./migrations/workflow-carry-0090.js";
 import { workflowApprovalsMigration } from "./migrations/workflow-approvals-0091.js";
 import { sessionSummaryTitleMigration } from "./migrations/session-summary-title-0093.js";
 import { sessionResurrectionMigration } from "./migrations/session-resurrection-0094.js";
-import { webhooksMigration } from "./migrations/webhooks-0095.js";
-import { webhookRetentionMigration } from "./migrations/webhook-retention-0096.js";
+import { canvasTenSlotsMigration } from "./migrations/canvas-ten-slots-0095.js";
+import { workflowOutcomeRetentionMigration } from "./migrations/workflow-outcome-retention-0096.js";
+import { providerInferenceOperationsMigration } from "./migrations/provider-inference-operations-0097.js";
+import { clusterDecisionDefaultMigration } from "./migrations/cluster-decision-default-0098.js";
+import { workflowDecisionRuntimeMigration } from "./migrations/workflow-decision-runtime-0099.js";
+import { decisionProviderIdentityMigration } from "./migrations/decision-provider-identity-0100.js";
+import { providerInferenceLatencyMigration } from "./migrations/provider-inference-latency-0101.js";
+import { decisionDefaultProviderRoutingMigration } from "./migrations/decision-default-provider-routing-0102.js";
+import { workflowChildWorkflowsMigration } from "./migrations/workflow-child-workflows-0103.js";
+import { workflowRerunMigration } from "./migrations/workflow-rerun-0104.js";
+import { catalogAndEventWakeMigration } from "./migrations/catalog-and-event-wake-0105.js";
+import { webhooksMigration } from "./migrations/webhooks-0106.js";
+import { webhookRetentionMigration } from "./migrations/webhook-retention-0107.js";
 
 /**
  * Return the ordered list of CMS migrations for a given schema.
@@ -430,8 +441,19 @@ export function CMS_MIGRATIONS(schema: string): MigrationEntry[] {
         { version: "0091", name: "workflow_approvals", sql: workflowApprovalsMigration(schema) },
         { version: "0093", name: "session_summary_title_guard", sql: sessionSummaryTitleMigration(schema) },
         { version: "0094", name: "session_resurrection", sql: sessionResurrectionMigration(schema) },
-        { version: "0095", name: "durable_webhooks", sql: webhooksMigration(schema) },
-        { version: "0096", name: "webhook_retention", steps: webhookRetentionMigration(schema) },
+        { version: "0095", name: "canvas_ten_slots", sql: canvasTenSlotsMigration(schema) },
+        { version: "0096", name: "workflow_outcome_retention", sql: workflowOutcomeRetentionMigration(schema) },
+        { version: "0097", name: "provider_inference_operations", sql: providerInferenceOperationsMigration(schema) },
+        { version: "0098", name: "cluster_decision_default", sql: clusterDecisionDefaultMigration(schema) },
+        { version: "0099", name: "workflow_decision_runtime", sql: workflowDecisionRuntimeMigration(schema) },
+        { version: "0100", name: "decision_provider_identity", sql: decisionProviderIdentityMigration(schema) },
+        { version: "0101", name: "provider_inference_latency", sql: providerInferenceLatencyMigration(schema) },
+        { version: "0102", name: "decision_default_provider_routing", sql: decisionDefaultProviderRoutingMigration(schema) },
+        { version: "0103", name: "workflow_child_workflows", sql: workflowChildWorkflowsMigration(schema) },
+        { version: "0104", name: "workflow_rerun", steps: workflowRerunMigration(schema) },
+        { version: "0105", name: "session_catalog_perf_and_event_notify", sql: catalogAndEventWakeMigration(schema) },
+        { version: "0106", name: "durable_webhooks", sql: webhooksMigration(schema) },
+        { version: "0107", name: "webhook_retention", steps: webhookRetentionMigration(schema) },
     ];
 }
 

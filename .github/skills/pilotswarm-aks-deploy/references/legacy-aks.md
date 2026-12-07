@@ -185,7 +185,7 @@ an image-only variant of the deploy, with no data reset or config refresh.
 
 6. Verify model-surface changes when env keys changed.
    - If a provider key was added or removed, do not stop at "pods are Running".
-   - Verify the live selector surface in the TUI or through `list_available_models`.
+   - Verify the live selector surface in the portal or through `list_available_models`.
   - Inspect the embedded runtime catalog too; compiled metadata support does not prove the image contains the intended catalog values.
    - For Anthropic removal specifically, confirm Anthropic entries no longer appear after the restart.
 
@@ -213,8 +213,8 @@ corporate npm mirror. It is a package-source change, not a database reset.
      `file:release/<asset>.tgz`; `npm install --omit=dev --force` then installs
      the PilotSwarm package trees from those bytes while resolving only
      third-party dependencies through public npm.
-   - Copy `scripts/postinstall.js` from the exact release tag and run it after
-     installation so the Copilot SDK ESM compatibility patch is preserved.
+   - Do not add a postinstall compatibility patch. Copilot SDK 1.0.34 uses
+     `vscode-jsonrpc` 10 and its shipped ESM exports directly.
    - Preserve existing manifest/runtime paths with symlinks:
      `/app/packages/sdk -> ../node_modules/pilotswarm-sdk`,
      `/app/packages/horizon-store -> ../node_modules/pilotswarm-horizon-store`,

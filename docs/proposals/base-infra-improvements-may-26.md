@@ -80,7 +80,7 @@ present.
 - `cancel` loses important partial-result semantics.
 - Long polling sessions can run until an operator or parent cancels them.
 - Fan-out/fan-in is hand-rolled in prompts instead of supported by the runtime.
-- Portal/TUI session trees show state, but not output-contract health.
+- Portal session trees show state, but not output-contract health.
 - Parent sessions that only want to wait for children still wake periodically to
   poll child state.
 - Related top-level sessions cannot be created, viewed, pinned, collapsed, or
@@ -102,7 +102,7 @@ present.
 2. A child can complete with a structured result, not just a final message.
 3. The runtime can validate expected outputs before declaring completion.
 4. A cancelled or timed-out child can still publish a partial result.
-5. Parent sessions, runtime code, SDK internals, Portal, and TUI can all use the
+5. Parent sessions, runtime code, SDK internals, and the Portal can all use the
   same child-result model without exposing parent/child contracts as a
   standalone operator query surface.
 6. Existing uncontracted sessions remain supported.
@@ -211,7 +211,7 @@ This is the primary implementation home. The SDK/runtime should provide:
 - persisted state for contract registration, output publication, validation,
   completion, cancellation, timeout, and violation
 - validation hooks for facts/artifacts where stores are configured
-- a typed result API used by the runtime, tool handlers, Portal/TUI view models,
+- a typed result API used by the runtime, tool handlers, Portal view models,
   and application code
 - reactive queue routing for facts-manager intake
 - cross-session request/response queues and KV state
@@ -803,7 +803,7 @@ Add management APIs:
 Creating a session should accept `groupId`. Child session creation should inherit
 the group automatically; callers should not need to pass it on every spawn.
 
-### Portal and TUI behavior
+### portal behavior
 
 The session tree should render groups as top-level session-list items, using the
 same top-level list as ordinary sessions. All group rows sort before all
@@ -868,7 +868,7 @@ Implementation details:
   membership, batch complete/cancel/delete helpers, and aggregate group
   summaries. Child session creation inherits the nearest top-level ancestor
   `group_id` in the session-manager/session-proxy path.
-- Portal/TUI: add group rows to shared session-tree selectors, with group-first
+- Portal: add group rows to shared session-tree selectors, with group-first
   sorting, summary-timestamp sorting, selected-row visual stability during
   resort, and depth counting that ignores the group container.
 - Tests: add CMS/management tests for create/list/update/delete, child
@@ -1148,7 +1148,7 @@ session to update it.
 ### UX
 
 The chat pane should have a Summary tab. It should not become the default view
-globally. Instead, the TUI and portal should persist the user's selected chat
+globally. Instead, the portal should persist the user's selected chat
 view in user profile settings and restore that choice across sessions/devices
 where the profile is available. The transcript remains available as the detailed
 history tab.
@@ -1189,9 +1189,9 @@ Implementation details:
 
 ---
 
-## Portal And TUI Experience
+## portal Experience
 
-Portal and TUI should render contract health in session trees:
+portal should render contract health in session trees:
 
 - expected facts/artifacts
 - produced facts/artifacts
@@ -1224,13 +1224,13 @@ Implementation details:
 - Base instructions/skills: UI-facing prompt updates should land with the tool
   and data implementation, especially summary refresh guidance and peer-message
   etiquette.
-- Base infra: extend shared UI selectors so native TUI and portal consume the
+- Base infra: extend shared UI selectors so portal consume the
   same group sorting, summary fallback, selected-row anchor behavior, saved-view
   preference, and child-result badge model.
 - Tests: add selector tests for group-first ordering, summary-timestamp sorting,
   max-depth behavior, selected-row stability during resort, summary fallback,
   saved summary/transcript view preference, and result badge derivation; add
-  portal/TUI smoke coverage where practical.
+  portal smoke coverage where practical.
 - Backward compatibility: Phase 1 displays child-result health only when present
   and falls back to existing transcript views. Phase 2 can simplify UI branches
   for sessions created after summaries/results become mandatory.
@@ -1259,7 +1259,7 @@ status summaries.
 These APIs should be usable by:
 
 - Portal
-- TUI
+- portal
 - operators
 - audit/report-generation agents
 
@@ -1369,7 +1369,7 @@ Implementation details:
   fresh only on first run or meaningful progress/intent changes.
 - Render stale summary timestamps clearly; do not enforce summary freshness.
 
-### Phase 7: Portal/TUI/management surfaces
+### Phase 7: Portal/management surfaces
 
 - Render group rows in the session tree with independent expand/collapse state.
 - Support group pin/unpin and group batch session actions.
@@ -1410,7 +1410,7 @@ Implementation details:
 - A parent can spawn a child with expected facts and artifacts.
 - The child can complete with a structured result.
 - `wait_for_agents` returns the structured child result.
-- Portal/TUI can display whether the child satisfied its contract.
+- Portal can display whether the child satisfied its contract.
 - Cancelling a contracted child without a partial result records a visible
   warning or violation.
 - An operator can create a session group, create new sessions inside it, and

@@ -23,7 +23,6 @@ COPY packages/app/package.json ./packages/app/
 # node_modules/@pilotswarm/horizon-store workspace symlink the management client's
 # dynamic import("@pilotswarm/horizon-store") resolves at runtime (optional EnhancedFactStore).
 COPY packages/horizon-store/package.json ./packages/horizon-store/
-COPY scripts/postinstall.js ./scripts/
 
 # Install all deps including devDeps (Vite build happens in-image). `npm ci`
 # refuses to drift from the committed package-lock.json so the image is
@@ -84,11 +83,12 @@ COPY packages/sdk/examples/repo-workspaces/plugin/ ./packages/sdk/examples/repo-
 COPY --from=build /app/packages/horizon-store/dist/ ./packages/horizon-store/dist/
 COPY packages/horizon-store/migrations/ ./packages/horizon-store/migrations/
 
-# Copy CLI (plain JS)
-COPY packages/app/tui/bin/ ./packages/app/tui/bin/
-COPY packages/app/tui/src/ ./packages/app/tui/src/
-COPY packages/app/tui/tui-splash.txt packages/app/tui/tui-splash-mobile.txt ./packages/app/tui/
-COPY packages/app/tui/plugins/ ./packages/app/tui/plugins/
+# Copy host and headless CLI (plain JS)
+COPY packages/app/cli/bin/ ./packages/app/cli/bin/
+COPY packages/app/cli/src/ ./packages/app/cli/src/
+COPY packages/app/host/src/ ./packages/app/host/src/
+COPY packages/app/host/splash.txt packages/app/host/splash-mobile.txt ./packages/app/host/
+COPY packages/app/host/plugins/ ./packages/app/host/plugins/
 
 # Copy UI packages (plain JS)
 COPY packages/app/ui/core/src/ ./packages/app/ui/core/src/
@@ -100,7 +100,7 @@ COPY packages/sdk/api/index.js packages/sdk/api/index.d.ts ./packages/sdk/api/
 COPY packages/sdk/api/src/ ./packages/sdk/api/src/
 
 # Copy portal sources
-COPY packages/app/web/server.js packages/app/web/auth.js packages/app/web/authz.js packages/app/web/config.js packages/app/web/runtime.js packages/app/web/index.html ./packages/app/web/
+COPY packages/app/web/server.js packages/app/web/compression.js packages/app/web/auth.js packages/app/web/authz.js packages/app/web/config.js packages/app/web/runtime.js packages/app/web/index.html ./packages/app/web/
 COPY packages/app/web/auth/ ./packages/app/web/auth/
 COPY packages/app/web/api/ ./packages/app/web/api/
 COPY packages/app/web/src/ ./packages/app/web/src/

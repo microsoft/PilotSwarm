@@ -15,6 +15,7 @@
 //
 // PS_E2E_SHOT_DIR, when set, receives screenshots of each state for review.
 import { test, expect } from "@playwright/test";
+import { clickNode, openWorkflowPanel } from "./workflow-panel.mjs";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -92,7 +93,7 @@ const panelTab = (tab, name) => tab.getByRole("tablist", { name: "Workflow panel
 /** The bottom panel's content while it shows `panel`. */
 const bottomPanel = (tab, panel) => tab.locator(`.ps-wf-panel[data-panel="${panel}"]`);
 /** The Definition | Workflows switch of the Workflow tab: two icon toggles, the one shown pressed (owner, 2026-11-06T13:43Z). */
-const viewSwitch = (tab, name) => tab.getByRole("group", { name: "Definition or Workflows" }).getByRole("button", { name, exact: true });
+const viewSwitch = (tab, name) => tab.getByRole("group", { name: "Definition, Workflows or Run" }).getByRole("button", { name, exact: true });
 /** A phone's way from the Workflow pane back to the session: the toolbar's Workflow button. */
 async function hideWorkflowPane(page) {
     await page.getByRole("button", { name: /^Hide the Workflow tab/ }).click();
@@ -162,7 +163,7 @@ test("the new-session dialog offers no workflow start: an agent starts workflows
 });
 
 test("a node's runtime error stays failed and its error is rendered as text", async ({ page }) => {
-    // A desktop's layout: one click opens a node's details (a phone's first tap only selects; its own test covers that).
+    // A desktop's layout: a click selects the node and its Node tab opens its details (owner 2026-11-30T04:30Z).
     await page.setViewportSize({ width: 1440, height: 900 });
     const events = [
         WORKFLOW_EVENTS[0],
@@ -178,7 +179,7 @@ test("a node's runtime error stays failed and its error is rendered as text", as
     await expect(page.locator(".ps-prompt-input").filter({ visible: true })).toBeVisible();
     const node = workflowTab(page).getByRole("button", { name: "Inspect collect", exact: true });
     await expect(node).toHaveClass(/is-failed/);
-    await node.click();
+    await clickNode(node);
     const details = nodeDetails(page);
     const result = details.locator('[data-fact="result"]');
     await expect(result).toContainText("<img src=x onerror=alert(1)>");
@@ -296,14 +297,15 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
         await expect(main.getByRole("button", { name: "100%", exact: true })).toHaveCount(0);
         await expect(main.getByText("Full graph · scroll to explore")).toHaveCount(0);
         await shot(page, `quality-branches-fit-${viewport.width}`);
-        await graph.getByRole("button", { name: "Inspect blocked", exact: true }).click();
-        if (viewport.width < 920) {
-            // On a phone a tap only selects the node; a second tap opens its Node panel as a sheet (12).
-            await expect(graph).toBeVisible();
-            await expect.poll(() => detailsOnScreen(page)).toBe(0);
-            await graph.getByRole("button", { name: "Inspect blocked", exact: true }).click();
-            await expect(main.locator(".ps-wf-panel.is-sheet")).toBeVisible();
-        }
+        // Owner 2026-11-30T04:30Z: a click or tap (a second one too) only selects the node; its panel opens from its tab
+        // (Panes on a phone, as a sheet: 12).
+        const blocked = graph.getByRole("button", { name: "Inspect blocked", exact: true });
+        await blocked.click();
+        await blocked.click();
+        await expect(blocked).toHaveAttribute("aria-pressed", "true");
+        await expect.poll(() => detailsOnScreen(page)).toBe(0);
+        await openWorkflowPanel(main, "Node");
+        if (viewport.width < 920) await expect(main.locator(".ps-wf-panel:is(.is-sheet, .is-panes)")).toBeVisible();
         await expect(nodeDetails(page).locator(NODE_NAME)).toHaveText("blocked");
         await shot(page, `quality-branch-details-${viewport.width}`);
     });
@@ -391,13 +393,10 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
         const details = nodeDetails(page);
         await step.click();
         await expect(step).toHaveAttribute("aria-pressed", "true");
-        if (viewport.width < 920) {
-            await expect(details).toHaveCount(0);
-            await expectEdgesDrawn(graph, QUALITY_EDGES);
-            await step.click();
-        } else {
-            await expectEdgesDrawn(graph, QUALITY_EDGES);
-        }
+        // Owner 2026-11-30T04:30Z: a click or tap only selects; the Node panel opens from its tab (Panes on a phone).
+        await expect(details).toHaveCount(0);
+        await expectEdgesDrawn(graph, QUALITY_EDGES);
+        await openWorkflowPanel(main, "Node");
         await expect(details.locator(NODE_NAME)).toHaveText("collect_metrics");
         await shot(page, `graph-edges-after-select-${viewport.width}`);
         expect(errors).toEqual([]);
@@ -493,8 +492,8 @@ test("mobile: the Workflow pane maximizes and restores as the canvas does, has n
     await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
     const main = workflowTab(page);
     await expect(main.getByRole("group", { name: "Workflow graph" })).toBeVisible();
-    await panelTab(main, "Log").click();
-    const log = main.locator('.ps-wf-panel.is-sheet[data-panel="log"]');
+    await openPanelTab(main, "Log");
+    const log = main.locator('.ps-wf-panel:is(.is-sheet, .is-panes)[data-panel="log"]');
     await expect(log.getByRole("list", { name: "Workflow log" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Enter mobile zen", exact: true })).toHaveCount(0);
     await expect(page.locator(".ps-mobile-zen")).toHaveCount(0);
@@ -515,15 +514,14 @@ test("mobile: the Workflow pane maximizes and restores as the canvas does, has n
     await expect(layer).not.toHaveClass(/is-maximized/);
     await expect(maximize).toBeVisible();
     await shot(page, "quality-mobile-no-zen");
-    await log.getByRole("button", { name: "← Graph", exact: true }).click();
-    await expect(main.locator(".ps-wf-panel.is-sheet")).toHaveCount(0);
+    await log.getByRole("button", { name: /^Close (panes|the panel)$/ }).click();
+    await expect(main.locator(".ps-wf-panel:is(.is-sheet, .is-panes)")).toHaveCount(0);
     const details = nodeDetails(page);
-    await main.getByRole("button", { name: "Inspect evaluate_quality", exact: true }).click();
-    await main.getByRole("button", { name: "Inspect evaluate_quality", exact: true }).click();
+    await clickNode(main.getByRole("button", { name: "Inspect evaluate_quality", exact: true }));
     await expect(details.locator(NODE_NAME)).toHaveText("evaluate_quality");
     await expect(details.locator('[data-fact="result"]')).toContainText("ReferenceError: input is not defined");
     // The Workflow button takes the phone back to the session's chat.
-    await main.locator(".ps-wf-panel.is-sheet").getByRole("button", { name: "← Graph", exact: true }).click();
+    await main.locator(".ps-wf-panel:is(.is-sheet, .is-panes)").getByRole("button", { name: /^Close (panes|the panel)$/ }).click();
     await hideWorkflowPane(page);
     await expect(page.locator(".ps-prompt-input").filter({ visible: true })).toBeVisible();
     expect(errors).toEqual([]);
@@ -540,30 +538,34 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
         const phone = viewport.width < 920;
         await expect(main.locator(".ps-workflow-graph")).toBeVisible();
         // L5: the bottom panel is closed by default; Node, Log and Variables open one at a time (W10). No side pane, no divider.
-        await expect(main.locator(".ps-wf-panel.is-closed")).toHaveCount(1);
+        // A phone's compact header (2026-11-29) has no closed tab row: its Panes button opens the sheet.
+        await expect(main.locator(".ps-wf-panel.is-closed")).toHaveCount(phone ? 0 : 1);
+        if (phone) await expect(main.getByRole("button", { name: /^Panes — / })).toBeVisible();
         await expect(page.getByRole("separator", { name: "Resize the step log" })).toHaveCount(0);
-        await panelTab(main, "Log").click();
+        await openPanelTab(main, "Log");
         const log = bottomPanel(main, "log");
         await expect(log.getByRole("list", { name: "Workflow log" })).toContainText("● Started");
         await expect(main.locator(".ps-wf-panel[data-panel]")).toHaveCount(1);
         if (phone) {
             // 12: the panel is a sheet with a visible way back to the graph.
-            await log.getByRole("button", { name: "← Graph", exact: true }).click();
-            await expect(main.locator(".ps-wf-panel.is-sheet")).toHaveCount(0);
+            await log.getByRole("button", { name: /^Close (panes|the panel)$/ }).click();
+            await expect(main.locator(".ps-wf-panel:is(.is-sheet, .is-panes)")).toHaveCount(0);
         }
-        await main.getByRole("button", { name: "Inspect collect", exact: true }).click();
-        if (phone) {
-            // On a phone a tap only selects the node and keeps the graph on screen, even for collect, the node the view
-            // selects by default; a second tap opens its details.
-            await expect(main.locator(".ps-workflow-graph")).toBeVisible();
-            await expect.poll(() => detailsOnScreen(page)).toBe(0);
-            await main.getByRole("button", { name: "Inspect collect", exact: true }).click();
-        }
+        // Owner 2026-11-30T04:30Z: a click or tap (a second one too) only selects; the Node panel opens from its tab.
+        const collect = main.getByRole("button", { name: "Inspect collect", exact: true });
+        await collect.click();
+        await collect.click();
+        await expect(main.locator(".ps-workflow-graph")).toBeVisible();
+        await expect.poll(() => detailsOnScreen(page)).toBe(0);
+        await openWorkflowPanel(main, "Node");
         const details = nodeDetails(page);
         await expect(details.locator(NODE_NAME)).toHaveText("collect");
-        // One panel at a time: the Node panel took the Log's place. Its last result is read as words ("count: 3").
+        // One panel at a time: the Node panel took the Log's place. Its visit's output is its result, as formatted JSON
+        // (owner 2026-11-20: each visit's input and output); this run's events carry no input.
         await expect(bottomPanel(main, "log")).toHaveCount(0);
-        await expect(details.locator('[data-fact="result"]')).toContainText("count: 3");
+        await expect(details.locator('[data-fact="result"]')).toContainText('"count": 3');
+        await expect(details.locator('[data-field="visit-head"]')).toHaveText(/^Visit 1 of 1\+? · .*\bended\b/);
+        await expect(details.locator('[data-field="visit-input"]')).toContainText("Not loaded.");
         await shot(page, `node-details-${viewport.width}`);
         await page.reload();
         await expect(main.locator(".ps-workflow-graph")).toBeVisible();
@@ -571,7 +573,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
         if (!phone) await expect(page.locator(".ps-prompt-input").filter({ visible: true })).toBeVisible();
         await shot(page, `workflow-main-${viewport.width}`);
         // The Node tab opens the node the view selects by default, with no tap first.
-        await panelTab(main, "Node").click();
+        await openPanelTab(main, "Node");
         await expect(nodeDetails(page).locator(NODE_NAME)).toHaveText("collect");
         expect(errors).toEqual([]);
     });
@@ -628,7 +630,7 @@ test("of-03: the Workflow tab's right block resizes by drag, keys and double-cli
     const profile = await routeProfile(page);
     await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
     const main = workflowTab(page);
-    await main.getByRole("button", { name: "Inspect collect", exact: true }).click();
+    await clickNode(main.getByRole("button", { name: "Inspect collect", exact: true }));
     const details = nodeDetails(page);
     await expect(details.locator(NODE_NAME)).toHaveText("collect");
     const pane = async () => Math.round((await rightBlock(page)).canvas ?? 0);
@@ -691,7 +693,7 @@ test("of-03: with Diagnostics open on a narrow window the seam beside the Workfl
     page.on("pageerror", collectPageErrors(errors));
     await routeApi(page);
     await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
-    await workflowTab(page).getByRole("button", { name: "Inspect collect", exact: true }).click();
+    await clickNode(workflowTab(page).getByRole("button", { name: "Inspect collect", exact: true }));
     await expect(nodeDetails(page).locator(NODE_NAME)).toHaveText("collect");
     await page.getByRole("button", { name: /Show diagnostics/i }).first().click();
     await expect.poll(async () => (await rightBlock(page)).diagnostics ?? 0).toBeGreaterThan(50);
@@ -723,7 +725,7 @@ test("of-03: Diagnostics squeezed by a narrower window gets its width back first
     page.on("pageerror", collectPageErrors(errors));
     await routeApi(page);
     await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
-    await workflowTab(page).getByRole("button", { name: "Inspect collect", exact: true }).click();
+    await clickNode(workflowTab(page).getByRole("button", { name: "Inspect collect", exact: true }));
     await expect(nodeDetails(page).locator(NODE_NAME)).toHaveText("collect");
     await page.getByRole("button", { name: /Show diagnostics/i }).first().click();
     await expect.poll(async () => (await rightBlock(page)).diagnostics ?? 0).toBeGreaterThan(300);
@@ -1005,7 +1007,7 @@ test("Workflow commands: the virtual clock refuses an invalid advance locally an
     await expect(main.getByText("No Workflows yet.", { exact: true })).toBeVisible();
     await expect(clock).toHaveCount(0);
     await viewSwitch(main, "Definition").click();
-    await panelTab(main, "Test").click();
+    await openPanelTab(main, "Test");
     await expect(clock).toBeVisible();
     await expect(clock).toContainText("Script clocks are real.");
     // No run controls are offered: the model offers only test_advance (negative control for B1).
@@ -1059,14 +1061,16 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
         const main = workflowTab(page);
         const phone = viewport.width < 920;
         await expect(main.getByRole("group", { name: "Workflow graph" })).toBeVisible();
-        await expect(main.locator(".ps-wf-panel.is-closed")).toHaveCount(1);
+        // A phone's compact header (2026-11-29) has no closed tab row: its Panes button opens the sheet.
+        await expect(main.locator(".ps-wf-panel.is-closed")).toHaveCount(phone ? 0 : 1);
+        if (phone) await expect(main.getByRole("button", { name: /^Panes — / })).toBeVisible();
         for (const name of ["Step log", "Run activity", "Notices", "Test calls", "Publish…", "Test…"]) {
             await expect(main.getByRole("button", { name, exact: true })).toHaveCount(0);
         }
         await expect(page.locator(".ps-workflow-side-panel")).toHaveCount(0);
         await shot(page, `graph-only-${viewport.width}`);
         for (const [name, panel] of [["Node", "node"], ["Log", "log"], ["Variables", "variables"]]) {
-            await panelTab(main, name).click();
+            await openPanelTab(main, name);
             const shown = bottomPanel(main, panel);
             await expect(shown).toBeVisible();
             await expect(panelTab(main, name)).toHaveAttribute("aria-selected", "true");
@@ -1075,8 +1079,8 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
             if (panel === "log") await expect(shown.getByRole("list", { name: "Workflow log" })).toContainText("● Started");
             if (panel === "variables") await expect(shown.getByRole("form", { name: "Set or remove a variable", exact: true })).toBeVisible();
             if (phone) {
-                await expect(shown).toHaveClass(/is-sheet/);
-                await shown.getByRole("button", { name: "← Graph", exact: true }).click();
+                await expect(shown).toHaveClass(/is-sheet|is-panes/);
+                await shown.getByRole("button", { name: /^Close (panes|the panel)$/ }).click();
             } else {
                 // A second press closes it; the graph keeps its space.
                 await panelTab(main, name).click();
@@ -1092,7 +1096,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
         model = FIXTURE_TEST_CALLS_MODEL;
         await page.reload();
         await viewSwitch(workflowTab(page), "Definition").click();
-        await panelTab(workflowTab(page), "Test").click();
+        await openPanelTab(workflowTab(page), "Test");
         await expect(bottomPanel(workflowTab(page), "test").locator(".ps-workflow-test-calls")).toBeVisible();
         expect(errors).toEqual([]);
     });
@@ -1142,7 +1146,7 @@ test("Workflow commands: the workflow screen's edit boxes share one theme style 
     });
     await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
     const main = workflowTab(page);
-    await panelTab(main, "Variables").click();
+    await openPanelTab(main, "Variables");
     // W10: Variables is a bottom panel of the Workflow tab.
     const form = page.getByRole("form", { name: "Set or remove a variable", exact: true });
     const name = form.getByRole("textbox", { name: "Name", exact: true });
@@ -1587,6 +1591,23 @@ async function revealRow(page, title) {
 async function openSession(page, title) {
     await (await revealRow(page, title)).click();
 }
+/** Plan 3 (R4): the session's "Terminated" row, which holds its finished children (a completed or failed Workflow). */
+const terminatedRow = (page) => page.locator(`.ps-session-list-button[data-session-id="terminated:${AGENT_ID}"]`).first();
+/**
+ * Plan 3 (R2, R6, R15): a finished Workflow's row is under its session's Terminated row, which starts closed. The session's
+ * row is opened, as revealRow does, until the Terminated row shows; then a click opens it. Returns the open row.
+ */
+async function openTerminated(page) {
+    const row = terminatedRow(page);
+    for (let tries = 0; tries < 3 && !(await row.isVisible().catch(() => false)); tries++) {
+        await openAgent(page);
+        await page.waitForTimeout(250);
+    }
+    await expect(row).toHaveAttribute("aria-expanded", "false");
+    await row.click();
+    await expect(row).toHaveAttribute("aria-expanded", "true");
+    return row;
+}
 
 test("r-1: the Definition view's YAML button shows the YAML and back, and the graph keeps its view", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -1716,14 +1737,14 @@ test("r-3: the Log fills the bottom panel, a node on the graph shows the Node pa
     const graph = main.getByRole("group", { name: "Workflow graph" });
     await flowReady(graph);
 
-    await panelTab(main, "Log").click();
+    await openPanelTab(main, "Log");
     const log = bottomPanel(main, "log");
     await expect(log.getByRole("list", { name: "Workflow log" })).toBeVisible();
     // L5: the graph keeps at least 150 px beside the open panel.
     expect((await graph.boundingBox()).height).toBeGreaterThanOrEqual(150);
 
     // Selecting a node on the graph shows its Node panel in the Log's place.
-    await graph.getByRole("button", { name: "Inspect pause", exact: true }).click();
+    await clickNode(graph.getByRole("button", { name: "Inspect pause", exact: true }));
     await expect(log).toHaveCount(0);
     await expect(nodeDetails(page).locator(NODE_NAME)).toHaveText("pause");
     await expect(panelTab(main, "Node")).toHaveAttribute("aria-selected", "true");
@@ -1773,6 +1794,8 @@ test("zen and full screen: the Workflow tab has the canvas's buttons, keeps the 
         await expect(head.getByRole("button", { name: "Zen mode", exact: true })).toHaveAttribute("title", "Zen — chat rail + canvas only");
         await expect(head.getByRole("button", { name: "Full screen canvas", exact: true })).toHaveAttribute("title", "Full screen — hide chat and sessions");
     }
+    // Run (owner 2026-11-30T03:17Z) shows the Workflow again.
+    await head.locator('[data-action="show-run"]').click();
     const headBox = await head.boundingBox();
     const fullBox = await head.getByRole("button", { name: "Full screen canvas", exact: true }).boundingBox();
     expect(fullBox.x + fullBox.width).toBeGreaterThan(headBox.x + headBox.width - 40);
@@ -2264,6 +2287,8 @@ test("UI4-F2: after Show it on a draft, selecting a Workflow row in the session 
     const { rows } = await routeOwned(page, { models, yamlOf });
     rows.splice(0, rows.length, { ...OWNED_ROWS[0], status: "completed" }, { ...OWNED_ROWS[2], title: "Workflow: watch-flow", status: "pending" });
     await page.goto(`http://127.0.0.1:${stub.port}/?session=${AGENT_ID}`);
+    // Plan 3 (R2, R15): A has finished, so its row is under the session's Terminated row, closed until a click opens it.
+    const terminated = await openTerminated(page);
     const rowA = await revealRow(page, "watch-flow #1");
     await expect(rowA).toBeVisible();
     await showWorkflowPane(page);
@@ -2287,6 +2312,18 @@ test("UI4-F2: after Show it on a draft, selecting a Workflow row in the session 
         else { await showB().focus(); await page.keyboard.press("Enter"); }
         await expect(bar).toHaveAttribute("data-definition-child", B);
         await expect.poll(selected).toBe("watch-flow · 1.1.0 · draft");
+        // Plan 3 (R11): by the keyboard, Enter on the focused Terminated row closes it (A's row goes) and opens it again;
+        // the tab keeps showing B.
+        if (how === "keyboard") {
+            await terminated.focus();
+            await page.keyboard.press("Enter");
+            await expect(terminated).toHaveAttribute("aria-expanded", "false");
+            await expect(rowA).toBeHidden();
+            await page.keyboard.press("Enter");
+            await expect(terminated).toHaveAttribute("aria-expanded", "true");
+            await expect(rowA).toBeVisible();
+            await expect(bar).toHaveAttribute("data-definition-child", B);
+        }
         // A's row in the session list.
         const button = page.locator(`.ps-session-list-button[data-session-id="${A}"]`);
         if (how === "mouse") await button.locator(".ps-session-row-content").first().click();
@@ -2429,7 +2466,7 @@ test("f-06: the graph is fitted once and keeps its view through the bottom panel
 
     // The bottom panel opens and closes (L5); the Workflow tab is hidden and shown again; the window is resized: the view
     // stays.
-    await panelTab(main, "Log").click();
+    await openPanelTab(main, "Log");
     await expect(bottomPanel(main, "log")).toBeVisible();
     sameView(await settledView(graph), fitted);
     await panelTab(main, "Log").click();
@@ -2472,13 +2509,13 @@ test("f-06: the graph is fitted once and keeps its view through the bottom panel
     await main.getByRole("button", { name: "YAML", exact: true }).click();
     await flowReady(graph);
     sameView(await settledView(graph), chosen);
-    // The Workflows view comes back on the Workflow that was open (#1, from the link), not its list: no row to click.
-    await viewSwitch(main, "Workflows").click();
+    // Run (owner 2026-11-30T03:17Z) comes back on the Workflow that was open (#1, from the link), not its list: no row to click.
+    await main.locator('[data-action="show-run"]').click();
     await expect(main.locator(`.ps-wf-body[data-session-id="${WORKFLOW_ID}"]`)).toBeVisible();
     await expect(main.getByRole("table", { name: "Workflows of watch-flow" })).toHaveCount(0);
     await flowReady(graph);
     sameView(await settledView(graph), chosen);
-    await panelTab(main, "Log").click();
+    await openPanelTab(main, "Log");
     sameView(await settledView(graph), chosen);
     await openAgent(page);
     await openSession(page, "watch-flow #1");
@@ -2678,7 +2715,7 @@ test("f-05 (test mode kept, 16): the Test review shows the Inputs sample from th
     await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
     const main = workflowTab(page);
     await viewSwitch(main, "Definition").click();
-    await panelTab(main, "Test").click();
+    await openPanelTab(main, "Test");
     const panel = main.getByRole("region", { name: "Test review", exact: true });
     const inputs = panel.getByRole("textbox", { name: "Inputs (JSON object)", exact: true });
     await expect.poll(async () => { try { return JSON.parse(await inputs.inputValue()); } catch { return null; } }).toEqual(SAMPLE);
@@ -2728,7 +2765,7 @@ test("n-2: the Log says the session was not told when notifications are off", as
     await routeWorkflow(page, { events, readModel: () => ended, onCommand: (route, command) => accept(route, command) });
     await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
     const main = workflowTab(page);
-    await panelTab(main, "Log").click();
+    await openPanelTab(main, "Log");
     await expect(bottomPanel(main, "log").getByRole("list", { name: "Workflow log" })).toContainText("Parent not told: notifications are off.");
     expect(errors).toEqual([]);
 });
@@ -3115,7 +3152,7 @@ test("M-18 (UI-8): the Log shows the Workflow's own entries only, never a test r
     };
     const open = async () => {
         await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
-        await panelTab(main, "Log").click();
+        await openPanelTab(main, "Log");
     };
 
     await open();
@@ -3175,7 +3212,8 @@ function replayFixture() {
 /** The timeline under a Workflow tab's graph, its slider and its words. */
 const timelineOf = (tab) => {
     const bar = tab.getByRole("group", { name: "Timeline" });
-    return { bar, slider: bar.getByRole("slider", { name: "Timeline position" }), words: bar.locator(".ps-wf-replay-label"),
+    // Owner 2026-11-30T04:30Z: the moment shown is the graph's status (Live, Latest or Replay; its newer count is read, not shown).
+    return { bar, slider: bar.getByRole("slider", { name: "Timeline position" }), words: tab.getByRole("group", { name: "Workflow graph" }).locator(".ps-wf-graph-status"),
         button: name => bar.getByRole("button", { name, exact: true }) };
 };
 /** UXP-TL-04: the slider's value for a visit that began `seconds` into the replay fixture (its scale is time). */
@@ -3207,9 +3245,9 @@ test("timeline: a finished Workflow's visits by buttons, slider keys and Play; L
     await expect(words).toHaveText(/^Latest · .*done visit 1$/);
     await expect(slider).toHaveAttribute("max", sliderAt(50));
     await expect(slider).toHaveValue(sliderAt(50));
-    await expect(button("Step on")).toBeDisabled();
+    await expect(button("Step forward")).toBeDisabled();
     await expect(button("Play")).toBeDisabled();
-    await expect(button("Latest")).toHaveAttribute("aria-pressed", "true");
+    await expect(button("Full forward")).toBeDisabled();
     await expect.poll(phases).toEqual({ poll: "done", pause: "done", done: "done" });
     await expect.poll(() => litOf(stepOf(main, "done"))).toEqual(["1", "0", "true"]);
     await expect.poll(() => litOf(stepOf(main, "poll"))).toEqual(["2", "1", null]);
@@ -3231,11 +3269,11 @@ test("timeline: a finished Workflow's visits by buttons, slider keys and Play; L
     await expect(stepOf(main, "poll")).toHaveAttribute("aria-pressed", "true");
     await expect.poll(() => litOf(stepOf(main, "poll"))).toEqual(["2", "0", "true"]);
     await expect.poll(() => litOf(stepOf(main, "done"))).toEqual([null, null, null]);
-    await expect(button("Latest")).toBeEnabled();
+    await expect(button("Full forward")).toBeEnabled();
     await expect(main.locator(".ps-workflow-edge-flow")).toHaveCount(0);
 
     // The Log marks that visit's line; a click on pause's line shows it.
-    await panelTab(main, "Log").click();
+    await openPanelTab(main, "Log");
     const log = bottomPanel(main, "log");
     const current = log.locator('li[aria-current="step"]');
     await expect(current).toHaveCount(1);
@@ -3271,7 +3309,7 @@ test("timeline: a finished Workflow's visits by buttons, slider keys and Play; L
     await button("Step back").click();
     await button("Step back").click();
     await expect(words).toContainText("pause visit 1");
-    await button("Latest").click();
+    await button("Full forward").click();
     await expect(bar).toHaveAttribute("data-mode", "live");
     await expect.poll(phases).toEqual({ poll: "done", pause: "done", done: "done" });
     expect(errors).toEqual([]);
@@ -3323,7 +3361,7 @@ test("timeline: a running Workflow is Live; it follows new visits, lights the la
     await expect(slider).toHaveValue(sliderAt(40));
     await expect(button("Play")).toBeDisabled();
     await expect(button("Play")).toHaveAttribute("data-title", "Play — step back first; live view already moves");
-    await expect(button("Live")).toHaveAttribute("aria-pressed", "true");
+    await expect(button("Full forward")).toBeDisabled();
     await expect.poll(() => litOf(stepOf(main, "poll"))).toEqual(["2", "0", "true"]);
     await expect.poll(() => litOf(stepOf(main, "pause"))).toEqual(["1", "1", null]);
     // The person's selection: Live never moves it.
@@ -3369,9 +3407,9 @@ test("timeline: a running Workflow is Live; it follows new visits, lights the la
     await button("Step back").click();
     await button("Step back").click();
     await expect(bar).toHaveAttribute("data-mode", "history");
-    await button("Live").click();
+    await button("Full forward").click();
     await expect(bar).toHaveAttribute("data-mode", "live");
-    await expect(button("Live")).toBeDisabled();
+    await expect(button("Full forward")).toBeDisabled();
     expect(errors).toEqual([]);
 });
 
@@ -3469,7 +3507,7 @@ for (const [name, size, touch] of [["portrait", { width: 390, height: 844 }, fal
             await expect(bar).toBeVisible();
             await button("Step back").click();
             const rows = new Set();
-            for (const control of [button("Step back"), button("Play"), button("Step on"), button("Latest"), slider]) {
+            for (const control of [button("Step back"), button("Play"), button("Step forward"), button("Full forward"), slider]) {
                 const box = await control.boundingBox();
                 expect(box.height, "44 px tall").toBeGreaterThanOrEqual(44 - 0.01);
                 if (control !== slider) expect(box.width, "44 px wide").toBeGreaterThanOrEqual(44 - 0.01);
@@ -3480,7 +3518,7 @@ for (const [name, size, touch] of [["portrait", { width: 390, height: 844 }, fal
             expect(Math.max(...middles) - Math.min(...middles)).toBeLessThanOrEqual(1);
             const graph = await phone.getByRole("group", { name: "Workflow graph" }).boundingBox();
             expect(graph.height).toBeGreaterThanOrEqual(150 - 0.01);
-            await panelTab(phone, "Log").click();
+            await openPanelTab(phone, "Log");
             const line = bottomPanel(phone, "log").getByRole("button", { name: /^● poll started$/ });
             expect((await line.boundingBox()).height).toBeGreaterThanOrEqual(44);
             await shot(page, `timeline-phone-${name}`);
@@ -3525,7 +3563,7 @@ test.describe("UXP-TL-03: a phone (390 x 844, touch)", () => {
         await page.waitForTimeout(800);
         await expect(page.getByRole("tooltip")).toHaveCount(0);
         expect(await page.evaluate(() => window.matchMedia("(hover: hover)").matches), "the screen cannot hover").toBe(false);
-        for (const name of ["Play", "Step on"]) {
+        for (const name of ["Play", "Step forward"]) {
             const box = await button(name).boundingBox();
             const hit = await page.evaluate(({ x, y }) => {
                 const element = document.elementFromPoint(x, y);
@@ -3595,14 +3633,103 @@ for (const [name, size, touch] of [["a phone (390 x 844, touch)", { width: 390, 
             };
             // The first fit, then Fit to screen after the person zoomed in.
             await expect.poll(clear, { timeout: 5_000 }).toBe(true);
+            // Review F8: Zoom in really moves the view (a touch phone's strip has it too) before Fit puts it back.
+            const fitted = await settledView(graph);
             await main.getByRole("button", { name: "Zoom in", exact: true }).click();
+            await expect.poll(async () => (await viewOf(graph)).scale).toBeGreaterThan(fitted.scale * 1.05);
             await main.getByRole("button", { name: "Fit to screen", exact: true }).click();
+            await expect.poll(async () => Math.abs((await viewOf(graph)).scale - fitted.scale)).toBeLessThan(0.01);
             await expect.poll(clear, { timeout: 5_000 }).toBe(true);
             await shot(page, `uxp-tl-02-fit-${size.width}`);
             expect(errors).toEqual([]);
         });
     });
 }
+
+// Review header-two-rows R3-5: Fit keeps clear of both overlays, the status (a wide Replay badge) at the top and the zoom
+// controls at the bottom, in a short graph too: a phone held sideways, and a desktop pane crowded by the open panel. No step
+// overlaps the badge or the controls, and the badge does not overlap the controls.
+// Selector: npx playwright test test/e2e/workflow-tab.spec.mjs -g "R3-5" (from packages/app/web, after build).
+for (const [name, size, touch, panel] of [["a phone held sideways (844 x 390, touch)", { width: 844, height: 390 }, true, false],
+    ["a crowded desktop pane (1440 x 640, the Node panel open)", { width: 1440, height: 640 }, false, true]]) {
+    test.describe(`R3-5: ${name}`, () => {
+        if (touch) test.use({ hasTouch: true, isMobile: true });
+        test(`R3-5: on ${name} Fit keeps every step clear of the Replay badge and the zoom controls`, async ({ page }) => {
+            await page.setViewportSize(size);
+            const errors = [];
+            page.on("pageerror", collectPageErrors(errors));
+            const { events, model } = chainFixture();
+            await routeApi(page, { workflowEvents: events, workflowState: { title: "Workflow: chain-flow", status: "running" },
+                onReadWorkflow: (route) => route.fulfill({ json: { ok: true, result: model } }) });
+            await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
+            const main = workflowTab(page);
+            await main.waitFor({ state: "visible", timeout: 10_000 }).catch(() => showWorkflowPane(page));
+            const graph = main.getByRole("group", { name: "Workflow graph" });
+            await expect(graph).toHaveAttribute("data-renderer", "flow");
+            if (panel) await openPanelTab(main, "Node");
+            const { bar, words, button } = timelineOf(main);
+            for (let press = 0; press < 3; press += 1) await button("Step back").click();
+            await expect(bar).toHaveAttribute("data-mode", "history");
+            await expect(words).toHaveText(/^Replay · /);
+            await main.getByRole("button", { name: "Fit to screen", exact: true }).click();
+            const apart = (a, b) => a.x + a.width <= b.x + 0.5 || b.x + b.width <= a.x + 0.5 || a.y + a.height <= b.y + 0.5 || b.y + b.height <= a.y + 0.5;
+            const measure = async () => {
+                const [badge, controls, area] = [await words.boundingBox(), await main.locator(".ps-workflow-graph-controls").boundingBox(), await graph.boundingBox()];
+                const cards = await graph.locator(".react-flow__node").evaluateAll((list) => list.map((node) => {
+                    const box = node.getBoundingClientRect();
+                    return { id: node.getAttribute("data-id"), x: box.x, y: box.y, width: box.width, height: box.height };
+                }));
+                const bad = cards.filter((card) => !apart(card, badge) || !apart(card, controls)
+                    || card.y < area.y - 0.5 || card.y + card.height > area.y + area.height + 0.5).map((card) => card.id);
+                return { bad, badgeClear: apart(badge, controls), count: cards.length, height: Math.round(area.height) };
+            };
+            await expect.poll(async () => { const m = await measure(); return m.count > 0 && m.bad.length === 0 && m.badgeClear; }, { timeout: 5_000 }).toBe(true);
+            console.log("R3-5", name, JSON.stringify(await measure()));
+            await shot(page, `r3-5-fit-${size.width}x${size.height}`);
+            expect(errors).toEqual([]);
+        });
+    });
+}
+
+// Owner 2026-11-30T07:35Z; review panes-split F6: a stage 1 Workflow's panes (its run and its Definition view) split the stage
+// as a session's do: the graph keeps 120 px, nothing overlaps, its strip is inside it, nothing is inert, × closes.
+// Selector: npx playwright test test/e2e/workflow-tab.spec.mjs -g "stage 1 panes" (from packages/app/web, after build).
+test.describe("stage 1 panes: a phone (390 x 844, touch)", () => {
+    test.use({ hasTouch: true, isMobile: true });
+    test("stage 1 panes: the run and the Definition view split the stage with their panes", async ({ page }) => {
+        await page.setViewportSize({ width: 390, height: 844 });
+        const errors = [];
+        page.on("pageerror", collectPageErrors(errors));
+        const { events, model } = chainFixture();
+        await routeApi(page, { workflowEvents: events, workflowState: { title: "Workflow: chain-flow", status: "running" },
+            onReadWorkflow: (route) => route.fulfill({ json: { ok: true, result: model } }) });
+        await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
+        const main = workflowTab(page);
+        await main.waitFor({ state: "visible", timeout: 10_000 }).catch(() => showWorkflowPane(page));
+        const graph = main.getByRole("group", { name: "Workflow graph" });
+        await expect(graph).toHaveAttribute("data-renderer", "flow");
+        const apart = (a, b) => a.x + a.width <= b.x + 0.5 || b.x + b.width <= a.x + 0.5 || a.y + a.height <= b.y + 0.5 || b.y + b.height <= a.y + 0.5;
+        for (const view of ["run", "definition"]) {
+            if (view === "definition") {
+                await viewSwitch(main, "Definition").click();
+                await expect(graph).toHaveAttribute("data-renderer", "flow");
+            }
+            const panes = main.getByRole("button", { name: /^Panes — / });
+            await panes.click();
+            const sheet = main.locator(".ps-wf-panel.is-panes");
+            await expect(sheet).toBeVisible();
+            await expect(main.locator("[inert]")).toHaveCount(0);
+            const [g, p, strip] = [await main.locator(".ps-wf-main").first().boundingBox(), await sheet.boundingBox(), await main.locator(".ps-workflow-graph-controls").boundingBox()];
+            expect(g.height, `${view}: the graph keeps 120 px`).toBeGreaterThanOrEqual(120 - 0.5);
+            expect(apart(g, p), `${view}: graph and panes apart`).toBe(true);
+            expect(strip.y + strip.height, `${view}: the strip inside the graph`).toBeLessThanOrEqual(g.y + g.height + 0.5);
+            await sheet.getByRole("button", { name: "Close panes", exact: true }).click();
+            await expect(sheet).toHaveCount(0);
+            await expect(panes).toBeFocused();
+        }
+        expect(errors).toEqual([]);
+    });
+});
 
 // UXP-TL-04 (owner, TEST at 09d98247, a long running run): "when I hit back back back.. the slider moves back a bit forward
 // then back etc. the node highlights are correct though". A running run of many visits whose older visits are behind a
@@ -3680,7 +3807,7 @@ test("UXP-TL-04: Step back on a long running run moves the thumb left every time
     const { bar, slider, words, button } = timelineOf(main);
     await expect(bar).toHaveAttribute("data-mode", "live");
     await expect.poll(() => subscribed).toBe(true);
-    await panelTab(main, "Log").click();
+    await openPanelTab(main, "Log");
     // A new visit every second, as the run goes on.
     let next = 240;
     const arrive = () => {
@@ -3728,6 +3855,275 @@ test("UXP-TL-04: Step back on a long running run moves the thumb left every time
         clearInterval(ticker);
     }
     expect(errors).toEqual([]);
+});
+
+/**
+ * Review header-two-rows R3-1, R3-2: a running run of `total` visits (poll and pause in turn, 2 s apart) whose read model
+ * holds the newest 4 and pages older ones 4 at a time behind a cursor. `state.fail(n)` makes the n-th cursor read fail;
+ * `state.hold(n)` holds the n-th cursor read until `state.release()`. `state.reads` counts the cursor reads. `msOf(i)`
+ * (optional) gives the i-th visit's start, in ms after the run's.
+ */
+async function rewindFixture(page, total, { msOf = i => 1_000 + i * 2_000 } = {}) {
+    const BASE = Date.parse("2026-11-09T05:00:00.000Z");
+    const at = ms => new Date(BASE + ms).toISOString();
+    const visits = Array.from({ length: total }, (_, i) => ({ id: `nx-${i % 2 ? "pause" : "poll"}-${Math.floor(i / 2) + 1}`,
+        stateId: i % 2 ? "pause" : "poll", ordinal: Math.floor(i / 2) + 1, ms: msOf(i) }));
+    let seqs = 0;
+    const event = (eventType, data, ms) => ({ sessionId: WORKFLOW_ID, seq: ++seqs, eventType, createdAt: at(ms), data: { runId: "run-1", ...data } });
+    const events = [event("workflow.started", { ...FIXTURE_EVENTS[0].data }, 0)];
+    for (const visit of visits.slice(-4)) {
+        events.push(event("workflow.state_started", { nodeExecutionId: visit.id, stateId: visit.stateId, scopeId: "root", ordinal: visit.ordinal,
+            type: visit.stateId === "pause" ? "wait" : "script", step: visit.ordinal, kvRevision: 1 }, visit.ms));
+    }
+    const row = visit => ({ nodeExecutionId: visit.id, stateId: visit.stateId, ordinal: visit.ordinal, state: "completed",
+        outcome: visit.stateId === "pause" ? "elapsed" : "unchanged", resultKind: "business", winner: "controller", attempts: 0, kvRevision: 1,
+        enteredAt: at(visit.ms), endedAt: at(visit.ms + 1_500) });
+    const model = { ...FIXTURE_READ_MODEL,
+        runs: [{ runId: "run-1", mode: "live", status: "running", revision: 1, outcome: null }],
+        run: { ...FIXTURE_READ_MODEL.run, status: "running", nodeExecutions: visits.slice(-4).reverse().map(row),
+            pages: { executions: { order: "newest_first", limit: 4, nextCursor: { runId: "run-1", section: "executions", before: visits.at(-4).id },
+                openComplete: true } } } };
+    const state = { reads: 0, failAt: new Set(), holdAt: null, held: null, fail(n) { this.failAt.add(n); }, hold(n) { this.holdAt = n; },
+        release() { const go = this.held; this.held = null; go?.(); } };
+    await routeApi(page, {
+        workflowEvents: events,
+        workflowState: { title: "Workflow: watch-flow", status: "running", createdAt: BASE },
+        onReadWorkflow: async (route) => {
+            const cursor = new URL(route.request().url()).searchParams.get("cursor");
+            if (!cursor) return route.fulfill({ json: { ok: true, result: model } });
+            state.reads += 1;
+            const n = state.reads;
+            if (state.holdAt === n) await new Promise(resolve => { state.held = resolve; });
+            if (state.failAt.has(n)) return route.fulfill({ status: 500, json: { ok: false, error: { message: "page store unavailable" } } });
+            const before = visits.findIndex(visit => visit.id === JSON.parse(cursor).before);
+            const older = visits.slice(Math.max(0, before - 4), before);
+            return route.fulfill({ json: { ok: true, result: { runId: "run-1", section: "executions", items: older.slice().reverse().map(row),
+                nextCursor: before - 4 > 0 ? { runId: "run-1", section: "executions", before: older[0].id } : null } } });
+        },
+    });
+    return { state, visits, first: visits[0] };
+}
+
+// Review header-two-rows R3-1: Full rewind reports its outcome. It reaches the run's start only when every older page is read
+// (here three, then the server's "none"); round 3 A: a failed page or the 25-page cap leaves the view where it was (Live
+// here), with the badge and its tooltip saying the start could not be loaded; another press goes on. R3-7: the status read aloud changes on
+// the rewind (a deliberate step) and on the change to Live, not on each of Play's steps.
+// Selector: npx playwright test test/e2e/workflow-tab.spec.mjs -g "R3-1" (from packages/app/web, after build).
+test("R3-1: Full rewind reaches the start through several older pages; a failed page stops at the oldest loaded and says so; Play is not read aloud per step", async ({ page }) => {
+    test.setTimeout(90_000);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const errors = [];
+    page.on("pageerror", collectPageErrors(errors));
+    const { state } = await rewindFixture(page, 16);
+    // The second older page fails the first time.
+    state.fail(2);
+    await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
+    const main = workflowTab(page);
+    const { bar, slider, words, button } = timelineOf(main);
+    const announce = main.locator('[data-field="graph-status-announce"]');
+    await expect(bar).toHaveAttribute("data-mode", "live");
+    await expect(announce).toHaveAttribute("role", "status");
+    await expect(words).not.toHaveAttribute("role", "status");
+    // Review R4-4: the badge is the one current status while browsing (not hidden); the status line holds each announcement
+    // only for a moment. Every text put in the status line is logged.
+    await expect(words).not.toHaveAttribute("aria-hidden", "true");
+    await announce.evaluate((element) => {
+        window.__announced = [];
+        new MutationObserver(() => { const text = element.textContent; if (text) window.__announced.push(text); })
+            .observe(element, { childList: true, characterData: true, subtree: true });
+    });
+    const announced = () => page.evaluate(() => window.__announced.slice());
+    await button("Full rewind").click();
+    await expect(words).toHaveText(/^Live — the start could not be loaded · /);
+    await expect(words).toHaveAttribute("title", /· older steps could not be read: .*; press Full rewind to try again$/);
+    await expect(bar).toHaveAttribute("data-mode", "live");
+    expect(state.reads).toBe(2);
+    await expect.poll(async () => (await announced()).at(-1)).toMatch(/^Live — the start could not be loaded/);
+    // R4-4: then the status line empties; the badge still says it.
+    await expect(announce).toHaveText("", { timeout: 6_000 });
+    await expect(words).toHaveText(/^Live — the start could not be loaded/);
+    await expect(button("Full rewind")).toBeEnabled();
+    // Another press goes on from there: two more pages (the last has no older cursor), then none is left: the start.
+    await button("Full rewind").click();
+    await expect(words).toHaveText(/^Replay · [^·]+ · poll visit 1 · 15 newer$/);
+    await expect(slider).toHaveAttribute("aria-valuetext", /poll visit 1 · 15 newer$/);
+    expect(state.reads).toBe(4);
+    await expect(button("Full rewind")).toBeDisabled();
+    await expect.poll(async () => (await announced()).at(-1)).toMatch(/poll visit 1 · 15 newer$/);
+    // R3-7: Play's steps change the badge, not what is read aloud; the change to Live is read.
+    const before = (await announced()).length;
+    await button("Play").click();
+    await expect(words).toHaveText(/pause visit 1 · 14 newer$/, { timeout: 3_000 });
+    await expect(words).toHaveText(/poll visit 2 · 13 newer$/, { timeout: 3_000 });
+    expect((await announced()).length).toBe(before);
+    await expect(bar).toHaveAttribute("data-mode", "live", { timeout: 20_000 });
+    await expect.poll(async () => (await announced()).slice(before)).toEqual([expect.stringMatching(/^Live · /)]);
+    expect(errors).toEqual([]);
+});
+
+test("R3-1 cap: Full rewind stops after 25 pages where the view was, says so, and the next press reaches the start", async ({ page }) => {
+    test.setTimeout(90_000);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const errors = [];
+    page.on("pageerror", collectPageErrors(errors));
+    // 4 in the read model, 25 pages of 4 on the first press, and 6 more pages on the second.
+    const { state } = await rewindFixture(page, 4 + 25 * 4 + 6 * 4);
+    await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
+    const main = workflowTab(page);
+    const { bar, words, button } = timelineOf(main);
+    await expect(bar).toHaveAttribute("data-mode", "live");
+    await button("Full rewind").click();
+    await expect(words).toHaveText(/^Live — the start could not be loaded · /, { timeout: 30_000 });
+    await expect(words).toHaveAttribute("title", /it read 25 pages of older steps; press Full rewind to read more/);
+    expect(state.reads).toBe(25);
+    await button("Full rewind").click();
+    await expect(words).toHaveText(/^Replay · [^·]+ · poll visit 1 · 127 newer$/, { timeout: 30_000 });
+    expect(state.reads).toBe(31);
+    expect(errors).toEqual([]);
+});
+
+// Review header-two-rows R4-2: a run whose last older page is exactly the 25th: Full rewind reaches the start (its last page
+// has no older cursor), not the cap.
+test("R4-2: Full rewind whose last older page is the 25th reaches the start, not the cap", async ({ page }) => {
+    test.setTimeout(90_000);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const errors = [];
+    page.on("pageerror", collectPageErrors(errors));
+    const { state } = await rewindFixture(page, 4 + 25 * 4);
+    await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
+    const main = workflowTab(page);
+    const { bar, words, button } = timelineOf(main);
+    await expect(bar).toHaveAttribute("data-mode", "live");
+    await button("Full rewind").click();
+    await expect(words).toHaveText(/^Replay · [^·]+ · poll visit 1 · 103 newer$/, { timeout: 30_000 });
+    await expect(words).not.toHaveAttribute("title", /could not be loaded/);
+    expect(state.reads).toBe(25);
+    await expect(button("Full rewind")).toBeDisabled();
+    expect(errors).toEqual([]);
+});
+
+// Review header-two-rows R3-2: a newer control cancels a slower Full rewind. Presses while it loads are one rewind; Full
+// forward while its page is held leaves Live, and the page arriving later loads but never moves the view.
+// Selector: npx playwright test test/e2e/workflow-tab.spec.mjs -g "R3-2" (from packages/app/web, after build).
+test("R3-2: Full forward while a Full rewind loads keeps Live when the late page arrives; presses while it loads are one rewind", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const errors = [];
+    page.on("pageerror", collectPageErrors(errors));
+    const { state } = await rewindFixture(page, 16);
+    state.hold(1);
+    await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
+    const main = workflowTab(page);
+    const { bar, words, button } = timelineOf(main);
+    await expect(bar).toHaveAttribute("data-mode", "live");
+    // Into history first, so Full forward is on.
+    await button("Step back").click();
+    await expect(bar).toHaveAttribute("data-mode", "history");
+    const shown = await words.textContent();
+    await button("Full rewind").click();
+    await expect.poll(() => state.held !== null).toBe(true);
+    await expect(button("Full rewind")).toHaveAttribute("data-pending", "true");
+    // A second press is the same rewind: no second read.
+    await button("Full rewind").dispatchEvent("click");
+    await page.waitForTimeout(300);
+    expect(state.reads).toBe(1);
+    await expect(words).toHaveText(shown);
+    await button("Full forward").click();
+    await expect(bar).toHaveAttribute("data-mode", "live");
+    await expect(button("Full rewind")).not.toHaveAttribute("data-pending", "true");
+    // The held page arrives: it loads (the rewind stops there), the view stays Live.
+    state.release();
+    await page.waitForTimeout(1_000);
+    await expect(bar).toHaveAttribute("data-mode", "live");
+    await expect(words).toHaveText(/^Live · /);
+    expect(state.reads).toBe(1);
+    // A node selected also cancels a rewind still loading.
+    state.hold(2);
+    await button("Full rewind").click();
+    await expect.poll(() => state.held !== null).toBe(true);
+    await main.getByRole("group", { name: "Workflow graph" }).getByRole("button", { name: "Inspect poll", exact: true }).click();
+    state.release();
+    await page.waitForTimeout(1_000);
+    await expect(bar).toHaveAttribute("data-mode", "live");
+    expect(state.reads).toBe(2);
+    expect(errors).toEqual([]);
+});
+
+// UXP-TL-04, stale older history (review minor on 8fa71ef24): a narrow timeline shows no Load older visits, so Step back is
+// the only way to older visits there. An older page read while one of its visits was still pending, which the run has
+// finished since, is stale. A Step back from the oldest visit loaded then reads older history again from the read model's
+// cursor first, as Load older visits does, and pages older from there; the visit before the oldest loaded is shown.
+// Selector: npx playwright test test/e2e/workflow-tab.spec.mjs -g "UXP-TL-04 stale" (from packages/app/web, after build).
+test.describe("UXP-TL-04 stale: a phone (390 x 844, touch)", () => {
+    test.use({ hasTouch: true, isMobile: true });
+    test("UXP-TL-04 stale: Step back from the oldest visit loaded reads stale older history again, then the page before it", async ({ page }) => {
+        await page.setViewportSize({ width: 390, height: 844 });
+        const errors = [];
+        page.on("pageerror", collectPageErrors(errors));
+        const BASE = Date.parse("2026-11-09T05:00:00.000Z");
+        const at = ms => new Date(BASE + ms).toISOString();
+        const visits = Array.from({ length: 12 }, (_, i) => ({ id: `nx-${i % 2 ? "pause" : "poll"}-${Math.floor(i / 2) + 1}`,
+            stateId: i % 2 ? "pause" : "poll", ordinal: Math.floor(i / 2) + 1, ms: 1_000 + i * 2_000 }));
+        // The newest older page's newest visit was still pending when it was first read; it has finished since.
+        const changed = visits[7].id;
+        let first = true;
+        const row = visit => ({ nodeExecutionId: visit.id, stateId: visit.stateId, ordinal: visit.ordinal, state: "completed",
+            outcome: visit.stateId === "pause" ? "elapsed" : "unchanged", resultKind: "business", winner: "controller", attempts: 0, kvRevision: 1,
+            enteredAt: at(visit.ms), endedAt: at(visit.ms + 1_500) });
+        const pendingRow = visit => ({ ...row(visit), state: "pending", outcome: null, resultKind: null, endedAt: null });
+        // The read model: the newest 4 visits, the older ones behind a cursor; it lists no open visit, and that list is complete.
+        const model = { ...FIXTURE_READ_MODEL,
+            runs: [{ runId: "run-1", mode: "live", status: "running", revision: 1, outcome: null }],
+            run: { ...FIXTURE_READ_MODEL.run, status: "running", nodeExecutions: visits.slice(-4).reverse().map(row),
+                pages: { executions: { order: "newest_first", limit: 4, nextCursor: { runId: "run-1", section: "executions", before: visits[8].id },
+                    openComplete: true } } } };
+        let seqs = 0;
+        const events = [{ sessionId: WORKFLOW_ID, seq: ++seqs, eventType: "workflow.started", createdAt: at(0), data: { runId: "run-1", ...FIXTURE_EVENTS[0].data } }];
+        for (const visit of visits.slice(-4)) {
+            events.push({ sessionId: WORKFLOW_ID, seq: ++seqs, eventType: "workflow.state_started", createdAt: at(visit.ms), data: { runId: "run-1",
+                nodeExecutionId: visit.id, stateId: visit.stateId, scopeId: "root", ordinal: visit.ordinal, type: visit.stateId === "pause" ? "wait" : "script",
+                step: visit.ordinal, kvRevision: 1 } });
+            events.push({ sessionId: WORKFLOW_ID, seq: ++seqs, eventType: "workflow.state_completed", createdAt: at(visit.ms + 1_500), data: { runId: "run-1",
+                nodeExecutionId: visit.id, stateId: visit.stateId, step: visit.ordinal, outcome: visit.stateId === "pause" ? "elapsed" : "unchanged",
+                resultKind: "business" } });
+        }
+        // Every older read, by the visit its cursor reads before.
+        const reads = [];
+        await routeApi(page, { workflowEvents: events, workflowState: { title: "Workflow: watch-flow", status: "running", createdAt: BASE },
+            onReadWorkflow: (route) => {
+                const cursor = new URL(route.request().url()).searchParams.get("cursor");
+                if (!cursor) return route.fulfill({ json: { ok: true, result: model } });
+                const before = visits.findIndex(visit => visit.id === JSON.parse(cursor).before);
+                reads.push(visits[before].id);
+                const older = visits.slice(Math.max(0, before - 4), before);
+                const items = older.slice().reverse().map(visit => (visit.id === changed && first ? pendingRow(visit) : row(visit)));
+                if (older.some(visit => visit.id === changed)) first = false;
+                return route.fulfill({ json: { ok: true, result: { runId: "run-1", section: "executions", items,
+                    nextCursor: before - 4 > 0 ? { runId: "run-1", section: "executions", before: older[0].id } : null } } });
+            } });
+        await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
+        const main = workflowTab(page);
+        await main.waitFor({ state: "visible", timeout: 10_000 }).catch(() => showWorkflowPane(page));
+        const { bar, slider, button } = timelineOf(main);
+        await expect(bar).toHaveAttribute("data-mode", "live");
+        // A narrow timeline: no Load older visits.
+        await expect(button("Load older visits")).toBeHidden();
+        const stepBackUntil = async (count) => {
+            for (let press = 0; press < 8 && reads.length < count; press += 1) {
+                await button("Step back").tap();
+                await page.waitForTimeout(300);
+            }
+            expect(reads.length, `Step back read older history ${count} time(s)`).toBeGreaterThanOrEqual(count);
+        };
+        // Back past the read model's oldest visit: the first older page, with the visit that was pending then.
+        await stepBackUntil(1);
+        await expect(slider).toHaveValue(String(BASE + visits[7].ms));
+        // Back past that page's oldest visit: stale, so the first older page is read again first, then the page before it.
+        await stepBackUntil(2);
+        await expect.poll(() => reads, { timeout: 10_000 }).toEqual([visits[8].id, visits[8].id, visits[4].id]);
+        await expect(slider).toHaveValue(String(BASE + visits[3].ms));
+        await expect(bar).toHaveAttribute("data-mode", "history");
+        expect(errors).toEqual([]);
+    });
 });
 
 // Final review FUI-F1: on a phone held sideways (844 x 390, a touch screen) the Workflow tab shows maximized over the page,
@@ -3783,9 +4179,9 @@ test.describe("FUI-F1: a phone held sideways (844 x 390, touch)", () => {
         const replay = main.getByRole("group", { name: "Timeline" });
         await expect(replay).toBeVisible();
         expect((await replay.getByRole("slider", { name: "Timeline position" }).boundingBox()).height).toBeGreaterThanOrEqual(44 - 0.01);
-        for (const name of ["Step back", "Play", "Step on"]) await target(replay.getByRole("button", { name, exact: true }), name);
+        for (const name of ["Step back", "Play", "Step forward"]) await target(replay.getByRole("button", { name, exact: true }), name);
         await replay.getByRole("button", { name: "Step back", exact: true }).click();
-        await target(replay.getByRole("button", { name: "Latest", exact: true }), "Latest");
+        await target(replay.getByRole("button", { name: "Full forward", exact: true }), "Latest");
         await shot(page, "fui-f1-replay-sideways");
         expect(errors).toEqual([]);
     });
@@ -3858,7 +4254,7 @@ test("S2UI-F5 replay: a replayed branch visit's Node details show its own branch
     await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
     const main = workflowTab(page);
     const replay = main.getByRole("group", { name: "Timeline" });
-    const words = replay.locator(".ps-wf-replay-label");
+    const words = main.getByRole("group", { name: "Workflow graph" }).locator(".ps-wf-graph-status");
     const slider = replay.getByRole("slider", { name: "Timeline position" });
     // Six visits; the right end, Latest, is the newest's start (the slider's scale is time, UXP-TL-04).
     await expect(slider).toHaveAttribute("max", sliderAt(600));
@@ -3868,7 +4264,7 @@ test("S2UI-F5 replay: a replayed branch visit's Node details show its own branch
     await page.keyboard.press("ArrowRight");
     await page.keyboard.press("ArrowRight");
     await expect(words).toContainText("work visit 1 · item 2");
-    await panelTab(main, "Node").click();
+    await openPanelTab(main, "Node");
     const node = bottomPanel(main, "node");
     await expect(node.locator('select[data-field="branch"]')).toHaveValue("1");
     await expect(node.locator('[data-action="open-agent-session"]')).toHaveAttribute("data-session", "owner-b-0000");
@@ -3878,15 +4274,109 @@ test("S2UI-F5 replay: a replayed branch visit's Node details show its own branch
     await expect(node.locator('select[data-field="branch"]')).toHaveValue("0");
     await expect(node.locator('[data-action="open-agent-session"]')).toHaveAttribute("data-session", "owner-a-0000");
     // A branch chosen while replaying holds until the replay moves; the replayed visit's branch is shown again after it.
-    await replay.getByRole("button", { name: "Step on", exact: true }).click();
+    await replay.getByRole("button", { name: "Step forward", exact: true }).click();
     await expect(words).toContainText("work visit 1 · item 2");
     await node.locator('select[data-field="branch"]').selectOption("0");
     await expect(node.locator('[data-action="open-agent-session"]')).toHaveAttribute("data-session", "owner-a-0000");
     await replay.getByRole("button", { name: "Step back", exact: true }).click();
-    await replay.getByRole("button", { name: "Step on", exact: true }).click();
+    await replay.getByRole("button", { name: "Step forward", exact: true }).click();
     await expect(words).toContainText("work visit 1 · item 2");
     await expect(node.locator('select[data-field="branch"]')).toHaveValue("1");
     await expect(node.locator('[data-action="open-agent-session"]')).toHaveAttribute("data-session", "owner-b-0000");
+    expect(errors).toEqual([]);
+});
+
+// Owner 2026-11-20 ("For node details in a running graph when I click on node details I want to see the inputs and outputs
+// for that iteration. These need to change as I time travel back and forth too."): the Node panel's visit section shows the
+// visit's Input and Output as formatted JSON. Live: the node's latest visit. In history: the replayed visit on its own node,
+// its output labelled when it was recorded after the moment shown (never the previous visit's result in its place); another
+// node selected then shows its latest visit by then. Step back, Step on and Latest change it.
+// Selector: npx playwright test test/e2e/workflow-tab.spec.mjs -g "visit input and output" (from packages/app/web, after build).
+test("visit input and output: the Node panel shows each visit's Input and Output, and follows the timeline back and forth", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const errors = [];
+    page.on("pageerror", collectPageErrors(errors));
+    const { events, model } = replayFixture();
+    const io = {
+        "nx-poll-1": { inputPreview: "{\"n\":1}", outputPreview: "{\"seen\":1}" },
+        "nx-pause-1": { inputPreview: "{\"seen\":1}", outputPreview: "{\"waited\":30}" },
+        "nx-poll-2": { inputPreview: "{\"n\":2}", outputPreview: "{\"seen\":2}" },
+        "nx-done-1": { inputPreview: "{\"seen\":2}", outputPreview: "null" },
+    };
+    const withIo = { ...model, run: { ...model.run, nodeExecutions: model.run.nodeExecutions.map(row => ({ ...row, ...io[row.nodeExecutionId] })) } };
+    await routeApi(page, {
+        workflowEvents: events,
+        workflowState: { title: "Workflow: watch-flow", status: "completed" },
+        onReadWorkflow: (route) => route.fulfill({ json: { ok: true, result: withIo } }),
+    });
+    await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
+    const main = workflowTab(page);
+    const { bar, words, button } = timelineOf(main);
+    await expect(bar).toHaveAttribute("data-mode", "live");
+    // Review header-two-rows R3-3: with no node selected, the Node panel shows the initial node in Live and follows the
+    // replay; once the person selects a node, it shows that node.
+    await openWorkflowPanel(main, "Node");
+    const node = bottomPanel(main, "node");
+    await expect(node.locator(NODE_NAME)).toHaveText("poll");
+    const head = node.locator('[data-field="visit-head"]');
+    const input = node.locator('[data-field="visit-input"] pre');
+    const output = node.locator('[data-field="visit-output"]');
+    const after = node.locator('[data-field="visit-recorded-after"]');
+
+    // Latest: poll's latest visit, ended; its input and output.
+    await expect(head).toHaveText(/^Visit 2 of 2 · entered .+ · ended .+$/);
+    await expect(input).toHaveText('{ "n": 2 }');
+    await expect(output.locator("pre")).toHaveText('{ "seen": 2 }');
+    await expect(output).toHaveAttribute("data-fact", "result");
+    await expect(after).toHaveCount(0);
+
+    // Step back: poll's second visit at its own moment: running then; its input, and its output recorded after this point.
+    await button("Step back").click();
+    await expect(words).toContainText("poll visit 2 · 1 newer");
+    await expect(head).toHaveText(/^Visit 2 of 2 · entered .+ · running$/);
+    await expect(input).toHaveText('{ "n": 2 }');
+    await expect(output.locator("pre")).toHaveText('{ "seen": 2 }');
+    await expect(after).toHaveText(/^Recorded \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} .+, after this point$/);
+    await expect(node.locator('[data-fact="now"]')).toContainText("Running");
+    // Never the first visit's result in its place (the Result block showed it here before).
+    await expect(node).not.toContainText('"seen": 1');
+    await expect(node.locator('[data-fact="result"]')).toHaveCount(1);
+    await shot(page, "visit-io-replay-own-frame");
+
+    // Step back: pause's visit (no node selected: the panel follows the replay), its own input and output.
+    await button("Step back").click();
+    await expect(words).toContainText("pause visit 1 · 2 newer");
+    await expect(node.locator(NODE_NAME)).toHaveText("pause");
+    await expect(head).toHaveText(/^Visit 1 of 1 · entered .+ · running$/);
+    await expect(input).toHaveText('{ "seen": 1 }');
+    await expect(output.locator("pre")).toHaveText('{ "waited": 30 }');
+    await expect(after).toHaveCount(1);
+    // Another node at this moment: poll's latest visit by then, which had ended (nothing recorded after this point).
+    await stepOf(main, "poll").click();
+    await expect(node.locator(NODE_NAME)).toHaveText("poll");
+    await expect(bar).toHaveAttribute("data-mode", "history");
+    await expect(head).toHaveText(/^Visit 1 of 1 · entered .+ · ended .+$/);
+    await expect(input).toHaveText('{ "n": 1 }');
+    await expect(output.locator("pre")).toHaveText('{ "seen": 1 }');
+    await expect(after).toHaveCount(0);
+
+    // Step back to poll's first visit, then on again: each step changes the section.
+    await button("Step back").click();
+    await expect(words).toContainText("poll visit 1 · 3 newer");
+    await expect(head).toHaveText(/^Visit 1 of 1 · entered .+ · running$/);
+    await expect(input).toHaveText('{ "n": 1 }');
+    await expect(after).toHaveCount(1);
+    await button("Step forward").click();
+    await button("Step forward").click();
+    await expect(words).toContainText("poll visit 2 · 1 newer");
+    await expect(input).toHaveText('{ "n": 2 }');
+    await expect(output.locator("pre")).toHaveText('{ "seen": 2 }');
+
+    // Latest again: the latest visit, as it is now.
+    await button("Full forward").click();
+    await expect(bar).toHaveAttribute("data-mode", "live");
+    await expect(head).toHaveText(/^Visit 2 of 2 · entered .+ · ended .+$/);
+    await expect(after).toHaveCount(0);
     expect(errors).toEqual([]);
 });
 
@@ -3941,9 +4431,9 @@ test("S2UI-F7 replay: an early visit of a long run gets its Log line, read from 
     await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
     const main = workflowTab(page);
     const replay = main.getByRole("group", { name: "Timeline" });
-    const words = replay.locator(".ps-wf-replay-label");
+    const words = main.getByRole("group", { name: "Workflow graph" }).locator(".ps-wf-graph-status");
     await expect(replay).toBeVisible();
-    await panelTab(main, "Log").click();
+    await openPanelTab(main, "Log");
     const log = bottomPanel(main, "log");
     await expect(log.locator(".ps-wf-log > li")).toHaveCount(200);
     await expect(log.locator('[data-visit="nx-poll-1"]')).toHaveCount(0);
@@ -3964,7 +4454,7 @@ test("S2UI-F7 replay: an early visit of a long run gets its Log line, read from 
     await expect(current.locator('[data-visit="nx-pause-3"]')).toBeVisible();
     // Latest: the newest lines, nothing marked.
     await replay.getByRole("button", { name: "Step back", exact: true }).click();
-    await replay.getByRole("button", { name: "Latest", exact: true }).click();
+    await replay.getByRole("button", { name: "Full forward", exact: true }).click();
     await expect(words).toHaveText(/^Latest/);
     await expect(current).toHaveCount(0);
     await expect(log.locator('[data-log]')).toHaveCount(0);
@@ -4006,6 +4496,353 @@ const PARALLEL_MODEL = {
     ] },
 };
 
+// Review panes-split F8, F9: the keyboard's focus has its own marker (a dashed line in the foreground colour), unlike the
+// selection's ring; a focused node that is also selected shows both. An end shows them around its ring; the join shows
+// them on itself (its bar is not drawn).
+// Selector: npx playwright test test/e2e/workflow-tab.spec.mjs -g "focus marker" (from packages/app/web, after build).
+test("focus marker: focus and selection look different on a node, an end and the join; a focused selected node shows both", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const errors = [];
+    page.on("pageerror", collectPageErrors(errors));
+    await routeWorkflow(page, { events: PARALLEL_EVENTS, readModel: () => PARALLEL_MODEL, onCommand: (route, command) => accept(route, command) });
+    await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
+    const graph = workflowTab(page).getByRole("group", { name: "Workflow graph" });
+    await flowReady(graph);
+    const look = (locator, part = null) => locator.evaluate((element, part) => {
+        const target = part ? element.querySelector(part) : element;
+        const after = getComputedStyle(element, "::after");
+        return { focus: element.matches(":focus-visible"), selected: element.classList.contains("is-selected"), shadow: getComputedStyle(target).boxShadow,
+            marker: after.content !== "none" ? after.borderTopStyle : "none", outline: getComputedStyle(target).outlineStyle };
+    }, part);
+    // UX test 2026-11-30: the focus comes by the Tab key (the card itself is the focused element, not React Flow's wrapper).
+    const isFocused = (locator) => locator.evaluate((element) => element === document.activeElement && element.matches(":focus-visible"));
+    const byKeyboard = async (locator) => {
+        // Away by one key and back by the other (WebKit can step further than one control: on until it is the element).
+        for (const [away, back] of [["Shift+Tab", "Tab"], ["Tab", "Shift+Tab"]]) {
+            await locator.focus();
+            await page.keyboard.press(away);
+            for (let presses = 0; presses < 6 && !(await isFocused(locator)); presses += 1) await page.keyboard.press(back);
+            if (await isFocused(locator)) break;
+        }
+        await expect.poll(() => isFocused(locator)).toBe(true);
+    };
+    // A node: focused, not selected: the dashed marker, no ring. Reached from the graph's start by the Tab key alone.
+    const cardId = await graph.locator(".ps-workflow-node.is-kind-script:not(.is-selected)").first().getAttribute("data-node-id");
+    const card = graph.locator(`.ps-workflow-node[data-node-id="${cardId}"]`).first();
+    await graph.locator(".react-flow__pane").first().click({ position: { x: 4, y: 4 } });
+    for (let presses = 0; presses < 40 && !(await isFocused(card)); presses += 1) await page.keyboard.press("Tab");
+    expect(await isFocused(card), "the Tab key reaches the card").toBe(true);
+    let shown = await look(card);
+    expect(shown, JSON.stringify(shown)).toMatchObject({ focus: true, selected: false, marker: "dashed" });
+    expect(shown.shadow).not.toMatch(/2\.5px/);
+    // Selected (a click), then the focus back by the keyboard: the ring and the marker.
+    await card.click();
+    await expect(card).toHaveClass(/\bis-selected\b/);
+    await byKeyboard(card);
+    shown = await look(card);
+    expect(shown, JSON.stringify(shown)).toMatchObject({ focus: true, selected: true, marker: "dashed" });
+    expect(shown.shadow).toMatch(/2\.5px inset/);
+    // Review ux-final-rebase F8: the marker really paints (inside the card, which clips what is outside it): the selected
+    // card's pixels differ with the focus and without it, and the change lies inside its box, past the selection's ring.
+    await expect(card).not.toHaveClass(/\bis-initial\b/);
+    const focusedShot = await card.screenshot();
+    const inner = await card.evaluate((element) => {
+        const after = getComputedStyle(element, "::after");
+        return { top: parseFloat(after.top), left: parseFloat(after.left) };
+    });
+    expect(inner.top, "inside the card, past the ring").toBeGreaterThanOrEqual(2.5);
+    expect(inner.left).toBeGreaterThanOrEqual(2.5);
+    await page.evaluate(() => document.activeElement?.blur());
+    await expect.poll(() => card.evaluate((element) => element.matches(":focus-visible"))).toBe(false);
+    const plainShot = await card.screenshot();
+    expect(focusedShot.equals(plainShot), "the focus marker paints on a selected card").toBe(false);
+    await byKeyboard(card);
+    // An end: the marker around its ring (none on the card's box).
+    const end = graph.locator(".ps-workflow-node.is-terminal").first();
+    await byKeyboard(end);
+    shown = await look(end, ".ps-workflow-node-ring");
+    expect(shown, JSON.stringify(shown)).toMatchObject({ focus: true, marker: "none", outline: "dashed" });
+    // The join: selected, its own ring; focused, the dashed marker.
+    const join = graph.getByRole("button", { name: /^fan: Joins at the first 2 of 3/ });
+    await join.click();
+    await expect(join).toHaveClass(/\bis-selected\b/);
+    shown = await look(join);
+    expect(shown.shadow, "the join's selection ring").toMatch(/0px 0px 0px 3px/);
+    await byKeyboard(join);
+    shown = await look(join);
+    expect(shown, JSON.stringify(shown)).toMatchObject({ focus: true, outline: "dashed" });
+    expect(errors).toEqual([]);
+});
+
+// UX test 2026-11-30 (the desktop tester saw only the lit trail's outline on a focused card): on a lit card of the replay,
+// reached by the Tab key, the focus marker paints inside it, with the trail's outline outside it.
+// Selector: npx playwright test test/e2e/workflow-tab.spec.mjs -g "lit card" (from packages/app/web, after build).
+test("focus marker: a lit card reached by the Tab key shows the marker inside the trail's outline", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const { events, model } = replayFixture();
+    await routeApi(page, {
+        workflowEvents: events,
+        workflowState: { title: "Workflow: watch-flow", status: "completed" },
+        onReadWorkflow: (route) => route.fulfill({ json: { ok: true, result: model } }),
+    });
+    await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
+    const graph = workflowTab(page).getByRole("group", { name: "Workflow graph" });
+    await flowReady(graph);
+    const card = graph.locator('.ps-workflow-node[data-lit]:not(.is-selected):not(.is-terminal)').first();
+    await expect(card).toBeVisible();
+    // Review ux-tester-fixes 4, the desktop tester's path: select a node never visited (a click), then the Tab key alone.
+    await graph.locator('.ps-workflow-node[data-node-id="failed"]').click();
+    const isFocused = () => card.evaluate((element) => element === document.activeElement && element.matches(":focus-visible"));
+    for (let presses = 0; presses < 10 && !(await isFocused()); presses += 1) await page.keyboard.press("Shift+Tab");
+    expect(await isFocused(), "Shift+Tab from the selected node reaches the lit card").toBe(true);
+    // The card itself has the focus, never React Flow's wrapper (it is not focusable).
+    expect(await page.evaluate(() => [document.activeElement.className.split(" ")[0], document.querySelectorAll(".react-flow__node[tabindex]").length]))
+        .toEqual(["ps-workflow-node", 0]);
+    const look = await card.evaluate((element) => {
+        const after = getComputedStyle(element, "::after"), style = getComputedStyle(element);
+        return { marker: after.content !== "none" ? after.borderTopStyle : "none", trail: style.outlineStyle };
+    });
+    expect(look).toEqual({ marker: "dashed", trail: "solid" });
+    const focusedShot = await card.screenshot();
+    await page.evaluate(() => document.activeElement?.blur());
+    expect(focusedShot.equals(await card.screenshot()), "the marker paints inside the lit card").toBe(false);
+});
+
+// UX test 2026-11-30 (a tap at the track's middle showed the first step): a tap or click on the timeline's track shows the
+// visit at that moment; the track's middle is about the middle of the run (visits at 0, 10, 40 and 50 s: 25 s is the
+// visit begun at 10 s).
+// Selector: npx playwright test test/e2e/workflow-tab.spec.mjs -g "middle of the timeline" (from packages/app/web, after build).
+test("timeline: a click at the middle of the timeline's track shows the visit at the run's middle, not the first", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const { events, model } = replayFixture();
+    await routeApi(page, {
+        workflowEvents: events,
+        workflowState: { title: "Workflow: watch-flow", status: "completed" },
+        onReadWorkflow: (route) => route.fulfill({ json: { ok: true, result: model } }),
+    });
+    await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
+    const { slider } = timelineOf(workflowTab(page));
+    await expect(slider).toHaveValue(sliderAt(50));
+    const box = await slider.boundingBox();
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(slider).toHaveValue(sliderAt(10));
+});
+
+// UX test 2026-11-30: the cause on a long run: the track starts at the run's start (UXP-TL-04: a visit keeps its place while
+// older ones load), and a place before the oldest visit loaded showed that visit. Now that place is sought: the older
+// pages load and the visit begun by then shows (40 visits 2 s apart, the newest 4 loaded; a click a quarter along).
+// Selector: npx playwright test test/e2e/workflow-tab.spec.mjs -g "not loaded yet" (from packages/app/web, after build).
+test("timeline: a click on the track where the visits are not loaded yet loads them and shows the visit begun then", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const errors = [];
+    page.on("pageerror", collectPageErrors(errors));
+    const { state } = await rewindFixture(page, 40);
+    await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
+    const { bar, slider } = timelineOf(workflowTab(page));
+    await expect(bar).toHaveAttribute("data-mode", "live");
+    const [min, max] = await slider.evaluate((input) => [Number(input.min), Number(input.max)]);
+    const box = await slider.boundingBox();
+    await page.mouse.click(box.x + box.width / 4, box.y + box.height / 2);
+    const target = min + (max - min) / 4;
+    // The visit begun by then (2 s apart): within one visit and a thumb's width of the place clicked.
+    await expect.poll(async () => Number(await slider.inputValue()), { timeout: 10_000 }).toBeLessThanOrEqual(target + 1_000);
+    const shown = Number(await slider.inputValue());
+    expect(shown, `shown ${shown}, clicked about ${target}`).toBeGreaterThan(target - 4_000);
+    expect(state.reads, "older pages were read").toBeGreaterThan(0);
+    expect(errors).toEqual([]);
+});
+
+// Review ux-tester-fixes 1: places sought on the track load older visits under the timeline's one loader and the latest
+// intent: while a page is held, the view stays where it was and the thumb waits at the place sought (its range unchanged);
+// a second place sought meanwhile wins; Full forward during a seek ends it (Live stays).
+// Selector: npx playwright test test/e2e/workflow-tab.spec.mjs -g "places sought" (from packages/app/web, after build).
+test("timeline: places sought while a page loads: the thumb waits, the latest place wins, Full forward ends a seek", async ({ page }) => {
+    test.setTimeout(90_000);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const errors = [];
+    page.on("pageerror", collectPageErrors(errors));
+    const { state } = await rewindFixture(page, 40);
+    await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
+    const { bar, slider, words, button } = timelineOf(workflowTab(page));
+    await expect(bar).toHaveAttribute("data-mode", "live");
+    const range = () => slider.evaluate((input) => [Number(input.min), Number(input.max)]);
+    const [min, max] = await range();
+    const box = await slider.boundingBox();
+    const at = (share) => ({ x: box.x + box.width * share, y: box.y + box.height / 2, value: min + (max - min) * share });
+    const near = (value, target, slack = (max - min) * 0.04) => Math.abs(value - target) <= slack;
+    // 1. A held page: the view stays (Live), the thumb waits at the place, the range is the same.
+    state.hold(1);
+    const half = at(0.5);
+    await page.mouse.click(half.x, half.y);
+    await expect.poll(async () => near(Number(await slider.inputValue()), half.value)).toBe(true);
+    await expect(slider).toHaveAttribute("aria-busy", "true");
+    expect(await range()).toEqual([min, max]);
+    await expect(bar).toHaveAttribute("data-mode", "live");
+    // 2. A second, earlier place while the first page is still held (review round 2: for over 7 s, past any old wait): it
+    // joins the read under way and wins once the pages come.
+    const early = at(0.15);
+    await page.mouse.click(early.x, early.y);
+    await expect.poll(async () => near(Number(await slider.inputValue()), early.value)).toBe(true);
+    await page.waitForTimeout(7_500);
+    await expect(bar).toHaveAttribute("data-mode", "live");
+    expect(near(Number(await slider.inputValue()), early.value), "the thumb still waits at the second place").toBe(true);
+    expect(state.reads, "one read under way").toBe(1);
+    state.release();
+    await expect.poll(async () => Number(await slider.inputValue()), { timeout: 15_000 }).toBeLessThanOrEqual(early.value + 1_000);
+    const shown = Number(await slider.inputValue());
+    expect(shown, `shown ${shown}, sought about ${early.value}`).toBeGreaterThan(early.value - 4_000);
+    await expect(bar).toHaveAttribute("data-mode", "history");
+    await expect(slider).not.toHaveAttribute("aria-busy", "true");
+    // 3. From there, Full forward while a seek's page is held: Live, and the page arriving later does not move it.
+    const reads = state.reads;
+    state.hold(reads + 1);
+    const third = at(0.05);
+    await page.mouse.click(third.x, third.y);
+    await expect.poll(() => state.reads).toBeGreaterThan(reads);
+    await button("Full forward").click();
+    await expect(bar).toHaveAttribute("data-mode", "live");
+    state.release();
+    await page.waitForTimeout(800);
+    await expect(bar).toHaveAttribute("data-mode", "live");
+    expect(Number(await slider.inputValue())).toBe((await range())[1]);
+    expect(await words.textContent()).toMatch(/Live/);
+    expect(errors).toEqual([]);
+});
+
+// Review ux-tester-fixes round 3 (A): a seek started from Live can be ended there: Full forward is on while it loads, and the
+// page answered later only loads (the view stays Live). A Step back from the oldest visit loaded is a seek too.
+// Selector: npx playwright test test/e2e/workflow-tab.spec.mjs -g "Full forward from Live" (from packages/app/web, after build).
+test("timeline: Full forward from Live ends a seek still loading; a Step back from the oldest loaded is a seek", async ({ page }) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const errors = [];
+    page.on("pageerror", collectPageErrors(errors));
+    const { state } = await rewindFixture(page, 40);
+    await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
+    const { bar, slider, words, button } = timelineOf(workflowTab(page));
+    await expect(bar).toHaveAttribute("data-mode", "live");
+    await expect(button("Full forward")).toBeDisabled();
+    state.hold(1);
+    const box = await slider.boundingBox();
+    await page.mouse.click(box.x + box.width * 0.2, box.y + box.height / 2);
+    await expect.poll(() => state.held !== null).toBe(true);
+    await expect(bar).toHaveAttribute("data-mode", "live");
+    await expect(button("Full forward")).toBeEnabled();
+    await button("Full forward").click();
+    await expect(button("Full forward")).toBeDisabled();
+    await expect(slider).not.toHaveAttribute("aria-busy", "true");
+    state.release();
+    await page.waitForTimeout(800);
+    await expect(bar).toHaveAttribute("data-mode", "live");
+    await expect(words).toHaveText(/^Live · /);
+    expect(state.reads).toBe(1);
+    // Step back from Live, then to the oldest loaded, then once more: the visit before it, read from an older page.
+    const [min, max] = await slider.evaluate((input) => [Number(input.min), Number(input.max)]);
+    for (let press = 0; press < 8; press += 1) await button("Step back").click();
+    await expect.poll(async () => Number(await slider.inputValue())).toBeLessThan(max);
+    const before = Number(await slider.inputValue());
+    await button("Step back").click();
+    await expect.poll(async () => Number(await slider.inputValue()), { timeout: 10_000 }).toBeLessThan(before);
+    await expect(bar).toHaveAttribute("data-mode", "history");
+    expect(Number(await slider.inputValue())).toBeGreaterThanOrEqual(min);
+    expect(errors).toEqual([]);
+});
+
+// Review ux-tester-fixes round 4 (A): a Step back from the oldest visit loaded shows the visit sorted just before it, by its id,
+// also when that one began in the same millisecond and waits on the next older page with earlier visits (40 visits; "pause
+// visit 18" begins with "poll visit 19", the oldest of the 4 loaded; its page also holds "poll visit 18", 2 s earlier).
+// Selector: npx playwright test test/e2e/workflow-tab.spec.mjs -g "same millisecond" (from packages/app/web, after build).
+test("timeline: a Step back from the oldest loaded shows the visit begun in the same millisecond, read from the next page", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const errors = [];
+    page.on("pageerror", collectPageErrors(errors));
+    const { state } = await rewindFixture(page, 40, { msOf: i => 1_000 + (i === 35 ? 36 : i) * 2_000 });
+    await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
+    const { bar, words, button } = timelineOf(workflowTab(page));
+    await expect(bar).toHaveAttribute("data-mode", "live");
+    // From Live to the oldest loaded (poll visit 19): three steps, nothing read.
+    for (let press = 0; press < 3; press += 1) await button("Step back").click();
+    await expect(words).toContainText("poll visit 19");
+    expect(state.reads).toBe(0);
+    await button("Step back").click();
+    await expect.poll(() => state.reads).toBe(1);
+    await expect(words).toContainText("pause visit 18");
+    await expect(bar).toHaveAttribute("data-mode", "history");
+    // And on, one visit at a time: the one 2 s earlier.
+    await button("Step back").click();
+    await expect(words).toContainText("poll visit 18");
+    expect(errors).toEqual([]);
+});
+
+// UX test 2026-11-30: the panel's tabs keep the focus on the tab Enter shows (opening or closing the panel drew them anew
+// and dropped it to the page), and follow the WAI-ARIA tabs pattern: one Tab stop, the arrow keys, Home and End.
+// Selector: npx playwright test test/e2e/workflow-tab.spec.mjs -g "panel tabs: Enter" (from packages/app/web, after build).
+test("panel tabs: Enter keeps the focus on the tab; the arrow keys, Home and End move along them; one Tab stop", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const errors = [];
+    page.on("pageerror", collectPageErrors(errors));
+    await routeWorkflow(page, { onCommand: (route, command) => accept(route, command) });
+    await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
+    await flowReady(workflowTab(page).getByRole("group", { name: "Workflow graph" }));
+    const list = workflowTab(page).getByRole("tablist", { name: "Workflow panel" });
+    const tabs = list.getByRole("tab");
+    await expect(tabs.first()).toBeVisible();
+    const names = await tabs.evaluateAll((all) => all.map((tab) => tab.dataset.panel));
+    expect(names.length).toBeGreaterThanOrEqual(3);
+    const tab = (id) => list.locator(`[role="tab"][data-panel="${id}"]`);
+    const focused = () => page.evaluate(() => document.activeElement?.closest?.('[role="tab"]')?.dataset.panel ?? document.activeElement?.tagName);
+    const stops = () => tabs.evaluateAll((all) => all.filter((element) => element.tabIndex === 0).map((element) => element.dataset.panel));
+    expect(await stops(), "one Tab stop").toHaveLength(1);
+    // Reached with the Tab key from the control before the tabs.
+    await page.keyboard.press("Shift");
+    const first = (await stops())[0];
+    await tab(first).focus();
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Tab");
+    await expect.poll(focused).toBe(first);
+    // Enter shows the first tab (or closes it, if it was shown) and the focus stays on it.
+    for (const id of [names[0], names[1]]) {
+        await tab(id).focus();
+        const wasShown = await tab(id).getAttribute("aria-selected") === "true";
+        await page.keyboard.press("Enter");
+        await expect(tab(id)).toHaveAttribute("aria-selected", wasShown ? "false" : "true");
+        await expect.poll(focused, `${id}: Enter`).toBe(id);
+        expect(await stops()).toEqual([id]);
+    }
+    // Enter on the shown tab closes the panel; the focus stays on that tab in the closed strip, then opens it again.
+    await page.keyboard.press("Enter");
+    await expect(tab(names[1])).toHaveAttribute("aria-selected", "false");
+    await expect.poll(focused, "closed by Enter").toBe(names[1]);
+    await page.keyboard.press("Enter");
+    await expect(tab(names[1])).toHaveAttribute("aria-selected", "true");
+    await expect.poll(focused, "opened by Enter").toBe(names[1]);
+    // The arrow keys move the focus (not the panel), wrapping at the ends; Home and End go to the first and last.
+    await page.keyboard.press("ArrowRight");
+    await expect.poll(focused).toBe(names[2]);
+    await expect(tab(names[1])).toHaveAttribute("aria-selected", "true");
+    expect(await stops()).toEqual([names[2]]);
+    await page.keyboard.press("Home");
+    await expect.poll(focused).toBe(names[0]);
+    await page.keyboard.press("ArrowLeft");
+    await expect.poll(focused).toBe(names.at(-1));
+    await page.keyboard.press("End");
+    await expect.poll(focused).toBe(names.at(-1));
+    await page.keyboard.press("ArrowRight");
+    await expect.poll(focused).toBe(names[0]);
+    await page.keyboard.press(" ");
+    await expect(tab(names[0])).toHaveAttribute("aria-selected", "true");
+    await expect.poll(focused, "Space").toBe(names[0]);
+    // Review ux-tester-fixes 7: an arrow to a tab not shown, then Tab out and Shift+Tab back: the shown tab is the stop.
+    await page.keyboard.press("ArrowRight");
+    await expect.poll(focused).toBe(names[1]);
+    await page.keyboard.press("Tab");
+    await expect.poll(focused).not.toBe(names[1]);
+    expect(await stops(), "the shown tab is the Tab stop again").toEqual([names[0]]);
+    await page.keyboard.press("Shift+Tab");
+    await expect.poll(focused, "re-entry").toBe(names[0]);
+    expect(errors).toEqual([]);
+});
+
 test("parallel fixture: a parallel step mounts in React Flow with its branch box, join bar and edges, and is worked with the keyboard", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     const errors = [];
@@ -4043,6 +4880,8 @@ test("parallel fixture: a parallel step mounts in React Flow with its branch box
     await prepare.focus();
     await page.keyboard.press("Enter");
     await expect(prepare).toHaveAttribute("aria-pressed", "true");
+    // Owner 2026-11-30T04:30Z: Enter only selects; the Node tab opens its details.
+    await openWorkflowPanel(workflowTab(page), "Node");
     const details = nodeDetails(page);
     await expect(details.locator(NODE_NAME)).toHaveText("prepare");
     const branchPicker = details.locator('select[data-field="branch"]');
@@ -4088,10 +4927,11 @@ test("parallel fixture: the same graph mounts on a phone, its join bar selects t
     await settledView(graph);
     await join.click();
     await expect(join).toHaveAttribute("aria-pressed", "true");
-    // On a phone a tap only selects; a second tap opens the Node panel as a sheet (12).
-    await expect.poll(() => detailsOnScreen(page)).toBe(0);
+    // Owner 2026-11-30T04:30Z: a tap (a second one too) only selects; Panes opens the Node panel as a sheet (12).
     await join.click();
-    await expect(main.locator(".ps-wf-panel.is-sheet")).toBeVisible();
+    await expect.poll(() => detailsOnScreen(page)).toBe(0);
+    await openWorkflowPanel(main, "Node");
+    await expect(main.locator(".ps-wf-panel:is(.is-sheet, .is-panes)")).toBeVisible();
     await expect(nodeDetails(page).locator(NODE_NAME)).toHaveText("fan");
     await shot(page, "parallel-fixture-390");
     expect(errors).toEqual([]);
@@ -4175,9 +5015,8 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
         const details = nodeDetails(page);
         const open = async id => {
             const card = graph.getByRole("button", { name: `Inspect ${id}`, exact: true });
-            await card.click();
-            // On a phone a tap only selects; a second tap opens the Node panel as a sheet.
-            if (viewport.width < 600) await card.click();
+            // Owner 2026-11-30T04:30Z: a click or tap only selects; the Node tab (Panes on a phone) opens the panel.
+            await clickNode(card);
             await expect(details.locator(NODE_NAME)).toHaveText(id);
         };
         // On a phone the panel is a sheet over the graph: one step is enough there.
@@ -4275,6 +5114,22 @@ test("layout: Workflow rows read 'name #n' with a state, an unstarted child has 
 
     // S1: Workflow rows sit under their session, folded as sub-agent rows are; the session's row opens them.
     await revealRow(page, "watch-flow #1");
+    // Plan 3 (R2, R5, R8, R15): the live Workflow first, then one "Terminated" row, closed, for the finished one (#2,
+    // failed): its words name the failure and its [+N] counts the row it holds. A click opens it, and #2 shows under it,
+    // one level deeper. The unstarted child has no row (below).
+    const familyIds = () => page.locator(".ps-session-pane .ps-session-list").first().locator(".ps-session-list-button[data-session-id]")
+        .evaluateAll((nodes, family) => nodes.map(node => node.dataset.sessionId).filter(id => family.includes(id)),
+            [AGENT_ID, ...Object.values(OWNED), `terminated:${AGENT_ID}`]);
+    const rails = id => page.locator(`.ps-session-list-button[data-session-id="${id}"]`).first()
+        .evaluate(node => getComputedStyle(node).backgroundImage.split("linear-gradient").length - 1);
+    const terminated = terminatedRow(page);
+    await expect.poll(familyIds).toEqual([AGENT_ID, OWNED.running, `terminated:${AGENT_ID}`]);
+    await expect(terminated).toHaveText("Terminated · 1 failed [+1]");
+    await expect(sessionRow(page, "watch-flow #2")).toHaveCount(0);
+    await openTerminated(page);
+    await expect.poll(familyIds).toEqual([AGENT_ID, OWNED.running, `terminated:${AGENT_ID}`, OWNED.failed]);
+    await expect(terminated).toHaveText("Terminated · 1 failed");
+    expect(await Promise.all([OWNED.running, `terminated:${AGENT_ID}`, OWNED.failed].map(rails))).toEqual([1, 1, 2]);
     // S2: rows read `name #n`, numbered per definition by start (#1 is the oldest), each with its state as a chip.
     await expect(sessionRow(page, "watch-flow #1").locator(".ps-session-row-workflow-state")).toHaveText("Running");
     await expect(sessionRow(page, "watch-flow #2").locator(".ps-session-row-workflow-state")).toHaveText("Failed");
@@ -4384,6 +5239,8 @@ test("UI-D3: the Workflow shown under its parent, the tab's definition and view 
     const shown = main.getByRole("combobox", { name: "Workflow", exact: true });
     const picker = main.getByRole("combobox", { name: "Workflow definition", exact: true });
     // #2 from its row, then the parent's row: the tab keeps showing #2 (the parent is highlighted, not #2).
+    // Plan 3 (R2, R15): #2 has failed, so its row is under the session's Terminated row, closed until a click opens it.
+    await openTerminated(page);
     await openSession(page, "watch-flow #2");
     await expect(shown).toHaveValue(OWNED.failed);
     await openSession(page, "Release triage agent");
@@ -4392,9 +5249,21 @@ test("UI-D3: the Workflow shown under its parent, the tab's definition and view 
     await picker.selectOption("report-flow");
     await viewSwitch(main, "Definition").click();
     await expect(viewSwitch(main, "Definition")).toHaveAttribute("aria-pressed", "true");
-    // Back to #2's row view, Forward to the parent's: its definition and view come back, not #2.
+    // Back: report-flow's Workflows list (choosing report-flow left #2 for that list; a place of its own, UX test
+    // 2026-11-30), the parent showing #2, then #2's own row view (its row highlighted); Forward three times: report-flow's
+    // definition and view come back, not #2.
+    const failedRowButton = page.locator(`.ps-session-list-button[data-session-id="${OWNED.failed}"]`).first();
+    await back.click();
+    await expect(viewSwitch(main, "Workflows")).toHaveAttribute("aria-pressed", "true");
+    await expect(picker).toHaveValue("report-flow");
     await back.click();
     await expect(shown).toHaveValue(OWNED.failed);
+    await expect(failedRowButton).not.toHaveClass(/is-selected/);
+    await back.click();
+    await expect(shown).toHaveValue(OWNED.failed);
+    await expect(failedRowButton).toHaveClass(/is-selected/);
+    await forward.click();
+    await forward.click();
     await forward.click();
     await expect(picker).toHaveValue("report-flow");
     await expect(viewSwitch(main, "Definition")).toHaveAttribute("aria-pressed", "true");
@@ -4410,10 +5279,112 @@ test("UI-D3: the Workflow shown under its parent, the tab's definition and view 
         const saved = await historySaved();
         return saved ? saved.entries[saved.index]?.workflowTab?.workflowId ?? null : null;
     }).toBe(OWNED.failed);
+    // Plan 3 (R6): the open Terminated row is a saved choice.
+    await expect.poll(() => profile.stored?.openTerminatedSessionIds ?? null).toEqual([AGENT_ID]);
     await page.reload();
     await expect(workflowTab(page).getByRole("combobox", { name: "Workflow", exact: true })).toHaveValue(OWNED.failed);
+    // The reload highlights the parent, not #2, so R7 reveals nothing: the Terminated row is open because it was saved
+    // open (R6), and #2's row shows under it, not highlighted.
+    const parentRow = page.locator(`.ps-session-list-button[data-session-id="${AGENT_ID}"]`).first();
+    const failedRow = page.locator(`.ps-session-list-button[data-session-id="${OWNED.failed}"]`).first();
+    await expect(parentRow).toHaveClass(/is-selected/);
+    await expect(terminatedRow(page)).toHaveAttribute("aria-expanded", "true");
+    await expect(failedRow).toBeVisible();
+    await expect(failedRow).not.toHaveClass(/is-selected/);
+    // The control: closed by a click and saved closed, the same reload still shows #2 in the tab, and its row stays hidden.
+    await terminatedRow(page).click();
+    await expect.poll(() => profile.stored?.openTerminatedSessionIds ?? null).toEqual([]);
+    await page.reload();
+    await expect(workflowTab(page).getByRole("combobox", { name: "Workflow", exact: true })).toHaveValue(OWNED.failed);
+    await expect(parentRow).toHaveClass(/is-selected/);
+    await expect(terminatedRow(page)).toHaveAttribute("aria-expanded", "false");
+    await expect(failedRow).toBeHidden();
     expect(errors).toEqual([]);
 });
+
+// UX test 2026-11-30: Run, the Workflows list and the Definition view are three places for the portal's Back and Forward
+// (the list had shared the Workflow's place, so Back from the Definition view skipped it).
+// Selector: npx playwright test test/e2e/workflow-tab.spec.mjs -g "three places" (from packages/app/web, after build).
+test("Back and Forward: Run, the Workflows list and the Definition view are three places", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const errors = [];
+    page.on("pageerror", collectPageErrors(errors));
+    await routeOwned(page);
+    const profile = await routeProfileSaves(page);
+    profile.stored = { sessionOwnerFilter: { all: true } };
+    await routeViewer(page, TEST_OWNER);
+    await page.goto(`http://127.0.0.1:${stub.port}/?session=${AGENT_ID}`);
+    const back = page.getByRole("button", { name: /^Back.*\((Alt|Option)\+/ });
+    const forward = page.getByRole("button", { name: /^Forward.*\((Alt|Option)\+/ });
+    const main = workflowTab(page);
+    await main.waitFor({ state: "visible", timeout: 10_000 }).catch(() => page.getByRole("button", { name: /^Workflow( —|$)/ }).click());
+    const shown = main.getByRole("combobox", { name: "Workflow", exact: true });
+    const pressed = async () => {
+        for (const name of ["Definition", "Workflows"]) if (await viewSwitch(main, name).getAttribute("aria-pressed") === "true") return name;
+        return (await main.locator('[data-action="show-run"]').getAttribute("aria-pressed")) === "true" ? "Run" : null;
+    };
+    await main.getByRole("combobox", { name: "Workflow definition", exact: true }).selectOption("watch-flow");
+    await viewSwitch(main, "Workflows").click();
+    await main.getByRole("table", { name: "Workflows of watch-flow" }).getByRole("button", { name: "Open watch-flow #2", exact: true }).click();
+    await expect(shown).toHaveValue(OWNED.failed);
+    await expect.poll(pressed).toBe("Run");
+    await viewSwitch(main, "Workflows").click();
+    await expect.poll(pressed).toBe("Workflows");
+    await viewSwitch(main, "Definition").click();
+    await expect.poll(pressed).toBe("Definition");
+    // Review ux-tester-fixes 2: the icon of the screen shown adds no place.
+    await viewSwitch(main, "Definition").click();
+    await expect.poll(pressed).toBe("Definition");
+    await back.click();
+    await expect.poll(pressed).toBe("Workflows");
+    await back.click();
+    await expect.poll(pressed).toBe("Run");
+    await expect(shown).toHaveValue(OWNED.failed);
+    await forward.click();
+    await expect.poll(pressed).toBe("Workflows");
+    await forward.click();
+    await expect.poll(pressed).toBe("Definition");
+    await expect(forward).toBeDisabled();
+    expect(errors).toEqual([]);
+});
+
+// Review ux-tester-fixes 5: the first stage's renderer (its Definition picker is a .ps-wf-picker, not a group): on a phone the
+// Definition picker keeps one width in Run, the Workflows list and the Definition view, also beside a wide number.
+// Selector: npx playwright test test/e2e/workflow-tab.spec.mjs -g "first stage's Definition picker" (from packages/app/web, after build).
+for (const [name, size] of [["390 x 844", { width: 390, height: 844 }], ["320 x 640", { width: 320, height: 640 }]]) {
+    test(`phone (${name}): the first stage's Definition picker keeps one width in every view`, async ({ browser }) => {
+        const context = await browser.newContext({ viewport: size, hasTouch: true, isMobile: true });
+        const page = await context.newPage();
+        await routeOwned(page);
+        await page.goto(`http://127.0.0.1:${stub.port}/?session=${AGENT_ID}`);
+        const main = workflowTab(page);
+        await main.waitFor({ state: "visible", timeout: 10_000 }).catch(() => page.getByRole("button", { name: /^Workflow( —|$)/ }).click());
+        await expect(main).toHaveClass(/\bis-compact\b/);
+        await expect(main).not.toHaveAttribute("data-session-definitions", "true");
+        await main.getByRole("combobox", { name: "Workflow definition", exact: true }).selectOption("watch-flow");
+        await viewSwitch(main, "Workflows").click();
+        await main.getByRole("table", { name: "Workflows of watch-flow" }).getByRole("button", { name: "Open watch-flow #2", exact: true }).click();
+        await expect(main.getByRole("combobox", { name: "Workflow", exact: true })).toHaveValue(OWNED.failed);
+        const head = main.locator(".ps-wf-tab-head.is-compact");
+        const width = () => head.evaluate((row) => Math.round(row.firstElementChild.getBoundingClientRect().width));
+        await expect(head.locator(":scope > .ps-wf-picker").first()).toBeVisible();
+        await page.waitForTimeout(200);
+        const inRun = await width();
+        const face = head.locator(".ps-wf-picker.is-number .ps-wf-picker-face-text");
+        const was = await face.textContent();
+        await face.evaluate((element) => { element.textContent = "#12/12"; });
+        await page.waitForTimeout(50);
+        expect(await width(), `${name}: beside "#12/12"`).toBe(inRun);
+        await face.evaluate((element, text) => { element.textContent = text; }, was);
+        await viewSwitch(main, "Workflows").click();
+        await page.waitForTimeout(200);
+        expect(await width(), `${name}: in the list`).toBe(inRun);
+        await viewSwitch(main, "Definition").click();
+        await page.waitForTimeout(200);
+        expect(await width(), `${name}: in the Definition view`).toBe(inRun);
+        await context.close();
+    });
+}
 
 // ------------------------------------------------------------------------------------------------------------
 // Review UI-F2: the reload's saved view is kept until the initial session is selected. The parent's URL is reloaded with
@@ -4543,7 +5514,8 @@ for (const viewport of OWNER_1343_VIEWPORTS) {
             expect(tip.width).toBeGreaterThanOrEqual(Math.min(160, natural) - 0.5);
         };
         const checkIcons = async (names) => {
-            const buttons = main.locator(".ps-wf-tab-head button, .ps-wf-bar button");
+            // A phone's state is a button with its words (2026-11-29, review F6): it is the state, not an icon.
+            const buttons = main.locator(".ps-wf-tab-head button, .ps-wf-bar button:not(.ps-wf-state-button):not(.ps-wf-state-pop button)");
             const seen = await buttons.evaluateAll(elements => elements.filter(element => element.offsetParent !== null)
                 .map(element => ({ name: element.getAttribute("aria-label") ?? "", text: element.innerText.trim(), tool: element.classList.contains("ps-workflow-tool-button"),
                     title: element.getAttribute("title") ?? "" })));
@@ -4574,8 +5546,13 @@ for (const viewport of OWNER_1343_VIEWPORTS) {
                 }
             }
         };
-        await checkIcons(["Definition", "Workflows", "Pause", "Stop…"]);
-        await expect(viewSwitch(main, "Workflows")).toHaveAttribute("aria-pressed", "true");
+        // Owner 2026-11-30T03:17Z: Definition | Workflows | Run (named by the Workflow it shows); no ‹.
+        const runName = await main.locator('[data-action="show-run"]').getAttribute("aria-label");
+        expect(runName).toMatch(/^Workflow #\d+ · Running$/);
+        // Owner 2026-11-30T07:35Z (review panes-split F7): a phone's Panes is a tool button too.
+        await checkIcons(["Definition", "Workflows", runName, "Pause", "Stop…", ...(phone ? ["Panes — Node, Log, Variables"] : [])]);
+        await expect(main.locator('[data-action="show-run"]')).toHaveAttribute("aria-pressed", "true");
+        await expect(viewSwitch(main, "Workflows")).toHaveAttribute("aria-pressed", "false");
         await expect(viewSwitch(main, "Definition")).toHaveAttribute("aria-pressed", "false");
 
         // F2: no count on the switch or beside the definition; the Workflow picker has it: "2 Workflows", newest first, each
@@ -4586,7 +5563,8 @@ for (const viewport of OWNER_1343_VIEWPORTS) {
         await expect(shown.locator("optgroup")).toHaveAttribute("label", "2 Workflows");
         await expect.poll(() => shown.locator("optgroup option").allTextContents())
             .toEqual([expect.stringMatching(/^#2 · 1\.0\.0 · Failed · \d/), expect.stringMatching(/^#1 · 1\.0\.0 · Running · \d/)]);
-        await expect(main.locator(".ps-wf-picker.is-number .ps-wf-picker-face")).toHaveText("#1 of 2");
+        // A phone's compact header (2026-11-29) reads "#1/2"; its tooltip keeps the words.
+        await expect(main.locator(".ps-wf-picker.is-number .ps-wf-picker-face")).toHaveText(phone ? "#1/2" : "#1 of 2");
 
         if (phone) {
             // Coordinator 14:30Z: the right-most icon, Stop…, long-pressed: one tooltip, inside the viewport, not narrowed;
@@ -4604,13 +5582,15 @@ for (const viewport of OWNER_1343_VIEWPORTS) {
             await pill.dispatchEvent("pointerdown", { pointerType: "touch" });
             await pill.dispatchEvent("pointerup", { pointerType: "touch" });
             await expect(page.getByRole("tooltip")).toHaveCount(0);
-            // Two rows above the graph; the meta line is relocated: the time taken joins the state, its start and revision
-            // are in the state's tooltip. UXP-TL-01 (owner, 2026-11-09): at 390 px the state keeps its words and its time
-            // whole, so Pause and Stop… take a line of their own under it: one 44 px row more (and the 4 px between).
-            expect(await graphTopBelowTab(page)).toBeLessThanOrEqual(150 + 48);
-            await expect(bar.locator(".ps-wf-bar-text")).toHaveCount(0);
-            await expect(bar.locator(".ps-wf-state")).toHaveText(/^Running · \d+:\d{2}(:\d{2})?$/);
-            await expect(bar.locator(".ps-wf-state")).toHaveAttribute("title", /^Started \d.* · revision 1$/);
+            // The compact header (owner, 2026-11-29): two rows above the graph; the meta line is relocated: the time taken
+            // joins the state (a shape, the word, the time), and the state's button says it all (its name, its title, a tap).
+            expect(await graphTopBelowTab(page)).toBeLessThanOrEqual(2 * 56);
+            // Review header-two-rows F1: "Rev 1" alone follows the state, shown while the row has the room beside it.
+            await expect(bar.locator(".ps-wf-bar-lead > .ps-wf-bar-text.is-rev")).toHaveText("Rev 1");
+            await expect(bar.locator(".ps-wf-bar-lead > .ps-wf-bar-text.is-rev")).toHaveAttribute("aria-hidden", "true");
+            await expect(bar.locator(".ps-wf-bar-clock, .ps-wf-bar-took")).toHaveCount(0);
+            await expect(bar.locator(".ps-wf-state")).toHaveText(/^\u25CFRunning \d+:\d{2}(:\d{2})?$/);
+            await expect(bar.locator(".ps-wf-state-button")).toHaveAttribute("title", /^Running · Started \d.* · revision 1$/);
             // Review UI2-F5: a phone's Workflow picker options also say each run's revision (the title is not touch-readable).
             await expect.poll(() => shown.locator("optgroup option").allTextContents())
                 .toEqual([expect.stringMatching(/ · revision \d+$/), expect.stringMatching(/ · revision \d+$/)]);
@@ -4619,13 +5599,15 @@ for (const viewport of OWNER_1343_VIEWPORTS) {
             }
             const [head, run] = await main.locator(".ps-wf-tab-head, .ps-wf-bar.is-run").evaluateAll(elements => elements.map(element => element.getBoundingClientRect().height));
             expect(head).toBeLessThan(60);
-            // UXP-TL-01: the run bar is the picker and the state on one line, the buttons on the next.
-            expect(run).toBeLessThan(60 + 48);
+            // The run bar is one row: the state, then Pause and Stop…; the Workflow picker is in the header's row.
+            expect(run).toBeLessThan(60);
             const middle = async (locator) => { const box = await locator.boundingBox(); return box.y + box.height / 2; };
-            expect(Math.abs(await middle(bar.locator(".ps-wf-state")) - await middle(shown))).toBeLessThanOrEqual(1);
-            expect(await middle(bar.getByRole("button", { name: "Pause", exact: true }))).toBeGreaterThan(await middle(shown) + 40);
+            expect(Math.abs(await middle(bar.locator(".ps-wf-state")) - await middle(bar.getByRole("button", { name: "Pause", exact: true })))).toBeLessThanOrEqual(1);
+            const headRow = main.locator(".ps-wf-tab-head");
+            expect(Math.abs(await middle(headRow.getByRole("combobox", { name: "Workflow", exact: true }))
+                - await middle(headRow.locator('[data-action="show-run"]')))).toBeLessThanOrEqual(1);
         } else {
-            await expect(bar.locator(".ps-wf-bar-text")).toHaveText(/^revision 1 · \d/);
+            await expect(bar.locator(".ps-wf-bar-text")).toHaveText(/^Rev 1revision 1\s·\s\d/);
             await expect(bar.locator(".ps-wf-state")).toHaveText("Running");
         }
         await shot(page, `owner-1343-icons-workflow-${viewport.width}`);
@@ -4633,11 +5615,11 @@ for (const viewport of OWNER_1343_VIEWPORTS) {
         // The Definition view's toolbar: Start another… (watch-flow has started), YAML and Compare, icons too.
         await viewSwitch(main, "Definition").click();
         await expect(main.getByRole("group", { name: "Workflow graph" })).toBeVisible();
-        await checkIcons(["Definition", "Workflows", "Start another…", "YAML", "Compare"]);
+        await checkIcons(["Definition", "Workflows", runName, "Start another…", "YAML", "Compare", ...(phone ? ["Panes — Node, Revisions"] : [])]);
         if (phone) expect(await graphTopBelowTab(page)).toBeLessThanOrEqual(150);
         await shot(page, `owner-1343-icons-definition-${viewport.width}`);
-        // Stop's dialog keeps its words.
-        await viewSwitch(main, "Workflows").click();
+        // Stop's dialog keeps its words. Run (owner 2026-11-30T03:17Z) shows the Workflow again.
+        await main.locator('[data-action="show-run"]').click();
         await main.getByRole("button", { name: "Stop…", exact: true }).click();
         const dialog = page.getByRole("dialog", { name: /^Stop watch-flow #1$/ });
         await expect(dialog.getByRole("button", { name: "Keep running", exact: true })).toHaveText("Keep running");
@@ -4787,6 +5769,59 @@ test("UI2-F1: a Workflow shown once fails in the background, the panel closed: t
 const luminance = ({ r, g, b }) => [r, g, b].map(v => v / 255).map(c => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4))
     .reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
 const contrast = (a, b) => { const [x, y] = [luminance(a), luminance(b)].sort((m, n) => n - m); return (x + 0.05) / (y + 0.05); };
+// Owner 2026-11-30T08:09Z ("the teal around the selected node is too light. thicken it by a px, make it brighter"): the ring
+// is 2.5 px inside and 1 px outside with a soft glow, in the theme's selection colour (its cyan a quarter of the way to the
+// text), at 3:1 or more on the graph's ground in a dark and a light theme; the card keeps its place.
+// Selector: npx playwright test test/e2e/workflow-tab.spec.mjs -g "selected ring" (from packages/app/web, after build).
+for (const themeId of ["github-dark", "github-light"]) {
+    test(`owner 08:09Z: the selected ring is thicker and brighter, ${themeId}`, async ({ page }) => {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await routeOwned(page, { models: OWNED_MODELS_WITH_CONTROLS });
+        const profile = await routeProfileSaves(page);
+        profile.stored = { themeId };
+        await page.goto(`http://127.0.0.1:${stub.port}/?session=${OWNED.running}`);
+        await expect(page.locator("html")).toHaveAttribute("data-ps-theme", themeId);
+        const main = workflowTab(page);
+        const card = main.getByRole("group", { name: "Workflow graph" }).locator('.ps-workflow-node[data-node-id="poll"]');
+        await expect(card).toBeVisible();
+        await page.waitForTimeout(500);
+        const before = await card.boundingBox();
+        await card.click();
+        await expect(card).toHaveClass(/\bis-selected\b/);
+        await page.waitForTimeout(300);
+        const after = await card.boundingBox();
+        expect(after, "the card is still shown").not.toBeNull();
+        expect([after.x, after.y, after.width, after.height].map(Math.round)).toEqual([before.x, before.y, before.width, before.height].map(Math.round));
+        const look = await card.evaluate((node) => {
+            const probe = document.createElement("span");
+            node.appendChild(probe);
+            probe.style.color = "var(--ps-accent)";
+            const accent = getComputedStyle(probe).color;
+            probe.style.color = "var(--ps-wf-selected)";
+            const selected = getComputedStyle(probe).color;
+            probe.remove();
+            let ground = null;
+            for (let at = node.parentElement; at && !ground; at = at.parentElement) {
+                const color = getComputedStyle(at).backgroundColor;
+                if (color && color !== "rgba(0, 0, 0, 0)" && color !== "transparent") ground = color;
+            }
+            return { shadow: getComputedStyle(node).boxShadow, accent, selected, ground };
+        });
+        const rgb = (text) => {
+            const srgb = /color\(srgb ([\d.e-]+) ([\d.e-]+) ([\d.e-]+)/.exec(text);
+            if (srgb) return { r: Number(srgb[1]) * 255, g: Number(srgb[2]) * 255, b: Number(srgb[3]) * 255 };
+            const [r, g, b] = (/rgba?\(([^)]+)\)/.exec(text)?.[1] ?? "0,0,0").split(",").map(Number);
+            return { r, g, b };
+        };
+        expect(look.shadow, "2.5 px inside, 1 px outside, and a glow").toMatch(/0px 0px 0px 2\.5px inset.*0px 0px 0px 1px.*0px 0px 10px/);
+        // The colour is the theme's (themeWorkflowColors "selected", brighter than its cyan: the unit test checks that).
+        const now = contrast(rgb(look.selected), rgb(look.ground));
+        console.log("selected ring", themeId, JSON.stringify({ ...look, contrast: now.toFixed(2) }));
+        expect(now, `${themeId}: the ring against the ground`).toBeGreaterThanOrEqual(3);
+        await shot(page, `selected-ring-${themeId}`);
+    });
+}
+
 /**
  * A button's icon colour and every colour behind it: its own background (each colour of a gradient fill, as win95's
  * dither), composited over its ancestors' until an opaque one.
@@ -4835,7 +5870,8 @@ for (const theme of listThemes()) {
             }
         };
         // The Workflows view (a Workflow shown), then the Definition (graph) view, then Move the graph in it.
-        await check(viewSwitch(main, "Workflows"), "Workflows pressed");
+        // Owner 2026-11-30T03:17Z: a Workflow shown is the Run toggle pressed.
+        await check(main.locator('[data-action="show-run"]'), "Run pressed");
         if (["high-contrast-mono", "workspace-dark", "github-light", "win95"].includes(theme.id)) {
             if (SHOTS) {
                 fs.mkdirSync(SHOTS, { recursive: true });
@@ -4904,7 +5940,7 @@ for (const theme of listThemes()) {
         await expect(page.locator("html")).toHaveAttribute("data-ps-theme", theme.id);
         const main = workflowTab(page);
         await expect(main.getByRole("combobox", { name: "Workflow", exact: true })).toHaveValue(OWNED.failed);
-        await main.getByRole("group", { name: "Workflow graph" }).getByRole("button", { name: "Inspect poll", exact: true }).click();
+        await clickNode(main.getByRole("group", { name: "Workflow graph" }).getByRole("button", { name: "Inspect poll", exact: true }));
         await expect(nodeDetails(page).locator(NODE_NAME)).toHaveText("poll");
         await expect(panelTab(main, "Node")).toHaveAttribute("aria-selected", "true");
         const measured = await textContrast(page, R3_TEXT);
@@ -5003,12 +6039,12 @@ test("layout: on a phone the Workflow pane lies over the session, a panel opens 
     // A link to a Workflow on a phone: the session's chat with the Workflow pane over it (S4, 12).
     const main = workflowTab(page);
     await expect(main.getByRole("combobox", { name: "Workflow", exact: true })).toHaveValue(OWNED.running);
-    await panelTab(main, "Log").click();
-    await expect(main.locator(".ps-wf-panel.is-sheet")).toBeVisible();
+    await openPanelTab(main, "Log");
+    await expect(main.locator(".ps-wf-panel:is(.is-sheet, .is-panes)")).toBeVisible();
     await shot(page, "layout-phone-sheet");
     // Back closes the sheet, not the pane or the page.
     await page.evaluate(() => window.history.back());
-    await expect(main.locator(".ps-wf-panel.is-sheet")).toHaveCount(0);
+    await expect(main.locator(".ps-wf-panel:is(.is-sheet, .is-panes)")).toHaveCount(0);
     await expect(main.getByRole("group", { name: "Workflow graph" })).toBeVisible();
     // The toolbar's Workflow button puts the pane away: the session is there, and the same button brings the pane back.
     await hideWorkflowPane(page);
@@ -5213,7 +6249,8 @@ test("after a Workflow row, a click on its session's row selects the session alo
 const panelHeight = async (tab) => Math.round((await tab.locator(".ps-wf-panel[data-panel]").boundingBox()).height);
 async function everyPanelHeight(tab) {
     const heights = [];
-    for (const name of await tab.getByRole("tablist", { name: "Workflow panel" }).getByRole("tab").allTextContents()) {
+    // Owner 2026-11-30T04:30Z: icon tabs, named by their words (aria-label).
+    for (const name of await tab.getByRole("tablist", { name: "Workflow panel" }).getByRole("tab").evaluateAll((tabs) => tabs.map((t) => t.getAttribute("aria-label")))) {
         const button = panelTab(tab, name);
         if ((await button.getAttribute("aria-selected")) !== "true") await button.click();
         await expect(tab.locator(".ps-wf-panel[data-panel]")).toBeVisible();
@@ -5237,7 +6274,7 @@ test("the bottom panel keeps one height across its tabs, resizes by drag and key
     await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
     const main = workflowTab(page);
     await expect(main.getByRole("group", { name: "Workflow graph" })).toBeVisible();
-    await panelTab(main, "Node").click();
+    await openPanelTab(main, "Node");
     const start = await panelHeight(main);
     expect(new Set(await everyPanelHeight(main))).toEqual(new Set([start]));
     // Drag the handle up 80 px: the panel grows by 80, and the graph keeps its minimum.
@@ -5261,7 +6298,7 @@ test("the bottom panel keeps one height across its tabs, resizes by drag and key
     // Kept in the profile, for this device class, and back after a reload.
     await expect.poll(() => profile.stored?.workflowPanelHeights?.desktop ?? null, { timeout: 15_000 }).toBe(start + 80);
     await page.reload();
-    await panelTab(workflowTab(page), "Log").click();
+    await openPanelTab(workflowTab(page), "Log");
     await expect.poll(() => panelHeight(workflowTab(page))).toBe(start + 80);
     // A double-click puts the default back.
     await workflowTab(page).getByRole("separator", { name: "Resize the bottom panel", exact: true }).dblclick();
@@ -5277,8 +6314,8 @@ test("on a phone the bottom panel's sheet keeps one height across its tabs", asy
     await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
     const main = workflowTab(page);
     await expect(main.getByRole("group", { name: "Workflow graph" })).toBeVisible();
-    await panelTab(main, "Log").click();
-    await expect(main.locator(".ps-wf-panel.is-sheet")).toBeVisible();
+    await openPanelTab(main, "Log");
+    await expect(main.locator(".ps-wf-panel:is(.is-sheet, .is-panes)")).toBeVisible();
     const heights = await everyPanelHeight(main);
     expect(heights.length).toBeGreaterThan(1);
     expect(new Set(heights).size).toBe(1);
@@ -5323,8 +6360,15 @@ async function leaveWorkflowMode(page, mode, profile) {
     }
     await expect.poll(() => profile.stored?.desktopPanes?.zen ?? false, { timeout: 15_000 }).toBe(false);
 }
-/** Show `name` in the panel; a click on the tab already shown would close it. */
+/**
+ * Show `name` in the panel; a click on the tab already shown would close it. A phone's compact header (2026-11-29) has no
+ * tab row: its Panes button opens the sheet first.
+ */
 async function openPanelTab(tab, name) {
+    const tabs = tab.getByRole("tablist", { name: "Workflow panel" });
+    const panes = tab.getByRole("button", { name: /^Panes — / });
+    await expect(tabs.or(panes).first()).toBeVisible();
+    if (!(await tabs.isVisible())) await panes.click();
     const button = panelTab(tab, name);
     if ((await button.getAttribute("aria-selected")) !== "true") await button.click();
     await expect(button).toHaveAttribute("aria-selected", "true");
@@ -5372,7 +6416,7 @@ test("OF-S2-1: in full screen and zen the panel is a column right of the graph a
             const first = await tabs[0].boundingBox();
             const second = await tabs[1].boundingBox();
             expect(second.y, "stacked").toBeGreaterThanOrEqual(first.y + first.height - 1);
-            await panelTab(main, "Node").click();
+            await openPanelTab(main, "Node");
             await expectBesideGraph(main, "node");
             await shot(page, `of-s2-1-side-${mode}-${width}`);
             for (const name of ["Log", "Variables", "Node"]) {
@@ -5383,14 +6427,14 @@ test("OF-S2-1: in full screen and zen the panel is a column right of the graph a
             await viewSwitch(head, "Definition").click();
             await expect(main.getByRole("group", { name: "Workflow graph" })).toBeVisible();
             await expect(main.locator(".ps-wf-panel.is-side.is-closed")).toBeVisible();
-            await panelTab(main, "Revisions").click();
+            await openPanelTab(main, "Revisions");
             await expectBesideGraph(main, "revisions");
             await openPanelTab(main, "Node");
             await expectBesideGraph(main, "node");
             if (width === 1440) await shot(page, `of-s2-1-side-definition-${mode}-${width}`);
             await main.getByRole("button", { name: "Close the panel", exact: true }).click();
             await expect(main.locator(".ps-wf-panel.is-side.is-closed")).toBeVisible();
-            await viewSwitch(head, "Workflows").click();
+            await head.locator('[data-action="show-run"]').click();
             // Back in the run view its panel is still open on Node (the same open state as the bottom panel's).
             await expect(main.locator('.ps-wf-panel.is-side[data-panel="node"]')).toBeVisible();
             // Leaving the mode puts it under the graph, still open on Node.
@@ -5509,8 +6553,8 @@ test("OF-S2-1: a phone's maximize keeps the bottom sheet (390 px)", async ({ pag
     await expect(main.getByRole("group", { name: "Workflow graph" })).toBeVisible();
     await main.locator(".ps-wf-tab-head").getByRole("button", { name: "Maximize canvas", exact: true }).click();
     await expect(page.locator(".ps-mobile-canvas-layer")).toHaveClass(/is-maximized/);
-    await panelTab(main, "Log").click();
-    await expect(main.locator('.ps-wf-panel.is-sheet[data-panel="log"]')).toBeVisible();
+    await openPanelTab(main, "Log");
+    await expect(main.locator('.ps-wf-panel:is(.is-sheet, .is-panes)[data-panel="log"]')).toBeVisible();
     await expect(main.locator(".ps-wf-panel.is-side")).toHaveCount(0);
     await expect(main.locator(".ps-wf-split")).toHaveCount(0);
     await expect(main.getByRole("separator", { name: "Resize the bottom panel", exact: true })).toBeVisible();
@@ -5661,9 +6705,10 @@ async function routeAgentNode(page, { done = false } = {}) {
             { nodeExecutionId: "nx-fact-2", stateId: "fact", ordinal: 2, state: done ? "completed" : "pending", outcome: done ? "produced" : null,
                 resultKind: done ? "business" : null, winner: done ? "agent" : null, attempts: 0, kvRevision: 1, enteredAt: ago(30),
                 deadline: new Date(Date.now() + 60_000).toISOString(), ...(done ? { endedAt: ago(15), outputPreview: "{\"fact\":\"VACUUM frees dead rows.\"}" } : {}),
-                agent },
+                inputPreview: "{\"cycle\":2}", agent },
             { nodeExecutionId: "nx-fact-1", stateId: "fact", ordinal: 1, state: "completed", outcome: "produced", resultKind: "business", winner: "agent",
-                attempts: 0, kvRevision: 1, enteredAt: ago(110), endedAt: ago(100), outputPreview: "{\"fact\":\"PostgreSQL keeps old row versions (MVCC).\"}", agent },
+                attempts: 0, kvRevision: 1, enteredAt: ago(110), endedAt: ago(100), outputPreview: "{\"fact\":\"PostgreSQL keeps old row versions (MVCC).\"}",
+                inputPreview: "null", agent },
         ] } };
     await routeWorkflow(page, { events, readModel: () => model, onCommand: (route, command) => accept(route, command) });
     // r4 C04: as session-proxy records it: a "[SYSTEM:" prompt is a system.message, with its client id and sender.
@@ -5706,13 +6751,18 @@ test("agent node: the Node panel says what it does and the Log shows its session
     const main = workflowTab(page);
     const graph = main.getByRole("group", { name: "Workflow graph" });
     await flowReady(graph);
-    await graph.getByRole("button", { name: "Inspect fact", exact: true }).click();
+    await clickNode(graph.getByRole("button", { name: "Inspect fact", exact: true }));
     const details = nodeDetails(page);
     await expect(details.locator(NODE_NAME)).toHaveText("fact");
     await expect(details.locator("[data-node-what]")).toHaveText("Asks an agent: “Tell one new fact about PostgreSQL.”");
     await expect(details.locator('[data-fact="now"]')).toContainText("Running · since");
     await expect(details.locator('[data-fact="session"]')).toContainText("Same each visit");
     await expect(details.locator('[data-fact="result"] pre')).toHaveText("PostgreSQL keeps old row versions (MVCC).");
+    // Owner 2026-11-20: the visit at work with its input, and no result yet; the result above is visit 1's, said so.
+    await expect(details.locator('[data-field="visit-head"]')).toHaveText(/^Visit 2 of 2\+? · entered .+ · running$/);
+    await expect(details.locator('[data-field="visit-input"] pre')).toHaveText('{\n  "cycle": 2\n}');
+    await expect(details.locator('[data-field="visit-output"]')).toContainText("No result yet: this visit is still running.");
+    await expect(details.locator('[data-fact="result"] h3')).toHaveText("Result · visit 1");
     await expect(details.getByText("Prompt", { exact: true })).toBeVisible();
     await expect(details.getByRole("button", { name: "Open agent session", exact: true })).toBeVisible();
     await expect(details.locator('[data-route="produced"]')).toHaveText("produced → pause");
@@ -5720,7 +6770,7 @@ test("agent node: the Node panel says what it does and the Log shows its session
     await expect(details).not.toContainText("runtime error route");
     // OF-S2-2 part 2: states in one word, counts as numbers, no sentence where a value goes, no zone on a time.
     await expect(details.locator('[data-fact="runs"]')).toHaveText(/^Visits\s*2\+?$/);
-    for (const gone of ["Agent working", "Ran 2 times", "Visit 2", "loaded history", "If its time limit", "If it fails", "What the agent is told",
+    for (const gone of ["Agent working", "Ran 2 times", "loaded history", "If its time limit", "If it fails", "What the agent is told",
         "Last result", "Continues the same session", " UTC", "See all"]) {
         await expect(details, gone).not.toContainText(gone);
     }
@@ -5769,7 +6819,7 @@ test("agent node: a session: continue node's Log shows one session across two vi
     const main = workflowTab(page);
     const graph = main.getByRole("group", { name: "Workflow graph" });
     await flowReady(graph);
-    await graph.getByRole("button", { name: "Inspect fact", exact: true }).click();
+    await clickNode(graph.getByRole("button", { name: "Inspect fact", exact: true }));
     const details = nodeDetails(page);
     await expect(details.locator('[data-fact="session"]')).toContainText("Same each visit");
     await details.getByRole("button", { name: "Show 2 visits in Log", exact: true }).click();
@@ -5821,7 +6871,7 @@ test("agent node: r4 C04 the Log shown again reads the session lines of a visit 
     const main = workflowTab(page);
     const graph = main.getByRole("group", { name: "Workflow graph" });
     await flowReady(graph);
-    await graph.getByRole("button", { name: "Inspect fact", exact: true }).click();
+    await clickNode(graph.getByRole("button", { name: "Inspect fact", exact: true }));
     await nodeDetails(page).getByRole("button", { name: "Show 2 visits in Log", exact: true }).click();
     const log = bottomPanel(main, "log");
     const visits = log.locator(".ps-wf-alog-visit:not(.is-earlier)");
@@ -5891,9 +6941,9 @@ test("OF-S2-3b: full screen and zen survive choosing another definition, another
         await viewSwitch(main, "Definition").click();
         await expect(main.getByRole("group", { name: "Workflow graph" })).toBeVisible();
         await inMode[mode]();
-        // Back to watch-flow: its Workflows view returns to the Workflow chosen there (#1, f-06); then a Workflow from its list.
+        // Back to watch-flow: Run returns to the Workflow chosen there (#1, f-06); then a Workflow from its list.
         await definitionPicker.selectOption("watch-flow");
-        await viewSwitch(main, "Workflows").click();
+        await main.locator('[data-action="show-run"]').click();
         await expect(workflowPicker).toHaveValue(OWNED.running);
         await workflowPicker.selectOption("__all__");
         await inMode[mode]();

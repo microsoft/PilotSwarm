@@ -15,12 +15,91 @@ runtime restart. Same-version GitHub Release binaries are not interchangeable
 with the npm artifacts: their build environments can impose different libc
 requirements. The ordinary Windows and Linux checks remain unchanged.
 
+A separate Node 26 job builds the workspace and runs the workflow script tests.
+Node 26's permission model limits the network, so this job covers the script
+runner's `--allow-net` grant, which the Node 24 checks never reach.
+
 Release packaging validates the root and all package-local `LICENSE` files,
 then checks the complete notice inside each actual tarball before publication.
 The release has three tarballs, `SHA256SUMS` (covering those tarballs), and a
 standalone `LICENSE`. **Add release license notice** is a separate manual,
 main-only protected workflow for additive notice maintenance on an existing
 release. It preserves existing asset identities/digests and performs no deploy.
+
+## Development snapshots
+
+Use **Create dev release** (`release-dev.yml`) with **Use workflow from** set to
+`main`. Set `source_branch` to the repository branch to snapshot; blank uses the
+captured main commit. A non-main branch must be the exact head of an open PR
+to this repository's `main`; admission is rechecked after approval. The source
+SHA, commit/compare links and PR are shown before approval. Approval authorizes
+public prerelease publication as well as running code on the VM. No prepared
+version is needed; an open PR is not proof that its code has been reviewed.
+
+```bash
+gh workflow run release-dev.yml --repo microsoft/PilotSwarm --ref main \
+  -f source_branch=feature/my-change
+```
+
+After approval, release concurrency serializes allocation of `0.0.0-dev.N`,
+starting at 1 and advancing beyond the highest remote tag or visible release
+(including tagged drafts), without filling gaps. Untagged drafts invisible to
+the read-only token cannot reserve dev numbers. A version-only snapshot commit updates manifests,
+internal dependencies, the lockfile and changelog. Tests and the tag use that
+commit; the source branch is unchanged and release notes record both SHAs.
+Dispatch a new run instead of rerunning dev selection/preparation.
+
+Stable **Create release** (`release-tarballs.yml`) keeps its main-only prepared
+version and single-job, single-approval validate/test/publish/deploy flow, exactly
+as on main. Only dev uses the split `release-common.yml` workflow. Both use the
+complete PostgreSQL baseline plus real HorizonDB coverage on the Azure runner.
+Dev skips only post-publication login refresh/deployment and publishes a
+non-latest prerelease. A tag or draft consumes its number; a failure before tag
+creation does not. There is no npm publication.
+
+Controls always come from captured main. Dev approval trusts source
+install/build/test code with CI credentials and access to the Azure runner's
+machine and managed identity; separate checkouts are not a sandbox.
+Packing runs without the GitHub write token;
+only publication receives it and never runs package lifecycle scripts.
+Qualification and packaging use a `contents: read` job; packing disables package
+hooks after the build. Run/attempt artifacts carry tarballs, checksums, license
+and a tested-source Git bundle to a fresh `contents: write` publication job.
+That job checks source lineage and consistency, restricts snapshot changes to
+the exact generated versions/dependencies/changelog, and checks packed manifests
+and runtime entrypoints without executing source code.
+Publish-only reruns reuse the successful qualification artifact, not the new
+attempt number. Inspect any existing tag/draft before retrying publication.
+Stable keeps its existing write-token VM job and automatic deployment after
+the first approval; its token isolation is not changed by this PR. Dev never deploys.
+Dev numbering uses a separate `release-dev` concurrency group, avoiding the
+workflow-level `azure-deploy` queue. The test database remains serialized
+through `ci-provider-database`. Its one-pending-job limit can still displace a
+pending stable qualification job: do not queue dev/tests while that job waits.
+No environment policies are changed. A live dev release from main is still
+needed to verify GitHub tag-push authentication before the next stable release.
+
+### Initial dev rollout and recovery
+
+1. Merge, then have an operator refresh runner setup to admit the main-only dev caller.
+2. Explicitly dispatch one dev release from `main` and approve its exact source.
+3. Check runner admission, artifact round-trip, selected/stamped SHA lineage,
+   snapshot-only metadata changes, public prerelease flags, unchanged stable
+   `latest`, and absence of deployment. Verify the HTTPS tag push works live.
+4. Only then run the next stable release.
+
+Do not treat local fixtures as a live runner/authentication check. Publication
+reruns stop when the tag already exists; inspect any tag/draft and do not delete
+or overwrite published state. Failure before tagging needs a new dev dispatch
+(and full requalification); stable failure before tagging likewise requires a
+fresh release run. If stable publishes but deployment fails, retain the release
+and dispatch **Deploy Azure stamp** with its existing `release_tag`. Cancel or
+finish the old stable run first if it still holds the `azure-deploy` queue.
+
+The existing install helper accepts an exact dev version; its default selects
+the latest stable release. The stable deployment workflow does not accept dev
+tags.
+See [package installation](../docs/quickstart/packages.md#development-snapshots).
 
 ## Maintainer-triggered tests before merging a PR
 
@@ -80,14 +159,21 @@ The separate trusted checkout prevents accidentally selecting a PR's workflow,
 credential-preparation or qualification scripts; it does not make malicious
 candidate code safe on the same machine. Do not approve an unreviewed SHA.
 
+A candidate run with live HorizonDB coverage (`providers=all` or `horizondb`)
+runs on the Azure runner. `/test all` is such a run. It takes about an hour,
+and the runner takes one job at a time, so requests wait for each other. That machine is not rebuilt between jobs, and its
+managed identity can change the test environment. Approving such a run trusts
+the candidate code with the machine and that identity, also for later jobs.
+See the [runner's limits](../deploy/providers/azure/ci/runner/README.md#limits).
+
 The approved candidate is checked out separately at its pinned SHA. Before
 private configuration or Azure login, the workflow rechecks that the PR is
 still open, its head is unchanged, and the checkout matches. If it changed while
 approval was pending, dispatch a new run and approve the new commit. This tests
 the PR **head**, not a synthetic merge result with the latest base.
 
-PR runs always use fresh GitHub-hosted runners, including `providers=horizondb`;
-they never use `PROVIDER_TEST_RUNNER`. Only an authorized, enabled test job
+A candidate's baseline run uses a fresh GitHub-hosted runner. Its live
+HorizonDB run uses the Azure runner, as a run of main does. Only an authorized, enabled test job
 acquires the shared CI-database concurrency lock; ordinary or rejected comments
 cannot displace its pending work. The
 default eight-file parallelism, real HDB preflight and bounded qualification
@@ -123,7 +209,8 @@ Azure stamp. No concrete names, endpoints or credentials belong in tracked files
 
 Configure these protected environment secrets:
 
-- `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`: OIDC login.
+- `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`: the Azure target. Jobs sign in
+  as the Azure runner's managed identity, so there is no client ID or secret.
 - `AZURE_CI_DATABASE_JSON`: private object with `subscription`, `resourceGroup`,
   `location`, `cluster`, `appCluster`, `parameterGroup`, `vault`, `passwordSecret`,
   `urlSecret`, `embeddingUrl`, `embeddingKeySecret`, `foundryAccount`. CI password and URL secret
@@ -167,12 +254,13 @@ uses those exclusions.
 Both full live CI modes first require a real HorizonDB initialize/store/read
 result; missing or skipped coverage fails. The initial full run rejects user
 suite filters and skip flags; only the qualification stage may select its
-identified failed cases.
+identified failed cases. The qualified baseline run rejects them too.
 
 ### Release qualification
 
-**Create release** and complete live-provider **Tests** runs enable one bounded
-sequential qualification stage after the initial full run:
+**Create release**, complete live-provider **Tests** runs and a PR candidate's
+complete baseline run enable one bounded sequential qualification stage after
+the initial full run:
 
 - **0 failures:** pass without sequential execution.
 - **1-5 failed test cases total across all provider phases:** run exactly those
@@ -199,10 +287,21 @@ aggregate counts and **PASSED**, **QUALIFIED** or **FAILED**, not raw error text
 publication. This is an explicit gate stage, not a Vitest retry option or a
 repeat-until-green loop. Ordinary local runs remain strict by default.
 
+**The baseline gate.** A complete baseline run with qualification
+(`providers=baseline`, no suite filter) applies the same rule to the stock
+PostgreSQL suite. Its two case-level reports are the Horizon unit tests and the
+SDK tests. It reads no HorizonDB configuration and runs no live HorizonDB
+check, so it is not live-provider coverage. One script holds the rule for
+both gates: `.github/scripts/run-all-providers.mjs` runs the complete suite
+(its `baseline` command for this gate) and hands the recorded results to
+`.github/scripts/sequential-qualification.mjs`. Two baseline runs stay strict,
+with no sequential verification: a run of main that has no PR number, and
+every filtered run.
+
 For diagnosis, dispatch **Tests** with `providers=horizondb` and `suite` set to
 space- or comma-separated exact SDK paths, for example
 `test/local/cms-seq-nodemap.test.js test/local/contracts.test.js test/local/management.test.js`.
-This runs only those files plus the real HDB preflight on a GitHub-hosted runner,
+This runs only those files plus the real HDB preflight on the Azure runner,
 with the same protected configuration and firewall cleanup. Default file
 concurrency remains eight; explicit `mode=sequential` serializes files and
 concurrent test cases.
@@ -213,39 +312,57 @@ uses the complete release gate and its bounded qualification decision above.
 
 ### Runner placement
 
-Releases, `providers=all`, baseline tests and PR checks use `ubuntu-latest`.
+Two kinds of runner are used. [CI topology](CI-TOPOLOGY.md) draws the setup.
+
+| Job | Runner | Azure sign-in |
+| --- | --- | --- |
+| PR checks, deploy script tests, baseline tests | `ubuntu-latest` | None |
+| Source selection and status reporting of **Tests** | `ubuntu-latest` | None |
+| **Tests** with `providers=all` or `providers=horizondb`, for main or a PR candidate | The Azure runner | The runner's managed identity |
+| **Create release**, **Deploy Azure stamp**, **Provision CI HorizonDB** | The Azure runner | The runner's managed identity |
+| Dev qualification/packing in `release-common.yml` | The Azure runner | The runner's managed identity |
+| Dev source selection and artifact-only publication | `ubuntu-latest` | None |
+
+The Azure runner is one Linux machine in Azure, in the region of the dedicated
+CI database. A job on it signs in with `azure/login` and `auth-type: IDENTITY`.
+No workflow has the `id-token: write` permission, so no job can trade a GitHub
+token for an Azure sign-in. The repository Actions variable
+`PROVIDER_TEST_RUNNER` holds the runner's label. Use a repository or
+organization variable: environment variables are supplied after runner
+selection and cannot choose the runner.
+
+```text
+When a job that needs Azure is queued:
+1. A reviewer approves the `azure-deploy` environment
+2. The runner program on the machine asks GitHub for the job
+3. The machine's job hook accepts it only if its workflow file is one of the
+   protected ones and comes from `main`
+4. The job signs in to Azure as the machine's managed identity
+```
+
+The machine runs one job at a time, so a release makes other Azure jobs wait.
+A job waits in the queue while the machine is off. Setup, the job hook and the
+machine's limits are in [the Azure runner guide](../deploy/providers/azure/ci/runner/README.md).
+After this change is merged, an operator must rerun the runner's `setup` command
+to install the updated main-only workflow allowlist, which adds `release-dev.yml`.
+The reusable workflow runs under its dispatch caller's `GITHUB_WORKFLOW_REF`;
+`release-common.yml` itself is not added as a dispatch entrypoint.
+An operator who is signed in to Azure sets the machine up. No workflow can:
+a GitHub-hosted job has no Azure sign-in.
+
 The release gate runs the complete baseline on its local Docker PostgreSQL
-service, then the additive tests against remote HorizonDB. It does not require
-an Azure runner or a complete second suite on HDB.
+service, then the additive tests against remote HorizonDB. It does not
+require a complete second suite on HDB.
 
-Full-suite `providers=horizondb` with an empty `suite` on **main source** is optional and explicitly dispatched. Only this
-mode uses the repository or organization Actions variable `PROVIDER_TEST_RUNNER`
-to select a Linux/Docker runner near the dedicated database. Leave it unset to
-use a standard GitHub-hosted runner.
-Use a repository/organization variable: environment variables are supplied
-after runner selection and cannot reliably choose the runner.
+The runner sits near the database for a reason. Database-heavy tests perform
+many sequential round trips, so a distant runner can cause worker startup and
+orchestration deadlines to expire even with spare database CPU and connection
+capacity. Do not hide failures by reducing coverage, parallelism or
+assertions. Inspect runner placement, database metrics and test timings before
+changing deadlines.
 
-Standard hosted runners can be allocated in different regions. Database-heavy
-tests perform many sequential round trips, so a distant runner can cause worker
-startup and orchestration deadlines to expire even with spare database CPU and
-connection capacity. Do not select a region by repeatedly rerunning failed jobs
-or hide failures by reducing coverage, parallelism or assertions. Inspect runner
-placement, database metrics and test timings before changing deadlines.
-
-Runner provisioning and repository access are separate prerequisites. Repository
-administrators can use [the Azure CI runner Action](../deploy/providers/azure/ci/runner/README.md)
-to provision a dedicated VM and register it for one job. Supply a fresh short-lived
-registration token and run this Action **before** queueing an optional full-HDB
-run; they share a concurrency group. Register again between jobs and
-deallocate after use. No administrator personal token is stored on the runner.
-For organization-managed runners, an organization administrator grants repository
-access. For GitHub-hosted runners, [Azure private networking](https://docs.github.com/en/organizations/managing-organization-settings/about-azure-private-networking-for-github-hosted-runners-in-your-organization)
-places supported larger runners in the subnet's region. A dedicated ephemeral
-self-hosted runner is another option. Keep its infrastructure under the selected
-deployment provider; never run untrusted PR jobs on a privileged deployment
-runner. These protected provider/release workflows run only from `main`;
-approved PR-source tests still use hosted runners.
-Store actual labels and infrastructure identifiers in configuration, not these
+Keep the runner's infrastructure under the selected deployment provider. Store
+actual labels and infrastructure identifiers in configuration, not these
 templates. Setting a label does not provision or grant access to a runner.
 
 ### Concurrency
@@ -292,7 +409,7 @@ explicit **Deploy Azure stamp** Action.
 
 ## Release and post-release deployment
 
-Prepare matching package versions, internal dependencies, lockfile and changelog
+For a stable release, prepare matching package versions, internal dependencies, lockfile and changelog
 in a PR. After merging, dispatch **Create release** (`release-tarballs.yml`)
 from `main` with the prepared version. The first planned release is `0.6.0`.
 The environment gate occurs once, before testing. The same job then:
@@ -302,8 +419,8 @@ The environment gate occurs once, before testing. The same job then:
 2. builds three package tarballs and checksums;
 3. creates an annotated tag at the tested SHA, uploads and verifies draft assets,
    and publishes the GitHub Release;
-4. refreshes Azure OIDC login after testing, then builds worker and portal images
-   from that exact source SHA and deploys the
+4. signs in to Azure as the runner's managed identity after testing, then
+   builds worker and portal images from that exact source SHA and deploys the
    test environment through the shared Azure deployment Action.
 
 More than five failed cases, incomplete coverage or unsuccessful sequential

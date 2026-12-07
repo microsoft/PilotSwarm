@@ -30,7 +30,7 @@ function harness(options = {}) {
     const rows = new Map([...(options.ancestors ?? []).map(value => [value.sessionId, value]), [row.sessionId, row]]);
     const calls = [], starts = [], enqueues = [], updates = [], valueReads = [], responses = new Map();
     let status = options.status ?? "NotFound";
-    let version = Object.hasOwn(options, "version") ? options.version : "1.0.86";
+    let version = Object.hasOwn(options, "version") ? options.version : "1.0.87";
     let customStatus = options.customStatus ?? {};
     const catalog = {
         getSession: async id => { calls.push(["row", id]); return rows.get(id) ?? null; },
@@ -51,7 +51,7 @@ function harness(options = {}) {
             return { status, customStatus: JSON.stringify(customStatus), customStatusVersion: 1 };
         },
         getInstanceInfo: async () => {
-            calls.push(["instance"]);
+            calls.push(["instance", status]);
             if (status === "NotFound") throw new Error("Instance not found");
             return { status, orchestrationVersion: version };
         },
@@ -143,7 +143,7 @@ test("a queued native start is confirmed through status before a signal is enque
     await h.session.raiseSignal("build_ready");
     assert.equal(h.starts.length, 1);
     assert.ok(h.calls.findIndex(([name]) => name === "initialization")
-        < h.calls.findIndex(([name]) => name === "instance"));
+        < h.calls.findIndex(([name, status]) => name === "instance" && status === "Running"));
     assert.equal(h.enqueues.length, 1);
     assert.equal(h.row.state, "pending");
 });
@@ -358,7 +358,7 @@ test("signal state exposes only metadata, never raw buffer slots or inline paylo
 test("the same orchestration supports ordinary signal waits and explicit races", async () => {
     for (const pendingWait of [WAIT, { ...WAIT, mode: "any" }]) {
         const h = harness({
-            status: "Running", version: "1.0.86",
+            status: "Running", version: "1.0.87",
             signalState: JSON.stringify({ version: 1, interrupted: false, pendingWait, buffered: [] }),
         });
         assert.deepEqual(await h.mgmt.getSessionSignalState("s1"), {
@@ -370,7 +370,7 @@ test("the same orchestration supports ordinary signal waits and explicit races",
 test("signal wait mode rejects unsupported values instead of silently changing semantics", async () => {
     for (const mode of ["signal", "all", "", null, true, 1]) {
         const h = harness({
-            status: "Running", version: "1.0.86",
+            status: "Running", version: "1.0.87",
             signalState: JSON.stringify({ version: 1, interrupted: false, pendingWait: { ...WAIT, mode }, buffered: [] }),
         });
         await assert.rejects(h.mgmt.getSessionSignalState("s1"), { code: "SIGNAL_STATE_INVALID" });
@@ -398,7 +398,7 @@ test("race metadata survives state reads for every typed winner and loser timer 
         raceOutcome({ kind: "cancel", disposition: "session_terminated" }),
     ]) {
         const h = harness({
-            status: "Running", version: "1.0.86",
+            status: "Running", version: "1.0.87",
             signalState: JSON.stringify({ version: 1, interrupted: false, lastRaceOutcome, buffered: [SUMMARY] }),
         });
         assert.deepEqual(await h.mgmt.getSessionSignalState("s1"), {
@@ -416,7 +416,7 @@ test("race metadata rejects corrupt outcomes and embedded payloads through the c
         { ...valid, losers: { ...valid.losers, timer: "elapsed" } },
     ]) {
         const h = harness({
-            status: "Running", version: "1.0.86",
+            status: "Running", version: "1.0.87",
             signalState: JSON.stringify({ version: 1, interrupted: false, lastRaceOutcome, buffered: [] }),
         });
         await assert.rejects(h.mgmt.getSessionSignalState("s1"), { code: "SIGNAL_STATE_INVALID" });
@@ -540,7 +540,7 @@ test("Stop on an interrupted active model turn retains the existing turn-scoped 
 test("ordinary idle/timer/cron sessions keep Stop's no-active-turn behavior", async () => {
     for (const customStatus of [{ status: "idle" }, { status: "waiting", waitSeconds: 30 },
         { status: "waiting", cronActive: true }]) {
-        const h = harness({ status: "Running", version: "1.0.78", row: { state: customStatus.status }, customStatus });
+        const h = harness({ status: "Running", version: "1.0.82", row: { state: customStatus.status }, customStatus });
         assert.equal((await h.mgmt.stopSessionTurn("s1")).outcome, "no_active_turn");
         assert.equal(h.enqueues.length, 0);
         assert.equal(h.valueReads.length, 0);

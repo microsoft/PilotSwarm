@@ -1,16 +1,16 @@
 import { createRequire } from "node:module";
 import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { describe, expect, it } from "vitest";
-import { durableSessionOrchestration_1_0_86 } from "../../src/orchestration/index.ts";
-import { durableSessionOrchestration_1_0_80 } from "../../src/orchestration_1_0_80/index.ts";
-import { durableSessionOrchestration_1_0_79 } from "../../src/orchestration_1_0_79/index.ts";
-import { durableSessionOrchestration_1_0_78 } from "../../src/orchestration_1_0_78/index.ts";
+import { durableSessionOrchestration_1_0_87 } from "../../src/orchestration/index.ts";
+import { durableSessionOrchestration_1_0_86 } from "../../src/orchestration_1_0_86/index.ts";
+import { durableSessionOrchestration_1_0_82 } from "../../src/orchestration_1_0_82/index.ts";
 import { PilotSwarmClient } from "../../src/client.ts";
 import { commandResponseKey } from "../../src/types.ts";
-import { AGENT_HANDOFF_CAPABILITY, HANDOFF_ACTIVITY_NAMES, SIGNAL_ACTIVITY_NAMES, WORKSPACE_CAPABILITY } from "../../src/activity-routing.ts";
+import { AGENT_HANDOFF_CAPABILITY, HANDOFF_ACTIVITY_NAMES, SIGNAL_ACTIVITY_NAMES, WORKSPACE_CAPABILITY,
+    TURN_CONTROL_CAPABILITY, TURN_CONTROL_ACTIVITY_NAMES, WORKFLOW_REQUEST_CAPABILITY,
+    TOOL_COMPOSITION_CAPABILITY, COMPOSITION_TURN_ACTIVITY_NAMES } from "../../src/activity-routing.ts";
 import { SIGNAL_ACTIVITY_CAPABILITY, SIGNAL_MAX_INLINE_BYTES, SIGNAL_STATE_KEY, createSessionSignal } from "../../src/session-signals.ts";
 
 const { SqliteProvider, Runtime, Client } = createRequire(import.meta.url)("duroxide");
@@ -18,7 +18,7 @@ const NAME = "durable-session-v2";
 const completed = { type: "completed", content: "Done." };
 
 async function withRuntimeTest(body) {
-    const dir = await mkdtemp(join(tmpdir(), "ps-durable-signals-"));
+    const dir = await mkdtemp(join(process.cwd(), ".ps-durable-signals-"));
     const SID = basename(dir);
     const IID = `session-${SID}`;
     const path = `sqlite:${join(dir, "signals.db")}`;
@@ -38,6 +38,9 @@ async function withRuntimeTest(body) {
             workerTagFilter: { defaultAnd: [
                 AGENT_HANDOFF_CAPABILITY,
                 WORKSPACE_CAPABILITY,
+                TURN_CONTROL_CAPABILITY,
+                WORKFLOW_REQUEST_CAPABILITY,
+                TOOL_COMPOSITION_CAPABILITY,
                 ...(supportsSignals ? [SIGNAL_ACTIVITY_CAPABILITY] : []),
             ] },
             workerNodeId: `${basename(dir)}-${label}`,
@@ -47,13 +50,14 @@ async function withRuntimeTest(body) {
             dispatcherPollIntervalMs: 10,
             logLevel: "error",
         });
-        runtime.registerOrchestrationVersioned(NAME, "1.0.78", durableSessionOrchestration_1_0_78);
-        runtime.registerOrchestrationVersioned(NAME, "1.0.79", durableSessionOrchestration_1_0_79);
-        runtime.registerOrchestrationVersioned(NAME, "1.0.80", durableSessionOrchestration_1_0_80);
+        runtime.registerOrchestrationVersioned(NAME, "1.0.82", durableSessionOrchestration_1_0_82);
         runtime.registerOrchestrationVersioned(NAME, "1.0.86", durableSessionOrchestration_1_0_86);
+        runtime.registerOrchestrationVersioned(NAME, "1.0.87", durableSessionOrchestration_1_0_87);
         for (const name of ["recordSessionEvent", "updateCmsState", "loadKnowledgeIndex", "getWorkerSessionPolicy",
             "getOrchestrationStats", "releaseWorkspace", "checkWorkspace", HANDOFF_ACTIVITY_NAMES.listChildSessions,
             HANDOFF_ACTIVITY_NAMES.runTurn, HANDOFF_ACTIVITY_NAMES.runTurn2,
+            TURN_CONTROL_ACTIVITY_NAMES.runTurn, TURN_CONTROL_ACTIVITY_NAMES.runTurn2,
+            COMPOSITION_TURN_ACTIVITY_NAMES.runTurn, COMPOSITION_TURN_ACTIVITY_NAMES.runTurn2,
             ...Object.values(SIGNAL_ACTIVITY_NAMES)]) {
             runtime.registerActivity(name, async (ctx, input) => {
                 switch (name) {
@@ -71,6 +75,10 @@ async function withRuntimeTest(body) {
                         return null;
                     case HANDOFF_ACTIVITY_NAMES.runTurn:
                     case HANDOFF_ACTIVITY_NAMES.runTurn2:
+                    case TURN_CONTROL_ACTIVITY_NAMES.runTurn:
+                    case TURN_CONTROL_ACTIVITY_NAMES.runTurn2:
+                    case COMPOSITION_TURN_ACTIVITY_NAMES.runTurn:
+                    case COMPOSITION_TURN_ACTIVITY_NAMES.runTurn2:
                     case SIGNAL_ACTIVITY_NAMES.runTurn:
                     case SIGNAL_ACTIVITY_NAMES.runTurn2:
                         turns.push({ worker: label, name, tag: ctx.tag(), affinity: ctx.sessionId, ...input });
@@ -128,7 +136,7 @@ async function withRuntimeTest(body) {
         signal: createSessionSignal(name, options, { kind: "api", actorId: "fixture-operator" },
             { signalId: id, raisedAt: new Date().toISOString() }),
     });
-    const start = (client, input = {}, version = "1.0.86") => client.startOrchestrationVersioned(IID, NAME, {
+    const start = (client, input = {}, version = "1.0.87") => client.startOrchestrationVersioned(IID, NAME, {
         sessionId: SID, config: {}, isSystem: true, blobEnabled: true, idleTimeout: -1, prompt: "Wait for ready", ...input,
     }, version);
     try {
@@ -148,10 +156,10 @@ async function withRuntimeTest(body) {
 }
 
 describe.concurrent("durable signals on the native runtime", () => {
-    it.each(["1.0.79", "1.0.80"])("replays upstream %s unchanged, rejects signals there, then upgrades at CAN to 1.0.86", { timeout: 60_000 }, async sourceVersion => {
+    it.each(["1.0.82", "1.0.86"])("replays upstream %s unchanged, rejects signals there, then upgrades at CAN to 1.0.87", { timeout: 60_000 }, async sourceVersion => {
         await withRuntimeTest(async ({ createWorker, stop, statusUntil, start, turns, forceCan, instanceId, sessionId }) => {
             const original = await createWorker("main", false);
-            const workspace = sourceVersion === "1.0.80" ? { schema: 1, root: "fixture", folder: "repo" } : undefined;
+            const workspace = sourceVersion === "1.0.86" ? { schema: 1, root: "fixture", folder: "repo" } : undefined;
             await start(original.client, { prompt: "Ordinary request", blobEnabled: false, config: workspace ? { workspace } : {} }, sourceVersion);
             await statusUntil(original.client, status => status?.status === "idle" && status.responseVersion >= 1);
             const api = PilotSwarmClient._fromRuntime({ waitThreshold: 30 }, {
@@ -168,8 +176,9 @@ describe.concurrent("durable signals on the native runtime", () => {
             // This ordinary legacy turn kept its affinity: a different worker
             // must wait for the native ownership lease (about 30 seconds).
             await statusUntil(upgraded.client, async status => status?.status === "idle"
-                && (await upgraded.client.getInstanceInfo(instanceId)).orchestrationVersion === "1.0.86", 45_000);
-            expect(turns.map(turn => turn.name)).toEqual([HANDOFF_ACTIVITY_NAMES.runTurn, HANDOFF_ACTIVITY_NAMES.runTurn]);
+                && (await upgraded.client.getInstanceInfo(instanceId)).orchestrationVersion === "1.0.87", 45_000);
+            const historicalTurn = sourceVersion === "1.0.82" ? TURN_CONTROL_ACTIVITY_NAMES.runTurn : COMPOSITION_TURN_ACTIVITY_NAMES.runTurn;
+            expect(turns.map(turn => turn.name)).toEqual([historicalTurn, historicalTurn]);
             expect(turns.every(turn => !turn.config.durableSignals)).toBe(true);
             const receipt = await api._raiseSignal(sessionId, "ready", { signalId: "upgraded-wake", wake: true });
             expect(receipt.status).toBe("queued");
@@ -180,7 +189,7 @@ describe.concurrent("durable signals on the native runtime", () => {
             if (workspace) {
                 expect(turns.every(turn => JSON.stringify(turn.config.workspace) === JSON.stringify(workspace))).toBe(true);
                 expect(turns.map(turn => turn.workspaceRevision)).toEqual([1, 1, 1]);
-                expect(turns.slice(0, 2).map(turn => turn.tag)).toEqual([WORKSPACE_CAPABILITY, WORKSPACE_CAPABILITY]);
+                expect(turns.slice(0, 2).map(turn => turn.tag)).toEqual([TOOL_COMPOSITION_CAPABILITY, TOOL_COMPOSITION_CAPABILITY]);
             }
         });
     });
@@ -313,9 +322,9 @@ describe.concurrent("durable signals on the native runtime", () => {
             const legacyId = `${IID}-legacy`;
             await old.client.startOrchestrationVersioned(legacyId, NAME, {
                 sessionId: legacyId, config: {}, isSystem: true, prompt: "Legacy greeting", blobEnabled: false, idleTimeout: -1,
-            }, "1.0.78");
+            }, "1.0.82");
             await statusUntil(old.client, status => status?.responseVersion >= 1, 15_000, legacyId);
-            expect(turns[0].name).toBe(HANDOFF_ACTIVITY_NAMES.runTurn);
+            expect(turns[0].name).toBe(TURN_CONTROL_ACTIVITY_NAMES.runTurn);
             expect(turns[0].config).not.toHaveProperty("durableSignals");
             const upgraded = await createWorker("upgraded");
             await start(upgraded.client);
@@ -383,7 +392,7 @@ describe.concurrent("durable signals on the native runtime", () => {
     it("preserves an ordinary signal wait across worker replacement without turning it into a race", { timeout: 45_000 }, async () => {
         await withRuntimeTest(async ({ createWorker, start, stop, statusUntil, enqueueSignal, turns }) => {
             const old = await createWorker("signal-first");
-            await start(old.client, {}, "1.0.86");
+            await start(old.client, {}, "1.0.87");
             const pending = await statusUntil(old.client, status => status?.signalWait && status.status === "waiting");
             expect(pending.signalWait.mode).toBeUndefined();
             expect(turns[0].name).toBe(SIGNAL_ACTIVITY_NAMES.runTurn);

@@ -71,7 +71,7 @@ import { readSnapshotMarker } from "../../src/snapshot-protocol.ts";
 import { registerWorkflowIntakeActivities } from "../../src/workflow/intake-activities.ts";
 import { registerWorkflow, sessionQueueTransport } from "../../src/workflow/runtime.ts";
 import { createRuntime, runLoop } from "../../src/orchestration_1_0_83/runtime.ts";
-import { durableSessionOrchestration_1_0_85 } from "../../src/orchestration/index.ts";
+import { durableSessionOrchestration_1_0_87 } from "../../src/orchestration/index.ts";
 import { DURABLE_SESSION_LATEST_VERSION, DURABLE_SESSION_ORCHESTRATION_NAME } from "../../src/orchestration-registry.ts";
 
 /** The live tree's version (the latest), run as production registers it. */
@@ -197,6 +197,7 @@ function scriptedModelSession(script, onRun = null) {
     const session = {
         ...managedSessionFence(ManagedSession),
         abort() {},
+        getActiveTurn() { return null; },
         async runTurn(prompt, opts) {
             prompts.push(prompt);
             onRun?.(prompts.length, prompt);
@@ -379,7 +380,7 @@ export async function intakeNativeFixture(env, script, options = {}) {
                 });
             }
             runtime.registerOrchestrationVersioned(DURABLE_SESSION_ORCHESTRATION_NAME, version,
-                version === LIVE_VERSION ? durableSessionOrchestration_1_0_85 : intakeOrchestration83);
+                version === LIVE_VERSION ? durableSessionOrchestration_1_0_87 : intakeOrchestration83);
             await runtime.start();
             return runtime;
         };

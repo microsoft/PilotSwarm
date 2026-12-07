@@ -118,7 +118,7 @@ This is the critical part — each section of the `.agent.md` maps to a specific
 │  id            → Deterministic session UUID slug (system agents) │
 │  title         → Display name in session list                    │
 │  parent        → Parent system agent ID (for sub-agents)         │
-│  splash        → Blessed markup banner for TUI display           │
+│  splash        → Splash banner text for portal display              │
 │  initialPrompt → First user message sent to the agent            │
 │                                                                  │
 ├──────────────────────────────────────────────────────────────────┤
@@ -241,8 +241,8 @@ initialPrompt: >
 | `system: true` | Marks as system agent. Worker auto-starts root agents. |
 | `id` | Slug used to derive a deterministic UUID (`systemAgentUUID(id)`). All workers produce the same UUID. |
 | `parent` | ID of the parent system agent. Child agents are spawned by the parent via `spawn_agent(agent_name: "child_id")`. |
-| `title` | Display name in the TUI session list. |
-| `splash` | Blessed markup banner shown in the TUI chat pane. |
+| `title` | Display name in the portal session list. |
+| `splash` | Splash banner text shown in the portal chat pane. |
 | `initialPrompt` | Bootstrap prompt sent automatically after session creation. |
 
 **Root vs Child system agents:**
@@ -261,7 +261,7 @@ initialPrompt: >
 | `id` | string | No | Deterministic UUID slug (system agents only). |
 | `title` | string | No | Display name in session list. Falls back to `Name Agent`. |
 | `parent` | string | No | Parent system agent `id`. Makes this a child system agent. |
-| `splash` | string | No | TUI banner (terminal markup). Use YAML `|` block syntax. |
+| `splash` | string | No | portal banner (terminal markup). Use YAML `|` block syntax. |
 | `initialPrompt` | string | No | First user message. Use YAML `>` folded syntax for multi-line. |
 | `crawler` | boolean | No | Grants the trusted crawler role for source-ingestion agents when graph/facts providers are configured. Legacy `harvester` is accepted as an alias. |
 

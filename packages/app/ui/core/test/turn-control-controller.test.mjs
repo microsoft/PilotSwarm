@@ -1,4 +1,4 @@
-// Session turn control in the shared controller (portal and TUI): request
+// Session turn control in the shared controller (portal): request
 // ids per action (P14), Retry with the same id after a lost response, the
 // message fallback only after a definite refusal, Steer eligibility (flag,
 // legacy turn, service session, refresh to false) and Stop answers.
@@ -78,6 +78,63 @@ test("an accepted steer sends the composer text once with a fresh request id and
     assert.equal(view().steer, null);
     assert.equal(view().notice, null);
     assert.equal(calls.send.length, 0);
+});
+
+test("Steer expands generic artifact tokens and clears their attachment state", async () => {
+    const { controller, store, calls } = harness({ steer: { outcome: "accepted", steerId: 8, turn: 2 } });
+    const token = '📎 "notes [draft].md"';
+    controller.setPrompt(`${token} use this file`);
+    controller.setPromptAttachments([{
+        sessionId: SID,
+        filename: "notes [draft].md",
+        token,
+    }]);
+
+    await controller.handleCommand(UI_COMMANDS.STEER_TURN);
+
+    assert.equal(calls.steer.length, 1);
+    assert.match(calls.steer[0].text, /artifact:\/\/s1\/notes%20%5Bdraft%5D\.md/);
+    assert.doesNotMatch(calls.steer[0].text, /📎/);
+    assert.equal(store.getState().ui.prompt, "");
+    assert.deepEqual(store.getState().ui.promptAttachments, []);
+});
+
+test("Steer includes generic refs but preserves staged images for the next Send", async () => {
+    const { controller, store, calls } = harness({ steer: { outcome: "accepted", steerId: 8, turn: 2 } });
+    const token = '📎 "notes.md"';
+    const image = {
+        kind: "image",
+        file: { name: "shot.png", type: "image/png", size: 100 },
+        filename: "shot.png",
+        contentType: "image/png",
+        sizeBytes: 100,
+    };
+    controller.setPrompt(`${token} steer with the notes`);
+    controller.setPromptAttachments([
+        image,
+        { sessionId: SID, filename: "notes.md", token },
+    ]);
+
+    await controller.handleCommand(UI_COMMANDS.STEER_TURN);
+
+    assert.equal(calls.steer.length, 1);
+    assert.match(calls.steer[0].text, /artifact:\/\/s1\/notes\.md/);
+    assert.equal(store.getState().ui.prompt, "");
+    assert.deepEqual(store.getState().ui.promptAttachments, [image]);
+});
+
+test("Steer is gated while this session owns an attachment upload", async () => {
+    const { controller, store, calls } = harness({ steer: { outcome: "accepted", steerId: 8, turn: 2 } });
+    controller.setPrompt("keep this steer");
+    const generation = controller.beginPromptUpload(SID, 1, "artifact");
+
+    assert.match(selectSteerAction(store.getState(), SID).blocked, /attachment upload/);
+    await controller.handleCommand(UI_COMMANDS.STEER_TURN);
+
+    assert.equal(calls.steer.length, 0);
+    assert.equal(store.getState().ui.prompt, "keep this steer");
+    assert.match(store.getState().ui.statusText, /attachment upload/);
+    controller.endPromptUpload(SID, generation);
 });
 
 test("a lost response keeps the request; Retry reuses the same id and is recorded once", async () => {
@@ -598,10 +655,10 @@ test("Ctrl+T retries an unconfirmed steer even with an outbox message selected, 
 });
 
 // QC-10: the steering decision belongs to the viewer, not to a session. A
-// session restored at startup (TUI user config, portal profile) is already
+// session restored at startup (host user config, portal profile) is already
 // active, so the first catalog refresh loads no session; the decision must
 // still be read.
-for (const host of ["TUI (restored from user config)", "portal (restored from the profile)"]) {
+for (const host of ["local (restored from user config)", "portal (restored from the profile)"]) {
     test(`${host}: the steering decision is read at startup for the restored session; its controls are offered`, async () => {
         const calls = { features: 0 };
         const session = { sessionId: SID, title: "T", status: "running", acceptsTurnControl: true, activeTurnIndex: 2, turnHigh: 2 };
@@ -614,12 +671,12 @@ for (const host of ["TUI (restored from user config)", "portal (restored from th
             subscribeSession: () => () => {},
             getMyFeatureFlags: async () => { calls.features += 1; return { userId: 1, flags: [{ featureKey: "sessions.steering", effective: true }] }; },
         };
-        const initial = host.startsWith("TUI")
+        const initial = host.startsWith("local")
             ? createInitialState({ mode: "remote", activeSessionId: SID })
             : createInitialState({ mode: "remote" });
         const store = createStore(appReducer, initial);
         const controller = new PilotSwarmUiController({ store, transport });
-        if (!host.startsWith("TUI")) {
+        if (!host.startsWith("local")) {
             store.dispatch({ type: "sessions/loaded", sessions: [session] });
             store.dispatch({ type: "sessions/selected", sessionId: SID });
         }

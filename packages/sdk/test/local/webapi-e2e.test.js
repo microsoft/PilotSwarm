@@ -48,7 +48,7 @@ describe("web api e2e", () => {
         process.env.PILOTSWARM_FACTS_SCHEMA = env.factsSchema;
         process.env.SESSION_STATE_DIR = env.sessionStateDir;
         process.env.WORKERS = "2";
-        process.env.PORTAL_TUI_MODE = "local";
+        process.env.PORTAL_MODE = "local";
 
         const { startServer } = await import("pilotswarm/web");
         server = await startServer({ port: 0 });
@@ -86,7 +86,7 @@ describe("web api e2e", () => {
         // the full engine, with no setting.
         assertEqual(bootstrap.workflows?.read, true, "bootstrap advertises Workflow reads");
         assertEqual(bootstrap.workflows?.commands?.available, true, "a person's workflow commands are on by default");
-        assertEqual(bootstrap.workflows?.commands?.controllerVersion, "1.1.0", "on the full engine");
+        assertEqual(bootstrap.workflows?.commands?.controllerVersion, "1.3.0", "on the full engine");
         assert(bootstrap.workflows?.commands?.operations?.includes("stop"), "with the full engine's stop");
         assertEqual(JSON.stringify(await mgmt.getWorkflowCapabilities()), JSON.stringify(bootstrap.workflows),
             "the web management client reads the same advertisement");

@@ -41,8 +41,9 @@ test("E1 to E3: the authoring skill says loops get the previous output, KV needs
             + "fields: a closed schema (`additionalProperties: false`) refuses extra ones, such as `ciState`.",
         "Call `load_skill` with name `workflow-patterns` for a polling loop.",
         // E2
-        "Only the parent (`vars` at start, `set_vars`) and the person (Variables) set KV; no state writes it.",
-        "Read a KV key with a default (`kv.x ?? 30`), and only keys they set: name the person's keys in the description.",
+        // I2: the sessions above the parent set variables too (set_vars).
+        "The parent (`vars` at start, `set_vars`), its ancestors (`set_vars`) and the person (Variables) set KV; no state does.",
+        "Read keys with a default (`kv.x ?? 30`), only keys they set; name the person's keys in the description.",
         "A value the run needs is a required input, not KV.",
         "context.kv.pollLimit ?? 12; // KV, with a default",
         // E3, and Andrew's TEST runs at 420af66a: a send or a request ends the data path.
@@ -54,13 +55,13 @@ test("E1 to E3: the authoring skill says loops get the previous output, KV needs
     assert.ok(!/load the `?workflow-patterns`? skill/i.test(authoring), "telling a model to load a skill names load_skill");
 });
 
-test("E4: after a failed test the tools skill says to tell the person what failed and never to claim a retest", () => {
-    const tools = flat(skill("workflow-tools").prompt);
-    for (const phrase of [
-        "After a failed test, tell the person what failed.",
-        "To fix it, change the definition or its fixtures, save, and test again if the user wants.",
-        "Never say you fixed, saved or tested again when you did not: report only what you ran.",
-    ]) assert.ok(tools.includes(phrase), `workflow-tools: ${phrase}`);
+test("E4: after a failed test, report the failure, retest only on request, and claim only work done", () => {
+    const testing = skill("workflow-tools").prompt.match(/^### Test a revision\r?\n([\s\S]*?)(?=^## )/m)?.[1];
+    assert.ok(testing, "workflow-tools: testing section");
+    const prose = flat(testing);
+    assert.match(prose, /(?:^|\. )Report what failed\./, "workflow-tools: report what failed");
+    assert.match(prose, /(?:^|\. )Fix the definition or fixtures, save, and retest only if asked\./, "workflow-tools: retest only on request");
+    assert.match(prose, /(?:^|\. )Say only what you fixed, saved or ran\./, "workflow-tools: claim only work done");
 });
 
 test("the patterns skill points to the polling loop and its index card says so", () => {

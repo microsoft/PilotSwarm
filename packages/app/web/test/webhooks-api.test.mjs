@@ -8,7 +8,7 @@ import { createWebhookRouter, webhookRequestContext } from "../api/webhooks.js";
 import { PortalRuntime } from "../runtime.js";
 import { createApiRouter } from "../api/router.js";
 import { installJsonBodyLimits } from "../server.js";
-import { webhookHostConfig, authorizeWebhookTemplate } from "../../tui/src/webhook-host.js";
+import { webhookHostConfig, authorizeWebhookTemplate } from "../../host/src/webhook-host.js";
 
 const secret = "local-only-synthetic-hook-secret";
 const connectorId = "whc_00000000-0000-4000-8000-000000000001";

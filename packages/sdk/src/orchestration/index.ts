@@ -1,7 +1,8 @@
 /**
- * Durable session orchestration v1.0.86: durable signals and webhook prompt
+ * Durable session orchestration v1.0.87: durable signals and webhook prompt
  * dispatch on the tool-composition, Workflow intake, turn-control and workspace
- * contracts. Upstream's non-signal 1.0.85 is frozen in orchestration_1_0_85/.
+ * contracts, including the 1.0.86 child-workspace selection semantics.
+ * Upstream's non-signal 1.0.86 is frozen in orchestration_1_0_86/.
  * Turns use LIVE_SESSION_PROXY_CONTRACT; older activity descriptors stay unchanged.
  *
  * Flat event loop backed by a KV FIFO work buffer:
@@ -29,7 +30,7 @@ import { DURABLE_SESSION_LATEST_VERSION } from "../orchestration-version.js";
 
 export { CURRENT_ORCHESTRATION_VERSION };
 
-export function* durableSessionOrchestration_1_0_86(
+export function* durableSessionOrchestration_1_0_87(
     ctx: any,
     input: OrchestrationInput,
 ): Generator<any, string, any> {

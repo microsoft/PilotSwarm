@@ -26,7 +26,7 @@ function stateWith(session, mode = "local") {
     return appReducer(state, { type: "sessions/selected", sessionId: "s1" });
 }
 
-test("Stop and the TUI hint include valid parked signal waits without changing running-turn eligibility", () => {
+test("Stop and the shared hint include valid parked signal waits without changing running-turn eligibility", () => {
     for (const isSystem of [false, true]) {
         for (const signalWait of [WAIT, TIMED_WAIT]) {
                     const session = row({ signalWait, isSystem });

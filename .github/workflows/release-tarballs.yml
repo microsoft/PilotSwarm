@@ -8,7 +8,6 @@ on:
         default: 0.6.0
 permissions:
   contents: write
-  id-token: write
 concurrency:
   group: azure-deploy
   cancel-in-progress: false
@@ -17,7 +16,9 @@ jobs:
     if: github.ref == 'refs/heads/main'
     name: Test, publish tarballs and deploy
     environment: azure-deploy
-    runs-on: ubuntu-latest
+    # The Azure runner: a machine in Azure whose managed identity these steps
+    # sign in as. See deploy/providers/azure/ci/runner/README.md.
+    runs-on: ${{ vars.PROVIDER_TEST_RUNNER }}
     timeout-minutes: 360
     concurrency:
       group: ci-provider-database
@@ -45,9 +46,12 @@ jobs:
         run: node .github/scripts/release.mjs validate
         env:
           RELEASE_VERSION: ${{ inputs.version }}
-      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+      # The gate's live HorizonDB part needs Azure: the CI database's secrets
+      # and a firewall rule for this runner.
+      - name: Azure login for the live HorizonDB tests
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
-          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          auth-type: IDENTITY
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
       - name: Qualify complete all-provider coverage
@@ -66,10 +70,10 @@ jobs:
         env:
           RELEASE_VERSION: ${{ inputs.version }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      - name: Refresh Azure login for deployment
+      - name: Azure login for deployment
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
-          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          auth-type: IDENTITY
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
       - name: Deploy released source to test environment
@@ -81,11 +85,11 @@ jobs:
           AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
           AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
           AZURE_DEPLOY_PRINCIPAL_OBJECT_ID: ${{ secrets.AZURE_DEPLOY_PRINCIPAL_OBJECT_ID }}
-          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
           # Plain switches, from the environment's variables rather than the
           # secret. A set variable wins over the same key in AZURE_DEPLOY_ENV;
           # an unset one is empty and changes nothing (loadEnv in
           # deploy/scripts/lib/common.mjs).
           WORKSPACES_ENABLED: ${{ vars.WORKSPACES_ENABLED }}
           USER_POOL_MIN_COUNT: ${{ vars.USER_POOL_MIN_COUNT }}
+          AKS_ENTRA_ID_AUTH: ${{ vars.AKS_ENTRA_ID_AUTH }}
           PILOTSWARM_NATIVE_SUBAGENTS: ${{ vars.PILOTSWARM_NATIVE_SUBAGENTS }}

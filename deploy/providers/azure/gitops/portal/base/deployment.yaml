@@ -37,10 +37,18 @@ spec:
           ports:
             - containerPort: 3001
           env:
-            - name: PORTAL_TUI_MODE
+            # Explicit public reference wins over envFrom Secret collisions.
+            # Kustomize rewrites portal-env to the generated content-hashed name.
+            - name: PORTAL_API_CORS_ALLOWED_ORIGINS
+              valueFrom:
+                configMapKeyRef:
+                  name: portal-env
+                  key: PORTAL_API_CORS_ALLOWED_ORIGINS
+                  optional: true
+            - name: PORTAL_MODE
               value: "remote"
             - name: PLUGIN_DIRS
-              value: "/app/packages/app/tui/plugins"
+              value: "/app/packages/app/host/plugins"
             # The CSI driver synthesizes a `kubernetes.io/tls` Secret
             # (`pilotswarm-portal-tls`) from the AKV-managed cert; we
             # mount that Secret separately below to get split

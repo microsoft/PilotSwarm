@@ -4,6 +4,7 @@ import { DEFAULT_CODE_FONT } from "./code-font.js";
 import { DEFAULT_THEME_ID, getTheme } from "./themes/index.js";
 import { createMotdState, createMotdAdminState } from "./motd.js";
 import { createWebhookState } from "./webhook-state.js";
+import { isTerminatedRowId, isVirtualSessionRowId } from "./terminated-group.js";
 
 const ARTIFACT_SOURCES = new Set(["agent", "user", "system"]);
 
@@ -91,7 +92,7 @@ export function normalizeStoredLayoutAdjustments(layoutAdjustments) {
         canvasPaneAdjust: Number.isFinite(canvasPaneAdjust) ? Math.trunc(canvasPaneAdjust) : 0,
         diagnosticsPaneAdjust: Number.isFinite(diagnosticsPaneAdjust) ? Math.trunc(diagnosticsPaneAdjust) : 0,
         // The inspector/activity seam inside Diagnostics, in PIXELS from an
-        // even split. The old row-quantized TUI adjust made browser drags
+        // even split. The old row-quantized host adjust made browser drags
         // jump in ~20px notches.
         diagnosticsSplitAdjust: Number.isFinite(diagnosticsSplitAdjust) ? Math.trunc(diagnosticsSplitAdjust) : 0,
     };
@@ -116,7 +117,7 @@ export function normalizeStoredPinnedSessionIds(value) {
  * Same shape and same discipline as the pinned list — deduped, trimmed, and
  * tolerant of anything a stored profile might hold. Ids of sessions that no
  * longer exist are NOT dropped here: the list is written from the desktop but
- * read on every surface, and pruning on read would let a phone or a TUI
+ * read on every surface, and pruning on read would let a phone or a host
  * (which may hold a narrower slice of the fleet) quietly erase placements for
  * sessions it simply cannot see.
  */
@@ -139,6 +140,22 @@ export function normalizeStoredCollapsedSessionIds(value) {
     for (const entry of value) {
         const id = String(entry || "").trim();
         if (!id) continue;
+        out.add(id);
+    }
+    return out;
+}
+
+/**
+ * Plan 3 (R6): the parents whose Terminated row is open, from the stored array `openTerminatedSessionIds`. A parent is
+ * always a real session, so blank, folder and Terminated row ids are dropped. Ids of sessions not listed yet are kept;
+ * the reducer prunes a parent once it is gone.
+ */
+export function normalizeStoredOpenTerminatedSessionIds(value) {
+    if (!Array.isArray(value)) return new Set();
+    const out = new Set();
+    for (const entry of value) {
+        const id = String(entry ?? "").trim();
+        if (!id || isVirtualSessionRowId(id)) continue;
         out.add(id);
     }
     return out;
@@ -288,19 +305,37 @@ export function normalizeStoredDesktopPanes(value, legacyRightPaneMode) {
 }
 
 /**
+ * Canvas slots per session. The SDK's pilotswarm-sdk/api (canvas-slots.js) owns the limit; ui/core keeps this copy so
+ * it takes no SDK dependency, and a test checks the two are equal.
+ */
+export const CANVAS_SLOT_MAX = 10;
+
+/** An integer number from 1 to CANVAS_SLOT_MAX. Text is not coerced. */
+export function isCanvasSlot(n) {
+    return typeof n === "number" && Number.isInteger(n) && n >= 1 && n <= CANVAS_SLOT_MAX;
+}
+
+/** A slot from an event or action: missing (undefined, null, "") is slot 1; an invalid slot is null, never slot 1. */
+export function canvasSlotOf(raw) {
+    if (raw === undefined || raw === null || raw === "") return 1;
+    const n = Number(raw);
+    return isCanvasSlot(n) ? n : null;
+}
+
+/**
  * The store key for one canvas surface. Slot 1 keeps the bare session id so
  * every reader written before slots existed keeps working untouched; slots
- * 2-5 append "#<slot>". Used for canvas.bySessionId AND canvas.prefs.
+ * 2-10 append "#<slot>". Used for canvas.bySessionId AND canvas.prefs.
  */
 export function canvasKey(sessionId, slot) {
     const id = String(sessionId || "");
     const n = Number(slot);
-    return Number.isInteger(n) && n >= 2 && n <= 5 ? `${id}#${n}` : id;
+    return isCanvasSlot(n) && n >= 2 ? `${id}#${n}` : id;
 }
 
 /** The inverse: `sessionId#3` -> { sessionId, slot: 3 }; bare id -> slot 1. */
 export function parseCanvasKey(key) {
-    const m = /^(.*)#([2-5])$/.exec(String(key || ""));
+    const m = /^(.*)#(10|[2-9])$/.exec(String(key || ""));
     return m ? { sessionId: m[1], slot: Number(m[2]) } : { sessionId: String(key || ""), slot: 1 };
 }
 
@@ -339,7 +374,8 @@ export function normalizeStoredCanvasPrefs(value) {
 export function normalizeStoredActiveSessionId(value) {
     if (value == null) return null;
     const id = String(value).trim();
-    return id ? id : null;
+    // A Terminated row is never the active session (Plan 3, R4): a stored one restores nothing.
+    return id && !isTerminatedRowId(id) ? id : null;
 }
 
 /**
@@ -392,7 +428,7 @@ export const BUDGET_PERIODS = Object.freeze(["day", "week", "month"]);
 export const BUDGET_SERIES_RANGES = Object.freeze([14, 30, 90]);
 export const BUDGET_SERIES_DAYS = 14;
 
-export function createInitialState({ mode = "local", branding = null, docs = null, themeId = null, sessionOwnerFilter = null, layoutAdjustments = null, pinnedSessionIds = null, collapsedSessionIds = null, activeSessionId = null, sessionOrder = null, rightPaneMode = null, desktopPanes: storedDesktopPanes = null, canvasPrefs = null } = {}) {
+export function createInitialState({ mode = "local", branding = null, docs = null, themeId = null, sessionOwnerFilter = null, layoutAdjustments = null, pinnedSessionIds = null, collapsedSessionIds = null, openTerminatedSessionIds = null, activeSessionId = null, sessionOrder = null, rightPaneMode = null, desktopPanes: storedDesktopPanes = null, canvasPrefs = null } = {}) {
     const desktopPanes = normalizeStoredDesktopPanes(
         storedDesktopPanes,
         normalizeStoredRightPaneMode(rightPaneMode),
@@ -470,11 +506,14 @@ export function createInitialState({ mode = "local", branding = null, docs = nul
             // the hand-opening path's side effects (it neither withdraws a canvas opt-out nor closes Budget).
             workflowAutoOpenSeq: 0,
             // What a person may send to a session in a workflow agent state's subtree, as the server reported it
-            // (normalizeWorkflowInputPolicy; read by the TUI's composer). Per session; absent until read.
+            // (normalizeWorkflowInputPolicy; read by the host's composer). Per session; absent until read.
             workflowInputPolicies: {},
             // Review SF-D5: whether the server says workflow test mode is on (its bootstrap's workflows.testMode); only
             // then does a session show a stored "Workflow · test waiting" card. Off until the server says so.
             workflowTestMode: false,
+            // A Decision workflow model picker is conditional on the server's eligible Cluster Decision Default. Fail closed
+            // until bootstrap answers; chat models never fill this catalog.
+            workflowDecision: { available: false, defaultModel: null, models: [], reason: "no_cluster_decision_default" },
             // That read in flight ("checking") or failed ("failed"), per session; absent otherwise (owner decision q18).
             workflowInputChecks: {},
             // Per-session desktop views (see normalizeStoredSessionViews).
@@ -490,8 +529,10 @@ export function createInitialState({ mode = "local", branding = null, docs = nul
             promptCursor: 0,
             promptRows: 1,
             promptAttachments: [],
-            // The image upload of a send in progress: { sessionId, count } (busy Send).
-            promptUpload: null,
+            // In-flight composer uploads by session. Each entry aggregates its
+            // independently-owned generations so one completion cannot clear another.
+            promptUploads: {},
+            promptStatusBySession: {},
             promptEdit: null,
             statusText: "Starting PilotSwarm...",
             // A persisted theme id may name a theme that no longer ships —
@@ -539,9 +580,11 @@ export function createInitialState({ mode = "local", branding = null, docs = nul
             // Per-session chat scroll memory. While following, the offset is
             // distance from the bottom; once the reader scrolls up it becomes
             // a stable viewport offset from the top. The paired follow flag
-            // disambiguates the two modes across session switches.
+            // disambiguates the two modes across session switches, and the
+            // anchor pins a visible block across view transitions and resizes.
             chatScrollBySession: {},
             chatFollowBottomBySession: {},
+            chatScrollAnchorBySession: {},
             followBottom: {
                 chat: true,
                 inspector: true,
@@ -565,6 +608,8 @@ export function createInitialState({ mode = "local", branding = null, docs = nul
             activeSessionId: normalizeStoredActiveSessionId(activeSessionId),
             collapsedIds: normalizeStoredCollapsedSessionIds(collapsedSessionIds),
             collapsedIdsExplicit: hasStoredCollapsedSessionIds,
+            // Plan 3 (R6): the parents whose Terminated row is open. Empty, so every Terminated row starts closed.
+            openTerminatedIds: normalizeStoredOpenTerminatedSessionIds(openTerminatedSessionIds),
             pinnedIds: normalizeStoredPinnedSessionIds(pinnedSessionIds),
             // Explicit user placement (desktop drag); read by every surface.
             manualOrder: normalizeStoredSessionOrder(sessionOrder),
@@ -586,6 +631,17 @@ export function createInitialState({ mode = "local", branding = null, docs = nul
             // Workflow Simplified (S4): the Workflow row selected in the list. The active session is then the session that
             // owns it (its session stays in the middle), and the list highlights this row.
             workflowRowId: null,
+            // Plan 3 (R11): the Terminated row the keyboard selection is on. It is not a session: the active session and
+            // its chat stay, the list highlights this row, and expand/collapse open and close it.
+            selectedTerminatedRowId: null,
+            // Plan 3 (R7): the selection whose Terminated rows were last revealed, its path as last known (from the session
+            // up), and what the reveal still waits for on that path (a Map, id -> "finish" for a finish not yet shown,
+            // "unreached" for a part the selection's reveal has not reached). Both hold the current path only, not a
+            // history. A row opens again only for a new selection or a member that has just ended, so a row the person
+            // closed stays closed. Not saved: after a reload the restored selection is shown once.
+            terminatedRevealKey: null,
+            terminatedRevealPath: null,
+            terminatedRevealWatch: null,
             orderById: {},
             nextOrderOrdinal: 0,
             filterQuery: "",
@@ -630,13 +686,20 @@ export function createInitialState({ mode = "local", branding = null, docs = nul
             // Selection to restore when leaving a chat-opened preview, so
             // following a chat link never disturbs the list.
             restoreArtifactId: null,
+            // Mobile pane to restore when leaving a chat-opened overlay
+            // (e.g. chat workspace, or canvas/diagnostics if show_artifact
+            // fired while viewing another phone surface).
+            restoreMobilePane: null,
+            // Inspector tab to restore when leaving a chat-origin fullscreen
+            // overlay (which switches inspectorTab to "files" while open).
+            restoreInspectorTab: null,
             // The portal's artifact takeover pane: a full-height reader that
             // replaces the inspector AND activity panes in the right column.
             // Opened by chat artifact cards and artifact deep links; the Files
             // list keeps its own stacked list-above-preview view, because
             // taking over the column would hide the list being browsed.
             //
-            // The TUI ignores this entirely — it has no such pane.
+            // the host ignores this entirely — it has no such pane.
             paneOpen: false,
             // What the right column looked like BEFORE the pane opened, so ✕
             // can put it back. When the user had already resized the column
@@ -820,10 +883,10 @@ export function createInitialState({ mode = "local", branding = null, docs = nul
             ghcpKey: {
                 // Editing flag is the single host-neutral signal that the
                 // user is composing a new key. Both the portal's inline
-                // form and the native TUI's overlay render against this.
+                // form and the local host's overlay render against this.
                 editing: false,
                 draft: "",
-                // cursorIndex is only consumed by the native TUI overlay
+                // cursorIndex is only consumed by the local host overlay
                 // (browser <input> elements manage their own cursor). It
                 // is kept in shared state so the controller mutators can
                 // remain host-neutral.
@@ -853,6 +916,7 @@ export function createInitialState({ mode = "local", branding = null, docs = nul
                 page: "mine",
                 providers: [],
                 models: [],
+                decisionModels: [],
                 defaults: null,
                 fetchedAt: 0,
                 mutation: { pending: null, error: null },

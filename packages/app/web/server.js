@@ -13,18 +13,21 @@ import { PortalRuntime, portalRuntimeOptions } from "./runtime.js";
 import { createApiRouter } from "./api/router.js";
 import { createWebhookRouter } from "./api/webhooks.js";
 import { loadAuthorizationPolicy, resolveAuthProviderId } from "./auth/config.js";
+import { installApiCors, parseApiCorsAllowedOrigins } from "./api/cors.js";
 import { errorDetail } from "./api/error-detail.js";
 import { attachWebSockets } from "./api/ws.js";
 import { createCanvasPlane } from "./api/canvas-plane.js";
 import { createLivePlane } from "./api/live-plane.js";
+import { createCompressionMiddleware } from "./compression.js";
 import { createPortalShutdown, exitOnSignals, portalHasEmbeddedWorkers, portalShutdownTimeoutMs } from "./api/shutdown.js";
+import { ARTIFACT_UPLOAD_JSON_BODY_LIMIT } from "../ui/core/src/artifact-content-type.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DIST_DIR = path.join(__dirname, "dist");
 const DIST_ASSETS_DIR = path.join(DIST_DIR, "assets");
 
 function getPortalMode() {
-    const explicitMode = process.env.PORTAL_TUI_MODE || process.env.PORTAL_MODE;
+    const explicitMode = process.env.PORTAL_MODE;
     if (explicitMode) return explicitMode;
     return process.env.KUBERNETES_SERVICE_HOST ? "remote" : "local";
 }
@@ -64,6 +67,7 @@ const LEGACY_RPC_STATUS_BY_CODE = {
     FACTS_ENHANCED_UNSUPPORTED: 409,
     GRAPH_UNSUPPORTED: 409,
     CONFLICT: 409,
+    ORCHESTRATION_VERSION_RETIRED: 409,
     PAYLOAD_TOO_LARGE: 413,
 };
 
@@ -86,9 +90,9 @@ export function createJsonRpcError(error, fallbackStatus = 500) {
  * and the general one skips a body already parsed.
  */
 export function installJsonBodyLimits(app, { workspaceFileMb } = {}) {
-    // Artifact uploads carry base64 image bodies (image attachments: up to
-    // 4 MB decoded ≈ 5.4 MB base64) — give ONLY that route an 8 MB envelope.
-    app.use("/api/v1/sessions/:sessionId/artifacts/:filename", express.json({ limit: "8mb" }));
+    // Artifact uploads carry base64 bodies (a 4 MB image is ≈ 5.4 MB base64);
+    // give ONLY that route the shared 8 MB envelope.
+    app.use("/api/v1/sessions/:sessionId/artifacts/:filename", express.json({ limit: ARTIFACT_UPLOAD_JSON_BODY_LIMIT }));
     // Agent packages allow 2 MB DECODED. Base64 plus JSON overhead exceeds
     // the default 2 MB request cap, so reserve 4 MB for this route.
     app.use("/api/v1/agent-packages/upload", express.json({ limit: "4mb" }));
@@ -142,6 +146,7 @@ export async function startServer(opts = {}) {
 
     // Fail-loud at startup: a malformed PORTAL_LINK_ORIGINS should stop
     // the portal visibly, never silently hand out broken links.
+    const apiCorsAllowedOrigins = parseApiCorsAllowedOrigins();
     const linkOrigins = parsePortalLinkOrigins();
     const portalConfig = {
         ...getPortalConfig(),
@@ -171,6 +176,10 @@ export async function startServer(opts = {}) {
         throw new Error("Public webhook hosts require portal authentication. Bind the development lab to loopback instead.");
     }
     app.use("/hooks", createWebhookRouter({ runtime, config: webhookConfig }));
+    app.use(createCompressionMiddleware({
+        staticAssetRoot: fs.existsSync(DIST_ASSETS_DIR) ? DIST_ASSETS_DIR : null,
+    }));
+    installApiCors(app, apiCorsAllowedOrigins);
     installJsonBodyLimits(app, { workspaceFileMb: Number(process.env.PORTAL_WORKSPACE_MAX_FILE_MB) });
 
     const { server, protocol } = createPortalServer({ app });
@@ -399,6 +408,8 @@ export async function startServer(opts = {}) {
     const livePlane = createLivePlane({
         connection: listenConnection,
         getLive: (sessionId, topics) => runtime.getLive(sessionId, topics),
+        onSessionEventWake: ({ sessionId, maxSeq }) => runtime.notifySessionEventWake(sessionId, maxSeq),
+        onConnectionStateChange: (connected) => runtime.setLiveEventWakeConnected(connected),
     });
     runtime.livePlane = livePlane;
     livePlane.start().catch(() => { /* reconnect loop owns retries */ });

@@ -1,7 +1,7 @@
 /**
  * Worker-registry UI core — the Admin → Workers view-model.
  *
- * Both hosts (web table, TUI lines-builder) render from selectAdminConsole's
+ * Both hosts (web table, host lines-builder) render from selectAdminConsole's
  * `workers` view, so this is the parity floor for both surfaces: section
  * gating (admin-only tree row), liveness windowing, phase counts, sorting,
  * and the controller fetch path over transport.listWorkers.

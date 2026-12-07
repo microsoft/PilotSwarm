@@ -1,5 +1,15 @@
 import React from "react";
 import { useControllerSelector } from "./use-controller-state.js";
+import {
+    WORKSPACE_CHANGED_EVENT,
+    announceWorkspaceChange,
+    bytesFromBase64,
+    downloadBase64,
+    downloadBytes,
+    workspaceToolActivity,
+} from "./workspace-events.js";
+
+export { WORKSPACE_CHANGED_EVENT, announceWorkspaceChange, downloadBase64, workspaceToolActivity };
 
 // The Workspace tab of the side pane: the session's folders, a file tree, and
 // a viewer/editor, for the session's owner. Every call goes through the Web
@@ -76,13 +86,6 @@ export function textBytes(text, { bom = false } = {}) {
     return bytes;
 }
 
-function bytesFromBase64(value) {
-    const binary = atob(value || "");
-    const bytes = new Uint8Array(binary.length);
-    for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
-    return bytes;
-}
-
 /**
  * An address to show image bytes from. An SVG gets a data: address: a blob:
  * address has the portal's origin, so an SVG opened from it in a new tab
@@ -107,37 +110,7 @@ function looksBinary(bytes) {
     return false;
 }
 
-// The agent's tool calls, from the session's chat: how many have finished,
-// and which files the running editing calls name. One string, so the pane
-// re-renders only when it changes.
-const FILE_TOOL = /^(edit|create|write|str_replace|str_replace_editor|apply_patch|insert|write_file|create_file|edit_file|multi_edit)$/i;
 const RECENT_MS = 60_000;
-const activityByChat = new WeakMap();
-export function workspaceToolActivity(state, sessionId) {
-    const chat = state?.history?.bySessionId?.get?.(sessionId)?.chat;
-    if (!Array.isArray(chat)) return "0\u0001";
-    // The chat array is replaced when it changes, so one scan per version
-    // serves every subscriber and every unrelated state change.
-    const cached = activityByChat.get(chat);
-    if (cached !== undefined) return cached;
-    const value = scanToolActivity(chat);
-    activityByChat.set(chat, value);
-    return value;
-}
-function scanToolActivity(chat) {
-    let finished = 0;
-    const running = [];
-    for (const item of chat) {
-        if (item?.kind !== "chat-call") continue;
-        if (item.status === "Done" || item.status === "Failed") finished++;
-        else if (item.status === "Called" && FILE_TOOL.test(String(item.name || ""))) {
-            const args = item.arguments && typeof item.arguments === "object" ? item.arguments : {};
-            const target = args.path ?? args.file_path ?? args.filePath ?? args.file;
-            if (typeof target === "string" && target) running.push(target);
-        }
-    }
-    return `${finished}\u0001${running.join("\u0002")}`;
-}
 
 /** Where a path from a tool call is: { folderId, path } in one of the session's folders, or null. */
 export function locateToolPath(folders, toolPath) {
@@ -196,36 +169,6 @@ export function workspaceErrorText(error) {
         case CODES.BUSY: return "The portal is busy with other file calls. Try again in a moment.";
         default: return error?.message || String(error || "Something went wrong.");
     }
-}
-
-/**
- * Files changed through the portal (this pane or a canvas app): the others
- * refresh now rather than at their next check. `source` is "pane" or "canvas".
- */
-export const WORKSPACE_CHANGED_EVENT = "pilotswarm:workspace-files-changed";
-export function announceWorkspaceChange(sessionId, source) {
-    try {
-        window.dispatchEvent(new CustomEvent(WORKSPACE_CHANGED_EVENT, { detail: { sessionId, source } }));
-    } catch {
-        // No window (tests): nothing listens.
-    }
-}
-
-/** Saves base64 content as a file on the person's computer. */
-export function downloadBase64(contentBase64, filename, type) {
-    downloadBytes(bytesFromBase64(contentBase64), filename, type);
-}
-
-function downloadBytes(bytes, filename, type = "application/octet-stream") {
-    const url = URL.createObjectURL(new Blob([bytes], { type }));
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = filename;
-    anchor.style.display = "none";
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function freeName(name, taken) {

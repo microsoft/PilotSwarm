@@ -70,6 +70,11 @@ export declare const WS_PATH: string;
 export declare const WS_CLIENT_MESSAGES: string[];
 export declare const WS_SERVER_MESSAGES: string[];
 export declare const WEB_MODE_UNSUPPORTED: string;
+export declare const TEXT_ARTIFACT_MAX_BYTES: number;
+export declare function artifactUri(sessionId: string, filename: string): string;
+export declare function normalizeArtifactContentType(contentType?: string | null): string;
+export declare function isBinaryArtifactContentType(contentType?: string | null): boolean;
+export declare function isCompatibleDetectedArtifactType(declaredType: string, detectedType?: string | null): boolean;
 
 export interface OperationParamSpec {
     in: "path" | "query" | "body";
@@ -186,6 +191,16 @@ export interface HttpApiTransportOptions extends ApiClientOptions {
 }
 
 export { AdminScope, ADMIN_SCOPE_POLICY_VERSION, ADMIN_SCOPES, loadAdminScope, validateAdminScope, adminCanAccessResource, adminCapabilities } from "./src/admin-scope.js";
+export {
+    CANVAS_SLOT_MAX,
+    CANVAS_SLOT_RANGE,
+    CANVAS_SLOT_ERROR,
+    CANVAS_EVENT_WINDOW,
+    CANVAS_KEY_SUFFIX,
+    isCanvasSlot,
+    normalizeCanvasSlot,
+    canvasArtifactFilename,
+} from "./src/canvas-slots.js";
 export * from "./src/admin-diagnostics.js";
 
 export declare class HttpApiTransport {
@@ -206,6 +221,12 @@ export declare class HttpApiTransport {
     sendSessionEvent(sessionId: string, eventName: string, data: unknown): Promise<void>;
     [method: string]: any;
 }
+
+// ── Workflow re-run skew guard (src/workflow-rerun-guard.js; Phase 3 I7 M1) ──
+/** Whether this call sends a re-run: startSessionWorkflowDefinition with rerunFrom, or readWorkflow with rerunPlan (not null). */
+export declare function sendsWorkflowRerun(name: string, params?: Record<string, unknown> | null): boolean;
+/** Resolves when the advert `readCapabilities()` returns says rerun: true; otherwise (or when it fails) rejects 501 WORKFLOW_API_UNAVAILABLE. */
+export declare function requireWorkflowRerun(readCapabilities: () => unknown): Promise<void>;
 
 // ── Session-tree access predicate (src/session-authz.js) ──────────
 // Pure; shared by the portal runtime and the worker's agent tools so the

@@ -173,7 +173,7 @@ GET /api/sessions/:sessionId/artifacts/:filename/meta
 
 ### Shared UI / Portal UI
 
-The controlling file-browser and preview logic lives in `packages/ui-core/`, consumed by both the native TUI and the portal web host. V1 updates that shared path instead of bolting on a second portal-only viewer beside it.
+The controlling file-browser and preview logic lives in `packages/ui-core/`, consumed by the portal web host. V1 updates that shared path instead of bolting on a second viewer beside it.
 
 1. `listArtifacts` entries become metadata records in shared state; selection still keys on `filename`.
 2. `ensureFilePreview()` consults `isBinary` from the loaded metadata (or `getArtifactMetadata` fallback) **before** any download attempt.
@@ -190,12 +190,12 @@ The controlling file-browser and preview logic lives in `packages/ui-core/`, con
    ```
 
 4. Browser host renders a single `Download` affordance backed by the existing `/download` URL. The browser cannot legally launch local apps directly, so it must not advertise `Open externally`.
-5. Native TUI keeps its existing open-in-default-app flow after local download.
+5. portal keeps its existing open-in-default-app flow after local download.
 6. Text artifacts continue through the existing markdown / text preview code path.
 
-### CLI / TUI
+### CLI / portal
 
-The native TUI already has download and open flows in the shared controller. V1 changes are narrower than the earlier draft implied:
+The portal already has download and open flows in the shared controller. V1 changes are narrower than the earlier draft implied:
 
 1. **Keep existing open-in-default-app behavior working** by making `saveArtifactDownload()` write raw bytes for binary artifacts instead of UTF-8 strings.
 2. **Extend `guessArtifactContentType`** with the binary types for the local helpers that still infer MIME from extensions:
@@ -218,7 +218,7 @@ The native TUI already has download and open flows in the shared controller. V1 
    ```
 
   The unknown-extension fallback stays `text/plain`, but preview and download behavior must respect `isBinary` from SDK metadata instead of relying on the guessed extension.
-3. **Align host-specific affordances.** The browser host stays download-only; the native TUI keeps download + open. Any keybinding hints or picker copy that mentions open/download must reflect that split.
+3. **Align host-specific affordances.** The browser host stays download-only; the portal keeps download + open. Any keybinding hints or picker copy that mentions open/download must reflect that split.
 
 ### Storage layout
 
@@ -286,7 +286,7 @@ Phase 3 — **Shared UI + host affordances** (separate PR):
 - Update `packages/ui-core/` controller / reducer / selectors / state to store `ArtifactMetadata` entries while preserving filename-based selection and download bookkeeping.
 - Change preview gating from extension-only heuristics to `isBinary` metadata, with a metadata fallback probe when needed.
 - Browser host renders download-only binary placeholder UX.
-- Native TUI preserves download + open semantics.
+- portal preserves download + open semantics.
 - Remove or replace any stale portal-only placeholder viewer wiring so the repo has a single controlling artifact-view path.
 
 Phase 4 — **Docs + samples**:

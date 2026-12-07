@@ -65,6 +65,32 @@ test("buildOperationRequest resolves path, query, and body placement", () => {
     assert.deepEqual(send.body, { prompt: "hello", options: { clientMessageIds: ["m1"] } });
 });
 
+test("Workflow Start carries separate Decision model overrides through the protocol body", () => {
+    const decisionModels = { route: { model: "shared-decision:review" } };
+    const sent = buildOperationRequest("startSessionWorkflowDefinition", {
+        sessionId: "owner-1", definitionId: "def-1", operationId: "op-1",
+        agentModels: { ask: { model: "chat:writer", reasoningEffort: "low" } }, decisionModels,
+    });
+    assert.equal(sent.method, "POST");
+    assert.equal(sent.path, `${API_PREFIX}/sessions/owner-1/workflow-definitions/start`);
+    assert.deepEqual(sent.body.agentModels, { ask: { model: "chat:writer", reasoningEffort: "low" } });
+    assert.deepEqual(sent.body.decisionModels, decisionModels);
+});
+
+test("Workflow Decision Start protocol serialization is idempotent with an explicit key", () => {
+    const params = {
+        sessionId: "owner-1", definitionId: "def-1", runAgainOf: "wf-prior",
+        operationId: "op-retry", key: "same-start-intent", inputs: {},
+        agentModels: {}, decisionModels: { route: { model: "shared-decision:review" } },
+    };
+    const first = buildOperationRequest("startSessionWorkflowDefinition", params);
+    const second = buildOperationRequest("startSessionWorkflowDefinition", { ...params });
+    assert.deepEqual(second, first);
+    assert.equal(first.body.key, "same-start-intent");
+    assert.deepEqual(first.body.agentModels, {});
+    assert.deepEqual(first.body.decisionModels, params.decisionModels);
+});
+
 test("session page query params round-trip through encode + coerce", () => {
     const cursor = { updatedAt: 1751500000000, sessionId: "abc" };
     const { query } = buildOperationRequest("listSessionsPage", { limit: 10, cursor, includeDeleted: true, systemFilter: "only", viewerOnly: true });
@@ -193,4 +219,60 @@ test("durable signals have named write routes, authorized read routes and no cal
     assert.equal(read.body, null);
     assert.equal(getOperation("getSessionSignalState").access, "session:read");
     assert.equal(getOperation("sendSessionEvent").access, "session:write");
+});
+
+test("Task 3: Phase 4 Workflow skills, validate, card, and definition name/originatingSessionId round-trip", () => {
+    const skillsOp = getOperation("readWorkflowSkills");
+    assert.equal(skillsOp.method, "GET");
+    assert.equal(skillsOp.access, "authed");
+    assert.equal(skillsOp.params.name.strict, true);
+    const skillsReq = buildOperationRequest("readWorkflowSkills", { name: "workflow-authoring" });
+    assert.equal(skillsReq.path, `${API_PREFIX}/workflow-definitions/skills`);
+    assert.equal(skillsReq.query.get("name"), "workflow-authoring");
+
+    const valOp = getOperation("validateWorkflowDefinition");
+    assert.equal(valOp.method, "POST");
+    assert.equal(valOp.access, "authed");
+    const valReq = buildOperationRequest("validateWorkflowDefinition", { yaml: "apiVersion: pilotswarm.dev/v1" });
+    assert.equal(valReq.path, `${API_PREFIX}/workflow-definitions/validate`);
+    assert.deepEqual(valReq.body, { yaml: "apiVersion: pilotswarm.dev/v1" });
+
+    const cardOp = getOperation("readSessionWorkflowCard");
+    assert.equal(cardOp.method, "GET");
+    assert.equal(cardOp.access, "session:manage");
+    assert.equal(cardOp.params.name.strict, true);
+    const cardReq = buildOperationRequest("readSessionWorkflowCard", { sessionId: "s1", name: "demo/echo" });
+    assert.equal(cardReq.path, `${API_PREFIX}/sessions/s1/workflow-definitions/card`);
+    assert.equal(cardReq.query.get("name"), "demo/echo");
+
+    for (const opName of ["startSessionWorkflowDefinition", "deleteSessionWorkflowDefinition", "copySessionWorkflowDefinition", "updateSessionWorkflowPackage"]) {
+        const req = buildOperationRequest(opName, { sessionId: "s1", name: "my-wf", operationId: "op-1", originatingSessionId: "child-1" });
+        assert.equal(req.body.name, "my-wf", `${opName} must serialize name`);
+        assert.equal(req.body.originatingSessionId, "child-1", `${opName} must serialize originatingSessionId`);
+    }
+    const saveReq = buildOperationRequest("saveSessionWorkflowDefinition", {
+        sessionId: "s1", name: "my-wf", yaml: "y", operationId: "op-1", originatingSessionId: "child-1",
+    });
+    assert.equal(saveReq.body.originatingSessionId, "child-1");
+
+    const csfwReq = buildOperationRequest("createSessionForWorkflow", {
+        ref: "demo/echo", originatingSessionId: "child-1",
+    });
+    assert.equal(csfwReq.body.originatingSessionId, "child-1");
+});
+
+test("artifact upload carries opt-in create-only semantics in the request body", () => {
+    const request = buildOperationRequest("uploadArtifact", {
+        sessionId: "s1",
+        filename: "report.md",
+        content: "new",
+        contentType: "text/markdown",
+        ifAbsent: true,
+    });
+    assert.equal(request.method, "PUT");
+    assert.deepEqual(request.body, {
+        content: "new",
+        contentType: "text/markdown",
+        ifAbsent: true,
+    });
 });

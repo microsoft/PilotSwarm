@@ -65,9 +65,7 @@ function makeHarness(options = {}) {
 
     return {
         runTurn: handlers.runTurn,
-        dehydrateSession: handlers.dehydrateSession,
         hydrateSession: handlers.hydrateSession,
-        needsHydrationSession: handlers.needsHydrationSession,
         recordedEvents,
         session,
         sessionManager,
@@ -571,151 +569,6 @@ describe("session-proxy CMS prompt classification", () => {
         );
     });
 
-    it("records structured dehydration details for observability", async () => {
-        const { dehydrateSession, recordedEvents, sessionManager } = makeHarness();
-
-        await dehydrateSession(
-            { traceInfo: () => {} },
-            {
-                sessionId: "session-lossy",
-                reason: "lossy_handoff",
-                eventData: {
-                    detail: "Live Copilot connection stayed closed after 3 retries; dehydrating for handoff.",
-                    error: "Connection is closed.",
-                    retries: 3,
-                    retryDelaySeconds: 15,
-                },
-            },
-        );
-
-        expect(sessionManager.dehydrate).toHaveBeenCalledWith(
-            "session-lossy",
-            "lossy_handoff",
-            expect.objectContaining({ trace: expect.any(Function) }),
-        );
-        expect(recordedEvents).toContainEqual({
-            eventType: "session.dehydrated",
-            data: {
-                reason: "lossy_handoff",
-                detail: "Live Copilot connection stayed closed after 3 retries; dehydrating for handoff.",
-                error: "Connection is closed.",
-                retries: 3,
-                retryDelaySeconds: 15,
-            },
-        });
-    });
-
-    it("records snapshot size in the summary update when the session store provides it", async () => {
-        const sessionStore = {
-            getSnapshotSizeBytes: vi.fn(async () => 4096),
-        };
-        const { dehydrateSession, sessionManager, catalog } = makeHarness({ sessionStore });
-
-        await dehydrateSession(
-            { traceInfo: () => {} },
-            {
-                sessionId: "session-with-size",
-                reason: "timer",
-            },
-        );
-
-        expect(sessionManager.dehydrate).toHaveBeenCalledWith(
-            "session-with-size",
-            "timer",
-            expect.objectContaining({ trace: expect.any(Function) }),
-        );
-        expect(sessionStore.getSnapshotSizeBytes).toHaveBeenCalledWith("session-with-size");
-        expect(catalog.upsertSessionMetricSummary).toHaveBeenCalledWith(
-            "session-with-size",
-            expect.objectContaining({
-                snapshotSizeBytes: 4096,
-                dehydrationCountIncrement: 1,
-                lastDehydratedAt: true,
-            }),
-        );
-    });
-
-    it("records a lossy handoff and continues when dehydrate loses local session files", async () => {
-        const { dehydrateSession, recordedEvents, sessionManager, catalog } = makeHarness();
-        const failure = new Error(
-            "Session-store persistence failed after 3 attempts during dehydrate for session-lossy-dehydrate (reason=timer): " +
-            "Session state directory not ready during dehydrate: session-lossy-dehydrate (/home/node/.copilot/session-state/session-lossy-dehydrate). Missing: session-lossy-dehydrate/",
-        );
-        failure.sessionStoreAttemptCount = 3;
-        failure.sessionStoreError = "Session state directory not ready during dehydrate";
-        sessionManager.dehydrate = vi.fn(async () => {
-            throw failure;
-        });
-
-        await expect(dehydrateSession(
-            { traceInfo: () => {} },
-            {
-                sessionId: "session-lossy-dehydrate",
-                reason: "timer",
-                eventData: {
-                    detail: "Worker restarted during timer handoff.",
-                },
-            },
-        )).resolves.toEqual({
-            lossyHandoff: expect.objectContaining({
-                reason: "timer",
-                cause: "missing_local_session_state_during_dehydrate",
-                recoveryMode: "fresh_session_replay",
-            }),
-        });
-
-        expect(recordedEvents).toContainEqual(expect.objectContaining({
-            eventType: "session.lossy_handoff",
-            data: expect.objectContaining({
-                reason: "timer",
-                cause: "missing_local_session_state_during_dehydrate",
-                recoveryMode: "fresh_session_replay",
-                detail: expect.stringContaining("Local session files were unavailable during dehydrate"),
-            }),
-        }));
-        expect(catalog.updateSession).not.toHaveBeenCalled();
-    });
-
-    it("records terminal dehydration failures as session.error and rethrows", async () => {
-        const { dehydrateSession, recordedEvents, sessionManager, catalog } = makeHarness();
-        const failure = new Error(
-            "Session-store persistence failed after 3 attempts during dehydrate for session-dehydrate-fail (reason=cron): blob unavailable",
-        );
-        failure.sessionStoreAttemptCount = 3;
-        failure.sessionStoreError = "blob unavailable";
-        sessionManager.dehydrate = vi.fn(async () => {
-            throw failure;
-        });
-
-        await expect(dehydrateSession(
-            { traceInfo: () => {} },
-            {
-                sessionId: "session-dehydrate-fail",
-                reason: "cron",
-                eventData: {
-                    detail: "Recurring cron handoff failed to persist.",
-                },
-            },
-        )).rejects.toThrow("after 3 attempts");
-
-        expect(recordedEvents).toContainEqual(expect.objectContaining({
-            eventType: "session.error",
-            data: expect.objectContaining({
-                reason: "cron",
-                detail: "Recurring cron handoff failed to persist.",
-                message: expect.stringContaining("Session-store persistence failed after 3 attempts"),
-                sessionStoreAttemptCount: 3,
-                sessionStoreError: "blob unavailable",
-            }),
-        }));
-        expect(catalog.updateSession).toHaveBeenCalledWith(
-            "session-dehydrate-fail",
-            expect.objectContaining({
-                lastError: expect.stringContaining("Session-store persistence failed after 3 attempts"),
-            }),
-        );
-    });
-
     it("traces hydrate lifecycle with session id and passes a trace callback to SessionManager", async () => {
         const { hydrateSession, sessionManager } = makeHarness();
         const traceInfo = vi.fn();
@@ -732,25 +585,5 @@ describe("session-proxy CMS prompt classification", () => {
         const traces = traceInfo.mock.calls.map(([message]) => String(message)).join("\n");
         expect(traces).toContain("[hydrateSession] session=session-hydrate-1 start");
         expect(traces).toContain("[hydrateSession] session=session-hydrate-1 complete");
-    });
-
-    it("traces needsHydration lifecycle with session id and result", async () => {
-        const { needsHydrationSession, sessionManager } = makeHarness();
-        sessionManager.needsHydration = vi.fn(async () => true);
-        const traceInfo = vi.fn();
-
-        const result = await needsHydrationSession(
-            { traceInfo },
-            { sessionId: "session-needs-hydration-1" },
-        );
-
-        expect(result).toBe(true);
-        expect(sessionManager.needsHydration).toHaveBeenCalledWith(
-            "session-needs-hydration-1",
-            expect.objectContaining({ trace: expect.any(Function) }),
-        );
-        const traces = traceInfo.mock.calls.map(([message]) => String(message)).join("\n");
-        expect(traces).toContain("[needsHydrationSession] session=session-needs-hydration-1 start");
-        expect(traces).toContain("[needsHydrationSession] session=session-needs-hydration-1 result=true");
     });
 });

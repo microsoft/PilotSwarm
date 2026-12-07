@@ -27,6 +27,7 @@ import { ApiClient, HttpApiTransport } from "pilotswarm-sdk/api";
 
 import { createApiRouter } from "../api/router.js";
 import { PortalRuntime } from "../runtime.js";
+import { projectWorkflowReadModel } from "../../ui/core/src/workflow-view.js";
 
 
 test("readWorkflow is one GET session:read operation: the session in the path, an optional run, cursor, execution and limit in the query", async () => {
@@ -38,7 +39,7 @@ test("readWorkflow is one GET session:read operation: the session in the path, a
         params: { sessionId: { in: "path", name: "sessionId" }, runId: { in: "query", type: "string", strict: true },
             cursor: { in: "query", type: "json" }, executionId: { in: "query", type: "string", strict: true }, limit: { in: "query", type: "json" },
             kvRevision: { in: "query", type: "json" }, kvKey: { in: "query", type: "string", strict: true }, agentVersions: { in: "query", type: "json" },
-            definitionRevision: { in: "query", type: "json" }, stepInput: { in: "query", type: "json" } },
+            definitionRevision: { in: "query", type: "json" }, stepInput: { in: "query", type: "json" }, rerunPlan: { in: "query", type: "json" } },
     });
     // Stage 2.5 (PR 235 8055fcd8): the legacy creation route is gone (every call was refused: a Workflow needs a parent agent).
     assert.equal(OPERATIONS.find((entry) => entry.name === "createWorkflowSession"), undefined);
@@ -75,6 +76,46 @@ function runtimeWith({ enforce }) {
 }
 
 const as = (subject, role = "user") => ({ principal: { provider: "dev", subject }, authorization: { role } });
+
+test("a retained child outcome is authorized through its live owner after the child is deleted", async () => {
+    const runtime = new PortalRuntime({ store: "sqlite::memory:", mode: "local" });
+    runtime.start = async () => {};
+    runtime.authz = { ...runtime.authz, enforce: true };
+    const owner = { provider: "dev", subject: "alice" };
+    const outcome = { childSessionId: "finished-workflow", parentSessionId: "owner", resultJson: { current: {
+        runId: "run-done", revision: 1, status: "completed", outcome: "succeeded", stateId: "done",
+        outputText: '{"answer":42}', errorText: null, completedAt: "2026-11-18T00:00:00.000Z",
+    } } };
+    const retainedRead = {
+        workflowId: outcome.childSessionId, deleted: true, retainedOutcome: outcome.resultJson,
+        definition: { state: "deleted", currentRevision: 1, publishedRevision: 1, semver: "1.0.0" },
+        revision: { revision: 1, valid: true, name: "finished", semver: "1.0.0", definitionHash: null, irSha256: null, diagnostics: [] },
+        graph: null, runs: [{ runId: "run-done", mode: "live", revision: 1, status: "completed", outcome: "succeeded" }],
+        run: { runId: "run-done", mode: "live", revision: 1, status: "completed", outcome: "succeeded", terminalState: "done",
+            output: outcome.resultJson.current.outputText, error: null, kvRevision: 0, kv: {}, nodeExecutions: [], inbox: [], outbox: [],
+            openExecutions: [], openInbox: [], openOutbox: [], pages: {} },
+    };
+    runtime.transport = {
+        getChildOutcome: async (childSessionId) => childSessionId === outcome.childSessionId ? outcome : null,
+        getSessionAccess: async (sessionId, viewer) => sessionId === "owner" ? {
+            rootSessionId: "owner", isSystem: false, visibility: "private", owner: { ...owner, displayName: "Alice" },
+            viewerIsOwner: viewer.provider === owner.provider && viewer.subject === owner.subject, viewerShareAccess: null,
+        } : null,
+        readWorkflow: async () => retainedRead,
+        recordAuthzAudit: async () => {},
+    };
+
+    assert.deepEqual(await runtime.call("getChildOutcome", { childSessionId: "finished-workflow" }, as("alice")), outcome);
+    assert.equal(projectWorkflowReadModel(retainedRead).ok, true);
+    assert.equal(projectWorkflowReadModel(retainedRead).run.output, '{"answer":42}');
+    assert.deepEqual(await runtime.call("readWorkflow", { sessionId: "finished-workflow" }, as("alice")), {
+        ...retainedRead, ownerOnlyArtifacts: { readable: true },
+    });
+    for (const method of ["getChildOutcome", "readWorkflow"]) {
+        const params = method === "getChildOutcome" ? { childSessionId: "finished-workflow" } : { sessionId: "finished-workflow" };
+        await assert.rejects(runtime.call(method, params, as("bob")), (error) => error.code === "NOT_FOUND" && error.status === 404);
+    }
+});
 
 test("the session:read gate decides before the workflow is read, with not-found privacy (ownership enforced)", async () => {
     const { runtime, calls, audits } = runtimeWith({ enforce: true });
@@ -159,6 +200,7 @@ async function routeHarness({ config, enforce = true, shared = [] } = {}) {
     // and the definition pins no agent.
     const run = (runId, mode, status) => ({ runId, workflowSessionId: "wf1", mode, status, revision: 1, irSha256: "i", inputs: {}, terminalOutcome: null, pausedFrom: null, terminalNodeId: null,
         terminalOutput: null, terminalError: null, kvRevision: 0, kv: {}, controllerVersion: null, stop: null,
+        createdAt: new Date("2026-01-01T00:00:00Z"), finishedAt: status === "completed" ? new Date("2026-01-01T00:00:05Z") : null,
         testAgentMode: mode === "test" ? "mocked" : null, virtualNow: null, testScenario: null, deadlineAt: null });
     const runs = [run("run-live", "live", "running"), run("R", "live", "completed"), run("T", "test", "running")];
     const store = {
@@ -232,6 +274,22 @@ async function routeHarness({ config, enforce = true, shared = [] } = {}) {
     };
     return { runtime, adapterCalls, get, origin, close: () => new Promise((resolve) => server.close(resolve)) };
 }
+
+test("the HTTP route serializes recorded run times from the SDK reader", async () => {
+    const h = await routeHarness();
+    try {
+        const result = await h.get("/sessions/wf1/workflow?runId=R");
+        assert.equal(result.status, 200);
+        const { run, runs } = result.body.result;
+        for (const row of [run, runs.find(item => item.runId === "R")]) {
+            assert.equal(row.createdAt, "2026-01-01T00:00:00.000Z");
+            assert.equal(row.finishedAt, "2026-01-01T00:00:05.000Z");
+        }
+        assert.equal(runs.find(item => item.runId === "run-live").finishedAt, null);
+    } finally {
+        await h.close();
+    }
+});
 
 test("the HTTP route keeps an explicit empty or blank runId for the adapter's validation, after the session gate", async () => {
     const h = await routeHarness();

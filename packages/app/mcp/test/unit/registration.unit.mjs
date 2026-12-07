@@ -99,14 +99,21 @@ function makeCtx({ enhanced = false, graph = false, admin = false, web = false }
     };
 }
 
-async function listToolNames(ctx) {
+async function withClient(ctx, run) {
     const server = createMcpServer(ctx);
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     const client = new Client({ name: "reg-test", version: "1.0.0" }, { capabilities: {} });
     await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
-    const { tools } = await client.listTools();
-    await client.close();
-    return new Set(tools.map((t) => t.name));
+    try { return await run(client); }
+    finally { await client.close(); }
+}
+
+async function listToolNames(ctx) {
+    return withClient(ctx, async (client) => new Set((await client.listTools()).tools.map((t) => t.name)));
+}
+
+async function callTool(ctx, name, args) {
+    return withClient(ctx, (client) => client.callTool({ name, arguments: args }));
 }
 
 // ── Assertions ──────────────────────────────────────────────────────────────
@@ -137,8 +144,9 @@ const ALWAYS_TOOLS = [
     "set_session_visibility", "grant_session_share", "revoke_session_share",
     "list_session_shares", "list_known_users",
 ];
-// Workflow: the read is always there (Workflows are always on); a person's commands, update_workflow, only with the test-only option.
-const WORKFLOW_TOOLS = ["read_workflow"];
+// Workflow: discovery/read/skills/session creation are always registered; update_workflow, workflow_definition, and send_workflow_input require workflowCommands: true.
+const WORKFLOW_TOOLS = ["read_workflow", "list_creatable_workflows", "create_session_for_workflow", "read_workflow_skill"];
+const WORKFLOW_COMMAND_TOOLS = ["update_workflow", "workflow_definition", "send_workflow_input"];
 
 function expectAll(names, tools, present, label) {
     const misses = tools.filter((t) => names.has(t) !== present);
@@ -155,27 +163,27 @@ async function main() {
         expectAll(names, [...GRAPH_TOOLS, ...GRAPH_ADMIN], false, "bare ctx: no graph tools");
         expectAll(names, WEB_TOOLS, false, "bare ctx: no web-only tools");
         expectAll(names, ADMIN_TOOLS, false, "bare ctx: no admin tools");
-        expectAll(names, ["update_workflow"], false, "bare ctx: no workflow commands (test-only option)");
+        expectAll(names, WORKFLOW_COMMAND_TOOLS, false, "bare ctx: no workflow command/definition tools");
     }
 
     // 2. Fully-loaded admin web ctx: everything present.
     {
         const names = await listToolNames(makeCtx({ enhanced: true, graph: true, admin: true, web: true }));
         expectAll(names, ALWAYS_TOOLS, true, "full ctx: unconditional tools present");
-        expectAll(names, WORKFLOW_TOOLS, true, "full ctx: read_workflow present");
+        expectAll(names, WORKFLOW_TOOLS, true, "full ctx: workflow discovery/read/skill tools present");
         expectAll(names, [...ENHANCED_TOOLS, ...EMBEDDER_ADMIN], true, "full ctx: enhanced-facts tools present");
         expectAll(names, [...GRAPH_TOOLS, ...GRAPH_ADMIN], true, "full ctx: graph tools present");
         expectAll(names, WEB_TOOLS, true, "full ctx: web-only tools present");
         expectAll(names, ADMIN_TOOLS, true, "full ctx: admin tools present");
     }
 
-    // 2b. Workflows are always on: the read is registered, and the test-only option adds update_workflow.
+    // 2b. Workflows are always on: discovery/read/skill tools are always registered, and workflowCommands adds update_workflow + workflow_definition.
     {
         const names = await listToolNames(makeCtx({ enhanced: true, graph: true, admin: true, web: true }));
         expectAll(names, ALWAYS_TOOLS, true, "unconditional tools present");
-        expectAll(names, WORKFLOW_TOOLS, true, "read_workflow present");
+        expectAll(names, WORKFLOW_TOOLS, true, "workflow discovery/read/skill tools present");
         const commands = await listToolNames({ ...makeCtx(), workflowCommands: true });
-        expectAll(commands, [...WORKFLOW_TOOLS, "update_workflow"], true, "the test-only option adds update_workflow");
+        expectAll(commands, [...WORKFLOW_TOOLS, ...WORKFLOW_COMMAND_TOOLS], true, "workflowCommands adds update_workflow and workflow_definition");
     }
 
     // 3. Non-admin with providers: read tools present, [admin] subset absent.
@@ -223,6 +231,64 @@ async function main() {
         record("capabilities: bare graph=false", caps2.graph === false);
         record("capabilities: bare facts.search=false", caps2.facts?.search === false);
         await client2.close();
+    }
+
+    // 6. Sharing refusals keep their machine-readable code/status in direct and Web MCP mode.
+    // A deterministic system-session id: UUID-shaped, not RFC 4122 (see session-id.ts).
+    const SYSTEM_ID = "22013ffb-08cb-a1a4-de5b-3039b4fb7826";
+    for (const web of [false, true]) {
+        const mode = web ? "web" : "direct";
+        const ctx = makeCtx({ web });
+        const refusal = () => Object.assign(
+            new Error("System session sharing is controlled by deployment policy and cannot be changed."),
+            { code: "SYSTEM_SESSION_PROTECTED", status: 409 },
+        );
+        if (web) ctx.api.call = async () => { throw refusal(); };
+        else {
+            ctx.mgmt.setSessionVisibility = async () => { throw refusal(); };
+            ctx.mgmt.grantSessionShare = async () => { throw refusal(); };
+        }
+        for (const [tool, args] of [
+            ["set_session_visibility", { session_id: SYSTEM_ID, visibility: "shared_read" }],
+            ["grant_session_share", { session_id: SYSTEM_ID, provider: "dev", subject: "bob", access: "read" }],
+        ]) {
+            const result = await callTool(ctx, tool, args);
+            const payload = JSON.parse(result.content[0].text);
+            record(`${mode}: ${tool} preserves refusal`, result.isError === true
+                && payload.code === "SYSTEM_SESSION_PROTECTED"
+                && payload.status === 409
+                && payload.session_id === SYSTEM_ID);
+        }
+    }
+
+    // 6b. Retired orchestration refusals keep their machine-readable code, status 409, and details in MCP.
+    {
+        const { errorToResult } = await import("../../dist/src/util/respond.js");
+        const { retiredSessionOrchestrationError } = await import("pilotswarm-sdk");
+        const err = retiredSessionOrchestrationError("1.0.64", { sessionId: SYSTEM_ID, operation: "sendMessage" });
+        const result = errorToResult(err);
+        const payload = JSON.parse(result.content[0].text);
+        record("mcp errorToResult preserves ORCHESTRATION_VERSION_RETIRED",
+            result.isError === true
+            && payload.code === "ORCHESTRATION_VERSION_RETIRED"
+            && payload.status === 409
+            && payload.details?.version === "1.0.64"
+            && payload.details?.archiveBranch === "waldemort/archive-tui-and-legacy-orchestrations"
+            && payload.details?.buildGuide === "docs/developer/legacy-orchestration-build.md");
+    }
+
+    // 7. Task 4: Direct-mode createDirectArtifactStore falls back to filesystem and fails fast on broken blob config.
+    {
+        const { createDirectArtifactStore } = await import("../../dist/src/context.js");
+        const fsStore = createDirectArtifactStore({});
+        record("direct artifactStore: filesystem fallback non-null", Boolean(fsStore && typeof fsStore.uploadArtifact === "function"));
+        let threwBroken = false;
+        try {
+            createDirectArtifactStore({ AZURE_STORAGE_CONNECTION_STRING: "DefaultEndpointsProtocol=https" });
+        } catch (err) {
+            threwBroken = /Azure Blob Storage is configured but cannot be initialized/.test(String(err?.message || err));
+        }
+        record("direct artifactStore: broken blob config fails fast", threwBroken);
     }
 
     const failed = results.filter((r) => !r.ok);

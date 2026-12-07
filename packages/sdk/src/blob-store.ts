@@ -18,7 +18,7 @@
  *   AKS, `az login`/env creds locally). No shared key is available, so
  *   `generateArtifactSasUrl()` throws with
  *   `code = "NotSupportedInManagedIdentityMode"` and callers must stream
- *   artifacts through the worker (see TUI/portal proxy paths) rather
+ *   artifacts through the worker (see portal proxy paths) rather
  *   than handing a direct SAS URL to the client.
  *
  * Selection is done by {@link createSessionBlobStore}; see that function
@@ -59,6 +59,7 @@ import {
     type ArtifactUploadOptions,
     DEFAULT_SNAPSHOT_CODEC,
     archiveSessionDir,
+    artifactAlreadyExistsError,
     buildMetadata,
     extractSessionArchive,
     isBinaryArtifactContentType,
@@ -70,6 +71,7 @@ import {
     waitForSessionSnapshot,
     type SnapshotCodec,
 } from "./session-store.js";
+import { artifactUri } from "../api/src/artifact-uri.js";
 
 /**
  * Epoch-chain snapshot blob: `S.e<E>.tar.br`, one blob per chain. The name
@@ -162,7 +164,7 @@ export interface SessionBlobStoreClientConfig {
      * read-only SAS URLs in {@link SessionBlobStore.generateArtifactSasUrl}.
      * In managed-identity mode this is intentionally `null`/absent —
      * SAS generation will throw `NotSupportedInManagedIdentityMode` so
-     * callers (TUI / portal) know to proxy downloads through the worker
+     * callers (portal) know to proxy downloads through the worker
      * instead of relying on shared-key SAS.
      */
     sharedKeyCredential?: StorageSharedKeyCredential | null;
@@ -833,10 +835,18 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
         const blobPath = this.artifactBlobPath(sessionId, filename);
         const blob = this.containerClient.getBlockBlobClient(blobPath);
         const uploadedAt = new Date().toISOString();
-        await blob.upload(body, body.length, {
-            blobHTTPHeaders: { blobContentType: metadata.contentType },
-            metadata: artifactBlobMetadata(uploadedAt, metadata),
-        });
+        try {
+            await blob.upload(body, body.length, {
+                blobHTTPHeaders: { blobContentType: metadata.contentType },
+                metadata: artifactBlobMetadata(uploadedAt, metadata),
+                ...(opts.ifAbsent === true ? { conditions: { ifNoneMatch: "*" } } : {}),
+            });
+        } catch (error: any) {
+            if (opts.ifAbsent === true && isArtifactCreateConflict(error)) {
+                throw artifactAlreadyExistsError(safeFilename);
+            }
+            throw error;
+        }
         return {
             filename: safeFilename,
             uploadedAt,
@@ -865,10 +875,18 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
         const blobPath = this.artifactBlobPath(sessionId, safeFilename);
         const blob = this.containerClient.getBlockBlobClient(blobPath);
         const uploadedAt = new Date().toISOString();
-        await blob.uploadFile(filePath, {
-            blobHTTPHeaders: { blobContentType: metadata.contentType },
-            metadata: artifactBlobMetadata(uploadedAt, metadata),
-        });
+        try {
+            await blob.uploadFile(filePath, {
+                blobHTTPHeaders: { blobContentType: metadata.contentType },
+                metadata: artifactBlobMetadata(uploadedAt, metadata),
+                ...(opts.ifAbsent === true ? { conditions: { ifNoneMatch: "*" } } : {}),
+            });
+        } catch (error: any) {
+            if (opts.ifAbsent === true && isArtifactCreateConflict(error)) {
+                throw artifactAlreadyExistsError(safeFilename);
+            }
+            throw error;
+        }
         return { filename: safeFilename, uploadedAt, ...metadata };
     }
 
@@ -886,7 +904,7 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
         const source = await this.downloadArtifact(fromSessionId, fromFilename);
         return this.uploadArtifact(toSessionId, toFilename || source.filename, source.body, source.contentType, {
             source: "copy",
-            sourceDetail: `artifact://${fromSessionId}/${source.filename}`,
+            sourceDetail: artifactUri(fromSessionId, source.filename),
             ...opts,
         });
     }
@@ -1004,7 +1022,7 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
 
     /**
      * Generate a short-lived read-only SAS URL for an artifact.
-     * The TUI uses this to download files without needing blob credentials.
+     * The portal uses this to download files without needing blob credentials.
      *
      * @param sessionId  Session that owns the artifact
      * @param filename   Artifact filename
@@ -1021,7 +1039,7 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
             // instance, so we cannot mint a shared-key SAS. We
             // intentionally do *not* fall back to user-delegation key
             // (UDK) SAS here — UDK refresh introduces non-trivial
-            // lifetime tracking, and the portal/TUI proxy path is a
+            // lifetime tracking, and the portal proxy path is a
             // simpler answer that already works. Callers that hit this
             // branch should switch to streaming the artifact through the
             // worker rather than handing the client a direct SAS URL.
@@ -1120,7 +1138,7 @@ export interface SessionBlobStoreEnv {
      * the two can legitimately disagree (blob=1, db=0). Reading only the
      * unsuffixed name here made the portal silently fall back to the
      * filesystem artifact store while workers wrote to blob — agents
-     * could exchange artifacts, but every portal/TUI/MCP download and
+     * could exchange artifacts, but every portal/MCP download and
      * listing returned "not found".
      */
     PILOTSWARM_BLOB_USE_MANAGED_IDENTITY?: string;
@@ -1226,4 +1244,9 @@ function isTruthyFlag(value: string | undefined): boolean {
     if (!value) return false;
     const v = value.trim().toLowerCase();
     return v === "1" || v === "true" || v === "yes" || v === "on";
+}
+function isArtifactCreateConflict(error: any): boolean {
+    const errorCode = String(error?.details?.errorCode || error?.code || "");
+    return (error?.statusCode === 409 && errorCode === "BlobAlreadyExists")
+        || (error?.statusCode === 412 && errorCode === "ConditionNotMet");
 }

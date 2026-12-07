@@ -10,7 +10,7 @@
 #   ./scripts/portal-start.sh --port 3001  # custom port
 #   ./scripts/portal-start.sh --no-auth    # LOCAL DEV ONLY: no sign-in, admin role
 #
-# Equivalent to ./run.sh but serves the shared browser workspace.
+# Serves the shared browser workspace locally or against remote workers.
 #
 # Stop with: ./scripts/portal-stop.sh
 
@@ -54,8 +54,8 @@ else
     ENV_FILE=".env.remote"
 fi
 
-# Determine TUI mode
-TUI_MODE="$MODE"
+# Determine portal mode
+PORTAL_RUN_MODE="$MODE"
 
 # Validate env
 if [ ! -f "$ENV_FILE" ]; then
@@ -85,13 +85,13 @@ if [[ "$NO_AUTH" == "true" ]]; then
   export PORTAL_AUTH_ALLOW_UNAUTHENTICATED=true
 fi
 
-echo "[portal] Starting server (port $PORT, mode $TUI_MODE)..."
+echo "[portal] Starting server (port $PORT, mode $PORTAL_RUN_MODE)..."
 echo "[portal] Building browser app..."
 npm run build:web --workspace=pilotswarm >/tmp/portal-build.log 2>&1
 if [[ -n "$PLUGIN_DIR" ]]; then
   export PLUGIN_DIRS="$(cd "$PLUGIN_DIR" && pwd)"
 fi
-PORTAL_ENV_FILE="$ENV_FILE" PORTAL_TUI_MODE="$TUI_MODE" node --env-file="$ENV_FILE" packages/app/web/server.js > /tmp/portal-server.log 2>&1 &
+PORTAL_ENV_FILE="$ENV_FILE" PORTAL_MODE="$PORTAL_RUN_MODE" node --env-file="$ENV_FILE" packages/app/web/server.js > /tmp/portal-server.log 2>&1 &
 SERVER_PID=$!
 echo "$SERVER_PID" > "$PIDFILE"
 
@@ -122,7 +122,7 @@ echo "════════════════════════�
 echo "  PilotSwarm Web Portal"
 echo "  URL:  http://localhost:$PORT"
 echo "  PID:  $SERVER_PID"
-echo "  Mode: $TUI_MODE"
+echo "  Mode: $PORTAL_RUN_MODE"
 echo "  Env:  $ENV_FILE"
 if [[ "$NO_AUTH" == "true" ]]; then
   echo ""

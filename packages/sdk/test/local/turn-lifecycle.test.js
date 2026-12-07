@@ -12,8 +12,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { FilesystemSessionStore } from "../../src/session-store.ts";
+import { SessionManager } from "../../src/session-manager.ts";
 import { runTurnCommit, runTurnPreamble } from "../../src/session-lifecycle.ts";
 import {
     clearTurnSentinel,
@@ -23,6 +24,7 @@ import {
     writeTurnSentinel,
 } from "../../src/snapshot-protocol.ts";
 import { makeSessionLayout } from "../helpers/snapshot-conformance.js";
+import { makeRunTurnHarness } from "../helpers/run-turn-activity-harness.mjs";
 
 const roots = [];
 afterEach(() => {
@@ -449,6 +451,281 @@ describe("turn lifecycle commit", () => {
         const t3 = await runTurnCommit(ctx3, pre3.baseVersion, { type: "completed", content: "turn3" });
         expect(t3.version).toBe(2);
         expect(t3.alreadyCommitted).toBe(false);
+    });
+
+    it("M4: a cancelled attempt (its activity lock was lost) is NOT committed; its retry re-hydrates the base and runs the same turn", async () => {
+        // Regression: the attempt's aborted body was committed under the
+        // turn's key with result { type: "cancelled" }; the retry adopted it
+        // through already-committed recovery and the prompt was dropped.
+        const h = makeHarness();
+        makeSessionLayout(h.sessionStateDir, h.sessionId);
+        await runHealthyTurn(h, 0, "t1");
+        const ctx2 = h.ctxFor(1, "t2");
+        const pre2 = await runTurnPreamble(ctx2);
+        writeTurnSentinel(h.sessionDir, "t2");
+        fs.appendFileSync(path.join(h.sessionDir, "events.jsonl"), '{"m":"aborted-by-lost-lock"}\n');
+        const cut = await runTurnCommit(ctx2, pre2.baseVersion, { type: "cancelled" });
+        expect(cut.published).toBe(false);
+        expect(cut.unpublishedReason).toBe("cancelled");
+        expect(cut.version).toBe(1);
+        expect((await h.store.probeSnapshot(h.sessionId)).version).toBe(1);
+        expect(readTurnSentinel(h.sessionDir)).not.toBeNull();
+        expect(JSON.parse(fs.readFileSync(path.join(h.sessionDir, ".ps-turn-commit.json"), "utf8")).turnKey).toBe("t1");
+
+        const retry = await runHealthyTurn(h, 1, "t2", "turn2-retry");
+        expect(retry.pre.kind).toBe("hydrated");
+        expect(retry.committed.version).toBe(2);
+        const events = fs.readFileSync(path.join(h.sessionDir, "events.jsonl"), "utf8");
+        expect(events).not.toContain("aborted-by-lost-lock");
+        expect(events).toContain("turn2-retry");
+    });
+
+    /**
+     * What a build from v0.6.0 (the initial versioned-snapshot release) up to 0.8.17 left for a lost lock (up to 0.8.15,
+     * for a drain too): the cancelled attempt of t2 committed at v2 under t2's key.
+     */
+    async function commitCancelledAttemptTheOldWay(h) {
+        fs.appendFileSync(path.join(h.sessionDir, "events.jsonl"), '{"who":"cancelled-attempt"}\n');
+        fs.writeFileSync(path.join(h.sessionDir, ".ps-turn-commit.json"), JSON.stringify({ turnKey: "t2", result: { type: "cancelled" } }));
+        await h.store.commitSnapshot(h.sessionId, { baseVersion: 1, turnKey: "t2" });
+    }
+
+    it("M4: a cancelled result an older build saved under the turn's key is never adopted; the retry runs the turn on top of it", async () => {
+        const h = makeHarness();
+        makeSessionLayout(h.sessionStateDir, h.sessionId);
+        await runHealthyTurn(h, 0, "t1");
+        writeTurnSentinel(h.sessionDir, "t2");
+        await commitCancelledAttemptTheOldWay(h);
+
+        const retry = await runHealthyTurn(h, 1, "t2", "turn2-retry");
+        expect(retry.pre.kind).toBe("hydrated");
+        expect(retry.pre.baseVersion).toBe(2);
+        expect(retry.committed.published).toBe(true);
+        expect(retry.committed.version).toBe(3);
+        expect(fs.readFileSync(path.join(h.sessionDir, "events.jsonl"), "utf8")).toContain("turn2-retry");
+    });
+
+    it("M4, review SF-2: an attempt whose commit finds an older build's cancelled attempt of its turn returns its own result, unpublished", async () => {
+        // The store holds the older build's cancelled attempt, not this attempt's memory: the outcome must not claim
+        // a publish (the caller then credits no control cursor or carried steers and records snapshot_unpublished).
+        const h = makeHarness();
+        makeSessionLayout(h.sessionStateDir, h.sessionId);
+        await runHealthyTurn(h, 0, "t1");
+        await commitCancelledAttemptTheOldWay(h);
+        writeTurnSentinel(h.sessionDir, "t2");
+        const outcome = await runTurnCommit(h.ctxFor(1, "t2"), 1, { type: "completed", content: "retry output" });
+        expect(outcome.alreadyCommitted).toBe(true);
+        expect(outcome.published).toBe(false);
+        expect(outcome.unpublishedReason).toBe("foreign_cancelled_winner");
+        expect(outcome.version).toBe(2);
+        expect(outcome.storedResult).toBeUndefined();
+        expect(readTurnSentinel(h.sessionDir)).toBeNull();
+        expect(fs.readFileSync(path.join(h.sessionDir, "events.jsonl"), "utf8")).toContain("cancelled-attempt");
+    });
+
+    it("M4: a lost lock marks the session cut on this worker; the next attempt clears the mark before it runs", { timeout: 15_000 }, async () => {
+        // Until the retry starts here, no legacy path may publish the cut attempt's unsaved dir, and while this worker
+        // drains its shutdown must not release the session's workspace.
+        let lockLost = false;
+        let aborted;
+        const abortedOnce = new Promise((resolve) => { aborted = resolve; });
+        const markTurnCut = vi.fn();
+        const clearTurnCut = vi.fn();
+        const h = makeRunTurnHarness({
+            cancelled: () => lockLost,
+            sessionExtras: { abort: vi.fn(() => aborted()) },
+            managerExtras: { currentGeneration: () => 7, markTurnCut, clearTurnCut },
+            turn: async () => {
+                if (!lockLost) return { type: "completed", content: "ok", events: [] };
+                await abortedOnce;
+                return { type: "completed", content: "aborted run", events: [] };
+            },
+        });
+
+        expect((await h.runTurn("cut-session")).type).toBe("completed");
+        expect(clearTurnCut).toHaveBeenCalledWith("cut-session");
+        expect(markTurnCut).not.toHaveBeenCalled();
+
+        lockLost = true;
+        expect((await h.runTurn("cut-session")).type).toBe("cancelled");
+        expect(markTurnCut).toHaveBeenCalledWith("cut-session", 7);
+        expect(clearTurnCut).toHaveBeenCalledTimes(2);
+        expect(clearTurnCut.mock.invocationCallOrder[1]).toBeLessThan(markTurnCut.mock.invocationCallOrder[0]);
+    });
+
+    it("issue 329: a turn that lost its Copilot runtime is NOT committed; the retry re-hydrates the base and re-runs the same turn", async () => {
+        // Regression: a runtime SIGKILL mid-turn returned an error result whose
+        // torn local dir runTurnCommit published, clearing the sentinel, so the
+        // connection-closed retry resumed the torn conversation as if warm.
+        const h = makeHarness();
+        makeSessionLayout(h.sessionStateDir, h.sessionId);
+        const t1 = await runHealthyTurn(h, 0, "t1");
+        expect(t1.committed.version).toBe(1);
+
+        const ctx2 = h.ctxFor(1, "t2");
+        const pre2 = await runTurnPreamble(ctx2);
+        expect(pre2.kind).toBe("warm");
+        writeTurnSentinel(h.sessionDir, "t2");
+        fs.appendFileSync(path.join(h.sessionDir, "events.jsonl"), '{"m":"torn-by-runtime-exit"}\n');
+        for (const message of [
+            "Copilot runtime exited (pid 4242, code none, signal SIGKILL) during the turn: Connection is closed.",
+            "Connection is disposed. (Connection is closed: the Copilot runtime connection was lost.)",
+        ]) {
+            const lost = await runTurnCommit(ctx2, pre2.baseVersion, { type: "error", message, transportLoss: true });
+            expect(lost.published).toBe(false);
+            expect(lost.unpublishedReason).toBe("transport_loss");
+            expect(lost.version).toBe(1);
+            expect((await h.store.probeSnapshot(h.sessionId)).version).toBe(1);
+            expect(readTurnSentinel(h.sessionDir)).not.toBeNull();
+        }
+
+        // The watchdog's wedged-runtime error keeps the existing commit path.
+        const wedgedCtx = h.ctxFor(1, "t2-wedged");
+        const wedged = await runTurnCommit(wedgedCtx, 1, {
+            type: "error",
+            message: "Turn timed out: no SDK events for 300s (connection is closed or the subprocess is wedged)",
+        });
+        expect(wedged.published).toBe(true);
+        expect(wedged.version).toBe(2);
+    });
+
+    it("review S1 (#376): an error that only quotes a disconnect phrase, without ManagedSession's transport-loss flag, commits", async () => {
+        // A live provider/MCP error wrapped by session.error ("Execution failed: ...") can contain the SDK's
+        // disconnect wording; the runtime is alive, so its valid snapshot must publish.
+        const h = makeHarness();
+        makeSessionLayout(h.sessionStateDir, h.sessionId);
+        await runHealthyTurn(h, 0, "t1");
+        const ctx2 = h.ctxFor(1, "t2");
+        const pre2 = await runTurnPreamble(ctx2);
+        writeTurnSentinel(h.sessionDir, "t2");
+        const quoted = await runTurnCommit(ctx2, pre2.baseVersion, {
+            type: "error",
+            message: "Execution failed: MCP server: Client not connected (Connection is disposed)",
+        });
+        expect(quoted.published).toBe(true);
+        expect(quoted.version).toBe(2);
+        expect(readTurnSentinel(h.sessionDir)).toBeNull();
+    });
+
+    describe("review M1 (#376): the legacy publish paths never publish an uncommitted turn", () => {
+        const LOST = "Copilot runtime exited (pid 4242, code none, signal SIGKILL) during the turn: Connection is closed.";
+
+        /** A turn whose runtime died: preamble, sentinel, a torn write, then the unpublished commit outcome. */
+        async function loseTurn(h, expectedVersion, turnKey, { createLayout = false } = {}) {
+            const ctx = h.ctxFor(expectedVersion, turnKey);
+            const pre = await runTurnPreamble(ctx);
+            // A first turn starts from nothing; the runtime creates the session files.
+            if (createLayout) makeSessionLayout(h.sessionStateDir, h.sessionId);
+            writeTurnSentinel(h.sessionDir, turnKey, pre.kind === "fresh" ? { freshChain: true } : undefined);
+            fs.appendFileSync(path.join(h.sessionDir, "events.jsonl"), '{"m":"torn-by-runtime-exit"}\n');
+            const lost = await runTurnCommit(ctx, pre.baseVersion, { type: "error", message: LOST, transportLoss: true });
+            expect(lost.published).toBe(false);
+            expect(readTurnSentinel(h.sessionDir)).not.toBeNull();
+            return pre;
+        }
+
+        /** Every byte the store holds, so "unchanged" is exact. */
+        function storeDigest(h) {
+            const root = path.join(h.root, "session-store");
+            const entries = [];
+            const walk = (dir) => {
+                if (!fs.existsSync(dir)) return;
+                for (const entry of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+                    const full = path.join(dir, entry.name);
+                    if (entry.isDirectory()) walk(full);
+                    else entries.push(`${path.relative(root, full)}:${fs.readFileSync(full).toString("base64")}`);
+                }
+            };
+            walk(root);
+            return entries.join("\n");
+        }
+
+        function idleManager(h) {
+            const manager = new SessionManager(undefined, h.store, {}, h.sessionStateDir);
+            manager.sessionLastTouchedAt.set(h.sessionId, Date.now() - 60_000);
+            return manager;
+        }
+
+        it("the eviction sweep deletes a first turn's dirty dir instead of publishing it over an empty store", async () => {
+            const h = makeHarness();
+            const pre = await loseTurn(h, 0, "t0", { createLayout: true });
+            expect(pre.kind).toBe("fresh");
+            expect((await h.store.probeSnapshot(h.sessionId)).exists).toBe(false);
+
+            const manager = idleManager(h);
+            expect(await manager.sweepIdleSessions(1_000)).toBe(1);
+
+            expect((await h.store.probeSnapshot(h.sessionId)).exists).toBe(false);
+            expect(storeDigest(h)).toBe("");
+            expect(fs.existsSync(h.sessionDir)).toBe(false);
+            expect(manager.sessionLastTouchedAt.has(h.sessionId)).toBe(false);
+
+            // The retry starts the turn again from nothing, not from the torn files.
+            const retry = await runTurnPreamble(h.ctxFor(0, "t0"));
+            expect(retry.kind).toBe("fresh");
+            expect(retry.lossy).toBe(false);
+        });
+
+        it("the eviction sweep leaves a legacy head byte-for-byte unchanged when the turn on top of it was lost", async () => {
+            const h = makeHarness();
+            makeSessionLayout(h.sessionStateDir, h.sessionId, "legacy");
+            await h.store.checkpoint(h.sessionId);
+            const legacy = await h.store.probeSnapshot(h.sessionId);
+            expect(legacy.exists).toBe(true);
+            expect(legacy.legacy).toBe(true);
+            const before = storeDigest(h);
+
+            const pre = await loseTurn(h, 0, "t1");
+            expect(pre.kind).toBe("warm");
+            const manager = idleManager(h);
+            expect(await manager.sweepIdleSessions(1_000)).toBe(1);
+
+            expect(storeDigest(h)).toBe(before);
+            expect(fs.existsSync(h.sessionDir)).toBe(false);
+            await h.store.hydrate(h.sessionId);
+            const restored = fs.readFileSync(path.join(h.sessionDir, "events.jsonl"), "utf8");
+            expect(restored).toContain("legacy");
+            expect(restored).not.toContain("torn-by-runtime-exit");
+        });
+
+        it("dehydrate and checkpoint refuse a dirty dir (the store keeps its last commit) and publish a clean one", async () => {
+            const h = makeHarness();
+            await loseTurn(h, 0, "t0", { createLayout: true });
+            const manager = new SessionManager(undefined, h.store, {}, h.sessionStateDir);
+
+            expect(await manager.checkpoint(h.sessionId)).toEqual({ unpublished: "dirty_turn" });
+            expect(await manager.dehydrate(h.sessionId, "test")).toEqual({ unpublished: "dirty_turn" });
+            expect(storeDigest(h)).toBe("");
+            // The dir stays for the next preamble, which discards the uncommitted turn.
+            expect(fs.existsSync(h.sessionDir)).toBe(true);
+
+            // Control: the same files without the sentinel are published as before.
+            clearTurnSentinel(h.sessionDir);
+            expect(await manager.checkpoint(h.sessionId)).toBeUndefined();
+            const published = await h.store.probeSnapshot(h.sessionId);
+            expect(published.exists).toBe(true);
+            expect(published.legacy).toBe(true);
+        });
+    });
+
+    it("issue 329: the retry of a transport-loss turn hydrates the last committed snapshot and commits on top of it", async () => {
+        const h = makeHarness();
+        makeSessionLayout(h.sessionStateDir, h.sessionId);
+        await runHealthyTurn(h, 0, "t1");
+        const ctx2 = h.ctxFor(1, "t2");
+        const pre2 = await runTurnPreamble(ctx2);
+        writeTurnSentinel(h.sessionDir, "t2");
+        fs.appendFileSync(path.join(h.sessionDir, "events.jsonl"), '{"m":"torn"}\n');
+        await runTurnCommit(ctx2, pre2.baseVersion, { type: "error", message: "Connection is closed.", transportLoss: true });
+
+        // Same turnKey, fresh activity (the orchestration's connection-closed retry).
+        const retry = await runHealthyTurn(h, 1, "t2", "turn2-retry");
+        expect(retry.pre.kind).toBe("hydrated");
+        expect(retry.pre.baseVersion).toBe(1);
+        expect(retry.committed.version).toBe(2);
+        const events = fs.readFileSync(path.join(h.sessionDir, "events.jsonl"), "utf8");
+        expect(events).not.toContain("torn");
+        expect(events).toContain("turn2-retry");
     });
 
     it("F2: crash before the CAS write → retry re-runs the turn from clean state", async () => {

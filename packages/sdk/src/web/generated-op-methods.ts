@@ -131,6 +131,7 @@ export const GENERATED_OP_NAMES: readonly string[] = [
     "listMotds",
     "listPausedSessions",
     "listProviders",
+    "listRuntimeDecisionModels",
     "listSessionGroups",
     "listSessions",
     "listSessionShares",
@@ -151,8 +152,10 @@ export const GENERATED_OP_NAMES: readonly string[] = [
     "readArtifactBase64",
     "readCanvasKv",
     "readFacts",
+    "readSessionWorkflowCard",
     "readSessionWorkflowDefinition",
     "readWorkflow",
+    "readWorkflowSkills",
     "regenerateSession",
     "removeCanvasShareLink",
     "removeProviderLimit",
@@ -176,6 +179,7 @@ export const GENERATED_OP_NAMES: readonly string[] = [
     "sendAnswer",
     "sendMessage",
     "sendSessionEvent",
+    "sendWorkflowInput",
     "sessionWorkspaceFiles",
     "setAgentPackageEnabled",
     "setAgentPackageScope",
@@ -223,6 +227,7 @@ export const GENERATED_OP_NAMES: readonly string[] = [
     "upsertGraphEdge",
     "upsertGraphNamespace",
     "upsertGraphNode",
+    "validateWorkflowDefinition",
     "waitForStatusChange",
     "writeCanvasKv",
 ];
@@ -336,14 +341,16 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
-     * Stage 2.3: a person's Make a copy of a package's locked Workflow Definition in a session (every deployment takes a person's workflow commands; 501 only from a client created without them): its revision (default the newest) is saved as the session's own, editable definition at revision 1, named as its YAML names it; the session reads a note about it on its next turn. A name the session already has refuses it (409 DEFINITION_EXISTS). Owner or admin.
+     * Stage 2.3: a person's Make a copy of a package's locked Workflow Definition in a session (accepts definitionId or name; every deployment takes a person's workflow commands; 501 only from a client created without them): its revision (default the newest) is saved as the session's own, editable definition at revision 1, named as its YAML names it; the session reads a note about it on its next turn. A name the session already has refuses it (409 DEFINITION_EXISTS). Owner or admin. originatingSessionId inside a Workflow is refused (403 WORKFLOW_DEFINITION_TOOLS_REFUSED).
      * @remarks `POST /sessions/:sessionId/workflow-definitions/copy` — access: `session:manage`
      */
     copySessionWorkflowDefinition(params: {
         sessionId: string;
         definitionId?: any;
+        name?: any;
         revision?: any;
         operationId?: any;
+        originatingSessionId?: any;
     }): Promise<any>;
 
     /**
@@ -417,7 +424,7 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
-     * Stage 2.3: make a session for a package's Workflow Definition (ref, <package>/<name>): a session (model: default the deployment's) with the definition attached and locked at the package's version, instructions to coordinate it from its interface card, and a first message that asks the session to greet the person and ask for the inputs it needs. 404 PACKAGE_WORKFLOW_NOT_FOUND for a definition the caller cannot use.
+     * Stage 2.3: make a session for a package's Workflow Definition (ref, <package>/<name>): a session (model: default the deployment's) with the definition attached and locked at the package's version, instructions to coordinate it from its interface card, and a first message that asks the session to greet the person and ask for the inputs it needs. originatingSessionId inside a Workflow is refused (403 WORKFLOW_DEFINITION_TOOLS_REFUSED). 404 PACKAGE_WORKFLOW_NOT_FOUND for a definition the caller cannot use.
      * @remarks `POST /sessions/for-workflow` — access: `session:create`
      */
     createSessionForWorkflow(params: {
@@ -427,6 +434,7 @@ export interface ManagementOps {
         contextTier?: any;
         groupId?: any;
         visibility?: any;
+        originatingSessionId?: any;
     }): Promise<any>;
 
     /**
@@ -568,13 +576,15 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
-     * A person deletes a session's Workflow Definition (501 only from a client created without a person's workflow commands). Refused while one of its Workflows is running (409 DEFINITION_IN_USE, naming them). Its revisions stay, so a finished Workflow keeps its copy. Owner or admin.
+     * A person deletes a session's Workflow Definition (accepts definitionId or name, replay-safe by operationId; 501 only from a client created without a person's workflow commands). Refused while one of its Workflows is running (409 DEFINITION_IN_USE, naming them). Its revisions stay, so a finished Workflow keeps its copy. Owner or admin. originatingSessionId inside a Workflow is refused (403 WORKFLOW_DEFINITION_TOOLS_REFUSED).
      * @remarks `POST /sessions/:sessionId/workflow-definitions/delete` — access: `session:manage`
      */
     deleteSessionWorkflowDefinition(params: {
         sessionId: string;
         definitionId?: any;
+        name?: any;
         operationId?: any;
+        originatingSessionId?: any;
     }): Promise<any>;
 
     /**
@@ -816,7 +826,7 @@ export interface ManagementOps {
     getLogConfig(params?: Record<string, never>): Promise<any>;
 
     /**
-     * Configured and effective user, cluster and system defaults plus per-system-agent overrides.
+     * Configured and effective user, cluster-chat, Cluster Decision and system defaults plus per-system-agent overrides.
      * @remarks `GET /model-defaults` — access: `authed`
      */
     getModelDefaults(params?: Record<string, never>): Promise<any>;
@@ -875,7 +885,7 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
-     * The agent pivot from the usage ledger: tokens, turns, sessions and models per agent over the window (with '(none)' for sessions bound to no agent), each with a per-day series, plus a flat day-by-agent series for a stacked chart. Same viewer scoping and `providers` filter as the usage summary.
+     * The agent pivot from the same usage rows: tokens, chat turns/sessions, chat-only `turnTokens`, settled operations, unknown usage operations and models per agent over the window (with '(none)' for sessions bound to no agent), plus per-day series. Same viewer scoping and `providers` filter as the usage summary.
      * @remarks `GET /providers/usage-agents` — access: `authed`
      */
     getProviderUsageAgents(params: {
@@ -890,7 +900,7 @@ export interface ManagementOps {
     getProviderUsageGrid(params?: Record<string, never>): Promise<any>;
 
     /**
-     * The cluster summary from the usage ledger: today / week / month token totals with the input, output and cache split, a per-UTC-day series, and the per-model pivot across providers, reasoning efforts and context tiers. `providers` is a comma-separated list of names; absent means all. Admins see the whole cluster (system sessions included); everyone else sees their own turns.
+     * The cluster summary from chat turns plus settled inference operations: today / week / month token totals with the input, output and cache split, per-UTC-day and model pivots. `turns`, `sessions` and `turnTokens` stay chat-only; `operations` and `unknownUsageOperations` expose settled non-chat attempts and omitted provider usage. `providers` is a comma-separated list of names; absent means all. Admins see the whole cluster; everyone else sees their own usage.
      * @remarks `GET /providers/usage-summary` — access: `authed`
      */
     getProviderUsageSummary(params: {
@@ -907,7 +917,7 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
-     * The caller's effective access to this session's tree: { visibility, relation, canWrite, canManage, owner }.
+     * The caller's effective access to this session's root-resolved tree. The response includes the stored root visibility for compatibility plus isSystem and systemVisibility (read|admin for a system tree, null otherwise); use isSystem + systemVisibility to interpret access, relation, canWrite and canManage.
      * @remarks `GET /sessions/:sessionId/access` — access: `session:read`
      */
     getSessionAccess(params: {
@@ -1149,7 +1159,7 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
-     * Grant (or update) a targeted share ({ user: { provider, subject, email?, displayName? }, access: read|write }). Owner or admin.
+     * Grant (or update) a targeted share ({ user: { provider, subject, email?, displayName? }, access: read|write }). Owner or admin. Returns 409 SYSTEM_SESSION_PROTECTED for an authorized system-tree request.
      * @remarks `POST /sessions/:sessionId/shares` — access: `session:share`
      */
     grantSessionShare(params: {
@@ -1301,6 +1311,12 @@ export interface ManagementOps {
     listProviders(params?: Record<string, never>): Promise<any>;
 
     /**
+     * Usable shared runtime Decision models, separate from chat models and personal providers.
+     * @remarks `GET /models/decision` — access: `authed`
+     */
+    listRuntimeDecisionModels(params?: Record<string, never>): Promise<any>;
+
+    /**
      * List session groups.
      * @remarks `GET /management/session-groups` — access: `group:list`
      */
@@ -1321,7 +1337,7 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
-     * Keyset-paginated session listing, optionally restricted to the authenticated viewer and to system or regular sessions.
+     * Keyset-paginated session listing, optionally restricted to the authenticated viewer, incremental updatedAfter cutoff, and system or regular sessions.
      * @remarks `GET /management/sessions` — access: `session:list`
      */
     listSessionsPage(params: {
@@ -1330,6 +1346,7 @@ export interface ManagementOps {
         includeDeleted?: boolean;
         systemFilter?: string;
         viewerOnly?: boolean;
+        updatedAfter?: number;
     }): Promise<any>;
 
     /**
@@ -1478,6 +1495,15 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
+     * Read a package Workflow Definition's interface card (<package>/<name>) in the context of an owning session. Uses the owning session's owner as viewer; requires session:manage (enforced even when ownership enforcement is off) so share-readers cannot probe private user-scope package cards. 404 NOT_FOUND for unreadable sessions, 403 FORBIDDEN for non-owner share-readers, 404 PACKAGE_WORKFLOW_NOT_FOUND if absent.
+     * @remarks `GET /sessions/:sessionId/workflow-definitions/card` — access: `session:manage`
+     */
+    readSessionWorkflowCard(params: {
+        sessionId: string;
+        name?: string;
+    }): Promise<any>;
+
+    /**
      * One of a session's Workflow Definitions, by definitionId (deleted ones too) or by name (its live one), with a revision's YAML, diagnostics and graph (null for a revision with errors) (revision, a JSON integer; default the newest); personCommands says whether the deployment takes a person's save, start and delete, and viewer whether this caller may send them. A caller who may not gets no YAML, and the input schema and diagnostics without what their author wrote. 404 DEFINITION_NOT_FOUND or REVISION_NOT_FOUND.
      * @remarks `GET /sessions/:sessionId/workflow-definition` — access: `session:read`
      */
@@ -1489,7 +1515,7 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
-     * Read a durable Workflow session without changing it: its definition (state, current revision, diagnostics; no YAML), graph and runs, and one run (runId, default the live run). Each section of the run holds its newest rows; rows still open are listed apart, however old, and run.pages gives each section's nextCursor. Separate reads: cursor (JSON: a nextCursor given back as it was) reads that section's next, older page; executionId (not with cursor) one node execution's whole output or error; limit (a JSON integer, 1 to 200) sets the rows per page; kvRevision (a JSON integer) a revision of the run's variables, and kvKey with it one variable, whole; agentVersions (JSON true, alone) the agent versions publishing the current revision would lock now, locking nothing; definitionRevision (a JSON integer, alone) that revision's YAML as saved and formatted; stepInput (JSON { state, input? }, alone) an agent step's input fields in the current draft and, with input, the draft's YAML with only that step's inputs changed. The two YAML reads are for a caller who may change the workflow. 404 NOT_FOUND unless the session is readable, WORKFLOW_NOT_FOUND for a session that is not a durable Workflow, RUN_NOT_FOUND, EXECUTION_NOT_FOUND, KV_REVISION_NOT_FOUND or DEFINITION_REVISION_NOT_FOUND for a run, execution or revision it does not have; 400 WORKFLOW_CURSOR_INVALID for a cursor that a read of this workflow did not return, WORKFLOW_READ_INVALID for an invalid limit or executionId, or a cursor with an executionId.
+     * Read a durable Workflow session without changing it: its definition (state, current revision, diagnostics; no YAML), graph and runs, and one run (runId, default the live run). Each section of the run holds its newest rows; rows still open are listed apart, however old, and run.pages gives each section's nextCursor. Separate reads: cursor (JSON: a nextCursor given back as it was) reads that section's next, older page; executionId (not with cursor) one node execution's whole input and its whole output or error (each page and view row has an inputPreview beside its outputPreview); limit (a JSON integer, 1 to 200) sets the rows per page; kvRevision (a JSON integer) a revision of the run's variables, and kvKey with it one variable, whole; agentVersions (JSON true, alone) the agent versions publishing the current revision would lock now, locking nothing; definitionRevision (a JSON integer, alone) that revision's YAML as saved and formatted; stepInput (JSON { state, input? }, alone) an agent step's input fields in the current draft and, with input, the draft's YAML with only that step's inputs changed. The two YAML reads are for a caller who may change the workflow. 404 NOT_FOUND unless the session is readable, WORKFLOW_NOT_FOUND for a session that is not a durable Workflow, RUN_NOT_FOUND, EXECUTION_NOT_FOUND, KV_REVISION_NOT_FOUND or DEFINITION_REVISION_NOT_FOUND for a run, execution or revision it does not have; 400 WORKFLOW_CURSOR_INVALID for a cursor that a read of this workflow did not return, WORKFLOW_READ_INVALID for an invalid limit or executionId, or a cursor with an executionId. rerunPlan (JSON { executionId?, mode?: run_again | continue | supply, revision?, outcome?, viaMcp? }, alone; never an output) previews a re-run of an ended Workflow from a step as Start would make it: the chosen visit, revision fit (default the source Workflow's revision), reused and carried counts, warnings, supplyContract and, with outcome, a supply preview; for a decision, supplyContract.outcomeOnly is true and supplyContract.outcomes lists the choices, with no output schema or maxOutputBytes; a revision that does not fit or an outcome that is not valid is still 200. allowed and blockedReason say whether this caller's Start would be taken (viaMcp: true, or originatingSessionId, never reuses an answered approval); a caller who cannot start Workflows reads only revision { target, source, fits }. 400 RERUN_VISIT_REQUIRED, 404 RERUN_VISIT_NOT_FOUND, 409 RERUN_SOURCE_ACTIVE or RERUN_SOURCE_GONE, 422 RERUN_NOT_A_WORKFLOW, RERUN_VISIT_NOT_ALLOWED or RERUN_SUPPLY_NOT_ALLOWED.
      * @remarks `GET /sessions/:sessionId/workflow` — access: `session:read`
      */
     readWorkflow(params: {
@@ -1503,6 +1529,15 @@ export interface ManagementOps {
         agentVersions?: any;
         definitionRevision?: any;
         stepInput?: any;
+        rerunPlan?: any;
+    }): Promise<any>;
+
+    /**
+     * List Workflow authoring skills packaged with this deployment (omit name) or read one skill's Markdown body by exact name (404 WORKFLOW_SKILL_NOT_FOUND when unknown).
+     * @remarks `GET /workflow-definitions/skills` — access: `authed`
+     */
+    readWorkflowSkills(params: {
+        name?: string;
     }): Promise<any>;
 
     /**
@@ -1610,7 +1645,7 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
-     * Revoke a targeted share ({ user: { provider, subject } }). Owner or admin.
+     * Revoke a targeted share ({ user: { provider, subject } }), including a stored grant on a system tree. Owner or admin.
      * @remarks `POST /sessions/:sessionId/shares/revoke` — access: `session:share`
      */
     revokeSessionShare(params: {
@@ -1651,7 +1686,7 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
-     * A person saves the next revision of a session's Workflow Definition (every deployment takes a person's workflow commands; 501 WORKFLOW_COMMANDS_UNAVAILABLE only from a client created without them). definitionId and expectedRevision name the revision the edit was based on; without them, the first save of name. A newer revision saved meanwhile refuses it (409 REVISION_STALE, with who saved it and when); a deleted definition 409 DEFINITION_DELETED; a revision with errors is saved with them. The session reads a note about it on its next turn; nothing wakes it. Owner or admin; operationId makes a retry return its first receipt.
+     * A person saves the next revision of a session's Workflow Definition (every deployment takes a person's workflow commands; 501 WORKFLOW_COMMANDS_UNAVAILABLE only from a client created without them). definitionId and expectedRevision name the revision the edit was based on; without them, the first save of name. A newer revision saved meanwhile refuses it (409 REVISION_STALE, with who saved it and when); a deleted definition 409 DEFINITION_DELETED; a revision with errors is saved with them. The session reads a note about it on its next turn; nothing wakes it. Owner or admin; operationId makes a retry return its first receipt. originatingSessionId inside a Workflow is refused (403 WORKFLOW_DEFINITION_TOOLS_REFUSED).
      * @remarks `POST /sessions/:sessionId/workflow-definitions/save` — access: `session:manage`
      */
     saveSessionWorkflowDefinition(params: {
@@ -1661,6 +1696,7 @@ export interface ManagementOps {
         definitionId?: any;
         expectedRevision?: any;
         operationId?: any;
+        originatingSessionId?: any;
     }): Promise<any>;
 
     /**
@@ -1716,6 +1752,21 @@ export interface ManagementOps {
         sessionId: string;
         eventName?: any;
         data?: any;
+    }): Promise<any>;
+
+    /**
+     * Deliver a typed message (payload <= 256 KiB, max depth 64; correlation <= 4 KiB) to a durable Workflow session waiting at an open receive step (501 WORKFLOW_COMMANDS_UNAVAILABLE only when workflow commands are disabled). Owner or admin only, enforced even while the ownership switch is off. Refuses agent-controlled Workflow subtrees (403 WORKFLOW_HUMAN_INPUT_DENIED), calls that declare an originating session via originatingSessionId (403 FORBIDDEN), and contracts accepted only by from:-bound receive steps (409 UNSUPPORTED_CONTRACT). Idempotent by (workflowId, sender, operationId); returns WorkflowInputSendReceipt.
+     * @remarks `POST /sessions/:sessionId/workflow/inputs` — access: `session:manage`
+     */
+    sendWorkflowInput(params: {
+        sessionId: string;
+        contract?: any;
+        payload?: any;
+        correlation?: any;
+        operationId?: any;
+        ttlSeconds?: any;
+        runId?: any;
+        originatingSessionId?: any;
     }): Promise<any>;
 
     /**
@@ -1810,7 +1861,7 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
-     * Set or clear the user or cluster ordinary-session default. Cluster scope requires admin.
+     * Set or clear a user, cluster-chat or cluster_decision default. Both cluster scopes require admin; cluster_decision accepts only an eligible shared Decision model.
      * @remarks `PUT /model-defaults` — access: `authed`
      */
     setModelDefault(params: {
@@ -1892,7 +1943,7 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
-     * Set the tree's sharing level (private | shared_read | shared_write). Owner or admin.
+     * Set the tree's stored sharing level (private | shared_read | shared_write). Owner or admin. Returns 409 SYSTEM_SESSION_PROTECTED for an authorized system-tree request.
      * @remarks `PUT /sessions/:sessionId/visibility` — access: `session:share`
      */
     setSessionVisibility(params: {
@@ -1974,12 +2025,13 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
-     * A person starts a new Workflow from a revision of a session's Workflow Definition (501 only from a client created without a person's workflow commands): revision, default the newest valid one; runAgainOf, a Workflow of this definition whose revision is started again (with its agent node models unless agentModels is given); agentModels (OF-S2-7), optional: agent node id (its key under states:) to { model: provider:model, reasoningEffort?, contextTier? }, checked against that revision and the owning session's catalog (the agent nodes spend as that session's owner, whoever starts it), an effort or tier being one the model lists (400 AGENT_MODELS_INVALID, 422 AGENT_MODEL_UNAVAILABLE); an empty map clears Run again's choices; without it every agent node uses the session's model. Refused for a session that has ended (409 SESSION_NOT_LIVE), a deleted definition (409 DEFINITION_DELETED) or a revision with errors (422 DEFINITION_INVALID). Owner or admin; operationId names the new Workflow, so a retry returns it. Optional key (1-128 characters, exact, nonblank valid Unicode without NUL) deduplicates starts in the owning session across different operationIds: a repeat returns the original Workflow, run and revision; different start arguments conflict. Use a new key, or omit it, for a deliberate new attempt.
+     * A person starts a new Workflow from a revision of a session's Workflow Definition (501 only from a client created without a person's workflow commands): accepts definitionId or name; revision, default the newest valid one; runAgainOf, a Workflow of this definition whose revision is started again (with its Agent model choices unless agentModels is given and its pinned Decision model choices unless decisionModels is given); workspace (optional): omit to capture the owning session's effective workspace and default folders; an object selects another record plus the captured defaults; null selects no workspace record but keeps captured defaults; "none" selects no workspace record and no defaults. agentModels (OF-S2-7), optional: agent node id (its key under states:) to { model: provider:model, reasoningEffort?, contextTier? }, checked against that revision and the owning session's catalog (the agent nodes spend as that session's owner, whoever starts it), an effort or tier being one the model lists (400 AGENT_MODELS_INVALID, 422 AGENT_MODEL_UNAVAILABLE); an empty map clears Run again's choices; without it every agent node uses the session's model. decisionModels is the separate Decision-node map: state id to { model }, checked against the exact revision and current eligible Cluster Decision Default catalog; it has no chat reasoning/context fallback. Refused for a session that has ended (409 SESSION_NOT_LIVE), a deleted definition (409 DEFINITION_DELETED) or a revision with errors (422 DEFINITION_INVALID). Owner or admin; operationId names the new Workflow, so a retry returns it. Optional key (1-128 characters, exact, nonblank valid Unicode without NUL) deduplicates starts in the owning session across different operationIds: a repeat returns the original Workflow, run and revision; different start arguments conflict. Use a new key, or omit it, for a deliberate new attempt. originatingSessionId inside a Workflow is refused (403 WORKFLOW_DEFINITION_TOOLS_REFUSED). rerunFrom ({ workflowId, executionId?, mode?: run_again | continue | supply, result?: { outcome, output? }, note? }) re-runs an ended Workflow of this definition from a step, reusing the steps before it: revision defaults to that Workflow's; omit inputs, workspace and runAgainOf (400 RERUN_ARGUMENT_REFUSED); mode supply records the given result of one top-level script, agent or decision step with a required note. Decision supply takes only the outcome. viaMcp: true (an MCP server's call) and originatingSessionId never reuse an answered approval (403 RERUN_APPROVAL_REUSED). Refusals: 404 RERUN_VISIT_NOT_FOUND or WORKFLOW_DELETED, 409 RERUN_SOURCE_ACTIVE, RERUN_SOURCE_GONE or WORKFLOW_TOOLS_UNAVAILABLE, 422 RERUN_INCOMPATIBLE, RERUN_VISIT_NOT_ALLOWED, RERUN_SUPPLY_NOT_ALLOWED, RERUN_SUPPLIED_RESULT_INVALID, RERUN_NOT_A_WORKFLOW or RERUN_TOO_LARGE. A server that supports it advertises workflows.rerun: true in its bootstrap.
      * @remarks `POST /sessions/:sessionId/workflow-definitions/start` — access: `session:manage`
      */
     startSessionWorkflowDefinition(params: {
         sessionId: string;
         definitionId?: any;
+        name?: any;
         revision?: any;
         runAgainOf?: any;
         inputs?: any;
@@ -1987,7 +2039,12 @@ export interface ManagementOps {
         notifyParent?: any;
         operationId?: any;
         agentModels?: any;
+        decisionModels?: any;
         key?: any;
+        workspace?: any;
+        originatingSessionId?: any;
+        rerunFrom?: any;
+        viaMcp?: any;
     }): Promise<any>;
 
     /**
@@ -2073,13 +2130,15 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
-     * Stage 2.3: a person takes the package's newer version of a locked Workflow Definition for the session's next Workflow (501 only from a client created without a person's workflow commands): it becomes the definition's next revision; running Workflows keep theirs. Owner or admin.
+     * Stage 2.3: a person takes the package's newer version of a locked Workflow Definition for the session's next Workflow (accepts definitionId or name; 501 only from a client created without a person's workflow commands): it becomes the definition's next revision; running Workflows keep theirs. Owner or admin. originatingSessionId inside a Workflow is refused (403 WORKFLOW_DEFINITION_TOOLS_REFUSED).
      * @remarks `POST /sessions/:sessionId/workflow-definitions/update-package` — access: `session:manage`
      */
     updateSessionWorkflowPackage(params: {
         sessionId: string;
         definitionId?: any;
+        name?: any;
         operationId?: any;
+        originatingSessionId?: any;
     }): Promise<any>;
 
     /**
@@ -2155,6 +2214,7 @@ export interface ManagementOps {
         content?: any;
         contentType?: any;
         contentEncoding?: any;
+        ifAbsent?: any;
     }): Promise<any>;
 
     /**
@@ -2179,6 +2239,14 @@ export interface ManagementOps {
      */
     upsertGraphNode(params: {
         input?: any;
+    }): Promise<any>;
+
+    /**
+     * Pure no-write validation of Workflow YAML against this deployment's compiler, scripts posture, and Cluster Decision Default capability. Returns { valid, name, errors, warnings, graph, inputsSchema } with zero DB writes.
+     * @remarks `POST /workflow-definitions/validate` — access: `authed`
+     */
+    validateWorkflowDefinition(params: {
+        yaml?: any;
     }): Promise<any>;
 
     /**
@@ -2335,6 +2403,7 @@ export function createManagementOps(
         listMotds: (params: Record<string, unknown> = {}) => callOp("listMotds", params),
         listPausedSessions: (params: Record<string, unknown> = {}) => callOp("listPausedSessions", params),
         listProviders: (params: Record<string, unknown> = {}) => callOp("listProviders", params),
+        listRuntimeDecisionModels: (params: Record<string, unknown> = {}) => callOp("listRuntimeDecisionModels", params),
         listSessionGroups: (params: Record<string, unknown> = {}) => callOp("listSessionGroups", params),
         listSessions: (params: Record<string, unknown> = {}) => callOp("listSessions", params),
         listSessionShares: (params: Record<string, unknown> = {}) => callOp("listSessionShares", params),
@@ -2355,8 +2424,10 @@ export function createManagementOps(
         readArtifactBase64: (params: Record<string, unknown> = {}) => callOp("readArtifactBase64", params),
         readCanvasKv: (params: Record<string, unknown> = {}) => callOp("readCanvasKv", params),
         readFacts: (params: Record<string, unknown> = {}) => callOp("readFacts", params),
+        readSessionWorkflowCard: (params: Record<string, unknown> = {}) => callOp("readSessionWorkflowCard", params),
         readSessionWorkflowDefinition: (params: Record<string, unknown> = {}) => callOp("readSessionWorkflowDefinition", params),
         readWorkflow: (params: Record<string, unknown> = {}) => callOp("readWorkflow", params),
+        readWorkflowSkills: (params: Record<string, unknown> = {}) => callOp("readWorkflowSkills", params),
         regenerateSession: (params: Record<string, unknown> = {}) => callOp("regenerateSession", params),
         removeCanvasShareLink: (params: Record<string, unknown> = {}) => callOp("removeCanvasShareLink", params),
         removeProviderLimit: (params: Record<string, unknown> = {}) => callOp("removeProviderLimit", params),
@@ -2380,6 +2451,7 @@ export function createManagementOps(
         sendAnswer: (params: Record<string, unknown> = {}) => callOp("sendAnswer", params),
         sendMessage: (params: Record<string, unknown> = {}) => callOp("sendMessage", params),
         sendSessionEvent: (params: Record<string, unknown> = {}) => callOp("sendSessionEvent", params),
+        sendWorkflowInput: (params: Record<string, unknown> = {}) => callOp("sendWorkflowInput", params),
         sessionWorkspaceFiles: (params: Record<string, unknown> = {}) => callOp("sessionWorkspaceFiles", params),
         setAgentPackageEnabled: (params: Record<string, unknown> = {}) => callOp("setAgentPackageEnabled", params),
         setAgentPackageScope: (params: Record<string, unknown> = {}) => callOp("setAgentPackageScope", params),
@@ -2427,6 +2499,7 @@ export function createManagementOps(
         upsertGraphEdge: (params: Record<string, unknown> = {}) => callOp("upsertGraphEdge", params),
         upsertGraphNamespace: (params: Record<string, unknown> = {}) => callOp("upsertGraphNamespace", params),
         upsertGraphNode: (params: Record<string, unknown> = {}) => callOp("upsertGraphNode", params),
+        validateWorkflowDefinition: (params: Record<string, unknown> = {}) => callOp("validateWorkflowDefinition", params),
         waitForStatusChange: (params: Record<string, unknown> = {}) => callOp("waitForStatusChange", params),
         writeCanvasKv: (params: Record<string, unknown> = {}) => callOp("writeCanvasKv", params),
     };

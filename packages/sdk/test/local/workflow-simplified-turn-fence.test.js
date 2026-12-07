@@ -33,11 +33,16 @@ const control = (seq, kind, text = `${kind}-${seq}`) => ({ seq, kind, text, crea
 function fenceStore({ visit, requestIds = new Map(), failIds = false }) {
     const reads = [];
     const dropped = [];
+    const lost = [];
     const fence = {
         reads,
         dropped,
+        // The visits' conversations recorded as lost (review D-2).
+        lost,
         // The turn visit readTurnVisit answers now (a test may change it between attempts).
         visit,
+        // The state of a session: new step's own visit (NX2).
+        nodeState: "pending",
         store: {
             readWorkflowLineage: async sessionId => ({ sessionId, level: 2,
                 agentRoot: { childSessionId: AGENT_SESSION, nodeExecutionId: NX2, workflowSessionId: "wf-1", controllingSessionId: "parent", distance: 0 } }),
@@ -49,19 +54,32 @@ function fenceStore({ visit, requestIds = new Map(), failIds = false }) {
             readAgentRequiredTools: async () => [],
             readAgentMissingTools: async () => [],
             readTurnVisit: async (sessionId, ids) => { reads.push(["readTurnVisit", sessionId, ids]); return fence.visit; },
+            // Issue I1 (review R3-2): a session: new step's turn reads its own visit's state at admission.
+            readNodeStateAfterWriters: async nx => { reads.push(["readNodeStateAfterWriters", nx]); return fence.nodeState; },
             readControlRequestIds: async (sessionId, seqs) => {
                 reads.push(["readControlRequestIds", sessionId, seqs]);
                 if (failIds) throw new Error("the stops' ids could not be read");
                 return new Map(seqs.map(seq => [seq, requestIds.get(seq) ?? null]));
             },
             recordStopNotForTurn: async (sessionId, seq, turn) => { dropped.push([sessionId, seq, turn]); return { recorded: true }; },
+            recordAgentCycleMemoryLost: async record => { lost.push(record); return { recorded: true }; },
         },
     };
     return fence;
 }
 
+const lifecycleRoots = [];
+afterEach(() => { for (const root of lifecycleRoots.splice(0)) fs.rmSync(root, { recursive: true, force: true }); });
+function lifecycleDirs() {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "ps-wfs-fence-"));
+    lifecycleRoots.push(root);
+    const sessionStateDir = path.join(root, "session-state");
+    fs.mkdirSync(sessionStateDir, { recursive: true });
+    return { sessionStateDir, store: new FilesystemSessionStore(path.join(root, "session-store"), sessionStateDir) };
+}
+
 function harness({ visit, start = { stopped: false, controls: [] }, requestIds, turn, failIds = false, writeback = false, turnEnd = null,
-    lifecycle = null } = {}) {
+    lifecycle = null, cancelled } = {}) {
     const fence = fenceStore({ visit, requestIds, failIds });
     const calls = [];
     const aborts = [];
@@ -73,6 +91,7 @@ function harness({ visit, start = { stopped: false, controls: [] }, requestIds, 
             turnEnd: vi.fn(async (...args) => { calls.push(["turnEnd", ...args]); return turnEnd ? turnEnd(...args) : { stopped: false, late: [] }; }),
         },
         ...(lifecycle ? { sessionStore: lifecycle.store, sessionStateDir: lifecycle.sessionStateDir } : {}),
+        ...(cancelled ? { cancelled } : {}),
         managerExtras: {
             abortWarmSessionTurn: vi.fn(async (sessionId, options) => { aborts.push([sessionId, options.reason]); return { outcome: "aborted" }; }),
         },
@@ -179,6 +198,167 @@ describe("the turn-to-visit fence of a session that continues", () => {
         expect(plain.fence.reads.filter(([name]) => name === "readControlRequestIds")).toEqual([]);
     });
 
+    // Issue I1, review R4-1: readTurnVisit's plain read can see an open visit while a decision of it commits (a retry whose
+    // earlier attempt's completion was still committing when its worker was lost). Admission reads the fixed visit again,
+    // ordered after that decision: nothing reaches the model before it lands, and a decided visit's turn does not run.
+    it("a continued turn whose open visit is being decided waits for the decision: decided, it does not run; rolled back, it runs", async () => {
+        for (const [landed, runs] of [["completed", 0], ["pending", 1]]) {
+            const { h, fence } = harness({ visit: { nodeExecutionId: NX2, open: true, inherited: false }, writeback: true });
+            let commit = null;
+            fence.store.readNodeStateAfterWriters = nx => {
+                fence.reads.push(["readNodeStateAfterWriters", nx]);
+                return new Promise(resolve => { commit = () => resolve(landed); });
+            };
+            const turn = h.runTurn(AGENT_SESSION, { turnIndex: 21, clientMessageIds: [promptId(NX2)] }, "runTurnV5");
+            await vi.waitFor(() => expect(commit).toBeTypeOf("function"));
+            expect(fence.reads).toContainEqual(["readNodeStateAfterWriters", NX2]);
+            expect(h.session.runTurn).not.toHaveBeenCalled();
+            commit();
+            const result = await turn;
+            expect(h.session.runTurn).toHaveBeenCalledTimes(runs);
+            if (runs === 0) expect(result.type).toBe("stopped");
+        }
+    });
+
+    // Issue I1, review R3-2: a session: new step's turn (a retry after its result was recorded, or a prompt after it) whose
+    // own visit is decided does not run; one whose visit cannot be read fails (it is retried).
+    it("a session that does not continue: a turn whose own visit is decided does not run; an unreadable visit fails the turn", async () => {
+        const decided = harness({ visit: null });
+        decided.fence.nodeState = "completed";
+        const result = await decided.h.runTurn("agent-new", { turnIndex: 1, clientMessageIds: [promptId(NX2)] }, "runTurnV5");
+        expect(result).toMatchObject({ type: "stopped" });
+        expect(decided.h.session.runTurn).not.toHaveBeenCalled();
+        expect(decided.fence.reads).toContainEqual(["readNodeStateAfterWriters", NX2]);
+        const unreadable = harness({ visit: null });
+        unreadable.fence.store.readNodeStateAfterWriters = async () => { throw new Error("the visit could not be read"); };
+        await expect(unreadable.h.runTurn("agent-new", { turnIndex: 1, clientMessageIds: [promptId(NX2)] }, "runTurnV5")).rejects.toThrow(/could not be read/);
+        expect(unreadable.h.session.runTurn).not.toHaveBeenCalled();
+    });
+
+    // Review SF-3 (#382): a cancelled activity (its lock lost) recovers nothing, even when its visit was decided while it
+    // ran. It does not drop the warm session through the decided-visit path, and it returns cancelled, not stopped.
+    it("a cancelled turn whose visit was decided while it ran does not drop the warm session and returns cancelled", async () => {
+        let lockLost = false;
+        const { h, fence } = harness({ visit: { nodeExecutionId: NX2, open: true, inherited: false }, cancelled: () => lockLost,
+            turn: async () => {
+                fence.nodeState = "completed";
+                lockLost = true;
+                return { type: "error", message: `Session not found: ${AGENT_SESSION}` };
+            } });
+        const result = await h.runTurn(AGENT_SESSION, { turnIndex: 30, clientMessageIds: [promptId(NX2)] }, "runTurnV5");
+        expect(result.type).toBe("cancelled");
+        expect(h.session.runTurn).toHaveBeenCalledTimes(1);
+        expect(h.sessionManager.invalidateWarmSession).not.toHaveBeenCalled();
+        expect(h.traces.warn.filter(line => line.includes("it is not run again"))).toEqual([]);
+    });
+
+    // Review TH-3 (#382): the lock is lost while the decided visit is read, after the run reported a lost session.
+    it("TH-3: a lock lost while the decided visit is read drops no warm session and returns cancelled", async () => {
+        for (const cut of [true, false]) {
+            let lockLost = false;
+            let commit = null;
+            const { h, fence } = harness({ visit: { nodeExecutionId: NX2, open: true, inherited: false }, cancelled: () => lockLost,
+                turn: async () => {
+                    fence.store.readNodeStateAfterWriters = () => new Promise(resolve => { commit = resolve; });
+                    return { type: "error", message: `Session not found: ${AGENT_SESSION}` };
+                } });
+            const turn = h.runTurn(AGENT_SESSION, { turnIndex: 31, clientMessageIds: [promptId(NX2)] }, "runTurnV5");
+            await vi.waitFor(() => expect(commit).toBeTypeOf("function"));
+            lockLost = cut;
+            commit("completed");
+            const result = await turn;
+            expect(result.type).toBe(cut ? "cancelled" : "stopped");
+            expect(h.sessionManager.invalidateWarmSession).toHaveBeenCalledTimes(cut ? 0 : 1);
+            expect(h.traces.warn.filter(line => line.includes("it is not run again"))).toHaveLength(cut ? 0 : 1);
+        }
+    });
+
+    // Review TH-4 (#382): a turn whose lock is lost while admission decides it is not ended as stopped at admission.
+    it("TH-4: a lock lost while admission reads the visit returns cancelled: no turn end, no 'not run' record", async () => {
+        for (const cut of [true, false]) {
+            let lockLost = false;
+            let commit = null;
+            const { h, fence, calls } = harness({ visit: { nodeExecutionId: NX2, open: true, inherited: false }, cancelled: () => lockLost });
+            fence.store.readNodeStateAfterWriters = () => new Promise(resolve => { commit = resolve; });
+            const turn = h.runTurn(AGENT_SESSION, { turnIndex: 32, clientMessageIds: [promptId(NX2)] }, "runTurnV5");
+            await vi.waitFor(() => expect(commit).toBeTypeOf("function"));
+            lockLost = cut;
+            commit("completed");
+            const result = await turn;
+            expect(result.type).toBe(cut ? "cancelled" : "stopped");
+            expect(h.session.runTurn).not.toHaveBeenCalled();
+            expect(h.traces.info.filter(line => line.includes(`not run: its workflow visit ${NX2} is decided`))).toHaveLength(cut ? 0 : 1);
+            expect(calls.filter(([name]) => name === "turnEnd")).toHaveLength(cut ? 0 : 1);
+        }
+    });
+
+    it("TH-4: without turn control, a lock lost while the prompt's record drains returns cancelled", async () => {
+        for (const cut of [true, false]) {
+            let lockLost = false;
+            let releaseWrite = null;
+            const { h, fence } = harness({ visit: { nodeExecutionId: NX1, open: false, inherited: false }, cancelled: () => lockLost });
+            h.catalog.setActiveTurnIndex = vi.fn(async () => {});
+            h.catalog.recordEvents.mockImplementation(async (_sessionId, events) => {
+                h.recordedEvents.push(...events);
+                if (events.some(event => event.eventType === "user.message")) await new Promise(resolve => { releaseWrite = resolve; });
+            });
+            const readTurnVisit = fence.store.readTurnVisit;
+            fence.store.readTurnVisit = async (...args) => {
+                // The lock is lost while the admission drains the prompt's record.
+                setTimeout(() => { lockLost = cut; releaseWrite?.(); }, 0);
+                return readTurnVisit(...args);
+            };
+            const result = await h.runTurn(AGENT_SESSION, { turnIndex: 0, clientMessageIds: [promptId(NX1)] }, "runTurn");
+            expect(result.type).toBe(cut ? "cancelled" : "stopped");
+            expect(h.session.runTurn).not.toHaveBeenCalled();
+            expect(h.traces.info.filter(line => line.includes(`not run: its workflow visit ${NX1} is decided`))).toHaveLength(cut ? 0 : 1);
+        }
+    });
+
+    // Review TH-5/TH-6 (#382): the lock is lost after the visit was decided (its result reported), in the reply.
+    describe("TH-5/TH-6: a lost lock after the visit is decided", () => {
+        /** A lifecycle turn whose run reports a lost session after its visit is decided; dropping the session loses the lock. */
+        const decidedThenCut = ({ visit, input }) => {
+            const dirs = lifecycleDirs();
+            const sessionId = `${AGENT_SESSION}-${randomUUID()}`;
+            const state = { lockLost: false, armed: true };
+            const { h, fence } = harness({ visit, lifecycle: dirs, cancelled: () => state.lockLost,
+                turn: async () => {
+                    fence.nodeState = "completed";
+                    return { type: "error", message: `Session not found: ${sessionId}` };
+                } });
+            h.sessionManager.getOrCreate.mockImplementation(async () => { makeSessionLayout(dirs.sessionStateDir, sessionId); return h.session; });
+            h.sessionManager.invalidateWarmSession.mockImplementation(async () => { if (state.armed) state.lockLost = true; });
+            const unpublished = () => h.recordedEvents.filter(e => e.eventType === "session.snapshot_unpublished").map(e => e.data.reason);
+            return { h, fence, state, sessionId, unpublished, run: () => h.runTurn(sessionId, input, "runTurnV5") };
+        };
+
+        it("a direct prompt's cut attempt records no lost conversation; its retry, not run at admission, records it once", async () => {
+            const t = decidedThenCut({ visit: { nodeExecutionId: NX2, open: true, inherited: false },
+                input: { turnIndex: 40, clientMessageIds: [promptId(NX2)], snapshot: { turnKey: "k40" } } });
+            expect((await t.run()).type).toBe("cancelled");
+            expect(t.unpublished()).toEqual(["cancelled"]);
+            expect(t.fence.lost).toEqual([]);
+            t.state.armed = false;
+            t.state.lockLost = false;
+            expect((await t.run()).type).toBe("stopped");
+            expect(t.h.session.runTurn).toHaveBeenCalledTimes(1);
+            expect(t.fence.lost).toEqual([{ nodeExecutionId: NX2, childSessionId: t.sessionId, reason: "session_lost" }]);
+        });
+
+        it("an inherited prompt's cut attempt records the lost conversation itself, once (its retry cannot)", async () => {
+            const t = decidedThenCut({ visit: { nodeExecutionId: NX1, open: true, inherited: true },
+                input: { turnIndex: 41, prompt: "[SYSTEM: a timer fired]", snapshot: { turnKey: "k41" } } });
+            expect((await t.run()).type).toBe("cancelled");
+            expect(t.fence.lost).toEqual([{ nodeExecutionId: NX1, childSessionId: t.sessionId, reason: "session_lost" }]);
+            t.state.armed = false;
+            t.state.lockLost = false;
+            expect((await t.run()).type).toBe("stopped");
+            expect(t.h.session.runTurn).toHaveBeenCalledTimes(1);
+            expect(t.fence.lost).toHaveLength(1);
+        });
+    });
+
     // Review RT-D2 (C1): turn end gets the visit fence, exactly the turn visit live admission used (inherited included;
     // a null visit when the session names none), and only for a continued session's turn.
     describe("RT-D2 (C1): turn end carries the turn's visit fence", () => {
@@ -209,16 +389,6 @@ describe("the turn-to-visit fence of a session that continues", () => {
     // Review O-L1 (formal t4b, C1): a turn end from a saved result fences with the visit the live turn read, saved with
     // that result; it is not read again, so a newer named prompt recorded between the attempts cannot change it.
     describe("O-L1: the pre-saved retry fences with the visit saved with the result", () => {
-        const roots = [];
-        afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }); });
-        const lifecycleDirs = () => {
-            const root = fs.mkdtempSync(path.join(os.tmpdir(), "ps-wfs-fence-"));
-            roots.push(root);
-            const sessionStateDir = path.join(root, "session-state");
-            fs.mkdirSync(sessionStateDir, { recursive: true });
-            return { sessionStateDir, store: new FilesystemSessionStore(path.join(root, "session-store"), sessionStateDir) };
-        };
-
         it("an inherited-visit turn's saved result keeps its visit: that visit's own Stop still stops the retried end", async () => {
             const dirs = lifecycleDirs();
             const sessionId = `${AGENT_SESSION}-${randomUUID()}`;
@@ -267,7 +437,8 @@ describe("the turn-to-visit fence of a session that continues", () => {
             expect(h.session.takeUnsettledRun).toHaveBeenCalledTimes(1);
             expect(h.sessionManager.invalidateWarmSession).toHaveBeenCalledTimes(dropped);
             if (dropped) expect(order.map(([name]) => name)).toEqual(["invalidateWarmSession", "turnEnd"]);
-            if (dropped) expect(order[0].slice(1)).toEqual([AGENT_SESSION, { lockHeld: true }]);
+            // Issue I1, review R3-3: bounded, so a disconnect the CLI never answers does not hold the session lock.
+            if (dropped) expect(order[0].slice(1)).toEqual([AGENT_SESSION, { lockHeld: true, destroyDeadlineMs: 5_000 }]);
         }
     });
 

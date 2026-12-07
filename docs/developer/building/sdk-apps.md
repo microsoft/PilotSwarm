@@ -61,6 +61,8 @@ worker.registerTools([getWeather]);
 await worker.start();
 ```
 
+A handler's second argument is the Copilot SDK's invocation plus PilotSwarm's `PilotSwarmToolInvocationContext`: `durableSessionId` (the calling session), `facts` (tool-private facts), `turnSignal` and `countTurnCall`. `turnSignal` is aborted when the calling turn ends, including a Stop and the loss of the turn's Copilot runtime. The worker does not wait for a handler after that. A turn whose runtime was lost is not committed, and its retry runs again from the last committed turn, so the model may ask for the same call again. A handler with external effects should check `turnSignal` before each effect and make the effects idempotent: an effect it completed before the loss is delivered at least once.
+
 The client half connects to the deployment's Web API — all it needs is the portal URL:
 
 ```ts
@@ -116,7 +118,8 @@ use one in two ways:
   (`updateWorkflow`).
 
 ```ts
-// owner: a session from client.createSession(); yaml: a Workflow Definition.
+// owner: a session from client.createSession() that has run one turn (a person's
+// Start needs the default folders that a turn records); yaml: a Workflow Definition.
 const saved = await mgmt.saveSessionWorkflowDefinition(owner.sessionId,
   { name: "one-minute", yaml, operationId: crypto.randomUUID() });
 const { workflowId } = await mgmt.startSessionWorkflowDefinition(owner.sessionId,
@@ -196,8 +199,8 @@ Your worker can also contribute defaults to every session through:
 
 If the same plugin also powers the shipped UI packages, `plugin.json` may additionally define:
 
-- `tui.title`, `tui.splash`, `tui.splashFile` for the CLI/TUI, plus optional
-  `tui.splashMobile` / `tui.splashMobileFile` — a narrow-viewport splash
+- `palette.title`, `palette.splash`, `palette.splashFile` for the CLI/portal, plus optional
+  `palette.splashMobile` / `palette.splashMobileFile` — a narrow-viewport splash
   variant swapped in when the main art is wider than the pane
 - `portal.branding.title`, `portal.branding.pageTitle`, `portal.branding.splash`,
   `portal.branding.splashFile`, optional `portal.branding.splashMobile` /
@@ -212,7 +215,7 @@ Flat legacy keys such as `portal.title` and `portal.loadingMessage` are still
 accepted for backwards compatibility, but nested `portal.branding` /
 `portal.ui` / `portal.auth` is the preferred shape.
 
-Portal branding falls back to `portal.*`, then the matching `tui.*` values, and
+Portal branding falls back to `portal.*`, then the matching `portal.*` values, and
 finally PilotSwarm defaults. Portal auth is provider-based; the built-in
 optional provider is Entra ID, but the portal core no longer assumes Entra as
 the only supported option.

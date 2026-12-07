@@ -85,7 +85,7 @@ commit `1803c8cb`.
 | A Stop that times out without an outcome shows "Stop accepted; waiting for the turn to stop" (`stop_pending`). The notice clears when that Stop's `session.control_outcome` arrives. | The earlier text promised a retry that may not come. | 4.10 |
 | `message_agent` gains `deliver` (`next_turn`, the default, or `now`). `now` steers the child's running turn through `steerSessionTurn`. A `no_turn`, `legacy_turn`, `steering_disabled` or `too_many` refusal sends the text through the default next-turn path, and the tool result says which happened. The request id is derived from the tool call. | A parent could only queue a message for the child's next turn or end the child. | 4.13 |
 | New tool `stop_agent_turn(agent_id, reason?)` stops a child's current turn through `stopSessionTurn` (legacy path for an older turn), waits up to 15 s and keeps the child alive. | `cancel_agent` ends the whole child. | 4.13 |
-| A parent's control records the sender `{ kind: "agent", sessionId, display }`. The portal and the TUI name the parent agent on the item; portal items carry `data-actor-kind`. `sessions.steering` resolves for the parent session's owner. Stop is not gated. | A person reading the child's transcript must see who steered or stopped it. | 4.10, 4.13 |
+| A parent's control records the sender `{ kind: "agent", sessionId, display }`. The portal names the parent agent on the item; portal items carry `data-actor-kind`. `sessions.steering` resolves for the parent session's owner. Stop is not gated. | A person reading the child's transcript must see who steered or stopped it. | 4.10, 4.13 |
 | The turn after a stopped turn that left nothing saved (a stopped first turn) starts a fresh conversation quietly, without a lossy handoff or a restart notice; auto-titling ignores `[SYSTEM: ...]` notices. | A pre-existing fault, also on `main`, that the UX pass found after a Stop of a first turn. | 5.1 |
 
 ## Changes in revision 9
@@ -116,7 +116,7 @@ turn starts. The server side is unchanged.
 | Change | Why | Section |
 |---|---|---|
 | **D11.** Steer acts on what the composer holds: the typed text; a selected queued message (desktop: `↑` from an empty box or a click on its line); or, with an empty box, every queued text message in order (one steer each, the count on the button). A queued message with an image blocks Steer on the queue and on that message. Past the open-steer cap the rest stay queued with the `too_many` notice. | One Steer button for every case; no buttons on each queued line. | 4.10, 4.14, 8.1 |
-| A selected queued message shows `✕` (delete) in the composer. Phones have no per-message steer or delete (no line selection), as on `main`. | Desktop parity with the TUI's `↑`, `Ctrl+T` and `d`. | 4.10, 4.14 |
+| A selected queued message shows `✕` (delete) in the composer. Phones have no per-message steer or delete (no line selection), as on `main`. | Desktop parity with the portal's `↑`, `Ctrl+T` and `d`. | 4.10, 4.14 |
 | Phones (600 px or less): one line, `[input][📎][■ while a turn runs][blue button]`, no "you" label. While a turn accepts steering the blue button shows `↪`: a tap steers; with typed text a hold (about 0.45 s) opens "Steer now" (lit) and "Queue" above it. Otherwise it is the plain send or queue button. | No layout jump, and a wide input at 360 px. | 4.10, 8.1 |
 | The composer shows no turn status (no dot, no text). A hidden status element keeps `session-turn-state` and its attributes for screen readers and tests. | Owner decision. | 4.10 |
 | A queued message sent as a steer reads "↪ steering" in the strip. Once the model reads it (`session.steer_confirmed`) its line leaves the strip and the transcript steer item reads "Delivered". If the turn ends or is stopped first, it returns to `✓` queued with one notice and runs next, once. The interim "Delivered · leaves the queue when the turn ends" label is removed. | Owner decision 2 (2026-10-14). | 4.14 |
@@ -208,7 +208,7 @@ result: "stopped", or a result with late steers that ride with the next turn.
 ```mermaid
 flowchart LR
     subgraph Clients
-        P[Portal] & T[TUI] & M[MCP]
+        P[Portal] & T[portal] & M[MCP]
     end
     Clients -->|"Steer / Stop"| API["Web API, management client"]
     API -->|"cms_turn_control_add"| DB[("CMS: sessions row, session_events")]
@@ -898,7 +898,7 @@ Notes:
 | Detailed session view | `activeTurnIndex`, `turnHigh` and `acceptsTurnControl` (P5), in direct and Web API mode. List rows do not carry them. |
 | `StopTurnResult` | Gains `too_late` and `controlSeq`. `stop_forced` is reported only on the legacy path: on the new path a forced settle is still a stopped turn, and the trace records how it was stopped. |
 | MCP | New `steer_session_turn` (`session_id`, `text`, `request_id?`). `stop_turn` accepts `request_id` and reports `too_late`. A request id is generated when omitted and always returned. Refusals are ordinary results, with a `send_message` hint only for `no_turn` and `legacy_turn`. |
-| CLI | No separate command exposes Stop or Steer. The TUI is the terminal surface (4.10). |
+| CLI | No separate command exposes Stop or Steer. The portal is the terminal surface (4.10). |
 | Client contract (P14) | One request id per user action, kept with its kind and text until a definite answer. A client retries with the same id only after a transport failure. After a definite `no_turn` or `legacy_turn` refusal of a Steer, the composer sends the text as a normal message with a new client message id and never retries that request id. |
 | Size limit | No management-level limit, as for `sendMessage`. The Web API's 2 MB JSON body limit applies to the steer route too. |
 
@@ -1005,7 +1005,7 @@ three states.
 - **Send.** `sendSteer` arms the watch for the `user.message` before it calls
   `copilotSession.send({ prompt, mode: "immediate" })`, because the event can
   come first. It matches the confirmation by the message id that `send()`
-  returns. Installed Copilot SDK 1.0.13: `send` returns `Promise<string>`, and
+  returns. At the spike's installed Copilot SDK 1.0.13: `send` returns `Promise<string>`, and
   `MessageOptions.mode` is `"enqueue" | "immediate"`.
 - **Settlement.** At `session.idle` the gate closes first. The turn settles
   only when no send is in flight, no sent steer is unconfirmed, and an idle
@@ -1025,7 +1025,8 @@ three states.
   CLI 1.0.83 move the shell to the background; the turn then stays open until
   the shell ends. A V4 Stop therefore cancels the background tasks that the
   stopped turn started (`startedWithin { turn start, time of the Stop }`; a
-  task without `startedAt` is kept), bounded at 1.5 s. After an abort in that
+  task without `startedAt` is kept), bounded at 1.5 s; nothing is cancelled
+  or killed after that. After an abort in that
   state the CLI sends `assistant.idle { aborted: true }` and no
   `session.idle`, so after our own Stop that event settles the turn. A late
   `session.idle` of that run is ignored by the next run until its own
@@ -1228,9 +1229,9 @@ Rules:
   controls, the scheduled-activity sequence differs from 1.0.80 only by the
   removed race.
 
-### 4.10 Portal and TUI
+### 4.10 portal
 
-The TUI and the portal share the controller, the history and the labels
+The portal shares the controller, the history and the labels
 (`packages/app/ui/core/src/`).
 
 - **When Steer is offered.** `canSteer` needs the detailed view's
@@ -1248,14 +1249,14 @@ The TUI and the portal share the controller, the history and the labels
   Dismiss. A Stop that timed out
   without an outcome shows "Stop accepted; waiting for the turn to stop"
   (`stop_pending`) until that Stop's `session.control_outcome` arrives.
-- **TUI.** `Ctrl+T` in the prompt pane steers with the prompt text, the
+- **portal.** `Ctrl+T` in the prompt pane steers with the prompt text, the
   queued message selected with `↑`, or (empty prompt) every queued text
   message; a queued image refuses the last with a status-line hint. `Ctrl+X`
   or `Ctrl+Esc` stops. Pressing the same key again resends an unconfirmed
   request with the same id. `Alt+T` (`Option+T`) gives up unresolved requests,
   like the portal's Dismiss. The status hints and the `?` help show the keys
   while they apply. The keybinding docs and
-  `.github/skills/pilotswarm-tui/SKILL.md` are updated.
+  `.github/skills/pilotswarm-portal/SKILL.md` are updated.
 - **Request ids (P14).** One id per action. A transport failure shows
   "unconfirmed" with Retry, which reuses the id and never falls back to a
   message. Only a definite `no_turn` or `legacy_turn` refusal of a Steer sends
@@ -1296,9 +1297,9 @@ panels never collide.
 | `control-retry-button` | `data-request-id` |
 | `composer-input`, `transcript-user-message` | `transcript-user-message` has `data-client-message-id` |
 
-Parity: the TUI reports the same answers in its status line instead of inline
+Parity: the portal reports the same answers in its status line instead of inline
 notices, and its `Alt+T` gives up both kinds at once. The portal keeps a
-read-only collaborator out of the composer; the TUI in direct mode has no
+read-only collaborator out of the composer; the portal in direct mode has no
 per-session access model.
 
 ### 4.11 Feature flag and observability
@@ -1335,7 +1336,7 @@ per-session access model.
 
 - Canonical docs: `docs/api/reference.md` (the steer route, Stop options and
   outcomes, a "Stop and Steer" section), `docs/user-guide/portal.md`,
-  `docs/user-guide/keybindings.md`, `docs/user-guide/tui.md`, the MCP docs,
+  `docs/user-guide/portal.md`, the MCP docs,
   `docs/proposals/mcp-web-api-parity.md`, and `CHANGELOG.md`.
 - Architecture: `docs/architecture/orchestration/design.md` (1.0.81),
   `docs/architecture/internals/cms-schema.md` (columns, events, procedures,
@@ -1392,7 +1393,7 @@ no orchestration yield and no orchestration change.
 A message the person sent while a turn runs waits in the orchestration's queue
 (the outbox shows it `✓` queued). Steer sends it to the running turn now
 (D11): the selected queued message, or with an empty composer every queued
-text message in order. Delete (`✕`, the TUI's `d`) is the existing tombstone
+text message in order. Delete (`✕`, the portal's `d`) is the existing tombstone
 (`cancelPendingMessage`) and is never gated. Steer is offered only while the
 session's running turn accepts turn control, `sessions.steering` is
 effective for the viewer, and no message it would send has images (a steer
@@ -1491,9 +1492,12 @@ The evidence is local: the stopped turn's in-progress sentinel is still in
 the session directory, names a different turn, and records that its turn
 started on a conversation created fresh with nothing saved and not by a
 lossy replay (`freshChain`);
-the marker has no saved version, and the store is empty. Without that
-evidence (a store that lost saved turns, a retry of the same turn, a legacy
-directory, or the next turn on another worker) the lossy replay still runs. Before this rule the next
+the marker has no saved version, and the store is empty. On a worker without
+that directory, the stopped turn's own `session.snapshot_unpublished` record
+carries the same `freshChain` evidence (#376). Without that evidence (a store
+that lost saved turns, a retry of the same turn, a legacy directory, a record
+written by an older worker, or a failed read of the records) the lossy replay
+still runs. Before this rule the next
 turn recorded a lossy handoff on `main` too. PilotSwarm's auto-titling
 ignores `[SYSTEM: ...]` notices; it never reads the Copilot CLI's own
 `session.title_changed` event.
@@ -1754,13 +1758,13 @@ block, so these cases run concurrently with the rest of the file.
 - **Restart** (`turn-control-cms.test.js`): a system-session restart archive
   resets the turn columns, and its revive starts at turn 0 (P19).
 
-### 7.6 Browser and TUI
+### 7.6 Browser and portal
 
 Component level: `packages/app/ui/core/test/turn-control-history.test.mjs`,
 `turn-control-controller.test.mjs`, `turn-control-convert.test.mjs` (what
 Steer acts on, the image rule, the queue in order, the line leaving on
 confirmation), `steer-hold.test.mjs` (the phone hold menu),
-`packages/app/tui/test/turn-control-keys.test.mjs`,
+`packages/app/host/test/turn-control-keys.test.mjs`,
 and the portal e2e specs `packages/app/web/test/e2e/turn-control.spec.mjs`
 and `mobile-header-status.spec.mjs`. They assert every selector and attribute
 of the `data-testid` contract (4.10), labels across history pages and after a
@@ -1772,7 +1776,7 @@ The UX pass (plan phase U1) runs a real model and a browser:
   only with the flag on; each outcome label renders and survives a reload;
   Stop latency over 30 runs, 95th percentile at most 2 s (R1); Steer latency
   from `user.steer` to `session.steer_confirmed` over 30 runs between tool
-  calls, at most 2 s at the 95th percentile (R2); the TUI flows with matching
+  calls, at most 2 s at the 95th percentile (R2); the portal flows with matching
   keybinding and help surfaces; layouts at 320 x 400 and on the desktop, in Zen
   and a two-panel dashboard.
 - **U1b, local instance.** The window scenarios need a control to land in
@@ -1859,7 +1863,7 @@ All decisions are decided by the owner.
 
 | Check | Result |
 |---|---|
-| C1. The CLI folds an "immediate" send into a running turn and confirms it with the same message id | Done on Copilot SDK 1.0.13 with CLI 1.0.83, the current pins, with an Azure AI Foundry OpenAI Responses model (appendix 10.1). The installed SDK types confirm it: `send` returns the message id and accepts `mode: "immediate"`. GitHub Copilot and Anthropic cells belong to the integration run (7.7). |
+| C1. The CLI folds an "immediate" send into a running turn and confirms it with the same message id | Done on Copilot SDK 1.0.13 with CLI 1.0.83, the pins at the time of that spike, with an Azure AI Foundry OpenAI Responses model (appendix 10.1). The installed SDK types confirm it: `send` returns the message id and accepts `mode: "immediate"`. GitHub Copilot and Anthropic cells belong to the integration run (7.7). |
 | C2. `activityCtx.isCancelled()` turns true when the activity's lock renewal fails | Confirmed in source: duroxide renews every `lock_timeout / 2` (at least every 1 s) and cancels the activity's token when a renewal fails; duroxide-node 0.2.1 reads that token (appendix 10.3). Live tests M1 and M2 (7.5) cover it: with a 2 s lock, the resumed worker saw the cancellation after 2,003 ms. With the default 10 s lock timeout, expect about 7 s (3.9). |
 | C3. A worker can hold a LISTEN connection | Stock PostgreSQL: yes, covered by `turn-control-hub.test.js`. Without LISTEN, the hub degrades to the 5 s look, retries the connection, and worker start does not fail. HorizonDB: not covered yet; the dev pod has no HorizonDB configuration. The integration run decides HorizonDB coverage per test file. |
 

@@ -46,6 +46,8 @@ AZURE_STORAGE_CONTAINER=copilot-sessions
 # PILOTSWARM_ORCHESTRATION_CONCURRENCY=2
 # PILOTSWARM_WORKER_CONCURRENCY=2
 # PILOTSWARM_TURN_TIMEOUT_MS=1200000
+# PILOTSWARM_COPILOT_CLIENT_IDLE_STOP_MS=30000
+# PILOTSWARM_COPILOT_RUNTIME_OOM_SCORE_ADJ=1000
 ```
 
 > **Provider types and models** are declared in `.model_providers.json`, usually
@@ -60,6 +62,111 @@ AZURE_STORAGE_CONTAINER=copilot-sessions
 
 Credential references and `defaultModel` in a catalog remain supported only as
 a one-time legacy bootstrap path. New catalogs should contain neither.
+
+### Optional Workflow Decision catalog
+
+Workflow Decision is not enabled by merely installing this release. Its model
+catalog is separate from chat:
+
+```json
+{
+  "providers": [{
+    "id": "foundry-decision",
+    "type": "foundry-wif",
+    "baseUrl": "https://<resource>.services.ai.azure.com/openai/v1",
+    "models": [],
+    "decisionModels": [
+      { "name": "<deployment>", "description": "Workflow decisions" }
+    ]
+  }]
+}
+```
+
+A key-backed OpenAI-shaped Foundry catalog may use the same `decisionModels`
+entry with a configured instance key. `decisionModels` is a type declaration,
+not a credential and not a chat model. The concrete runtime provider instance
+must be shared, resolve its credential and endpoint, and be usable by the
+worker. Personal providers and ordinary `models` entries are never substituted.
+The eligible runtime list is exposed separately by `/api/v1/models/decision`.
+
+TypeSafe's System One models (for example Jev) use the Decision-only provider
+type `typesafe`. Its `models` is an empty array (keep the key: a release
+before Decision support cannot load an entry without it), it has at least one
+`decisionModels` entry, and an HTTPS `baseUrl` ending in `/v1`:
+
+```json
+{
+  "id": "typesafe",
+  "type": "typesafe",
+  "baseUrl": "https://api.typesafe.ai/v1",
+  "models": [],
+  "decisionModels": [
+    { "name": "jev-1.13.0", "description": "TypeSafe Jev, pinned release" }
+  ]
+}
+```
+
+Create a shared provider instance of this type with the TypeSafe API key. The
+worker sends it as `Authorization: Bearer <key>`; workload identity is not
+supported. Pin a release name rather than `jev-latest`, so a new TypeSafe
+release does not change a running Workflow's behavior. TypeSafe accepts at most
+255 `choice` options and 10 `score` levels; a larger question fails with
+`invalid_input` before any provider call. TypeSafe runs outside Azure, so a
+Decision state's input goes to TypeSafe: adding this type to the catalog is the
+operator's decision to allow that.
+
+After deploying the catalog, open **Admin Console → Model Providers** and choose
+an eligible model as the **Cluster Decision Default**. That default is the
+capability gate: without it (or if it becomes stale), save and Start fail closed
+for a Decision node while chat sessions and Workflows without Decision remain
+available. The portal forwards explicit per-node `decisionModels`; chat
+`agentModels` have a different schema and never authorize a Decision fallback.
+Malformed `decisionModels` metadata rejects the complete candidate type catalog; a worker keeps the last validated registry until the file is corrected. Chat availability then depends on that last-good registry, not on partial use of the malformed file.
+The MCP `list_models` tool exposes `decision_models` and
+`decision_default_model` separately from chat models.
+
+Operator upgrade order for this feature:
+
+1. If upgrading from 0099, stop new Starts and drain live Decision runs and
+   outstanding inference claims before stopping the old workers. A live run
+   without a stored provider binding returns `invalid_input` on a new worker;
+   the worker does not infer a provider from its name. A pre-0100 claim settled
+   after upgrade retains its reported usage but does not update live meters.
+   Reconcile any such usage by an operator-approved procedure. Stop the old
+   workers and deploy a catalog containing the separate
+   `decisionModels`; do not delete or rename the provider type while old
+   instances still reference it.
+2. Start the new release. CMS migrations **0097** (inference-operation
+   accounting), **0098** (Cluster Decision Default), **0099** (Decision test
+   interception), and **0100** (immutable provider incarnation) must finish in order before serving traffic.
+   The migrator skips recorded versions. If a database already ran an earlier
+   development copy of 0100, stop here: a restart will not replace its functions.
+3. Create or reconcile the shared runtime provider and its credential, then set
+   the Cluster Decision Default. If either read is temporarily unavailable,
+   Decision stays unavailable; ordinary chat/default/model-list reads continue.
+4. Start the portal/MCP clients and verify the separate Decision catalog,
+   capability advertisement, a synthetic test fixture, and usage operation
+   counts. Usage reports retain chat-only turns/sessions and `turnTokens`; the
+   settled non-chat rows are visible as `operations` and
+   `unknownUsageOperations`, including rows with no complete provider usage. Do
+   not call synthetic fixtures a live Microsoft qualification.
+
+For rollback, stop new Starts, drain or stop live Decision runs, and clear the
+Cluster Decision Default to disable Decision authoring. The 0099 worker still
+supports controller 1.2.0. On 0100 its 12-argument claim remains callable for
+generic inference but returns false for `decision`. The worker reports
+`execution_failed` ("already claimed"); it may already have checked the budget
+and resolved the provider, but it does not send the inference request or settle
+that attempt. Do not treat this message as proof of a duplicate.
+
+If the target worker lacks controller 1.2.0, also drain or stop every run
+awaiting a 1.2.0 start or currently executing on 1.2.0. Keep 0097-0102 and
+their data in place. A release without Decision support cannot load a catalog
+entry that has no `models` array: before you roll back the images, give every
+entry `"models": []` at least, or remove a Decision-only entry such as
+`typesafe`. Remove other Decision catalog entries only after no new worker needs
+them. The workload-identity (`foundry-wif`) Decision path has not been run
+against the live service.
 
 ### Portal Auth Add-Ons
 
@@ -151,7 +258,7 @@ Override those names with `PORTAL_AUTH_PROXY_SUBJECT_HEADER`,
 loads, so this provider has no browser-side PKCE flow or token cache.
 
 Portal branding and sign-in copy come from `plugin.json.portal`, with
-`plugin.json.tui` used as a fallback when the portal plugin metadata does not
+`plugin.json.portal.branding` used as a fallback when the portal plugin metadata does not
 provide an override. Preferred portal metadata shape is nested under
 `portal.branding`, `portal.ui`, and `portal.auth`; browser logo assets can be
 supplied with `portal.branding.logoFile` and optional
@@ -216,6 +323,59 @@ Duroxide runtime concurrency, and process-wide worker limits.
   Sets the wall-clock cap for one Copilot turn across the worker deployment.
   Default: `1200000` (20 minutes). Set `0` to disable the cap. An explicit
   `PilotSwarmWorker({ turnTimeoutMs })` option takes precedence over the env var.
+- `PILOTSWARM_COPILOT_CLIENT_IDLE_STOP_MS`
+  Stops a pooled Copilot runtime (one `copilot` process per credential,
+  transport and workspace root) after it has had no session and no
+  short-lived user, such as a model list, for this many ms. The next session
+  for that key starts a fresh runtime. Default: `30000`. `0` keeps idle
+  runtimes. The value must be a whole number of milliseconds; anything else
+  (`30s`, `1e3`, `-1`) logs a warning and uses the default. Values above
+  `2147483647` (about 24.8 days) are capped there. The
+  `PilotSwarmWorker({ copilotClientIdleStopMs })` option takes precedence. It
+  is parsed the same way, except that a number is rounded down, and an
+  invalid option falls back to the default, not to the env var.
+- `PILOTSWARM_COPILOT_RUNTIME_OOM_SCORE_ADJ`
+  Linux only. Gives each Copilot runtime the worker starts this
+  `oom_score_adj`, a whole number from -999 to 1000. Unset by default: nothing
+  is written. When memory runs out, the kernel's OOM killer kills the process
+  with the highest memory use plus `oom_score_adj`/1000 of the memory limit.
+  `1000` is the useful value: a killed runtime is replaced and its turns
+  retry, while a killed worker drops every session. The score is written as
+  the runtime starts, so the tools it starts afterwards inherit it. The
+  worker's own score never changes. Limits:
+  - It is a preference, not a guarantee.
+  - Where the kernel kills a container's processes together
+    (`memory.oom.group=1`, which Kubernetes 1.28+ sets on cgroup v2 unless the
+    kubelet's `singleProcessOOMKill` is true), it does not help when the
+    container reaches its own limit. When the whole node runs out, a runtime
+    at `1000` can make the kernel pick the worker's container and kill all of
+    it.
+  - `-1000` (never kill) is refused. A value below the worker's own score is
+    not written; when the worker cannot read its own score, only 0 or more is
+    written. At startup the worker warns when the value is not above its own
+    score, if it can read that score.
+  - A killed runtime's turn is retried. A runtime killed again and again can
+    repeat a turn and its side effects. The worker tries to kill the tool
+    shells it last listed for a killed runtime, and the daemons in a shell's
+    own process session or group when it can bind them. Some can still
+    outlive it and run alongside the retry, for example a shell started just
+    before the exit; see
+    [the design](../../architecture/orchestration/design.md).
+  - It does not cover the short runtimes that list models or write title
+    summaries, tool handlers that run in the worker, workflow scripts the
+    worker starts, or the optional regen distiller: they keep the worker's
+    score. Only processes a runtime starts after the write inherit it. So a
+    handler or workflow script that uses a lot of memory can make the kernel
+    kill runtimes, again and again, instead of it. A tool a runtime started
+    that uses a lot of memory is itself the likelier victim, which is a tool
+    failure, not a runtime loss.
+  - The worker writes only when `/proc` shows its own PID namespace. A failed
+    write logs a warning (repeats are counted, not logged each time) and the
+    runtime keeps its score.
+
+  The `PilotSwarmWorker({ copilotRuntimeOomScoreAdj })` option takes
+  precedence; `null` there means unset, without reading the env var.
+  An invalid value logs a warning and sets nothing.
 - Duroxide lock settings. Each has a matching `PilotSwarmWorker` option
   (`workerLockTimeoutMs`, `workerLockRenewalBufferMs`, `orchestratorLockTimeoutMs`,
   `orchestratorLockRenewalBufferMs`, `sessionLockTimeoutMs`,
@@ -241,6 +401,8 @@ PILOTSWARM_FACTS_PG_POOL_MAX=3
 PILOTSWARM_ORCHESTRATION_CONCURRENCY=2
 PILOTSWARM_WORKER_CONCURRENCY=2
 PILOTSWARM_TURN_TIMEOUT_MS=1200000
+PILOTSWARM_COPILOT_CLIENT_IDLE_STOP_MS=30000
+PILOTSWARM_COPILOT_RUNTIME_OOM_SCORE_ADJ=1000
 PILOTSWARM_WORKER_LOCK_TIMEOUT_MS=10000
 PILOTSWARM_ORCHESTRATOR_LOCK_TIMEOUT_MS=60000
 PILOTSWARM_ORCHESTRATOR_LOCK_RENEWAL_BUFFER_MS=45000
@@ -379,6 +541,8 @@ new PilotSwarmWorker({
     waitThreshold: 30,       // seconds — waits above this become durable timers
     workerNodeId: "pod-1",   // identifier for this worker (default: hostname)
     turnTimeoutMs: 1_200_000, // explicit override; 0 disables the cap
+    copilotClientIdleStopMs: 30_000, // stop an unused pooled Copilot runtime after this long; 0 keeps it
+    copilotRuntimeOomScoreAdj: 1000, // Linux: prefer Copilot runtimes over the worker as OOM victims; unset by default
     workflowScripts: { enabled: true },  // run workflow script states; on by default (env PILOTSWARM_WORKFLOW_SCRIPTS=0 turns them off)
 
     // Blob storage for session dehydration
@@ -394,7 +558,11 @@ new PilotSwarmWorker({
   PostgreSQL pool sizing and Duroxide concurrency are intentionally **not** part
   of `PilotSwarmWorkerOptions`; configure them with the env vars above. Turn
   timeout supports both layers: the explicit constructor option wins, then
-  `PILOTSWARM_TURN_TIMEOUT_MS`, then the 20-minute SDK default.
+  `PILOTSWARM_TURN_TIMEOUT_MS`, then the 20-minute SDK default. The idle
+  runtime stop works the same way: `copilotClientIdleStopMs`, then
+  `PILOTSWARM_COPILOT_CLIENT_IDLE_STOP_MS`, then 30 seconds.
+  `copilotRuntimeOomScoreAdj` wins over
+  `PILOTSWARM_COPILOT_RUNTIME_OOM_SCORE_ADJ`; with neither, nothing is written.
 
 ## Enhanced Facts & Knowledge Graph (optional)
 
@@ -885,8 +1053,8 @@ desired state rather than maintain a second long-lived configuration source.
 | `npm run dev` | Watch mode compilation |
 | `npm test` | Run test suite |
 | `npm run chat` | Interactive chat (single-process) |
-| `npm run tui` | Full TUI with embedded workers |
-| `npm run tui:remote` | TUI client-only against a remote deployment (`.env.remote` carries `PILOTSWARM_API_URL`) |
+| `npm run portal:start` | Full portal with embedded workers |
+| `./scripts/portal-start.sh remote` | Client-only portal against a remote deployment (`.env.remote`) |
 | `npm run worker` | Headless worker process |
 | `npm run db:reset` | Reset database schemas |
 
@@ -895,12 +1063,19 @@ desired state rather than maintain a second long-lived configuration source.
 Workflows are always on, on the portal, every worker and the MCP server; they
 need no setting. Script nodes are on by default: a workflow's script states
 run as processes on the worker, on its Node with the permission model (file
-access limited to the script's own folder, no child processes). See
-[Durable workflows](../building/workflow-sessions.md).
+access limited to the script's own folder, no child processes; the network is
+not limited, and on Node 26 the runner grants it with `--allow-net`). See
+[Durable workflows](../building/workflow-sessions.md). A script can reach
+whatever the worker can, so anyone who can save and start a Workflow
+Definition can run such code. Leave scripts on only where everyone who can do
+that is trusted with the worker's network, or where script execution is
+isolated by other means; otherwise set `PILOTSWARM_WORKFLOW_SCRIPTS=0` on the
+workers, the portal and the MCP server. Blocking the metadata address alone
+is not enough.
 
 | Variable | Default | Effect |
 |---|---|---|
 | `PILOTSWARM_WORKFLOW_SCRIPTS` | on | An opt-out. Unset or empty: script states run on this worker. `0`, `false`, `no` or `off` turns them off; `1`, `true` or `yes` keeps them on; any other value keeps them on, with one startup warning. The `workflowScripts.enabled` option wins. Off, a definition with a script node is refused at save and Start (`WORKFLOW_SCRIPTS_DISABLED`). Set the same value on the portal and the MCP server, so a person's save or Start is checked there. |
-| `PILOTSWARM_WORKFLOW_TEST_MODE` | off | Exactly `on` turns test mode on: the `update_workflow` operations `test`, `test_respond` and `test_advance`, test runs in reads, and test controls in the portal and the terminal UI. Unset, empty or any other value: off. A session's Workflow Definition tests (`workflow_definition` `test`) run on every deployment without it. See [Durable workflows](../building/workflow-sessions.md). |
+| `PILOTSWARM_WORKFLOW_TEST_MODE` | off | Exactly `on` turns test mode on: the `update_workflow` operations `test`, `test_respond` and `test_advance`, test runs in reads, and test controls in the portal. Unset, empty or any other value: off. A session's Workflow Definition tests (`workflow_definition` `test`) run on every deployment without it. See [Durable workflows](../building/workflow-sessions.md). |
 | `PILOTSWARM_WORKER_SHUTDOWN_GRACE_MS` | `15000` | A worker's shutdown waits for its runtime to drain (`PILOTSWARM_WORKER_SHUTDOWN_TIMEOUT_MS`, 60 s by default), then this long for the release of its sessions and the closes; a step still waiting then is left behind and the process exits. |
 | `PILOTSWARM_PORTAL_SHUTDOWN_TIMEOUT_MS` | `20000` | The portal's whole shutdown ends within this. Unset with embedded workers: their own budget (`PILOTSWARM_WORKER_SHUTDOWN_TIMEOUT_MS` plus `PILOTSWARM_WORKER_SHUTDOWN_GRACE_MS`) plus 5 s. |

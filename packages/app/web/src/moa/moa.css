@@ -338,3 +338,20 @@
   width: 22px;
   height: 22px;
 }
+
+/* Ruling 2026-11-30 01:07Z: MoA dialogs are 1 px smaller on phones, as every dialog (index.css, --ps-dialog-shrink). */
+@media (max-width: 600px), (orientation: landscape) and (max-height: 500px) and (max-width: 1000px) and (pointer: coarse) {
+  .ps-moa-dialog {
+    --ps-dialog-shrink: 1px;
+    font-size: calc(var(--ps-font-size-base) - var(--ps-dialog-shrink));
+  }
+  .ps-moa-dialog :is(.ps-mini-button, .ps-modal-close) { font-size: calc(var(--ps-control-font-size, 0.92rem) - var(--ps-dialog-shrink)); }
+  .ps-moa-dialog .ps-moa-map button { font-size: calc(12px - var(--ps-dialog-shrink)); }
+  .ps-moa-dialog .ps-moa-dashboard-choice small { font-size: calc(11px - var(--ps-dialog-shrink)); }
+  /* A plain <small> is "smaller" (1/1.2) of the text it is in, before the pixel came off; less 1 px. */
+  .ps-moa-dialog small:not(.ps-moa-dashboard-choice small) { font-size: calc((1em + var(--ps-dialog-shrink)) / 1.2 - var(--ps-dialog-shrink)); }
+  .ps-moa-dialog .ps-session-detail-box { font-size: calc(var(--ps-font-size-dense) - var(--ps-dialog-shrink)); }
+  /* 0.86em of the text before the pixel came off, less 1 px. */
+  .ps-moa-dialog .ps-session-detail-label { font-size: calc((1em + var(--ps-dialog-shrink)) * 0.86 - var(--ps-dialog-shrink)); }
+  .ps-moa-dialog :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea) { font-size: max(16px, 1em); }
+}

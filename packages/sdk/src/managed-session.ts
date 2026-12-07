@@ -2,10 +2,17 @@ import { CAPABILITY_TOOL_SPECS, capabilityToolDeclarations } from "./capability-
 import { DURABLE_COMPOSITION_SPAWN_DESCRIPTION, DURABLE_SPAWN_DESCRIPTION } from "./base-agent-policy.js";
 import { isCapabilityToolGrant, isToolCeiling, TOOL_CEILING_PARAMETER, TOOL_GRANT_PARAMETER, type CapabilityToolGrant, type ToolCeiling } from "./tool-grant.js";
 import { isNativeChildEvent, settleNativeSubagents, guardNativeExternalTools } from "./native-subagents.js";
-import { killProcessTree, taskProcessAlive } from "./process-tree.js";
+import {
+    bindShellProcess, defaultProcessHost, killListedShellsEach, killProcessTree, killShellProcessScopes, listedShellTask, shellProcessScope,
+    taskProcessAlive, type ListedShell, type ListedShellsKillOptions, type ProcessHost, type ProcessIdentity, type ShellProcessScope,
+} from "./process-tree.js";
+import { fenceControlBridge } from "./control-bridge-fence.js";
+import { COPILOT_RUNTIME_EXIT_MARKER, copilotRuntimeExitMessage, isCopilotTransportLossMessage, type CopilotRuntimeExit, type CopilotRuntimeWatch } from "./copilot-runtime-monitor.js";
 import { defineTool, type Tool, type CopilotSession } from "@github/copilot-sdk";
 import type { ToolFactsAccessor } from "./tool-facts-accessor.js";
 import { normalizeCanvasResponseContract as normalizeCanvasContractShared } from "./canvas-app-manifest.js";
+import { CANVAS_SLOT_RANGE } from "../api/src/canvas-slots.js";
+import { artifactUri } from "../api/src/artifact-uri.js";
 // One list gates BOTH halves of every manager tool: the declaration in the
 // manager bundle and the per-turn handler below.
 import { holdsManagerBundle } from "./agent-manager-tools.js";
@@ -27,7 +34,8 @@ import path from "node:path";
 import { NativeTaskObserver, nativeTaskAgentMarks } from "./native-task-observer.js";
 import { SPAWN_WORKFLOW_MILESTONE_TOOL_SPEC, SPAWN_WORKFLOW_TOOL_SPEC, type SpawnWorkflowToolArgs } from "./workflow/tool-spec.js";
 import {
-    readWorkflowToolSpec, SEND_WORKFLOW_INPUT_TOOL_SPEC, updateWorkflowToolSpec, workflowToolErrorPayload,
+    CHILD_WORKFLOWS_TOOL_SPEC, readWorkflowToolSpec, SEND_WORKFLOW_INPUT_TOOL_SPEC, updateWorkflowToolSpec,
+    WORKFLOW_CHILD_WORKFLOWS_TOOL, workflowToolErrorPayload,
 } from "./workflow/tools.js";
 import { workflowTestModeFromEnv } from "./workflow/test-mode-switch.js";
 import { ENABLE_WORKFLOWS_TOOL, ENABLE_WORKFLOWS_TOOL_SPEC, type WorkflowContextMode } from "./workflow/guidance.js";
@@ -38,7 +46,8 @@ import { sanitizeWorkflowErrorText } from "./workflow/failure.js";
 import { answerAsksParent, turnAskedForAnswer, turnScheduleEffect, workflowAgentReminderText } from "./workflow/agent-reminder.js";
 import { WORKFLOW_ASK_USER_REFUSAL, workflowDefinitionToolsRefusal } from "./workflow/input-policy.js";
 import { workflowScheduleRefusal } from "./workflow/agent-scheduling.js";
-import { WorkflowToolAuthorityError } from "./workflow/tool-policy.js";
+import { WORKFLOW_SCRIPT_CANVAS_TOOLS, WorkflowToolAuthorityError, workflowScriptCanvasResult } from "./workflow/tool-policy.js";
+import type { CanvasOperations } from "./canvas-operations.js";
 import { interceptWorkflowTestTools } from "./workflow/test-agent-tools.js";
 
 /**
@@ -48,6 +57,13 @@ import { interceptWorkflowTestTools } from "./workflow/test-agent-tools.js";
 interface TurnState {
     pendingActions: TurnAction[];
     queuedActions: TurnAction[];
+    /**
+     * Aborted when the turn is stopped, aborted or settled by force, and when it ends. PilotSwarm's own tools see its
+     * signal as `invocation.turnSignal`, so work in flight (a `decide` provider call) stops with the turn.
+     */
+    stop?: AbortController;
+    /** Calls per tool name in this turn (TurnOptions.toolCallCounts). A wrapped tool counts its own with `invocation.countTurnCall`. */
+    toolCallCounts?: Map<string, number>;
     cycleReport?: CycleReport;
     session: CopilotSession | null;
     waitThreshold: number;
@@ -193,7 +209,7 @@ const SHOW_ARTIFACT_TOOL_SPEC = {
  * specs, the same drift-proofing SHOW_ARTIFACT_TOOL_SPEC uses.
  *
  * Every session has them, root and sub-agent alike, and every session draws
- * only its OWN canvases — up to five slots (canvas.html, canvas2..canvas5),
+ * only its OWN canvases — up to ten slots (canvas.html, canvas2..canvas10),
  * each with a rev and an agent-chosen name. The parent's canvases and a
  * child's are fully independent surfaces.
  */
@@ -215,7 +231,7 @@ export { normalizeCanvasResponseContract } from "./canvas-app-manifest.js";
 
 const DRAW_CANVAS_TOOL_SPEC = {
     description:
-        "Replace one of this session's canvases (persistent visual surfaces rendered live in the portal; slot 1-5, "
+        `Replace one of this session's canvases (persistent visual surfaces rendered live in the portal; slot ${CANVAS_SLOT_RANGE}, `
         + "default 1) with a complete self-contained HTML document. Draw when the user asks for something visual or a "
         + "graphic would greatly clarify an outcome — most replies need no drawing, and drawing switches the user's view. "
         + "Layout change = draw_canvas; content change = update_canvas(patch) (far cheaper). Exactly one source: inline "
@@ -235,7 +251,7 @@ const DRAW_CANVAS_TOOL_SPEC = {
             },
             slot: {
                 type: "number",
-                description: "Which canvas to draw, 1-5. Default 1. Slots are independent surfaces with their own revisions.",
+                description: `Which canvas to draw, ${CANVAS_SLOT_RANGE}. Default 1. Slots are independent surfaces with their own revisions.`,
             },
             name: {
                 type: "string",
@@ -265,7 +281,7 @@ const DRAW_CANVAS_TOOL_SPEC = {
             },
             session_id: {
                 type: "string",
-                description: "Target an ANCESTOR session's canvas (your parent, grandparent, or the root) instead of your own. Sub-agents use this to draw on the parent's shared dashboard. Siblings, children, and unrelated sessions are refused.",
+                description: "Use an ANCESTOR session's canvas, not your own. Pass its id, or \"parent\": the agent that started your Workflow, else your parent agent. Siblings, children and unrelated sessions are refused.",
             },
         },
         required: [],
@@ -275,7 +291,7 @@ const DRAW_CANVAS_TOOL_SPEC = {
 
 const UPDATE_CANVAS_TOOL_SPEC = {
     description:
-        "Send a data tick to a canvas page WITHOUT replacing the document (slot 1-5, default 1): content changed, "
+        `Send a data tick to a canvas page WITHOUT replacing the document (slot ${CANVAS_SLOT_RANGE}, default 1): content changed, `
         + "layout did not. Exactly one of data (REPLACE the whole state — first tick after a draw, wholesale refresh) or "
         + "patch (RFC 7386 merge patch — ONLY the changed subtree; null deletes a key; tens of tokens). The page's "
         + "applyData(state) always gets the complete merged state. Ticks never steal the screen but DO mark the canvas "
@@ -297,11 +313,11 @@ const UPDATE_CANVAS_TOOL_SPEC = {
             },
             slot: {
                 type: "number",
-                description: "Which canvas to tick, 1-5. Default 1.",
+                description: `Which canvas to tick, ${CANVAS_SLOT_RANGE}. Default 1.`,
             },
             session_id: {
                 type: "string",
-                description: "Target an ANCESTOR session's canvas (your parent, grandparent, or the root) instead of your own. Sub-agents use this to keep a shared dashboard on the parent live. Siblings, children, and unrelated sessions are refused.",
+                description: "Use an ANCESTOR session's canvas, not your own. Pass its id, or \"parent\": the agent that started your Workflow, else your parent agent. Siblings, children and unrelated sessions are refused.",
             },
         },
         required: [],
@@ -311,16 +327,16 @@ const UPDATE_CANVAS_TOOL_SPEC = {
 
 const SHOW_CANVAS_TOOL_SPEC = {
     description:
-        "Turn the user's view to an ALREADY-DRAWN canvas (slot 1-5, default 1) without redrawing: no bytes, no new "
+        `Turn the user's view to an ALREADY-DRAWN canvas (slot ${CANVAS_SLOT_RANGE}, default 1) without redrawing: no bytes, no new `
         + "revision, nothing is marked unseen. Use when the conversation returns to something you drew earlier. "
         + "Respects a dismissal the same way draws do.",
     parameters: {
         type: "object",
         properties: {
-            slot: { type: "number", description: "Which canvas to present, 1-5. Default 1." },
+            slot: { type: "number", description: `Which canvas to present, ${CANVAS_SLOT_RANGE}. Default 1.` },
             session_id: {
                 type: "string",
-                description: "Target an ANCESTOR session's canvas (your parent, grandparent, or the root) instead of your own. Sub-agents use this to keep a shared dashboard on the parent live. Siblings, children, and unrelated sessions are refused.",
+                description: "Use an ANCESTOR session's canvas, not your own. Pass its id, or \"parent\": the agent that started your Workflow, else your parent agent. Siblings, children and unrelated sessions are refused.",
             },
         },
         required: [],
@@ -330,7 +346,7 @@ const SHOW_CANVAS_TOOL_SPEC = {
 
 const READ_CANVAS_TOOL_SPEC = {
     description:
-        "Read one of this session's canvases back as HTML, paged (slot 1-5, default 1). "
+        `Read one of this session's canvases back as HTML, paged (slot ${CANVAS_SLOT_RANGE}, default 1). `
         + "Use it before iterating on an existing drawing, and after context regeneration — the canvas survives even "
         + "when your memory of drawing it does not. "
         + "Read selectively: page with offset/maxBytes rather than round-tripping a large document every turn.",
@@ -338,7 +354,7 @@ const READ_CANVAS_TOOL_SPEC = {
         type: "object",
         properties: {
             offset: { type: "number", description: "Character offset to start reading from (default 0)." },
-            slot: { type: "number", description: "Which canvas to read, 1-5. Default 1." },
+            slot: { type: "number", description: `Which canvas to read, ${CANVAS_SLOT_RANGE}. Default 1.` },
             maxBytes: { type: "number", description: "Maximum characters to return (default 65536, cap 262144)." },
             manifestOnly: {
                 type: "boolean",
@@ -350,7 +366,7 @@ const READ_CANVAS_TOOL_SPEC = {
             },
             session_id: {
                 type: "string",
-                description: "Target an ANCESTOR session's canvas (your parent, grandparent, or the root) instead of your own. Sub-agents use this to keep a shared dashboard on the parent live. Siblings, children, and unrelated sessions are refused.",
+                description: "Use an ANCESTOR session's canvas, not your own. Pass its id, or \"parent\": the agent that started your Workflow, else your parent agent. Siblings, children and unrelated sessions are refused.",
             },
         },
     },
@@ -359,7 +375,7 @@ const READ_CANVAS_TOOL_SPEC = {
 
 const CANVAS_KV_TOOL_SPEC = {
     description:
-        "The canvas KV store: durable per-key shared state for an interactive canvas app (slot 1-5, default 1). "
+        `The canvas KV store: durable per-key shared state for an interactive canvas app (slot ${CANVAS_SLOT_RANGE}, default 1). `
         + "Every permitted viewer and you write it; every viewer sees each change live (~50 ms) with NO redraw and NO turn. "
         + "Use it for app state (app/<item>), requests from the page (req/<id>: read on wake, land each in done|failed), "
         + "and notes to the page (evt/<n>). One key per item — never a list in one key. "
@@ -375,8 +391,8 @@ const CANVAS_KV_TOOL_SPEC = {
             limit: { type: "number", description: "list: page size (≤200)." },
             after: { type: "string", description: "list: cursor — the last key of the previous page." },
             ifMatch: { type: "number", description: "put/delete: compare-and-swap. 0 = the key must not exist (claim); N = the current rev must be N." },
-            slot: { type: "number", description: "Which canvas, 1-5. Default 1." },
-            session_id: { type: "string", description: "Target an ANCESTOR session's canvas (parent, grandparent, root). Siblings, children, unrelated sessions are refused." },
+            slot: { type: "number", description: `Which canvas, ${CANVAS_SLOT_RANGE}. Default 1.` },
+            session_id: { type: "string", description: "Use an ANCESTOR session's canvas, not your own. Pass its id, or \"parent\": the agent that started your Workflow, else your parent agent. Siblings, children and unrelated sessions are refused." },
         },
         required: ["op"],
     },
@@ -396,8 +412,8 @@ const PUBLISH_CANVAS_APP_TOOL_SPEC = {
             name: { type: "string", description: "Catalog slug, e.g. release-signoff. Lowercase letters, digits, dashes. Republishing the same name replaces the card." },
             description: { type: "string", description: "The text the catalog RANKS on. Say WHEN to use the app: 'Use when several approvers sign off a release train together.' Not the mechanics." },
             tags: { type: "array", items: { type: "string" }, description: "Optional catalog tags, e.g. [\"review\", \"release\"]." },
-            slot: { type: "number", description: "Which canvas to publish, 1-5. Default 1." },
-            session_id: { type: "string", description: "Publish an ANCESTOR session's canvas instead of your own." },
+            slot: { type: "number", description: `Which canvas to publish, ${CANVAS_SLOT_RANGE}. Default 1.` },
+            session_id: { type: "string", description: "Publish an ANCESTOR session's canvas, not your own. Pass its id, or \"parent\": the agent that started your Workflow, else your parent agent. Siblings, children and unrelated sessions are refused." },
         },
         required: ["name", "description"],
     },
@@ -654,6 +670,15 @@ function extractAssistantMessageContent(event: any): string | undefined {
     return typeof content === "string" && stripInvisibleContent(content) ? content : undefined;
 }
 
+function hasAssistantStepOutput(eventData: unknown): boolean {
+    if (!eventData || typeof eventData !== "object") return false;
+    const data = eventData as Record<string, unknown>;
+    if (extractAssistantMessageContent({ data }) !== undefined) return true;
+    return hasAssistantToolCalls(data)
+        || (Array.isArray(data.toolRequests) && data.toolRequests.length > 0)
+        || (Array.isArray(data.toolCalls) && data.toolCalls.length > 0);
+}
+
 /**
  * enable_workflows where Workflows are already on, in a session whose Workflows are on demand. Such a session stays declared the
  * tool once they are on: a call of a tool the CLI was not declared is refused by the CLI itself ("Tool 'enable_workflows'
@@ -681,10 +706,10 @@ function acknowledgeTurnBoundary(action: string): string {
  * The busy check and the release use this one test, so a finished shell
  * neither blocks a workspace change nor gets another process killed.
  */
-function backgroundTaskRuns(task: { type?: string; status?: string; pid?: unknown; startedAt?: unknown }): boolean {
+function backgroundTaskRuns(task: { type?: string; status?: string; pid?: unknown; startedAt?: unknown }, host?: ProcessHost, deadline?: number): boolean {
     if (task.type !== "shell" && task.type !== "agent") return false;
     if (task.status !== "running" && task.status !== "idle") return false;
-    if (task.type === "shell" && typeof task.pid === "number") return taskProcessAlive(task.pid, task.startedAt);
+    if (task.type === "shell" && typeof task.pid === "number") return taskProcessAlive(task.pid, task.startedAt, host, deadline);
     return true;
 }
 
@@ -735,17 +760,24 @@ const GET_SESSION_WORKSPACE_TOOL_SPEC = {
 
 /** Session workspaces: spawn_agent's workspace parameter, declared only for sessions with the workspace tools. */
 const SPAWN_WORKSPACE_PARAMETER = {
-    type: ["object", "null"],
-    properties: {
-        root: { type: "string", description: "A workspace root name." },
-        folder: { type: "string", description: "A folder relative to the root; omit for the root itself." },
-        extra: { type: "object", description: "The child's extra folders by name, as in set_session_workspace; omit for none." },
-    },
+    anyOf: [
+        {
+            type: "object",
+            properties: {
+                root: { type: "string", description: "A workspace root name." },
+                folder: { type: "string", description: "A folder relative to the root; omit for the root itself." },
+                extra: { type: "object", description: "The child's extra folders by name, as in set_session_workspace; omit for none." },
+            },
+        },
+        { type: "null" },
+        { type: "string", enum: ["none"] },
+    ],
     description:
-        "Optional. Omit it: the child gets your working folder and extra folders. { root, folder, extra }: the child "
-        + "works in that folder, for example a checkout of another repo or its own clone. null: the child gets no "
-        + "workspace. Give the child its own folder when it will switch branches, stash, reset or commit while you "
-        + "keep working: two sessions in one clone share one HEAD, index and stash.",
+        "Optional. Omit it: the child inherits your working folder and extra folders, and deployment default folders still apply. "
+        + "{ root, folder, extra }: use that folder and keep deployment default folders. null: no workspace record, but keep deployment "
+        + "default folders (the person's home becomes the working folder, plus shared extras). \"none\": no working folder and no "
+        + "deployment defaults; the child inherits that clearing unless it passes workspace. Give a child its own folder when it will "
+        + "switch branches, stash, reset or commit while you keep working.",
 };
 
 const WORKSPACE_CHANGE_DENY_REASON =
@@ -810,9 +842,17 @@ function formatCurrentModelConfig(config: ManagedSessionConfig): string {
 // text and re-prompt the model — bounded — to actually invoke the tool.
 const MAX_TEXT_TOOL_CALL_CORRECTIONS = 2;
 const MAX_REQUIRED_TOOL_CORRECTIONS = 1;
+const MAX_MODEL_ERROR_CONTINUATIONS = 1;
+const MODEL_STEP_ERROR_MESSAGE =
+    "Model step ended with an upstream error (finishReason: error) without producing any text or tool call.";
 const TEXT_TOOL_CALL_INVOKE_RE = /<(?:antml:)?invoke\s+name\s*=\s*"([^"]+)"/i;
 const TEXT_TOOL_CALL_STRUCTURE_RE = /<\/(?:antml:)?invoke\s*>|<(?:antml:)?parameter\b/i;
 const FENCED_CODE_BLOCK_RE = /```[\s\S]*?```/g;
+/**
+ * Issue 329 (review S1/S3): how long a turn error waits for its runtime's exit. The SDK rejects requests when stdio
+ * closes, which can come before the process's exit event; an exit inside this window makes the error a transport loss.
+ */
+const RUNTIME_EXIT_GRACE_MS = 1_500;
 
 // Zombie-turn protection. The Copilot CLI subprocess signals turn completion
 // only via events; if it dies mid-turn (e.g. V8 heap OOM), session.idle never
@@ -824,6 +864,57 @@ export const DEFAULT_TURN_TIMEOUT_MS = 20 * 60_000;
 export const DEFAULT_TURN_INACTIVITY_TIMEOUT_MS = 5 * 60_000;
 /** Review RT-F1: the bound on settling a model run aborted after a turn-control admission failure. */
 export const CONTROL_FAILURE_QUIESCE_MS = 5_000;
+/** How long one round of cancelBackgroundTasks waits for its cancels to answer before it kills what is left. */
+export const TASK_CANCEL_WAIT_MS = 2_000;
+/** Issue 385 (review C-1): how many later listings may bind the scope of a shell first bound without one. */
+const SCOPE_REBIND_TRIES = 2;
+
+/**
+ * Issue 385 (review C11-1): whether a worker shutdown's kill tries every process and scope that the exit's kill would
+ * try for the handle's binding (`kept`) of a shell. That kill uses the binding the shutdown's own list made (`listed`),
+ * with the handle's process identity when that list bound none and the processes the handle kept since, but never the
+ * handle's scope (withKeptPending in session-manager.ts). So it covers the shell only when its list bound the same
+ * process (or none) and the same scope, or the handle had no scope for it.
+ */
+function shutdownKillCovers(listed: ListedShell | undefined, kept: ListedShell): boolean {
+    if (!listed) return false;
+    const same = (a: ProcessIdentity | undefined, b: ProcessIdentity | undefined) => a?.pid === b?.pid && a?.start === b?.start;
+    const identity = !kept.identity || !listed.identity || same(listed.identity, kept.identity);
+    const scope = !kept.scope || (listed.scope !== undefined && listed.scope.kind === kept.scope.kind
+        && listed.scope.id === kept.scope.id && same(listed.scope.leader, kept.scope.leader));
+    return identity && scope;
+}
+
+/**
+ * Issue 385: what happened to a session's listed shells when its runtime exited. `tracked` were listed; `ended` had a
+ * process left to kill; `unbound` had neither identity nor scope, so nothing could be signalled; `unconfirmed` could
+ * not be confirmed ended (a process it had to check could not be read or signalled) and stay listed for the next
+ * teardown; `deferred` of them were not signalled at all, because the process table could not be read in full and a
+ * later kill follows; `stale` means the last listing failed or had not finished, so a shell started since may be missing;
+ * `listed` means a listing finished while the runtime ran, so a session with no `tracked` shell had none running at
+ * its last listing. `error` is set when the kill itself threw: what it ended is unknown and every shell stays listed.
+ */
+export interface LostRuntimeShells {
+    tracked: number;
+    ended: number;
+    unbound: number;
+    unconfirmed: number;
+    deferred?: number;
+    stale: boolean;
+    listed: boolean;
+    error?: unknown;
+}
+
+/**
+ * Issue 385: when a lost runtime's shells were killed. `atExit`: at the exit itself, else when the handle closed
+ * (ManagedSession.destroy) because no teardown killed them after the exit. `retryLater`: the handle was still open, so
+ * its teardown (or a worker shutdown, for the shells its own list found) kills what this kill left.
+ */
+export interface LostRuntimeShellsKill {
+    atExit: boolean;
+    retryLater: boolean;
+}
+
 // The inactivity settle is phrased to match isCopilotConnectionClosedError()
 // (orchestration/utils.ts) so the existing connection-closed recovery runs:
 // release affinity, delayed retry on a fresh subprocess, bounded by
@@ -882,6 +973,11 @@ function buildRequiredToolCorrection(toolName: string): string {
     return `[SYSTEM: Required-tool contract violation. Your previous response did not invoke the "${toolName}" tool. ` +
         `Claims, estimates, and remembered results do not satisfy this request. Invoke "${toolName}" now using the real ` +
         `tool-calling mechanism, then answer only from its result.]`;
+}
+
+function buildModelStepErrorContinuation(): string {
+    return `[SYSTEM: Your previous response ended with an upstream model error before producing any output. ` +
+        `Continue the task from where you stopped and do not repeat tool calls that already completed.]`;
 }
 
 function hasInvokedTool(events: CapturedEvent[], requiredTool: string): boolean {
@@ -1073,9 +1169,16 @@ export class ManagedSession {
     private workflowDelegationRefusal: string | null = null;
     private workflowToolsClosed = false;
     private workflowToolsGeneration = 0;
+    private workflowVisitDecided = false;
     /** Worker-local turn fence; durable timeout/cancel closes it when the Stop reaches this turn. */
     closeWorkflowTools(): void { this.workflowToolsClosed = true; this.workflowToolsGeneration++; }
-    resetWorkflowToolsOpen(): void { this.workflowToolsClosed = false; this.workflowToolsGeneration++; }
+    resetWorkflowToolsOpen(): void { this.workflowToolsClosed = false; this.workflowVisitDecided = false; this.workflowToolsGeneration++; }
+    /**
+     * Issue I1: this turn's Workflow visit is decided (its result is recorded). The turn is not stopped; it finishes its reply,
+     * and every tool refuses until the session's next turn: the Workflow tools here, the CLI's own tools in the pre-tool hook.
+     */
+    decideWorkflowVisit(): void { this.workflowVisitDecided = true; this.closeWorkflowTools(); }
+    workflowVisitIsDecided(): boolean { return this.workflowVisitDecided; }
     assertWorkflowToolsOpen(generation = this.workflowToolsGeneration): void {
         if (this.workflowToolsClosed || generation !== this.workflowToolsGeneration) {
             throw new WorkflowToolAuthorityError("Workflow agent visit is no longer available.");
@@ -1127,6 +1230,37 @@ export class ManagedSession {
      * session before it commits the snapshot or reuses the session.
      */
     private unsettledRun = false;
+    /** How many runs (runTurn calls) this handle started: a lock-bypassing Stop acts only on the run it saw (review R2-2). */
+    private runGeneration = 0;
+    /**
+     * Issue 329: the runtime process this session's client ran on when the
+     * session was opened. A running turn settles as soon as that runtime
+     * exits, and a session whose runtime exited is never reused.
+     */
+    private runtimeWatch: CopilotRuntimeWatch | null = null;
+    /**
+     * Issue 385: this session's running shells, as last listed while its runtime ran. A tool shell runs in its own
+     * session and outlives its runtime, and its scope can be bound only while the runtime still sits between it and
+     * this process (shellProcessScope). So the list is kept current while the runtime runs, for a kill after it died.
+     */
+    private knownShells: ListedShell[] = [];
+    private shellListing = false;
+    private shellListAgain = false;
+    /** The last listing failed, so knownShells may miss a shell started since. */
+    private shellListFailed = false;
+    /** A listing finished while the runtime ran, so an empty knownShells means no shell was running then. */
+    private shellsListed = false;
+    private stopListingShells: (() => void) | null = null;
+    private stopWatchingShellsExit: (() => void) | null = null;
+    private onLostRuntimeShells: ((shells: LostRuntimeShells, exit: CopilotRuntimeExit, kill: LostRuntimeShellsKill) => void) | undefined;
+    /** The exit's kill left shells for this handle's teardown, and no kill has run since: destroy() runs it. */
+    private lostShellsLeft = false;
+    /**
+     * Review C10-1, C11-1: the shells a worker shutdown's own list found, by task (listedShellTask), as that list bound
+     * them. Its kill after the stop tries only those bindings, so an exit heard before that kill leaves it only the
+     * shells it covers (shutdownKillCovers).
+     */
+    private shutdownShells: ReadonlyMap<string, ListedShell> | null = null;
 
     constructor(
         sessionId: string,
@@ -1335,6 +1469,7 @@ export class ManagedSession {
                     model: { type: "string", description: "Exact provider:model value from list_available_models." },
                     title: { type: "string", description: "New locked session title, or an empty string to unlock its current text. Title-only does not end the turn." },
                     reasoning_effort: { type: "string", enum: ["none", "minimal", "low", "medium", "high", "xhigh", "max"], description: "Optional reasoning effort supported by the selected model." },
+                    context_tier: { type: "string", enum: ["default", "long_context"], description: "Optional context-window tier supported by the selected model. Omit to keep a compatible current tier; a tier-less model clears it for the runtime-preferred tier." },
                 },
             },
             handler: async () => "stub",
@@ -1467,7 +1602,7 @@ export class ManagedSession {
             parameters: {
                 type: "object",
                 properties: {
-                    ...(opts?.workspaceTools ? { workspace: SPAWN_WORKSPACE_PARAMETER } : {}),
+                    ...(opts?.workspaceTools && opts.workflowInsideWorkflow !== true ? { workspace: SPAWN_WORKSPACE_PARAMETER } : {}),
                     agent_name: {
                         type: "string",
                         description: opts?.toolComposition
@@ -1627,12 +1762,15 @@ export class ManagedSession {
         // Stage 2.1: the session's definitions, with revisions (definition-tool.ts).
         // Every turn's host runs a Workflow test, a frozen 1.0.82 turn's included.
         const workflowDefinitionTool = defineTool(WORKFLOW_DEFINITION_TOOL, {
-            ...workflowDefinitionToolSpec(), handler: async () => "stub",
+            ...workflowDefinitionToolSpec({ milestone: workflowMilestone }), handler: async () => "stub",
         });
         const respondSessionRequestTools = workflowMilestone
             ? [defineTool(RESPOND_SESSION_REQUEST_TOOL, { ...RESPOND_SESSION_REQUEST_TOOL_SPEC, handler: async () => "stub" })] : [];
         const completeWorkflowNodeTools = opts?.workflowAgentChild === true
-            ? [defineTool(COMPLETE_WORKFLOW_NODE_TOOL, { ...COMPLETE_WORKFLOW_NODE_TOOL_SPEC, handler: async () => "stub" })] : [];
+            ? [
+                defineTool(COMPLETE_WORKFLOW_NODE_TOOL, { ...COMPLETE_WORKFLOW_NODE_TOOL_SPEC, handler: async () => "stub" }),
+                defineTool(WORKFLOW_CHILD_WORKFLOWS_TOOL, { ...CHILD_WORKFLOWS_TOOL_SPEC, handler: async () => "stub" }),
+            ] : [];
         // A1 (Workflow Simplified, spec 14): a session inside a Workflow is declared no definition tools; A5: every other
         // tool stays. spawn_workflow is no longer declared (owner 2026-11-08T16:55Z, ruling 18:12Z): workflow_definition
         // replaces it; its turn handler stays, so a stale call is still answered.
@@ -1743,6 +1881,7 @@ export class ManagedSession {
         this.nativeFeatureRevoked = false;
         this.nativeAdmissionFence = null;
         this.nativeTaskCallsInFlight.clear();
+        this.runGeneration += 1;
         this.activeTurn = { turnIndex: opts?.turnIndex ?? -1, startedAt: Date.now() };
         const interrupt: RunInterrupt = { reason: null, aborted: false, wake: null };
         this.runInterrupt = interrupt;
@@ -1750,16 +1889,23 @@ export class ManagedSession {
         const steer = binding ? new SteerTurnState() : null;
         this.steer = steer;
         // Workflow intake (runTurnV5; review of c1bda7a2, W2): a run's steers are sends too, refused once its activity may
-        // no longer send. Every other turn's steers are unchanged.
+        // no longer send. Review SF-3 (#382): so are every turn's steers once its activity was cancelled (mayStillSend).
         const intakeEligible = opts?.intakeAdmission?.eligible ?? null;
-        if (binding && steer) binding.attach(this.steerPort(steer, intakeEligible === null ? null : () => intakeEligible() !== false));
+        const mayStillSend = opts?.mayStillSend ?? null;
+        const sendable = intakeEligible === null && mayStillSend === null ? null
+            : () => (intakeEligible === null || intakeEligible() !== false) && (mayStillSend === null || mayStillSend() !== false);
+        if (binding && steer) binding.attach(this.steerPort(steer, sendable));
         let result: TurnResult | undefined;
         let turnError: unknown;
         let failed = false;
+        // Review S2/S3: the loss that ended the turn, decided once (with typed evidence) when the turn failed.
+        let lostBy: string | null = null;
         try {
+            // Issue 329: nothing native runs on after its runtime exited, and its closed connection cannot be asked.
+            const runtimeAlive = (): boolean => !this.runtimeWatch?.exit();
             try {
                 // Also retire native tasks restored from an interrupted worker.
-                if (this.config.nativeSubagents === "sync") await settleNativeSubagents(this.copilotSession);
+                if (this.config.nativeSubagents === "sync" && runtimeAlive()) await settleNativeSubagents(this.copilotSession);
                 result = await this._runTurnInner(prompt, opts);
             } catch (err) {
                 failed = true;
@@ -1767,9 +1913,27 @@ export class ManagedSession {
             }
             // Cleanup failures must escape stop/error classification: the
             // activity cannot commit a snapshot with native work still live.
-            if (this.config.nativeSubagents === "sync") await settleNativeSubagents(this.copilotSession, {
-                rejectRunning: result?.type === "completed" && !this.stopRequest,
-            });
+            // Review S2 (Option A): a settle that fails because the runtime's
+            // connection is gone does not change a result the turn already
+            // had (its runtime's death ended the native agents with it), so
+            // the same exit is classified the same way whether it lands
+            // before, during or after the settle. Without a result, the loss
+            // is the turn's outcome. Any other settle failure escapes.
+            if (this.config.nativeSubagents === "sync" && runtimeAlive()) {
+                try {
+                    await settleNativeSubagents(this.copilotSession, {
+                        rejectRunning: result?.type === "completed" && !this.stopRequest,
+                    });
+                } catch (err) {
+                    const lost = await this.transportLossOf(err);
+                    if (!lost) throw err;
+                    if (!result) {
+                        failed = true;
+                        turnError ??= err;
+                        lostBy = lost;
+                    }
+                }
+            }
             // A stop can arrive DURING cleanup. Classify only after it settles.
             if (this.stopRequest) {
                 return {
@@ -1778,7 +1942,13 @@ export class ManagedSession {
                     ...((result as any)?.events ? { events: (result as any).events } : {}),
                 };
             }
-            if (failed) throw turnError;
+            // Issue 329: a turn that failed because its runtime connection was lost is a retryable transport loss,
+            // never an activity failure (review S3: also when stdio closed before the process's exit event).
+            if (failed) {
+                const lost = lostBy ?? await this.transportLossOf(turnError);
+                if (lost) return { type: "error", message: lost, transportLoss: true };
+                throw turnError;
+            }
             const serialized = JSON.stringify(result);
             return serialized.includes("pswh_") ? JSON.parse(redactWebhookCapabilities(serialized)) : result!;
         } finally {
@@ -1863,6 +2033,210 @@ export class ManagedSession {
         return unsettled;
     }
 
+    /** A Stop settled the running turn by force (its idle never came): its activity drops this handle (review R2-2). */
+    markRunUnsettled(): void {
+        this.unsettledRun = true;
+    }
+
+    /** How many runs this handle started (review R2-2). */
+    getRunGeneration(): number {
+        return this.runGeneration;
+    }
+
+    /**
+     * Issue 329: watch the runtime process this session runs on (SessionManager binds it when it opens the session).
+     * Issue 385: `onLostRuntimeShells` hears what the exit did to this session's listed shells.
+     */
+    bindRuntimeWatch(
+        watch: CopilotRuntimeWatch,
+        onLostRuntimeShells?: (shells: LostRuntimeShells, exit: CopilotRuntimeExit, kill: LostRuntimeShellsKill) => void,
+    ): void {
+        this.runtimeWatch = watch;
+        this.onLostRuntimeShells = onLostRuntimeShells;
+        // Issue 385: the CLI sends this when a shell starts (sync or background) or ends, also between turns.
+        if (watch.bound && !watch.exit() && !this.stopListingShells) {
+            this.stopListingShells = this.copilotSession.on("session.background_tasks_changed", () => this.listKnownShells());
+            // The exit kills the shells, or leaves them to this handle's next kill, before the manager hears of it, so no
+            // retry runs beside it.
+            this.stopWatchingShellsExit = watch.onExit((exit) => this.endShellsOfLostRuntime(exit));
+        }
+    }
+
+    /** Issue 385: shells are listed while the runtime runs and this handle is open, except on Windows. */
+    private listingShells(): boolean {
+        return !this.runtimeLost && this.stopListingShells !== null
+            && (this.processHost ?? defaultProcessHost()).platform !== "win32";
+    }
+
+    /** Issue 385: list this session's running shells again (knownShells). One listing runs at a time. */
+    private listKnownShells(): void {
+        if (this.shellListing) {
+            this.shellListAgain = true;
+            return;
+        }
+        this.shellListing = true;
+        void (async () => {
+            try {
+                do {
+                    this.shellListAgain = false;
+                    if (!this.listingShells()) return;
+                    let shells: ListedShell[];
+                    try {
+                        shells = await this.listBackgroundShells(this.knownShells);
+                    } catch {
+                        this.shellListFailed = true; // keep the last list
+                        continue;
+                    }
+                    // Review T3a: a list answered after the runtime exited binds nothing; the exit ended the last one.
+                    if (!this.listingShells()) return;
+                    this.knownShells = shells;
+                    this.shellListFailed = false;
+                    this.shellsListed = true;
+                } while (this.shellListAgain);
+            } catch {
+                // never rejects
+            } finally {
+                this.shellListing = false;
+            }
+        })();
+    }
+
+    /**
+     * Issue 385: once this session's runtime has exited, SIGKILL the shells it last listed while the runtime ran, and
+     * what is left of their scopes (killListedShellsEach). The CLI that would cancel them is gone. A shell whose kill
+     * could not be confirmed stays listed for the next teardown, with the processes below it that could not be read or
+     * signalled (ListedShell.pending). Nothing is read or signalled after `deadline` (host.now() ms). With `retryLater`
+     * (another kill follows, for every shell or for those it returns true for), a process table that cannot be read in
+     * full signals nothing for those shells. Null while the runtime runs.
+     */
+    killShellsOfLostRuntime({ deadline, retryLater }: Pick<ListedShellsKillOptions, "deadline" | "retryLater"> = {}): LostRuntimeShells | null {
+        if (!this.runtimeLost) return null;
+        this.lostShellsLeft = false;
+        const shells = this.knownShells;
+        const stale = this.shellListFailed || this.shellListing;
+        const results = killListedShellsEach(shells, { host: this.processHost, deadline, retryLater });
+        this.knownShells = shells.flatMap((shell, i) => {
+            if (results[i].confirmed) return [];
+            const { pending: _, ...kept } = shell;
+            return [results[i].pending ? { ...kept, pending: results[i].pending } : kept];
+        });
+        const deferred = results.filter((result) => result.deferred).length;
+        return {
+            tracked: shells.length,
+            ended: results.filter((result) => result.killed).length,
+            unbound: shells.filter((shell) => !shell.identity && !shell.scope).length,
+            unconfirmed: this.knownShells.length,
+            ...(deferred > 0 ? { deferred } : {}),
+            stale,
+            listed: this.shellsListed,
+        };
+    }
+
+    /**
+     * Issue 385: the runtime exited (requested or not): end its shells and report once, also when the kill threw. While
+     * this handle is open, its teardown or a worker shutdown kills again, so this kill waits for a process table it can
+     * read in full (retryLater); destroy() runs that kill if no teardown did. Once a worker shutdown has listed the
+     * shells it kills after its stop, only the shells whose every process and scope that kill tries wait for it; any
+     * other shell is killed as far as the table can be read (review C10-1, C11-1). `atExit` false: destroy() runs it,
+     * until its `deadline`.
+     */
+    private endShellsOfLostRuntime(exit: CopilotRuntimeExit, { atExit = true, deadline }: { atExit?: boolean; deadline?: number } = {}): void {
+        if (atExit) this.stopWatchingShellsExit = null;
+        const open = this.stopListingShells !== null;
+        const ownedByShutdown = this.shutdownShells;
+        const retryLater = open && ownedByShutdown
+            ? (shell: ListedShell) => shutdownKillCovers(ownedByShutdown.get(listedShellTask(shell)), shell)
+            : open;
+        let shells: LostRuntimeShells | null;
+        try {
+            shells = this.killShellsOfLostRuntime({ deadline, retryLater });
+        } catch (error) {
+            const kept = this.knownShells;
+            shells = {
+                tracked: kept.length,
+                ended: 0,
+                unbound: kept.filter((shell) => !shell.identity && !shell.scope).length,
+                unconfirmed: kept.length,
+                stale: this.shellListFailed || this.shellListing,
+                listed: this.shellsListed,
+                error,
+            };
+        }
+        if (!shells) return;
+        this.lostShellsLeft = open && this.knownShells.length > 0;
+        try { this.onLostRuntimeShells?.(shells, exit, { atExit, retryLater: open }); } catch {}
+    }
+
+    /**
+     * Issue 385 (review C10-1, C11-1): a worker shutdown listed and bound these shells before its stop, and its own kill
+     * tries them after it. An exit heard before that kill leaves it only the shells these bindings cover.
+     */
+    shutdownListedShells(shells: ReadonlyArray<ListedShell>): void {
+        this.shutdownShells = new Map(shells.map((shell) => [listedShellTask(shell), shell] as const));
+    }
+
+    /** Issue 385: a teardown's cancel ended this session's shells while its runtime ran. */
+    shellsCancelled(): void {
+        this.knownShells = [];
+        this.lostShellsLeft = false;
+        if (!this.stopListingShells) this.stopShellsExitWatch();
+    }
+
+    /** Issue 385: the shells last listed while the runtime ran (a shutdown's fallback when its own list fails). */
+    listedShells(): ListedShell[] {
+        return [...this.knownShells];
+    }
+
+    private stopShellsExitWatch(): void {
+        this.stopWatchingShellsExit?.();
+        this.stopWatchingShellsExit = null;
+    }
+
+    /** Issue 329: this session's runtime process exited, so the session can never run again. */
+    get runtimeLost(): boolean {
+        return Boolean(this.runtimeWatch?.exit());
+    }
+
+    /** Issue 329 (review S1): this session's runtime exit, waiting up to `ms` for it; null for an unwatched runtime. */
+    private runtimeExitWithin(ms: number): Promise<CopilotRuntimeExit | null> {
+        const watch = this.runtimeWatch;
+        if (!watch?.bound) return Promise.resolve(null);
+        const exited = watch.exit();
+        if (exited) return Promise.resolve(exited);
+        return new Promise((resolve) => {
+            let settled = false;
+            let off: (() => void) | null = null;
+            const finish = (exit: CopilotRuntimeExit | null) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                off?.();
+                resolve(exit);
+            };
+            const timer = setTimeout(() => finish(null), ms);
+            timer.unref?.();
+            off = watch.onExit(finish);
+            if (settled) off();
+        });
+    }
+
+    /**
+     * Issue 329 (review S1/S3): the message of a turn error that is a transport loss, or null. The evidence is typed
+     * first: the runtime's recorded exit, the monitor's own marker, or an exit within RUNTIME_EXIT_GRACE_MS (stdio can
+     * close, rejecting requests, before the process's exit event). The SDK's disconnect wording is the fallback for a
+     * thrown error, because its disconnect errors carry no type. A `session.error` event never reaches here: it is the
+     * model or provider reporting a failure on a live connection.
+     */
+    private async transportLossOf(err: unknown): Promise<string | null> {
+        const exited = this.runtimeWatch?.exit() ?? null;
+        if (exited) return copilotRuntimeExitMessage(exited);
+        const message = err instanceof Error ? err.message : String(err ?? "");
+        if (message.includes(COPILOT_RUNTIME_EXIT_MARKER)) return message;
+        const exit = await this.runtimeExitWithin(RUNTIME_EXIT_GRACE_MS);
+        if (exit) return copilotRuntimeExitMessage(exit);
+        return isCopilotTransportLossMessage(message) ? message : null;
+    }
+
     /**
      * Review RT-F1: after a turn-control admission failure fails the host turn (a retryable error), the model run it was
      * waiting on must not outlive it. Abort it WITHOUT the user-stopped marker (the result stays an error, never stopped),
@@ -1928,12 +2302,18 @@ export class ManagedSession {
      * it never sends after that (exposure protocol revision 2, section 4).
      */
     private noteRunInterrupted(reason: string, aborted: boolean): void {
-        if (this.config.workflowAgentChild) this.closeWorkflowTools();
-        const interrupt = this.runInterrupt;
-        if (interrupt === null) return;
-        interrupt.reason ??= reason;
-        if (aborted) interrupt.aborted = true;
-        interrupt.wake?.(interrupt.reason);
+        const stop = this.activeTurnState?.stop;
+        try {
+            if (this.config.workflowAgentChild) this.closeWorkflowTools();
+            const interrupt = this.runInterrupt;
+            if (interrupt === null) return;
+            interrupt.reason ??= reason;
+            if (aborted) interrupt.aborted = true;
+            interrupt.wake?.(interrupt.reason);
+        } finally {
+            // Tools in flight hear of the interruption last, after the turn's own state records it.
+            if (stop && !stop.signal.aborted) stop.abort(new DOMException(reason, "AbortError"));
+        }
     }
 
     /**
@@ -2079,6 +2459,8 @@ export class ManagedSession {
             queuedActions: [],
             session: this.copilotSession,
             waitThreshold: this.config.waitThreshold ?? 30,
+            stop: new AbortController(),
+            toolCallCounts: opts?.toolCallCounts ?? new Map(),
         };
         this.activeTurnState = turnState;
         if (opts?.controlToolBridge?.workflowTestToolCall) this.workflowTestSession = true;
@@ -2086,11 +2468,13 @@ export class ManagedSession {
             return await this._runTurnWithState(prompt, turnState, opts);
         } finally {
             if (this.activeTurnState === turnState) this.activeTurnState = null;
+            if (!turnState.stop?.signal.aborted) turnState.stop?.abort(new DOMException("The turn ended.", "AbortError"));
         }
     }
 
     private buildToolHandlers(turnState: TurnState, opts?: TurnOptions, webhookCapabilities = new Set<string>()): Tool<any>[] {
-        const controlBridge = opts?.controlToolBridge;
+        // Stop remaining bridge steps once this turn has ended.
+        const controlBridge = fenceControlBridge(opts?.controlToolBridge, turnState.stop?.signal);
         const createSignalWebhookTool = defineTool("create_signal_webhook", {
             ...CREATE_SIGNAL_WEBHOOK_TOOL_SPEC,
             handler: async (args: { signal_name: string; label?: string; expires_at?: string; max_uses?: number; wake?: boolean }) => {
@@ -2532,17 +2916,18 @@ export class ManagedSession {
                     // further down runTurn — a closure over a not-yet-evaluated
                     // const is a temporal-dead-zone trap waiting for someone to
                     // move this block.
-                    link: `artifact://${this.sessionId}/${filename}`,
+                    link: artifactUri(this.sessionId, filename),
                     note: "The user's portal is now previewing this file. Include the link in your reply so it can be reopened later.",
                 });
             },
         });
 
-        // Canvas tools — root sessions only, and the gate is the bridge: the
-        // methods exist on controlBridge only when session-proxy saw no
-        // parentSessionId. Handlers guard on that presence, and the per-turn
-        // tool list (systemToolsForTurn) includes these tools under the same
-        // predicate, so a child neither sees nor can run them.
+        // Canvas tools. The handlers check the arguments and shape the
+        // results; the bridge methods (canvas-operations.ts) do the work and
+        // apply the target rules (resolveCanvasTarget). Every agent turn's
+        // bridge carries them, and a Workflow script's tool session gets a
+        // canvas-only bridge (prepareWorkflowTools). With no bridge, a
+        // handler refuses with a clear message.
         const drawCanvasTool = defineTool("draw_canvas", {
             ...DRAW_CANVAS_TOOL_SPEC,
             handler: async (args: { html?: string; fromArtifact?: { sessionId?: string; filename?: string; expectedSha256?: string }; note?: string; responseContract?: unknown; slot?: number; name?: string; session_id?: string }) => {
@@ -2950,9 +3335,10 @@ export class ManagedSession {
                     model: { type: "string", description: "Exact provider:model value from list_available_models." },
                     title: { type: "string", description: "New locked session title, or an empty string to unlock its current text. Title-only does not end the turn." },
                     reasoning_effort: { type: "string", enum: ["none", "minimal", "low", "medium", "high", "xhigh", "max"], description: "Optional reasoning effort supported by the selected model." },
+                    context_tier: { type: "string", enum: ["default", "long_context"], description: "Optional context-window tier supported by the selected model. Omit to keep a compatible current tier; a tier-less model clears it for the runtime-preferred tier." },
                 },
             },
-            handler: async (args: { model?: string; title?: string; reasoning_effort?: ReasoningEffort }) => {
+            handler: async (args: { model?: string; title?: string; reasoning_effort?: ReasoningEffort; context_tier?: ContextTier }) => {
                 if (hasTerminalTurnBoundary(turnState)) return blockedAfterTurnBoundary("set_session_model");
                 const model = String(args.model || "").trim();
                 const hasTitle = args.title !== undefined;
@@ -2962,6 +3348,10 @@ export class ManagedSession {
                     return "Error: title must be nonempty text, or exactly an empty string to unlock.";
                 }
                 if (!model && args.reasoning_effort !== undefined) return "Error: reasoning_effort requires model.";
+                if (!model && args.context_tier !== undefined) return "Error: context_tier requires model.";
+                if (args.context_tier !== undefined && args.context_tier !== "default" && args.context_tier !== "long_context") {
+                    return "Error: context_tier must be one of default, long_context.";
+                }
                 const reasoningEffort = args.reasoning_effort ? normalizeReasoningEffort(args.reasoning_effort) : undefined;
                 if (args.reasoning_effort && !reasoningEffort) {
                     return "Error: reasoning_effort must be one of none, minimal, low, medium, high, xhigh, max.";
@@ -2973,6 +3363,7 @@ export class ManagedSession {
                     ...(model ? { model } : {}),
                     ...(hasTitle ? { title: args.title } : {}),
                     ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
+                    ...(args.context_tier !== undefined ? { context_tier: args.context_tier } : {}),
                 });
                 if (!model) return result;
                 if (/model switch accepted/i.test(String(result))) {
@@ -3107,14 +3498,18 @@ export class ManagedSession {
                 } else if (Object.hasOwn(args, "grant") || Object.hasOwn(args, "tools")) {
                     return "Error: grant and tools require session orchestration 1.0.84.";
                 }
+                if (this.config.workflowInsideWorkflow === true && Object.hasOwn(args, "workspace")) {
+                    return "Error: a session inside a Workflow cannot choose a different workspace. Omit workspace to inherit the Workflow's Start-time selection.";
+                }
                 // Session workspaces: the parameter exists only where declared.
                 if (!this.config.workspaceTools && Object.hasOwn(args, "workspace")) {
                     const { workspace: _ignored, ...rest } = args;
                     args = rest;
                 }
-                let childWorkspace: import("./types.js").SessionWorkspace | null | undefined;
+                let childWorkspace: import("./types.js").SessionWorkspaceSelection | undefined;
+                const workspaceInherited = !Object.hasOwn(args, "workspace");
                 if (Object.hasOwn(args, "workspace")) {
-                    if (args.workspace === null) childWorkspace = null;
+                    if (args.workspace === null || args.workspace === "none") childWorkspace = args.workspace;
                     else {
                         const checked = validateWorkspaceText(args.workspace);
                         if (!checked.ok) return `Error: ${checked.code}: ${checked.message}`;
@@ -3153,6 +3548,7 @@ export class ManagedSession {
                         lock_title: lockTitle,
                         ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
                         ...(childWorkspace !== undefined ? { workspace: childWorkspace } : {}),
+                        ...(workspaceInherited ? { workspaceInherited: true } : {}),
                     });
                 }
                 turnState.pendingActions.push({
@@ -3169,6 +3565,7 @@ export class ManagedSession {
                     lockTitle,
                     contract: args.contract,
                     ...(childWorkspace !== undefined ? { workspace: childWorkspace } : {}),
+                    ...(workspaceInherited ? { workspaceInherited: true } : {}),
                 });
                 return acknowledgeTurnBoundary("spawn_agent");
             },
@@ -3449,10 +3846,14 @@ export class ManagedSession {
                 ...t,
                 handler: async (args: any, invocation: any) => {
                     if (hasTerminalTurnBoundary(turnState)) return blockedAfterTurnBoundary((t as any).name ?? "tool");
+                    const counts = turnState.toolCallCounts;
+                    const name = String((t as any).name);
                     const augmented = {
                         ...invocation,
                         durableSessionId,
                         ...(this.factsAccessor ? { facts: this.factsAccessor } : {}),
+                        ...(turnState.stop ? { turnSignal: turnState.stop.signal } : {}),
+                        ...(counts ? { countTurnCall: () => { const count = (counts.get(name) ?? 0) + 1; counts.set(name, count); return count; } } : {}),
                     };
                     try {
                         if (this.config.workflowAgentChild) this.assertWorkflowToolsOpen();
@@ -3496,10 +3897,9 @@ export class ManagedSession {
             sendSessionMessageTool,
             replySessionMessageTool,
             showArtifactTool,
-            // ALWAYS registered, root or child — the root gate lives in the
-            // handlers (bridge capability + the bridge's own catalog check)
-            // and in the DECLARATION chokepoint (session-manager filters the
-            // canvas tools off child sessions via the catalog row). A tool
+            // ALWAYS registered, for every session: the handlers refuse when
+            // the turn has no canvas bridge, and the bridge applies the
+            // target rules (resolveCanvasTarget). A tool
             // that is declared but has no handler hangs the turn: the CLI
             // drops a call with no registered handler on the floor, no error,
             // no response. Registering a guarded handler everywhere means the
@@ -3544,11 +3944,17 @@ export class ManagedSession {
                 if (hasTerminalTurnBoundary(turnState)) return blockedAfterTurnBoundary("spawn_workflow");
                 if (insideWorkflow) return workflowDefinitionToolsRefusal();
                 if (typeof args?.yaml !== "string" || !args.yaml.trim()) return "Error: yaml is required.";
+                let workspaceInherited = false;
+                if (args.start === true && args.workspace === undefined && turnState.workspaceDraft !== undefined) {
+                    args = { ...args, workspace: turnState.workspaceDraft };
+                    workspaceInherited = true;
+                }
                 if (args.inputs !== undefined && (args.inputs === null || typeof args.inputs !== "object" || Array.isArray(args.inputs))) {
                     return "Error: inputs must be a JSON object.";
                 }
                 if (!controlBridge?.spawnWorkflow) return "Error: spawn_workflow is not available in this session.";
-                return await controlBridge.spawnWorkflow(args, { toolCallId: invocation?.toolCallId });
+                return await controlBridge.spawnWorkflow(args, { toolCallId: invocation?.toolCallId,
+                    ...(workspaceInherited ? { workspaceInherited: true } : {}) });
             },
         });
 
@@ -3576,12 +3982,18 @@ export class ManagedSession {
         // (A1), as the other definition tools are.
         // Every turn's host runs a Workflow test, a frozen 1.0.82 turn's included.
         const workflowDefinitionTool = defineTool(WORKFLOW_DEFINITION_TOOL, {
-            ...workflowDefinitionToolSpec(),
+            ...workflowDefinitionToolSpec({ milestone: workflowSpecs.milestone }),
             handler: async (args: Record<string, unknown>, invocation?: { toolCallId?: string }) => {
                 if (hasTerminalTurnBoundary(turnState)) return blockedAfterTurnBoundary(WORKFLOW_DEFINITION_TOOL);
                 if (insideWorkflow) return workflowDefinitionToolsRefusal();
                 if (!controlBridge?.workflowDefinition) return "Error: workflow_definition is not available in this session.";
-                try { return await controlBridge.workflowDefinition(args ?? {}, { toolCallId: invocation?.toolCallId }); } catch (error) { return workflowToolErrorPayload(error); }
+                let workspaceInherited = false;
+                if (args.operation === "start" && args.workspace === undefined && turnState.workspaceDraft !== undefined) {
+                    args = { ...args, workspace: turnState.workspaceDraft };
+                    workspaceInherited = true;
+                }
+                try { return await controlBridge.workflowDefinition(args ?? {}, { toolCallId: invocation?.toolCallId,
+                    ...(workspaceInherited ? { workspaceInherited: true } : {}) }); } catch (error) { return workflowToolErrorPayload(error); }
             },
         });
         // Workflows on demand (owner 2026-11-08T16:55Z): enable_workflows saves the session's flag and ends the turn; the next
@@ -3654,19 +4066,29 @@ export class ManagedSession {
         // Workflow agent states: only an agent state's child, on a turn whose bridge can complete it, gets the tool; a
         // session declared it (workflowAgentChild) always has a handler, which refuses without the bridge.
         const completeWorkflowNodeTools: Tool<any>[] = controlBridge?.completeWorkflowNode || this.config.workflowAgentChild === true
-            ? [defineTool(COMPLETE_WORKFLOW_NODE_TOOL, {
-                ...COMPLETE_WORKFLOW_NODE_TOOL_SPEC,
-                handler: async (args: Record<string, unknown>) => {
-                    if (hasTerminalTurnBoundary(turnState)) return blockedAfterTurnBoundary(COMPLETE_WORKFLOW_NODE_TOOL);
-                    if (!controlBridge?.completeWorkflowNode) return `Error: ${COMPLETE_WORKFLOW_NODE_TOOL} is not available in this session.`;
-                    // Adversarial review R2-RT-3: a failure of the bridge is the tool's coded answer, never the error's own text.
-                    try {
-                        return await controlBridge.completeWorkflowNode(args ?? {});
-                    } catch (error) {
-                        return workflowCompletionFailure(error);
-                    }
-                },
-            })]
+            ? [
+                defineTool(COMPLETE_WORKFLOW_NODE_TOOL, {
+                    ...COMPLETE_WORKFLOW_NODE_TOOL_SPEC,
+                    handler: async (args: Record<string, unknown>) => {
+                        if (hasTerminalTurnBoundary(turnState)) return blockedAfterTurnBoundary(COMPLETE_WORKFLOW_NODE_TOOL);
+                        if (!controlBridge?.completeWorkflowNode) return `Error: ${COMPLETE_WORKFLOW_NODE_TOOL} is not available in this session.`;
+                        // Adversarial review R2-RT-3: a failure of the bridge is the tool's coded answer, never the error's own text.
+                        try {
+                            return await controlBridge.completeWorkflowNode(args ?? {});
+                        } catch (error) {
+                            return workflowCompletionFailure(error);
+                        }
+                    },
+                }),
+                defineTool(WORKFLOW_CHILD_WORKFLOWS_TOOL, {
+                    ...CHILD_WORKFLOWS_TOOL_SPEC,
+                    handler: async (args: Record<string, unknown>) => {
+                        if (hasTerminalTurnBoundary(turnState)) return blockedAfterTurnBoundary(WORKFLOW_CHILD_WORKFLOWS_TOOL);
+                        if (!controlBridge?.childWorkflows) return `Error: ${WORKFLOW_CHILD_WORKFLOWS_TOOL} is not available in this session.`;
+                        return await controlBridge.childWorkflows(args ?? {});
+                    },
+                }),
+            ]
             : [];
 
         const subAgentToolsForTurn = isServiceSession
@@ -3989,20 +4411,30 @@ export class ManagedSession {
     /**
      * Reuse the same data-tool handlers without a conversational turn or model send.
      * The caller supplies declarations already restricted to the captured tool ceiling.
+     * `controlToolBridge` is a Workflow script's canvas bridge (D3): the five script canvas
+     * handlers run with it, and a canvas result that is JSON object text reaches the script as the object.
      */
     async prepareWorkflowTools(
         allowedNames: ReadonlySet<string>,
         overrides: Map<string, (args: Record<string, unknown>) => Promise<unknown>>,
+        opts?: { controlToolBridge?: CanvasOperations },
     ): Promise<void> {
         const state: TurnState = {
             pendingActions: [], queuedActions: [], session: this.copilotSession,
             waitThreshold: this.config.waitThreshold ?? 30,
         };
-        const tools = this.buildToolHandlers(state).filter(tool => allowedNames.has(tool.name)).map(tool => {
+        // Only the canvas handlers get the bridge: other handlers treat any bridge as a live turn's.
+        const canvasBridge = opts?.controlToolBridge;
+        const bridgedCanvasTools = canvasBridge
+            ? new Map(this.buildToolHandlers(state, { controlToolBridge: canvasBridge as unknown as NonNullable<TurnOptions["controlToolBridge"]> })
+                .filter(tool => WORKFLOW_SCRIPT_CANVAS_TOOLS.includes(tool.name)).map(tool => [tool.name, tool] as const))
+            : null;
+        const tools = this.buildToolHandlers(state).filter(tool => allowedNames.has(tool.name)).map(unbridged => {
+            const tool = bridgedCanvasTools?.get(unbridged.name) ?? unbridged;
             const handler = overrides.get(tool.name) ?? tool.handler;
             if (!handler) throw new Error(`Workflow tool '${tool.name}' has no handler.`);
             return { ...tool, handler: async (args: Record<string, unknown>, invocation: Parameters<NonNullable<typeof tool.handler>>[1]) => {
-                const result = await handler(args, invocation);
+                const result = workflowScriptCanvasResult(tool.name, await handler(args, invocation));
                 if (state.pendingActions.length || state.queuedActions.length) {
                     throw new Error(`Workflow tool '${tool.name}' attempted conversational control.`);
                 }
@@ -4144,6 +4576,8 @@ export class ManagedSession {
         // Review Q1 of the owner batch: answer text seen in this run, streamed (a nonempty delta) or final. A run that streamed
         // text and then got the empty-answer error was cut short, not empty: it is never quieted.
         let sawAnswerText = false as boolean;
+        let stepProducedOutput = false as boolean;
+        let lastStepFailedEmpty = false as boolean;
         const textEmittedToolCallRef: { current: { toolName: string; rawContent: string } | null } = { current: null };
 
         // Streaming progress + turn timing state.
@@ -4386,6 +4820,27 @@ export class ManagedSession {
                         trackLateToolCallPiece(eventType, rawEventData);
                     }
                     if (eventType === "tool.execution_start" || eventType === "tool.execution_complete") this.noteNativeTaskCall(eventType, eventData);
+                    if (eventType === "assistant.turn_start") {
+                        stepProducedOutput = false;
+                        lastStepFailedEmpty = false;
+                    } else if (eventType === "tool.execution_start") {
+                        stepProducedOutput = true;
+                        lastStepFailedEmpty = false;
+                    } else if (eventType === "assistant.message") {
+                        if (hasAssistantStepOutput(eventData)) {
+                            stepProducedOutput = true;
+                            lastStepFailedEmpty = false;
+                        }
+                    } else if (eventType === "assistant.usage") {
+                        const finishReason = (eventData && typeof eventData === "object")
+                            ? (eventData as any).finishReason
+                            : undefined;
+                        if (finishReason === "error") {
+                            if (!stepProducedOutput) lastStepFailedEmpty = true;
+                        } else {
+                            lastStepFailedEmpty = false;
+                        }
+                    }
                     const captured: CapturedEvent = { eventType, data: eventData };
                     if (eventType === "session.error" && opts?.quietEmptyAnswer === true && quietedEmptyAnswer === null
                         && isEmptyAnswerQueryError(eventData)) {
@@ -4673,7 +5128,20 @@ export class ManagedSession {
         // Both guards also race the correction-loop idle waits below. Mark
         // their rejections as handled so the loser of a race never surfaces
         // as an unhandled rejection before the finally-block clears its timer.
-        const guards: Promise<void>[] = [timeoutPromise, inactivityPromise]
+        // Issue 329: the runtime guard rejects as soon as the session's
+        // runtime process exits. The SDK leaves requests on a closed
+        // connection pending, so without it the turn would wait for the
+        // inactivity watchdog.
+        const runtimeWatch = this.runtimeWatch;
+        const runtimePromise = runtimeWatch
+            ? new Promise<void>((_, reject) => {
+                unsubscribers.push(runtimeWatch.onExit((exit) => {
+                    this.closeSteerGate();
+                    reject(new Error(copilotRuntimeExitMessage(exit)));
+                }));
+            })
+            : null;
+        const guards: Promise<void>[] = [timeoutPromise, inactivityPromise, runtimePromise]
             .filter((p): p is Promise<void> => p !== null);
         // Q2 (review D2): whether a guard expired, for the step reminder's checks after the run settled.
         let guardExpired = false as boolean;
@@ -4709,7 +5177,11 @@ export class ManagedSession {
             // still corrects. Every other turn is unchanged.
             const intake = opts?.intakeAdmission;
             if (intake && (this.runInterrupt?.reason != null || intake.eligible?.() === false)) return false;
+            // Review SF-3 (#382): a cancelled activity (a lost lock or a terminal cancel) sends no corrective or reminder prompt.
+            if (opts?.mayStillSend?.() === false) return false;
             hooks.beforeSend?.();
+            stepProducedOutput = false;
+            lastStepFailedEmpty = false;
             const done = nextRun();
             if (this.steer) this.steer.gate = "pending";
             runLive = true;
@@ -4726,6 +5198,30 @@ export class ManagedSession {
             }
             runLive = false;
             return true;
+        };
+
+        const hasUnrecoveredModelStepError = (): boolean => (
+            lastStepFailedEmpty
+            && turnState.pendingActions.length === 0
+            && this.runInterrupt?.reason == null
+            && deferredSessionError === null
+            && quietedEmptyAnswer === null
+            && !collectedEvents.some((e) => e.eventType === "session.error")
+        );
+        const failModelStepError = (): TurnResult => {
+            const diagnostic: CapturedEvent = {
+                eventType: "runtime.model_step_error",
+                data: { final: true, sessionId: this.sessionId },
+            };
+            collectedEvents.push(diagnostic);
+            if (opts?.onEvent) { try { opts.onEvent(diagnostic); } catch {} }
+            const accepted = acceptedWorkspaceChanges(turnState);
+            return {
+                type: "error",
+                message: MODEL_STEP_ERROR_MESSAGE,
+                events: collectedEvents,
+                ...(accepted.length > 0 ? { queuedActions: accepted } : {}),
+            } as any;
         };
 
         const withRequiredTool = (text: string): string => (opts?.requiredTool
@@ -4787,6 +5283,13 @@ export class ManagedSession {
                 }
             }
 
+            // Review SF-3 (#382): the activity's cancellation, read synchronously immediately before the send: a cancelled
+            // activity (a lost lock or a terminal cancel) starts no model run, and its result is not saved.
+            if (opts?.mayStillSend?.() === false) {
+                this.closeSteerGate();
+                return { type: "cancelled" };
+            }
+
             // Fire the prompt — non-blocking. Image attachments arrive as
             // ready-to-send base64 blobs (fetched + vision-gated by the runTurn
             // activity host); the Copilot runtime packs them into the
@@ -4823,6 +5326,25 @@ export class ManagedSession {
                 await turnComplete;
             }
             runLive = false;
+
+            // ── Guard: final model step ended with finishReason "error" and no output ──
+            let modelErrorContinuations = 0;
+            while (
+                modelErrorContinuations < MAX_MODEL_ERROR_CONTINUATIONS
+                && hasUnrecoveredModelStepError()
+            ) {
+                lastStepFailedEmpty = false;
+                stepProducedOutput = false;
+                modelErrorContinuations++;
+                const diagnostic: CapturedEvent = {
+                    eventType: "runtime.model_step_error",
+                    data: { attempt: modelErrorContinuations, sessionId: this.sessionId },
+                };
+                collectedEvents.push(diagnostic);
+                if (opts?.onEvent) { try { opts.onEvent(diagnostic); } catch {} }
+                if (!(await runCorrection({ prompt: buildModelStepErrorContinuation() }))) break;
+            }
+            if (hasUnrecoveredModelStepError()) return failModelStepError();
 
             // ── Guard: tool call emitted as text instead of executed ──────────
             // If the model typed a tool call as `<invoke .../>` text rather than
@@ -4940,6 +5462,7 @@ export class ManagedSession {
                 && scheduleEffect !== "set"
                 && deferredSessionError === null
                 && quietedEmptyAnswer === null
+                && !lastStepFailedEmpty
                 && !collectedEvents.some(event => event.eventType === "session.error")
                 && !hasInvokedTool(collectedEvents, COMPLETE_WORKFLOW_NODE_TOOL)
                 && !turnAskedForAnswer(collectedEvents)
@@ -4986,6 +5509,23 @@ export class ManagedSession {
             // includes extra-folder changes, which never end the turn.
             const accepted = acceptedWorkspaceChanges(turnState);
             const acceptedChange = accepted.length > 0 ? { queuedActions: accepted } : {};
+            // Issue 329: the runtime process exited. Nothing can be aborted or
+            // awaited on its closed connection; the turn settles at once as a
+            // retryable transport-loss error. The message matches
+            // isCopilotConnectionClosedError(), so the activity drops this
+            // warm session without committing its snapshot, and the
+            // orchestration retries on a fresh runtime from the last
+            // committed snapshot.
+            const runtimeExit = this.runtimeWatch?.exit() ?? null;
+            if (runtimeExit || errMsg.includes(COPILOT_RUNTIME_EXIT_MARKER)) {
+                return {
+                    type: "error",
+                    message: runtimeExit ? copilotRuntimeExitMessage(runtimeExit) : errMsg,
+                    transportLoss: true,
+                    events: collectedEvents,
+                    ...acceptedChange,
+                } as any;
+            }
             // Review RT-F1: a turn-control admission failure fails the turn as a retryable error (never stopped: a foreign or
             // unreadable Stop is not applied). The model run it was waiting on is aborted and settled first (or reported
             // unsettled), so nothing of it runs on after this result.
@@ -5023,6 +5563,15 @@ export class ManagedSession {
                     ...acceptedChange,
                 };
             }
+            // Issue 329 (review S1/S3): a send rejected because the runtime's
+            // connection is gone (stdio closed, the exit following within the
+            // grace, or the SDK's disconnect wording) is a transport loss too.
+            // Any tool action the turn queued is dropped with it: the retry
+            // re-runs the turn from the last committed snapshot.
+            const lost = await this.transportLossOf(err);
+            if (lost) {
+                return { type: "error", message: lost, transportLoss: true, events: collectedEvents, ...acceptedChange } as any;
+            }
             // Other send() errors — check if any handler aborted first
             if (turnState.pendingActions.length === 0) {
                 return { type: "error", message: errMsg, ...acceptedChange } as any;
@@ -5057,7 +5606,7 @@ export class ManagedSession {
                 && turnState.pendingActions.length === 0
                 && !collectedEvents.some(e => e.eventType === "tool.execution_start" || e.eventType === "session.error"
                     || e.eventType === "runtime.tool_call_as_text" || e.eventType === "runtime.required_tool_not_invoked"
-                    || e.eventType === "runtime.workflow_step_reminded")
+                    || e.eventType === "runtime.workflow_step_reminded" || e.eventType === "runtime.model_step_error")
                 && (this.steer?.sends ?? 0) === 0;
             if (!nothingElse) {
                 const held: CapturedEvent = quietedEmptyAnswer;
@@ -5154,6 +5703,10 @@ export class ManagedSession {
             } as any;
         }
 
+        if (hasUnrecoveredModelStepError()) {
+            return failModelStepError();
+        }
+
         return {
             type: "completed",
             content: finalContent ?? "(no response)",
@@ -5174,11 +5727,29 @@ export class ManagedSession {
     }
 
     /**
-     * Destroy the session — release resources, flush to disk.
+     * Destroy the session — release resources, flush to disk. Issue 385: a kill of shells the runtime's exit left reads
+     * and signals nothing after `deadline` (Date.now() ms), when the caller has one.
      */
-    async destroy(): Promise<void> {
+    async destroy({ deadline }: { deadline?: number } = {}): Promise<void> {
         this.closeWorkflowTools();
+        this.closeShellListing({ deadline });
         await this.copilotSession.disconnect();
+    }
+
+    /**
+     * Issue 385: no later kill follows for this handle's shells (its destroy, or after a worker shutdown's kill): stop
+     * listing them. With `killLeft`, kill now, until `deadline`, what the runtime's exit left for a teardown that ran
+     * no kill after it. Shells still listed (their cancel failed) are killed if the runtime exits later, as far as the
+     * table can be read.
+     */
+    closeShellListing({ killLeft = true, deadline }: { killLeft?: boolean; deadline?: number } = {}): void {
+        this.stopListingShells?.();
+        this.stopListingShells = null;
+        this.shutdownShells = null;
+        const exit = this.lostShellsLeft && killLeft ? this.runtimeWatch?.exit() : null;
+        this.lostShellsLeft = false;
+        if (exit) this.endShellsOfLostRuntime(exit, { atExit: false, deadline });
+        if (this.knownShells.length === 0) this.stopShellsExitWatch();
     }
 
     /** Session workspaces: the running turn's state, read by the native deny hook. */
@@ -5211,7 +5782,7 @@ export class ManagedSession {
     async activeBackgroundTasks(): Promise<Array<{ id: string; type: string }>> {
         const tasks = (await this.copilotSession.rpc.tasks.list()).tasks ?? [];
         return tasks
-            .filter(backgroundTaskRuns)
+            .filter((task) => backgroundTaskRuns(task, this.processHost))
             .map((task: any) => ({ id: String(task.id), type: String(task.type) }));
     }
 
@@ -5283,13 +5854,26 @@ export class ManagedSession {
         this.recordedOpened = key;
     }
 
+    /** The host's process table, for the shell kills below. Tests inject a fake. @internal */
+    processHost?: ProcessHost;
+
     /**
-     * Session workspaces: cancel every background shell (attached or
-     * detached) and agent task that is running or idle, then list again
-     * until none remain. disconnect() leaves them running; only
-     * rpc.tasks.cancel stops them (docs/proposals/session-workspaces.md 4.5).
+     * Cancel every background shell (attached or detached) and agent task
+     * that is running or idle, then list again until none remain.
+     * disconnect() leaves them running; only rpc.tasks.cancel stops them
+     * (docs/proposals/session-workspaces.md 4.5). After each round, what is
+     * left of a cancelled shell's own session or process group is killed, so
+     * a daemon it started does not outlive it (process-tree.ts).
      * Returns how many cancels were sent. Throws if tasks remain after the
      * last round.
+     *
+     * The cancels of one round are sent together and waited for at most
+     * `cancelWaitMs`, so one that never answers holds back neither the
+     * others nor the kills. `deadline` (ms since the epoch) bounds the whole
+     * call: after it nothing more is listed, waited for or signalled, even
+     * when the caller has stopped waiting, and the call throws. A process is
+     * signalled only while its pid runs the process bound when the shell was
+     * listed (same start time); when that cannot be told, nothing is killed.
      *
      * `startedWithin` ({ since, until }, ms since the epoch) limits the
      * cancel to tasks the CLI reports as started in that window, for example
@@ -5300,8 +5884,8 @@ export class ManagedSession {
      * any of them. `select` (a workflow script state's own tasks, by id or
      * start time; E1c) replaces `startedWithin` when given.
      */
-    async cancelBackgroundTasks({ rounds = 5, pauseMs = 200, startedWithin, select }: {
-        rounds?: number; pauseMs?: number;
+    async cancelBackgroundTasks({ rounds = 5, pauseMs = 200, cancelWaitMs = TASK_CANCEL_WAIT_MS, deadline = Number.POSITIVE_INFINITY, startedWithin, select }: {
+        rounds?: number; pauseMs?: number; cancelWaitMs?: number; deadline?: number;
         startedWithin?: { since: number; until: number } | ReadonlyArray<{ since: number; until: number }>;
         select?: (task: { id: string; startedAt?: unknown }) => boolean;
     } = {}): Promise<number> {
@@ -5313,30 +5897,143 @@ export class ManagedSession {
                 : typeof task.startedAt === "number" ? task.startedAt : Number.NaN;
             return Number.isFinite(at) && windows.some(window => at >= window.since && at <= window.until);
         };
-        const active = (task: { id?: unknown; type?: string; status?: string; pid?: unknown; startedAt?: unknown }) => backgroundTaskRuns(task)
+        const active = (task: { id?: unknown; type?: string; status?: string; pid?: unknown; startedAt?: unknown }) => backgroundTaskRuns(task, host, deadline)
             && (select ? select({ id: String(task.id), startedAt: task.startedAt }) : startedInScope(task));
+        const host = this.processHost ?? defaultProcessHost();
+        const left = () => Math.max(0, deadline - host.now());
+        const wait = (work: Promise<unknown> | null, ms: number) => new Promise<void>((resolve) => {
+            if (!Number.isFinite(ms)) {
+                void work?.then(() => resolve(), () => resolve());
+                return;
+            }
+            const timer = setTimeout(resolve, ms);
+            void work?.then(() => { clearTimeout(timer); resolve(); }, () => { clearTimeout(timer); resolve(); });
+        });
+        const list = async () => {
+            if (left() <= 0) throw new Error("background task cancel passed its deadline");
+            const listing = Promise.resolve(this.copilotSession.rpc.tasks.list());
+            if (Number.isFinite(deadline)) {
+                let settled = false;
+                void listing.then(() => { settled = true; }, () => { settled = true; });
+                // A timer may fire a moment before the clock reaches the deadline: wait again rather than for ever.
+                while (!settled && left() > 0) await wait(listing, left());
+                if (!settled) throw new Error("background task cancel passed its deadline");
+            }
+            const answer = await listing;
+            // Issue 385 (review V-1): a list answered after the runtime exited may name a pid the host gave to another
+            // process; nothing is bound or killed from it. The caller ends the shells listed while the runtime ran.
+            if (this.runtimeLost) throw new Error("the Copilot runtime exited while its tasks were listed");
+            return (answer.tasks ?? []).filter(active);
+        };
+        // Bound once per task, while its shell runs; a later round reuses the binding.
+        const bindings = new Map<string, { pid: number; identity?: ProcessIdentity; scope?: ShellProcessScope }>();
+        // Cancels the CLI confirmed in a round that did not pause after them. If one is still listed, the CLI has not
+        // caught up yet: pause once and list again, rather than spend a round on it.
+        const unsettled = new Set<string>();
+        const settledList = async () => {
+            const tasks = await list();
+            const lagging = tasks.some((task) => unsettled.has(String(task.id)));
+            unsettled.clear();
+            if (!lagging) return tasks;
+            await wait(null, Math.min(pauseMs, left()));
+            return list();
+        };
         let cancelled = 0;
         for (let round = 0; round < rounds; round++) {
-            const tasks = ((await this.copilotSession.rpc.tasks.list()).tasks ?? []).filter(active);
+            const tasks = await settledList();
             if (tasks.length === 0) return cancelled;
-            for (const task of tasks) {
-                let stopped = false;
-                try {
-                    stopped = (await this.copilotSession.rpc.tasks.cancel({ id: task.id }))?.cancelled === true;
-                } catch { /* listed again below */ }
+            // Taken before the cancel: once the shell dies it leaves the list, and its descendants that left its tree
+            // would be out of reach.
+            const unbound = tasks.filter((task) => {
+                const pid = (task as { pid?: unknown }).pid;
+                return task.type === "shell" && typeof pid === "number" && bindings.get(String(task.id))?.pid !== pid;
+            });
+            // Issue 456: no table read starts after the deadline. With a deadline, a shell is bound only from a table
+            // read in time: bindShellProcess given none would read the whole table again, for each shell.
+            const snapshot = unbound.length > 0 && left() > 0 ? host.snapshot(deadline) : undefined;
+            if (snapshot || !Number.isFinite(deadline)) for (const task of unbound) {
+                const pid = (task as { pid?: unknown }).pid as number;
+                bindings.set(String(task.id), { pid, ...bindShellProcess(pid, task.startedAt, { host, snapshot, deadline }) });
+            }
+            // A binding left from the pid the task reported before is not this shell's; a later round binds it.
+            else for (const task of unbound) bindings.delete(String(task.id));
+            const confirmed = tasks.map(() => false);
+            const answers = tasks.map((task, i) => (async () => {
+                confirmed[i] = (await this.copilotSession.rpc.tasks.cancel({ id: task.id }))?.cancelled === true;
+            })().catch(() => { /* listed again below */ }));
+            await wait(Promise.all(answers), Math.min(cancelWaitMs, left()));
+            const answered = [...confirmed];
+            const bound = tasks.map((task) => (task.type === "shell" ? bindings.get(String(task.id)) : undefined));
+            const trees = left() > 0 && bound.some((binding, i) => !answered[i] && binding?.identity) ? host.snapshot(deadline) : undefined;
+            const scopes = new Map<number, ShellProcessScope>();
+            for (let i = 0; i < tasks.length; i++) {
+                const binding = bound[i];
+                if (binding?.scope) scopes.set(binding.scope.id, binding.scope);
                 // CLI 1.0.83: after session.abort(), tasks.cancel answers
                 // { cancelled: false } and the shell keeps running. Kill the
-                // shell and every process below it, by the pid the CLI reports.
-                if (!stopped && task.type === "shell") stopped = killProcessTree((task as { pid?: unknown }).pid);
-                if (stopped) cancelled++;
+                // shell and every process below it, while its pid still runs
+                // the process bound above.
+                if (answered[i] || (binding?.identity && trees
+                    && killProcessTree(binding.identity.pid, { identity: binding.identity, deadline, host, snapshot: trees }))) cancelled++;
             }
-            await new Promise((resolve) => setTimeout(resolve, pauseMs));
+            // The cancel ends the shell, not a daemon it started (re-parented to init). Kill what is left of the
+            // shell's own session or process group, once the CLI has had a moment to act on the cancel.
+            if (scopes.size > 0 || answered.some((ok) => !ok)) await wait(null, Math.min(pauseMs, left()));
+            else for (const task of tasks) unsettled.add(String(task.id));
+            if (scopes.size > 0) killShellProcessScopes([...scopes.values()], { deadline, host });
         }
-        const remaining = ((await this.copilotSession.rpc.tasks.list()).tasks ?? []).filter(active);
+        const remaining = await settledList();
         if (remaining.length > 0) {
             throw new Error(`${remaining.length} background task(s) still active after ${rounds} cancel rounds`);
         }
         return cancelled;
+    }
+
+    /**
+     * This session's running background shells, read without stopping them. A worker shutdown lists them before
+     * CopilotClient.stop, which must stay the first thing to end a running model turn, and kills them after the stop
+     * with killListedShells: a tool shell runs in its own session and outlives its runtime (#331). A shell in `known`
+     * (same pid and start) keeps its binding, so the process table is read only for new shells (#385), and for a known
+     * shell bound without its scope, which is tried again a few times while the runtime runs (review C-1). A list
+     * answered after the runtime exited throws: nothing is bound then (review T3a). With a `deadline` (host.now() ms),
+     * no process read starts after it: a list whose table is not read in full by then throws, as at its caller's timer,
+     * and a new shell is listed unbound when the table read fails before it (#456).
+     */
+    async listBackgroundShells(known: ReadonlyArray<ListedShell> = [], opts: { deadline?: number } = {}): Promise<ListedShell[]> {
+        const host = this.processHost ?? defaultProcessHost();
+        const deadline = opts.deadline ?? Number.POSITIVE_INFINITY;
+        const listed = await this.copilotSession.rpc.tasks.list();
+        if (this.runtimeLost) throw new Error("the Copilot runtime exited while its shells were listed");
+        const tasks = (listed.tasks ?? []).filter((task) =>
+            task.type === "shell" && typeof (task as { pid?: unknown }).pid === "number" && backgroundTaskRuns(task, host, opts.deadline));
+        if (tasks.length === 0) return [];
+        const pidOf = (task: object) => (task as { pid?: unknown }).pid as number;
+        const earlier = (task: { startedAt?: unknown }) =>
+            known.find((shell) => shell.identity && shell.pid === pidOf(task) && shell.startedAt === task.startedAt);
+        const rescope = (shell: ListedShell) => !shell.scope && (shell.scopeTries ?? 0) < SCOPE_REBIND_TRIES;
+        const needsTable = tasks.some((task) => { const shell = earlier(task); return !shell || rescope(shell); });
+        const snapshot = needsTable && host.now() < deadline ? host.snapshot(deadline) : undefined;
+        // A table not read in full by the deadline throws, as at the caller's timer: its caller uses the shells listed
+        // earlier. On Linux a read cut at the deadline returns the rows it read, marked partial.
+        if (needsTable && (!snapshot || snapshot.partial) && !(host.now() < deadline)) throw new Error("the shell list passed its deadline");
+        return tasks.map((task) => {
+            const pid = pidOf(task);
+            const shell = earlier(task);
+            if (!shell) {
+                // #456: given no table, bindShellProcess reads the whole table again, for each shell; not with a deadline.
+                if (!snapshot && Number.isFinite(deadline)) return { pid, startedAt: task.startedAt };
+                const bound = bindShellProcess(pid, task.startedAt, { host, snapshot, deadline });
+                return { pid, startedAt: task.startedAt, identity: bound.identity, scope: bound.scope };
+            }
+            if (!rescope(shell)) return shell;
+            // Review V-4: a try counts also when the table could not be read, so the tries stay bounded.
+            if (!snapshot) return { ...shell, scopeTries: (shell.scopeTries ?? 0) + 1 };
+            // Only while the pid still runs the process bound first.
+            const info = snapshot.get(pid);
+            const scope = info && !info.zombie && info.start === shell.identity!.start
+                ? shellProcessScope(pid, task.startedAt, { host, snapshot, deadline }) : undefined;
+            return { ...shell, scope, scopeTries: (shell.scopeTries ?? 0) + 1 };
+        });
     }
 
     /**

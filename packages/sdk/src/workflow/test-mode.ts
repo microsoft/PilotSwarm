@@ -1,5 +1,5 @@
 import {
-    MESSAGE_SENT, REQUEST_DECLINED, REQUEST_RESPONDED, RUNTIME_ERROR_CODES,
+    MESSAGE_SENT, REQUEST_DECLINED, REQUEST_RESPONDED, RUNTIME_ERROR_CODES, SPAWN_STARTED,
     type WorkflowIR, type WorkflowIRNode,
 } from "./compiler.js";
 import { assertJsonValue, boundedCanonicalJson, canonicalJson, isJsonObject, jsonbSafeText, sha256Hex, WorkflowJsonError, type JsonValue } from "./json.js";
@@ -11,6 +11,7 @@ import {
 } from "./store.js";
 import { promptSafeJson, workflowUpdateHeader, workflowUpdateMessage, workflowUpdateSentenceId, workflowUpdateShortId } from "./parent-messages.js";
 import { redactErrorThenClip } from "./redact.js";
+import { applyDecisionPolicy, DecisionProviderError, normalizeDecisionResponse } from "../decision-provider.js";
 
 /**
  * Workflow test runs (design 05 tool-mocked testing; R19, R20, R28).
@@ -254,6 +255,35 @@ export function testResultFor(interception: Pick<WorkflowTestInterception, "oper
         return testError(error.code, error.message, error.details);
     }
     const value = response.value;
+    if (interception.operation === "decision") {
+        if (node.type !== "decision") throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", `State ${node.id} is not a Decision state.`);
+        if (!isJsonObject(interception.arguments) || typeof interception.arguments.model !== "string"
+            || interception.arguments.model.length === 0) {
+            throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", `Decision interception ${interception.interceptionId} has no model.`);
+        }
+        try {
+            const normalized = normalizeDecisionResponse(node.question, value);
+            const output = applyDecisionPolicy({ question: node.question, confidence: node.confidence,
+                answer: normalized.answer, model: interception.arguments.model });
+            return { outcome: output.outcome, resultKind: "business", valueText: canonicalJson(output), winner: "test" };
+        } catch (error) {
+            if (error instanceof DecisionProviderError) return testError(error.code, error.message);
+            return testError("execution_failed", "The mocked Decision answer could not be normalized and applied.");
+        }
+    }
+    if (interception.operation === "spawn") {
+        if (node.type !== "spawn") throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", `State ${node.id} is not a spawn state.`);
+        if (!isJsonObject(value) || typeof value.workflowId !== "string" || !value.workflowId.trim()) {
+            throw invalid("A mocked spawn answer is { workflowId, runId?, definition?, revision? } with a non-empty workflowId.");
+        }
+        const handle = {
+            workflowId: value.workflowId,
+            runId: typeof value.runId === "string" ? value.runId : null,
+            definition: typeof value.definition === "string" ? value.definition : node.definition,
+            revision: typeof value.revision === "number" && Number.isSafeInteger(value.revision) ? value.revision : (node.revision ?? 1),
+        };
+        return { outcome: SPAWN_STARTED, resultKind: "business", winner: "test", valueText: canonicalJson(handle) };
+    }
     if (interception.operation === "approval") {
         if (node.type !== "approval") throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", `State ${node.id} is not an approval.`);
         if (!isJsonObject(value) || Object.keys(value).some(key => key !== "decision" && key !== "reason")

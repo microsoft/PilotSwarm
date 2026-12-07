@@ -120,13 +120,13 @@ writing to the checkout after the session moved.
 | Whoever creates the session | `createSession({ workspace })` |
 | The agent | The tool `set_session_workspace`. The new folder takes effect in a new turn that starts at once. Every other tool call in the current turn is refused, so nothing runs in the old folder by mistake. |
 | The owner, an admin or the app | `setSessionWorkspace`, through the client, the Web API or MCP |
-| A parent agent | `spawn_agent({ workspace })`. Leave it out to share the parent's checkout. Pass another folder to work in another repo. Pass `null` for no workspace. |
+| A parent agent | `spawn_agent({ workspace })`. Omit to inherit the parent's checkout and defaults. Pass an object to select another checkout while keeping defaults. Pass `null` for no record but keep defaults. Pass `"none"` for no record and no defaults. |
 
 **Who owns what**
 
 | Owner | Owns |
 |---|---|
-| PilotSwarm core | The session's workspace. The turn steps above. The release when a session leaves a worker. Held prompts. Merging repo agents and skills into the session. The tools, APIs, portal and TUI. It has no git, NFS, Kubernetes or cloud code. |
+| PilotSwarm core | The session's workspace. The turn steps above. The release when a session leaves a worker. Held prompts. Merging repo agents and skills into the session. The tools, APIs, portal. It has no git, NFS, Kubernetes or cloud code. |
 | The application | The repo service on the repo pod: mirrors, fetches, session checkouts, cleanup, and leases (which session and worker hold each checkout). The provider module: mount requests, checks, and which repo content to adopt. |
 | The deployment | The repo pod's NFS server and internal load balancer. The attacher, a helper on each agent node that mounts the export. Git and a git credential helper in the worker image. The rules on the git servers. |
 
@@ -276,7 +276,7 @@ provider, its agent tools and its repo service, which
 | Leaving a worker | Shells stopped (never a process that reused a pid), a disconnect, then the provider told why (`req.reason`). At every affinity release, on complete, cancel and delete, on a workspace change, on shutdown and on eviction. | The worker's own lease entry dropped; a session that `ended` can be marked for cleanup | `provider.release(req)` |
 | Who holds a clone | Only the calls above, each with the session, the tree, the worker and the turn index | Lease entries, the dead-entry rules (worker registry, age), stale git lock removal, `WORKSPACE_IN_USE` for another tree | `ensureAttached` and `release` |
 | Making clones and mirrors | Nothing | The repo service: mirrors, `clone --shared` with relative alternates, the real origin, a credential helper per clone; agent tools to create, list and remove clones | The tools return a `{ root, folder }` record |
-| Choosing a session's workspace | The record and its revision; set at creation, by the agent (`set_session_workspace`), from outside (client, Web API, MCP, portal, TUI) and for children (`spawn_agent`); the acknowledgement and the refusals after it | Which folder to use (its tools return the record), and which agents list `set_session_workspace` | The `{ root, folder }` record |
+| Choosing a session's workspace | The record and its revision; set at creation, by the agent (`set_session_workspace`), from outside (client, Web API, MCP, portal, portal) and for children (`spawn_agent`); the acknowledgement and the refusals after it | Which folder to use (its tools return the record), and which agents list `set_session_workspace` | The `{ root, folder }` record |
 | Repo agents, skills and instructions | The clone root found, the files read and filtered, merged into the session, the model told, changes tracked in the fingerprint | Per-repo `adopt` flags | The `adopt` field of the `ensureAttached` result |
 | Git credentials and branch rules | Nothing | The credential helper, token minting, the rules on the git servers | None |
 | Cleanup | Never deletes files; releases only. Delivers a provider's `notice` with a turn | Deletes clones: the remove tool, and idle cleanup (a clone no session used for a set time; section 5.3); makes a removed clone again when its session comes back; maintains the mirrors | The lease activity the service already has; `purpose` and `notice` on the attach |
@@ -449,7 +449,7 @@ Rules for provider implementations:
 | Whoever creates the session | `createSession({ workspace })` |
 | The agent | `set_session_workspace({ root, folder })`, `({ extra: { <name>: {…} or null } })` or `({ clear: true })`. What the call does not name stays (section 4.10). |
 | Owner, admin or app controller | `setSessionWorkspace(sessionId, { expectedRevision, workspace })` |
-| A parent spawning a child | `spawn_agent({ task, workspace })`. `workspace` is a full `{ root, folder }` record. Omitted: the child inherits the parent's workspace. A record: the child gets that workspace. `null`: the child gets none. A record is checked on the parent's worker at spawn time: a bad folder fails the `spawn_agent` call and no child is created. The tool description tells the model: give the child its own folder when it will switch branches, stash, reset or commit while you keep working; two sessions in one clone share one HEAD, index and stash (K15). |
+| A parent spawning a child | `spawn_agent({ task, workspace })`. Omitted inherits the parent's workspace and defaults. A full `{ root, folder, extra? }` record selects that workspace while deployment defaults still apply. `null` removes the record but keeps defaults. `"none"` removes the record and defaults, and that clearing is inherited by descendants unless they explicitly pass `workspace`. A record is checked on the parent's worker at spawn time: a bad folder fails the `spawn_agent` call and no child is created. The tool description tells the model: give the child its own folder when it will switch branches, stash, reset or commit while you keep working; two sessions in one clone share one HEAD, index and stash (K15). |
 
 The rest of this section is about a change of the working folder. A call
 that changes extra folders only does not end the turn; section 4.10 has its
@@ -632,11 +632,12 @@ the session:
   listed as running, with its pid. The host may give that pid to another
   process later. A pid counts as the shell only if its process did not start
   after the task did (`/proc/<pid>/stat` on Linux, `ps -o lstart=`
-  elsewhere, with 2 s of slack). Any other process with that pid is never
-  killed.
+  elsewhere, with 2 s of slack). Its exact start is recorded, and a later
+  kill signals the pid, or a process below it, only while it still has that
+  start. Nothing is killed when a start cannot be read.
 - **One deadline.** Steps 1 to 3 run under one 20 s deadline on the worker. A
   CLI frozen by a hung mount never answers; the handle is dropped anyway, and
-  step 4 still runs.
+  step 4 still runs. Nothing is signalled after the deadline.
 
 Step 1 is required. Live check on CLI 1.0.83: `disconnect()`, `client.stop()`,
 `abort()`, `forceStop()` and `rpc.shutdown()` all left a background shell
@@ -911,8 +912,8 @@ or pick another folder. Stop, cancel, complete and delete work as usual.
 ### 4.8 APIs, events, errors
 
 Add each operation in every one of these places: the management client, the
-Web API (the `OPERATIONS` table), `HttpApiTransport`, MCP, then the portal
-and TUI. A method missing from `HttpApiTransport` shows in the portal as
+Web API (the `OPERATIONS` table), `HttpApiTransport`, MCP, and the portal.
+A method missing from `HttpApiTransport` shows in the portal as
 "not available on this transport".
 
 | Operation | Client, Web API, MCP | Agent tool |
@@ -1875,7 +1876,7 @@ Repo pod back -> NFS 4 grace period (~90 s), clients reconnect by themselves
 | # | Case | Handling |
 |---|---|---|
 | K1 | Worker crashes mid-turn | The turn is redelivered and store-wins replays it. The partial-changes note warns about half-written files. The repo service clears stale git locks once no live lease entry remains. |
-| K2 | Worker rollout or drain | The drain waits up to the drain budget (`PILOTSWARM_WORKER_SHUTDOWN_TIMEOUT_MS`, 60 s by default) for running turns. Turns still running are cut and take K1. Then the worker-side release runs for workspace sessions that are idle on this worker. Sessions whose turn was cut are skipped; the provider sees the dead holder at the next attach. The pod's termination grace period (90 s, section 12.1) must exceed the drain budget; the Kubernetes default of 30 s would kill the pod mid-drain. |
+| K2 | Worker rollout or drain | The drain waits up to the drain budget (`PILOTSWARM_WORKER_SHUTDOWN_TIMEOUT_MS`, 60 s by default) for running turns. Turns still running are cut and take K1. Then the worker-side release runs for workspace sessions that are idle on this worker. Sessions whose turn was cut are skipped, even if the cut attempt returned before the release: the retry runs the turn again, and the provider sees the dead holder at the next attach. A turn whose activity lock was lost is marked cut too, until its retry starts on this worker. A draining worker keeps a cut session's local copy, except that an eviction the sweep admitted before the drain began may finish its release. A running worker's eviction sweep reclaims it without publishing it (it cancels the background tasks, releases the workspace, deletes the copy and clears the mark). The pod's termination grace period (90 s, section 12.1) must exceed the drain budget; the Kubernetes default of 30 s would kill the pod mid-drain. |
 | K3 | Agent node dies | Its pods move. Unflushed buffered writes are lost. Closed files are already on the repo pod. |
 | K4 | Attacher restarts | The kernel mount stays, because the attacher uses the host network and never unmounts. |
 | K5 | One node's mount goes bad | Attach or the path check fails for every session on that root on that node. After two failures the session releases affinity, and the attacher remounts on report (section 5.3). |
@@ -2015,9 +2016,9 @@ The existing kill harness covers crashes mid-turn (M3).
 | B7 | L | An agent change returns the acknowledgement, PilotSwarm tools and native tools are refused after it, and exactly one continuation turn follows with the changed-cwd note |
 | B8 | L | `WORKSPACE_BUSY` while a native task, an attached shell or a detached shell runs |
 | B9 | L | Clearing returns to `config.workingDirectory`, else the process cwd, and deletes no files |
-| B10 | L | `spawn_agent` workspace: omitted inherits, a record is used, `null` gives none and the child lands in the default cwd, a bad folder fails at spawn |
+| B10 | L | `spawn_agent` workspace: omitted inherits, an object is used, `null` keeps deployment defaults without a record, `"none"` removes record and defaults and is inherited by omitted descendants, a bad folder fails at spawn |
 | B11 | L | The client, Web API, `HttpApiTransport` and MCP give the same results |
-| B12 | U, L | U: a store and a `PilotSwarmUiController` (`packages/app/ui/core`) run with a fake transport whose `getSessionWorkspace` returns a held workspace. The shared selector (`selectSessionWorkspace`) reports root, folder, status, revision, adopted agents, and which actions apply. Set, clear and retry send the revision the view was read at. The portal's Manage dialog (`web-app.js`) and the TUI keys (`tui/src/app.js`: `W` set or clear, `Y` retry) reach the same three commands. The stats tab's Workspace block and the set dialog render in `app-render-smoke.test.mjs`. L: the portal reads the workspace through `HttpApiTransport.getSessionWorkspace`, which B11 checks against the other clients. |
+| B12 | U, L | U: a store and a `PilotSwarmUiController` (`packages/app/ui/core`) run with a fake transport whose `getSessionWorkspace` returns a held workspace. The shared selector (`selectSessionWorkspace`) reports root, folder, status, revision, adopted agents, and which actions apply. Set, clear and retry send the revision the view was read at. The portal's Manage dialog (`web-app.js`) and the portal keys (`portal/src/app.js`: `W` set or clear, `Y` retry) reach the same three commands. The stats tab's Workspace block and the set dialog render in `app-render-smoke.test.mjs`. L: the portal reads the workspace through `HttpApiTransport.getSessionWorkspace`, which B11 checks against the other clients. |
 | B13 | L | A session created with a workspace emits `workspace_changed` with revision 1 on its first turn; `getSessionWorkspace` returns it |
 | B14 | L | `setSessionWorkspace` sent during a running turn: that turn's `pwd` stays the old folder until it ends; `session.workspace_changed` is emitted after `turn.complete`; a detached shell started in that turn is cancelled; the next turn runs in the new folder with the changed-cwd note |
 
@@ -2444,7 +2445,7 @@ Paths are relative to `packages/sdk/src` unless stated; `test/helpers/` is
 | `session-proxy.ts` | `releaseWorkspace` activity, `checkWorkspace` activity, `destroySession` extension, child workspace, attachments and sender in the held-prompt wire |
 | `orchestration/` (1.0.80) | Set and clear commands, results, held prompts with `gate`, `workspace_retry` timer, the budget wake as a `[SYSTEM: ...]` prompt, release inside `releaseAffinity` (workspace sessions only), notes, events, the new input fields in `buildContinueInput` |
 | `client.ts`, `management-client.ts`, Web API, `HttpApiTransport`, MCP | Create option, three operations |
-| Shared UI, portal, TUI | Inspector section: state, adopted agents, actions |
+| Shared UI, portal, portal | Inspector section: state, adopted agents, actions |
 | `packages/sdk/examples/worker.js`, `deploy/Dockerfile.worker` | `PILOTSWARM_EXTENSION_MODULES`; git, nfs-common (without the setuid bit), `COPY packages/sdk/examples/repo-workspaces/` |
 | `deploy/providers/azure/...`, `deploy/scripts/...` | Section 12.1 |
 | Docs and builder templates | Canonical docs once shipped |
@@ -2458,7 +2459,7 @@ Paths are relative to `packages/sdk/src` unless stated; `test/helpers/` is
 | Phase | Scope | Done when |
 |---|---|---|
 | 1. Test infrastructure | The helpers in section 9, except the hung-check hook and the schedule override | The helpers run in the local suite; C1 shows an empty diff on unchanged code and a non-empty diff under the mutation patch |
-| 2. PilotSwarm core | Section 4, orchestration 1.0.80, APIs, portal and TUI, the module hook, the hung-check hook and the schedule override | C, B, F, M, A, R and the local G tests pass. C1–C6 prove that sessions without a workspace are unchanged. |
+| 2. PilotSwarm core | Section 4, orchestration 1.0.80, APIs, portal, the module hook, the hung-check hook and the schedule override | C, B, F, M, A, R and the local G tests pass. C1–C6 prove that sessions without a workspace are unchanged. |
 | 3. Reference deployment | Section 12.1, in the release environment | Q1–Q5, Q8, G3, G4 and P1–P4 pass there, on a user pool of at least two nodes |
 | 4. Downstream adoption | A downstream deployment copies phase 3 (section 12.2) | Its own Q6 and Q7 pass |
 

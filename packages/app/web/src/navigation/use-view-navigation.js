@@ -2,10 +2,11 @@ import React from "react";
 import { useControllerSelector } from "pilotswarm/ui-react";
 import {
     activeMoaDashboard, normalizeMoa, moaLeaves, selectArtifactPaneShown, selectWorkflowTabContext, sessionDisplayTitle, updateMoaDashboard,
-    workflowHighlightedSessionId, workflowRowTitle,
+    workflowHighlightedSessionId, workflowRowTitle, workflowTabScreenOf,
 } from "pilotswarm/ui-core";
 import {
-    cleanView, createViewHistory, navigationShortcut, reloadReadySessionId, viewKey, workflowTabOnReload, workflowTabPatch,
+    cleanView, createViewHistory, navigationShortcut, reloadReadySessionId, settleViewHistory, viewKey, workflowTabOnReload, workflowTabPatch,
+    workflowTabSnapshot,
 } from "./view-history.js";
 
 function capture(controller, moa) {
@@ -31,11 +32,22 @@ function capture(controller, moa) {
         workflowTab: workflowTabOf(s),
     });
 }
-/** The Workflow tab's context for the active session: its owner's tab state, or null. */
+/**
+ * The Workflow tab's context for the active session: its owner's tab state (what it remembers) and the place it shows.
+ * Review ux-tester-fixes round 3 (B): the place is what the tab rendered (ui/workflowTabShown: its screen, the Workflow its
+ * Run shows, its definition and revision), by the same rule (workflowTabScreenOf); a tab not rendered yet is resolved by
+ * that rule from its context (a Workflow shown from the session list, not known gone). Null without an owner.
+ */
 function workflowTabOf(state) {
-    const ownerId = selectWorkflowTabContext(state).ownerId;
-    const tab = ownerId ? state.ui.workflowTabs?.[ownerId] : null;
-    return tab ? { ownerId, workflowId: tab.workflowId ?? null, definition: tab.definition ?? null, view: tab.view ?? null } : null;
+    const context = selectWorkflowTabContext(state);
+    const ownerId = context.ownerId;
+    if (!ownerId) return null;
+    const tab = state.ui.workflowTabs?.[ownerId] ?? null;
+    const gone = state.sessions.goneIds ?? [];
+    const contextRun = context.workflowId && !gone.includes(context.workflowId) ? context.workflowId : null;
+    const shown = state.ui.workflowTabsShown?.[ownerId] ?? workflowTabScreenOf({ tabView: tab?.view ?? null, runId: contextRun });
+    // Round 4 (B): with the definition and revision the tab resolved and displayed.
+    return workflowTabSnapshot({ ownerId, tab, shown });
 }
 /** The Workflow row selected under the active session, or null. */
 function workflowRowOf(state) {
@@ -76,6 +88,9 @@ export function useViewNavigation(controller, moa) {
     const [, redraw] = React.useReducer(n => n + 1, 0);
     const createdSessionId = useControllerSelector(controller, s => s.ui.revealedCreatedSessionId);
     const readySessionId = useControllerSelector(controller, reloadReadySessionId);
+    // Round 3 (B): what the Workflow tab rendered, and the Workflows known gone, settle the places (below) when they change.
+    useControllerSelector(controller, s => s.ui.workflowTabsShown);
+    useControllerSelector(controller, s => s.sessions.goneIds);
     const publish = React.useCallback(() => {
         const current = data.current;
         if (!current) return;
@@ -175,7 +190,10 @@ export function useViewNavigation(controller, moa) {
         controller.dispatch({ type: "files/pane", open: false });
         controller.dispatch({ type: "files/fullscreen", fullscreen: false });
         // Review UI-8: a Workflow view selects that Workflow (its session in the middle, the Workflow in the right block).
-        const target = view.workflowRowId && controller.getState().sessions.byId[view.workflowRowId] ? view.workflowRowId : view.sessionId;
+        // Round 4 (B): a Workflow known gone is never selected again; its place shows under its owner.
+        const known = controller.getState().sessions;
+        const target = view.workflowRowId && known.byId[view.workflowRowId] && !known.goneIds?.includes?.(view.workflowRowId)
+            ? view.workflowRowId : view.sessionId;
         if (target) {
             controller.loadSession(target).catch(unavailable);
             controller.dispatch({ type: "sessions/navigationIntent", sessionId: target });
@@ -193,7 +211,13 @@ export function useViewNavigation(controller, moa) {
         if (controller.mobileView) controller.mobileView.set(view.mobilePane || (view.canvasOpen ? "canvas" : "workspace"));
         if (view.artifactFullscreen && view.artifactFilename && view.artifactSessionId) {
             // The phone's full-screen preview, over the screen restored above.
-            controller.revealArtifact(view.artifactSessionId, view.artifactFilename, { fullscreen: true, preserveSession: true })
+            // Preserve list origin when returning via history onto a preview
+            // opened from the Files tab so closing stays on the Files list.
+            controller.revealArtifact(view.artifactSessionId, view.artifactFilename, {
+                fullscreen: true,
+                preserveSession: true,
+                origin: view.mobilePane === "inspector" ? "list" : "chat",
+            })
                 .then((shown) => { if (shown === false) unavailable(); })
                 .catch(unavailable);
         } else if (view.artifactFilename && view.artifactSessionId) {
@@ -224,11 +248,23 @@ export function useViewNavigation(controller, moa) {
         return () => { if (previous) controller.openChatArtifact = previous; else delete controller.openChatArtifact; };
     }, [controller]);
 
+    // Round 3 (B), before Back and Forward are offered or used: the current place is what is shown now (reconciled), places
+    // that can no longer be shown are dropped, and places next to each other that are now the same are merged (the newest
+    // snapshot kept, the current place on the merged one).
+    const settle = React.useCallback((history, state, whole) => {
+        // Before a move, the whole current view; else the Workflow tab's place in the current view, when it is the active
+        // session's (settleViewHistory reconciles only a change of screen then).
+        const shown = whole ? capture(controller, latest.current)
+            : history.current?.mode === "workspace" && history.current.sessionId === state.sessions.activeSessionId
+                ? { ...history.current, workflowTab: workflowTabOf(state), workflowRowId: workflowRowOf(state) } : null;
+        return settleViewHistory(history, shown, state.sessions.goneIds, { whole });
+    }, [controller]);
     const move = React.useCallback(delta => {
         const history = data.current?.history;
-        if (!history?.destination(delta)) return;
+        if (!history) return;
         gesture.current = null;
-        history.replace(capture(controller, latest.current));
+        settle(history, controller.getState(), true);
+        if (!history.destination(delta)) { publish(); return; }
         const destination = history.move(delta); publish(); restore(destination);
     }, [controller, publish, restore]);
 
@@ -263,9 +299,24 @@ export function useViewNavigation(controller, moa) {
         };
         document.addEventListener("click", begin, true);
         window.addEventListener("keydown", begin, true);
-        return () => { clearTimeout(timer); gesture.current = null; document.removeEventListener("click", begin, true); window.removeEventListener("keydown", begin, true); };
+        // Review header-two-rows F5: a picker's choice (a select's change, which a click may not bring) is kept in the
+        // current view at once, so a reload right after it shows it. Only a select's: a text box's change (it fires when the
+        // box loses the focus after typing) is not a navigation.
+        const picked = event => { if (event.target?.tagName === "SELECT") begin(event); };
+        document.addEventListener("change", picked, true);
+        return () => {
+            clearTimeout(timer); gesture.current = null;
+            document.removeEventListener("click", begin, true); window.removeEventListener("keydown", begin, true); document.removeEventListener("change", picked, true);
+        };
     }, [controller, move, publish]);
 
+    // Round 3 (B): after each commit (once the Workflow tab has said what it rendered: its layout effects run before this
+    // one's), the current place is reconciled and the places settled; Back and Forward are offered from the result. Not
+    // while a reload's saved place waits, or a gesture is being taken.
+    React.useLayoutEffect(() => {
+        const history = data.current?.history;
+        if (history && !reloadCandidate.current && !gesture.current && settle(history, controller.getState(), false)) publish();
+    });
     const state = controller.getState(), history = data.current?.history;
     const modifier = /Mac|iPhone|iPad/.test(navigator.platform) ? "Option" : "Alt";
     return {

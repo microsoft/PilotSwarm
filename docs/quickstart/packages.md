@@ -3,7 +3,7 @@
 PilotSwarm is an open-source project distributed through public
 [GitHub Releases](https://github.com/microsoft/PilotSwarm/releases). The three
 npm-format tarballs are `pilotswarm-sdk`, `pilotswarm-horizon-store` and
-`pilotswarm` (TUI, portal and MCP). Microsoft does not publish these releases to
+`pilotswarm` (portal, portal and MCP). Microsoft does not publish these releases to
 the npm registry. Node.js 24.22.1+ within 24.x, or 26.12.1+, is required.
 Use the patched 24.22.1 LTS runtime to match the repository's CI and images.
 
@@ -58,7 +58,7 @@ bytes under an existing version or substitute a sibling source checkout.
 Use the installed binaries without triggering registry downloads:
 
 ```bash
-./node_modules/.bin/pilotswarm remote --api-url https://portal.example.com
+./node_modules/.bin/pilotswarm auth login --api-url https://portal.example.com
 ./node_modules/.bin/pilotswarm-mcp --api-url https://portal.example.com
 ```
 
@@ -75,3 +75,28 @@ The helper supports anonymous public downloads, `--prefix`, `--registry`,
 `--keep` and `--dry-run`. A GitHub/model credential may still be needed to run
 agents, and a deployed portal may require sign-in; neither is source-download
 authorization.
+
+## Development snapshots
+
+Development releases are opt-in
+[GitHub prereleases](https://github.com/microsoft/PilotSwarm/releases).
+They use the same full provider qualification and packaging checks as stable
+releases, but are explicitly prereleases and do not trigger an Azure deployment.
+Select an exact dev version from the release page, for example:
+
+```bash
+scripts/install-from-release.sh 0.0.0-dev.1 --prefix ~/.local
+```
+
+That version is illustrative; use a version that actually exists. The helper's
+default/latest selection remains stable-only. For applications, use the same
+download, checksum verification, and three-file installation steps above with
+the exact dev version in `VERSION` and each tarball filename. The Git tag
+identifies the tested, automatically version-stamped snapshot commit. Release
+notes also identify the original selected branch commit; the source branch is
+not modified. Dev versions increment independently of stable versions.
+
+Do not mix stable and dev tarballs or reuse a lockfile with different bytes.
+Install dev snapshots by exact version/tarball: `0.0.0-dev.N` does not satisfy
+ordinary stable `^0.x` dependency ranges. These are unreviewed development
+snapshots, not stable releases.

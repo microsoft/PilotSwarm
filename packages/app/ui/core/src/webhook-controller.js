@@ -267,7 +267,7 @@ export const webhookControllerMethods = {
         });
         if (kind === "session") {
             editor.fields[0].suggestions = view.sessionRows;
-            editor.fields[0].help = "↑/↓ chooses a visible ordinary session in the TUI, or type an exact authorized session ID.";
+            editor.fields[0].help = "Choose a visible ordinary session or type an exact authorized session ID.";
         }
         this._patchWebhooks({ editor, error: null, notice: null, testResult: null, capabilityId: null, copyStatus: null });
     },
