@@ -76,6 +76,10 @@ cancellable after handler entry, without cancelling the script or sibling calls.
 An injected client without a bound runtime monitor cannot signal process exit;
 script cancellation, call settlement and executor close still apply. Check the
 signal again immediately before an external effect, including after catalog queries.
+Prepared Workflow custom-tool callbacks need a live one-use host binding even
+when no script provenance was supplied. A callback arriving after release, a
+replay, or an already-cancelled callback is refused before the custom handler
+runs. Ordinary conversational tool calls are unchanged.
 `nodeExecutionId` identifies the stored script node execution, not an individual
 delivery attempt. A retry can reuse it; it is not an exactly-once guarantee.
 

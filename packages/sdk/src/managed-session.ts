@@ -970,7 +970,7 @@ function isEmptyAnswerQueryError(eventData: any): boolean {
  * @internal
  */
 export class ManagedSession {
-    private readonly workflowToolInvocations = new Map<string, { toolName: string; provenance: WorkflowScriptInvocation; signal?: AbortSignal }>();
+    private readonly workflowToolInvocations = new Map<string, { toolName: string; provenance?: WorkflowScriptInvocation; signal: AbortSignal }>();
     readonly sessionId: string;
     private copilotSession: CopilotSession;
     private config: ManagedSessionConfig;
@@ -2400,7 +2400,7 @@ export class ManagedSession {
         }
     }
 
-    private buildToolHandlers(turnState: TurnState, opts?: TurnOptions): Tool<any>[] {
+    private buildToolHandlers(turnState: TurnState, opts?: TurnOptions, workflowTools = false): Tool<any>[] {
         // Review S5 (#376): each bridge call runs in this turn's context, so the bridge stops its remaining steps once
         // the turn has ended (control-bridge-fence.ts).
         const controlBridge = fenceControlBridge(opts?.controlToolBridge, turnState.stop?.signal);
@@ -3725,6 +3725,9 @@ export class ManagedSession {
                     this.workflowToolInvocations.delete(invocation?.toolCallId);
                     const matched = bound?.toolName === name && !invocation?.nativeTaskName && !invocation?.nativeSessionId
                         ? bound : undefined;
+                    if (workflowTools && (!matched || matched.signal.aborted)) {
+                        return failureToolResult(new Error("Workflow tool callback has no live invocation binding."));
+                    }
                     const augmented = {
                         ...invocation,
                         durableSessionId,
@@ -4285,14 +4288,14 @@ export class ManagedSession {
     }
 
     /** A one-use binding created by the live script executor, not by RPC arguments. */
-    bindWorkflowToolInvocation(toolCallId: string, toolName: string, provenance: WorkflowScriptInvocation, signal?: AbortSignal): () => void {
+    bindWorkflowToolInvocation(toolCallId: string, toolName: string, provenance?: WorkflowScriptInvocation, signal?: AbortSignal): () => void {
         if (!toolCallId || !toolName || this.workflowToolInvocations.has(toolCallId)
-            || provenance.kind !== "script" || provenance.workflowSessionId !== this.sessionId
-            || !provenance.runId || !provenance.nodeExecutionId || !provenance.stateId) {
+            || (provenance && (provenance.kind !== "script" || provenance.workflowSessionId !== this.sessionId
+                || !provenance.runId || !provenance.nodeExecutionId || !provenance.stateId))) {
             throw new Error("Invalid or duplicate Workflow script invocation binding.");
         }
-        const bound = Object.freeze({ kind: "script" as const, workflowSessionId: this.sessionId,
-            runId: provenance.runId, nodeExecutionId: provenance.nodeExecutionId, stateId: provenance.stateId });
+        const bound = provenance ? Object.freeze({ kind: "script" as const, workflowSessionId: this.sessionId,
+            runId: provenance.runId, nodeExecutionId: provenance.nodeExecutionId, stateId: provenance.stateId }) : undefined;
         const lifetime = new AbortController();
         const callSignal = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
         const offExit = this.runtimeWatch?.onExit(exit => lifetime.abort(new Error(copilotRuntimeExitMessage(exit))));
@@ -4330,7 +4333,7 @@ export class ManagedSession {
             ? new Map(this.buildToolHandlers(state, { controlToolBridge: canvasBridge as unknown as NonNullable<TurnOptions["controlToolBridge"]> })
                 .filter(tool => WORKFLOW_SCRIPT_CANVAS_TOOLS.includes(tool.name)).map(tool => [tool.name, tool] as const))
             : null;
-        const tools = this.buildToolHandlers(state).filter(tool => allowedNames.has(tool.name)).map(unbridged => {
+        const tools = this.buildToolHandlers(state, undefined, true).filter(tool => allowedNames.has(tool.name)).map(unbridged => {
             const tool = bridgedCanvasTools?.get(unbridged.name) ?? unbridged;
             const handler = overrides.get(tool.name) ?? tool.handler;
             if (!handler) throw new Error(`Workflow tool '${tool.name}' has no handler.`);

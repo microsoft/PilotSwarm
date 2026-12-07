@@ -5846,8 +5846,8 @@ export class SessionManager {
                 authorize: name => authorize("The script ended; its workflow tool call did not run.", name), check: refuseIfShut, dispose, serially,
                 ...(options.signal ? { signal: options.signal } : {}),
                 invocationPrefix: `${sessionId}/${step}/${randomUUID()}`,
-                ...(invocation ? { bindInvocation: (toolCallId: string, toolName: string) =>
-                    ready.managed.bindWorkflowToolInvocation(toolCallId, toolName, invocation, options.signal) } : {}),
+                bindInvocation: (toolCallId: string, toolName: string) =>
+                    ready.managed.bindWorkflowToolInvocation(toolCallId, toolName, invocation, options.signal),
             }), "workflow tool catalog check", deadline, late => this.lateWorkflowWork(sessionId, owned.lease,
                 "A workflow tool catalog check did not finish in time.", late.then(() => undefined, () => undefined)));
             // E1-R3: made after the script ended or the worker began to shut down: it is never handed out.

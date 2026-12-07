@@ -205,6 +205,54 @@ test("an already exited runtime denies provenance, while wrong-origin callbacks 
     }
 });
 
+for (const termination of ["RPC rejection", "executor close"]) {
+    test(`prepared handler rejects callback entry after ${termination} releases admission`, async () => {
+        const dispatched = Promise.withResolvers(), callbackGate = Promise.withResolvers();
+        const f = fixture();
+        await f.managed.prepareWorkflowTools(new Set(["observe"]), new Map());
+        const originalExecute = f.session.rpc.tools.execute;
+        let callback;
+        f.session.rpc.tools.execute = call => {
+            callback = callbackGate.promise.then(() => originalExecute(call));
+            dispatched.resolve();
+            return termination === "RPC rejection" ? Promise.reject(new Error("transport lost")) : callback;
+        };
+        const executor = await f.executor(provenance(), "late");
+        const call = executor.call("observe", {}).then(value => ({ value }), error => ({ error }));
+        let closing;
+        try {
+            await dispatched.promise;
+            if (termination === "RPC rejection") assert.match((await call).error.message, /transport lost/);
+            else closing = executor.close();
+            callbackGate.resolve();
+            const result = await callback;
+            assert.notEqual(result.resultType, "success");
+            assert.match(result.textResultForLlm ?? result.error, /no live invocation binding/);
+            assert.equal(f.seen.length, 0, "the custom handler never starts after release");
+        } finally {
+            callbackGate.resolve();
+            await call;
+            await (closing ?? executor.close());
+        }
+    });
+}
+
+test("prepared handlers reject replay and admit the next callback with its own binding", async () => {
+    const f = fixture();
+    await f.managed.prepareWorkflowTools(new Set(["observe"]), new Map());
+    const call = id => f.session.rpc.tools.execute({ name: "observe", arguments: {}, toolCallId: id });
+    const release = f.managed.bindWorkflowToolInvocation("one", "observe", provenance());
+    assert.equal((await call("one")).resultType, "success");
+    assert.notEqual((await call("one")).resultType, "success");
+    release();
+    const next = f.managed.bindWorkflowToolInvocation("two", "observe", undefined);
+    assert.equal((await call("two")).resultType, "success");
+    assert.equal(f.seen.at(-1).ctx.workflowScriptInvocation, undefined);
+    assert.equal(f.seen.at(-1).signalAbortedAtEntry, false);
+    next();
+    assert.equal(f.seen.length, 2);
+});
+
 test("manager preserves provenance and in-flight cancellation through prepared handlers and queued siblings", async () => {
     const entered = Promise.withResolvers();
     const release = Promise.withResolvers();

@@ -1,0 +1,8 @@
+inv.single	inv.single.cfg	WorkflowToolInvocation
+inv.siblings	inv.siblings.cfg	WorkflowToolInvocation
+inv.rebind	inv.rebind.cfg	WorkflowToolInvocation
+inv.late-callback	inv.late-callback.cfg	WorkflowToolInvocation
+inv.replayed-callback	inv.replayed-callback.cfg	WorkflowToolInvocation
+inv.missing-release-abort	inv.missing-release-abort.cfg	WorkflowToolInvocation
+inv.cross-cancel	inv.cross-cancel.cfg	WorkflowToolInvocation
+inv.stale-release	inv.stale-release.cfg	WorkflowToolInvocation
