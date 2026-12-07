@@ -63,6 +63,29 @@ await worker.start();
 
 A handler's second argument is the Copilot SDK's invocation plus PilotSwarm's `PilotSwarmToolInvocationContext`: `durableSessionId` (the calling session), `facts` (tool-private facts), `turnSignal` and `countTurnCall`. `turnSignal` is aborted when the calling turn ends, including a Stop and the loss of the turn's Copilot runtime. The worker does not wait for a handler after that. A turn whose runtime was lost is not committed, and its retry runs again from the last committed turn, so the model may ask for the same call again. A handler with external effects should check `turnSignal` before each effect and make the effects idempotent: an effect it completed before the loss is delivered at least once.
 
+Live Workflow scripts also supply `workflowScriptInvocation`: an immutable
+`{kind: "script", workflowSessionId, runId, nodeExecutionId, stateId}`.
+The runtime binds it to one exact custom-tool callback. Tool arguments and
+caller-supplied invocation fields cannot supply or replace it; it is absent
+for ordinary agent calls, native tasks and test interceptions. Parallel scripts
+that share a tool session retain separate invocation bindings. Do not parse
+`toolCallId` or select the latest run to infer this identity.
+For these calls, `turnSignal` combines script cancellation, the monitored
+Copilot runtime's exit, and this call's settlement or executor close. It remains
+cancellable after handler entry, without cancelling the script or sibling calls.
+An injected client without a bound runtime monitor cannot signal process exit;
+script cancellation, call settlement and executor close still apply. Check the
+signal again immediately before an external effect, including after catalog queries.
+`nodeExecutionId` identifies the stored script node execution, not an individual
+delivery attempt. A retry can reuse it; it is not an exactly-once guarantee.
+
+This is provenance, not permission. Before an external write, check the exact
+session/run/node against current catalog state, including live mode, stop
+requests, pending script state, approved definition/package revision and owner.
+Recheck after waiting for a lock and before dispatch. Missing provenance must
+not authorize a Workflow-specific write. The additional field does not change
+existing handlers or provide exactly-once external writes.
+
 The client half connects to the deployment's Web API — all it needs is the portal URL:
 
 ```ts

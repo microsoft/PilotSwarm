@@ -45,6 +45,7 @@ import { answerAsksParent, turnAskedForAnswer, turnScheduleEffect, workflowAgent
 import { WORKFLOW_ASK_USER_REFUSAL, workflowDefinitionToolsRefusal } from "./workflow/input-policy.js";
 import { workflowScheduleRefusal } from "./workflow/agent-scheduling.js";
 import { WORKFLOW_SCRIPT_CANVAS_TOOLS, WorkflowToolAuthorityError, workflowScriptCanvasResult } from "./workflow/tool-policy.js";
+import type { WorkflowScriptInvocation } from "./types.js";
 import type { CanvasOperations } from "./canvas-operations.js";
 import { interceptWorkflowTestTools } from "./workflow/test-agent-tools.js";
 
@@ -969,6 +970,7 @@ function isEmptyAnswerQueryError(eventData: any): boolean {
  * @internal
  */
 export class ManagedSession {
+    private readonly workflowToolInvocations = new Map<string, { toolName: string; provenance: WorkflowScriptInvocation; signal?: AbortSignal }>();
     readonly sessionId: string;
     private copilotSession: CopilotSession;
     private config: ManagedSessionConfig;
@@ -3719,11 +3721,17 @@ export class ManagedSession {
                     if (hasTerminalTurnBoundary(turnState)) return blockedAfterTurnBoundary((t as any).name ?? "tool");
                     const counts = turnState.toolCallCounts;
                     const name = String((t as any).name);
+                    const bound = this.workflowToolInvocations.get(invocation?.toolCallId);
+                    this.workflowToolInvocations.delete(invocation?.toolCallId);
+                    const matched = bound?.toolName === name && !invocation?.nativeTaskName && !invocation?.nativeSessionId
+                        ? bound : undefined;
                     const augmented = {
                         ...invocation,
                         durableSessionId,
+                        workflowScriptInvocation: matched && !matched.signal?.aborted ? matched.provenance : undefined,
                         ...(this.factsAccessor ? { facts: this.factsAccessor } : {}),
                         ...(turnState.stop ? { turnSignal: turnState.stop.signal } : {}),
+                        ...(matched?.signal ? { turnSignal: matched.signal } : {}),
                         ...(counts ? { countTurnCall: () => { const count = (counts.get(name) ?? 0) + 1; counts.set(name, count); return count; } } : {}),
                     };
                     try {
@@ -4274,6 +4282,31 @@ export class ManagedSession {
         return workflowTestToolCall
             ? interceptWorkflowTestTools(allTools, (tool, args) => workflowTestToolCall(tool, args), failureToolResult)
             : allTools;
+    }
+
+    /** A one-use binding created by the live script executor, not by RPC arguments. */
+    bindWorkflowToolInvocation(toolCallId: string, toolName: string, provenance: WorkflowScriptInvocation, signal?: AbortSignal): () => void {
+        if (!toolCallId || !toolName || this.workflowToolInvocations.has(toolCallId)
+            || provenance.kind !== "script" || provenance.workflowSessionId !== this.sessionId
+            || !provenance.runId || !provenance.nodeExecutionId || !provenance.stateId) {
+            throw new Error("Invalid or duplicate Workflow script invocation binding.");
+        }
+        const bound = Object.freeze({ kind: "script" as const, workflowSessionId: this.sessionId,
+            runId: provenance.runId, nodeExecutionId: provenance.nodeExecutionId, stateId: provenance.stateId });
+        const lifetime = new AbortController();
+        const callSignal = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
+        const offExit = this.runtimeWatch?.onExit(exit => lifetime.abort(new Error(copilotRuntimeExitMessage(exit))));
+        const binding = { toolName, provenance: bound, signal: callSignal };
+        this.workflowToolInvocations.set(toolCallId, binding);
+        let released = false;
+        // Admission is consumed at handler entry; its lifetime must remain cancellable until release.
+        return () => {
+            if (released) return;
+            released = true;
+            if (this.workflowToolInvocations.get(toolCallId) === binding) this.workflowToolInvocations.delete(toolCallId);
+            offExit?.();
+            lifetime.abort(new Error("The Workflow tool call ended."));
+        };
     }
 
     /**
