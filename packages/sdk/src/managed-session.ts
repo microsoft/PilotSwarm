@@ -973,6 +973,8 @@ export class ManagedSession {
     readonly sessionId: string;
     private copilotSession: CopilotSession;
     private config: ManagedSessionConfig;
+    /** @internal A Run-as-me session: its Workflow bridge reaches only Workflows of its own tree. */
+    get identityRestricted(): boolean { return this.config.identityRestricted === true; }
     /** Skills the `load_skill` tool may return, by reference from the worker. */
     private skillCatalog: Array<{ name: string; description: string; prompt: string }> = [];
     // `invocation.facts` for worker-registered tools; set by SessionManager
@@ -4371,7 +4373,7 @@ export class ManagedSession {
         // handler-refresh API exists.
         // An identity session dispatches only allowlisted tools, whatever was declared.
         // Owner hard rule: any other tool's handler refuses at execution time, so no stamp-credential tool runs.
-        const turnTools = this.config.identityRestricted === true ? guardIdentitySessionToolHandlers(allTools, { durableSessionId: this.sessionId, treeFactsEnabled: this.config.identityTreeFacts === true, treeCanvasEnabled: this.config.identityTreeCanvas === true }) : allTools;
+        const turnTools = this.config.identityRestricted === true ? guardIdentitySessionToolHandlers(allTools, { durableSessionId: this.sessionId, treeFactsEnabled: this.config.identityTreeFacts === true, treeCanvasEnabled: this.config.identityTreeCanvas === true, treeWorkflowsEnabled: this.config.identityTreeWorkflows === true }) : allTools;
         (this.copilotSession as any).registerTools(this.config.nativeSubagents === "sync"
             ? guardNativeExternalTools(turnTools, this.copilotSession.sessionId, this.config.nativeTaskAccess) : turnTools);
 

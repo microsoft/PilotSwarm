@@ -917,6 +917,8 @@ export interface ManagedSessionConfig extends SerializableSessionConfig {
     identityTreeFacts?: boolean;
     /** @internal Run-as-me tree with display-only canvases on its own sessions: draw, update, read and show canvas. */
     identityTreeCanvas?: boolean;
+    /** @internal Run-as-me tree that runs its own Workflows: agent steps inherit Run-as-me, script steps run sandboxed with no credentials. */
+    identityTreeWorkflows?: boolean;
     /** Runtime-only exact native child capability map. */
     nativeTaskAccess?: import("./native-task-policy.js").NativeTaskAccess;
     /** Memory-only owner policy; never serialize or reconfigure cleanup mid-turn. */

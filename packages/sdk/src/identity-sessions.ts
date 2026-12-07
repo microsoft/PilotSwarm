@@ -608,16 +608,33 @@ export interface IdentitySessionOfferedTools {
     facts?: boolean;
     /** draw_canvas, update_canvas, read_canvas and show_canvas, display only, on this tree's own canvases. */
     canvas?: boolean;
+    /** The Workflow tools, on this tree's own Workflows: scripts run sandboxed with no credentials, agents run as the user. */
+    workflows?: boolean;
 }
+
+/** What a Run-as-me session is told about its Workflows when they are offered. */
+export const IDENTITY_SESSION_WORKFLOWS_NOTE = `## Workflows in this session
+
+Workflows are available in this Run-as-me session, with these limits:
+
+- A Workflow you start runs inside this session tree only. You cannot read, change or answer another tree's Workflows.
+- Agent steps act as the signed-in user, with the same tool limits and approvals as this session. They never use a cluster, managed, or workload identity.
+- Script steps run in a sandbox with no network, no tools and no credentials: no cluster identity and no user token. A script that needs to authenticate fails with IDENTITY_USER_AUTH_UNAVAILABLE. Put authenticated calls in an agent step.
+- If the worker cannot sandbox a script, the run is refused with IDENTITY_SCRIPT_SANDBOX_UNAVAILABLE. It never runs unsandboxed.`;
 
 /** Stands in for the dropped sections, so the model neither offers nor promises a tool it does not have. */
 export function identitySessionUnavailableNote(offered?: IdentitySessionOfferedTools | null): string {
-    const missing = [...(offered?.canvas ? [] : ["Canvas"]), "Workflows", ...(offered?.facts ? [] : ["facts"])];
+    const missing = [...(offered?.canvas ? [] : ["Canvas"]), ...(offered?.workflows ? [] : ["Workflows"]), ...(offered?.facts ? [] : ["facts"])];
     const list = missing.length === 1 ? missing[0] : `${missing.slice(0, -1).join(", ")} and ${missing.at(-1)}`;
-    // Workflows are always in the list, so the sentence is always plural.
-    const parts = [`## Not available in this session
+    const single: Record<string, string> = { Canvas: "a Canvas", Workflows: "a Workflow", facts: "facts" };
+    const plural = missing.length > 1 || missing[0] === "Workflows" || missing[0] === "facts";
+    const parts: string[] = [];
+    if (missing.length) {
+        parts.push(`## Not available in this session
 
-${list} are not available in this Run-as-me session. Do not offer, promise or plan to use them. Show results as Markdown tables or text in your reply${offered?.facts ? "" : ", and keep state in the conversation"}. If the user asks for ${missing.length === 1 ? "a Workflow" : "one of them"}, say plainly that this session cannot use it, and that a regular session can.`];
+${list} ${plural ? "are" : "is"} not available in this Run-as-me session. Do not offer, promise or plan to use ${plural ? "them" : "it"}. Show results as Markdown tables or text in your reply${offered?.facts ? "" : ", and keep state in the conversation"}. If the user asks for ${missing.length === 1 ? single[missing[0]] : "one of them"}, say plainly that this session cannot use it, and that a regular session can.`);
+    }
+    if (offered?.workflows) parts.push(IDENTITY_SESSION_WORKFLOWS_NOTE);
     if (offered?.facts) {
         parts.push(`## Facts in this session
 
@@ -724,7 +741,8 @@ export function identitySessionBasePrompt(text: string, principal?: IdentitySess
     let skipping = false;
     for (const line of text.split("\n")) {
         const heading = /^## (.+?)\s*$/.exec(line);
-        if (heading) skipping = IDENTITY_SESSION_ABSENT_SECTIONS.includes(heading[1]);
+        // The Workflows section stays when this session is offered its tree's Workflows; the note adds the limits.
+        if (heading) skipping = IDENTITY_SESSION_ABSENT_SECTIONS.includes(heading[1]) && !(offered?.workflows && heading[1] === "Workflows");
         else if (/^# /.test(line)) skipping = false;
         if (!skipping) kept.push(line);
     }
@@ -802,7 +820,7 @@ export const IDENTITY_SESSION_CREDENTIAL_TOOLS: readonly string[] = Object.freez
     "send_session_message", "reply_session_message", "message_agent_session", "manage_agent_session",
     "create_agent_session", "list_sessions", "list_all_sessions", "read_session_info", "read_user_stats",
     "bulk_store_facts", "facts_search", "facts_similar", "search_skills", "graph_search_nodes", "graph_upsert_node",
-    "spawn_workflow", "enable_workflows", "send_workflow_input", "regenerate_context", "regenerate_agent",
+    "regenerate_context", "regenerate_agent",
     "create_work_pod", "exec_in_pod", "send_email", "github_repo_rest",
 ]);
 
@@ -822,13 +840,18 @@ export const IDENTITY_CANVAS_TREE_TOOLS: readonly string[] = Object.freeze(["dra
 export const IDENTITY_CANVAS_UNSUPPORTED_TOOLS: readonly string[] = Object.freeze(["canvas_kv", "publish_canvas_app", "find_canvas_app"]);
 
 /**
- * Workflow tools. A Workflow runs scripts and agents with the worker's identity, and no path runs it as the
- * signed-in user yet, so in an identity tree each one refuses with IDENTITY_TOOL_NOT_SUPPORTED and a next step.
+ * Workflow tools. In an identity tree whose catalog reports identities and keeps a Workflow store
+ * (treeWorkflowsEnabled), they run on the tree's own Workflows: the bridge refuses any other tree, agent steps
+ * inherit Run-as-me (identity-tagged, identity allowlist, owner delegation) and script steps run sandboxed with no
+ * credentials (workflow/script-sandbox.ts). Otherwise each one refuses with IDENTITY_TOOL_NOT_SUPPORTED and a next step.
  */
 export const IDENTITY_WORKFLOW_TOOLS: readonly string[] = Object.freeze([
     "enable_workflows", "spawn_workflow", "update_workflow", "read_workflow", "send_workflow_input",
     "workflow_definition", "complete_workflow_node", "child_workflows", "respond_session_request",
 ]);
+
+/** The Workflow tools an identity tree runs when treeWorkflowsEnabled; same set as IDENTITY_WORKFLOW_TOOLS. */
+export const IDENTITY_WORKFLOW_TREE_TOOLS: readonly string[] = IDENTITY_WORKFLOW_TOOLS;
 
 export function isIdentityWorkflowTool(toolName: string | null | undefined): boolean {
     return typeof toolName === "string" && IDENTITY_WORKFLOW_TOOLS.includes(toolName);
@@ -861,7 +884,7 @@ export function identityToolRefusal(code: string, message: string): IdentityTool
  */
 export function guardIdentitySessionToolHandlers<T extends { name: string; handler?: (...args: any[]) => any }>(
     tools: readonly T[],
-    opts?: { durableSessionId?: string; treeFactsEnabled?: boolean; treeCanvasEnabled?: boolean },
+    opts?: { durableSessionId?: string; treeFactsEnabled?: boolean; treeCanvasEnabled?: boolean; treeWorkflowsEnabled?: boolean },
 ): T[] {
     return tools.map(tool => {
         const name = safeToolName(tool?.name);
@@ -875,6 +898,8 @@ export function guardIdentitySessionToolHandlers<T extends { name: string; handl
                 + "Next: use a regular session for interactive or shared canvases (it runs as the cluster identity, not as you).");
             return { ...tool, handler: async () => ({ ...refusal }) };
         }
+        // The Workflow tools run their own bridge handlers, which keep every Workflow inside the tree (assertIdentityWorkflowTreeAccess).
+        if (opts?.treeWorkflowsEnabled === true && isIdentityWorkflowTool(tool?.name)) return tool;
         if (isIdentityWorkflowTool(tool?.name)) {
             const refusal = identityToolRefusal(TOOL_NOT_SUPPORTED,
                 `Tool ${name} is not available in a Run-as-me session: a Workflow cannot run as you yet. Nothing was started. `
@@ -941,6 +966,38 @@ export async function assertIdentityTreeAccessStrict(
     }
     throw new IdentitySessionError(
         `${action} refused: session ${callerSessionId} is an identity session; it cannot reach sessions outside its own tree.`);
+}
+
+/**
+ * The Workflow bridge's tree rule (update_workflow, read_workflow, send_workflow_input, respond_session_request).
+ * A caller whose identity lookup answers { mode: "managed" } is not checked here (regular sessions are unchanged; the
+ * Workflow access rules still apply). Any other answer fails closed as Run-as-me: no lookup, a throw, no row or an
+ * unknown mode. Such a caller reaches only a Workflow of its own tree: a target that is missing, unknown, managed, in
+ * another tree or whose lookup fails is refused with IDENTITY_SESSION_DENIED before anything is read or changed.
+ */
+export async function assertIdentityWorkflowTreeAccess(
+    catalog: SessionIdentityCatalog | null | undefined,
+    callerSessionId: string,
+    targetSessionId: string | null | undefined,
+): Promise<void> {
+    const refuse = (why: string): never => {
+        throw new IdentitySessionError(`${IDENTITY_SESSION_DENIED}: Workflow access refused: ${why}. Nothing was read or changed.`);
+    };
+    let caller: SessionIdentity | null = null;
+    let lookup: SessionIdentityCatalog["getSessionIdentity"] | undefined;
+    try { lookup = catalog?.getSessionIdentity; } catch { lookup = undefined; }
+    if (typeof lookup === "function") {
+        try { caller = await lookup.call(catalog, callerSessionId); } catch { caller = null; }
+        if (caller && caller.mode === "managed") return;
+    }
+    if (typeof lookup !== "function") refuse("the session catalog cannot report session identities");
+    if (!caller || caller.mode !== "user") refuse("this session's identity could not be established");
+    if (!targetSessionId) refuse("the Workflow is not known");
+    if (targetSessionId === callerSessionId) return;
+    let target: SessionIdentity | null;
+    try { target = await lookup!.call(catalog, targetSessionId!); } catch { return refuse("the Workflow's identity lookup failed"); }
+    if (!target || target.mode !== "user") refuse("the Workflow is not in this Run-as-me session tree");
+    if (treeRoot(target!, targetSessionId!) !== treeRoot(caller!, callerSessionId)) refuse("the Workflow is in another session tree");
 }
 
 /**
