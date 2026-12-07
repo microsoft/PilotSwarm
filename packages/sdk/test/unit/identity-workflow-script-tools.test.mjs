@@ -74,11 +74,12 @@ function stubAdoRest(calls) {
 }
 
 /** A trusted owner delegate (the createIdentityAdoDelegation wrapper) over a fake broker that hands out the canary. */
-function ownerSetup(identities) {
+function ownerSetup(identities, hooks = {}) {
     const calls = { mi: [], broker: [], fetch: [] };
     const broker = {
         async getToken(req) {
             calls.broker.push({ ...req });
+            await hooks.onGetToken?.();
             if (req.interactive === false && identities.__noToken) {
                 throw Object.assign(new Error("no grant"), { code: "IDENTITY_GRANT_REQUIRED" });
             }
@@ -88,13 +89,14 @@ function ownerSetup(identities) {
     };
     const fetchImpl = async (url, init) => {
         calls.fetch.push({ url: String(url), authorization: new Headers(init?.headers).get("authorization") });
+        if (hooks.fetch) return hooks.fetch(url, init);
         return new Response(JSON.stringify({ authenticatedUser: { id: "ado-alice" } }), { status: 200, headers: { "content-type": "application/json" } });
     };
     const adoFetchFor = adoTools.createIdentityAdoFetch({ broker, resolveIdentity: async (id) => identities[id] ?? null, organization: ORG,
         env: { ...fixtureKeyProviderEnv(), PILOTSWARM_IDENTITY_ADO_ORGANIZATION: ORG }, fetch: fetchImpl, log: () => {} });
     const storage = adoTools.identityToolContextStorage();
     const delegate = (handler, durableSessionId, opts) => async (args, inv) =>
-        storage.run({ mode: "user", adoFetch: adoFetchFor({ ...inv, durableSessionId, interactive: opts?.interactive !== false }) },
+        storage.run({ mode: "user", adoFetch: adoFetchFor({ ...inv, durableSessionId, interactive: opts?.interactive !== false, sendGate: opts?.sendGate }) },
             () => handler(args, inv));
     identitySessions.trustIdentityToolDelegate(delegate, "ado-fetch-v1");
     const adoRest = stubAdoRest(calls);
@@ -105,13 +107,13 @@ function ownerSetup(identities) {
 const catalogOf = (identities) => ({ getSessionIdentity: async (id) => identities[id] ?? null });
 
 function callerFixture({ identities = { [WF]: USER(), [ROOT]: USER() }, parent = ROOT, declared = ["ado_rest"], consent = consentOf(GRANT), store,
-    ownerTool } = {}) {
-    const { calls, adoRest } = ownerSetup(identities);
+    ownerTool, ownerHooks, signal = new AbortController().signal } = {}) {
+    const { calls, adoRest } = ownerSetup(identities, ownerHooks);
     const st = store ?? createMemoryIdentityScriptToolStore();
     const call = createIdentityScriptToolCaller({ ownerTool: ownerTool ?? ((n) => (n === "ado_rest" ? adoRest : null)), store: st,
         ...(consent ? { consent } : {}) }, {
         catalog: catalogOf(identities), parentSessionIdOf: async () => parent, workflowSessionId: WF, runId: "run-1", revision: 1,
-        irSha256: IR, nodeExecutionId: "nx-1", step: 1, declaredTools: declared,
+        irSha256: IR, nodeExecutionId: "nx-1", step: 1, declaredTools: declared, signal,
     });
     return { call, calls, store: st, identities };
 }
@@ -169,7 +171,7 @@ test("WFST-ENTRY static: only openIdentityOwnerTokenTool reads a tool's trusted 
     const end = text.indexOf("\n}\n", start);
     assert.ok(text.slice(start, end).includes("(tool as any)?.identityDelegate"), "the one reader is the entry point");
     const scriptTools = fs.readFileSync(path.join(src, "workflow/identity-script-tools.ts"), "utf8");
-    assert.match(scriptTools, /openIdentityOwnerTokenTool\(tool, ctx\.workflowSessionId, \{ interactive: false \}\)/);
+    assert.match(scriptTools, /openIdentityOwnerTokenTool\(tool, ctx\.workflowSessionId, \{ interactive: false, sendGate: gate \}\)/);
     assert.doesNotMatch(scriptTools, /createIdentityTokenBroker|getToken\(|adoFetch|identityToolContextStorage|trustedDelegateFor/, "no second token path");
     // The identity tool context (which carries adoFetch) is entered only by the delegation factory.
     const runners = [];
@@ -274,7 +276,8 @@ test("WFST-GRANT the consent key is host-stamped: forged ids in the arguments ne
     const consent = consentOf(GRANT);
     const { call } = callerFixture({ consent });
     await call("ado_rest", { path: "x", workflowSessionId: "victim", revision: 9, rootSessionId: "victim-root" });
-    assert.deepEqual(consent.asked, [GRANT]);
+    // Read before the audit row and again at the send boundary, with the same host-stamped key both times.
+    assert.deepEqual(consent.asked, [GRANT, GRANT]);
 });
 
 test("WFST-GRANT a grant without a current owner token answers IDENTITY_GRANT_REQUIRED; the owner is not asked", async () => {
@@ -446,6 +449,64 @@ test("WFST-AUDIT a failing tool reaches the script as fixed coded text; its text
     const err2 = await codeOf(second.call("ado_rest", { path: "x" }));
     assert.equal(err2?.message, "IDENTITY_TOOL_FAILED: tool ado_rest failed");
     assert.equal(JSON.stringify([err, err2, store.calls, second.store.calls]).includes(CANARY), false);
+});
+
+// ── The send boundary (Security review of f05e053e5) ──
+
+test("SEC-WFST-003 a grant withdrawn while the token is read is checked again at the send boundary: nothing is sent", async () => {
+    const f = grantFixture();
+    await f.grant();
+    const { call, calls, store } = callerFixture({ consent: f.store, store: f.store,
+        ownerHooks: { onGetToken: async () => { await f.grant({ granted: false }); } } });
+    // A current token exists (the broker hands it out); only the approval was withdrawn.
+    assert.equal((await codeOf(call("ado_rest", { path: "_apis/connectionData" })))?.code, "IDENTITY_GRANT_REQUIRED");
+    assert.equal(calls.broker.length, 1);
+    assert.equal(calls.fetch.length, 0);
+    assert.deepEqual(store.calls.map(c => c.outcome), ["IDENTITY_GRANT_REQUIRED"]);
+    // A tree revoke in the same window denies too.
+    const g = grantFixture();
+    await g.grant();
+    const second = callerFixture({ consent: g.store, store: g.store, ownerHooks: { onGetToken: async () => { g.gens.revokeTree(ROOT); } } });
+    assert.equal((await codeOf(second.call("ado_rest", {})))?.code, "IDENTITY_GRANT_REQUIRED");
+    assert.equal(second.calls.fetch.length, 0);
+});
+
+test("SEC-WFST-003 a non-interactive owner-token call without the host's send gate is refused; nothing is sent", async () => {
+    const { adoRest, calls } = ownerSetup({ [WF]: USER(), [ROOT]: USER() });
+    const opened = identitySessions.openIdentityOwnerTokenTool(adoRest, WF, { interactive: false });
+    await assert.rejects(opened.handler({ path: "x" }, { sessionId: WF }), (e) => e.code === "IDENTITY_GRANT_REQUIRED");
+    assert.equal(calls.fetch.length, 0);
+});
+
+test("SEC-WFST-004 a transport failure after dispatch is audited as unknown; a pre-send refusal is not", async () => {
+    const { call, calls, store } = callerFixture({ ownerHooks: { fetch: async () => { throw new TypeError("socket hang up"); } } });
+    assert.equal((await codeOf(call("ado_rest", { path: "x" })))?.code, "IDENTITY_OUTCOME_UNKNOWN");
+    assert.equal(calls.fetch.length, 1);
+    assert.deepEqual(store.calls.map(c => c.outcome), ["IDENTITY_OUTCOME_UNKNOWN"]);
+    const g = grantFixture();
+    await g.grant();
+    const pre = callerFixture({ consent: g.store, store: g.store, ownerHooks: { onGetToken: async () => { await g.grant({ granted: false }); } } });
+    await codeOf(pre.call("ado_rest", { path: "x" }));
+    assert.equal(pre.calls.fetch.length, 0);
+    assert.notEqual(pre.store.calls[0].outcome, "IDENTITY_OUTCOME_UNKNOWN");
+});
+
+test("SEC-WFST-005 a stopped script run cannot start an owner request, before or during the token read", async () => {
+    const stopped = new AbortController();
+    stopped.abort();
+    const before = callerFixture({ signal: stopped.signal });
+    assert.equal((await codeOf(before.call("ado_rest", { path: "x" })))?.code, "IDENTITY_SCRIPT_STOPPED");
+    assert.equal(before.calls.fetch.length + before.calls.broker.length, 0);
+    const stop = new AbortController();
+    const during = callerFixture({ signal: stop.signal, ownerHooks: { onGetToken: async () => { stop.abort(); } } });
+    assert.equal((await codeOf(during.call("ado_rest", { path: "x" })))?.code, "IDENTITY_SCRIPT_STOPPED");
+    assert.equal(during.calls.fetch.length, 0);
+    assert.deepEqual(during.store.calls.map(c => c.outcome), ["IDENTITY_SCRIPT_STOPPED"]);
+});
+
+test("SEC-WFST-005 static: the runtime hands the run's stop signal to the script caller", () => {
+    const src = fs.readFileSync(path.join(HERE, "../../src/workflow/runtime.ts"), "utf8");
+    assert.ok(/createIdentityScriptToolCaller\([\s\S]{0,800}signal: tools\.stop\.signal/.test(src), "runtime.ts passes tools.stop.signal");
 });
 
 // ── Runtime: a real script in the scrubbed sandbox ──

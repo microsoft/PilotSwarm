@@ -882,6 +882,18 @@ export function __observeIdentityOwnerTokenEntryForTests(observer: typeof ownerT
 }
 
 /**
+ * The host's checks at the send boundary of a non-interactive owner-token call (SEC-WFST-003/004/005). The trusted
+ * fetch runs them after the token's dispatch check and immediately before it sends: a stopped caller (signal) or a
+ * failed check (the owner's exact consent, read again) sends nothing. `state` is set by the fetch: "dispatched" once the
+ * request may have reached the service, "answered" once it answered. A non-interactive call without a gate is refused.
+ */
+export interface IdentitySendGate {
+    signal?: AbortSignal;
+    check?: () => Promise<void>;
+    state?: "dispatched" | "answered";
+}
+
+/**
  * The one entry point to an owner-token tool (WF-SCRIPT-TOOLS design rev 3, SEC-WFST-002). Agent steps reach it through
  * guardIdentitySessionToolHandlers; Workflow script steps reach it through workflow/identity-script-tools.ts. Nothing else
  * calls a trusted delegate. The tool acts as the owner only through the worker's trusted delegate, never with its own
@@ -889,13 +901,15 @@ export function __observeIdentityOwnerTokenEntryForTests(observer: typeof ownerT
  * only a token the owner already approved is used.
  */
 export function openIdentityOwnerTokenTool<T extends { name: string; handler?: (...args: any[]) => any }>(
-    tool: T, durableSessionId: string | undefined, opts?: { interactive?: boolean },
+    tool: T, durableSessionId: string | undefined, opts?: { interactive?: boolean; sendGate?: IdentitySendGate },
 ): T {
     const name = safeToolName(tool?.name);
     ownerTokenEntryObserver?.({ tool: name, durableSessionId, interactive: opts?.interactive !== false });
     const delegate = (tool as any)?.identityDelegate;
     if (isIdentityOwnerTokenTool(tool?.name) && trustedDelegateFor(tool, delegate) && typeof tool.handler === "function") {
-        const handler = opts?.interactive === false ? delegate(tool.handler, durableSessionId, { interactive: false }) : delegate(tool.handler, durableSessionId);
+        const handler = opts?.interactive === false
+            ? delegate(tool.handler, durableSessionId, { interactive: false, ...(opts.sendGate ? { sendGate: opts.sendGate } : {}) })
+            : delegate(tool.handler, durableSessionId);
         return { ...tool, handler };
     }
     const refusal = identityToolRefusal(IDENTITY_SESSION_DENIED,
