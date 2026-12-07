@@ -147,6 +147,8 @@ export {
     isIdentityFactsDisabledTool,
     IDENTITY_SESSION_TOOL_ALLOWLIST,
     IDENTITY_SESSION_CREDENTIAL_TOOLS,
+    IDENTITY_CANVAS_TREE_TOOLS,
+    IDENTITY_CANVAS_UNSUPPORTED_TOOLS,
     guardIdentitySessionToolHandlers,
     isIdentitySessionToolAllowed,
     assertIdentityTreeAccessStrict,

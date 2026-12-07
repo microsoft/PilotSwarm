@@ -913,6 +913,8 @@ export interface ManagedSessionConfig extends SerializableSessionConfig {
     identityRestricted?: boolean;
     /** Runtime-only: the signed-in user a Run-as-me session acts as (display name and UPN only), for its session notice. */
     identityPrincipal?: { displayName?: string | null; email?: string | null };
+    /** @internal Run-as-me tree with display-only canvases on its own sessions: draw, update, read and show canvas. */
+    identityTreeCanvas?: boolean;
     /** Runtime-only exact native child capability map. */
     nativeTaskAccess?: import("./native-task-policy.js").NativeTaskAccess;
     /** Memory-only owner policy; never serialize or reconfigure cleanup mid-turn. */

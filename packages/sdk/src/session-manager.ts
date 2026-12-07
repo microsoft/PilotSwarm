@@ -83,7 +83,7 @@ import { approvePermissionForSession } from "./permissions.js";
 import { workflowTestPermission } from "./workflow/test-agent-tools.js";
 import { createHash, randomUUID } from "node:crypto";
 import { readSnapshotMarker, readTurnSentinel, supportsVersionedSnapshots, writeSnapshotMarker } from "./snapshot-protocol.js";
-import { IDENTITY_SESSION_TOOL_ALLOWLIST, IDENTITY_SESSIONS_DISABLED, identitySessionBasePrompt, identitySessionToolDeclarations, IDENTITY_TRANSPORT_INCOMPATIBLE, IdentitySessionError, identitySessionsDisabledReason, isIdentityFactsDisabledTool, isIdentitySessionToolAllowed, IDENTITY_SESSION_CREDENTIAL_TOOLS } from "./identity-sessions.js";
+import { IDENTITY_SESSION_TOOL_ALLOWLIST, IDENTITY_SESSIONS_DISABLED, identitySessionBasePrompt, identitySessionToolDeclarations, IDENTITY_TRANSPORT_INCOMPATIBLE, IdentitySessionError, identitySessionsDisabledReason, isIdentityFactsDisabledTool, isIdentitySessionToolAllowed, IDENTITY_SESSION_CREDENTIAL_TOOLS, IDENTITY_CANVAS_TREE_TOOLS } from "./identity-sessions.js";
 
 /** A facts-off tool an identity session is offered only so that a call refuses with IDENTITY_FACTS_DISABLED. */
 function offeredAsFactsRefusal(name: unknown): boolean {
@@ -3355,6 +3355,8 @@ export class SessionManager {
             .filter((tool: any) => !isTunerSession || readOnlyTunerSubAgentToolNames.has(tool.name));
         // In an identity session tree the fact and graph tools are declared, but each one refuses with
         // IDENTITY_FACTS_DISABLED and never reaches a store (the fact store is off for identity sessions in the MVP).
+        // Display-only canvases inside the tree need the catalog's identity lookup, which the canvas handlers enforce with.
+        config.identityTreeCanvas = identityRestricted && typeof (this.sessionCatalog as any)?.getSessionIdentity === "function";
         const factTools = this._createSessionFactTools({
             agentIdentity: effectiveSerializableConfig.agentIdentity,
             isCrawler: effectiveSerializableConfig.isCrawler === true || effectiveSerializableConfig.isHarvester === true,
@@ -3812,6 +3814,7 @@ export class SessionManager {
                 // The declared facts-off tools are offered so a call gets IDENTITY_FACTS_DISABLED
                 // (a stamp-credential tool, such as bulk_store_facts, is never offered).
                 : [...IDENTITY_SESSION_TOOL_ALLOWLIST,
+                    ...(config.identityTreeCanvas === true ? IDENTITY_CANVAS_TREE_TOOLS : []),
                     ...allTools.map((tool: any) => tool?.name).filter((name: any) => offeredAsFactsRefusal(name))])
             : workflowToolAllowlist;
         const nativeLimit = nativeWorkflowToolLimit(config.workflowToolLimit);
@@ -4033,7 +4036,8 @@ export class SessionManager {
                 ? sessionConfig.onPermissionRequest : approvePermissionForSession;
             sessionConfig.onPermissionRequest = async (request: any, invocation: any) => {
                 if (request?.kind === "custom-tool"
-                    && (isIdentitySessionToolAllowed(request.toolName) || offeredAsFactsRefusal(request.toolName))) {
+                    && (isIdentitySessionToolAllowed(request.toolName) || offeredAsFactsRefusal(request.toolName)
+                        || (config.identityTreeCanvas === true && IDENTITY_CANVAS_TREE_TOOLS.includes(request.toolName)))) {
                     return identityInner(request, invocation);
                 }
                 return { kind: "reject", feedback: "Identity sessions can only use their own session-tree tools." };
@@ -6909,9 +6913,10 @@ export class SessionManager {
             ? workflowSessionGuidance(testMode, { scripts: this.workflowScriptsEnabled, clockWaits: requestTurn, requests: requestTurn,
                 insideWorkflow: config.workflowInsideWorkflow === true })
             : workflowContext === "off" ? WORKFLOW_CONTEXT_STUB : null;
-        // A Run-as-me session has no canvas, Workflow or fact tools: its base drops their sections and says so plainly.
+        // A Run-as-me session has no Workflow or fact tools, and display-only canvases only inside its tree: its base drops those sections and says so plainly.
         const frameworkBase = config.identityRestricted === true
-            ? identitySessionBasePrompt([base, workflowText].filter(Boolean).join("\n\n"), config.identityPrincipal)
+            ? identitySessionBasePrompt([base, workflowText].filter(Boolean).join("\n\n"), config.identityPrincipal,
+                { canvas: config.identityTreeCanvas === true })
             : [base, workflowText].filter(Boolean).join("\n\n");
         const boundAgentName = config.boundAgentName;
         const layerKind = config.promptLayering?.kind ?? (boundAgentName ? "app-agent" : undefined);

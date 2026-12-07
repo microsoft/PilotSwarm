@@ -297,13 +297,33 @@ export function trustIdentityToolDelegate(delegate: Function): void {
     trustedIdentityToolDelegates.add(delegate);
 }
 
-/** Base-prompt sections that teach tools a Run-as-me session does not have. */
+/** Base-prompt sections that teach tools a Run-as-me session does not have, or teach them with shared or stamp access. */
 const IDENTITY_SESSION_ABSENT_SECTIONS = ["Visuals and the Canvas", "Facts Table", "Shared Knowledge Pipeline", "Workflows"];
 
-/** Stands in for the dropped sections, so the model neither offers nor promises them. */
-export const IDENTITY_SESSION_UNAVAILABLE_NOTE = `## Not available in this session
+/** Which optional tool families a Run-as-me session is offered. The prompt names only what is really there. */
+export interface IdentitySessionOfferedTools {
+    /** draw_canvas, update_canvas, read_canvas and show_canvas, display only, on this tree's own canvases. */
+    canvas?: boolean;
+}
 
-Canvas, Workflows and facts are not available in this Run-as-me session. Do not offer, promise or plan to use them. Show results as Markdown tables or text in your reply, and keep state in the conversation. If the user asks for a canvas, a Workflow or facts, say plainly that this session cannot use them, and that a regular session can.`;
+/** Stands in for the dropped sections, so the model neither offers nor promises a tool it does not have. */
+export function identitySessionUnavailableNote(offered?: IdentitySessionOfferedTools | null): string {
+    const missing = [...(offered?.canvas ? [] : ["Canvas"]), "Workflows", "facts"];
+    const list = missing.length === 1 ? missing[0] : `${missing.slice(0, -1).join(", ")} and ${missing.at(-1)}`;
+    // Workflows are always in the list, so the sentence is always plural.
+    const parts = [`## Not available in this session
+
+${list} are not available in this Run-as-me session. Do not offer, promise or plan to use them. Show results as Markdown tables or text in your reply, and keep state in the conversation. If the user asks for ${missing.length === 1 ? "a Workflow" : "one of them"}, say plainly that this session cannot use it, and that a regular session can.`];
+    if (offered?.canvas) {
+        parts.push(`## Canvas in this session
+
+draw_canvas, update_canvas, read_canvas and show_canvas show a display-only page on this session's own canvas or an ancestor's in this tree. Interactive canvases (responseContract), canvas_kv, publishing and the app catalog are not available. Only the signed-in user can see these canvases.`);
+    }
+    return parts.join("\n\n");
+}
+
+/** The note when no optional family is offered. */
+export const IDENTITY_SESSION_UNAVAILABLE_NOTE = identitySessionUnavailableNote();
 
 /** The signed-in user a Run-as-me session acts as, for display only (never a subject or object id). */
 export interface IdentitySessionPrincipal {
@@ -384,7 +404,7 @@ The signed-in user for this Run-as-me session is ${who}. When a tool needs to au
 }
 
 /** A Run-as-me session's base instructions: the sections for absent tools removed, one plain note in their place, and who the session acts as. */
-export function identitySessionBasePrompt(text: string, principal?: IdentitySessionPrincipal | null): string {
+export function identitySessionBasePrompt(text: string, principal?: IdentitySessionPrincipal | null, offered?: IdentitySessionOfferedTools | null): string {
     const kept: string[] = [];
     let skipping = false;
     for (const line of text.split("\n")) {
@@ -393,7 +413,7 @@ export function identitySessionBasePrompt(text: string, principal?: IdentitySess
         else if (/^# /.test(line)) skipping = false;
         if (!skipping) kept.push(line);
     }
-    return `${kept.join("\n").trimEnd()}\n\n${IDENTITY_SESSION_UNAVAILABLE_NOTE}\n\n${identitySessionActsAsNotice(principal)}`;
+    return `${kept.join("\n").trimEnd()}\n\n${identitySessionUnavailableNote(offered)}\n\n${identitySessionActsAsNotice(principal)}`;
 }
 
 export function isIdentitySessionToolAllowed(toolName: string | null | undefined): boolean {
@@ -461,7 +481,7 @@ export const IDENTITY_SESSION_CREDENTIAL_TOOLS: readonly string[] = Object.freez
     "bash", "read_bash", "write_bash", "stop_bash", "list_bash", "view", "create", "edit", "str_replace_editor",
     "apply_patch", "git_apply_patch", "glob", "rg", "grep", "web_fetch", "web_search", "task", "sql", "session_store_sql",
     "write_artifact", "read_artifact", "list_artifacts", "show_artifact", "export_artifact",
-    "draw_canvas", "update_canvas", "read_canvas", "show_canvas", "canvas_kv", "publish_canvas_app", "find_canvas_app",
+    "canvas_kv", "publish_canvas_app", "find_canvas_app",
     "decide", "use_package", "search_capabilities", "load_agent_guidelines", "list_session_capabilities", "load_agent",
     "set_session_workspace", "get_session_workspace", "create_session_clone", "push_branch",
     "send_session_message", "reply_session_message", "message_agent_session", "manage_agent_session",
@@ -470,6 +490,18 @@ export const IDENTITY_SESSION_CREDENTIAL_TOOLS: readonly string[] = Object.freez
     "spawn_workflow", "enable_workflows", "send_workflow_input", "regenerate_context", "regenerate_agent",
     "create_work_pod", "exec_in_pod", "send_email", "github_repo_rest",
 ]);
+
+/** Same value as the ado tool module's code; kept here so this module imports nothing from it. */
+const TOOL_NOT_SUPPORTED = "IDENTITY_TOOL_NOT_SUPPORTED";
+
+/**
+ * The canvas tools an identity tree can use when its catalog reports identities: display-only, on the session's own
+ * canvas or an ancestor's in the tree. The handlers (canvas-operations) enforce the tree and display-only rules.
+ */
+export const IDENTITY_CANVAS_TREE_TOOLS: readonly string[] = Object.freeze(["draw_canvas", "update_canvas", "read_canvas", "show_canvas"]);
+
+/** Canvas tools that share state or reach outside the tree; refused in an identity tree with IDENTITY_TOOL_NOT_SUPPORTED. */
+export const IDENTITY_CANVAS_UNSUPPORTED_TOOLS: readonly string[] = Object.freeze(["canvas_kv", "publish_canvas_app", "find_canvas_app"]);
 
 /** A refusal returned as a tool result: the Copilot SDK hides thrown messages, a failure result reaches the model and chat. */
 export interface IdentityToolRefusal {
@@ -498,10 +530,18 @@ export function identityToolRefusal(code: string, message: string): IdentityTool
  */
 export function guardIdentitySessionToolHandlers<T extends { name: string; handler?: (...args: any[]) => any }>(
     tools: readonly T[],
-    opts?: { durableSessionId?: string },
+    opts?: { durableSessionId?: string; treeCanvasEnabled?: boolean },
 ): T[] {
     return tools.map(tool => {
         const name = safeToolName(tool?.name);
+        // The tree canvas tools run their own handlers, which keep every canvas display-only and inside the tree.
+        if (opts?.treeCanvasEnabled === true && IDENTITY_CANVAS_TREE_TOOLS.includes(tool?.name)) return tool;
+        if (IDENTITY_CANVAS_UNSUPPORTED_TOOLS.includes(tool?.name)) {
+            const refusal = identityToolRefusal(TOOL_NOT_SUPPORTED,
+                `Tool ${name} is not available in a Run-as-me session: its canvases are display-only and stay in its tree. Nothing was done. `
+                + "Next: use a regular session for interactive or shared canvases (it runs as the cluster identity, not as you).");
+            return { ...tool, handler: async () => ({ ...refusal }) };
+        }
         if (IDENTITY_OWNER_TOKEN_TOOLS.includes(tool?.name)) {
             // Acts as the owner only through the worker's trusted delegate; never with the tool's own (stamp) credential.
             const delegate = (tool as any)?.identityDelegate;
