@@ -388,7 +388,7 @@ function delegationFrom(s, logs = []) {
         const storage = mod.identityToolContextStorage();
         const delegate = (handler, durableSessionId) => async (args, inv) =>
             storage.run({ mode: "user", adoFetch: adoFetchFor({ ...inv, durableSessionId }) }, () => handler(args, inv));
-        sessions.trustIdentityToolDelegate(delegate);
+        sessions.trustIdentityToolDelegate(delegate, "ado-fetch-v1");
         return { delegate };
     })();
 }

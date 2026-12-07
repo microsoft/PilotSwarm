@@ -29,7 +29,7 @@ import {
 import { IDENTITY_TOKEN_RESOURCE_UNKNOWN, resolveIdentityTokenResources } from "./identity-token-resources.js";
 import { IDENTITY_TOKEN_CLAIMS_REFUSED } from "./identity-token-claims.js";
 import {
-    IDENTITY_ADO_FETCH_DELEGATION, IDENTITY_USER_FETCH_DELEGATION, identitySessionsEnabled, registerIdentityOwnerTokenTool,
+    IDENTITY_ADO_FETCH_DELEGATION, IDENTITY_KUSTO_FETCH_DELEGATION, identitySessionsEnabled, registerIdentityOwnerTokenTool,
     trustIdentityToolDelegate,
 } from "./identity-sessions.js";
 import type { IdentitySecret } from "./identity-secret-redaction.js";
@@ -40,10 +40,10 @@ export const ADO_REST_TOOL = "ado_rest";
 /** A registered tool that sets `identityDelegation` to this value runs its Azure DevOps calls through `adoFetch`. */
 export { IDENTITY_ADO_FETCH_DELEGATION };
 /**
- * Any other statically registered tool that sets `identityDelegation` to this value acts as the owner in a
- * Run-as-me session: it runs inside the identity tool context and sends its calls only through its fetch functions.
+ * A statically registered Kusto tool that sets `identityDelegation` to this value acts as the owner in a Run-as-me
+ * session: it runs inside an identity tool context that carries only `kustoFetch`.
  */
-export { IDENTITY_USER_FETCH_DELEGATION };
+export { IDENTITY_KUSTO_FETCH_DELEGATION };
 export { IDENTITY_ADO_ORGANIZATION_ENV, IDENTITY_ADO_ORGANIZATION_INVALID };
 export const IDENTITY_TOKEN_UNAVAILABLE = "IDENTITY_TOKEN_UNAVAILABLE";
 export const IDENTITY_ADO_REQUEST_FAILED = "IDENTITY_ADO_REQUEST_FAILED";
@@ -100,10 +100,10 @@ export function identityAdoConnectionDataUrl(organization: string): string {
  */
 export interface IdentityToolContext {
     mode: "user";
-    /** The only Azure DevOps transport in a Run-as-me session. Throws a coded error; never falls back. */
-    adoFetch: (url: string, init?: IdentityAdoFetchInit) => Promise<Response>;
-    /** The only Kusto transport in a Run-as-me session: one read-only query POST. Throws a coded error; never falls back. */
-    kustoFetch: (url: string, init?: IdentityKustoFetchInit) => Promise<Response>;
+    /** ado_rest only: the only Azure DevOps transport in a Run-as-me session. Throws a coded error; never falls back. */
+    adoFetch?: (url: string, init?: IdentityAdoFetchInit) => Promise<Response>;
+    /** Kusto tools only: the only Kusto transport in a Run-as-me session, one read-only query POST. Throws a coded error; never falls back. */
+    kustoFetch?: (url: string, init?: IdentityKustoFetchInit) => Promise<Response>;
 }
 
 export interface IdentityKustoFetchInit {
@@ -300,7 +300,7 @@ function invocationSessionId(invocation: any): string {
  * WIQL rate, identity tree, token configuration, broker token, deadline. Then exactly one request: no retry, no
  * redirect, no other credential.
  */
-export function createIdentityAdoFetch(options: IdentityAdoFetchOptions): (invocation: any) => IdentityToolContext["adoFetch"] {
+export function createIdentityAdoFetch(options: IdentityAdoFetchOptions): (invocation: any) => NonNullable<IdentityToolContext["adoFetch"]> {
     const fetchImpl = options.fetch ?? globalThis.fetch;
     const env = options.env ?? process.env;
     const log = options.log ?? ((m: string) => console.warn(m));
@@ -445,9 +445,11 @@ export function createIdentityAdoFetch(options: IdentityAdoFetchOptions): (invoc
 
 /** The token resource key and the settings that name where its token may be sent. */
 export const IDENTITY_KUSTO_RESOURCE_KEY = "kusto";
-/** Comma-separated DNS suffixes (each starting with ".") a Kusto cluster host must end with. */
-export const IDENTITY_KUSTO_HOST_SUFFIXES_ENV = "PILOTSWARM_IDENTITY_KUSTO_HOST_SUFFIXES";
-export const IDENTITY_KUSTO_DEFAULT_HOST_SUFFIXES: readonly string[] = Object.freeze([".kusto.windows.net"]);
+/**
+ * The only Kusto cluster hosts the owner's token is sent to: exact, lowercase hostnames, no suffix match.
+ * A config-based allowlist is a planned follow-up once network egress controls exist.
+ */
+export const IDENTITY_KUSTO_ALLOWED_HOSTS: readonly string[] = Object.freeze(["sqladhoc.kusto.windows.net"]);
 export const IDENTITY_KUSTO_HOST_INVALID = "IDENTITY_KUSTO_HOST_INVALID";
 export const IDENTITY_KUSTO_REQUEST_FAILED = "IDENTITY_KUSTO_REQUEST_FAILED";
 export const IDENTITY_KUSTO_RESPONSE_TOO_LARGE = "IDENTITY_KUSTO_RESPONSE_TOO_LARGE";
@@ -458,9 +460,22 @@ export const IDENTITY_KUSTO_MAX_RESPONSE_BYTES = 16 * 1_048_576;
 export const IDENTITY_KUSTO_RATE_LIMIT = Object.freeze({ calls: 30, windowMs: 60_000 });
 const KUSTO_QUERY_PATHS: ReadonlySet<string> = new Set(["/v2/rest/query", "/v1/rest/query"]);
 const KUSTO_DB_MAX_CHARS = 256;
-const DNS_LABEL = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?";
-const KUSTO_SUFFIX = new RegExp(`^(?:\\.${DNS_LABEL})+$`);
-const KUSTO_HOST = new RegExp(`^${DNS_LABEL}(?:\\.${DNS_LABEL})*$`);
+/**
+ * ADX request options forced to true on every query (Kusto request properties). A caller may repeat one only as
+ * `true`; any other value is refused, never silently overridden.
+ */
+export const IDENTITY_KUSTO_FORCED_OPTIONS: Readonly<Record<string, true>> = Object.freeze({
+    request_readonly: true,
+    request_readonly_hardline: true,
+    request_callout_disabled: true,
+    request_impersonation_disabled: true,
+    request_remote_entities_disabled: true,
+    request_external_data_disabled: true,
+});
+/** The longest server timeout a caller may ask for, in seconds. */
+export const IDENTITY_KUSTO_MAX_SERVER_TIMEOUT_SECONDS = 300;
+const KUSTO_TRUNCATION_OPTIONS = ["truncationmaxrecords", "truncationmaxsize"];
+const KUSTO_TIMESPAN = /^(\d{2}):([0-5]\d):([0-5]\d)(?:\.\d{1,7})?$/;
 /** Caller headers kept on a Kusto query; everything else, credentials included, is dropped. */
 const KUSTO_FORWARDED_HEADERS = ["x-ms-client-request-id", "x-ms-app", "x-ms-user"];
 
@@ -470,15 +485,6 @@ export class IdentityKustoError extends IdentityAdoError {
         super(code, message);
         this.name = "IdentityKustoError";
     }
-}
-
-/** The configured host suffixes, or null when the setting is present but not valid (then every host is refused). */
-export function identityKustoHostSuffixes(env: Record<string, string | undefined>): string[] | null {
-    const raw = env[IDENTITY_KUSTO_HOST_SUFFIXES_ENV];
-    if (raw === undefined || raw.trim() === "") return [...IDENTITY_KUSTO_DEFAULT_HOST_SUFFIXES];
-    const suffixes = raw.split(",").map((part) => part.trim().toLowerCase()).filter(Boolean);
-    if (!suffixes.length || suffixes.some((suffix) => !KUSTO_SUFFIX.test(suffix) || suffix.split(".").length < 3)) return null;
-    return suffixes;
 }
 
 function kustoRefuse(detail: string): never {
@@ -501,6 +507,46 @@ function plainObject(value: unknown): value is Record<string, unknown> {
     return typeof value === "object" && value !== null && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype;
 }
 
+/**
+ * The request options to send: the caller's allowed options (servertimeout up to 5 minutes, truncation limits) and
+ * the forced safety options. Parameters, other properties and other options are refused.
+ */
+function kustoOptions(properties: unknown): Record<string, unknown> {
+    if (properties !== undefined && !plainObject(properties)) kustoRefuse("Kusto request properties must be a JSON object");
+    if (properties && Object.keys(properties).some((key) => key !== "Options")) {
+        kustoRefuse("Kusto request properties may carry only Options in a Run-as-me session");
+    }
+    const options = properties?.Options;
+    if (options !== undefined && !plainObject(options)) kustoRefuse("Kusto request Options must be a JSON object");
+    const out: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(options ?? {})) {
+        if (Object.prototype.hasOwnProperty.call(IDENTITY_KUSTO_FORCED_OPTIONS, key)) {
+            if (value !== true) kustoRefuse(`The Kusto request option ${key} is always true in a Run-as-me session`);
+        } else if (key === "servertimeout") {
+            const match = typeof value === "string" ? KUSTO_TIMESPAN.exec(value) : null;
+            const seconds = match ? Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]) : NaN;
+            if (!match || seconds < 1 || seconds > IDENTITY_KUSTO_MAX_SERVER_TIMEOUT_SECONDS
+                || (seconds === IDENTITY_KUSTO_MAX_SERVER_TIMEOUT_SECONDS && /\.\d*[1-9]/.test(value as string))) {
+                kustoRefuse("The Kusto servertimeout must be a timespan hh:mm:ss of at most 00:05:00");
+            }
+            out[key] = value;
+        } else if (KUSTO_TRUNCATION_OPTIONS.includes(key)) {
+            if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+                kustoRefuse(`The Kusto request option ${key} must be a whole number`);
+            }
+            out[key] = value;
+        } else {
+            kustoRefuse("That Kusto request option is not supported in a Run-as-me session");
+        }
+    }
+    return { ...out, ...IDENTITY_KUSTO_FORCED_OPTIONS };
+}
+
+/** The authority part of a URL as written; the URL parser hides a default port such as ":443". */
+function kustoAuthority(rawUrl: unknown): string {
+    return String(rawUrl).replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").split(/[/?#\\]/)[0];
+}
+
 /** Validate a Kusto query body and return the body to send. The query text is never logged or put in an error. */
 function validatedKustoBody(body: unknown): string {
     if (typeof body !== "string" || Buffer.byteLength(body, "utf8") > IDENTITY_KUSTO_MAX_BODY_BYTES) {
@@ -516,11 +562,10 @@ function validatedKustoBody(body: unknown): string {
         kustoRefuse("A Kusto query body needs a database name (db)");
     }
     if (typeof csl !== "string" || !csl.trim()) kustoRefuse("A Kusto query body needs a query (csl)");
-    if (properties !== undefined && !plainObject(properties)) kustoRefuse("Kusto request properties must be a JSON object");
     if (kustoFirstToken(csl) === ".") {
         kustoRefuse("A Kusto management command (starting with \".\") is not supported in a Run-as-me session; only queries are");
     }
-    const sent = JSON.stringify(properties === undefined ? { db, csl } : { db, csl, properties });
+    const sent = JSON.stringify({ db, csl, properties: { Options: kustoOptions(properties) } });
     if (Buffer.byteLength(sent, "utf8") > IDENTITY_KUSTO_MAX_BODY_BYTES) {
         kustoRefuse(`A Kusto query body must be a JSON string of at most ${IDENTITY_KUSTO_MAX_BODY_BYTES} bytes`);
     }
@@ -567,7 +612,7 @@ async function cappedKustoResponse(res: Response, abort: () => void): Promise<Re
 export interface IdentityKustoFetchOptions {
     broker: IdentityAdoFetchOptions["broker"];
     resolveIdentity: (sessionId: string) => Promise<IdentityTreeInfo | null>;
-    /** The settings the token resources and the allowed Kusto hosts are read from. */
+    /** The settings the token resources are read from. */
     env?: Record<string, string | undefined>;
     fetch?: typeof fetch;
     timeoutMs?: number;
@@ -578,12 +623,13 @@ export interface IdentityKustoFetchOptions {
 
 /**
  * Build the per-invocation `kustoFetch`. Order of checks, each failing closed before anything is sent:
- * configured kusto resource, URL (https, no userinfo, default port, allowed host suffix), method (POST only),
- * path (/v1|v2/rest/query only), body (one JSON {db, csl, properties?} query, no management command, 64 KiB),
+ * configured kusto resource, URL (https, no userinfo, no port, exactly an allowed host), method (POST only),
+ * path (/v1|v2/rest/query only), body (one JSON {db, csl, properties?} query, no management command, allowed
+ * options only, safety options forced, 64 KiB),
  * method-override headers, caller abort, rate, identity tree, token configuration, broker token, deadline,
- * generation check. Then exactly one request: no retry, no redirect, no other credential, a 16 MiB response cap.
+ * generation check, deadline again. Then exactly one request: no retry, no redirect, no other credential, a 16 MiB response cap.
  */
-export function createIdentityKustoFetch(options: IdentityKustoFetchOptions): (invocation: any) => IdentityToolContext["kustoFetch"] {
+export function createIdentityKustoFetch(options: IdentityKustoFetchOptions): (invocation: any) => NonNullable<IdentityToolContext["kustoFetch"]> {
     const fetchImpl = options.fetch ?? globalThis.fetch;
     const env = options.env ?? process.env;
     const log = options.log ?? ((m: string) => console.warn(m));
@@ -608,14 +654,13 @@ export function createIdentityKustoFetch(options: IdentityKustoFetchOptions): (i
             throw new IdentityKustoError(IDENTITY_TOKEN_RESOURCE_UNKNOWN,
                 `Kusto is not configured for user tokens on this worker; nothing was sent. ${IDENTITY_NEXT_ENABLE_TOKENS}`);
         }
-        const suffixes = identityKustoHostSuffixes(env);
         let url: URL | null = null;
         try { url = new URL(String(rawUrl)); } catch { url = null; }
         const host = url?.hostname.toLowerCase() ?? "";
-        if (!url || url.protocol !== "https:" || url.username || url.password || url.port !== "" || !suffixes
-            || !KUSTO_HOST.test(host) || !suffixes.some((suffix) => host.endsWith(suffix) && host.length > suffix.length)) {
+        if (!url || url.protocol !== "https:" || url.username || url.password || url.port !== "" || /[:@]/.test(kustoAuthority(rawUrl))
+            || host.endsWith(".") || !IDENTITY_KUSTO_ALLOWED_HOSTS.includes(host)) {
             throw new IdentityKustoError(IDENTITY_KUSTO_HOST_INVALID,
-                "In a Run-as-me session a Kusto query goes only to an https cluster on an allowed Kusto host; nothing was sent.");
+                "In a Run-as-me session a Kusto query goes only to an https cluster on the allowed Kusto host; nothing was sent.");
         }
         const method = String(init.method ?? "GET").toUpperCase();
         if (method !== "POST") kustoRefuse(`${method} is not supported for Kusto in a Run-as-me session (POST of a query only)`);
@@ -694,6 +739,11 @@ export function createIdentityKustoFetch(options: IdentityKustoFetchOptions): (i
             release();
             throw new IdentityKustoError(IDENTITY_KUSTO_REQUEST_FAILED, "The Kusto request was cancelled; nothing was sent.");
         }
+        // The dispatch check can wait; a token that expired meanwhile is not sent.
+        if (expiresAt <= Date.now()) {
+            release();
+            throw new IdentityKustoError(IDENTITY_SIGNIN_EXPIRED, `Your Kusto token has expired; nothing was sent. ${identityTokenNextStep(IDENTITY_SIGNIN_EXPIRED)}`);
+        }
         let res: Response;
         try {
             res = await fetchImpl(url.toString(), { method: "POST", headers, body, signal: controller.signal, redirect: "error" });
@@ -725,7 +775,10 @@ export type IdentityToolDelegate = (
 ) => (args: any, invocation: any) => Promise<any>;
 
 export interface IdentityAdoDelegation {
+    /** ado_rest only: its context carries only adoFetch. */
     delegate: IdentityToolDelegate;
+    /** Kusto-marked tools only: their context carries only kustoFetch. */
+    kustoDelegate?: IdentityToolDelegate;
 }
 
 /**
@@ -790,28 +843,43 @@ export function createIdentityAdoDelegation(options: {
     // The guard wraps the session's outer handler, so the durable session id comes from the session itself.
     const delegate: IdentityToolDelegate = (handler, durableSessionId) => async (args, invocation) => {
         const bound = durableSessionId ? { ...(invocation ?? {}), durableSessionId } : invocation;
-        const context: IdentityToolContext = Object.freeze({ mode: "user" as const, adoFetch: adoFetchFor(bound), kustoFetch: kustoFetchFor(bound) });
+        const context: IdentityToolContext = Object.freeze({ mode: "user" as const, adoFetch: adoFetchFor(bound) });
         return storage.run(context, () => handler(args, invocation));
     };
-    trustIdentityToolDelegate(delegate);
-    return { delegate };
+    trustIdentityToolDelegate(delegate, IDENTITY_ADO_FETCH_DELEGATION);
+    const kustoDelegate: IdentityToolDelegate = (handler, durableSessionId) => async (args, invocation) => {
+        const bound = durableSessionId ? { ...(invocation ?? {}), durableSessionId } : invocation;
+        const context: IdentityToolContext = Object.freeze({ mode: "user" as const, kustoFetch: kustoFetchFor(bound) });
+        return storage.run(context, () => handler(args, invocation));
+    };
+    trustIdentityToolDelegate(kustoDelegate, IDENTITY_KUSTO_FETCH_DELEGATION);
+    return { delegate, kustoDelegate };
 }
 
 /**
- * Attach the delegation to the statically registered tools that ask for it: ado_rest with its own marker, and any
- * tool marked IDENTITY_USER_FETCH_DELEGATION. A marked tool becomes an owner-token tool even on a worker without a
- * delegation, so a Run-as-me session offers it and refuses it with a clear message. Tools without a marker get
- * nothing, so a Run-as-me session refuses them.
+ * Attach the delegation to the statically registered tools that ask for it: ado_rest with its own marker gets the
+ * ADO delegate, and a tool marked IDENTITY_KUSTO_FETCH_DELEGATION gets the Kusto delegate. A marked tool becomes an
+ * owner-token tool even on a worker without a delegation, so a Run-as-me session offers it and refuses it with a
+ * clear message. Tools without a marker get nothing, so a Run-as-me session refuses them. A second tool with the
+ * same marked name in one batch gets nothing.
  */
 export function attachIdentityToolDelegates(tools: Iterable<Tool<any>>, delegation: IdentityAdoDelegation | null): number {
     let attached = 0;
+    const seen = new Set<string>();
     for (const tool of tools) {
         const t = tool as any;
         const ado = t?.name === ADO_REST_TOOL && t.identityDelegation === IDENTITY_ADO_FETCH_DELEGATION;
-        const userFetch = !ado && typeof t?.name === "string" && t.identityDelegation === IDENTITY_USER_FETCH_DELEGATION
-            && registerIdentityOwnerTokenTool(t.name);
-        if ((ado || userFetch) && delegation) {
-            t.identityDelegate = delegation.delegate;
+        const kusto = !ado && typeof t?.name === "string" && t.name !== ADO_REST_TOOL
+            && t.identityDelegation === IDENTITY_KUSTO_FETCH_DELEGATION && registerIdentityOwnerTokenTool(t.name);
+        if (!ado && !kusto) continue;
+        if (seen.has(t.name)) {
+            delete t.identityDelegate;
+            continue;
+        }
+        seen.add(t.name);
+        const delegate = ado ? delegation?.delegate : delegation?.kustoDelegate;
+        if (delegate) {
+            t.identityDelegate = delegate;
             attached++;
         }
     }

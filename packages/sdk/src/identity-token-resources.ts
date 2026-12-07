@@ -44,6 +44,11 @@ function invalid(message: string): IdentitySessionError {
     return new IdentitySessionError(message, IDENTITY_TOKEN_RESOURCE_INVALID, 500);
 }
 
+const KUSTO_KEY = "kusto";
+const KUSTO_RESOURCE = "https://kusto.kusto.windows.net";
+/** The ADX resource URI and its first-party application id, the two audiences an ADX token carries. */
+const KUSTO_AUDIENCES: readonly string[] = Object.freeze([KUSTO_RESOURCE, "2746ea77-4702-4b45-80ca-3c97e680e8b7"]);
+
 const KEY_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
 
 function defaultScope(resource: string): string {
@@ -65,6 +70,10 @@ function validate(key: string, value: Omit<IdentityTokenResource, "key">): Ident
     const audiences = Array.isArray(value.audiences) && value.audiences.length
         ? value.audiences.map((a) => String(a)).filter(Boolean)
         : [resource];
+    // The kusto key only ever names the Azure Data Explorer resource, so a Kusto query never carries another token.
+    if (key === KUSTO_KEY && (resource !== KUSTO_RESOURCE || audiences.some((a) => !KUSTO_AUDIENCES.includes(a)))) {
+        throw invalid(`Identity token resource "${key}" must be ${KUSTO_RESOURCE}.`);
+    }
     return {
         key,
         displayName: String(value.displayName ?? "").trim() || key,
