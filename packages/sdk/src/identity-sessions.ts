@@ -556,7 +556,7 @@ export const IDENTITY_OWNER_TOKEN_TOOLS: readonly string[] = Object.freeze(["ado
 
 /**
  * Tool names the worker added at registration because a statically registered tool carries the
- * IDENTITY_USER_FETCH_DELEGATION binding. Each acts as the owner exactly like ado_rest: only through the trusted
+ * IDENTITY_KUSTO_FETCH_DELEGATION binding. Each acts as the owner exactly like ado_rest: only through the trusted
  * delegate, refused otherwise.
  */
 const registeredOwnerTokenTools = new Set<string>();
@@ -583,12 +583,20 @@ export function isIdentityOwnerTokenTool(name: unknown): boolean {
     return typeof name === "string" && (IDENTITY_OWNER_TOKEN_TOOLS.includes(name) || registeredOwnerTokenTools.has(name));
 }
 
-/** Delegates created by the worker's identity token path. A tool cannot supply its own. */
-const trustedIdentityToolDelegates = new WeakSet<Function>();
+/** Delegates created by the worker's identity token path, with the binding each serves. A tool cannot supply its own. */
+const trustedIdentityToolDelegates = new WeakMap<Function, string>();
 
 /** Internal: called only by createIdentityAdoDelegation. Not exported from the package index. */
-export function trustIdentityToolDelegate(delegate: Function): void {
-    trustedIdentityToolDelegates.add(delegate);
+export function trustIdentityToolDelegate(delegate: Function, delegation: string): void {
+    trustedIdentityToolDelegates.set(delegate, delegation);
+}
+
+/** True when the delegate is trusted and serves exactly the binding the tool carries (ado_rest: the ADO binding). */
+function trustedDelegateFor(tool: any, delegate: unknown): boolean {
+    if (typeof delegate !== "function") return false;
+    const served = trustedIdentityToolDelegates.get(delegate);
+    if (tool?.name === "ado_rest") return served === IDENTITY_ADO_FETCH_DELEGATION;
+    return served === IDENTITY_KUSTO_FETCH_DELEGATION && tool?.identityDelegation === IDENTITY_KUSTO_FETCH_DELEGATION;
 }
 
 /** Base-prompt sections that teach tools a Run-as-me session does not have, or teach them with shared or stamp access. */
@@ -636,13 +644,13 @@ export interface IdentitySessionPrincipal {
 export const IDENTITY_ADO_FETCH_DELEGATION = "ado-fetch-v1";
 
 /**
- * Binding value of any other statically registered tool that, in a Run-as-me session, sends its provider calls only
- * through the identity tool context (adoFetch, kustoFetch) with the session user's delegated token.
+ * Binding value of a statically registered Kusto tool that, in a Run-as-me session, sends its queries only through
+ * the identity tool context's kustoFetch with the session user's delegated token.
  */
-export const IDENTITY_USER_FETCH_DELEGATION = "user-fetch-v1";
+export const IDENTITY_KUSTO_FETCH_DELEGATION = "kusto-fetch-v1";
 
 /** Binding values that mark a tool as acting as the session user. A tool's description cannot claim this; only its binding. */
-const IDENTITY_USER_DELEGATIONS: ReadonlySet<string> = new Set([IDENTITY_ADO_FETCH_DELEGATION, IDENTITY_USER_FETCH_DELEGATION]);
+const IDENTITY_USER_DELEGATIONS: ReadonlySet<string> = new Set([IDENTITY_ADO_FETCH_DELEGATION, IDENTITY_KUSTO_FETCH_DELEGATION]);
 
 /** True when the tool's binding says it authenticates as the session user in a Run-as-me session. */
 export function identityToolActsAsSessionUser(tool: { name?: string; identityDelegation?: unknown } | null | undefined): boolean {
@@ -876,7 +884,7 @@ export function guardIdentitySessionToolHandlers<T extends { name: string; handl
         if (isIdentityOwnerTokenTool(tool?.name)) {
             // Acts as the owner only through the worker's trusted delegate; never with the tool's own (stamp) credential.
             const delegate = (tool as any)?.identityDelegate;
-            if (typeof delegate === "function" && trustedIdentityToolDelegates.has(delegate) && typeof tool.handler === "function") {
+            if (trustedDelegateFor(tool, delegate) && typeof tool.handler === "function") {
                 return { ...tool, handler: delegate(tool.handler, opts?.durableSessionId) };
             }
             const refusal = identityToolRefusal(IDENTITY_SESSION_DENIED,
