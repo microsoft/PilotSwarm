@@ -14,8 +14,10 @@ function fixture(cancelFails = false) {
         initializeAndValidate: async () => {},
         getCurrentMetadata: async () => ({ tools: [] }),
     } }, abort: async () => {} };
+    const invocationHost = new ManagedSession("child", cli, {});
     manager.getOrCreate = async () => ({
         ...managedSessionFence(ManagedSession),
+        bindWorkflowToolInvocation: (...args) => invocationHost.bindWorkflowToolInvocation(...args),
         prepareWorkflowTools: async () => {},
         getWorkflowToolSession: () => cli,
         cancelBackgroundTasks: async () => { calls.push("cancel"); if (cancelFails) throw new Error("shell remains"); },
@@ -121,9 +123,11 @@ function shareFixture({ authorize = async () => {}, createFails = null, createHo
                 return { resultType: "success", textResultForLlm: text };
             },
         } }, abort: async () => { session.aborted += 1; calls.push(`abort:${n}`); } };
+        const invocationHost = new ManagedSession("child", cli, {});
         const handle = {
             ...managedSessionFence(ManagedSession),
             n,
+            bindWorkflowToolInvocation: (...args) => invocationHost.bindWorkflowToolInvocation(...args),
             prepareWorkflowTools: async () => { calls.push(`prepare:${n}`); },
             getWorkflowToolSession: () => cli,
             activeBackgroundTasks: async () => {
