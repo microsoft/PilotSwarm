@@ -503,6 +503,19 @@ export const IDENTITY_CANVAS_TREE_TOOLS: readonly string[] = Object.freeze(["dra
 /** Canvas tools that share state or reach outside the tree; refused in an identity tree with IDENTITY_TOOL_NOT_SUPPORTED. */
 export const IDENTITY_CANVAS_UNSUPPORTED_TOOLS: readonly string[] = Object.freeze(["canvas_kv", "publish_canvas_app", "find_canvas_app"]);
 
+/**
+ * Workflow tools. A Workflow runs scripts and agents with the worker's identity, and no path runs it as the
+ * signed-in user yet, so in an identity tree each one refuses with IDENTITY_TOOL_NOT_SUPPORTED and a next step.
+ */
+export const IDENTITY_WORKFLOW_TOOLS: readonly string[] = Object.freeze([
+    "enable_workflows", "spawn_workflow", "update_workflow", "read_workflow", "send_workflow_input",
+    "workflow_definition", "complete_workflow_node", "child_workflows", "respond_session_request",
+]);
+
+export function isIdentityWorkflowTool(toolName: string | null | undefined): boolean {
+    return typeof toolName === "string" && IDENTITY_WORKFLOW_TOOLS.includes(toolName);
+}
+
 /** A refusal returned as a tool result: the Copilot SDK hides thrown messages, a failure result reaches the model and chat. */
 export interface IdentityToolRefusal {
     resultType: "failure";
@@ -540,6 +553,12 @@ export function guardIdentitySessionToolHandlers<T extends { name: string; handl
             const refusal = identityToolRefusal(TOOL_NOT_SUPPORTED,
                 `Tool ${name} is not available in a Run-as-me session: its canvases are display-only and stay in its tree. Nothing was done. `
                 + "Next: use a regular session for interactive or shared canvases (it runs as the cluster identity, not as you).");
+            return { ...tool, handler: async () => ({ ...refusal }) };
+        }
+        if (isIdentityWorkflowTool(tool?.name)) {
+            const refusal = identityToolRefusal(TOOL_NOT_SUPPORTED,
+                `Tool ${name} is not available in a Run-as-me session: a Workflow cannot run as you yet. Nothing was started. `
+                + "Next: use a regular session for Workflows (it runs as the cluster identity, not as you).");
             return { ...tool, handler: async () => ({ ...refusal }) };
         }
         if (IDENTITY_OWNER_TOKEN_TOOLS.includes(tool?.name)) {

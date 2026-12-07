@@ -1,5 +1,8 @@
 /**
- * Run-as-me batch: display-only canvases in the tree.
+ * Run-as-me batch: Workflows refused clearly, display-only canvases in the tree.
+ *
+ * Workflows: no Workflow can run as the user yet, so every Workflow tool refuses
+ * with IDENTITY_TOOL_NOT_SUPPORTED and a next step, and runs nothing.
  *
  * Canvas: draw_canvas, update_canvas, read_canvas and show_canvas work on the
  * session's own canvas or an ancestor's in the same tree, display only. Any
@@ -78,6 +81,26 @@ function withFlag(t, value) {
         else process.env[FLAG] = before;
     });
 }
+
+// ── Workflows ────────────────────────────────────────────────
+
+test("RB-W1 every Workflow tool refuses with IDENTITY_TOOL_NOT_SUPPORTED, gives a next step, and runs nothing", async () => {
+    const names = identitySessions.IDENTITY_WORKFLOW_TOOLS;
+    for (const name of ["enable_workflows", "spawn_workflow", "send_workflow_input", "read_workflow", "update_workflow"]) {
+        assert.ok(names.includes(name), `${name} is a Workflow tool`);
+    }
+    const ran = [];
+    const guarded = identitySessions.guardIdentitySessionToolHandlers(
+        names.map((name) => ({ name, handler: async () => { ran.push(name); return "ran"; } })));
+    for (const tool of guarded) {
+        const result = await tool.handler({ name: "x" }, { sessionId: "ida-root" });
+        assert.equal(result?.resultType, "failure", `${tool.name}: ${text(result)}`);
+        assert.equal(result.code, NOT_SUPPORTED, `${tool.name} carries ${NOT_SUPPORTED}`);
+        assert.match(String(result.textResultForLlm), /Nothing was started/, tool.name);
+        assert.match(String(result.textResultForLlm), /Next: use a regular session/, tool.name);
+    }
+    assert.deepEqual(ran, [], "no Workflow handler ran");
+});
 
 function managerFixture(t, storeExtra) {
     const home = fs.mkdtempSync(join(tmpdir(), "ps-identity-batch-"));
