@@ -1,0 +1,3 @@
+This file marks the Run-as-me rollback floor. The deploy script refuses to
+publish a worker or portal image built from a commit that does not contain it.
+Do not move or delete it. See docs/developer/reference/configuration.md.
