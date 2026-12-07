@@ -22,6 +22,7 @@ import { createHash } from "node:crypto";
 import { useSuiteEnv } from "../helpers/local-env.js";
 import { createCatalog } from "../helpers/cms-helpers.js";
 import { assert, assertEqual } from "../helpers/assertions.js";
+import { createFactSessionClassifier } from "../../src/identity-sessions.ts";
 import { FilesystemArtifactStore, PgFactStore, publishCanvasApp, findCanvasApp, writeCanvasKv, readCanvasKv } from "../../src/index.ts";
 import { extractCanvasAppManifest } from "../../src/canvas-app-manifest.ts";
 
@@ -65,6 +66,8 @@ describe("canvas app catalog", () => {
         const catalog = await createCatalog(env);
         const factStore = await PgFactStore.create(env.store, env.factsSchema);
         await factStore.initialize();
+        // As on a worker: a write classifies its session, so a managed session's shared card is readable.
+        factStore.setSessionClassifier(createFactSessionClassifier(catalog));
         const artifactDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-catalog-art-"));
         const artifactStore = new FilesystemArtifactStore(artifactDir);
         const a = `cat-a-${env.runId}`;

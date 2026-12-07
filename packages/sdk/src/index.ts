@@ -237,6 +237,7 @@ export type {
     DeletedFactsResult,
     FactsStatsRow,
     FactsTombstoneStats,
+    SharedFactsVisibility,
     ForcePurgeFactsInput,
     FactsNamespace,
     AccessContext,

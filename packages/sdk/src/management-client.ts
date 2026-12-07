@@ -92,8 +92,16 @@ import type {
     AgentPackageScope, AgentPackageSummary, AgentPackageDetail, AgentPackageEditorInfo, AgentWorkerStateRow, WorkerRow,
 } from "./cms.js";
 import { SYSTEM_USER_PRINCIPAL } from "./cms.js";
-import type { SessionIdentity, IdentityAccess } from "./identity-sessions.js";
-import { assertIdentityContactAllowed } from "./identity-sessions.js";
+import type { SessionIdentity, IdentityAccess, IdentityRegistryBackfill, IdentityRegistryStatus } from "./identity-sessions.js";
+import {
+    assertIdentityContactAllowed,
+    catalogHasIdentityLookup,
+    createFactSessionClassifier,
+    createIdentityRegistryBackfill,
+    dropIdentitySessionFacts,
+    IDENTITY_LOOKUP_UNAVAILABLE,
+    lookupSessionIdentities,
+} from "./identity-sessions.js";
 import { recordSessionEndRequested } from "./session-end-mark.js";
 import { readCanvasKv, writeCanvasKv, CanvasKvError } from "./canvas-kv.js";
 import type { CanvasKvStore, CanvasKvPrincipal, CanvasKvReadResult, CanvasKvWriteOp, CanvasKvWriteResult, CanvasKvMe } from "./canvas-kv.js";
@@ -153,7 +161,7 @@ import type {
 import type {
     FactStore, EnhancedFactStore, FactsStatsRow, FactsTombstoneStats, FactRecord, StoreFactInput,
     StoredFactResult, ReadFactsQuery, DeleteFactInput, DeletedFactResult, DeletedFactsResult,
-    SearchOpts, SimilarOpts, SearchResult, FactsCapabilities, AccessContext, ForcePurgeFactsInput,
+    SearchOpts, SimilarOpts, SearchResult, FactsCapabilities, AccessContext, ForcePurgeFactsInput, SharedFactsVisibility,
 } from "./facts-store.js";
 import { isEnhancedFactStore, EnhancedFactsUnsupportedError } from "./facts-store.js";
 import type {
@@ -1055,10 +1063,16 @@ function normalizeShareSlot(slot: unknown): number {
     return n;
 }
 
+const UNSUPPORTED_IDENTITY_REGISTRY_STATUS: IdentityRegistryStatus = Object.freeze({
+    state: "unsupported", ready: false, attempts: 0, lastAttemptAt: null, lastError: null, nextRetryAt: null,
+    marked: 0, managed: 0, unclassified: null,
+}) as IdentityRegistryStatus;
+
 export class PilotSwarmManagementClient {
     private config!: PilotSwarmManagementClientOptions;
     private _catalog: SessionCatalog | null = null;
     private _factStore: FactStore | null = null;
+    private _identityRegistryBackfill: IdentityRegistryBackfill | null = null;
     private _graphStore: GraphStore | null = null;
     private _provider: any = null;
     private _duroxideClient: any = null;
@@ -1135,8 +1149,14 @@ export class PilotSwarmManagementClient {
 
         _trace("[mgmt] facts create start...");
         this._factStore = await runtimeStorageProvider.createFactStore(storage.runtime);
+        // A session's rows are open only once it is classified managed: classify writers at write time, and run
+        // a periodic pass for rows written before the upgrade or by an older SDK. The classifier is set before
+        // initializing, so a store can check the rows it already holds.
+        this._factStore.setSessionClassifier?.(createFactSessionClassifier(this._catalog as any));
         await this._factStore.initialize();
         _trace("[mgmt] facts initialize done");
+        this._identityRegistryBackfill = createIdentityRegistryBackfill(this._catalog as any, this._factStore as any, { label: "[mgmt]" });
+        void this._identityRegistryBackfill.start();
 
         // Graph store: SEPARATE, opt-in provider — present iff graph is
         // configured (mirrors the worker; see worker.ts). A failed init leaves
@@ -1182,6 +1202,8 @@ export class PilotSwarmManagementClient {
             try { await this._graphStore.close(); } catch {}
             this._graphStore = null;
         }
+        this._identityRegistryBackfill?.stop();
+        this._identityRegistryBackfill = null;
         if (this._factStore) {
             try { await this._factStore.close(); } catch {}
             this._factStore = null;
@@ -5245,13 +5267,62 @@ export class PilotSwarmManagementClient {
         if (!admin && opts?.sessionId) {
             return this._requireFactStore().readFacts({ ...query, sessionId: opts.sessionId }, { readerSessionId: opts.sessionId, grantedSessionIds: [opts.sessionId] });
         }
-        return this._requireFactStore().readFacts(this._scopeReadForRole(query, admin), this._apiAccessContext(admin));
+        const result = await this._requireFactStore().readFacts(this._scopeReadForRole(query, admin), this._apiAccessContext(admin));
+        return this._withoutIdentityFacts(result);
+    }
+
+    /**
+     * A Run-as-me tree's facts stay inside the tree: an operator read over the API never returns them. A failed
+     * identity lookup refuses the read.
+     */
+    private async _withoutIdentityFacts<T extends { facts?: any[]; results?: any[]; count?: number }>(result: T): Promise<T> {
+        const field = Array.isArray(result?.facts) ? "facts" : Array.isArray((result as any)?.results) ? "results" : null;
+        if (!field) return result;
+        const rows = (result as any)[field] as any[];
+        let kept: any[];
+        try {
+            kept = await dropIdentitySessionFacts(this._catalog as any, rows);
+        } catch {
+            const err = new Error("The session identity check failed; no facts were returned.");
+            (err as any).code = "IDENTITY_LOOKUP_FAILED";
+            throw err;
+        }
+        if (kept.length === rows.length) return result;
+        return { ...result, [field]: kept, ...(typeof result.count === "number" ? { count: kept.length } : {}) };
+    }
+
+    /**
+     * Refuse a fact write or delete that targets a Run-as-me session: only its own tree's tools change its facts.
+     * Every target must be a session the catalog knows as managed (deleted sessions included); an unknown target, a
+     * catalog without identity lookup or a failed lookup refuses. The store checks the private registry again.
+     */
+    private async _refuseIdentityFactTarget(sessionIds: Array<string | null | undefined>, action: string): Promise<void> {
+        const ids = [...new Set(sessionIds.filter((sid): sid is string => typeof sid === "string" && sid.length > 0))];
+        if (ids.length === 0) return;
+        const refuse = (code: string, why: string): never => {
+            const err = new Error(`${action} refused: ${why} Nothing was changed.`);
+            (err as any).code = code;
+            throw err;
+        };
+        if (!catalogHasIdentityLookup(this._catalog as any)) refuse(IDENTITY_LOOKUP_UNAVAILABLE, "the session catalog cannot report session identities.");
+        let identities: Map<string, { mode: string }>;
+        try {
+            identities = await lookupSessionIdentities(this._catalog as any, ids);
+        } catch {
+            return refuse("IDENTITY_LOOKUP_FAILED", "the session identity check failed.");
+        }
+        for (const sid of ids) {
+            const mode = identities.get(sid)?.mode;
+            if (!mode) refuse("IDENTITY_TARGET_UNKNOWN", "the target session is unknown.");
+            if (mode !== "managed") refuse("IDENTITY_SESSION_DENIED", "the target is a Run-as-me session; its facts change only from inside its own session tree.");
+        }
     }
 
     async storeFact(input: StoreFactInput | StoreFactInput[]): Promise<StoredFactResult | { stored: number; facts: StoredFactResult[] }> {
+        await this._refuseIdentityFactTarget((Array.isArray(input) ? input : [input]).map((row) => row?.sessionId), "storeFact");
         return Array.isArray(input)
-            ? this._requireFactStore().storeFact(input)
-            : this._requireFactStore().storeFact(input);
+            ? this._requireFactStore().storeFact(input, { guardPrivate: true })
+            : this._requireFactStore().storeFact(input, { guardPrivate: true });
     }
 
     async deleteFact(input: DeleteFactInput): Promise<DeletedFactResult | DeletedFactsResult> {
@@ -5267,18 +5338,21 @@ export class PilotSwarmManagementClient {
             (err as any).code = "INVALID_REQUEST";
             throw err;
         }
-        return this._requireFactStore().deleteFact(safe);
+        await this._refuseIdentityFactTarget([safe.sessionId], "deleteFact");
+        return this._requireFactStore().deleteFact(safe, { guardPrivate: true });
     }
 
     async searchFacts(query: string, opts?: SearchOpts, roleOpts?: { admin?: boolean }): Promise<SearchResult> {
         const admin = roleOpts?.admin === true;
         const scopedOpts = admin ? opts : { ...(opts ?? {}), scope: "shared" as const };
-        return this._requireEnhancedFactStore("searchFacts").searchFacts(query, scopedOpts, this._apiAccessContext(admin));
+        const result = await this._requireEnhancedFactStore("searchFacts").searchFacts(query, scopedOpts, this._apiAccessContext(admin));
+        return admin ? this._withoutIdentityFacts(result as any) : result;
     }
 
     async similarFacts(scopeKey: string, opts?: SimilarOpts, roleOpts?: { admin?: boolean }): Promise<SearchResult> {
         const admin = roleOpts?.admin === true;
-        return this._requireEnhancedFactStore("similarFacts").similarFacts(scopeKey, opts, this._apiAccessContext(admin));
+        const result = await this._requireEnhancedFactStore("similarFacts").similarFacts(scopeKey, opts, this._apiAccessContext(admin));
+        return admin ? this._withoutIdentityFacts(result as any) : result;
     }
 
     // ─── Graph data-plane (Web API surface) ──────────────────────────
@@ -5369,6 +5443,31 @@ export class PilotSwarmManagementClient {
      * Used by operator/tuner inspect tools to spot crawler lag before the TTL
      * backstop strands graph evidence.
      */
+    /**
+     * State of the Run-as-me facts classifier. Session rows that are not classified managed stay private in
+     * every cross-session path; "pending" means the last classification pass failed and is retried by itself.
+     */
+    async getIdentityRegistryStatus(): Promise<IdentityRegistryStatus> {
+        return this._identityRegistryBackfill?.status() ?? UNSUPPORTED_IDENTITY_REGISTRY_STATUS;
+    }
+
+    /**
+     * Counts of live shared facts: visible, private to a Run-as-me session, and hidden until their session is
+     * classified. Counts only, never keys or values. Null when the fact store cannot count.
+     */
+    async getSharedFactsVisibility(): Promise<SharedFactsVisibility | null> {
+        this._ensureStarted();
+        const store = this._factStore as { getSharedFactsVisibility?: () => Promise<SharedFactsVisibility> } | null;
+        if (typeof store?.getSharedFactsVisibility !== "function") return null;
+        return store.getSharedFactsVisibility();
+    }
+
+    /** Run a Run-as-me facts classification pass now (admin), instead of waiting for the next one. */
+    async retryIdentityRegistryBackfill(): Promise<IdentityRegistryStatus> {
+        this._ensureStarted();
+        return this._identityRegistryBackfill ? this._identityRegistryBackfill.retryNow() : UNSUPPORTED_IDENTITY_REGISTRY_STATUS;
+    }
+
     async getFactsTombstoneStats(opts?: { ttlSeconds?: number }): Promise<FactsTombstoneStats> {
         this._ensureStarted();
         if (!this._factStore) {

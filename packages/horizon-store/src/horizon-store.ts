@@ -243,6 +243,14 @@ export class HorizonDBFactStore implements EnhancedFactStore {
         await this.pool.end();
     }
 
+    /** Every session that has a fact row, deleted rows included. */
+    async listFactSessionIds(): Promise<string[]> {
+        const { rows } = await withDbRetry<{ rows: any[] }>("facts_session_ids", () => this.pool.query(
+            `SELECT DISTINCT session_id FROM ${this.s}.facts WHERE session_id IS NOT NULL`,
+        ));
+        return rows.map((r) => String(r.session_id));
+    }
+
     // ─── base FactStore (drop-in; all access via procs) ──────────────────────
 
     async storeFact(input: StoreFactInput): Promise<StoredFactResult>;

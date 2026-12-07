@@ -45,8 +45,10 @@ import { identityTokenRevokeMigration } from "./migrations/identity-token-revoke
 import { identityTokenWaitingMigration } from "./migrations/identity-token-waiting-0113.js";
 import { identityTokenGenerationFenceMigration } from "./migrations/identity-token-generation-fence-0114.js";
 import { identityTokenWriterEpochMigration } from "./migrations/identity-token-writer-epoch-0115.js";
+import { identityModeFixedMigration } from "./migrations/identity-mode-fixed-0116.js";
 import { identityTokenReleaseFenceMigration } from "./migrations/identity-token-release-fence-0117.js";
 import { identityTokenSweepFenceMigration } from "./migrations/identity-token-sweep-fence-0118.js";
+import { identityIncarnationMigration } from "./migrations/identity-incarnation-0119.js";
 
 /**
  * Return the ordered list of CMS migrations for a given schema.
@@ -472,8 +474,10 @@ export function CMS_MIGRATIONS(schema: string): MigrationEntry[] {
         { version: "0113", name: "identity_token_waiting", sql: identityTokenWaitingMigration(schema) },
         { version: "0114", name: "identity_token_generation_fence", sql: identityTokenGenerationFenceMigration(schema) },
         { version: "0115", name: "identity_token_writer_epoch", sql: identityTokenWriterEpochMigration(schema) },
+        { version: "0116", name: "identity_mode_fixed", sql: identityModeFixedMigration(schema) },
         { version: "0117", name: "identity_token_release_fence", sql: identityTokenReleaseFenceMigration(schema) },
         { version: "0118", name: "identity_token_sweep_fence", sql: identityTokenSweepFenceMigration(schema) },
+        { version: "0119", name: "identity_incarnation", sql: identityIncarnationMigration(schema) },
     ];
 }
 

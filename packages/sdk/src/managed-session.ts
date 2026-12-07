@@ -4371,7 +4371,7 @@ export class ManagedSession {
         // handler-refresh API exists.
         // An identity session dispatches only allowlisted tools, whatever was declared.
         // Owner hard rule: any other tool's handler refuses at execution time, so no stamp-credential tool runs.
-        const turnTools = this.config.identityRestricted === true ? guardIdentitySessionToolHandlers(allTools, { durableSessionId: this.sessionId, treeCanvasEnabled: this.config.identityTreeCanvas === true }) : allTools;
+        const turnTools = this.config.identityRestricted === true ? guardIdentitySessionToolHandlers(allTools, { durableSessionId: this.sessionId, treeFactsEnabled: this.config.identityTreeFacts === true, treeCanvasEnabled: this.config.identityTreeCanvas === true }) : allTools;
         (this.copilotSession as any).registerTools(this.config.nativeSubagents === "sync"
             ? guardNativeExternalTools(turnTools, this.copilotSession.sessionId, this.config.nativeTaskAccess) : turnTools);
 

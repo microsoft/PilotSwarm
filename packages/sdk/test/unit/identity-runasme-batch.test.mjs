@@ -1,5 +1,12 @@
 /**
- * Run-as-me batch: Workflows refused clearly, display-only canvases in the tree.
+ * Run-as-me batch: facts inside the tree, Workflows refused clearly.
+ *
+ * Facts: on a fact store that keeps a tree's facts apart from shared facts
+ * (supportsIdentityScoping), store_fact, read_facts and delete_fact work inside
+ * the Run-as-me tree. Shared facts, intake/ keys and other trees are refused, and
+ * reads ask the store to leave shared rows out. The crawler queue and operator
+ * API reads never return a Run-as-me session's facts, and the operator API
+ * cannot write or delete them. A store without the capability keeps facts off.
  *
  * Workflows: no Workflow can run as the user yet, so every Workflow tool refuses
  * with IDENTITY_TOOL_NOT_SUPPORTED and a next step, and runs nothing.
@@ -19,10 +26,14 @@ import fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as identitySessions from "../../dist/identity-sessions.js";
+import { createFactTools } from "../../dist/facts-tools.js";
+import { createGraphTools } from "../../dist/graph-tools.js";
 import { SessionManager } from "../../dist/session-manager.js";
+import { PilotSwarmManagementClient } from "../../dist/management-client.js";
 import { createCanvasOperations, canvasTickKeyCount } from "../../dist/canvas-operations.js";
 
 const DENIED = "IDENTITY_SESSION_DENIED";
+const OFF = "IDENTITY_FACTS_DISABLED";
 const NOT_SUPPORTED = "IDENTITY_TOOL_NOT_SUPPORTED";
 const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";
 const ALICE = { provider: "test", subject: "alice" };
@@ -82,6 +93,14 @@ function withFlag(t, value) {
     });
 }
 
+function treeTools(extra = {}) {
+    const { store, calls } = recordingStore({ supportsIdentityScoping: true });
+    const tools = createFactTools({ factStore: store, enhancedFactStore: store, catalog: catalog(), getLineageSessionIds: lineage,
+        identityTree: true, ...extra });
+    const tool = (name) => tools.find((t) => t.name === name);
+    return { tools, tool, calls };
+}
+
 // ── Workflows ────────────────────────────────────────────────
 
 test("RB-W1 every Workflow tool refuses with IDENTITY_TOOL_NOT_SUPPORTED, gives a next step, and runs nothing", async () => {
@@ -91,7 +110,7 @@ test("RB-W1 every Workflow tool refuses with IDENTITY_TOOL_NOT_SUPPORTED, gives 
     }
     const ran = [];
     const guarded = identitySessions.guardIdentitySessionToolHandlers(
-        names.map((name) => ({ name, handler: async () => { ran.push(name); return "ran"; } })));
+        names.map((name) => ({ name, handler: async () => { ran.push(name); return "ran"; } })), { treeFactsEnabled: true });
     for (const tool of guarded) {
         const result = await tool.handler({ name: "x" }, { sessionId: "ida-root" });
         assert.equal(result?.resultType, "failure", `${tool.name}: ${text(result)}`);
@@ -100,6 +119,96 @@ test("RB-W1 every Workflow tool refuses with IDENTITY_TOOL_NOT_SUPPORTED, gives 
         assert.match(String(result.textResultForLlm), /Next: use a regular session/, tool.name);
     }
     assert.deepEqual(ran, [], "no Workflow handler ran");
+});
+
+// ── Facts inside the tree ────────────────────────────────────
+
+test("RB-F1 the per-turn guard passes the three tree fact tools only when tree facts are on", async () => {
+    const make = () => ["store_fact", "read_facts", "delete_fact", "facts_search", "bulk_store_facts"]
+        .map((name) => ({ name, handler: async () => "ran" }));
+    const on = identitySessions.guardIdentitySessionToolHandlers(make(), { treeFactsEnabled: true });
+    for (const tool of on) {
+        const result = await tool.handler({}, { sessionId: "ida-root" });
+        if (identitySessions.IDENTITY_FACTS_TREE_TOOLS.includes(tool.name)) assert.equal(result, "ran", tool.name);
+        else assert.equal(result?.code, OFF, `${tool.name} stays off: ${text(result)}`);
+    }
+    for (const tool of identitySessions.guardIdentitySessionToolHandlers(make())) {
+        assert.equal((await tool.handler({}, { sessionId: "ida-root" }))?.code, OFF, `${tool.name} is off without the flag`);
+    }
+});
+
+test("RB-F2 store_fact keeps a session fact in the tree; a shared or intake/ fact refuses the whole batch with no write", async () => {
+    const { tool, calls } = treeTools();
+    const ok = await tool("store_fact").handler({ key: "notes/a", value: 1 }, { sessionId: "ida-child" });
+    assert.doesNotMatch(text(ok), /error/i, text(ok));
+    assert.deepEqual(methods(calls), ["markIdentityPrivateSessions", "storeFact"], "the session is marked private before the write");
+    assert.deepEqual(calls[0].args[0], ["ida-child"]);
+    const [row] = [calls[1].args[0]].flat();
+    assert.notEqual(row.shared, true, "stored as a session fact");
+    assert.equal(row.sessionId, "ida-child");
+    calls.length = 0;
+    for (const args of [
+        { key: "x", value: 1, shared: true },
+        { key: "intake/topic/ida-child", value: 1 },
+        { facts: [{ key: "ok", value: 1 }, { key: "y", value: 2, shared: true }] },
+        { facts: [{ key: "ok", value: 1 }, { key: "intake/t/x", value: 2 }] },
+    ]) {
+        const result = await tool("store_fact").handler(args, { sessionId: "ida-child" });
+        assert.equal(result?.code, DENIED, `${text(args)} refuses: ${text(result)}`);
+        assert.match(String(result.error), /Nothing was written/);
+    }
+    assert.deepEqual(calls, [], "no refused write reached the store");
+});
+
+test("RB-F3 read_facts reads the tree without shared rows; shared/all scopes and other trees are refused alike", async () => {
+    const { tool, calls } = treeTools();
+    await tool("read_facts").handler({ key_pattern: "notes/%" }, { sessionId: "ida-child" });
+    assert.deepEqual(methods(calls), ["readFacts"]);
+    const access = calls[0].args[1];
+    assert.equal(access.excludeShared, true, "shared rows are left out by the store");
+    assert.equal(access.unrestricted, false);
+    assert.equal(access.readerSessionId, "ida-child");
+    assert.deepEqual([...access.grantedSessionIds].sort(), ["ida-root"], "the tree is granted, nothing else");
+    calls.length = 0;
+    await tool("read_facts").handler({ session_id: "session-ida-root" }, { sessionId: "ida-child" });
+    assert.deepEqual(methods(calls), ["readFacts"], "a session of the same tree can be read");
+    calls.length = 0;
+    const refusals = [];
+    for (const args of [{ scope: "shared" }, { scope: "all" }, { session_id: "idb-root" }, { session_id: "m-alice" }, { session_id: "no-such" }]) {
+        const result = await tool("read_facts").handler(args, { sessionId: "ida-child" });
+        assert.equal(result?.code, DENIED, `${text(args)}: ${text(result)}`);
+        if (args.session_id) refusals.push(result.error);
+    }
+    assert.equal(new Set(refusals).size, 1, "another tree, a managed session and an unknown id get one answer");
+    assert.doesNotMatch(refusals[0], /idb-root|m-alice|no-such/, "the refusal names no session");
+    assert.deepEqual(calls, [], "no refused read reached the store");
+});
+
+test("RB-F4 delete_fact deletes only the session's own facts", async () => {
+    const { tool, calls } = treeTools();
+    await tool("delete_fact").handler({ key: "notes/a" }, { sessionId: "ida-child" });
+    assert.deepEqual(methods(calls), ["deleteFact"]);
+    assert.equal(calls[0].args[0].sessionId, "ida-child");
+    assert.notEqual(calls[0].args[0].shared, true);
+    calls.length = 0;
+    for (const args of [{ key: "k", shared: true }, { key: "a/*", pattern: true, scope: "shared" }, { key: "a/*", pattern: true, scope: "all" }]) {
+        const result = await tool("delete_fact").handler(args, { sessionId: "ida-child" });
+        assert.equal(result?.code, DENIED, `${text(args)}: ${text(result)}`);
+    }
+    assert.deepEqual(calls, []);
+});
+
+test("RB-F5 every other fact tool stays off, and a call without a session is refused", async () => {
+    const { tools, tool, calls } = treeTools({ agentIdentity: "facts-manager", isCrawler: true });
+    assert.deepEqual(tools.slice(0, 3).map((t) => t.name), ["store_fact", "read_facts", "delete_fact"]);
+    for (const t of tools.slice(3)) {
+        const result = await t.handler({ query: "q", scopeKey: "session:ida-root:k", facts: [{ key: "a", value: 1 }] }, { sessionId: "ida-root" });
+        assert.match(text(result), new RegExp(OFF), `${t.name} stays off: ${text(result)}`);
+    }
+    for (const name of ["store_fact", "read_facts", "delete_fact"]) {
+        assert.equal((await tool(name).handler({ key: "k", value: 1 }, {}))?.code, DENIED, `${name} without a session`);
+    }
+    assert.deepEqual(calls, []);
 });
 
 function managerFixture(t, storeExtra) {
@@ -126,6 +235,203 @@ function managerFixture(t, storeExtra) {
     return { manager, configs, facts };
 }
 const toolOf = (config, name) => (config.tools ?? []).find((tool) => tool.name === name);
+
+test("RB-F6 an identity root and child on a scoping store get working tree facts; search and graph stay off", async (t) => {
+    withFlag(t, "1");
+    const { manager, configs, facts } = managerFixture(t, { supportsIdentityScoping: true });
+    for (const id of ["ida-root", "ida-child"]) {
+        await manager.getOrCreate(id, { toolNames: [] }, { turnIndex: 0 });
+        const config = configs.at(-1);
+        for (const name of ["store_fact", "read_facts", "delete_fact"]) {
+            assert.ok(config.availableTools.includes(name), `${id}: ${name} is offered`);
+            const decision = await config.onPermissionRequest({ kind: "custom-tool", toolName: name }, { sessionId: id });
+            assert.match(String(decision?.kind), /^approve/, `${id}: ${name} can be called`);
+        }
+        const before = facts.calls.length;
+        const stored = await toolOf(config, "store_fact").handler({ key: "k", value: 1 }, { sessionId: id });
+        assert.doesNotMatch(text(stored), new RegExp(`${OFF}|${DENIED}`), `${id}: ${text(stored)}`);
+        const methods = facts.calls.slice(before).map((call) => call.method);
+        assert.ok(methods.includes("storeFact"), `${id}: the fact is written`);
+        assert.ok(methods.indexOf("markIdentityPrivateSessions") < methods.indexOf("storeFact"), `${id}: the session is marked private before the write`);
+        const search = toolOf(config, "facts_search");
+        if (search) assert.match(text(await search.handler({ query: "q" }, { sessionId: id })), new RegExp(OFF));
+    }
+});
+
+test("RB-F7 a store without identity scoping keeps facts off in an identity tree", async (t) => {
+    withFlag(t, "1");
+    const { manager, configs, facts } = managerFixture(t, {});
+    await manager.getOrCreate("ida-root", { toolNames: [] }, { turnIndex: 0 });
+    const result = await toolOf(configs.at(-1), "store_fact").handler({ key: "k", value: 1 }, { sessionId: "ida-root" });
+    assert.match(text(result), new RegExp(OFF));
+    assert.deepEqual(facts.calls, []);
+});
+
+test("RB-F8 the crawler queue never returns a Run-as-me session's facts, and fails closed when the lookup fails", async () => {
+    const rows = [
+        { key: "a", sessionId: "ida-root", scopeKey: "session:ida-root:a" },
+        { key: "b", sessionId: "m-alice", scopeKey: "session:m-alice:b" },
+        { key: "c", scopeKey: "shared:c", shared: true },
+    ];
+    const run = async (cat) => {
+        const graph = recordingStore();
+        const facts = recordingStore({}, rows);
+        const tools = createGraphTools({ graphStore: graph.store, factStore: facts.store, agentIdentity: "crawler", isCrawler: true, catalog: cat });
+        return tools.find((t) => t.name === "facts_read_uncrawled").handler({}, { sessionId: "crawler-1" });
+    };
+    const ok = await run(catalog());
+    assert.deepEqual(ok.facts.map((f) => f.key), ["b", "c"]);
+    const failed = await run(brokenCatalog());
+    assert.match(text(failed), /identity check failed/);
+    assert.doesNotMatch(text(failed), /"key":"a"/);
+});
+
+function apiClient(cat, rows = []) {
+    const facts = recordingStore({}, rows);
+    const client = Object.create(PilotSwarmManagementClient.prototype);
+    Object.assign(client, { _started: true, _factStore: facts.store, _catalog: cat });
+    return { client, calls: facts.calls };
+}
+
+test("RB-F9 operator API reads drop Run-as-me facts; writes and deletes aimed at a Run-as-me session are refused", async () => {
+    const rows = [{ key: "a", sessionId: "ida-child" }, { key: "b", sessionId: "m-alice" }, { key: "c", shared: true }];
+    const { client, calls } = apiClient(catalog(), rows);
+    const read = await client.readFacts({}, { admin: true });
+    assert.deepEqual(read.facts.map((f) => f.key), ["b", "c"]);
+    assert.equal(read.count, 2);
+    const search = await client.searchFacts("q", {}, { admin: true });
+    assert.deepEqual(search.facts.map((f) => f.key), ["b", "c"]);
+    calls.length = 0;
+    await assert.rejects(client.storeFact({ key: "k", value: 1, sessionId: "ida-root" }), (err) => err.code === DENIED);
+    await assert.rejects(client.storeFact([{ key: "k", value: 1, sessionId: "m-alice" }, { key: "j", value: 1, sessionId: "ida-child" }]),
+        (err) => err.code === DENIED);
+    await assert.rejects(client.deleteFact({ key: "k", sessionId: "ida-child" }), (err) => err.code === DENIED);
+    assert.deepEqual(calls, [], "nothing reached the store");
+    await client.storeFact({ key: "k", value: 1, sessionId: "m-alice" });
+    await client.deleteFact({ key: "k", sessionId: "m-alice" });
+    assert.deepEqual(methods(calls), ["storeFact", "deleteFact"], "a managed session is unchanged");
+    const broken = apiClient(brokenCatalog(), rows);
+    await assert.rejects(broken.client.readFacts({}, { admin: true }), (err) => err.code === "IDENTITY_LOOKUP_FAILED");
+    await assert.rejects(broken.client.storeFact({ key: "k", value: 1, sessionId: "m-alice" }), (err) => err.code === "IDENTITY_LOOKUP_FAILED");
+});
+
+test("RB-F9b a non-admin shared read over the API drops Run-as-me facts the provider returned", async () => {
+    const rows = [{ key: "a", sessionId: "ida-child", shared: true }, { key: "b", sessionId: "m-alice", shared: true }, { key: "c", shared: true }];
+    const { client } = apiClient(catalog(), rows);
+    const read = await client.readFacts({}, {});
+    assert.deepEqual(read.facts.map((f) => f.key), ["b", "c"]);
+    assert.equal(read.count, 2);
+    const broken = apiClient(brokenCatalog(), rows);
+    await assert.rejects(broken.client.readFacts({}, {}), (err) => err.code === "IDENTITY_LOOKUP_FAILED");
+});
+
+/** A store with no private-session registry (a search store, a legacy store): rows of unknown sessions are not vouched for. */
+function plainStore(rows) {
+    const calls = [];
+    const record = (method) => async (...args) => { calls.push({ method, args }); return { count: rows.length, facts: rows }; };
+    return { store: { capabilities: {}, readFacts: record("readFacts"), readUncrawledFacts: record("readUncrawledFacts"), searchFacts: record("searchFacts") }, calls };
+}
+/** A catalog that, like the CMS, hides soft-deleted sessions unless includeDeleted is asked for. */
+const deletingCatalog = (deleted) => catalog({
+    getSessionIdentity: async (id) => (deleted.includes(id) ? null : identityOf(id)),
+    getSessionIdentities: async (ids, opts) => new Map(ids
+        .filter((id) => ROWS[id] && (opts?.includeDeleted === true || !deleted.includes(id)))
+        .map((id) => [id, identityOf(id)])),
+});
+
+test("RB-F10 a deleted Run-as-me session's facts stay out of cross-session reads (deletion window)", async () => {
+    const rows = [{ key: "a", sessionId: "ida-root" }, { key: "b", sessionId: "m-alice" }, { key: "c", shared: true }];
+    const cat = deletingCatalog(["ida-root"]);
+    assert.deepEqual((await identitySessions.dropIdentitySessionFacts(cat, rows)).map((r) => r.key), ["b", "c"]);
+    const { client } = apiClient(cat, rows);
+    assert.deepEqual((await client.readFacts({}, { admin: true })).facts.map((f) => f.key), ["b", "c"]);
+    const { client: writer, calls } = apiClient(cat, rows);
+    await assert.rejects(writer.deleteFact({ key: "a", sessionId: "ida-root" }), (err) => err.code === DENIED);
+    assert.deepEqual(calls, [], "an exact delete of a deleted Run-as-me session's fact never reaches the store");
+    const tools = createFactTools({ factStore: plainStore(rows).store, enhancedFactStore: plainStore(rows).store, catalog: cat, agentIdentity: "facts-manager" });
+    const read = await tools.find((t) => t.name === "read_facts").handler({ scope: "all" }, { sessionId: "m-alice" });
+    assert.doesNotMatch(text(read), /"key":"a"/);
+});
+
+test("RB-F11 a session the catalog does not know is private on every store; a catalog without identity lookup refuses", async () => {
+    const rows = [{ key: "g", sessionId: "gone" }, { key: "b", sessionId: "m-alice" }, { key: "c", shared: true }];
+    assert.deepEqual((await identitySessions.dropIdentitySessionFacts(catalog(), rows)).map((r) => r.key), ["b", "c"]);
+    const noLookup = { cmsSchema: "cms_batch", getSession: async (id) => rowOf(id) };
+    await assert.rejects(identitySessions.dropIdentitySessionFacts(noLookup, rows), (err) => err.code === "IDENTITY_LOOKUP_UNAVAILABLE");
+    for (const make of [() => plainStore(rows), () => recordingStore({ markIdentityPrivateSessions: async () => ({}) }, rows)]) {
+        const { store } = make();
+        const tools = createFactTools({ factStore: store, enhancedFactStore: store, catalog: catalog(), agentIdentity: "facts-manager" });
+        const read = await tools.find((t) => t.name === "read_facts").handler({ scope: "all" }, { sessionId: "m-alice" });
+        assert.deepEqual(read.facts.map((f) => f.key), ["b", "c"], "the unknown session is dropped even when the store keeps a registry");
+        const blind = createFactTools({ factStore: store, enhancedFactStore: store, catalog: noLookup, agentIdentity: "facts-manager" });
+        const refused = await blind.find((t) => t.name === "read_facts").handler({ scope: "all" }, { sessionId: "m-alice" });
+        assert.doesNotMatch(text(refused), /"key":"g"/, "a catalog without identity lookup returns nothing it cannot classify");
+        assert.ok(refused.error, "and says why");
+    }
+    const marked = [];
+    const registry = recordingStore({ markIdentityPrivateSessions: async (ids) => { marked.push(...ids); return {}; } }, rows);
+    const graphTools = createGraphTools({ graphStore: recordingStore().store, factStore: registry.store, agentIdentity: "crawler", isCrawler: true, catalog: catalog() });
+    const queue = await graphTools.find((t) => t.name === "facts_read_uncrawled").handler({}, { sessionId: "crawler-1" });
+    assert.deepEqual(queue.facts.map((f) => f.key), ["b", "c"], "the crawler queue drops the unknown session");
+    assert.deepEqual(marked, ["gone"], "and records it private so SQL leaves it out next time");
+});
+
+test("RB-F13 operator writes and deletes fail closed on an unknown target or a catalog without lookup, and ask the store to guard", async () => {
+    const unknown = apiClient(catalog());
+    await assert.rejects(unknown.client.storeFact({ key: "k", value: 1, sessionId: "gone" }), (err) => err.code === "IDENTITY_TARGET_UNKNOWN");
+    await assert.rejects(unknown.client.storeFact([{ key: "k", value: 1, sessionId: "m-alice" }, { key: "j", value: 1, sessionId: "gone" }]),
+        (err) => err.code === "IDENTITY_TARGET_UNKNOWN");
+    await assert.rejects(unknown.client.deleteFact({ key: "k", sessionId: "gone" }), (err) => err.code === "IDENTITY_TARGET_UNKNOWN");
+    assert.deepEqual(unknown.calls, [], "nothing reached the store");
+    const blind = apiClient({ cmsSchema: "cms_batch", getSession: async (id) => rowOf(id) });
+    await assert.rejects(blind.client.storeFact({ key: "k", value: 1, sessionId: "m-alice" }), (err) => err.code === "IDENTITY_LOOKUP_UNAVAILABLE");
+    await assert.rejects(blind.client.deleteFact({ key: "k", sessionId: "m-alice" }), (err) => err.code === "IDENTITY_LOOKUP_UNAVAILABLE");
+    assert.deepEqual(blind.calls, []);
+    const deleted = apiClient(deletingCatalog(["m-alice"]));
+    await deleted.client.deleteFact({ key: "k", sessionId: "m-alice" });
+    assert.deepEqual(methods(deleted.calls), ["deleteFact"], "a deleted managed session is still known");
+    const ok = apiClient(catalog());
+    await ok.client.storeFact({ key: "k", value: 1, sessionId: "m-alice" });
+    await ok.client.storeFact([{ key: "k", value: 1, sessionId: "m-alice" }]);
+    await ok.client.deleteFact({ key: "k", sessionId: "m-alice" });
+    await ok.client.storeFact({ key: "s", value: 1, shared: true });
+    await ok.client.deleteFact({ key: "s", scope: "shared", pattern: true });
+    assert.deepEqual(methods(ok.calls), ["storeFact", "storeFact", "deleteFact", "storeFact", "deleteFact"]);
+    for (const call of ok.calls) assert.equal(call.args[1]?.guardPrivate, true, `${call.method} asks the store to guard private sessions`);
+});
+
+test("RB-F12 store_fact in a Run-as-me tree refuses and writes nothing when the session cannot be marked private", async () => {
+    const { store, calls } = recordingStore({ supportsIdentityScoping: true, markIdentityPrivateSessions: async () => { throw new Error("db down"); } });
+    const tools = createFactTools({ factStore: store, enhancedFactStore: store, catalog: catalog(), getLineageSessionIds: lineage, identityTree: true });
+    const result = await tools.find((t) => t.name === "store_fact").handler({ key: "k", value: 1 }, { sessionId: "ida-root" });
+    assert.match(text(result), /could not be marked private/);
+    assert.deepEqual(calls, [], "nothing was written");
+});
+
+test("RB-F13 a Run-as-me session whose private mark fails at build keeps facts off", async (t) => {
+    withFlag(t, "1");
+    const { manager, configs, facts } = managerFixture(t, { supportsIdentityScoping: true, markIdentityPrivateSessions: async () => { throw new Error("db down"); } });
+    await manager.getOrCreate("ida-root", { toolNames: [] }, { turnIndex: 0 });
+    const result = await toolOf(configs.at(-1), "store_fact").handler({ key: "k", value: 1 }, { sessionId: "ida-root" });
+    assert.match(text(result), new RegExp(OFF));
+    assert.deepEqual(facts.calls, []);
+});
+
+// ── Prompt ───────────────────────────────────────────────────
+
+test("RB-P1 the session note lists only what is missing and explains the tree facts it offers", () => {
+    const off = identitySessions.identitySessionUnavailableNote();
+    assert.match(off, /Canvas, Workflows and facts are not available/);
+    const facts = identitySessions.identitySessionUnavailableNote({ facts: true });
+    assert.match(facts, /Canvas and Workflows are not available/);
+    assert.match(facts, /## Facts in this session/);
+    assert.match(facts, /Shared facts, intake\/ keys/);
+    assert.doesNotMatch(facts, /keep state in the conversation/);
+    const both = identitySessions.identitySessionUnavailableNote({ facts: true, canvas: true });
+    assert.match(both, /Workflows are not available/);
+    assert.match(both, /## Canvas in this session/);
+    for (const note of [off, facts, both]) assert.doesNotMatch(note, /enable_workflows|spawn_workflow/, "no Workflow tool is taught");
+});
 
 // ── Canvas ───────────────────────────────────────────────────
 
@@ -462,4 +768,138 @@ test("RB-C7 an identity root and child are offered the four canvas tools, can ca
         assert.match(prompt, /## Canvas in this session/);
         assert.doesNotMatch(prompt, /Canvas, Workflows/);
     }
+});
+
+test("RB-R1 the Run-as-me facts classifier runs on a schedule, retries after a failure, keeps classifying late rows, and can be run now", async () => {
+    const { createIdentityRegistryBackfill, createFactSessionClassifier } = identitySessions;
+    assert.equal(typeof createIdentityRegistryBackfill, "function");
+    let failNext = 2;
+    let unclassified = ["ida-root", "mgd-1"];
+    const privateIds = [];
+    const managedIds = [];
+    const take = (ids) => { unclassified = unclassified.filter((id) => !ids.includes(id)); };
+    const store = {
+        async listUnclassifiedFactSessionIds(after) {
+            if (failNext > 0) { failNext -= 1; throw new Error("registry read failed"); }
+            return unclassified.filter((id) => after === null || id > after).sort();
+        },
+        async bindIdentitySessions(entries) {
+            for (const e of entries) {
+                if (e.mode !== "managed") privateIds.push(e.sessionId);
+                else if (!managedIds.includes(e.sessionId)) managedIds.push(e.sessionId);
+            }
+            take(entries.map((e) => e.sessionId));
+            return [];
+        },
+        async listIdentityManagedSessionIds(after) { return [...new Set(managedIds)].filter((id) => after === null || id > after).sort(); },
+    };
+    const modes = { "ida-root": "user", "mgd-1": "managed", "mgd-2": "managed", "ida-2": "user" };
+    const catalog = { async getSessionIdentity(id) { return modes[id] ? { mode: modes[id], provider: "test", subject: "alice", rootSessionId: id, incarnation: `inc-${id}` } : null; } };
+    const timers = [];
+    let now = 1_000_000;
+    const backfill = createIdentityRegistryBackfill(catalog, store, {
+        retryDelaysMs: [10, 20],
+        intervalMs: 1_000,
+        now: () => now,
+        setTimer: (fn, ms) => { const h = { fn, ms, cancelled: false }; timers.push(h); return h; },
+        clearTimer: (h) => { h.cancelled = true; },
+        log: () => {},
+    });
+    assert.equal(backfill.status().state, "pending", "not started yet");
+
+    await backfill.start();
+    let st = backfill.status();
+    assert.equal(st.state, "pending");
+    assert.equal(st.ready, false);
+    assert.equal(st.attempts, 1);
+    assert.match(st.lastError, /registry read failed/);
+    assert.equal(st.nextRetryAt, new Date(now + 10).toISOString());
+    assert.equal(timers.at(-1).ms, 10);
+
+    now += 10;
+    await timers.at(-1).fn();
+    assert.equal(backfill.status().attempts, 2);
+    assert.equal(timers.at(-1).ms, 20, "the next delay is the second step");
+
+    // An operator run happens at once, classifies both rows, and cancels the pending retry.
+    const retry = timers.at(-1);
+    st = await backfill.retryNow();
+    assert.equal(retry.cancelled, true);
+    assert.equal(st.state, "ready");
+    assert.equal(st.ready, true);
+    assert.equal(st.unclassified, 0);
+    assert.equal(st.lastError, null);
+    assert.deepEqual(privateIds, ["ida-root"]);
+    assert.deepEqual(managedIds, ["mgd-1"]);
+    assert.equal(timers.at(-1).ms, 1_000, "a successful pass schedules the next pass: ready is never final");
+
+    // A late write after "ready": the next scheduled pass classifies it; an unknown session is private.
+    unclassified.push("mgd-2", "gone-1");
+    await timers.at(-1).fn();
+    st = backfill.status();
+    assert.equal(st.ready, true);
+    assert.deepEqual(managedIds, ["mgd-1", "mgd-2"]);
+    assert.deepEqual(privateIds, ["ida-root", "gone-1"]);
+    // retryNow always runs a pass, also after ready.
+    unclassified.push("ida-2");
+    st = await backfill.retryNow();
+    assert.deepEqual(privateIds, ["ida-root", "gone-1", "ida-2"]);
+    assert.ok(st.attempts >= 5);
+    backfill.stop();
+    assert.equal(timers.at(-1).cancelled, true);
+
+    // A store without the classification support reports unsupported and never runs.
+    const none = createIdentityRegistryBackfill(catalog, {}, { setTimer: () => assert.fail("no retry"), log: () => {} });
+    await none.start();
+    assert.equal(none.status().state, "unsupported");
+    // A catalog without identity lookup leaves rows hidden and keeps retrying, with a clear reason.
+    const noLookupTimers = [];
+    unclassified.push("x-1");
+    const noLookup = createIdentityRegistryBackfill({}, store, {
+        retryDelaysMs: [5], setTimer: (fn, ms) => { noLookupTimers.push(ms); return {}; }, clearTimer: () => {}, log: () => {},
+    });
+    await noLookup.start();
+    assert.equal(noLookup.status().state, "pending");
+    assert.match(noLookup.status().lastError, /identit/i);
+    assert.deepEqual(noLookupTimers, [5]);
+
+    // The write-time classifier reports sessions the catalog does not know as
+    // unknown, so the store withdraws any managed mark they hold.
+    const classify = createFactSessionClassifier(catalog);
+    const got = await classify(["ida-root", "mgd-1", "nobody"]);
+    assert.deepEqual([...got.entries()].sort(), [
+        ["ida-root", { mode: "private", incarnation: "inc-ida-root" }],
+        ["mgd-1", { mode: "managed", incarnation: "inc-mgd-1" }],
+        ["nobody", { mode: "unknown", incarnation: null }],
+    ]);
+    assert.equal(createFactSessionClassifier({}), null, "no identity lookup: no write-time classifier");
+});
+
+test("N7 admins can count visible, private and hidden shared facts; counts only", async () => {
+    const { OPERATIONS } = await import("../../api/src/protocol.js");
+    const op = OPERATIONS.find((o) => o.name === "getSharedFactsVisibility");
+    assert.equal(op?.access, "fleet:admin", "the counts are admin-only in every ownership mode");
+    assert.equal(op?.method, "GET");
+    const mgmt = Object.create(PilotSwarmManagementClient.prototype);
+    mgmt._started = true;
+    mgmt._factStore = null;
+    assert.equal(await mgmt.getSharedFactsVisibility(), null, "no fact store: no counts");
+    mgmt._factStore = { getSharedFactsVisibility: async () => ({ visible: 4, private: 1, unclassified: 2, unclassifiedSessions: 1 }) };
+    assert.deepEqual(await mgmt.getSharedFactsVisibility(), { visible: 4, private: 1, unclassified: 2, unclassifiedSessions: 1 });
+    mgmt._factStore = {};
+    assert.equal(await mgmt.getSharedFactsVisibility(), null, "a store without the count reports none");
+});
+
+test("RB-R2 the API reports the Run-as-me facts readiness to fleet readers and lets an admin retry it", async () => {
+    const { OPERATIONS } = await import("../../api/src/protocol.js");
+    const byName = Object.fromEntries(OPERATIONS.map((op) => [op.name, op]));
+    assert.equal(byName.getIdentityRegistryStatus?.access, "fleet:read");
+    assert.equal(byName.getIdentityRegistryStatus?.method, "GET");
+    assert.equal(byName.retryIdentityRegistryBackfill?.access, "fleet:admin");
+    assert.equal(byName.retryIdentityRegistryBackfill?.method, "POST");
+    assert.equal(typeof PilotSwarmManagementClient.prototype.getIdentityRegistryStatus, "function");
+    assert.equal(typeof PilotSwarmManagementClient.prototype.retryIdentityRegistryBackfill, "function");
+    const mgmt = Object.create(PilotSwarmManagementClient.prototype);
+    const st = await mgmt.getIdentityRegistryStatus();
+    assert.equal(st.state, "unsupported", "a client with no fact store reports unsupported");
 });
