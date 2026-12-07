@@ -233,7 +233,7 @@ test("E2E-WF-03 a Run-as-me tree's script tool session is still refused (scripts
     const { manager, configs } = managerFixture(t, { mi: [], broker: [], fetch: [] });
     await assert.rejects(manager.getOrCreate(AGENT_STEP, { toolNames: ["ado_rest"] },
         { turnIndex: 0, workflowTools: { workflowSessionId: WORKFLOW, nodeExecutionId: "wf1-node-2", tools: ["ado_rest"] } }),
-    (error) => /Run-as-me|identity/i.test(error?.message ?? ""));
+    (error) => /a Workflow script cannot open a tool session in a Run-as-me session\. Scripts run only in the sandbox/.test(error?.message ?? ""));
     assert.equal(configs.has(AGENT_STEP), false);
 });
 
