@@ -65,10 +65,10 @@ Release(c) ==
                  ELSE IF Fault = "cross-cancel"
                       THEN [d \in Calls |-> IF d \in used THEN TRUE ELSE signal[d]]
                       ELSE [signal EXCEPT ![c] = TRUE]
-    /\ crossCancel' = crossCancel \/ (Fault = "cross-cancel" /\
-           \E d \in used : Owner(d) # Owner(c) /\ ~Cancelled(d) /\ ~signal[d])
-    /\ staleRelease' = staleRelease \/ (Fault = "stale-release" /\
-           bound[Owner(c)] \notin {None, c})
+    /\ crossCancel' = (crossCancel \/ (Fault = "cross-cancel" /\
+           \E d \in used : Owner(d) # Owner(c) /\ ~Cancelled(d) /\ ~signal[d]))
+    /\ staleRelease' = (staleRelease \/ (Fault = "stale-release" /\
+           bound[Owner(c)] \notin {None, c}))
     /\ UNCHANGED <<used, stopped, runtimeDead, entries, effects, badEffect>>
 
 Stop(u) ==
@@ -90,7 +90,7 @@ RuntimeExit ==
 Effect(c) ==
     /\ entries[c] > 0 /\ c \notin effects /\ ~signal[c]
     /\ effects' = effects \cup {c}
-    /\ badEffect' = badEffect \/ Cancelled(c)
+    /\ badEffect' = (badEffect \/ Cancelled(c))
     /\ UNCHANGED <<bound, used, released, stopped, runtimeDead, signal,
                     entries, crossCancel, staleRelease>>
 
