@@ -4,13 +4,16 @@
  *
  * The profile (identityTokenProfile) is the configured tenant and its issuers,
  * the full configured client id (both required settings with no default; a
- * missing one refuses with IDENTITY_TOKEN_PROFILE_UNCONFIGURED), the public ADO
- * audience, exactly the scope set ["vso.code", "vso.work"] (no superset), and integer exp/nbf with no
- * skew (nbf required; a future nbf or iat is refused). The owner is checked by
+ * missing one refuses with IDENTITY_TOKEN_PROFILE_UNCONFIGURED), an audience
+ * from the configured resource (the tab asked for `<resource>/.default`), and integer exp/nbf with no
+ * skew (nbf required; a future nbf or iat is refused). There is no scope
+ * allow-list or deny-list: the app registration's tenant consent decides what
+ * the token carries, and a write-capable consent is accepted. Application
+ * tokens (any roles claim, or idtyp app) are refused. The owner is checked by
  * matching the token's tid+oid against the authenticated Entra portal
  * principal's explicit oid and tid (no sub fallback) and the immutable session
  * binding; a missing claim or any mismatch fails closed. Checks, in order:
- * not-a-jwt, signature, tenant, audience, client, app-only, owner, scope,
+ * not-a-jwt, signature, profile, owner, tenant, audience, client, app-only,
  * expired. Refusals carry code IDENTITY_TOKEN_INVALID, status 400, a fixed
  * message and a reason; they never echo the token or its claims.
  */
@@ -25,7 +28,6 @@ const REASON_TEXT = {
     tenant: "The token was not issued by the expected tenant.",
     audience: "The token is not for the requested resource.",
     owner: "The token does not belong to the session owner.",
-    scope: "The token does not carry exactly the approved scope.",
     expired: "The token is expired or not yet valid.",
     client: "The token was not issued to the approved application.",
     "app-only": "The token is an application token, not a delegated user token.",
@@ -52,9 +54,16 @@ export function entraKeyResolver(tenantId = identityTokenProfile().tenantId) {
 
 const isInt = (v) => typeof v === "number" && Number.isSafeInteger(v);
 
+function isConfiguredResource(resource) {
+    if (!resource || typeof resource.resource !== "string" || !resource.resource) return false;
+    if (resource.scope !== `${resource.resource}/.default`) return false;
+    return Array.isArray(resource.audiences) && resource.audiences.length > 0
+        && resource.audiences.every((a) => typeof a === "string" && a.length > 0);
+}
+
 /**
  * @param {string} token
- * @param {{ resource: { key?: string, resource: string, audiences?: string[], scope: string },
+ * @param {{ resource: { key?: string, resource: string, audiences: string[], scope: string },
  *           owner: { provider: string, subject: string },
  *           principal: { provider?: string, subject?: string, tenantId?: string } | null,
  *           keyResolver?: Function, now?: () => number,
@@ -78,8 +87,8 @@ export async function validateIdentityToken(token, options = {}) {
     }
     if (header?.alg !== "RS256") throw identityTokenInvalid("signature");
 
-    // The request must be the fixed ADO profile; configuration cannot widen it.
-    if (!resource || resource.resource !== P.adoResource || resource.scope !== P.adoScope) throw identityTokenInvalid("profile");
+    // The request must be a configured resource asking for `<resource>/.default`, with the audiences it accepts.
+    if (!isConfiguredResource(resource)) throw identityTokenInvalid("profile");
 
     // Only the owner's Entra identity, signed in to this portal in the configured tenant, can hand over a token.
     if (owner?.provider !== "entra" || typeof owner?.subject !== "string" || !owner.subject) throw identityTokenInvalid("owner");
@@ -108,7 +117,7 @@ export async function validateIdentityToken(token, options = {}) {
     if (claims.tid !== P.tenantId || !P.issuers.includes(claims.iss)) throw identityTokenInvalid("tenant");
 
     const aud = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
-    if (aud.length !== 1 || !P.adoAudiences.includes(aud[0])) throw identityTokenInvalid("audience");
+    if (aud.length !== 1 || !resource.audiences.includes(aud[0])) throw identityTokenInvalid("audience");
 
     const client = claims.azp ?? claims.appid;
     if (client !== P.clientId || (claims.azp != null && claims.appid != null && claims.azp !== claims.appid)) {
@@ -121,14 +130,10 @@ export async function validateIdentityToken(token, options = {}) {
     } catch {
         throw identityTokenInvalid("app-only");
     }
-    if (typeof claims.scp !== "string" || !claims.scp.trim()) throw identityTokenInvalid("app-only");
 
     if (typeof claims.oid !== "string" || claims.oid !== owner.subject || claims.oid !== principal.oid || claims.tid !== principal.tid) {
         throw identityTokenInvalid("owner");
     }
-
-    const scopes = claims.scp.split(" ").filter(Boolean);
-    if (scopes.length !== P.adoScopes.length || !P.adoScopes.every((s) => scopes.includes(s))) throw identityTokenInvalid("scope");
 
     // No early tolerance: a token that is not yet valid is refused, never held for later dispatch.
     if (!isInt(claims.exp) || !isInt(claims.nbf)) throw identityTokenInvalid("expired");

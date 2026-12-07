@@ -155,29 +155,30 @@ async function setup(overrides = {}) {
 
 const REQ = { sessionId: "child-1", rootSessionId: TREE, owner: OWNER, resourceKey: "ado", action: "read connection data", agent: "generic" };
 
-test("ADO is pinned to exactly the vso.code + vso.work scopes the owner's app has consent for; configuration cannot change it", async () => {
+test("every resource is requested as <resource>/.default from configuration; the pinned ado resource cannot be changed", async () => {
     const { resolveIdentityTokenResources } = await loadResources();
     const defaults = resolveIdentityTokenResources({});
     assert.equal(defaults.ado.resource, "499b84ac-1321-427f-aa17-267ca6975798");
-    assert.equal(defaults.ado.scope, "499b84ac-1321-427f-aa17-267ca6975798/vso.code 499b84ac-1321-427f-aa17-267ca6975798/vso.work");
+    assert.equal(defaults.ado.scope, "499b84ac-1321-427f-aa17-267ca6975798/.default");
     assert.ok(defaults.ado.audiences.includes("499b84ac-1321-427f-aa17-267ca6975798"));
-    assert.throws(
-        () => resolveIdentityTokenResources({
-            PILOTSWARM_IDENTITY_TOKEN_RESOURCES: JSON.stringify({ ado: { scope: "499b84ac-1321-427f-aa17-267ca6975798/vso.code" } }),
-        }),
-        (err) => err?.code === "IDENTITY_TOKEN_RESOURCE_INVALID",
-        "the pinned ado scope cannot be widened",
-    );
-    assert.throws(
-        () => resolveIdentityTokenResources({ PILOTSWARM_IDENTITY_TOKEN_RESOURCES: JSON.stringify({ x: { scope: "offline_access" } }) }),
-        (err) => err?.code === "IDENTITY_TOKEN_RESOURCE_INVALID",
-        "offline_access (refresh tokens) is never a resource scope",
-    );
-    assert.throws(
-        () => resolveIdentityTokenResources({ PILOTSWARM_IDENTITY_TOKEN_RESOURCES: JSON.stringify({ x: { scope: "api://example/.default" } }) }),
-        (err) => err?.code === "IDENTITY_TOKEN_RESOURCE_INVALID",
-        "/.default is never requested; each scope is named",
-    );
+    // A made-up resource from configuration: its scope is derived, its audience defaults to the resource.
+    const env = (cfg) => ({ PILOTSWARM_IDENTITY_TOKEN_RESOURCES: JSON.stringify(cfg) });
+    const widgets = resolveIdentityTokenResources(env({ widgets: { resource: "api://contoso-widgets/" } })).widgets;
+    assert.deepEqual({ resource: widgets.resource, scope: widgets.scope, audiences: widgets.audiences },
+        { resource: "api://contoso-widgets", scope: "api://contoso-widgets/.default", audiences: ["api://contoso-widgets"] });
+    assert.equal(resolveIdentityTokenResources(env({ widgets: { resource: "api://contoso-widgets", scope: "api://contoso-widgets/.default" } })).widgets.scope,
+        "api://contoso-widgets/.default", "the same derived scope may be spelled out");
+    const refused = [
+        [{ ado: { scope: "499b84ac-1321-427f-aa17-267ca6975798/.default" } }, "the pinned ado resource cannot be overridden"],
+        [{ widgets: { scope: "offline_access" } }, "a resource is required"],
+        [{ widgets: { resource: "api://contoso-widgets", scope: "api://contoso-widgets/Widgets.Read" } }, "a resource cannot name its scopes"],
+        [{ widgets: { resource: "api://contoso-widgets", scope: "api://contoso-widgets/.default offline_access" } }, "no refresh-token scope"],
+        [{ widgets: { resource: "api://contoso-widgets/.default" } }, "the resource is not a scope"],
+        [{ widgets: { resource: "api://contoso widgets" } }, "a malformed resource"],
+    ];
+    for (const [cfg, why] of refused) {
+        assert.throws(() => resolveIdentityTokenResources(env(cfg)), (err) => err?.code === "IDENTITY_TOKEN_RESOURCE_INVALID", why);
+    }
 });
 
 test("cache miss: posts an approval event with no token, takes the handoff once, caches it encrypted", async () => {
@@ -196,7 +197,7 @@ test("cache miss: posts an approval event with no token, takes the handoff once,
     assert.equal(event.eventType, "identity.token_approval_requested");
     assert.equal(event.sessionId, "child-1");
     assert.equal(event.data.resource, "ado");
-    assert.equal(event.data.scope, "499b84ac-1321-427f-aa17-267ca6975798/vso.code 499b84ac-1321-427f-aa17-267ca6975798/vso.work");
+    assert.equal(event.data.scope, "499b84ac-1321-427f-aa17-267ca6975798/.default");
     assert.equal(event.data.action, "read connection data");
     assert.equal(event.data.kind, "approval");
     assert.equal(typeof event.data.requestId, "string");
@@ -452,7 +453,7 @@ test("F1-S one bound scope: the event and the request row carry exactly the scop
         (err) => err?.code === "IDENTITY_TOKEN_APPROVAL_TIMEOUT");
     const { data } = ctx.events[0];
     const [row] = [...ctx.store.requests.values()];
-    const acquired = `${ADO_GUID}/vso.code ${ADO_GUID}/vso.work`;
+    const acquired = `${ADO_GUID}/.default`;
     assert.equal(data.scope, acquired, "the event names the scope the browser acquires");
     assert.equal(row.context.requestedScope, acquired, "the request row is bound to the same scope");
     assert.equal("requestedScope" in data, false, "the event carries the bound scope once, as scope");

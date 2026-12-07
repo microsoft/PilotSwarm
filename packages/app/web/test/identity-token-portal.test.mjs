@@ -39,7 +39,7 @@ import { validateIdentityToken } from "../identity-token-validate.js";
 
 const TENANT = FIXTURE_TENANT_ID;
 const ADO = "499b84ac-1321-427f-aa17-267ca6975798";
-const ADO_SCOPE = `${ADO}/vso.code ${ADO}/vso.work`;
+const ADO_SCOPE = `${ADO}/.default`;
 const RESOURCES = { ado: { resource: ADO, audiences: [ADO, `https://app.vssps.visualstudio.com`], scope: ADO_SCOPE } };
 const ALICE = { provider: "entra", subject: "oid-alice" };
 const BOB = { provider: "entra", subject: "oid-bob" };
@@ -199,12 +199,11 @@ test("PT-01 the validator accepts a v1 and a v2 ADO token for the owner and retu
     assert.equal(v2.expiresAt, NOW + 3600 * 1000);
 });
 
-test("PT-02 the validator refuses wrong audience, tenant, owner, scope, expiry, signature and junk", async () => {
+test("PT-02 the validator refuses wrong audience, tenant, owner, expiry, signature and junk", async () => {
     const cases = [
         ["audience", await mint({ aud: "api://someone-else" })],
         ["tenant", await mint({ tid: "00000000-0000-0000-0000-000000000000" })],
         ["owner", await mint({ oid: BOB.subject })],
-        ["scope", await mint({ scp: "user_impersonation" })],
         ["expired", await mint({}, { expSeconds: -60 })],
         ["signature", await mint({}, { key: OTHER.privateKey })],
         ["not-a-jwt", "not.a.jwt-at-all"],
@@ -500,9 +499,9 @@ test("PT-32 a request with no valid bound scope fails closed: submit is refused,
         "r-null": { ...unbound, requestedScope: null },
         "r-number": { ...unbound, requestedScope: 7 },
         "r-padded": { ...unbound, requestedScope: ` ${ADO_SCOPE} ` },
-        "r-double": { ...unbound, requestedScope: ADO_SCOPE.replace(" ", "  ") },
+        "r-double": { ...unbound, requestedScope: `${ADO_SCOPE}  ${ADO_SCOPE}` },
         "r-bad": { ...unbound, requestedScope: `${ADO_SCOPE} bad scope!` },
-        "r-subset": { ...unbound, requestedScope: `${ADO}/vso.code` },
+        "r-named": { ...unbound, requestedScope: `${ADO}/vso.code` },
     };
     const { runtime, handoffs } = fixture({ requests: rows });
     const token = await mint();
@@ -653,7 +652,7 @@ test("PT-26 revoke clears the waiting flag for the owner at once", async () => {
 
 test("PT-28 a failed submit or deny writes one warn line and one audit row with only server-verified ids, never the token", async () => {
     const { runtime, handoffs, audits } = fixture({ requests: REQ });
-    const token = await mint({ scp: "user_impersonation" });
+    const token = await mint({ aud: "api://someone-else" });
     const forged = "forged-id-\u001b[31m-not-verified";
     const con = captureConsole();
     try {
@@ -664,7 +663,7 @@ test("PT-28 a failed submit or deny writes one warn line and one audit row with 
     assert.equal(handoffs.length, 0);
     const warns = con.lines.filter((line) => line.includes("identity_token_handoff_failed")).map((line) => JSON.parse(line));
     assert.deepEqual(warns.map(({ code, ...rest }) => rest), [
-        { event: "identity_token_handoff_failed", method: "submitIdentityToken", reason: "scope", requestId: "r-1", sessionId: "idc" },
+        { event: "identity_token_handoff_failed", method: "submitIdentityToken", reason: "audience", requestId: "r-1", sessionId: "idc" },
         { event: "identity_token_handoff_failed", method: "denyIdentityToken", reason: null, requestId: null, sessionId: "idc" },
         { event: "identity_token_handoff_failed", method: "denyIdentityToken", reason: null, requestId: null, sessionId: null },
     ]);
