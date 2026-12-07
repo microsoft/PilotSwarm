@@ -1051,6 +1051,76 @@ export async function assertIdentityContactAllowed(
         `${action} refused: session ${targetSessionId} is an identity session; only its owner can reach it.`);
 }
 
+/** ENG-WF-001: the error code when a Workflow agent step's persisted row is not the step its Run-as-me Workflow expects. */
+export const IDENTITY_STEP_MISMATCH = "IDENTITY_STEP_MISMATCH";
+
+/**
+ * ENG-WF-001: the worker's Workflow agent host sets this key on a createSession config for an agent step's session. It is
+ * a symbol, so no JSON request body (portal, web API) can carry it. It only replaces the identityAccess check when the
+ * parent is a live Run-as-me Workflow session bound to the config's owner; the created row is then verified (parent, mode,
+ * identity, root) before the session is used. Every other parent is checked as before.
+ */
+export const WORKFLOW_STEP_PARENT: unique symbol = Symbol("pilotswarm.workflowStepParent");
+
+/** The verified Run-as-me Workflow parent of an agent step: the identity and root the created step must carry. */
+export interface WorkflowStepParent { provider: string; subject: string; rootSessionId: string }
+
+/**
+ * ENG-WF-001: whether `parentSessionId` may take an agent step for `owner` without identityAccess. Null for a managed
+ * parent (the ordinary check then applies, unchanged). For a Run-as-me parent: it must be a live Workflow session bound to
+ * exactly `owner`, else refused. A failed or unknown lookup is refused (fail closed).
+ */
+export async function authorizeWorkflowStepParent(
+    catalog: (SessionIdentityCatalog & { getSession(sessionId: string): Promise<{ deletedAt?: Date | null; sessionKind?: string | null } | null> }) | null | undefined,
+    parentSessionId: string,
+    owner: { provider?: string | null; subject?: string | null } | null | undefined,
+): Promise<WorkflowStepParent | null> {
+    if (!catalog || typeof catalog.getSessionIdentity !== "function") {
+        throw new IdentitySessionError("Spawn under refused: the session catalog cannot report session identities.", IDENTITY_TRANSPORT_INCOMPATIBLE);
+    }
+    let identity: SessionIdentity | null;
+    let row: { deletedAt?: Date | null; sessionKind?: string | null } | null;
+    try {
+        [identity, row] = await Promise.all([catalog.getSessionIdentity(parentSessionId), catalog.getSession(parentSessionId)]);
+    } catch {
+        throw new IdentitySessionError("Spawn under refused: the session identity lookup failed.");
+    }
+    if (!identity) throw new IdentitySessionError(`Spawn under refused: session ${parentSessionId} has no known identity mode.`);
+    if (identity.mode !== "user") return null;
+    if (!row || row.deletedAt || row.sessionKind !== "workflow" || !principalMatchesIdentity(identity, owner)
+        || String(owner?.provider ?? "") !== identity.provider || String(owner?.subject ?? "") !== identity.subject) {
+        throw new IdentitySessionError(
+            `Spawn under refused: session ${parentSessionId} is not a live Workflow of this owner's identity session.`);
+    }
+    return { provider: identity.provider as string, subject: identity.subject as string, rootSessionId: treeRoot(identity, parentSessionId) };
+}
+
+/**
+ * ENG-WF-001: the created agent step, as stored, must be the step its Workflow expects: a child of that Workflow, Run-as-me,
+ * bound to the same identity, in the same tree. Otherwise IDENTITY_STEP_MISMATCH, before the session is used or enqueued.
+ */
+export async function assertWorkflowStepRow(
+    catalog: SessionIdentityCatalog & { getSession(sessionId: string): Promise<{ parentSessionId?: string | null } | null> },
+    sessionId: string,
+    parentSessionId: string,
+    expected: WorkflowStepParent,
+): Promise<void> {
+    let identity: SessionIdentity | null = null;
+    let row: { parentSessionId?: string | null } | null = null;
+    try {
+        [identity, row] = await Promise.all([catalog.getSessionIdentity!(sessionId), catalog.getSession(sessionId)]);
+    } catch {
+        identity = null;
+    }
+    if (!row || row.parentSessionId !== parentSessionId || !identity || identity.mode !== "user"
+        || identity.provider !== expected.provider || identity.subject !== expected.subject
+        || treeRoot(identity, sessionId) !== expected.rootSessionId) {
+        throw new IdentitySessionError(
+            `Spawn under refused: session ${sessionId} is not an agent step of Workflow ${parentSessionId} in its identity tree.`,
+            IDENTITY_STEP_MISMATCH, 403);
+    }
+}
+
 /** Transaction-local request the 0106 triggers read (fields joined by chr(31)). */
 export const IDENTITY_REQUEST_GUC = "pilotswarm.identity_request";
 

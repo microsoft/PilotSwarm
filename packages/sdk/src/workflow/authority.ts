@@ -35,6 +35,37 @@ export interface AuthoritySession {
     sessionKind: string | null;
     parentSessionId: string | null;
     owner: { provider?: string | null; subject?: string | null } | null;
+    /**
+     * SEC-WF-001 (identity sessions): the session's identity mode as stored. "managed" is a regular session, "user" a
+     * Run-as-me session; null or absent is unknown and permits nothing.
+     */
+    identityMode?: "managed" | "user" | null;
+    /** The identity a Run-as-me session is bound to; null for a managed session or when unknown. */
+    identity?: { provider?: string | null; subject?: string | null } | null;
+    /** The session's tree root (itself for a root); null when unknown. */
+    rootSessionId?: string | null;
+}
+
+/**
+ * SEC-WF-001: whether two sessions may exchange Workflow messages under the identity rule. Two managed sessions may (the
+ * rule below then decides as it always did). A Run-as-me session may only with a session of its own tree: both Run-as-me,
+ * bound to the same exact identity, with the same known root. Every other pair, an unknown mode on either side included,
+ * is refused: a managed session and a Run-as-me one never exchange messages, whoever owns them.
+ */
+export function identityTreePermits(a: Pick<AuthoritySession, "identityMode" | "identity" | "rootSessionId">,
+    b: Pick<AuthoritySession, "identityMode" | "identity" | "rootSessionId">): boolean {
+    if (a.identityMode === "managed" && b.identityMode === "managed") return true;
+    if (a.identityMode !== "user" || b.identityMode !== "user") return false;
+    const key = (side: typeof a): string | null => {
+        const provider = side.identity?.provider;
+        const subject = side.identity?.subject;
+        if (typeof provider !== "string" || typeof subject !== "string" || !provider.trim() || !subject.trim()) return null;
+        return JSON.stringify([provider, subject]);
+    };
+    const ka = key(a);
+    const kb = key(b);
+    if (ka === null || kb === null || ka !== kb) return false;
+    return typeof a.rootSessionId === "string" && a.rootSessionId !== "" && a.rootSessionId === b.rootSessionId;
 }
 
 /** The error text of each refusal, the same for the catalog's check and the store's. */
@@ -68,6 +99,7 @@ export function decideTypedInputAuthority(input: {
     const { workflow, definition, sender, senderSessionId } = input;
     if (!workflow || workflow.deleted || workflow.sessionKind !== "workflow" || !definition) return "unavailable";
     if (!sender || sender.deleted) return "unavailable";
+    if (!identityTreePermits(workflow, sender)) return "forbidden";
     if (workflow.parentSessionId === senderSessionId && definition.parentSessionId === senderSessionId) return "allowed";
     const senderOwner = userOwnerKey(sender);
     const workflowOwner = userOwnerKey(workflow);
@@ -104,6 +136,10 @@ function authoritySessionOf(row: SessionRow | null): AuthoritySession | null {
     return {
         deleted: Boolean(row.deletedAt), isSystem: row.isSystem, sessionKind: row.sessionKind, parentSessionId: row.parentSessionId,
         owner: row.owner ? { provider: row.owner.provider, subject: row.owner.subject } : null,
+        // The catalog reads a missing mode as managed (PgSessionCatalog always sets it); the store decides again on the raw column.
+        ...(row.identityMode === "user"
+            ? { identityMode: "user" as const, identity: row.identity ?? null, rootSessionId: row.rootSessionId ?? row.sessionId }
+            : { identityMode: "managed" as const, identity: null, rootSessionId: row.rootSessionId ?? row.sessionId }),
     };
 }
 
