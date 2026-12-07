@@ -2,10 +2,10 @@
 
 **Status:** Active operator runbook  
 **Archive branch:** `waldemort/archive-tui-and-legacy-orchestrations` (`bc55f44477827a28d739531d75fdca9a840d5473`)  
-**Supported range on `main`:** `1.0.82`..`1.0.86`  
+**Supported range on `main`:** `1.0.82`..`1.0.87`  
 **Retired range on `main`:** `1.0.26`..`1.0.81`
 
-PilotSwarm `main` retains only orchestration versions `1.0.82` through `1.0.86`. Sessions pinned to `1.0.26` through `1.0.81` fail fast with error code `ORCHESTRATION_VERSION_RETIRED` (HTTP `409`). Use this runbook to build a temporary legacy-enabled worker that drains pre-`1.0.82` sessions onto `1.0.86`.
+PilotSwarm `main` retains only orchestration versions `1.0.82` through `1.0.87`. Sessions pinned to `1.0.26` through `1.0.81` fail fast with error code `ORCHESTRATION_VERSION_RETIRED` (HTTP `409`). Use this runbook to build a temporary legacy-enabled worker that drains pre-`1.0.82` sessions onto `1.0.87`.
 
 ---
 
@@ -13,7 +13,7 @@ PilotSwarm `main` retains only orchestration versions `1.0.82` through `1.0.86`.
 
 PilotSwarm enforces the `1.0.82` compatibility floor at four boundaries. Every retired session returns `ORCHESTRATION_VERSION_RETIRED` with the archive branch URL and this guide path.
 
-| Surface | Retired Version (`1.0.26`..`1.0.81`) Behavior | Supported Version (`1.0.82`..`1.0.86`) Behavior |
+| Surface | Retired Version (`1.0.26`..`1.0.81`) Behavior | Supported Version (`1.0.82`..`1.0.87`) Behavior |
 |---|---|---|
 | `PilotSwarmClient._startSessionsAt` | Throws `ORCHESTRATION_VERSION_RETIRED` (`409`). | Pins new test sessions to the requested version. |
 | `PilotSwarmClient` `send` / `sendAndWait` | Rejects before CMS mutation or queue enqueue. | Starts or enqueues normally. |
@@ -52,7 +52,7 @@ The graft script copies retired orchestration modules from the immutable archive
   <text x="691" y="88" fill="#e6edf3" font-family="ui-sans-serif, sans-serif" font-size="11" text-anchor="middle">Replays 1.0.&lt;min&gt;..1.0.81</text>
   <text x="691" y="112" fill="#8b949e" font-family="ui-sans-serif, sans-serif" font-size="11" text-anchor="middle">Executes pending turns</text>
   <text x="691" y="132" fill="#8b949e" font-family="ui-sans-serif, sans-serif" font-size="11" text-anchor="middle">Upgrades via continueAsNew</text>
-  <text x="691" y="152" fill="#56d364" font-family="ui-monospace, monospace" font-size="11" text-anchor="middle">Target: 1.0.86</text>
+  <text x="691" y="152" fill="#56d364" font-family="ui-monospace, monospace" font-size="11" text-anchor="middle">Target: 1.0.87</text>
 </svg>
 
 ### Glossary
@@ -127,7 +127,7 @@ Follow this strict rollout order whenever a database may contain running pre-`1.
 1. Run the census query below **before** deploying any standard `main` worker onto the database.
 2. If the census returns any rows, deploy the legacy-enabled worker image across **all** worker replicas.
 3. Never mix standard `main` workers and legacy-enabled workers on the same database during drain.
-4. Let active sessions cross a continue-as-new boundary, or run `set_model` to move them onto `1.0.86`.
+4. Let active sessions cross a continue-as-new boundary, or run `set_model` to move them onto `1.0.87`.
 5. Delete abandoned retired sessions with `managementClient.deleteSession(sessionId)`.
 6. Re-run the census query and confirm zero running rows remain below `1.0.82`.
 7. Roll out the standard `main` worker image and discard the temporary graft worktree.

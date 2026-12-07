@@ -1,20 +1,21 @@
 # Durable signals: waits, cancellation and version hand-off
 
-These models bind the integrated orchestration 1.0.86 to code commit
-`32662381395705a29dc2a72b3deb533c1130c831`. The previous upstream 1.0.85
+These models bind the integrated orchestration 1.0.87 to code commit
+`c209b62973dbc7435f26c16b5098ee8045933826`. The previous upstream 1.0.86
 handler remains registered and frozen. See
-[the action correspondence](CORRESPONDENCE-32662381.md).
+[the action correspondence](CORRESPONDENCE-c209b629.md).
+The [85-to-86 correspondence](CORRESPONDENCE-32662381.md) is historical.
 The earlier [1.0.84 correspondence](CORRESPONDENCE-9b44e791.md) is historical;
-upstream has since released its own 1.0.84 and 1.0.85.
+upstream has since released its own 1.0.84, 1.0.85 and 1.0.86.
 
 This is a bounded model check, not a proof of the TypeScript implementation.
 
 | Module | Boundary and bounds | Cases |
 |---|---|---|
 | `SignalWait` | One parked wait; one arrival each of Stop, accepted input, matching signal and timeout; time 0..3, deadline 2; one continue-as-new. Ordinary waits interrupt/resume; explicit races choose one winner. | 2 PASS, 4 deliberate violations |
-| `WaitScopes` | One observed wait, one replacement (wait IDs 1/2 or turn 7), one stale timer and one Stop request. A stale request cannot cancel the replacement. | 1 PASS, 3 deliberate violations |
-| `SignalHandoff` | One 85-to-86 hand-off; historical replay, 19 abstract durable-state tokens including two unread inputs, title lock and tool bindings, and activation of signals only on the new handler. | 1 PASS, 2 deliberate violations, 1 implementation-shaped comparison |
-| `RollingDeploy` | Existing generic model reused unchanged: two workers, abandonment cap 2, one tagged turn and one affinity lock. Here its symbols 82/83 denote actual versions 85/86. | 2 PASS, 1 expected deployment hazard |
+| `WaitScopes` | One observed wait, one replacement (wait IDs 1/2 or turn 7), one stale timer and one Stop request. A stale request cannot cancel the replacement. | 1 PASS, 3 deliberate violations, 1 implementation-shaped comparison |
+| `SignalHandoff` | One 86-to-87 hand-off; historical replay, 19 abstract durable-state tokens including two unread inputs, title lock and tool bindings, and activation of signals only on the new handler. | 1 PASS, 2 deliberate violations, 1 implementation-shaped comparison |
+| `RollingDeploy` | Existing generic model reused unchanged: two workers, abandonment cap 2, one tagged turn and one affinity lock. Here its symbols 82/83 denote actual versions 86/87. | 2 PASS, 1 expected deployment hazard |
 
 The waiting liveness cases assume weak fairness of `Tick`, `Decide` and
 `Return`; they do not force free Stop/input/signal arrivals. The hand-off
@@ -26,8 +27,8 @@ case checks safety with `Spec`, without fairness.
 
 ## Recorded results
 
-2026-11-17, TLC 2.19 (`tla2tools` 1.7.4), Java 17, two TLC workers:
-**17 of 17 cases matched their expectations: 6 PASS, 11 expected safety
+2026-12-07, TLC 2.19 (`tla2tools` 1.7.4), Java 17, two TLC workers:
+**18 of 18 cases matched their expectations: 6 PASS, 12 expected safety
 violations, 0 unexpected results, 0 PARTIAL, 0 VOID.** All four modules passed
 SANY. Cases and expected invariant names are in `cases.json`; generated
 settings are not committed.
@@ -46,7 +47,16 @@ historical V5/V6 descriptors. `handoff.fault-contract` reproduces that
 behavior; `handoff.correct` preserves the explicit routing contract. The
 regression in `packages/sdk/test/unit/agent-handoff-routing.test.mjs` verifies
 both historical contracts and both epoch variants. The new frozen 1.0.85
+tree was replaced by upstream's released freeze; the new frozen 1.0.86
 tree is byte-pinned by `orchestration-registry-modules.test.mjs`.
+
+The merge's Stop regression is recorded separately as `scope.code-retarget`:
+upstream added a version-check await before the fallback observed a signal wait.
+That await could replace the wait and make Stop target the replacement. Capture
+the original status before the await and carry it into the parked-only fallback.
+`scope.correct` checks the preserved identity; the existing “Stop never retargets
+a replacement wait” regression failed before this fix and passed after it.
+The other 17 cases retain their prior bounds and expected results.
 
 `deploy.one-phase` reproduces the existing version-blind worker-fetch
 hazard: an old worker can exhaust attempts on a new-version orchestration

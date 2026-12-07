@@ -499,6 +499,8 @@ describe.concurrent("durable webhook PostgreSQL and public SDK backend", () => {
         await f.runtime.acceptConnector(connector.id, event("after-hard-delete"));
         await f.runtime.runOnce();
         const [next] = await f.management.listWebhookReceipts({}, alice);
+        console.log("  hard-delete routing", { first: first.status, next: next.status,
+            attempts: next.attempts, code: next.lastErrorCode });
         expect(next).toMatchObject({ status: "queued", deliveryId: "after-hard-delete" });
         expect(next.sessionId).not.toBe(first.sessionId);
         expect(await f.catalog.getSession(first.sessionId)).toBeNull();
