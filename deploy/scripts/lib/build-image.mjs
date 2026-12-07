@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { createGzip } from "node:zlib";
 import { resolveCli, log, run, REPO_ROOT } from "./common.mjs";
 import { SERVICE_IMAGE_INFO } from "./service-info.mjs";
+import { IMAGE_REVISION_LABEL } from "./rollback-floor.mjs";
 
 // Build a service image and write a gzipped OCI/docker tarball to the staging dir.
 // Returns the absolute path to the .tar.gz on disk.
@@ -58,10 +59,14 @@ export async function buildImage({
 
   // 1) docker buildx build (platform pinned per repo Docker convention).
   log("info", `docker buildx build → ${localTag}`);
+  // The source commit goes into the image config so the deploy script can
+  // check the Run-as-me rollback floor against the registry image itself.
+  const revision = run("git", ["rev-parse", "HEAD"], { capture: true }).stdout.trim();
   const invocation = dockerBuildInvocation({
     localTag,
     dockerfileAbs,
     npmRegistry,
+    revision,
   });
   await runForeground("docker", invocation.args, {
     env: { ...process.env, ...invocation.envOverrides },
@@ -74,18 +79,23 @@ export async function buildImage({
   return outPath;
 }
 
-export function dockerBuildInvocation({ localTag, dockerfileAbs, npmRegistry }) {
+export function dockerBuildInvocation({ localTag, dockerfileAbs, npmRegistry, revision }) {
   const args = [
     "buildx",
     "build",
     "--platform",
     "linux/amd64",
     "--load",
+    // One single-platform image manifest: the rollback floor refuses an
+    // image index, which attestations would create.
+    "--provenance=false",
+    "--sbom=false",
     "-t",
     localTag,
     "-f",
     dockerfileAbs,
   ];
+  if (revision) args.push("--label", `${IMAGE_REVISION_LABEL}=${revision}`);
   const registry = npmRegistry?.trim();
   if (registry) {
     args.push("--build-arg", "NPM_REGISTRY");

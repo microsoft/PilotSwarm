@@ -22,7 +22,7 @@ import {
 } from "./lib/common.mjs";
 import { resolveSteps, defaultPipelineFor } from "./lib/stages.mjs";
 import { buildImage } from "./lib/build-image.mjs";
-import { pushImage, refreshAzureOidcLogin } from "./lib/push-image.mjs";
+import { pushImage, refreshAzureOidcLogin, withAcrRegistryConfig } from "./lib/push-image.mjs";
 import { deployBicep } from "./lib/deploy-bicep.mjs";
 import { loadCache as loadBicepOutputsCache } from "./lib/bicep-outputs-cache.mjs";
 import { composeDerivedEnv } from "./lib/compose-env.mjs";
@@ -35,6 +35,7 @@ import { validateRequiredEnv, applyStubKeys } from "./lib/overlay-contracts.mjs"
 import { resolveDatabaseSecretVersions } from "./lib/database-secrets.mjs";
 import { WORKSPACES_SERVICE, workspacesEnabled } from "./lib/workspaces.mjs";
 import { aksEntraIdAuth } from "./lib/aks-env.mjs";
+import { orasRegistry, verifyDeployImage } from "./lib/rollback-floor.mjs";
 
 // ───────────────────────── Arg parsing ─────────────────────────
 
@@ -186,7 +187,7 @@ async function runStage(name, ctx) {
         return;
       }
       assertCli("oras", "https://oras.land/docs/installation", ["version"]);
-      await pushImage({
+      ctx.pushedDigest = await pushImage({
         service: ctx.service,
         envName: ctx.envName,
         imageTag: ctx.imageTag,
@@ -228,9 +229,27 @@ async function runStage(name, ctx) {
       // the overlay `.env`/replacements chain). Derived from build/push
       // contract: the rendered overlay must point at the tag we pushed
       // (or `--image-tag` on a manifests-only run).
+      // Worker and portal are pinned to the registry digest that passed the
+      // Run-as-me rollback floor; the tag alone is never proof.
       const imageInfo = SERVICE_IMAGE_INFO[ctx.service];
+      const floorService = ctx.service === "worker" || ctx.service === "portal";
+      if (floorService && !ctx.env.ACR_LOGIN_SERVER) {
+        throw new Error(`ACR_LOGIN_SERVER is required to verify the ${ctx.service} image.`);
+      }
       if (imageInfo && ctx.env.ACR_LOGIN_SERVER) {
-        ctx.env.IMAGE = `${ctx.env.ACR_LOGIN_SERVER}/${imageInfo.dockerImageRepo}:${ctx.imageTag}`;
+        const repository = `${ctx.env.ACR_LOGIN_SERVER}/${imageInfo.dockerImageRepo}`;
+        ctx.env.IMAGE = `${repository}:${ctx.imageTag}`;
+        if (floorService) {
+          assertCli("oras", "https://oras.land/docs/installation", ["version"]);
+          ctx.env.IMAGE = await withAcrRegistryConfig(ctx.env, "the rollback floor check", (authFile) => verifyDeployImage({
+            service: ctx.service,
+            repository,
+            imageTag: ctx.imageTag,
+            built: ctx.built,
+            pushedDigest: ctx.pushedDigest,
+            registry: orasRegistry(authFile),
+          }));
+        }
       }
       const stagedServiceRoot = stageManifests({
         service: ctx.service,
@@ -573,6 +592,8 @@ async function runOneService({ service, envName, env, steps, imageTag, clean, fo
     env,
     region: env.LOCATION,
     imageTag,
+    built: effectiveSteps.includes("build"),
+    pushedDigest: null,
     stagingDir: stage,
     moduleListOverride,
     force,

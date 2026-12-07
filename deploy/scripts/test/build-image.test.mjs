@@ -29,3 +29,16 @@ test("docker build forwards an optional npm registry without placing its URL in 
   assert.equal(invocation.args.includes(registry), false);
   assert.deepEqual(invocation.envOverrides, { NPM_REGISTRY: registry });
 });
+
+test("docker build labels the image with its source commit", () => {
+  const revision = "c".repeat(40);
+  const { args } = dockerBuildInvocation({ ...baseInput, revision });
+  const at = args.indexOf("--label");
+  assert.equal(args[at + 1], `org.opencontainers.image.revision=${revision}`);
+});
+
+test("docker build produces a single-platform image with no attestations", () => {
+  const { args } = dockerBuildInvocation(baseInput);
+  assert.ok(args.includes("--provenance=false"));
+  assert.ok(args.includes("--sbom=false"));
+});

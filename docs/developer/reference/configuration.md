@@ -1169,3 +1169,36 @@ above. The catalog sets the epoch through the `onConnect` hook of `pg-pool`
 every Run-as-me token operation fails closed. Do not revert the schema below
 0117. Sessions are only soft-deleted online; deleting session rows outright is
 an offline operation, with every portal and worker stopped.
+
+Rollback floor: a worker or portal built before Run-as-me has no identity
+guard. It would serve user-mode sessions with the cluster identity, and its
+migrator does not reject a schema newer than its own migration list. The
+floor is the first release that contains `deploy/identity-rollback-floor`.
+`deploy/scripts/deploy.mjs` proves the floor from the registry image, never
+from the tag name or a local build:
+
+- The worker and portal manifests name the image by its registry digest
+  (`<repo>:<tag>@sha256:...`), so the cluster runs the image that was checked.
+- An image built in a run must also be pushed in that run, and the tag must
+  still resolve to the digest that push reported. A build followed by
+  manifests with no push is refused.
+- The registry image must be one single-platform image manifest whose body
+  matches its descriptor media type. An image index or manifest list, nested
+  or not, is refused: a node could select a child image that was never
+  checked. The deploy script's build turns off provenance and SBOM
+  attestations for this reason; rebuild an older tag that is an index.
+- The image config must carry the `org.opencontainers.image.revision` label,
+  which this deploy script's build sets to the source commit, and that commit
+  must contain the marker. An image with no label is refused. To roll back,
+  build and push a commit at or above the floor.
+- The push step, in push-only runs too, uploads the archive to a unique
+  `staging-<random>` tag, never to the requested tag. It runs the same
+  registry check on the staging digest and only then tags that verified
+  digest with the requested tag. A refused image leaves the requested tag
+  unchanged, so a deployment that still names the tag without a digest cannot
+  pull it. The staging tag is then removed; if that removal fails, the deploy
+  prints a warning and the tag must be removed by hand.
+
+Once the database has the identity migrations, never roll the worker or
+portal back below the floor by another path either: a deploy script from an
+older checkout, a GitOps revert or a manual image edit is not checked.
