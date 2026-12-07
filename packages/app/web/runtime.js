@@ -446,7 +446,7 @@ export class PortalRuntime {
 
         if (access === "fleet:read" || access === "fleet:admin") {
             if (access === "fleet:read" && isAdmin && !this._resourceAdmin(isAdmin)
-                && !["getFleetStats", "getUserStats", "getSharedFactsStats", "getFactsTombstoneStats"].includes(method)) {
+                && !["getFleetStats", "getUserStats", "getSharedFactsStats", "getFactsTombstoneStats", "getIdentityRegistryStatus"].includes(method)) {
                 throw forbiddenError("Detailed fleet diagnostics may contain private content. Use an authorized session's diagnostics instead.");
             }
             if (!isAdmin) {
@@ -1732,6 +1732,12 @@ export class PortalRuntime {
                 return this.transport.getSharedFactsStats();
             case "getFactsTombstoneStats":
                 return this.transport.getFactsTombstoneStats({ ttlSeconds: safeParams.ttlSeconds });
+            case "getIdentityRegistryStatus":
+                return this.transport.getIdentityRegistryStatus();
+            case "getSharedFactsVisibility":
+                return this.transport.getSharedFactsVisibility();
+            case "retryIdentityRegistryBackfill":
+                return this.transport.retryIdentityRegistryBackfill();
 
             // ── Facts data-plane ────────────────────────────────────────
             case "factsCapabilities":

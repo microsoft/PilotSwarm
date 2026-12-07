@@ -3,7 +3,7 @@ import type { Tool } from "@github/copilot-sdk";
 import type { AccessContext, FactStore } from "./facts-store.js";
 import { isToolOnlyFactKey, normalizeToolOnlyPrefixes } from "./facts-tools.js";
 import type { GraphStore } from "./graph-store.js";
-import { disableFactsToolHandlers } from "./identity-sessions.js";
+import { disableFactsToolHandlers, dropIdentitySessionFacts, type SessionIdentityCatalog } from "./identity-sessions.js";
 
 // Roles that may run the privileged crawl work queue (`facts_read_uncrawled` /
 // `facts_set_crawled`, which read facts across ALL scopes). The app assigns the
@@ -79,6 +79,8 @@ export interface CreateGraphToolsOptions {
     recordEvent?: (sessionId: string, eventType: string, data: unknown) => Promise<void>;
     /** Identity session tree. Every tool is built but refuses with IDENTITY_FACTS_DISABLED. */
     factsDisabled?: boolean;
+    /** Session identity lookup: the crawl queue never returns a Run-as-me session's facts. */
+    catalog?: SessionIdentityCatalog | null;
 }
 
 /**
@@ -406,7 +408,15 @@ export function createGraphTools(opts: CreateGraphToolsOptions): Tool<any>[] {
                 const result: any = await factStore.readUncrawledFacts({ keyPrefix, limit: a.limit });
                 const rows = Array.isArray(result) ? result : result?.facts;
                 if (!Array.isArray(rows)) return result;
-                const facts = rows.filter((f: any) => !isToolOnlyFactKey(String(f?.key || ""), toolOnly));
+                let facts = rows.filter((f: any) => !isToolOnlyFactKey(String(f?.key || ""), toolOnly));
+                try {
+                    facts = await dropIdentitySessionFacts(opts.catalog, facts, {
+                        // Record unknown sessions as private so SQL leaves them out of the next queue read.
+                        onUnknown: (ids) => factStore.markIdentityPrivateSessions?.(ids),
+                    });
+                } catch {
+                    return { error: "facts_read_uncrawled refused: the session identity check failed; no facts were returned." };
+                }
                 return Array.isArray(result) ? facts : { ...result, facts, count: facts.length };
             },
         }));

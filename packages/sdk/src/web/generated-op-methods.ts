@@ -64,6 +64,7 @@ export const GENERATED_OP_NAMES: readonly string[] = [
     "getFleetSkillUsage",
     "getFleetStats",
     "getGraphNamespace",
+    "getIdentityRegistryStatus",
     "getIdentityTokenRevokeStatus",
     "getLatestResponse",
     "getLegacyProviderMigrationStatus",
@@ -100,6 +101,7 @@ export const GENERATED_OP_NAMES: readonly string[] = [
     "getSessionTreeStats",
     "getSessionWorkspace",
     "getSharedFactsStats",
+    "getSharedFactsVisibility",
     "getSystemGitHubCopilotKeyStatus",
     "getTopEventEmitters",
     "getUserFeatureFlags",
@@ -155,6 +157,7 @@ export const GENERATED_OP_NAMES: readonly string[] = [
     "resetCanvasShareLink",
     "resetClusterFeatureFlag",
     "restartSystemSession",
+    "retryIdentityRegistryBackfill",
     "retrySessionWorkspace",
     "revokeAgentPackageEditor",
     "revokeAllIdentityTokens",
@@ -760,6 +763,12 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
+     * Run-as-me facts classifier: state ready | pending | unsupported, attempts, lastError, nextRetryAt. Session rows not classified managed stay private in every cross-session path.
+     * @remarks `GET /management/facts/identity-registry` — access: `fleet:read`
+     */
+    getIdentityRegistryStatus(params?: Record<string, never>): Promise<any>;
+
+    /**
      * Identity sessions: the caller's last revoke: "none", "revoking" (the sweep is still removing rows) or "revoked".
      * @remarks `GET /identity-sessions/tokens/revoke-status` — access: `authed`
      */
@@ -1057,6 +1066,12 @@ export interface ManagementOps {
      * @remarks `GET /management/facts/shared-stats` — access: `fleet:read`
      */
     getSharedFactsStats(params?: Record<string, never>): Promise<any>;
+
+    /**
+     * Counts of live shared facts: visible, private (a Run-as-me session or a session the catalog does not know), and hidden until their session is classified (unclassified, unclassifiedSessions). Counts only. Null when the fact store cannot count. [admin]
+     * @remarks `GET /management/facts/shared-visibility` — access: `fleet:admin` (admin)
+     */
+    getSharedFactsVisibility(params?: Record<string, never>): Promise<any>;
 
     /**
      * Whether a System GitHub Copilot key is configured and who last changed it. [admin]
@@ -1528,6 +1543,12 @@ export interface ManagementOps {
         agentIdOrSessionId: string;
         options?: any;
     }): Promise<any>;
+
+    /**
+     * Run a Run-as-me facts classification pass now and return its state. [admin]
+     * @remarks `POST /management/facts/identity-registry/retry` — access: `fleet:admin` (admin)
+     */
+    retryIdentityRegistryBackfill(params?: Record<string, never>): Promise<any>;
 
     /**
      * Retry now: interrupt a workspace wait so the held prompts run, or are held again with no model call.
@@ -2189,6 +2210,7 @@ export function createManagementOps(
         getFleetSkillUsage: (params: Record<string, unknown> = {}) => callOp("getFleetSkillUsage", params),
         getFleetStats: (params: Record<string, unknown> = {}) => callOp("getFleetStats", params),
         getGraphNamespace: (params: Record<string, unknown> = {}) => callOp("getGraphNamespace", params),
+        getIdentityRegistryStatus: (params: Record<string, unknown> = {}) => callOp("getIdentityRegistryStatus", params),
         getIdentityTokenRevokeStatus: (params: Record<string, unknown> = {}) => callOp("getIdentityTokenRevokeStatus", params),
         getLatestResponse: (params: Record<string, unknown> = {}) => callOp("getLatestResponse", params),
         getLegacyProviderMigrationStatus: (params: Record<string, unknown> = {}) => callOp("getLegacyProviderMigrationStatus", params),
@@ -2225,6 +2247,7 @@ export function createManagementOps(
         getSessionTreeStats: (params: Record<string, unknown> = {}) => callOp("getSessionTreeStats", params),
         getSessionWorkspace: (params: Record<string, unknown> = {}) => callOp("getSessionWorkspace", params),
         getSharedFactsStats: (params: Record<string, unknown> = {}) => callOp("getSharedFactsStats", params),
+        getSharedFactsVisibility: (params: Record<string, unknown> = {}) => callOp("getSharedFactsVisibility", params),
         getSystemGitHubCopilotKeyStatus: (params: Record<string, unknown> = {}) => callOp("getSystemGitHubCopilotKeyStatus", params),
         getTopEventEmitters: (params: Record<string, unknown> = {}) => callOp("getTopEventEmitters", params),
         getUserFeatureFlags: (params: Record<string, unknown> = {}) => callOp("getUserFeatureFlags", params),
@@ -2280,6 +2303,7 @@ export function createManagementOps(
         resetCanvasShareLink: (params: Record<string, unknown> = {}) => callOp("resetCanvasShareLink", params),
         resetClusterFeatureFlag: (params: Record<string, unknown> = {}) => callOp("resetClusterFeatureFlag", params),
         restartSystemSession: (params: Record<string, unknown> = {}) => callOp("restartSystemSession", params),
+        retryIdentityRegistryBackfill: (params: Record<string, unknown> = {}) => callOp("retryIdentityRegistryBackfill", params),
         retrySessionWorkspace: (params: Record<string, unknown> = {}) => callOp("retrySessionWorkspace", params),
         revokeAgentPackageEditor: (params: Record<string, unknown> = {}) => callOp("revokeAgentPackageEditor", params),
         revokeAllIdentityTokens: (params: Record<string, unknown> = {}) => callOp("revokeAllIdentityTokens", params),

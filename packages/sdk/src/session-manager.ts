@@ -3354,13 +3354,26 @@ export class SessionManager {
             // are refused at save and Start where this worker runs no scripts.
             .filter((tool: any) => !isTunerSession || readOnlyTunerSubAgentToolNames.has(tool.name));
         // In an identity session tree the fact and graph tools are declared, but each one refuses with
-        // IDENTITY_FACTS_DISABLED and never reaches a store (the fact store is off for identity sessions in the MVP).
+        // IDENTITY_FACTS_DISABLED and never reaches a store. When the fact store can keep a tree's facts apart from
+        // shared facts, store_fact, read_facts and delete_fact work inside the tree instead.
+        let identityTreeFacts = identityRestricted && this.factStore?.supportsIdentityScoping === true;
+        // The fact store records the session as private before any tree fact exists. When it cannot, the tree's
+        // fact tools stay disabled (fail closed).
+        if (identityTreeFacts && typeof this.factStore?.markIdentityPrivateSessions === "function") {
+            try {
+                await this.factStore.markIdentityPrivateSessions([sessionId]);
+            } catch {
+                identityTreeFacts = false;
+            }
+        }
+        config.identityTreeFacts = identityTreeFacts;
         // Display-only canvases inside the tree need the catalog's identity lookup, which the canvas handlers enforce with.
         config.identityTreeCanvas = identityRestricted && typeof (this.sessionCatalog as any)?.getSessionIdentity === "function";
         const factTools = this._createSessionFactTools({
             agentIdentity: effectiveSerializableConfig.agentIdentity,
             isCrawler: effectiveSerializableConfig.isCrawler === true || effectiveSerializableConfig.isHarvester === true,
-            factsDisabled: identityRestricted,
+            factsDisabled: identityRestricted && !identityTreeFacts,
+            identityTree: identityTreeFacts,
         }).filter((tool: any) => !isTunerSession || tool.name === "read_facts" || tool.name === "facts_search" || tool.name === "facts_similar" || tool.name === "search_skills");
         // Graph tools (07 P4) — registered ONLY when a graph store is configured.
         // Reader tools AND graph write/delete go to every session (so any agent
@@ -6184,12 +6197,13 @@ export class SessionManager {
     }
 
     /** The fact tools a session gets. */
-    private _createSessionFactTools(opts: { agentIdentity?: string; isCrawler: boolean; factsDisabled?: boolean }): Tool<any>[] {
+    private _createSessionFactTools(opts: { agentIdentity?: string; isCrawler: boolean; factsDisabled?: boolean; identityTree?: boolean }): Tool<any>[] {
         const factStore = this.factStore;
         if (!factStore) return [];
         return createFactTools({
             factStore,
             factsDisabled: opts.factsDisabled === true,
+            identityTree: opts.identityTree === true,
             reservedFactPrefixes: this.workerDefaults?.reservedFactPrefixes ?? null,
             getLineageSessionIds: this._getLineageSessionIds ?? undefined,
             agentIdentity: opts.agentIdentity,
@@ -6257,6 +6271,7 @@ export class SessionManager {
             agentIdentity: opts.agentIdentity,
             isCrawler: opts.isCrawler,
             agentId: opts.agentIdentity,
+            catalog: this.sessionCatalog ?? null,
             // Graph reads use the SAME lineage visibility as read_facts. The
             // tuner branch inside createGraphTools forces unrestricted; for
             // everyone else this resolves their granted lineage sessions.
@@ -6913,10 +6928,10 @@ export class SessionManager {
             ? workflowSessionGuidance(testMode, { scripts: this.workflowScriptsEnabled, clockWaits: requestTurn, requests: requestTurn,
                 insideWorkflow: config.workflowInsideWorkflow === true })
             : workflowContext === "off" ? WORKFLOW_CONTEXT_STUB : null;
-        // A Run-as-me session has no Workflow or fact tools, and display-only canvases only inside its tree: its base drops those sections and says so plainly.
+        // A Run-as-me session has no Workflow tools, and facts and display-only canvases only inside its tree: its base drops those sections and says so plainly.
         const frameworkBase = config.identityRestricted === true
             ? identitySessionBasePrompt([base, workflowText].filter(Boolean).join("\n\n"), config.identityPrincipal,
-                { canvas: config.identityTreeCanvas === true })
+                { facts: config.identityTreeFacts === true, canvas: config.identityTreeCanvas === true })
             : [base, workflowText].filter(Boolean).join("\n\n");
         const boundAgentName = config.boundAgentName;
         const layerKind = config.promptLayering?.kind ?? (boundAgentName ? "app-agent" : undefined);

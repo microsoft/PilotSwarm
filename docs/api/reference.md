@@ -286,6 +286,9 @@ data or reveals anyone else's grouping.
 | getUserStats | `GET /api/v1/management/users/stats` | since (query), includeDeleted (query: boolean) | Per-user stats. |
 | getSharedFactsStats | `GET /api/v1/management/facts/shared-stats` | — | Shared facts stats. |
 | getFactsTombstoneStats | `GET /api/v1/management/facts/tombstone-stats` | ttlSeconds (query: number) | Soft-deleted facts awaiting reconciliation. |
+| getIdentityRegistryStatus | `GET /api/v1/management/facts/identity-registry` | — | Run-as-me facts classifier: `ready` (last pass classified every session it found), `pending` (last pass failed; unclassified session rows stay private) or `unsupported`, with attempts, last error and next retry. |
+| getSharedFactsVisibility | `GET /api/v1/management/facts/shared-visibility` | — | Counts of live shared facts: `visible`, `private` (Run-as-me), and `unclassified` (hidden until their session is classified) with `unclassifiedSessions`. Counts only; `null` when the fact store cannot count. |
+| retryIdentityRegistryBackfill | `POST /api/v1/management/facts/identity-registry/retry` | — | Run a Run-as-me facts classification pass now and return its state. [admin] |
 | getTopEventEmitters | `GET /api/v1/management/events/top-emitters` | since (query), limit (query: number) | Noisiest event emitters since a date. |
 | pruneDeletedSummaries | `POST /api/v1/management/summaries/prune-deleted` | olderThan (body) | Prune summaries of deleted sessions. |
 

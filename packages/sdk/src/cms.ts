@@ -1242,8 +1242,11 @@ export interface SessionCatalog {
     }): Promise<void>;
     /** Identity of a live session (migration 0106); null when missing or deleted. Optional for other stores. */
     getSessionIdentity?(sessionId: string): Promise<SessionIdentity | null>;
-    /** Identities of the given live sessions (missing/deleted ids are absent from the map). */
-    getSessionIdentities?(sessionIds: string[]): Promise<Map<string, SessionIdentity>>;
+    /**
+     * Identities of the given live sessions (missing/deleted ids are absent from the map). includeDeleted also
+     * answers for soft-deleted sessions, so a deleted Run-as-me session's facts stay private.
+     */
+    getSessionIdentities?(sessionIds: string[], opts?: { includeDeleted?: boolean }): Promise<Map<string, SessionIdentity>>;
     /** Identity sessions (migration 0108): the token approval/handoff/cache store. Optional for other stores. */
     identityTokenStore?(): IdentityTokenStore;
     /** S2RT-F3: the parent's running children as the shared budget counts them (child-budget.ts). */
@@ -2569,23 +2572,27 @@ export class PgSessionCatalog implements SessionCatalog {
 
     async getSessionIdentity(sessionId: string): Promise<SessionIdentity | null> {
         const { rows } = await this.pool.query(
-            `SELECT session_id, identity_mode, identity_provider, identity_subject, root_session_id
+            `SELECT session_id, identity_mode, identity_provider, identity_subject, root_session_id, incarnation
                FROM "${this.sql.schema}".sessions WHERE session_id = $1 AND deleted_at IS NULL`,
             [sessionId],
         );
         return rows.length > 0 ? rowToSessionIdentity(rows[0]) : null;
     }
 
-    async getSessionIdentities(sessionIds: string[]): Promise<Map<string, SessionIdentity>> {
+    async getSessionIdentities(sessionIds: string[], opts?: { includeDeleted?: boolean }): Promise<Map<string, SessionIdentity>> {
         const ids = [...new Set((sessionIds ?? []).filter((id) => typeof id === "string" && id))];
         const out = new Map<string, SessionIdentity>();
         if (ids.length === 0) return out;
+        const live = opts?.includeDeleted === true ? "" : " AND deleted_at IS NULL";
         const { rows } = await this.pool.query(
-            `SELECT session_id, identity_mode, identity_provider, identity_subject, root_session_id
-               FROM "${this.sql.schema}".sessions WHERE session_id = ANY($1::text[]) AND deleted_at IS NULL`,
+            `SELECT session_id, identity_mode, identity_provider, identity_subject, root_session_id, incarnation
+               FROM "${this.sql.schema}".sessions WHERE session_id = ANY($1::text[])${live}`,
             [ids],
         );
-        for (const row of rows) out.set(String(row.session_id), rowToSessionIdentity(row));
+        for (const row of rows) {
+            const identity = rowToSessionIdentity(row);
+            if (identity) out.set(String(row.session_id), identity);
+        }
         return out;
     }
 
@@ -4669,13 +4676,16 @@ function assertIdentityRootRequest(
     return { provider, subject };
 }
 
-function rowToSessionIdentity(row: any): SessionIdentity {
-    const mode: SessionIdentityMode = row.identity_mode === "user" ? "user" : "managed";
+function rowToSessionIdentity(row: any): SessionIdentity | null {
+    // Only an explicit catalog mode counts; anything else is treated as unknown (callers fail closed).
+    if (row.identity_mode !== "user" && row.identity_mode !== "managed") return null;
+    const mode: SessionIdentityMode = row.identity_mode;
     return {
         mode,
         provider: mode === "user" ? (row.identity_provider ?? null) : null,
         subject: mode === "user" ? (row.identity_subject ?? null) : null,
         rootSessionId: row.root_session_id ?? row.session_id ?? null,
+        incarnation: typeof row.incarnation === "string" && row.incarnation ? row.incarnation : null,
     };
 }
 

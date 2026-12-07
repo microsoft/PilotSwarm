@@ -5,7 +5,7 @@ import type { EnhancedFactStore, FactStore } from "./facts-store.js";
 import type { ArtifactStore } from "./session-store.js";
 import { isOwnerOnlyArtifact } from "../api/src/session-authz.js";
 import { ARTIFACT_OWNER_ONLY, ownerOnlyArtifactMessage } from "./artifact-tools.js";
-import { assertIdentityTreeAccess, disableFactsToolHandlers, IDENTITY_SESSION_DENIED, type SessionIdentity, type SessionIdentityCatalog } from "./identity-sessions.js";
+import { assertIdentityTreeAccess, catalogHasIdentityLookup, disableFactsToolHandlers, IDENTITY_SESSION_DENIED, lookupSessionIdentities, type SessionIdentity, type SessionIdentityCatalog } from "./identity-sessions.js";
 
 // ─── Knowledge Pipeline Namespace Access Control ────────────────────────────
 const FACTS_MANAGER_AGENT_ID = "facts-manager";
@@ -319,6 +319,12 @@ export function createFactTools(opts: {
     factStore: FactStore;
     /** Identity session tree. Every tool is built but refuses with IDENTITY_FACTS_DISABLED. */
     factsDisabled?: boolean;
+    /**
+     * Identity session tree on a store that sets supportsIdentityScoping: store_fact, read_facts and delete_fact
+     * work on the tree's own session facts only (never shared, never intake/), and every other tool refuses with
+     * IDENTITY_FACTS_DISABLED. Ignored when factsDisabled is set.
+     */
+    identityTree?: boolean;
     getDescendantSessionIds?: (sessionId: string) => Promise<string[]>;
     getLineageSessionIds?: (sessionId: string) => Promise<string[]>;
     agentIdentity?: string;
@@ -360,6 +366,7 @@ export function createFactTools(opts: {
      */
     catalog?: SessionIdentityCatalog | null;
 }): Tool<any>[] {
+    if (opts.identityTree === true && opts.factsDisabled !== true) return identityTreeFactTools(opts);
     const { factStore, getDescendantSessionIds, getLineageSessionIds, agentIdentity, recordEvent, onSharedIntakeFactStored, enhancedFactStore, artifactStore, catalog } = opts;
     // Per call, never module-level: two workers in one process, or a later
     // createFactTools call without the option, must not change this set.
@@ -429,7 +436,9 @@ export function createFactTools(opts: {
      * identity lookup fails (callers turn that into a refusal).
      */
     const filterIdentityFacts = async (result: any, callerSessionId: string | null | undefined) => {
-        if (!result || !Array.isArray(result.facts) || result.facts.length === 0 || !identityLookupAvailable()) return result;
+        // No catalog: no CMS, so no identity session can exist. A catalog that cannot report identities refuses.
+        if (!result || !Array.isArray(result.facts) || result.facts.length === 0 || !catalog) return result;
+        if (!catalogHasIdentityLookup(catalog as SessionIdentityCatalog)) throw new Error("the session catalog cannot report session identities");
         const sessionOf = (fact: any): string | null => {
             if (typeof fact?.sessionId === "string" && fact.sessionId) return fact.sessionId;
             const scopeKey = typeof fact?.scopeKey === "string" ? fact.scopeKey : "";
@@ -439,17 +448,7 @@ export function createFactTools(opts: {
             ...(callerSessionId ? [callerSessionId] : []),
             ...result.facts.map(sessionOf).filter((sid: string | null): sid is string => Boolean(sid)),
         ])];
-        const lookup = catalog as SessionIdentityCatalog;
-        let identities: Map<string, SessionIdentity>;
-        if (lookup.getSessionIdentities) {
-            identities = await lookup.getSessionIdentities(ids);
-        } else {
-            identities = new Map();
-            for (const sid of ids) {
-                const identity = await lookup.getSessionIdentity?.(sid);
-                if (identity) identities.set(sid, identity);
-            }
-        }
+        const identities = await lookupSessionIdentities(catalog as SessionIdentityCatalog, ids);
         const caller = callerSessionId ? identities.get(callerSessionId) ?? null : null;
         const callerRoot = caller && callerSessionId ? (caller.rootSessionId || callerSessionId) : null;
         const facts = result.facts.filter((fact: any) => {
@@ -463,7 +462,7 @@ export function createFactTools(opts: {
             }
             if (!sid) return true;                       // shared facts
             const identity = identities.get(sid);
-            if (!identity) return true;                  // unknown session: nothing to protect here
+            if (!identity) return false;                 // unknown or purged session: private
             // (The caller is not an identity caller here: that case returned above.)
             if (identity.mode !== "user") return true;
             return callerRoot !== null && (identity.rootSessionId || sid) === callerRoot;
@@ -1408,6 +1407,94 @@ export function createFactTools(opts: {
     // destructure this array positionally as [store, read, delete, ...].
     const tools = [storeTool, readTool, deleteTool, bulkStoreTool, ...managerTools, ...enhancedTools];
     return opts.factsDisabled === true ? disableFactsToolHandlers(tools) : tools;
+}
+
+/**
+ * The fact tools of a Run-as-me tree. The rules here do not depend on the session catalog: each call is checked
+ * before the store, and the store the tools see reads with excludeShared and refuses any shared write or delete.
+ */
+function identityTreeFactTools(opts: Parameters<typeof createFactTools>[0]): Tool<any>[] {
+    const base = opts.factStore;
+    const denied = (message: string) => ({ error: `${IDENTITY_SESSION_DENIED}: ${message}`, code: IDENTITY_SESSION_DENIED });
+    const NOT_SHARED = "facts in a Run-as-me session stay inside its own session tree; shared facts and intake/ keys are not available. Nothing was written.";
+    const treeStore: FactStore = Object.assign(Object.create(base), {
+        supportsIdentityScoping: true,
+        readFacts: (query: any, access?: any) => base.readFacts(query, {
+            readerSessionId: access?.readerSessionId ?? null,
+            grantedSessionIds: access?.grantedSessionIds ?? [],
+            unrestricted: false,
+            excludeShared: true,
+        }),
+        storeFact: async (input: any) => {
+            const rows = Array.isArray(input) ? input : [input];
+            if (rows.some((row: any) => row?.shared === true || !row?.sessionId || String(row?.key ?? "").startsWith("intake/"))) {
+                throw new Error(`${IDENTITY_SESSION_DENIED}: ${NOT_SHARED}`);
+            }
+            // The private mark is written first and outlives the session, so its rows never reach a cross-session read.
+            if (typeof base.markIdentityPrivateSessions === "function") {
+                try {
+                    await base.markIdentityPrivateSessions(rows.map((row: any) => String(row.sessionId)));
+                } catch {
+                    throw new Error(`${IDENTITY_SESSION_DENIED}: store_fact refused: this session could not be marked private. Nothing was written.`);
+                }
+            }
+            return (base.storeFact as any)(input);
+        },
+        deleteFact: (input: any) => {
+            const scope = input?.pattern === true ? (input.scope ?? (input.shared === true ? "shared" : "session")) : (input?.shared === true ? "shared" : "session");
+            if (scope !== "session" || input?.unrestricted === true || !input?.sessionId) {
+                throw new Error(`${IDENTITY_SESSION_DENIED}: delete_fact deletes only this session's own facts.`);
+            }
+            return (base.deleteFact as any)(input);
+        },
+    });
+    const inner = createFactTools({ ...opts, identityTree: false, factsDisabled: false, factStore: treeStore, enhancedFactStore: undefined });
+    const [store, read, del, ...rest] = inner;
+    const lineageOf = async (sessionId: string): Promise<string[]> => {
+        const ids = opts.getLineageSessionIds
+            ? await opts.getLineageSessionIds(sessionId)
+            : opts.getDescendantSessionIds ? await opts.getDescendantSessionIds(sessionId) : [];
+        return (ids || []).filter(Boolean);
+    };
+    const wrap = (tool: Tool<any>, check: (args: any, ctx: any) => Promise<object | null>): Tool<any> => ({
+        ...tool,
+        handler: async (args: any, ctx: any) => {
+            if (!ctx?.sessionId) return denied(`${tool.name} needs the calling session.`);
+            const refused = await check(args ?? {}, ctx);
+            if (refused) return refused;
+            try {
+                return await (tool.handler as any)(args, ctx);
+            } catch (err: any) {
+                const message = err?.message || String(err);
+                if (message.startsWith(`${IDENTITY_SESSION_DENIED}: `)) return { error: message, code: IDENTITY_SESSION_DENIED };
+                throw err;
+            }
+        },
+    });
+    const storeTool = wrap(store, async (args) => {
+        const rows = Array.isArray(args.facts) && args.facts.length > 0 ? args.facts : [args];
+        return rows.some((row: any) => row?.shared === true || String(row?.key ?? "").startsWith("intake/"))
+            ? denied(`store_fact refused: ${NOT_SHARED}`) : null;
+    });
+    const readTool = wrap(read, async (args, ctx) => {
+        if (args.scope === "shared" || args.scope === "all") {
+            return denied(`read_facts scope='${args.scope}' refused: this session reads only its own tree's session facts.`);
+        }
+        const target = typeof args.session_id === "string" && args.session_id.startsWith("session-")
+            ? args.session_id.slice("session-".length) : args.session_id;
+        if (target && target !== ctx.sessionId) {
+            let lineage: string[];
+            try { lineage = await lineageOf(ctx.sessionId); } catch { lineage = []; }
+            // One answer for an unknown session and a session in another tree: nothing about it is revealed.
+            if (!lineage.includes(target)) return denied("read_facts refused: session_id is not in this session's tree.");
+        }
+        return null;
+    });
+    const deleteTool = wrap(del, async (args) => {
+        const scope = args.pattern === true ? (args.scope ?? (args.shared === true ? "shared" : "session")) : (args.shared === true ? "shared" : "session");
+        return scope === "session" ? null : denied("delete_fact refused: this session deletes only its own facts; shared facts are not available.");
+    });
+    return [storeTool, readTool, deleteTool, ...disableFactsToolHandlers(rest)];
 }
 
 function safeParse(s: string): any {

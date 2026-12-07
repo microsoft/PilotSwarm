@@ -85,7 +85,7 @@ describe.skipIf(!DATABASE_URL)("identity sessions (migration 0106)", () => {
     });
 
     it("T01 create identity root (gate on) binds the owner's identity; forced private", async () => {
-        expect(await catalog.getSessionIdentity(root)).toEqual({
+        expect(await catalog.getSessionIdentity(root)).toMatchObject({
             mode: "user", provider: ALICE.provider, subject: ALICE.subject, rootSessionId: root,
         });
         const row = await catalog.getSession(root);
@@ -143,6 +143,18 @@ describe.skipIf(!DATABASE_URL)("identity sessions (migration 0106)", () => {
         for (const [sql, values] of updates) {
             await expectIdentityRefusal(q(sql, values));
         }
+        // F4: the mode never changes after create, even with a matching identity request in force.
+        const client = await pool.connect();
+        try {
+            await client.query("BEGIN");
+            await client.query("SELECT set_config('pilotswarm.identity_request', $1, true)",
+                [["user", "dev", "bob", managedOther].join("\x1f")]);
+            await expectIdentityRefusal(client.query(
+                `UPDATE ${S}.sessions SET identity_mode='user', identity_provider='dev', identity_subject='bob' WHERE session_id=$1`, [managedOther]));
+        } finally {
+            await client.query("ROLLBACK").catch(() => {});
+            client.release();
+        }
         expect(await catalog.getSessionIdentity(root)).toMatchObject({ mode: "user", subject: ALICE.subject });
         expect((await catalog.getSession(child)).parentSessionId).toBe(root);
         expect((await catalog.getSessionIdentity(managedOther)).mode).toBe("managed");
@@ -153,7 +165,7 @@ describe.skipIf(!DATABASE_URL)("identity sessions (migration 0106)", () => {
     });
 
     it("T04 children inherit the identity; foreign owners and raw overrides cannot escape", async () => {
-        expect(await catalog.getSessionIdentity(child)).toEqual({
+        expect(await catalog.getSessionIdentity(child)).toMatchObject({
             mode: "user", provider: ALICE.provider, subject: ALICE.subject, rootSessionId: root,
         });
         const grand = sid("grand");
@@ -265,6 +277,17 @@ describe.skipIf(!DATABASE_URL)("identity sessions (migration 0106)", () => {
         }
         expect((await catalog.getSession(root)).identityMode).toBe("user");
         expect((await catalog.getSession(managed)).identityMode).toBe("managed");
+    });
+
+    it("T11 every session has its own immutable incarnation", async () => {
+        const ids = [root, child, managed, managedOther];
+        const incs = await Promise.all(ids.map(async (id) => (await catalog.getSessionIdentity(id)).incarnation));
+        for (const inc of incs) expect(typeof inc === "string" && inc.length > 0).toBe(true);
+        expect(new Set(incs).size).toBe(ids.length);
+        expect((await catalog.getSessionIdentities([managed])).get(managed).incarnation).toBe(incs[2]);
+        await expectIdentityRefusal(q(`UPDATE ${S}.sessions SET incarnation='other' WHERE session_id=$1`, [managed]));
+        await catalog.updateSession(managed, { title: "kept" });
+        expect((await catalog.getSessionIdentity(managed)).incarnation).toBe(incs[2]);
     });
 
     it("T10 assertIdentityTreeAccess: symmetric tree rule against the real catalog", async () => {
