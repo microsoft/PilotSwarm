@@ -3049,7 +3049,10 @@ export class SessionManager {
                 // It cannot borrow a shared/private package's exported handlers.
                 effectiveSerializableConfig = { ...effectiveSerializableConfig, detachedPackageToolPolicy: "reject" };
             }
-            const admittedCapabilities = agentBinding?.agentStepStateId ? new Set(agentBinding.tools.map(tool => tool.name)) : null;
+            // A step's admitted tools arrive through its capability attachment, so they are not resolved twice. A Run-as-me
+            // session gets no attachment (below): it resolves them here, and the identity guard and allowlist decide them.
+            const admittedCapabilities = agentBinding?.agentStepStateId && !identityRestricted
+                ? new Set(agentBinding.tools.map(tool => tool.name)) : null;
             resolvedTools = this._resolveTools(
                 { tools: this.sessionApplicationTools.get(sessionId) },
                 admittedCapabilities ? { ...effectiveSerializableConfig,

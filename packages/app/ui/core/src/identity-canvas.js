@@ -1,10 +1,11 @@
 /**
- * HTML from a Run as me session is never rendered (Security RB-1, F1). Its canvases and HTML artifact previews show
- * the page source as text, so the browser never parses it as a document and nothing in it can run, load or navigate.
+ * The frame policy for session HTML (canvases and HTML artifact previews). A session with a known identity mode,
+ * managed or Run as me, renders in the scripted sandbox. A session the page has not loaded, or one with a missing or
+ * unknown identity mode, fails closed: the page source is shown as text and the browser never parses it.
  * Kept free of imports so the browser test can load it as a plain script.
  */
 export const IDENTITY_HTML_SOURCE_NOTICE =
-    "Preview is off in Run as me sessions. This is the page source; download the file to open it elsewhere.";
+    "Preview is off until this session is loaded. This is the page source; download the file to open it elsewhere.";
 
 const RESTRICTED = Object.freeze({ restricted: true, rendered: false, bridges: false, liveData: false });
 const SCRIPTED = Object.freeze({
@@ -17,11 +18,9 @@ const SCRIPTED = Object.freeze({
     liveData: true,
 });
 
-/**
- * The frame policy for HTML from this session (canvas or artifact preview). Only a session the catalog positively
- * reports as managed gets the scripted frame; a Run as me session, one the page has not loaded, or one with a
- * missing or unknown identity mode gets the source view.
- */
+const KNOWN_IDENTITY_MODES = new Set(["managed", "user"]);
+
+/** Scripted for a loaded session whose identity mode is known (managed or user); restricted otherwise. */
 export function canvasFramePolicy(session) {
-    return session?.identityMode === "managed" ? SCRIPTED : RESTRICTED;
+    return KNOWN_IDENTITY_MODES.has(session?.identityMode) ? SCRIPTED : RESTRICTED;
 }

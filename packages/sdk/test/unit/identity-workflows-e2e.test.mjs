@@ -84,7 +84,7 @@ function ownerDelegate(calls) {
  * A fake Copilot CLI session. Each send() plays one model run: it calls `plan.tool` with `plan.args` through the
  * handlers the turn registered, records the result, then ends the run with session.idle.
  */
-function fakeCopilotSession(sessionId, plans, results) {
+function fakeCopilotSession(sessionId, plans, results, config = {}) {
     const listeners = [];
     let registered = new Map();
     const emit = (event) => {
@@ -116,7 +116,9 @@ function fakeCopilotSession(sessionId, plans, results) {
         getMessages: async () => [],
         rpc: {
             tasks: { list: async () => ({ tasks: [] }), cancel: async () => ({ cancelled: true }) },
-            tools: { initializeAndValidate: async () => ({}), getCurrentMetadata: async () => ({ tools: [] }) },
+            tools: { initializeAndValidate: async () => ({}), getCurrentMetadata: async () => ({ tools: (config.tools ?? [])
+                .filter(tool => !config.availableTools || config.availableTools.includes(tool.name))
+                .map(tool => ({ name: tool.name, description: tool.description ?? "", parameters: tool.parameters ?? {} })) }) },
         },
     };
 }
@@ -135,7 +137,7 @@ function managerFixture(t, calls, catalogOverrides = {}) {
     const open = (config) => {
         configs.set(config.sessionId, config);
         fs.mkdirSync(join(home, config.sessionId), { recursive: true });
-        return fakeCopilotSession(config.sessionId, plans, results);
+        return fakeCopilotSession(config.sessionId, plans, results, config);
     };
     manager.ensureClient = async () => ({
         createSession: async (config) => open(config),
@@ -277,4 +279,43 @@ test("E2E-WF-06 the Run-as-me prompt says Workflows are available, with their li
     const off = identitySessions.identitySessionBasePrompt(base, null, {});
     assert.doesNotMatch(off, /## Workflows\n/);
     assert.match(off, /Workflows and facts are not available|Canvas, Workflows and facts are not available/);
+});
+
+test("E2E-WF-07 an inline agent step with a captured per-step tool binding gets the delegated ado_rest, run as the owner", async (t) => {
+    withEnv(t, { [FLAG]: "1", ...fixtureKeyProviderEnv(), PILOTSWARM_IDENTITY_ADO_ORGANIZATION: ORG });
+    const calls = { mi: [], broker: [], fetch: [] };
+    const creations = new Map();
+    const { manager, configs, plans, results } = managerFixture(t, calls, {
+        // Stored as JSON, as the catalog stores it.
+        getSessionCreationConfig: async (id) => JSON.parse(JSON.stringify(creations.get(id) ?? null)),
+        getSession: async (id) => (id === WORKFLOW ? { ...rowOf(id), sessionKind: "workflow" } : rowOf(id)),
+        workflowStore: () => ({
+            readAgentToolLimit: async () => ["ado_rest"],
+            readAgentInvocation: async () => ({ childSessionId: AGENT_STEP, workflowSessionId: WORKFLOW }),
+            readNodeExecution: async () => ({ nodeId: "query_recent", state: "pending" }),
+        }),
+    });
+
+    // The Run-as-me root starts a Workflow: its tool binding is captured the production way, then pinned per agent state.
+    await manager.getOrCreate(ROOT, { toolNames: [] }, { turnIndex: 0 });
+    const { agentStepStateId, ...binding } = await manager.captureWorkflowToolBinding(ROOT);
+    assert.ok(binding.tools.some(tool => tool.name === "ado_rest"), "the captured binding delegates ado_rest");
+    creations.set(WORKFLOW, { workflowToolBinding: { ...binding, agentStepBindings: { query_recent: {
+        capabilities: binding.capabilities, tools: binding.tools, sourceRevisions: binding.sourceRevisions,
+        toolSources: binding.toolSources, packagePins: binding.packagePins, mcpSources: binding.mcpSources,
+    } } } });
+
+    const step = await manager.getOrCreate(AGENT_STEP, stepConfig, stepOptions());
+    const registered = (configs.get(AGENT_STEP).tools ?? []).map(tool => tool.name);
+    assert.ok(registered.includes("ado_rest"), `the inline agent step registers the delegated ado_rest (registered: ${registered.join(", ")})`);
+
+    plans.set(AGENT_STEP, { tool: "ado_rest", args: { path: "_apis/connectionData" } });
+    await step.runTurn("Query recent items.");
+    const call = results.find(r => r.sessionId === AGENT_STEP);
+    assert.ok(call?.offered, "ado_rest has a handler in the agent step's turn");
+    assert.equal(call.result?.body?.authenticatedUser?.id, "ado-alice", `acts as the owner: ${text(call.result)}`);
+    assert.deepEqual(calls.mi, [], "the cluster identity was never used");
+    assert.equal(calls.fetch.length, 1);
+    assert.equal(calls.fetch[0].authorization, `Bearer ${CANARY}`);
+    assert.ok(!text(call.result).includes(CANARY), "the token never reaches the tool result");
 });
