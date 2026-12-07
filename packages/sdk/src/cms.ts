@@ -22,7 +22,8 @@ import { TurnControlUnavailableError } from "./turn-control-contract.js";
 import type { TurnControlListenClient } from "./turn-control.js";
 import { WorkflowStore, insertStopNotForTurn, workflowVisitOfStopRequestId } from "./workflow/store.js";
 import { canonicalJson } from "./workflow/json.js";
-import { createPgIdentityTokenStore, type IdentityTokenStore } from "./identity-token-store.js";
+import { createPgIdentityTokenStore, IDENTITY_TOKEN_RELEASE_EPOCH, IDENTITY_TOKEN_RELEASE_SETTING, type IdentityTokenStore } from "./identity-token-store.js";
+import { IDENTITY_TOKEN_LIVE_ENV } from "./identity-token-crypto.js";
 import {
     IDENTITY_REQUEST_GUC,
     IDENTITY_SESSION_DENIED,
@@ -1785,7 +1786,10 @@ export class PgSessionCatalog implements SessionCatalog {
 
     /** Identity sessions: the token store on this catalog's pool and schema (migration 0108). */
     identityTokenStore(): IdentityTokenStore {
-        this._identityTokenStore ??= createPgIdentityTokenStore({ pool: this.pool, schema: this.sql.schema });
+        this._identityTokenStore ??= createPgIdentityTokenStore({
+            pool: this.pool, schema: this.sql.schema,
+            requireRowSecurity: String(process.env[IDENTITY_TOKEN_LIVE_ENV] ?? "").trim() === "1",
+        });
         return this._identityTokenStore;
     }
 
@@ -1816,6 +1820,10 @@ export class PgSessionCatalog implements SessionCatalog {
         // query deadlines. Abandoning pool.connect() alone leaves a pending
         // physical connection that can prevent pool.end() during shutdown.
         poolConfig.connectionTimeoutMillis = 10_000;
+        // Migration 0117: Run-as-me token rows are served only to connections that carry this release's epoch. The pool
+        // sets it before it hands a new connection out; a connection on which it fails is closed, never used.
+        (poolConfig as Record<string, unknown>).onConnect = (client: { query(sql: string): Promise<unknown> }) =>
+            client.query(`SELECT set_config('${IDENTITY_TOKEN_RELEASE_SETTING}', '${IDENTITY_TOKEN_RELEASE_EPOCH}', false)`);
         const pool = new pg.Pool(poolConfig);
 
         // Handle idle client errors (e.g. EADDRNOTAVAIL when the network
@@ -1826,7 +1834,7 @@ export class PgSessionCatalog implements SessionCatalog {
         });
 
         const catalog = new PgSessionCatalog(pool, schema ?? DEFAULT_SCHEMA, opts.useManagedIdentity === true);
-        const { max: _max, idleTimeoutMillis: _idle, ...listenConfig } = poolConfig as Record<string, unknown>;
+        const { max: _max, idleTimeoutMillis: _idle, onConnect: _onConnect, ...listenConfig } = poolConfig as Record<string, unknown>;
         catalog.listenConfig = listenConfig;
         return catalog;
     }

@@ -1,7 +1,7 @@
 import { NodeSdkTransport } from "pilotswarm/host";
 import { systemSessionSharingError, workflowApprovalAnswers, workflowReaderView, IdentitySessionError, IDENTITY_TRANSPORT_INCOMPATIBLE, IDENTITY_FACTS_DISABLED, identitySessionsEnabled } from "pilotswarm-sdk";
 import { resolveAuthProviderId } from "./auth/config.js";
-import { sealIdentityToken, keyProviderFromEnv, identityTokenConfigFromEnv, isAuthenticIdentityTokenKeyProvider, identityTokenHandoffBinding, resolveIdentityTokenResources, getIdentityTokenResource, IDENTITY_TOKEN_NOT_IDENTITY_TREE, IDENTITY_TOKEN_REQUEST_NOT_FOUND, IDENTITY_TOKEN_HANDOFF_MAX_TTL_MS } from "pilotswarm-sdk";
+import { sealIdentityToken, keyProviderFromEnv, identityTokenConfigFromEnv, isAuthenticIdentityTokenKeyProvider, identityTokenHandoffBinding, resolveIdentityTokenResources, getIdentityTokenResource, IDENTITY_TOKEN_NOT_IDENTITY_TREE, IDENTITY_TOKEN_REQUEST_NOT_FOUND, IDENTITY_TOKEN_HANDOFF_MAX_TTL_MS, sanitizeIdentityTokenRequestedScope } from "pilotswarm-sdk";
 import { validateIdentityToken } from "./identity-token-validate.js";
 import { identityTokenRouteError, IDENTITY_TOKEN_ROUTE_METHODS } from "./identity-token-route-errors.js";
 import { adminCanAccessResource, adminCapabilities, ADMIN_SCOPE_POLICY_VERSION, getOperation, isOwnerOnlyArtifact, normalizeCanvasSlot, CANVAS_SLOT_ERROR } from "pilotswarm-sdk/api";
@@ -281,7 +281,7 @@ export function portalRuntimeOptions(storageOptions, mode) {
     return { ...storageOptions, mode };
 }
 
-// The tool call only. Titles are read live by the page; prompt text and raw paths are never served.
+// The tool call and its bound scope only. Titles are read live by the page; prompt text and raw paths are never served.
 const PENDING_REQUEST_CONTEXT_FIELDS = Object.freeze([
     "toolName", "provider", "target", "maskedCall",
 ]);
@@ -295,7 +295,7 @@ function pendingIdentityTokenRequest(row, resources, iso) {
         sessionShortId: sessionId.slice(0, 8),
         rootSessionId: String(row.rootSessionId),
         resource: String(row.resource),
-        scope: resources?.[row.resource]?.scope ?? null,
+        scope: null,
         action: String(row.action ?? ""),
         agent: String(row.agent ?? ""),
         kind: row.kind === "renewal" ? "renewal" : "approval",
@@ -307,7 +307,23 @@ function pendingIdentityTokenRequest(row, resources, iso) {
         const value = context[field];
         if (typeof value === "string" && value.trim()) item[field] = value.slice(0, 500);
     }
+    // The scope the broker bound to this request is the one the sign-in acquires and the only one submit accepts.
+    // A row with no valid bound scope (written before binding, or malformed), or bound to a scope that is no longer
+    // configured, is listed as expired with no scope: no prompt can be shown for it, and the owner can still deny it.
+    const bound = identityTokenBoundScope(context.requestedScope, resources?.[row.resource]?.scope);
+    if (!bound) {
+        item.expired = true;
+        return item;
+    }
+    item.scope = bound;
     return item;
+}
+
+/** The request's bound scope when it is a valid, canonical scope string equal to the configured one; otherwise "". */
+function identityTokenBoundScope(requestedScope, configuredScope) {
+    if (typeof requestedScope !== "string" || !requestedScope) return "";
+    if (sanitizeIdentityTokenRequestedScope(requestedScope) !== requestedScope) return "";
+    return typeof configuredScope === "string" && requestedScope === configuredScope ? requestedScope : "";
 }
 
 export class PortalRuntime {
@@ -938,6 +954,12 @@ export class PortalRuntime {
             throw new IdentitySessionError("entra", "IDENTITY_TOKEN_ENTRA_REQUIRED", 403);
         }
         const resource = getIdentityTokenResource(settings.resources, String(request.resource));
+        // The token is checked against the scope set bound to the request. A request with no valid bound scope, or one
+        // bound to a scope that is no longer configured, does not match a prompt the owner saw; refuse it (deny stays
+        // available above) rather than check a different set.
+        if (!identityTokenBoundScope(request.requestedScope, resource.scope)) {
+            throw notFound();
+        }
         const { expiresAt } = await validateIdentityToken(params.token, {
             resource, owner: ownerRef, principal: authContext?.principal ?? null,
             keyResolver: settings.keyResolver, now: settings.now, env: settings.env,

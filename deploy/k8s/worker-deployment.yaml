@@ -8,6 +8,8 @@ metadata:
     app.kubernetes.io/component: worker
 spec:
   replicas: 8
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app.kubernetes.io/name: pilotswarm

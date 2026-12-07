@@ -44,10 +44,26 @@ export interface IdentityTokenRequestRow {
 export const IDENTITY_TOKEN_REQUEST_CONTEXT_FIELDS = [
     "toolName", "provider", "target", "maskedCall",
 ] as const;
-export type IdentityTokenRequestContext = Partial<Record<(typeof IDENTITY_TOKEN_REQUEST_CONTEXT_FIELDS)[number], string>>;
+export type IdentityTokenRequestContext = Partial<Record<(typeof IDENTITY_TOKEN_REQUEST_CONTEXT_FIELDS)[number], string>> & {
+    /**
+     * The exact scope string the sign-in for this request acquires, bound when the broker creates the request.
+     * The prompt, the owner's queue, the browser acquisition and the portal check all use this one value.
+     */
+    requestedScope?: string;
+};
 const CONTEXT_VALUE_LIMIT = 500;
+const REQUESTED_SCOPE_LIMIT = 1000;
+const REQUESTED_SCOPE_WORD = /^[A-Za-z0-9][A-Za-z0-9:/._-]{0,255}$/;
 
-/** Keep only the allowlisted, non-empty string fields, each clipped. */
+/** A bound scope string: space-separated scope words, nothing else; "" when malformed. */
+export function sanitizeIdentityTokenRequestedScope(input: unknown): string {
+    if (typeof input !== "string" || input.length > REQUESTED_SCOPE_LIMIT) return "";
+    const words = input.trim().split(/ +/);
+    if (!words.length || !words.every((w) => REQUESTED_SCOPE_WORD.test(w))) return "";
+    return words.join(" ");
+}
+
+/** Keep only the allowlisted, non-empty string fields, each clipped, and a canonical bound scope. */
 export function sanitizeIdentityTokenRequestContext(input: unknown): IdentityTokenRequestContext {
     const clean: IdentityTokenRequestContext = {};
     if (!input || typeof input !== "object") return clean;
@@ -55,6 +71,11 @@ export function sanitizeIdentityTokenRequestContext(input: unknown): IdentityTok
         const value = (input as Record<string, unknown>)[field];
         if (typeof value === "string" && value.trim()) clean[field] = value.slice(0, CONTEXT_VALUE_LIMIT);
     }
+    // Keep the bound scope only when it is already canonical: a padded or rewritten value read back from a row is
+    // dropped, not normalized, so the request reads as unbound and cannot be approved or acquired.
+    const rawScope = (input as Record<string, unknown>).requestedScope;
+    const requestedScope = sanitizeIdentityTokenRequestedScope(rawScope);
+    if (requestedScope && requestedScope === rawScope) clean.requestedScope = requestedScope;
     return clean;
 }
 
@@ -84,6 +105,8 @@ export interface IdentityTokenRequestRecord {
     expiresAt: number;
     generation: number;
     ownerGeneration: number;
+    /** The scope string bound when the request was created; absent on rows written before binding. */
+    requestedScope?: string;
 }
 
 export interface IdentityTokenHandoff {
@@ -146,6 +169,13 @@ export interface IdentityTokenStore {
     markCacheServed(rootSessionId: string, resource: string, owner: IdentityTokenOwner): Promise<void>;
     revokeCache(rootSessionId: string, resource: string, owner: IdentityTokenOwner): Promise<boolean>;
     /**
+     * Evict one refused cache row version, atomically: only while the row still holds `envelope` under the current
+     * tree `generation`. The tree generation then moves on and the tree's requests, handoffs, cache and waiting
+     * flags are dropped, so a renewal or handoff taken under the old generation can never be cached afterwards.
+     * False (nothing changed) when the row was replaced, revoked or is not current.
+     */
+    evictCache(input: { rootSessionId: string; resource: string; owner: IdentityTokenOwner; generation: number; envelope: IdentityTokenEnvelope }): Promise<boolean>;
+    /**
      * The owner's pending requests from every tree they own, oldest first: the owner-wide approval queue.
      * Answered, expired, revoked (older generation) and deleted-tree requests are left out.
      */
@@ -196,10 +226,25 @@ const MS = (column: string) => `(EXTRACT(EPOCH FROM ${column}) * 1000)::float8`;
 const TS = (param: string) => `to_timestamp(${param}::float8 / 1000.0)`;
 
 /** Surface the trigger's IDENTITY_TOKEN_* code as a typed error. */
+// Migration 0115: the insert trigger refuses a request, handoff or cache row without this writer epoch.
+const WRITER_EPOCH = 1;
+
+/**
+ * Migration 0117: request, handoff, cache and waiting rows are visible and writable only on a connection that sets
+ * this release epoch. The session catalog sets it on every connection it opens; an older build sets nothing.
+ */
+export const IDENTITY_TOKEN_RELEASE_SETTING = "pilotswarm.identity_epoch";
+export const IDENTITY_TOKEN_RELEASE_EPOCH = "1";
+
 function mapDbError(err: any): never {
     const match = /^(IDENTITY_TOKEN_[A-Z_]+):\s*(.*)$/.exec(String(err?.message ?? ""));
     if (match) throw new IdentitySessionError(match[2] || match[1], match[1], 400);
     throw err;
+}
+
+function requestedScopeOf(context: unknown): { requestedScope?: string } {
+    const requestedScope = sanitizeIdentityTokenRequestContext(context).requestedScope;
+    return requestedScope ? { requestedScope } : {};
 }
 
 function contextJson(context: unknown): string | null {
@@ -214,7 +259,43 @@ function requireOwner(owner: IdentityTokenOwner | undefined): IdentityTokenOwner
     return owner;
 }
 
-export function createPgIdentityTokenStore(options: { pool: any; schema: string }): IdentityTokenStore {
+export const IDENTITY_TOKEN_LOGIN_BYPASSES_RLS = "IDENTITY_TOKEN_LOGIN_BYPASSES_RLS";
+
+/**
+ * The 0117 release fence is row-level security, and a superuser or BYPASSRLS role skips it. Refuse such a
+ * login (the current role, so a SET ROLE counts) before it reads or writes a user token.
+ */
+export async function checkIdentityTokenLogin(pool: any): Promise<void> {
+    const { rows } = await pool.query("SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user");
+    if (rows.length !== 1 || rows[0].rolsuper !== false || rows[0].rolbypassrls !== false) {
+        throw new IdentitySessionError(
+            "The catalog login is a superuser or bypasses row-level security; live user tokens need an ordinary login.",
+            IDENTITY_TOKEN_LOGIN_BYPASSES_RLS, 503,
+        );
+    }
+}
+
+/**
+ * The token store. With requireRowSecurity (set when live user tokens are on) every call first checks that the
+ * login is subject to row-level security; only a passing check is remembered.
+ */
+export function createPgIdentityTokenStore(options: { pool: any; schema: string; requireRowSecurity?: boolean }): IdentityTokenStore {
+    const store = createStore(options);
+    if (!options.requireRowSecurity) return store;
+    let checked = false;
+    const guard = async () => {
+        if (checked) return;
+        await checkIdentityTokenLogin(options.pool);
+        checked = true;
+    };
+    const wrapped: Record<string, unknown> = {};
+    for (const [name, fn] of Object.entries(store)) {
+        wrapped[name] = typeof fn === "function" ? async (...args: unknown[]) => { await guard(); return (fn as any)(...args); } : fn;
+    }
+    return wrapped as unknown as IdentityTokenStore;
+}
+
+function createStore(options: { pool: any; schema: string }): IdentityTokenStore {
     const { pool } = options;
     if (!pool || typeof options.schema !== "string" || !options.schema) {
         throw new Error("createPgIdentityTokenStore needs a pool and a schema");
@@ -229,8 +310,8 @@ export function createPgIdentityTokenStore(options: { pool: any; schema: string 
             const owner = requireOwner(row.owner);
             const { rows } = await query(
                 `INSERT INTO ${s}.identity_token_requests
-                    (request_id, session_id, root_session_id, resource, owner_provider, owner_subject, action, agent, kind, expires_at, generation, owner_generation, context)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, ${TS("$10")}, ${GEN(s, "$3")}, ${OGEN(s, "$5", "$6")}, $11::jsonb)
+                    (request_id, session_id, root_session_id, resource, owner_provider, owner_subject, action, agent, kind, expires_at, generation, owner_generation, context, writer_epoch)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, ${TS("$10")}, ${GEN(s, "$3")}, ${OGEN(s, "$5", "$6")}, $11::jsonb, ${WRITER_EPOCH})
                  RETURNING generation, owner_generation`,
                 [row.requestId, row.sessionId, row.rootSessionId, row.resource, owner.provider, owner.subject,
                     String(row.action ?? "").slice(0, 500), String(row.agent ?? "").slice(0, 200), row.kind, row.expiresAt,
@@ -242,7 +323,7 @@ export function createPgIdentityTokenStore(options: { pool: any; schema: string 
         async getRequest(requestId) {
             const { rows } = await query(
                 `SELECT request_id, session_id, root_session_id, resource, owner_provider, owner_subject, action, agent, kind, status,
-                        r.generation, r.owner_generation, ${MS("r.expires_at")} AS expires_ms
+                        r.generation, r.owner_generation, r.context, ${MS("r.expires_at")} AS expires_ms
                    FROM ${s}.identity_token_requests r WHERE r.request_id = $1 AND ${CURRENT(s, "r")}`,
                 [requestId],
             );
@@ -261,6 +342,7 @@ export function createPgIdentityTokenStore(options: { pool: any; schema: string 
                 expiresAt: Math.round(Number(r.expires_ms)),
                 generation: Number(r.generation ?? 0),
                 ownerGeneration: Number(r.owner_generation ?? 0),
+                ...requestedScopeOf(r.context),
             };
         },
 
@@ -281,14 +363,27 @@ export function createPgIdentityTokenStore(options: { pool: any; schema: string 
                 await client.query("BEGIN");
                 let answered;
                 try {
-                    // Atomic: only a pending, unexpired request of the current generation can be answered, once.
+                    // Lock order is generation row, then token rows (migration 0114): take the tree lock before the request.
+                    await client.query(
+                        `SELECT ${s}.cms_identity_token_lock_tree(r.root_session_id) FROM ${s}.identity_token_requests r WHERE r.request_id = $1`,
+                        [input.requestId],
+                    );
+                    // Then the request row, in its own statement: the answer below samples the clock only after both waits.
+                    await client.query(
+                        `SELECT 1 FROM ${s}.identity_token_requests WHERE request_id = $1 FOR UPDATE`,
+                        [input.requestId],
+                    );
+                    // Atomic: only a pending, unexpired request of the current generation can be answered, once. The clock
+                    // is read after the tree and request-row locks (clock_timestamp, not the transaction-start now()), so a
+                    // request that expired while this answer waited on either lock is refused.
                     answered = await client.query(
                         `UPDATE ${s}.identity_token_requests r SET status = 'answered'
-                          WHERE r.request_id = $1 AND r.status = 'pending' AND r.expires_at > now()
+                           FROM (SELECT clock_timestamp() AS at) c
+                          WHERE r.request_id = $1 AND r.status = 'pending' AND r.expires_at > c.at
                             AND ${CURRENT(s, "r")}
                             AND ($2::bigint IS NULL OR r.generation = $2::bigint)
                           RETURNING r.root_session_id, r.resource, r.owner_provider, r.owner_subject, r.generation, r.owner_generation,
-                                    LEAST(r.expires_at, now() + ($3::float8 * interval '1 millisecond')) AS handoff_expires`,
+                                    c.at AS answered_at, LEAST(r.expires_at, c.at + ($3::float8 * interval '1 millisecond')) AS handoff_expires`,
                         [input.requestId, Number.isSafeInteger(input.generation) ? input.generation : null, ttlMs],
                     );
                     if (answered.rows.length === 0) {
@@ -297,11 +392,11 @@ export function createPgIdentityTokenStore(options: { pool: any; schema: string 
                     const r = answered.rows[0];
                     await client.query(
                         `INSERT INTO ${s}.identity_token_handoffs
-                            (root_session_id, resource, owner_provider, owner_subject, request_id, status, envelope, token_expires_at, created_at, expires_at, generation, owner_generation)
-                         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, ${TS("$8")}, now(), $9, $10, $11)`,
+                            (root_session_id, resource, owner_provider, owner_subject, request_id, status, envelope, token_expires_at, created_at, expires_at, generation, owner_generation, writer_epoch)
+                         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, ${TS("$8")}, $12, $9, $10, $11, ${WRITER_EPOCH})`,
                         [r.root_session_id, r.resource, r.owner_provider, r.owner_subject, input.requestId, input.status,
                             approved ? JSON.stringify(input.envelope) : null, approved ? input.tokenExpiresAt : null, r.handoff_expires, r.generation,
-                            r.owner_generation],
+                            r.owner_generation, r.answered_at],
                     );
                 } catch (err) {
                     await client.query("ROLLBACK").catch(() => {});
@@ -344,21 +439,28 @@ export function createPgIdentityTokenStore(options: { pool: any; schema: string 
             const owner = requireOwner(input.owner);
             const generation = Number.isSafeInteger(input.generation) ? input.generation : null;
             const ownerGeneration = Number.isSafeInteger(input.ownerGeneration) ? input.ownerGeneration : null;
-            // A write from before a revoke (tree or owner) is refused; a fresh one replaces a refused row.
-            const result = await query(
-                `INSERT INTO ${s}.identity_token_cache
-                    (root_session_id, resource, owner_provider, owner_subject, envelope, expires_at, generation, owner_generation)
-                 SELECT $1, $2, $3, $4, $5::jsonb, ${TS("$6")}, ${GEN(s, "$1")}, ${OGEN(s, "$3", "$4")}
-                  WHERE ($7::bigint IS NULL OR $7::bigint = ${GEN(s, "$1")})
-                    AND ($8::bigint IS NULL OR $8::bigint = ${OGEN(s, "$3", "$4")})
-                 ON CONFLICT (root_session_id, resource, owner_provider, owner_subject) DO UPDATE SET
-                    envelope = EXCLUDED.envelope, expires_at = EXCLUDED.expires_at, generation = EXCLUDED.generation,
-                    owner_generation = EXCLUDED.owner_generation, updated_at = now(),
-                    last_used_at = CASE WHEN ${s}.identity_token_cache.generation = EXCLUDED.generation
-                                         AND ${s}.identity_token_cache.owner_generation = EXCLUDED.owner_generation
-                                        THEN ${s}.identity_token_cache.last_used_at END`,
-                [input.rootSessionId, input.resource, owner.provider, owner.subject, JSON.stringify(input.envelope), input.expiresAt, generation, ownerGeneration],
-            );
+            // A write from before a revoke (tree or owner) is refused; a fresh one replaces a refused row. The insert
+            // holds the tree generation (migration 0114), so a write that waited behind an eviction or revoke is refused.
+            let result;
+            try {
+                result = await pool.query(
+                    `INSERT INTO ${s}.identity_token_cache
+                        (root_session_id, resource, owner_provider, owner_subject, envelope, expires_at, generation, owner_generation, writer_epoch)
+                     SELECT $1, $2, $3, $4, $5::jsonb, ${TS("$6")}, ${GEN(s, "$1")}, ${OGEN(s, "$3", "$4")}, ${WRITER_EPOCH}
+                      WHERE ($7::bigint IS NULL OR $7::bigint = ${GEN(s, "$1")})
+                        AND ($8::bigint IS NULL OR $8::bigint = ${OGEN(s, "$3", "$4")})
+                     ON CONFLICT (root_session_id, resource, owner_provider, owner_subject) DO UPDATE SET
+                        envelope = EXCLUDED.envelope, expires_at = EXCLUDED.expires_at, generation = EXCLUDED.generation,
+                        owner_generation = EXCLUDED.owner_generation, writer_epoch = EXCLUDED.writer_epoch, updated_at = now(),
+                        last_used_at = CASE WHEN ${s}.identity_token_cache.generation = EXCLUDED.generation
+                                             AND ${s}.identity_token_cache.owner_generation = EXCLUDED.owner_generation
+                                            THEN ${s}.identity_token_cache.last_used_at END`,
+                    [input.rootSessionId, input.resource, owner.provider, owner.subject, JSON.stringify(input.envelope), input.expiresAt, generation, ownerGeneration],
+                );
+            } catch (err: any) {
+                if (/^IDENTITY_TOKEN_STALE_GENERATION:/.test(String(err?.message ?? ""))) return false;
+                return mapDbError(err);
+            }
             return (result.rowCount ?? 0) > 0;
         },
 
@@ -409,6 +511,50 @@ export function createPgIdentityTokenStore(options: { pool: any; schema: string 
                 [rootSessionId, resource, owner.provider, owner.subject],
             );
             return (result.rowCount ?? 0) > 0;
+        },
+
+        async evictCache(input) {
+            const owner = requireOwner(input?.owner);
+            if (typeof input.rootSessionId !== "string" || !input.rootSessionId || typeof input.resource !== "string"
+                || !Number.isSafeInteger(input.generation) || !input.envelope) return false;
+            const client = await pool.connect();
+            try {
+                await client.query("BEGIN");
+                try {
+                    // Lock the tree generation first (the lock every token-row insert takes, migration 0114), then,
+                    // in a new statement that sees every write committed before the lock, move it on only while the
+                    // refused row version is still the cached one. A renewal that committed first wins and survives;
+                    // a write that waits behind this lock is refused as an older generation.
+                    // The bump is tree-wide and fail closed: after a true match it also ends the tree's other
+                    // resources, pending approvals and outstanding leases, which must ask again.
+                    await client.query(`SELECT ${s}.cms_identity_token_lock_tree($1)`, [input.rootSessionId]);
+                    const { rows } = await client.query(
+                        `UPDATE ${s}.identity_token_generations g
+                            SET generation = g.generation + 1, updated_at = now()
+                          WHERE g.root_session_id = $1 AND g.generation = $2::bigint
+                            AND EXISTS (SELECT 1 FROM ${s}.identity_token_cache c
+                                         WHERE c.root_session_id = $1 AND c.resource = $3 AND c.owner_provider = $4
+                                           AND c.owner_subject = $5 AND c.generation = $2::bigint AND c.envelope = $6::jsonb)
+                          RETURNING g.generation`,
+                        [input.rootSessionId, input.generation, input.resource, owner.provider, owner.subject, JSON.stringify(input.envelope)],
+                    );
+                    if (rows.length === 0) {
+                        await client.query("ROLLBACK");
+                        return false;
+                    }
+                    await client.query(`DELETE FROM ${s}.identity_token_handoffs WHERE root_session_id = $1`, [input.rootSessionId]);
+                    await client.query(`DELETE FROM ${s}.identity_token_requests WHERE root_session_id = $1`, [input.rootSessionId]);
+                    await client.query(`DELETE FROM ${s}.identity_token_cache WHERE root_session_id = $1`, [input.rootSessionId]);
+                    await client.query(`DELETE FROM ${s}.identity_token_waiting WHERE root_session_id = $1`, [input.rootSessionId]);
+                } catch (err) {
+                    await client.query("ROLLBACK").catch(() => {});
+                    return mapDbError(err);
+                }
+                await client.query("COMMIT");
+                return true;
+            } finally {
+                client.release();
+            }
         },
 
         async listOwnerPendingRequests(ownerIn, nowMs = Date.now()) {

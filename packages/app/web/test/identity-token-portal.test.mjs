@@ -25,7 +25,11 @@ import {
     FIXTURE_ADO_ORGANIZATION,
     fixtureProfileEnv,
     fixturePortalEnv,
+    fixtureKeyProviderEnv,
 } from "../../../sdk/test/support/identity-token-fixture.mjs";
+import { createIdentityTokenBroker, resolveIdentityTokenResources } from "pilotswarm-sdk";
+import { sanitizeIdentityTokenRequestContext } from "../../../sdk/dist/identity-token-store.js";
+import { identityTokenQueueRequest, sanitizeIdentityTokenApprovalEvent } from "../../ui/core/src/identity-token-prompt.js";
 
 // The required profile settings (fake values); the validator reads them from the process environment.
 Object.assign(process.env, fixtureProfileEnv());
@@ -77,7 +81,7 @@ const identityOf = (id) => {
         : { mode: "managed", provider: null, subject: null, rootSessionId: s.root };
 };
 
-function fixture({ requests = {}, cacheRows = [], pendingRows = [], waitingRows = [], auditFails = false, markFails = false } = {}) {
+function fixture({ requests = {}, cacheRows = [], pendingRows = [], waitingRows = [], auditFails = false, markFails = false, resources = RESOURCES } = {}) {
     const handoffs = [];
     const waiting = waitingRows.map((r) => ({ ...r }));
     const sent = [];
@@ -93,7 +97,7 @@ function fixture({ requests = {}, cacheRows = [], pendingRows = [], waitingRows 
     const runtime = new PortalRuntime({ store: "sqlite::memory:", mode: "local" });
     runtime.start = async () => {};
     runtime.authz = { ...runtime.authz, enforce: false, adminScope: "unrestricted", systemVisibility: "read", defaultVisibility: "private" };
-    runtime.identityTokens = { keyResolver, now: () => NOW, resources: RESOURCES, keyProvider: kp, authProviderId: "entra", env: fixturePortalEnv() };
+    runtime.identityTokens = { keyResolver, now: () => NOW, resources, keyProvider: kp, authProviderId: "entra", env: fixturePortalEnv() };
     const origAudit = runtime._recordAudit?.bind(runtime);
     runtime._recordAudit = (entry) => { audits.push(entry); return origAudit?.(entry); };
     runtime.transport = {
@@ -154,7 +158,7 @@ function fixture({ requests = {}, cacheRows = [], pendingRows = [], waitingRows 
     return { runtime, handoffs, revokes, audits, lists, ownerRevokes, pendingLists, sweeps, sent, cleared, waiting };
 }
 
-const LIVE = { action: "read repos", expiresAt: Date.now() + 600_000, generation: 0 };
+const LIVE = { action: "read repos", expiresAt: Date.now() + 600_000, generation: 0, requestedScope: ADO_SCOPE };
 const REQ = {
     "r-1": { sessionId: "idc", rootSessionId: "ida", resource: "ado", owner: ALICE, status: "pending", ...LIVE },
     "r-m": { sessionId: "m1", rootSessionId: "m1", resource: "ado", owner: BOB, status: "pending", ...LIVE },
@@ -393,7 +397,7 @@ const PENDING_ROWS = [
     {
         owner: ALICE, requestId: "q-root", sessionId: "cron1", rootSessionId: "cron1", rootSessionTitle: "Nightly digest",
         resource: "ado", action: "Read Azure DevOps as you (ado_rest GET)", agent: "generic", kind: "approval", expiresAt: NOW + 90_000,
-        context: { askingSessionTitle: "Nightly digest", promptExcerpt: "Summarize my work items", toolName: "ado_rest", httpMethod: "GET", httpPath: "/org/_apis/connectionData", resourceOrganization: "org" },
+        context: { askingSessionTitle: "Nightly digest", promptExcerpt: "Summarize my work items", toolName: "ado_rest", httpMethod: "GET", httpPath: "/org/_apis/connectionData", resourceOrganization: "org", requestedScope: ADO_SCOPE },
     },
     {
         owner: ALICE, requestId: "q-child", sessionId: "cron2-child", rootSessionId: "cron2", rootSessionTitle: "Hourly check",
@@ -402,6 +406,7 @@ const PENDING_ROWS = [
             askingSessionTitle: "Query helper", parentSessionId: "cron2", parentSessionTitle: "Hourly check", promptExcerpt: "List my bugs",
             toolName: "ado_rest", provider: "Azure DevOps", target: "org", maskedCall: "POST /{organization}/{project}/_apis/wit/wiql",
             httpMethod: "POST", httpPath: "/org/Secret/_apis/wit/wiql", httpRoute: "/x", resourceOrganization: "org", resourceProject: "Secret",
+            requestedScope: ADO_SCOPE,
         },
     },
     { owner: BOB, requestId: "q-bob", sessionId: "bobroot", rootSessionId: "bobroot", rootSessionTitle: "Bob", resource: "ado", action: "x", agent: "generic", kind: "approval", expiresAt: NOW + 60_000, context: {} },
@@ -422,6 +427,105 @@ test("PT-18 the owner's approval queue lists pending requests from any of their 
     assert.doesNotMatch(JSON.stringify(res), /envelope|bearer|"token"/i);
     // Titles are read live by the page; prompt text and raw paths are never served.
     assert.doesNotMatch(JSON.stringify(res), /Title|promptExcerpt|Nightly digest|Hourly check|Query helper|List my bugs|httpPath|\/org\/Secret|Secret|resourceProject|resourceOrganization|httpRoute|httpMethod/);
+});
+
+test("PT-30 one bound scope end to end: the broker's event, the stored request, the owner's queue and the sign-in all use the same scope", async () => {
+    // The broker creates a real request; a store that keeps what the PG store keeps.
+    const rows = new Map();
+    const events = [];
+    let clock = NOW;
+    const store = {
+        getCache: async () => null,
+        isCurrent: async () => true,
+        createRequest: async (row) => { rows.set(row.requestId, { ...row, context: sanitizeIdentityTokenRequestContext(row.context), status: "pending", generation: 0, ownerGeneration: 0 }); return { generation: 0, ownerGeneration: 0 }; },
+        takeHandoff: async () => null,
+        markWaiting: async () => true,
+    };
+    const broker = createIdentityTokenBroker({
+        store, keyProvider: kp, resources: resolveIdentityTokenResources({}),
+        recordEvent: async (sessionId, event) => { events.push({ sessionId, ...event }); },
+        now: () => clock, sleep: async (ms) => { clock += ms; }, pollMs: 1_000, approvalTimeoutMs: 3_000,
+        env: { ...fixtureKeyProviderEnv(), PILOTSWARM_IDENTITY_ADO_ORGANIZATION: FIXTURE_ADO_ORGANIZATION },
+    });
+    await assert.rejects(() => broker.getToken({
+        sessionId: "idc", rootSessionId: "ida", owner: ALICE, resourceKey: "ado", action: "read repos", agent: "generic",
+        call: { toolName: "ado_rest", httpMethod: "POST", httpPath: `/${FIXTURE_ADO_ORGANIZATION}/_apis/wit/wiql` },
+    }), (err) => err?.code === "IDENTITY_TOKEN_APPROVAL_TIMEOUT");
+    const [row] = [...rows.values()];
+    const event = events.find((e) => e.sessionId === "idc");
+
+    // The pop-up from the live event and from the owner's queue.
+    const fromEvent = sanitizeIdentityTokenApprovalEvent(event).data;
+    const { runtime, handoffs } = fixture({
+        pendingRows: [{ ...row, owner: ALICE, expiresAt: NOW + 60_000 }],
+        requests: { [row.requestId]: { ...row, owner: ALICE, expiresAt: Date.now() + 600_000, requestedScope: row.context.requestedScope } },
+    });
+    const [item] = (await runtime.call("listIdentityTokenRequests", {}, as(ALICE))).requests;
+    const queued = identityTokenQueueRequest(item);
+
+    const acquired = queued.scope;
+    assert.equal(acquired, ADO_SCOPE, "the sign-in acquires the configured resource scope");
+    for (const [name, value] of [["event", fromEvent.scope], ["stored", row.context.requestedScope], ["queue item", item.scope]]) {
+        assert.equal(value, acquired, `${name} scope equals the acquired scope`);
+    }
+    // The token is checked against the bound scope; a token for it is accepted.
+    const res = await runtime.call("submitIdentityToken", { sessionId: "idc", requestId: row.requestId, action: "read repos", token: await mint() }, as(ALICE));
+    assert.equal(res.status, "approved");
+    assert.equal(handoffs.length, 1);
+});
+
+test("PT-31 a request bound to a scope other than the one now configured is refused at sign-in; a legacy row is listed as expired", async () => {
+    const bound = { ...REQ["r-1"], requestedScope: `${ADO}/vso.work` };
+    const { runtime, handoffs } = fixture({ requests: { "r-b": bound } });
+    await rejectsWith(runtime.call("submitIdentityToken", { sessionId: "idc", requestId: "r-b", action: "read repos", token: await mint() }, as(ALICE)),
+        { status: 404, code: "IDENTITY_TOKEN_REQUEST_NOT_FOUND" });
+    assert.equal(handoffs.length, 0);
+
+    // A row written before binding is never given today's configured scope: it is listed as expired, with no scope
+    // so no prompt can be shown for it.
+    const { requestedScope: _bound, ...unbound } = PENDING_ROWS[1].context;
+    const legacy = { ...PENDING_ROWS[1], context: unbound };
+    const { runtime: r2 } = fixture({ pendingRows: [legacy] });
+    const [item] = (await r2.call("listIdentityTokenRequests", {}, as(ALICE))).requests;
+    assert.equal(item.expired, true);
+    assert.equal(item.scope, null);
+});
+
+test("PT-32 a request with no valid bound scope fails closed: submit is refused, deny still works, the queue lists it as expired", async () => {
+    const { requestedScope: _bound, ...unbound } = REQ["r-1"];
+    const rows = {
+        "r-missing": unbound,
+        "r-empty": { ...unbound, requestedScope: "" },
+        "r-blank": { ...unbound, requestedScope: "   " },
+        "r-null": { ...unbound, requestedScope: null },
+        "r-number": { ...unbound, requestedScope: 7 },
+        "r-padded": { ...unbound, requestedScope: ` ${ADO_SCOPE} ` },
+        "r-double": { ...unbound, requestedScope: ADO_SCOPE.replace(" ", "  ") },
+        "r-bad": { ...unbound, requestedScope: `${ADO_SCOPE} bad scope!` },
+        "r-subset": { ...unbound, requestedScope: `${ADO}/vso.code` },
+    };
+    const { runtime, handoffs } = fixture({ requests: rows });
+    const token = await mint();
+    for (const requestId of Object.keys(rows)) {
+        await rejectsWith(runtime.call("submitIdentityToken", { sessionId: "idc", requestId, action: "read repos", token }, as(ALICE)),
+            { status: 404, code: "IDENTITY_TOKEN_REQUEST_NOT_FOUND" });
+    }
+    assert.equal(handoffs.length, 0, "no token is handed over for an unbound request");
+    await runtime.call("denyIdentityToken", { sessionId: "idc", requestId: "r-missing", action: "read repos" }, as(ALICE));
+    assert.deepEqual(handoffs.map((h) => [h.requestId, h.status]), [["r-missing", "denied"]], "deny stays available");
+
+    const pending = (scope) => {
+        const { requestedScope: _s, ...context } = PENDING_ROWS[0].context;
+        return { ...PENDING_ROWS[0], requestId: `q-${String(scope)}`, context: scope === undefined ? context : { ...context, requestedScope: scope } };
+    };
+    const { runtime: r2 } = fixture({ pendingRows: [pending(undefined), pending(""), pending("bad scope!"), pending(` ${ADO_SCOPE}`), pending(ADO_SCOPE)] });
+    const items = (await r2.call("listIdentityTokenRequests", {}, as(ALICE))).requests;
+    const live = items.filter((i) => !i.expired);
+    assert.deepEqual(live.map((i) => [i.requestId, i.scope]), [[`q-${ADO_SCOPE}`, ADO_SCOPE]]);
+    for (const item of items.filter((i) => i.expired)) {
+        assert.equal(item.scope, null, item.requestId);
+    }
+    assert.equal(items.filter((i) => i.expired).length, 4);
 });
 
 test("PT-19 the approval queue is owner-scoped and refused when identity sessions are off", async () => {

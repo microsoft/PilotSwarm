@@ -31,7 +31,7 @@ const load = async (m) => {
     try { return await import(`../../dist/${m}.js`); }
     catch (e) { if (e?.code === "ERR_MODULE_NOT_FOUND") assert.fail(`dist/${m}.js is missing`); throw e; }
 };
-const CANARY = "eyJ0eXAiOiJKV1QifQ.eyJ0MjEiOiJjYW5hcnkifQ.t21-canary-signature";
+const CANARY = "eyJ0eXAiOiJKV1QifQ.eyJ0MjEiOiJjYW5hcnkiLCJzY3AiOiJ2c28uY29kZSB2c28ud29yayJ9.t21-canary-signature";
 const OWNER = { provider: "entra", subject: "oid-owner" };
 const CODE = (code) => (err) => err?.code === code;
 
@@ -205,6 +205,12 @@ function memoryStore() {
             return true;
         },
         async revokeCache(root, resource, owner) { return cache.delete(`${root}|${resource}|${owner.subject}`); },
+        async evictCache({ rootSessionId, resource, owner, generation, envelope }) {
+            const row = cache.get(`${rootSessionId}|${resource}|${owner.subject}`);
+            if (!row || generation !== gen(rootSessionId) || (row.generation ?? 0) !== generation || JSON.stringify(row.envelope) !== JSON.stringify(envelope)) return false;
+            this.bump(rootSessionId);
+            return true;
+        },
         async createRequest(row) { requests.set(row.requestId, { ...row, status: "pending", generation: gen(row.rootSessionId) }); return { generation: gen(row.rootSessionId) }; },
         async getRequest(id) { return requests.get(id) ?? null; },
         async takeHandoff(id) {

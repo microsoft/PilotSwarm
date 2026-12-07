@@ -40,24 +40,36 @@ function makeController({ acquire, submit, sessions: seed, pending, waiting, rem
         submitIdentityToken: async (sessionId, requestId, token, action) => {
             calls.submit.push({ sessionId, requestId, token, action });
             if (submit) return submit();
+            posted.delete(requestId);
             return { ok: true };
         },
-        denyIdentityToken: async (sessionId, requestId, action) => { calls.deny.push({ sessionId, requestId, action }); return { ok: true }; },
+        denyIdentityToken: async (sessionId, requestId, action) => { calls.deny.push({ sessionId, requestId, action }); posted.delete(requestId); return { ok: true }; },
         getIdentitySessionsCapability: () => "available",
         sendMessage: async (sessionId, prompt, options) => { calls.sent.push({ sessionId, prompt, options }); return { ok: true }; },
     };
-    if (pending || waiting) {
-        transport.listIdentityTokenRequests = async () => {
-            calls.list += 1;
-            const requests = typeof pending === "function" ? pending() : (pending ?? []);
-            return waiting ? { requests, waiting: typeof waiting === "function" ? waiting() : waiting } : { requests };
-        };
-    }
+    // The server's owner-wide list. Without a scripted list, it holds what the broker posted into the owner's
+    // identity sessions, until the request is answered: approval events are only hints to read it.
+    const posted = new Map();
+    transport.listIdentityTokenRequests = async () => {
+        calls.list += 1;
+        const requests = pending === undefined ? [...posted.values()] : (typeof pending === "function" ? pending() : pending);
+        return waiting ? { requests, waiting: typeof waiting === "function" ? waiting() : waiting } : { requests };
+    };
     const store = createStore(appReducer, createInitialState({ mode: "remote" }));
     store.dispatch({ type: "auth/context", principal: ALICE, authorization: { role: "user" } });
     for (const s of sessions) store.dispatch({ type: "sessions/merged", session: s });
     const controller = new PilotSwarmUiController({ store, transport });
-    return { controller, store, calls };
+    const merge = controller.mergeSessionEvent.bind(controller);
+    controller.mergeSessionEvent = (sessionId, event) => {
+        const d = event?.data;
+        const owned = sessions.find((s) => s.sessionId === sessionId)?.identityMode === "user";
+        if (event?.eventType === "identity.token_approval_requested" && owned && d?.requestId && d.scope && !posted.has(d.requestId)) {
+            const expiresAt = Number(d.expiresAt) || Date.parse(event.createdAt) + 120_000;
+            posted.set(d.requestId, { ...d, expiresAt, sessionId: d.askingSessionId || sessionId, rootSessionId: d.rootSessionId || sessions.find((s) => s.sessionId === sessionId)?.rootSessionId });
+        }
+        return merge(sessionId, event);
+    };
+    return { controller, store, calls, posted };
 }
 
 const approvalEvent = (over = {}) => ({
@@ -668,4 +680,315 @@ test("TP-32 Retry and ask me re-raises a live prompt that the owner can complete
     assert.deepEqual(calls.submit.map((c) => [c.sessionId, c.requestId]), [["idc", "r-new"]]);
     assert.equal(modalOf(store), null);
     assert.equal(selectIdentityWaitingBar(store.getState()), null);
+});
+
+test("TP-38 a request the server lists as expired (no bound scope) never prompts, and a queued copy of it is dropped with the expired notice", async () => {
+    let pending = [queued({ requestId: "r-1", sessionId: "idc", rootSessionId: "ida" })];
+    const { controller, store, calls } = makeController({ pending: () => pending });
+    controller.mergeSessionEvent("idc", approvalEvent());
+    await settle();
+    assert.equal(modalOf(store)?.requestId, "r-1", "a request the server lists live prompts");
+    pending = [queued({ requestId: "r-1", sessionId: "idc", rootSessionId: "ida", scope: null, expired: true }),
+        queued({ requestId: "q-legacy", scope: null, expired: true })];
+    await controller.refreshIdentityTokenRequests();
+    await settle();
+    assert.deepEqual(store.getState().identityApprovals.queue, [], "nothing unbound stays queued");
+    assert.notEqual(modalOf(store)?.action, "identityTokenApproval", "no prompt for an unbound request");
+    assert.equal(calls.acquire.length + calls.submit.length, 0, "no sign-in, no submit");
+    // An expired item with a scope from an older server is still not offered.
+    pending = [queued({ requestId: "q-old-server", expired: true })];
+    store.dispatch({ type: "ui/modal", modal: null });
+    await controller.refreshIdentityTokenRequests();
+    await settle();
+    assert.equal(modalOf(store), null);
+    assert.equal(calls.acquire.length, 0);
+});
+
+test("TP-38b MED-1-LIVE an approval event is only a hint: no prompt or sign-in unless the server lists the request live and bound", async () => {
+    let pending = [];
+    const { controller, store, calls } = makeController({ pending: () => pending });
+    // The server does not list it: the event alone prompts nothing and renews nothing.
+    controller.mergeSessionEvent("idc", approvalEvent({ requestId: "r-ghost" }));
+    controller.mergeSessionEvent("idc", approvalEvent({ requestId: "r-ghost-renewal", kind: "renewal" }));
+    await settle(); await settle();
+    assert.equal(modalOf(store), null, "no prompt from an event the server does not confirm");
+    assert.equal(calls.acquire.length + calls.submit.length, 0);
+    // An expiry the server reported before the event arrives is remembered: the late event prompts nothing,
+    // even if a later list (or another tab) offers the same id again.
+    pending = [queued({ requestId: "r-late", sessionId: "idc", rootSessionId: "ida", scope: null, expired: true })];
+    await controller.refreshIdentityTokenRequests();
+    pending = [queued({ requestId: "r-late", sessionId: "idc", rootSessionId: "ida" })];
+    controller.mergeSessionEvent("idc", approvalEvent({ requestId: "r-late" }));
+    await settle(); await settle();
+    assert.equal(modalOf(store), null, "an expiry seen before the event wins");
+    assert.equal(calls.acquire.length, 0);
+});
+
+test("TP-38c MED-1-LIVE an acquisition in flight is rechecked with the server before the token is sent, for approval, renewal and retry", async () => {
+    let pending = [queued({ requestId: "r-1", sessionId: "idc", rootSessionId: "ida" })];
+    let onAcquire = () => {};
+    const { controller, store, calls } = makeController({
+        pending: () => pending,
+        acquire: async (opts) => { onAcquire(opts); return CANARY; },
+    });
+    await controller.refreshIdentityTokenRequests();
+    await settle();
+    assert.equal(modalOf(store)?.requestId, "r-1");
+    // The request expires on the server while the owner signs in: the token is not sent.
+    onAcquire = () => { pending = [queued({ requestId: "r-1", sessionId: "idc", rootSessionId: "ida", scope: null, expired: true })]; };
+    await controller.confirmModal();
+    await settle(); await settle();
+    assert.equal(calls.acquire.length, 1);
+    assert.equal(calls.submit.length, 0, "an approval the server no longer lists live is not completed");
+    noCanary(store);
+    // A silent renewal whose request is answered elsewhere during sign-in is not sent either.
+    pending = [queued({ requestId: "r-2", sessionId: "idc", rootSessionId: "ida", kind: "renewal" })];
+    onAcquire = () => { pending = []; };
+    await controller.refreshIdentityTokenRequests();
+    await settle(); await settle();
+    assert.equal(calls.acquire.length, 2);
+    assert.equal(calls.submit.length, 0, "a renewal the server no longer lists is not completed");
+    // A scope that changed on the server is not the request the owner approved.
+    pending = [queued({ requestId: "r-3", sessionId: "idc", rootSessionId: "ida" })];
+    onAcquire = () => { pending = [queued({ requestId: "r-3", sessionId: "idc", rootSessionId: "ida", scope: "other/vso.code" })]; };
+    store.dispatch({ type: "ui/modal", modal: null });
+    await controller.refreshIdentityTokenRequests();
+    await settle();
+    assert.equal(modalOf(store)?.requestId, "r-3");
+    await controller.confirmModal();
+    await settle(); await settle();
+    assert.equal(calls.submit.length, 0, "a request whose bound scope changed is not completed");
+    // Retry: a blocked pop-up re-offers the request, but not once the server has expired it.
+    pending = [queued({ requestId: "r-4", sessionId: "idc", rootSessionId: "ida" })];
+    onAcquire = () => {
+        pending = [queued({ requestId: "r-4", sessionId: "idc", rootSessionId: "ida", scope: null, expired: true })];
+        throw Object.assign(new Error("blocked"), { errorCode: "popup_window_error" });
+    };
+    store.dispatch({ type: "ui/modal", modal: null });
+    await controller.refreshIdentityTokenRequests();
+    await settle();
+    assert.equal(modalOf(store)?.requestId, "r-4");
+    await controller.confirmModal();
+    await settle(); await settle();
+    assert.notEqual(modalOf(store)?.requestId, "r-4", "an expired request is not offered again after a failed pop-up");
+    assert.deepEqual(store.getState().identityApprovals.queue.map((r) => r.requestId), []);
+    await controller.refreshIdentityTokenRequests();
+    await settle();
+    assert.notEqual(modalOf(store)?.requestId, "r-4");
+    assert.equal(calls.submit.length, 0);
+    // A live, unchanged request still completes.
+    pending = [queued({ requestId: "r-5", sessionId: "idc", rootSessionId: "ida" })];
+    onAcquire = () => {};
+    store.dispatch({ type: "ui/modal", modal: null });
+    await controller.refreshIdentityTokenRequests();
+    await settle();
+    await controller.confirmModal();
+    await settle(); await settle();
+    assert.deepEqual(calls.submit.map((c) => c.requestId), ["r-5"]);
+});
+
+test("TP-38d MED-1-LIVE a failed silent renewal or an automatic retry is offered again only after the server confirms it live", async () => {
+    // A silent renewal fails and the server no longer lists the request: no prompt, nothing queued.
+    let pending = [queued({ requestId: "s-1", sessionId: "idc", rootSessionId: "ida", kind: "renewal" })];
+    let onAcquire = () => CANARY;
+    let onSubmit = null;
+    const { controller, store, calls } = makeController({
+        pending: () => pending,
+        acquire: async (opts) => onAcquire(opts),
+        submit: () => (onSubmit ? onSubmit() : { ok: true }),
+    });
+    onAcquire = () => { pending = []; throw Object.assign(new Error("interaction_required"), { errorCode: "interaction_required" }); };
+    await controller.refreshIdentityTokenRequests();
+    await settle(); await settle();
+    assert.equal(calls.acquire.length, 1);
+    assert.notEqual(modalOf(store)?.action, "identityTokenApproval", "a failed renewal the server no longer lists is not shown");
+    assert.deepEqual(store.getState().identityApprovals.queue, []);
+    // The same failure for a request the server still lists live does prompt.
+    pending = [queued({ requestId: "s-2", sessionId: "idc", rootSessionId: "ida", kind: "renewal" })];
+    onAcquire = () => { throw Object.assign(new Error("interaction_required"), { errorCode: "interaction_required" }); };
+    store.dispatch({ type: "ui/modal", modal: null });
+    await controller.refreshIdentityTokenRequests();
+    await settle(); await settle();
+    assert.equal(modalOf(store)?.requestId, "s-2", "a failed renewal still listed live is offered");
+    // The portal refuses the token and the request expires on the server: no second, forced sign-in starts.
+    pending = [queued({ requestId: "s-3", sessionId: "idc", rootSessionId: "ida" })];
+    onAcquire = () => CANARY;
+    onSubmit = () => {
+        pending = [queued({ requestId: "s-3", sessionId: "idc", rootSessionId: "ida", scope: null, expired: true })];
+        throw Object.assign(new Error("scope"), { code: "IDENTITY_TOKEN_INVALID" });
+    };
+    store.dispatch({ type: "identityApprovals/queue", queue: [] });
+    store.dispatch({ type: "ui/modal", modal: null });
+    await controller.refreshIdentityTokenRequests();
+    await settle();
+    assert.equal(modalOf(store)?.requestId, "s-3");
+    const before = calls.acquire.length;
+    await controller.confirmModal();
+    await settle(); await settle();
+    assert.equal(calls.acquire.length, before + 1, "no forced sign-in for a request the server expired");
+    // An id this tab knows has expired is never queued or shown, whichever path offers it.
+    store.dispatch({ type: "ui/modal", modal: null });
+    controller._markIdentityTokenExpired("s-4", NOW + 60_000);
+    controller._enqueueIdentityTokenRequest(queued({ requestId: "s-4", sessionId: "idc", rootSessionId: "ida" }));
+    controller._showNextIdentityTokenRequest();
+    assert.deepEqual(store.getState().identityApprovals.queue.map((r) => r.requestId), []);
+    assert.equal(modalOf(store), null);
+    // A queued request marked expired later is dropped at display.
+    store.dispatch({ type: "ui/modal", modal: { type: "confirm", action: "alert", alert: true, title: "x", message: "x", confirmLabel: "OK" } });
+    controller._enqueueIdentityTokenRequest(queued({ requestId: "s-5", sessionId: "idc", rootSessionId: "ida" }));
+    controller._markIdentityTokenExpired("s-5", NOW + 60_000);
+    store.dispatch({ type: "ui/modal", modal: null });
+    controller._showNextIdentityTokenRequest();
+    assert.notEqual(modalOf(store)?.requestId, "s-5");
+    assert.deepEqual(store.getState().identityApprovals.queue.map((r) => r.requestId), []);
+    assert.equal(calls.submit.filter((c) => c.requestId !== "s-3").length, 0);
+});
+
+test("TP-38e MED-1-LIVE a newer server list that omits a request wins over an older positive answer, and the first deadline still holds", async () => {
+    // Each list read can be held back, so an older read can answer after a newer one.
+    const reads = [];
+    const { controller, store, calls } = makeController({ acquire: async () => CANARY });
+    controller.transport.listIdentityTokenRequests = () => new Promise((resolve) => { calls.list += 1; reads.push(resolve); });
+    const listing = (over = {}) => ({ requests: [queued({ requestId: "o-1", sessionId: "idc", rootSessionId: "ida", ...over })] });
+    const answer = async (index, response) => { reads[index](response); await settle(); await settle(); };
+
+    // The request is listed and shown; the owner allows it; the confirmation read before the token is sent starts.
+    const first = controller.refreshIdentityTokenRequests();
+    await answer(0, listing());
+    await first;
+    assert.equal(modalOf(store)?.requestId, "o-1");
+    const allowed = controller.confirmModal();
+    await settle(); await settle();
+    assert.equal(calls.acquire.length, 1);
+    assert.equal(reads.length, 2, "the token is held until the server confirms the request");
+    // A newer read sees the request answered elsewhere (omitted) and is applied first.
+    const newer = controller.refreshIdentityTokenRequests();
+    await answer(2, { requests: [] });
+    await newer;
+    // The older read answers yes: it must not send the token, reopen the prompt or start another sign-in.
+    await answer(1, listing());
+    await allowed;
+    await settle();
+    assert.equal(calls.submit.length, 0, "an older positive answer does not send a token after a newer omission");
+    assert.notEqual(modalOf(store)?.requestId, "o-1");
+    assert.deepEqual(store.getState().identityApprovals.queue, []);
+    // A late hint, or a stale read that still lists it, never offers it again.
+    const late = controller.refreshIdentityTokenRequests();
+    await answer(3, listing());
+    await late;
+    assert.notEqual(modalOf(store)?.requestId, "o-1");
+    assert.equal(calls.acquire.length, 1);
+
+    // A silent renewal: an older positive read after a newer omission sends nothing.
+    const renew = controller.refreshIdentityTokenRequests();
+    await answer(4, listing({ requestId: "o-2", kind: "renewal" }));
+    await renew;
+    assert.equal(calls.acquire.length, 2);
+    assert.equal(reads.length, 6, "the renewal waits for the server to confirm it");
+    const omit = controller.refreshIdentityTokenRequests();
+    await answer(6, { requests: [] });
+    await omit;
+    await answer(5, listing({ requestId: "o-2", kind: "renewal" }));
+    await settle();
+    assert.equal(calls.submit.length, 0, "a renewal confirmed by an older read is not sent after a newer omission");
+
+    // The first deadline holds even when the server lists a later one.
+    store.dispatch({ type: "ui/modal", modal: null });
+    const soon = Date.now() + 40;
+    const third = controller.refreshIdentityTokenRequests();
+    await answer(7, listing({ requestId: "o-3", expiresAt: soon, expiresAtUtc: new Date(soon).toISOString() }));
+    await third;
+    assert.equal(modalOf(store)?.requestId, "o-3");
+    const allowThird = controller.confirmModal();
+    await settle(); await settle();
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    await answer(8, listing({ requestId: "o-3" }));
+    await allowThird;
+    assert.equal(calls.submit.length, 0, "a token is not sent after the deadline first shown, whatever a later read says");
+
+    // A newer confirmation wins over an older queue read: a request the older read lists and the newer
+    // confirmation omits is never shown or renewed.
+    store.dispatch({ type: "ui/modal", modal: null });
+    const fourth = controller.refreshIdentityTokenRequests();
+    await answer(9, listing({ requestId: "o-4" }));
+    await fourth;
+    assert.equal(modalOf(store)?.requestId, "o-4");
+    const older = controller.refreshIdentityTokenRequests();
+    await settle();
+    assert.equal(reads.length, 11, "the older queue read is in flight");
+    const allowFourth = controller.confirmModal();
+    await settle(); await settle();
+    assert.equal(reads.length, 12, "the confirmation read starts after the queue read");
+    await answer(11, listing({ requestId: "o-4" }));
+    await allowFourth;
+    assert.deepEqual(calls.submit.map((c) => c.requestId), ["o-4"]);
+    const acquiredBefore = calls.acquire.length;
+    await answer(10, { requests: [queued({ requestId: "o-y", sessionId: "idc", rootSessionId: "ida" }),
+        queued({ requestId: "o-z", sessionId: "idc", rootSessionId: "ida", kind: "renewal" })] });
+    // The dropped read is read again; the newest list no longer has them.
+    if (reads.length > 12) await answer(12, { requests: [] });
+    await older;
+    await settle();
+    assert.notEqual(modalOf(store)?.requestId, "o-y", "an older read never shows a request a newer confirmation omitted");
+    assert.deepEqual(store.getState().identityApprovals.queue.map((r) => r.requestId), []);
+    assert.equal(calls.acquire.length, acquiredBefore, "nor renews one");
+
+    // A shorter deadline the server lists while confirming is kept when the request is offered again.
+    store.dispatch({ type: "ui/modal", modal: null });
+    const base = reads.length;
+    const fifth = controller.refreshIdentityTokenRequests();
+    await settle();
+    await answer(base, listing({ requestId: "o-5" }));
+    await fifth;
+    assert.equal(modalOf(store)?.requestId, "o-5");
+    controller.transport.acquireIdentityToken = async (opts) => {
+        calls.acquire.push(opts);
+        throw Object.assign(new Error("blocked"), { errorCode: "popup_window_error" });
+    };
+    const allowFifth = controller.confirmModal();
+    await settle(); await settle();
+    const shorter = Date.now() + 40;
+    await answer(base + 1, listing({ requestId: "o-5", expiresAt: shorter, expiresAtUtc: new Date(shorter).toISOString() }));
+    await allowFifth;
+    assert.equal(modalOf(store)?.requestId, "o-5", "offered again after the blocked pop-up");
+    assert.equal(modalOf(store).identityTokenRequest.expiresAt, shorter, "with the shorter listed deadline");
+    const acquiredFifth = calls.acquire.length;
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    await controller.confirmModal();
+    await settle(); await settle();
+    assert.equal(calls.acquire.length, acquiredFifth, "no sign-in after the shorter deadline");
+    assert.equal(calls.submit.filter((c) => c.requestId === "o-5").length, 0);
+    noCanary(store);
+});
+
+test("TP-38f MED-1-LIVE the earliest deadline seen for a request holds while its sign-in is in flight, whatever a later read lists", async () => {
+    const reads = [];
+    let finishSignIn;
+    const { controller, store, calls } = makeController({ acquire: () => new Promise((resolve) => { finishSignIn = resolve; }) });
+    controller.transport.listIdentityTokenRequests = () => new Promise((resolve) => { calls.list += 1; reads.push(resolve); });
+    const listing = (over = {}) => ({ requests: [queued({ requestId: "d-1", sessionId: "idc", rootSessionId: "ida", ...over })] });
+    const answer = async (index, response) => { reads[index](response); await settle(); await settle(); };
+
+    const shown = controller.refreshIdentityTokenRequests();
+    await answer(0, listing());
+    await shown;
+    assert.equal(modalOf(store)?.requestId, "d-1");
+    const allowed = controller.confirmModal();
+    await settle(); await settle();
+    assert.equal(calls.acquire.length, 1, "sign-in in flight; the request has left the queue");
+    // During sign-in a queue read lists a shorter deadline.
+    const shorter = Date.now() + 40;
+    const refresh = controller.refreshIdentityTokenRequests();
+    await answer(1, listing({ expiresAt: shorter, expiresAtUtc: new Date(shorter).toISOString() }));
+    await refresh;
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    // Sign-in completes after the shorter deadline; the confirmation lists the original, longer one.
+    finishSignIn(CANARY);
+    await settle(); await settle();
+    if (reads.length > 2) await answer(2, listing());
+    await allowed;
+    await settle();
+    assert.equal(calls.submit.length, 0, "no token is sent after the earliest deadline seen for the request");
+    assert.notEqual(modalOf(store)?.requestId, "d-1", "nor is it offered again");
+    noCanary(store);
 });

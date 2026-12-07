@@ -1105,3 +1105,67 @@ tenant (`PORTAL_AUTH_ENTRA_TENANT_ID`) to equal
 `PILOTSWARM_IDENTITY_TOKEN_TENANT_ID`; otherwise a submit refuses with
 `503 IDENTITY_TOKEN_PORTAL_TENANT_MISMATCH` ("User tokens are not
 configured.").
+
+User-token storage migrations are forward-only. Every token write and every
+revoke or eviction locks the tree's generation row first (migration 0114).
+Migration 0115 refuses a request, handoff or cache row from a writer built
+before that order: the insert fails at once with
+`IDENTITY_TOKEN_WRITER_OUTDATED` and its transaction rolls back, so an older
+writer's token insert does not go on to take locks in the old order. A worker from this release treats
+`IDENTITY_TOKEN_WRITER_OUTDATED` as final: it returns no token, not even a
+cached one.
+
+Migration 0117 fences the token rows to this release. Request, handoff,
+cache and waiting rows are under forced row security: a connection sees or
+writes them only after it sets `pilotswarm.identity_epoch` to this release's
+value, which the session catalog does on every connection before the pool
+hands it out. A process built before 0117 sets nothing, so during a rollout
+overlap or after a binary rollback it finds no cached token, request or
+handoff, and every token write it tries is refused: its Run-as-me requests fail
+closed. 0117 also moves every tree to a new generation once, so a lease taken
+before the upgrade is never current again; each Run-as-me session asks its
+owner to approve once more after the upgrade. A revoke from an older process
+still invalidates the tree, and a session delete from an older process also
+removes the tree's token rows.
+
+An older process's revoke sweep cannot see the fenced rows, so it removes
+none. Migration 0118 keeps the owner's sweep marker unchanged for a writer
+that lacks the epoch and is subject to row security, so the revoke status
+stays `revoking` instead of reporting `revoked` while encrypted rows remain.
+Those rows are never served, because the revoke moved a generation; the next
+sweep from this release (the owner's next revoke-status request) or expiry
+removes them, and only then does the status become `revoked`.
+
+The portal and worker Deployments use the `Recreate` strategy: each stops its
+old pods before it starts new ones, so an old and a new pod of the same
+Deployment never run together. Expect a short outage of that component on
+every rollout. Migrations run when the catalog starts. 0114, 0115, 0117 and
+0118 lock the token tables `NOWAIT`: while live token traffic holds one, the
+migration fails at once instead of queueing behind it, and the migrator rolls
+it back and retries it every 500 ms for up to one minute before start-up
+fails. `NOWAIT` covers only these migrations' table locks against online token
+traffic (token writes, revokes, evictions and soft deletes); it is not general
+deadlock freedom. The tests for it exercise the store and migrator against a
+database, not a full rollout. Hard deletes of session rows stay offline, as
+below.
+
+Limits of the fence: it is a release check, not an authorization boundary. A
+superuser or a role with `BYPASSRLS` bypasses row security, so the database
+login of the portal and worker must not have either attribute. With
+`PILOTSWARM_IDENTITY_TOKEN_LIVE=1`, the catalog's token store checks its
+current role before its first token read or write and refuses every token
+operation with `503 IDENTITY_TOKEN_LOGIN_BYPASSES_RLS` ("User tokens are not
+configured.") while that role is a superuser or has `BYPASSRLS`; it repeats the
+check until one passes. The default deployment connects as the Entra or
+HorizonDB administrator login; if that login has either attribute, give the
+portal and worker an ordinary CMS login before turning live user tokens on.
+The check covers only processes from this release: an older binary still
+connecting as such a login is not fenced.
+Any connection that sets the epoch itself is treated as this release. The portal and worker
+are separate Deployments, so an older portal can still run beside a newer
+worker (or the reverse) during a rollout; its token traffic fails closed as
+above. The catalog sets the epoch through the `onConnect` hook of `pg-pool`
+3.13 or later; with an older `pg-pool` no connection carries the epoch and
+every Run-as-me token operation fails closed. Do not revert the schema below
+0117. Sessions are only soft-deleted online; deleting session rows outright is
+an offline operation, with every portal and worker stopped.

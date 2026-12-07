@@ -17,6 +17,7 @@ import {
     IDENTITY_TOKEN_REVOKED, IDENTITY_TOKEN_STORE_UNAVAILABLE, createIdentityTokenBroker,
 } from "./identity-token-broker.js";
 import type { IdentityTokenBrokerOptions, IdentityTokenStore } from "./identity-token-broker.js";
+import { IDENTITY_TOKEN_LOGIN_BYPASSES_RLS } from "./identity-token-store.js";
 import {
     IDENTITY_TOKEN_KEY_PROVIDER_MISSING, IDENTITY_TOKEN_KEY_PROVIDER_REFUSED, IDENTITY_TOKEN_LIVE_DISABLED, identityTokenConfigFromEnv,
     keyProviderFromEnv,
@@ -26,6 +27,7 @@ import {
     IDENTITY_TOKEN_PROFILE_UNCONFIGURED, identityAdoOrganization,
 } from "./identity-token-profile.js";
 import { resolveIdentityTokenResources } from "./identity-token-resources.js";
+import { IDENTITY_TOKEN_CLAIMS_REFUSED } from "./identity-token-claims.js";
 import { IDENTITY_ADO_FETCH_DELEGATION, identitySessionsEnabled, trustIdentityToolDelegate } from "./identity-sessions.js";
 import type { IdentitySecret } from "./identity-secret-redaction.js";
 
@@ -45,7 +47,7 @@ const BROKER_CODES: ReadonlySet<string> = new Set([
     IDENTITY_TOKEN_APPROVAL_TIMEOUT, IDENTITY_TOKEN_APPROVAL_DENIED, IDENTITY_SIGNIN_EXPIRED, IDENTITY_TOKEN_NOT_IDENTITY_TREE,
     IDENTITY_TOKEN_REVOKED, IDENTITY_TOKEN_STORE_UNAVAILABLE, IDENTITY_TOKEN_LIVE_DISABLED, IDENTITY_TOKEN_PROFILE_MISMATCH,
     IDENTITY_TOKEN_PROFILE_UNCONFIGURED, IDENTITY_TOKEN_KEY_PROVIDER_MISSING, IDENTITY_TOKEN_KEY_PROVIDER_REFUSED,
-    IDENTITY_ADO_ORGANIZATION_INVALID,
+    IDENTITY_ADO_ORGANIZATION_INVALID, IDENTITY_TOKEN_CLAIMS_REFUSED, IDENTITY_TOKEN_LOGIN_BYPASSES_RLS,
 ]);
 
 const NEXT_REISSUE = "nothing was sent and the request was cancelled. Ask again, then click Allow when the prompt appears on any portal page.";
@@ -60,12 +62,16 @@ export function identityTokenNextStep(code: string): string {
         case IDENTITY_TOKEN_APPROVAL_DENIED: return "Next: ask again and click Allow if you want to continue.";
         case IDENTITY_SIGNIN_EXPIRED: return "Next: sign in to the portal again, then ask again.";
         case IDENTITY_TOKEN_REVOKED: return "Next: ask again and click Allow to give this session access again.";
+        case IDENTITY_TOKEN_CLAIMS_REFUSED:
+            return "Next: the sign-in returned an application token, not your user token. "
+                + "Ask an administrator to fix the sign-in app's configuration, then ask again.";
         case IDENTITY_TOKEN_LIVE_DISABLED:
         case IDENTITY_TOKEN_PROFILE_UNCONFIGURED:
         case IDENTITY_TOKEN_PROFILE_MISMATCH:
         case IDENTITY_TOKEN_KEY_PROVIDER_MISSING:
         case IDENTITY_TOKEN_KEY_PROVIDER_REFUSED:
         case IDENTITY_ADO_ORGANIZATION_INVALID:
+        case IDENTITY_TOKEN_LOGIN_BYPASSES_RLS:
             return IDENTITY_NEXT_ENABLE_TOKENS;
         default: return `Next: ${NEXT_RETRY}`;
     }

@@ -86,10 +86,10 @@ export function identityTokenApprovalDetails(request, title = "") {
 
 /**
  * One item of the owner's approval queue as a prompt request, or null when it cannot be answered (no request
- * ID, session or scope). Only the known display fields are kept, as plain strings.
+ * ID, session or scope, or the server lists it as expired). Only the known display fields are kept, as plain strings.
  */
 export function identityTokenQueueRequest(item) {
-    if (!item || typeof item !== "object") return null;
+    if (!item || typeof item !== "object" || item.expired === true) return null;
     const requestId = typeof item.requestId === "string" ? item.requestId.trim() : "";
     const sessionId = typeof item.sessionId === "string" ? item.sessionId.trim() : "";
     const scope = typeof item.scope === "string" ? item.scope.trim() : "";

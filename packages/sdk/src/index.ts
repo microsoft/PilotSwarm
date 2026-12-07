@@ -195,8 +195,9 @@ export {
     IDENTITY_TOKEN_STORE_UNAVAILABLE,
     IDENTITY_TOKEN_REVOKED,
 } from "./identity-token-broker.js";
+export { checkDelegatedTokenClaims, identityTokenClaimsOf, IDENTITY_TOKEN_CLAIMS_REFUSED } from "./identity-token-claims.js";
 export { resolveIdentityTokenResources, getIdentityTokenResource, IDENTITY_TOKEN_RESOURCE_INVALID, IDENTITY_TOKEN_RESOURCE_UNKNOWN } from "./identity-token-resources.js";
-export { createPgIdentityTokenStore, IDENTITY_TOKEN_REQUEST_NOT_FOUND, IDENTITY_TOKEN_HANDOFF_MAX_TTL_MS } from "./identity-token-store.js";
+export { createPgIdentityTokenStore, checkIdentityTokenLogin, IDENTITY_TOKEN_LOGIN_BYPASSES_RLS, sanitizeIdentityTokenRequestedScope, IDENTITY_TOKEN_REQUEST_NOT_FOUND, IDENTITY_TOKEN_HANDOFF_MAX_TTL_MS } from "./identity-token-store.js";
 export {
     ADO_REST_TOOL, IDENTITY_ADO_FETCH_DELEGATION, IDENTITY_TOOL_NOT_SUPPORTED, IDENTITY_TOOL_CONTEXT_SYMBOL,
     createIdentityAdoFetch,

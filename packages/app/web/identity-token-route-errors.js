@@ -25,6 +25,7 @@ const IDENTITY_TOKEN_ROUTE_ERRORS = Object.freeze({
     IDENTITY_TOKEN_KEY_PROVIDER_UNAVAILABLE: { status: 503, message: "The token key provider is unavailable." },
     IDENTITY_TOKEN_LIVE_DISABLED: { status: 503, message: "Live user tokens are disabled." },
     IDENTITY_TOKEN_STORE_UNAVAILABLE: { status: 503, message: "The token handoff could not be stored." },
+    IDENTITY_TOKEN_LOGIN_BYPASSES_RLS: { status: 503, message: "User tokens are not configured." },
     IDENTITY_TOKEN_REVOKE_NOT_MARKED: { status: 409, message: "The revoke was not recorded." },
     IDENTITY_ADO_ORGANIZATION_INVALID: { status: 503, message: "User tokens are not configured." },
     IDENTITY_TOKEN_PORTAL_TENANT_MISMATCH: { status: 503, message: "User tokens are not configured." },
