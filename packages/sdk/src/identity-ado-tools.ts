@@ -307,21 +307,33 @@ function sendGateOf(invocation: any): IdentitySendGate | null | "missing" {
 
 /**
  * The host's last checks before a non-interactive request leaves (SEC-WFST-003/005): the caller is not stopped and its
- * consent check passes. A stop during the check aborts the request controller. Answers the refusal code, or null.
+ * consent check passes. Answers the refusal code, or null. The stop signal is already linked to the request controller
+ * (linkSendGateStop), so a stop during the check, or later, aborts the request.
  */
-async function passSendGate(gate: IdentitySendGate | null, controller: AbortController): Promise<string | null> {
+async function passSendGate(gate: IdentitySendGate | null): Promise<string | null> {
     if (!gate) return null;
     if (gate.signal?.aborted) return IDENTITY_SCRIPT_STOPPED;
-    const onStop = () => controller.abort();
-    gate.signal?.addEventListener("abort", onStop, { once: true });
     try {
         if (typeof gate.check === "function") await gate.check();
     } catch (err: any) {
         return typeof err?.code === "string" && /^[A-Z][A-Z0-9_]{0,63}$/.test(err.code) ? err.code : IDENTITY_GRANT_REQUIRED;
-    } finally {
-        gate.signal?.removeEventListener("abort", onStop);
     }
     return gate.signal?.aborted ? IDENTITY_SCRIPT_STOPPED : null;
+}
+
+/** Links the caller's stop signal to the request controller until the request is cleaned up. Answers the unlink. */
+function linkSendGateStop(gate: IdentitySendGate | null, controller: AbortController): () => void {
+    const signal = gate?.signal;
+    if (!signal) return () => {};
+    const onStop = () => controller.abort();
+    if (signal.aborted) controller.abort();
+    else signal.addEventListener("abort", onStop, { once: true });
+    return () => signal.removeEventListener("abort", onStop);
+}
+
+/** Stopped, checked synchronously with nothing awaited between this check and the send. */
+function sendGateStopped(gate: IdentitySendGate | null): boolean {
+    return gate?.signal?.aborted === true;
 }
 
 /**
@@ -433,9 +445,11 @@ export function createIdentityAdoFetch(options: IdentityAdoFetchOptions): (invoc
         const timer = setTimeout(() => controller.abort(), timeoutMs);
         const onCallerAbort = () => controller.abort();
         init.signal?.addEventListener("abort", onCallerAbort, { once: true });
+        const unlinkStop = linkSendGateStop(gate, controller);
         const release = () => {
             clearTimeout(timer);
             init.signal?.removeEventListener("abort", onCallerAbort);
+            unlinkStop();
         };
         // The last step before dispatch: a revoke that committed while the token was read or decrypted stops the call.
         // Accepted best effort: a call is refused if its generation check sees the committed revoke. A call whose
@@ -453,10 +467,15 @@ export function createIdentityAdoFetch(options: IdentityAdoFetchOptions): (invoc
                 `Your Azure DevOps token is not available, and a Run-as-me session never uses the cluster identity; nothing was sent. ${identityTokenNextStep(code)}`);
         }
         // A non-interactive caller's own checks: stopped, or consent withdrawn, sends nothing.
-        const refused = await passSendGate(gate, controller);
+        const refused = await passSendGate(gate);
         if (refused) {
             release();
             throw new IdentityAdoError(refused, "The call was stopped or its approval is no longer current; nothing was sent.");
+        }
+        // From here to the send nothing is awaited. A stopped run sends nothing.
+        if (sendGateStopped(gate)) {
+            release();
+            throw new IdentityAdoError(IDENTITY_SCRIPT_STOPPED, "The call was stopped; nothing was sent.");
         }
         // An abort or timeout during the checks: nothing is sent.
         if (controller.signal.aborted) {
@@ -768,9 +787,11 @@ export function createIdentityKustoFetch(options: IdentityKustoFetchOptions): (i
         const timer = setTimeout(() => controller.abort(), timeoutMs);
         const onCallerAbort = () => controller.abort();
         init.signal?.addEventListener("abort", onCallerAbort, { once: true });
+        const unlinkStop = linkSendGateStop(gate, controller);
         const release = () => {
             clearTimeout(timer);
             init.signal?.removeEventListener("abort", onCallerAbort);
+            unlinkStop();
         };
         // The last step before dispatch: a revoke that committed while the token was read stops the call.
         try {
@@ -782,10 +803,15 @@ export function createIdentityKustoFetch(options: IdentityKustoFetchOptions): (i
             release();
             throw unavailable(typeof err?.code === "string" && BROKER_CODES.has(err.code) ? err.code : IDENTITY_TOKEN_UNAVAILABLE);
         }
-        const refused = await passSendGate(gate, controller);
+        const refused = await passSendGate(gate);
         if (refused) {
             release();
             throw new IdentityKustoError(refused, "The call was stopped or its approval is no longer current; nothing was sent.");
+        }
+        // From here to the send nothing is awaited. A stopped run sends nothing.
+        if (sendGateStopped(gate)) {
+            release();
+            throw new IdentityKustoError(IDENTITY_SCRIPT_STOPPED, "The call was stopped; nothing was sent.");
         }
         if (controller.signal.aborted) {
             release();
