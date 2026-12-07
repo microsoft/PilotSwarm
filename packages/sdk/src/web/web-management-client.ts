@@ -326,6 +326,10 @@ export class WebPilotSwarmManagementClient {
         throw webModeUnsupported("sweepRevokedIdentityTokens", "the portal sweeps after a revoke");
     }
 
+    setIdentityScriptToolGrant(): never {
+        throw webModeUnsupported("setIdentityScriptToolGrant", "use the grantWorkflowScriptTool operation; the portal binds it to the signed-in owner");
+    }
+
     getOwnerIdentityTokenRevokeStatus(): never {
         throw webModeUnsupported("getOwnerIdentityTokenRevokeStatus", "use the getIdentityTokenRevokeStatus operation; the portal binds it to the signed-in owner");
     }

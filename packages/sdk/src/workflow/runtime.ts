@@ -1,3 +1,4 @@
+import { createIdentityScriptToolCaller, isIdentityScriptBrokeredTool, type IdentityScriptToolsDeps } from "./identity-script-tools.js";
 import { WORKFLOW_CONTROLLER_REGISTRY } from "./controller-registry.js";
 import { workflowPublicValuePreview, workflowPublicValueView, workflowTerminalErrorView } from "./actor-view.js";
 // Each frozen effect module keeps its own copy of the error redaction and clipping (about 110 lines) on purpose: a
@@ -595,6 +596,11 @@ export interface WorkflowRuntimeDeps {
      * `signal` aborts that wait when the script ends first (RT-2, VR-1..3).
      */
     openToolExecutor: (sessionId: string, binding: WorkflowToolBinding, step: number, options?: { signal?: AbortSignal }) => Promise<WorkflowToolExecutor>;
+    /**
+     * WF-SCRIPT-TOOLS: owner-token tools for scripts in a Run-as-me tree (identity-script-tools.ts). Without it such a
+     * script's tool calls are refused as before.
+     */
+    identityScriptTools?: IdentityScriptToolsDeps;
     authorizeParentNotification: (sessionId: string, parentSessionId: string) => Promise<boolean>;
     /**
      * Queue a message for the parent session. `{ delivered: false }` says the parent's session had already ended, so
@@ -3516,11 +3522,26 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
             if (now.kind === "refused") throw scriptToolError(now.message);
             if (now.kind === "user") throw identityToolRefusal(name);
         };
+        let identityCaller: ReturnType<typeof createIdentityScriptToolCaller> | null = null;
         const callTool = async (call: ScriptToolCall): Promise<unknown> => {
             if (call.name === SCRIPT_CREDENTIAL_TOOL) {
                 throw scriptToolError(scrubbed ? IDENTITY_USER_AUTH_UNAVAILABLE_MESSAGE : CREDENTIAL_REQUEST_UNSUPPORTED_MESSAGE);
             }
-            if (scrubbed) throw identityToolRefusal(call.name);
+            if (scrubbed) {
+                // WF-SCRIPT-TOOLS: a brokered owner-token tool runs host-side as the owner (never in a test run); the token
+                // stays on the host and only the result reaches the script. Every other tool keeps its refusal.
+                if (testFixtures === null && deps.identityScriptTools && isIdentityScriptBrokeredTool(call.name)) {
+                    if (scriptDone || tools.stop.signal.aborted) throw new Error("The script ended before its tool call ran.");
+                    identityCaller ??= createIdentityScriptToolCaller(deps.identityScriptTools, {
+                        catalog: deps.catalog,
+                        parentSessionIdOf: async () => (await store.readDefinition(run.workflowSessionId))?.parentSessionId ?? null,
+                        workflowSessionId: run.workflowSessionId, runId: run.runId, revision: run.revision, irSha256: run.irSha256,
+                        nodeExecutionId: executed.nodeExecutionId, step: executed.ordinal, declaredTools: ir.scriptTools ?? [],
+                    });
+                    return identityCaller(call.name, call.arguments);
+                }
+                throw identityToolRefusal(call.name);
+            }
             // G3: a test run's call is answered by its fixture even where the grant lacks its tool (or there is no grant).
             if (testFixtures !== null) return interceptedToolCall(binding, call, testFixtures);
             if (!binding && call.name !== "child_workflows") throw new Error(NO_TOOL_GRANT_MESSAGE);

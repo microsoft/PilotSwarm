@@ -93,6 +93,7 @@ function fixture({ requests = {}, cacheRows = [], pendingRows = [], waitingRows 
     const audits = [];
     const sweeps = [];
     const marked = new Set();
+    const grants = [];
     let swept = true;
     const runtime = new PortalRuntime({ store: "sqlite::memory:", mode: "local" });
     runtime.start = async () => {};
@@ -131,6 +132,7 @@ function fixture({ requests = {}, cacheRows = [], pendingRows = [], waitingRows 
             swept = false;
             return { marked: true, rootSessionIds: input.rootSessionId ? [input.rootSessionId] : [] };
         },
+        setIdentityScriptToolGrant: async (input) => { grants.push(input); return { grantId: String(grants.length), irSha256: "ir-1", rootSessionId: SESSIONS[input.workflowSessionId].root }; },
         sweepRevokedIdentityTokens: async (input) => { sweeps.push(input); swept = true; return { requests: 0, handoffs: 0, cache: 0 }; },
         getOwnerIdentityTokenRevokeStatus: async ({ owner }) => {
             if (!marked.has(`${owner.provider}/${owner.subject}`)) return { state: "none" };
@@ -155,7 +157,7 @@ function fixture({ requests = {}, cacheRows = [], pendingRows = [], waitingRows 
         },
         mgmt: { getSessionIdentity: async (id) => identityOf(id) },
     };
-    return { runtime, handoffs, revokes, audits, lists, ownerRevokes, pendingLists, sweeps, sent, cleared, waiting };
+    return { runtime, handoffs, revokes, audits, lists, ownerRevokes, pendingLists, sweeps, sent, cleared, waiting, grants };
 }
 
 const LIVE = { action: "read repos", expiresAt: Date.now() + 600_000, generation: 0, requestedScope: ADO_SCOPE };
@@ -319,6 +321,43 @@ test("PT-12 the three RPCs are in the protocol as owner-only session writes", as
 });
 
 // Connected sessions: the owner's own view of the trees that hold their token.
+test("PT-33 WF-SCRIPT-TOOLS grant: only the Entra-signed-in identity owner reaches the SDK; the owner comes from the sign-in and the grant id is audited", async () => {
+    const { runtime, grants, audits } = fixture();
+    const params = { sessionId: "idc", revision: 2, tool: "ado_rest", granted: true };
+    for (const ctx of [as(BOB), as(ADA, "admin")]) {
+        await rejectsWith(runtime.call("grantWorkflowScriptTool", params, ctx), { status: 404, code: "NOT_FOUND" });
+    }
+    await rejectsWith(runtime.call("grantWorkflowScriptTool", { ...params, sessionId: "m1" }, as(BOB)), { status: 400, code: "IDENTITY_TOKEN_NOT_IDENTITY_TREE" });
+    const dev = fixture();
+    dev.runtime.identityTokens = { ...dev.runtime.identityTokens, authProviderId: "dev" };
+    await rejectsWith(dev.runtime.call("grantWorkflowScriptTool", params, as(ALICE)), { status: 403, code: "IDENTITY_TOKEN_ENTRA_REQUIRED" });
+    assert.equal(dev.grants.length + grants.length, 0);
+
+    // A forged owner in the body is ignored: the owner is the signed-in identity owner.
+    const res = await runtime.call("grantWorkflowScriptTool", { ...params, owner: BOB }, as(ALICE));
+    assert.deepEqual(grants, [{ owner: ALICE, workflowSessionId: "idc", revision: 2, tool: "ado_rest", granted: true }]);
+    assert.equal(res.grantId, "1");
+    const audit = audits.find((a) => a.action === "identity_script_tool_granted");
+    assert.equal(audit.details.consentReference, "grant:1");
+    assert.equal(audit.target, "ado_rest");
+    await runtime.call("grantWorkflowScriptTool", { ...params, granted: false }, as(ALICE));
+    assert.equal(grants[1].granted, false);
+    assert.ok(audits.some((a) => a.action === "identity_script_tool_withdrawn"));
+});
+
+test("PT-34 WF-SCRIPT-TOOLS grant: SDK refusals map to fixed codes; the route is an owner-only session write", async () => {
+    for (const code of ["IDENTITY_TREE_MISMATCH", "IDENTITY_TOOL_NOT_DECLARED", "IDENTITY_TOOL_DENIED", "WORKFLOW_REVISION_NOT_FOUND"]) {
+        const { runtime } = fixture();
+        runtime.transport.setIdentityScriptToolGrant = async () => { throw Object.assign(new Error(`secret detail ${code}`), { code }); };
+        const err = await rejectsWith(runtime.call("grantWorkflowScriptTool", { sessionId: "ida", revision: 1, tool: "ado_rest" }, as(ALICE)), { code });
+        assert.ok(!/secret detail/.test(err.message));
+    }
+    const { getOperation } = await import("pilotswarm-sdk/api");
+    const op = getOperation("grantWorkflowScriptTool");
+    assert.equal(op.access, "session:write");
+    assert.equal(op.method, "POST");
+});
+
 const CACHE_ROWS = [
     { owner: ALICE, rootSessionId: "ida", title: "Work items", resource: "ado", lastApprovedAt: NOW - 600_000, expiresAt: NOW + 3_000_000, lastServedAt: NOW - 60_000 },
     { owner: BOB, rootSessionId: "idb", title: "Bob's tree", resource: "ado", lastApprovedAt: NOW - 600_000, expiresAt: NOW + 3_000_000, lastServedAt: null },

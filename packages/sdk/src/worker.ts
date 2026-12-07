@@ -1245,6 +1245,15 @@ export class PilotSwarmWorker {
                 enabled: () => workflowScriptSettings.enabled,
                 resolveToolBinding: resolveWorkflowToolBinding,
                 openToolExecutor: (sessionId, binding, step, options) => this.sessionManager.openWorkflowToolExecutor(sessionId, binding, step, options),
+                // WF-SCRIPT-TOOLS: a Run-as-me script's owner-token tool runs here, through the same entry point agent steps use.
+                ...(this._catalog.identityScriptToolStore ? (() => {
+                    const store = this._catalog!.identityScriptToolStore!();
+                    return { identityScriptTools: {
+                        ownerTool: (name: string) => (this.toolRegistry.get(name) as any) ?? null,
+                        store,
+                        consent: store,
+                    } };
+                })() : {}),
                 authorizeParentNotification: authorizeWorkflowParentNotification,
                 notifyParent: notifyWorkflowParent,
                 deleteSession: async (sessionId) => {

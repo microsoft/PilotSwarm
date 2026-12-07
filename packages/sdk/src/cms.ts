@@ -1,3 +1,4 @@
+import { createPgIdentityScriptToolStore, type IdentityScriptToolStore } from "./workflow/identity-script-store.js";
 import { normalizeCapabilityState, type CapabilityState } from "./capability-catalog.js";
 import { childBudgetCountSql, childBudgetWords } from "./child-budget.js";
 /**
@@ -1249,6 +1250,8 @@ export interface SessionCatalog {
     getSessionIdentities?(sessionIds: string[], opts?: { includeDeleted?: boolean }): Promise<Map<string, SessionIdentity>>;
     /** Identity sessions (migration 0108): the token approval/handoff/cache store. Optional for other stores. */
     identityTokenStore?(): IdentityTokenStore;
+    /** WF-SCRIPT-TOOLS (migration 0120): the audit of Workflow script owner-tool calls. */
+    identityScriptToolStore?(): IdentityScriptToolStore;
     /** S2RT-F3: the parent's running children as the shared budget counts them (child-budget.ts). */
     countBudgetChildren?(parentSessionId: string, excluding?: string): Promise<number>;
 
@@ -1794,6 +1797,14 @@ export class PgSessionCatalog implements SessionCatalog {
             requireRowSecurity: String(process.env[IDENTITY_TOKEN_LIVE_ENV] ?? "").trim() === "1",
         });
         return this._identityTokenStore;
+    }
+
+    private _identityScriptToolStore: IdentityScriptToolStore | null = null;
+
+    /** WF-SCRIPT-TOOLS: the audit of script owner-tool calls (migration 0120). */
+    identityScriptToolStore(): IdentityScriptToolStore {
+        this._identityScriptToolStore ??= createPgIdentityScriptToolStore({ pool: this.pool, schema: this.sql.schema });
+        return this._identityScriptToolStore;
     }
 
     static readonly DEFAULT_POOL_MAX = 3;
