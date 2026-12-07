@@ -39,7 +39,7 @@ process.env.PILOTSWARM_IDENTITY_SESSIONS = "1";
 
 const TENANT = FIXTURE_TENANT_ID;
 const ADO = "499b84ac-1321-427f-aa17-267ca6975798";
-const RESOURCES = { ado: { resource: ADO, audiences: [ADO], scope: `${ADO}/vso.code ${ADO}/vso.work` } };
+const RESOURCES = { ado: { resource: ADO, audiences: [ADO], scope: `${ADO}/.default` } };
 const CLIENT = FIXTURE_CLIENT_ID;
 const ALICE = { provider: "entra", subject: "oid-alice" };
 const CAROL = { provider: "entra", subject: "oid-carol" };
@@ -94,7 +94,6 @@ test("PH-01 the validator pins the client, refuses app-only tokens and requires 
         ["client", await mint({ appid: undefined, azp: "11111111-1111-1111-1111-111111111111" }), vopts()],
         ["client", await mint({ appid: CLIENT.slice(0, 8) }), vopts()],
         ["app-only", await mint({ idtyp: "app", scp: undefined, roles: ["vso.code"] }), vopts()],
-        ["app-only", await mint({ scp: undefined }), vopts()],
         // A roles claim is refused whatever its value, null included.
         ["app-only", await mint({ roles: null }), vopts()],
         ["app-only", await mint({ roles: [] }), vopts()],
@@ -279,11 +278,33 @@ test("PH-06 the portal server installs process redaction when identity sessions 
     assert.match(server, /maybeInstallIdentityRedaction\(/);
 });
 
-test("PH-30 the token must carry exactly vso.code and vso.work: a subset, a superset or /.default is refused", async () => {
-    assert.deepEqual(Object.keys(await validateIdentityToken(await mint({ scp: "vso.work vso.code" }), vopts())), ["expiresAt"], "order does not matter");
-    for (const scp of ["vso.code", "vso.work", "vso.code vso.work vso.code_write", "vso.code vso.work vso.work_write", ".default", "vso.code vso.code"]) {
-        const err = await refusal(validateIdentityToken(await mint({ scp }), vopts()));
-        assert.equal(err.code, "IDENTITY_TOKEN_INVALID", scp);
-        assert.equal(err.reason, "scope", scp);
+test("PH-30 no scope list: any delegated scp passes for the configured resource; the audience, roles and idtyp decide", async () => {
+    // Made-up resources: nothing in the check is specific to one resource.
+    const WIDGETS = { key: "widgets", resource: "api://contoso-widgets", audiences: ["api://contoso-widgets"], scope: "api://contoso-widgets/.default" };
+    const GADGETS = { key: "gadgets", resource: "0e5c1a2b-3d4f-4a6b-8c9d-0123456789ab", audiences: ["0e5c1a2b-3d4f-4a6b-8c9d-0123456789ab"],
+        scope: "0e5c1a2b-3d4f-4a6b-8c9d-0123456789ab/.default" };
+    for (const resource of [WIDGETS, GADGETS]) {
+        for (const scp of ["Widgets.Read Widgets.ReadWrite", "vso.code vso.work vso.work_write vso.code_write", "user_impersonation", "", "   ", undefined]) {
+            const token = await mint({ aud: resource.audiences[0], scp });
+            assert.deepEqual(Object.keys(await validateIdentityToken(token, vopts({ resource }))), ["expiresAt"], `${resource.key} ${JSON.stringify(scp)}`);
+        }
+    }
+    const refused = [
+        ["audience", await mint({ aud: GADGETS.resource }), WIDGETS],
+        ["audience", await mint({ aud: WIDGETS.resource }), GADGETS],
+        ["audience", await mint({ aud: [WIDGETS.resource, GADGETS.resource] }), WIDGETS],
+        ["app-only", await mint({ aud: WIDGETS.resource, scp: "user_impersonation", roles: ["Widgets.Read"] }), WIDGETS],
+        ["app-only", await mint({ aud: WIDGETS.resource, scp: undefined, roles: [] }), WIDGETS],
+        ["app-only", await mint({ aud: WIDGETS.resource, scp: "Widgets.Read", idtyp: "app" }), WIDGETS],
+        // The request must ask for `<resource>/.default` and name the audiences it accepts.
+        ["profile", await mint({ aud: WIDGETS.resource }), { ...WIDGETS, scope: "api://contoso-widgets/Widgets.Read" }],
+        ["profile", await mint({ aud: WIDGETS.resource }), { ...WIDGETS, audiences: [] }],
+        ["profile", await mint({ aud: WIDGETS.resource }), null],
+    ];
+    for (const [reason, token, resource] of refused) {
+        const err = await refusal(validateIdentityToken(token, vopts({ resource })));
+        assert.equal(err?.code, "IDENTITY_TOKEN_INVALID", `${reason}: ${err?.message}`);
+        assert.equal(err?.reason, reason, `${reason}: got ${err?.reason}`);
+        assertClean(reason, `${err.message}\n${err.stack}`, [token]);
     }
 });

@@ -44,7 +44,7 @@ const dekForms = (dek) => [dek.toString("base64"), dek.toString("base64url"), de
 
 // ── consent-profile ─────────────────────────────────────────────────────
 
-test("W21-01 the consent profile comes from required settings: tenant, full client id, fixed ADO audience, scp exactly vso.code + vso.work and origin", async () => {
+test("W21-01 the consent profile comes from required settings: tenant, full client id, fixed ADO audience and origin; no scope list", async () => {
     const { identityTokenProfile } = await load("identity-token-profile");
     assert.equal(typeof identityTokenProfile, "function", "the profile module exports identityTokenProfile");
     const P = identityTokenProfile(fixtureProfileEnv());
@@ -53,8 +53,8 @@ test("W21-01 the consent profile comes from required settings: tenant, full clie
     assert.equal(P.clientId, FIXTURE_CLIENT_ID);
     assert.deepEqual([...P.issuers], [`https://sts.windows.net/${FIXTURE_TENANT_ID}/`, `https://login.microsoftonline.com/${FIXTURE_TENANT_ID}/v2.0`]);
     assert.deepEqual([...P.adoAudiences], ["499b84ac-1321-427f-aa17-267ca6975798"]);
-    assert.deepEqual([...P.adoScopes], ["vso.code", "vso.work"]);
-    assert.equal(P.adoScope, "499b84ac-1321-427f-aa17-267ca6975798/vso.code 499b84ac-1321-427f-aa17-267ca6975798/vso.work");
+    assert.equal("adoScopes" in P, false, "the server keeps no scope allow-list");
+    assert.equal("adoScope" in P, false);
     assert.equal(P.adoOrigin, "https://dev.azure.com");
     assert.equal(P.clockSkewSeconds, 0); // no early tolerance on nbf/iat
 });
@@ -85,7 +85,7 @@ test("W21-01b the profile fails closed when the tenant, client or organization i
 
 test("W21-02 configuration cannot widen or override the pinned ado resource", async () => {
     const { resolveIdentityTokenResources } = await load("identity-token-resources");
-    assert.equal(resolveIdentityTokenResources({}).ado.scope, "499b84ac-1321-427f-aa17-267ca6975798/vso.code 499b84ac-1321-427f-aa17-267ca6975798/vso.work");
+    assert.equal(resolveIdentityTokenResources({}).ado.scope, "499b84ac-1321-427f-aa17-267ca6975798/.default");
     for (const override of [
         { ado: { scope: "499b84ac-1321-427f-aa17-267ca6975798/user_impersonation" } },
         { ado: { scope: "499b84ac-1321-427f-aa17-267ca6975798/.default" } },

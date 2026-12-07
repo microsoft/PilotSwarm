@@ -1,11 +1,13 @@
 /**
  * Identity sessions: the resources a user token can be requested for.
  *
- * Each resource names its Entra resource (application ID URI or GUID), the
- * delegated scopes the portal requests (space-separated, all of that resource), and the audiences the portal accepts
- * when it validates the token. PILOTSWARM_IDENTITY_TOKEN_RESOURCES (JSON)
- * adds resources. Refresh-token scopes (offline_access) are never allowed:
- * only access tokens reach the server.
+ * Each resource names its Entra resource (application ID URI or GUID) and the
+ * audiences the portal accepts when it validates the token. The browser always
+ * asks for `<resource>/.default`: the app registration's tenant consent decides
+ * the token's scopes, and the server keeps no scope allow-list or deny-list.
+ * PILOTSWARM_IDENTITY_TOKEN_RESOURCES (JSON) adds resources; a resource cannot
+ * name its own scopes. Only access tokens reach the server; the browser (MSAL)
+ * keeps any refresh token.
  *
  * The "ado" resource is the pinned consent profile and cannot be
  * overridden; its only audience is the ADO resource GUID.
@@ -33,7 +35,7 @@ const DEFAULTS: Record<string, Omit<IdentityTokenResource, "key">> = {
     ado: {
         displayName: "Azure DevOps",
         resource: IDENTITY_ADO_PROFILE.adoResource,
-        scope: IDENTITY_ADO_PROFILE.adoScope,
+        scope: `${IDENTITY_ADO_PROFILE.adoResource}/.default`,
         audiences: [...IDENTITY_ADO_PROFILE.adoAudiences],
     },
 };
@@ -44,23 +46,22 @@ function invalid(message: string): IdentitySessionError {
 
 const KEY_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
 
-function scopeResource(scope: string): string {
-    const slash = scope.lastIndexOf("/");
-    return slash > 0 ? scope.slice(0, slash) : "";
+function defaultScope(resource: string): string {
+    return `${resource}/.default`;
 }
 
 function validate(key: string, value: Omit<IdentityTokenResource, "key">): IdentityTokenResource {
-    if (!KEY_PATTERN.test(key)) throw invalid(`Identity token resource key "${key}" is not valid.`);
-    const scope = String(value.scope ?? "").trim();
-    const scopes = scope.split(/\s+/).filter(Boolean);
-    if (scopes.length === 0) throw invalid(`Identity token resource "${key}" needs a scope.`);
-    if (scopes.some((s) => /\/\.default$/i.test(s))) throw invalid(`Identity token resource "${key}" cannot request /.default; name each scope.`);
-    if (scopes.some((s) => /^(offline_access|openid|profile|email)$/i.test(s) || /offline_access/i.test(s))) {
-        throw invalid(`Identity token resource "${key}" cannot request ${scope}; only access-token scopes are allowed.`);
-    }
-    const resource = String(value.resource ?? "").trim() || scopeResource(scopes[0]);
+    if (!KEY_PATTERN.test(key)) throw invalid(`Identity token resource "${key}" is not valid.`);
+    const resource = String(value.resource ?? "").trim().replace(/\/+$/u, "");
     if (!resource) throw invalid(`Identity token resource "${key}" needs a resource.`);
-    if (scopes.some((s) => scopeResource(s) !== resource)) throw invalid(`The scope of identity token resource "${key}" must belong to its resource.`);
+    if (!/^[A-Za-z0-9][A-Za-z0-9:/._-]{0,240}$/.test(resource) || /\/\.default$/i.test(resource)) {
+        throw invalid(`Identity token resource "${key}" has a resource that is not valid.`);
+    }
+    const scope = defaultScope(resource);
+    // The scope is always derived; a configured one is accepted only when it is that same `<resource>/.default`.
+    if (value.scope != null && String(value.scope).trim() !== scope) {
+        throw invalid(`Identity token resource "${key}" cannot name its scopes; the browser asks for ${scope}.`);
+    }
     const audiences = Array.isArray(value.audiences) && value.audiences.length
         ? value.audiences.map((a) => String(a)).filter(Boolean)
         : [resource];
@@ -68,7 +69,7 @@ function validate(key: string, value: Omit<IdentityTokenResource, "key">): Ident
         key,
         displayName: String(value.displayName ?? "").trim() || key,
         resource,
-        scope: scopes.join(" "),
+        scope,
         audiences,
     };
 }
@@ -90,7 +91,7 @@ export function resolveIdentityTokenResources(env: Record<string, string | undef
             if (Object.prototype.hasOwnProperty.call(DEFAULTS, key)) throw invalid(`Identity token resource "${key}" is pinned and cannot be overridden.`);
             const base = merged[key] ?? {};
             const next = { ...base, ...override };
-            // A new scope for a known resource keeps the resource; a new resource without audiences gets its own.
+            // A new resource without audiences gets its own.
             if (override.resource && !override.audiences) next.audiences = undefined;
             merged[key] = next;
         }

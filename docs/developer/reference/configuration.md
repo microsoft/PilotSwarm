@@ -1106,6 +1106,17 @@ tenant (`PORTAL_AUTH_ENTRA_TENANT_ID`) to equal
 `503 IDENTITY_TOKEN_PORTAL_TENANT_MISMATCH` ("User tokens are not
 configured.").
 
+The owner's browser asks Entra for a token for one resource, with the scope
+`<resource>/.default`; the resource comes from the tool's configuration. The
+token carries whatever delegated permissions the app registration's tenant
+consent grants, write permissions included: that consent is the only scope
+gate. The server keeps no scope allow-list or deny-list and does not narrow
+scopes. It checks that the token is for the signed-in owner, issued to the
+configured client in the configured tenant, and that its audience is the
+configured resource; it refuses an application token (any `roles` claim, or
+`idtyp` `app`). Where the token may be sent is fixed by the tool: the ADO
+tool calls only `https://dev.azure.com/<organization>`.
+
 User-token storage migrations are forward-only. Every token write and every
 revoke or eviction locks the tree's generation row first (migration 0114).
 Migration 0115 refuses a request, handoff or cache row from a writer built

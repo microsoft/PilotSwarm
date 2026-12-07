@@ -298,15 +298,12 @@ test("W21-P02 token routes answer only fixed allowlisted bodies on /api/v1 and /
         requestedScope: RESOURCES.ado.scope, action: "act", agent: "a", kind: "approval", expiresAt: Date.now() + 60_000 });
     const good = await mint();
     const wrongAud = await mint({ aud: "https://management.azure.com" });
-    const extraScope = await mint({ scp: "vso.code vso.work vso.code_write" });
     const cases = [
         { name: "unknown request", params: { requestId: "nope", action: "act", token: good },
             want: { status: 404, error: { code: "IDENTITY_TOKEN_REQUEST_NOT_FOUND", message: "No pending token request matches." } } },
         { name: "wrong action", params: { requestId: "r-1", action: "other", token: good },
             want: { status: 404, error: { code: "IDENTITY_TOKEN_REQUEST_NOT_FOUND", message: "No pending token request matches." } } },
         { name: "wrong audience", params: { requestId: "r-1", action: "act", token: wrongAud }, codes: /^IDENTITY_TOKEN_(INVALID|PROFILE_MISMATCH)$/,
-            want: { status: 400, message: "The token was not accepted." } },
-        { name: "extra scope", params: { requestId: "r-1", action: "act", token: extraScope }, codes: /^IDENTITY_TOKEN_(INVALID|PROFILE_MISMATCH)$/,
             want: { status: 400, message: "The token was not accepted." } },
         { name: "upstream fault", fault: () => new Error(`pg: connection to db-7.internal failed for ${good}`), params: { requestId: "r-1", action: "act", token: good },
             want: { status: 500, error: { code: "INTERNAL_ERROR", message: "Internal server error" } } },

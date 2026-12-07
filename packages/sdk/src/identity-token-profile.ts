@@ -2,17 +2,19 @@
  * The one approved user-token profile.
  *
  * A user token is accepted only when it matches all of: the configured tenant
- * and its issuers, the full configured client id, the public Azure DevOps
- * audience, exactly the scope set ["vso.code", "vso.work"] (no subset, no
- * superset, never /.default), and strict integer exp/nbf with
- * no skew (a future nbf is refused). The owner is checked by a match of the
+ * and its issuers, the full configured client id, an audience of the
+ * configured resource it was requested for (the browser asks for
+ * `<resource>/.default`), no application-token claims (roles, idtyp app), and
+ * strict integer exp/nbf with no skew (a future nbf is refused). There is no
+ * scope allow-list or deny-list: the app registration's tenant consent decides
+ * the token's scopes, and a write-capable consent is accepted. The owner is checked by a match of the
  * token tid+oid against the authenticated portal principal and the immutable
  * identity-session binding; there is no oid allowlist. ADO egress goes only to
  * https://dev.azure.com and the configured organization, read-only.
  *
  * The tenant, client and organization are deployment settings with no
  * defaults: a missing or malformed value refuses with a fixed code. The ADO
- * resource, audience, scope and origin are public constants, not settings.
+ * resource, audience and origin are public constants, not settings.
  */
 import { IdentitySessionError } from "./identity-sessions.js";
 
@@ -29,9 +31,6 @@ export const IDENTITY_ADO_RESOURCE = "499b84ac-1321-427f-aa17-267ca6975798";
 export const IDENTITY_ADO_PROFILE = Object.freeze({
     adoResource: IDENTITY_ADO_RESOURCE,
     adoAudiences: Object.freeze([IDENTITY_ADO_RESOURCE]),
-    // Code read (repos, PRs) and work-item read (WIQL). Requested together, space-separated; the token must carry exactly these.
-    adoScope: `${IDENTITY_ADO_RESOURCE}/vso.code ${IDENTITY_ADO_RESOURCE}/vso.work`,
-    adoScopes: Object.freeze(["vso.code", "vso.work"]),
     adoOrigin: "https://dev.azure.com",
     // No early tolerance: a future nbf or iat is refused.
     clockSkewSeconds: 0,
@@ -43,8 +42,6 @@ export interface IdentityTokenProfile {
     issuers: readonly string[];
     adoResource: string;
     adoAudiences: readonly string[];
-    adoScope: string;
-    adoScopes: readonly string[];
     adoOrigin: string;
     clockSkewSeconds: number;
 }

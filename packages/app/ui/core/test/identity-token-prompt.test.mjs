@@ -16,7 +16,7 @@ import assert from "node:assert/strict";
 import { PilotSwarmUiController, appReducer, createInitialState, createStore, selectConfirmModal, selectSessionRows, selectIdentityWaitingBar, IDENTITY_WAKE_PROMPT } from "../src/index.js";
 
 const CANARY = "CANARY-eyJ0eXAiOiJKV1Qi.ui-canary.sig";
-const SCOPE = "499b84ac-1321-427f-aa17-267ca6975798/vso.code 499b84ac-1321-427f-aa17-267ca6975798/vso.work";
+const SCOPE = "499b84ac-1321-427f-aa17-267ca6975798/.default";
 const ALICE = { provider: "entra", subject: "oid-alice", displayName: "Alice" };
 const NOW = Date.now();
 
@@ -750,7 +750,7 @@ test("TP-38c MED-1-LIVE an acquisition in flight is rechecked with the server be
     assert.equal(calls.submit.length, 0, "a renewal the server no longer lists is not completed");
     // A scope that changed on the server is not the request the owner approved.
     pending = [queued({ requestId: "r-3", sessionId: "idc", rootSessionId: "ida" })];
-    onAcquire = () => { pending = [queued({ requestId: "r-3", sessionId: "idc", rootSessionId: "ida", scope: "other/vso.code" })]; };
+    onAcquire = () => { pending = [queued({ requestId: "r-3", sessionId: "idc", rootSessionId: "ida", scope: "other/.default" })]; };
     store.dispatch({ type: "ui/modal", modal: null });
     await controller.refreshIdentityTokenRequests();
     await settle();

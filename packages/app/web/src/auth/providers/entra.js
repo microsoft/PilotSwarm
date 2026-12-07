@@ -128,8 +128,9 @@ export function createEntraBrowserAuthProvider() {
             }
         },
         /**
-         * Identity sessions: an access token for the resource's delegated
-         * scopes (space-separated, e.g. "499b84ac-.../vso.code 499b84ac-.../vso.work"), handed to the portal for an identity
+         * Identity sessions: an access token for the configured resource,
+         * requested as "<resource>/.default" (the app registration's consent
+         * decides its scopes), handed to the portal for an identity
          * session after the owner allows it. Silent first; the popup only when
          * interactive (an explicit Allow). forceRefresh (after the portal
          * refused a cached token) skips the cache and signs in in a popup.
