@@ -2917,8 +2917,9 @@ export class SessionManager {
             && storedBinding?.agentStepStateId !== "spawn";
         if (identityRestricted && !droppedSpawnBinding && !identityAgentStep
             && (options?.workflowTools || options?.workflowAgentTools || storedBinding)) {
-            throw new IdentitySessionError(
-                `Session ${sessionId} is a Run-as-me session; a Workflow cannot run in a Run-as-me session. Nothing was run.`);
+            throw new IdentitySessionError(identityTreeWorkflows
+                ? `Session ${sessionId} is a Run-as-me session; a Workflow script cannot open a tool session in a Run-as-me session. Scripts run only in the sandbox. Nothing was run.`
+                : `Session ${sessionId} is a Run-as-me session; a Workflow cannot run in a Run-as-me session. Nothing was run.`);
         }
         let agentBinding: WorkflowToolBinding | null = null;
         let agentBindingRefusal: string | null = null;
