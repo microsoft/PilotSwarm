@@ -266,6 +266,12 @@ Rule (owner, 2026-11-08): a change to any of these must be modelled in TLA+, or 
 
 ## Host & Portal Boundary Rule
 
+Optional webhook settings load through the browser-only lazy surface and controller
+adapters; Node/SSR keeps the shared implementation synchronous. Preserve the eager
+bundle budget and invalidate a deferred activation when its page generation or
+controller lifetime changes. Policy and one-time capabilities remain in the shared
+controller, never in the loading adapter.
+
 The portal (`packages/app/web/`), host glue (`packages/app/host/`), and CLI (`packages/app/cli/`) must interact with PilotSwarm **exclusively through the public `PilotSwarmClient`, `PilotSwarmWorker`, `PilotSwarmManagementClient`, and `PortalRuntime` APIs**. They must never import or call internal SDK modules (`session-manager.ts`, `managed-session.ts`, `cms.ts`, `session-proxy.ts`, `orchestration.ts`, etc.) directly. The only exception is logging/diagnostics (for example reading duroxide trace logs for display). If a surface needs new data or capabilities, expose them through the client/worker API surface first.
 
 Portal auth is provider-based (`packages/app/web/auth/`). Auth providers live in `auth/providers/`, token normalization in `auth/normalize/`, and authorization policy in `auth/authz/engine.js`. Configuration uses **canonical env vars only**: `PORTAL_AUTH_*` and `PORTAL_AUTHZ_*` — never legacy `ENTRA_*` aliases.

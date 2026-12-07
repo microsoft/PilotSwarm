@@ -7,6 +7,59 @@ import {
     buildWebhookConsoleLines,
 } from "../src/index.js";
 import { OWNER, OTHER, TEST_TOKEN, TEST_URL, binding, connector, deferred, drain, endpoint, fillWebhookForm, receipt, setupWebhooks } from "./webhook-fixture.mjs";
+import { createLazyWebhookController } from "../src/webhook-controller.browser.js";
+import * as sharedWebhookController from "../src/webhook-controller.js";
+
+test("browser webhook activation defers transport work and preserves the synchronous capability read and shared API", async () => {
+    const pending = deferred();
+    const adapter = createLazyWebhookController(() => pending.promise);
+    assert.deepEqual(Object.keys(adapter.webhookControllerMethods).sort(),
+        Object.keys(sharedWebhookController.webhookControllerMethods).sort());
+    const { controller, calls, value } = setupWebhooks();
+    Object.assign(controller, adapter.webhookControllerMethods);
+    adapter.initializeWebhookController(controller);
+    const loading = controller.refreshAdminWebhooks();
+    assert.equal(controller.getWebhookCapability(), null);
+    assert.equal(value().activating, true);
+    assert.equal(selectWebhookConsole(controller.getState()).canCreate, false);
+    assert.equal(calls.length, 0);
+    pending.resolve(sharedWebhookController);
+    await loading;
+    assert.equal(value().activating, false);
+    assert.ok(calls.some(call => call[0] === "listWebhookConnectors"));
+    assert.equal(controller.getWebhookCapability(), null);
+});
+
+test("navigation and disposal invalidate deferred webhook activation instead of sending a late request", async () => {
+    for (const leave of [
+        (controller, adapter) => controller.setAdminSection("providers"),
+        (controller, adapter) => adapter.disposeWebhookController(controller),
+    ]) {
+        const pending = deferred();
+        const adapter = createLazyWebhookController(() => pending.promise);
+        const { controller, calls } = setupWebhooks();
+        Object.assign(controller, adapter.webhookControllerMethods);
+        adapter.initializeWebhookController(controller);
+        const loading = controller.refreshAdminWebhooks();
+        leave(controller, adapter);
+        pending.resolve(sharedWebhookController);
+        await loading;
+        assert.equal(calls.length, 0);
+        assert.equal(controller.getWebhookCapability(), null);
+    }
+});
+
+test("a failed webhook chunk reports a visible loading failure without a request or mutation retry", async () => {
+    const adapter = createLazyWebhookController(() => Promise.reject(new Error("Chunk unavailable")));
+    const { controller, calls, value } = setupWebhooks();
+    Object.assign(controller, adapter.webhookControllerMethods);
+    adapter.initializeWebhookController(controller);
+    await controller.refreshAdminWebhooks();
+    assert.equal(value().activating, false);
+    assert.match(value().error, /Unable to load webhook settings.*Reload/);
+    assert.equal(calls.length, 0);
+    assert.equal(controller.getWebhookCapability(), null);
+});
 
 test("normal app UI test discovery includes core and React test directories", () => {
     const { scripts } = JSON.parse(readFileSync(new URL("../../../package.json", import.meta.url), "utf8"));

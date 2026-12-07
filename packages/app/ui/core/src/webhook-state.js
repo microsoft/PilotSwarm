@@ -21,7 +21,7 @@ export function createWebhookState(generation = 0) {
             detail: null, detailLoading: false, detailError: null, detailRequestId: 0 },
         health: { data: null, loading: false, loaded: false, error: null, requestId: 0 },
         signalState: { data: null, loading: false, loaded: false, error: null, requestId: 0 },
-        editor: null, pending: null, error: null, notice: null, testResult: null,
+        editor: null, pending: null, activating: false, error: null, notice: null, testResult: null,
         // The capability itself is NEVER in the store, events or selectors.
         capabilityId: null, copyStatus: null,
     };
@@ -58,7 +58,7 @@ export function webhookCanManage(state, resource) {
 
 function clearTransient(webhooks) {
     const next = { ...webhooks, generation: webhooks.generation + 1, editor: null, capabilityId: null,
-        copyStatus: null, pending: null, testResult: null, detailOffset: 0, detailMaxOffset: null };
+        copyStatus: null, pending: null, activating: false, testResult: null, detailOffset: 0, detailMaxOffset: null };
     for (const name of ["connectors", "bindings", "templates", "endpoints", "receipts", "health", "signalState"]) {
         next[name] = { ...next[name], loading: false, detailLoading: false };
     }
@@ -225,7 +225,7 @@ export function selectWebhookConsole(state) {
         if (selected.receiptExpiresAt) detailLines.unshift(`History expires: ${formatDisplayDateTime(selected.receiptExpiresAt)}`);
         if (replayUnavailable) detailLines.unshift(replayUnavailable);
     }
-    const busy = Boolean(value.pending);
+    const busy = Boolean(value.pending || value.activating);
     const editor = value.editor ? {
         ...value.editor,
         // Drafts are user-authored JSON/config only; saved auth refs are never
@@ -248,7 +248,7 @@ export function selectWebhookConsole(state) {
                 ? "Bootstrap reports webhook ingress disabled on this host. Management policies can still be configured, subject to authorization."
                 : "Webhook ingress status is unavailable on this connection. Management operations remain subject to server authorization.",
         scopeNote: "Only server-visible resources and bounded viewer-scoped receipt aggregates are shown. Mutations are authorized again by the server.",
-        rows, selected, selectedId: bucket.selectedId, loading: bucket.loading === true,
+        rows, selected, selectedId: bucket.selectedId, loading: bucket.loading === true || value.activating === true,
         loaded: bucket.loaded === true, loadError: bucket.error || null,
         connectionError: state.connection?.error ? "Connection is unavailable. Refresh to check the current server state." : null,
         error: value.error, notice: value.notice, busy, pending: value.pending,

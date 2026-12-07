@@ -4,6 +4,11 @@ The portal uses shared webhook state, forms, validation and
 controller actions. Open **Settings** (ordinary users) or **Admin**, then
 select **Webhooks** in the settings tree. This is not a separate application.
 
+The optional view and controller load on first opening; actions stay disabled
+until activation completes. Leaving the page or stopping the controller discards
+deferred activation without sending a request. A loading failure asks you to
+reload, rather than retrying a mutation or retaining a capability.
+
 All lists and health aggregates are scoped by the server to the current viewer.
 Being admitted to the portal does **not** imply administrator access. The UI
 offers owner/admin actions based on the current profile and metadata, but the
