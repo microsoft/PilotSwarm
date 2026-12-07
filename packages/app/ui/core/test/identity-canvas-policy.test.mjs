@@ -1,14 +1,24 @@
-// HTML from a Run as me session is never rendered: canvases and HTML previews show the page source as text (Security RB-1, F1).
+// Session HTML renders in the scripted sandbox for any known identity mode (managed or Run as me); a session that is not
+// loaded or has an unknown identity mode fails closed to the page source as text.
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as identityCanvas from "../src/identity-canvas.js";
 
 const { canvasFramePolicy, IDENTITY_HTML_SOURCE_NOTICE } = identityCanvas;
 
-test("a Run as me session's HTML is not rendered: no frame, no sandbox, no bridges", () => {
+test("a Run as me session's HTML renders the same way a managed session's does", () => {
     const policy = canvasFramePolicy({ sessionId: "s1", identityMode: "user" });
-    assert.equal(policy.restricted, true);
-    assert.equal(policy.rendered, false);
+    assert.equal(policy, canvasFramePolicy({ sessionId: "s2", identityMode: "managed" }));
+    assert.equal(policy.restricted, false);
+    assert.equal(policy.rendered, true);
+    assert.match(policy.sandbox, /allow-scripts/);
+    assert.doesNotMatch(policy.sandbox, /allow-same-origin/);
+    assert.equal(policy.bridges, true);
+    assert.equal(policy.liveData, true);
+});
+
+test("the restricted policy has no frame, no sandbox and no bridges", () => {
+    const policy = canvasFramePolicy(null);
     assert.equal(policy.sandbox, undefined);
     assert.equal(policy.allow, undefined);
     assert.equal(policy.bridges, false);
@@ -41,10 +51,12 @@ test("a loaded session with a missing or unknown identity mode is restricted, no
     }
 });
 
-test("the policy objects are frozen and the source notice names Run as me", () => {
+test("the policy objects are frozen and the source notice does not blame Run as me", () => {
     assert.equal(Object.isFrozen(canvasFramePolicy(null)), true);
     assert.equal(Object.isFrozen(canvasFramePolicy({ identityMode: "managed" })), true);
-    assert.match(IDENTITY_HTML_SOURCE_NOTICE, /Run as me/);
+    assert.equal(Object.isFrozen(canvasFramePolicy({ identityMode: "user" })), true);
+    assert.match(IDENTITY_HTML_SOURCE_NOTICE, /page source/);
+    assert.doesNotMatch(IDENTITY_HTML_SOURCE_NOTICE, /Run as me/);
 });
 
 test("there is no still-render path: no sanitizer and no CSP document builder are exported (F1)", () => {

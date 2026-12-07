@@ -1,4 +1,4 @@
-// Security RB-1 / F1: HTML from a Run as me session (or one whose identity mode is not positively managed) is never
+// HTML from a session that is not loaded or has no known identity mode is never
 // parsed as a document in the browser. Canvases and HTML artifact previews show the page source as text, the way React
 // renders a string child (a text node), so the browser never builds a DOM from it and nothing can load or navigate.
 // The Chromium tests prove that on the first document and on a live update; a control run of the same document in the
@@ -74,9 +74,9 @@ async function harness() {
 
 // What the portal draws for a session: the scripted frame only when the policy renders, otherwise the notice and the
 // source as one text node in <pre><code> (React's text child), replaced on each update.
-async function show(page, html, { managed }) {
-    await page.evaluate(({ html, managed }) => new Promise((resolve) => {
-        const policy = canvasFramePolicy(managed ? { identityMode: "managed" } : { identityMode: "user" });
+async function show(page, html, { mode }) {
+    await page.evaluate(({ html, mode }) => new Promise((resolve) => {
+        const policy = canvasFramePolicy(mode === undefined ? { sessionId: "unknown" } : { identityMode: mode });
         document.body.replaceChildren();
         if (policy.rendered) {
             const frame = document.createElement("iframe");
@@ -94,32 +94,35 @@ async function show(page, html, { managed }) {
         pre.appendChild(code);
         document.body.append(notice, pre);
         resolve();
-    }), { html, managed });
+    }), { html, mode });
 }
 
 async function settle(page) { await page.waitForTimeout(600); }
 
-test("control: the same document in the scripted sandbox does reach the network", { skip }, async () => {
-    const { context, page, requests } = await harness();
-    try {
-        await show(page, HOSTILE, { managed: true });
-        await settle(page);
-        assert.ok(requests.length > 0, "the recorder saw no request; the harness cannot detect egress");
-    } finally { await context.close(); }
-});
+for (const mode of ["managed", "user"]) {
+    test(`control: a ${mode} session's document renders in the scripted sandbox and does reach the network`, { skip }, async () => {
+        const { context, page, requests } = await harness();
+        try {
+            await show(page, HOSTILE, { mode });
+            await settle(page);
+            assert.equal(page.frames().length, 2, "a known identity mode renders in a frame");
+            assert.ok(requests.length > 0, "the recorder saw no request; the harness cannot detect egress");
+        } finally { await context.close(); }
+    });
+}
 
-test("a Run as me canvas or HTML preview is source text: no frame, no element from the page, no request (first and live update)", { skip }, async () => {
+test("an unknown-mode canvas or HTML preview is source text: no frame, no element from the page, no request (first and live update)", { skip }, async () => {
     const { context, page, requests } = await harness();
     try {
-        await show(page, HOSTILE, { managed: false });
+        await show(page, HOSTILE, { mode: undefined });
         await settle(page);
-        assert.equal(page.frames().length, 1, "no frame is created for a Run as me page");
+        assert.equal(page.frames().length, 1, "no frame is created for an unknown-mode page");
         assert.equal(await page.locator("pre code *").count(), 0, "the page source must not become elements");
         assert.match(await page.locator("pre code").textContent(), /<script>fetch\("https:\/\/egress\.invalid\/fetch"\)/);
-        assert.match(await page.locator("p").textContent(), /Run as me/);
+        assert.match(await page.locator("p").textContent(), /page source/);
         assert.deepEqual(requests, [], `initial document reached the network: ${requests.join(", ")}`);
 
-        await show(page, HOSTILE.replace("Quarterly report", "Quarterly report, rev 2"), { managed: false });
+        await show(page, HOSTILE.replace("Quarterly report", "Quarterly report, rev 2"), { mode: undefined });
         await settle(page);
         assert.match(await page.locator("pre code").textContent(), /Quarterly report, rev 2/);
         assert.equal(await page.locator("pre code *").count(), 0);
@@ -142,7 +145,7 @@ test("the portal has no still-render path: no sanitizer, no DOM parser, no restr
     assert.doesNotMatch(web, /sandbox: "allow-scripts/);
 });
 
-test("a canvas from a session that is not positively managed is drawn as source before any frame code runs", () => {
+test("a canvas from a session with no known identity mode is drawn as source before any frame code runs", () => {
     const wrapper = slice("CanvasFrame");
     assert.match(wrapper, /canvasFramePolicy\(state\?\.sessions\?\.byId\?\.\[sessionId\]\)/);
     assert.match(wrapper, /policy\.rendered\s*\?\s*React\.createElement\(ScriptedCanvasFrame, props\)\s*:\s*React\.createElement\(IdentityCanvasSource, props\)/);
@@ -154,12 +157,12 @@ test("a canvas from a session that is not positively managed is drawn as source 
     assert.doesNotMatch(scripted, /restricted/, "the scripted frame has no restricted branch left");
 });
 
-test("an HTML artifact preview from a session that is not positively managed shows source, never a frame (N1/F1)", () => {
+test("an HTML artifact preview from a session with no known identity mode shows source, never a frame (N1/F1)", () => {
     const panel = slice("HtmlArtifactPreviewPanel");
     assert.match(panel, /canvasFramePolicy\(state\?\.sessions\?\.byId\?\.\[sessionId\]\)/, "classified by the artifact's source session");
     assert.match(panel, /const restricted = !framePolicy\.rendered;/);
     assert.match(panel, /const viewMode = restricted \? "source" : mode;/);
     assert.match(panel, /if \(viewMode !== "rendered"/, "no fetch for a frame unless it renders");
     assert.match(panel, /notice: restricted \? IDENTITY_HTML_SOURCE_NOTICE/);
-    assert.match(panel, /!restricted \? React\.createElement\(HtmlViewModeToggle/, "no Rendered toggle for a Run as me file");
+    assert.match(panel, /!restricted \? React\.createElement\(HtmlViewModeToggle/, "no Rendered toggle for an unknown-mode file");
 });

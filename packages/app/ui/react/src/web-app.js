@@ -4073,8 +4073,8 @@ function HtmlArtifactPreviewPanel({
     // a pane resize changes only the SCALE — the document does not need to be
     // reloaded, and reloading would cost the reader their scroll position on
     // something as ordinary as rotating the phone.
-    // HTML from a Run as me session (or one not positively managed) is never rendered: it is shown as source text,
-    // the same as its canvas, and no frame or object URL is made for it (Security RB-1 / N1 / F1).
+    // HTML from a session that is not loaded or has no known identity mode is never rendered: it is shown as source
+    // text, the same as its canvas, and no frame or object URL is made for it.
     const framePolicy = useControllerSelector(controller, (state) => canvasFramePolicy(state?.sessions?.byId?.[sessionId]));
     const restricted = !framePolicy.rendered;
     const viewMode = restricted ? "source" : mode;
@@ -4247,7 +4247,7 @@ function HtmlArtifactSourcePanel({ controller, sessionId, filename, theme, notic
 
 /**
  * HTML shown as source text. React renders the string (and the highlighter's tokens) as text nodes, so the browser
- * never parses it as markup. Run as me canvases and HTML previews use this instead of a frame.
+ * never parses it as markup. Canvases and HTML previews from an unknown-mode session use this instead of a frame.
  */
 function HtmlSourceText({ text, theme, notice = null }) {
     return React.createElement("div", { className: "ps-scroll-panel is-preview ps-diff-preview" },
@@ -9658,8 +9658,8 @@ const CANVAS_WS_READS = new Set(["info", "list", "stat", "read"]);
 const CANVAS_WS_CHANGES = new Set(["write", "mkdir", "move", "delete", "run"]);
 const CANVAS_WS_FIELDS = ["path", "toPath", "contentBase64", "ifMatch", "recursive", "createParents", "command", "params"];
 
-// Security RB-1 / F1: only a session the catalog positively reports as managed gets the scripted canvas frame. A Run as
-// me session's canvas, or one whose session is not loaded or has no known identity mode, is shown as source text.
+// A session with a known identity mode (managed or Run as me) gets the scripted canvas frame. A canvas whose session is
+// not loaded or has no known identity mode is shown as source text.
 function CanvasFrame(props) {
     const { controller, sessionId } = props;
     const policy = useControllerSelector(controller, (state) => canvasFramePolicy(state?.sessions?.byId?.[sessionId]));
@@ -9667,7 +9667,7 @@ function CanvasFrame(props) {
 }
 
 /**
- * A Run as me canvas as page source text. No frame, object URL, bridge or KV subscription: each revision and each
+ * An unknown-mode canvas as page source text. No frame, object URL, bridge or KV subscription: each revision and each
  * data tick reads the stored document again and shows it as text (React text nodes), so it is never parsed as HTML.
  */
 function IdentityCanvasSource({ controller, sessionId, slot = 1, latestRev, visible = true, dataRev = 0 }) {
