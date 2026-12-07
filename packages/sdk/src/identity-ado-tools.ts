@@ -14,7 +14,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { Tool } from "@github/copilot-sdk";
 import {
     IDENTITY_SIGNIN_EXPIRED, IDENTITY_TOKEN_APPROVAL_DENIED, IDENTITY_TOKEN_APPROVAL_TIMEOUT, IDENTITY_TOKEN_NOT_IDENTITY_TREE,
-    IDENTITY_TOKEN_REVOKED, IDENTITY_TOKEN_STORE_UNAVAILABLE, createIdentityTokenBroker,
+    IDENTITY_TOKEN_REVOKED, IDENTITY_TOKEN_STORE_UNAVAILABLE, IDENTITY_GRANT_REQUIRED, createIdentityTokenBroker,
 } from "./identity-token-broker.js";
 import type { IdentityTokenBrokerOptions, IdentityTokenStore } from "./identity-token-broker.js";
 import { IDENTITY_TOKEN_LOGIN_BYPASSES_RLS } from "./identity-token-store.js";
@@ -55,7 +55,7 @@ const BROKER_CODES: ReadonlySet<string> = new Set([
     IDENTITY_TOKEN_APPROVAL_TIMEOUT, IDENTITY_TOKEN_APPROVAL_DENIED, IDENTITY_SIGNIN_EXPIRED, IDENTITY_TOKEN_NOT_IDENTITY_TREE,
     IDENTITY_TOKEN_REVOKED, IDENTITY_TOKEN_STORE_UNAVAILABLE, IDENTITY_TOKEN_LIVE_DISABLED, IDENTITY_TOKEN_PROFILE_MISMATCH,
     IDENTITY_TOKEN_PROFILE_UNCONFIGURED, IDENTITY_TOKEN_KEY_PROVIDER_MISSING, IDENTITY_TOKEN_KEY_PROVIDER_REFUSED,
-    IDENTITY_ADO_ORGANIZATION_INVALID, IDENTITY_TOKEN_CLAIMS_REFUSED, IDENTITY_TOKEN_LOGIN_BYPASSES_RLS,
+    IDENTITY_ADO_ORGANIZATION_INVALID, IDENTITY_TOKEN_CLAIMS_REFUSED, IDENTITY_TOKEN_LOGIN_BYPASSES_RLS, IDENTITY_GRANT_REQUIRED,
 ]);
 
 const NEXT_REISSUE = "nothing was sent and the request was cancelled. Ask again, then click Allow when the prompt appears on any portal page.";
@@ -70,6 +70,7 @@ export function identityTokenNextStep(code: string): string {
         case IDENTITY_TOKEN_APPROVAL_DENIED: return "Next: ask again and click Allow if you want to continue.";
         case IDENTITY_SIGNIN_EXPIRED: return "Next: sign in to the portal again, then ask again.";
         case IDENTITY_TOKEN_REVOKED: return "Next: ask again and click Allow to give this session access again.";
+        case IDENTITY_GRANT_REQUIRED: return "Next: the owner grants this Workflow the tool (and approves the token once in the session), then runs it again.";
         case IDENTITY_TOKEN_CLAIMS_REFUSED:
             return "Next: the sign-in returned an application token, not your user token. "
                 + "Ask an administrator to fix the sign-in app's configuration, then ask again.";
@@ -371,6 +372,7 @@ export function createIdentityAdoFetch(options: IdentityAdoFetchOptions): (invoc
                 action: method === "POST" ? IDENTITY_ADO_WIQL_ACTION : IDENTITY_ADO_ACTION,
                 agent: typeof invocation?.agent === "string" ? invocation.agent : "",
                 call: { toolName: ADO_REST_TOOL, httpMethod: method, httpPath: url.pathname },
+                ...(invocation?.interactive === false ? { interactive: false } : {}),
             }));
         } catch (err: any) {
             const code = typeof err?.code === "string" && BROKER_CODES.has(err.code) ? err.code : IDENTITY_TOKEN_UNAVAILABLE;
@@ -772,6 +774,8 @@ export interface IdentityTokenToolsCatalog {
 export type IdentityToolDelegate = (
     handler: (args: any, invocation: any) => any,
     durableSessionId?: string,
+    /** interactive false (Workflow script steps): never ask the owner; only an already approved token is used. */
+    opts?: { interactive?: boolean },
 ) => (args: any, invocation: any) => Promise<any>;
 
 export interface IdentityAdoDelegation {
@@ -841,14 +845,18 @@ export function createIdentityAdoDelegation(options: {
     });
     const storage = identityToolContextStorage();
     // The guard wraps the session's outer handler, so the durable session id comes from the session itself.
-    const delegate: IdentityToolDelegate = (handler, durableSessionId) => async (args, invocation) => {
-        const bound = durableSessionId ? { ...(invocation ?? {}), durableSessionId } : invocation;
+    const bindInvocation = (invocation: any, durableSessionId: string | undefined, opts: { interactive?: boolean } | undefined): any => {
+        const bound = { ...(invocation ?? {}), interactive: opts?.interactive !== false };
+        return durableSessionId ? { ...bound, durableSessionId } : bound;
+    };
+    const delegate: IdentityToolDelegate = (handler, durableSessionId, opts) => async (args, invocation) => {
+        const bound = bindInvocation(invocation, durableSessionId, opts);
         const context: IdentityToolContext = Object.freeze({ mode: "user" as const, adoFetch: adoFetchFor(bound) });
         return storage.run(context, () => handler(args, invocation));
     };
     trustIdentityToolDelegate(delegate, IDENTITY_ADO_FETCH_DELEGATION);
-    const kustoDelegate: IdentityToolDelegate = (handler, durableSessionId) => async (args, invocation) => {
-        const bound = durableSessionId ? { ...(invocation ?? {}), durableSessionId } : invocation;
+    const kustoDelegate: IdentityToolDelegate = (handler, durableSessionId, opts) => async (args, invocation) => {
+        const bound = bindInvocation(invocation, durableSessionId, opts);
         const context: IdentityToolContext = Object.freeze({ mode: "user" as const, kustoFetch: kustoFetchFor(bound) });
         return storage.run(context, () => handler(args, invocation));
     };

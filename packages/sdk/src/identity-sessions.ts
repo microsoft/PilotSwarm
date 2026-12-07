@@ -608,7 +608,7 @@ export interface IdentitySessionOfferedTools {
     facts?: boolean;
     /** draw_canvas, update_canvas, read_canvas and show_canvas, display only, on this tree's own canvases. */
     canvas?: boolean;
-    /** The Workflow tools, on this tree's own Workflows: scripts run sandboxed with no credentials, agents run as the user. */
+    /** The Workflow tools, on this tree's own Workflows: scripts run sandboxed with no credentials (declared, owner-granted owner tools run host-side), agents run as the user. */
     workflows?: boolean;
 }
 
@@ -619,7 +619,7 @@ Workflows are available in this Run-as-me session, with these limits:
 
 - A Workflow you start runs inside this session tree only. You cannot read, change or answer another tree's Workflows.
 - Agent steps act as the signed-in user, with the same tool limits and approvals as this session. They never use a cluster, managed, or workload identity.
-- Script steps run in a sandbox with no network, no tools and no credentials: no cluster identity and no user token. A script that needs to authenticate fails with IDENTITY_USER_AUTH_UNAVAILABLE. Put authenticated calls in an agent step.
+- Script steps run in a sandbox with no network and no credentials: no cluster identity and no user token. A script can call ado_rest as the user only when the Workflow lists it in \`scriptTools\` and the user has granted it to that Workflow; the call runs outside the sandbox and the script gets only the result. Without the grant the call fails with IDENTITY_GRANT_REQUIRED; any other credential tool fails with IDENTITY_USER_AUTH_UNAVAILABLE.
 - If the worker cannot sandbox a script, the run is refused with IDENTITY_SCRIPT_SANDBOX_UNAVAILABLE. It never runs unsandboxed.`;
 
 /** Stands in for the dropped sections, so the model neither offers nor promises a tool it does not have. */
@@ -875,6 +875,35 @@ export function identityToolRefusal(code: string, message: string): IdentityTool
     return { resultType: "failure", textResultForLlm: `${code}: ${body}`, error: body, code };
 }
 
+/** Test hook: observes every entry into openIdentityOwnerTokenTool (agent and script callers alike). */
+let ownerTokenEntryObserver: ((entry: { tool: string; durableSessionId: string | undefined; interactive: boolean }) => void) | null = null;
+export function __observeIdentityOwnerTokenEntryForTests(observer: typeof ownerTokenEntryObserver): void {
+    ownerTokenEntryObserver = observer;
+}
+
+/**
+ * The one entry point to an owner-token tool (WF-SCRIPT-TOOLS design rev 3, SEC-WFST-002). Agent steps reach it through
+ * guardIdentitySessionToolHandlers; Workflow script steps reach it through workflow/identity-script-tools.ts. Nothing else
+ * calls a trusted delegate. The tool acts as the owner only through the worker's trusted delegate, never with its own
+ * (stamp) credential; without one it answers IDENTITY_SESSION_DENIED. With interactive false the owner is never asked:
+ * only a token the owner already approved is used.
+ */
+export function openIdentityOwnerTokenTool<T extends { name: string; handler?: (...args: any[]) => any }>(
+    tool: T, durableSessionId: string | undefined, opts?: { interactive?: boolean },
+): T {
+    const name = safeToolName(tool?.name);
+    ownerTokenEntryObserver?.({ tool: name, durableSessionId, interactive: opts?.interactive !== false });
+    const delegate = (tool as any)?.identityDelegate;
+    if (isIdentityOwnerTokenTool(tool?.name) && trustedDelegateFor(tool, delegate) && typeof tool.handler === "function") {
+        const handler = opts?.interactive === false ? delegate(tool.handler, durableSessionId, { interactive: false }) : delegate(tool.handler, durableSessionId);
+        return { ...tool, handler };
+    }
+    const refusal = identityToolRefusal(IDENTITY_SESSION_DENIED,
+        `Tool ${name} cannot act as you on this worker: user tokens are not configured, and a Run-as-me session never uses the cluster identity. `
+        + "Next: ask an administrator to turn on user tokens, or use a regular session (it runs as the cluster identity, not as you).");
+    return { ...tool, handler: async () => ({ ...refusal }) };
+}
+
 /**
  * Execution-time guard for an identity session's tool handlers (root, child or
  * Workflow agent in the tree). Every tool is kept so a call never falls through
@@ -906,17 +935,7 @@ export function guardIdentitySessionToolHandlers<T extends { name: string; handl
                 + "Next: use a regular session for Workflows (it runs as the cluster identity, not as you).");
             return { ...tool, handler: async () => ({ ...refusal }) };
         }
-        if (isIdentityOwnerTokenTool(tool?.name)) {
-            // Acts as the owner only through the worker's trusted delegate; never with the tool's own (stamp) credential.
-            const delegate = (tool as any)?.identityDelegate;
-            if (trustedDelegateFor(tool, delegate) && typeof tool.handler === "function") {
-                return { ...tool, handler: delegate(tool.handler, opts?.durableSessionId) };
-            }
-            const refusal = identityToolRefusal(IDENTITY_SESSION_DENIED,
-                `Tool ${name} cannot act as you on this worker: user tokens are not configured, and a Run-as-me session never uses the cluster identity. `
-                + "Next: ask an administrator to turn on user tokens, or use a regular session (it runs as the cluster identity, not as you).");
-            return { ...tool, handler: async () => ({ ...refusal }) };
-        }
+        if (isIdentityOwnerTokenTool(tool?.name)) return openIdentityOwnerTokenTool(tool, opts?.durableSessionId);
         if (isIdentitySessionToolAllowed(tool?.name)) return tool;
         if (isIdentityFactsDisabledTool(tool?.name)) {
             const refusal = identityToolRefusal(IDENTITY_FACTS_DISABLED, identityFactsDisabledError(name).message);

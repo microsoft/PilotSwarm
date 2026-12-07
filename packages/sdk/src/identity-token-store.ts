@@ -216,8 +216,8 @@ export interface IdentityTokenStore {
 /** How long a session stays flagged "waiting on your approval" with no wake, revoke or later turn. */
 export const IDENTITY_TOKEN_WAITING_MAX_MS = 24 * 60 * 60 * 1000;
 
-const GEN = (schema: string, root: string) => `COALESCE((SELECT generation FROM ${schema}.identity_token_generations WHERE root_session_id = ${root}), 0)`;
-const OGEN = (schema: string, provider: string, subject: string) =>
+export const GEN = (schema: string, root: string) => `COALESCE((SELECT generation FROM ${schema}.identity_token_generations WHERE root_session_id = ${root}), 0)`;
+export const OGEN = (schema: string, provider: string, subject: string) =>
     `COALESCE((SELECT generation FROM ${schema}.identity_token_owner_generations WHERE owner_provider = ${provider} AND owner_subject = ${subject}), 0)`;
 /** A row is live only under the current tree and owner generations. */
 const CURRENT = (schema: string, alias: string) =>

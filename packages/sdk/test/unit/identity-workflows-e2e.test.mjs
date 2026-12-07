@@ -275,6 +275,8 @@ test("E2E-WF-06 the Run-as-me prompt says Workflows are available, with their li
     assert.match(on, /Workflows are available in this Run-as-me session/);
     assert.match(on, /IDENTITY_SCRIPT_SANDBOX_UNAVAILABLE/);
     assert.match(on, /IDENTITY_USER_AUTH_UNAVAILABLE/);
+    assert.match(on, /scriptTools/);
+    assert.match(on, /IDENTITY_GRANT_REQUIRED/);
     assert.doesNotMatch(on, /Workflows? (are|is) not available/);
     const off = identitySessions.identitySessionBasePrompt(base, null, {});
     assert.doesNotMatch(off, /## Workflows\n/);

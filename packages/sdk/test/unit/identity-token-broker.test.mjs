@@ -729,3 +729,27 @@ test("SCOPE-GRANT-RENEWAL-RACE an eviction invalidates outstanding renewals: a r
     assert.equal(JSON.stringify([...ctx.store.cache.values()]).includes("CANARY-renewed"), false, "the renewal never commits after the eviction");
     assert.equal(ctx.store.generations.get(TREE), 1);
 });
+
+// ── WF-SCRIPT-TOOLS: a non-interactive caller (a Workflow script step) never asks the owner ──
+
+test("WF-SCRIPT-TOOLS non-interactive: a live cached token is served; near expiry no renewal is requested", async () => {
+    const ctx = await setup();
+    const sealed = await ctx.seal("cache", CANARY);
+    await ctx.store.putCache({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: sealed, expiresAt: ctx.now() + 2 * 60_000 });
+    const out = await ctx.broker.getToken({ ...REQ, interactive: false });
+    assert.equal(out.token.reveal(), CANARY);
+    assert.equal(ctx.allEvents.length, 0, "no approval or renewal event");
+    assert.equal(ctx.store.requests.size, 0, "no request row");
+});
+
+test("WF-SCRIPT-TOOLS non-interactive: no cache or an expired cache answers IDENTITY_GRANT_REQUIRED; nothing is asked or revoked", async () => {
+    const ctx = await setup();
+    await assert.rejects(() => ctx.broker.getToken({ ...REQ, interactive: false }), (err) => err?.code === "IDENTITY_GRANT_REQUIRED");
+    const old = await ctx.seal("cache", CANARY);
+    await ctx.store.putCache({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: old, expiresAt: ctx.now() - 1_000 });
+    await assert.rejects(() => ctx.broker.getToken({ ...REQ, interactive: false }), (err) => err?.code === "IDENTITY_GRANT_REQUIRED"
+        && !String(err.message).includes(CANARY));
+    assert.equal(ctx.allEvents.length, 0, "no approval or renewal event");
+    assert.equal(ctx.store.requests.size, 0, "no request row");
+    assert.equal(ctx.store.cache.size, 1, "the expired row is left for the interactive path");
+});

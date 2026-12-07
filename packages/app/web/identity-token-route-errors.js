@@ -1,6 +1,6 @@
 /**
  * The fixed error boundary of the identity token routes
- * (submitIdentityToken, denyIdentityToken, revokeIdentityToken, listIdentityTokens, listIdentityTokenRequests, revokeAllIdentityTokens, getIdentityTokenRevokeStatus) on /api/v1, /api/rpc and runtime.call.
+ * (submitIdentityToken, denyIdentityToken, revokeIdentityToken, grantWorkflowScriptTool, listIdentityTokens, listIdentityTokenRequests, revokeAllIdentityTokens, getIdentityTokenRevokeStatus) on /api/v1, /api/rpc and runtime.call.
  * Kept apart from runtime.js so both transports apply it without loading the runtime.
  */
 import { IdentitySessionError } from "pilotswarm-sdk";
@@ -29,10 +29,14 @@ const IDENTITY_TOKEN_ROUTE_ERRORS = Object.freeze({
     IDENTITY_TOKEN_REVOKE_NOT_MARKED: { status: 409, message: "The revoke was not recorded." },
     IDENTITY_ADO_ORGANIZATION_INVALID: { status: 503, message: "User tokens are not configured." },
     IDENTITY_TOKEN_PORTAL_TENANT_MISMATCH: { status: 503, message: "User tokens are not configured." },
+    WORKFLOW_REVISION_NOT_FOUND: { status: 404, message: "That Workflow revision does not exist or is not valid." },
+    IDENTITY_TOOL_NOT_DECLARED: { status: 400, message: "The Workflow revision does not declare that tool." },
+    IDENTITY_TOOL_DENIED: { status: 400, message: "That tool cannot be granted to a Workflow script." },
+    IDENTITY_TREE_MISMATCH: { status: 403, message: "Only the owner can grant a tool in their own Run-as-me tree." },
 });
 
 /** The token route methods. Every failure on them, start-up and authorization included, is mapped. */
-export const IDENTITY_TOKEN_ROUTE_METHODS = Object.freeze(new Set(["submitIdentityToken", "denyIdentityToken", "revokeIdentityToken", "listIdentityTokens", "listIdentityTokenRequests", "revokeAllIdentityTokens", "getIdentityTokenRevokeStatus"]));
+export const IDENTITY_TOKEN_ROUTE_METHODS = Object.freeze(new Set(["submitIdentityToken", "denyIdentityToken", "revokeIdentityToken", "listIdentityTokens", "listIdentityTokenRequests", "revokeAllIdentityTokens", "getIdentityTokenRevokeStatus", "grantWorkflowScriptTool"]));
 
 /**
  * Map any failure on a token route to its fixed allowlisted code and message. Nothing from the upstream
