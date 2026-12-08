@@ -1004,6 +1004,13 @@ export interface FleetDirectiveRow {
     updatedBy: string | null;
 }
 
+/** Live canvas KV rows of one slot: the total, and each key class (migration 0106). */
+export interface CanvasKvStats {
+    keys: number;
+    bytes: number;
+    classes: Record<"app" | "thread" | "control", { keys: number; bytes: number }>;
+}
+
 export interface SessionCatalog {
     getSessionCapabilities?(sessionId: string): Promise<CapabilityState>;
     saveSessionCapabilities?(sessionId: string, expectedRevision: number, state: CapabilityState): Promise<boolean>;
@@ -1078,9 +1085,10 @@ export interface SessionCatalog {
     setCanvasKvAccess?(sessionId: string, slot: number, access: "owner" | "readers" | "link"): Promise<void>;
     setCanvasKvManifest?(sessionId: string, slot: number, manifest: unknown | null): Promise<void>;
     canvasKvGet?(sessionId: string, slot: number, key: string): Promise<{ key: string; value: any; rev: number; updatedAt: string } | null>;
-    canvasKvList?(sessionId: string, slot: number, prefix: string | null, limit: number, afterKey: string | null): Promise<Array<{ key: string; value: any; rev: number; updatedAt: string }>>;
+    /** `excludePrefix` drops keys under it before the limit (migration 0106). */
+    canvasKvList?(sessionId: string, slot: number, prefix: string | null, limit: number, afterKey: string | null, excludePrefix?: string | null): Promise<Array<{ key: string; value: any; rev: number; updatedAt: string }>>;
     canvasKvWrite?(sessionId: string, slot: number, key: string, value: unknown | null, ifMatch: number | null, limits: { maxKeys: number; maxBytes: number; maxValueBytes: number }): Promise<{ status: string; rev: number; sizeBytes: number | null }>;
-    canvasKvStats?(sessionId: string, slot: number): Promise<{ keys: number; bytes: number }>;
+    canvasKvStats?(sessionId: string, slot: number): Promise<CanvasKvStats>;
 
     /** Create schema and tables if they don't exist. */
     initialize(): Promise<void>;
@@ -3211,10 +3219,12 @@ export class PgSessionCatalog implements SessionCatalog {
         return rows.length > 0 ? rowToCanvasKv(rows[0]) : null;
     }
 
-    async canvasKvList(sessionId: string, slot: number, prefix: string | null, limit: number, afterKey: string | null): Promise<Array<{ key: string; value: any; rev: number; updatedAt: string }>> {
+    async canvasKvList(
+        sessionId: string, slot: number, prefix: string | null, limit: number, afterKey: string | null, excludePrefix: string | null = null,
+    ): Promise<Array<{ key: string; value: any; rev: number; updatedAt: string }>> {
         const { rows } = await this.pool.query(
-            `SELECT * FROM "${this.sql.schema}".cms_canvas_kv_list($1, $2, $3, $4, $5)`,
-            [sessionId, slot, prefix, limit, afterKey],
+            `SELECT * FROM "${this.sql.schema}".cms_canvas_kv_list($1, $2, $3, $4, $5, $6)`,
+            [sessionId, slot, prefix, limit, afterKey, excludePrefix],
         );
         return rows.map(rowToCanvasKv);
     }
@@ -3235,12 +3245,18 @@ export class PgSessionCatalog implements SessionCatalog {
         return { status: String(row.status ?? "error"), rev: Number(row.rev) || 0, sizeBytes: row.size_bytes == null ? null : Number(row.size_bytes) };
     }
 
-    async canvasKvStats(sessionId: string, slot: number): Promise<{ keys: number; bytes: number }> {
+    async canvasKvStats(sessionId: string, slot: number): Promise<CanvasKvStats> {
         const { rows } = await this.pool.query(
             `SELECT * FROM "${this.sql.schema}".cms_canvas_kv_stats($1, $2)`,
             [sessionId, slot],
         );
-        return { keys: Number(rows[0]?.keys) || 0, bytes: Number(rows[0]?.bytes) || 0 };
+        const row = rows[0] ?? {};
+        const pair = (prefix: string) => ({ keys: Number(row[`${prefix}_keys`]) || 0, bytes: Number(row[`${prefix}_bytes`]) || 0 });
+        return {
+            keys: Number(row.keys) || 0,
+            bytes: Number(row.bytes) || 0,
+            classes: { app: pair("app"), thread: pair("thread"), control: pair("control") },
+        };
     }
 
     // ── Canvas share links (migration 0048) ────────────────────────────

@@ -20,7 +20,9 @@ import type { SessionCatalog } from "./cms.js";
 import type { ArtifactStore } from "./session-store.js";
 import type { FactStore } from "./facts-store.js";
 import { extractCanvasAppManifest, canvasAppCard, normalizeCanvasResponseContract } from "./canvas-app-manifest.js";
-import { CANVAS_KV_LIST_PAGE, CANVAS_KV_MAX_KEYS, readCanvasKv, writeCanvasKv, type CanvasKvEntry } from "./canvas-kv.js";
+import {
+    CANVAS_COMMENT_THREAD_MAX_KEYS, CANVAS_KV_LIST_PAGE, CANVAS_KV_MAX_KEYS, readCanvasKv, writeCanvasKv, type CanvasKvEntry,
+} from "./canvas-kv.js";
 import { publishCanvasApp } from "./canvas-app-catalog.js";
 import { CANVAS_SLOT_ERROR, WORKFLOW_SCRIPT_MUST_NAME_CANVAS, canvasArtifactFilename, normalizeCanvasSlot, eventSlot, latestCanvasEventData, latestCanvasRev } from "./canvas-support.js";
 import { CANVAS_EVENT_WINDOW } from "../api/src/canvas-slots.js";
@@ -293,16 +295,20 @@ async function agentStepReadMode(deps: CanvasOperationDeps): Promise<{ mode: "sh
 
 /**
  * D9: the most store pages one canvas_kv list in an agent step's subtree
- * reads. A canvas holds at most CANVAS_KV_MAX_KEYS live keys, so a store that
- * does not change during the list is read to its end in
- * CANVAS_KV_MAX_KEYS / CANVAS_KV_LIST_PAGE + 1 pages (the last one short or
- * empty). One more page leaves room for writes during the read.
+ * reads. A canvas holds at most CANVAS_KV_MAX_KEYS app keys and
+ * CANVAS_COMMENT_THREAD_MAX_KEYS comment threads, so a store that does not
+ * change during the list is read to its end in
+ * (CANVAS_KV_MAX_KEYS + CANVAS_COMMENT_THREAD_MAX_KEYS) / CANVAS_KV_LIST_PAGE + 1
+ * pages (the last one short or empty). One more page leaves room for writes
+ * during the read. The store query already leaves out cm/ rows, so the
+ * comment threads are headroom.
  */
-export const AGENT_STEP_LIST_MAX_PAGES = Math.floor(CANVAS_KV_MAX_KEYS / CANVAS_KV_LIST_PAGE) + 2;
+export const AGENT_STEP_LIST_MAX_PAGES = Math.floor((CANVAS_KV_MAX_KEYS + CANVAS_COMMENT_THREAD_MAX_KEYS) / CANVAS_KV_LIST_PAGE) + 2;
 
 /**
  * D9: canvas_kv list for a reader in an agent step's subtree. Only agent
- * rows, and a cursor that never names a hidden row: nextAfter is the key of
+ * rows, never a cm/ row (the store query leaves them out, before paging),
+ * and a cursor that never names a hidden row: nextAfter is the key of
  * the last row returned, and it is set only when another agent row follows.
  * The store is read in whole pages, past hidden rows, until limit + 1 agent
  * rows are found or the rows run out, so neither the cursor nor its
@@ -320,7 +326,7 @@ async function listForAgentStep(
     let after = query.after;
     let policy: Awaited<ReturnType<typeof readCanvasKv>>["policy"] | undefined;
     for (let pages = 1; ; pages++) {
-        const read = await readCanvasKv(store, target, slot, principal, { prefix: query.prefix, limit: CANVAS_KV_LIST_PAGE, after });
+        const read = await readCanvasKv(store, target, slot, principal, { prefix: query.prefix, limit: CANVAS_KV_LIST_PAGE, after }, { hideComments: true });
         policy ??= read.policy;
         visible.push(...read.entries.filter(visibleToAgentStep));
         if (visible.length > limit || !read.nextAfter) break;
@@ -726,7 +732,8 @@ export function createCanvasOperations(deps: CanvasOperationDeps) {
                         if (!args.key) return { error: "key is required for get (use list with a prefix to browse)" };
                         const visibility = await agentStepReadMode(deps);
                         if (visibility.mode === "fail") return { error: visibility.error };
-                        const read = await readCanvasKv(store, target, slot, principal, { key: args.key });
+                        // An agent step never sees a cm/ row, whoever wrote it.
+                        const read = await readCanvasKv(store, target, slot, principal, { key: args.key }, { hideComments: visibility.mode === "hide" });
                         const hit = read.entries[0];
                         return hit && (visibility.mode === "show" || visibleToAgentStep(hit)) ? { found: true, ...hit } : { found: false, key: args.key };
                     }
