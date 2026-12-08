@@ -109,7 +109,6 @@ export const GENERATED_OP_NAMES: readonly string[] = [
     "getWorkerCount",
     "grantAgentPackageEditor",
     "grantSessionShare",
-    "grantWorkflowScriptTool",
     "graphNeighbourhood",
     "graphStats",
     "listAgentPackageEditors",
@@ -1129,17 +1128,6 @@ export interface ManagementOps {
         sessionId: string;
         user?: any;
         access?: any;
-    }): Promise<any>;
-
-    /**
-     * Identity sessions (WF-SCRIPT-TOOLS): the owner grants (or withdraws, granted false) one brokered tool to one valid revision of their Run-as-me Workflow's script steps. The server resolves the tree, IR hash and declared tools; a tree or owner revoke voids the grant. Entra sign-in only. Audited as identity_script_tool_granted.
-     * @remarks `POST /sessions/:sessionId/identity-token/script-grant` — access: `session:write`
-     */
-    grantWorkflowScriptTool(params: {
-        sessionId: string;
-        revision?: any;
-        tool?: any;
-        granted?: any;
     }): Promise<any>;
 
     /**
@@ -2267,7 +2255,6 @@ export function createManagementOps(
         getWorkerCount: (params: Record<string, unknown> = {}) => callOp("getWorkerCount", params),
         grantAgentPackageEditor: (params: Record<string, unknown> = {}) => callOp("grantAgentPackageEditor", params),
         grantSessionShare: (params: Record<string, unknown> = {}) => callOp("grantSessionShare", params),
-        grantWorkflowScriptTool: (params: Record<string, unknown> = {}) => callOp("grantWorkflowScriptTool", params),
         graphNeighbourhood: (params: Record<string, unknown> = {}) => callOp("graphNeighbourhood", params),
         graphStats: (params: Record<string, unknown> = {}) => callOp("graphStats", params),
         listAgentPackageEditors: (params: Record<string, unknown> = {}) => callOp("listAgentPackageEditors", params),

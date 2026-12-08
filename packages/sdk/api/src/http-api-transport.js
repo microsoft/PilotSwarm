@@ -412,10 +412,6 @@ export class HttpApiTransport {
         return this.api.call("revokeIdentityToken", resource ? { sessionId, resource } : { sessionId });
     }
 
-    async grantWorkflowScriptTool(sessionId, revision, tool, granted = true) {
-        return this.api.call("grantWorkflowScriptTool", { sessionId, revision, tool, granted });
-    }
-
     /** Identity sessions: the caller's connected sessions (no token material). */
     async listIdentityTokens() {
         return this.api.call("listIdentityTokens", {});

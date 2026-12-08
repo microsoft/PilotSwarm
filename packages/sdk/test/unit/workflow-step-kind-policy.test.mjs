@@ -331,3 +331,16 @@ test("SEC-SI28-001: an admitted step its mode still allows, or with no policy, g
         assert.equal(spawned.completed.filter(item => refusalEnvelope(item.result)).length, 0);
     }
 });
+
+test("Run-as-me scripts: an admitted script step is refused after a restart under a policy that no longer allows scripts; Mort's user=agent,script still runs it", async () => {
+    const refusedRun = await runAdmittedEffect(SCRIPT_YAML, "runScript", "user", parse("managed=agent,script,decision,spawn;user=agent"));
+    assert.equal(refusedRun.error, null, refusedRun.error?.stack);
+    assert.deepEqual(refusedRun.reached, [], `runScript reached ${refusedRun.reached.join(", ")}`);
+    assert.equal(refusedRun.value?.kind, "result", JSON.stringify(refusedRun.value));
+    const refused = refusalEnvelope(refusedRun.value.result);
+    assert.ok(refused, JSON.stringify(refusedRun.value.result));
+    assert.deepEqual({ kind: refused.details.kind, mode: refused.details.mode }, { kind: "script", mode: "user" });
+    const allowed = await runAdmittedEffect(SCRIPT_YAML, "runScript", "user", parse("managed=agent,script,decision,spawn;user=agent,script"));
+    assert.equal(allowed.value?.kind === "result" && refusalEnvelope(allowed.value.result) !== null, false,
+        `user=agent,script must not refuse a script: ${JSON.stringify(allowed.value)}`);
+});

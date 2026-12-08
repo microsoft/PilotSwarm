@@ -12,7 +12,6 @@
  */
 
 import { isWorkflowTestBench } from "./workflow/test-bench.js";
-import { setIdentityScriptGrant } from "./workflow/identity-script-tools.js";
 import {
     DURABLE_SESSION_LEGACY_ARCHIVE_BRANCH,
     ORCHESTRATION_VERSION_RETIRED_CODE,
@@ -1579,21 +1578,6 @@ export class PilotSwarmManagementClient {
      */
     async revokeIdentityTokens(input: { owner: { provider: string; subject: string }; rootSessionId?: string | null }) {
         return this._identityTokenStore().markRevoked(input.owner, { rootSessionId: input.rootSessionId ?? undefined });
-    }
-
-    /**
-     * Identity sessions: the owner's grant (or withdrawal) for one Workflow revision's script steps to call one
-     * brokered tool as them. Only the owner's authenticated portal call reaches this; no agent tool does. A tree or
-     * owner revoke voids the grant for good.
-     */
-    async setIdentityScriptToolGrant(input: { owner: { provider: string; subject: string }; workflowSessionId: string;
-        revision: number; tool: string; granted: boolean }) {
-        this._ensureStarted();
-        const workflows = this._workflowStoreOrNull();
-        if (!workflows || typeof this._catalog!.identityScriptToolStore !== "function") {
-            throw new Error("Workflow script tool grants are unavailable on this catalog.");
-        }
-        return setIdentityScriptGrant({ catalog: this._catalog!, workflows, store: this._catalog!.identityScriptToolStore() }, input);
     }
 
     /** Identity sessions: remove the owner's rows that a revoke refused. Idempotent. */

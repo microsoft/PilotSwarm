@@ -788,34 +788,6 @@ export class PortalRuntime {
         return { revoked: true, state: "revoking", sessionId, resource, audit };
     }
 
-    /**
-     * WF-SCRIPT-TOOLS consent: the owner's explicit grant (or withdrawal) for one Workflow revision's script steps to
-     * call one brokered tool as them. Only the signed-in owner's Entra session reaches this (an agent has no portal
-     * sign-in and no tool for it); the SDK re-resolves the owner, tree, revision, IR hash, declared tool and resource,
-     * and stamps the revoke generations. Audited with the grant id as the consent reference.
-     */
-    async _grantWorkflowScriptTool(params, ownerRef, authContext, sessionId) {
-        if (String(this._identityTokenSettings().authProviderId ?? "").toLowerCase() !== "entra") {
-            throw new IdentitySessionError("entra", "IDENTITY_TOKEN_ENTRA_REQUIRED", 403);
-        }
-        const revision = Number(params.revision);
-        const tool = String(params.tool ?? "").trim();
-        const granted = params.granted !== false && params.granted !== "false";
-        const result = await this.transport.setIdentityScriptToolGrant({ owner: ownerRef, workflowSessionId: sessionId, revision, tool, granted });
-        const outcome = await this._recordAudit({
-            actor: this._auditActor(authContext),
-            action: granted ? "identity_script_tool_granted" : "identity_script_tool_withdrawn",
-            sessionId,
-            target: tool,
-            decision: "allow",
-            reason: null,
-            details: { revision, irSha256: result?.irSha256 ?? null, rootSessionId: result?.rootSessionId ?? null,
-                consentReference: result?.grantId ? `grant:${result.grantId}` : null },
-        });
-        return { ok: true, granted, sessionId, revision, tool, irSha256: result?.irSha256 ?? null,
-            grantId: result?.grantId ?? null, audit: ["recorded", "failed"].includes(outcome) ? outcome : "unavailable" };
-    }
-
     /** The idempotent background sweep after a revoke; a failure is retried by the next status read or revoke. */
     _sweepRevokedIdentityTokens(owner) {
         if (typeof this.transport.sweepRevokedIdentityTokens !== "function") return;
@@ -946,10 +918,6 @@ export class PortalRuntime {
             if (resource) getIdentityTokenResource(this._identityTokenSettings().resources, resource);
             const result = await this.transport.revokeIdentityTokens({ owner: ownerRef, rootSessionId: tree });
             return this._identityTokenRevoked(authContext, ownerRef, { scope: "session-tree", sessionId: tree, resource }, result);
-        }
-
-        if (method === "grantWorkflowScriptTool") {
-            return this._grantWorkflowScriptTool(params, ownerRef, authContext, sessionId);
         }
 
         if (method === "submitIdentityToken") this._assertIdentityTokenPortalConfig();
@@ -2232,7 +2200,6 @@ export class PortalRuntime {
             case "submitIdentityToken":
             case "denyIdentityToken":
             case "revokeIdentityToken":
-            case "grantWorkflowScriptTool":
                 return this._identityTokenCall(method, safeParams, owner, authContext);
             case "listIdentityTokens":
             case "listIdentityTokenRequests":
