@@ -2234,6 +2234,37 @@ export class NodeSdkTransport {
         return this.mgmt.readCanvasKvForLink(sessionId, slot, query);
     }
 
+    /**
+     * Canvas comments: one comment operation (CommentRequest -> CommentResult)
+     * through the management client. The portal runtime names the signed-in
+     * principal; the host's direct mode names none, and its own user is the
+     * caller. Throws UNAVAILABLE when the management client has no comment
+     * operations (canvasCommentsAvailable is false then).
+     */
+    async canvasComments(sessionId, request, principal) {
+        if (!this.canvasCommentsAvailable()) {
+            throw Object.assign(new Error("canvas comments are not available on this deployment"), { code: "UNAVAILABLE" });
+        }
+        const caller = principal ?? {
+            kind: "user",
+            provider: String(this.currentUser?.provider ?? ""),
+            subject: String(this.currentUser?.subject ?? ""),
+            isAdmin: false,
+            label: String(this.currentUser?.displayName || this.currentUser?.email || this.currentUser?.subject || "").trim() || null,
+        };
+        return this.mgmt.canvasComments(sessionId, request, caller);
+    }
+
+    /** Whether this deployment serves canvas comments: the management client has the operations. */
+    canvasCommentsAvailable() {
+        return typeof this.mgmt?.canvasComments === "function";
+    }
+
+    /** The transport surface's feature advert, as HttpApiTransport answers it from the bootstrap. */
+    async getCanvasCommentsFeature() {
+        return { available: this.canvasCommentsAvailable() };
+    }
+
     async setCanvasKvAccess(sessionId, slot, access) {
         return this.mgmt.setCanvasKvAccess(sessionId, slot, access);
     }

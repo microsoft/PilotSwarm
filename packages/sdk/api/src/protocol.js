@@ -41,8 +41,19 @@ export const API_VERSION = 1;
 export const WS_PATH = "/api/v1/ws";
 
 /** WebSocket message vocabulary (same as the legacy /portal-ws, minus theme). */
-export const WS_CLIENT_MESSAGES = ["subscribeSession", "unsubscribeSession", "subscribeLive", "unsubscribeLive", "subscribeLogs", "unsubscribeLogs"];
+export const WS_CLIENT_MESSAGES = ["hello", "subscribeSession", "unsubscribeSession", "subscribeLive", "unsubscribeLive", "subscribeLogs", "unsubscribeLogs"];
 export const WS_SERVER_MESSAGES = ["ready", "subscribedSession", "sessionEvent", "subscribedLive", "live", "subscribedLogs", "logEntry", "error"];
+
+/**
+ * Socket features a client declares with `{ type: "hello", features: [...] }`
+ * before it subscribes. "canvas-comments": the client takes canvas comment
+ * (cm/) key changes as invalidations without a value, and never forwards
+ * them to a canvas page. A client that does not declare it gets none.
+ */
+export const WS_FEATURE_CANVAS_COMMENTS = "canvas-comments";
+
+/** The canvas KV key prefix reserved for canvas comments. */
+export const CANVAS_COMMENT_KEY_PREFIX = "cm/";
 
 /** Error code used when an SDK web-mode method has no API equivalent. */
 export const WEB_MODE_UNSUPPORTED = "WEB_MODE_UNSUPPORTED";
@@ -402,6 +413,16 @@ export function coerceQueryValue(value, type, { strict = false } = {}) {
         }
     }
     return strict ? strictQueryText(value) : String(value);
+}
+
+/**
+ * Path for the canvas comment route (POST, body CommentRequest, answer
+ * CommentResult). A hand-written route, not an operations-table entry: it
+ * requires the exact portal Origin and answers the CommentResult itself,
+ * not the `{ ok, result }` envelope.
+ */
+export function canvasCommentsPath(sessionId) {
+    return `${API_PREFIX}/sessions/${encodeURIComponent(String(sessionId || ""))}/canvas-comments`;
 }
 
 /** Path for the raw (streaming) artifact download route. */

@@ -4,12 +4,15 @@ export {
     WS_PATH,
     WS_CLIENT_MESSAGES,
     WS_SERVER_MESSAGES,
+    WS_FEATURE_CANVAS_COMMENTS,
+    CANVAS_COMMENT_KEY_PREFIX,
     WEB_MODE_UNSUPPORTED,
     OPERATIONS,
     getOperation,
     buildOperationRequest,
     coerceQueryValue,
     artifactDownloadPath,
+    canvasCommentsPath,
     ApiError,
 } from "./src/protocol.js";
 export {

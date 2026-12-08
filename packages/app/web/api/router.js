@@ -125,7 +125,63 @@ function collectParams(op, req) {
     return params;
 }
 
-export function createApiRouter({ runtime, requireAuth }) {
+// Canvas comment answers are the CommentResult itself; a refusal keeps its
+// body and gets the status of its code.
+const COMMENT_STATUS_BY_CODE = {
+    INVALID_REQUEST: 400,
+    FORBIDDEN: 403,
+    NOT_FOUND: 404,
+    CONFLICT: 409,
+    QUOTA: 409,
+    OPTED_OUT: 409,
+    TOO_LARGE: 413,
+    RATE_LIMITED: 429,
+};
+
+function canonicalOrigin(value) {
+    try {
+        const origin = new URL(String(value)).origin;
+        return origin === "null" ? null : origin;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * The origins this portal is reached at, for one request: the origin the
+ * request was addressed to (scheme and host; behind a proxy, the forwarded
+ * ones, because the server trusts the proxy), plus the configured link
+ * origins (PORTAL_LINK_ORIGINS), which are other names of this same portal.
+ * API CORS origins are other applications, never the portal.
+ */
+export function portalOriginsFor(req, linkOrigins = []) {
+    const origins = new Set();
+    const own = req.host ? canonicalOrigin(`${req.protocol}://${req.host}`) : null;
+    if (own) origins.add(own);
+    for (const entry of linkOrigins) {
+        const origin = canonicalOrigin(entry?.origin ?? entry);
+        if (origin) origins.add(origin);
+    }
+    return origins;
+}
+
+/**
+ * Whether the request's Origin header is exactly a portal origin. A missing
+ * Origin, the opaque "null" (a sandboxed canvas frame), a foreign origin, or
+ * a non-canonical spelling fails, in bearer and proxy deployments alike.
+ */
+export function isPortalOrigin(req, linkOrigins = []) {
+    const header = req.headers?.origin;
+    if (typeof header !== "string" || !header || header === "null") return false;
+    if (canonicalOrigin(header) !== header) return false;
+    return portalOriginsFor(req, linkOrigins).has(header);
+}
+
+function sendCommentRefusal(res, status, code, message) {
+    res.status(status).json({ ok: false, code, error: message });
+}
+
+export function createApiRouter({ runtime, requireAuth, linkOrigins = [] }) {
     const router = express.Router();
 
     // ── Public routes ───────────────────────────────────────────────────
@@ -138,6 +194,42 @@ export function createApiRouter({ runtime, requireAuth }) {
             res.json(await getAuthConfig(req));
         } catch (error) {
             sendError(res, error);
+        }
+    });
+
+    // ── Canvas comments (design "Comment Operations") ───────────────────
+    // A person's comment operation. The Origin must be exactly the portal's:
+    // the canvas frame (Origin "null") and other sites never comment in the
+    // viewer's name, even where the browser attaches the identity itself (a
+    // proxy deployment). Checked before authentication. JSON only. The answer
+    // is the CommentResult itself, refusals included, not the API envelope.
+    router.post("/sessions/:sessionId/canvas-comments", (req, res, next) => {
+        if (!isPortalOrigin(req, linkOrigins)) {
+            sendCommentRefusal(res, 403, "FORBIDDEN", "Canvas comments are accepted only from the portal itself.");
+            return;
+        }
+        if (!req.is("application/json")) {
+            sendCommentRefusal(res, 415, "INVALID_REQUEST", "Canvas comment requests must be JSON (content-type: application/json).");
+            return;
+        }
+        next();
+    }, requireAuth, async (req, res) => {
+        const sessionId = String(req.params.sessionId);
+        if (!SAFE_ID.test(sessionId) || sessionId.includes("..")) {
+            sendCommentRefusal(res, 400, "INVALID_REQUEST", "Invalid sessionId");
+            return;
+        }
+        try {
+            const result = await runtime.canvasComments(sessionId, req.body, req.auth);
+            if (result && typeof result === "object" && result.ok === false) {
+                res.status(COMMENT_STATUS_BY_CODE[result.code] || 400).json(result);
+                return;
+            }
+            res.json(result);
+        } catch (error) {
+            const status = COMMENT_STATUS_BY_CODE[error?.code] || statusForError(error);
+            const code = error?.code || (status === 404 ? "NOT_FOUND" : status === 400 ? "INVALID_REQUEST" : "INTERNAL_ERROR");
+            sendCommentRefusal(res, status, code, errorDetail(error, status, code).message);
         }
     });
 

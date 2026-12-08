@@ -132,6 +132,7 @@ import {
     selectPromptUploadInFlight,
 } from "pilotswarm/ui-core";
 import { useControllerSelector } from "./use-controller-state.js";
+import { canvasKvBridgeLocalAnswer, isCanvasCommentKey } from "./canvas-comment-bridge.js";
 import { PHONE_MEDIA_QUERY, useMediaQuery } from "./use-media-query.js";
 
 // Phones, in either orientation (PHONE_MEDIA_QUERY, use-media-query.js): the one-line composer (no "you" label, the
@@ -9827,6 +9828,12 @@ function CanvasFrame({ controller, sessionId, slot = 1, latestRev, zoom, visible
                 const fail = (error, code = "ERROR") => post({ type: "canvas-kv-result", id, ok: false, error: String(error?.message || error || "failed"), code: error?.code || code });
                 if (typeof transport?.readCanvasKv !== "function") { fail("the canvas KV store is not available on this deployment", "UNAVAILABLE"); return; }
                 const op = String(payload.op || "");
+                // Canvas comment rows (cm/) never reach or leave the page.
+                const localAnswer = canvasKvBridgeLocalAnswer(op, payload.key);
+                if (localAnswer) {
+                    post({ type: "canvas-kv-result", id, ...localAnswer });
+                    return;
+                }
                 if (!fromLive && (op === "put" || op === "delete")) {
                     fail("the canvas is still loading; retry the write in a moment", "NOT_READY");
                     return;
@@ -9967,6 +9974,8 @@ function CanvasFrame({ controller, sessionId, slot = 1, latestRev, zoom, visible
         if (!controller || !sessionId || typeof controller.subscribeCanvasKv !== "function") return undefined;
         return controller.subscribeCanvasKv(sessionId, (change) => {
             if (!change || Number(change.slot) !== Number(slot)) return;
+            // Canvas comment rows are the portal's, never the page's.
+            if (isCanvasCommentKey(change.key)) return;
             // A page the canvas navigated to is not the canvas: no values.
             if (liveIframeElRef.current?.dataset.leftPage) return;
             const frameWindow = liveIframeElRef.current?.contentWindow;

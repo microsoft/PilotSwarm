@@ -1,4 +1,5 @@
 import { WebSocketServer } from "ws";
+import { CANVAS_COMMENT_KEY_PREFIX, WS_FEATURE_CANVAS_COMMENTS } from "pilotswarm-sdk/api";
 import { authenticateToken, extractToken } from "../auth.js";
 
 /**
@@ -7,7 +8,7 @@ import { authenticateToken, extractToken } from "../auth.js";
  * One connection handler serves both `/api/v1/ws` (the product API) and the
  * legacy `/portal-ws` (which additionally answers the portal-only `theme`
  * message). Vocabulary:
- *   client -> server: subscribeSession | unsubscribeSession |
+ *   client -> server: hello | subscribeSession | unsubscribeSession |
  *                     subscribeLive | unsubscribeLive |
  *                     subscribeLogs | unsubscribeLogs
  *   server -> client: ready | subscribedSession | sessionEvent |
@@ -17,6 +18,22 @@ import { authenticateToken, extractToken } from "../auth.js";
  * replay via GET /api/v1/management/sessions/:id/events?afterSeq=… after a
  * reconnect.
  */
+
+/**
+ * A canvas plane update as one client may see it (design "Generic store
+ * path", live channel table). Doc, data and app-row KV updates pass as they
+ * are. A canvas comment row (cm/) is dropped for a share socket and for a
+ * client that did not declare "canvas-comments" in its hello, so an old
+ * portal tab cannot forward it to a page. A client that declared it gets an
+ * invalidation: key and revision, never the value.
+ * @returns {object|null} the update to send, or null to send nothing
+ */
+export function canvasUpdateForClient(update, { share = false, features = null } = {}) {
+    if (update?.kind !== "kv" || !String(update.key ?? "").startsWith(CANVAS_COMMENT_KEY_PREFIX)) return update;
+    if (share || !features?.has(WS_FEATURE_CANVAS_COMMENTS)) return null;
+    const { value: _value, ...invalidation } = update;
+    return invalidation;
+}
 
 function isSafeThemeId(value) {
     return /^[\w-]+$/u.test(String(value || ""));
@@ -89,6 +106,8 @@ export function createConnectionHandler(runtime, { allowThemeMessages = false } 
         const liveSubscriptions = new Map();
         const liveSubscriptionGeneration = new Map();
         let logUnsubscribe = null;
+        // Features the client declared in its hello. None until it says hello.
+        const clientFeatures = new Set();
         let accessCheckPending = false;
         // An open socket must not preserve a revoked grant indefinitely.
         // One bounded check per subscribed session per interval, not per delta;
@@ -175,7 +194,8 @@ export function createConnectionHandler(runtime, { allowThemeMessages = false } 
                     // address, and the share view does not need it.
                     const unsubscribe = plane.subscribe(sessionId, (update) => {
                         if (Number(update?.slot) !== shareScope.slot) return;
-                        send({ type: "canvasLive", ...update });
+                        const visible = canvasUpdateForClient(update, { share: true });
+                        if (visible) send({ type: "canvasLive", ...visible });
                     });
                     canvasSubscriptions.set(sessionId, unsubscribe);
                     send({ type: "subscribedCanvas" });
@@ -190,6 +210,16 @@ export function createConnectionHandler(runtime, { allowThemeMessages = false } 
                 }
                 return;
             }
+            if (type === "hello") {
+                // The client's declared features, e.g. "canvas-comments". Only
+                // known names are kept; anything malformed declares nothing.
+                const features = Array.isArray(message?.features) ? message.features : [];
+                for (const feature of features.slice(0, 16)) {
+                    if (feature === WS_FEATURE_CANVAS_COMMENTS) clientFeatures.add(feature);
+                }
+                return;
+            }
+
             if (type === "subscribeSession") {
                 const sessionId = String(message?.sessionId || "").trim();
                 if (!sessionId || sessionSubscriptions.has(sessionId)) return;
@@ -237,7 +267,8 @@ export function createConnectionHandler(runtime, { allowThemeMessages = false } 
                         await runtime.authorizeSessionSubscribe(sessionId, auth);
                     }
                     const unsubscribe = plane.subscribe(sessionId, (update) => {
-                        send({ type: "canvasLive", sessionId, ...update });
+                        const visible = canvasUpdateForClient(update, { features: clientFeatures });
+                        if (visible) send({ type: "canvasLive", sessionId, ...visible });
                     });
                     canvasSubscriptions.set(sessionId, unsubscribe);
                     send({ type: "subscribedCanvas", sessionId });

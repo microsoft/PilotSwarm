@@ -306,7 +306,7 @@ export async function startServer(opts = {}) {
     // The versioned Web API (the supported product surface). The legacy
     // /api/rpc + /portal-ws routes below stay mounted through the same
     // dispatcher during the deprecation window.
-    app.use("/api/v1", createApiRouter({ runtime, requireAuth }));
+    app.use("/api/v1", createApiRouter({ runtime, requireAuth, linkOrigins }));
 
     app.post("/api/rpc", requireAuth, async (req, res) => {
         const method = String(req.body?.method || "").trim();
