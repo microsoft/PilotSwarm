@@ -547,3 +547,82 @@ test("gap recovery retains the highest tick received during a slow read", async 
     assert.equal(seen.at(-1).seq, 5);
     await client.stop();
 });
+
+// ── Canvas comments ─────────────────────────────────────────────────────
+
+test("canvasComments posts the request to the comment route and returns the CommentResult", async () => {
+    const answer = { ok: true, threads: [], nextAfter: null };
+    const { client, calls } = createClient({ responses: [jsonResponse(answer)], token: "tok" });
+    const result = await client.canvasComments("s 1", { op: "list", slot: 2 });
+    assert.deepEqual(result, answer);
+    assert.equal(calls[0].url, `https://portal.example.com${API_PREFIX}/sessions/s%201/canvas-comments`);
+    assert.equal(calls[0].options.method, "POST");
+    assert.equal(calls[0].options.headers["content-type"], "application/json");
+    assert.equal(calls[0].options.headers.authorization, "Bearer tok");
+    assert.deepEqual(JSON.parse(calls[0].options.body), { op: "list", slot: 2 });
+});
+
+test("canvasComments returns a structured refusal as the result, without signing out", async () => {
+    let forbidden = 0;
+    const refusal = { ok: false, code: "CONFLICT", error: "changed", changed: ["t1"] };
+    const { client } = createClient({
+        responses: [jsonResponse(refusal, { status: 409 }), jsonResponse({ ok: false, code: "FORBIDDEN", error: "no" }, { status: 403 })],
+        onForbidden: () => { forbidden += 1; },
+    });
+    assert.deepEqual(await client.canvasComments("s1", { op: "edit", slot: 1 }), refusal);
+    assert.deepEqual(await client.canvasComments("s1", { op: "create", slot: 1 }), { ok: false, code: "FORBIDDEN", error: "no" });
+    assert.equal(forbidden, 0);
+});
+
+test("canvasComments throws for 401 and for an answer that is not a CommentResult", async () => {
+    let unauthorized = 0;
+    const { client } = createClient({
+        responses: [
+            jsonResponse({ ok: false, error: "Unauthorized" }, { status: 401 }),
+            jsonResponse({ ok: false, error: { code: "NOT_FOUND", message: "Unknown API route" } }, { status: 404 }),
+        ],
+        onUnauthorized: () => { unauthorized += 1; },
+    });
+    await assert.rejects(client.canvasComments("s1", { op: "list", slot: 1 }), (error) => error instanceof ApiError && error.status === 401);
+    assert.equal(unauthorized, 1);
+    await assert.rejects(client.canvasComments("s1", { op: "list", slot: 1 }), (error) => error instanceof ApiError && error.code === "NOT_FOUND");
+});
+
+test("a client with socket features says hello first on every connection", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    FakeWebSocket.instances = [];
+    const client = new ApiClient({
+        apiUrl: "https://portal.example.com",
+        fetchImpl: async () => jsonResponse({ ok: true, result: {} }),
+        WebSocketImpl: FakeWebSocket,
+        socketFeatures: ["canvas-comments"],
+    });
+    client.subscribeCanvasLive("s1", () => {});
+    await new Promise((resolve) => setImmediate(resolve));
+    const first = FakeWebSocket.instances[0];
+    first.open();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(first.sent, [
+        { type: "hello", features: ["canvas-comments"] },
+        { type: "subscribeCanvas", sessionId: "s1" },
+    ]);
+    first.close(1006, "network");
+    t.mock.timers.tick(2000);
+    await new Promise((resolve) => setImmediate(resolve));
+    const second = FakeWebSocket.instances[1];
+    second.open();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(second.sent[0], { type: "hello", features: ["canvas-comments"] });
+    await client.stop();
+});
+
+test("a client without socket features sends no hello", async () => {
+    const client = createWsClient();
+    client.subscribeCanvasLive("s1", () => {});
+    await new Promise((resolve) => setImmediate(resolve));
+    const socket = FakeWebSocket.instances[0];
+    socket.open();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(socket.sent, [{ type: "subscribeCanvas", sessionId: "s1" }]);
+    await client.stop();
+});
