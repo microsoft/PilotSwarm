@@ -48,6 +48,26 @@ function deps(catalog, sid, sent = []) {
 
 const create = (d, who, tid, text = "Which flag?") => canvasCommentOp(d, who, { op: "create", slot: 1, tid, anchor: { kind: "canvas" }, quote: "", rev: 1, text });
 
+async function threadBytes(catalog, env, sid) {
+    const { rows } = await catalog.pool.query(
+        `SELECT COALESCE(sum(octet_length(value::text)), 0)::bigint AS n FROM "${env.cmsSchema}".canvas_kv
+          WHERE session_id = $1 AND slot = 1 AND deleted_at IS NULL AND left(key, 5) = 'cm/t/'`, [sid]);
+    return Number(rows[0].n);
+}
+
+/** A legacy thread-class row of exactly `bytes` bytes, inserted past the procs (as rows from before 0106). */
+async function legacyRow(catalog, env, sid, key, bytes) {
+    const probe = async (n) => {
+        const { rows } = await catalog.pool.query(`SELECT octet_length(jsonb_build_object('v', repeat('a', $1::int))::text) AS n`, [n]);
+        return Number(rows[0].n);
+    };
+    const n = bytes - (await probe(0));
+    assertEqual(await probe(n), bytes, "legacy row size");
+    await catalog.pool.query(
+        `INSERT INTO "${env.cmsSchema}".canvas_kv (session_id, slot, key, value) VALUES ($1, 1, $2, jsonb_build_object('v', repeat('a', $3::int)))`,
+        [sid, key, n]);
+}
+
 describe("canvas comment operations", () => {
     it("the canvas record: an older draw never overwrites a newer one", { timeout: TIMEOUT }, async () => {
         const env = await getEnv();
@@ -59,7 +79,7 @@ describe("canvas comment operations", () => {
             await catalog.setCanvasCommentSettings(sid, 1, { rev: 3, comments: false, clearedRev: 2 });
             await catalog.setCanvasCommentSettings(sid, 1, { rev: 2, comments: true, clearedRev: 0 });
             const r = await catalog.getCanvasCommentSettings(sid, 1);
-            assertEqual(JSON.stringify(r), JSON.stringify({ comments: false, clearedRev: 2, drawnRev: 3 }));
+            assertEqual(JSON.stringify({ comments: r.comments, clearedRev: r.clearedRev, drawnRev: r.drawnRev }), JSON.stringify({ comments: false, clearedRev: 2, drawnRev: 3 }));
             // The latest_rev of 0045 is not moved by the record.
             const mint = await catalog.mintCanvasRev(sid, 1, 0);
             assert(mint >= 1, "mint still works on the row");
@@ -88,14 +108,14 @@ describe("canvas comment operations", () => {
             const quiet = { ...d, enqueue: async (prompt, options) => d.sent.push({ prompt, options }) };
             const sent = await canvasCommentOp(quiet, user(CAROL), { op: "send", slot: 1, batch, items: [{ tid: t, rid: null }] });
             assertEqual(sent.batch.status, "queued", JSON.stringify(sent));
-            assertEqual(d.sent[0].options.clientMessageIds[0], batch);
+            assertEqual(d.sent[0].options.clientMessageIds[0], `cm:1:${batch}`);
             // The turn records the message; the tab is gone; the next list settles it.
-            await catalog.recordEvents(sid, [{ eventType: "user.message", data: { content: d.sent[0].prompt, clientMessageIds: [batch] } }]);
+            await catalog.recordEvents(sid, [{ eventType: "user.message", data: { content: d.sent[0].prompt, clientMessageIds: [`cm:1:${batch}`] } }]);
             const list = await canvasCommentOp(d, user(CAROL), { op: "list", slot: 1 });
             assertEqual(list.threads[0].status, "sent");
             assertEqual(list.threads[0].replies[0].status, "saved", "Alice's reply was not in the batch");
             assertEqual(list.batches.length, 0);
-            assertEqual(await catalog.canvasKvGet(sid, 1, `cm/b/${batch}`), null);
+            assertEqual((await catalog.canvasKvGet(sid, 1, `cm/b/${batch}`)).value.v.status, "delivered", "kept as a receipt");
             // A people read on the generic path never sees a comment row.
             const generic = await catalog.canvasKvList(sid, 1, null, 200, null, "cm/");
             assertEqual(generic.length, 0);
@@ -115,14 +135,14 @@ describe("canvas comment operations", () => {
             await create(quiet, user(CAROL), t);
             const b1 = `b-${id()}`;
             await canvasCommentOp(quiet, user(CAROL), { op: "send", slot: 1, batch: b1, items: [{ tid: t, rid: null }] });
-            await catalog.recordEvents(sid, [{ eventType: "session.fifo_overflow", data: { clientMessageIds: [b1], reasons: ["full"] } }]);
+            await catalog.recordEvents(sid, [{ eventType: "session.fifo_overflow", data: { clientMessageIds: [`cm:1:${b1}`], reasons: ["full"] } }]);
             const [ov] = await catalog.getSessionEventsBefore(sid, Number.MAX_SAFE_INTEGER, 1);
             const returned = await canvasCommentOp(quiet, user(CAROL), { op: "reconcile", slot: 1, batch: b1, seq: ov.seq });
             assertEqual(returned.batch.status, "returned");
             assertEqual(returned.threads[0].status, "saved");
             const b2 = `b-${id()}`;
             assertEqual((await canvasCommentOp(quiet, user(CAROL), { op: "send", slot: 1, batch: b2, items: [{ tid: t, rid: null }] })).batch.status, "queued");
-            await catalog.recordEvents(sid, [{ eventType: "user.message", data: { content: `[canvas-comments] ${JSON.stringify({ slot: 1, batch: b2, count: 1, items: [] })}`, clientMessageIds: [b2] } }]);
+            await catalog.recordEvents(sid, [{ eventType: "user.message", data: { content: `[canvas-comments] ${JSON.stringify({ slot: 1, batch: b2, count: 1, items: [] })}`, clientMessageIds: [`cm:1:${b2}`] } }]);
             const [um] = await catalog.getSessionEventsBefore(sid, Number.MAX_SAFE_INTEGER, 1);
             const delivered = await canvasCommentOp(quiet, user(CAROL), { op: "reconcile", slot: 1, batch: b2, seq: um.seq });
             assertEqual(delivered.batch.status, "delivered");
@@ -200,6 +220,44 @@ describe("canvas comment operations", () => {
             const row = await catalog.canvasKvGet(sid, 1, "cm/mode");
             assertEqual(JSON.stringify(row.value.v), JSON.stringify({ on: true, setRev: 2 }));
             assertEqual(row.value.src, "cm");
+        } finally {
+            await catalog.close?.();
+        }
+    });
+
+    it("the thread byte budget: a rewrite that does not grow passes at the exact cap and over it; growth and new rows do not", { timeout: TIMEOUT }, async () => {
+        const env = await getEnv();
+        const catalog = await createCatalog(env);
+        try {
+            const sid = await setup(catalog, env, "cap");
+            const d = deps(catalog, sid);
+            const t = id();
+            assertEqual((await create(d, user(CAROL), t, "Sent at the cap")).ok, true);
+            const CAP = 2 * 1024 * 1024;
+            // Fill the class to exactly the cap with legacy rows of at most 30,000 bytes.
+            let left = CAP - (await threadBytes(catalog, env, sid));
+            let i = 0;
+            while (left > 0) {
+                const size = left > 60_000 ? 30_000 : left > 30_000 ? left - 20_000 : left;
+                await legacyRow(catalog, env, sid, `cm/t/legacy${String(i++).padStart(4, "0")}`, size);
+                left -= size;
+            }
+            assertEqual(await threadBytes(catalog, env, sid), CAP, "exactly at the cap");
+            assertEqual((await create(d, user(CAROL), id())).code, "QUOTA", "a new thread does not fit");
+            const batch = `b-${id()}`;
+            const quiet = { store: catalog, sessionId: sid, enqueue: async () => {} };
+            const sent = await canvasCommentOp(quiet, user(CAROL), { op: "send", slot: 1, batch, items: [{ tid: t, rid: null }] });
+            assertEqual(sent.batch?.status, "queued", JSON.stringify(sent));
+            const grow = await canvasCommentOp(d, user(ALICE), { op: "reply", slot: 1, tid: t, rid: id(), rev: 1, text: "grows" });
+            assertEqual(grow.code, "QUOTA", "a reply grows the row");
+            // Over the cap (more legacy rows), delivery still marks the item sent.
+            await legacyRow(catalog, env, sid, "cm/t/legacyover", 10_000);
+            assert(await threadBytes(catalog, env, sid) > CAP, "over the cap");
+            await catalog.recordEvents(sid, [{ eventType: "user.message", data: { content: "x", clientMessageIds: [`cm:1:${batch}`] } }]);
+            const [ev] = await catalog.getSessionEventsBefore(sid, Number.MAX_SAFE_INTEGER, 1);
+            const done = await canvasCommentOp(quiet, user(CAROL), { op: "reconcile", slot: 1, batch, seq: ev.seq });
+            assertEqual(done.batch.status, "delivered", JSON.stringify(done));
+            assertEqual(done.threads[0].status, "sent");
         } finally {
             await catalog.close?.();
         }
