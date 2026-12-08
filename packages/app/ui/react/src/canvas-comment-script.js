@@ -343,10 +343,19 @@ export function canvasCommentKit() {
         return el.namespaceURI === SVG_NS && el.hasAttribute("data-part");
     }
 
+    function isOuterSvg(el) {
+        return el.localName === "svg" && !(el.parentElement && el.parentElement.closest("svg"));
+    }
+
+    // Parts: the HTML blocks of PART_SELECTOR, any element with data-part, an
+    // svg label (<text>) and a whole diagram (an svg with no svg around it).
+    // A node belongs to its innermost part.
     function isPart(el) {
         if (!el || el.nodeType !== 1) return false;
+        if (el.hasAttribute("data-part")) return true;
         if (el.namespaceURI === HTML_NS) return el.matches(PART_SELECTOR);
-        return isSvgPart(el);
+        if (el.namespaceURI === SVG_NS) return el.localName === "text" || isOuterSvg(el);
+        return false;
     }
 
     function partOf(node) {
@@ -359,7 +368,7 @@ export function canvasCommentKit() {
     function allParts(doc) {
         const c = cache();
         if (!c.parts) {
-            c.parts = Array.prototype.filter.call(doc.querySelectorAll(PART_SELECTOR + ",[data-part]"), isPart);
+            c.parts = Array.prototype.filter.call(doc.querySelectorAll(PART_SELECTOR + ",[data-part],svg,text"), isPart);
         }
         return c.parts;
     }
@@ -398,6 +407,16 @@ export function canvasCommentKit() {
             key = "$" + hashOf(names.sort().join("\n")).slice(0, 16);
         }
         return { svg: key, name: el.getAttribute("data-part") };
+    }
+
+    // The name of a data-part part. An HTML part is named within its nearest
+    // ancestor with an id; its own id, if any, identifies it first.
+    function partKey(el) {
+        if (!el.hasAttribute("data-part")) return null;
+        if (el.namespaceURI === SVG_NS) return svgPartKey(el);
+        let scope = "";
+        for (let n = el.parentElement; n; n = n.parentElement) if (n.id) { scope = "#" + n.id; break; }
+        return { svg: "html" + scope, name: el.getAttribute("data-part") };
     }
 
     function samePart(a, b) {
@@ -462,7 +481,7 @@ export function canvasCommentKit() {
         const out = [];
         for (const el of allParts(doc)) {
             if (el.localName !== tag) continue;
-            if (part ? !samePart(part, svgPartKey(el)) : isSvgPart(el)) continue;
+            if (part ? !samePart(part, partKey(el)) : el.hasAttribute("data-part")) continue;
             if (textInfo(el).hash !== hash) continue;
             if (!tableEvidenceEqual(table, tableOf(el))) continue;
             out.push(el);
@@ -477,7 +496,7 @@ export function canvasCommentKit() {
         if (el.id) t.id = el.id;
         const scope = scopeOf(el);
         if (scope) t.scope = scope;
-        const part = svgPartKey(el);
+        const part = partKey(el);
         if (part) t.part = part;
         t.text = headTail(info.text, TEXT_HALF);
         t.hash = info.hash;
@@ -567,11 +586,29 @@ export function canvasCommentKit() {
         return headTail(text, QUOTE_HALF);
     }
 
+    // What a part comment quotes. A whole svg or an svg group reads as its
+    // labels; an HTML data-part box reads as laid out, so its block children
+    // do not run together. Identity still uses the plain text content.
+    function partText(el) {
+        if (el.namespaceURI === SVG_NS && el.localName !== "text") {
+            const labels = [];
+            for (const t of el.querySelectorAll("text")) {
+                const s = textInfo(t).text;
+                if (s) labels.push(s);
+            }
+            if (labels.length) return labels.join(" \u00b7 ");
+        } else if (el.namespaceURI === HTML_NS && el.hasAttribute("data-part") && typeof el.innerText === "string") {
+            const s = normalizeText(el.innerText);
+            if (s) return s;
+        }
+        return textInfo(el).text;
+    }
+
     function capturePart(el) {
         if (!isPart(el)) return null;
         const anchor = shrinkAnchor({ kind: "part", target: captureTarget(el) });
         if (!anchor) return null;
-        return { anchor, quote: quoteOf(textInfo(el).text) };
+        return { anchor, quote: quoteOf(partText(el)) };
     }
 
     // The first and last text inside the range that belongs to a part and
@@ -599,10 +636,19 @@ export function canvasCommentKit() {
         const ends = rangeEnds(range);
         if (!ends) return null;
         const [sn, so0] = ends.start;
-        const [en, eo0] = ends.end;
+        let [en, eo0] = ends.end;
         if (inEditable(sn) || inEditable(en)) return null;
         const startEl = partOf(sn);
-        const endEl = partOf(en);
+        let endEl = partOf(en);
+        // Svg labels sit apart on the drawing, so a selection from one label
+        // to another part is clipped to the end of the first.
+        if (startEl !== endEl && (startEl.namespaceURI === SVG_NS || endEl.namespaceURI === SVG_NS)) {
+            const p = domPoint(startEl, textInfo(startEl).text.length, true);
+            if (p.node.nodeType !== 3) return null;
+            endEl = startEl;
+            en = p.node;
+            eo0 = p.offset;
+        }
         const so = normOffset(startEl, sn, so0);
         const eo = normOffset(endEl, en, eo0);
         const r = range.cloneRange();
@@ -649,7 +695,7 @@ export function canvasCommentKit() {
         if (at >= 0) return { status: "exact", el: live[at] };
         if (idEl) return { status: "approximate", reason: "text-changed", el: idEl };
         if (t.part) {
-            const named = allParts(doc).filter((el) => el.localName === t.tag && samePart(t.part, svgPartKey(el)));
+            const named = allParts(doc).filter((el) => el.localName === t.tag && samePart(t.part, partKey(el)));
             if (named.length === 1 && textInfo(named[0]).hash !== t.hash) return { status: "approximate", reason: "text-changed", el: named[0] };
         }
         if (t.scope && typeof t.scope.id === "string") {
@@ -726,7 +772,7 @@ export function canvasCommentKit() {
             const c = doc.getElementById(t.id);
             if (c && c.localName === t.tag) el = c;
         } else if (t.part && typeof t.part === "object") {
-            const found = allParts(doc).filter((c) => c.localName === t.tag && samePart(t.part, svgPartKey(c)));
+            const found = allParts(doc).filter((c) => c.localName === t.tag && samePart(t.part, partKey(c)));
             if (found.length === 1) el = found[0];
         } else if (isTable) {
             const rows = tableRowsByEvidence(doc, tb);
@@ -792,6 +838,17 @@ export function canvasCommentKit() {
         return { x: round(x1), y: round(y1), width: round(x2 - x1), height: round(y2 - y1) };
     }
 
+    // Some engines give no client rects for a range in svg text: then the
+    // bounding box, or the box of the part around the range end.
+    function rangeRects(range) {
+        const rects = range.getClientRects();
+        if (rects.length) return rects;
+        const r = range.getBoundingClientRect();
+        if (r.width || r.height) return [r];
+        const el = partOf(range.endContainer);
+        return el ? [el.getBoundingClientRect()] : [];
+    }
+
     function resultRect(res) {
         if (res.range) {
             const r = res.range.getBoundingClientRect();
@@ -828,6 +885,7 @@ export function canvasCommentKit() {
         let hoverEl = null;
         let hoverHold = 0;
         let hideTimer = 0;
+        let widenTo = null;
         let selTarget = null;
         let picker = null;
         let results = new Map();
@@ -1108,7 +1166,7 @@ export function canvasCommentKit() {
                 let key;
                 let spot;
                 if (r.status === "exact" && r.range && r.text) {
-                    const rects = r.range.getClientRects();
+                    const rects = rangeRects(r.range);
                     const last = rects[rects.length - 1];
                     if (!last || !inViewport(last)) continue;
                     // Threads share a marker only when their ranges end at the
@@ -1178,7 +1236,7 @@ export function canvasCommentKit() {
                 place(b, g.spot);
             }
             if (state.canWrite && selTarget) {
-                const rects = selTarget.range.getClientRects();
+                const rects = rangeRects(selTarget.range);
                 const end = rects[rects.length - 1];
                 if (end && inViewport(end)) {
                     const touch = pointerType === "touch";
@@ -1242,12 +1300,15 @@ export function canvasCommentKit() {
         function setHover(el, hold) {
             win.clearTimeout(hideTimer);
             hideTimer = 0;
+            widenTo = null;
             if (el !== hoverEl) { hoverEl = el; scheduleLayout(); }
             if (hold) hoverHold = Date.now() + hold;
         }
 
         function hideHoverSoon(ms) {
-            if (hideTimer || !hoverEl) return;
+            if ((hideTimer && !widenTo) || !hoverEl) return;
+            win.clearTimeout(hideTimer);
+            widenTo = null;
             hideTimer = win.setTimeout(() => {
                 hideTimer = 0;
                 if (Date.now() < hoverHold) return;
@@ -1256,12 +1317,30 @@ export function canvasCommentKit() {
             }, ms);
         }
 
+        // From a part to the part around it (a label to its diagram): wait a
+        // moment, so the pointer can cross the outer part to the inner part's
+        // button.
+        function widenHoverSoon(el, ms) {
+            if (hideTimer && widenTo === el) return;
+            win.clearTimeout(hideTimer);
+            widenTo = el;
+            hideTimer = win.setTimeout(() => {
+                hideTimer = 0;
+                widenTo = null;
+                if (Date.now() < hoverHold || !el.isConnected) return;
+                hoverEl = el;
+                scheduleLayout();
+            }, ms);
+        }
+
         function onMouseMove(e) {
             if (!state || !state.canWrite || pointerDown) return;
-            if (e.target === host) { win.clearTimeout(hideTimer); hideTimer = 0; return; }
+            if (e.target === host) { win.clearTimeout(hideTimer); hideTimer = 0; widenTo = null; return; }
             const el = partOf(e.target);
-            if (el && !inEditable(el)) setHover(el, 0);
-            else hideHoverSoon(300);
+            if (el && !inEditable(el)) {
+                if (hoverEl && el !== hoverEl && hoverEl.isConnected && el.contains(hoverEl)) widenHoverSoon(el, 300);
+                else setHover(el, 0);
+            } else hideHoverSoon(300);
         }
 
         function onMouseOut(e) {
@@ -1452,6 +1531,7 @@ export function canvasCommentKit() {
             if (layoutFrame) win.cancelAnimationFrame(layoutFrame);
             layoutFrame = 0;
             hoverEl = null;
+            widenTo = null;
             selTarget = null;
             picker = null;
             pointerDown = false;
