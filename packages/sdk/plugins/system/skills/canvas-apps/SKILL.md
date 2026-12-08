@@ -365,7 +365,8 @@ again.
 
 People who can write to the session can comment on any canvas in the portal:
 on a text selection, a paragraph, a heading, a list item, a table row or cell,
-an svg element with `data-part`, or the whole canvas. You do not build this.
+a diagram label (svg `<text>`), a whole diagram (svg), any element with
+`data-part`, or the whole canvas. You do not build this.
 The portal adds it to every canvas.
 
 - **How they reach you.** A person saves comments, then sends them. You get one
@@ -378,6 +379,11 @@ The portal adds it to every canvas.
 - **Keep element ids stable across redraws.** Comments find their place by
   element `id` first. Give sections, rows and charts an `id`, and keep it when
   you redraw.
+- **Make diagram boxes commentable.** Give every diagram an `id`. Wrap each
+  node, its shape and its labels, in `<g id="..." data-part="...">`; for HTML
+  boxes, put `data-part` on the box. Then a whole box takes comments and stays
+  exact across redraws. Without it, people can comment only on one label or on
+  the whole diagram, and a changed label loses its comments.
 - **After a redraw that changed a commented part**, reanchor the thread to the
   new place, or resolve it if your change answered it. A thread you do not
   reanchor stays on its old place when the text is unchanged, and otherwise

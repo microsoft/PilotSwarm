@@ -331,7 +331,21 @@ one `[canvas-comments]` message. Answer with the `canvas_comment` tool. To keep
 their comments in place:
 
 - Give sections, table rows and charts a stable `id`, and keep it when you
-  redraw. Put `data-part` on svg elements people may point at.
+  redraw.
+- Give every diagram an `id`. Wrap each node, its shape and its labels, in
+  `<g id="..." data-part="...">`. For HTML boxes, put `data-part` on the
+  box. Then people can comment on a whole box, and the comment stays exact
+  when you redraw. Without it, people can comment only on one label or on the
+  whole diagram.
+
+      <svg id="lifecycle" viewBox="0 0 620 280" role="img" aria-label="Request lifecycle">
+        <g id="n-orchestrator" data-part="orchestrator">
+          <rect x="245" y="42" width="130" height="76" rx="13"/>
+          <text x="310" y="73">Orchestrator</text>
+          <text x="310" y="94">routes durable work</text>
+        </g>
+      </svg>
+
 - After a redraw that changed a commented part, `reanchor` or `resolve` the
   thread. The `canvas-apps` skill has the details.
 
