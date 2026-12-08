@@ -195,10 +195,24 @@ function mergeMode(entry, mode) {
     return { ...entry, mode: next };
 }
 
+/** A batch's status moves one way: claimed, then queued, then returned or delivered. */
+const BATCH_STATUS_RANK = { claimed: 0, queued: 1, returned: 2, delivered: 2 };
+
+function batchRank(batch) {
+    return BATCH_STATUS_RANK[batch?.status] ?? -1;
+}
+
+/** The newer of two answers for one batch: a lower status is an older answer and never replaces a higher one. */
+function newerBatch(existing, incoming) {
+    return existing && batchRank(existing) > batchRank(incoming) ? existing : incoming;
+}
+
 function mergeBatch(entry, batch) {
     const id = batchIdOf(batch);
     if (!id || typeof batch !== "object") return entry;
-    return { ...entry, batches: { ...entry.batches, [id]: batch } };
+    const next = newerBatch(entry.batches[id], batch);
+    if (next === entry.batches[id]) return entry;
+    return { ...entry, batches: { ...entry.batches, [id]: next } };
 }
 
 function removeBatch(entry, id) {
@@ -233,8 +247,18 @@ function applyLoaded(entry, action) {
     if (action.mode) next = mergeMode(next, action.mode);
     if (action.me && typeof action.me === "object") next = { ...next, me: action.me };
     if (Array.isArray(action.batches)) {
-        if (action.replace === true) next = { ...next, batches: {} };
-        for (const batch of action.batches) next = mergeBatch(next, batch);
+        // A complete list replaces the batch set, but a batch it names keeps a higher status that an answer
+        // brought in after the list started.
+        if (action.replace === true) {
+            const batches = {};
+            for (const batch of action.batches) {
+                const id = batchIdOf(batch);
+                if (id && typeof batch === "object") batches[id] = newerBatch(entry.batches[id], batch);
+            }
+            next = { ...next, batches };
+        } else {
+            for (const batch of action.batches) next = mergeBatch(next, batch);
+        }
     }
     return next;
 }
