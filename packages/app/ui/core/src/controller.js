@@ -8674,6 +8674,12 @@ export class PilotSwarmUiController {
                     }
                 }
             }
+            if (event.eventType === "session.canvas_comments_resync") {
+                // The canvas live channel (re)subscribed: comment
+                // invalidations sent before it are not replayed, so list the
+                // loaded slots again (plan, T3 decisions).
+                this.relistCanvasComments(sessionId);
+            }
             if (event.eventType === "session.canvas_plane_released") {
                 // The plane died for this session (server error/rollback).
                 // Clear the reducer's takeover so legacy durable ticks — the
