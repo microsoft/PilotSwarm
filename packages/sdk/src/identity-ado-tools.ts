@@ -34,6 +34,11 @@ import {
 } from "./identity-sessions.js";
 import type { IdentitySecret } from "./identity-secret-redaction.js";
 import type { IdentitySendGate } from "./identity-sessions.js";
+import {
+    IDENTITY_AUDIT_UNAVAILABLE, createIdentityToolAudit, identityAuditWho, identityToolAuditFromEnv, identityToolOutcome,
+    type IdentityToolAudit, type IdentityToolAuditMode, type IdentityToolCallStore, type IdentityToolCallTrack,
+    type IdentityToolCallWorkflowContext,
+} from "./identity-tool-audit.js";
 
 
 /** The application tool that acts as the session owner in a Run-as-me session (same name and parameters everywhere). */
@@ -267,6 +272,8 @@ export interface IdentityAdoFetchOptions {
     fetch?: typeof fetch;
     timeoutMs?: number;
     log?: (message: string) => void;
+    /** AUDIT-1: the one writer of identity_tool_calls; null or absent when PILOTSWARM_IDENTITY_TOOL_AUDIT is off. */
+    audit?: IdentityToolAudit | null;
 }
 
 /** A coded refusal. The message is fixed wording: no token, URL argument or upstream text. */
@@ -318,6 +325,47 @@ function sendGateStopped(gate: IdentitySendGate | null): boolean {
     return gate?.signal?.aborted === true;
 }
 
+/** The Workflow script step's context bound by the host's entry point, or null (a chat or agent-step call). */
+function workflowContextOf(invocation: any): IdentityToolCallWorkflowContext | null {
+    const w = invocation?.identityWorkflow;
+    return w && typeof w === "object" && typeof w.runId === "string" && typeof w.nodeExecutionId === "string"
+        && Number.isInteger(w.step) ? { runId: w.runId, nodeExecutionId: w.nodeExecutionId, step: w.step } : null;
+}
+
+/**
+ * AUDIT-1: one delegated call under the audit. The attempt row is written inside the call, after the identity check and
+ * before the token is read (a failed write sends nothing); the row is settled here once the call ends: "ok" for a 2xx
+ * answer, HTTP_<status> for another answer, or the error's code. A refusal writes one row with its code.
+ */
+async function auditedIdentityCall(
+    audit: IdentityToolAudit | null | undefined, invocation: any, tool: string, resource: string,
+    resolveIdentity: (sessionId: string) => Promise<IdentityTreeInfo | null>,
+    run: (track: IdentityToolCallTrack | null) => Promise<Response>,
+): Promise<Response> {
+    if (!audit) return run(null);
+    const sessionId = invocationSessionId(invocation);
+    const track = audit.track({
+        sessionId, tool, resource, workflow: workflowContextOf(invocation),
+        resolveOwner: async () => identityAuditWho(sessionId ? await resolveIdentity(sessionId) : null),
+    });
+    let res: Response;
+    try {
+        res = await run(track);
+    } catch (err: any) {
+        await track.finish(identityToolOutcome(err?.code));
+        throw err;
+    }
+    await track.finish(res.ok ? "ok" : `HTTP_${res.status}`);
+    return res;
+}
+
+/** The attempt row, before the token is read. */
+async function auditAttempt(track: IdentityToolCallTrack | null, identity: IdentityTreeInfo, fail: () => Error): Promise<void> {
+    if (!track) return;
+    track.identify(identity as any);
+    try { await track.attempt(); } catch { throw fail(); }
+}
+
 /**
  * Build the per-invocation `adoFetch`. Order of checks, each failing closed before anything is sent:
  * URL (origin, pinned organization), method (GET, or POST to wit/wiql with a validated query), caller abort,
@@ -338,7 +386,7 @@ export function createIdentityAdoFetch(options: IdentityAdoFetchOptions): (invoc
         if (wiqlCalls.size > 10_000) wiqlCalls.delete(wiqlCalls.keys().next().value as string);
         return true;
     };
-    return (invocation: any) => async (rawUrl: string, init: IdentityAdoFetchInit = {}) => {
+    const once = async (invocation: any, track: IdentityToolCallTrack | null, rawUrl: string, init: IdentityAdoFetchInit): Promise<Response> => {
         const sessionId = invocationSessionId(invocation);
         const gate = sendGateOf(invocation);
         let org: string;
@@ -379,6 +427,8 @@ export function createIdentityAdoFetch(options: IdentityAdoFetchOptions): (invoc
         if (!identity || identity.mode !== "user" || !identity.rootSessionId || !identity.provider || !identity.subject) {
             throw new IdentityAdoError(IDENTITY_TOKEN_NOT_IDENTITY_TREE, "The owner's token is only used in the owner's own Run-as-me session; nothing was sent.");
         }
+        await auditAttempt(track, identity, () => new IdentityAdoError(IDENTITY_AUDIT_UNAVAILABLE,
+            "The call's audit record could not be written; nothing was sent."));
         // The complete token configuration is checked again at every call, before the broker opens anything.
         try { identityTokenConfigFromEnv(env); } catch (err: any) {
             const code = typeof err?.code === "string" && BROKER_CODES.has(err.code) ? err.code : IDENTITY_TOKEN_KEY_PROVIDER_REFUSED;
@@ -456,6 +506,7 @@ export function createIdentityAdoFetch(options: IdentityAdoFetchOptions): (invoc
         }
         let res: Response;
         if (gate) gate.state = "dispatched";
+        track?.dispatched();
         try {
             res = await fetchImpl(url.toString(), body !== undefined
                 ? { method: "POST", headers, body, signal: controller.signal, redirect: "error" }
@@ -465,6 +516,7 @@ export function createIdentityAdoFetch(options: IdentityAdoFetchOptions): (invoc
             throw new IdentityAdoError(IDENTITY_ADO_REQUEST_FAILED, "The Azure DevOps request did not complete.");
         }
         if (gate) gate.state = "answered";
+        track?.answered();
         // A WIQL body is read here under the cap, with the timeout and the caller's abort still in force.
         try {
             if (body !== undefined) res = await cappedWiqlResponse(res, () => controller.abort());
@@ -475,6 +527,9 @@ export function createIdentityAdoFetch(options: IdentityAdoFetchOptions): (invoc
         log(`[identity] ado_rest identity=user-delegated session=${sessionId.replace(/[^A-Za-z0-9-]/g, "").slice(0, 64)} status=${res.status}`);
         return res;
     };
+    return (invocation: any) => (rawUrl: string, init: IdentityAdoFetchInit = {}) =>
+        auditedIdentityCall(options.audit, invocation, ADO_REST_TOOL, "ado", options.resolveIdentity,
+            (track) => once(invocation, track, rawUrl, init));
 }
 
 /** The token resource key and the settings that name where its token may be sent. */
@@ -653,6 +708,8 @@ export interface IdentityKustoFetchOptions {
     log?: (message: string) => void;
     /** The tool name the approval prompt shows (default "kusto"). */
     toolName?: string;
+    /** AUDIT-1: the one writer of identity_tool_calls; null or absent when PILOTSWARM_IDENTITY_TOOL_AUDIT is off. */
+    audit?: IdentityToolAudit | null;
 }
 
 /**
@@ -680,7 +737,7 @@ export function createIdentityKustoFetch(options: IdentityKustoFetchOptions): (i
     };
     const unavailable = (code: string) => new IdentityKustoError(code,
         `Your Kusto token is not available, and a Run-as-me session never uses the cluster identity; nothing was sent. ${identityTokenNextStep(code)}`);
-    return (invocation: any) => async (rawUrl: string, init: IdentityKustoFetchInit = {}) => {
+    const once = async (invocation: any, track: IdentityToolCallTrack | null, rawUrl: string, init: IdentityKustoFetchInit): Promise<Response> => {
         const sessionId = invocationSessionId(invocation);
         const gate = sendGateOf(invocation);
         let configured = false;
@@ -717,6 +774,8 @@ export function createIdentityKustoFetch(options: IdentityKustoFetchOptions): (i
         if (!identity || identity.mode !== "user" || !identity.rootSessionId || !identity.provider || !identity.subject) {
             throw new IdentityKustoError(IDENTITY_TOKEN_NOT_IDENTITY_TREE, "The owner's token is only used in the owner's own Run-as-me session; nothing was sent.");
         }
+        await auditAttempt(track, identity, () => new IdentityKustoError(IDENTITY_AUDIT_UNAVAILABLE,
+            "The query's audit record could not be written; nothing was sent."));
         try { identityTokenConfigFromEnv(env); } catch (err: any) {
             const code = typeof err?.code === "string" && BROKER_CODES.has(err.code) ? err.code : IDENTITY_TOKEN_KEY_PROVIDER_REFUSED;
             throw new IdentityKustoError(code, `User tokens are not configured on this worker; nothing was sent. ${IDENTITY_NEXT_ENABLE_TOKENS}`);
@@ -788,6 +847,7 @@ export function createIdentityKustoFetch(options: IdentityKustoFetchOptions): (i
         }
         let res: Response;
         if (gate) gate.state = "dispatched";
+        track?.dispatched();
         try {
             res = await fetchImpl(url.toString(), { method: "POST", headers, body, signal: controller.signal, redirect: "error" });
         } catch {
@@ -795,6 +855,7 @@ export function createIdentityKustoFetch(options: IdentityKustoFetchOptions): (i
             throw new IdentityKustoError(IDENTITY_KUSTO_REQUEST_FAILED, "The Kusto request did not complete.");
         }
         if (gate) gate.state = "answered";
+        track?.answered();
         try {
             res = await cappedKustoResponse(res, () => controller.abort());
         } finally {
@@ -804,20 +865,30 @@ export function createIdentityKustoFetch(options: IdentityKustoFetchOptions): (i
         log(`[identity] kusto identity=user-delegated session=${sessionId.replace(/[^A-Za-z0-9-]/g, "").slice(0, 64)} status=${res.status}`);
         return res;
     };
+    return (invocation: any) => (rawUrl: string, init: IdentityKustoFetchInit = {}) => {
+        const name = typeof invocation?.toolName === "string" && /^[A-Za-z0-9_.-]{1,64}$/.test(invocation.toolName) ? invocation.toolName : defaultTool;
+        return auditedIdentityCall(options.audit, invocation, name, IDENTITY_KUSTO_RESOURCE_KEY, options.resolveIdentity,
+            (track) => once(invocation, track, rawUrl, init));
+    };
 }
 
 export interface IdentityTokenToolsCatalog {
     identityTokenStore?(): IdentityTokenStore;
     recordEvents(sessionId: string, events: { eventType: string; data: unknown }[]): Promise<void>;
     getSessionIdentity(sessionId: string): Promise<IdentityTreeInfo | null>;
+    /** AUDIT-1 (migration 0121): required when PILOTSWARM_IDENTITY_TOOL_AUDIT is on. */
+    identityToolCallStore?(): IdentityToolCallStore;
 }
 
 /** Wraps a tool handler so it runs with the owner's `adoFetch`. Created only by createIdentityAdoDelegation. */
 export type IdentityToolDelegate = (
     handler: (args: any, invocation: any) => any,
     durableSessionId?: string,
-    /** sendGate: a Workflow script step's stop signal and send state, bound only by the host's entry point. */
-    opts?: { sendGate?: IdentitySendGate },
+    /**
+     * sendGate: a Workflow script step's stop signal and send state; workflow: its run, node execution and step for the
+     * audit row. Both are bound only by the host's entry point.
+     */
+    opts?: { sendGate?: IdentitySendGate; workflow?: IdentityToolCallWorkflowContext },
 ) => (args: any, invocation: any) => Promise<any>;
 
 export interface IdentityAdoDelegation {
@@ -825,6 +896,8 @@ export interface IdentityAdoDelegation {
     delegate: IdentityToolDelegate;
     /** Kusto-marked tools only: their context carries only kustoFetch. */
     kustoDelegate?: IdentityToolDelegate;
+    /** AUDIT-1: the one writer of identity_tool_calls, or null when the setting is off. */
+    audit?: IdentityToolAudit | null;
 }
 
 /**
@@ -839,8 +912,11 @@ export function createIdentityAdoDelegation(options: {
     log?: (message: string) => void;
     fetch?: typeof fetch;
     brokerOptions?: Partial<Pick<IdentityTokenBrokerOptions, "now" | "sleep" | "pollMs" | "approvalTimeoutMs" | "onSignInExpired" | "onApprovalWaiting">>;
+    /** PILOTSWARM_IDENTITY_TOOL_AUDIT as the worker resolved it; read from env when absent (a malformed value throws). */
+    toolAudit?: IdentityToolAuditMode;
 }): IdentityAdoDelegation | null {
     const env = options.env ?? process.env;
+    const auditMode = options.toolAudit ?? identityToolAuditFromEnv(env);
     const catalog = options.catalog;
     if (!identitySessionsEnabled(env) || !catalog || typeof catalog.identityTokenStore !== "function") return null;
     const organization = String(env[IDENTITY_ADO_ORGANIZATION_ENV] ?? "").trim();
@@ -870,8 +946,19 @@ export function createIdentityAdoDelegation(options: {
         recordEvent: (sessionId, event) => catalog.recordEvents(sessionId, [event]),
         env,
     });
+    // AUDIT-1: one writer for every delegated call; none when the setting is off.
+    let audit: IdentityToolAudit | null = null;
+    if (auditMode === "on") {
+        const store = (catalog as IdentityTokenToolsCatalog).identityToolCallStore?.();
+        if (!store) {
+            log(`[identity] ${ADO_REST_TOOL} user-token delegation not enabled: ${IDENTITY_AUDIT_UNAVAILABLE} (the tool-call audit is on but this catalog has no audit table).`);
+            return null;
+        }
+        audit = createIdentityToolAudit(store);
+    }
     const adoFetchFor = createIdentityAdoFetch({
         broker,
+        audit,
         resolveIdentity: (sessionId) => catalog.getSessionIdentity(sessionId),
         organization,
         env,
@@ -880,6 +967,7 @@ export function createIdentityAdoDelegation(options: {
     });
     const kustoFetchFor = createIdentityKustoFetch({
         broker,
+        audit,
         resolveIdentity: (sessionId) => catalog.getSessionIdentity(sessionId),
         env,
         log,
@@ -888,9 +976,9 @@ export function createIdentityAdoDelegation(options: {
     const storage = identityToolContextStorage();
     // The guard wraps the session's outer handler, so the durable session id comes from the session itself.
     const bindInvocation = (invocation: any, durableSessionId: string | undefined,
-        opts: { sendGate?: IdentitySendGate } | undefined): any => {
-        // The gate comes only from the host's entry point, never from the invocation.
-        const bound = { ...(invocation ?? {}), sendGate: opts?.sendGate };
+        opts: { sendGate?: IdentitySendGate; workflow?: IdentityToolCallWorkflowContext } | undefined): any => {
+        // The gate and the Workflow context come only from the host's entry point, never from the invocation.
+        const bound = { ...(invocation ?? {}), sendGate: opts?.sendGate, identityWorkflow: opts?.workflow };
         return durableSessionId ? { ...bound, durableSessionId } : bound;
     };
     const delegate: IdentityToolDelegate = (handler, durableSessionId, opts) => async (args, invocation) => {
@@ -905,7 +993,7 @@ export function createIdentityAdoDelegation(options: {
         return storage.run(context, () => handler(args, invocation));
     };
     trustIdentityToolDelegate(kustoDelegate, IDENTITY_KUSTO_FETCH_DELEGATION);
-    return { delegate, kustoDelegate };
+    return { delegate, kustoDelegate, audit };
 }
 
 /**

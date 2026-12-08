@@ -893,6 +893,10 @@ export interface IdentitySendGate {
     state?: "dispatched" | "answered";
 }
 
+/** Marks a tool that openIdentityOwnerTokenTool refused because no trusted delegate exists. That refusal never reaches
+ * the delegate's audit writer, so a caller that audits records it. */
+export const IDENTITY_UNDELEGATED_TOOL = Symbol.for("pilotswarm.identity.undelegatedTool");
+
 /**
  * The one entry point to an owner-token tool (WF-SCRIPT-TOOLS design rev 3, SEC-WFST-002). Agent steps reach it through
  * guardIdentitySessionToolHandlers; Workflow script steps reach it through workflow/identity-script-tools.ts. Nothing else
@@ -901,21 +905,25 @@ export interface IdentitySendGate {
  * script step's call asks the owner with the same Allow prompt as an agent step's call.
  */
 export function openIdentityOwnerTokenTool<T extends { name: string; handler?: (...args: any[]) => any }>(
-    tool: T, durableSessionId: string | undefined, opts?: { sendGate?: IdentitySendGate },
+    tool: T, durableSessionId: string | undefined,
+    opts?: { sendGate?: IdentitySendGate; workflow?: { runId: string; nodeExecutionId: string; step: number } },
 ): T {
     const name = safeToolName(tool?.name);
     ownerTokenEntryObserver?.({ tool: name, durableSessionId, interactive: true });
     const delegate = (tool as any)?.identityDelegate;
     if (isIdentityOwnerTokenTool(tool?.name) && trustedDelegateFor(tool, delegate) && typeof tool.handler === "function") {
-        const handler = opts?.sendGate
-            ? delegate(tool.handler, durableSessionId, { sendGate: opts.sendGate })
+        const handler = opts?.sendGate || opts?.workflow
+            ? delegate(tool.handler, durableSessionId, {
+                ...(opts.sendGate ? { sendGate: opts.sendGate } : {}),
+                ...(opts.workflow ? { workflow: opts.workflow } : {}),
+            })
             : delegate(tool.handler, durableSessionId);
         return { ...tool, handler };
     }
     const refusal = identityToolRefusal(IDENTITY_SESSION_DENIED,
         `Tool ${name} cannot act as you on this worker: user tokens are not configured, and a Run-as-me session never uses the cluster identity. `
         + "Next: ask an administrator to turn on user tokens, or use a regular session (it runs as the cluster identity, not as you).");
-    return { ...tool, handler: async () => ({ ...refusal }) };
+    return { ...tool, handler: async () => ({ ...refusal }), [IDENTITY_UNDELEGATED_TOOL]: true };
 }
 
 /**

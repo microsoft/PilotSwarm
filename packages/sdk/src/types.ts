@@ -1630,6 +1630,12 @@ export interface PilotSwarmWorkerOptions {
      */
     workflowStepKinds?: string | null;
     /**
+     * AUDIT-1: whether every tool call made as a Run-as-me session's owner is recorded in identity_tool_calls, in the
+     * PILOTSWARM_IDENTITY_TOOL_AUDIT format (`off` or `on`). Overrides that variable; unset is off. A malformed value
+     * stops the worker at start. Off writes no rows; the `[identity] ...` log line is written either way.
+     */
+    identityToolAudit?: string | null;
+    /**
      * @internal Test-only tuning. Every worker serves the full Workflow engine (the Workflow controller and session orchestration
      * 1.0.83's intake and request turns; workflow/milestone-worker.ts), so nothing here turns it on or off.
      * `intakeAdmissionRetryDelaysMs` replaces the in-place waits of the intake admission's transient retries

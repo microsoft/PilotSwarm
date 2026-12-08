@@ -9,8 +9,8 @@
  *   a cache hit is used, a miss asks the owner (identity.token_approval_requested) per session tree and service. There is
  *   no stored per-step or per-tool grant and no grant-only mode.
  * - Allowlist: only brokered tools the definition declares in scriptTools (IDENTITY_TOOL_NOT_DECLARED otherwise).
- * - Audit: an attempt row (with resource) is written before dispatch; if it fails nothing is sent.
- *   Refusals after the allowlist check are recorded too. The script sees fixed coded text, never tool or broker text.
+ * - Audit (AUDIT-1, setting on): the delegate's one writer records an attempt row (with resource, run and step) before
+ *   dispatch; if it fails nothing is sent. Refusals after the allowlist check are recorded too. The script sees fixed coded text, never tool or broker text.
  * - Canary: the fake token never reaches the sandbox env, the script's output or errors, the audit or events.
  *
  * The "runtime" tests run a real script in the credential-scrubbed sandbox (needs unshare and user namespaces).
@@ -27,7 +27,7 @@ import { registerWorkflow, ROOT_SCOPE, WORKFLOW_ACTIVITIES, WORKFLOW_CONTROLLER_
 import * as identitySessions from "../../dist/identity-sessions.js";
 import * as adoTools from "../../dist/identity-ado-tools.js";
 import { createIdentityScriptToolCaller } from "../../dist/workflow/identity-script-tools.js";
-import { createMemoryIdentityScriptToolStore } from "../../dist/workflow/identity-script-store.js";
+import { createIdentityToolAudit, createMemoryIdentityToolCallStore } from "../../dist/identity-tool-audit.js";
 import { fixtureKeyProviderEnv } from "../support/identity-token-fixture.mjs";
 import { setup as brokerSetup, BROKER_OWNER, BROKER_TREE } from "../support/identity-token-broker-fixture.mjs";
 
@@ -62,7 +62,7 @@ function stubAdoRest(calls) {
 }
 
 /** A trusted owner delegate (the createIdentityAdoDelegation wrapper) over a fake broker that hands out the canary. */
-function ownerSetup(identities, hooks = {}) {
+function ownerSetup(identities, hooks = {}, audit = null) {
     const calls = { mi: [], broker: [], fetch: [] };
     const broker = {
         async getToken(req) {
@@ -77,11 +77,11 @@ function ownerSetup(identities, hooks = {}) {
         if (hooks.fetch) return hooks.fetch(url, init);
         return new Response(JSON.stringify({ authenticatedUser: { id: "ado-alice" } }), { status: 200, headers: { "content-type": "application/json" } });
     };
-    const adoFetchFor = adoTools.createIdentityAdoFetch({ broker, resolveIdentity: async (id) => identities[id] ?? null, organization: ORG,
+    const adoFetchFor = adoTools.createIdentityAdoFetch({ broker, audit, resolveIdentity: async (id) => identities[id] ?? null, organization: ORG,
         env: { ...fixtureKeyProviderEnv(), PILOTSWARM_IDENTITY_ADO_ORGANIZATION: ORG }, fetch: fetchImpl, log: () => {} });
     const storage = adoTools.identityToolContextStorage();
     const delegate = (handler, durableSessionId, opts) => async (args, inv) =>
-        storage.run({ mode: "user", adoFetch: adoFetchFor({ ...inv, durableSessionId, sendGate: opts?.sendGate }) },
+        storage.run({ mode: "user", adoFetch: adoFetchFor({ ...inv, durableSessionId, sendGate: opts?.sendGate, identityWorkflow: opts?.workflow }) },
             () => handler(args, inv));
     identitySessions.trustIdentityToolDelegate(delegate, "ado-fetch-v1");
     const adoRest = stubAdoRest(calls);
@@ -93,9 +93,10 @@ const catalogOf = (identities) => ({ getSessionIdentity: async (id) => identitie
 
 function callerFixture({ identities = { [WF]: USER(), [ROOT]: USER() }, parent = ROOT, declared = ["ado_rest"], store,
     ownerTool, ownerHooks, signal = new AbortController().signal } = {}) {
-    const { calls, adoRest } = ownerSetup(identities, ownerHooks);
-    const st = store ?? createMemoryIdentityScriptToolStore();
-    const call = createIdentityScriptToolCaller({ ownerTool: ownerTool ?? ((n) => (n === "ado_rest" ? adoRest : null)), store: st }, {
+    const st = store ?? createMemoryIdentityToolCallStore();
+    const audit = createIdentityToolAudit(st);
+    const { calls, adoRest } = ownerSetup(identities, ownerHooks, audit);
+    const call = createIdentityScriptToolCaller({ ownerTool: ownerTool ?? ((n) => (n === "ado_rest" ? adoRest : null)), audit }, {
         catalog: catalogOf(identities), parentSessionIdOf: async () => parent, workflowSessionId: WF, runId: "run-1", revision: 1,
         irSha256: IR, nodeExecutionId: "nx-1", step: 1, declaredTools: declared, signal,
     });
@@ -155,7 +156,7 @@ test("WFST-ENTRY static: only openIdentityOwnerTokenTool reads a tool's trusted 
     const end = text.indexOf("\n}\n", start);
     assert.ok(text.slice(start, end).includes("(tool as any)?.identityDelegate"), "the one reader is the entry point");
     const scriptTools = fs.readFileSync(path.join(src, "workflow/identity-script-tools.ts"), "utf8");
-    assert.match(scriptTools, /openIdentityOwnerTokenTool\(tool, ctx\.workflowSessionId, \{ sendGate: gate \}\)/);
+    assert.match(scriptTools, /openIdentityOwnerTokenTool\(tool, ctx\.workflowSessionId, \{ sendGate: gate, workflow \}\)/);
     assert.doesNotMatch(scriptTools, /createIdentityTokenBroker|getToken\(|adoFetch|identityToolContextStorage|trustedDelegateFor/, "no second token path");
     // The identity tool context (which carries adoFetch) is entered only by the delegation factory.
     const runners = [];
@@ -198,7 +199,7 @@ test("WFST-ID same tree: the call runs as the owner with the token on the host, 
     assert.equal(calls.fetch.length, 1);
     assert.equal(calls.fetch[0].authorization, `Bearer ${CANARY}`, "the host sent the owner's token");
     assert.equal(JSON.stringify(out).includes(CANARY), false, "the result carries no token");
-    assert.deepEqual(store.calls.map(c => [c.owner.subject, c.rootSessionId, c.workflowSessionId, c.runId, c.nodeExecutionId, c.step, c.tool,
+    assert.deepEqual(store.calls.map(c => [c.owner.subject, c.rootSessionId, c.sessionId, c.runId, c.nodeExecutionId, c.step, c.tool,
         c.resource, c.outcome]), [["alice", ROOT, WF, "run-1", "nx-1", 1, "ado_rest", "ado", "ok"]]);
     assert.equal("origin" in store.calls[0], false, "no grant reference in the audit");
     assert.equal(JSON.stringify(store.calls).includes(CANARY), false);
@@ -239,7 +240,7 @@ test("WFST-ID forged session, run or step ids in the arguments are ignored", asy
         durableSessionId: "victim" });
     assert.equal(calls.broker[0].sessionId, WF);
     assert.equal(calls.broker[0].rootSessionId, ROOT);
-    assert.deepEqual([store.calls[0].workflowSessionId, store.calls[0].runId, store.calls[0].step], [WF, "run-1", 1]);
+    assert.deepEqual([store.calls[0].sessionId, store.calls[0].runId, store.calls[0].step], [WF, "run-1", 1]);
 });
 
 // ── Consent: the one Allow prompt ──
@@ -263,7 +264,9 @@ async function brokerCaller({ onSleep, approvalTimeoutMs } = {}) {
     const who = { provider: BROKER_OWNER.provider, subject: BROKER_OWNER.subject };
     const identities = { [WF]: USER(BROKER_TREE, who), [BROKER_TREE]: USER(BROKER_TREE, who) };
     const fetched = [];
-    const adoFetchFor = adoTools.createIdentityAdoFetch({ broker: b.broker, resolveIdentity: async (id) => identities[id] ?? null, organization: ORG,
+    const store = createMemoryIdentityToolCallStore();
+    const audit = createIdentityToolAudit(store);
+    const adoFetchFor = adoTools.createIdentityAdoFetch({ broker: b.broker, audit, resolveIdentity: async (id) => identities[id] ?? null, organization: ORG,
         env: { ...fixtureKeyProviderEnv(), PILOTSWARM_IDENTITY_ADO_ORGANIZATION: ORG }, log: () => {},
         fetch: async (url, init) => {
             fetched.push(new Headers(init?.headers).get("authorization"));
@@ -271,12 +274,12 @@ async function brokerCaller({ onSleep, approvalTimeoutMs } = {}) {
         } });
     const storage = adoTools.identityToolContextStorage();
     const delegate = (handler, durableSessionId, opts) => async (args, inv) =>
-        storage.run({ mode: "user", adoFetch: adoFetchFor({ ...inv, durableSessionId, sendGate: opts?.sendGate }) }, () => handler(args, inv));
+        storage.run({ mode: "user", adoFetch: adoFetchFor({ ...inv, durableSessionId, sendGate: opts?.sendGate, identityWorkflow: opts?.workflow }) },
+            () => handler(args, inv));
     identitySessions.trustIdentityToolDelegate(delegate, "ado-fetch-v1");
     const adoRest = stubAdoRest({ mi: [] });
     adoTools.attachIdentityToolDelegates([adoRest], { delegate });
-    const store = createMemoryIdentityScriptToolStore();
-    const call = createIdentityScriptToolCaller({ ownerTool: (n) => (n === "ado_rest" ? adoRest : null), store }, {
+    const call = createIdentityScriptToolCaller({ ownerTool: (n) => (n === "ado_rest" ? adoRest : null), audit }, {
         catalog: catalogOf(identities), parentSessionIdOf: async () => BROKER_TREE, workflowSessionId: WF, runId: "run-1", revision: 1,
         irSha256: IR, nodeExecutionId: "nx-1", step: 1, declaredTools: ["ado_rest"], signal: new AbortController().signal,
     });
@@ -369,7 +372,7 @@ states:
 // ── Audit ──
 
 test("WFST-AUDIT an audit write that fails sends nothing (IDENTITY_AUDIT_UNAVAILABLE)", async () => {
-    const store = createMemoryIdentityScriptToolStore();
+    const store = createMemoryIdentityToolCallStore();
     store.recordAttempt = async () => { throw new Error("db down"); };
     const { call, calls } = callerFixture({ store });
     assert.equal((await codeOf(call("ado_rest", { path: "x" })))?.code, "IDENTITY_AUDIT_UNAVAILABLE");
@@ -384,7 +387,7 @@ test("WFST-AUDIT a failing tool reaches the script as fixed coded text; its text
     const { call, store } = callerFixture({ ownerTool: () => leaky });
     const err = await codeOf(call("ado_rest", { path: "x" }));
     assert.equal(err?.message, "ADO_HTTP_401: tool ado_rest failed");
-    assert.deepEqual(store.calls.map(c => c.outcome), ["ADO_HTTP_401"]);
+    assert.deepEqual(store.calls, [], "the audit is the delegate's fetch: a tool that sent no request writes no row");
     const thrower = { name: "ado_rest", identityDelegation: "ado-fetch-v1", handler: async () => { throw new Error(`boom ${CANARY}`); } };
     thrower.identityDelegate = adoRest.identityDelegate;
     const second = callerFixture({ ownerTool: () => thrower });
@@ -533,13 +536,14 @@ function scriptActivity({ source, identities, scriptTools = ["ado_rest"], store,
         if (typeof name === "symbol" || name === "then") return undefined;
         return async () => { reached.push(`store.${String(name)}`); throw new Error(`store.${String(name)} was used`); };
     } });
-    const { calls, adoRest } = ownerSetup(identities);
+    const audit = store ? createIdentityToolAudit(store) : null;
+    const { calls, adoRest } = ownerSetup(identities, {}, audit);
     const activities = new Map();
     registerWorkflow({ registerActivity: (name, fn) => activities.set(name, fn), registerOrchestrationVersioned: () => {} }, {
         store: proxy, catalog: { getSession: async () => null, getSessionEvents: async () => [], ...catalogOf(identities) }, enabled: () => true,
         resolveToolBinding: async () => { reached.push("resolveToolBinding"); return null; },
         openToolExecutor: async () => { reached.push("openToolExecutor"); throw new Error("openToolExecutor reached"); },
-        identityScriptTools: { ownerTool: (n) => (n === "ado_rest" ? adoRest : null), store },
+        identityScriptTools: { ownerTool: (n) => (n === "ado_rest" ? adoRest : null), audit },
         authorizeParentNotification: async () => true, notifyParent: async () => {}, deleteSession: async () => {},
     });
     const handler = activities.get(WORKFLOW_ACTIVITIES.runScript);
@@ -559,7 +563,7 @@ try { out.fd = require("fs").readdirSync("/proc/self/fd").join(","); } catch { o
 await setResult("done", out);`;
 
 test("WFST-RUN same tree and declared, no grant row: the sandboxed script gets the result; the token stays on the host (canary)", async () => {
-    const store = createMemoryIdentityScriptToolStore();
+    const store = createMemoryIdentityToolCallStore();
     const forged = PROBE.replace('{ path: "_apis/connectionData" }', '{ path: "_apis/connectionData", runId: "forged", step: 99, workflowSessionId: "victim" }');
     const { runScript, reached, calls, events } = scriptActivity({ source: forged, identities: { [WF]: USER(), [ROOT]: USER() }, store });
     const answer = await runScript();
@@ -572,7 +576,7 @@ test("WFST-RUN same tree and declared, no grant row: the sandboxed script gets t
     assert.equal(out.env.includes("CANARY"), false);
     assert.equal(JSON.stringify(events).includes(CANARY), false, "no token in events");
     assert.equal(JSON.stringify(store.calls).includes(CANARY), false, "no token in the audit");
-    assert.deepEqual(store.calls.map(c => [c.outcome, c.runId, c.step, c.workflowSessionId]), [["ok", "run-1", 1, WF]],
+    assert.deepEqual(store.calls.map(c => [c.outcome, c.runId, c.step, c.sessionId]), [["ok", "run-1", 1, WF]],
         "host-stamped run, step and session; the fd 4 request's forged ids are ignored");
     assert.equal(reached.includes("openToolExecutor") || reached.includes("resolveToolBinding"), false, "no as-cluster tool session");
     assert.equal(calls.mi.length, 0);
@@ -585,7 +589,7 @@ test("WFST-RUN refusals reach the script as coded errors; nothing is sent and no
         { label: "undeclared", identities: { [WF]: USER(), [ROOT]: USER() }, scriptTools: [], code: "IDENTITY_TOOL_NOT_DECLARED" },
     ];
     for (const c of cases) {
-        const store = createMemoryIdentityScriptToolStore();
+        const store = createMemoryIdentityToolCallStore();
         const { runScript, reached, calls } = scriptActivity({ source: PROBE, identities: c.identities, store,
             ...(c.scriptTools ? { scriptTools: c.scriptTools } : {}) });
         const answer = await runScript();

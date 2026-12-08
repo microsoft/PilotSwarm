@@ -215,6 +215,8 @@ export {
     IDENTITY_KUSTO_RESPONSE_TOO_LARGE,
 } from "./identity-ado-tools.js";
 export type { IdentityToolContext, IdentityKustoFetchInit } from "./identity-ado-tools.js";
+export { IDENTITY_TOOL_AUDIT_ENV, IDENTITY_TOOL_AUDIT_INVALID, parseIdentityToolAudit, createMemoryIdentityToolCallStore, createPgIdentityToolCallStore } from "./identity-tool-audit.js";
+export type { IdentityToolAuditMode, IdentityToolCallRow, IdentityToolCallStore } from "./identity-tool-audit.js";
 export {
     REDACTED,
     IdentitySecret,

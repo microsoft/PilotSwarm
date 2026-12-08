@@ -1113,8 +1113,11 @@ example `ado_rest`) uses your delegated token, the same as an agent step. The
 only approval is the normal Allow prompt for that service and session tree;
 there is no separate approval per step or per tool. If no token is cached, the
 call waits for the prompt. A denied or expired prompt fails the call, and
-there is never a fallback to the deployment's managed identity. Each such call
-is recorded for audit (`workflow_identity_tool_calls`). The deployment can
+there is never a fallback to the deployment's managed identity. When the
+deployment turns on `PILOTSWARM_IDENTITY_TOOL_AUDIT`, each such call is recorded
+in `identity_tool_calls` with the run and step, like every other call made as
+you; see [Audit of calls made as you](security-and-sharing.md#audit-of-calls-made-as-you-run-as-me).
+The deployment can
 still forbid script steps for Run-as-me sessions with
 `PILOTSWARM_WORKFLOW_STEP_KINDS`.
 

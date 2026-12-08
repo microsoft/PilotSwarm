@@ -50,6 +50,7 @@ import { identityTokenReleaseFenceMigration } from "./migrations/identity-token-
 import { identityTokenSweepFenceMigration } from "./migrations/identity-token-sweep-fence-0118.js";
 import { identityIncarnationMigration } from "./migrations/identity-incarnation-0119.js";
 import { identityScriptToolsMigration } from "./migrations/identity-script-tools-0120.js";
+import { identityToolCallsMigration } from "./migrations/identity-tool-calls-0121.js";
 
 /**
  * Return the ordered list of CMS migrations for a given schema.
@@ -480,6 +481,7 @@ export function CMS_MIGRATIONS(schema: string): MigrationEntry[] {
         { version: "0118", name: "identity_token_sweep_fence", sql: identityTokenSweepFenceMigration(schema) },
         { version: "0119", name: "identity_incarnation", sql: identityIncarnationMigration(schema) },
         { version: "0120", name: "identity_script_tools", sql: identityScriptToolsMigration(schema) },
+        { version: "0121", name: "identity_tool_calls", sql: identityToolCallsMigration(schema) },
     ];
 }
 

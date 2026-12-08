@@ -42,6 +42,7 @@ import { createFactSessionClassifier, createIdentityRegistryBackfill, recordIden
 import type { IdentityRegistryBackfill } from "./identity-sessions.js";
 import { attachIdentityToolDelegates, createIdentityAdoDelegation } from "./identity-ado-tools.js";
 import type { IdentityAdoDelegation } from "./identity-ado-tools.js";
+import { identityToolAuditFromEnv, parseIdentityToolAudit, type IdentityToolAuditMode } from "./identity-tool-audit.js";
 import { maybeInstallIdentityRedaction } from "./identity-secret-redaction.js";
 import { getDuroxideStorageProvider, getRuntimeStorageProvider } from "./storage-providers.js";
 import { createSweeperTools } from "./sweeper-tools.js";
@@ -168,6 +169,17 @@ export function resolveWorkflowStepKindPolicy(
     env: Record<string, string | undefined> = process.env,
 ): WorkflowStepKindPolicy | null {
     return config !== undefined ? parseWorkflowStepKindPolicy(config) : workflowStepKindPolicyFromEnv(env);
+}
+
+/**
+ * @internal AUDIT-1 tool-call audit: explicit option > deployment env (PILOTSWARM_IDENTITY_TOOL_AUDIT) > off. A malformed
+ * value throws (IDENTITY_TOOL_AUDIT_INVALID, naming the setting), so the worker does not start.
+ */
+export function resolveIdentityToolAudit(
+    config: PilotSwarmWorkerOptions["identityToolAudit"],
+    env: Record<string, string | undefined> = process.env,
+): IdentityToolAuditMode {
+    return config !== undefined && config !== null ? parseIdentityToolAudit(config) : identityToolAuditFromEnv(env);
 }
 
 /** @internal Resolve the worker-wide turn cap: explicit option > deployment env > SDK default. */
@@ -1224,6 +1236,7 @@ export class PilotSwarmWorker {
         this.sessionManager.workflowScriptsEnabled = workflowScriptSettings.enabled;
         const workflowStepKinds = resolveWorkflowStepKindPolicy(this.config.workflowStepKinds);
         this.sessionManager.workflowStepKinds = workflowStepKinds;
+        const identityToolAudit = resolveIdentityToolAudit(this.config.identityToolAudit);
         const workflowClient = new Client(this._provider);
         const resolveWorkflowToolBinding = async (sessionId: string) => {
             if (!this._catalog?.getSessionCreationConfig) throw new Error("Workflow tool-policy storage is unavailable.");
@@ -1261,13 +1274,14 @@ export class PilotSwarmWorker {
                 resolveToolBinding: resolveWorkflowToolBinding,
                 openToolExecutor: (sessionId, binding, step, options) => this.sessionManager.openWorkflowToolExecutor(sessionId, binding, step, options),
                 // WF-SCRIPT-TOOLS: a Run-as-me script's owner-token tool runs here, through the same entry point agent steps use.
-                ...(this._catalog.identityScriptToolStore ? (() => {
-                    const store = this._catalog!.identityScriptToolStore!();
-                    return { identityScriptTools: {
-                        ownerTool: (name: string) => (this.toolRegistry.get(name) as any) ?? null,
-                        store,
-                    } };
-                })() : {}),
+                // Its audit row is written by the delegation's one audit writer (AUDIT-1), only when the setting is on.
+                identityScriptTools: (() => {
+                    const worker = this;
+                    return {
+                        ownerTool: (name: string) => (worker.toolRegistry.get(name) as any) ?? null,
+                        get audit() { return worker._identityAdoDelegation?.audit ?? null; },
+                    };
+                })(),
                 authorizeParentNotification: authorizeWorkflowParentNotification,
                 notifyParent: notifyWorkflowParent,
                 deleteSession: async (sessionId) => {
@@ -1394,6 +1408,7 @@ export class PilotSwarmWorker {
         // An expired sign-in with no open tab pauses the session's turn rather than only failing the tool.
         this._identityAdoDelegation = createIdentityAdoDelegation({
             catalog: this._catalog as any,
+            toolAudit: identityToolAudit,
             brokerOptions: {
                 onSignInExpired: (sessionId: string) => this.sessionManager.abortWarmSessionTurn(sessionId, { reason: "identity sign-in expired" }),
                 onApprovalWaiting: (sessionId: string) => this.sessionManager.abortWarmSessionTurn(sessionId, { reason: "identity approval waiting" }),
