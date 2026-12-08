@@ -3,6 +3,7 @@
  */
 
 import { DefaultAzureCredential, type TokenCredential } from "@azure/identity";
+import { assertNoStampCredentialInIdentityTree } from "./identity-stamp-guard.js";
 
 export const FOUNDRY_AAD_SCOPE = "https://cognitiveservices.azure.com/.default";
 
@@ -21,6 +22,7 @@ export function foundryBearerTokenProvider(
     deps: { credential?: TokenCredential } = {},
 ): () => Promise<string> {
     return async () => {
+        assertNoStampCredentialInIdentityTree("Foundry DefaultAzureCredential");
         const token = await (deps.credential ?? getCredential()).getToken(FOUNDRY_AAD_SCOPE);
         if (!token?.token) {
             throw new Error(

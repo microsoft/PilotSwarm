@@ -14,6 +14,7 @@
  * the script-step router) reads identityToolPolicy / identityToolRoute. No other module may filter tools by identity.
  */
 import { COPILOT_NATIVE_TOOL_NAMES, reservedPlatformToolNames } from "./reserved-tool-names.js";
+import { exactDelegatedToolNames, identityToolAuthFromEnv, identityToolHostsFromEnv } from "./identity-delegated-tools.js";
 
 export type IdentityToolCredentialClass = "delegated" | "tree-local" | "stamp";
 export type IdentityToolPolicyContext = "root" | "sub-agent" | "workflow-agent-step" | "script-step";
@@ -79,8 +80,11 @@ const TREE_LOCAL_TOOLS: ReadonlySet<string> = new Set([
     ...FACT_TOOLS, ...CANVAS_TOOLS, ...WORKFLOW_TOOLS,
 ]);
 
-/** Tools that act as the signed-in user through the broker. Workers add marked tools with registerDelegatedTool. */
-export const STATIC_DELEGATED_TOOLS: readonly string[] = Object.freeze(["ado_rest"]);
+/**
+ * Tools that act as the signed-in user through the broker: the delegated-tool registry's exact entries. Workers add
+ * the tools that carry a marker entry's binding with registerDelegatedTool.
+ */
+export const STATIC_DELEGATED_TOOLS: readonly string[] = Object.freeze(exactDelegatedToolNames());
 const registeredDelegatedTools = new Set<string>();
 
 /**
@@ -220,4 +224,13 @@ export function identityRouteRefusal(name: unknown, route: IdentityToolRoute): {
         default:
             return null;
     }
+}
+
+/**
+ * Startup validation of the two Run-as-me tool settings (PILOTSWARM_IDENTITY_TOOL_AUTH, PILOTSWARM_IDENTITY_TOOL_HOSTS).
+ * Throws IdentityToolSettingsError with a clear message; a worker must not start with a bad value.
+ */
+export function validateIdentityToolSettings(env: Record<string, string | undefined> = process.env): void {
+    identityToolAuthFromEnv(env, explicitToolCredentialClass);
+    identityToolHostsFromEnv(env);
 }

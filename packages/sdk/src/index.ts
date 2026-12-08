@@ -219,6 +219,14 @@ export {
     IDENTITY_KUSTO_RESPONSE_TOO_LARGE,
 } from "./identity-ado-tools.js";
 export type { IdentityToolContext, IdentityKustoFetchInit } from "./identity-ado-tools.js";
+export {
+    DELEGATED_TOOL_REGISTRY, IDENTITY_TOOL_AUTH_ENV, IDENTITY_TOOL_HOSTS_ENV, IDENTITY_TOOL_SETTINGS_INVALID, IdentityToolSettingsError,
+    identityToolHostsFromEnv, identityToolAuthFromEnv,
+} from "./identity-delegated-tools.js";
+export type { DelegatedToolEntry, IdentityToolAuthMode } from "./identity-delegated-tools.js";
+export {
+    IDENTITY_STAMP_CREDENTIAL_REFUSED, IdentityStampCredentialError, assertNoStampCredentialInIdentityTree, isInIdentityTree,
+} from "./identity-stamp-guard.js";
 export { IDENTITY_TOOL_AUDIT_ENV, IDENTITY_TOOL_AUDIT_INVALID, parseIdentityToolAudit, createMemoryIdentityToolCallStore, createPgIdentityToolCallStore } from "./identity-tool-audit.js";
 export type { IdentityToolAuditMode, IdentityToolCallRow, IdentityToolCallStore } from "./identity-tool-audit.js";
 export {

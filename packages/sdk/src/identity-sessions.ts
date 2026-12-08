@@ -11,7 +11,9 @@
  * database; see identityPlatformRefusal). Isolation of rows that already are identity sessions applies
  * regardless of the gate (fail closed).
  */
+import { runInIdentityTree } from "./identity-stamp-guard.js";
 import { STATIC_DELEGATED_TOOLS, delegatedToolNames, identityRouteRefusal, identityToolRoute, registerDelegatedTool, toolCredentialClass, type IdentityToolPolicyContext } from "./identity-tool-policy.js";
+import { IDENTITY_ADO_FETCH_DELEGATION, IDENTITY_KUSTO_FETCH_DELEGATION, delegatedEntryForTool } from "./identity-delegated-tools.js";
 
 export const IDENTITY_SESSION_DENIED = "IDENTITY_SESSION_DENIED";
 export const IDENTITY_SESSIONS_DISABLED = "IDENTITY_SESSIONS_DISABLED";
@@ -569,12 +571,17 @@ export function trustIdentityToolDelegate(delegate: Function, delegation: string
     trustedIdentityToolDelegates.set(delegate, delegation);
 }
 
+/** The binding a trusted delegate serves, or null when it is not trusted. */
+export function trustedIdentityDelegateBinding(delegate: unknown): string | null {
+    return typeof delegate === "function" ? trustedIdentityToolDelegates.get(delegate) ?? null : null;
+}
+
 /** True when the delegate is trusted and serves exactly the binding the tool carries (ado_rest: the ADO binding). */
 function trustedDelegateFor(tool: any, delegate: unknown): boolean {
     if (typeof delegate !== "function") return false;
     const served = trustedIdentityToolDelegates.get(delegate);
-    if (tool?.name === "ado_rest") return served === IDENTITY_ADO_FETCH_DELEGATION;
-    return served === IDENTITY_KUSTO_FETCH_DELEGATION && tool?.identityDelegation === IDENTITY_KUSTO_FETCH_DELEGATION;
+    const entry = delegatedEntryForTool(tool);
+    return !!entry && served === entry.delegation;
 }
 
 /** Base-prompt sections that teach tools a Run-as-me session does not have, or teach them with shared or stamp access. */
@@ -636,22 +643,15 @@ export interface IdentitySessionPrincipal {
     email?: string | null;
 }
 
-/** Binding value of a tool that calls its provider with the session user's own delegated token. */
-export const IDENTITY_ADO_FETCH_DELEGATION = "ado-fetch-v1";
+/** The delegated-tool bindings live in the registry (identity-delegated-tools). */
+export { IDENTITY_ADO_FETCH_DELEGATION, IDENTITY_KUSTO_FETCH_DELEGATION };
 
 /**
- * Binding value of a statically registered Kusto tool that, in a Run-as-me session, sends its queries only through
- * the identity tool context's kustoFetch with the session user's delegated token.
+ * True when the tool's binding says it authenticates as the session user in a Run-as-me session: a delegated tool whose
+ * binding is its registry entry's. A tool's description cannot claim this; only its binding.
  */
-export const IDENTITY_KUSTO_FETCH_DELEGATION = "kusto-fetch-v1";
-
-/** Binding values that mark a tool as acting as the session user. A tool's description cannot claim this; only its binding. */
-const IDENTITY_USER_DELEGATIONS: ReadonlySet<string> = new Set([IDENTITY_ADO_FETCH_DELEGATION, IDENTITY_KUSTO_FETCH_DELEGATION]);
-
-/** True when the tool's binding says it authenticates as the session user in a Run-as-me session. */
 export function identityToolActsAsSessionUser(tool: { name?: string; identityDelegation?: unknown } | null | undefined): boolean {
-    return isIdentityOwnerTokenTool(tool?.name)
-        && typeof tool?.identityDelegation === "string" && IDENTITY_USER_DELEGATIONS.has(tool.identityDelegation);
+    return isIdentityOwnerTokenTool(tool?.name) && delegatedEntryForTool(tool) !== null;
 }
 
 const CLUSTER_IDENTITY_WORDING = /\b(?:workload|managed|cluster)[\s-]+identit(?:y|ies)(?:'s)?/i;
@@ -846,10 +846,13 @@ export function guardIdentitySessionToolHandlers<T extends { name: string; handl
         facts: opts?.treeFactsEnabled === true, canvas: opts?.treeCanvasEnabled === true,
         workflows: opts?.treeWorkflowsEnabled === true, delegatedApp: true,
     };
+    // Every handler runs in the identity-tree scope: a stamp credential source throws there (all-or-nothing identity).
+    const inTree = <U extends { handler?: (...args: any[]) => any }>(tool: U): U => typeof tool.handler !== "function" ? tool
+        : { ...tool, handler: (...args: any[]) => runInIdentityTree(opts?.durableSessionId, () => tool.handler!(...args)) };
     return tools.map(tool => {
         const route = identityToolRoute(tool?.name, context, flags);
-        if (route === "run") return tool;
-        if (route === "delegated") return openIdentityOwnerTokenTool(tool, opts?.durableSessionId);
+        if (route === "run") return inTree(tool);
+        if (route === "delegated") return inTree(openIdentityOwnerTokenTool(tool, opts?.durableSessionId));
         const refused = identityRouteRefusal(tool?.name, route)!;
         const refusal = identityToolRefusal(refused.code, refused.message);
         return { ...tool, handler: async () => ({ ...refusal }) };

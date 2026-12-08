@@ -43,6 +43,7 @@ import type { IdentityRegistryBackfill } from "./identity-sessions.js";
 import { attachIdentityToolDelegates, createIdentityAdoDelegation } from "./identity-ado-tools.js";
 import type { IdentityAdoDelegation } from "./identity-ado-tools.js";
 import { identityToolAuditFromEnv, parseIdentityToolAudit, type IdentityToolAuditMode } from "./identity-tool-audit.js";
+import { validateIdentityToolSettings } from "./identity-tool-policy.js";
 import { maybeInstallIdentityRedaction } from "./identity-secret-redaction.js";
 import { getDuroxideStorageProvider, getRuntimeStorageProvider } from "./storage-providers.js";
 import { createSweeperTools } from "./sweeper-tools.js";
@@ -1237,6 +1238,8 @@ export class PilotSwarmWorker {
         const workflowStepKinds = resolveWorkflowStepKindPolicy(this.config.workflowStepKinds);
         this.sessionManager.workflowStepKinds = workflowStepKinds;
         const identityToolAudit = resolveIdentityToolAudit(this.config.identityToolAudit);
+        // PILOTSWARM_IDENTITY_TOOL_AUTH and PILOTSWARM_IDENTITY_TOOL_HOSTS: a bad value stops the worker here, with a clear error.
+        validateIdentityToolSettings(process.env);
         const workflowClient = new Client(this._provider);
         const resolveWorkflowToolBinding = async (sessionId: string) => {
             if (!this._catalog?.getSessionCreationConfig) throw new Error("Workflow tool-policy storage is unavailable.");

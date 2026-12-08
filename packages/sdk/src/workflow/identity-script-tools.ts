@@ -25,6 +25,8 @@
 import { identityTreePermits } from "./authority.js";
 import { scriptToolError } from "./script-sandbox.js";
 import { identityRouteRefusal, identityToolRoute } from "../identity-tool-policy.js";
+import { runInIdentityTree } from "../identity-stamp-guard.js";
+import { delegatedEntryByName, delegatedEntryForTool } from "../identity-delegated-tools.js";
 import { IDENTITY_SESSION_DENIED, IDENTITY_UNDELEGATED_TOOL, openIdentityOwnerTokenTool, type IdentitySendGate, type SessionIdentity } from "../identity-sessions.js";
 import { IDENTITY_SCRIPT_STOPPED } from "../identity-ado-tools.js";
 import {
@@ -35,12 +37,10 @@ export { IDENTITY_AUDIT_UNAVAILABLE, IDENTITY_OUTCOME_UNKNOWN };
 export const IDENTITY_TREE_MISMATCH = "IDENTITY_TREE_MISMATCH";
 export const IDENTITY_TOOL_NOT_DECLARED = "IDENTITY_TOOL_NOT_DECLARED";
 
-/** The resource each brokered tool acts on, as the Allow prompt and audit rows name it. */
-const TOOL_RESOURCE: Readonly<Record<string, string>> = { ado_rest: "ado" };
-
-/** The resource this brokered tool acts on. */
-export function identityScriptToolResource(name: string): string {
-    return TOOL_RESOURCE[name] ?? name;
+/** The resource this brokered tool acts on, as the Allow prompt and audit rows name it: its registry entry's token profile. */
+export function identityScriptToolResource(name: string, tool?: { name?: unknown; identityDelegation?: unknown } | null): string {
+    const entry = (tool ? delegatedEntryForTool(tool) : null) ?? delegatedEntryByName(name);
+    return entry?.tokenProfile.resourceKey ?? name;
 }
 
 export interface IdentityScriptToolsDeps {
@@ -125,7 +125,11 @@ export function createIdentityScriptToolCaller(deps: IdentityScriptToolsDeps, ct
         }
         return result;
     };
-    return async function callOwnerTool(name: string, args: unknown): Promise<unknown> {
+    // Every call runs in the identity-tree scope: a stamp credential source throws there (all-or-nothing identity).
+    return function callOwnerTool(name: string, args: unknown): Promise<unknown> {
+        return runInIdentityTree(ctx.workflowSessionId, () => callOwnerToolInTree(name, args));
+    };
+    async function callOwnerToolInTree(name: string, args: unknown): Promise<unknown> {
         const route = identityToolRoute(name, "script-step", {
             canvas: typeof deps.canvas === "function" && typeof ctx.catalog?.getSessionIdentity === "function",
             facts: false, workflows: true, delegatedApp: true,
