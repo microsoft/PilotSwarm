@@ -373,3 +373,33 @@ test("validateCanvasAction refuses structured-clone-legal garbage instead of thr
     const r2 = validateCanvasAction(contract, { type: "canvas-action", action: "go", data: { blob: { n: 1n } } });
     assert.equal(r2.ok, false, "BigInt json field must be refused, not thrown");
 });
+
+// ── canvas comments draw fields ─────────────────────────────────────────────
+
+test("a draw carries comments (default true) and clearedRev; the snapshot keeps them", async () => {
+    const c = controllerWith({});
+    c.applyCanvasUpdate("s1", canvasEvent({ rev: 1 }));
+    let entry = c.getState().canvas.bySessionId.s1;
+    assert.equal(entry.comments, true, "no field means comments are on");
+    assert.equal(entry.clearedRev, 0);
+    c.applyCanvasUpdate("s1", { ...canvasEvent({ rev: 2, sizeBytes: 0 }), data: { rev: 2, sizeBytes: 0, clearedRev: 2, comments: false } });
+    entry = c.getState().canvas.bySessionId.s1;
+    assert.equal(entry.comments, false);
+    assert.equal(entry.clearedRev, 2);
+    c.applyCanvasUpdate("s1", { ...canvasEvent({ rev: 3 }), data: { rev: 3, sizeBytes: 10 } });
+    entry = c.getState().canvas.bySessionId.s1;
+    assert.equal(entry.comments, true, "the flag belongs to the revision");
+    assert.equal(entry.clearedRev, 2, "the last clear is remembered across later draws");
+    const view = selectCanvasView(c.getState());
+    assert.equal(view.comments, true);
+    assert.equal(view.clearedRev, 2);
+
+    const cold = controllerWith({ transport: {
+        getSessionEventsBefore: async (_sid, _before, _limit, types) => (types[0] === "session.canvas_updated"
+            ? [{ seq: 9, data: { slot: 1, rev: 4, sizeBytes: 10, comments: false, clearedRev: 3 } }] : []),
+    } });
+    await cold.ensureCanvasSnapshot("s1");
+    entry = cold.getState().canvas.bySessionId.s1;
+    assert.equal(entry.comments, false);
+    assert.equal(entry.clearedRev, 3);
+});

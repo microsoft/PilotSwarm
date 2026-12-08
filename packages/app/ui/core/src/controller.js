@@ -30,6 +30,10 @@ import {
 } from "./history.js";
 import { applySessionUsageEvent, cloneContextUsageSnapshot } from "./context-usage.js";
 import { validateCanvasAction, formatCanvasActionPrompt, createCanvasActionLimiter } from "./canvas-actions.js";
+import {
+    canvasCommentBatchAction, canvasCommentBatchItems, canvasCommentKeyKind, isCanvasCommentBatchOpen, isCanvasCommentKey,
+    myCanvasCommentSavedItems, newCanvasCommentBatchId, newCanvasCommentId, selectCanvasCommentSlot,
+} from "./canvas-comments.js";
 import { shouldKeepSessionWarning } from "./session-errors.js";
 import {
     computeLegacyLayout,
@@ -2994,6 +2998,7 @@ export class PilotSwarmUiController {
             });
         }
         await this.readWorkflowTestMode();
+        await this.readCanvasCommentsFeature();
         this.dispatch({
             type: "connection/ready",
             workersOnline: typeof this.transport.getWorkerCount === "function" ? this.transport.getWorkerCount() : null,
@@ -7070,6 +7075,8 @@ export class PilotSwarmUiController {
             note: typeof event?.data?.note === "string" ? event.data.note : "",
             sizeBytes: event?.data?.sizeBytes,
             responseContract: event?.data?.responseContract,
+            comments: event?.data?.comments,
+            clearedRev: event?.data?.clearedRev,
         });
 
         const state = this.getState();
@@ -8154,6 +8161,8 @@ export class PilotSwarmUiController {
                     note: typeof top?.data?.note === "string" ? top.data.note : "",
                     sizeBytes: top?.data?.sizeBytes,
                     responseContract: top?.data?.responseContract,
+                    comments: top?.data?.comments,
+                    clearedRev: top?.data?.clearedRev,
                 });
             }
             // The latest data tick per slot is that page's cold-load state —
@@ -8224,6 +8233,321 @@ export class PilotSwarmUiController {
             set.delete(callback);
             if (set.size === 0) this._canvasKvListeners.delete(sessionId);
         };
+    }
+
+    // ── Canvas comments ─────────────────────────────────────────────────────
+    //
+    // Comment state lives in UI core per session and slot
+    // (state.canvasComments.bySlotKey). Every request goes through
+    // transport.canvasComments(sessionId, request). Item and batch status are
+    // the server's answers; nothing here infers them.
+
+    /**
+     * Read the server's feature advert: `transport.getCanvasCommentsFeature()`
+     * answers `{ available }` from the bootstrap field `canvasComments`. A
+     * transport without it, or without the comment route, fails closed.
+     * Never throws.
+     */
+    async readCanvasCommentsFeature() {
+        let available = false;
+        try {
+            if (typeof this.transport?.canvasComments === "function"
+                && typeof this.transport.getCanvasCommentsFeature === "function") {
+                available = (await this.transport.getCanvasCommentsFeature())?.available === true;
+            }
+        } catch {
+            available = false;
+        }
+        this.dispatch({ type: "canvasComments/available", available });
+        return available;
+    }
+
+    /**
+     * One comment request. Answers the server's CommentResult. Client-side
+     * failures use code "UNAVAILABLE" (no advert or no route) or "NETWORK"
+     * (the request failed without a structured answer).
+     */
+    async _canvasCommentRequest(sessionId, request) {
+        if (!sessionId || !isCanvasSlot(Number(request?.slot))) {
+            return { ok: false, code: "INVALID_REQUEST", error: "A session and a canvas slot are required." };
+        }
+        if (this.getState().canvasComments?.available !== true || typeof this.transport?.canvasComments !== "function") {
+            return { ok: false, code: "UNAVAILABLE", error: "This server does not support canvas comments." };
+        }
+        try {
+            const result = await this.transport.canvasComments(sessionId, request);
+            if (result && typeof result === "object" && typeof result.ok === "boolean") return result;
+            return { ok: false, code: "NETWORK", error: "The server gave no comment answer." };
+        } catch (error) {
+            const body = error?.body;
+            if (body && typeof body === "object" && body.ok === false && typeof body.code === "string") return body;
+            return { ok: false, code: "NETWORK", error: error?.message || String(error) };
+        }
+    }
+
+    /** Merge the parts of a CommentResult that carry state. */
+    _applyCanvasCommentResult(sessionId, slot, result) {
+        if (!result?.ok) return;
+        this.batch(() => {
+            if (result.thread) this.dispatch({ type: "canvasComments/threadUpdated", sessionId, slot, thread: result.thread });
+            if (Array.isArray(result.threads)) {
+                for (const thread of result.threads) this.dispatch({ type: "canvasComments/threadUpdated", sessionId, slot, thread });
+            }
+            if (result.mode) this.dispatch({ type: "canvasComments/modeUpdated", sessionId, slot, mode: result.mode });
+            if (result.batch) this.dispatch({ type: "canvasComments/batchUpdated", sessionId, slot, batch: result.batch });
+        });
+    }
+
+    /**
+     * Load a slot's comments: page `list` across `nextAfter`, then replace
+     * the slot state. Threads a live update brought in meanwhile are kept.
+     * Concurrent loads of one slot share one request; a load asked for while
+     * one runs runs once more after it.
+     */
+    loadCanvasComments(sessionId, slot = 1, { maxPages = 10 } = {}) {
+        const key = `${sessionId}\u0000${slot}`;
+        if (!this._canvasCommentLoads) this._canvasCommentLoads = new Map();
+        const running = this._canvasCommentLoads.get(key);
+        if (running) {
+            if (!running.again) {
+                running.again = running.promise.catch(() => {}).then(() => this.loadCanvasComments(sessionId, slot, { maxPages }));
+            }
+            return running.again;
+        }
+        const entry = { again: null, promise: null };
+        entry.promise = this._loadCanvasCommentsOnce(sessionId, slot, maxPages)
+            .finally(() => { if (this._canvasCommentLoads.get(key) === entry) this._canvasCommentLoads.delete(key); });
+        this._canvasCommentLoads.set(key, entry);
+        return entry.promise;
+    }
+
+    async _loadCanvasCommentsOnce(sessionId, slot, maxPages) {
+        if (this.getState().canvasComments?.available !== true) {
+            return { ok: false, code: "UNAVAILABLE", error: "This server does not support canvas comments." };
+        }
+        const sinceSeq = selectCanvasCommentSlot(this.getState(), sessionId, slot)?.seq || 0;
+        this.dispatch({ type: "canvasComments/loaded", sessionId, slot, status: "loading" });
+        const threads = [];
+        let mode = null;
+        let me = null;
+        let batches = null;
+        let after = null;
+        let complete = false;
+        for (let page = 0; page < Math.max(1, maxPages); page += 1) {
+            const result = await this._canvasCommentRequest(sessionId, { op: "list", slot, ...(after ? { after } : {}) });
+            if (!result.ok) {
+                this.dispatch({ type: "canvasComments/loaded", sessionId, slot, status: "error", error: result.error });
+                return result;
+            }
+            if (Array.isArray(result.threads)) threads.push(...result.threads);
+            if (result.mode) mode = result.mode;
+            if (result.me) me = result.me;
+            if (Array.isArray(result.batches)) batches = [...(batches || []), ...result.batches];
+            after = typeof result.nextAfter === "string" && result.nextAfter ? result.nextAfter : null;
+            if (!after) { complete = true; break; }
+        }
+        this.dispatch({
+            type: "canvasComments/loaded", sessionId, slot, threads,
+            // Only a complete list may drop threads it does not name.
+            replace: complete, sinceSeq,
+            ...(mode ? { mode } : {}), ...(me ? { me } : {}), ...(batches ? { batches } : {}),
+        });
+        return { ok: true, complete, count: threads.length };
+    }
+
+    /** Re-list every slot of a session whose comments are loaded (after a reconnect). */
+    relistCanvasComments(sessionId) {
+        const bySlotKey = this.getState().canvasComments?.bySlotKey || {};
+        for (let slot = 1; slot <= CANVAS_SLOT_MAX; slot += 1) {
+            if (bySlotKey[canvasPrefKey(sessionId, slot)]) this.loadCanvasComments(sessionId, slot).catch(() => {});
+        }
+    }
+
+    /**
+     * A new thread. `tid` is made here unless a retry passes the earlier one.
+     * `send: true` saves and sends it at once with a new batch id.
+     */
+    async createCanvasComment(sessionId, slot, { tid = null, anchor, quote, rev, text, send = false } = {}) {
+        const id = typeof tid === "string" && tid ? tid : newCanvasCommentId();
+        const batch = send ? newCanvasCommentBatchId() : null;
+        const result = await this._canvasCommentRequest(sessionId, {
+            op: "create", slot, tid: id, anchor, quote, rev, text, ...(batch ? { send: { batch } } : {}),
+        });
+        this._applyCanvasCommentResult(sessionId, slot, result);
+        return { ...result, tid: id, ...(batch ? { batch, batchView: result.batch ?? null } : {}) };
+    }
+
+    /** A reply. `rid` is made here unless a retry passes the earlier one. */
+    async replyCanvasComment(sessionId, slot, { tid, rid = null, rev, text, send = false } = {}) {
+        const id = typeof rid === "string" && rid ? rid : newCanvasCommentId();
+        const batch = send ? newCanvasCommentBatchId() : null;
+        const result = await this._canvasCommentRequest(sessionId, {
+            op: "reply", slot, tid, rid: id, rev, text, ...(batch ? { send: { batch } } : {}),
+        });
+        this._applyCanvasCommentResult(sessionId, slot, result);
+        return { ...result, tid, rid: id, ...(batch ? { batch, batchView: result.batch ?? null } : {}) };
+    }
+
+    async editCanvasComment(sessionId, slot, { tid, rid = null, text, expectRev } = {}) {
+        const result = await this._canvasCommentRequest(sessionId, {
+            op: "edit", slot, tid, ...(rid ? { rid } : {}), text, expectRev,
+        });
+        this._applyCanvasCommentResult(sessionId, slot, result);
+        return result;
+    }
+
+    /** Delete a reply (the answer carries the thread) or a whole thread. */
+    async deleteCanvasComment(sessionId, slot, { tid, rid = null, expectRev } = {}) {
+        const result = await this._canvasCommentRequest(sessionId, {
+            op: "delete", slot, tid, ...(rid ? { rid } : {}), expectRev,
+        });
+        if (result.ok && !rid && !result.thread) {
+            this.dispatch({ type: "canvasComments/threadRemoved", sessionId, slot, tid,
+                ...(Number.isFinite(Number(result.krev)) ? { krev: Number(result.krev) } : {}) });
+        }
+        this._applyCanvasCommentResult(sessionId, slot, result);
+        return result;
+    }
+
+    async resolveCanvasComment(sessionId, slot, { tid, resolved } = {}) {
+        const result = await this._canvasCommentRequest(sessionId, { op: "resolve", slot, tid, resolved: resolved === true });
+        this._applyCanvasCommentResult(sessionId, slot, result);
+        return result;
+    }
+
+    /**
+     * Toggle the shared comment mode with the committed canvas revision on
+     * screen and the mode row revision held. A conflict reloads the mode.
+     */
+    async setCanvasCommentMode(sessionId, slot, { on, rev } = {}) {
+        const expectRev = selectCanvasCommentSlot(this.getState(), sessionId, slot)?.mode?.krev || 0;
+        const result = await this._canvasCommentRequest(sessionId, { op: "mode", slot, on: on === true, rev, expectRev });
+        this._applyCanvasCommentResult(sessionId, slot, result);
+        if (!result.ok && result.code === "CONFLICT") await this._reloadCanvasCommentMode(sessionId, slot);
+        return result;
+    }
+
+    async _reloadCanvasCommentMode(sessionId, slot) {
+        const result = await this._canvasCommentRequest(sessionId, { op: "list", slot });
+        if (!result.ok) return;
+        this.dispatch({
+            type: "canvasComments/loaded", sessionId, slot,
+            threads: Array.isArray(result.threads) ? result.threads : [],
+            ...(result.mode ? { mode: result.mode } : {}), ...(result.me ? { me: result.me } : {}),
+        });
+    }
+
+    /**
+     * Send saved comments to the agent.
+     *
+     * - No `batch`: a new send of `items` (default: all my saved items on
+     *   this slot) with a new batch id.
+     * - `batch` of a stale `claimed` batch (server status): "Send again" with
+     *   the SAME id and its items.
+     * - `batch` of a `returned` batch: a new send of its items with a new id.
+     *
+     * A retry after an error is a new send; the server refuses items an older
+     * live batch already holds.
+     */
+    async sendCanvasComments(sessionId, slot, { items = null, batch = null } = {}) {
+        let batchId = null;
+        let sendItems = Array.isArray(items) ? items : null;
+        if (batch) {
+            const held = selectCanvasCommentSlot(this.getState(), sessionId, slot)?.batches?.[batch];
+            const action = canvasCommentBatchAction(held);
+            if (!action) return { ok: false, code: "INVALID_REQUEST", error: "This send cannot be sent again." };
+            if (action === "send-again-same") batchId = batch;
+            if (!sendItems) sendItems = canvasCommentBatchItems(held);
+        }
+        if (!sendItems) sendItems = myCanvasCommentSavedItems(selectCanvasCommentSlot(this.getState(), sessionId, slot));
+        sendItems = sendItems
+            .filter((item) => item && typeof item.tid === "string" && item.tid)
+            .map((item) => ({ tid: item.tid, rid: typeof item.rid === "string" && item.rid ? item.rid : null }));
+        if (sendItems.length === 0) return { ok: false, code: "INVALID_REQUEST", error: "There are no saved comments to send." };
+        if (!batchId) batchId = newCanvasCommentBatchId();
+        const result = await this._canvasCommentRequest(sessionId, { op: "send", slot, batch: batchId, items: sendItems });
+        this._applyCanvasCommentResult(sessionId, slot, result);
+        // `batch` is the id; the server's batch view is `batchView`.
+        return { ...result, batch: result.batch?.batch || batchId, batchView: result.batch ?? null };
+    }
+
+    /** Ask the server to settle a batch against one session event (by its seq). */
+    async reconcileCanvasCommentBatch(sessionId, slot, { batch, seq } = {}) {
+        const result = await this._canvasCommentRequest(sessionId, { op: "reconcile", slot, batch, seq: Number(seq) });
+        this._applyCanvasCommentResult(sessionId, slot, result);
+        return result;
+    }
+
+    /**
+     * A queue event that names one of my open batches (claimed or queued)
+     * reconciles it: user.message, session.fifo_overflow and
+     * pending_messages.cancelled carry the batch id in clientMessageIds.
+     */
+    reconcileCanvasCommentBatchesForEvent(sessionId, event) {
+        if (!["user.message", "session.fifo_overflow", "pending_messages.cancelled"].includes(event?.eventType)) return;
+        const ids = Array.isArray(event.data?.clientMessageIds) ? event.data.clientMessageIds : [];
+        const seq = Number(event.seq);
+        if (ids.length === 0 || !Number.isFinite(seq)) return;
+        const bySlotKey = this.getState().canvasComments?.bySlotKey || {};
+        for (let slot = 1; slot <= CANVAS_SLOT_MAX; slot += 1) {
+            const batches = bySlotKey[canvasPrefKey(sessionId, slot)]?.batches;
+            if (!batches) continue;
+            for (const id of ids) {
+                if (typeof id === "string" && isCanvasCommentBatchOpen(batches[id])) {
+                    this.reconcileCanvasCommentBatch(sessionId, slot, { batch: id, seq }).catch(() => {});
+                }
+            }
+        }
+    }
+
+    /**
+     * A live `cm/` key change (key and revision, never the value). Only slots
+     * whose comments are loaded react: a thread is read again with `get`
+     * (a deleted one answers NOT_FOUND), the mode row reloads the mode.
+     */
+    applyCanvasCommentInvalidation(sessionId, data) {
+        const slot = canvasSlotOf(data?.slot);
+        if (!sessionId || slot === null) return;
+        const entry = selectCanvasCommentSlot(this.getState(), sessionId, slot);
+        if (!entry) return;
+        const target = canvasCommentKeyKind(data?.key);
+        const rev = Number(data?.rev) || 0;
+        if (target?.kind === "thread") {
+            // A deletion is read too: the server answers NOT_FOUND with the
+            // deletion krev, which keeps older snapshots from reviving it.
+            const held = entry.threads?.[target.tid];
+            if (held && rev && (Number(held.krev) || 0) >= rev) return;
+            if (!held && rev && (entry.removed?.[target.tid] ?? -1) >= rev) return;
+            this._getCanvasCommentThread(sessionId, slot, target.tid);
+        } else if (target?.kind === "mode") {
+            if (rev && (entry.mode?.krev || 0) >= rev) return;
+            this._reloadCanvasCommentMode(sessionId, slot).catch(() => {});
+        }
+    }
+
+    /** Read one thread again; concurrent reads of one thread share a request. */
+    _getCanvasCommentThread(sessionId, slot, tid) {
+        if (!this._canvasCommentGets) this._canvasCommentGets = new Map();
+        const key = `${sessionId}\u0000${slot}\u0000${tid}`;
+        const running = this._canvasCommentGets.get(key);
+        if (running) {
+            running.again = true;
+            return running.promise;
+        }
+        const entry = { again: false, promise: null };
+        entry.promise = (async () => {
+            do {
+                entry.again = false;
+                const result = await this._canvasCommentRequest(sessionId, { op: "get", slot, tid });
+                if (result.ok) this._applyCanvasCommentResult(sessionId, slot, result);
+                else if (result.code === "NOT_FOUND") {
+                    this.dispatch({ type: "canvasComments/threadRemoved", sessionId, slot, tid,
+                        ...(Number.isFinite(Number(result.krev)) ? { krev: Number(result.krev) } : {}) });
+                }
+            } while (entry.again);
+        })().finally(() => this._canvasCommentGets.delete(key));
+        this._canvasCommentGets.set(key, entry);
+        return entry.promise;
     }
 
     applyCanvasDataEvent(sessionId, event) {
@@ -8331,7 +8655,11 @@ export class PilotSwarmUiController {
             if (event.eventType === "session.canvas_plane_document") {
                 this.dispatch({ type: "canvas/planeDocument", sessionId, slot: event.data?.slot, planeSeq: event.data?.seq });
             }
-            if (event.eventType === "session.canvas_kv") {
+            if (event.eventType === "session.canvas_kv" && isCanvasCommentKey(event.data?.key)) {
+                // Comment rows are never forwarded to a page. They are
+                // invalidations for the comment state (key and rev only).
+                this.applyCanvasCommentInvalidation(sessionId, event.data);
+            } else if (event.eventType === "session.canvas_kv") {
                 // KV changes never touch the reducer: they go straight to
                 // the canvas frames listening for this session, which post
                 // them into the page as `canvas-kv-change`.
@@ -8453,6 +8781,7 @@ export class PilotSwarmUiController {
             this.applyCanvasDataEvent(sessionId, event);
         }
         this.reconcileOutboxAgainstEvent(sessionId, event);
+        this.reconcileCanvasCommentBatchesForEvent(sessionId, event);
         const derivedModel = extractSessionModelFromEvent(event);
         const currentSession = this.getState().sessions.byId[sessionId] || { sessionId };
         const derivedContextUsage = applySessionUsageEvent(currentSession.contextUsage, event.eventType, event.data, {
@@ -8577,6 +8906,8 @@ export class PilotSwarmUiController {
         }, () => {
             // After a reconnect: read the events missed during the gap.
             this.syncSessionEvents(sessionId).catch(() => {});
+            // Comment invalidations missed during the gap are not replayed.
+            this.relistCanvasComments(sessionId);
         });
         this.syncSessionEvents(sessionId).catch(() => {});
     }

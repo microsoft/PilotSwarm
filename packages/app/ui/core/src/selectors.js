@@ -1,3 +1,4 @@
+import { formatCanvasCommentsItems, formatCanvasCommentsSent } from "./canvas-comments.js";
 import { INSPECTOR_TABS, FOCUS_REGIONS } from "./commands.js";
 import { canReadMotd } from "./motd.js";
 import { chatCallLine, firstCallLine } from "./chat-activity.js";
@@ -3705,6 +3706,8 @@ export function selectChatLines(state, maxWidth = 80, options = {}) {
             lines.push(buildCanvasUpdateLine(message, message.sessionId || memoSessionId));
         } else if (message?.kind === "canvas-action") {
             lines.push(buildCanvasActionLine(message));
+        } else if (message?.kind === "canvas-comments") {
+            lines.push(buildCanvasCommentsLine(message));
         } else if (message?.kind === "turn-control" || message?.kind === "turn-stop-legacy") {
             appendChatBlockLines(lines, buildTurnControlLines(message, maxWidth, buildOptions));
         } else {
@@ -3759,6 +3762,8 @@ export function buildTranscriptMessageEntryLines(message, sessionId, maxWidth = 
         lines.push(buildCanvasUpdateLine(message, message.sessionId || sessionId));
     } else if (message?.kind === "canvas-action") {
         lines.push(buildCanvasActionLine(message));
+    } else if (message?.kind === "canvas-comments") {
+        lines.push(buildCanvasCommentsLine(message));
     } else if (message?.kind === "turn-control" || message?.kind === "turn-stop-legacy") {
         appendChatBlockLines(lines, buildTurnControlLines(message, maxWidth, buildOptions));
     } else {
@@ -4076,6 +4081,9 @@ function computeCanvasView(state) {
         lastViewedRev,
         flipSeq: state?.canvas?.flipSeq || 0,
         responseContract: entry?.responseContract || null,
+        // Canvas comments: off only when the draw opted out; the last clear.
+        comments: entry?.comments !== false,
+        clearedRev: entry?.clearedRev || 0,
         latestDataRev,
         lastViewedDataRev,
         dataPayload: entry?.dataPayload || null,
@@ -4119,6 +4127,31 @@ function buildCanvasActionLine(message) {
         canvasActionDetail: detail,
         canvasActionPayload: payload,
         canvasActionTime: message?.time || "",
+    };
+}
+
+/**
+ * A send of canvas comments. The terminal prints `[canvas] N comments sent`;
+ * the portal renders the same canvasAction-flagged notice collapsed, and its
+ * body lists the items. `canvasActionKind` and `canvasComments` let a host
+ * render the items its own way.
+ */
+function buildCanvasCommentsLine(message) {
+    const count = Number(message?.count) || 0;
+    const name = formatCanvasCommentsSent(count);
+    const items = Array.isArray(message?.items) ? message.items : [];
+    return {
+        runs: [
+            { text: "[canvas] ", color: "cyan", bold: true },
+            { text: name, color: "white" },
+        ],
+        canvasAction: true,
+        canvasActionKind: "canvas-comments",
+        canvasActionName: name,
+        canvasActionDetail: "",
+        canvasActionPayload: formatCanvasCommentsItems(items),
+        canvasActionTime: message?.time || "",
+        canvasComments: { count, batch: message?.batch ?? null, slot: message?.slot ?? null, items },
     };
 }
 

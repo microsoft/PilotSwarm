@@ -660,3 +660,118 @@ test("single-action path output is unchanged", () => {
     assert.equal(bulk.activity.length, 1);
     assert.equal(bulk.activity[0].id, "s1:70:canvas-action");
 });
+
+// ── canvas comment sends ────────────────────────────────────────────────────
+//
+// A send of saved canvas comments is one user message `[canvas-comments] {…}`
+// on one line, enqueued with clientMessageIds [batch]. It is recognized by its
+// prefix, like a canvas action. The portal shows one collapsed notice; the
+// terminal prints `[canvas] N comments sent`.
+
+function commentsText(batch, items) {
+    return `[canvas-comments] ${JSON.stringify({ slot: 1, batch, count: items.length, items })}`;
+}
+
+const COMMENT_ITEMS = [
+    { key: "cm/t/lq3k9x2a7f", rid: null, rev: 5, author: "Ada Admin", where: "text in paragraph #rollout",
+        quote: "The old scheduler stays behind a flag.", text: "Which flag?" },
+    { key: "cm/t/lq3k9x2a7g", rid: "lq3k9y0000", rev: 5, author: "Ada Admin", where: "row 2 of table #plan",
+        quote: "Phase 2", text: "Name the owner." },
+];
+
+test("a comment send becomes one canvas-comments item in bulk and live history", () => {
+    const content = commentsText("b-lq3k9z1c7q", COMMENT_ITEMS);
+    const evt = userEventWith(20, { content, sender: OWNER_SENDER, clientMessageIds: ["b-lq3k9z1c7q"] });
+    const { bulk, live } = liveAndBulk([evt]);
+    for (const [label, model] of [["bulk", bulk], ["live", live]]) {
+        assert.equal(model.chat.length, 1, label);
+        const item = model.chat[0];
+        assert.equal(item.kind, "canvas-comments", label);
+        assert.equal(item.role, "user");
+        assert.equal(item.count, 2);
+        assert.equal(item.batch, "b-lq3k9z1c7q");
+        assert.equal(item.slot, 1);
+        assert.deepEqual(item.items, COMMENT_ITEMS);
+        assert.deepEqual(item.clientMessageIds, ["b-lq3k9z1c7q"]);
+    }
+});
+
+test("the prefix alone classifies it: no sender, an attribution line and a notice still make the item", () => {
+    const content = `[FROM: Ada Admin (admin)]\n${commentsText("b-aaaaaaaaa1", COMMENT_ITEMS.slice(0, 1))}\n\n[${ZWSP}SYSTEM: ${NOTICE}]`;
+    for (const data of [{ content }, { content, sender: ADMIN_SENDER }]) {
+        const chat = chatOf(data.content);
+        const item = chat.find((m) => m?.kind === "canvas-comments");
+        assert.ok(item, "the send must classify as canvas-comments");
+        assert.equal(item.count, 1);
+        assert.doesNotMatch(chat.filter((m) => m !== item).map((m) => m.text || "").join("\n"), /canvas-comments/);
+    }
+});
+
+test("a batch-reference-only send (over 32 KB) shows its count without items", () => {
+    const content = `[canvas-comments] ${JSON.stringify({ slot: 2, batch: "b-aaaaaaaaa1", count: 400, items: ["cm/t/aaaaaa0001"] })}`;
+    const item = chatOf(content).find((m) => m?.kind === "canvas-comments");
+    assert.ok(item);
+    assert.equal(item.count, 400);
+    assert.equal(item.slot, 2);
+});
+
+test("malformed canvas-comments text stays plain chat", () => {
+    for (const content of ["[canvas-comments] {not json", "[canvas-comments] [1,2]", '[canvas-comments] {"count":"two"}', "[canvas-comments]{}"]) {
+        const chat = chatOf(content);
+        assert.equal(chat.some((m) => m?.kind === "canvas-comments"), false, content);
+        assert.equal(chat.length, 1, content);
+    }
+});
+
+test("terminal line: [canvas] N comments sent; the portal gets a collapsed notice flagged canvas-comments", () => {
+    const lines = linesFor(commentsText("b-lq3k9z1c7q", COMMENT_ITEMS));
+    const line = lines.find((l) => l?.canvasAction);
+    assert.ok(line, "the transcript must carry a canvasAction-flagged notice line");
+    assert.equal(line.canvasActionKind, "canvas-comments");
+    assert.equal(line.canvasActionName, "2 comments sent");
+    assert.deepEqual(line.canvasComments, { count: 2, batch: "b-lq3k9z1c7q", slot: 1, items: COMMENT_ITEMS });
+    assert.equal(line.runs.map((r) => r.text).join(""), "[canvas] 2 comments sent");
+    assert.match(line.canvasActionPayload, /Which flag\?/);
+    assert.match(line.canvasActionPayload, /Phase 2/);
+    assert.doesNotMatch(JSON.stringify(lines), /\[canvas-comments\]/, "the raw JSON never prints");
+
+    const one = linesFor(commentsText("b-lq3k9z1c7r", COMMENT_ITEMS.slice(0, 1))).find((l) => l?.canvasAction);
+    assert.equal(one.runs.map((r) => r.text).join(""), "[canvas] 1 comment sent");
+});
+
+test("the portal entry builder gives the same notice line", async () => {
+    const { buildTranscriptMessageEntryLines } = await import("../src/selectors.js");
+    const [item] = chatOf(commentsText("b-lq3k9z1c7q", COMMENT_ITEMS));
+    const lines = buildTranscriptMessageEntryLines(item, "s1", 120);
+    assert.equal(lines.length, 1);
+    assert.equal(lines[0].canvasActionKind, "canvas-comments");
+    assert.equal(lines[0].canvasActionName, "2 comments sent");
+});
+
+test("a merged turn of typed text and a comment send splits into text and a canvas-comments item", () => {
+    const content = `please look at these\n\n${commentsText("b-lq3k9z1c7q", COMMENT_ITEMS)}`;
+    const evt = userEventWith(21, { content, sender: OWNER_SENDER, clientMessageIds: ["m-1", "b-lq3k9z1c7q"] });
+    const { bulk, live } = liveAndBulk([evt]);
+    for (const [label, model] of [["bulk", bulk], ["live", live]]) {
+        assert.equal(model.chat.length, 2, label);
+        assert.equal(model.chat[0].text, "please look at these");
+        assert.equal(model.chat[1].kind, "canvas-comments", label);
+        assert.equal(model.chat[1].count, 2);
+        assert.notEqual(model.chat[0].id, model.chat[1].id);
+    }
+});
+
+test("a redelivered send (same batch id) collapses; two sends stay two lines", () => {
+    const a = userEventWith(30, { content: commentsText("b-aaaaaaaaa1", COMMENT_ITEMS), clientMessageIds: ["b-aaaaaaaaa1"] });
+    const again = userEventWith(31, { content: commentsText("b-aaaaaaaaa1", COMMENT_ITEMS), clientMessageIds: ["b-aaaaaaaaa1"] });
+    const b = userEventWith(32, { content: commentsText("b-aaaaaaaaa2", COMMENT_ITEMS), clientMessageIds: ["b-aaaaaaaaa2"] });
+    const redelivered = buildHistoryModel([a, again]).chat;
+    assert.equal(redelivered.length, 1);
+    assert.equal(redelivered[0].kind, "canvas-comments");
+    const two = buildHistoryModel([a, b]).chat;
+    assert.equal(two.length, 2);
+    assert.ok(two.every((m) => m.kind === "canvas-comments"));
+    // A typed message with the same words as a send never merges into it.
+    const typed = userEventWith(33, { content: "[canvas-comments] {}", clientMessageIds: ["m-9"] });
+    assert.equal(buildHistoryModel([a, typed]).chat.length, 2);
+});
