@@ -92,6 +92,8 @@ import { STREAMING_EVENT_TYPES, keepOrchestrationTurnEvents, turnResultSizeWarni
 import { MODEL_EVENT_TYPES_RECORDED_WHEN_LOGGING, modelEventLoggingEnabled } from "./model-event-logging.js";
 import type { NativeTasksPayload } from "./native-task-observer.js";
 import { spawnWorkflowFromTool } from "./workflow/spawn.js";
+import { WORKFLOW_STEP_KIND_NOT_ALLOWED, workflowStepKindAllowed, workflowStepKindModeOf, workflowStepKindRefusalText } from "./workflow/step-kind-policy.js";
+import { WorkflowStoreError } from "./workflow/store-primitives.js";
 import { childWorkflowsFromTool, readWorkflowFromTool, sendWorkflowInputFromTool, updateWorkflowFromTool, workflowToolErrorPayload, type WorkflowToolHost } from "./workflow/tools.js";
 import { WORKFLOW_UPDATE_DATA_LINE, isWorkflowRuntimeSender, parseWorkflowUpdateHeader, workflowRuntimeSender } from "./workflow/parent-messages.js";
 import { respondSessionRequestFromTool, WorkflowResponseWakeDispatcher, workflowRespondFailure } from "./workflow/request-service.js";
@@ -3026,6 +3028,21 @@ export function registerActivities(
             }
             activityCtx.traceInfo(`[runTurn] session=${input.sessionId} not run: the session is deleted`);
             return { type: "stopped", reason } as TurnResult;
+        }
+        // SEC-SI28-003: a turn queued for an agent step's session, or a session it started, before the deployment tightened its
+        // step-kind policy (or before a restart onto a worker with the tighter policy) is checked against this worker's policy
+        // here, before the session is created or resumed and before turn start: the model never runs. The refusal is not
+        // retried; the orchestration fails the step's visit (execution_failed) so the Workflow does not wait on it.
+        const stepAgentRoot = workflowLineage?.agentRoot;
+        if (stepAgentRoot && sessionManager.workflowStepKinds) {
+            const mode = await workflowStepKindModeOf(catalog, stepAgentRoot.workflowSessionId);
+            if (!workflowStepKindAllowed(sessionManager.workflowStepKinds, mode, "agent")) {
+                const execution = await Promise.resolve(catalog?.workflowStore?.().readNodeExecution?.(stepAgentRoot.nodeExecutionId)).catch(() => null);
+                const state = execution?.nodeId ?? stepAgentRoot.nodeExecutionId;
+                throw new WorkflowStoreError(WORKFLOW_STEP_KIND_NOT_ALLOWED,
+                    `${WORKFLOW_STEP_KIND_NOT_ALLOWED}: ${workflowStepKindRefusalText("agent", mode, [state])} This turn was not run.`,
+                    { kind: "agent", mode, nodeExecutionId: stepAgentRoot.nodeExecutionId, workflowSessionId: stepAgentRoot.workflowSessionId });
+            }
         }
         const workflowAgentChild = workflowLineage?.agentRoot?.distance === 0;
         const workflowAgentTools = await applyWorkflowToolContext(runConfig, workflowLineage, catalog?.workflowStore?.());
@@ -6316,9 +6333,11 @@ export function registerActivities(
             return finalTurnResult;
         } catch (err: any) {
             // A Run-as-me refusal does not change on retry: the parent gets the message as a failed child update.
-            if (err instanceof PackageToolBindingError || err instanceof BoundAgentPackageUnavailableError || err instanceof IdentitySessionError) {
+            // SEC-SI28-003: so does a step-kind refusal of a queued agent-step turn.
+            const stepKindRefused = err instanceof WorkflowStoreError && err.code === WORKFLOW_STEP_KIND_NOT_ALLOWED;
+            if (err instanceof PackageToolBindingError || err instanceof BoundAgentPackageUnavailableError || err instanceof IdentitySessionError || stepKindRefused) {
                 const message = err.message || String(err);
-                activityCtx.traceInfo(`[runTurn] deterministic ${err instanceof IdentitySessionError ? "Run-as-me" : "package-tool binding"} failure: ${message}`);
+                activityCtx.traceInfo(`[runTurn] deterministic ${stepKindRefused ? "step-kind policy" : err instanceof IdentitySessionError ? "Run-as-me" : "package-tool binding"} failure: ${message}`);
                 finalTurnResult = withIntakeWitness({ type: "error", message, retryable: false } as TurnResult);
                 return finalTurnResult;
             }
