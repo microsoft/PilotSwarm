@@ -14944,6 +14944,8 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
 .ps-cmt-toggle { display: inline-grid; grid-auto-flow: column; align-items: center; gap: 4px; font-weight: 600; }
 .ps-cmt-toggle svg { width: 15px; height: 15px; }
 .ps-cmt-strip-btn { min-width: 32px; margin-left: 0; }
+.ps-cmt-control.is-strip { margin-left: auto; }
+.ps-cmt-control.is-strip + .ps-canvas-max-btn { margin-left: 0; }
 .ps-cmt-strip-btn svg { width: 13px; height: 13px; }
 .ps-cmt-countbtn { font-weight: 600; font-variant-numeric: tabular-nums; }
 .ps-cmt-control.is-on .ps-cmt-toggle,
