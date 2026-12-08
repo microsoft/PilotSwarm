@@ -11,6 +11,7 @@ import {
     commentKeyAction, commentResolutionNote, commentWhere, createCommentRateLimiter, mapCommentRect, placeCommentBox,
     validateCommentFrameMessage,
 } from "../../ui/react/src/canvas-comments-layer.js";
+import { CommentList } from "../../ui/react/src/canvas-comments-list.js";
 import { createInitialState } from "../../ui/core/src/state.js";
 import { appReducer } from "../../ui/core/src/reducer.js";
 import { selectCanvasComments } from "../../ui/core/src/canvas-comments.js";
@@ -190,7 +191,7 @@ test("the list: counts, badges, pencil only on my saved items, whole-canvas entr
             replies: [{ rid: "bbbbbb0001", author: { kind: "agent", id: "agent", label: null }, createdAt: "x", rev: 5, text: "Added owner column.", sent: 1 }] }),
         threadRow("aaaaaa0004", { resolved: true }),
     ]);
-    const html = render(React.createElement(CanvasCommentsSurface, { ui: fakeUi(comments, { listOpen: true }) }, React.createElement("div", { className: "frame" })));
+    const html = render(React.createElement(CommentList, { ui: fakeUi(comments, { listOpen: true }), overlay: false }));
     assert.match(html, /<b>3 open<\/b>/);
     assert.match(html, />1 resolved</);
     assert.match(html, /Comment on the whole canvas/);
@@ -200,7 +201,7 @@ test("the list: counts, badges, pencil only on my saved items, whole-canvas entr
     assert.match(html, /Reply…/);
     assert.doesNotMatch(html, /Read only/);
 
-    const readOnly = render(React.createElement(CanvasCommentsSurface, { ui: fakeUi(commentsFor([threadRow("aaaaaa0001", { canEdit: false, canDelete: false })], { canComment: false }), { listOpen: true }) }, null));
+    const readOnly = render(React.createElement(CommentList, { ui: fakeUi(commentsFor([threadRow("aaaaaa0001", { canEdit: false, canDelete: false })], { canComment: false }), { listOpen: true }) }));
     assert.match(readOnly, />Read only</);
     assert.doesNotMatch(readOnly, /Comment on the whole canvas|Reply…|Resolve/);
 });
@@ -208,9 +209,9 @@ test("the list: counts, badges, pencil only on my saved items, whole-canvas entr
 test("the list notes a lost thread with its original quote, and a returned batch offers Send again", () => {
     const comments = commentsFor([threadRow("aaaaaa0001", { status: "saved" })],
         { batches: [{ batch: "b-x", createdAt: "x", items: ["aaaaaa0001"], status: "returned", stale: false }] });
-    const html = render(React.createElement(CanvasCommentsSurface, {
+    const html = render(React.createElement(CommentList, {
         ui: fakeUi(comments, { listOpen: true, results: { aaaaaa0001: { tid: "aaaaaa0001", status: "lost", reason: "lost" } } }),
-    }, null));
+    }));
     assert.match(html, /Whole canvas<span class="ps-cmt-note">Lost its anchor \(rev 5\)<\/span>/);
     assert.match(html, /ps-cmt-qq is-lost">“stays behind a flag”/);
     assert.match(html, /1 comment: Not delivered\. Send again\./);

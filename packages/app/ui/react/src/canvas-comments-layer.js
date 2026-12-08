@@ -8,7 +8,7 @@
 // The page learns anchors, quotes, counts and open state, never comment text.
 import React from "react";
 import {
-    canvasCommentBatchAction, canvasCommentPageState, newCanvasCommentId, selectCanvasComments, selectCanvasCommentSlot,
+    canvasCommentPageState, newCanvasCommentId, selectCanvasComments, selectCanvasCommentSlot,
 } from "../../core/src/canvas-comments.js";
 import { selectWorkflowInputNote } from "../../core/src/workflow-projection.js";
 import { useControllerSelector } from "./use-controller-state.js";
@@ -219,7 +219,7 @@ export function commentErrorText(result, { kind = "new" } = {}) {
     }
 }
 
-function personName(person) {
+export function personName(person) {
     if (!person || typeof person !== "object") return "Someone";
     if (person.kind === "agent") return "Agent";
     return typeof person.label === "string" && person.label ? person.label : "Someone";
@@ -280,18 +280,18 @@ const svg = (viewBox, children, props = {}) => React.createElement("svg", { view
 export function CommentBubbleGlyph() {
     return svg("0 0 20 20", React.createElement("path", { d: "M3.5 4.5h13a1 1 0 011 1v7.5a1 1 0 01-1 1H9l-3.5 3v-3h-2a1 1 0 01-1-1V5.5a1 1 0 011-1z", fill: "none", stroke: "currentColor", strokeWidth: 1.7, strokeLinejoin: "round" }));
 }
-function PenGlyph() {
+export function PenGlyph() {
     return svg("0 0 20 20", React.createElement("path", { d: "M13.5 3.5l3 3L7 16H4v-3z", fill: "none", stroke: "currentColor", strokeWidth: 1.7, strokeLinejoin: "round" }));
 }
-function TrashGlyph() {
+export function TrashGlyph() {
     return svg("0 0 20 20", React.createElement("path", { d: "M4 6h12M8 6V4h4v2M6 6l1 11h6l1-11", fill: "none", stroke: "currentColor", strokeWidth: 1.7, strokeLinecap: "round" }));
 }
-function EyeGlyph() {
+export function EyeGlyph() {
     return svg("0 0 20 20", React.createElement("g", { fill: "none", stroke: "currentColor", strokeWidth: 1.7 },
         React.createElement("path", { d: "M2 10s3-5.5 8-5.5S18 10 18 10s-3 5.5-8 5.5S2 10 2 10z" }),
         React.createElement("circle", { cx: 10, cy: 10, r: 2.3 })));
 }
-function CloseGlyph() {
+export function CloseGlyph() {
     return svg("0 0 20 20", React.createElement("path", { d: "M5 5l10 10M15 5L5 15", fill: "none", stroke: "currentColor", strokeWidth: 1.7, strokeLinecap: "round" }));
 }
 
@@ -306,7 +306,7 @@ const TIP_CONTENT = {
     cancel: () => [React.createElement("b", { key: "b" }, "Cancel"), " — ", React.createElement(Kbd, { key: "k" }, "Esc")],
 };
 
-function Tip({ children, up = false, align = "right" }) {
+export function Tip({ children, up = false, align = "right" }) {
     return React.createElement("span", { className: `ps-cmt-tip${up ? " is-up" : ""}${align === "left" ? " is-left" : ""}`, role: "tooltip" }, children);
 }
 
@@ -812,135 +812,9 @@ function CommentBox({ ui, overlayRef }) {
     return body;
 }
 
-// ── the list ────────────────────────────────────────────────────────────────
+// ── the list (its own chunk: canvas-comments-list.js) ─────────────────────
 
-function StatusBadge({ status }) {
-    if (status === "sent") return React.createElement("span", { className: "ps-cmt-badge is-sent" }, "sent");
-    if (status === "queued") return React.createElement("span", { className: "ps-cmt-badge is-queued" }, "queued");
-    return React.createElement("span", { className: "ps-cmt-badge is-saved" }, "saved");
-}
-
-function ItemActions({ ui, thread, reply = null }) {
-    const [confirm, setConfirm] = React.useState(false);
-    const rights = ui.rights || ui.comments.rights;
-    const canEdit = rights.canEditItem(thread, reply);
-    const canDelete = rights.canDeleteItem(thread, reply);
-    if (!canEdit && !canDelete) return null;
-    const own = canEdit;
-    if (confirm) {
-        return React.createElement("span", { className: "ps-cmt-act is-confirm" },
-            React.createElement("button", { type: "button", className: "ps-cmt-link is-danger", onClick: () => { setConfirm(false); ui.deleteItem(thread, reply); } }, reply ? "Delete reply" : "Delete thread"),
-            React.createElement("button", { type: "button", className: "ps-cmt-link", onClick: () => setConfirm(false) }, "Keep"));
-    }
-    return React.createElement("span", { className: "ps-cmt-act" },
-        canEdit ? React.createElement("button", { type: "button", className: "ps-cmt-ic", onClick: () => ui.editItem(thread, reply), "aria-label": "Edit", title: "Edit" }, React.createElement(PenGlyph)) : null,
-        canDelete ? React.createElement("button", {
-            type: "button", className: "ps-cmt-ic", "aria-label": "Delete", title: "Delete",
-            onClick: () => { if (own) ui.deleteItem(thread, reply); else setConfirm(true); },
-        }, React.createElement(TrashGlyph)) : null);
-}
-
-function ThreadCard({ ui, thread, focused }) {
-    const ref = React.useRef(null);
-    React.useEffect(() => {
-        if (focused && ref.current?.scrollIntoView) ref.current.scrollIntoView({ block: "nearest" });
-    }, [focused]);
-    const result = ui.results[thread.tid] || null;
-    const note = commentResolutionNote(thread, result, { clearedRev: ui.comments.clearedRev });
-    const lost = thread.cleared || result?.status === "lost";
-    const where = lost ? { label: "Whole canvas", quote: thread.quote || "" } : commentWhere(thread);
-    const rights = ui.rights || ui.comments.rights;
-    const writer = ui.writer;
-    const editRoot = rights.canEditItem(thread);
-    return React.createElement("article", {
-        ref,
-        className: `ps-cmt-thread${focused ? " is-focused" : ""}${thread.open ? "" : " is-resolved"}`,
-        "data-tid": thread.tid,
-        "data-testid": "canvas-comment-thread",
-    },
-    React.createElement("div", { className: "ps-cmt-meta" },
-        React.createElement("span", { className: "ps-cmt-author" }, personName(thread.author)),
-        " · ", React.createElement(StatusBadge, { status: thread.status }),
-        React.createElement(ItemActions, { ui, thread })),
-    React.createElement("div", { className: "ps-cmt-where" }, where.label,
-        note ? React.createElement("span", { className: "ps-cmt-note" }, note) : null),
-    where.quote ? React.createElement("div", { className: `ps-cmt-qq${lost ? " is-lost" : ""}` }, `“${where.quote}”`) : null,
-    React.createElement("div", {
-        className: `ps-cmt-body${editRoot ? " is-editable" : ""}`,
-        ...(editRoot ? { role: "button", tabIndex: 0, onClick: () => ui.editItem(thread), onKeyDown: (e) => { if (e.key === "Enter") ui.editItem(thread); } } : {}),
-    }, thread.text || ""),
-    thread.replies.map((reply) => React.createElement("div", { key: reply.rid, className: "ps-cmt-reply", "data-rid": reply.rid },
-        React.createElement("div", { className: "ps-cmt-meta" },
-            React.createElement("span", { className: reply.author?.kind === "agent" ? "ps-cmt-agent" : "ps-cmt-author" }, personName(reply.author)),
-            ` · rev ${Number(reply.rev) || 0}`,
-            reply.author?.kind === "agent" ? null : [" · ", React.createElement(StatusBadge, { key: "s", status: reply.status })],
-            React.createElement(ItemActions, { ui, thread, reply })),
-        React.createElement("div", {
-            className: `ps-cmt-body${rights.canEditItem(thread, reply) ? " is-editable" : ""}`,
-            ...(rights.canEditItem(thread, reply) ? { role: "button", tabIndex: 0, onClick: () => ui.editItem(thread, reply) } : {}),
-        }, reply.text || ""))),
-    writer
-        ? React.createElement("div", { className: "ps-cmt-foot" },
-            thread.open ? React.createElement("button", { type: "button", className: "ps-cmt-link", onClick: () => ui.replyTo(thread) }, "Reply…") : null,
-            React.createElement("button", { type: "button", className: "ps-cmt-link", onClick: () => ui.resolve(thread, thread.open) }, thread.open ? "Resolve" : "Reopen"))
-        : null);
-}
-
-function BatchNotices({ ui }) {
-    const notices = [];
-    for (const batch of ui.comments.batches) {
-        const action = canvasCommentBatchAction(batch);
-        if (!action) continue;
-        const n = Array.isArray(batch.items) ? batch.items.length : 0;
-        const what = n === 1 ? "1 comment" : `${n} comments`;
-        notices.push(React.createElement("div", { key: batch.batch, className: "ps-cmt-batch", role: "status" },
-            React.createElement("span", null, action === "send-again-new" ? `${what}: Not delivered. Send again.` : `${what}: Not confirmed.`),
-            ui.writer ? React.createElement("button", { type: "button", className: "ps-cmt-link", onClick: () => ui.sendBatchAgain(batch.batch) }, "Send again") : null));
-    }
-    return notices.length ? React.createElement("div", { className: "ps-cmt-batches" }, notices) : null;
-}
-
-function CommentList({ ui, overlay }) {
-    const [showResolved, setShowResolved] = React.useState(false);
-    const threads = ui.comments.threads;
-    const open = threads.filter((t) => t.open);
-    const resolved = threads.filter((t) => !t.open);
-    React.useEffect(() => {
-        if (ui.focusTid && resolved.some((t) => t.tid === ui.focusTid)) setShowResolved(true);
-    }, [ui.focusTid]);
-    const readOnly = !ui.writer;
-    return React.createElement("aside", {
-        className: `ps-cmt-list${overlay ? " is-overlay" : ""}`,
-        "aria-label": "Canvas comments",
-        "data-testid": "canvas-comments-list",
-    },
-    React.createElement("div", { className: "ps-cmt-list-head" },
-        React.createElement("b", null, `${open.length} open`),
-        resolved.length
-            ? React.createElement("button", { type: "button", className: "ps-cmt-link", onClick: () => setShowResolved((v) => !v), "aria-expanded": showResolved ? "true" : "false" }, `${resolved.length} resolved`)
-            : null,
-        readOnly ? React.createElement("span", { className: "ps-cmt-ro", title: ui.refused ? COMMENT_TIPS.workflow : COMMENT_TIPS.readOnly }, React.createElement(EyeGlyph), "Read only") : null,
-        React.createElement("span", { className: "ps-cmt-spacer" }),
-        ui.mobile ? React.createElement(CanvasCommentsSendChip, { ui }) : null,
-        React.createElement("button", { type: "button", className: "ps-cmt-ic", onClick: () => ui.setListOpen(false), "aria-label": "Close the comment list", title: "Close" }, React.createElement(CloseGlyph))),
-    React.createElement("div", { className: "ps-cmt-list-body" },
-        ui.writer && ui.view?.exists
-            ? React.createElement("button", { type: "button", className: "ps-cmt-whole", onClick: ui.newWholeCanvas }, "Comment on the whole canvas")
-            : null,
-        React.createElement(BatchNotices, { ui }),
-        ui.comments.error ? React.createElement("div", { className: "ps-cmt-error", role: "alert" }, ui.comments.error) : null,
-        open.length === 0 && !ui.comments.loading && !ui.comments.error
-            ? React.createElement("p", { className: "ps-cmt-empty" }, ui.writer
-                ? (ui.comments.mode?.on ? "No open comments. Point at a part of the canvas or select text to comment." : "No open comments. Turn comments on to comment on parts of the canvas.")
-                : "No open comments.")
-            : null,
-        open.map((thread) => React.createElement(ThreadCard, { key: thread.tid, ui, thread, focused: ui.focusTid === thread.tid })),
-        resolved.length && showResolved
-            ? React.createElement(React.Fragment, null,
-                React.createElement("div", { className: "ps-cmt-section" }, "Resolved"),
-                resolved.map((thread) => React.createElement(ThreadCard, { key: thread.tid, ui, thread, focused: ui.focusTid === thread.tid })))
-            : null));
-}
+const CommentList = React.lazy(() => import("./canvas-comments-list.js").then((m) => ({ default: m.CommentList })));
 
 function CommentToast({ ui }) {
     const toast = ui.toast;
@@ -990,6 +864,6 @@ export function CanvasCommentsSurface({ ui, children }) {
                 React.createElement(CommentBox, { ui, overlayRef }),
                 React.createElement(CommentToast, { ui }))
             : null,
-        listShown && overlayList ? React.createElement(CommentList, { ui, overlay: true }) : null),
-    listShown && !overlayList ? React.createElement(CommentList, { ui, overlay: false }) : null);
+        listShown && overlayList ? React.createElement(React.Suspense, { fallback: null }, React.createElement(CommentList, { ui, overlay: true })) : null),
+    listShown && !overlayList ? React.createElement(React.Suspense, { fallback: null }, React.createElement(CommentList, { ui, overlay: false })) : null);
 }
