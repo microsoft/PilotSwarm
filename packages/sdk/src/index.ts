@@ -211,7 +211,7 @@ export { checkDelegatedTokenClaims, identityTokenClaimsOf, IDENTITY_TOKEN_CLAIMS
 export { resolveIdentityTokenResources, getIdentityTokenResource, IDENTITY_TOKEN_RESOURCE_INVALID, IDENTITY_TOKEN_RESOURCE_UNKNOWN } from "./identity-token-resources.js";
 export { createPgIdentityTokenStore, checkIdentityTokenLogin, IDENTITY_TOKEN_LOGIN_BYPASSES_RLS, sanitizeIdentityTokenRequestedScope, IDENTITY_TOKEN_REQUEST_NOT_FOUND, IDENTITY_TOKEN_HANDOFF_MAX_TTL_MS } from "./identity-token-store.js";
 export {
-    ADO_REST_TOOL, IDENTITY_ADO_FETCH_DELEGATION, IDENTITY_TOOL_NOT_SUPPORTED, IDENTITY_TOOL_CONTEXT_SYMBOL,
+    ADO_REST_TOOL, IDENTITY_ADO_FETCH_DELEGATION, IDENTITY_TOOL_NOT_SUPPORTED, IDENTITY_RATE_LIMITED, IDENTITY_TOOL_CONTEXT_SYMBOL,
     createIdentityAdoFetch,
     IDENTITY_ADO_ORGANIZATION_ENV, IDENTITY_ADO_ORGANIZATION_INVALID,
     IDENTITY_KUSTO_FETCH_DELEGATION, createIdentityKustoFetch, IdentityKustoError, IDENTITY_KUSTO_ALLOWED_HOSTS,
@@ -225,7 +225,7 @@ export {
 } from "./identity-delegated-tools.js";
 export type { DelegatedToolEntry, IdentityToolAuthMode } from "./identity-delegated-tools.js";
 export {
-    IDENTITY_STAMP_CREDENTIAL_REFUSED, IdentityStampCredentialError, assertNoStampCredentialInIdentityTree, isInIdentityTree,
+    IDENTITY_STAMP_CREDENTIAL_REFUSED, IdentityStampCredentialError, assertNoStampCredentialInIdentityTree, isInIdentityTree, runInIdentityTree,
 } from "./identity-stamp-guard.js";
 export { IDENTITY_TOOL_AUDIT_ENV, IDENTITY_TOOL_AUDIT_INVALID, parseIdentityToolAudit, createMemoryIdentityToolCallStore, createPgIdentityToolCallStore } from "./identity-tool-audit.js";
 export type { IdentityToolAuditMode, IdentityToolCallRow, IdentityToolCallStore } from "./identity-tool-audit.js";

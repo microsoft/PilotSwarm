@@ -290,7 +290,7 @@ test("KQ-08 at most 30 queries a minute per session", async () => {
     const s = setup();
     const kustoFetch = await kustoFetchFor(s);
     for (let i = 0; i < 30; i++) await kustoFetch(URL_V2, POST());
-    await rejectsWith(kustoFetch(URL_V2, POST()), "IDENTITY_TOOL_NOT_SUPPORTED");
+    await rejectsWith(kustoFetch(URL_V2, POST()), "IDENTITY_RATE_LIMITED");
     assert.equal(s.calls.fetch.length, 30);
     assert.equal(s.calls.broker.length, 30);
 });

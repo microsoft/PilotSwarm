@@ -701,7 +701,7 @@ test("WIQL-07 WIQL calls are rate limited per session; the limit refuses before 
     const body = JSON.stringify({ query: QUERY });
     for (let i = 0; i < 30; i++) await fetchFor({ durableSessionId: "child-1" })(WIQL_URL, wiql(body));
     assert.equal(s.calls.fetch.length, 30);
-    await rejectsWith(fetchFor({ durableSessionId: "child-1" })(WIQL_URL, wiql(body)), "IDENTITY_TOOL_NOT_SUPPORTED");
+    await rejectsWith(fetchFor({ durableSessionId: "child-1" })(WIQL_URL, wiql(body)), "IDENTITY_RATE_LIMITED");
     assert.equal(s.calls.broker.length, 30);
     // GET is not counted.
     await fetchFor({ durableSessionId: "child-1" })(CONN_URL);

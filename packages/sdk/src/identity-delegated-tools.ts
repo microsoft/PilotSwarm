@@ -57,6 +57,16 @@ export interface DelegatedToolEntry {
     readonly label: string;
     /** One harmless call: what the live smoke test sends and what the generated tests send. "{org}" is the pinned ADO organization. */
     readonly example: { readonly path: string; readonly method: "GET" | "POST"; readonly body?: string };
+    /**
+     * The per-session rate limit on the calls the request rules mark as rate-limited. Over it, a call is refused with
+     * IDENTITY_RATE_LIMITED and the retry-after time. "example" is one rate-limited call (the generated tests send it).
+     */
+    readonly rateLimit: {
+        readonly calls: number;
+        readonly windowMs: number;
+        readonly noun: string;
+        readonly example: { readonly path: string; readonly method: "GET" | "POST"; readonly body?: string };
+    };
 }
 
 export const DELEGATED_TOOL_REGISTRY: readonly DelegatedToolEntry[] = Object.freeze([
@@ -72,6 +82,10 @@ export const DELEGATED_TOOL_REGISTRY: readonly DelegatedToolEntry[] = Object.fre
         requestRules: "ado-rest-v1",
         label: "Azure DevOps",
         example: Object.freeze({ path: "/{org}/_apis/connectionData", method: "GET" }),
+        rateLimit: Object.freeze({
+            calls: 30, windowMs: 60_000, noun: "WIQL queries",
+            example: Object.freeze({ path: "/{org}/_apis/wit/wiql?api-version=7.1", method: "POST", body: JSON.stringify({ query: "SELECT [System.Id] FROM WorkItems" }) }),
+        }),
     } as const),
     Object.freeze({
         name: "kusto",
@@ -85,6 +99,10 @@ export const DELEGATED_TOOL_REGISTRY: readonly DelegatedToolEntry[] = Object.fre
         requestRules: "kusto-query-v1",
         label: "Kusto",
         example: Object.freeze({ path: "/v2/rest/query", method: "POST", body: JSON.stringify({ db: "Samples", csl: "print 1" }) }),
+        rateLimit: Object.freeze({
+            calls: 30, windowMs: 60_000, noun: "Kusto queries",
+            example: Object.freeze({ path: "/v2/rest/query", method: "POST", body: JSON.stringify({ db: "Samples", csl: "print 1" }) }),
+        }),
     } as const),
 ]);
 

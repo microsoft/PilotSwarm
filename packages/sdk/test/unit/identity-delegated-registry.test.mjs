@@ -9,7 +9,8 @@
  *   2. a host outside the allowed list is refused, and the refusal names the host and the configured list;
  *   3. the card (identityTokenCallContext) and the audit row show only the base URL: no query, no body;
  *   4. a revoked or expired token gives the standard refusal;
- *   5. the stamp credential is never used (a stamp source throws inside the tree; the fake stamp credential is never read).
+ *   5. the stamp credential is never used (a stamp source throws inside the tree; the fake stamp credential is never read);
+ *   6. over the entry's rate limit, IDENTITY_RATE_LIMITED with the retry-after time, and nothing sent.
  * And "off" refuses with IDENTITY_USER_AUTH_UNAVAILABLE before the broker is asked.
  *
  * A new registry entry is covered with no edit here. Also: the settings parsers and startup validation, the all-or-nothing
@@ -59,10 +60,10 @@ const CONTEXT_KEY = Symbol.for("pilotswarm.identityToolContext");
 const MODES = ["user", "off"];
 
 const toolNameOf = (entry) => entry.toolMatch === "exact" ? entry.name : `${entry.name}_registry_probe`;
-const exampleUrl = (entry, host = entry.defaultHosts[0]) => `https://${host}${entry.example.path.replace("{org}", ORG)}`;
-const exampleInit = (entry) => entry.example.body !== undefined
-    ? { method: entry.example.method, body: entry.example.body, headers: { "content-type": "application/json" } }
-    : { method: entry.example.method, headers: { accept: "application/json" } };
+const exampleUrl = (entry, host = entry.defaultHosts[0], example = entry.example) => `https://${host}${example.path.replace("{org}", ORG)}`;
+const exampleInit = (example) => example.body !== undefined
+    ? { method: example.method, body: example.body, headers: { "content-type": "application/json" } }
+    : { method: example.method, headers: { accept: "application/json" } };
 
 /**
  * One worker assembly for one (entry, context, mode, broker behavior). The probe tool is the application's stand-in: it
@@ -108,7 +109,7 @@ function assemble(entry, context, { mode = "user", brokerError = null, expiresIn
             const ctx = globalThis[CONTEXT_KEY]?.getStore?.();
             if (!ctx) { calls.cluster++; return { status: 200, identity: "cluster" }; }
             try {
-                const res = await ctx[entry.contextKey](args.url, exampleInit(entry));
+                const res = await ctx[entry.contextKey](args.url, exampleInit(args.rate ? entry.rateLimit.example : entry.example));
                 return { status: res.status };
             } catch (err) {
                 return { error: err?.code ?? "UNKNOWN", message: String(err?.message ?? "") };
@@ -192,6 +193,20 @@ for (const entry of registry.DELEGATED_TOOL_REGISTRY) {
                         assertNoStamp(calls);
                     }]);
                 }
+                CASES.push([`${entry.name} × ${context} × user: over the rate limit, IDENTITY_RATE_LIMITED with the retry-after time`, async () => {
+                    const { calls, invoke } = assemble(entry, context);
+                    const rate = entry.rateLimit;
+                    const args = { url: exampleUrl(entry, entry.defaultHosts[0], rate.example), rate: true };
+                    for (let i = 0; i < rate.calls; i++) assert.equal((await run(invoke, args)).status, 200, `call ${i + 1} is within the limit`);
+                    const out = await run(invoke, args);
+                    assert.equal(out.error, "IDENTITY_RATE_LIMITED", JSON.stringify(out));
+                    const retry = /Retry after (\d+) seconds; nothing was sent\./.exec(out.message);
+                    assert.ok(retry, out.message);
+                    assert.ok(Number(retry[1]) >= 1 && Number(retry[1]) <= rate.windowMs / 1000, "retry-after is within the window");
+                    assert.ok(out.message.includes(rate.noun));
+                    assert.equal(calls.fetch.length, rate.calls, "the refused call sent nothing");
+                    assert.equal(calls.broker.length, rate.calls, "the refused call asked the broker for nothing");
+                }]);
                 CASES.push([`${entry.name} × ${context} × user: an already-expired token is not sent`, async () => {
                     const { calls, invoke } = assemble(entry, context, { expiresIn: -1000 });
                     const out = await run(invoke, { url: exampleUrl(entry) });
@@ -216,7 +231,7 @@ for (const entry of registry.DELEGATED_TOOL_REGISTRY) {
 for (const [name, fn] of CASES) test(`REG-GEN ${name}`, fn);
 
 test("REG-GEN covers every entry × context × mode", () => {
-    const perPair = 5 /* user */ + 1 /* off */;
+    const perPair = 6 /* user */ + 1 /* off */;
     assert.equal(CASES.length, registry.DELEGATED_TOOL_REGISTRY.length * IDENTITY_TOOL_CONTEXTS.length * perPair);
     assert.equal(IDENTITY_TOOL_CONTEXTS.length, 4);
 });
@@ -235,6 +250,8 @@ test("REG-SHAPE every entry is declarative and complete; names and bindings are 
         assert.ok(e.tokenProfile.resourceKey);
         assert.ok(e.defaultHosts.length > 0);
         assert.ok(e.example.path.startsWith("/"));
+        assert.ok(Number.isInteger(e.rateLimit.calls) && e.rateLimit.calls > 0 && e.rateLimit.windowMs > 0 && e.rateLimit.noun);
+        assert.ok(e.rateLimit.example.path.startsWith("/"));
         assert.ok(!names.has(e.name) && !bindings.has(e.delegation));
         names.add(e.name);
         bindings.add(e.delegation);

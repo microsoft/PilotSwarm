@@ -39,6 +39,7 @@ export const IDENTITY_POLICY_CODES = Object.freeze({
     factsDisabled: "IDENTITY_FACTS_DISABLED",
     sessionDenied: "IDENTITY_SESSION_DENIED",
     scriptToolDenied: "IDENTITY_TOOL_DENIED",
+    rateLimited: "IDENTITY_RATE_LIMITED",
 });
 
 /**

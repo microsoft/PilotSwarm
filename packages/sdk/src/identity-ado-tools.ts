@@ -60,6 +60,8 @@ export const IDENTITY_TOKEN_UNAVAILABLE = "IDENTITY_TOKEN_UNAVAILABLE";
 export const IDENTITY_ADO_REQUEST_FAILED = "IDENTITY_ADO_REQUEST_FAILED";
 export const IDENTITY_ADO_RESPONSE_TOO_LARGE = "IDENTITY_ADO_RESPONSE_TOO_LARGE";
 export const IDENTITY_TOOL_NOT_SUPPORTED = "IDENTITY_TOOL_NOT_SUPPORTED";
+/** A delegated call over its per-session rate limit: wait and retry. The message names the retry-after time. Not IDENTITY_TOOL_NOT_SUPPORTED ("never"). */
+export const IDENTITY_RATE_LIMITED = "IDENTITY_RATE_LIMITED";
 /** A stopped Workflow script run's call: nothing was sent. */
 export const IDENTITY_SCRIPT_STOPPED = "IDENTITY_SCRIPT_STOPPED";
 
@@ -144,7 +146,6 @@ export interface IdentityAdoFetchInit {
 
 /** The one POST a Run-as-me session may send: a WIQL read query. */
 export const IDENTITY_WIQL_MAX_BODY_BYTES = 65_536;
-export const IDENTITY_WIQL_RATE_LIMIT = Object.freeze({ calls: 30, windowMs: 60_000 });
 const WIQL_PROJECT_MAX_CHARS = 64;
 const WIQL_TOP_MAX = 1000;
 /** Sent when a WIQL query names no $top, so ADO never returns its unbounded default. */
@@ -385,7 +386,6 @@ export const IDENTITY_KUSTO_RESPONSE_TOO_LARGE = "IDENTITY_KUSTO_RESPONSE_TOO_LA
 export const IDENTITY_KUSTO_ACTION = "Run a Kusto query as you (kusto POST)";
 export const IDENTITY_KUSTO_MAX_BODY_BYTES = 65_536;
 export const IDENTITY_KUSTO_MAX_RESPONSE_BYTES = 16 * 1_048_576;
-export const IDENTITY_KUSTO_RATE_LIMIT = Object.freeze({ calls: 30, windowMs: 60_000 });
 const KUSTO_QUERY_PATHS: ReadonlySet<string> = new Set(["/v2/rest/query", "/v1/rest/query"]);
 const KUSTO_DB_MAX_CHARS = 256;
 /**
@@ -575,9 +575,6 @@ interface DelegatedRequestRules {
     readonly failedCode: string;
     readonly hostInvalidCode: string;
     readonly defaultTimeoutMs: number;
-    readonly rate: { readonly calls: number; readonly windowMs: number };
-    /** What the call was, in "too many" wording. */
-    readonly rateNoun: string;
     /** Settings checked before the URL: a refusal sends nothing. Answers this entry's per-call settings. */
     preflight(options: IdentityDelegatedFetchOptions, env: Record<string, string | undefined>): { org?: string };
     /** Checks after the host check: path, method, body and headers. */
@@ -602,8 +599,6 @@ const DELEGATED_REQUEST_RULES: Readonly<Record<DelegatedToolEntry["requestRules"
         failedCode: IDENTITY_ADO_REQUEST_FAILED,
         hostInvalidCode: IDENTITY_ADO_ORGANIZATION_INVALID,
         defaultTimeoutMs: 30_000,
-        rate: IDENTITY_WIQL_RATE_LIMIT,
-        rateNoun: "WIQL queries",
         preflight(options, env) {
             try { return { org: pinnedOrganization(options.organization ?? "", env) }; } catch {
                 throw new IdentityAdoError(IDENTITY_ADO_ORGANIZATION_INVALID, "The Azure DevOps organization is not configured for user tokens; nothing was sent.");
@@ -646,8 +641,6 @@ const DELEGATED_REQUEST_RULES: Readonly<Record<DelegatedToolEntry["requestRules"
         failedCode: IDENTITY_KUSTO_REQUEST_FAILED,
         hostInvalidCode: IDENTITY_KUSTO_HOST_INVALID,
         defaultTimeoutMs: 300_000,
-        rate: IDENTITY_KUSTO_RATE_LIMIT,
-        rateNoun: "Kusto queries",
         preflight(_options, env) {
             let configured = false;
             try { configured = Object.prototype.hasOwnProperty.call(resolveIdentityTokenResources(env), IDENTITY_KUSTO_RESOURCE_KEY); } catch { configured = false; }
@@ -723,14 +716,16 @@ export function createIdentityDelegatedFetch(entry: DelegatedToolEntry, options:
     const toolNameOf = (invocation: any) => entry.toolMatch === "marker" && typeof invocation?.toolName === "string" && TOOL_NAME.test(invocation.toolName)
         ? invocation.toolName as string : defaultTool;
     const calls = new Map<string, number[]>();
-    const takeSlot = (sessionId: string): boolean => {
+    const rate = entry.rateLimit;
+    /** Takes a slot and answers 0, or answers the milliseconds until the oldest slot frees. */
+    const takeSlot = (sessionId: string): number => {
         const now = Date.now();
-        const recent = (calls.get(sessionId) ?? []).filter((t) => now - t < rules.rate.windowMs);
-        if (recent.length >= rules.rate.calls) { calls.set(sessionId, recent); return false; }
+        const recent = (calls.get(sessionId) ?? []).filter((t) => now - t < rate.windowMs);
+        if (recent.length >= rate.calls) { calls.set(sessionId, recent); return Math.max(1, recent[0] + rate.windowMs - now); }
         recent.push(now);
         calls.set(sessionId, recent);
         if (calls.size > 10_000) calls.delete(calls.keys().next().value as string);
-        return true;
+        return 0;
     };
     const cancelled = () => new Err(rules.failedCode, `The ${entry.label} request was cancelled; nothing was sent.`);
     const unavailable = (code: string) => new Err(code,
@@ -765,9 +760,11 @@ export function createIdentityDelegatedFetch(entry: DelegatedToolEntry, options:
         }
         const call = rules.prepare(String(rawUrl), url, init, settings);
         if (init.signal?.aborted) throw cancelled();
-        if (call.rateLimited && !takeSlot(sessionId)) {
-            throw new Err(IDENTITY_TOOL_NOT_SUPPORTED, `Too many ${rules.rateNoun}: at most ${rules.rate.calls} a minute in one session. `
-                + "Wait a minute, then ask again; nothing was sent.");
+        const waitMs = call.rateLimited ? takeSlot(sessionId) : 0;
+        if (waitMs > 0) {
+            const retryAfterSeconds = Math.ceil(waitMs / 1000);
+            throw Object.assign(new Err(IDENTITY_RATE_LIMITED, `Too many ${rate.noun}: at most ${rate.calls} in ${Math.round(rate.windowMs / 1000)} seconds `
+                + `in one session. Retry after ${retryAfterSeconds} seconds; nothing was sent.`), { retryAfterSeconds });
         }
         const identity = sessionId ? await options.resolveIdentity(sessionId).catch(() => null) : null;
         if (!identity || identity.mode !== "user" || !identity.rootSessionId || !identity.provider || !identity.subject) {
