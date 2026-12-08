@@ -207,8 +207,10 @@ describe("canvas comment operations", () => {
         try {
             const sid = await setup(catalog, env, "mode");
             const d = deps(catalog, sid);
-            const legacy = await catalog.canvasKvWrite(sid, 1, "cm/mode", { v: { on: true, setRev: 9 }, by: { kind: "user", id: "x", label: null }, at: "t" }, null, { maxKeys: 0, maxBytes: 0, maxValueBytes: 0 });
-            assertEqual(legacy.status, "written");
+            // A row an app wrote before comments existed (the store now refuses such a write).
+            await catalog.pool.query(`INSERT INTO "${env.cmsSchema}".canvas_kv (session_id, slot, key, value) VALUES ($1, 1, 'cm/mode', $2::jsonb)`,
+                [sid, JSON.stringify({ v: { on: true, setRev: 9 }, by: { kind: "user", id: "x", label: null }, at: "t" })]);
+            const legacy = { rev: 1 };
             const list = await canvasCommentOp(d, user(CAROL), { op: "list", slot: 1 });
             assertEqual(JSON.stringify(list.mode), JSON.stringify({ on: false, setRev: 0, krev: 0 }));
             const on = await canvasCommentOp(d, user(CAROL), { op: "mode", slot: 1, on: false, rev: 1, expectRev: 0 });
@@ -253,7 +255,7 @@ describe("canvas comment operations", () => {
             // Over the cap (more legacy rows), delivery still marks the item sent.
             await legacyRow(catalog, env, sid, "cm/t/legacyover", 10_000);
             assert(await threadBytes(catalog, env, sid) > CAP, "over the cap");
-            await catalog.recordEvents(sid, [{ eventType: "user.message", data: { content: "x", clientMessageIds: [`cm:1:${batch}`] } }]);
+            await catalog.recordEvents(sid, [{ eventType: "user.message", data: { content: `[canvas-comments] ${JSON.stringify({ slot: 1, batch, count: 1, items: [] })}`, clientMessageIds: [`cm:1:${batch}`] } }]);
             const [ev] = await catalog.getSessionEventsBefore(sid, Number.MAX_SAFE_INTEGER, 1);
             const done = await canvasCommentOp(quiet, user(CAROL), { op: "reconcile", slot: 1, batch, seq: ev.seq });
             assertEqual(done.batch.status, "delivered", JSON.stringify(done));
