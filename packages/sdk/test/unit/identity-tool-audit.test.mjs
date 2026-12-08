@@ -41,29 +41,29 @@ const baseEnv = () => ({
 });
 
 function tokenStore() {
-    const cache = new Map();
+    const tokens = new Map();
     const k = (root, resource, owner) => JSON.stringify([root, resource, owner.provider, owner.subject]);
     return {
-        cache, k,
-        async getCache(root, resource, owner) { const row = cache.get(k(root, resource, owner)); return row ? { ...row, generation: 0, ownerGeneration: 0 } : null; },
+        tokens, k,
+        async getStoredToken(root, resource, owner) { const row = tokens.get(k(root, resource, owner)); return row ? { ...row, generation: 0, ownerGeneration: 0 } : null; },
         async isCurrent({ generation, ownerGeneration }) { return generation === 0 && ownerGeneration === 0; },
-        async putCache(row) { cache.set(k(row.rootSessionId, row.resource, row.owner), { envelope: row.envelope, expiresAt: row.expiresAt }); return true; },
-        async revokeCache(root, resource, owner) { return cache.delete(k(root, resource, owner)); },
-        async evictCache() { return false; },
+        async putStoredToken(row) { tokens.set(k(row.rootSessionId, row.resource, row.owner), { envelope: row.envelope, expiresAt: row.expiresAt }); return true; },
+        async revokeStoredToken(root, resource, owner) { return tokens.delete(k(root, resource, owner)); },
+        async evictStoredToken() { return false; },
         async createRequest() { return { generation: 0, ownerGeneration: 0 }; },
         async takeHandoff() { return null; },
         async getRequest() { return null; },
     };
 }
 
-/** A token store whose cache already holds the owner's sealed ADO and Kusto tokens for the tree. */
+/** A token store that already holds the owner's sealed ADO and Kusto tokens for the tree. */
 async function warmTokenStore() {
     const store = tokenStore();
     for (const resource of ["ado", "kusto"]) {
         const envelope = await sealIdentityToken(createFixtureKeyProvider(), {
             purpose: "cache", rootSessionId: ROOT, resource, ownerProvider: OWNER.provider, ownerSubject: OWNER.subject,
         }, CANARY);
-        store.cache.set(store.k(ROOT, resource, OWNER), { envelope, expiresAt: Date.now() + 3_600_000 });
+        store.tokens.set(store.k(ROOT, resource, OWNER), { envelope, expiresAt: Date.now() + 3_600_000 });
     }
     return store;
 }
