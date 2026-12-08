@@ -324,9 +324,9 @@ test("ADO-09 a delegated ado_rest's approval request reaches the session events 
     const sessions = await loadSessions();
     const catalog = wiringCatalog();
     catalog.identityTokenStore = () => ({
-        getCache: async () => null,
-        putCache: async () => true,
-        revokeCache: async () => false, evictCache: async () => false,
+        getStoredToken: async () => null,
+        putStoredToken: async () => true,
+        revokeStoredToken: async () => false, evictStoredToken: async () => false,
         createRequest: async () => ({ generation: 0 }),
         takeHandoff: async () => null,
     });
@@ -355,7 +355,7 @@ test("ADO-10 the approval request names the call as a route template, with no se
     assert.equal(mod.describeIdentitySession, undefined, "the session description reader is gone");
     const catalog = wiringCatalog();
     catalog.identityTokenStore = () => ({
-        getCache: async () => null, putCache: async () => true, revokeCache: async () => false, evictCache: async () => false,
+        getStoredToken: async () => null, putStoredToken: async () => true, revokeStoredToken: async () => false, evictStoredToken: async () => false,
         createRequest: async () => ({ generation: 0 }), takeHandoff: async () => null,
     });
     const reads = [];

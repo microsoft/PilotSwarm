@@ -2,8 +2,8 @@
  * Identity sessions — the PG token-broker store (migration 0108).
  *
  * Requests, single-use encrypted handoffs with a 2-minute TTL, and the
- * encrypted cache bound to (tree, resource, owner). Only identity trees can
- * hold rows; a soft-deleted tree loses its cache. A canary token driven
+ * encrypted token store bound to (tree, resource, owner). Only identity trees can
+ * hold rows; a soft-deleted tree loses its stored tokens. A canary token driven
  * through the real broker never appears in any CMS table in plaintext.
  *
  * DB-only (no workers, no LLM): throwaway schema, full migration chain.
@@ -110,11 +110,11 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
         }
     });
 
-    it("TS01 migrations 0108 and 0109 create the request, handoff, cache and generation tables", async () => {
+    it("TS01 migrations 0108 and 0109 create the request, handoff, token and generation tables", async () => {
         const { rows } = await q(
-            `SELECT table_name FROM information_schema.tables WHERE table_schema = $1 AND table_name LIKE 'identity_token_%' ORDER BY 1`,
+            `SELECT table_name FROM information_schema.tables WHERE table_schema = $1 AND (table_name LIKE 'identity\\_token\\_%' OR table_name = 'identity_tokens') ORDER BY table_name COLLATE "C"`,
             [SCHEMA]);
-        expect(rows.map((r) => r.table_name)).toEqual(["identity_token_cache", "identity_token_generations", "identity_token_handoffs", "identity_token_owner_generations", "identity_token_requests", "identity_token_waiting"]);
+        expect(rows.map((r) => r.table_name)).toEqual(["identity_token_generations", "identity_token_handoffs", "identity_token_owner_generations", "identity_token_requests", "identity_token_waiting", "identity_tokens"]);
         const { rows: v } = await q(`SELECT version FROM ${S}.schema_migrations WHERE version IN ('0108', '0109') ORDER BY 1`);
         expect(v.map((r) => r.version)).toEqual(["0108", "0109"]);
         // A handoff answers exactly one request: it is keyed by the request id.
@@ -134,7 +134,7 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
         expect(got).toMatchObject({ requestId, sessionId: child, rootSessionId: tree, resource: "ado", status: "pending" });
         expect(got.owner).toEqual(OWNER);
 
-        // A managed session cannot hold a request, a handoff or a cache row (DB backstop).
+        // A managed session cannot hold a request, a handoff or a token row (DB backstop).
         const err = await caught(store.createRequest({
             requestId: crypto.randomUUID(), sessionId: managed, rootSessionId: managed, resource: "ado", owner: OWNER,
             action: "x", agent: "generic", kind: "approval", expiresAt: Date.now() + 120_000,
@@ -192,40 +192,40 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
         expect(rows[0].n).toBe(0);
     });
 
-    it("TS05 cache: upsert, read, revoke; bound by key (tree, resource, owner)", async () => {
+    it("TS05 stored tokens: upsert, read, revoke; bound by key (tree, resource, owner)", async () => {
         const envelope = await sealIdentityToken(keyProvider, binding("cache"), CANARY);
         const expiresAt = Date.now() + 50 * 60_000;
-        await store.putCache({ rootSessionId: tree, resource: "ado", owner: OWNER, envelope, expiresAt });
-        await store.putCache({ rootSessionId: tree, resource: "ado", owner: OWNER, envelope, expiresAt: expiresAt + 1 });
-        const got = await store.getCache(tree, "ado", OWNER);
+        await store.putStoredToken({ rootSessionId: tree, resource: "ado", owner: OWNER, envelope, expiresAt });
+        await store.putStoredToken({ rootSessionId: tree, resource: "ado", owner: OWNER, envelope, expiresAt: expiresAt + 1 });
+        const got = await store.getStoredToken(tree, "ado", OWNER);
         expect(got.envelope).toEqual(envelope);
         expect(got.expiresAt).toBe(expiresAt + 1);
-        expect(await store.getCache(tree, "ado", OTHER)).toBeNull();
-        expect(await store.getCache(tree, "kusto", OWNER)).toBeNull();
+        expect(await store.getStoredToken(tree, "ado", OTHER)).toBeNull();
+        expect(await store.getStoredToken(tree, "kusto", OWNER)).toBeNull();
 
-        expect(await store.revokeCache(tree, "ado", OWNER)).toBe(true);
-        expect(await store.getCache(tree, "ado", OWNER)).toBeNull();
+        expect(await store.revokeStoredToken(tree, "ado", OWNER)).toBe(true);
+        expect(await store.getStoredToken(tree, "ado", OWNER)).toBeNull();
     });
 
-    it("TS06 deleting the tree removes its cache, requests and handoffs", async () => {
+    it("TS06 deleting the tree removes its stored tokens, requests and handoffs", async () => {
         const gone = sid("gone");
         await catalog.createSession(gone, { model: "m", owner: ownerInfo(OWNER), identityMode: "user" });
         const envelope = await sealIdentityToken(keyProvider, binding("cache", gone), CANARY);
-        await store.putCache({ rootSessionId: gone, resource: "ado", owner: OWNER, envelope, expiresAt: Date.now() + 60_000 });
+        await store.putStoredToken({ rootSessionId: gone, resource: "ado", owner: OWNER, envelope, expiresAt: Date.now() + 60_000 });
         await catalog.softDeleteSession(gone);
-        expect(await store.getCache(gone, "ado", OWNER)).toBeNull();
-        const { rows } = await q(`SELECT count(*)::int AS n FROM ${S}.identity_token_cache WHERE root_session_id = $1`, [gone]);
+        expect(await store.getStoredToken(gone, "ado", OWNER)).toBeNull();
+        const { rows } = await q(`SELECT count(*)::int AS n FROM ${S}.identity_tokens WHERE root_session_id = $1`, [gone]);
         expect(rows[0].n).toBe(0);
     });
 
-    it("TS07 copying a cache row to another tree fails to decrypt (binding in the AAD)", async () => {
+    it("TS07 copying a token row to another tree fails to decrypt (binding in the AAD)", async () => {
         const other = sid("other");
         await catalog.createSession(other, { model: "m", owner: ownerInfo(OWNER), identityMode: "user" });
         const envelope = await sealIdentityToken(keyProvider, binding("cache"), CANARY);
-        await store.putCache({ rootSessionId: tree, resource: "ado", owner: OWNER, envelope, expiresAt: Date.now() + 50 * 60_000 });
+        await store.putStoredToken({ rootSessionId: tree, resource: "ado", owner: OWNER, envelope, expiresAt: Date.now() + 50 * 60_000 });
         await q(
-            `INSERT INTO ${S}.identity_token_cache (root_session_id, resource, owner_provider, owner_subject, envelope, expires_at, writer_epoch)
-             SELECT $2, resource, owner_provider, owner_subject, envelope, expires_at, 1 FROM ${S}.identity_token_cache WHERE root_session_id = $1`,
+            `INSERT INTO ${S}.identity_tokens (root_session_id, resource, owner_provider, owner_subject, envelope, expires_at, writer_epoch)
+             SELECT $2, resource, owner_provider, owner_subject, envelope, expires_at, 1 FROM ${S}.identity_tokens WHERE root_session_id = $1`,
             [tree, other]);
         const broker = createIdentityTokenBroker({
             store, keyProvider, resources: resolveIdentityTokenResources({}),
@@ -234,8 +234,8 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
         const err = await caught(broker.getToken({ sessionId: other, rootSessionId: other, owner: OWNER, resourceKey: "ado", action: "x", agent: "generic" }));
         expect(err?.code).toMatch(/^IDENTITY_/);
         expect(String(err?.message)).not.toContain(CANARY);
-        await store.revokeCache(tree, "ado", OWNER);
-        await store.revokeCache(other, "ado", OWNER);
+        await store.revokeStoredToken(tree, "ado", OWNER);
+        await store.revokeStoredToken(other, "ado", OWNER);
     });
 
     it("TS08 canary: a full approval through the real broker leaves no plaintext token in any CMS table", async () => {
@@ -261,7 +261,7 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
         expect(events.map((e) => e.eventType)).toEqual(["identity.token_approval_requested", "identity.token_approval_requested"]);
         expect(events.map((e) => e.sessionId)).toEqual([child, tree]);
         expect(JSON.stringify(events)).not.toContain(CANARY);
-        // Second call hits the cache: no new event.
+        // Second call hits the token store: no new event.
         expect((await broker.getToken({ sessionId: child, rootSessionId: tree, owner: OWNER, resourceKey: "ado", action: "read repo", agent: "generic" })).token.reveal()).toBe(CANARY);
         expect(events.length).toBe(2);
 
@@ -270,7 +270,7 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
         const dump = schemaDump();
         expect(dump).toContain("identity.token_approval_requested");
         expect(dump.includes(CANARY)).toBe(false);
-        const { rows } = await q(`SELECT count(*)::int AS n FROM ${S}.identity_token_cache WHERE root_session_id = $1`, [tree]);
+        const { rows } = await q(`SELECT count(*)::int AS n FROM ${S}.identity_tokens WHERE root_session_id = $1`, [tree]);
         expect(rows[0].n).toBe(1);
     });
 
@@ -304,7 +304,7 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
             timeout: null,
         };
         for (const [name, answer] of Object.entries(plans)) {
-            await store.revokeCache(t2, "ado", OWNER);
+            await store.revokeStoredToken(t2, "ado", OWNER);
             const broker = createIdentityTokenBroker({
                 store, keyProvider, resources: resolveIdentityTokenResources({}), env: fixtureKeyProviderEnv(),
                 recordEvent: async (sessionId, event) => {
@@ -325,8 +325,8 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
             revokeInFlight: "IDENTITY_TOKEN_REVOKED",
             timeout: "IDENTITY_TOKEN_APPROVAL_TIMEOUT",
         });
-        // Revoke in flight left no cache behind.
-        expect(await store.getCache(t2, "ado", OWNER)).toBeNull();
+        // Revoke in flight left no stored token behind.
+        expect(await store.getStoredToken(t2, "ado", OWNER)).toBeNull();
 
         // Positive control: the scanners do find a value that is present.
         expect(deks.length).toBeGreaterThan(0);
@@ -345,7 +345,7 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
         resetFixtureVault();
     });
 
-    it("TS10 revoke bumps the generation: pending requests and handoffs die, and an older-generation cache write is refused", async () => {
+    it("TS10 revoke bumps the generation: pending requests and handoffs die, and an older-generation token write is refused", async () => {
         const t3 = sid("ts10");
         await catalog.createSession(t3, { model: "m", owner: ownerInfo(OWNER), identityMode: "user" });
         const request = await newRequest(t3);
@@ -356,8 +356,8 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
         const late = await caught(store.writeHandoff({ requestId: request.requestId, status: "denied", envelope: null, tokenExpiresAt: null, ttlMs: 120_000 }));
         expect(late?.code).toBe("IDENTITY_TOKEN_REQUEST_NOT_FOUND");
         const envelope = await sealIdentityToken(keyProvider, binding("cache", t3), CANARY);
-        expect(await store.putCache({ rootSessionId: t3, resource: "ado", owner: OWNER, envelope, expiresAt: Date.now() + 60_000, generation: before })).toBe(false);
-        expect(await store.getCache(t3, "ado", OWNER)).toBeNull();
+        expect(await store.putStoredToken({ rootSessionId: t3, resource: "ado", owner: OWNER, envelope, expiresAt: Date.now() + 60_000, generation: before })).toBe(false);
+        expect(await store.getStoredToken(t3, "ado", OWNER)).toBeNull();
         // Deleting the tree bumps it again.
         await catalog.softDeleteSession(t3);
         expect(await store.getGeneration(t3)).toBe(before + 2);
@@ -369,44 +369,44 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
         await catalog.updateSession(mine, { title: "My work items" });
         await catalog.createSession(theirs, { model: "m", owner: ownerInfo(OTHER), identityMode: "user" });
         const expiresAt = Date.now() + 50 * 60_000;
-        await store.putCache({ rootSessionId: mine, resource: "ado", owner: OWNER, envelope: await sealIdentityToken(keyProvider, binding("cache", mine), CANARY), expiresAt });
-        await store.putCache({ rootSessionId: theirs, resource: "ado", owner: OTHER, envelope: await sealIdentityToken(keyProvider, binding("cache", theirs, OTHER), CANARY), expiresAt });
+        await store.putStoredToken({ rootSessionId: mine, resource: "ado", owner: OWNER, envelope: await sealIdentityToken(keyProvider, binding("cache", mine), CANARY), expiresAt });
+        await store.putStoredToken({ rootSessionId: theirs, resource: "ado", owner: OTHER, envelope: await sealIdentityToken(keyProvider, binding("cache", theirs, OTHER), CANARY), expiresAt });
 
-        const listed = (await store.listOwnerCache(OWNER)).filter((r) => r.rootSessionId === mine || r.rootSessionId === theirs);
+        const listed = (await store.listOwnerTokens(OWNER)).filter((r) => r.rootSessionId === mine || r.rootSessionId === theirs);
         expect(listed).toHaveLength(1);
         expect(listed[0]).toMatchObject({ rootSessionId: mine, title: "My work items", resource: "ado", expiresAt, lastServedAt: null });
         expect(Number.isFinite(listed[0].lastApprovedAt)).toBe(true);
         expect(Object.keys(listed[0]).sort()).toEqual(["expiresAt", "lastApprovedAt", "lastServedAt", "resource", "rootSessionId", "title"]);
         expect(JSON.stringify(listed)).not.toContain(CANARY);
 
-        expect(await store.getCache(mine, "ado", OWNER)).not.toBeNull();
-        const [used] = (await store.listOwnerCache(OWNER)).filter((r) => r.rootSessionId === mine);
+        expect(await store.getStoredToken(mine, "ado", OWNER)).not.toBeNull();
+        const [used] = (await store.listOwnerTokens(OWNER)).filter((r) => r.rootSessionId === mine);
         expect(Number.isFinite(used.lastServedAt)).toBe(true);
 
         // Another owner cannot mark my tree; nothing moves.
         const genBefore = await store.getGeneration(mine);
         expect(await store.markRevoked(OTHER, { rootSessionId: mine })).toMatchObject({ rootSessionIds: [] });
         expect(await store.getGeneration(mine)).toBe(genBefore);
-        expect(await store.getCache(mine, "ado", OWNER)).not.toBeNull();
+        expect(await store.getStoredToken(mine, "ado", OWNER)).not.toBeNull();
 
         // My revoke of one tree is a marker: the row is refused at once, and stays until the sweep.
         const pending = await newRequest(mine);
         expect(await store.markRevoked(OWNER, { rootSessionId: mine })).toMatchObject({ rootSessionIds: [mine] });
         expect(await store.getGeneration(mine)).toBe(genBefore + 1);
         expect(await store.getRequest(pending.requestId)).toBeNull();
-        expect(await store.getCache(mine, "ado", OWNER)).toBeNull();
-        expect((await store.listOwnerCache(OWNER)).some((r) => r.rootSessionId === mine)).toBe(false);
-        const { rows: kept } = await q(`SELECT count(*)::int AS n FROM ${S}.identity_token_cache WHERE root_session_id = $1`, [mine]);
+        expect(await store.getStoredToken(mine, "ado", OWNER)).toBeNull();
+        expect((await store.listOwnerTokens(OWNER)).some((r) => r.rootSessionId === mine)).toBe(false);
+        const { rows: kept } = await q(`SELECT count(*)::int AS n FROM ${S}.identity_tokens WHERE root_session_id = $1`, [mine]);
         expect(kept[0].n).toBe(1);
-        expect(await store.getCache(theirs, "ado", OTHER)).not.toBeNull();
+        expect(await store.getStoredToken(theirs, "ado", OTHER)).not.toBeNull();
 
         // Revoke all: every row of mine, none of theirs.
-        await store.putCache({ rootSessionId: mine, resource: "ado", owner: OWNER, envelope: await sealIdentityToken(keyProvider, binding("cache", mine), CANARY), expiresAt });
-        expect(await store.getCache(mine, "ado", OWNER)).not.toBeNull();
+        await store.putStoredToken({ rootSessionId: mine, resource: "ado", owner: OWNER, envelope: await sealIdentityToken(keyProvider, binding("cache", mine), CANARY), expiresAt });
+        expect(await store.getStoredToken(mine, "ado", OWNER)).not.toBeNull();
         await store.markRevoked(OWNER, {});
-        expect((await store.listOwnerCache(OWNER)).length).toBe(0);
-        expect(await store.getCache(mine, "ado", OWNER)).toBeNull();
-        expect(await store.getCache(theirs, "ado", OTHER)).not.toBeNull();
+        expect((await store.listOwnerTokens(OWNER)).length).toBe(0);
+        expect(await store.getStoredToken(mine, "ado", OWNER)).toBeNull();
+        expect(await store.getStoredToken(theirs, "ado", OTHER)).not.toBeNull();
         await store.sweepRevoked(OWNER);
     });
 
@@ -471,13 +471,13 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
         expect(after).toEqual([]);
     });
 
-    it("TS13 F2 High: a pending approval on a cold tree (no cache row) is refused after revoke, before the sweep runs", async () => {
+    it("TS13 F2 High: a pending approval on a cold tree (no token row) is refused after revoke, before the sweep runs", async () => {
         for (const filter of ["all", "tree"]) {
             const cold = sid(`ts13-${filter}`);
             await catalog.createSession(cold, { model: "m", owner: ownerInfo(OWNER), identityMode: "user" });
             const request = await newRequest(cold);
             expect(request).not.toBeNull();
-            const { rows: none } = await q(`SELECT count(*)::int AS n FROM ${S}.identity_token_cache WHERE root_session_id = $1`, [cold]);
+            const { rows: none } = await q(`SELECT count(*)::int AS n FROM ${S}.identity_tokens WHERE root_session_id = $1`, [cold]);
             expect(none[0].n).toBe(0);
             await store.markRevoked(OWNER, filter === "all" ? {} : { rootSessionId: cold });
             // Refused at once: not listed, not readable, cannot be answered.
@@ -505,9 +505,9 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
         const taken = await store.takeHandoff(request.requestId);
         expect(taken.ownerGeneration).toBe(request.ownerGeneration);
         expect(taken.currentOwnerGeneration).toBe(request.ownerGeneration + 1);
-        // A cache write under the old owner generation is refused.
+        // A token write under the old owner generation is refused.
         const envelope = await sealIdentityToken(keyProvider, binding("cache", t), CANARY);
-        expect(await store.putCache({ rootSessionId: t, resource: "ado", owner: OWNER, envelope, expiresAt: Date.now() + 60_000, generation: request.generation, ownerGeneration: request.ownerGeneration })).toBe(false);
+        expect(await store.putStoredToken({ rootSessionId: t, resource: "ado", owner: OWNER, envelope, expiresAt: Date.now() + 60_000, generation: request.generation, ownerGeneration: request.ownerGeneration })).toBe(false);
 
         // Broker level: the owner approves, then revokes before the worker takes the handoff.
         let step = 0;
@@ -523,8 +523,8 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
         });
         const err = await caught(broker.getToken({ sessionId: t, rootSessionId: t, owner: OWNER, resourceKey: "ado", action: "x", agent: "generic" }));
         expect(err?.code).toBe("IDENTITY_TOKEN_REVOKED");
-        expect(await store.getCache(t, "ado", OWNER)).toBeNull();
-        const { rows: cached } = await q(`SELECT count(*)::int AS n FROM ${S}.identity_token_cache WHERE root_session_id = $1`, [t]);
+        expect(await store.getStoredToken(t, "ado", OWNER)).toBeNull();
+        const { rows: cached } = await q(`SELECT count(*)::int AS n FROM ${S}.identity_tokens WHERE root_session_id = $1`, [t]);
         expect(cached[0].n).toBe(0);
         await store.sweepRevoked(OWNER);
     });
@@ -537,8 +537,8 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
         await catalog.createSession(b, { model: "m", owner: ownerInfo(OWNER), identityMode: "user" });
         await catalog.createSession(theirs, { model: "m", owner: ownerInfo(OTHER), identityMode: "user" });
         const expiresAt = Date.now() + 50 * 60_000;
-        await store.putCache({ rootSessionId: a, resource: "ado", owner: OWNER, envelope: await sealIdentityToken(keyProvider, binding("cache", a), CANARY), expiresAt });
-        await store.putCache({ rootSessionId: theirs, resource: "ado", owner: OTHER, envelope: await sealIdentityToken(keyProvider, binding("cache", theirs, OTHER), CANARY), expiresAt });
+        await store.putStoredToken({ rootSessionId: a, resource: "ado", owner: OWNER, envelope: await sealIdentityToken(keyProvider, binding("cache", a), CANARY), expiresAt });
+        await store.putStoredToken({ rootSessionId: theirs, resource: "ado", owner: OTHER, envelope: await sealIdentityToken(keyProvider, binding("cache", theirs, OTHER), CANARY), expiresAt });
         await newRequest(b);
         const answered = await newRequest(a);
         await store.writeHandoff({ requestId: answered.requestId, status: "denied", generation: answered.generation });
@@ -549,56 +549,56 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
         expect((await store.getRevokeStatus(OWNER)).state).toBe("revoking");
         const snapshot = async () => {
             const out = {};
-            for (const t of ["identity_token_requests", "identity_token_handoffs", "identity_token_cache"]) {
+            for (const t of ["identity_token_requests", "identity_token_handoffs", "identity_tokens"]) {
                 const { rows } = await q(`SELECT root_session_id, resource FROM ${S}.${t} WHERE root_session_id = ANY($1) ORDER BY 1, 2`, [[a, b, theirs]]);
                 out[t] = rows;
             }
             return out;
         };
         const first = await store.sweepRevoked(OWNER);
-        expect(first.requests + first.handoffs + first.cache).toBeGreaterThanOrEqual(4);
+        expect(first.requests + first.handoffs + first.tokens).toBeGreaterThanOrEqual(4);
         const afterFirst = await snapshot();
         const second = await store.sweepRevoked(OWNER);
-        expect(second).toEqual({ requests: 0, handoffs: 0, cache: 0 });
+        expect(second).toEqual({ requests: 0, handoffs: 0, tokens: 0 });
         expect(await snapshot()).toEqual(afterFirst);
-        expect(afterFirst.identity_token_cache.map((r) => r.root_session_id)).toEqual([theirs]);
+        expect(afterFirst.identity_tokens.map((r) => r.root_session_id)).toEqual([theirs]);
         expect(afterFirst.identity_token_requests.map((r) => r.root_session_id)).toEqual([theirs]);
         expect(afterFirst.identity_token_handoffs).toEqual([]);
         expect((await store.getRevokeStatus(OWNER)).state).toBe("revoked");
         expect(await store.getRequest(theirRequestId)).not.toBeNull();
-        expect(await store.getCache(theirs, "ado", OTHER)).not.toBeNull();
+        expect(await store.getStoredToken(theirs, "ado", OTHER)).not.toBeNull();
     });
 
     it("TS16 F2 Low: last served is stamped only when a live token is read; last approved moves on each new approval", async () => {
         const t = sid("ts16");
         await catalog.createSession(t, { model: "m", owner: ownerInfo(OWNER), identityMode: "user" });
         const envelope = await sealIdentityToken(keyProvider, binding("cache", t), CANARY);
-        await store.putCache({ rootSessionId: t, resource: "ado", owner: OWNER, envelope, expiresAt: Date.now() + 50 * 60_000 });
-        const { rows: first } = await q(`SELECT updated_at FROM ${S}.identity_token_cache WHERE root_session_id = $1`, [t]);
-        await q(`UPDATE ${S}.identity_token_cache SET created_at = now() - interval '1 hour', updated_at = now() - interval '1 hour' WHERE root_session_id = $1`, [t]);
-        await store.putCache({ rootSessionId: t, resource: "ado", owner: OWNER, envelope, expiresAt: Date.now() + 55 * 60_000 });
-        const [row] = (await store.listOwnerCache(OWNER)).filter((r) => r.rootSessionId === t);
+        await store.putStoredToken({ rootSessionId: t, resource: "ado", owner: OWNER, envelope, expiresAt: Date.now() + 50 * 60_000 });
+        const { rows: first } = await q(`SELECT updated_at FROM ${S}.identity_tokens WHERE root_session_id = $1`, [t]);
+        await q(`UPDATE ${S}.identity_tokens SET created_at = now() - interval '1 hour', updated_at = now() - interval '1 hour' WHERE root_session_id = $1`, [t]);
+        await store.putStoredToken({ rootSessionId: t, resource: "ado", owner: OWNER, envelope, expiresAt: Date.now() + 55 * 60_000 });
+        const [row] = (await store.listOwnerTokens(OWNER)).filter((r) => r.rootSessionId === t);
         expect(row.lastApprovedAt).toBeGreaterThanOrEqual(new Date(first[0].updated_at).getTime() - 1000);
         // An expired row is still returned to the broker (to renew), but is not "served".
-        await q(`UPDATE ${S}.identity_token_cache SET expires_at = now() - interval '1 second', last_used_at = NULL WHERE root_session_id = $1`, [t]);
-        expect(await store.getCache(t, "ado", OWNER)).not.toBeNull();
-        const { rows } = await q(`SELECT last_used_at FROM ${S}.identity_token_cache WHERE root_session_id = $1`, [t]);
+        await q(`UPDATE ${S}.identity_tokens SET expires_at = now() - interval '1 second', last_used_at = NULL WHERE root_session_id = $1`, [t]);
+        expect(await store.getStoredToken(t, "ado", OWNER)).not.toBeNull();
+        const { rows } = await q(`SELECT last_used_at FROM ${S}.identity_tokens WHERE root_session_id = $1`, [t]);
         expect(rows[0].last_used_at).toBeNull();
     });
 
-    it("TS17 F2 High re-review: the cache read names its generations, and the dispatch check refuses them after a per-tree or owner-wide revoke", async () => {
+    it("TS17 F2 High re-review: the stored-token read names its generations, and the dispatch check refuses them after a per-tree or owner-wide revoke", async () => {
         for (const scope of ["tree", "all"]) {
             const t = sid(`ts17-${scope}`);
             const other = sid(`ts17-${scope}-other`);
             await catalog.createSession(t, { model: "m", owner: ownerInfo(OWNER), identityMode: "user" });
             await catalog.createSession(other, { model: "m", owner: ownerInfo(OTHER), identityMode: "user" });
-            await store.putCache({ rootSessionId: t, resource: "ado", owner: OWNER, envelope: await sealIdentityToken(keyProvider, binding("cache", t), CANARY), expiresAt: Date.now() + 50 * 60_000 });
-            await store.putCache({ rootSessionId: other, resource: "ado", owner: OTHER, envelope: await sealIdentityToken(keyProvider, binding("cache", other, OTHER), CANARY), expiresAt: Date.now() + 50 * 60_000 });
-            const read = await store.getCache(t, "ado", OWNER);
+            await store.putStoredToken({ rootSessionId: t, resource: "ado", owner: OWNER, envelope: await sealIdentityToken(keyProvider, binding("cache", t), CANARY), expiresAt: Date.now() + 50 * 60_000 });
+            await store.putStoredToken({ rootSessionId: other, resource: "ado", owner: OTHER, envelope: await sealIdentityToken(keyProvider, binding("cache", other, OTHER), CANARY), expiresAt: Date.now() + 50 * 60_000 });
+            const read = await store.getStoredToken(t, "ado", OWNER);
             expect(Number.isInteger(read.generation)).toBe(true);
             expect(Number.isInteger(read.ownerGeneration)).toBe(true);
             const lease = { rootSessionId: t, owner: OWNER, generation: read.generation, ownerGeneration: read.ownerGeneration };
-            const theirs = await store.getCache(other, "ado", OTHER);
+            const theirs = await store.getStoredToken(other, "ado", OTHER);
             const theirLease = { rootSessionId: other, owner: OTHER, generation: theirs.generation, ownerGeneration: theirs.ownerGeneration };
             expect(await store.isCurrent(lease)).toBe(true);
             expect(await store.isCurrent({ ...lease, owner: OTHER })).toBe(false);
@@ -714,33 +714,33 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
             expect(listed.find((r) => r.requestId === id).context).not.toHaveProperty("requestedScope");
         }
     });
-    it("TS23 RENEWAL-RACE: a refused cache row is evicted only at its own version; the eviction kills older renewals and handoffs", async () => {
+    it("TS23 RENEWAL-RACE: a refused token row is evicted only at its own version; the eviction kills older renewals and handoffs", async () => {
         const t = sid("ts23");
         await catalog.createSession(t, { model: "m", owner: ownerInfo(OWNER), identityMode: "user" });
         const expiresAt = Date.now() + 50 * 60_000;
         const stale = await sealIdentityToken(keyProvider, binding("cache", t), CANARY);
         const fresh = await sealIdentityToken(keyProvider, binding("cache", t), CANARY);
-        await store.putCache({ rootSessionId: t, resource: "ado", owner: OWNER, envelope: stale, expiresAt, generation: 0 });
+        await store.putStoredToken({ rootSessionId: t, resource: "ado", owner: OWNER, envelope: stale, expiresAt, generation: 0 });
         // A renewal replaced the row after the refused read: the stale version is gone, nothing changes.
-        await store.putCache({ rootSessionId: t, resource: "ado", owner: OWNER, envelope: fresh, expiresAt, generation: 0 });
-        expect(await store.evictCache({ rootSessionId: t, resource: "ado", owner: OWNER, generation: 0, envelope: stale })).toBe(false);
-        expect(await store.evictCache({ rootSessionId: t, resource: "ado", owner: OWNER, generation: 1, envelope: fresh })).toBe(false);
-        expect(await store.evictCache({ rootSessionId: t, resource: "ado", owner: OTHER, generation: 0, envelope: fresh })).toBe(false);
-        expect((await store.getCache(t, "ado", OWNER)).envelope).toEqual(fresh);
+        await store.putStoredToken({ rootSessionId: t, resource: "ado", owner: OWNER, envelope: fresh, expiresAt, generation: 0 });
+        expect(await store.evictStoredToken({ rootSessionId: t, resource: "ado", owner: OWNER, generation: 0, envelope: stale })).toBe(false);
+        expect(await store.evictStoredToken({ rootSessionId: t, resource: "ado", owner: OWNER, generation: 1, envelope: fresh })).toBe(false);
+        expect(await store.evictStoredToken({ rootSessionId: t, resource: "ado", owner: OTHER, generation: 0, envelope: fresh })).toBe(false);
+        expect((await store.getStoredToken(t, "ado", OWNER)).envelope).toEqual(fresh);
         expect(await store.getGeneration(t)).toBe(0);
         // A renewal request and its handoff are outstanding under generation 0 when the row is evicted.
         const request = await newRequest(t);
         const tokenExpiresAt = Date.now() + 3_600_000;
         await store.writeHandoff({ requestId: request.requestId, status: "approved", envelope: await sealFor(request, tokenExpiresAt), tokenExpiresAt, ttlMs: 120_000, generation: request.generation });
-        expect(await store.evictCache({ rootSessionId: t, resource: "ado", owner: OWNER, generation: 0, envelope: fresh })).toBe(true);
+        expect(await store.evictStoredToken({ rootSessionId: t, resource: "ado", owner: OWNER, generation: 0, envelope: fresh })).toBe(true);
         expect(await store.getGeneration(t)).toBe(1);
-        expect(await store.getCache(t, "ado", OWNER)).toBeNull();
+        expect(await store.getStoredToken(t, "ado", OWNER)).toBeNull();
         expect(await store.takeHandoff(request.requestId, Date.now())).toBeNull();
         // The renewal commits late, under the old generation: refused.
-        expect(await store.putCache({ rootSessionId: t, resource: "ado", owner: OWNER, envelope: fresh, expiresAt, generation: 0 })).toBe(false);
-        expect(await store.getCache(t, "ado", OWNER)).toBeNull();
+        expect(await store.putStoredToken({ rootSessionId: t, resource: "ado", owner: OWNER, envelope: fresh, expiresAt, generation: 0 })).toBe(false);
+        expect(await store.getStoredToken(t, "ado", OWNER)).toBeNull();
         // Evicting the same version twice is a no-op.
-        expect(await store.evictCache({ rootSessionId: t, resource: "ado", owner: OWNER, generation: 0, envelope: fresh })).toBe(false);
+        expect(await store.evictStoredToken({ rootSessionId: t, resource: "ado", owner: OWNER, generation: 0, envelope: fresh })).toBe(false);
         expect(await store.getGeneration(t)).toBe(1);
     });
     /** Until a statement on the token tables is waiting on a lock held by another connection. */
@@ -762,20 +762,20 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
         const expiresAt = Date.now() + 50 * 60_000;
         const stale = await sealIdentityToken(keyProvider, binding("cache", t), CANARY);
         const fresh = await sealIdentityToken(keyProvider, binding("cache", t), CANARY);
-        await store.putCache({ rootSessionId: t, resource: "ado", owner: OWNER, envelope: stale, expiresAt, generation: 0 });
+        await store.putStoredToken({ rootSessionId: t, resource: "ado", owner: OWNER, envelope: stale, expiresAt, generation: 0 });
         const renewal = new pg.Client({ connectionString: DATABASE_URL });
         await renewal.connect();
         const evictPool = new pg.Pool({ connectionString: DATABASE_URL, max: 2 });
         try {
             await renewal.query("BEGIN");
             const renewing = createPgIdentityTokenStore({ pool: { query: (text, values) => renewal.query(text, values) }, schema: SCHEMA });
-            expect(await renewing.putCache({ rootSessionId: t, resource: "ado", owner: OWNER, envelope: fresh, expiresAt, generation: 0 })).toBe(true);
+            expect(await renewing.putStoredToken({ rootSessionId: t, resource: "ado", owner: OWNER, envelope: fresh, expiresAt, generation: 0 })).toBe(true);
             const evicting = createPgIdentityTokenStore({ pool: evictPool, schema: SCHEMA })
-                .evictCache({ rootSessionId: t, resource: "ado", owner: OWNER, generation: 0, envelope: stale });
+                .evictStoredToken({ rootSessionId: t, resource: "ado", owner: OWNER, generation: 0, envelope: stale });
             await untilBlocked();
             await renewal.query("COMMIT");
             expect(await evicting).toBe(false);
-            expect((await store.getCache(t, "ado", OWNER)).envelope).toEqual(fresh);
+            expect((await store.getStoredToken(t, "ado", OWNER)).envelope).toEqual(fresh);
             expect(await store.getGeneration(t)).toBe(0);
         } finally {
             await renewal.end();
@@ -790,7 +790,7 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
         const expiresAt = Date.now() + 50 * 60_000;
         const stale = await sealIdentityToken(keyProvider, binding("cache", t), CANARY);
         const fresh = await sealIdentityToken(keyProvider, binding("cache", t), CANARY);
-        await store.putCache({ rootSessionId: t, resource: "ado", owner: OWNER, envelope: stale, expiresAt, generation: 0 });
+        await store.putStoredToken({ rootSessionId: t, resource: "ado", owner: OWNER, envelope: stale, expiresAt, generation: 0 });
         const evictPool = new pg.Pool({ connectionString: DATABASE_URL, max: 2 });
         let atCommit, release;
         const reached = new Promise((resolve) => { atCommit = resolve; });
@@ -811,15 +811,15 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
         };
         try {
             const evicting = createPgIdentityTokenStore({ pool: gated, schema: SCHEMA })
-                .evictCache({ rootSessionId: t, resource: "ado", owner: OWNER, generation: 0, envelope: stale });
+                .evictStoredToken({ rootSessionId: t, resource: "ado", owner: OWNER, generation: 0, envelope: stale });
             await reached;
-            const renewing = store.putCache({ rootSessionId: t, resource: "ado", owner: OWNER, envelope: fresh, expiresAt, generation: 0 });
+            const renewing = store.putStoredToken({ rootSessionId: t, resource: "ado", owner: OWNER, envelope: fresh, expiresAt, generation: 0 });
             await untilBlocked();
             release();
             expect(await evicting).toBe(true);
             expect(await renewing).toBe(false);
             expect(await store.getGeneration(t)).toBe(1);
-            const { rows } = await q(`SELECT count(*)::int AS n FROM ${S}.identity_token_cache WHERE root_session_id = $1`, [t]);
+            const { rows } = await q(`SELECT count(*)::int AS n FROM ${S}.identity_tokens WHERE root_session_id = $1`, [t]);
             expect(rows[0].n).toBe(0);
         } finally {
             release();
@@ -900,7 +900,7 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
                     `($1, $2, $2, 'ado', $3, $4, 'x', 'a', 'approval', now() + interval '1 minute')`, [crypto.randomUUID(), t, OWNER.provider, OWNER.subject]],
                 identity_token_handoffs: [`(root_session_id, resource, owner_provider, owner_subject, request_id, status, expires_at)`,
                     `($1, 'ado', $2, $3, $4, 'denied', now() + interval '1 minute')`, [t, OWNER.provider, OWNER.subject, crypto.randomUUID()]],
-                identity_token_cache: [`(root_session_id, resource, owner_provider, owner_subject, envelope, expires_at)`,
+                identity_tokens: [`(root_session_id, resource, owner_provider, owner_subject, envelope, expires_at)`,
                     `($1, 'ado', $2, $3, '{}'::jsonb, now() + interval '1 minute')`, [t, OWNER.provider, OWNER.subject]],
             };
             for (const [table, [cols, values, args]] of Object.entries(tables)) {
@@ -966,7 +966,7 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
         try {
             // A soft delete or a handoff transaction holds a token table.
             await deleting.query("BEGIN");
-            await deleting.query(`DELETE FROM ${S}.identity_token_cache WHERE false`);
+            await deleting.query(`DELETE FROM ${S}.identity_tokens WHERE false`);
             // The schema change does not queue behind it, so it cannot close a lock cycle with it.
             await migrating.query("BEGIN");
             const started = Date.now();
@@ -1002,7 +1002,7 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
             const upTo0114 = CMS_MIGRATIONS(schema).filter((m) => m.version <= "0114");
             expect(upTo0114.at(-1).version).toBe("0114");
             await runMigrations(upgrade, schema, upTo0114, 0x5150);
-            for (const table of ["identity_token_requests", "identity_token_handoffs", "identity_token_cache"]) {
+            for (const table of ["identity_token_requests", "identity_token_handoffs", "identity_tokens"]) {
                 const err = await caught(upgrade.query(`INSERT INTO "${schema}".${table} (root_session_id) VALUES ('any')`));
                 expect(err?.message ?? "").toMatch(/IDENTITY_TOKEN_WRITER_OUTDATED/);
             }
@@ -1032,15 +1032,15 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
             await admin.query(`GRANT ALL ON ALL SEQUENCES IN SCHEMA ${F} TO "${role}"`);
             await admin.query(`GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA ${F} TO "${role}"`);
 
-            // Before the upgrade: a worker caches a token and holds its lease.
+            // Before the upgrade: a worker stores a token and holds its lease.
             oldCatalog = await PgSessionCatalog.create(DATABASE_URL, schema);
             const t = sid("ts32");
             await oldCatalog.createSession(t, { model: "m", owner: ownerInfo(OWNER), identityMode: "user" });
             const before = createPgIdentityTokenStore({ pool: admin, schema });
             const envelope = await sealIdentityToken(keyProvider, binding("cache", t), CANARY);
             const expiresAt = Date.now() + 50 * 60_000;
-            expect(await before.putCache({ rootSessionId: t, resource: "ado", owner: OWNER, envelope, expiresAt, generation: 0 })).toBe(true);
-            const warm = await before.getCache(t, "ado", OWNER);
+            expect(await before.putStoredToken({ rootSessionId: t, resource: "ado", owner: OWNER, envelope, expiresAt, generation: 0 })).toBe(true);
+            const warm = await before.getStoredToken(t, "ado", OWNER);
             expect(warm.envelope).toEqual(envelope);
             const lease = { rootSessionId: t, owner: OWNER, generation: warm.generation, ownerGeneration: warm.ownerGeneration };
 
@@ -1050,10 +1050,10 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
             oldPool = new pg.Pool({ connectionString: asApp(DATABASE_URL), max: 1 });
             const old = createPgIdentityTokenStore({ pool: oldPool, schema });
             expect(await old.isCurrent(lease)).toBe(false);
-            expect(await old.getCache(t, "ado", OWNER)).toBeNull();
+            expect(await old.getStoredToken(t, "ado", OWNER)).toBeNull();
             const gen = await before.getGeneration(t);
             expect(gen).toBe(warm.generation + 1);
-            const put = await caught(old.putCache({ rootSessionId: t, resource: "ado", owner: OWNER, envelope, expiresAt, generation: gen }));
+            const put = await caught(old.putStoredToken({ rootSessionId: t, resource: "ado", owner: OWNER, envelope, expiresAt, generation: gen }));
             expect(put).not.toBe(null);
             const request = await caught(old.createRequest({
                 requestId: crypto.randomUUID(), sessionId: t, rootSessionId: t, resource: "ado", owner: OWNER,
@@ -1061,7 +1061,7 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
             }));
             expect(request).not.toBe(null);
             const { rows: none } = await admin.query(
-                `SELECT (SELECT count(*) FROM ${F}.identity_token_cache WHERE root_session_id = $1 AND generation = $2)::int
+                `SELECT (SELECT count(*) FROM ${F}.identity_tokens WHERE root_session_id = $1 AND generation = $2)::int
                       + (SELECT count(*) FROM ${F}.identity_token_requests WHERE root_session_id = $1)::int AS n`, [t, gen]);
             expect(none[0].n).toBe(0);
 
@@ -1070,14 +1070,14 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
             newCatalog = await PgSessionCatalog.create(asApp(DATABASE_URL), schema);
             const current = newCatalog.identityTokenStore();
             expect(await current.isCurrent(lease)).toBe(false);
-            expect(await current.getCache(t, "ado", OWNER)).toBeNull();
-            expect(await current.putCache({ rootSessionId: t, resource: "ado", owner: OWNER, envelope, expiresAt, generation: gen })).toBe(true);
-            expect((await current.getCache(t, "ado", OWNER)).envelope).toEqual(envelope);
-            expect(await old.getCache(t, "ado", OWNER)).toBeNull();
+            expect(await current.getStoredToken(t, "ado", OWNER)).toBeNull();
+            expect(await current.putStoredToken({ rootSessionId: t, resource: "ado", owner: OWNER, envelope, expiresAt, generation: gen })).toBe(true);
+            expect((await current.getStoredToken(t, "ado", OWNER)).envelope).toEqual(envelope);
+            expect(await old.getStoredToken(t, "ado", OWNER)).toBeNull();
 
             // A soft delete from the older binary still clears the tree's token rows.
             await oldPool.query(`UPDATE ${F}.sessions SET deleted_at = now() WHERE session_id = $1`, [t]);
-            const { rows: left } = await admin.query(`SELECT count(*)::int AS n FROM ${F}.identity_token_cache WHERE root_session_id = $1`, [t]);
+            const { rows: left } = await admin.query(`SELECT count(*)::int AS n FROM ${F}.identity_tokens WHERE root_session_id = $1`, [t]);
             expect(left[0].n).toBe(0);
             expect(await before.getGeneration(t)).toBe(gen + 1);
         } finally {
@@ -1106,20 +1106,20 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
             await catalog.createSession(t, { model: "m", owner: ownerInfo(carol), identityMode: "user" });
             const current = catalog.identityTokenStore();
             const envelope = await sealIdentityToken(keyProvider, binding("cache", t, carol), CANARY);
-            expect(await current.putCache({ rootSessionId: t, resource: "ado", owner: carol, envelope, expiresAt: Date.now() + 50 * 60_000 })).toBe(true);
+            expect(await current.putStoredToken({ rootSessionId: t, resource: "ado", owner: carol, envelope, expiresAt: Date.now() + 50 * 60_000 })).toBe(true);
             await current.markRevoked(carol, {});
             expect((await current.getRevokeStatus(carol)).state).toBe("revoking");
 
-            // An older portal (no release epoch, ordinary login) runs its sweep: row security hides the cache row.
+            // An older portal (no release epoch, ordinary login) runs its sweep: row security hides the token row.
             oldPool = new pg.Pool({ connectionString: asApp(DATABASE_URL), max: 1 });
             const old = createPgIdentityTokenStore({ pool: oldPool, schema: SCHEMA });
-            expect(await old.sweepRevoked(carol)).toEqual({ requests: 0, handoffs: 0, cache: 0 });
-            const left = async () => (await q(`SELECT count(*)::int AS n FROM ${S}.identity_token_cache WHERE root_session_id = $1`, [t])).rows[0].n;
+            expect(await old.sweepRevoked(carol)).toEqual({ requests: 0, handoffs: 0, tokens: 0 });
+            const left = async () => (await q(`SELECT count(*)::int AS n FROM ${S}.identity_tokens WHERE root_session_id = $1`, [t])).rows[0].n;
             expect(await left()).toBe(1);
             expect((await current.getRevokeStatus(carol)).state).toBe("revoking");
 
             // This release's sweep removes the row and only then reports the revoke done.
-            expect((await current.sweepRevoked(carol)).cache).toBe(1);
+            expect((await current.sweepRevoked(carol)).tokens).toBe(1);
             expect(await left()).toBe(0);
             expect((await current.getRevokeStatus(carol)).state).toBe("revoked");
         } finally {
@@ -1149,16 +1149,16 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
             // The test database login is a superuser; the second login only carries BYPASSRLS.
             for (const url of [DATABASE_URL, as(bypass)]) {
                 const store34 = await open(url);
-                for (const call of [() => store34.getCache(t, "ado", OWNER), () => store34.isCurrent({ rootSessionId: t, owner: OWNER, generation: 0, ownerGeneration: 0 })]) {
+                for (const call of [() => store34.getStoredToken(t, "ado", OWNER), () => store34.isCurrent({ rootSessionId: t, owner: OWNER, generation: 0, ownerGeneration: 0 })]) {
                     const err = await caught(call());
                     expect(err?.code).toBe("IDENTITY_TOKEN_LOGIN_BYPASSES_RLS");
                     expect(err?.status).toBe(503);
                 }
             }
-            expect(await (await open(as(plain))).getCache(t, "ado", OWNER)).toBeNull();
+            expect(await (await open(as(plain))).getStoredToken(t, "ado", OWNER)).toBeNull();
             // With live user tokens off there are no real tokens, and the check does not run.
             delete process.env[LIVE];
-            expect(await (await open(DATABASE_URL)).getCache(t, "ado", OWNER)).toBeNull();
+            expect(await (await open(DATABASE_URL)).getStoredToken(t, "ado", OWNER)).toBeNull();
         } finally {
             if (saved === undefined) delete process.env[LIVE]; else process.env[LIVE] = saved;
             for (const c of opened) await c.close?.().catch(() => {});

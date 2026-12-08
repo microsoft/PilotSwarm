@@ -5,11 +5,11 @@
  * request id only. Every tree has a generation; cancel and delete bump it and
  * drop its rows at once. Every owner has a generation too. An owner's revoke
  * is a marker only: it bumps the tree generation (one tree) or the owner
- * generation (all trees), and from then on every request, handoff and cache
- * row made under an older generation is refused, also on trees with no cache
+ * generation (all trees), and from then on every request, handoff and token
+ * row made under an older generation is refused, also on trees with no stored
  * row. A later, idempotent sweep deletes those rows.
  *
- * Holds only encrypted envelopes: requests carry no token, handoffs and cache
+ * Holds only encrypted envelopes: requests carry no token, handoffs and stored tokens
  * rows carry an AES-256-GCM envelope bound to (tree, resource, owner). The
  * database triggers refuse rows for non-identity trees or a foreign owner.
  */
@@ -140,7 +140,7 @@ export interface IdentityTokenConnectedRow {
     /** When the owner last approved this token (each approval or renewal rewrites the row). */
     lastApprovedAt: number;
     expiresAt: number;
-    /** When the broker last served the live cached token to a tool call; never set for an expired row. */
+    /** When the broker last served the live stored token to a tool call; never set for an expired row. */
     lastServedAt: number | null;
 }
 
@@ -157,39 +157,39 @@ export interface IdentityTokenStore {
         generation?: number;
     }): Promise<void>;
     takeHandoff(requestId: string, nowMs?: number): Promise<IdentityTokenHandoff | null>;
-    putCache(input: { rootSessionId: string; resource: string; owner: IdentityTokenOwner; envelope: IdentityTokenEnvelope; expiresAt: number; generation?: number; ownerGeneration?: number }): Promise<boolean>;
-    /** The cached row, expired or not (the broker renews an expired one); null when a revoke refused it. Stamps "last served" only on a live row. */
-    getCache(rootSessionId: string, resource: string, owner: IdentityTokenOwner, nowMs?: number): Promise<{ envelope: IdentityTokenEnvelope; expiresAt: number; generation: number; ownerGeneration: number } | null>;
+    putStoredToken(input: { rootSessionId: string; resource: string; owner: IdentityTokenOwner; envelope: IdentityTokenEnvelope; expiresAt: number; generation?: number; ownerGeneration?: number }): Promise<boolean>;
+    /** The stored row, expired or not (the broker renews an expired one); null when a revoke refused it. Stamps "last served" only on a live row. */
+    getStoredToken(rootSessionId: string, resource: string, owner: IdentityTokenOwner, nowMs?: number): Promise<{ envelope: IdentityTokenEnvelope; expiresAt: number; generation: number; ownerGeneration: number } | null>;
     /**
      * The dispatch check: true only when the tree and owner revoke generations still equal the ones a token was read
      * under. One statement, two primary-key reads; no decrypt and no vault call.
      */
     isCurrent(lease: { rootSessionId: string; owner: IdentityTokenOwner; generation: number; ownerGeneration: number }): Promise<boolean>;
-    /** Stamp "last served": the broker calls it only after it served the live cached token. */
-    markCacheServed(rootSessionId: string, resource: string, owner: IdentityTokenOwner): Promise<void>;
-    revokeCache(rootSessionId: string, resource: string, owner: IdentityTokenOwner): Promise<boolean>;
+    /** Stamp "last served": the broker calls it only after it served the live stored token. */
+    markStoredTokenServed(rootSessionId: string, resource: string, owner: IdentityTokenOwner): Promise<void>;
+    revokeStoredToken(rootSessionId: string, resource: string, owner: IdentityTokenOwner): Promise<boolean>;
     /**
-     * Evict one refused cache row version, atomically: only while the row still holds `envelope` under the current
-     * tree `generation`. The tree generation then moves on and the tree's requests, handoffs, cache and waiting
-     * flags are dropped, so a renewal or handoff taken under the old generation can never be cached afterwards.
+     * Evict one refused token row version, atomically: only while the row still holds `envelope` under the current
+     * tree `generation`. The tree generation then moves on and the tree's requests, handoffs, tokens and waiting
+     * flags are dropped, so a renewal or handoff taken under the old generation can never be stored afterwards.
      * False (nothing changed) when the row was replaced, revoked or is not current.
      */
-    evictCache(input: { rootSessionId: string; resource: string; owner: IdentityTokenOwner; generation: number; envelope: IdentityTokenEnvelope }): Promise<boolean>;
+    evictStoredToken(input: { rootSessionId: string; resource: string; owner: IdentityTokenOwner; generation: number; envelope: IdentityTokenEnvelope }): Promise<boolean>;
     /**
      * The owner's pending requests from every tree they own, oldest first: the owner-wide approval queue.
      * Answered, expired, revoked (older generation) and deleted-tree requests are left out.
      */
     listOwnerPendingRequests(owner: IdentityTokenOwner, nowMs?: number): Promise<IdentityTokenPendingRow[]>;
-    /** The owner's live cache rows, one per tree and resource. Never returns the envelope. */
-    listOwnerCache(owner: IdentityTokenOwner, nowMs?: number): Promise<IdentityTokenConnectedRow[]>;
+    /** The owner's live token rows, one per tree and resource. Never returns the envelope. */
+    listOwnerTokens(owner: IdentityTokenOwner, nowMs?: number): Promise<IdentityTokenConnectedRow[]>;
     /**
      * The owner's revoke marker, written at once: one tree (its generation), or every tree (the owner
-     * generation). Deletes nothing; every older row is refused from now on, cached or not. A tree that is
+     * generation). Deletes nothing; every older row is refused from now on, stored or not. A tree that is
      * not this owner's identity tree is left alone ({ marked: false, rootSessionIds: [] }).
      */
     markRevoked(owner: IdentityTokenOwner, filter: { rootSessionId?: string }): Promise<{ marked: boolean; rootSessionIds: string[] }>;
-    /** Delete the owner's requests, handoffs and cache rows that a revoke refused. Idempotent; a second run deletes nothing. */
-    sweepRevoked(owner: IdentityTokenOwner): Promise<{ requests: number; handoffs: number; cache: number }>;
+    /** Delete the owner's requests, handoffs and token rows that a revoke refused. Idempotent; a second run deletes nothing. */
+    sweepRevoked(owner: IdentityTokenOwner): Promise<{ requests: number; handoffs: number; tokens: number }>;
     getRevokeStatus(owner: IdentityTokenOwner): Promise<IdentityTokenRevokeStatus>;
     /**
      * Flag a session "waiting on your approval": its sign-in request expired unanswered. One row per session, in a
@@ -207,10 +207,10 @@ export interface IdentityTokenStore {
      * (`before` = that turn's start, epoch ms). True when a row was removed.
      */
     clearWaiting?(sessionId: string, opts?: { owner?: IdentityTokenOwner; before?: number }): Promise<boolean>;
-    /** Revoke everything in flight for a tree: bump its generation, drop requests, handoffs and cache. Answers the new generation. */
+    /** Revoke everything in flight for a tree: bump its generation, drop requests, handoffs and stored tokens. Answers the new generation. */
     bumpGeneration(rootSessionId: string): Promise<number>;
     getGeneration(rootSessionId: string): Promise<number>;
-    purgeExpired(nowMs?: number): Promise<{ requests: number; handoffs: number; cache: number }>;
+    purgeExpired(nowMs?: number): Promise<{ requests: number; handoffs: number; tokens: number }>;
 }
 
 /** How long a session stays flagged "waiting on your approval" with no wake, revoke or later turn. */
@@ -226,11 +226,11 @@ const MS = (column: string) => `(EXTRACT(EPOCH FROM ${column}) * 1000)::float8`;
 const TS = (param: string) => `to_timestamp(${param}::float8 / 1000.0)`;
 
 /** Surface the trigger's IDENTITY_TOKEN_* code as a typed error. */
-// Migration 0115: the insert trigger refuses a request, handoff or cache row without this writer epoch.
+// Migration 0115: the insert trigger refuses a request, handoff or token row without this writer epoch.
 const WRITER_EPOCH = 1;
 
 /**
- * Migration 0117: request, handoff, cache and waiting rows are visible and writable only on a connection that sets
+ * Migration 0117: request, handoff, token and waiting rows are visible and writable only on a connection that sets
  * this release epoch. The session catalog sets it on every connection it opens; an older build sets nothing.
  */
 export const IDENTITY_TOKEN_RELEASE_SETTING = "pilotswarm.identity_epoch";
@@ -435,7 +435,7 @@ function createStore(options: { pool: any; schema: string }): IdentityTokenStore
             };
         },
 
-        async putCache(input) {
+        async putStoredToken(input) {
             const owner = requireOwner(input.owner);
             const generation = Number.isSafeInteger(input.generation) ? input.generation : null;
             const ownerGeneration = Number.isSafeInteger(input.ownerGeneration) ? input.ownerGeneration : null;
@@ -444,7 +444,7 @@ function createStore(options: { pool: any; schema: string }): IdentityTokenStore
             let result;
             try {
                 result = await pool.query(
-                    `INSERT INTO ${s}.identity_token_cache
+                    `INSERT INTO ${s}.identity_tokens
                         (root_session_id, resource, owner_provider, owner_subject, envelope, expires_at, generation, owner_generation, writer_epoch)
                      SELECT $1, $2, $3, $4, $5::jsonb, ${TS("$6")}, ${GEN(s, "$1")}, ${OGEN(s, "$3", "$4")}, ${WRITER_EPOCH}
                       WHERE ($7::bigint IS NULL OR $7::bigint = ${GEN(s, "$1")})
@@ -452,9 +452,9 @@ function createStore(options: { pool: any; schema: string }): IdentityTokenStore
                      ON CONFLICT (root_session_id, resource, owner_provider, owner_subject) DO UPDATE SET
                         envelope = EXCLUDED.envelope, expires_at = EXCLUDED.expires_at, generation = EXCLUDED.generation,
                         owner_generation = EXCLUDED.owner_generation, writer_epoch = EXCLUDED.writer_epoch, updated_at = now(),
-                        last_used_at = CASE WHEN ${s}.identity_token_cache.generation = EXCLUDED.generation
-                                             AND ${s}.identity_token_cache.owner_generation = EXCLUDED.owner_generation
-                                            THEN ${s}.identity_token_cache.last_used_at END`,
+                        last_used_at = CASE WHEN ${s}.identity_tokens.generation = EXCLUDED.generation
+                                             AND ${s}.identity_tokens.owner_generation = EXCLUDED.owner_generation
+                                            THEN ${s}.identity_tokens.last_used_at END`,
                     [input.rootSessionId, input.resource, owner.provider, owner.subject, JSON.stringify(input.envelope), input.expiresAt, generation, ownerGeneration],
                 );
             } catch (err: any) {
@@ -464,10 +464,10 @@ function createStore(options: { pool: any; schema: string }): IdentityTokenStore
             return (result.rowCount ?? 0) > 0;
         },
 
-        async getCache(rootSessionId, resource, ownerIn) {
+        async getStoredToken(rootSessionId, resource, ownerIn) {
             const owner = requireOwner(ownerIn);
             const { rows } = await query(
-                `UPDATE ${s}.identity_token_cache c
+                `UPDATE ${s}.identity_tokens c
                     SET last_used_at = CASE WHEN c.expires_at > now() THEN now() ELSE c.last_used_at END
                   WHERE c.root_session_id = $1 AND c.resource = $2 AND c.owner_provider = $3 AND c.owner_subject = $4
                     AND ${CURRENT(s, "c")}
@@ -493,27 +493,27 @@ function createStore(options: { pool: any; schema: string }): IdentityTokenStore
             return rows[0]?.current === true;
         },
 
-        async markCacheServed(rootSessionId, resource, ownerIn) {
+        async markStoredTokenServed(rootSessionId, resource, ownerIn) {
             const owner = requireOwner(ownerIn);
             await query(
-                `UPDATE ${s}.identity_token_cache c SET last_used_at = now()
+                `UPDATE ${s}.identity_tokens c SET last_used_at = now()
                   WHERE c.root_session_id = $1 AND c.resource = $2 AND c.owner_provider = $3 AND c.owner_subject = $4
                     AND c.expires_at > now() AND ${CURRENT(s, "c")}`,
                 [rootSessionId, resource, owner.provider, owner.subject],
             );
         },
 
-        async revokeCache(rootSessionId, resource, ownerIn) {
+        async revokeStoredToken(rootSessionId, resource, ownerIn) {
             const owner = requireOwner(ownerIn);
             const result = await query(
-                `DELETE FROM ${s}.identity_token_cache
+                `DELETE FROM ${s}.identity_tokens
                   WHERE root_session_id = $1 AND resource = $2 AND owner_provider = $3 AND owner_subject = $4`,
                 [rootSessionId, resource, owner.provider, owner.subject],
             );
             return (result.rowCount ?? 0) > 0;
         },
 
-        async evictCache(input) {
+        async evictStoredToken(input) {
             const owner = requireOwner(input?.owner);
             if (typeof input.rootSessionId !== "string" || !input.rootSessionId || typeof input.resource !== "string"
                 || !Number.isSafeInteger(input.generation) || !input.envelope) return false;
@@ -523,7 +523,7 @@ function createStore(options: { pool: any; schema: string }): IdentityTokenStore
                 try {
                     // Lock the tree generation first (the lock every token-row insert takes, migration 0114), then,
                     // in a new statement that sees every write committed before the lock, move it on only while the
-                    // refused row version is still the cached one. A renewal that committed first wins and survives;
+                    // refused row version is still the stored one. A renewal that committed first wins and survives;
                     // a write that waits behind this lock is refused as an older generation.
                     // The bump is tree-wide and fail closed: after a true match it also ends the tree's other
                     // resources, pending approvals and outstanding leases, which must ask again.
@@ -532,7 +532,7 @@ function createStore(options: { pool: any; schema: string }): IdentityTokenStore
                         `UPDATE ${s}.identity_token_generations g
                             SET generation = g.generation + 1, updated_at = now()
                           WHERE g.root_session_id = $1 AND g.generation = $2::bigint
-                            AND EXISTS (SELECT 1 FROM ${s}.identity_token_cache c
+                            AND EXISTS (SELECT 1 FROM ${s}.identity_tokens c
                                          WHERE c.root_session_id = $1 AND c.resource = $3 AND c.owner_provider = $4
                                            AND c.owner_subject = $5 AND c.generation = $2::bigint AND c.envelope = $6::jsonb)
                           RETURNING g.generation`,
@@ -544,7 +544,7 @@ function createStore(options: { pool: any; schema: string }): IdentityTokenStore
                     }
                     await client.query(`DELETE FROM ${s}.identity_token_handoffs WHERE root_session_id = $1`, [input.rootSessionId]);
                     await client.query(`DELETE FROM ${s}.identity_token_requests WHERE root_session_id = $1`, [input.rootSessionId]);
-                    await client.query(`DELETE FROM ${s}.identity_token_cache WHERE root_session_id = $1`, [input.rootSessionId]);
+                    await client.query(`DELETE FROM ${s}.identity_tokens WHERE root_session_id = $1`, [input.rootSessionId]);
                     await client.query(`DELETE FROM ${s}.identity_token_waiting WHERE root_session_id = $1`, [input.rootSessionId]);
                 } catch (err) {
                     await client.query("ROLLBACK").catch(() => {});
@@ -583,12 +583,12 @@ function createStore(options: { pool: any; schema: string }): IdentityTokenStore
             }));
         },
 
-        async listOwnerCache(ownerIn, nowMs = Date.now()) {
+        async listOwnerTokens(ownerIn, nowMs = Date.now()) {
             const owner = requireOwner(ownerIn);
             const { rows } = await query(
                 `SELECT c.root_session_id, sess.title, c.resource, ${MS("c.updated_at")} AS approved_ms,
                         ${MS("c.expires_at")} AS expires_ms, ${MS("c.last_used_at")} AS served_ms
-                   FROM ${s}.identity_token_cache c
+                   FROM ${s}.identity_tokens c
                    JOIN ${s}.sessions sess ON sess.session_id = c.root_session_id AND sess.deleted_at IS NULL
                   WHERE c.owner_provider = $1 AND c.owner_subject = $2 AND c.expires_at > GREATEST(now(), ${TS("$3")})
                     AND ${CURRENT(s, "c")}
@@ -656,21 +656,21 @@ function createStore(options: { pool: any; schema: string }): IdentityTokenStore
             const params = [owner.provider, owner.subject];
             const { rows } = await query(
                 `SELECT revoke_seq FROM ${s}.identity_token_owner_generations WHERE owner_provider = $1 AND owner_subject = $2`, params);
-            if (!rows[0]) return { requests: 0, handoffs: 0, cache: 0 };
+            if (!rows[0]) return { requests: 0, handoffs: 0, tokens: 0 };
             const seq = Number(rows[0].revoke_seq ?? 0);
             // Each statement deletes only rows the revoke already refuses, so a rerun (or a crash midway) is safe.
             const stale = (table: string) =>
                 `DELETE FROM ${s}.${table} x WHERE x.owner_provider = $1 AND x.owner_subject = $2 AND NOT (${CURRENT(s, "x")})`;
             const handoffs = await query(stale("identity_token_handoffs"), params);
             const requests = await query(stale("identity_token_requests"), params);
-            const cache = await query(stale("identity_token_cache"), params);
+            const tokens = await query(stale("identity_tokens"), params);
             await query(stale("identity_token_waiting"), params);
             await query(
                 `UPDATE ${s}.identity_token_owner_generations SET swept_seq = GREATEST(swept_seq, $3::bigint), swept_at = now()
                   WHERE owner_provider = $1 AND owner_subject = $2`,
                 [...params, seq],
             );
-            return { requests: requests.rowCount ?? 0, handoffs: handoffs.rowCount ?? 0, cache: cache.rowCount ?? 0 };
+            return { requests: requests.rowCount ?? 0, handoffs: handoffs.rowCount ?? 0, tokens: tokens.rowCount ?? 0 };
         },
 
         async markWaiting(input) {
@@ -760,7 +760,7 @@ function createStore(options: { pool: any; schema: string }): IdentityTokenStore
                     generation = Number(rows[0]?.generation ?? 0);
                     await client.query(`DELETE FROM ${s}.identity_token_handoffs WHERE root_session_id = $1`, [rootSessionId]);
                     await client.query(`DELETE FROM ${s}.identity_token_requests WHERE root_session_id = $1`, [rootSessionId]);
-                    await client.query(`DELETE FROM ${s}.identity_token_cache WHERE root_session_id = $1`, [rootSessionId]);
+                    await client.query(`DELETE FROM ${s}.identity_tokens WHERE root_session_id = $1`, [rootSessionId]);
                     await client.query(`DELETE FROM ${s}.identity_token_waiting WHERE root_session_id = $1`, [rootSessionId]);
                 } catch (err) {
                     await client.query("ROLLBACK").catch(() => {});
@@ -784,8 +784,8 @@ function createStore(options: { pool: any; schema: string }): IdentityTokenStore
             const handoffs = await query(`DELETE FROM ${s}.identity_token_handoffs WHERE expires_at <= GREATEST(now(), ${TS("$1")})`, at);
             await query(`DELETE FROM ${s}.identity_token_waiting WHERE waiting_since <= now() - ($1::float8 * interval '1 millisecond')`,
                 [IDENTITY_TOKEN_WAITING_MAX_MS]);
-            const cache = await query(`DELETE FROM ${s}.identity_token_cache WHERE expires_at <= GREATEST(now(), ${TS("$1")})`, at);
-            return { requests: requests.rowCount ?? 0, handoffs: handoffs.rowCount ?? 0, cache: cache.rowCount ?? 0 };
+            const tokens = await query(`DELETE FROM ${s}.identity_tokens WHERE expires_at <= GREATEST(now(), ${TS("$1")})`, at);
+            return { requests: requests.rowCount ?? 0, handoffs: handoffs.rowCount ?? 0, tokens: tokens.rowCount ?? 0 };
         },
     };
 }

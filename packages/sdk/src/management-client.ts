@@ -1549,9 +1549,9 @@ export class PilotSwarmManagementClient {
         return { ok: true };
     }
 
-    /** Identity sessions: the owner's live cached-token rows, one per tree and resource. Never returns token material. */
+    /** Identity sessions: the owner's live stored-token rows, one per tree and resource. Never returns token material. */
     async listOwnerIdentityTokens(input: { owner: { provider: string; subject: string } }) {
-        return this._identityTokenStore().listOwnerCache(input.owner);
+        return this._identityTokenStore().listOwnerTokens(input.owner);
     }
 
     /** Identity sessions: the owner's pending token requests from every tree they own (the approval queue). Never returns token material. */
@@ -1573,7 +1573,7 @@ export class PilotSwarmManagementClient {
 
     /**
      * Identity sessions: the owner's revoke marker for one tree (rootSessionId) or all of them (null). Takes effect
-     * at once, also on trees with no cache row: nothing made before it is released, approved or used again.
+     * at once, also on trees with no stored token: nothing made before it is released, approved or used again.
      * Deletes nothing; sweepRevokedIdentityTokens removes the rows later.
      */
     async revokeIdentityTokens(input: { owner: { provider: string; subject: string }; rootSessionId?: string | null }) {

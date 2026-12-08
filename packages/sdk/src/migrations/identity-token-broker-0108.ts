@@ -7,7 +7,7 @@
  * - identity_token_handoffs: the portal's answer, at most one per
  *   (tree, resource, owner). Approved rows hold an encrypted envelope; rows
  *   live at most two minutes and are deleted when the broker takes them.
- * - identity_token_cache: the encrypted access token, bound to
+ * - identity_tokens: the encrypted access token, bound to
  *   (tree, resource, owner) both by key and by the AES-GCM associated data.
  *
  * Triggers are the backstop: rows exist only for live identity trees, and the
@@ -54,7 +54,7 @@ CREATE TABLE IF NOT EXISTS ${s}.identity_token_handoffs (
 );
 CREATE INDEX IF NOT EXISTS idx_identity_token_handoffs_expires ON ${s}.identity_token_handoffs (expires_at);
 
-CREATE TABLE IF NOT EXISTS ${s}.identity_token_cache (
+CREATE TABLE IF NOT EXISTS ${s}.identity_tokens (
     root_session_id TEXT NOT NULL REFERENCES ${s}.sessions(session_id) ON DELETE CASCADE,
     resource        TEXT NOT NULL,
     owner_provider  TEXT NOT NULL,
@@ -65,7 +65,7 @@ CREATE TABLE IF NOT EXISTS ${s}.identity_token_cache (
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (root_session_id, resource, owner_provider, owner_subject)
 );
-CREATE INDEX IF NOT EXISTS idx_identity_token_cache_expires ON ${s}.identity_token_cache (expires_at);
+CREATE INDEX IF NOT EXISTS idx_identity_tokens_expires ON ${s}.identity_tokens (expires_at);
 
 -- Rows exist only for a live identity tree root, under its bound owner.
 CREATE OR REPLACE FUNCTION ${s}.cms_identity_token_rows_guard()
@@ -105,16 +105,16 @@ DROP TRIGGER IF EXISTS cms_identity_token_handoffs_guard ON ${s}.identity_token_
 CREATE TRIGGER cms_identity_token_handoffs_guard
     BEFORE INSERT OR UPDATE ON ${s}.identity_token_handoffs
     FOR EACH ROW EXECUTE FUNCTION ${s}.cms_identity_token_rows_guard();
-DROP TRIGGER IF EXISTS cms_identity_token_cache_guard ON ${s}.identity_token_cache;
-CREATE TRIGGER cms_identity_token_cache_guard
-    BEFORE INSERT OR UPDATE ON ${s}.identity_token_cache
+DROP TRIGGER IF EXISTS cms_identity_tokens_guard ON ${s}.identity_tokens;
+CREATE TRIGGER cms_identity_tokens_guard
+    BEFORE INSERT OR UPDATE ON ${s}.identity_tokens
     FOR EACH ROW EXECUTE FUNCTION ${s}.cms_identity_token_rows_guard();
 
 -- Deleting (soft) a session removes every token row of its tree.
 CREATE OR REPLACE FUNCTION ${s}.cms_identity_token_rows_on_delete()
 RETURNS TRIGGER AS $$
 BEGIN
-    DELETE FROM ${s}.identity_token_cache WHERE root_session_id = NEW.session_id;
+    DELETE FROM ${s}.identity_tokens WHERE root_session_id = NEW.session_id;
     DELETE FROM ${s}.identity_token_handoffs WHERE root_session_id = NEW.session_id;
     DELETE FROM ${s}.identity_token_requests WHERE root_session_id = NEW.session_id OR session_id = NEW.session_id;
     RETURN NEW;

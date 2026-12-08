@@ -1,7 +1,7 @@
 /**
  * Migration 0114 — the tree generation is the lock for token writes.
  *
- * A request, handoff or cache row is inserted only while its writer holds the
+ * A request, handoff or token row is inserted only while its writer holds the
  * tree's generation row (SELECT ... FOR UPDATE, taken in the insert trigger),
  * and only when the row's generation is the current one read after that lock.
  * Revoke, eviction and tree delete take the same lock first, so a write and a
@@ -36,7 +36,7 @@ END;
 $$ LANGUAGE plpgsql VOLATILE;
 
 -- Rows exist only for a live identity tree root, under its bound owner; a request or flag names a session in the tree.
--- A request, handoff or cache insert holds the tree generation and must carry the current one.
+-- A request, handoff or token insert holds the tree generation and must carry the current one.
 CREATE OR REPLACE FUNCTION ${s}.cms_identity_token_rows_guard()
 RETURNS TRIGGER AS $$
 DECLARE
@@ -62,7 +62,7 @@ BEGIN
                 USING ERRCODE = 'P0001';
         END IF;
     END IF;
-    IF TG_OP = 'INSERT' AND TG_TABLE_NAME IN ('identity_token_requests', 'identity_token_handoffs', 'identity_token_cache') THEN
+    IF TG_OP = 'INSERT' AND TG_TABLE_NAME IN ('identity_token_requests', 'identity_token_handoffs', 'identity_tokens') THEN
         v_generation := ${s}.cms_identity_token_lock_tree(NEW.root_session_id);
         IF NEW.generation IS DISTINCT FROM v_generation THEN
             RAISE EXCEPTION 'IDENTITY_TOKEN_STALE_GENERATION: the write for identity session tree % is from an older generation', NEW.root_session_id
