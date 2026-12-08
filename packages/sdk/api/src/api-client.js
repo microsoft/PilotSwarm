@@ -361,6 +361,16 @@ export class ApiClient {
                         for (const handler of this.logSubscribers) handler(message.entry);
                         return;
                     }
+                    // The server registered a canvas subscription. Live changes
+                    // flow from here on, so a consumer that keeps derived state
+                    // (canvas comments) re-reads it now and misses nothing.
+                    if (message.type === "subscribedCanvas" && message.sessionId) {
+                        const handlers = this.canvasSubscribers.get(message.sessionId);
+                        if (handlers) {
+                            for (const handler of handlers) handler({ kind: "subscribed", sessionId: message.sessionId });
+                        }
+                        return;
+                    }
                     if (message.type === "canvasLive") {
                         const handlers = this.canvasSubscribers.get(message.sessionId);
                         if (handlers) {

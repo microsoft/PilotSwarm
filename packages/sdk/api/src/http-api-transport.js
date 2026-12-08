@@ -824,6 +824,16 @@ export class HttpApiTransport {
             onResubscribe?.();
         });
         const unsubscribeCanvas = this.api.subscribeCanvasLive(sessionId, (message) => {
+            if (message?.kind === "subscribed") {
+                // Canvas comments: the server now delivers comment
+                // invalidations for this session. A consumer re-lists comments
+                // on this event, so nothing between its last read and this
+                // subscription (a reconnect) is missed.
+                for (const h of this._canvasEmitHandlers?.get(sessionId) || []) {
+                    try { h({ eventType: "session.canvas_comments_resync", sessionId, transient: true }); } catch { /* consumer's problem */ }
+                }
+                return;
+            }
             if (message?.kind === "kv") {
                 // A KV change: not part of the tick mirror (per-key rev, not
                 // the slot seq chain). Surface it as a TRANSIENT event so the

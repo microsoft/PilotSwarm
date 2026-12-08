@@ -25,6 +25,8 @@ function snapshotFor(sessionId, viewer) {
     if (sessionId === "readshare") return { ...base, viewerShareAccess: viewer.subject === "bob" ? "read" : null };
     if (sessionId === "writeshare") return { ...base, viewerShareAccess: viewer.subject === "bob" ? "write" : null };
     if (sessionId === "sharedread") return { ...base, visibility: "shared_read" };
+    // shared_write for everyone, but Bob holds a targeted READ share: the targeted grant wins.
+    if (sessionId === "sharedwrite") return { ...base, visibility: "shared_write", viewerShareAccess: viewer.subject === "bob" ? "read" : null };
     return base;
 }
 
@@ -169,4 +171,35 @@ test("the share-link KV door never returns cm/ rows, even from a transport that 
         assert.deepEqual(read.entries.filter((e) => e.key.startsWith("cm/")), [], JSON.stringify(query));
         if (query.key) assert.equal(seen.length, before, "a cm/ key is not even asked for");
     }
+});
+
+test("a targeted read share wins over shared_write visibility for comment changes", async () => {
+    const { runtime, calls } = runtimeWith();
+    await assert.rejects(runtime.canvasComments("sharedwrite", CREATE, BOB), (error) => error.code === "FORBIDDEN");
+    assert.deepEqual(await runtime.canvasComments("sharedwrite", CREATE, CAROL), { ok: true, echo: "create" },
+        "without a targeted share, shared_write grants write");
+    assert.equal(calls.length, 1);
+});
+
+test("without resolvable session access, comments are not found", async () => {
+    const { runtime, calls } = runtimeWith({ getSessionAccess: undefined });
+    await assert.rejects(runtime.canvasComments("private", LIST, ALICE), (error) => error.code === "NOT_FOUND");
+    assert.equal(calls.length, 0);
+});
+
+test("the socket's comment read rule is the route's: enforced session read", async () => {
+    const { runtime } = runtimeWith();
+    assert.equal(await runtime.mayReadCanvasComments("private", ALICE), true);
+    assert.equal(await runtime.mayReadCanvasComments("readshare", BOB), true);
+    assert.equal(await runtime.mayReadCanvasComments("private", BOB), false, "a stranger, during dark launch too");
+    assert.equal(await runtime.mayReadCanvasComments("missing", ALICE), false);
+});
+
+test("the share-link door never hands out a cm/ cursor", async () => {
+    const { runtime } = runtimeWith({
+        resolveCanvasShareTokenHash: async () => ({ sessionId: "sess-9", slot: 1 }),
+        readCanvasKvForLink: async () => ({ entries: [{ key: "b/1", v: 1, rev: 1 }], nextAfter: "cm/t/zz", me: null, policy: "owner" }),
+    });
+    const read = await runtime.getCanvasShareKv("tok", {});
+    assert.equal(read.nextAfter, null);
 });

@@ -1,6 +1,7 @@
 import { WebSocketServer } from "ws";
 import { CANVAS_COMMENT_KEY_PREFIX, WS_FEATURE_CANVAS_COMMENTS } from "pilotswarm-sdk/api";
 import { authenticateToken, extractToken } from "../auth.js";
+import { isPortalOrigin } from "./portal-origin.js";
 
 /**
  * The Web API streaming endpoint: session events and the live log tail.
@@ -25,12 +26,13 @@ import { authenticateToken, extractToken } from "../auth.js";
  * are. A canvas comment row (cm/) is dropped for a share socket and for a
  * client that did not declare "canvas-comments" in its hello, so an old
  * portal tab cannot forward it to a page. A client that declared it gets an
- * invalidation: key and revision, never the value.
+ * invalidation: key and revision, never the value, and only when it may
+ * read the session's comments (`commentReader`).
  * @returns {object|null} the update to send, or null to send nothing
  */
-export function canvasUpdateForClient(update, { share = false, features = null } = {}) {
+export function canvasUpdateForClient(update, { share = false, features = null, commentReader = false } = {}) {
     if (update?.kind !== "kv" || !String(update.key ?? "").startsWith(CANVAS_COMMENT_KEY_PREFIX)) return update;
-    if (share || !features?.has(WS_FEATURE_CANVAS_COMMENTS)) return null;
+    if (share || !features?.has(WS_FEATURE_CANVAS_COMMENTS) || commentReader !== true) return null;
     const { value: _value, ...invalidation } = update;
     return invalidation;
 }
@@ -108,6 +110,23 @@ export function createConnectionHandler(runtime, { allowThemeMessages = false } 
         let logUnsubscribe = null;
         // Features the client declared in its hello. None until it says hello.
         const clientFeatures = new Set();
+        // Canvas comments: a client may declare them only when the connection
+        // carries an explicit token, or comes from the portal's own origin. A
+        // connection that rides on identity the browser attaches by itself (a
+        // proxy deployment) from another site never gets comment events.
+        const commentsDeclarable = !shareScope && (Boolean(extractToken(req)) || isPortalOrigin(req));
+        // Per subscribed session: whether this caller may read its comments,
+        // decided by the comment route's rule (enforced session read), and
+        // checked again on an interval.
+        const commentReaders = new Map();
+        let commentCheckPending = false;
+        const refreshCommentReader = async (sessionId) => {
+            if (!clientFeatures.has(WS_FEATURE_CANVAS_COMMENTS) || typeof runtime.mayReadCanvasComments !== "function") {
+                commentReaders.set(sessionId, false);
+                return;
+            }
+            commentReaders.set(sessionId, (await runtime.mayReadCanvasComments(sessionId, auth)) === true);
+        };
         let accessCheckPending = false;
         // An open socket must not preserve a revoked grant indefinitely.
         // One bounded check per subscribed session per interval, not per delta;
@@ -126,6 +145,7 @@ export function createConnectionHandler(runtime, { allowThemeMessages = false } 
                             sessionSubscriptions.delete(sessionId);
                             canvasSubscriptions.get(sessionId)?.();
                             canvasSubscriptions.delete(sessionId);
+                            commentReaders.delete(sessionId);
                             liveSubscriptions.get(sessionId)?.unsubscribe();
                             liveSubscriptions.delete(sessionId);
                             liveSubscriptionGeneration.set(sessionId, (liveSubscriptionGeneration.get(sessionId) || 0) + 1);
@@ -136,6 +156,19 @@ export function createConnectionHandler(runtime, { allowThemeMessages = false } 
             }, Math.max(1, Number(process.env.PILOTSWARM_SESSION_REVALIDATE_MS) || 5_000))
             : null;
         accessRevalidateTimer?.unref?.();
+        const commentRevalidateTimer = !shareScope
+            ? setInterval(async () => {
+                if (commentCheckPending || ws.readyState !== ws.OPEN || commentReaders.size === 0) return;
+                commentCheckPending = true;
+                try {
+                    for (const sessionId of [...commentReaders.keys()]) {
+                        if (!canvasSubscriptions.has(sessionId)) { commentReaders.delete(sessionId); continue; }
+                        await refreshCommentReader(sessionId);
+                    }
+                } finally { commentCheckPending = false; }
+            }, Math.max(1, Number(process.env.PILOTSWARM_SESSION_REVALIDATE_MS) || 5_000))
+            : null;
+        commentRevalidateTimer?.unref?.();
 
         const send = (message) => {
             if (ws.readyState === ws.OPEN) {
@@ -215,8 +248,10 @@ export function createConnectionHandler(runtime, { allowThemeMessages = false } 
                 // known names are kept; anything malformed declares nothing.
                 const features = Array.isArray(message?.features) ? message.features : [];
                 for (const feature of features.slice(0, 16)) {
-                    if (feature === WS_FEATURE_CANVAS_COMMENTS) clientFeatures.add(feature);
+                    if (feature === WS_FEATURE_CANVAS_COMMENTS && commentsDeclarable) clientFeatures.add(feature);
                 }
+                // A hello after a canvas subscription applies to it too.
+                for (const sessionId of canvasSubscriptions.keys()) await refreshCommentReader(sessionId);
                 return;
             }
 
@@ -266,8 +301,9 @@ export function createConnectionHandler(runtime, { allowThemeMessages = false } 
                     if (typeof runtime.authorizeSessionSubscribe === "function") {
                         await runtime.authorizeSessionSubscribe(sessionId, auth);
                     }
+                    await refreshCommentReader(sessionId);
                     const unsubscribe = plane.subscribe(sessionId, (update) => {
-                        const visible = canvasUpdateForClient(update, { features: clientFeatures });
+                        const visible = canvasUpdateForClient(update, { features: clientFeatures, commentReader: commentReaders.get(sessionId) });
                         if (visible) send({ type: "canvasLive", sessionId, ...visible });
                     });
                     canvasSubscriptions.set(sessionId, unsubscribe);
@@ -285,6 +321,7 @@ export function createConnectionHandler(runtime, { allowThemeMessages = false } 
                     unsubscribe();
                     canvasSubscriptions.delete(sessionId);
                 }
+                commentReaders.delete(sessionId);
                 return;
             }
 
@@ -428,6 +465,8 @@ export function createConnectionHandler(runtime, { allowThemeMessages = false } 
         ws.on("close", () => {
             if (accessRevalidateTimer) clearInterval(accessRevalidateTimer);
             if (shareRevalidateTimer) clearInterval(shareRevalidateTimer);
+            if (commentRevalidateTimer) clearInterval(commentRevalidateTimer);
+            commentReaders.clear();
             for (const unsubscribe of sessionSubscriptions.values()) {
                 try {
                     unsubscribe();

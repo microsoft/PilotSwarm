@@ -4,6 +4,7 @@ import { API_VERSION, OPERATIONS, coerceQueryValue } from "pilotswarm-sdk/api";
 import { getAuthConfig } from "../auth.js";
 import { getPublicAuthContext } from "../auth/authz/engine.js";
 import { errorDetail } from "./error-detail.js";
+import { isPortalOrigin } from "./portal-origin.js";
 
 /**
  * The versioned Web API router (`/api/v1`).
@@ -138,50 +139,47 @@ const COMMENT_STATUS_BY_CODE = {
     RATE_LIMITED: 429,
 };
 
-function canonicalOrigin(value) {
-    try {
-        const origin = new URL(String(value)).origin;
-        return origin === "null" ? null : origin;
-    } catch {
-        return null;
-    }
-}
-
-/**
- * The origins this portal is reached at, for one request: the origin the
- * request was addressed to (scheme and host; behind a proxy, the forwarded
- * ones, because the server trusts the proxy), plus the configured link
- * origins (PORTAL_LINK_ORIGINS), which are other names of this same portal.
- * API CORS origins are other applications, never the portal.
- */
-export function portalOriginsFor(req, linkOrigins = []) {
-    const origins = new Set();
-    const own = req.host ? canonicalOrigin(`${req.protocol}://${req.host}`) : null;
-    if (own) origins.add(own);
-    for (const entry of linkOrigins) {
-        const origin = canonicalOrigin(entry?.origin ?? entry);
-        if (origin) origins.add(origin);
-    }
-    return origins;
-}
-
-/**
- * Whether the request's Origin header is exactly a portal origin. A missing
- * Origin, the opaque "null" (a sandboxed canvas frame), a foreign origin, or
- * a non-canonical spelling fails, in bearer and proxy deployments alike.
- */
-export function isPortalOrigin(req, linkOrigins = []) {
-    const header = req.headers?.origin;
-    if (typeof header !== "string" || !header || header === "null") return false;
-    if (canonicalOrigin(header) !== header) return false;
-    return portalOriginsFor(req, linkOrigins).has(header);
-}
-
 function sendCommentRefusal(res, status, code, message) {
     res.status(status).json({ ok: false, code, error: message });
 }
 
-export function createApiRouter({ runtime, requireAuth, linkOrigins = [] }) {
+/** The canvas comment route's body limit: one comment row is at most 32 KB. */
+export const CANVAS_COMMENT_BODY_LIMIT = "128kb";
+
+/**
+ * The checks that come before anything reads the body: the exact portal
+ * Origin, then JSON only. The server mounts these, with the route's own
+ * bounded JSON parser, ahead of its global body parser, so a request from
+ * another origin is refused before its body is parsed.
+ */
+export function canvasCommentRequestGuard(req, res, next) {
+    if (!isPortalOrigin(req)) {
+        sendCommentRefusal(res, 403, "FORBIDDEN", "Canvas comments are accepted only from the portal itself.");
+        return;
+    }
+    if (!req.is("application/json")) {
+        sendCommentRefusal(res, 415, "INVALID_REQUEST", "Canvas comment requests must be JSON (content-type: application/json).");
+        return;
+    }
+    next();
+}
+
+/** The route's own JSON parser and its error answers, in CommentResult shape. */
+export function canvasCommentBodyParsers() {
+    return [
+        express.json({ limit: CANVAS_COMMENT_BODY_LIMIT }),
+        (error, _req, res, next) => {
+            if (!error) return next();
+            if (error?.type === "entity.too.large") {
+                sendCommentRefusal(res, 413, "TOO_LARGE", "The comment request is too large.");
+                return;
+            }
+            sendCommentRefusal(res, 400, "INVALID_REQUEST", "The comment request is not valid JSON.");
+        },
+    ];
+}
+
+export function createApiRouter({ runtime, requireAuth }) {
     const router = express.Router();
 
     // ── Public routes ───────────────────────────────────────────────────
@@ -203,17 +201,7 @@ export function createApiRouter({ runtime, requireAuth, linkOrigins = [] }) {
     // viewer's name, even where the browser attaches the identity itself (a
     // proxy deployment). Checked before authentication. JSON only. The answer
     // is the CommentResult itself, refusals included, not the API envelope.
-    router.post("/sessions/:sessionId/canvas-comments", (req, res, next) => {
-        if (!isPortalOrigin(req, linkOrigins)) {
-            sendCommentRefusal(res, 403, "FORBIDDEN", "Canvas comments are accepted only from the portal itself.");
-            return;
-        }
-        if (!req.is("application/json")) {
-            sendCommentRefusal(res, 415, "INVALID_REQUEST", "Canvas comment requests must be JSON (content-type: application/json).");
-            return;
-        }
-        next();
-    }, requireAuth, async (req, res) => {
+    router.post("/sessions/:sessionId/canvas-comments", canvasCommentRequestGuard, ...canvasCommentBodyParsers(), requireAuth, async (req, res) => {
         const sessionId = String(req.params.sessionId);
         if (!SAFE_ID.test(sessionId) || sessionId.includes("..")) {
             sendCommentRefusal(res, 400, "INVALID_REQUEST", "Invalid sessionId");

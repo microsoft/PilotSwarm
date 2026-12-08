@@ -2092,20 +2092,16 @@ export class PortalRuntime {
         const slot = typeof request.slot === "number" ? normalizeCanvasSlot(request.slot) : null;
         if (slot === null) throw invalid(CANVAS_SLOT_ERROR);
 
-        const owner = normalizeSessionOwner(authContext);
-        const role = authContext?.authorization?.role;
-        const isAdmin = role === "admin" || role === "anonymous";
-        if (this.authz.adminScope === "cluster" && (!owner || role === "anonymous")) {
-            throw forbiddenError("Cluster-scoped administration requires an authenticated user.");
-        }
-        const gate = await this._gateSession("canvasComments", "session:read", sessionId, authContext, { owner, isAdmin, enforce: true });
-        const snapshot = gate.snapshot ?? await this._getAccessSnapshot(sessionId, owner);
+        const { owner, isAdmin, snapshot } = await this._canvasCommentReader(sessionId, authContext);
         const resourceAdmin = this._resourceAdmin(isAdmin, snapshot);
 
         if (!CANVAS_COMMENT_READ_OPS.has(op)) {
-            const writer = Boolean(snapshot) && (snapshot.viewerIsOwner || resourceAdmin
-                || snapshot.viewerShareAccess === "write" || snapshot.visibility === "shared_write");
-            if (!writer || (snapshot?.isSystem && !isAdmin)) {
+            // Effective session access, as the canvas KV store decides it: a
+            // targeted share first, else what the session's visibility grants.
+            const share = snapshot.viewerShareAccess
+                ?? (snapshot.visibility === "shared_write" ? "write" : snapshot.visibility === "shared_read" ? "read" : null);
+            const writer = snapshot.viewerIsOwner || resourceAdmin || share === "write";
+            if (!writer || (snapshot.isSystem && !isAdmin)) {
                 throw forbiddenError("Only people who can write this session can comment. Ask the owner for write access.");
             }
             if (typeof this.transport.getWorkflowInputPolicy === "function") {
@@ -2129,6 +2125,41 @@ export class PortalRuntime {
             throw Object.assign(new Error("Canvas comments are not available on this deployment."), { code: "NOT_FOUND", status: 404 });
         }
         return this.transport.canvasComments(String(sessionId), request, this._canvasKvPrincipal(authContext, owner, resourceAdmin));
+    }
+
+    /**
+     * Canvas comments: whether this caller may read a session's comments.
+     * Session read, enforced whatever the ownership switch says, on a
+     * resolved access snapshot: a session the deployment cannot resolve
+     * shows no comments. Throws NOT_FOUND or FORBIDDEN otherwise.
+     */
+    async _canvasCommentReader(sessionId, authContext) {
+        const owner = normalizeSessionOwner(authContext);
+        const role = authContext?.authorization?.role;
+        const isAdmin = role === "admin" || role === "anonymous";
+        if (this.authz.adminScope === "cluster" && (!owner || role === "anonymous")) {
+            throw forbiddenError("Cluster-scoped administration requires an authenticated user.");
+        }
+        if (!this._accessSnapshotSupported()) throw notFoundError();
+        const gate = await this._gateSession("canvasComments", "session:read", sessionId, authContext, { owner, isAdmin, enforce: true });
+        const snapshot = gate.snapshot ?? await this._getAccessSnapshot(sessionId, owner);
+        if (!snapshot) throw notFoundError();
+        return { owner, isAdmin, snapshot };
+    }
+
+    /**
+     * Canvas comments on a socket: true when this caller may get comment
+     * invalidations for the session (the comment route's read rule), else
+     * false. Never throws.
+     */
+    async mayReadCanvasComments(sessionId, authContext) {
+        try {
+            await this.start();
+            await this._canvasCommentReader(sessionId, authContext);
+            return true;
+        } catch {
+            return false;
+        }
     }
 
     /** The KV chokepoint's user principal for a signed-in caller. */
@@ -2195,7 +2226,9 @@ export class PortalRuntime {
             const entries = Array.isArray(read?.entries)
                 ? read.entries.filter((entry) => !String(entry?.key ?? "").startsWith(CANVAS_COMMENT_KEY_PREFIX))
                 : read?.entries;
-            return { slot: scope.slot, ...read, entries };
+            // A cursor never names a cm/ key. A transport that pages before it hides cm/ ends the listing here.
+            const nextAfter = String(read?.nextAfter ?? "").startsWith(CANVAS_COMMENT_KEY_PREFIX) ? null : read?.nextAfter;
+            return { slot: scope.slot, ...read, entries, nextAfter };
         } catch {
             return null;
         }

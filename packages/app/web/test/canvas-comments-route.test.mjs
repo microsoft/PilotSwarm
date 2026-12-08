@@ -57,8 +57,27 @@ test("behind a proxy, the forwarded host and scheme name the portal origin", asy
     assert.equal((await h.post(ROUTE, { origin: h.base, headers: forwarded })).status, 403, "the inner address is not the portal origin then");
 });
 
-test("a configured PORTAL_LINK_ORIGINS entry is the portal too", async () => {
-    assert.equal((await h.post(ROUTE, { origin: "https://vpn.example.com", headers: alice })).status, 200);
+test("another configured portal name (PORTAL_LINK_ORIGINS) is still another origin", async () => {
+    // A browser on that name addresses the portal by that name, so its own request origin matches there.
+    assert.equal((await h.post(ROUTE, { origin: "https://vpn.example.com", headers: alice })).status, 403);
+    const there = { ...alice, "x-forwarded-host": "vpn.example.com", "x-forwarded-proto": "https" };
+    assert.equal((await h.post(ROUTE, { origin: "https://vpn.example.com", headers: there })).status, 200);
+});
+
+test("the Origin is checked before the body is parsed; parser failures answer in CommentResult shape", async () => {
+    const before = h.calls.length;
+    const foreignBroken = await h.post(ROUTE, { origin: "https://evil.example.com", headers: alice, raw: "{oops" });
+    assert.equal(foreignBroken.status, 403);
+    assert.equal(foreignBroken.json.code, "FORBIDDEN");
+    const foreignHuge = await h.post(ROUTE, { origin: "https://evil.example.com", headers: alice, raw: JSON.stringify({ text: "x".repeat(300_000) }) });
+    assert.equal(foreignHuge.status, 403);
+    const broken = await h.post(ROUTE, { headers: alice, raw: "{oops" });
+    assert.equal(broken.status, 400);
+    assert.deepEqual({ ok: broken.json.ok, code: broken.json.code }, { ok: false, code: "INVALID_REQUEST" });
+    const huge = await h.post(ROUTE, { headers: alice, raw: JSON.stringify({ op: "list", slot: 1, text: "x".repeat(300_000) }) });
+    assert.equal(huge.status, 413);
+    assert.deepEqual({ ok: huge.json.ok, code: huge.json.code }, { ok: false, code: "TOO_LARGE" });
+    assert.equal(h.calls.length, before);
 });
 
 test("JSON only: another content type or a non-object body is refused", async () => {
@@ -71,9 +90,7 @@ test("JSON only: another content type or a non-object body is refused", async ()
     const list = await h.post(ROUTE, { headers: alice, raw: "[1,2]" });
     assert.equal(list.status, 400);
     assert.equal(list.json.code, "INVALID_REQUEST");
-    // Malformed JSON fails in the app's body parser, before the route.
-    const broken = await h.post(ROUTE, { headers: alice, raw: "{oops" });
-    assert.equal(broken.status, 400);
+
     assert.equal(h.calls.length, before);
 });
 

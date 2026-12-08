@@ -23,12 +23,16 @@ function fakeSocket() {
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 10));
 
+// A browser on the portal's own origin (bearer or proxy deployment).
+const PORTAL_REQ = { headers: { host: "portal.example.com", origin: "http://portal.example.com" }, url: "/api/v1/ws" };
+
 function planeRuntime(extra = {}) {
     let planeCb = null;
     const runtime = {
         start: async () => {},
         noteSignInRole: () => {},
         authorizeSessionSubscribe: async () => {},
+        mayReadCanvasComments: async () => true,
         canvasPlane: {
             available: true,
             subscribe: (_sessionId, cb) => {
@@ -45,10 +49,10 @@ const APP_ROW = { slot: 1, kind: "kv", key: "app/item", rev: 3, op: "put", value
 const THREAD_ROW = { slot: 1, kind: "kv", key: "cm/t/th1", rev: 7, op: "put", value: { v: { text: "secret" }, src: "cm" } };
 const MODE_ROW = { slot: 1, kind: "kv", key: "cm/mode", rev: 2, op: "delete" };
 
-async function signedIn({ hello } = {}) {
-    const h = planeRuntime();
+async function signedIn({ hello, runtime = {}, req = PORTAL_REQ } = {}) {
+    const h = planeRuntime(runtime);
     const ws = fakeSocket();
-    await createConnectionHandler(h.runtime)(ws, { headers: {}, url: "/api/v1/ws" });
+    await createConnectionHandler(h.runtime)(ws, req);
     if (hello) ws.emit("message", JSON.stringify(hello));
     ws.emit("message", JSON.stringify({ type: "subscribeCanvas", sessionId: "s1" }));
     await tick();
@@ -97,7 +101,7 @@ test("a hello with other features, or a malformed hello, does not enable cm/ eve
 test("a hello sent while authentication is still resolving is kept", async () => {
     const h = planeRuntime();
     const ws = fakeSocket();
-    const pending = createConnectionHandler(h.runtime)(ws, { headers: {}, url: "/api/v1/ws" });
+    const pending = createConnectionHandler(h.runtime)(ws, PORTAL_REQ);
     ws.emit("message", JSON.stringify({ type: "hello", features: ["canvas-comments"] }));
     ws.emit("message", JSON.stringify({ type: "subscribeCanvas", sessionId: "s1" }));
     await pending;
@@ -133,4 +137,63 @@ test("the share socket drops cm/ events, even after a hello", async () => {
     planeCb({ slot: 1, seq: 2, kind: "data" });
     const live = ws.sent.filter((m) => m.type === "canvasLive");
     assert.deepEqual(live.map((m) => m.key ?? `seq:${m.seq}`), ["app/item", "seq:2"]);
+});
+
+const HELLO = { type: "hello", features: ["canvas-comments"] };
+
+test("a caller who may not read the session's comments gets no cm/ events, even with a hello", async () => {
+    // Ownership dark launch: the socket subscribe passes, but the comment rule is enforced.
+    const seen = [];
+    const { ws, emit } = await signedIn({ hello: HELLO, runtime: { mayReadCanvasComments: async (id) => { seen.push(id); return false; } } });
+    emit(APP_ROW);
+    emit(THREAD_ROW);
+    assert.deepEqual(kvEvents(ws).map((m) => m.key), ["app/item"]);
+    assert.deepEqual(seen, ["s1"], "the comment read rule is asked for the subscribed session");
+});
+
+test("a hello after the subscription asks the comment read rule then", async () => {
+    let allowed = true;
+    const h = planeRuntime({ mayReadCanvasComments: async () => allowed });
+    const ws = fakeSocket();
+    await createConnectionHandler(h.runtime)(ws, PORTAL_REQ);
+    ws.emit("message", JSON.stringify({ type: "subscribeCanvas", sessionId: "s1" }));
+    await tick();
+    h.emit(THREAD_ROW);
+    ws.emit("message", JSON.stringify(HELLO));
+    await tick();
+    h.emit(THREAD_ROW);
+    assert.equal(kvEvents(ws).length, 1, "only after the hello");
+});
+
+test("comment read access is checked again on an interval, and a revoked caller stops getting cm/ events", async () => {
+    const previous = process.env.PILOTSWARM_SESSION_REVALIDATE_MS;
+    process.env.PILOTSWARM_SESSION_REVALIDATE_MS = "10";
+    try {
+        let allowed = true;
+        const { ws, emit } = await signedIn({ hello: HELLO, runtime: { mayReadCanvasComments: async () => allowed } });
+        emit(THREAD_ROW);
+        allowed = false;
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        emit(THREAD_ROW);
+        emit(APP_ROW);
+        assert.deepEqual(kvEvents(ws).map((m) => m.key), ["cm/t/th1", "app/item"]);
+        ws.emit("close");
+    } finally {
+        if (previous == null) delete process.env.PILOTSWARM_SESSION_REVALIDATE_MS; else process.env.PILOTSWARM_SESSION_REVALIDATE_MS = previous;
+    }
+});
+
+test("ambient identity from another site cannot declare canvas comments; an explicit token can", async () => {
+    for (const headers of [
+        { host: "portal.example.com", origin: "https://evil.example.com" },
+        { host: "portal.example.com", origin: "null" },
+        { host: "portal.example.com" },
+    ]) {
+        const { ws, emit } = await signedIn({ hello: HELLO, req: { headers, url: "/api/v1/ws" } });
+        emit(THREAD_ROW);
+        assert.equal(kvEvents(ws).length, 0, JSON.stringify(headers));
+    }
+    const native = await signedIn({ hello: HELLO, req: { headers: { "sec-websocket-protocol": "access_token, tok" }, url: "/api/v1/ws" } });
+    native.emit(THREAD_ROW);
+    assert.equal(kvEvents(native.ws).length, 1, "a native client with a token");
 });

@@ -313,3 +313,11 @@ test("cm/ socket events reach consumers as invalidations without a value", () =>
     ]);
     off();
 });
+
+test("a canvas subscription ack becomes a transient comment resync event, not a canvas tick", () => {
+    const { handlers, events, off } = canvasTransport();
+    events.length = 0;
+    handlers.ping({ kind: "subscribed", sessionId: "s1" });
+    assert.deepEqual(events, [{ eventType: "session.canvas_comments_resync", sessionId: "s1", transient: true }]);
+    off();
+});

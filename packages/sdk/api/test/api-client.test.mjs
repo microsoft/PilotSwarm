@@ -626,3 +626,17 @@ test("a client without socket features sends no hello", async () => {
     assert.deepEqual(socket.sent, [{ type: "subscribeCanvas", sessionId: "s1" }]);
     await client.stop();
 });
+
+test("the server's subscribedCanvas reaches canvas subscribers as a subscribed signal", async () => {
+    const client = createWsClient();
+    const seen = [];
+    client.subscribeCanvasLive("s1", (message) => seen.push(message));
+    await new Promise((resolve) => setImmediate(resolve));
+    const socket = FakeWebSocket.instances[0];
+    socket.open();
+    await new Promise((resolve) => setImmediate(resolve));
+    socket.emit("message", { data: JSON.stringify({ type: "subscribedCanvas", sessionId: "s1" }) });
+    socket.emit("message", { data: JSON.stringify({ type: "subscribedCanvas", sessionId: "other" }) });
+    assert.deepEqual(seen, [{ kind: "subscribed", sessionId: "s1" }]);
+    await client.stop();
+});
