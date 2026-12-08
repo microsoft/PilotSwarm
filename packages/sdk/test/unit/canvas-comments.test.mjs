@@ -1357,3 +1357,28 @@ test("IC-6: a delivered send names the items edited after the send (edited), on 
     assert.deepEqual(r2.batch.edited, []);
     assert.equal((await op(deps, WRITER, { op: "list", slot: 1 })).batches.some((x) => x.batch === b2), false);
 });
+
+test("IC-6: an item whose text is back to the sent text by the retry after a conflict is sent, not edited", async () => {
+    const store = makeStore();
+    const deps = makeDeps(store);
+    const { tid: t } = await createThread(deps, WRITER, { text: "original" });
+    const rid = tid();
+    assert.equal((await op(deps, WRITER, { op: "reply", slot: 1, tid: t, rid, rev: 5, text: "reply" })).ok, true);
+    const b = bid();
+    assert.equal((await op(deps, WRITER, { op: "send", slot: 1, batch: b, items: [{ tid: t, rid: null }, { tid: t, rid }] })).ok, true);
+    const write = async (text) => {
+        const raw = await store.canvasKvGet(SID, 1, `cm/t/${t}`);
+        const envelope = structuredClone(raw.value);
+        envelope.v.text = text;
+        assert.equal((await store.canvasKvWrite(SID, 1, `cm/t/${t}`, envelope, raw.rev, {})).status, "written");
+    };
+    await write("changed");
+    // The delivery's first thread write (the reply) loses to a write that puts the sent text back.
+    store.beforeWriteOf.set(`cm/t/${t}`, () => write("original"));
+    const ev = store.addEvent("user.message", { content: deps.sent[0].prompt, clientMessageIds: [qid(b)] });
+    const r = await op(deps, WRITER, { op: "reconcile", slot: 1, batch: b, seq: ev.seq });
+    assert.equal(r.batch.status, "delivered");
+    assert.deepEqual(r.batch.edited, []);
+    assert.equal(store.thread(t).sent, 1);
+    assert.equal(store.thread(t).replies[0].sent, 1);
+});
