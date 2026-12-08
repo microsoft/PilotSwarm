@@ -276,6 +276,21 @@ changes anywhere, your browser reflects it within a poll cycle.
   If the linked session is outside your current filters, it is shown
   anyway with a "Showing linked session outside your current filters"
   notice until you navigate or change filters.
+- **Comments on a canvas.** People who can write to the session can comment
+  on any canvas. Click the speech-bubble icon in the canvas header to turn
+  comments on or off. The setting applies to everyone who views that canvas,
+  and a redraw turns it on again while open comments exist. Hover a
+  paragraph, heading, list item, table row or cell, or select text, then
+  click the round comment button. **Enter** saves the comment for later,
+  **Ctrl+Enter** (**⌘+Enter** on a Mac) sends it to the agent now,
+  **Shift+Enter** or **Alt+Enter** adds a line, and **Esc** cancels. **Send N
+  saved** sends all your saved comments in one message. You can edit or
+  delete your own comments until they are sent. A sent comment shows as
+  queued until the agent's turn records it; if the queue refuses it, it goes
+  back to saved with **Send again**. Click the count beside the icon to open
+  the list of threads, with replies, resolved threads, and comments whose
+  place changed after a redraw. People with read access see comments but
+  cannot add them. **Anyone with link** viewers do not see comments.
 - A canvas has its own **Share canvas** dialog with two audiences. Its
   **Session access** tab produces a normal deep link — the recipient signs
   in and the usual visibility rules decide whether they get in — and offers

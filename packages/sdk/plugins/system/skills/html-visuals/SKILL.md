@@ -324,6 +324,17 @@ without labelling every mark. Keep them cheap: one absolutely-positioned div,
 moved on `mousemove`, hidden on `mouseleave`. Skip zoom, pan, and filtering
 unless asked; they add a lot of script for something the user did not request.
 
+## People comment on your canvas
+
+People can comment on any canvas in the portal, and send you their comments as
+one `[canvas-comments]` message. Answer with the `canvas_comment` tool. To keep
+their comments in place:
+
+- Give sections, table rows and charts a stable `id`, and keep it when you
+  redraw. Put `data-part` on svg elements people may point at.
+- After a redraw that changed a commented part, `reanchor` or `resolve` the
+  thread. The `canvas-apps` skill has the details.
+
 ## Self-check before you show it
 
 - Opens with no console errors and no blank regions.
