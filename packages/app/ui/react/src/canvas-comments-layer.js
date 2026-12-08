@@ -357,7 +357,9 @@ export function useCanvasCommentsUi({ controller, view, mobile = false, visible 
         toast, setToast, showToast,
         results: results.key === resultKey ? results.byTid : {},
         frameRef,
-        touch: mobile || isTouchScreen(),
+        // A touch keyboard's Return adds a line; a phone-sized window with a
+        // hardware keyboard keeps option A.
+        touch: isTouchScreen(),
     };
 
     ui.toggleMode = async () => {
@@ -589,8 +591,13 @@ function CommentBox({ ui, overlayRef }) {
     const textRef = React.useRef(null);
     const place = useOverlayPlacement(ui, boxRef, overlayRef);
     React.useEffect(() => {
-        if (!draft) return;
-        try { textRef.current?.focus({ preventScroll: true }); } catch { /* best effort */ }
+        if (!draft) return undefined;
+        const focus = () => { try { textRef.current?.focus({ preventScroll: true }); } catch { /* best effort */ } };
+        focus();
+        // A click in the canvas frame can move focus into the frame after the
+        // box opened; take it back once.
+        const timer = setTimeout(() => { if (document.activeElement?.tagName === "IFRAME") focus(); }, 60);
+        return () => clearTimeout(timer);
     }, [draft?.tid, draft?.rid, draft?.kind]);
 
     // A click outside: an empty box closes, a box with text stays.
@@ -682,7 +689,7 @@ function CommentBox({ ui, overlayRef }) {
     const quote = draft.quote ? `“${draft.quote}”` : kind === "new" ? "Whole canvas" : "";
     const button = (cls, label, onClick, tip, extra = {}) => React.createElement("button", {
         type: "button", className: cls, onClick, disabled: draft.busy, ...extra,
-    }, label, tip && !phone ? React.createElement(Tip, { up: true }, TIP_CONTENT[tip]()) : null);
+    }, label, tip ? React.createElement(Tip, { up: true }, TIP_CONTENT[tip]()) : null);
     const body = React.createElement("div", {
         ref: boxRef,
         className: `ps-cmt-box${phone ? " is-sheet" : ""}`,

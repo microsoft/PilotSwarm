@@ -235,12 +235,11 @@ for (const width of [1280, 820, 390]) {
             await page.keyboard.press("Alt+Enter");
             await expect(text).toHaveValue("Which flag?\nName it\n");
             await text.press("Backspace");
-            if (phone) {
-                await expect(box(page).getByRole("button", { name: "Save", exact: true })).toBeVisible();
-            } else {
-                await box(page).getByRole("button", { name: /^Send now/ }).hover();
-                await expect(box(page).locator(".ps-cmt-tip", { hasText: "Saves the comment and sends it to the agent." })).toBeVisible();
-            }
+            // The phone layout (the portal uses it below 900 px) draws a bottom sheet with "Save".
+            const sheet = await box(page).evaluate((el) => el.classList.contains("is-sheet"));
+            await expect(box(page).getByRole("button", { name: sheet ? /^Save$/ : /^Save for later/ })).toBeVisible();
+            await box(page).getByRole("button", { name: /^Send now/ }).hover();
+            await expect(box(page).locator(".ps-cmt-tip", { hasText: "Saves the comment and sends it to the agent." })).toBeVisible();
             await shot(page, width, "4-composer-tooltip");
             // Enter saves for later: no send.
             await text.press("Enter");
