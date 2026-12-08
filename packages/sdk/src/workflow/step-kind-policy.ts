@@ -8,8 +8,8 @@
  * Format: `<mode>=<kind>[,<kind>...]` entries separated by `;`, for example `managed=agent,script,decision,spawn;user=script`.
  * Modes are the session identity modes (`managed`: a regular session; `user`: a Run-as-me session). Kinds are the steps that
  * do work: `agent`, `script`, `decision` and `spawn`. Control states (wait, approval, messaging, parallel, terminal) are
- * not governed. A mode the value does not name runs every kind; an empty list (`user=`) runs none. Any other value is
- * refused at startup (WORKFLOW_STEP_KINDS_INVALID): a malformed policy never falls back to allowing everything.
+ * not governed. A mode the value does not name runs every kind; an empty list (`user=`) runs none. Any other value, a blank
+ * one included, is refused at startup (WORKFLOW_STEP_KINDS_INVALID): a malformed policy never falls back to allowing everything.
  */
 import type { SessionIdentity, SessionIdentityMode } from "../identity-sessions.js";
 import type { WorkflowIR } from "./compiler.js";
@@ -37,9 +37,13 @@ function invalid(detail: string): Error {
     return error;
 }
 
-/** The policy in `raw`; null (no policy) when unset or blank. Throws WORKFLOW_STEP_KINDS_INVALID on anything malformed. */
+/**
+ * The policy in `raw`; null (no policy) only when unset. Throws WORKFLOW_STEP_KINDS_INVALID on anything malformed, a blank or
+ * whitespace value included (SEC-SI28-002: a value set by mistake to nothing never allows every kind).
+ */
 export function parseWorkflowStepKindPolicy(raw: string | null | undefined): WorkflowStepKindPolicy | null {
-    if (raw === undefined || raw === null || raw.trim() === "") return null;
+    if (raw === undefined || raw === null) return null;
+    if (raw.trim() === "") throw invalid("the value is blank; unset the variable for no policy.");
     const modes: Partial<Record<SessionIdentityMode, ReadonlySet<WorkflowStepKind>>> = {};
     const entries = raw.split(";").map(entry => entry.trim());
     if (entries[entries.length - 1] === "") entries.pop();

@@ -3346,6 +3346,10 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         const ir = await irOf(run);
         const node = nodeOf(ir, executed.nodeId);
         if (node.type !== "decision") throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", `${executed.nodeId} is not a Decision state.`);
+        // SEC-SI28-001: the current step-kind policy is checked again at the effect's entry, and on each retry, so a step
+        // admitted under an older policy (before a restart, a worker roll or a changed setting) never starts its effect.
+        const kindRefusal = await stepKindRefusalOf(run, node);
+        if (kindRefusal) return { kind: "result", result: kindRefusal };
         if (run.mode === "test") {
             throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", `Decision state ${executed.nodeExecutionId} of a test run must be intercepted.`);
         }
@@ -3440,6 +3444,10 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         const node = nodeOf(ir, executed.nodeId);
         if (node.type !== "script") throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", `${executed.nodeId} is not a script state.`);
         if (!deps.enabled()) return { kind: "result", result: runtimeError("unavailable", WORKFLOW_SCRIPTS_DISABLED_MESSAGE) };
+        // SEC-SI28-001: the current step-kind policy is checked again at the effect's entry, and on each retry, so a step
+        // admitted under an older policy (before a restart, a worker roll or a changed setting) never starts its effect.
+        const kindRefusal = await stepKindRefusalOf(run, node);
+        if (kindRefusal) return { kind: "result", result: kindRefusal };
         // Scripts run in identity session trees too, but never with the worker's credentials. Each
         // run (however it was started, resumed, woken or recovered) is classified here, before its tool grant is read, its
         // entry is stored or any process starts: an explicit "managed" answer, as always; "user" (an identity tree), credential-
@@ -3685,6 +3693,10 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         const ir = await irOf(run);
         const node = nodeOf(ir, executed.nodeId);
         if (node.type !== "spawn") throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", `${executed.nodeId} is not a spawn state.`);
+        // SEC-SI28-001: the current step-kind policy is checked again at the effect's entry, and on each retry, so a step
+        // admitted under an older policy (before a restart, a worker roll or a changed setting) never starts its effect.
+        const kindRefusal = await stepKindRefusalOf(run, node);
+        if (kindRefusal) return { kind: "result", result: kindRefusal };
         if (run.mode === "test") {
             throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", `Spawn state ${executed.nodeExecutionId} of a test run must be intercepted.`);
         }
@@ -3986,6 +3998,13 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
             });
             return { wake: true };
         };
+        // SEC-SI28-001: the current step-kind policy is checked again before an agent session is created or prompted, on
+        // every attempt; a refusal fails the state (winner controller) and the controller's collection ends a child an
+        // earlier attempt created.
+        {
+            const kindRefusal = await stepKindRefusalOf(run, nodeOf(await irOf(run), begun.node.nodeId));
+            if (kindRefusal) return fail({ ...kindRefusal, winner: "controller" });
+        }
         let cycle: WorkflowAgentCycle | null = null;
         let rerunRecap: WorkflowAgentRerunRecap | null = null;
         // OF-S2-7 review OF7-R8: the model, effort and tier this visit's session runs on, as its session row says after the spawn.
