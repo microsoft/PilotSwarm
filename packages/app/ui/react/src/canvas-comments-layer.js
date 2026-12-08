@@ -696,7 +696,9 @@ function CommentBox({ ui, overlayRef }) {
         role: "dialog",
         "aria-label": kind === "edit" ? "Edit comment" : kind === "reply" ? "Reply" : "New comment",
         "data-testid": "canvas-comment-box",
-        style: phone || !place ? (phone ? undefined : { visibility: place ? "visible" : "hidden" }) : { left: `${place.left}px`, top: `${place.top}px` },
+        // Until the first placement the box is transparent, not hidden: a
+        // hidden textarea cannot take focus.
+        style: phone ? undefined : place ? { left: `${place.left}px`, top: `${place.top}px` } : { opacity: 0 },
         onKeyDown: (event) => { if (event.key === "Escape" && event.target === event.currentTarget) cancel(); },
     },
     phone ? React.createElement("div", { className: "ps-cmt-grab", "aria-hidden": "true" }) : null,
