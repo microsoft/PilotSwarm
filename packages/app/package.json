@@ -53,7 +53,7 @@
     ],
     "scripts": {
         "build": "npm run build:web && npm run build:mcp",
-        "build:web": "cd web && node ../node_modules/vite/bin/vite.js build",
+        "build:web": "cd web && node ../node_modules/vite/bin/vite.js build && node scripts/check-dist.mjs",
         "build:mcp": "cd mcp && tsc",
         "prepack": "npm run build",
         "web:start": "node web/server.js",
