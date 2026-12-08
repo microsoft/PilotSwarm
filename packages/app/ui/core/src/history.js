@@ -1272,10 +1272,6 @@ function buildChatMessage(event, role, { neutral = false } = {}) {
     // ordinary chat line with its raw JSON payload showing.
     const visibleText = stripLeadingSenderMarker(extractVisibleChatText(rawText, role));
 
-    // A structured canvas response — the browser sent it on the viewer's
-    // behalf after validating it against the drawn contract. One item shape
-    // from ONE builder, so bulk load and live append cannot disagree. The
-    // portal collapses it to one row; the host shows a compact line.
     // A canvas comment send: `[canvas-comments] {json}` on one line, sent by
     // the server for the person who sent saved comments. Recognized by its
     // prefix, as canvas actions are. One collapsed line in every host.
@@ -1286,6 +1282,10 @@ function buildChatMessage(event, role, { neutral = false } = {}) {
                 Array.isArray(event?.data?.clientMessageIds) ? event.data.clientMessageIds.filter((id) => typeof id === "string" && id) : []);
         }
     }
+    // A structured canvas response — the browser sent it on the viewer's
+    // behalf after validating it against the drawn contract. One item shape
+    // from ONE builder, so bulk load and live append cannot disagree. The
+    // portal collapses it to one row; the host shows a compact line.
     if (role === "user" && !neutral && isCanvasActionContent(visibleText)) {
         const parsed = parseCanvasActionContent(visibleText);
         if (parsed) {
