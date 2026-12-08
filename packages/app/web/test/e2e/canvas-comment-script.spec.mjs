@@ -516,6 +516,170 @@ test.describe("anchors", () => {
     });
 });
 
+// --------------------------------------------------------------- diagrams ---
+
+// The part an element or text node belongs to, by its data-k.
+const partKOf = (frame, k, { text = false } = {}) => frame.evaluate(({ k, text }) => {
+    const el = document.querySelector(`[data-k="${k}"]`);
+    const p = window.__kit.partOf(text ? el.firstChild : el);
+    return p ? (p.getAttribute("data-k") || p.localName) : null;
+}, { k, text });
+
+test.describe("diagrams", () => {
+    test("an anonymous svg: each label and the whole svg are parts; a redraw never moves a thread to another box", async ({ page }) => {
+        const base = fixture("diagram-anonymous.html");
+        let frame = await openCanvas(page, base);
+        // Innermost wins: a label is its own part; a bare shape belongs to the svg.
+        expect(await partKOf(frame, "orch-label", { text: true })).toBe("orch-label");
+        expect(await partKOf(frame, "orch-rect")).toBe("diagram");
+        const label = await capturePart(frame, "orch-label");
+        expect(label.anchor.target).toMatchObject({ tag: "text", same: { count: 1, index: 0 } });
+        expect(label.anchor.target.part).toBeUndefined();
+        expect(label.quote).toBe("Orchestrator");
+        const worker = await capturePart(frame, "worker-label");
+        const sub = await capturePart(frame, "worker-sub");
+        const whole = await capturePart(frame, "diagram");
+        expect(whole.anchor.target).toMatchObject({ tag: "svg", same: { count: 1, index: 0 } });
+        expect(whole.anchor.target.id).toBeUndefined();
+        expect(whole.quote).toBe("Operator · submits request · Orchestrator · routes durable work · Worker · executes the turn · Checkpoint · persist or schedule");
+        const sel = await captureText(frame, "Orchestrator", "Orchestrator");
+        expect(sel).toMatchObject({ quote: "Orchestrator", anchor: { kind: "text", start: { target: { tag: "text" }, offset: 0 }, end: { target: { tag: "text" }, offset: 12 } } });
+        // A selection over two labels is clipped to the first label.
+        const two = await captureText(frame, "Orch", "routes durable");
+        expect(two.quote).toBe("Orchestrator");
+        expect(two.anchor.end.target).toEqual(two.anchor.start.target);
+        expect(two.anchor.end.offset).toBe(12);
+        const all = { label, worker, sub, whole, sel, two };
+        const own = { label: "orch-label", worker: "worker-label", sub: "worker-sub", whole: "diagram", sel: "orch-label", two: "orch-label" };
+        for (const [k, cap] of Object.entries(all)) expect(await resolveIn(frame, thread(k, cap))).toMatchObject({ status: "exact", k: own[k] });
+        // A redraw that changes one label.
+        frame = await openCanvas(page, edit(base, [">executes the turn<", ">runs the turn<"]));
+        for (const k of ["label", "worker", "sel", "two"]) expect(await resolveIn(frame, thread(k, all[k]))).toMatchObject({ status: "exact", k: own[k] });
+        expect(await resolveIn(frame, thread("sub", sub))).toMatchObject({ status: "lost", k: null });
+        expect(await resolveIn(frame, thread("whole", whole))).toMatchObject({ status: "lost", k: null });
+        // Two equal labels: deleting the commented one never moves the thread to the twin.
+        frame = await openCanvas(page, edit(base, [">Checkpoint<", ">Orchestrator<"]));
+        expect((await resolveIn(frame, thread("label", label))).status).toBe("exact");
+        const first = await capturePart(frame, "orch-label");
+        expect(first.anchor.target.same).toMatchObject({ count: 2, index: 0 });
+        frame = await openCanvas(page, edit(base, [">Orchestrator<", "><"], [">Checkpoint<", ">Orchestrator<"]));
+        expect(await resolveIn(frame, thread("first", first))).toMatchObject({ status: "lost", k: null });
+        // With an svg id, a changed diagram stays on itself as "text changed".
+        const withId = edit(base, [`<svg data-k="diagram"`, `<svg id="flow" data-k="diagram"`]);
+        frame = await openCanvas(page, withId);
+        const named = await capturePart(frame, "diagram");
+        expect(named.anchor.target).toMatchObject({ tag: "svg", id: "flow" });
+        frame = await openCanvas(page, edit(withId, [">executes the turn<", ">runs the turn<"]));
+        expect(await resolveIn(frame, thread("named", named))).toMatchObject({ status: "approximate", reason: "text-changed", k: "diagram" });
+    });
+
+    test("a grouped svg: a <g id data-part> box is a part, and a changed label stays in its box", async ({ page }) => {
+        const base = fixture("diagram-grouped.html");
+        let frame = await openCanvas(page, base);
+        expect(await partKOf(frame, "orch-rect")).toBe("orch");
+        expect(await partKOf(frame, "orch-label", { text: true })).toBe("orch-label");
+        const box = await capturePart(frame, "orch");
+        expect(box.anchor.target).toMatchObject({ tag: "g", id: "n-orch", part: { svg: "#lifecycle", name: "orch" } });
+        expect(box.quote).toBe("Orchestrator routes durable work");
+        const sub = await capturePart(frame, "orch-sub");
+        expect(sub.anchor.target.scope).toEqual({ id: "n-orch", path: "text:1" });
+        const other = await capturePart(frame, "worker");
+        const whole = await capturePart(frame, "diagram");
+        expect(whole.anchor.target).toMatchObject({ tag: "svg", id: "lifecycle" });
+        // Boxes drawn in another order stay exact.
+        const workerG = /<g id="n-worker"[\s\S]*?<\/g>\n/.exec(base)[0];
+        frame = await openCanvas(page, edit(base, [workerG, ""], [`<g id="n-operator"`, workerG + `<g id="n-operator"`]));
+        for (const [k, cap, own] of [["b", box, "orch"], ["s", sub, "orch-sub"], ["o", other, "worker"], ["w", whole, "diagram"]]) {
+            expect(await resolveIn(frame, thread(k, cap))).toMatchObject({ status: "exact", k: own });
+        }
+        frame = await openCanvas(page, edit(base, [">routes durable work<", ">routes all durable work<"]));
+        expect(await resolveIn(frame, thread("b", box))).toMatchObject({ status: "approximate", reason: "text-changed", k: "orch" });
+        expect(await resolveIn(frame, thread("s", sub))).toMatchObject({ status: "approximate", reason: "moved", k: "orch" });
+        expect(await resolveIn(frame, thread("o", other))).toMatchObject({ status: "exact", k: "worker" });
+        expect(await resolveIn(frame, thread("w", whole))).toMatchObject({ status: "approximate", reason: "text-changed", k: "diagram" });
+    });
+
+    test("HTML boxes with data-part are parts, named within their nearest id", async ({ page }) => {
+        const base = fixture("diagram-html.html");
+        let frame = await openCanvas(page, base);
+        expect(await partKOf(frame, "orch-label", { text: true })).toBe("orch");
+        const box = await capturePart(frame, "orch");
+        expect(box.anchor.target).toMatchObject({ tag: "div", part: { svg: "html#flow", name: "orch" } });
+        expect(box.quote).toBe("Orchestrator routes durable work");
+        frame = await openCanvas(page, edit(base, [">routes durable work<", ">routes work<"]));
+        expect(await resolveIn(frame, thread("b", box))).toMatchObject({ status: "approximate", reason: "text-changed", k: "orch" });
+        // Another box with the old text but another name never takes the thread.
+        frame = await openCanvas(page, edit(base, [`data-part="orch"`, `data-part="router"`]));
+        const r = await resolveIn(frame, thread("b", box));
+        expect(r.status).not.toBe("exact");
+        expect(r.k).not.toBe("orch");
+    });
+
+    test("threads on a label, a selection and the whole svg get markers", async ({ page }) => {
+        await page.setViewportSize({ width: 1280, height: 800 });
+        const frame = await openCanvas(page, fixture("diagram-anonymous.html"));
+        const threads = [
+            thread("t-svg", await capturePart(frame, "diagram")),
+            thread("t-label", await capturePart(frame, "worker-label")),
+            thread("t-sel", await captureText(frame, "Orchestrator", "Orchestrator")),
+        ];
+        await sendState(page, state(threads));
+        await expect.poll(async () => (await shadowButtons(frame)).filter((b) => b.kind === "marker").map((b) => b.tids).sort()).toEqual(["t-label", "t-sel", "t-svg"]);
+        await expect.poll(async () => {
+            const res = (await messages(page, "canvas-comment-resolved")).at(-1);
+            return res ? res.results.map((x) => x.status + ":" + !!x.rect) : [];
+        }).toEqual(["exact:true", "exact:true", "exact:true"]);
+    });
+
+    for (const width of [1280, 390]) {
+        test(`at ${width} px: hover a label, a bare shape, a group, an HTML box; select a label`, async ({ page }) => {
+            await page.setViewportSize({ width, height: 800 });
+            let frame = await openCanvas(page, fixture("diagram-anonymous.html"));
+            await sendState(page, state());
+            const clickButton = async (pred, n) => {
+                const [b] = await waitButtons(frame, pred);
+                expect(insideView(b, width, 800)).toBe(true);
+                await page.mouse.move(...center(b), { steps: 4 });
+                await page.mouse.click(...center(b));
+                await expect.poll(async () => (await messages(page, "canvas-comment-target")).length).toBe(n);
+                return (await messages(page, "canvas-comment-target"))[n - 1];
+            };
+            // A label: the button is for the label, and the way to it crosses the box.
+            const label = await rectOf(frame, `[data-k="orch-label"]`);
+            await page.mouse.move(label.x + label.w / 2, label.y + label.h / 2);
+            let t = await clickButton((b) => b.kind === "part" && Math.abs(b.x - (label.right + 6)) < 3, 1);
+            expect(t).toMatchObject({ quote: "Orchestrator", anchor: { kind: "part", target: { tag: "text" } } });
+            // A bare shape: the button is for the whole svg.
+            const svg = await rectOf(frame, `[data-k="diagram"]`);
+            const box = await rectOf(frame, `[data-k="worker-rect"]`);
+            await page.mouse.move(box.x + box.w / 2, box.y + box.h * 0.93);
+            t = await clickButton((b) => b.kind === "part" && Math.abs(b.x - (svg.right + 6)) < 3, 2);
+            expect(t.anchor.target.tag).toBe("svg");
+            // A label selection.
+            await frame.evaluate(() => {
+                const n = document.querySelector(`[data-k="orch-label"]`).firstChild;
+                getSelection().setBaseAndExtent(n, 0, n, 12);
+            });
+            t = await clickButton((b) => b.kind === "sel", 3);
+            expect(t).toMatchObject({ quote: "Orchestrator", anchor: { kind: "text", start: { target: { tag: "text" } } } });
+            // A group box.
+            frame = await openCanvas(page, fixture("diagram-grouped.html"));
+            await sendState(page, state());
+            const g = await rectOf(frame, `[data-k="orch"]`);
+            await page.mouse.move(g.x + g.w / 2, g.y + g.h * 0.93);
+            t = await clickButton((b) => b.kind === "part" && Math.abs(b.x - (g.right + 6)) < 3, 1);
+            expect(t.anchor.target).toMatchObject({ tag: "g", id: "n-orch", part: { name: "orch" } });
+            // An HTML box, hovered on its label.
+            frame = await openCanvas(page, fixture("diagram-html.html"));
+            await sendState(page, state());
+            const hl = await rectOf(frame, `[data-k="orch-label"]`);
+            await page.mouse.move(hl.x + hl.w / 2, hl.y + hl.h / 2);
+            t = await clickButton((b) => b.kind === "part", 1);
+            expect(t.anchor.target).toMatchObject({ tag: "div", part: { svg: "html#flow", name: "orch" } });
+        });
+    }
+});
+
 // ------------------------------------------------------------ interaction ---
 
 for (const width of [1280, 820, 390]) {
