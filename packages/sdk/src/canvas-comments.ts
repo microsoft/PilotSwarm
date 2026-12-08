@@ -139,6 +139,11 @@ export type BatchRow = {
     settledAt?: string;
     /** Items that were not marked sent at delivery, because they were deleted or edited after the send (at most 20). */
     notes?: string[];
+    /**
+     * At delivery: the indexes in `items` of the items edited after the send, which stayed saved. Indexes keep the
+     * largest receipt (300 items, all edited) under the 16 KB control row cap.
+     */
+    edited?: number[];
     /** The sequence of the user.message that delivered it, while its thread writes are not all done. */
     deliveredSeq?: number;
     /** The last session event sequence before the enqueue. */
@@ -154,6 +159,8 @@ export type BatchView = {
     items: string[];
     status: "claimed" | "queued" | "returned" | "delivered";
     stale: boolean;
+    /** Delivered only: the items (keys as in `items`) edited after the send. They stayed saved and were not sent. */
+    edited: string[];
 };
 
 export type CommentRequest =
@@ -552,9 +559,14 @@ class Ctx {
 
     batchView(batch: string, row: BatchRow, statusOverride?: BatchView["status"]): BatchView {
         const items = (row.items || []).map(parseBatchItem).filter((x): x is NonNullable<typeof x> => x !== null).map((x) => itemKey(x.tid, x.rid));
+        const edited: string[] = [];
+        for (const i of Array.isArray(row.edited) ? row.edited : []) {
+            const p = Number.isInteger(i) ? parseBatchItem(String(row.items?.[i] ?? "")) : null;
+            if (p) edited.push(itemKey(p.tid, p.rid));
+        }
         const created = Date.parse(row.createdAt);
         return {
-            batch, createdAt: row.createdAt, items,
+            batch, createdAt: row.createdAt, items, edited,
             status: statusOverride ?? row.status,
             stale: !statusOverride && row.status === "claimed" && Number.isFinite(created) && this.now() - created > CANVAS_COMMENT_BATCH_STALE_MS,
         };
@@ -1251,7 +1263,7 @@ async function opReconcile(ctx: Ctx, r: Record<string, any>): Promise<CommentRes
     const outcome = outcomeOf(ev, ctx.slot, r.batch);
     const cur = await ctx.batchRow(r.batch);
     if (!cur) {
-        if (outcome === "delivered") return { ok: true, batch: { batch: r.batch, createdAt: "", items: [], status: "delivered", stale: false }, threads: [] };
+        if (outcome === "delivered") return { ok: true, batch: { batch: r.batch, createdAt: "", items: [], status: "delivered", stale: false, edited: [] }, threads: [] };
         return fail("NOT_FOUND", "This send is not known.");
     }
     if (!samePerson(cur.value.author, ctx.who.person)) return fail("FORBIDDEN", "Only the person who sent it reconciles a send.");
@@ -1297,6 +1309,7 @@ async function applyOutcome(ctx: Ctx, batch: string, start: Row<BatchRow>, outco
     }
     let complete = true;
     const notes: string[] = [];
+    const editedKeys = new Set<string>();
     const sentText = (rids: Map<string | null, string | null>, rid: string | null, text: unknown): boolean => {
         const hash = rids.get(rid);
         return hash === null || hash === undefined || hash === textHash(text);
@@ -1311,11 +1324,11 @@ async function applyOutcome(ctx: Ctx, batch: string, start: Row<BatchRow>, outco
             let changed = false;
             const row: ThreadRow = { ...t.value };
             if (rids.has(null) && row.sent !== 1) {
-                if (sentText(rids, null, row.text)) { row.sent = 1; changed = true; } else edited.push(`${tid}: edited after send`);
+                if (sentText(rids, null, row.text)) { row.sent = 1; changed = true; } else { edited.push(`${tid}: edited after send`); editedKeys.add(itemKey(tid, null)); }
             }
             row.replies = row.replies.map((x) => {
                 if (!rids.has(x.rid) || x.sent === 1) return x;
-                if (!sentText(rids, x.rid, x.text)) { edited.push(`${tid}/${x.rid}: edited after send`); return x; }
+                if (!sentText(rids, x.rid, x.text)) { edited.push(`${tid}/${x.rid}: edited after send`); editedKeys.add(itemKey(tid, x.rid)); return x; }
                 changed = true;
                 return { ...x, sent: 1 };
             });
@@ -1345,9 +1358,15 @@ async function applyOutcome(ctx: Ctx, batch: string, start: Row<BatchRow>, outco
         }
         const { deliveredSeq: _done, ...rest } = cur.value;
         const kept = [...new Set(notes)];
+        const editedIdx: number[] = [];
+        (rest.items || []).forEach((raw, i) => {
+            const p = parseBatchItem(raw);
+            if (p && editedKeys.has(itemKey(p.tid, p.rid))) editedIdx.push(i);
+        });
         const row: BatchRow = {
             ...rest, status: "delivered", settledAt: ctx.iso(),
             ...(kept.length ? { notes: kept.length > 20 ? [...kept.slice(0, 19), `${kept.length - 19} more deleted or edited after send`] : kept } : {}),
+            ...(editedIdx.length ? { edited: editedIdx } : {}),
         };
         const w = await ctx.put(batchKey, row, cur.krev, "recording the delivery");
         if (w.ok) return { ok: true, batch: ctx.batchView(batch, row), threads: await ctx.viewsOf(tids) };
@@ -1420,9 +1439,11 @@ async function reconcileMine(ctx: Ctx): Promise<BatchView[]> {
             }
         }
     }
+    // A delivered receipt stays listed while it names items edited after the send, so the author can send them again.
     return (await ctx.batches())
-        .filter((b) => samePerson(b.value.author, ctx.who.person) && b.value.status !== "delivered")
-        .map((b) => ctx.batchView(b.batch, b.value));
+        .filter((b) => samePerson(b.value.author, ctx.who.person))
+        .map((b) => ctx.batchView(b.batch, b.value))
+        .filter((v) => v.status !== "delivered" || v.edited.length > 0);
 }
 
 // ─── Auto-on after a draw ────────────────────────────────────────
