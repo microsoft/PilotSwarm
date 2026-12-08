@@ -22,14 +22,15 @@ import {
     assertIdentityTreeAccess,
     filterIdentityVisibleSessions,
 } from "../../dist/index.js";
-import { sendInternalSessionMessage, resetSessionMessageRateLimitsForTests } from "../../dist/session-messages.js";
+import { sendInternalSessionMessage, replyInternalSessionMessage, resetSessionMessageRateLimitsForTests } from "../../dist/session-messages.js";
 import { createArtifactTools } from "../../dist/artifact-tools.js";
 import { createFactTools } from "../../dist/facts-tools.js";
 import { createCanvasOperations } from "../../dist/canvas-operations.js";
 import { createInspectTools } from "../../dist/inspect-tools.js";
 
 // Trees: alice's identity tree (ida-root > ida-child), bob's identity root,
-// a managed tree (m-root > m-child) and an unrelated managed root.
+// a managed tree (m-root > m-child), an unrelated managed root, and alice's
+// own cluster-identity (managed) root.
 const ROWS = {
     "ida-root": { parent: null, root: "ida-root", mode: "user", provider: "dev", subject: "alice" },
     "ida-child": { parent: "ida-root", root: "ida-root", mode: "user", provider: "dev", subject: "alice" },
@@ -37,6 +38,7 @@ const ROWS = {
     "m-root": { parent: null, root: "m-root", mode: "managed", provider: null, subject: null },
     "m-child": { parent: "m-root", root: "m-root", mode: "managed", provider: null, subject: null },
     "m-other": { parent: null, root: "m-other", mode: "managed", provider: null, subject: null },
+    "m-alice": { parent: null, root: "m-alice", mode: "managed", provider: "dev", subject: "alice" },
 };
 
 const identityOf = (id) => {
@@ -147,12 +149,44 @@ test("K01 send_session_message to an identity session from another tree is refus
     assert.equal(enqueued.length, 2);
 });
 
+test("K01b no session message or reply crosses between a Run-as-me tree and a cluster tree", async () => {
+    const enqueued = [];
+    const runtime = {
+        catalog: fakeCatalog(),
+        duroxideClient: {
+            async getStatus() { return { status: "Running" }; },
+            async enqueueEvent(...args) { enqueued.push(args); },
+        },
+    };
+    const msg = (from, to) => outcome(() => sendInternalSessionMessage(runtime, { fromSessionId: from, toSessionId: to, subject: "s", body: "b" }));
+    const reply = (from, to) => outcome(() => replyInternalSessionMessage(runtime, { requestId: "r1", fromSessionId: from, toSessionId: to, body: "b" }));
+    resetSessionMessageRateLimitsForTests();
+    // m-alice is alice's own cluster session: the same person still cannot bridge the two trees.
+    assertRefused(await msg("ida-child", "m-alice"), "send identity child -> same person's managed root");
+    assertRefused(await msg("m-alice", "ida-root"), "send same person's managed root -> identity root");
+    assertRefused(await msg("m-child", "ida-child"), "send managed child -> identity child");
+    assertRefused(await reply("ida-root", "m-alice"), "reply identity root -> same person's managed root");
+    assertRefused(await reply("m-alice", "ida-child"), "reply same person's managed root -> identity child");
+    assert.equal(enqueued.length, 0, "nothing enqueued for refused messages or replies");
+
+    const allowed = [
+        await msg("ida-child", "ida-root"), await msg("ida-root", "ida-child"),
+        await reply("ida-child", "ida-root"), await reply("ida-root", "ida-child"),
+        await msg("m-root", "m-other"), await msg("m-other", "m-root"),
+        await reply("m-root", "m-other"), await reply("m-other", "m-root"),
+    ];
+    for (const o of allowed) assert.ok(!o.error, `in-tree / managed control must be allowed: ${o.error?.message}`);
+    assert.equal(enqueued.length, allowed.length);
+    const targets = enqueued.map(([orch]) => orch);
+    assert.ok(!targets.includes("session-m-alice"), "nothing reached m-alice");
+});
+
 test("K02 list_sessions filter hides identity rows outside the caller's tree", () => {
     const rows = Object.keys(ROWS).map((id) => ({ sessionId: id, rootSessionId: ROWS[id].root, identityMode: ROWS[id].mode }));
     const ids = (caller) => filterIdentityVisibleSessions(rows, caller).map((r) => r.sessionId).sort();
     // Managed caller: every identity row hidden.
-    assert.deepEqual(ids(identityOf("m-root")), ["m-child", "m-other", "m-root"]);
-    assert.deepEqual(ids(null), ["m-child", "m-other", "m-root"]);
+    assert.deepEqual(ids(identityOf("m-root")), ["m-alice", "m-child", "m-other", "m-root"]);
+    assert.deepEqual(ids(null), ["m-alice", "m-child", "m-other", "m-root"]);
     // Identity caller: only its own tree.
     assert.deepEqual(ids(identityOf("ida-child")), ["ida-child", "ida-root"]);
 });
