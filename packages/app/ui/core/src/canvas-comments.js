@@ -150,13 +150,28 @@ function isThreadView(value) {
     return Boolean(value && typeof value === "object" && typeof value.tid === "string" && value.tid);
 }
 
-/** Merge one thread view; returns the same entry when nothing changes. */
-function mergeThread(entry, view) {
+/** Whether two views of one thread revision answer the same status and rights for every item. */
+function sameItemFlags(a, b) {
+    const flags = (item) => `${item?.status}|${item?.canEdit === true}|${item?.canDelete === true}`;
+    if (flags(a) !== flags(b)) return false;
+    const replies = new Map(replyList(a).map((r) => [r.rid, flags(r)]));
+    const other = replyList(b);
+    return other.length === replies.size && other.every((r) => replies.get(r.rid) === flags(r));
+}
+
+/**
+ * Merge one thread view; returns the same entry when nothing changes. A view
+ * at the same revision replaces the held one only with `refresh` (a complete
+ * list that started after the held view arrived): the thread row did not
+ * change, but item status and rights can (a send returned).
+ */
+function mergeThread(entry, view, { refresh = false } = {}) {
     if (!isThreadView(view)) return entry;
     const removedKrev = entry.removed[view.tid];
     if (removedKrev !== undefined && krevOf(view) <= removedKrev) return entry;
     const existing = entry.threads[view.tid];
-    if (existing && krevOf(existing) >= krevOf(view)) return entry;
+    if (existing && krevOf(existing) > krevOf(view)) return entry;
+    if (existing && krevOf(existing) === krevOf(view) && (!refresh || sameItemFlags(existing, view))) return entry;
     const seq = entry.seq + 1;
     return {
         ...entry,
@@ -228,10 +243,10 @@ function applyLoaded(entry, action) {
     }
     let next = { ...entry, loading: false, error: null };
     const threads = Array.isArray(action.threads) ? action.threads.filter(isThreadView) : [];
+    const since = Number.isFinite(Number(action.sinceSeq)) ? Number(action.sinceSeq) : Infinity;
     if (action.replace === true) {
         // A complete list: drop what it does not name, unless a live update
         // brought it in after the list started (sinceSeq).
-        const since = Number.isFinite(Number(action.sinceSeq)) ? Number(action.sinceSeq) : Infinity;
         const named = new Set(threads.map((t) => t.tid));
         const kept = {};
         const touched = {};
@@ -243,7 +258,11 @@ function applyLoaded(entry, action) {
         }
         next = { ...next, threads: kept, touched };
     }
-    for (const view of threads) next = mergeThread(next, view);
+    for (const view of threads) {
+        // A complete list started after this thread's last update: its view is at least as new, also for item status.
+        const refresh = action.replace === true && (next.touched[view.tid] || 0) <= since;
+        next = mergeThread(next, view, { refresh });
+    }
     if (action.mode) next = mergeMode(next, action.mode);
     if (action.me && typeof action.me === "object") next = { ...next, me: action.me };
     if (Array.isArray(action.batches)) {
@@ -326,16 +345,29 @@ export function canvasCommentThreadViews(entry, { clearedRev = 0 } = {}) {
     if (!entry?.threads) return [];
     const cleared = Number(clearedRev) || 0;
     const batches = entry.batches || null;
+    // Status and the author's rights follow the slot's batches, so a batch change shows at once, whatever the thread
+    // revision. An item one of my batches names is mine (only the author sends an item).
+    const ownStatus = (item, key) => {
+        const status = canvasCommentItemStatus(item, { key, batches });
+        const mine = batchesName(batches, key);
+        return {
+            status,
+            canEdit: status === "saved" && (item.canEdit === true || mine),
+            mine,
+        };
+    };
     return Object.values(entry.threads).filter(isThreadView).sort(threadOrder).map((thread) => {
-        const replies = replyList(thread).map((reply) => ({
-            ...reply,
-            status: canvasCommentItemStatus(reply, { key: canvasCommentItemKey(thread.tid, reply.rid), batches }),
-        }));
+        const replies = replyList(thread).map((reply) => {
+            const own = ownStatus(reply, canvasCommentItemKey(thread.tid, reply.rid));
+            return { ...reply, status: own.status, canEdit: own.canEdit, canDelete: own.status === "saved" && (reply.canDelete === true || own.mine) };
+        });
+        const root = ownStatus(thread, canvasCommentItemKey(thread.tid));
         const override = thread.override && typeof thread.override === "object" ? thread.override : null;
         const effectiveRev = override && Number.isFinite(Number(override.rev)) ? Number(override.rev) : Number(thread.rev) || 0;
         return {
             ...thread,
-            status: canvasCommentItemStatus(thread, { key: canvasCommentItemKey(thread.tid), batches }),
+            status: root.status,
+            canEdit: root.canEdit,
             replies,
             count: 1 + replies.length,
             open: thread.resolved !== true,
@@ -355,33 +387,53 @@ export function canvasCommentOpenCount(entry) {
 
 const ITEM_STATUSES = new Set(["saved", "queued", "sent"]);
 
+function batchesName(batches, key) {
+    if (!key || !batches) return false;
+    for (const batch of Object.values(batches)) if (Array.isArray(batch?.items) && batch.items.includes(key)) return true;
+    return false;
+}
+
 /**
- * An item's status: the server's derived `status`. "sent" only when `sent`
- * is 1; "queued" while a live batch (claimed or queued) holds the item;
- * otherwise "saved". An answer without `status` falls back to `sent` and to
- * the live batches the server answered (`key`: the batch item key, "<tid>"
- * or "<tid>/<rid>"). Queued items show like queued chat messages.
+ * An item's status: "sent" when `sent` is 1. Otherwise the batches this tab
+ * knows decide (`key`: the batch item key, "<tid>" or "<tid>/<rid>"):
+ * "queued" while an open batch (claimed or queued) holds the item, "saved"
+ * when only settled batches (returned or delivered) name it. The thread
+ * revision does not change when a batch settles, so a batch decides at once.
+ * Only for an item no known batch names (another person's send) does the
+ * server's `status` decide; without one it is "saved". Queued items show
+ * like queued chat messages.
  */
 export function canvasCommentItemStatus(item, { key = null, batches = null } = {}) {
-    if (ITEM_STATUSES.has(item?.status)) return item.status;
     if (item?.sent === 1) return "sent";
     if (key && batches) {
+        let named = false;
         for (const batch of Object.values(batches)) {
-            if (isCanvasCommentBatchOpen(batch) && Array.isArray(batch.items) && batch.items.includes(key)) return "queued";
+            if (!Array.isArray(batch?.items) || !batch.items.includes(key)) continue;
+            if (isCanvasCommentBatchOpen(batch)) return "queued";
+            named = true;
         }
+        if (named) return "saved";
     }
+    if (ITEM_STATUSES.has(item?.status)) return item.status;
     return "saved";
 }
 
 /**
  * What "Send again" means for a batch, from the server's status only:
  * a stale `claimed` batch is sent again with the SAME id; a `returned`
- * batch is a new send with a new id. Anything else offers no action.
+ * batch is a new send with a new id; a `delivered` batch with items edited
+ * after the send is a new send of those items. Anything else offers no action.
  */
 export function canvasCommentBatchAction(batch) {
     if (batch?.status === "claimed" && batch.stale === true) return "send-again-same";
     if (batch?.status === "returned") return "send-again-new";
+    if (batch?.status === "delivered" && canvasCommentBatchEdited(batch).length > 0) return "send-again-edited";
     return null;
+}
+
+/** The items of a delivered batch that were edited after the send and stayed saved (`edited`, item keys). */
+export function canvasCommentBatchEdited(batch) {
+    return Array.isArray(batch?.edited) ? batch.edited.filter((key) => typeof key === "string" && key) : [];
 }
 
 /** Whether a batch can still be changed by a queue event (reconcile targets). */

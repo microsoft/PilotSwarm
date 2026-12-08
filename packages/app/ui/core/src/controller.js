@@ -31,7 +31,7 @@ import {
 import { applySessionUsageEvent, cloneContextUsageSnapshot } from "./context-usage.js";
 import { validateCanvasAction, formatCanvasActionPrompt, createCanvasActionLimiter } from "./canvas-actions.js";
 import {
-    canvasCommentBatchAction, canvasCommentBatchItems, canvasCommentKeyKind, isCanvasCommentBatchOpen, isCanvasCommentKey,
+    canvasCommentBatchAction, canvasCommentBatchEdited, canvasCommentBatchItems, canvasCommentItemKey, canvasCommentKeyKind, isCanvasCommentBatchOpen, isCanvasCommentKey,
     myCanvasCommentSavedItems, newCanvasCommentBatchId, newCanvasCommentId, selectCanvasCommentSlot,
 } from "./canvas-comments.js";
 import { shouldKeepSessionWarning } from "./session-errors.js";
@@ -8452,6 +8452,8 @@ export class PilotSwarmUiController {
      * - `batch` of a stale `claimed` batch (server status): "Send again" with
      *   the SAME id and its items.
      * - `batch` of a `returned` batch: a new send of its items with a new id.
+     * - `batch` of a `delivered` batch with `edited` items: a new send of
+     *   those items that are still my saved items.
      *
      * A retry after an error is a new send; the server refuses items an older
      * live batch already holds.
@@ -8464,6 +8466,12 @@ export class PilotSwarmUiController {
             const action = canvasCommentBatchAction(held);
             if (!action) return { ok: false, code: "INVALID_REQUEST", error: "This send cannot be sent again." };
             if (action === "send-again-same") batchId = batch;
+            if (!sendItems && action === "send-again-edited") {
+                // The items edited after a delivered send, while they are still my saved items.
+                const saved = new Set(myCanvasCommentSavedItems(selectCanvasCommentSlot(this.getState(), sessionId, slot))
+                    .map((item) => canvasCommentItemKey(item.tid, item.rid)));
+                sendItems = canvasCommentBatchItems({ items: canvasCommentBatchEdited(held).filter((key) => saved.has(key)) });
+            }
             if (!sendItems) sendItems = canvasCommentBatchItems(held);
         }
         if (!sendItems) sendItems = myCanvasCommentSavedItems(selectCanvasCommentSlot(this.getState(), sessionId, slot));
