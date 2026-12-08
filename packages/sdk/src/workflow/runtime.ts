@@ -1,3 +1,7 @@
+import {
+    WORKFLOW_STEP_KIND_NOT_ALLOWED, WORKFLOW_STEP_KINDS_VARIABLE, workflowStepKindAllowed, workflowStepKindModeOf, workflowStepKindOf,
+    workflowStepKindRefusalText, type WorkflowStepKindPolicy,
+} from "./step-kind-policy.js";
 import { createIdentityScriptToolCaller, isIdentityScriptBrokeredTool, type IdentityScriptToolsDeps } from "./identity-script-tools.js";
 import { WORKFLOW_CONTROLLER_REGISTRY } from "./controller-registry.js";
 import { workflowPublicValuePreview, workflowPublicValueView, workflowTerminalErrorView } from "./actor-view.js";
@@ -590,6 +594,12 @@ export interface WorkflowRuntimeDeps {
      * Workflow engine itself (waits, messages, requests, agents, parallel states) is always on (PRR-1).
      */
     enabled: () => boolean;
+    /**
+     * SI-28: the deployment's step-kind policy (PILOTSWARM_WORKFLOW_STEP_KINDS, step-kind-policy.ts). Every state is checked
+     * before it is admitted: a step kind its Workflow session's mode may not run ends the state with a runtime error
+     * (details.code WORKFLOW_STEP_KIND_NOT_ALLOWED) and nothing of it starts. Absent or null: no policy.
+     */
+    stepKinds?: () => WorkflowStepKindPolicy | null;
     resolveToolBinding: (sessionId: string) => Promise<WorkflowToolBinding | null>;
     /**
      * A script state's tool executor. It may wait for the workflow's tool session (one script state holds it at a time);
@@ -2281,6 +2291,16 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         return plan;
     });
 
+    const stepKindRefusalOf = async (run: WorkflowRunRow, node: { id: string; type: string }): Promise<NodeResultInput | null> => {
+        const policy = deps.stepKinds?.() ?? null;
+        const kind = workflowStepKindOf(node);
+        if (!policy || !kind) return null;
+        const mode = await workflowStepKindModeOf(deps.catalog, run.workflowSessionId);
+        if (workflowStepKindAllowed(policy, mode, kind)) return null;
+        return runtimeError("unavailable", workflowStepKindRefusalText(kind, mode, [node.id]),
+            { code: WORKFLOW_STEP_KIND_NOT_ALLOWED, kind, mode, state: node.id, setting: WORKFLOW_STEP_KINDS_VARIABLE });
+    };
+
     const enterNodeActivity = async (actx: ActivityContext, rawInput: unknown, approvalEntry: boolean) => {
         const input = record(rawInput, "enter input");
         const runId = text(input.runId, "runId");
@@ -2320,6 +2340,9 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         // A run with an accepted stop admits nothing (store.enterNode decides it again under the locks; a stop is never
         // withdrawn, so this early answer only saves the evaluation).
         if (ACTIVE_RUN_STATUSES.includes(run.status) && run.stop !== null) return stoppingRefusal(run);
+        // SI-28: a step kind the Workflow session's mode may not run is refused before anything of the state starts, whatever
+        // the definition was checked against when it was saved (an older definition, a policy or mode changed since).
+        const stepKindRefusal = await stepKindRefusalOf(run, node);
         // A branch's states see its manifest item and index.
         const branch = await branchOf(run, scopeId, ir);
         // The admission pins the KV revision that is current when it commits.
@@ -2349,6 +2372,7 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
             const arrived = arrivalRoute === BRANCH_ROUTE ? branchArrival(ir, nodeId, predecessorId, branch)
                 : await arrival(current, ir, kv, nodeId, predecessorId, arrivalRoute, scopeId);
             if ("failure" in arrived) immediate = arrived.failure;
+            else if (stepKindRefusal) immediate = stepKindRefusal;
             else {
                 value = arrived.incoming;
                 // E2: maxVisits is decided FIRST, before carry and input evaluation; output is the incoming value.

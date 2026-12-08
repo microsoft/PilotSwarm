@@ -107,6 +107,12 @@ export {
     WORKFLOW_SCRIPTS_DISABLED, WORKFLOW_SCRIPTS_UNKNOWN_VALUE_WARNING, WORKFLOW_SCRIPTS_VARIABLE, resetWorkflowScriptsWarning,
     workflowScriptsDisabledText, workflowScriptsEnabledFromEnv, workflowScriptsOptionFromEnv, workflowScriptNodes,
 } from "./workflow/scripts-gate.js";
+// SI-28: the deployment's step-kind policy (PILOTSWARM_WORKFLOW_STEP_KINDS).
+export {
+    WORKFLOW_STEP_KIND_MODES, WORKFLOW_STEP_KIND_NOT_ALLOWED, WORKFLOW_STEP_KINDS, WORKFLOW_STEP_KINDS_INVALID, WORKFLOW_STEP_KINDS_VARIABLE,
+    parseWorkflowStepKindPolicy, workflowStepKindAllowed, workflowStepKindPolicyFromEnv, workflowStepKindsOptionFromEnv,
+    type WorkflowStepKind, type WorkflowStepKindPolicy,
+} from "./workflow/step-kind-policy.js";
 // Workflow: the view of a person who may read a workflow but not change it (adversarial review R2-SF-2).
 export { workflowApprovalAnswers, workflowApprovalState, workflowReaderView, type WorkflowApprovalState } from "./workflow/tools.js";
 export type { SendWorkflowInputRequest, WorkflowInputSendReceipt } from "./workflow/human-commands.js";

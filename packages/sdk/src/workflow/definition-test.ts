@@ -36,6 +36,7 @@ import {
     validateRunInputs, workflowRunPayloadTexts, workflowTestAgentModels, type WorkflowHost,
 } from "./service.js";
 import { requireWorkflowScripts } from "./scripts-gate.js";
+import { requireWorkflowStepKinds } from "./step-kind-policy.js";
 import { compileWorkflow, TERMINAL_OUTCOMES } from "./compiler.js";
 import { definitionOf, requireSessionDefinitionsWritable } from "./session-definitions.js";
 import { matchTestFixture, storedTestFixtures, testResultFor, WORKFLOW_TEST_NOTICE, type WorkflowTestFixture } from "./test-mode.js";
@@ -471,6 +472,7 @@ export async function startSessionWorkflowTest(host: WorkflowHost, request: {
             throw new WorkflowStoreError("WORKFLOW_DELETED", "This workflow id was deleted and cannot be reused.");
         }
         requireWorkflowScripts(host, ir, "test");
+        await requireWorkflowStepKinds(host, ir, request.ownerSessionId, "test");
         const expect = parseDefinitionTestExpect(request.expect, ir);
         if (canonicalJson(expect) !== canonicalJson(storedBench.expect)) throw benchConflict();
         target = { definitionId: storedBench.definitionId, revision: benchRevision.revision, definitionHash: benchRevision.yamlSha256 };
@@ -493,6 +495,7 @@ export async function startSessionWorkflowTest(host: WorkflowHost, request: {
                 + `${first ? ` (${first.path}): ${first.message}` : "."} Save it again with that change. Nothing was tested.`, { revision });
         }
         requireWorkflowScripts(host, again.ir, "test");
+        await requireWorkflowStepKinds(host, again.ir, request.ownerSessionId, "test");
         const expect = parseDefinitionTestExpect(request.expect, again.ir);
         if (storedBench && canonicalJson(expect) !== canonicalJson(storedBench.expect)) throw benchConflict();
         validateRunInputs(again.ir, again.irSha256, request.inputs);

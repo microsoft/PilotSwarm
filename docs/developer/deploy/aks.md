@@ -788,6 +788,13 @@ there, block the address another way (for example, the AKS IMDS restriction)
 or set `PILOTSWARM_WORKFLOW_SCRIPTS=0`. `scripts/deploy-aks.sh` applies both
 files.
 
+To limit the Workflow step kinds per session mode, set
+`PILOTSWARM_WORKFLOW_STEP_KINDS` (for example
+`managed=agent,script,decision,spawn;user=script`) to the same value on the
+workers, the portal and the MCP server. Unset allows every kind; a malformed
+value stops the pod at startup. See
+[Configuration](../reference/configuration.md).
+
 ### Verify
 
 ```bash
