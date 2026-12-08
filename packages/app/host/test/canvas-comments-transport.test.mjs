@@ -24,7 +24,10 @@ test("passes the session, the request and the portal's principal to the manageme
     const transport = transportWith({ canvasComments: async (...args) => { calls.push(args); return { ok: true }; } });
     const principal = { kind: "user", provider: "dev", subject: "alice", isAdmin: false, label: "Alice" };
     assert.deepEqual(await transport.canvasComments("s1", { op: "list", slot: 1 }, principal), { ok: true });
-    assert.deepEqual(calls, [["s1", { op: "list", slot: 1 }, principal]]);
+    assert.deepEqual(calls, [["s1", { op: "list", slot: 1 }, principal, undefined]]);
+    const sender = { kind: "user", provider: "dev", subject: "alice", display: "Alice", relation: "owner", origin: "portal" };
+    await transport.canvasComments("s1", { op: "send", slot: 1, batch: "b-1", items: [] }, principal, { sender });
+    assert.deepEqual(calls[1][3], { sender }, "the stamped sender reaches the management client");
 });
 
 test("without a principal, the host's own user is the caller", async () => {

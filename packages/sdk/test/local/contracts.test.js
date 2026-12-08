@@ -86,6 +86,8 @@ const EXPECTED_ALWAYS_ON_TOOL_NAMES = [
     // behind draw_canvas/update_canvas; publish_canvas_app / find_canvas_app
     // are the catalog; load_skill replaced eagerly inlining every skill.
     "canvas_kv",
+    // Canvas comments: people's comments on the canvas, through comment operations only.
+    "canvas_comment",
     "publish_canvas_app",
     "find_canvas_app",
     "load_skill",

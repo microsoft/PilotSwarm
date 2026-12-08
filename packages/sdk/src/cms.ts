@@ -224,6 +224,18 @@ export interface SessionShareInfo {
  * system flag, visibility, owner, and the viewer's targeted share. Facts
  * only — combining them with the caller's role is the caller's concern.
  */
+/** The canvas comment fields of a session canvas record (migration 0107). */
+export interface CanvasCommentSettings {
+    /** False when the latest committed draw's manifest sets "comments": false. */
+    comments: boolean;
+    /** The revision of the latest draw that cleared the canvas; 0 when it was never cleared. */
+    clearedRev: number;
+    /** The revision of the latest committed draw; 0 when unknown (older rows). */
+    drawnRev: number;
+    /** The latest minted revision of the slot (0045). Above drawnRev, a later draw's record write may be missing. */
+    latestRev?: number;
+}
+
 export interface SessionAccessSnapshot {
     rootSessionId: string;
     isSystem: boolean;
@@ -1089,6 +1101,13 @@ export interface SessionCatalog {
     canvasKvList?(sessionId: string, slot: number, prefix: string | null, limit: number, afterKey: string | null, excludePrefix?: string | null): Promise<Array<{ key: string; value: any; rev: number; updatedAt: string }>>;
     canvasKvWrite?(sessionId: string, slot: number, key: string, value: unknown | null, ifMatch: number | null, limits: { maxKeys: number; maxBytes: number; maxValueBytes: number }): Promise<{ status: string; rev: number; sizeBytes: number | null }>;
     canvasKvStats?(sessionId: string, slot: number): Promise<CanvasKvStats>;
+    /**
+     * The canvas comment fields of the session canvas record (migration 0107): the latest committed draw's revision,
+     * its manifest opt-out, and the revision of the latest clear. Null when the slot has no record.
+     */
+    getCanvasCommentSettings?(sessionId: string, slot: number): Promise<CanvasCommentSettings | null>;
+    /** Set after each committed draw. An older draw never overwrites a newer one's fields. */
+    setCanvasCommentSettings?(sessionId: string, slot: number, settings: { rev: number; comments: boolean; clearedRev: number }): Promise<void>;
 
     /** Create schema and tables if they don't exist. */
     initialize(): Promise<void>;
@@ -3208,6 +3227,36 @@ export class PgSessionCatalog implements SessionCatalog {
         await this.pool.query(
             `SELECT "${this.sql.schema}".cms_set_canvas_kv_manifest($1, $2, $3)`,
             [sessionId, slot, manifest == null ? null : JSON.stringify(manifest)],
+        );
+    }
+
+    async getCanvasCommentSettings(sessionId: string, slot: number): Promise<CanvasCommentSettings | null> {
+        const { rows } = await this.pool.query(
+            `SELECT comments, cleared_rev, drawn_rev, latest_rev FROM "${this.sql.schema}".session_canvases
+              WHERE session_id = $1 AND slot = $2`,
+            [sessionId, slot],
+        );
+        if (rows.length === 0) return null;
+        return {
+            comments: rows[0].comments !== false,
+            clearedRev: Number(rows[0].cleared_rev) || 0,
+            drawnRev: Number(rows[0].drawn_rev) || 0,
+            latestRev: Number(rows[0].latest_rev) || 0,
+        };
+    }
+
+    async setCanvasCommentSettings(sessionId: string, slot: number, settings: { rev: number; comments: boolean; clearedRev: number }): Promise<void> {
+        const s = `"${this.sql.schema}"`;
+        await this.pool.query(
+            `INSERT INTO ${s}.session_canvases (session_id, slot, name, latest_rev, size_bytes, comments, cleared_rev, drawn_rev, updated_at)
+             VALUES ($1, $2, '', $3, NULL, $4, $5, $3, now())
+             ON CONFLICT (session_id, slot) DO UPDATE SET
+                 comments = CASE WHEN EXCLUDED.drawn_rev >= ${s}.session_canvases.drawn_rev
+                                 THEN EXCLUDED.comments ELSE ${s}.session_canvases.comments END,
+                 cleared_rev = GREATEST(${s}.session_canvases.cleared_rev, EXCLUDED.cleared_rev),
+                 drawn_rev = GREATEST(${s}.session_canvases.drawn_rev, EXCLUDED.drawn_rev),
+                 updated_at = now()`,
+            [sessionId, slot, Math.floor(Number(settings.rev) || 0), settings.comments !== false, Math.floor(Number(settings.clearedRev) || 0)],
         );
     }
 

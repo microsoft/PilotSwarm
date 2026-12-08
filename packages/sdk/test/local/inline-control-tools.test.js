@@ -193,6 +193,7 @@ describe("inline control tool execution", () => {
         ["show_canvas", "showCanvas", {}],
         ["read_canvas", "readCanvas", {}],
         ["canvas_kv", "canvasKv", { op: "get", key: "demo" }],
+        ["canvas_comment", "canvasComment", { op: "list" }],
         ["publish_canvas_app", "publishCanvasApp", { name: "demo" }],
         ["find_canvas_app", "findCanvasApp", { query: "demo" }],
     ])("reports a refused %s call as a failed tool result", async (
@@ -232,6 +233,7 @@ describe("inline control tool execution", () => {
         "show_canvas",
         "read_canvas",
         "canvas_kv",
+        "canvas_comment",
         "publish_canvas_app",
         "find_canvas_app",
     ])("reports an unavailable bridge for %s as a failed tool result", async (
@@ -273,6 +275,7 @@ describe("inline control tool execution", () => {
         ["update_canvas", "updateCanvas", { data: { text: "x".repeat(32_758) } }, "32769"],
         ["update_canvas", "updateCanvas", { patch: { text: "\u00e9".repeat(16_379) } }, "32769"],
         ["canvas_kv", "canvasKv", { op: "invalid" }, "op must be get, put, list or delete"],
+        ["canvas_comment", "canvasComment", { op: "create" }, "op must be list, get, reply, resolve or reanchor"],
     ])("reports invalid %s arguments as a failed tool result (%#)", async (
         toolName,
         bridgeMethod,
@@ -309,6 +312,7 @@ describe("inline control tool execution", () => {
         ["show_canvas", "showCanvas", { slot: 2 }, { slot: 2, rev: 1 }, { presented: true, slot: 2, rev: 1 }],
         ["read_canvas", "readCanvas", {}, { exists: true, rev: 1 }, { exists: true, rev: 1 }],
         ["canvas_kv", "canvasKv", { op: "get", key: "missing" }, { found: false }, { found: false }],
+        ["canvas_comment", "canvasComment", { op: "list" }, { ok: true, threads: [], nextAfter: null }, { ok: true, threads: [] }],
         ["publish_canvas_app", "publishCanvasApp", { name: "demo" }, { published: true }, { published: true }],
         ["find_canvas_app", "findCanvasApp", { query: "demo" }, { count: 1, apps: [{ name: "demo" }] }, { count: 1, apps: [{ name: "demo" }] }],
         ["find_canvas_app", "findCanvasApp", { query: "missing" }, { count: 0, apps: [] }, { count: 0, apps: [] }],

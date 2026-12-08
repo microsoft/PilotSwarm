@@ -11,7 +11,8 @@
  * and comment rows do not block each other.
  *
  * 1. `cms_canvas_kv_key_class(key)` names the class.
- * 2. `cms_canvas_kv_write` keeps its signature. A put to a counted class (app or thread) takes a transaction
+ * 2. `cms_canvas_kv_write` keeps its signature. A thread rewrite that does not grow its live row passes the byte
+ *    budget, even when the class is already over it. A put to a counted class (app or thread) takes a transaction
  *    advisory lock per session, slot and class before it locks the row and counts, so two concurrent first writes
  *    cannot both pass the count. The count needs a fresh snapshot after the lock, so a thread put outside
  *    READ COMMITTED raises CANVAS_KV_ISOLATION. A create-only write (`p_if_match = 0`) on a cm/ key also refuses a
@@ -52,6 +53,7 @@ DECLARE
     v_found BOOLEAN;
     v_live BOOLEAN;
     v_size INT;
+    v_old_size INT;
     v_keys BIGINT;
     v_bytes BIGINT;
     v_new_rev BIGINT;
@@ -78,7 +80,7 @@ BEGIN
             ${schemaLiteral} || ':canvas_kv:' || p_session_id || ':' || p_slot::text || ':' || v_class, 0));
     END IF;
 
-    SELECT k.rev, k.deleted_at INTO v_rev, v_deleted
+    SELECT k.rev, k.deleted_at, octet_length(k.value::text) INTO v_rev, v_deleted, v_old_size
       FROM ${s}.canvas_kv k
      WHERE k.session_id = p_session_id AND k.slot = p_slot AND k.key = p_key
        FOR UPDATE;
@@ -125,7 +127,11 @@ BEGIN
             RETURN QUERY SELECT 'quota_keys'::TEXT, COALESCE(v_rev, 0)::BIGINT, v_size;
             RETURN;
         END IF;
-        IF v_max_bytes IS NOT NULL AND v_bytes + v_size > v_max_bytes THEN
+        -- A comment thread rewrite that does not grow its live row always fits, even when the class is
+        -- already over budget (rows written before this migration): marking a comment sent never fails on
+        -- the budget. App rows keep the 0064 rule.
+        IF v_max_bytes IS NOT NULL AND v_bytes + v_size > v_max_bytes
+           AND NOT (v_class = 'thread' AND v_live AND v_size <= COALESCE(v_old_size, 0)) THEN
             RETURN QUERY SELECT 'quota_bytes'::TEXT, COALESCE(v_rev, 0)::BIGINT, v_size;
             RETURN;
         END IF;

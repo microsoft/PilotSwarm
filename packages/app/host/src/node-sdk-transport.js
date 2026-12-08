@@ -2241,7 +2241,7 @@ export class NodeSdkTransport {
      * caller. Throws UNAVAILABLE when the management client has no comment
      * operations (canvasCommentsAvailable is false then).
      */
-    async canvasComments(sessionId, request, principal) {
+    async canvasComments(sessionId, request, principal, options) {
         if (!this.canvasCommentsAvailable()) {
             throw Object.assign(new Error("canvas comments are not available on this deployment"), { code: "UNAVAILABLE" });
         }
@@ -2252,7 +2252,7 @@ export class NodeSdkTransport {
             isAdmin: false,
             label: String(this.currentUser?.displayName || this.currentUser?.email || this.currentUser?.subject || "").trim() || null,
         };
-        return this.mgmt.canvasComments(sessionId, request, caller);
+        return this.mgmt.canvasComments(sessionId, request, caller, options);
     }
 
     /** Whether this deployment serves canvas comments: the management client has the operations. */

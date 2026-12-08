@@ -534,7 +534,10 @@ for (const eventType of ["session.fifo_overflow", "pending_messages.cancelled", 
         c.mergeSessionEvent("s1", liveEvent(eventType, 41, { content: "[canvas-comments] {}", clientMessageIds: ["other"] }));
         await settle();
         assert.equal(t.calls.length, 0, "another id is not mine");
-        c.mergeSessionEvent("s1", liveEvent(eventType, 42, { content: "[canvas-comments] {}", clientMessageIds: ["b-aaaaaaaaa1"] }));
+        c.mergeSessionEvent("s1", liveEvent(eventType, 42, { content: "[canvas-comments] {}", clientMessageIds: ["cm:1:b-aaaaaaaaa1", "b-aaaaaaaaa1"] }));
+        await settle();
+        assert.equal(t.calls.length, 0, "a plain id or another slot's queue id is not mine");
+        c.mergeSessionEvent("s1", liveEvent(eventType, 42, { content: "[canvas-comments] {}", clientMessageIds: ["cm:2:b-aaaaaaaaa1"] }));
         await settle();
         assert.deepEqual(t.calls.map((x) => x.request), [{ op: "reconcile", slot: 2, batch: "b-aaaaaaaaa1", seq: 42 }]);
         const e = entryOf(c.getState(), 2);
@@ -550,7 +553,7 @@ test("a returned or delivered batch is not reconciled again; a claimed one is", 
         c.dispatch({ type: "canvasComments/batchUpdated", sessionId: "s1", slot: 1,
             batch: { batch, createdAt: "x", items: [], status, stale: false } });
     }
-    c.mergeSessionEvent("s1", liveEvent("session.fifo_overflow", 50, { clientMessageIds: ["b-aaaaaaaaa1", "b-aaaaaaaaa2", "b-aaaaaaaaa3"] }));
+    c.mergeSessionEvent("s1", liveEvent("session.fifo_overflow", 50, { clientMessageIds: ["cm:1:b-aaaaaaaaa1", "cm:1:b-aaaaaaaaa2", "cm:1:b-aaaaaaaaa3"] }));
     await settle();
     assert.deepEqual(t.calls.map((x) => x.request), [{ op: "reconcile", slot: 1, batch: "b-aaaaaaaaa3", seq: 50 }]);
 });
