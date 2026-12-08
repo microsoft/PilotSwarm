@@ -102,6 +102,24 @@ test("state is kept per session and slot, under canvasKey", () => {
     assert.deepEqual(entryOf(s, 2).threads.aaaaaa0001, undefined);
 });
 
+test("a refused send returns its items: the same krev with a new derived status replaces only status and rights", () => {
+    // The thread row does not change when the queue refuses a send (the batch
+    // row is the commit point), so the server answers the same krev with the
+    // items saved again.
+    const queued = thread("aaaaaa0001", { krev: 5, status: "queued", canEdit: false, replies: [reply("bbbbbb0001", { status: "queued", canEdit: false, canDelete: false })] });
+    let s = reduce([{ type: "canvasComments/threadUpdated", sessionId: "s1", slot: 1, thread: queued }]);
+    const saved = thread("aaaaaa0001", { krev: 5, status: "saved", canEdit: true, text: "a stale copy", replies: [reply("bbbbbb0001")] });
+    s = appReducer(s, { type: "canvasComments/threadUpdated", sessionId: "s1", slot: 1, thread: saved });
+    const t = entryOf(s).threads.aaaaaa0001;
+    assert.equal(t.status, "saved");
+    assert.equal(t.canEdit, true);
+    assert.equal(t.replies[0].status, "saved");
+    assert.equal(t.replies[0].canEdit, true);
+    assert.equal(t.text, "Name the flag.", "the row content of an equal krev is not taken");
+    const same = appReducer(s, { type: "canvasComments/threadUpdated", sessionId: "s1", slot: 1, thread: saved });
+    assert.equal(same, s, "an identical view changes nothing");
+});
+
 test("a thread update keeps the newer krev; an older or equal one is ignored", () => {
     let s = reduce([{ type: "canvasComments/threadUpdated", sessionId: "s1", slot: 1, thread: thread("aaaaaa0001", { krev: 3, text: "three" }) }]);
     const before = s;

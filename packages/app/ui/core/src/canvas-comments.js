@@ -151,17 +151,44 @@ function isThreadView(value) {
 }
 
 /** Merge one thread view; returns the same entry when nothing changes. */
+const DERIVED_ITEM_FIELDS = ["status", "canEdit", "canDelete"];
+
+/**
+ * The item fields the server derives from the batches, not from the thread
+ * row. A refused send changes them without a new krev (the batch row is the
+ * commit point), so an equal-krev view brings them and nothing else.
+ */
+function withDerivedFields(existing, view) {
+    let changed = false;
+    const pick = (to, from) => {
+        const out = { ...to };
+        for (const f of DERIVED_ITEM_FIELDS) {
+            if (from[f] !== undefined && from[f] !== to[f]) { out[f] = from[f]; changed = true; }
+        }
+        return out;
+    };
+    const root = pick(existing, view);
+    const fromReplies = new Map((Array.isArray(view.replies) ? view.replies : []).map((r) => [r?.rid, r]));
+    const replies = (existing.replies || []).map((r) => (fromReplies.has(r.rid) ? pick(r, fromReplies.get(r.rid)) : r));
+    return changed ? { ...root, replies } : null;
+}
+
 function mergeThread(entry, view) {
     if (!isThreadView(view)) return entry;
     const removedKrev = entry.removed[view.tid];
     if (removedKrev !== undefined && krevOf(view) <= removedKrev) return entry;
     const existing = entry.threads[view.tid];
-    if (existing && krevOf(existing) >= krevOf(view)) return entry;
+    let next = view;
+    if (existing && krevOf(existing) > krevOf(view)) return entry;
+    if (existing && krevOf(existing) === krevOf(view)) {
+        next = withDerivedFields(existing, view);
+        if (!next) return entry;
+    }
     const seq = entry.seq + 1;
     return {
         ...entry,
         seq,
-        threads: { ...entry.threads, [view.tid]: view },
+        threads: { ...entry.threads, [view.tid]: next },
         touched: { ...entry.touched, [view.tid]: seq },
     };
 }
