@@ -29,6 +29,7 @@ const ENV = Object.freeze({
     PILOTSWARM_IDENTITY_TOKEN_RESOURCES: KUSTO_RESOURCES,
 });
 const URL_V2 = "https://sqladhoc.kusto.windows.net/v2/rest/query";
+const URL_MGMT = "https://sqladhoc.kusto.windows.net/v1/rest/mgmt";
 const BODY = JSON.stringify({ db: "Samples", csl: SECRET_QUERY, properties: { Options: { servertimeout: "00:01:00" } } });
 const POST = (extra = {}) => ({ method: "POST", body: BODY, headers: { "content-type": "application/json" }, ...extra });
 const SAFETY = Object.freeze({
@@ -214,13 +215,17 @@ test("KQ-04 method, path, management commands, body shape and override headers a
     const cases = [
         [URL_V2, { method: "GET" }],
         [URL_V2, { body: BODY }],
-        ["https://sqladhoc.kusto.windows.net/v1/rest/mgmt", POST()],
+        [URL_MGMT, POST()],
         ["https://sqladhoc.kusto.windows.net/v2/rest/query/x", POST()],
         ["https://sqladhoc.kusto.windows.net/v2/rest/QUERY", POST()],
         [URL_V2, POST({ body: JSON.stringify({ db: "d", csl: ".drop table T" }) })],
         [URL_V2, POST({ body: JSON.stringify({ db: "d", csl: "  \n\t.drop table T" }) })],
         [URL_V2, POST({ body: JSON.stringify({ db: "d", csl: "// a comment\n  // another\r\n.set-or-replace T <| X" }) })],
         [URL_V2, POST({ body: JSON.stringify({ db: "d", csl: "\uFEFF.show tables" }) })],
+        [URL_V2, POST({ body: JSON.stringify({ db: "d", csl: ".show tables" }) })],
+        [URL_MGMT, POST({ body: JSON.stringify({ db: "d", csl: ".showtables" }) })],
+        [URL_MGMT, POST({ body: JSON.stringify({ db: "d", csl: ".show-or-drop T" }) })],
+        [URL_MGMT + "?x=1", POST({ body: JSON.stringify({ db: "d", csl: ".show tables" }) })],
         [URL_V2, POST({ body: big })],
         [URL_V2, POST({ body: JSON.stringify({ csl: "T" }) })],
         [URL_V2, POST({ body: JSON.stringify({ db: "d" }) })],
@@ -238,6 +243,38 @@ test("KQ-04 method, path, management commands, body shape and override headers a
     // A query that only mentions a dot later is fine.
     await kustoFetch(URL_V2, POST({ body: JSON.stringify({ db: "d", csl: "// c\nT | where name == '.drop'" }) }));
     assert.equal(s.calls.fetch.length, 1);
+});
+
+test("KQ-04S a .show command (first token, any case) goes to /v1/rest/mgmt with the owner's token; other \".\" commands send nothing", async () => {
+    const s = setup();
+    const kustoFetch = await kustoFetchFor(s);
+    const show = (csl) => POST({ body: JSON.stringify({ db: "Samples", csl }) });
+    for (const csl of [".show tables", ".show database Samples schema", "  .SHOW tables", "// find tables\n.Show tables"]) {
+        await kustoFetch(URL_MGMT, show(csl));
+        const sent = s.calls.fetch.at(-1);
+        assert.equal(sent.url, URL_MGMT);
+        assert.equal(sent.method, "POST");
+        assert.equal(sent.headers.get("authorization"), `Bearer ${CANARY}`);
+        const body = JSON.parse(sent.body);
+        assert.equal(body.csl, csl);
+        assert.deepEqual(body.properties.Options, SAFETY, "the read-only options ride on .show too");
+    }
+    assert.equal(s.calls.fetch.length, 4);
+    assert.equal(s.calls.broker.length, 4);
+
+    const refused = setup();
+    const refusedFetch = await kustoFetchFor(refused);
+    for (const csl of [".drop table T", ".set-or-append T <| print 1", ".execute database script <| .drop table T",
+        ".create table T (a:int)", ".alter table T policy caching hot = 1d", ".append T <| print 1", ".set T <| print 1"]) {
+        for (const url of [URL_MGMT, URL_V2]) {
+            const err = await rejectsWith(refusedFetch(url, show(csl)), "IDENTITY_TOOL_NOT_SUPPORTED");
+            assert.match(err.message, /only \.show commands/);
+            assert.match(err.message, /To find a table's columns, run the query `<Table> \| getschema`/);
+        }
+    }
+    // A .show to a host outside the allowed list is refused before the broker.
+    await rejectsWith(refusedFetch("https://evil.kusto.windows.net/v1/rest/mgmt", show(".show tables")), "IDENTITY_KUSTO_HOST_INVALID");
+    assert.equal(refused.calls.broker.length + refused.calls.fetch.length, 0);
 });
 
 test("KQ-05 non-user tree, unconfigured kusto resource and a caller abort send nothing", async () => {
@@ -299,8 +336,10 @@ test("KQ-09 the approval prompt shows the literal Kusto route, never a guessed A
     const { identityTokenCallContext } = await loadBroker();
     const ctx = identityTokenCallContext("kusto", { toolName: "kusto_query_native", httpMethod: "POST", httpPath: "/v2/rest/query" }, ENV);
     assert.equal(ctx.maskedCall, "POST /v2/rest/query");
-    const other = identityTokenCallContext("kusto", { toolName: "kusto_query_native", httpMethod: "POST", httpPath: "/v1/rest/mgmt" }, ENV);
-    assert.ok(!/mgmt|\{organization\}/.test(other.maskedCall), other.maskedCall);
+    const mgmt = identityTokenCallContext("kusto", { toolName: "kusto_query_native", httpMethod: "POST", httpPath: "/v1/rest/mgmt" }, ENV);
+    assert.equal(mgmt.maskedCall, "POST /v1/rest/mgmt");
+    const other = identityTokenCallContext("kusto", { toolName: "kusto_query_native", httpMethod: "POST", httpPath: "/v1/rest/other" }, ENV);
+    assert.ok(!/other|\{organization\}/.test(other.maskedCall), other.maskedCall);
     const ado = identityTokenCallContext("ado", { toolName: "ado_rest", httpMethod: "GET", httpPath: "/contoso/_apis/connectionData" }, ENV);
     assert.equal(ado.maskedCall, "GET /{organization}/_apis/connectionData");
 });

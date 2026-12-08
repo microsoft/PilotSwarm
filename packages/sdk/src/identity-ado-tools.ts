@@ -387,6 +387,10 @@ export const IDENTITY_KUSTO_ACTION = "Run a Kusto query as you (kusto POST)";
 export const IDENTITY_KUSTO_MAX_BODY_BYTES = 65_536;
 export const IDENTITY_KUSTO_MAX_RESPONSE_BYTES = 16 * 1_048_576;
 const KUSTO_QUERY_PATHS: ReadonlySet<string> = new Set(["/v2/rest/query", "/v1/rest/query"]);
+/** The one management route. Only a command whose first token is `.show` may use it; Kusto checks the user's rights. */
+const KUSTO_MGMT_PATH = "/v1/rest/mgmt";
+/** The allowed management command: first token `.show`, any case. Every other "." command is refused. */
+const KUSTO_SHOW_COMMAND = /^\.show(?=\s|$)/i;
 const KUSTO_DB_MAX_CHARS = 256;
 /**
  * ADX request options forced to true on every query (Kusto request properties). A caller may repeat one only as
@@ -419,12 +423,12 @@ function kustoRefuse(detail: string): never {
     throw new IdentityKustoError(IDENTITY_TOOL_NOT_SUPPORTED, `${detail}; nothing was sent.`);
 }
 
-/** The first character of a query after whitespace and `//` line comments. A "." starts a management command. */
-function kustoFirstToken(csl: string): string {
+/** The query text after leading whitespace and `//` line comments. A leading "." starts a management command. */
+function kustoLeadingText(csl: string): string {
     let rest = csl;
     for (;;) {
         rest = rest.replace(/^\s+/, "");
-        if (!rest.startsWith("//")) return rest.charAt(0);
+        if (!rest.startsWith("//")) return rest;
         const end = rest.search(/[\r\n]/);
         if (end < 0) return "";
         rest = rest.slice(end);
@@ -475,8 +479,11 @@ function kustoAuthority(rawUrl: unknown): string {
     return String(rawUrl).replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").split(/[/?#\\]/)[0];
 }
 
-/** Validate a Kusto query body and return the body to send. The query text is never logged or put in an error. */
-function validatedKustoBody(body: unknown): string {
+/**
+ * Validate a Kusto request body and return the body to send and whether it is a `.show` management command. The
+ * query text is never logged or put in an error.
+ */
+function validatedKustoBody(body: unknown): { sent: string; management: boolean } {
     if (typeof body !== "string" || Buffer.byteLength(body, "utf8") > IDENTITY_KUSTO_MAX_BODY_BYTES) {
         kustoRefuse(`A Kusto query body must be a JSON string of at most ${IDENTITY_KUSTO_MAX_BODY_BYTES} bytes`);
     }
@@ -490,15 +497,17 @@ function validatedKustoBody(body: unknown): string {
         kustoRefuse("A Kusto query body needs a database name (db)");
     }
     if (typeof csl !== "string" || !csl.trim()) kustoRefuse("A Kusto query body needs a query (csl)");
-    if (kustoFirstToken(csl) === ".") {
-        kustoRefuse("A Kusto management command (starting with \".\") is not supported in a Run-as-me session; only queries are. "
+    const leading = kustoLeadingText(csl);
+    const management = leading.startsWith(".");
+    if (management && !KUSTO_SHOW_COMMAND.test(leading)) {
+        kustoRefuse("Of the Kusto management commands (starting with \".\"), a Run-as-me session runs only .show commands. "
             + "To find a table's columns, run the query `<Table> | getschema`");
     }
     const sent = JSON.stringify({ db, csl, properties: { Options: kustoOptions(properties) } });
     if (Buffer.byteLength(sent, "utf8") > IDENTITY_KUSTO_MAX_BODY_BYTES) {
         kustoRefuse(`A Kusto query body must be a JSON string of at most ${IDENTITY_KUSTO_MAX_BODY_BYTES} bytes`);
     }
-    return sent;
+    return { sent, management };
 }
 
 function kustoResponseTooLarge(): never {
@@ -653,10 +662,16 @@ const DELEGATED_REQUEST_RULES: Readonly<Record<DelegatedToolEntry["requestRules"
         prepare(_rawUrl, url, init) {
             const method = String(init.method ?? "GET").toUpperCase();
             if (method !== "POST") kustoRefuse(`${method} is not supported for Kusto in a Run-as-me session (POST of a query only)`);
-            if (!KUSTO_QUERY_PATHS.has(url.pathname) || url.search || url.hash) {
-                kustoRefuse("A Run-as-me session sends Kusto queries only to /v2/rest/query or /v1/rest/query, with no query string");
+            if ((!KUSTO_QUERY_PATHS.has(url.pathname) && url.pathname !== KUSTO_MGMT_PATH) || url.search || url.hash) {
+                kustoRefuse("A Run-as-me session sends Kusto queries only to /v2/rest/query or /v1/rest/query, "
+                    + "and .show commands only to /v1/rest/mgmt, with no query string");
             }
-            const body = validatedKustoBody(init.body);
+            const { sent: body, management } = validatedKustoBody(init.body);
+            if (management !== (url.pathname === KUSTO_MGMT_PATH)) {
+                kustoRefuse(management
+                    ? "A Kusto .show command goes to /v1/rest/mgmt"
+                    : "A Kusto query goes to /v2/rest/query or /v1/rest/query, not /v1/rest/mgmt");
+            }
             const callerHeaders = readCallerHeaders(init, kustoRefuse);
             if (callerHeaders.has("content-encoding")) kustoRefuse("A Kusto query body cannot be compressed");
             return { url, method, body, callerHeaders, action: IDENTITY_KUSTO_ACTION, rateLimited: true, capped: true };

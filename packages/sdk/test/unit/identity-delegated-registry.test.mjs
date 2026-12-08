@@ -345,16 +345,35 @@ test("REG-STAMP a guarded identity-session handler that reaches a stamp source f
     assert.equal(reads, 0);
 });
 
-// ── Kusto management commands stay closed ──
+// ── Kusto management commands: .show only ──
 
-test("REG-KUSTO a management command is refused with the getschema hint", async () => {
+test("REG-KUSTO a .show command goes to /v1/rest/mgmt; any other management command is refused with the getschema hint", async () => {
     const entry = registry.delegatedEntryByName("kusto");
-    const { calls, invoke } = assemble({ ...entry, example: { ...entry.example, body: JSON.stringify({ db: "Samples", csl: ".show tables" }) } }, "root");
-    const out = await run(invoke, { url: exampleUrl(entry) });
+    const mgmt = { ...entry.example, path: "/v1/rest/mgmt" };
+    for (const csl of [".show tables", ".show database Samples schema", "  .SHOW tables"]) {
+        const example = { ...mgmt, body: JSON.stringify({ db: "Samples", csl }) };
+        const { calls, invoke } = assemble({ ...entry, example }, "root");
+        const out = await run(invoke, { url: exampleUrl(entry, entry.defaultHosts[0], example) });
+        assert.ok(!out.error, out.message);
+        assert.equal(calls.broker.length, 1);
+        assert.equal(calls.fetch.length, 1);
+        assert.equal(new URL(calls.fetch[0].url).pathname, "/v1/rest/mgmt");
+    }
+    for (const csl of [".drop table T", ".set-or-append T <| print 1", ".execute database script <| .drop table T"]) {
+        const example = { ...mgmt, body: JSON.stringify({ db: "Samples", csl }) };
+        const { calls, invoke } = assemble({ ...entry, example }, "root");
+        const out = await run(invoke, { url: exampleUrl(entry, entry.defaultHosts[0], example) });
+        assert.ok(out.error);
+        assert.match(out.message, /IDENTITY_TOOL_NOT_SUPPORTED/);
+        assert.match(out.message, /To find a table's columns, run the query `<Table> \| getschema`/);
+        assert.equal(calls.broker.length + calls.fetch.length, 0);
+    }
+    const example = { ...mgmt, body: JSON.stringify({ db: "Samples", csl: ".show tables" }) };
+    const { calls, invoke } = assemble({ ...entry, example }, "root");
+    const out = await run(invoke, { url: exampleUrl(entry, "evil.example.com", example) });
     assert.ok(out.error);
-    assert.match(out.message, /To find a table's columns, run the query `<Table> \| getschema`/);
-    assert.equal(calls.broker.length, 0);
-    assert.equal(calls.fetch.length, 0);
+    assert.match(out.message, /evil\.example\.com/);
+    assert.equal(calls.broker.length + calls.fetch.length, 0);
 });
 
 // ── Lint: no delegated-tool name branch outside the registry ──

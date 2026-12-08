@@ -188,10 +188,10 @@ export const IDENTITY_TOKEN_PROVIDERS: Readonly<Record<string, {
         displayName: "Kusto",
         // No cluster or database allowlist exists yet, so no validated target.
         target: () => undefined,
-        // Only the two fixed query routes are shown; any other path shows no route.
+        // Only the fixed query and management routes are shown; any other path shows no route.
         route: (call) => {
             const path = typeof call.httpPath === "string" ? call.httpPath.split(/[?#]/)[0] : "";
-            return path === "/v1/rest/query" || path === "/v2/rest/query" ? path : "";
+            return path === "/v1/rest/query" || path === "/v2/rest/query" || path === "/v1/rest/mgmt" ? path : "";
         },
     },
 });

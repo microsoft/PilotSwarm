@@ -285,9 +285,14 @@ generated tests (registry Ã— root, sub-agent, Workflow agent step, script step Ã
 `user`/`off`) cover it with no new test file. A lint test fails if delegated-tool
 code branches on a tool name outside the registry.
 
-**Deferred.** Kusto management commands: blocked until user-selected permission
-scopes exist. Every `.` command is refused; the message suggests
-`<Table> | getschema` to find a table's columns.
+**Kusto management commands.** A Run-as-me session runs a management command
+only when its first token is `.show` (any case, after leading whitespace and
+`//` comments). It goes to `/v1/rest/mgmt` with your token and the same forced
+read-only options, so Kusto checks your own rights. Every other `.` command
+(`.drop`, `.set`, `.append`, `.execute`, `.create`, `.alter`, ...) is refused
+with `IDENTITY_TOOL_NOT_SUPPORTED` and nothing is sent; the message suggests
+`<Table> | getschema` to find a table's columns. The host allow-list applies
+to `.show` calls too.
 
 ## A note on prompt-injection blast radius
 
