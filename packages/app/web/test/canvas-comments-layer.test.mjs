@@ -36,6 +36,12 @@ test("page messages: anchor at most 8 KB, quote at most 1,000 characters, known 
     assert.ok(validateCommentFrameMessage(target({ quote: "q".repeat(1000) }), { gen: 3, bounds }));
     assert.equal(validateCommentFrameMessage(target({ anchor: { kind: "html" } }), { gen: 3, bounds }), null);
     assert.equal(validateCommentFrameMessage(target({ quote: 7 }), { gen: 3, bounds }), null);
+    // Each anchor kind carries its own parts.
+    assert.equal(validateCommentFrameMessage(target({ anchor: { kind: "part" } }), { gen: 3, bounds }), null);
+    assert.equal(validateCommentFrameMessage(target({ anchor: { kind: "text", start: { target: { tag: "p" }, offset: 0 } } }), { gen: 3, bounds }), null);
+    const point = (offset) => ({ target: { tag: "p", hash: "h" }, offset });
+    assert.ok(validateCommentFrameMessage(target({ anchor: { kind: "text", start: point(0), end: point(4), prefix: "", suffix: "" } }), { gen: 3, bounds }));
+    assert.equal(validateCommentFrameMessage(target({ anchor: { kind: "text", start: point(-1), end: point(4) } }), { gen: 3, bounds }), null);
 });
 
 test("page messages: rectangles are finite and inside the frame", () => {
@@ -107,6 +113,7 @@ test("where a thread points, and its notes", () => {
     assert.equal(commentResolutionNote({ rev: 5 }, { status: "approximate", reason: "moved" }), "Moved (rev 5)");
     assert.equal(commentResolutionNote({ rev: 5 }, { status: "approximate", reason: "text-changed" }), "Text changed (rev 5)");
     assert.equal(commentResolutionNote({ rev: 3, cleared: true }, null), "Canvas cleared (rev 3)");
+    assert.equal(commentResolutionNote({ rev: 3, cleared: true }, null, { clearedRev: 7 }), "Canvas cleared (rev 7)", "the clear's revision");
     assert.equal(commentResolutionNote({ rev: 5 }, { status: "exact" }), null);
 });
 
@@ -226,4 +233,5 @@ test("web-app adds the comment script only on the canvas path, and wires all thr
     assert.match(withComments[0], /panelKeys, true, false, commentInject\)/);
     assert.equal((APP.match(/CanvasCommentsHeaderControl, \{ ui: commentsUi, variant: "(bar|strip|toolbar)" \}/g) || []).length, 3);
     assert.match(APP, /comments: commentsUi\.frame/);
+    assert.match(APP, /useCanvasCommentFrameBridge\(\{ comments, live, liveIframeElRef, postToCanvas, sessionId, slot, visible \}\)/);
 });

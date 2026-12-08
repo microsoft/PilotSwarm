@@ -15021,6 +15021,9 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
 /* The comment box. */
 .ps-cmt-box {
   position: absolute;
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100% - 16px);
   box-sizing: border-box;
   width: min(310px, calc(100% - 16px));
   padding: 10px;
@@ -15031,6 +15034,7 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
   font-size: 13px;
 }
+.ps-cmt-box > :not(.ps-cmt-text) { flex: none; }
 .ps-cmt-who { margin-bottom: 6px; color: var(--ps-modal-muted); font-size: 11.5px; }
 .ps-cmt-quote {
   max-height: 3.2em;
@@ -15046,7 +15050,8 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
   display: block;
   box-sizing: border-box;
   width: 100%;
-  min-height: 58px;
+  flex: 1 1 auto;
+  min-height: 44px;
   max-height: 40vh;
   padding: 6px 8px;
   border: 1px solid var(--ps-highlight-background);
@@ -15104,6 +15109,7 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
   padding: 8px 10px calc(12px + env(safe-area-inset-bottom));
   border-width: 1px 0 0;
   border-radius: 14px 14px 0 0;
+  max-height: 100%;
   box-shadow: 0 -8px 20px rgba(0, 0, 0, 0.5);
   font-size: 12.5px;
 }

@@ -9628,7 +9628,7 @@ function CanvasFrame({ controller, sessionId, slot = 1, latestRev, zoom, visible
     }, []);
     const canvasDownloadRef = React.useRef(false);
     const commentInject = Boolean(comments?.inject);
-    useCanvasCommentFrameBridge({ comments, live, liveIframeElRef, postToCanvas, sessionId, visible });
+    useCanvasCommentFrameBridge({ comments, live, liveIframeElRef, postToCanvas, sessionId, slot, visible });
     // canvas-ws: why the server refused this app's manifest, shown until a redraw.
     // A page shows only its own guess; the owner needs the real reason.
     const [brokenManifest, setBrokenManifest] = React.useState(null);
@@ -10337,7 +10337,8 @@ function CanvasPane({ controller, mobile = false, visible = true, focusOnPromote
     const zenOn = useControllerSelector(controller, (s) => s?.ui?.canvasZen === true);
     // Canvas comments: the header toggle, the box, the list (canvas-comments-layer.js).
     const commentsUi = useCanvasCommentsUi({ controller, view, mobile, visible: visible && onCanvas });
-    const showComments = onCanvas && (view.exists || commentsUi.comments.openCount > 0);
+    // A cleared canvas keeps its threads reachable through the list.
+    const showComments = onCanvas && (view.exists || commentsUi.comments.threads.length > 0);
     const [shareOpen, setShareOpen] = React.useState(false);
     const [toolbarSlot, setToolbarSlot] = React.useState(null);
     React.useEffect(() => {

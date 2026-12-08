@@ -14,6 +14,25 @@ import { selectWorkflowInputNote } from "../../core/src/workflow-projection.js";
 import { CANVAS_COMMENT_SCRIPT } from "./canvas-comment-script.js";
 import { useControllerSelector } from "./use-controller-state.js";
 
+/**
+ * A store read that follows its selector at once. useControllerSelector
+ * re-reads only on the next store change, so after a slot switch it would
+ * keep the previous slot's comments until something else changed.
+ */
+function useFreshSelector(controller, selector) {
+    const cache = React.useRef({ state: undefined, selector: undefined, value: undefined });
+    const subscribe = React.useCallback((callback) => controller.subscribe(() => callback()), [controller]);
+    const read = () => {
+        const state = controller.getState();
+        const held = cache.current;
+        if (held.state === state && held.selector === selector) return held.value;
+        const value = selector(state);
+        cache.current = { state, selector, value };
+        return value;
+    };
+    return React.useSyncExternalStore(subscribe, read, read);
+}
+
 export { CANVAS_COMMENT_SCRIPT };
 
 export const COMMENT_MAX_ANCHOR_BYTES = 8192;
@@ -65,9 +84,15 @@ export function validCommentRect(rect, bounds) {
     return { x, y, width, height };
 }
 
+const isObject = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+const validTarget = (t) => isObject(t) && typeof t.tag === "string" && t.tag.length > 0 && t.tag.length <= 32;
+const validPoint = (p) => isObject(p) && validTarget(p.target) && Number.isSafeInteger(p.offset) && p.offset >= 0;
+
 function validAnchor(anchor) {
-    if (!anchor || typeof anchor !== "object" || Array.isArray(anchor)) return false;
-    if (!["canvas", "part", "text"].includes(anchor.kind)) return false;
+    if (!isObject(anchor)) return false;
+    if (anchor.kind === "part") { if (!validTarget(anchor.target)) return false; }
+    else if (anchor.kind === "text") { if (!validPoint(anchor.start) || !validPoint(anchor.end)) return false; }
+    else if (anchor.kind !== "canvas") return false;
     let json;
     try { json = JSON.stringify(anchor); } catch { return false; }
     return typeof json === "string" && utf8Bytes(json) <= COMMENT_MAX_ANCHOR_BYTES;
@@ -183,7 +208,7 @@ export function commentErrorText(result, { kind = "new" } = {}) {
         case "OPTED_OUT": return "This canvas does not take comments.";
         case "FORBIDDEN": return "You cannot comment on this session.";
         case "UNAVAILABLE": return "This server does not support canvas comments.";
-        case "NETWORK": return "The comment did not reach the server. Your text is kept. Try again.";
+        case "NETWORK": return "The server did not confirm the comment. Your text is kept. Try again.";
         default: return result.error || "The comment was not saved. Try again.";
     }
 }
@@ -213,9 +238,9 @@ export function commentWhere(thread) {
 }
 
 /** The note a thread's page result earns: "Lost its anchor (rev 5)" and so on. */
-export function commentResolutionNote(thread, result) {
+export function commentResolutionNote(thread, result, { clearedRev = 0 } = {}) {
     const rev = Number(thread?.effectiveRev ?? thread?.rev) || 0;
-    if (thread?.cleared || result?.reason === "cleared") return `Canvas cleared (rev ${rev})`;
+    if (thread?.cleared || result?.reason === "cleared") return `Canvas cleared (rev ${Number(clearedRev) || rev})`;
     if (!result) return null;
     if (result.status === "lost") return `Lost its anchor (rev ${rev})`;
     if (result.status === "approximate") return result.reason === "moved" ? `Moved (rev ${rev})` : `Text changed (rev ${rev})`;
@@ -299,9 +324,9 @@ function principalName(principal) {
 export function useCanvasCommentsUi({ controller, view, mobile = false, visible = true }) {
     const sessionId = view?.sessionId || null;
     const slot = Number(view?.slot) || 1;
-    const comments = useControllerSelector(controller, React.useCallback((state) => selectCanvasComments(state, sessionId, slot), [sessionId, slot]));
-    const entry = useControllerSelector(controller, React.useCallback((state) => selectCanvasCommentSlot(state, sessionId, slot), [sessionId, slot]));
-    const refused = useControllerSelector(controller, React.useCallback((state) => Boolean(sessionId && selectWorkflowInputNote(state, sessionId)), [sessionId]));
+    const comments = useFreshSelector(controller, React.useCallback((state) => selectCanvasComments(state, sessionId, slot), [sessionId, slot]));
+    const entry = useFreshSelector(controller, React.useCallback((state) => selectCanvasCommentSlot(state, sessionId, slot), [sessionId, slot]));
+    const refused = useFreshSelector(controller, React.useCallback((state) => Boolean(sessionId && selectWorkflowInputNote(state, sessionId)), [sessionId]));
     const principal = useControllerSelector(controller, (state) => state?.auth?.principal || null);
     const optedOut = view?.comments === false;
     const available = comments.available === true && Boolean(sessionId) && !optedOut;
@@ -317,7 +342,13 @@ export function useCanvasCommentsUi({ controller, view, mobile = false, visible 
     }, []);
     const [toast, setToast] = React.useState(null);
     const [results, setResults] = React.useState({ key: null, byTid: {} });
-    const frameRef = React.useRef({ gen: 0, rev: 0, getFrame: () => null });
+    const frameRef = React.useRef({ gen: 0, rev: 0, slot: 0, sessionId: null, getFrame: () => null });
+    // The revision on screen for this slot: the promoted frame's, never a
+    // newer one that is still loading.
+    const shownRev = () => {
+        const f = frameRef.current;
+        return f.sessionId === sessionId && f.slot === slot && f.rev ? f.rev : 0;
+    };
 
     // Load each slot's comments once it is shown; reconnects re-list in UI core.
     const loadedRef = React.useRef(new Set());
@@ -339,7 +370,11 @@ export function useCanvasCommentsUi({ controller, view, mobile = false, visible 
 
     const openDraft = React.useCallback((next) => {
         const current = draftRef.current;
-        if (current && current.text.trim() && !current.busy) {
+        if (current?.busy) {
+            showToast("Wait until the open comment is saved.");
+            return false;
+        }
+        if (current && current.text.trim()) {
             showToast("Finish or cancel the open comment first.");
             return false;
         }
@@ -348,8 +383,12 @@ export function useCanvasCommentsUi({ controller, view, mobile = false, visible 
     }, [setDraft, showToast]);
 
     const resultKey = `${sessionId}\u0000${slot}\u0000${frameRef.current.gen}`;
+    // A session that refuses people's input (a Workflow runs it) gets no
+    // write control at all, whatever the item flags say.
+    const rights = refused ? { ...comments.rights, canComment: false, canToggleMode: false, canResolve: false, canSend: false,
+        canEditItem: () => false, canDeleteItem: () => false } : comments.rights;
     const ui = {
-        controller, view, sessionId, slot, mobile, comments, entry, refused, optedOut, available, writer,
+        controller, view, sessionId, slot, mobile, comments, entry, refused, optedOut, available, writer, rights, shownRev,
         principalName: principalName(principal),
         header: commentHeaderModel(comments, { refused, optedOut }),
         listOpen, setListOpen, focusTid, setFocusTid,
@@ -365,7 +404,9 @@ export function useCanvasCommentsUi({ controller, view, mobile = false, visible 
     ui.toggleMode = async () => {
         if (!writer) { setListOpen((open) => !open); return; }
         const on = !(comments.mode?.on === true);
-        const result = await controller.setCanvasCommentMode(sessionId, slot, { on, rev: Number(view?.latestRev) || 0 });
+        const rev = shownRev();
+        if (!rev) { showToast("Wait until the canvas is on screen."); return; }
+        const result = await controller.setCanvasCommentMode(sessionId, slot, { on, rev });
         if (result?.ok) {
             if (on) showToast("Comments are on for everyone viewing this canvas");
         } else {
@@ -391,17 +432,20 @@ export function useCanvasCommentsUi({ controller, view, mobile = false, visible 
     };
     ui.newWholeCanvas = () => {
         if (!writer) return;
-        openDraft({ kind: "new", sessionId, slot, tid: newCanvasCommentId(), anchor: { kind: "canvas" }, quote: "", rev: Number(view?.latestRev) || 0, rect: null, gen: null });
+        const rev = shownRev();
+        if (!rev) { showToast("Wait until the canvas is on screen."); return; }
+        openDraft({ kind: "new", sessionId, slot, tid: newCanvasCommentId(), anchor: { kind: "canvas" }, quote: "", rev, rect: null, gen: null });
     };
     ui.editItem = (thread, reply = null) => {
-        if (!comments.rights.canEditItem(thread, reply)) return;
+        if (!rights.canEditItem(thread, reply)) return;
         const item = reply || thread;
         openDraft({ kind: "edit", sessionId, slot, tid: thread.tid, rid: reply?.rid ?? null, text: item.text || "", original: item.text || "",
             expectRev: Number(thread.krev) || 0, quote: thread.quote || "", rev: Number(item.rev ?? thread.rev) || 0, rect: null, gen: null });
     };
     ui.replyTo = (thread) => {
         if (!writer) return;
-        openDraft({ kind: "reply", sessionId, slot, tid: thread.tid, rid: newCanvasCommentId(), quote: thread.quote || "", rev: Number(view?.latestRev) || 0, rect: null, gen: null });
+        // A reply records the revision on screen; with none (a cleared canvas) the thread's own.
+        openDraft({ kind: "reply", sessionId, slot, tid: thread.tid, rid: newCanvasCommentId(), quote: thread.quote || "", rev: shownRev() || Number(thread.rev) || 0, rect: null, gen: null });
     };
     ui.deleteItem = async (thread, reply = null) => {
         const result = await controller.deleteCanvasComment(sessionId, slot, { tid: thread.tid, rid: reply?.rid ?? null, expectRev: Number(thread.krev) || 0 });
@@ -417,18 +461,23 @@ export function useCanvasCommentsUi({ controller, view, mobile = false, visible 
     ui.onFrameMessage = (message) => {
         if (message.type === "canvas-comment-target") {
             if (!writer || comments.mode?.on !== true) return;
+            const rev = shownRev();
+            if (!rev) return;
             openDraft({ kind: "new", sessionId, slot, tid: newCanvasCommentId(), anchor: message.anchor, quote: message.quote,
-                rev: frameRef.current.rev || Number(view?.latestRev) || 0, rect: message.rect, gen: frameRef.current.gen });
+                rev, rect: message.rect, gen: frameRef.current.gen });
             return;
         }
         if (message.type === "canvas-comment-open") {
+            // Only a thread this slot holds.
+            if (!comments.threads.some((t) => t.tid === message.tid)) return;
             setListOpen(true);
             setFocusTid(message.tid);
             return;
         }
         if (message.type === "canvas-comment-resolved") {
             const byTid = {};
-            for (const item of message.results) byTid[item.tid] = item;
+            const known = new Set(comments.threads.map((t) => t.tid));
+            for (const item of message.results) if (known.has(item.tid)) byTid[item.tid] = item;
             setResults({ key: `${sessionId}\u0000${slot}\u0000${frameRef.current.gen}`, byTid });
         }
     };
@@ -439,7 +488,7 @@ export function useCanvasCommentsUi({ controller, view, mobile = false, visible 
         const state = canvasCommentPageState(entry, { gen: 0, docRev: 0, clearedRev: comments.clearedRev, available: true });
         return { on: state.on, canWrite: state.canWrite && !refused, clearedRev: state.clearedRev, threads: state.threads };
     }, [available, entry, comments.clearedRev, refused]);
-    ui.frame = { inject: available, pageState, ref: frameRef, onMessage: ui.onFrameMessage };
+    ui.frame = { inject: available, pageState, ref: frameRef, onMessage: ui.onFrameMessage, sessionId, slot };
     return ui;
 }
 
@@ -452,7 +501,7 @@ export function useCanvasCommentsUi({ controller, view, mobile = false, visible 
  * frame of this session, with that generation, valid shapes and sizes, at
  * most 20 a second.
  */
-export function useCanvasCommentFrameBridge({ comments, live, liveIframeElRef, postToCanvas, sessionId, visible = true }) {
+export function useCanvasCommentFrameBridge({ comments, live, liveIframeElRef, postToCanvas, sessionId, slot = 1, visible = true }) {
     const genRef = React.useRef(0);
     const lastPostRef = React.useRef(null);
     const commentsRef = React.useRef(comments);
@@ -469,21 +518,25 @@ export function useCanvasCommentFrameBridge({ comments, live, liveIframeElRef, p
         if (ref) {
             ref.current.gen = genRef.current;
             ref.current.rev = Number(live.rev) || 0;
+            ref.current.slot = Number(slot) || 1;
+            ref.current.sessionId = sessionId;
             ref.current.getFrame = () => liveIframeElRef.current;
         }
-    }, [live, liveIframeElRef]);
+    }, [live, liveIframeElRef, sessionId, slot]);
 
     const pageState = comments?.inject ? comments.pageState : null;
     React.useEffect(() => {
         if (!live || !pageState) return;
+        // The state must be this frame's: same session and slot.
+        if (comments.sessionId !== sessionId || Number(comments.slot) !== Number(slot)) return;
         const frameEl = liveIframeElRef.current;
-        if (!frameEl || frameEl.dataset.leftPage || !frameEl.contentWindow) return;
+        if (!frameEl || frameEl.dataset.leftPage || frameEl.dataset.session !== sessionId || !frameEl.contentWindow) return;
         const message = { type: "canvas-comments-state", gen: genRef.current, docRev: Number(live.rev) || 0, ...pageState };
         const key = JSON.stringify(message);
         if (key === lastPostRef.current) return;
         lastPostRef.current = key;
         postToCanvas(frameEl.contentWindow, message);
-    }, [live, pageState, liveIframeElRef, postToCanvas]);
+    }, [live, pageState, liveIframeElRef, postToCanvas, sessionId, slot, comments?.sessionId, comments?.slot]);
 
     React.useEffect(() => {
         if (!comments?.inject || typeof window === "undefined") return undefined;
@@ -494,11 +547,12 @@ export function useCanvasCommentFrameBridge({ comments, live, liveIframeElRef, p
             if (!frameEl || event.source !== frameEl.contentWindow || frameEl.dataset.session !== sessionId || frameEl.dataset.leftPage) return;
             if (!visibleRef.current || !limiter()) return;
             const message = validateCommentFrameMessage(payload, { gen: genRef.current, bounds: { width: frameEl.offsetWidth, height: frameEl.offsetHeight } });
-            if (message) commentsRef.current?.onMessage?.(message);
+            const current = commentsRef.current;
+            if (message && current?.sessionId === sessionId && Number(current?.slot) === Number(slot)) current.onMessage?.(message);
         };
         window.addEventListener("message", onMessage);
         return () => window.removeEventListener("message", onMessage);
-    }, [comments?.inject, liveIframeElRef, sessionId, limiter]);
+    }, [comments?.inject, liveIframeElRef, sessionId, slot, limiter]);
 }
 
 // ── header ──────────────────────────────────────────────────────────────────
@@ -609,8 +663,19 @@ function CommentBox({ ui, overlayRef }) {
             if (boxRef.current && boxRef.current.contains(event.target)) return;
             ui.setDraft(null);
         };
+        // A click inside the canvas frame never reaches this document; the
+        // window loses focus to the frame instead.
+        const onBlur = () => setTimeout(() => {
+            const current = ui.draftRef.current;
+            if (!current || current.text.trim() || current.busy) return;
+            if (document.activeElement?.tagName === "IFRAME") ui.setDraft(null);
+        }, 0);
         document.addEventListener("pointerdown", onDown, true);
-        return () => document.removeEventListener("pointerdown", onDown, true);
+        window.addEventListener("blur", onBlur);
+        return () => {
+            document.removeEventListener("pointerdown", onDown, true);
+            window.removeEventListener("blur", onBlur);
+        };
     }, [Boolean(draft)]);
 
     if (!draft || draft.sessionId !== ui.sessionId) return null;
@@ -619,6 +684,7 @@ function CommentBox({ ui, overlayRef }) {
     const update = (patch) => ui.setDraft((current) => (current ? { ...current, ...patch } : current));
     const cancel = () => {
         const current = ui.draftRef.current;
+        if (current?.busy) return;
         ui.setDraft(null);
         if (current && current.kind !== "edit" && current.text.trim()) {
             ui.showToast("Draft discarded", { label: "Undo", run: () => { if (!ui.draftRef.current) ui.setDraft({ ...current, busy: false, error: null }); } }, COMMENT_UNDO_MS);
@@ -627,6 +693,7 @@ function CommentBox({ ui, overlayRef }) {
     const submit = async (send) => {
         const current = ui.draftRef.current;
         if (!current || current.busy) return;
+        if (ui.refused) { update({ error: "This session takes no messages from people while a Workflow runs it. Your text is kept." }); return; }
         const text = current.text.trim();
         if (!text) { update({ error: "Write a comment first." }); return; }
         if (text.length > COMMENT_MAX_TEXT) { update({ error: `A comment is at most ${COMMENT_MAX_TEXT.toLocaleString()} characters.` }); return; }
@@ -640,6 +707,8 @@ function CommentBox({ ui, overlayRef }) {
         } else {
             if (text !== (current.original || "").trim()) {
                 result = await controller.editCanvasComment(current.sessionId, current.slot, { tid: current.tid, rid: current.rid, text, expectRev: current.expectRev });
+                // The edit is saved: a retry of a failed send must not edit again.
+                if (result?.ok) update({ original: text, expectRev: Number(result.thread?.krev) || current.expectRev });
             } else result = { ok: true };
             if (result.ok && send) {
                 result = await controller.sendCanvasComments(current.sessionId, current.slot, { items: [{ tid: current.tid, rid: current.rid }] });
@@ -688,8 +757,9 @@ function CommentBox({ ui, overlayRef }) {
     const slotNote = draft.slot !== ui.slot ? ` · canvas ${draft.slot}` : "";
     const quote = draft.quote ? `“${draft.quote}”` : kind === "new" ? "Whole canvas" : "";
     const button = (cls, label, onClick, tip, extra = {}) => React.createElement("button", {
-        type: "button", className: cls, onClick, disabled: draft.busy, ...extra,
+        type: "button", className: cls, onClick, ...extra, disabled: draft.busy || extra.disabled === true,
     }, label, tip ? React.createElement(Tip, { up: true }, TIP_CONTENT[tip]()) : null);
+    const refusedNote = ui.refused ? React.createElement("div", { className: "ps-cmt-error", role: "status" }, "This session takes no messages from people while a Workflow runs it.") : null;
     const body = React.createElement("div", {
         ref: boxRef,
         className: `ps-cmt-box${phone ? " is-sheet" : ""}`,
@@ -699,7 +769,12 @@ function CommentBox({ ui, overlayRef }) {
         // Until the first placement the box is transparent, not hidden: a
         // hidden textarea cannot take focus.
         style: phone ? undefined : place ? { left: `${place.left}px`, top: `${place.top}px` } : { opacity: 0 },
-        onKeyDown: (event) => { if (event.key === "Escape" && event.target === event.currentTarget) cancel(); },
+        onKeyDown: (event) => {
+            if (event.key !== "Escape" || event.target?.tagName === "TEXTAREA") return;
+            event.preventDefault();
+            event.stopPropagation();
+            cancel();
+        },
     },
     phone ? React.createElement("div", { className: "ps-cmt-grab", "aria-hidden": "true" }) : null,
     React.createElement("div", { className: "ps-cmt-who" }, who + slotNote),
@@ -708,6 +783,7 @@ function CommentBox({ ui, overlayRef }) {
         ref: textRef,
         className: "ps-cmt-text",
         value: draft.text,
+        readOnly: draft.busy,
         rows: 3,
         maxLength: COMMENT_MAX_TEXT,
         placeholder: kind === "reply" ? "Reply…" : "Comment…",
@@ -716,15 +792,15 @@ function CommentBox({ ui, overlayRef }) {
         onChange: (event) => update({ text: event.target.value, error: null }),
         onKeyDown,
     }),
-    draft.error ? React.createElement("div", { className: "ps-cmt-error", role: "alert" }, draft.error) : null,
+    draft.error ? React.createElement("div", { className: "ps-cmt-error", role: "alert" }, draft.error) : refusedNote,
     React.createElement("div", { className: "ps-cmt-row" },
         button("ps-cmt-link", "Cancel", cancel, "cancel"),
         kind === "edit"
             ? React.createElement("button", { type: "button", className: "ps-cmt-del", onClick: remove, disabled: draft.busy, "aria-label": "Delete comment", title: "Delete" }, React.createElement(TrashGlyph))
             : null,
         React.createElement("span", { className: "ps-cmt-spacer" }),
-        button("ps-cmt-btn", kind === "edit" || phone ? "Save" : "Save for later", () => submit(false), "save"),
-        button("ps-cmt-btn is-primary", "Send now", () => submit(true), "send")));
+        button("ps-cmt-btn", kind === "edit" || phone ? "Save" : "Save for later", () => submit(false), "save", ui.refused ? { disabled: true } : {}),
+        button("ps-cmt-btn is-primary", "Send now", () => submit(true), "send", ui.refused ? { disabled: true } : {})));
     return body;
 }
 
@@ -738,7 +814,7 @@ function StatusBadge({ status }) {
 
 function ItemActions({ ui, thread, reply = null }) {
     const [confirm, setConfirm] = React.useState(false);
-    const rights = ui.comments.rights;
+    const rights = ui.rights || ui.comments.rights;
     const canEdit = rights.canEditItem(thread, reply);
     const canDelete = rights.canDeleteItem(thread, reply);
     if (!canEdit && !canDelete) return null;
@@ -762,10 +838,10 @@ function ThreadCard({ ui, thread, focused }) {
         if (focused && ref.current?.scrollIntoView) ref.current.scrollIntoView({ block: "nearest" });
     }, [focused]);
     const result = ui.results[thread.tid] || null;
-    const note = commentResolutionNote(thread, result);
+    const note = commentResolutionNote(thread, result, { clearedRev: ui.comments.clearedRev });
     const lost = thread.cleared || result?.status === "lost";
     const where = lost ? { label: "Whole canvas", quote: thread.quote || "" } : commentWhere(thread);
-    const rights = ui.comments.rights;
+    const rights = ui.rights || ui.comments.rights;
     const writer = ui.writer;
     const editRoot = rights.canEditItem(thread);
     return React.createElement("article", {

@@ -103,7 +103,7 @@ function fakeComments({ canComment = true, on = false, seed = true } = {}) {
     return { calls, handle, threads };
 }
 
-async function openPortal(page, { width, fake, advert = true }) {
+async function openPortal(page, { width, fake, advert = true, optOut = false }) {
     const errors = [];
     page.on("pageerror", collectPageErrors(errors));
     await page.setViewportSize({ width, height: width <= 600 ? 844 : 900 });
@@ -115,7 +115,7 @@ async function openPortal(page, { width, fake, advert = true }) {
                 auth: { principal: { provider: "dev", subject: "me", email: "me@example.com", displayName: "Test User" }, authorization: { allowed: true, role: "user" } } } } });
         }
         if (url.pathname.endsWith("/events-before") && url.search.includes("session.canvas_updated")) {
-            return route.fulfill({ json: { ok: true, result: [{ seq: 1, eventType: "session.canvas_updated", data: { slot: 1, rev: 5, sizeBytes: PAGE.length, name: "Release plan" } }] } });
+            return route.fulfill({ json: { ok: true, result: [{ seq: 1, eventType: "session.canvas_updated", data: { slot: 1, rev: 5, sizeBytes: PAGE.length, name: "Release plan", ...(optOut ? { comments: false } : {}) } }] } });
         }
         if (url.pathname.includes("/artifacts/") && url.pathname.includes("canvas.html")) return route.fulfill({ contentType: "text/html", body: PAGE });
         if (url.pathname.endsWith(`/sessions/${SESSION}/canvas-comments`) && request.method() === "POST") {
@@ -361,6 +361,14 @@ test("no feature advert: no control, and the page gets no comment script", async
     await expect(page.getByTestId("canvas-comments-toggle")).toHaveCount(0);
     expect(await frame.evaluate(() => [...document.scripts].some((s) => s.textContent.includes("canvas-comments-state")))).toBe(false);
     expect(fake.calls).toHaveLength(0);
+    expect(errors).toEqual([]);
+});
+
+test("a draw with comments: false shows no control and gets no comment script", async ({ page }) => {
+    const fake = fakeComments();
+    const { frame, errors } = await openPortal(page, { width: 1280, fake, optOut: true });
+    await expect(page.getByTestId("canvas-comments-toggle")).toHaveCount(0);
+    expect(await frame.evaluate(() => [...document.scripts].some((s) => s.textContent.includes("canvas-comments-state")))).toBe(false);
     expect(errors).toEqual([]);
 });
 
