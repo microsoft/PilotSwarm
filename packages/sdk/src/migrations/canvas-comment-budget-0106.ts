@@ -17,7 +17,7 @@
  *    cannot both pass the count. The count needs a fresh snapshot after the lock, so a thread put outside
  *    READ COMMITTED raises CANVAS_KV_ISOLATION. A create-only write (`p_if_match = 0`) on a cm/ key also refuses a
  *    tombstone: a comment id is never created twice. A lost claim reports the current rev. A cm/ write's NOTIFY
- *    carries the key and rev, never the value.
+ *    carries the key and rev, never the value, on its own channel `pilotswarm_canvas_comments`.
  * 3. A new six-argument `cms_canvas_kv_list` adds `p_exclude_prefix`, applied before the limit, so a page and its
  *    cursor never name an excluded key.
  * 4. A new `cms_canvas_kv_stats_by_class` returns the total and per-class totals. `cms_canvas_kv_stats` (0064) stays.
@@ -30,8 +30,8 @@
  *    who may see comment rows itself.
  * 6. `cms_canvas_kv_write` refuses a put to a cm/ key whose envelope lacks `src: "cm"` (status `forbidden`). Only the
  *    comment operations write that marker; a generic write's envelope is built by the server, so a page cannot set it.
- * 7. A cm/ NOTIFY carries the key and rev, never the value, so an older socket server can only fetch the row again
- *    through the hiding get.
+ * 7. A cm/ NOTIFY goes on `pilotswarm_canvas_comments`, never on `pilotswarm_canvas_live`. An older socket server
+ *    LISTENs on `pilotswarm_canvas_live` only, so it never learns a comment key. New servers LISTEN on both.
  *
  * No function is dropped and no result shape changes, so old workers keep every function they call.
  */
@@ -121,7 +121,9 @@ BEGIN
         UPDATE ${s}.canvas_kv k SET deleted_at = now(), rev = k.rev + 1, updated_at = now()
          WHERE k.session_id = p_session_id AND k.slot = p_slot AND k.key = p_key
          RETURNING k.rev INTO v_new_rev;
-        PERFORM pg_notify('pilotswarm_canvas_live', json_build_object(
+        -- A cm/ change pings its own channel, so an older server (it LISTENs on pilotswarm_canvas_live only)
+        -- never learns a comment key.
+        PERFORM pg_notify(CASE WHEN v_class = 'app' THEN 'pilotswarm_canvas_live' ELSE 'pilotswarm_canvas_comments' END, json_build_object(
             'schema', p_schema, 'sessionId', p_session_id, 'slot', p_slot,
             'kind', 'kv', 'key', p_key, 'rev', v_new_rev, 'op', 'delete')::text);
         RETURN QUERY SELECT 'deleted'::TEXT, v_new_rev, 0;
@@ -195,8 +197,8 @@ BEGIN
     -- An app value rides the ping when the envelope is small; a bigger value
     -- ships a pointer and the viewer fetches that one key. pg_notify hard
     -- errors past 8000 bytes and that would roll back the write. A cm/ value
-    -- never rides the ping.
-    PERFORM pg_notify('pilotswarm_canvas_live', (
+    -- never rides the ping, and a cm/ ping goes on pilotswarm_canvas_comments.
+    PERFORM pg_notify(CASE WHEN v_class = 'app' THEN 'pilotswarm_canvas_live' ELSE 'pilotswarm_canvas_comments' END, (
         SELECT CASE WHEN v_class = 'app' AND octet_length(m.with_value) <= 7000 THEN m.with_value ELSE m.pointer END
           FROM (SELECT
                 json_build_object('schema', p_schema, 'sessionId', p_session_id, 'slot', p_slot,
