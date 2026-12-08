@@ -21,7 +21,7 @@
  * items. Thread rows never change during a send.
  */
 
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
     CANVAS_COMMENT_PREFIX, CANVAS_KV_LIST_PAGE, CanvasKvError, principalBy, resolveCanvasKvViewer, validateCanvasKvSlot,
     writeCanvasCommentRow,
@@ -52,9 +52,15 @@ export const CANVAS_COMMENT_SCAN_SAFETY_MS = 60 * 1000;
 /** A settled (`delivered` or `returned`) batch row is a receipt; its author's list drops it after this long. */
 export const CANVAS_COMMENT_RECEIPT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
+/**
+ * The client message id prefix of comment sends. Every public send path refuses it (pilotswarm-sdk/api
+ * reservedClientMessageId), so only a comment send carries one.
+ */
+export const CANVAS_COMMENT_QUEUE_ID_PREFIX = "cm:";
+
 /** The queue id of a send: owned by the server and scoped to the slot, so a client batch id names one send only. */
 export function canvasCommentQueueId(slot: number, batch: string): string {
-    return `cm:${slot}:${batch}`;
+    return `${CANVAS_COMMENT_QUEUE_ID_PREFIX}${slot}:${batch}`;
 }
 const RETRIES = 3;
 /** The most deleted reply ids a thread remembers. */
@@ -122,12 +128,16 @@ export type BatchRow = {
     v: 1;
     author: Person;
     createdAt: string;
-    /** `"<tid>/<rid or ->@<krev>"`: the item and the thread row revision it was claimed at. */
+    /**
+     * `"<tid>/<rid or ->@<krev>#<hash>"`: the item, the thread row revision it was claimed at, and the first 8 hex
+     * characters of the SHA-256 of the item text it sent. 300 items with 7-digit revisions are about 14 KB of the
+     * 16 KB control row cap.
+     */
     items: string[];
     status: "claimed" | "queued" | "returned" | "delivered";
     /** When the outcome was settled (delivered or returned). */
     settledAt?: string;
-    /** Items that were not marked sent at delivery, because they were deleted after the send (at most 20). */
+    /** Items that were not marked sent at delivery, because they were deleted or edited after the send (at most 20). */
     notes?: string[];
     /** The sequence of the user.message that delivered it, while its thread writes are not all done. */
     deliveredSeq?: number;
@@ -228,9 +238,18 @@ function itemKey(tid: string, rid: string | null): string {
     return rid ? `${tid}/${rid}` : tid;
 }
 
-function parseBatchItem(raw: string): { tid: string; rid: string | null; krev: number } | null {
-    const m = /^([0-9a-z]{10})\/([0-9a-z]{10}|-)@(\d+)$/.exec(String(raw));
-    return m ? { tid: m[1], rid: m[2] === "-" ? null : m[2], krev: Number(m[3]) } : null;
+function parseBatchItem(raw: string): { tid: string; rid: string | null; krev: number; hash: string | null } | null {
+    const m = /^([0-9a-z]{10})\/([0-9a-z]{10}|-)@(\d+)(?:#([0-9a-f]{8}))?$/.exec(String(raw));
+    return m ? { tid: m[1], rid: m[2] === "-" ? null : m[2], krev: Number(m[3]), hash: m[4] ?? null } : null;
+}
+
+/** The text hash a batch records per item: the first 8 hex characters of the SHA-256 of the text. */
+function textHash(text: unknown): string {
+    return createHash("sha256").update(String(text ?? ""), "utf8").digest("hex").slice(0, 8);
+}
+
+function batchItemRef(tid: string, rid: string | null, krev: number, text: unknown): string {
+    return `${tid}/${rid ?? "-"}@${krev}#${textHash(text)}`;
 }
 
 // ─── Validation ──────────────────────────────────────────────────
@@ -1042,7 +1061,7 @@ async function sendItems(ctx: Ctx, batch: string, items: Array<{ tid: string; ri
             changed.push(key);
             continue;
         }
-        refs.push(`${tid}/${rid ?? "-"}@${t.krev}`);
+        refs.push(batchItemRef(tid, rid, t.krev, item.text));
     }
     if (changed.length) return fail("CONFLICT", "Some comments cannot be sent: they changed, were sent, or are being sent.", { changed });
     if (all.filter((b) => isLive(b.value)).length >= CANVAS_COMMENT_LIVE_BATCHES_MAX) {
@@ -1136,7 +1155,7 @@ async function fenceAndEnqueue(ctx: Ctx, batch: string, me: Row<BatchRow>, first
     }
     if (first && parts.length !== parsed.length) {
         // Keep only what is sent, so settlement and the receipt name the real membership.
-        const row: BatchRow = { ...me.value, items: parts.map((p) => `${p.tid}/${p.rid ?? "-"}@${p.krev}`) };
+        const row: BatchRow = { ...me.value, items: parts.map((p) => batchItemRef(p.tid, p.rid, p.krev, (p.reply ?? p.thread).text)) };
         const w = await ctx.put(batchKey, row, me.krev, "recording the sent items");
         if (!w.ok) return withdraw(fail("CONFLICT", "This send changed. Send again."));
         me = { ...me, value: row, krev: w.rev ?? me.krev };
@@ -1198,13 +1217,30 @@ async function dropReturnedHolding(ctx: Ctx, batch: string, row: BatchRow): Prom
 // ─── Reconcile ───────────────────────────────────────────────────
 
 /**
- * The outcome one event gives a batch, matched only on the server-owned queue id `cm:<slot>:<batch>`:
- * `user.message` delivers; `session.fifo_overflow` or `pending_messages.cancelled` returns. Anything else: none.
+ * The outcome one event gives a batch, matched on the server-owned queue id `cm:<slot>:<batch>` (an exact id in
+ * `clientMessageIds`; every public send path refuses the `cm:` prefix): `session.fifo_overflow` or
+ * `pending_messages.cancelled` returns. A `user.message` delivers only when its content also carries this send's
+ * comment line: a line that starts with `[canvas-comments] ` whose JSON names this slot and batch. The line may follow
+ * a sender attribution line (a shared session) or other merged messages, so every line is checked.
  */
 function outcomeOf(ev: SessionEvent | undefined, slot: number, batch: string): "delivered" | "returned" | null {
-    const ids = (ev?.data as { clientMessageIds?: unknown } | undefined)?.clientMessageIds;
+    const data = ev?.data as { clientMessageIds?: unknown; content?: unknown } | undefined;
+    const ids = data?.clientMessageIds;
     if (!ev || !OUTCOME_EVENTS.includes(ev.eventType) || !Array.isArray(ids) || !ids.includes(canvasCommentQueueId(slot, batch))) return null;
-    return ev.eventType === "user.message" ? "delivered" : "returned";
+    if (ev.eventType !== "user.message") return "returned";
+    return carriesCommentLine(data?.content, slot, batch) ? "delivered" : null;
+}
+
+function carriesCommentLine(content: unknown, slot: number, batch: string): boolean {
+    if (typeof content !== "string") return false;
+    for (const line of content.split("\n")) {
+        if (!line.startsWith(CANVAS_COMMENTS_MESSAGE_PREFIX)) continue;
+        try {
+            const body = JSON.parse(line.slice(CANVAS_COMMENTS_MESSAGE_PREFIX.length));
+            if (isPlainObject(body) && body.slot === slot && body.batch === batch) return true;
+        } catch { /* not a comment line */ }
+    }
+    return false;
 }
 
 async function opReconcile(ctx: Ctx, r: Record<string, any>): Promise<CommentResult> {
@@ -1249,31 +1285,43 @@ async function applyOutcome(ctx: Ctx, batch: string, start: Row<BatchRow>, outco
     // Delivered: one write per thread sets sent 1 on the items that still exist. The flag has a fixed width and the
     // envelope keeps its writer, so the row size does not change. The batch row is deleted only when every thread
     // is done; otherwise it stays live, its items stay queued, and the next reconcile or list tries again.
-    const byThread = new Map<string, Set<string | null>>();
+    // Each item is marked only while its text is the one the claim recorded (its hash): an item edited after the
+    // claim stays saved, and the receipt names it. Other changes to the thread (replies, resolve, fences) do not
+    // matter, because the check is per item, not per thread row revision.
+    const byThread = new Map<string, Map<string | null, string | null>>();
     for (const raw of start.value.items || []) {
         const p = parseBatchItem(raw);
         if (!p) continue;
-        if (!byThread.has(p.tid)) byThread.set(p.tid, new Set());
-        byThread.get(p.tid)!.add(p.rid);
+        if (!byThread.has(p.tid)) byThread.set(p.tid, new Map());
+        byThread.get(p.tid)!.set(p.rid, p.hash);
     }
     let complete = true;
     const notes: string[] = [];
+    const sentText = (rids: Map<string | null, string | null>, rid: string | null, text: unknown): boolean => {
+        const hash = rids.get(rid);
+        return hash === null || hash === undefined || hash === textHash(text);
+    };
     for (const [tid, rids] of byThread) {
         let done = false;
         for (let attempt = 0; attempt <= RETRIES + 2; attempt++) {
             const t = await ctx.thread(tid);
             if (!t) { done = true; notes.push(`${tid}: deleted after send`); break; } // withdrawn
-            for (const rid of rids) if (rid && !t.value.replies.some((x) => x.rid === rid)) notes.push(`${tid}/${rid}: deleted after send`);
+            const edited: string[] = [];
+            for (const rid of rids.keys()) if (rid && !t.value.replies.some((x) => x.rid === rid)) notes.push(`${tid}/${rid}: deleted after send`);
             let changed = false;
             const row: ThreadRow = { ...t.value };
-            if (rids.has(null) && row.sent !== 1) { row.sent = 1; changed = true; }
+            if (rids.has(null) && row.sent !== 1) {
+                if (sentText(rids, null, row.text)) { row.sent = 1; changed = true; } else edited.push(`${tid}: edited after send`);
+            }
             row.replies = row.replies.map((x) => {
-                if (rids.has(x.rid) && x.sent !== 1) { changed = true; return { ...x, sent: 1 }; }
-                return x;
+                if (!rids.has(x.rid) || x.sent === 1) return x;
+                if (!sentText(rids, x.rid, x.text)) { edited.push(`${tid}/${x.rid}: edited after send`); return x; }
+                changed = true;
+                return { ...x, sent: 1 };
             });
-            if (!changed) { done = true; break; }
+            if (!changed) { done = true; notes.push(...edited); break; }
             const w = await ctx.put(THREAD_PREFIX + tid, row, t.krev, "marking the comments sent", t.by ?? ctx.who.by);
-            if (w.ok) { done = true; break; }
+            if (w.ok) { done = true; notes.push(...edited); break; }
             if (w.code !== "CONFLICT") break;
         }
         if (!done) complete = false;
@@ -1299,7 +1347,7 @@ async function applyOutcome(ctx: Ctx, batch: string, start: Row<BatchRow>, outco
         const kept = [...new Set(notes)];
         const row: BatchRow = {
             ...rest, status: "delivered", settledAt: ctx.iso(),
-            ...(kept.length ? { notes: kept.length > 20 ? [...kept.slice(0, 19), `${kept.length - 19} more deleted after send`] : kept } : {}),
+            ...(kept.length ? { notes: kept.length > 20 ? [...kept.slice(0, 19), `${kept.length - 19} more deleted or edited after send`] : kept } : {}),
         };
         const w = await ctx.put(batchKey, row, cur.krev, "recording the delivery");
         if (w.ok) return { ok: true, batch: ctx.batchView(batch, row), threads: await ctx.viewsOf(tids) };
