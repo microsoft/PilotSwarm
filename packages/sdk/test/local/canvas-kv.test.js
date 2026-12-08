@@ -429,6 +429,7 @@ describe("canvas comments store (migration 0106)", () => {
             const sid = await setup(catalog, env);
             await listener.connect();
             await listener.query("LISTEN pilotswarm_canvas_live");
+            await listener.query("LISTEN pilotswarm_canvas_comments");
             const pings = [];
             listener.on("notification", (msg) => { try { const p = JSON.parse(msg.payload); if (p.schema === env.cmsSchema && p.sessionId === sid) pings.push(p); } catch { /* not ours */ } });
 
@@ -477,7 +478,7 @@ describe("canvas comments store (migration 0106)", () => {
             assertEqual((await catalog.canvasKvGet(sid, 1, "cm/t/000")).value.v.text, "t0", "unchanged");
             assertEqual((await catalog.canvasKvGet(sid, 1, "cm/t/new")), null);
 
-            // A comment write's NOTIFY carries the key and rev, never the value.
+            // A comment write's NOTIFY (on its own channel) carries the key and rev, never the value.
             const deadline = Date.now() + 5000;
             while (pings.length < 3 + 251 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
             const cmPings = pings.filter((p) => p.key.startsWith("cm/"));
