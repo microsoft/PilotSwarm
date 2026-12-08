@@ -51,10 +51,10 @@ async function refusal(promise) {
 }
 const parse = text => sdk.parseWorkflowStepKindPolicy(text);
 
-test("parse: unset or blank is no policy; a valid value parses; the SDK exports the setting", () => {
+test("parse: unset is no policy; a valid value parses; the SDK exports the setting", () => {
     assert.equal(sdk.WORKFLOW_STEP_KINDS_VARIABLE, SETTING);
     assert.equal(sdk.WORKFLOW_STEP_KIND_NOT_ALLOWED, CODE);
-    for (const unset of [undefined, null, "", "  "]) assert.equal(parse(unset), null, JSON.stringify(unset));
+    for (const unset of [undefined, null]) assert.equal(parse(unset), null, JSON.stringify(unset));
     assert.deepEqual(sdk.workflowStepKindsOptionFromEnv({}), {});
     const policy = parse(" managed = agent , script ; user=script; ");
     assert.deepEqual([...policy.modes.managed].sort(), ["agent", "script"]);
@@ -72,7 +72,8 @@ test("parse: a malformed value is refused with WORKFLOW_STEP_KINDS_INVALID, neve
     }
     assert.equal(resolveWorkflowStepKindPolicy(undefined, {}), null);
     // An explicit option wins over the variable.
-    assert.equal(resolveWorkflowStepKindPolicy("", { [SETTING]: "user=script" }), null);
+    assert.equal(resolveWorkflowStepKindPolicy(null, { [SETTING]: "user=script" }), null);
+    assert.throws(() => resolveWorkflowStepKindPolicy("  ", { [SETTING]: "user=script" }), error => error.code === "WORKFLOW_STEP_KINDS_INVALID");
     assert.ok(resolveWorkflowStepKindPolicy(undefined, { [SETTING]: "user=script" }).modes.user.has("script"));
 });
 
@@ -198,5 +199,135 @@ test("run time: regular sessions, scripts in Run-as-me sessions and an unset pol
         // It goes on to its admission (an agent state first reads its definition's pins: a store read the fake does not answer).
         assert.match(String(error?.message), /^(enterNode reached|store\.readDefinition was used)$/, error?.stack);
         assert.equal(refusedAtRun(entered), null, `${mode} ${String(policy)}`);
+    }
+});
+
+test("parse: a blank or whitespace value is refused (WORKFLOW_STEP_KINDS_INVALID); only an unset variable means no policy", () => {
+    for (const blank of ["", " ", "\t", " \n "]) {
+        assert.throws(() => parse(blank), error => error.code === "WORKFLOW_STEP_KINDS_INVALID" && error.message.includes(SETTING), JSON.stringify(blank));
+        assert.throws(() => sdk.workflowStepKindsOptionFromEnv({ [SETTING]: blank }), error => error.code === "WORKFLOW_STEP_KINDS_INVALID");
+        assert.throws(() => resolveWorkflowStepKindPolicy(undefined, { [SETTING]: blank }), error => error.code === "WORKFLOW_STEP_KINDS_INVALID");
+    }
+});
+
+test("parse: an unset variable stays backward compatible (no policy, every kind everywhere)", () => {
+    assert.equal(parse(undefined), null);
+    assert.equal(parse(null), null);
+    assert.deepEqual(sdk.workflowStepKindsOptionFromEnv({}), {});
+    assert.equal(resolveWorkflowStepKindPolicy(undefined, {}), null);
+    assert.equal(resolveWorkflowStepKindPolicy(undefined, { OTHER: "x" }), null);
+});
+
+const DECISION_YAML = `
+apiVersion: pilotswarm.dev/v1
+kind: Workflow
+metadata: { name: router, version: "1.0.0" }
+initial: route
+states:
+  route:
+    type: decision
+    input: "\${input}"
+    question: { type: choice, instructions: Which team?, criteria: { a: first, b: second } }
+    confidence: { minimumProbability: 0.8 }
+    transition: { next: { a: done, b: done, uncertain: done, failure: done } }
+  done: { type: terminal, outcome: succeeded }
+`;
+const SPAWN_YAML = `
+apiVersion: pilotswarm.dev/v1
+kind: Workflow
+metadata: { name: launcher, version: "1.0.0" }
+initial: launch
+states:
+  launch:
+    type: spawn
+    definition: child-flow
+    transition: { next: { started: done, budget_exceeded: done, failure: done } }
+  done: { type: terminal, outcome: succeeded }
+`;
+
+/**
+ * An effect activity for the first state of `yaml`, whose admission was committed earlier (under an older policy, before a
+ * restart): the node execution is pending. Every effect host and store write throws, except completeNode, which is recorded.
+ */
+async function runAdmittedEffect(yaml, activity, mode, stepKinds, beginAction = "spawn") {
+    const compiled = compileWorkflow(yaml);
+    const nodeId = compiled.ir.initial;
+    const run = {
+        runId: "run-1", workflowSessionId: "w1", mode: "live", revision: 1, yamlSha256: compiled.yamlSha256, irSha256: compiled.irSha256,
+        inputs: {}, controllerInstanceId: "ctl-1", status: "running", kv: {}, kvRevision: 0, controllerVersion: null, stop: null,
+        deadlineAt: null, agentModels: null, rerunResume: null, rerunResumedAt: null, testAgentMode: null,
+    };
+    const executed = { nodeExecutionId: "nx-1", runId: "run-1", scopeId: "root", nodeId, ordinal: 1, state: "pending", input: {}, deadlineAt: null };
+    const reached = [];
+    const completed = [];
+    const ended = [];
+    const store = new Proxy({
+        readRun: async () => run,
+        readRevisionIr: async () => compiled.ir,
+        readNodeExecution: async () => executed,
+        beginAgentSpawn: async () => ({ action: beginAction, node: executed,
+            invocation: { runId: "run-1", childSessionId: "child-1", controllingSessionId: "w1", spawnAttempts: beginAction === "spawn" ? 0 : 1,
+                spawnedAt: beginAction === "spawned" ? new Date() : null, deadlineAt: new Date(Date.now() + 60_000), task: {} } }),
+        completeNode: async (id, result) => { completed.push({ id, result }); return { won: true }; },
+    }, { get: (target, name) => { if (name in target) return target[name]; return () => { reached.push(`store.${String(name)}`); throw new Error(`store.${String(name)} was used`); }; } });
+    const effectHost = what => new Proxy({}, { get: (_t, name) => () => { reached.push(`${what}.${String(name)}`); throw new Error(`${what}.${String(name)} was reached`); } });
+    const activities = new Map();
+    registerWorkflow({ registerActivity: (name, fn) => activities.set(name, fn), registerOrchestrationVersioned: () => {} }, {
+        store, catalog: { getSession: async () => { reached.push("catalog.getSession"); return null; }, getSessionEvents: async () => [],
+            getSessionCreationConfig: async () => { reached.push("catalog.getSessionCreationConfig"); return null; },
+            getSessionIdentity: async () => ({ mode }) },
+        enabled: () => true, ...(stepKinds !== undefined ? { stepKinds: () => stepKinds } : {}),
+        resolveToolBinding: async () => { reached.push("resolveToolBinding"); return null; },
+        openToolExecutor: async () => { reached.push("openToolExecutor"); throw new Error("no tools"); },
+        authorizeParentNotification: async () => true, notifyParent: async () => {}, deleteSession: async () => {},
+        decisionNodes: effectHost("decisionNodes"), agentNodes: effectHost("agentNodes"),
+        spawnChildHost: async () => { reached.push("spawnChildHost"); return effectHost("spawnHost"); },
+    });
+    const client = new Proxy({}, { get: (_t, name) => (...args) => { ended.push(String(name)); return name === "getStatus" ? { customStatus: null, status: "NotFound" } : undefined; } });
+    const actx = { getClient: () => client, isCancelled: () => false, traceInfo: () => {}, traceWarn: () => {} };
+    let value = null;
+    const error = await refusal((async () => { value = await activities.get(WORKFLOW_ACTIVITIES[activity])(actx,
+        { runId: "run-1", nodeExecutionId: "nx-1", controllerInstanceId: "ctl-1" }); })());
+    return { value, error, reached, completed, ended };
+}
+const refusalEnvelope = result => {
+    if (!result) return null;
+    const envelope = JSON.parse(result.valueText);
+    return envelope.details?.code === CODE ? { outcome: result.outcome, winner: result.winner, ...envelope } : null;
+};
+
+test("SEC-SI28-001: admitted agent, decision and spawn steps are refused under user=script and never reach their effect handlers", async () => {
+    const policy = parse("user=script");
+    for (const [yaml, activity, kind] of [[DECISION_YAML, "runDecision", "decision"], [SPAWN_YAML, "spawnChild", "spawn"]]) {
+        const { value, error, reached } = await runAdmittedEffect(yaml, activity, "user", policy);
+        assert.equal(error, null, `${activity}: ${error?.stack}`);
+        assert.deepEqual(reached, [], `${activity} reached ${reached.join(", ")}`);
+        assert.equal(value?.kind, "result", JSON.stringify(value));
+        const refused = refusalEnvelope(value.result);
+        assert.ok(refused, `${activity}: ${JSON.stringify(value.result)}`);
+        assert.equal(refused.outcome, "unavailable");
+        assert.equal(refused.details.kind, kind);
+        assert.equal(refused.details.mode, "user");
+    }
+    for (const action of ["spawn", "spawned"]) {
+        const { value, error, reached, completed } = await runAdmittedEffect(AGENT_YAML, "spawnAgent", "user", policy, action);
+        assert.equal(error, null, `spawnAgent/${action}: ${error?.stack}`);
+        assert.deepEqual(reached, [], `spawnAgent/${action} reached ${reached.join(", ")}`);
+        assert.deepEqual(value, { wake: true });
+        assert.equal(completed.length, 1);
+        const refused = refusalEnvelope(completed[0].result);
+        assert.ok(refused, JSON.stringify(completed[0].result));
+        assert.equal(refused.details.kind, "agent");
+        assert.equal(refused.winner, "controller");
+    }
+});
+
+test("SEC-SI28-001: an admitted step its mode still allows, or with no policy, goes on to its effect", async () => {
+    for (const [mode, policy] of [["managed", parse(POLICY_TEXT)], ["user", undefined], ["user", null]]) {
+        const { reached } = await runAdmittedEffect(DECISION_YAML, "runDecision", mode, policy);
+        assert.ok(reached.length > 0, `${mode} ${String(policy)}: the decision effect was not reached`);
+        const spawned = await runAdmittedEffect(AGENT_YAML, "spawnAgent", mode, policy);
+        assert.ok(spawned.reached.length > 0 || spawned.error, `${mode}: the agent effect was not reached`);
+        assert.equal(spawned.completed.filter(item => refusalEnvelope(item.result)).length, 0);
     }
 });

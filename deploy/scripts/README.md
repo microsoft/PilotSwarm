@@ -517,7 +517,9 @@ mode still needs `PILOTSWARM_WORKFLOW_TEST_MODE=on`.
 `PILOTSWARM_WORKFLOW_STEP_KINDS` (unset: every step kind in every session
 mode) limits the step kinds per session mode, for example
 `managed=agent,script,decision,spawn;user=script`; set it on the workers, the
-portal and the MCP server alike. A malformed value fails startup.
+portal and the MCP server alike. A malformed or blank value fails startup.
+Drain every worker that does not enforce the setting (an older image) before
+you rely on it.
 
 A script runs on the worker's Node, and Node's permission model does not limit
 the network: a script, like an agent shell, reaches what the worker pod

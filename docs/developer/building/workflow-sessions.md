@@ -1893,7 +1893,7 @@ default (owner decision, 2026-11-08); an operator can turn them off:
 | Setting | Effect |
 |---|---|
 | `PILOTSWARM_WORKFLOW_SCRIPTS=0` (or `false`, `no`, `off`) or `new PilotSwarmWorker({ workflowScripts: { enabled: false } })` | Run no workflow script states on this worker. Unset, empty, `1`, `true` or `yes`: they run; any other value: they run, with one startup warning. |
-| `PILOTSWARM_WORKFLOW_STEP_KINDS=managed=agent,script,decision,spawn;user=script` or `new PilotSwarmWorker({ workflowStepKinds: "..." })` | Limit the step kinds (`agent`, `script`, `decision`, `spawn`) each session mode (`managed`, `user`) may run. Unset: every kind in every mode. A forbidden kind is refused at save, test and Start, and again before the step starts (`WORKFLOW_STEP_KIND_NOT_ALLOWED`). A malformed value fails startup (`WORKFLOW_STEP_KINDS_INVALID`). |
+| `PILOTSWARM_WORKFLOW_STEP_KINDS=managed=agent,script,decision,spawn;user=script` or `new PilotSwarmWorker({ workflowStepKinds: "..." })` | Limit the step kinds (`agent`, `script`, `decision`, `spawn`) each session mode (`managed`, `user`) may run. Unset: every kind in every mode. A forbidden kind is refused at save, test and Start, and again before the step starts (`WORKFLOW_STEP_KIND_NOT_ALLOWED`). A malformed or blank value fails startup (`WORKFLOW_STEP_KINDS_INVALID`). Drain workers that do not enforce it before you rely on it. |
 
 Turn scripts off on **every** worker of a deployment, or on none: any worker
 may run any state. A worker with scripts off still runs the controller, so a workflow
