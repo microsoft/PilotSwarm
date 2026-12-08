@@ -8243,19 +8243,17 @@ export class PilotSwarmUiController {
     // the server's answers; nothing here infers them.
 
     /**
-     * Read the server's feature advert (bootstrap `canvasComments: true`).
-     * A transport without the advert or without the comment route fails
-     * closed. Never throws.
+     * Read the server's feature advert: `transport.getCanvasCommentsFeature()`
+     * answers `{ available }` from the bootstrap field `canvasComments`. A
+     * transport without it, or without the comment route, fails closed.
+     * Never throws.
      */
     async readCanvasCommentsFeature() {
         let available = false;
         try {
-            if (typeof this.transport?.canvasComments === "function") {
-                if (typeof this.transport.getCanvasCommentsFeature === "function") {
-                    available = (await this.transport.getCanvasCommentsFeature()) === true;
-                } else {
-                    available = this.transport.bootstrap?.canvasComments === true;
-                }
+            if (typeof this.transport?.canvasComments === "function"
+                && typeof this.transport.getCanvasCommentsFeature === "function") {
+                available = (await this.transport.getCanvasCommentsFeature())?.available === true;
             }
         } catch {
             available = false;

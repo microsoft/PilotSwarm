@@ -80,7 +80,6 @@ test("batch ids are b- plus 10 characters, new every time", () => {
 
 test("an item key names its thread", () => {
     assert.equal(canvasCommentTidOfKey("cm/t/lq3k9x2a7f"), "lq3k9x2a7f");
-    assert.equal(canvasCommentTidOfKey("cm/t/lq3k9x2a7f#r0000aaaa1"), "lq3k9x2a7f");
     assert.equal(canvasCommentTidOfKey("cm/mode"), null);
     assert.equal(canvasCommentTidOfKey(""), null);
 });
@@ -167,11 +166,11 @@ test("item status is the server's: saved, queued or sent", () => {
     assert.equal(canvasCommentItemStatus({ sent: 1 }), "sent");
     assert.equal(canvasCommentItemStatus({ sent: 0 }), "saved");
     const batches = {
-        "b-1": { batch: "b-1", items: ["cm/t/aaaaaa0001"], status: "claimed", stale: false },
-        "b-2": { batch: "b-2", items: ["cm/t/aaaaaa0002"], status: "returned", stale: false },
+        "b-1": { batch: "b-1", items: ["aaaaaa0001"], status: "claimed", stale: false },
+        "b-2": { batch: "b-2", items: ["aaaaaa0002"], status: "returned", stale: false },
     };
-    assert.equal(canvasCommentItemStatus({ sent: 0 }, { key: "cm/t/aaaaaa0001", batches }), "queued");
-    assert.equal(canvasCommentItemStatus({ sent: 0 }, { key: "cm/t/aaaaaa0002", batches }), "saved", "a returned batch holds nothing");
+    assert.equal(canvasCommentItemStatus({ sent: 0 }, { key: "aaaaaa0001", batches }), "queued");
+    assert.equal(canvasCommentItemStatus({ sent: 0 }, { key: "aaaaaa0002", batches }), "saved", "a returned batch holds nothing");
     assert.equal(canvasCommentItemStatus(null), "saved");
 });
 
@@ -198,7 +197,7 @@ test("the batch action follows the server's status: same id for a stale claim, a
 });
 
 test("batches merge by id and can be removed; a re-list replaces them", () => {
-    const b1 = { batch: "b-aaaaaaaaa1", createdAt: "2026-12-08T01:00:00.000Z", items: ["cm/t/aaaaaa0001"], status: "queued", stale: false };
+    const b1 = { batch: "b-aaaaaaaaa1", createdAt: "2026-12-08T01:00:00.000Z", items: ["aaaaaa0001"], status: "queued", stale: false };
     let s = reduce([{ type: "canvasComments/batchUpdated", sessionId: "s1", slot: 1, batch: b1 }]);
     assert.equal(entryOf(s).batches[b1.batch].status, "queued");
     s = appReducer(s, { type: "canvasComments/batchUpdated", sessionId: "s1", slot: 1, batch: { ...b1, status: "returned" } });
@@ -304,7 +303,7 @@ function fakeTransport(handler, extra = {}) {
         listSessions: async () => [],
         subscribeSession: () => () => {},
         getCurrentUserProfile: async () => ({ provider: "t", subject: "u", profileSettings: {} }),
-        getCanvasCommentsFeature: () => true,
+        getCanvasCommentsFeature: async () => ({ available: true }),
         canvasComments: async (sessionId, request) => {
             calls.push({ sessionId, request });
             return handler(request, calls.length);
@@ -325,9 +324,13 @@ test("the feature advert is read from the transport, and a missing one fails clo
     const yes = controllerWith(fakeTransport(() => ({ ok: true })), { available: false });
     await yes.readCanvasCommentsFeature();
     assert.equal(selectCanvasCommentsAvailable(yes.getState()), true);
+    for (const getCanvasCommentsFeature of [undefined, async () => ({ available: false }), async () => true, async () => { throw new Error("x"); }]) {
+        const off = controllerWith(fakeTransport(() => ({ ok: true }), { getCanvasCommentsFeature }), { available: false });
+        await off.readCanvasCommentsFeature();
+        assert.equal(selectCanvasCommentsAvailable(off.getState()), false, "only { available: true } turns it on");
+    }
     const no = controllerWith(fakeTransport(() => ({ ok: true }), { getCanvasCommentsFeature: undefined }), { available: false });
     await no.readCanvasCommentsFeature();
-    assert.equal(selectCanvasCommentsAvailable(no.getState()), false);
     const result = await no.loadCanvasComments("s1", 1);
     assert.equal(result.ok, false);
     assert.equal(no.transport.calls.length, 0, "no request without the advert");
@@ -381,7 +384,7 @@ test("create sends a new 10-character tid, merges the answer, and a retry can re
 
 test("create and reply with send carry a new batch id each time", async () => {
     const t = fakeTransport((req) => ({ ok: true, thread: thread(req.tid, { status: "sent", canEdit: false }),
-        batch: { batch: req.send.batch, createdAt: "x", items: [`cm/t/${req.tid}`], status: "queued", stale: false } }));
+        batch: { batch: req.send.batch, createdAt: "x", items: [req.tid], status: "queued", stale: false } }));
     const c = controllerWith(t);
     const a = await c.createCanvasComment("s1", 1, { anchor: {}, quote: "q", rev: 5, text: "now", send: true });
     const b = await c.replyCanvasComment("s1", 1, { tid: a.tid, rev: 5, text: "and this", send: true });
@@ -400,7 +403,7 @@ test("send posts my saved items with a new batch id; a retry after an error is a
             threads: [thread("aaaaaa0001", { replies: [reply("rrrrrr0001")] }), thread("aaaaaa0002", { canEdit: false })] };
         n += 1;
         if (n === 1) throw new Error("network down");
-        return { ok: true, batch: { batch: req.batch, createdAt: "x", items: ["cm/t/aaaaaa0001"], status: "queued", stale: false },
+        return { ok: true, batch: { batch: req.batch, createdAt: "x", items: ["aaaaaa0001"], status: "queued", stale: false },
             threads: [thread("aaaaaa0001", { krev: 2, status: "sent", canEdit: false, replies: [reply("rrrrrr0001", { status: "sent", canEdit: false })] })] };
     });
     const c = controllerWith(t);
@@ -421,18 +424,18 @@ test("send posts my saved items with a new batch id; a retry after an error is a
 });
 
 test("send again on a stale claimed batch reuses its id and items; a returned batch gets a new id", async () => {
-    const t = fakeTransport((req) => ({ ok: true, batch: { batch: req.batch, createdAt: "x", items: req.items.map((i) => `cm/t/${i.tid}`), status: "queued", stale: false } }));
+    const t = fakeTransport((req) => ({ ok: true, batch: { batch: req.batch, createdAt: "x", items: req.items.map((i) => (i.rid ? `${i.tid}/${i.rid}` : i.tid)), status: "queued", stale: false } }));
     const c = controllerWith(t);
     c.dispatch({ type: "canvasComments/loaded", sessionId: "s1", slot: 1, me: { canComment: true },
         threads: [thread("aaaaaa0003")],
         batches: [
-            { batch: "b-stale00001", createdAt: "x", items: ["cm/t/aaaaaa0001", "cm/t/aaaaaa0002"], status: "claimed", stale: true },
-            { batch: "b-returned01", createdAt: "x", items: ["cm/t/aaaaaa0003"], status: "returned", stale: false },
+            { batch: "b-stale00001", createdAt: "x", items: ["aaaaaa0001", "aaaaaa0002/rrrrrr0001"], status: "claimed", stale: true },
+            { batch: "b-returned01", createdAt: "x", items: ["aaaaaa0003"], status: "returned", stale: false },
         ] });
     const same = await c.sendCanvasComments("s1", 1, { batch: "b-stale00001" });
     assert.equal(same.ok, true);
     assert.deepEqual(t.calls[0].request, { op: "send", slot: 1, batch: "b-stale00001",
-        items: [{ tid: "aaaaaa0001", rid: null }, { tid: "aaaaaa0002", rid: null }] });
+        items: [{ tid: "aaaaaa0001", rid: null }, { tid: "aaaaaa0002", rid: "rrrrrr0001" }] });
     const fresh = await c.sendCanvasComments("s1", 1, { batch: "b-returned01" });
     assert.equal(fresh.ok, true);
     assert.notEqual(t.calls[1].request.batch, "b-returned01", "a returned batch is a new send");
@@ -453,7 +456,7 @@ test("send with nothing saved does not call the server", async () => {
 
 test("edit, delete and resolve send exactly the contract fields", async () => {
     const t = fakeTransport((req) => {
-        if (req.op === "delete" && !req.rid) return { ok: true };
+        if (req.op === "delete" && !req.rid) return { ok: true, krev: 10 };
         return { ok: true, thread: thread("aaaaaa0001", { krev: 5 + t.calls.length }) };
     });
     const c = controllerWith(t);
@@ -471,6 +474,7 @@ test("edit, delete and resolve send exactly the contract fields", async () => {
         { op: "delete", slot: 1, tid: "aaaaaa0001", expectRev: 9 },
     ]);
     assert.equal(entryOf(c.getState()).threads.aaaaaa0001, undefined, "a deleted thread leaves the list");
+    assert.equal(entryOf(c.getState()).removed.aaaaaa0001, 10, "with its deletion krev");
 });
 
 test("a conflict is returned as is and changes nothing", async () => {
@@ -522,11 +526,11 @@ async function settle() {
 for (const eventType of ["session.fifo_overflow", "pending_messages.cancelled", "user.message"]) {
     test(`a ${eventType} naming my open batch reconciles it with the event's seq`, async () => {
         const status = eventType === "user.message" ? "delivered" : "returned";
-        const t = fakeTransport((req) => ({ ok: true, batch: { batch: req.batch, createdAt: "x", items: ["cm/t/aaaaaa0001"], status, stale: false },
+        const t = fakeTransport((req) => ({ ok: true, batch: { batch: req.batch, createdAt: "x", items: ["aaaaaa0001"], status, stale: false },
             threads: [thread("aaaaaa0001", { krev: 9 })] }));
         const c = controllerWith(t);
         c.dispatch({ type: "canvasComments/batchUpdated", sessionId: "s1", slot: 2,
-            batch: { batch: "b-aaaaaaaaa1", createdAt: "x", items: ["cm/t/aaaaaa0001"], status: "queued", stale: false } });
+            batch: { batch: "b-aaaaaaaaa1", createdAt: "x", items: ["aaaaaa0001"], status: "queued", stale: false } });
         c.mergeSessionEvent("s1", liveEvent(eventType, 41, { content: "[canvas-comments] {}", clientMessageIds: ["other"] }));
         await settle();
         assert.equal(t.calls.length, 0, "another id is not mine");

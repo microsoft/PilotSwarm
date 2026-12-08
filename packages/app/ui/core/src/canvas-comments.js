@@ -51,7 +51,7 @@ export function newCanvasCommentBatchId(now = Date.now(), random = null) {
     return `b-${newCanvasCommentId(now, random)}`;
 }
 
-/** The thread id an item key names ("cm/t/<tid>" with an optional reply suffix), or null. */
+/** The thread id a store key "cm/t/<tid>" names, or null. */
 export function canvasCommentTidOfKey(key) {
     if (typeof key !== "string" || !key.startsWith(THREAD_KEY_PREFIX)) return null;
     const match = /^[0-9a-z]+/.exec(key.slice(THREAD_KEY_PREFIX.length));
@@ -303,16 +303,15 @@ export function canvasCommentThreadViews(entry, { clearedRev = 0 } = {}) {
     const cleared = Number(clearedRev) || 0;
     const batches = entry.batches || null;
     return Object.values(entry.threads).filter(isThreadView).sort(threadOrder).map((thread) => {
-        const threadKey = `${THREAD_KEY_PREFIX}${thread.tid}`;
         const replies = replyList(thread).map((reply) => ({
             ...reply,
-            status: canvasCommentItemStatus(reply, { key: `${threadKey}#${reply.rid}`, batches }),
+            status: canvasCommentItemStatus(reply, { key: canvasCommentItemKey(thread.tid, reply.rid), batches }),
         }));
         const override = thread.override && typeof thread.override === "object" ? thread.override : null;
         const effectiveRev = override && Number.isFinite(Number(override.rev)) ? Number(override.rev) : Number(thread.rev) || 0;
         return {
             ...thread,
-            status: canvasCommentItemStatus(thread, { key: threadKey, batches }),
+            status: canvasCommentItemStatus(thread, { key: canvasCommentItemKey(thread.tid), batches }),
             replies,
             count: 1 + replies.length,
             open: thread.resolved !== true,
@@ -336,8 +335,8 @@ const ITEM_STATUSES = new Set(["saved", "queued", "sent"]);
  * An item's status: the server's derived `status`. "sent" only when `sent`
  * is 1; "queued" while a live batch (claimed or queued) holds the item;
  * otherwise "saved". An answer without `status` falls back to `sent` and to
- * the live batches the server answered (`key`: the item key, "cm/t/<tid>" or
- * "cm/t/<tid>#<rid>"). Queued items show like queued chat messages.
+ * the live batches the server answered (`key`: the batch item key, "<tid>"
+ * or "<tid>/<rid>"). Queued items show like queued chat messages.
  */
 export function canvasCommentItemStatus(item, { key = null, batches = null } = {}) {
     if (ITEM_STATUSES.has(item?.status)) return item.status;
@@ -366,15 +365,19 @@ export function isCanvasCommentBatchOpen(batch) {
     return batch?.status === "claimed" || batch?.status === "queued";
 }
 
-/** A batch's item keys as send items. A reply key carries "#<rid>". */
+/** A batch item key: "<tid>" for a thread's root comment, "<tid>/<rid>" for a reply. */
+export function canvasCommentItemKey(tid, rid = null) {
+    return rid ? `${tid}/${rid}` : tid;
+}
+
+/** A batch's item keys as send items. */
 export function canvasCommentBatchItems(batch) {
     const items = [];
     for (const key of Array.isArray(batch?.items) ? batch.items : []) {
-        const tid = canvasCommentTidOfKey(key);
-        if (!tid) continue;
-        const hash = key.indexOf("#");
-        const rid = hash >= 0 && key.slice(hash + 1) ? key.slice(hash + 1) : null;
-        items.push({ tid, rid });
+        if (typeof key !== "string") continue;
+        const [tid, rid, extra] = key.split("/");
+        if (!tid || extra !== undefined || rid === "") continue;
+        items.push({ tid, rid: rid ?? null });
     }
     return items;
 }
