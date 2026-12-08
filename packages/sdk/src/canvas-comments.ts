@@ -1320,21 +1320,22 @@ async function applyOutcome(ctx: Ctx, batch: string, start: Row<BatchRow>, outco
             const t = await ctx.thread(tid);
             if (!t) { done = true; notes.push(`${tid}: deleted after send`); break; } // withdrawn
             const edited: string[] = [];
+            const editedNow: string[] = [];
             for (const rid of rids.keys()) if (rid && !t.value.replies.some((x) => x.rid === rid)) notes.push(`${tid}/${rid}: deleted after send`);
             let changed = false;
             const row: ThreadRow = { ...t.value };
             if (rids.has(null) && row.sent !== 1) {
-                if (sentText(rids, null, row.text)) { row.sent = 1; changed = true; } else { edited.push(`${tid}: edited after send`); editedKeys.add(itemKey(tid, null)); }
+                if (sentText(rids, null, row.text)) { row.sent = 1; changed = true; } else { edited.push(`${tid}: edited after send`); editedNow.push(itemKey(tid, null)); }
             }
             row.replies = row.replies.map((x) => {
                 if (!rids.has(x.rid) || x.sent === 1) return x;
-                if (!sentText(rids, x.rid, x.text)) { edited.push(`${tid}/${x.rid}: edited after send`); editedKeys.add(itemKey(tid, x.rid)); return x; }
+                if (!sentText(rids, x.rid, x.text)) { edited.push(`${tid}/${x.rid}: edited after send`); editedNow.push(itemKey(tid, x.rid)); return x; }
                 changed = true;
                 return { ...x, sent: 1 };
             });
-            if (!changed) { done = true; notes.push(...edited); break; }
+            if (!changed) { done = true; notes.push(...edited); editedNow.forEach((k) => editedKeys.add(k)); break; }
             const w = await ctx.put(THREAD_PREFIX + tid, row, t.krev, "marking the comments sent", t.by ?? ctx.who.by);
-            if (w.ok) { done = true; notes.push(...edited); break; }
+            if (w.ok) { done = true; notes.push(...edited); editedNow.forEach((k) => editedKeys.add(k)); break; }
             if (w.code !== "CONFLICT") break;
         }
         if (!done) complete = false;
