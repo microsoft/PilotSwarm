@@ -167,8 +167,12 @@ export function canvasCommentKit() {
         return c.slice(0, CELL_MAX - 16) + "\u2026#" + sha256Hex(c).slice(0, 12);
     }
 
+    // A compact cell has exactly the compact length and stands only for a
+    // live cell longer than CELL_MAX.
     function cellEqual(stored, live) {
-        return stored === live || (typeof stored === "string" && stored.indexOf("\u2026#") >= 0 && stored === compactCell(live));
+        if (stored === live) return true;
+        return typeof stored === "string" && typeof live === "string" && live.length > CELL_MAX
+            && stored.length === CELL_MAX - 16 + 14 && stored === compactCell(live);
     }
 
     function cellsEqual(stored, live) {
@@ -189,16 +193,19 @@ export function canvasCommentKit() {
         return cellEqual(sh === undefined ? "" : sh, lh === undefined ? "" : lh);
     }
 
-    // Step 2 of the resolution order. A part that was unique and is still
-    // unique matches wherever it moved. Equal parts must number exactly
-    // same.count, and the part at same.index must keep its neighbours. A
-    // single survivor of a former pair is never a match.
-    function sameIndexMatch(same, live) {
+    // Step 2 of the resolution order. Equal parts must number exactly
+    // same.count. Twins (count 2 or more) must keep both neighbours at
+    // same.index, so a single survivor of a former pair is never a match. A
+    // unique part must keep one neighbour, or carry other structural
+    // evidence (full row text, or the same scope id), so a short text that
+    // reappears in another place does not take the thread.
+    function sameIndexMatch(same, live, evidence) {
         if (!same || typeof same.count !== "number" || typeof same.index !== "number") return -1;
         if (!Array.isArray(live) || live.length !== same.count) return -1;
-        if (same.count === 1) return same.index === 0 ? 0 : -1;
         const c = live[same.index];
-        if (!c || c.prev !== same.prev || c.next !== same.next) return -1;
+        if (!c) return -1;
+        if (same.count === 1) return evidence || c.prev === same.prev || c.next === same.next ? 0 : -1;
+        if (c.prev !== same.prev || c.next !== same.next) return -1;
         return same.index;
     }
 
@@ -381,9 +388,15 @@ export function canvasCommentKit() {
     function svgPartKey(el) {
         if (!isSvgPart(el)) return null;
         const svg = el.localName === "svg" && !el.ownerSVGElement ? el : (el.closest("svg") || el.ownerSVGElement);
+        // An svg without an id is named by the set of its part names, not by
+        // its position: a chart inserted before it must not take its place.
         let key = "";
         if (svg && svg.id) key = "#" + svg.id;
-        else if (svg) key = "@" + Array.prototype.indexOf.call(el.ownerDocument.querySelectorAll("svg"), svg);
+        else if (svg) {
+            const names = Array.prototype.map.call(svg.querySelectorAll("[data-part]"), (x) => x.getAttribute("data-part"));
+            if (svg.hasAttribute("data-part")) names.push(svg.getAttribute("data-part"));
+            key = "$" + hashOf(names.sort().join("\n")).slice(0, 16);
+        }
         return { svg: key, name: el.getAttribute("data-part") };
     }
 
@@ -407,7 +420,10 @@ export function canvasCommentKit() {
                 if (first && first.cells.length && Array.prototype.every.call(first.cells, (x) => x.localName === "th")) row = first;
             }
             const cells = row ? Array.prototype.map.call(row.cells, (x) => textInfo(x).text) : [];
-            h = { cells, key: table.id ? "#" + table.id : "h:" + hashOf(cells.join("\t")) };
+            // One label per logical column, so column spans line up.
+            const byCol = [];
+            if (row) for (const x of row.cells) for (let k = 0; k < Math.max(1, x.colSpan || 1); k++) byCol.push(textInfo(x).text);
+            h = { cells, byCol, key: table.id ? "#" + table.id : "h:" + hashOf(cells.join("\t")) };
             c.header.set(table, h);
         }
         return h;
@@ -421,7 +437,14 @@ export function canvasCommentKit() {
         const table = row && row.closest("table");
         if (table) {
             const h = headerOf(table);
-            t = { key: h.key, cells: Array.prototype.map.call(row.cells, (x) => textInfo(x).text), header: h.cells.slice() };
+            // header[i] is the label over cell i of this row.
+            const header = [];
+            let at = 0;
+            for (const x of row.cells) {
+                header.push(h.byCol[at] === undefined ? "" : h.byCol[at]);
+                at += Math.max(1, x.colSpan || 1);
+            }
+            t = { key: h.key, cells: Array.prototype.map.call(row.cells, (x) => textInfo(x).text), header };
             if (el !== row) t.col = el.cellIndex;
         }
         c.table.set(el, t);
@@ -551,27 +574,41 @@ export function canvasCommentKit() {
         return { anchor, quote: quoteOf(textInfo(el).text) };
     }
 
+    // The first and last text inside the range that belongs to a part and
+    // shows something. Element boundaries (a whole section, a triple click)
+    // map inward to that text.
+    function rangeEnds(range) {
+        let first = null;
+        let last = null;
+        const root = range.commonAncestorContainer;
+        const nodes = root.nodeType === 3 ? [root] : textNodesUnder(root);
+        for (const n of nodes) {
+            if (!range.intersectsNode(n) || !partOf(n)) continue;
+            const s0 = n === range.startContainer ? range.startOffset : 0;
+            const e0 = n === range.endContainer ? range.endOffset : n.data.length;
+            if (e0 <= s0 || !/\S/.test(n.data.slice(s0, e0))) continue;
+            if (!first) first = [n, s0];
+            last = [n, e0];
+        }
+        return first && last ? { start: first, end: last } : null;
+    }
+
     function captureRange(range) {
         if (!range || range.collapsed) return null;
-        const startEl = partOf(range.startContainer);
-        let endEl = partOf(range.endContainer);
-        if (!startEl || !endEl) return null;
         if (inEditable(range.startContainer) || inEditable(range.endContainer)) return null;
-        const so = normOffset(startEl, range.startContainer, range.startOffset);
-        let eo = normOffset(endEl, range.endContainer, range.endOffset);
-        // A triple click ends at the start of the next part: end the range
-        // where its text ends instead.
-        if (eo === 0 && endEl !== startEl) {
-            const nodes = textNodesUnder(range.commonAncestorContainer.nodeType === 3 ? range.commonAncestorContainer.parentNode : range.commonAncestorContainer);
-            let last = null;
-            for (const n of nodes) {
-                if (range.intersectsNode(n) && n !== range.endContainer && /\S/.test(n.data) && partOf(n)) last = n;
-            }
-            if (!last) return null;
-            endEl = partOf(last);
-            eo = normOffset(endEl, last, last.data.length);
-        }
-        const text = rangeText(range);
+        const ends = rangeEnds(range);
+        if (!ends) return null;
+        const [sn, so0] = ends.start;
+        const [en, eo0] = ends.end;
+        if (inEditable(sn) || inEditable(en)) return null;
+        const startEl = partOf(sn);
+        const endEl = partOf(en);
+        const so = normOffset(startEl, sn, so0);
+        const eo = normOffset(endEl, en, eo0);
+        const r = range.cloneRange();
+        r.setStart(sn, so0);
+        r.setEnd(en, eo0);
+        const text = rangeText(r);
         if (!text) return null;
         const startText = textInfo(startEl).text;
         const endText = textInfo(endEl).text;
@@ -594,18 +631,23 @@ export function canvasCommentKit() {
         if (typeof t.id === "string" && t.id) {
             const el = doc.getElementById(t.id);
             if (el && el.localName === t.tag) {
-                idEl = el;
-                if (textInfo(el).hash === t.hash && tableEvidenceEqual(t.table, tableOf(el))) return { status: "exact", el };
+                if (textInfo(el).hash === t.hash) {
+                    if (tableEvidenceEqual(t.table, tableOf(el))) return { status: "exact", el };
+                } else idEl = el;
             }
         }
         const live = candidates(doc, t.tag, t.hash, t.table, t.part);
-        const at = sameIndexMatch(t.same, live.map((el) => ({ prev: neighborHash(el, -1), next: neighborHash(el, 1) })));
+        let evidence = false;
+        if (live.length === 1) {
+            const sc = scopeOf(live[0]);
+            evidence = !!t.table || (!!t.scope && !!sc && sc.id === t.scope.id);
+        }
+        const at = sameIndexMatch(t.same, live.map((el) => ({ prev: neighborHash(el, -1), next: neighborHash(el, 1) })), evidence);
         if (at >= 0) return { status: "exact", el: live[at] };
         if (idEl) return { status: "approximate", reason: "text-changed", el: idEl };
         if (t.part) {
-            for (const el of allParts(doc)) {
-                if (el.localName === t.tag && samePart(t.part, svgPartKey(el))) return { status: "approximate", reason: "text-changed", el };
-            }
+            const named = allParts(doc).filter((el) => el.localName === t.tag && samePart(t.part, svgPartKey(el)));
+            if (named.length === 1 && textInfo(named[0]).hash !== t.hash) return { status: "approximate", reason: "text-changed", el: named[0] };
         }
         if (t.scope && typeof t.scope.id === "string") {
             const sc = doc.getElementById(t.scope.id);
@@ -632,9 +674,11 @@ export function canvasCommentKit() {
         const re = resolveTarget(doc, anchor.end.target);
         let range = null;
         let matches = false;
-        if (rs.status === "exact" && re.status === "exact") {
-            const so = Number(anchor.start.offset) || 0;
-            const eo = Number(anchor.end.offset) || 0;
+        const so = anchor.start.offset;
+        const eo = anchor.end.offset;
+        const okOffset = (el, o) => Number.isInteger(o) && o >= 0 && o <= textInfo(el).text.length;
+        if (rs.status === "exact" && re.status === "exact" && okOffset(rs.el, so) && okOffset(re.el, eo)
+            && (rs.el !== re.el || so < eo) && !(rs.el.compareDocumentPosition(re.el) & 2)) {
             range = rangeBetween(doc, rs.el, so, re.el, eo);
             if (range) {
                 const st = textInfo(rs.el).text;
@@ -782,6 +826,10 @@ export function canvasCommentKit() {
         let selTarget = null;
         let picker = null;
         let results = new Map();
+        let stateSeq = 0;
+        let resultsSeq = -1;
+        const nodeKeys = new WeakMap();
+        let nodeKeyNext = 0;
         let lastPosted = "";
         const sent = [];
         const listeners = [];
@@ -897,6 +945,7 @@ export function canvasCommentKit() {
             const next = new Map();
             for (const t of state.threads) next.set(t.tid, resolveThread(doc, t, ctx));
             results = next;
+            resultsSeq = stateSeq;
             applyHighlights();
             scheduleLayout();
             schedulePost();
@@ -923,7 +972,8 @@ export function canvasCommentKit() {
             if (postTimer || !state) return;
             postTimer = win.setTimeout(() => {
                 postTimer = 0;
-                if (!state) return;
+                // Only results computed for the current state are posted.
+                if (!state || resultsSeq !== stateSeq) return;
                 const payload = resolvedPayload();
                 const key = JSON.stringify(payload);
                 if (key === lastPosted) return;
@@ -1056,7 +1106,11 @@ export function canvasCommentKit() {
                     const rects = r.range.getClientRects();
                     const last = rects[rects.length - 1];
                     if (!last || !inViewport(last)) continue;
-                    key = "t:" + Math.round(last.right) + ":" + Math.round(last.top);
+                    // Threads share a marker only when their ranges end at the
+                    // same text position, not merely at the same pixel.
+                    const endNode = r.range.endContainer;
+                    if (!nodeKeys.has(endNode)) nodeKeys.set(endNode, ++nodeKeyNext);
+                    key = "t:" + nodeKeys.get(endNode) + ":" + r.range.endOffset;
                     spot = { x: last.right + 2, y: last.top + (last.height - BTN) / 2, dir: 1 };
                 } else {
                     const kind = kindOf(r.el);
@@ -1126,10 +1180,17 @@ export function canvasCommentKit() {
                     let y = touch ? end.bottom + GAP + 16 : end.top - BTN - GAP;
                     if (!touch && y < 2) y = end.bottom + GAP;
                     if (touch && y + BTN > win.innerHeight - 2) y = end.top - BTN - GAP;
-                    const cap = selTarget.cap;
                     const range = selTarget.range;
                     const b = button("sel", "sel", labelFor("sel"), 0,
-                        () => { postTarget(cap, range.getBoundingClientRect()); selTarget = null; scheduleLayout(); });
+                        () => {
+                            // Capture again: the page may have changed the
+                            // text since the button appeared.
+                            invalidate();
+                            const cap = captureRange(range);
+                            if (cap) postTarget(cap, range.getBoundingClientRect());
+                            selTarget = null;
+                            scheduleLayout();
+                        });
                     place(b, { x: end.right - BTN / 2, y, dir: -1 });
                 }
             }
@@ -1227,11 +1288,10 @@ export function canvasCommentKit() {
             const sel = win.getSelection ? win.getSelection() : null;
             if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
             if (inEditable(sel.anchorNode) || inEditable(sel.focusNode)) return null;
-            const first = sel.getRangeAt(0);
-            const last = sel.getRangeAt(sel.rangeCount - 1);
-            const range = doc.createRange();
-            range.setStart(first.startContainer, first.startOffset);
-            range.setEnd(last.endContainer, last.endOffset);
+            // Several ranges (Firefox table or Ctrl selections) cannot be one
+            // anchor without taking in text that was not selected.
+            if (sel.rangeCount !== 1) return null;
+            const range = sel.getRangeAt(0).cloneRange();
             const cap = captureRange(range);
             return cap ? { cap, range } : null;
         }
@@ -1337,7 +1397,7 @@ export function canvasCommentKit() {
                 } else if (ours(r.target)) continue;
                 mine = false;
             }
-            if (lost) repair();
+            if (lost || (!mine && (host.parentNode !== doc.documentElement || !styleEl.isConnected))) repair();
             if (mine) return;
             invalidate();
             scheduleResolve(false);
@@ -1348,9 +1408,11 @@ export function canvasCommentKit() {
             listeners.push([target, type, fn, opt]);
         }
 
+        // The host is attached once per activation. Later reattachments go
+        // through repair() and its budget only.
         function activate() {
-            attachHost();
             if (active) return;
+            attachHost();
             active = true;
             const passive = { capture: true, passive: true };
             on(win, "mousemove", onMouseMove, passive);
@@ -1407,13 +1469,17 @@ export function canvasCommentKit() {
         }
 
         function onMessage(e) {
-            if (e.source && e.source !== win.parent) return;
+            if (e.source !== win.parent) return;
             const d = e.data;
             if (!d || typeof d !== "object" || d.type !== "canvas-comments-state") return;
             const next = validateState(d);
             if (!next) return;
-            if (state && state.gen !== next.gen) lastPosted = "";
             state = next;
+            stateSeq++;
+            results = new Map();
+            lastPosted = "";
+            win.clearTimeout(postTimer);
+            postTimer = 0;
             if (doc.readyState === "loading") doc.addEventListener("DOMContentLoaded", apply, { once: true });
             else apply();
         }

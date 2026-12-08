@@ -307,6 +307,19 @@ test.describe("anchors", () => {
         expect(r).toMatchObject({ s: "p", so: 0, e: "rollback" });
         expect(r.quote.startsWith("We ship")).toBe(true);
         expect(r.quote.endsWith("no data migration.")).toBe(true);
+        // Two ranges at once (Firefox supports it): no button.
+        await sendState(page, state());
+        const ranges = await frame.evaluate(() => {
+            const sel = getSelection();
+            sel.removeAllRanges();
+            const a = document.createRange(); a.selectNodeContents(document.querySelector("[data-k=ship]"));
+            const b = document.createRange(); b.selectNodeContents(document.querySelector("[data-k=loose]"));
+            sel.addRange(a); sel.addRange(b);
+            return sel.rangeCount;
+        });
+        await page.waitForTimeout(400);
+        if (ranges > 1) expect((await shadowButtons(frame)).filter((x) => x.kind === "sel")).toEqual([]);
+        else expect((await shadowButtons(frame)).filter((x) => x.kind === "sel").length).toBe(1);
     });
 
     test("svg data-part anchors follow the part name", async ({ page }) => {
