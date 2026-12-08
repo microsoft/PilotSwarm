@@ -147,11 +147,14 @@ test.describe("anchors", () => {
         expect(cap.anchor.target.hash).toMatch(/^[0-9a-f]{64}$/);
         expect(cap.quote).toBe("This paragraph has no id and no scope around it.");
         expect(await resolveIn(frame, thread("t1", cap))).toMatchObject({ status: "exact", k: "loose" });
-        // Identity follows content: the paragraph moved above the heading.
+        // A new part next to it: one neighbour stays, so it is still exact.
+        frame = await openCanvas(page, edit(base, [`<table id="stages">`, `<p data-k="new">A new paragraph.</p><table id="stages">`]));
+        expect(await resolveIn(frame, thread("t1", cap))).toMatchObject({ status: "exact", k: "loose" });
+        // Moved between other parts with no id or scope to vouch for it: not exact.
         frame = await openCanvas(page, edit(base,
             [`<p data-k="loose">This paragraph has no id and no scope around it.</p>\n`, ""],
             [`<h1 data-k="title">`, `<p data-k="loose">This paragraph has no id and no scope around it.</p><h1 data-k="title">`]));
-        expect(await resolveIn(frame, thread("t1", cap))).toMatchObject({ status: "exact", k: "loose" });
+        expect((await resolveIn(frame, thread("t1", cap))).status).not.toBe("exact");
     });
 
     test("approximate when an id part changes or a scoped part moves; lost without either", async ({ page }) => {
@@ -198,6 +201,21 @@ test.describe("anchors", () => {
         const r = await resolveIn(frame, thread("q", cap));
         expect(r.status).not.toBe("exact");
         expect(r).toMatchObject({ status: "approximate", reason: "moved", k: "intro" });
+    });
+
+    test("a short unique paragraph that reappears in another section is not exact", async ({ page }) => {
+        const base = `<!doctype html><html><body><section id="deploy"><h2>Deploy</h2><p data-k="ready">Ready</p><p>Then wait.</p></section>
+<section id="rollback"><h2>Rollback</h2><p>Stop traffic.</p><p>Restore.</p></section></body></html>`;
+        let frame = await openCanvas(page, base);
+        const cap = await capturePart(frame, "ready");
+        frame = await openCanvas(page, edit(base, [`<p data-k="ready">Ready</p>`, ""], [`<p>Restore.</p>`, `<p>Restore.</p><p data-k="new-ready">Ready</p>`]));
+        const r = await resolveIn(frame, thread("r", cap));
+        expect(r.status).not.toBe("exact");
+        expect(r.k).not.toBe("new-ready");
+        expect(r).toMatchObject({ status: "approximate", reason: "moved", k: "deploy" });
+        // Moved within its own section: the scope vouches for it.
+        frame = await openCanvas(page, edit(base, [`<p data-k="ready">Ready</p><p>Then wait.</p>`, `<p>Then wait.</p><p>Later.</p><p data-k="ready">Ready</p>`]));
+        expect(await resolveIn(frame, thread("r", cap))).toMatchObject({ status: "exact", k: "ready" });
     });
 
     test("deleted and reordered duplicate rows never move a thread to the twin row", async ({ page }) => {
@@ -261,6 +279,36 @@ test.describe("anchors", () => {
         expect((await resolveIn(frame, thread("c", cell))).status).not.toBe("exact");
     });
 
+    test("cell headers follow column spans, and a reused id with the same text is not 'text changed'", async ({ page }) => {
+        const base = `<!doctype html><html><body><table id="t"><tr><th colspan="2">Region</th><th>Status</th></tr>
+<tr><td>US</td><td>West</td><td id="s1" data-k="s1">yes</td></tr><tr><td>EU</td><td>North</td><td data-k="s2">yes</td></tr></table></body></html>`;
+        let frame = await openCanvas(page, base);
+        const cap = await capturePart(frame, "s1");
+        expect(cap.anchor.target.table).toMatchObject({ col: 2, header: ["Region", "Region", "Status"] });
+        frame = await openCanvas(page, edit(base, ["<th>Status</th>", "<th>State</th>"]));
+        expect((await resolveIn(frame, thread("c", cap))).status).not.toBe("exact");
+        // The id moved to the EU row; its text is the same, its row is not.
+        frame = await openCanvas(page, edit(base, [`<td id="s1" data-k="s1">yes</td>`, `<td data-k="s1">no</td>`], [`<td data-k="s2">yes</td>`, `<td id="s1" data-k="s2">yes</td>`]));
+        const r = await resolveIn(frame, thread("c", cap));
+        expect(r.status).not.toBe("exact");
+        expect(r.reason).not.toBe("text-changed");
+    });
+
+    test("a selection with element boundaries maps inward; disjoint selections are declined", async ({ page }) => {
+        const frame = await openCanvas(page, fixture("release.html"));
+        const r = await frame.evaluate(() => {
+            const sec = document.getElementById("intro");
+            const range = document.createRange();
+            range.setStart(sec, 0);
+            range.setEnd(sec, sec.childNodes.length);
+            const cap = window.__kit.captureRange(range);
+            return cap && { quote: cap.quote, s: cap.anchor.start.target.tag, so: cap.anchor.start.offset, e: cap.anchor.end.target.id };
+        });
+        expect(r).toMatchObject({ s: "p", so: 0, e: "rollback" });
+        expect(r.quote.startsWith("We ship")).toBe(true);
+        expect(r.quote.endsWith("no data migration.")).toBe(true);
+    });
+
     test("svg data-part anchors follow the part name", async ({ page }) => {
         const base = fixture("release.html");
         let frame = await openCanvas(page, base);
@@ -279,6 +327,21 @@ test.describe("anchors", () => {
         expect(await resolveIn(frame, thread("r", ready))).toMatchObject({ status: "approximate", reason: "text-changed", k: "ready" });
         frame = await openCanvas(page, edit(base, [`data-part="ready" data-k="ready"`, `data-part="go" data-k="go"`]));
         expect((await resolveIn(frame, thread("r", ready))).status).not.toBe("exact");
+    });
+
+    test("an anonymous svg is not identified by its position on the page", async ({ page }) => {
+        const chart = (k) => `<svg width="100" height="40"><rect data-part="bar" data-k="${k}" x="0" y="0" width="40" height="20"/><text data-part="label" x="50" y="15">Q1</text></svg>`;
+        const base = `<!doctype html><html><body><p>Chart:</p>${chart("old")}</body></html>`;
+        let frame = await openCanvas(page, base);
+        const cap = await capturePart(frame, "old");
+        expect(cap.anchor.target.part.svg.startsWith("@")).toBe(false);
+        frame = await openCanvas(page, edit(base, [`<p>Chart:</p>`, `<p>Chart:</p>${chart("new")}`]));
+        const r = await resolveIn(frame, thread("b", cap));
+        expect(r.status === "exact" && r.k === "new").toBe(false);
+        expect(r.k).not.toBe("new");
+        // A text change inside the same chart stays on its part.
+        frame = await openCanvas(page, edit(base, [`y="15">Q1</text>`, `y="15">Q2</text>`]));
+        expect(await resolveIn(frame, thread("b", cap))).toMatchObject({ status: "exact", k: "old" });
     });
 
     test("multi-part, backward and multi-line selections are stored in document order", async ({ page }) => {
@@ -329,6 +392,15 @@ test.describe("anchors", () => {
         const once = { rev: 6, anchor: { kind: "text", quote: "15 minutes", target: { tag: "p", id: "rollback" } } };
         expect(await resolveIn(frame, thread("x", row, { override: once }), ctx)).toMatchObject({ status: "exact", k: "rollback", text: "15 minutes" });
         const twice = { rev: 6, anchor: { kind: "text", quote: "e", target: { tag: "p", id: "rollback" } } };
+        // Bad offsets in a stored anchor never build a range.
+        const textCap = await captureText(await openCanvas(page, base), "Rollback", "15 minutes");
+        frame = await openCanvas(page, base);
+        for (const [so, eo] of [[1.5, 4], [-1, 4], [4, 999], [9, 2]]) {
+            const t = JSON.parse(JSON.stringify(textCap));
+            t.anchor.start.offset = so; t.anchor.end.offset = eo;
+            expect((await resolveIn(frame, thread("b", t))).status, `${so}-${eo}`).not.toBe("exact");
+        }
+        frame = await openCanvas(page, edit(base, [canary, edited]));
         expect((await resolveIn(frame, thread("x", row, { override: twice }), ctx)).override).toBe(false);
     });
 
@@ -381,6 +453,13 @@ test.describe("anchors", () => {
         }));
         if (paint.api) expect(paint.size).toBe(2);
         else expect(paint.tints).toBeGreaterThan(0);
+        // A new state with new threads never posts results of the old list.
+        await page.evaluate(() => { window.msgs = []; });
+        await sendState(page, state([thread("tz", gone)], { gen: 41 }));
+        await expect.poll(async () => (await messages(page, "canvas-comment-resolved")).length).toBeGreaterThan(0);
+        for (const m of await messages(page, "canvas-comment-resolved")) expect(m.results.map((x) => x.tid)).toEqual(["tz"]);
+        await sendState(page, state([thread("ta", a), thread("tb", b), thread("tc", gone)], { gen: 41 }));
+        await waitButtons(frame, (x) => x.kind === "marker" && x.tids === "ta");
         // A resolved thread keeps no marker.
         await sendState(page, state([thread("ta", a, { open: false }), thread("tb", b)], { gen: 42 }));
         await expect.poll(async () => (await shadowButtons(frame)).filter((x) => x.kind === "marker").map((m) => m.tids)).toEqual(["tb"]);
@@ -598,6 +677,36 @@ test.describe("page safety", () => {
         expect((await shadowButtons(frame)).filter((x) => x.kind === "sel")).toEqual([]);
     });
 
+    test("a removed head takes the highlight style with it, and the style comes back", async ({ page }) => {
+        await page.setViewportSize({ width: 1280, height: 800 });
+        const frame = await openCanvas(page, fixture("release.html"));
+        await sendState(page, state());
+        await expect.poll(() => frame.evaluate(() => !!document.querySelector("style[data-ps-comments]"))).toBe(true);
+        await frame.evaluate(() => document.head.remove());
+        await expect.poll(() => frame.evaluate(() => !!document.querySelector("style[data-ps-comments]")), { timeout: 3000 }).toBe(true);
+    });
+
+    test("a page cannot drive the script with a state that is not from the portal", async ({ page }) => {
+        await page.setViewportSize({ width: 1280, height: 800 });
+        const frame = await openCanvas(page, fixture("release.html"));
+        await frame.evaluate(() => window.dispatchEvent(new MessageEvent("message", { data: { type: "canvas-comments-state", gen: 9, on: true, canWrite: true, threads: [] } })));
+        await page.waitForTimeout(300);
+        expect(await frame.evaluate(() => !!document.querySelector("ps-comments"))).toBe(false);
+    });
+
+    test("the selection button posts the text as it is when clicked", async ({ page }) => {
+        await page.setViewportSize({ width: 1280, height: 800 });
+        const frame = await openCanvas(page, `<!doctype html><html><body><p id="a">Alpha <b>beta</b> gamma delta.</p></body></html>`);
+        await sendState(page, state());
+        await frame.evaluate(() => { const p = document.getElementById("a"); getSelection().setBaseAndExtent(p.firstChild, 0, p.lastChild, 6); });
+        await waitButtons(frame, (x) => x.kind === "sel");
+        await frame.evaluate(() => { document.querySelector("b").firstChild.data = "BETA"; });
+        const [sel] = await waitButtons(frame, (x) => x.kind === "sel");
+        await page.mouse.click(...center(sel));
+        await expect.poll(async () => (await messages(page, "canvas-comment-target")).length).toBe(1);
+        expect((await messages(page, "canvas-comment-target"))[0].quote).toBe("Alpha BETA gamma");
+    });
+
     test("a removed host comes back at most once a second and at most five times", async ({ page }) => {
         await page.setViewportSize({ width: 1280, height: 800 });
         const frame = await openCanvas(page, fixture("release.html"));
@@ -617,6 +726,10 @@ test.describe("page safety", () => {
         });
         expect(times.repairs).toBe(5);
         expect(times.back.length).toBe(5);
+        // A later state does not reattach the host outside the budget.
+        await sendState(page, state([], { gen: 2 }));
+        await page.waitForTimeout(1300);
+        expect(await frame.evaluate(() => !!document.querySelector("ps-comments"))).toBe(false);
         for (let i = 1; i < times.back.length; i++) expect(times.back[i] - times.back[i - 1]).toBeGreaterThanOrEqual(950);
         expect(await frame.evaluate(() => !!document.querySelector("ps-comments"))).toBe(false);
     });

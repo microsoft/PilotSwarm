@@ -60,6 +60,10 @@ test("cells compare exactly, or against their compact form", () => {
     assert.ok(!cellsEqual(["a", ""], ["a"]));
     assert.ok(!cellsEqual(["a", "x"], ["a", ""]));
     assert.ok(!cellsEqual(["a", compactCell(long)], ["a", long + "!"]));
+    // Only a stored cell of the compact length can stand for a long cell.
+    const fake = long.slice(0, 10) + "\u2026#" + compactCell(long).slice(-12);
+    assert.ok(!cellsEqual([fake], [long]));
+    assert.ok(!cellsEqual([compactCell(long)], [compactCell(long).slice(0, 63)]));
 });
 
 test("table evidence needs the key, every cell, and the header at the column", () => {
@@ -84,11 +88,21 @@ test("equal parts: the count and the neighbours at the index must both match", (
     assert.equal(sameIndexMatch(same, [{ prev: "P", next: "N" }]), -1);
     // Reordered: same count, different neighbours at the index.
     assert.equal(sameIndexMatch(same, [{ prev: "P", next: "N" }, { prev: "N", next: "" }]), -1);
-    assert.equal(sameIndexMatch({ count: 1, index: 0, prev: "", next: "" }, [{ prev: "", next: "" }]), 0);
-    // A part that was unique and is still unique matches where it moved to.
-    assert.equal(sameIndexMatch({ count: 1, index: 0, prev: "a", next: "" }, [{ prev: "b", next: "" }]), 0);
-    assert.equal(sameIndexMatch({ count: 1, index: 0, prev: "a", next: "" }, [{ prev: "a", next: "" }, { prev: "a", next: "" }]), -1);
+    // Twins need both neighbours, even with other structural evidence.
+    assert.equal(sameIndexMatch(same, [{ prev: "x", next: "P" }, { prev: "P", next: "z" }], true), -1);
     assert.equal(sameIndexMatch(undefined, [{ prev: "", next: "" }]), -1);
+});
+
+test("a unique part keeps one neighbour, or has structural evidence, to stay exact", () => {
+    const one = { count: 1, index: 0, prev: "a", next: "b" };
+    assert.equal(sameIndexMatch(one, [{ prev: "a", next: "b" }]), 0);
+    assert.equal(sameIndexMatch(one, [{ prev: "a", next: "x" }]), 0);
+    assert.equal(sameIndexMatch(one, [{ prev: "x", next: "b" }]), 0);
+    // Moved next to other parts, with no other evidence: not exact.
+    assert.equal(sameIndexMatch(one, [{ prev: "x", next: "y" }]), -1);
+    // Full row text, or the same scope, is evidence enough.
+    assert.equal(sameIndexMatch(one, [{ prev: "x", next: "y" }], true), 0);
+    assert.equal(sameIndexMatch(one, [{ prev: "a", next: "b" }, { prev: "a", next: "b" }]), -1);
 });
 
 test("a text anchor is exact only when both points, the quote and the context match", () => {
