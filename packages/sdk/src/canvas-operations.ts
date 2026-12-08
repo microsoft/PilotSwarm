@@ -384,16 +384,13 @@ export type CanvasOperations = Pick<ReturnType<typeof createCanvasOperations>,
  * latest one, from the canvas record or, without one, from the latest draw event.
  */
 async function carriedClearedRev(catalog: any, target: string, slot: number): Promise<number> {
+    let fromRecord = 0;
     try {
-        const record = await catalog.getCanvasCommentSettings?.(target, slot);
-        if (record && Number(record.drawnRev) > 0) return Number(record.clearedRev) || 0;
-    } catch { /* fall back to the event */ }
-    try {
-        const latest = await latestCanvasEventData(catalog, target, slot);
-        return Number((latest.data as any)?.clearedRev) || 0;
-    } catch {
-        return 0;
-    }
+        fromRecord = Number((await catalog.getCanvasCommentSettings?.(target, slot))?.clearedRev) || 0;
+    } catch { /* the event decides */ }
+    // The event too: a record write can fail after its draw event, and the record would then miss that clear.
+    const latest = await latestCanvasEventData(catalog, target, slot);
+    return Math.max(fromRecord, Number((latest.data as any)?.clearedRev) || 0);
 }
 
 export function createCanvasOperations(deps: CanvasOperationDeps) {

@@ -232,6 +232,8 @@ export interface CanvasCommentSettings {
     clearedRev: number;
     /** The revision of the latest committed draw; 0 when unknown (older rows). */
     drawnRev: number;
+    /** The latest minted revision of the slot (0045). Above drawnRev, a later draw's record write may be missing. */
+    latestRev?: number;
 }
 
 export interface SessionAccessSnapshot {
@@ -3230,7 +3232,7 @@ export class PgSessionCatalog implements SessionCatalog {
 
     async getCanvasCommentSettings(sessionId: string, slot: number): Promise<CanvasCommentSettings | null> {
         const { rows } = await this.pool.query(
-            `SELECT comments, cleared_rev, drawn_rev FROM "${this.sql.schema}".session_canvases
+            `SELECT comments, cleared_rev, drawn_rev, latest_rev FROM "${this.sql.schema}".session_canvases
               WHERE session_id = $1 AND slot = $2`,
             [sessionId, slot],
         );
@@ -3239,6 +3241,7 @@ export class PgSessionCatalog implements SessionCatalog {
             comments: rows[0].comments !== false,
             clearedRev: Number(rows[0].cleared_rev) || 0,
             drawnRev: Number(rows[0].drawn_rev) || 0,
+            latestRev: Number(rows[0].latest_rev) || 0,
         };
     }
 

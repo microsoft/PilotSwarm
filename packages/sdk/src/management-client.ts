@@ -5433,11 +5433,18 @@ export class PilotSwarmManagementClient {
         if (sender) payload.sender = sender;
         const attachments = sanitizePromptAttachmentRefs(options?.attachments);
         if (attachments.length > 0) payload.attachments = attachments;
-        await this._duroxideClient.enqueueEvent(
-            orchId,
-            "messages",
-            JSON.stringify(payload),
-        );
+        try {
+            await this._duroxideClient.enqueueEvent(
+                orchId,
+                "messages",
+                JSON.stringify(payload),
+            );
+        } catch (error) {
+            // The queue may have taken the message before the error: a caller that tracks it (canvas comments)
+            // must treat the outcome as unknown, not as a refusal.
+            if (error && typeof error === "object") (error as { enqueueOutcomeUnknown?: boolean }).enqueueOutcomeUnknown = true;
+            throw error;
+        }
     }
 
     /**
