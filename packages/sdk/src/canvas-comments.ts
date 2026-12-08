@@ -14,7 +14,8 @@
  * key (`cm/mode`), it overwrites it at its current revision.
  *
  * Writes are compare-and-set on the row revision (`krev`). The send protocol is claim (batch row `claimed`),
- * enqueue (one `[canvas-comments]` user message with `clientMessageIds: [batch]`), queue (`claimed` -> `queued`).
+ * enqueue (one `[canvas-comments]` user message with the server-owned queue id `cm:<slot>:<batch>`), queue
+ * (`claimed` -> `queued`).
  * The outcome comes from one session event: `user.message` delivers (the items get `sent: 1`, one write per
  * thread, then the batch row is deleted); `session.fifo_overflow` or `pending_messages.cancelled` returns the
  * items. Thread rows never change during a send.
@@ -27,8 +28,8 @@ import {
     type CanvasKvBy, type CanvasKvPrincipal, type CanvasKvStore, type CanvasKvWriteResult,
 } from "./canvas-kv.js";
 import type { CanvasCommentSettings, SessionEvent } from "./cms.js";
-import { latestCanvasEventData } from "./canvas-support.js";
-import { CANVAS_SLOT_ERROR } from "../api/src/canvas-slots.js";
+import { eventSlot, latestCanvasEventData } from "./canvas-support.js";
+import { CANVAS_EVENT_WINDOW, CANVAS_SLOT_ERROR } from "../api/src/canvas-slots.js";
 
 // ─── Limits ──────────────────────────────────────────────────────
 
@@ -48,11 +49,16 @@ export const CANVAS_COMMENT_SCAN_PAGE = 200;
 export const CANVAS_COMMENT_SCAN_MAX_PAGES = 10;
 /** The list scan never moves its cursor over an event younger than this: a later commit may fill a lower seq. */
 export const CANVAS_COMMENT_SCAN_SAFETY_MS = 60 * 1000;
-/** A `returned` batch row is dropped by its author's list after this long. */
-export const CANVAS_COMMENT_RETURNED_TTL_MS = 24 * 60 * 60 * 1000;
+/** A settled (`delivered` or `returned`) batch row is a receipt; its author's list drops it after this long. */
+export const CANVAS_COMMENT_RECEIPT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** The queue id of a send: owned by the server and scoped to the slot, so a client batch id names one send only. */
+export function canvasCommentQueueId(slot: number, batch: string): string {
+    return `cm:${slot}:${batch}`;
+}
 const RETRIES = 3;
 /** The most deleted reply ids a thread remembers. */
-const REMOVED_RIDS_MAX = 100;
+const DELETED_RIDS_MAX = 50;
 const MODE_KEY = "cm/mode";
 const THREAD_PREFIX = "cm/t/";
 const BATCH_PREFIX = "cm/b/";
@@ -103,7 +109,7 @@ export type ThreadRow = {
     resolved: boolean;
     override?: { anchor: ShortAnchor; rev: number; by: Person };
     /** Ids of deleted replies, newest last, so a reply id is never used twice. */
-    removed?: string[];
+    deletedRids?: string[];
 };
 
 export type ItemStatus = "saved" | "queued" | "sent";
@@ -118,7 +124,11 @@ export type BatchRow = {
     createdAt: string;
     /** `"<tid>/<rid or ->@<krev>"`: the item and the thread row revision it was claimed at. */
     items: string[];
-    status: "claimed" | "queued" | "returned";
+    status: "claimed" | "queued" | "returned" | "delivered";
+    /** When the outcome was settled (delivered or returned). */
+    settledAt?: string;
+    /** Items that were not marked sent at delivery, because they were deleted after the send. */
+    notes?: string[];
     /** The last session event sequence before the enqueue. */
     afterSeq: number;
     /** The last event sequence that a list scan has read. */
@@ -162,6 +172,7 @@ export interface CanvasCommentStore extends CanvasKvStore {
     getSessionEvents(sessionId: string, afterSeq?: number, limit?: number, eventTypes?: string[]): Promise<SessionEvent[]>;
     getSessionEventsBefore(sessionId: string, beforeSeq: number, limit?: number, eventTypes?: string[]): Promise<SessionEvent[]>;
     getCanvasCommentSettings?(sessionId: string, slot: number): Promise<CanvasCommentSettings | null>;
+    setCanvasCommentSettings?(sessionId: string, slot: number, settings: { rev: number; comments: boolean; clearedRev: number }): Promise<void>;
 }
 
 export interface CanvasCommentDeps {
@@ -472,12 +483,19 @@ class Ctx {
         if (record && record.drawnRev > 0 && (record.latestRev === undefined || record.latestRev <= record.drawnRev)) return record;
         const latest = await latestCanvasEventData(this.store, this.sid, this.slot);
         if (record && record.drawnRev >= latest.rev && record.drawnRev > 0) return record;
+        // The committed draw event is the authority; the record is its cache. Repair it (non-fatal).
         const data = (latest.data ?? {}) as Record<string, unknown>;
-        return {
+        const fromEvent = {
             comments: data.comments !== false,
             clearedRev: Math.max(record?.clearedRev ?? 0, Number(data.clearedRev) || 0),
             drawnRev: latest.rev,
         };
+        if (latest.rev > 0) {
+            try {
+                await this.store.setCanvasCommentSettings?.(this.sid, this.slot, { rev: latest.rev, comments: fromEvent.comments, clearedRev: fromEvent.clearedRev });
+            } catch { /* the next read repairs it */ }
+        }
+        return fromEvent;
     }
 
     async latestSeq(): Promise<number> {
@@ -542,15 +560,12 @@ function isLive(row: BatchRow): boolean {
     return row.status === "claimed" || row.status === "queued";
 }
 
-/** True when `a` was claimed strictly after `b`, by their store times (a claimed row is never rewritten). */
-function claimedLater(a: { updatedAt: string }, b: { updatedAt: string }): boolean {
-    const ta = Date.parse(a.updatedAt); const tb = Date.parse(b.updatedAt);
-    return Number.isFinite(ta) && Number.isFinite(tb) && ta > tb;
-}
-
-/** Claim order: a claimed batch row is never rewritten while claimed, so its store time is the claim time. */
-function claimOrder(a: { batch: string; updatedAt: string }, b: { batch: string; updatedAt: string }): number {
-    const ta = Date.parse(a.updatedAt); const tb = Date.parse(b.updatedAt);
+/**
+ * Claim order: the claim time, then the batch id. The fence write of each thread (fenceAndEnqueue) is what keeps
+ * two overlapping claims from both enqueueing; this order only decides which one stops first.
+ */
+function claimOrder(a: { batch: string; value: BatchRow }, b: { batch: string; value: BatchRow }): number {
+    const ta = Date.parse(a.value.createdAt); const tb = Date.parse(b.value.createdAt);
     if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) return ta - tb;
     return a.batch < b.batch ? -1 : a.batch > b.batch ? 1 : 0;
 }
@@ -604,7 +619,7 @@ function buildMessage(slot: number, batch: string, items: Array<{ tid: string; r
             };
         }),
     };
-    const measure = (prompt: string) => utf8Bytes(JSON.stringify({ prompt, clientMessageIds: [batch], ...(sender ? { sender } : {}) }));
+    const measure = (prompt: string) => utf8Bytes(JSON.stringify({ prompt, clientMessageIds: [canvasCommentQueueId(slot, batch)], ...(sender ? { sender } : {}) }));
     const prompt = CANVAS_COMMENTS_MESSAGE_PREFIX + JSON.stringify(full);
     if (measure(prompt) <= CANVAS_COMMENT_MESSAGE_MAX_BYTES) return prompt;
     const refs = {
@@ -797,7 +812,7 @@ async function opReply(ctx: Ctx, r: Record<string, any>): Promise<CommentResult>
     for (let attempt = 0; attempt <= RETRIES; attempt++) {
         const t = await ctx.thread(r.tid);
         if (!t) return notFound(ctx, r.tid);
-        if ((t.value.removed ?? []).includes(rid)) return fail("CONFLICT", "This reply id was used before.");
+        if ((t.value.deletedRids ?? []).includes(rid)) return fail("CONFLICT", "This reply id was used before.");
         const existing = t.value.replies.find((x) => x.rid === rid);
         if (existing) {
             if (!samePerson(existing.author, ctx.who.person) || existing.text !== r.text) return fail("CONFLICT", "This reply id is already used.");
@@ -856,8 +871,8 @@ async function opDelete(ctx: Ctx, r: Record<string, any>): Promise<CommentResult
         if (reply.sent === 1) return fail("CONFLICT", "This reply was sent. It cannot be deleted.");
         const held = await ctx.heldItems();
         if (held.has(itemKey(r.tid, r.rid))) return fail("CONFLICT", "This reply is being sent. Wait for the outcome.");
-        const removed = [...(t.value.removed ?? []), r.rid].slice(-REMOVED_RIDS_MAX);
-        const row: ThreadRow = { ...t.value, replies: t.value.replies.filter((x) => x.rid !== r.rid), removed };
+        const deletedRids = [...(t.value.deletedRids ?? []), r.rid].slice(-DELETED_RIDS_MAX);
+        const row: ThreadRow = { ...t.value, replies: t.value.replies.filter((x) => x.rid !== r.rid), deletedRids };
         const w = await ctx.put(key, row, t.krev, "deleting the reply");
         if (!w.ok) return w.code === "CONFLICT" ? fail("CONFLICT", "This comment changed. Reload it.", { krev: w.rev }) : writeFail(w, "thread");
         return { ok: true, thread: ctx.viewThread(r.tid, row, w.rev ?? 0, held) };
@@ -900,6 +915,15 @@ async function opMode(ctx: Ctx, r: Record<string, any>): Promise<CommentResult> 
     return { ok: true, mode: { on: r.on, setRev: r.rev, krev: w.rev ?? 0 } };
 }
 
+/** True when a `session.canvas_updated` event of this slot records `rev` as a draw that is not a clear. */
+async function committedDraw(ctx: Ctx, rev: number): Promise<boolean> {
+    const rows = await ctx.store.getSessionEventsBefore(ctx.sid, Number.MAX_SAFE_INTEGER, CANVAS_EVENT_WINDOW, ["session.canvas_updated"]);
+    return (rows || []).some((row) => {
+        const data = (row?.data ?? {}) as Record<string, unknown>;
+        return eventSlot(row) === ctx.slot && Number(data.rev) === rev && Number(data.clearedRev) !== rev;
+    });
+}
+
 async function opReanchor(ctx: Ctx, r: Record<string, any>): Promise<CommentResult> {
     if (typeof r.tid !== "string" || !ID_RE.test(r.tid)) return invalid("tid must be 10 characters a-z0-9");
     const bad = validateCanvasCommentShortAnchor(r.anchor);
@@ -908,6 +932,7 @@ async function opReanchor(ctx: Ctx, r: Record<string, any>): Promise<CommentResu
     const badRev = await checkRev(ctx, r.rev, canvas);
     if (badRev) return invalid(badRev);
     if (r.rev < 1 || r.rev <= canvas.clearedRev) return invalid(`rev must be a drawn canvas revision after the last clear (rev ${canvas.clearedRev})`);
+    if (!(await committedDraw(ctx, r.rev))) return invalid(`rev ${r.rev} is not a committed, non-empty draw of slot ${ctx.slot}`);
     for (let attempt = 0; attempt <= RETRIES; attempt++) {
         const t = await ctx.thread(r.tid);
         if (!t) return notFound(ctx, r.tid, "This thread was deleted: the person withdrew it.");
@@ -963,11 +988,6 @@ async function sendItems(ctx: Ctx, batch: string, items: Array<{ tid: string; ri
             return fenceAndEnqueue(ctx, batch, { value: row, krev: existing.krev, updatedAt: existing.updatedAt });
         }
         return { ok: true, batch: view, threads: await ctx.viewsOf(view.items.map((k) => k.split("/")[0])) };
-    }
-    // Queue events name a batch by id for the whole session, so the id must not be live on another slot.
-    for (let other = 1; other <= 10; other++) {
-        if (other === ctx.slot) continue;
-        if (await ctx.store.canvasKvGet(ctx.sid, other, batchKey)) return fail("CONFLICT", "This send id is already used.");
     }
     // Step 1: the caller's saved items, and the live batches.
     const threads = new Map<string, Row<ThreadRow>>();
@@ -1031,9 +1051,8 @@ async function fenceAndEnqueue(ctx: Ctx, batch: string, me: Row<BatchRow>): Prom
     const clash: string[] = [];
     for (const b of await ctx.batches()) {
         if (b.batch === batch || !isLive(b.value)) continue;
-        // A claim strictly later than mine loses to me. Store times have millisecond precision: on a tie both
-        // claims stop (a retry sends), so two claims never both enqueue.
-        if (b.value.status === "claimed" && claimedLater(b, me)) continue;
+        // Only an older live batch stops mine; a later claim stops itself when it reads mine.
+        if (claimOrder(b, { batch, value: me.value }) > 0) continue;
         for (const key of itemKeysOf(b.value)) if (mine.has(key)) clash.push(key);
     }
     if (clash.length) return withdraw(fail("CONFLICT", "Another send already holds these comments.", { changed: [...new Set(clash)] }));
@@ -1072,7 +1091,7 @@ async function fenceAndEnqueue(ctx: Ctx, batch: string, me: Row<BatchRow>): Prom
     const prompt = buildMessage(ctx.slot, batch, parts, ctx.deps.sender);
     // Step 2, enqueue.
     try {
-        await ctx.deps.enqueue!(prompt, { clientMessageIds: [batch] });
+        await ctx.deps.enqueue!(prompt, { clientMessageIds: [canvasCommentQueueId(ctx.slot, batch)] });
     } catch (error: any) {
         if (error?.enqueueOutcomeUnknown === true) {
             // The queue may have taken it. The claim stays: an event settles it, or "Send again" after 2 minutes
@@ -1125,28 +1144,14 @@ async function dropReturnedHolding(ctx: Ctx, batch: string, row: BatchRow): Prom
 
 // ─── Reconcile ───────────────────────────────────────────────────
 
-/** True when a recorded prompt carries the `[canvas-comments]` line of this slot and batch (merged turns keep it whole). */
-function promptCarriesBatch(content: unknown, slot: number, batch: string): boolean {
-    if (typeof content !== "string") return false;
-    for (const line of content.split("\n")) {
-        if (!line.startsWith(CANVAS_COMMENTS_MESSAGE_PREFIX)) continue;
-        try {
-            const body = JSON.parse(line.slice(CANVAS_COMMENTS_MESSAGE_PREFIX.length));
-            if (body && body.batch === batch && body.slot === slot) return true;
-        } catch { /* not ours */ }
-    }
-    return false;
-}
-
 /**
- * The outcome one event gives a batch: a `user.message` that names the batch id and carries its comment line
- * delivers; a `session.fifo_overflow` or `pending_messages.cancelled` that names the id returns. Anything else: none.
+ * The outcome one event gives a batch, matched only on the server-owned queue id `cm:<slot>:<batch>`:
+ * `user.message` delivers; `session.fifo_overflow` or `pending_messages.cancelled` returns. Anything else: none.
  */
 function outcomeOf(ev: SessionEvent | undefined, slot: number, batch: string): "delivered" | "returned" | null {
-    const data = (ev?.data ?? {}) as { clientMessageIds?: unknown; content?: unknown };
-    if (!ev || !OUTCOME_EVENTS.includes(ev.eventType) || !Array.isArray(data.clientMessageIds) || !data.clientMessageIds.includes(batch)) return null;
-    if (ev.eventType === "user.message") return promptCarriesBatch(data.content, slot, batch) ? "delivered" : null;
-    return "returned";
+    const ids = (ev?.data as { clientMessageIds?: unknown } | undefined)?.clientMessageIds;
+    if (!ev || !OUTCOME_EVENTS.includes(ev.eventType) || !Array.isArray(ids) || !ids.includes(canvasCommentQueueId(slot, batch))) return null;
+    return ev.eventType === "user.message" ? "delivered" : "returned";
 }
 
 async function opReconcile(ctx: Ctx, r: Record<string, any>): Promise<CommentResult> {
@@ -1177,7 +1182,7 @@ async function applyOutcome(ctx: Ctx, batch: string, start: Row<BatchRow>, outco
     if (outcome === "returned") {
         let cur: Row<BatchRow> | null = start;
         for (let attempt = 0; attempt <= RETRIES + 2 && cur && isLive(cur.value); attempt++) {
-            const row: BatchRow = { ...cur.value, status: "returned" };
+            const row: BatchRow = { ...cur.value, status: "returned", settledAt: ctx.iso() };
             const w = await ctx.put(batchKey, row, cur.krev, "returning the send");
             if (w.ok) return { ok: true, batch: ctx.batchView(batch, row), threads: await ctx.viewsOf(tids) };
             if (w.code !== "CONFLICT") break;
@@ -1198,11 +1203,13 @@ async function applyOutcome(ctx: Ctx, batch: string, start: Row<BatchRow>, outco
         byThread.get(p.tid)!.add(p.rid);
     }
     let complete = true;
+    const notes: string[] = [];
     for (const [tid, rids] of byThread) {
         let done = false;
         for (let attempt = 0; attempt <= RETRIES + 2; attempt++) {
             const t = await ctx.thread(tid);
-            if (!t) { done = true; break; } // withdrawn
+            if (!t) { done = true; notes.push(`${tid}: deleted after send`); break; } // withdrawn
+            for (const rid of rids) if (rid && !t.value.replies.some((x) => x.rid === rid)) notes.push(`${tid}/${rid}: deleted after send`);
             let changed = false;
             const row: ThreadRow = { ...t.value };
             if (rids.has(null) && row.sent !== 1) { row.sent = 1; changed = true; }
@@ -1221,13 +1228,20 @@ async function applyOutcome(ctx: Ctx, batch: string, start: Row<BatchRow>, outco
         const cur = await ctx.batchRow(batch);
         return { ok: true, batch: ctx.batchView(batch, (cur ?? start).value), threads: await ctx.viewsOf(tids) };
     }
-    await deleteBatch(ctx, batch, "closing the delivered send");
+    // The batch stays as a receipt the agent can still list by batch id; the author's list prunes it later.
+    for (let attempt = 0; attempt <= RETRIES + 2; attempt++) {
+        const cur = await ctx.batchRow(batch);
+        if (!cur || cur.value.status === "delivered") break;
+        const row: BatchRow = { ...cur.value, status: "delivered", settledAt: ctx.iso(), ...(notes.length ? { notes: [...new Set(notes)] } : {}) };
+        const w = await ctx.put(batchKey, row, cur.krev, "recording the delivery");
+        if (w.ok || w.code !== "CONFLICT") break;
+    }
     return { ok: true, batch: ctx.batchView(batch, start.value, "delivered"), threads: await ctx.viewsOf(tids) };
 }
 
 /**
- * Scan the outcome events after `from` for these batches, in pages, up to CANVAS_COMMENT_SCAN_MAX_PAGES. Returns the
- * outcomes found and the highest sequence that is older than the safety lag (a commit-safe cursor).
+ * Scan the outcome events after the lowest cursor of these batches, in pages, up to CANVAS_COMMENT_SCAN_MAX_PAGES.
+ * Returns the outcomes found and the highest sequence older than the safety lag (a cursor a batch may store).
  */
 async function scanOutcomes(ctx: Ctx, batches: Array<{ batch: string } & Row<BatchRow>>, cursor: (b: Row<BatchRow>) => number):
     Promise<{ found: Map<string, "delivered" | "returned">; safe: number }> {
@@ -1256,45 +1270,36 @@ async function scanOutcomes(ctx: Ctx, batches: Array<{ batch: string } & Row<Bat
 }
 
 /**
- * The list-time reconcile of the caller's live batches. Queued batches scan from their stored cursor and store the
- * new one. Claimed batches scan from their afterSeq (a claimed row is not rewritten, because its store time orders
- * claims); they scan separately, so a claimed batch never holds back the cursor of queued ones. A claimed batch
- * older than 2 minutes is sent again by its author ("Send again"), which makes it queued.
+ * The list-time reconcile of the caller's batches. Settled receipts older than CANVAS_COMMENT_RECEIPT_TTL_MS are
+ * dropped. Live batches (claimed or queued) are settled from one scan of the outcome events; each one that found no
+ * outcome stores the scan's commit-safe cursor (scanSeq), so progress persists across lists. A delivered batch whose
+ * thread writes did not all land is tried again here.
  */
 async function reconcileMine(ctx: Ctx): Promise<BatchView[]> {
     const now = ctx.now();
     const mine = (await ctx.batches()).filter((b) => samePerson(b.value.author, ctx.who.person));
     for (const b of mine) {
-        if (b.value.status !== "returned") continue;
-        const created = Date.parse(b.value.createdAt);
-        if (Number.isFinite(created) && now - created > CANVAS_COMMENT_RETURNED_TTL_MS) {
-            await ctx.put(BATCH_PREFIX + b.batch, null, b.krev, "dropping the old returned send").catch(() => undefined);
+        if (isLive(b.value)) continue;
+        const settled = Date.parse(b.value.settledAt ?? b.value.createdAt);
+        if (Number.isFinite(settled) && now - settled > CANVAS_COMMENT_RECEIPT_TTL_MS) {
+            await ctx.put(BATCH_PREFIX + b.batch, null, b.krev, "dropping the old receipt").catch(() => undefined);
         }
     }
-    const afterSeq = (b: Row<BatchRow>) => Number(b.value.afterSeq) || 0;
-    const queuedCursor = (b: Row<BatchRow>) => Math.max(afterSeq(b), Number(b.value.scanSeq) || 0);
-    const claimed = mine.filter((b) => b.value.status === "claimed");
-    const queued = mine.filter((b) => b.value.status === "queued");
-    if (claimed.length > 0) {
-        const { found } = await scanOutcomes(ctx, claimed, afterSeq);
-        for (const b of claimed) {
-            const outcome = found.get(b.batch);
-            if (outcome) await applyOutcome(ctx, b.batch, b, outcome);
-        }
-    }
-    if (queued.length > 0) {
-        const { found, safe } = await scanOutcomes(ctx, queued, queuedCursor);
-        for (const b of queued) {
+    const cursor = (b: Row<BatchRow>) => Math.max(Number(b.value.afterSeq) || 0, Number(b.value.scanSeq) || 0);
+    const live = mine.filter((b) => isLive(b.value));
+    if (live.length > 0) {
+        const { found, safe } = await scanOutcomes(ctx, live, cursor);
+        for (const b of live) {
             const outcome = found.get(b.batch);
             if (outcome) {
                 await applyOutcome(ctx, b.batch, b, outcome);
-            } else if (safe > queuedCursor(b)) {
+            } else if (safe > cursor(b)) {
                 await ctx.put(BATCH_PREFIX + b.batch, { ...b.value, scanSeq: safe }, b.krev, "storing the scan cursor").catch(() => undefined);
             }
         }
     }
     return (await ctx.batches())
-        .filter((b) => samePerson(b.value.author, ctx.who.person))
+        .filter((b) => samePerson(b.value.author, ctx.who.person) && b.value.status !== "delivered")
         .map((b) => ctx.batchView(b.batch, b.value));
 }
 
