@@ -267,7 +267,7 @@ export class WebPilotSwarmManagementClient {
     }
 
     /** Canvas comments are served by their own portal route (exact-origin check), not by the management wire. */
-    async canvasComments(_sessionId: string, _principal: any, _request: unknown, _options?: any): Promise<any> {
+    async canvasComments(_sessionId: string, _request: unknown, _principal: any, _options?: any): Promise<any> {
         throw webModeUnsupported("canvasComments", "canvas comments use the portal route POST /api/v1/sessions/:sessionId/canvas-comments");
     }
 

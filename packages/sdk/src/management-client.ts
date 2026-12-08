@@ -4565,8 +4565,8 @@ export class PilotSwarmManagementClient {
      */
     async canvasComments(
         sessionId: string,
-        principal: CanvasKvPrincipal,
         request: unknown,
+        principal: CanvasKvPrincipal,
         options: { sender?: MessageSender } = {},
     ): Promise<CommentResult> {
         const store = this._canvasKvStore() as unknown as CanvasCommentStore;
