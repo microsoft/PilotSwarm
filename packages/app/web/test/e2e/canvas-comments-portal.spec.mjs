@@ -299,6 +299,7 @@ for (const width of [1280, 820, 390]) {
             await expect(list.getByRole("button", { name: "Edit" })).toHaveCount(2);
             const chip = page.getByTestId("canvas-comments-send-saved").first();
             await expect(chip).toHaveText(/^Send 2 saved/);
+            await page.mouse.move(2, 2);
             await shot(page, width, "5-list-saved");
 
             // Edit a saved comment; Esc keeps the saved text.
@@ -342,6 +343,7 @@ for (const width of [1280, 820, 390]) {
             await expect(list).toContainText("Read only");
             await expect(list.getByRole("button", { name: "Comment on the whole canvas" })).toHaveCount(0);
             await expect(list.getByText("Reply…")).toHaveCount(0);
+            await page.mouse.move(2, 2);
             await shot(page, width, "6-read-only");
             await selectText(frame, frameEl, "Rollback takes about 15 minutes");
             await page.keyboard.press(shortcut);

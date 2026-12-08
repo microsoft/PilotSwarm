@@ -15139,6 +15139,8 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
   border-bottom: 1px solid var(--ps-modal-border);
 }
 .ps-cmt-list-head .ps-cmt-chip { margin: 0; }
+.ps-cmt-list-head > :is(b, .ps-cmt-link, .ps-cmt-ro) { flex: none; white-space: nowrap; }
+.ps-cmt-list-head > .ps-cmt-link { padding: 2px; }
 .ps-cmt-list-head .ps-cmt-chip .ps-cmt-tip { display: none; }
 .ps-cmt-list-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .ps-cmt-ro {
