@@ -366,6 +366,7 @@ function normalizeProfileSettings(settings) {
     if (hasOwn(candidate, "sessionSortMode")) normalized.sessionSortMode = normalizeSessionSortMode(candidate.sessionSortMode);
     if (hasOwn(candidate, "sessionUsedAt")) normalized.sessionUsedAt = normalizeSessionUsage(candidate.sessionUsedAt);
     if (hasOwn(candidate, "moa")) normalized.moa = normalizeMoa(candidate.moa);
+    if (Array.isArray(candidate.semanticModels)) normalized.semanticModels = candidate.semanticModels;
     if (typeof candidate.themeId === "string" && candidate.themeId.trim()) {
         normalized.themeId = candidate.themeId.trim();
     }
@@ -564,6 +565,7 @@ function profileViewState(root) {
 function profileSettingsFromViewState(state, preservedOtherTouchScale = null, preservedRightPaneMode = null, preservedDesktopPanes = null) {
     return normalizeProfileSettings({
         ...(state.moa ? { moa: state.moa } : {}),
+        ...(Array.isArray(state.semanticModels) ? { semanticModels: state.semanticModels } : {}),
         themeId: state.themeId,
         [touchScaleKey()]: state.touchScale,
         sessionDetailCollapsed: state.sessionDetailCollapsed,
@@ -703,6 +705,7 @@ function materializeProfileSettings(remoteSettings, defaults) {
     // profileSettings/apply guards preserving the current value.
     return normalizeProfileSettings({
         ...(hasOwn(normalizedRemote, "moa") ? { moa: normalizedRemote.moa } : {}),
+        ...(hasOwn(normalizedRemote, "semanticModels") ? { semanticModels: normalizedRemote.semanticModels } : {}),
         themeId: hasOwn(normalizedRemote, "themeId")
             ? normalizedRemote.themeId
             : normalizedDefaults.themeId,
@@ -18173,6 +18176,7 @@ export function PilotSwarmWebApp({ controller, suspended = false, moa = null, vi
     const [mobileSessionsOpen, setMobileSessionsOpen] = React.useState(false);
     const state = useControllerSelector(controller, (rootState) => ({
         moa: rootState.ui.moa,
+        semanticModels: rootState.ui.semanticModels,
         themeId: rootState.ui.themeId,
         touchScale: Boolean(rootState.ui.touchScale),
         chatReading: rootState.ui.chatReading,
@@ -18551,7 +18555,8 @@ export function PilotSwarmWebApp({ controller, suspended = false, moa = null, vi
                     || Boolean(profileSettingsSaveTimerRef.current)
                     || profileSettingsSaveInFlightRef.current
                     || hasUnpersistedLocalChange
-                    || controller.getState().ui.moaDirty === true;
+                    || controller.getState().ui.moaDirty === true
+                    || controller.getState().ui.semanticModelsDirty === true;
                 if (!hasPendingLocalWrite && appliedProfileSettingsJsonRef.current !== settingsJson) {
                     controller.dispatch({ type: "profileSettings/apply", settings });
                     appliedProfileSettingsJsonRef.current = settingsJson;
@@ -18592,8 +18597,11 @@ export function PilotSwarmWebApp({ controller, suspended = false, moa = null, vi
                 }
                 try { window.localStorage.removeItem("ps-chat-reading"); } catch { /* private mode */ }
                 profileSettingsHydratedRef.current = true;
-            } catch {
+            } catch (error) {
                 if (!active) return;
+                if (controller.getState().ui.semanticModels === null) {
+                    controller.dispatch({ type: "ui/semanticModelsSaveStatus", status: "error", error: error?.message || String(error) });
+                }
                 profileSettingsHydratedRef.current = true;
             } finally {
                 profileSettingsPollInFlightRef.current = false;
@@ -18620,7 +18628,7 @@ export function PilotSwarmWebApp({ controller, suspended = false, moa = null, vi
     }, [controller]);
 
     React.useEffect(() => {
-        if (!profileSettingsHydratedRef.current) return undefined;
+        if (!profileSettingsHydratedRef.current || state.semanticModels === null) return undefined;
         const settings = profileSettingsFromViewState(state, otherTouchScaleRef.current, desktopRightPaneModeRef.current, desktopPanesRef.current);
         const settingsJson = JSON.stringify(settings);
         if (lastProfileSettingsJsonRef.current === settingsJson) return undefined;
@@ -18633,19 +18641,28 @@ export function PilotSwarmWebApp({ controller, suspended = false, moa = null, vi
             profileSettingsSaveTimerRef.current = null;
             profileSettingsSaveInFlightRef.current += 1;
             const moaRevision = controller.getState().ui.moaRevision;
+            const semanticModelsRevision = controller.getState().ui.semanticModelsRevision;
             controller.dispatch({ type: "ui/moaSaveStatus", status: "saving" });
             saveProfileSettings(controller, settings)
-                .then(() => controller.dispatch({ type: "ui/moaSaveStatus", status: "saved", revision: moaRevision }))
-                .catch(() => {
+                .then(() => {
+                    controller.dispatch({ type: "ui/moaSaveStatus", status: "saved", revision: moaRevision });
+                    if (settings.semanticModels === controller.getState().ui.semanticModels) {
+                        controller.dispatch({ type: "ui/semanticModelsSaveStatus", status: "saved", revision: semanticModelsRevision });
+                    }
+                })
+                .catch((error) => {
                     lastProfileSettingsJsonRef.current = null;
                     controller.dispatch({ type: "ui/moaSaveStatus", status: "error" });
+                    if (settings.semanticModels === controller.getState().ui.semanticModels) {
+                        controller.dispatch({ type: "ui/semanticModelsSaveStatus", status: "error", revision: semanticModelsRevision, error: error?.message || String(error) });
+                    }
                 })
                 .finally(() => {
                     profileSettingsSaveInFlightRef.current = Math.max(0, profileSettingsSaveInFlightRef.current - 1);
                 });
         }, 400);
         return undefined;
-    }, [controller, state.moa, state.activeSessionId, state.activityPaneAdjust, state.agentPickerUsage, state.canvasOpen, state.canvasPaneAdjust, state.canvasPrefs, state.canvasZen, state.sidePaneTab, state.collapsedSessionIds, state.openTerminatedSessionIds, state.diagnosticsOpen, state.diagnosticsPaneAdjust, state.diagnosticsSplitAdjust, state.ownerFilter, state.paneAdjust, state.manualOrder, state.sessionSortMode, state.sessionUsedAt, state.pinnedIds, state.portalSessionColumnAdjust, state.rightPaneMode, state.sessionDetailCollapsed, state.sessionPaneAdjust, state.sessionViews, state.themeId, state.touchScale, state.chatReading, state.themeSound, state.themeSoundMobile, state.codeFont, state.workflowLayouts, state.workflowPanelHeights, state.workflowPanelWidths]);
+    }, [controller, state.moa, state.semanticModels, state.activeSessionId, state.activityPaneAdjust, state.agentPickerUsage, state.canvasOpen, state.canvasPaneAdjust, state.canvasPrefs, state.canvasZen, state.sidePaneTab, state.collapsedSessionIds, state.openTerminatedSessionIds, state.diagnosticsOpen, state.diagnosticsPaneAdjust, state.diagnosticsSplitAdjust, state.ownerFilter, state.paneAdjust, state.manualOrder, state.sessionSortMode, state.sessionUsedAt, state.pinnedIds, state.portalSessionColumnAdjust, state.rightPaneMode, state.sessionDetailCollapsed, state.sessionPaneAdjust, state.sessionViews, state.themeId, state.touchScale, state.chatReading, state.themeSound, state.themeSoundMobile, state.codeFont, state.workflowLayouts, state.workflowPanelHeights, state.workflowPanelWidths]);
 
     React.useEffect(() => {
         applyDocumentTheme(state.themeId);

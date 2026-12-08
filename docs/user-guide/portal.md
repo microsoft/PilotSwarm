@@ -63,6 +63,42 @@ collapsing a folder preserves the current order.
 
 ## Layout overview
 
+### Power BI semantic models
+
+Use the **Semantic models** database icon in the top header (desktop or phone)
+to manage personal model links. Give a model a display name, paste or drop its
+Power BI/Fabric URL, and review the extracted workspace ID, semantic model ID,
+and optional tenant ID (`ctid`). Supported links are
+`https://app.powerbi.com/groups/<workspace-id>/datasets/<model-id>/details`
+and the equivalent `app.fabric.microsoft.com` and `semanticmodels` paths.
+Report URLs, shortened sharing URLs, and My workspace links cannot supply
+these IDs and are rejected; open the semantic model itself to copy its link.
+Unneeded URL query parameters are discarded.
+
+**Add model** saves the link in your user profile, not in the Power BI service.
+You can edit its label, URL, or MCP server name, and remove it after confirmation.
+Duplicate links are rejected; up to 50 entries can be saved. Wait for the saved
+status before leaving. A failed save stays visible with **Retry save**.
+
+Choose a **Connection target session**, then **Connect in session**. This sends
+an ordinary, authorized agent message containing the exact
+`connection_operations` / `ConnectFabric` request. The session's MCP tool result
+is the authority for connection success, sign-in requirements, and errors;
+**queued** does not mean **connected**. Model IDs and any returned metadata
+are visible to people who can read that session. Existing composer drafts are
+not changed. Reconnect after worker/session restarts if needed.
+
+The worker must already have a compatible Power BI modeling MCP server, granted
+to the selected agent, with Power BI access. Set **MCP server name** to that
+catalog entry (default: `powerbi-modeling-mcp`). Portal sign-in is not Power BI
+MCP authentication. The dialog does not install servers, accept license terms,
+store credentials, or change deployment configuration. Removing a saved entry
+does not disconnect an active connection or delete a semantic model.
+See [worker MCP configuration](../developer/building/plugins.md#power-bi-semantic-model-connections)
+for setup.
+
+### Workspace panes
+
 When the portal opens you see three panes:
 
 - **Sessions** — left column, session tree (or list on mobile).

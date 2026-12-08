@@ -1,0 +1,36 @@
+.ps-semantic-models {
+  box-sizing: border-box;
+  width: min(680px, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  overflow: auto;
+  padding: 20px;
+  border: 1px solid var(--ps-modal-border);
+  border-radius: 8px;
+  background: var(--ps-modal-background);
+  color: var(--ps-modal-foreground);
+  font: inherit;
+}
+.ps-semantic-models::backdrop { background: var(--ps-modal-backdrop); }
+.ps-semantic-models header, .ps-semantic-model-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ps-semantic-models h2 { margin: 0; font-size: 1.2rem; }
+.ps-semantic-models p { line-height: 1.5; }
+.ps-semantic-models fieldset { min-width: 0; border: 1px solid var(--ps-border); padding: 12px; }
+.ps-semantic-models label { display: grid; gap: 6px; margin-block: 12px; }
+.ps-semantic-models .ps-modal-input { box-sizing: border-box; width: 100%; min-width: 0; }
+.ps-semantic-models pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .9rem; }
+.ps-semantic-model-actions { justify-content: flex-start; margin-top: 12px; }
+.ps-semantic-model-list { list-style: none; padding: 0; margin-bottom: 0; }
+.ps-semantic-model-list li { border-top: 1px solid var(--ps-border); padding-block: 16px; }
+.ps-semantic-model-list span { display: block; overflow-wrap: anywhere; margin-top: 6px; }
+.ps-semantic-models [role="alert"] { color: var(--ps-danger); overflow-wrap: anywhere; }
+.ps-semantic-models button { min-height: 32px; }
+@media (max-width: 600px) {
+  .ps-semantic-models { padding: 12px; }
+  .ps-semantic-models button { min-height: 44px; }
+}
