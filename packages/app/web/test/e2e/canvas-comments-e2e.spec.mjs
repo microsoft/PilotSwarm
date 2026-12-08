@@ -27,8 +27,11 @@ import { apiAs, PERSONAS, startStack } from "./canvas-comments-e2e-harness.mjs";
 import { messageText } from "../../../../sdk/test/helpers/scripted-model.mjs";
 import { collectPageErrors } from "./page-errors.mjs";
 
-// Each test makes its own session. A Playwright worker starts one stack (its
-// own schemas and port), so the tests may run in any order and in parallel.
+// One Playwright worker for this file: each stack (worker, client and portal
+// pools) holds many database connections, and four parallel stacks exhaust
+// PostgreSQL's default 100 ("sorry, too many clients already"). Each test makes
+// its own session, so the order does not matter.
+test.describe.configure({ mode: "serial" });
 test.setTimeout(240_000);
 
 const SHOTS = process.env.PS_SHOTS_DIR || "";
