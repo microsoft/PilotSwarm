@@ -197,7 +197,10 @@ test("AUD-05 on: a refused call writes one refusal row and sends nothing", async
     assert.match(row.outcome, /^IDENTITY_[A-Z_]+$/);
     assert.notEqual(row.outcome, "attempt");
     assert.equal(row.sessionId, ROOT);
-    assert.ok(!JSON.stringify(row).includes("fabrikam"), "no argument in the row");
+    // UX-2: the row names the refused call by its base URL only (no query, no body).
+    assert.equal(row.baseUrl, "https://dev.azure.com/fabrikam/_apis/connectionData");
+    const { baseUrl: _base, ...rest } = row;
+    assert.ok(!JSON.stringify(rest).includes("fabrikam"), "no other argument in the row");
 });
 
 test("AUD-06 on: every source writes exactly one row (four calls, four rows)", async () => {

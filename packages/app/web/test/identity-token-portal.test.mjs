@@ -436,6 +436,19 @@ test("PT-18 the owner's approval queue lists pending requests from any of their 
     assert.doesNotMatch(JSON.stringify(res), /Title|promptExcerpt|Nightly digest|Hourly check|Query helper|List my bugs|httpPath|\/org\/Secret|Secret|resourceProject|resourceOrganization|httpRoute|httpMethod/);
 });
 
+test("PT-UX2 the owner's queue serves a stored base URL and drops one that carries a query string", async () => {
+    const base = "https://dev.azure.com/msdata/Database%20Systems/_apis/wit/wiql";
+    const rows = [
+        { ...PENDING_ROWS[0], requestId: "q-url", context: { ...PENDING_ROWS[0].context, baseUrl: base } },
+        { ...PENDING_ROWS[0], requestId: "q-query", context: { ...PENDING_ROWS[0].context, baseUrl: `${base}?api-version=7.1&sig=x` } },
+    ];
+    const { runtime } = fixture({ pendingRows: rows });
+    const res = await runtime.call("listIdentityTokenRequests", {}, as(ALICE));
+    assert.equal(res.requests.find((r) => r.requestId === "q-url").baseUrl, base);
+    assert.equal(res.requests.find((r) => r.requestId === "q-query").baseUrl, undefined);
+    assert.doesNotMatch(JSON.stringify(res), /sig=|api-version/);
+});
+
 test("PT-30 one bound scope end to end: the broker's event, the stored request, the owner's queue and the sign-in all use the same scope", async () => {
     // The broker creates a real request; a store that keeps what the PG store keeps.
     const rows = new Map();

@@ -992,3 +992,36 @@ test("TP-38f MED-1-LIVE the earliest deadline seen for a request holds while its
     assert.notEqual(modalOf(store)?.requestId, "d-1", "nor is it offered again");
     noCanary(store);
 });
+
+// UX-2: the card shows the request's base URL (scheme, host and path). Never a query string or body.
+const WIQL_BASE = "https://dev.azure.com/msdata/Database%20Systems/_apis/wit/wiql";
+
+test("TP-UX2-1 the card shows the base URL of a WIQL POST as its own row; no query string or body reaches UI state", async () => {
+    const { controller, store } = makeController();
+    controller.mergeSessionEvent("ida", approvalEvent({
+        requestId: "r-url", askingSessionId: "ida", toolName: "ado_rest", provider: "Azure DevOps", target: "msdata",
+        maskedCall: "POST /{organization}/{project}/_apis/wit/wiql", baseUrl: WIQL_BASE, body: `{"query":"${CANARY}"}`,
+    }));
+    await settle();
+    const details = detailsOf(store);
+    assert.deepEqual(Object.keys(details), ["Session ID", "Session title", "Tool call", "Request URL"]);
+    assert.equal(details["Request URL"].text, WIQL_BASE);
+    assert.equal(details["Tool call"].text, "ado_rest · Azure DevOps · msdata · POST /{organization}/{project}/_apis/wit/wiql", "the route template is unchanged");
+    noCanary(store);
+});
+
+test("TP-UX2-2 a request URL that carries a query, fragment or userinfo is not shown; the queue keeps a capped URL whole", async () => {
+    for (const bad of [`${WIQL_BASE}?api-version=7.1&sig=x`, `${WIQL_BASE}#f`, "https://u:p@dev.azure.com/x", "javascript:alert(1)"]) {
+        const { controller, store } = makeController();
+        controller.mergeSessionEvent("ida", approvalEvent({ requestId: "r-bad", askingSessionId: "ida", toolName: "ado_rest", baseUrl: bad }));
+        await settle();
+        assert.deepEqual(Object.keys(detailsOf(store)), ["Session ID", "Session title", "Tool call"], bad);
+        const dump = JSON.stringify(detailsOf(store));
+        assert.ok(!dump.includes("sig") && !dump.includes("?"), bad);
+    }
+    const long = `https://dev.azure.com/${"a".repeat(600)}`.slice(0, 511) + "…";
+    const { controller, store } = makeController({ pending: [queued({ baseUrl: long })], remote: REMOTE });
+    await controller.refreshIdentityTokenRequests();
+    await settle();
+    assert.equal(detailsOf(store)["Request URL"].text, long);
+});

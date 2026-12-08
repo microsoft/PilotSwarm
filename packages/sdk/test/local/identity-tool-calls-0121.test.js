@@ -28,7 +28,7 @@ describe("migration 0121: identity_tool_calls, one audit table for every tool ca
             const cols = (await pool.query(`SELECT column_name, is_nullable FROM information_schema.columns WHERE table_schema = $1
                 AND table_name = 'identity_tool_calls' ORDER BY ordinal_position`, [schema])).rows;
             expect(cols.map(c => c.column_name)).toEqual(["call_id", "owner_provider", "owner_subject", "root_session_id", "session_id",
-                "run_id", "node_execution_id", "step", "tool", "resource", "outcome", "started_at", "ended_at"]);
+                "run_id", "node_execution_id", "step", "tool", "resource", "outcome", "started_at", "ended_at", "base_url"]); // base_url: 0122
             const nullable = Object.fromEntries(cols.map(c => [c.column_name, c.is_nullable === "YES"]));
             expect([nullable.session_id, nullable.run_id, nullable.node_execution_id, nullable.step]).toEqual([false, true, true, true]);
             expect(cols.filter(c => /token|arg|result|header|secret|grant/i.test(c.column_name))).toEqual([]);
@@ -102,7 +102,8 @@ describe("migration 0121: identity_tool_calls, one audit table for every tool ca
         const schema = `it0121u_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
         try {
             const all = CMS_MIGRATIONS(schema);
-            expect(all.map(m => m.version).slice(-2)).toEqual(["0120", "0121"]);
+            const upTo0121 = all.filter(m => m.version <= "0121");
+            expect(upTo0121.map(m => m.version).slice(-2)).toEqual(["0120", "0121"]);
             // 0120 is unchanged: the shape a deployed database already has.
             expect(all.find(m => m.version === "0120").sql).toContain("workflow_identity_tool_calls (");
             await runMigrations(pool, schema, all.filter(m => m.version <= "0120"), SEED);
@@ -115,9 +116,9 @@ describe("migration 0121: identity_tool_calls, one audit table for every tool ca
             const applied = async () => (await pool.query(`SELECT version FROM "${schema}".schema_migrations ORDER BY version`)).rows.map(r => r.version);
             expect((await applied()).slice(-1)).toEqual(["0120"]);
 
-            await runMigrations(pool, schema, all, SEED); // the upgrade: only 0121 runs
+            await runMigrations(pool, schema, upTo0121, SEED); // the upgrade: only 0121 runs
             expect((await applied()).slice(-2)).toEqual(["0120", "0121"]);
-            await runMigrations(pool, schema, all, SEED); // and a second start is a no-op
+            await runMigrations(pool, schema, upTo0121, SEED); // and a second start is a no-op
             const tables = (await pool.query(`SELECT table_name FROM information_schema.tables WHERE table_schema = $1
                 AND table_name LIKE '%identity_tool%' ORDER BY table_name`, [schema])).rows.map(r => r.table_name);
             expect(tables).toEqual(["identity_tool_calls"]);
@@ -131,12 +132,60 @@ describe("migration 0121: identity_tool_calls, one audit table for every tool ca
                 WHERE n.nspname = $1 AND c.relname = 'identity_tool_calls' AND NOT t.tgisinternal`, [schema])).rows.map(r => r.tgname);
             expect(trig).toEqual(["identity_tool_calls_settle_only"]);
             // The old rows are not carried over; the new table starts empty and takes the new writer's rows.
+            await runMigrations(pool, schema, all, SEED); // later migrations, so the current writer's columns exist
             const store = createPgIdentityToolCallStore({ pool, schema });
             expect(await store.listCalls(ALICE)).toEqual([]);
             const id = await store.recordAttempt({ owner: ALICE, rootSessionId: "root-a", sessionId: "wf-a", runId: "run-1",
                 nodeExecutionId: "n-1", step: 1, tool: "ado_rest", resource: "ado", outcome: "attempt" });
             await store.settle(id, ALICE, "ok");
             expect((await store.listCalls(ALICE, { runId: "run-1" })).map(r => [r.sessionId, r.step, r.outcome])).toEqual([["wf-a", 1, "ok"]]);
+        } finally {
+            await pool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+            await pool.end();
+        }
+    });
+});
+
+// UX-2 on PostgreSQL: the audit row keeps the base URL of the call, never a query string, and the URL is fixed once written.
+describe("migration 0122: identity_tool_calls.base_url", () => {
+    it("stores the base URL with the row, refuses a query or fragment, and never lets it change on settle", { timeout: 240000 }, async () => {
+        const pool = new pg.Pool({ connectionString: getEnv().store, max: 2 });
+        const schema = `it0122_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
+        try {
+            const all = CMS_MIGRATIONS(schema);
+            expect(all.map(m => m.version)).toContain("0122");
+            await runMigrations(pool, schema, all.filter(m => m.version <= "0121"), SEED);
+            await runMigrations(pool, schema, all, SEED); // upgrade from 0121
+            await runMigrations(pool, schema, all, SEED); // a second start is a no-op
+            const T = `"${schema}".identity_tool_calls`;
+            const asAlice = async (sql, params) => {
+                const c = await pool.connect();
+                try {
+                    await c.query("BEGIN");
+                    await c.query("SELECT set_config('pilotswarm.identity_audit_owner', $1, true)", ["entra\u0001oid-alice"]);
+                    const r = await c.query(sql, params);
+                    await c.query("COMMIT");
+                    return r;
+                } catch (err) { await c.query("ROLLBACK"); throw err; } finally { c.release(); }
+            };
+            const ins = (url) => asAlice(`INSERT INTO ${T} (call_id, owner_provider, owner_subject, root_session_id, session_id, tool, resource, outcome, base_url)
+                VALUES ($1, 'entra', 'oid-alice', 'root-a', 's-a', 'ado_rest', 'ado', 'attempt', $2)`, [randomUUID(), url]);
+            const base = "https://dev.azure.com/msdata/Database%20Systems/_apis/wit/wiql";
+            const id = randomUUID();
+            await asAlice(`INSERT INTO ${T} (call_id, owner_provider, owner_subject, root_session_id, session_id, tool, resource, outcome, base_url)
+                VALUES ($1, 'entra', 'oid-alice', 'root-a', 's-a', 'ado_rest', 'ado', 'attempt', $2)`, [id, base]);
+            await expect(ins(`${base}?api-version=7.1`)).rejects.toThrow(/identity_tool_calls_base_url_shape/);
+            await expect(ins(`${base}#x`)).rejects.toThrow(/identity_tool_calls_base_url_shape/);
+            await expect(ins(`https://h/${"a".repeat(600)}`)).rejects.toThrow(/identity_tool_calls_base_url_shape/);
+            await expect(asAlice(`UPDATE ${T} SET outcome = 'ok', ended_at = now(), base_url = 'https://evil/' WHERE call_id = $1`, [id]))
+                .rejects.toThrow(/only outcome and ended_at change/);
+            await asAlice(`UPDATE ${T} SET outcome = 'ok', ended_at = now() WHERE call_id = $1`, [id]);
+            expect((await asAlice(`SELECT base_url FROM ${T} WHERE call_id = $1`, [id])).rows[0].base_url).toBe(base);
+            const store = createPgIdentityToolCallStore({ pool, schema });
+            const id2 = await store.recordAttempt({ owner: ALICE, rootSessionId: "root-a", sessionId: "s-a", tool: "ado_rest",
+                resource: "ado", outcome: "attempt", baseUrl: base });
+            await store.settle(id2, ALICE, "ok");
+            expect((await store.listCalls(ALICE)).find(r => r.callId === id2)?.baseUrl).toBe(base);
         } finally {
             await pool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
             await pool.end();

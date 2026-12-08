@@ -204,7 +204,10 @@ test("WFST-ID same tree: the call runs as the owner with the token on the host, 
         c.resource, c.outcome]), [["alice", ROOT, WF, "run-1", "nx-1", 1, "ado_rest", "ado", "ok"]]);
     assert.equal("origin" in store.calls[0], false, "no grant reference in the audit");
     assert.equal(JSON.stringify(store.calls).includes(CANARY), false);
-    assert.equal(JSON.stringify(store.calls).includes("connectionData"), false, "no arguments in the audit");
+    // UX-2: the base URL is the one argument the audit keeps; no query and no body.
+    assert.match(store.calls[0].baseUrl, /^https:\/\/dev\.azure\.com\/[^?#]+\/_apis\/connectionData$/);
+    const withoutBase = store.calls.map(({ baseUrl: _b, ...c }) => c);
+    assert.equal(JSON.stringify(withoutBase).includes("connectionData"), false, "no other argument in the audit");
 });
 
 test("WFST-ID cross-tree, other user, managed parent or managed Workflow (mixed mode) fail closed before any send", async () => {

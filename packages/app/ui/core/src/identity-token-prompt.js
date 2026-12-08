@@ -12,6 +12,8 @@ const APPROVAL_FIELDS = [
     "requestId", "resource", "scope", "action", "agent", "kind", "expiresAt", "askingSessionId", "rootSessionId",
     // The tool call the prompt shows, provider-generic. Never a title or prompt text: the title is read live.
     "toolName", "provider", "target", "maskedCall",
+    // UX-2: scheme, host and path of the call. Never a query string or body.
+    "baseUrl",
 ];
 
 /** The request fields the prompt shows about the tool call; copied from the sanitized event. */
@@ -63,11 +65,19 @@ export function identityTokenDisplayText(value, max) {
     return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
+const BASE_URL_LIMIT = 512;
+const BASE_URL_SHAPE = /^https?:\/\/[^/?#@\s]+(?:\/[A-Za-z0-9\-._~%/]*)?…?$/;
+
+/** A request URL as display text: only a base URL (no query, fragment or userinfo) is shown; anything else is "". */
+export function identityTokenBaseUrlText(value) {
+    return typeof value === "string" && value.length <= BASE_URL_LIMIT && BASE_URL_SHAPE.test(value) ? value : "";
+}
+
 /**
- * The prompt's detail rows, exactly three: the calling session's ID (it may be a sub-agent or a timer
- * session), that session's title, and the tool call: tool, provider, the provider's validated target and the
- * masked call (method and route template). `title` is read live from the session store when the prompt renders;
- * requests and events never carry it. Each row is plain text.
+ * The prompt's detail rows: the calling session's ID (it may be a sub-agent or a timer session), that session's
+ * title, the tool call (tool, provider, the provider's validated target and the masked call: method and route
+ * template) and, when the request has one, the request URL (scheme, host and path only; UX-2). `title` is read
+ * live from the session store when the prompt renders; requests and events never carry it. Each row is plain text.
  */
 export function identityTokenApprovalDetails(request, title = "") {
     const sessionId = identityTokenDisplayText(String(request?.askingSessionId || request?.sessionId || ""), 120);
@@ -77,10 +87,12 @@ export function identityTokenApprovalDetails(request, title = "") {
         identityTokenDisplayText(request?.target, 80),
         identityTokenDisplayText(request?.maskedCall, 400),
     ].filter(Boolean).join(" · ");
+    const baseUrl = identityTokenBaseUrlText(request?.baseUrl);
     return [
         { label: "Session ID", text: sessionId || "unknown", ...(sessionId ? { sessionId } : {}) },
         { label: "Session title", text: identityTokenDisplayText(title, SESSION_TITLE_LIMIT) || "(untitled)" },
         { label: "Tool call", text: call || "unknown" },
+        ...(baseUrl ? [{ label: "Request URL", text: baseUrl }] : []),
     ];
 }
 
@@ -101,7 +113,7 @@ export function identityTokenQueueRequest(item) {
     const expiresAt = Number(item.expiresAt);
     if (Number.isFinite(expiresAt) && expiresAt > 0) request.expiresAt = expiresAt;
     for (const field of IDENTITY_TOKEN_CONTEXT_FIELDS) {
-        if (typeof item[field] === "string" && item[field]) request[field] = item[field].slice(0, 500);
+        if (typeof item[field] === "string" && item[field]) request[field] = item[field].slice(0, 512);
     }
     return request;
 }

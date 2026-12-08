@@ -33,6 +33,7 @@ import {
     trustIdentityToolDelegate,
 } from "./identity-sessions.js";
 import type { IdentitySecret } from "./identity-secret-redaction.js";
+import { identityBaseUrl } from "./identity-base-url.js";
 import type { IdentitySendGate } from "./identity-sessions.js";
 import {
     IDENTITY_AUDIT_UNAVAILABLE, createIdentityToolAudit, identityAuditWho, identityToolAuditFromEnv, identityToolOutcome,
@@ -338,14 +339,14 @@ function workflowContextOf(invocation: any): IdentityToolCallWorkflowContext | n
  * answer, HTTP_<status> for another answer, or the error's code. A refusal writes one row with its code.
  */
 async function auditedIdentityCall(
-    audit: IdentityToolAudit | null | undefined, invocation: any, tool: string, resource: string,
+    audit: IdentityToolAudit | null | undefined, invocation: any, tool: string, resource: string, rawUrl: unknown,
     resolveIdentity: (sessionId: string) => Promise<IdentityTreeInfo | null>,
     run: (track: IdentityToolCallTrack | null) => Promise<Response>,
 ): Promise<Response> {
     if (!audit) return run(null);
     const sessionId = invocationSessionId(invocation);
     const track = audit.track({
-        sessionId, tool, resource, workflow: workflowContextOf(invocation),
+        sessionId, tool, resource, baseUrl: identityBaseUrl(rawUrl) || null, workflow: workflowContextOf(invocation),
         resolveOwner: async () => identityAuditWho(sessionId ? await resolveIdentity(sessionId) : null),
     });
     let res: Response;
@@ -445,7 +446,7 @@ export function createIdentityAdoFetch(options: IdentityAdoFetchOptions): (invoc
                 resourceKey: "ado",
                 action: method === "POST" ? IDENTITY_ADO_WIQL_ACTION : IDENTITY_ADO_ACTION,
                 agent: typeof invocation?.agent === "string" ? invocation.agent : "",
-                call: { toolName: ADO_REST_TOOL, httpMethod: method, httpPath: url.pathname },
+                call: { toolName: ADO_REST_TOOL, httpMethod: method, httpPath: url.pathname, url: url.href },
             }));
         } catch (err: any) {
             const code = typeof err?.code === "string" && BROKER_CODES.has(err.code) ? err.code : IDENTITY_TOKEN_UNAVAILABLE;
@@ -528,7 +529,7 @@ export function createIdentityAdoFetch(options: IdentityAdoFetchOptions): (invoc
         return res;
     };
     return (invocation: any) => (rawUrl: string, init: IdentityAdoFetchInit = {}) =>
-        auditedIdentityCall(options.audit, invocation, ADO_REST_TOOL, "ado", options.resolveIdentity,
+        auditedIdentityCall(options.audit, invocation, ADO_REST_TOOL, "ado", rawUrl, options.resolveIdentity,
             (track) => once(invocation, track, rawUrl, init));
 }
 
@@ -792,7 +793,7 @@ export function createIdentityKustoFetch(options: IdentityKustoFetchOptions): (i
                 resourceKey: IDENTITY_KUSTO_RESOURCE_KEY,
                 action: IDENTITY_KUSTO_ACTION,
                 agent: typeof invocation?.agent === "string" ? invocation.agent : "",
-                call: { toolName, httpMethod: "POST", httpPath: url.pathname },
+                call: { toolName, httpMethod: "POST", httpPath: url.pathname, url: url.href },
             }));
         } catch (err: any) {
             throw unavailable(typeof err?.code === "string" && BROKER_CODES.has(err.code) ? err.code : IDENTITY_TOKEN_UNAVAILABLE);
@@ -867,7 +868,7 @@ export function createIdentityKustoFetch(options: IdentityKustoFetchOptions): (i
     };
     return (invocation: any) => (rawUrl: string, init: IdentityKustoFetchInit = {}) => {
         const name = typeof invocation?.toolName === "string" && /^[A-Za-z0-9_.-]{1,64}$/.test(invocation.toolName) ? invocation.toolName : defaultTool;
-        return auditedIdentityCall(options.audit, invocation, name, IDENTITY_KUSTO_RESOURCE_KEY, options.resolveIdentity,
+        return auditedIdentityCall(options.audit, invocation, name, IDENTITY_KUSTO_RESOURCE_KEY, rawUrl, options.resolveIdentity,
             (track) => once(invocation, track, rawUrl, init));
     };
 }

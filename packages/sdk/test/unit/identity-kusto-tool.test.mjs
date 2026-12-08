@@ -94,7 +94,7 @@ test("KQ-01 an allowed query is one POST to the allowed host with only the owner
     const req = s.calls.broker[0];
     assert.equal(req.resourceKey, "kusto");
     assert.equal(req.action, "Run a Kusto query as you (kusto POST)");
-    assert.deepEqual(req.call, { toolName: "kusto_query_native", httpMethod: "POST", httpPath: "/v2/rest/query" });
+    assert.deepEqual(req.call, { toolName: "kusto_query_native", httpMethod: "POST", httpPath: "/v2/rest/query", url: URL_V2 });
     assert.deepEqual(req.owner, OWNER);
     assert.equal(s.calls.checks.length, 1, "the generation check ran");
     assert.equal(logs.length, 1);

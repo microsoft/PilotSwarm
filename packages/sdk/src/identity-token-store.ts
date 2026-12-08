@@ -15,6 +15,7 @@
  */
 import { IdentitySessionError } from "./identity-sessions.js";
 import type { IdentityTokenEnvelope } from "./identity-token-crypto.js";
+import { isIdentityBaseUrl } from "./identity-base-url.js";
 
 export const IDENTITY_TOKEN_HANDOFF_TTL = "IDENTITY_TOKEN_HANDOFF_TTL";
 export const IDENTITY_TOKEN_REQUEST_NOT_FOUND = "IDENTITY_TOKEN_REQUEST_NOT_FOUND";
@@ -42,7 +43,7 @@ export interface IdentityTokenRequestRow {
  * title or prompt text; a stored row with older fields has them dropped on read.
  */
 export const IDENTITY_TOKEN_REQUEST_CONTEXT_FIELDS = [
-    "toolName", "provider", "target", "maskedCall",
+    "toolName", "provider", "target", "maskedCall", "baseUrl",
 ] as const;
 export type IdentityTokenRequestContext = Partial<Record<(typeof IDENTITY_TOKEN_REQUEST_CONTEXT_FIELDS)[number], string>> & {
     /**
@@ -51,7 +52,8 @@ export type IdentityTokenRequestContext = Partial<Record<(typeof IDENTITY_TOKEN_
      */
     requestedScope?: string;
 };
-const CONTEXT_VALUE_LIMIT = 500;
+// 512 keeps a capped base URL (identity-base-url.ts) whole.
+const CONTEXT_VALUE_LIMIT = 512;
 const REQUESTED_SCOPE_LIMIT = 1000;
 const REQUESTED_SCOPE_WORD = /^[A-Za-z0-9][A-Za-z0-9:/._-]{0,255}$/;
 
@@ -69,7 +71,9 @@ export function sanitizeIdentityTokenRequestContext(input: unknown): IdentityTok
     if (!input || typeof input !== "object") return clean;
     for (const field of IDENTITY_TOKEN_REQUEST_CONTEXT_FIELDS) {
         const value = (input as Record<string, unknown>)[field];
-        if (typeof value === "string" && value.trim()) clean[field] = value.slice(0, CONTEXT_VALUE_LIMIT);
+        if (typeof value !== "string" || !value.trim()) continue;
+        if (field === "baseUrl" && !isIdentityBaseUrl(value)) continue;
+        clean[field] = value.slice(0, CONTEXT_VALUE_LIMIT);
     }
     // Keep the bound scope only when it is already canonical: a padded or rewritten value read back from a row is
     // dropped, not normalized, so the request reads as unbound and cannot be approved or acquired.

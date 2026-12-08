@@ -39,6 +39,8 @@ import { identityAdoOrganization } from "./identity-token-profile.js";
 import { identitySecret, type IdentitySecret } from "./identity-secret-redaction.js";
 import { sanitizeIdentityTokenRequestedScope, type IdentityTokenRequestContext } from "./identity-token-store.js";
 import { checkDelegatedTokenClaims, identityTokenClaimsOf } from "./identity-token-claims.js";
+import { identityBaseUrl } from "./identity-base-url.js";
+export { IDENTITY_BASE_URL_MAX, identityBaseUrl } from "./identity-base-url.js";
 
 export const IDENTITY_TOKEN_APPROVAL_EVENT = "identity.token_approval_requested";
 export const IDENTITY_TOKEN_APPROVAL_TIMEOUT = "IDENTITY_TOKEN_APPROVAL_TIMEOUT";
@@ -124,6 +126,8 @@ export interface IdentityTokenCall {
     httpMethod?: string;
     /** Input only: reduced to a route template before anything is stored or posted. */
     httpPath?: string;
+    /** UX-2, input only: reduced to the base URL (scheme, host, path) before anything is stored or posted. */
+    url?: string;
 }
 
 /** Fixed Azure DevOps API words a route template keeps after `_apis`. Every other segment becomes a placeholder. */
@@ -250,8 +254,8 @@ function clip(text: unknown, max: number): string {
 
 /**
  * The pop-up context of a call, provider-generic: the tool name, the provider's display name from the fixed
- * registry, the provider's validated target, and the masked call (method word and route template). No query,
- * body, header, session title, prompt text or other tool argument.
+ * registry, the provider's validated target, the masked call (method word and route template) and the base URL
+ * (scheme, host and path; UX-2). No query, body, header, session title, prompt text or other tool argument.
  */
 export function identityTokenCallContext(resourceKey: string, call: IdentityTokenCall | undefined, env: Record<string, string | undefined>): IdentityTokenRequestContext {
     const out: IdentityTokenRequestContext = {};
@@ -266,6 +270,8 @@ export function identityTokenCallContext(resourceKey: string, call: IdentityToke
     const route = (provider?.route ? provider.route(call) : identityTokenRouteTemplate(call.httpPath).route).slice(0, 400);
     const masked = [/^[A-Z]{1,10}$/.test(method) ? method : "", route].filter(Boolean).join(" ");
     if (masked) out.maskedCall = masked;
+    const baseUrl = identityBaseUrl(call.url);
+    if (baseUrl) out.baseUrl = baseUrl;
     return out;
 }
 

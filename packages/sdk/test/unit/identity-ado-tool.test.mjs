@@ -349,7 +349,7 @@ test("ADO-10 the approval request names the call as a route template, with no se
     const s = setup({ broker: { async getToken(req) { s.calls.broker.push(req); throw Object.assign(new Error("x"), { code: "IDENTITY_TOKEN_APPROVAL_TIMEOUT" }); } } });
     const fetchFor = await makeFetch(s);
     await rejectsWith(fetchFor({ durableSessionId: "child-1" })(`${CONN_URL}?api-version=7.1`), "IDENTITY_TOKEN_APPROVAL_TIMEOUT");
-    assert.deepEqual(s.calls.broker[0].call, { toolName: "ado_rest", httpMethod: "GET", httpPath: `/${ORG}/_apis/connectionData` });
+    assert.deepEqual(s.calls.broker[0].call, { toolName: "ado_rest", httpMethod: "GET", httpPath: `/${ORG}/_apis/connectionData`, url: `${CONN_URL}?api-version=7.1` });
 
     const mod = await loadTool();
     assert.equal(mod.describeIdentitySession, undefined, "the session description reader is gone");

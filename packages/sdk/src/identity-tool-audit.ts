@@ -14,6 +14,7 @@
  * source, and only the `[identity] ...` log line and the services' own logs remain.
  */
 import { randomUUID } from "node:crypto";
+import { isIdentityBaseUrl } from "./identity-base-url.js";
 
 export const IDENTITY_TOOL_AUDIT_ENV = "PILOTSWARM_IDENTITY_TOOL_AUDIT";
 export const IDENTITY_TOOL_AUDIT_INVALID = "IDENTITY_TOOL_AUDIT_INVALID";
@@ -57,6 +58,8 @@ export interface IdentityToolCallRecord {
     step?: number | null;
     tool: string;
     resource: string;
+    /** UX-2: scheme, host and path of the call; never a query string or body. */
+    baseUrl?: string | null;
     /** "attempt" before dispatch (settled later), or the refusal's code. */
     outcome: string;
 }
@@ -93,6 +96,7 @@ export function createMemoryIdentityToolCallStore(): IdentityToolCallStore & { c
             const callId = randomUUID();
             const outcome = identityToolOutcome(record.outcome);
             calls.push({ ...record, owner: record.owner ? { ...record.owner } : null, runId: record.runId ?? null,
+                baseUrl: isIdentityBaseUrl(record.baseUrl) ? record.baseUrl : null,
                 nodeExecutionId: record.nodeExecutionId ?? null, step: record.step ?? null, outcome, callId,
                 startedAt: new Date().toISOString(), endedAt: outcome === "attempt" ? null : new Date().toISOString() });
             return callId;
@@ -140,10 +144,11 @@ export function createPgIdentityToolCallStore(options: { pool: any; schema: stri
             await options.pool.query(
                 `INSERT INTO ${s}.identity_tool_calls
                     (call_id, owner_provider, owner_subject, root_session_id, session_id, run_id, node_execution_id, step, tool, resource,
-                     outcome, ended_at)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, CASE WHEN $11 = 'attempt' THEN NULL ELSE now() END)`,
+                     outcome, ended_at, base_url)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, CASE WHEN $11 = 'attempt' THEN NULL ELSE now() END, $12)`,
                 [callId, c.owner?.provider ?? null, c.owner?.subject ?? null, c.rootSessionId, c.sessionId, c.runId ?? null,
-                    c.nodeExecutionId ?? null, c.step ?? null, c.tool, c.resource, outcome]);
+                    c.nodeExecutionId ?? null, c.step ?? null, c.tool, c.resource, outcome,
+                    isIdentityBaseUrl(c.baseUrl) ? c.baseUrl : null]);
             return callId;
         },
         async settle(callId, owner, outcome) {
@@ -154,7 +159,7 @@ export function createPgIdentityToolCallStore(options: { pool: any; schema: stri
         async listCalls(owner, filter) {
             const r: any = await asOwner(owner, (client) => client.query(
                 `SELECT call_id, owner_provider, owner_subject, root_session_id, session_id, run_id, node_execution_id, step, tool,
-                        resource, outcome, started_at, ended_at
+                        resource, outcome, started_at, ended_at, base_url
                  FROM ${s}.identity_tool_calls
                  WHERE ($1::text IS NULL OR session_id = $1) AND ($2::text IS NULL OR run_id = $2)
                  ORDER BY started_at, call_id`, [filter?.sessionId ?? null, filter?.runId ?? null]));
@@ -163,7 +168,7 @@ export function createPgIdentityToolCallStore(options: { pool: any; schema: stri
                 owner: row.owner_provider !== null && row.owner_subject !== null ? { provider: row.owner_provider, subject: row.owner_subject } : null,
                 rootSessionId: row.root_session_id, sessionId: row.session_id, runId: row.run_id,
                 nodeExecutionId: row.node_execution_id, step: row.step, tool: row.tool, resource: row.resource,
-                outcome: row.outcome,
+                baseUrl: row.base_url ?? null, outcome: row.outcome,
                 startedAt: row.started_at ? new Date(row.started_at).toISOString() : null,
                 endedAt: row.ended_at ? new Date(row.ended_at).toISOString() : null,
             }));
@@ -190,7 +195,7 @@ export interface IdentityToolCallTrack {
 
 /** The single writer. Null when the setting is off: then no call writes a row. */
 export interface IdentityToolAudit {
-    track(base: { sessionId: string; tool: string; resource: string; workflow?: IdentityToolCallWorkflowContext | null;
+    track(base: { sessionId: string; tool: string; resource: string; baseUrl?: string | null; workflow?: IdentityToolCallWorkflowContext | null;
         resolveOwner?: () => Promise<Who | null> }): IdentityToolCallTrack;
     /** A refusal before the delegate (a Workflow script step's own checks). Never throws. */
     refuse(record: Omit<IdentityToolCallRecord, "outcome">, code: string): Promise<void>;
@@ -213,7 +218,7 @@ export function createIdentityToolAudit(store: IdentityToolCallStore): IdentityT
             let attemptFailed = false;
             let state: "idle" | "dispatched" | "answered" = "idle";
             const fields = () => ({
-                sessionId: base.sessionId, tool: base.tool, resource: base.resource,
+                sessionId: base.sessionId, tool: base.tool, resource: base.resource, baseUrl: base.baseUrl ?? null,
                 runId: base.workflow?.runId ?? null, nodeExecutionId: base.workflow?.nodeExecutionId ?? null, step: base.workflow?.step ?? null,
             });
             return {

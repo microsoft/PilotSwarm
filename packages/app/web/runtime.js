@@ -285,7 +285,7 @@ export function portalRuntimeOptions(storageOptions, mode) {
 
 // The tool call and its bound scope only. Titles are read live by the page; prompt text and raw paths are never served.
 const PENDING_REQUEST_CONTEXT_FIELDS = Object.freeze([
-    "toolName", "provider", "target", "maskedCall",
+    "toolName", "provider", "target", "maskedCall", "baseUrl",
 ]);
 
 /** One item of the owner's approval queue: display fields only, never token material. */
@@ -307,7 +307,10 @@ function pendingIdentityTokenRequest(row, resources, iso) {
     const context = row.context && typeof row.context === "object" ? row.context : {};
     for (const field of PENDING_REQUEST_CONTEXT_FIELDS) {
         const value = context[field];
-        if (typeof value === "string" && value.trim()) item[field] = value.slice(0, 500);
+        if (typeof value !== "string" || !value.trim()) continue;
+        // UX-2: a request URL is served only as a base URL (no query, fragment or userinfo).
+        if (field === "baseUrl" && (value.length > 512 || /[?#@\s]/.test(value))) continue;
+        item[field] = value.slice(0, 512);
     }
     // The scope the broker bound to this request is the one the sign-in acquires and the only one submit accepts.
     // A row with no valid bound scope (written before binding, or malformed), or bound to a scope that is no longer
