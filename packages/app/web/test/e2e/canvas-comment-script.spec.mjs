@@ -557,9 +557,10 @@ test.describe("diagrams", () => {
         for (const k of ["label", "worker", "sel", "two"]) expect(await resolveIn(frame, thread(k, all[k]))).toMatchObject({ status: "exact", k: own[k] });
         expect(await resolveIn(frame, thread("sub", sub))).toMatchObject({ status: "lost", k: null });
         expect(await resolveIn(frame, thread("whole", whole))).toMatchObject({ status: "lost", k: null });
-        // Two equal labels: deleting the commented one never moves the thread to the twin.
+        // Two equal labels: a new twin makes a unique label ambiguous, and
+        // deleting the commented twin never moves the thread to the other one.
         frame = await openCanvas(page, edit(base, [">Checkpoint<", ">Orchestrator<"]));
-        expect((await resolveIn(frame, thread("label", label))).status).toBe("exact");
+        expect(await resolveIn(frame, thread("label", label))).toMatchObject({ status: "lost", k: null });
         const first = await capturePart(frame, "orch-label");
         expect(first.anchor.target.same).toMatchObject({ count: 2, index: 0 });
         frame = await openCanvas(page, edit(base, [">Orchestrator<", "><"], [">Checkpoint<", ">Orchestrator<"]));
@@ -580,18 +581,20 @@ test.describe("diagrams", () => {
         expect(await partKOf(frame, "orch-label", { text: true })).toBe("orch-label");
         const box = await capturePart(frame, "orch");
         expect(box.anchor.target).toMatchObject({ tag: "g", id: "n-orch", part: { svg: "#lifecycle", name: "orch" } });
-        expect(box.quote).toBe("Orchestrator routes durable work");
+        expect(box.quote).toBe("Orchestrator · routes durable work");
         const sub = await capturePart(frame, "orch-sub");
         expect(sub.anchor.target.scope).toEqual({ id: "n-orch", path: "text:1" });
         const other = await capturePart(frame, "worker");
         const whole = await capturePart(frame, "diagram");
         expect(whole.anchor.target).toMatchObject({ tag: "svg", id: "lifecycle" });
-        // Boxes drawn in another order stay exact.
+        // Boxes drawn in another order stay exact. The whole svg reads its
+        // text in a new order, so it is "text changed", on itself.
         const workerG = /<g id="n-worker"[\s\S]*?<\/g>\n/.exec(base)[0];
         frame = await openCanvas(page, edit(base, [workerG, ""], [`<g id="n-operator"`, workerG + `<g id="n-operator"`]));
-        for (const [k, cap, own] of [["b", box, "orch"], ["s", sub, "orch-sub"], ["o", other, "worker"], ["w", whole, "diagram"]]) {
+        for (const [k, cap, own] of [["b", box, "orch"], ["s", sub, "orch-sub"], ["o", other, "worker"]]) {
             expect(await resolveIn(frame, thread(k, cap))).toMatchObject({ status: "exact", k: own });
         }
+        expect(await resolveIn(frame, thread("w", whole))).toMatchObject({ status: "approximate", reason: "text-changed", k: "diagram" });
         frame = await openCanvas(page, edit(base, [">routes durable work<", ">routes all durable work<"]));
         expect(await resolveIn(frame, thread("b", box))).toMatchObject({ status: "approximate", reason: "text-changed", k: "orch" });
         expect(await resolveIn(frame, thread("s", sub))).toMatchObject({ status: "approximate", reason: "moved", k: "orch" });
