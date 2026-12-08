@@ -11,7 +11,6 @@ import {
     canvasCommentBatchAction, canvasCommentPageState, newCanvasCommentId, selectCanvasComments, selectCanvasCommentSlot,
 } from "../../core/src/canvas-comments.js";
 import { selectWorkflowInputNote } from "../../core/src/workflow-projection.js";
-import { CANVAS_COMMENT_SCRIPT } from "./canvas-comment-script.js";
 import { useControllerSelector } from "./use-controller-state.js";
 
 /**
@@ -33,7 +32,13 @@ function useFreshSelector(controller, selector) {
     return React.useSyncExternalStore(subscribe, read, read);
 }
 
-export { CANVAS_COMMENT_SCRIPT };
+/**
+ * The comment script for the session canvas frame, loaded on first use: it
+ * is large, and most portal starts never draw a canvas with comments.
+ */
+export function loadCanvasCommentScript() {
+    return import("./canvas-comment-script.js").then((m) => m.CANVAS_COMMENT_SCRIPT);
+}
 
 export const COMMENT_MAX_ANCHOR_BYTES = 8192;
 export const COMMENT_MAX_QUOTE = 1000;

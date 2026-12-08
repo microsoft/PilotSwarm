@@ -134,8 +134,8 @@ import {
 import { useControllerSelector } from "./use-controller-state.js";
 import { canvasKvBridgeLocalAnswer, isCanvasCommentKey } from "./canvas-comment-bridge.js";
 import {
-    CANVAS_COMMENT_SCRIPT, CanvasCommentsHeaderControl, CanvasCommentsSendChip, CanvasCommentsSurface,
-    useCanvasCommentFrameBridge, useCanvasCommentsUi,
+    CanvasCommentsHeaderControl, CanvasCommentsSendChip, CanvasCommentsSurface,
+    loadCanvasCommentScript, useCanvasCommentFrameBridge, useCanvasCommentsUi,
 } from "./canvas-comments-layer.js";
 import { PHONE_MEDIA_QUERY, useMediaQuery } from "./use-media-query.js";
 
@@ -3984,6 +3984,8 @@ function fetchArtifactHtmlObjectUrl(controller, sessionId, filename, panelKeys =
     if (typeof downloadResponse !== "function") {
         return Promise.reject(new Error("artifact download unavailable"));
     }
+    // The comment script goes only into the session canvas (the link guard's path), never a Files preview.
+    const commentScriptText = linkGuard && commentScript ? loadCanvasCommentScript() : Promise.resolve("");
     return downloadResponse.call(controller.transport.api, sessionId, filename)
         .then(async (response) => {
             if (!response?.ok) throw new Error(`download failed (${response?.status})`);
@@ -3997,8 +3999,7 @@ function fetchArtifactHtmlObjectUrl(controller, sessionId, filename, panelKeys =
             // artifact preview keeps its exact document bytes, except that a
             // phone's preview reports two fingers for Back and Forward.
             const bridge = (panelKeys ? `<script>window.addEventListener('keydown',function(e){if(e.isTrusted&&!e.altKey&&!e.metaKey&&!e.ctrlKey&&(e.key==='Tab'||e.key==='Escape')){e.preventDefault();e.stopImmediatePropagation();parent.postMessage({type:'moa-panel-key',key:e.key,backwards:e.shiftKey},'*')}},true);</script>` : "")
-                // The comment script goes only into the session canvas (the link guard's path), never a Files preview.
-                + (linkGuard ? CANVAS_ANSWER_PORT + CANVAS_LINK_GUARD + CANVAS_PINCH_BRIDGE + (commentScript ? CANVAS_COMMENT_SCRIPT : "") : "")
+                + (linkGuard ? CANVAS_ANSWER_PORT + CANVAS_LINK_GUARD + CANVAS_PINCH_BRIDGE + (await commentScriptText) : "")
                 + (touchBridge ? ARTIFACT_TOUCH_BRIDGE : "");
             let parts = [bytes];
             if (bridge) {

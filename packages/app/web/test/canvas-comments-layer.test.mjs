@@ -227,7 +227,8 @@ test("the surface keeps one element tree, so the frame never remounts when comme
 });
 
 test("web-app adds the comment script only on the canvas path, and wires all three headers", () => {
-    assert.match(APP, /linkGuard \? CANVAS_ANSWER_PORT \+ CANVAS_LINK_GUARD \+ CANVAS_PINCH_BRIDGE \+ \(commentScript \? CANVAS_COMMENT_SCRIPT : ""\)/);
+    assert.match(APP, /const commentScriptText = linkGuard && commentScript \? loadCanvasCommentScript\(\) : Promise\.resolve\(""\);/);
+    assert.match(APP, /linkGuard \? CANVAS_ANSWER_PORT \+ CANVAS_LINK_GUARD \+ CANVAS_PINCH_BRIDGE \+ \(await commentScriptText\) : ""/);
     const calls = [...APP.matchAll(/fetchArtifactHtmlObjectUrl\(controller, [^;]*?\)\n?/g)].map((m) => m[0]);
     const withComments = calls.filter((c) => /commentInject/.test(c));
     assert.equal(withComments.length, 1, "only the session canvas frame passes the comment flag");
