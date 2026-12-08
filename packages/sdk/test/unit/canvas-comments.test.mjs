@@ -1152,7 +1152,7 @@ test("review: Send again never withdraws a claim that may have been accepted", a
     assert.equal(store.batchRow(b).status, "claimed");
 });
 
-test("review: a stale claim sent againtest("review: Send again of a claim whose delivery already started settles it instead of sending again", async () => {
+test("review: Send again of a claim whose delivery already started settles it instead of sending again", async () => {
     const store = makeStore();
     let now = Date.parse("2026-12-08T00:00:00Z");
     const { tid: t } = await createThread(makeDeps(store), WRITER);
@@ -1174,7 +1174,7 @@ test("review: a stale claim sent againtest("review: Send again of a claim whose 
     assert.equal(store.thread(t2).sent, 1);
 });
 
-test("review: an enqueue whose outcome is unknowntest("review: an enqueue whose outcome is unknown keeps the claim; the later event settles it", async () => {
+test("review: an enqueue whose outcome is unknown keeps the claim; the later event settles it", async () => {
     const store = makeStore();
     const deps = makeDeps(store, { enqueueImpl: async () => { throw Object.assign(new Error("connection reset"), { enqueueOutcomeUnknown: true }); } });
     const { tid: t } = await createThread(deps, WRITER);
