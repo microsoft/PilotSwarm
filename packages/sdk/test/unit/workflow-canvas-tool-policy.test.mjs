@@ -14,7 +14,7 @@ import { requireWorkflowToolRequirements, workflowToolDiagnostics } from "../../
 import { ManagedSession } from "../../dist/managed-session.js";
 
 const allowed = ["draw_canvas", "update_canvas", "show_canvas", "read_canvas", "canvas_kv"];
-const refused = ["publish_canvas_app", "find_canvas_app"];
+const refused = ["canvas_comment", "publish_canvas_app", "find_canvas_app"];
 const metadata = name => ({ name, description: name, input_schema: { type: "object" } });
 const M3 = 'A Workflow script must name a canvas: pass session_id "parent" (the agent that started this Workflow) or the session id of an agent above it.';
 const M4 = name => `Canvas tool '${name}' cannot run in a Workflow script.`;
@@ -22,7 +22,7 @@ const M5 = name => `Canvas tool '${name}' is not available to this Workflow: the
 /** Names a script might use for a canvas tool other than its bare system name: namespaced, MCP-style and dotted aliases. */
 const namespacedForms = name => [`x/${name}`, `srv/${name}`, `canvas/${name}`, `functions.${name}`, `x.${name}`];
 
-test("D2: seven canvas tools; scripts may call five of them", () => {
+test("D2: eight canvas tools; scripts may call five of them", () => {
     assert.deepEqual([...WORKFLOW_CANVAS_TOOLS].sort(), [...allowed, ...refused].sort());
     assert.deepEqual([...WORKFLOW_SCRIPT_CANVAS_TOOLS].sort(), [...allowed].sort());
     for (const name of [...allowed, ...refused]) {

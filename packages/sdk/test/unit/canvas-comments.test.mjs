@@ -987,3 +987,17 @@ test("the agent's canvasComment: its own canvas; a Workflow agent step and a scr
     const script = createCanvasOperations(deps({ mode: "script" }));
     assert.match((await script.canvasComment({ op: "list" })).error, /script/);
 });
+
+test("the canvas_comment tool: its operations, and a description that explains batches, withdrawn threads and table re-anchors", async () => {
+    const { ManagedSession } = await import("../../dist/managed-session.js");
+    const tool = ManagedSession.systemToolDefs().find((t) => t.name === "canvas_comment");
+    assert.ok(tool, "canvas_comment is a system tool");
+    assert.deepEqual(tool.parameters.properties.op.enum, ["list", "get", "reply", "resolve", "reanchor"]);
+    assert.deepEqual(tool.parameters.required, ["op"]);
+    assert.match(tool.description, /\[canvas-comments\]/);
+    assert.match(tool.description, /batch/);
+    assert.match(tool.description, /withdrew/);
+    assert.match(tool.description, /table evidence/);
+    const kv = ManagedSession.systemToolDefs().find((t) => t.name === "canvas_kv");
+    assert.ok(kv, "canvas_kv stays");
+});

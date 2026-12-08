@@ -309,6 +309,17 @@ export {
     CANVAS_COMMENT_THREAD_VALUE_MAX_BYTES, CANVAS_COMMENT_CONTROL_VALUE_MAX_BYTES,
 } from "./canvas-kv.js";
 export type { CanvasKvKeyClass, CanvasKvPrincipal, CanvasKvEntry, CanvasKvMe, CanvasKvBy, CanvasKvWriteOp, CanvasKvWriteResult, CanvasKvReadResult, CanvasKvStore } from "./canvas-kv.js";
+export {
+    canvasCommentOp, canvasCommentAutoOn, canvasCommentLinkProjection, describeCanvasCommentAnchor, newCanvasCommentId,
+    validateCanvasCommentAnchor, validateCanvasCommentShortAnchor,
+    CANVAS_COMMENTS_MESSAGE_PREFIX, CANVAS_COMMENT_TEXT_MAX, CANVAS_COMMENT_QUOTE_MAX, CANVAS_COMMENT_REPLIES_MAX,
+    CANVAS_COMMENT_SEND_MAX_ITEMS, CANVAS_COMMENT_LIVE_BATCHES_MAX, CANVAS_COMMENT_MESSAGE_MAX_BYTES, CANVAS_COMMENT_BATCH_STALE_MS,
+} from "./canvas-comments.js";
+export type {
+    CommentRequest, CommentResult, CommentErrorCode, ThreadRow, ThreadView, Reply, ReplyView, Person, Anchor, ShortAnchor,
+    BatchRow, BatchView, ItemStatus, CanvasCommentDeps, CanvasCommentStore,
+} from "./canvas-comments.js";
+export type { CanvasCommentSettings } from "./cms.js";
 export { publishCanvasApp, findCanvasApp, rankCanvasAppHits, CANVAS_APP_DESCRIPTION_MIN } from "./canvas-app-catalog.js";
 export type { CanvasAppCatalogDeps, PublishCanvasAppArgs, CanvasAppHit } from "./canvas-app-catalog.js";
 export { canvasArtifactFilename, normalizeCanvasSlot, latestCanvasEventData, latestCanvasRev } from "./canvas-support.js";

@@ -94,6 +94,7 @@ import type {
 import { SYSTEM_USER_PRINCIPAL } from "./cms.js";
 import { recordSessionEndRequested } from "./session-end-mark.js";
 import { readCanvasKv, writeCanvasKv, CanvasKvError } from "./canvas-kv.js";
+import { canvasCommentOp, type CanvasCommentStore, type CommentResult } from "./canvas-comments.js";
 import type { CanvasKvStore, CanvasKvPrincipal, CanvasKvReadResult, CanvasKvWriteOp, CanvasKvWriteResult, CanvasKvMe } from "./canvas-kv.js";
 import type {
     ProviderStore, ProviderRow, ProviderStatusRow, PausedSessionRow, DefaultTuple, UsageFilters,
@@ -4554,6 +4555,36 @@ export class PilotSwarmManagementClient {
     ): Promise<CanvasKvReadResult> {
         const principal: CanvasKvPrincipal = { kind: "link", writerId: "link", label: null, writeEnabled: false };
         return this._mapCanvasKvErrors(() => readCanvasKv(this._canvasKvStore(), sessionId, slot, principal, query));
+    }
+
+    /**
+     * Canvas comments: one comment operation for a resolved principal (the route's door). Every rule is in
+     * canvas-comments.ts. A person's write to a session in a Workflow agent state's subtree is refused, as for
+     * canvas_kv; a send enqueues through sendMessage, so it gets every check a chat message gets.
+     * `options.sender` is the server-stamped sender of the send; it is part of the measured queued record.
+     */
+    async canvasComments(
+        sessionId: string,
+        principal: CanvasKvPrincipal,
+        request: unknown,
+        options: { sender?: MessageSender } = {},
+    ): Promise<CommentResult> {
+        const store = this._canvasKvStore() as unknown as CanvasCommentStore;
+        const op = request && typeof request === "object" ? String((request as { op?: unknown }).op ?? "") : "";
+        if (principal?.kind === "user" && op && op !== "list" && op !== "get") {
+            try {
+                await assertWorkflowHumanInputAllowed(this._workflowStoreOrNull(), sessionId, "canvas");
+            } catch (error: any) {
+                return { ok: false, code: "FORBIDDEN", error: error?.message || String(error) };
+            }
+        }
+        const sender = normalizeMessageSender(options.sender) ?? undefined;
+        return canvasCommentOp({
+            store,
+            sessionId,
+            sender,
+            enqueue: (prompt, { clientMessageIds }) => this.sendMessage(sessionId, prompt, { clientMessageIds, ...(sender ? { sender } : {}) }),
+        }, principal, request);
     }
 
     async setCanvasKvAccess(sessionId: string, slot: number, access: "owner" | "readers" | "link"): Promise<void> {
