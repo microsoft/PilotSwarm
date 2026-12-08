@@ -204,7 +204,8 @@ export function commentErrorText(result, { kind = "new" } = {}) {
         case "QUOTA": return "This canvas has too many comments. Delete some to add more.";
         case "TOO_LARGE": return "This thread is too long. Start a new thread.";
         case "NOT_FOUND": return kind === "new" ? "This canvas is no longer there." : "This thread was deleted.";
-        case "CONFLICT": return kind === "edit" ? "This comment changed in another tab. Your text is kept." : (result.error || "Someone changed this at the same time. Try again.");
+        case "CONFLICT": if (/sending/i.test(String(result.error || ""))) return "This comment changed while it was being sent. Send again.";
+            return kind === "edit" ? "This comment changed in another tab. Your text is kept." : (result.error || "Someone changed this at the same time. Try again.");
         case "OPTED_OUT": return "This canvas does not take comments.";
         case "FORBIDDEN": return "You cannot comment on this session.";
         case "UNAVAILABLE": return "This server does not support canvas comments.";
@@ -423,6 +424,7 @@ export function useCanvasCommentsUi({ controller, view, mobile = false, visible 
         const result = await controller.sendCanvasComments(sessionId, slot);
         if (!result?.ok) showToast(commentErrorText(result) || "Not sent.");
         else if (result.batchView?.status === "returned") showToast("Not delivered. Send again.");
+        else if (result.batchView?.status === "claimed") showToast("Not confirmed yet. The comments show as queued until the agent gets them.");
         else showToast(count === 1 ? "1 comment sent to the agent" : `${count} comments sent to the agent`);
     };
     ui.sendBatchAgain = async (batch) => {
@@ -722,6 +724,7 @@ function CommentBox({ ui, overlayRef }) {
         ui.setDraft(null);
         const batch = result.batchView || null;
         if (sent && batch?.status === "returned") ui.showToast("Not delivered. Send again.");
+        else if (sent && batch?.status === "claimed") ui.showToast("Not confirmed yet. The comment shows as queued until the agent gets it.");
         else if (sent) ui.showToast("Sent to the agent");
     };
     const remove = async () => {

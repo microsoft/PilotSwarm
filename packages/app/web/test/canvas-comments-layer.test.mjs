@@ -103,6 +103,7 @@ test("refusals read as the design words", () => {
     assert.equal(commentErrorText({ ok: false, code: "TOO_LARGE" }), "This thread is too long. Start a new thread.");
     assert.equal(commentErrorText({ ok: false, code: "NOT_FOUND" }, { kind: "reply" }), "This thread was deleted.");
     assert.equal(commentErrorText({ ok: true }), null);
+    assert.equal(commentErrorText({ ok: false, code: "CONFLICT", error: "changed while sending. Send again" }), "This comment changed while it was being sent. Send again.");
 });
 
 test("where a thread points, and its notes", () => {
