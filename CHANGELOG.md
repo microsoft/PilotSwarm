@@ -6,8 +6,9 @@
 when the server advertises the feature. During a rolling deploy, older servers
 on the same store see no comment rows and cannot write them: migration 0106
 hides `cm/` rows from the store calls they make, refuses their `cm/` writes,
-and sends only the key and revision of a `cm/` change on the live channel. A
-rollback below this release shows stored comment rows to canvas pages again.
+and sends a `cm/` change (key and revision only) on a new channel,
+`pilotswarm_canvas_comments`, that older servers do not listen to. A rollback
+below this release shows stored comment rows to canvas pages again.
 
 ### Comments on a canvas
 
@@ -28,6 +29,8 @@ comments; share-link viewers do not, yet.
   `clientMessageIds` entry is refused with `INVALID_REQUEST`.
 - Comments have their own budget (500 threads, 2 MB per slot), so they cannot
   block an app's rows.
+- A comment edited after its send stays saved and is not sent. The send's
+  answer lists it in the new `edited` field of the batch.
 - An app opts out with `"comments": false` in its manifest.
 - The comment route requires the portal's own origin. A proxy that forwards
   neither the host nor the forwarded host and protocol gets 403 answers.

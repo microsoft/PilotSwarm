@@ -289,7 +289,9 @@ changes anywhere, your browser reflects it within a poll cycle.
   queued until the agent's turn records it; if the queue refuses it, it goes
   back to saved with **Send again**. If a comment is saved but the send is
   refused, the box says **Saved, not sent** with the reason, and
-  **Ctrl+Enter** sends the saved comment again. Click the count beside the icon to open
+  **Ctrl+Enter** sends the saved comment again. A comment edited after its
+  send (in another tab) stays saved and is not sent: the list says **Sent to
+  the agent, except N edited after send — send again**, with **Send again**. Click the count beside the icon to open
   the list of threads, with replies, resolved threads, and comments whose
   place changed after a redraw. People with read access see comments but
   cannot add them. **Anyone with link** viewers do not see comments.
