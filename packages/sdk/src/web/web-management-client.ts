@@ -266,6 +266,11 @@ export class WebPilotSwarmManagementClient {
         throw webModeUnsupported("readCanvasKvForLink", "the link door is a server-internal path; link bearers read through /api/canvas-share/kv");
     }
 
+    /** Canvas comments are served by their own portal route (exact-origin check), not by the management wire. */
+    async canvasComments(_sessionId: string, _principal: any, _request: unknown, _options?: any): Promise<any> {
+        throw webModeUnsupported("canvasComments", "canvas comments use the portal route POST /api/v1/sessions/:sessionId/canvas-comments");
+    }
+
     async getCanvasShareLink(sessionId: string, slot: number): Promise<{ exists: boolean; createdAt?: string; createdBy?: string }> {
         return this._api.call("getCanvasShareLink", { sessionId, slot });
     }
