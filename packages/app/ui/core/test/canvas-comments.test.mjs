@@ -537,9 +537,9 @@ for (const eventType of ["session.fifo_overflow", "pending_messages.cancelled", 
         c.mergeSessionEvent("s1", liveEvent(eventType, 42, { content: "[canvas-comments] {}", clientMessageIds: ["cm:1:b-aaaaaaaaa1", "b-aaaaaaaaa1"] }));
         await settle();
         assert.equal(t.calls.length, 0, "a plain id or another slot's queue id is not mine");
-        c.mergeSessionEvent("s1", liveEvent(eventType, 42, { content: "[canvas-comments] {}", clientMessageIds: ["cm:2:b-aaaaaaaaa1"] }));
+        c.mergeSessionEvent("s1", liveEvent(eventType, 43, { content: "[canvas-comments] {}", clientMessageIds: ["cm:2:b-aaaaaaaaa1"] }));
         await settle();
-        assert.deepEqual(t.calls.map((x) => x.request), [{ op: "reconcile", slot: 2, batch: "b-aaaaaaaaa1", seq: 42 }]);
+        assert.deepEqual(t.calls.map((x) => x.request), [{ op: "reconcile", slot: 2, batch: "b-aaaaaaaaa1", seq: 43 }]);
         const e = entryOf(c.getState(), 2);
         assert.equal(e.batches["b-aaaaaaaaa1"].status, status, "the status is the server's answer");
         assert.equal(e.threads.aaaaaa0001.krev, 9);

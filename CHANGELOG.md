@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased
+
+**Upgrade: rolling deploy needs migrations 0106 and 0107, and a drained fleet
+before comments are used.** The portal shows comment controls only when the
+server advertises the feature. A rollback below this release shows stored
+comment rows to canvas pages again.
+
+### Comments on a canvas
+
+People with write access to a session can comment on any canvas in the web
+portal: on a text selection, a paragraph, heading, list item, table row or
+cell, an svg part, or the whole canvas. A toggle in the canvas header turns
+comments on for everyone. Comments are saved with the canvas slot and survive
+redraws, reloads and moves to another worker. **Send now** and **Send N saved**
+deliver comments to the agent as one `[canvas-comments]` message, and the
+agent answers with the new `canvas_comment` tool. Read-only viewers see the
+comments; share-link viewers do not, yet.
+
+- Comment rows live under the reserved canvas store prefix `cm/`. Pages, share
+  links and `canvas_kv` writes cannot use it. An app that stored its own rows
+  under `cm/` loses access to them.
+- Comments have their own budget (500 threads, 2 MB per slot), so they cannot
+  block an app's rows.
+- An app opts out with `"comments": false` in its manifest.
+- The comment route requires the portal's own origin. A proxy that forwards
+  neither the host nor the forwarded host and protocol gets 403 answers.
+
 ## 0.8.23 — 2026-12-05
 
 **Upgrade: rolling deploy from 0.8.22 works.** No migration and no
