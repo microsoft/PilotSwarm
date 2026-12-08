@@ -533,8 +533,8 @@ describe("canvas comments store (migration 0106)", () => {
                 await oldWorker.end().catch(() => {});
             }
             assertEqual(JSON.stringify(await snapshot()), JSON.stringify(pre), "the upgrade changes no row");
-            const versions = (await pool.query(`SELECT version FROM ${s}.schema_migrations ORDER BY version DESC LIMIT 1`)).rows;
-            assertEqual(versions[0].version, "0106");
+            const versions = (await pool.query(`SELECT version FROM ${s}.schema_migrations WHERE version = '0106'`)).rows;
+            assertEqual(versions.length, 1, "0106 is applied");
 
             // An old caller's five-argument list still resolves and still sees every row.
             assertEqual((await pool.query(`SELECT key FROM ${s}.cms_canvas_kv_list($1, $2, $3, $4, $5)`, [sid, 1, null, 500, null])).rows.length, 106);

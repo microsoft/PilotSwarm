@@ -225,9 +225,12 @@ export function isWorkflowControlTool(name: string): boolean {
         || /^(?:session[._])?(?:factory|schedule)[._]/.test(leaf);
 }
 
-/** The seven canvas tools. Agent steps get them as system tools, so agent-step grants never carry them. */
+/**
+ * The eight canvas tools. Agent steps get them as system tools, so agent-step grants never carry them. canvas_comment
+ * denies an agent step's subtree itself, and a script is refused it (it is not a script canvas tool).
+ */
 export const WORKFLOW_CANVAS_TOOLS: readonly string[] = Object.freeze([
-    "draw_canvas", "update_canvas", "show_canvas", "read_canvas", "canvas_kv", "publish_canvas_app", "find_canvas_app",
+    "draw_canvas", "update_canvas", "show_canvas", "read_canvas", "canvas_kv", "canvas_comment", "publish_canvas_app", "find_canvas_app",
 ]);
 
 /** The canvas tools a script may call, as bare system tools only. */
