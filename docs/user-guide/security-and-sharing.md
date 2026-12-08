@@ -229,13 +229,65 @@ With the audit on, each row names:
   came back. A call refused before it is sent gets one row with the refusal's
   code.
 
-A row never holds a token, a header, the call's arguments (such as the path or
-the query) or its result. The row is written before the call is sent; if it
+Each row also holds the call's base URL (scheme, host and path, at most 512
+characters) and its route template. A row never holds a token, a header, the
+query string, the request body or the result. The row is written before the call is sent; if it
 cannot be written, nothing is sent. If the audit is on and the deployment has
 no audit table, calls made as you are refused rather than run unaudited.
 
 Row-level security limits reads to the owner's own rows, and lets a row change
 only from `attempt` to its final outcome, once.
+
+## Delegated tools and credentials (Run-as-me)
+
+A Run-as-me tree never mixes identities. Every outbound authenticated call uses
+your token, through the token broker. A tool with no user-token path is refused
+with `IDENTITY_USER_AUTH_UNAVAILABLE`. Tree-local tools (canvas, tree facts,
+Workflows, spawn, messaging inside the tree) make no authenticated outbound call,
+so they run as in any other session. Inside an identity tree, the worker's own
+credential sources (`DefaultAzureCredential`, workload-identity token reads)
+throw `IDENTITY_STAMP_CREDENTIAL_REFUSED`.
+
+**Registry.** Each delegated tool is one entry in `IDENTITY_DELEGATED_TOOLS`
+(`identity-delegated-tools.ts`). One generic path serves every entry: consent,
+approval card, token fetch, audit row and refusal codes.
+
+| Field | Meaning | `ado_rest` | `kusto` |
+|---|---|---|---|
+| `name` / `toolMatch` | which tool the entry serves | `ado_rest` | tools marked `kusto-fetch-v1` |
+| token profile | broker resource (audience) | `ado` | `kusto` |
+| `defaultHosts` | allowed hosts when not configured | `dev.azure.com` | `sqladhoc.kusto.windows.net` |
+| attach | how the token is sent | bearer header | bearer header |
+| base URL | what the card and audit row show | scheme, host, path | scheme, host, path |
+
+**Credential mode per tool** (`PILOTSWARM_IDENTITY_TOOL_AUTH`, JSON `{tool: mode}`;
+Run-as-me sessions only, regular sessions are unchanged):
+
+| Tool kind | Default | `user` | `off` |
+|---|---|---|---|
+| Registry tool (`ado_rest`, `kusto`) | `user` | your token through the broker | refused |
+| Other stamp-credential tool | `off` | not allowed: startup fails | refused |
+| Unknown tool | `off` | not allowed: startup fails | refused |
+| Tree-local tool | always runs | not configurable: startup fails | not configurable: startup fails |
+
+`cluster` is not a mode: the worker stops at startup and says Run-as-me sessions
+cannot use the cluster identity. Malformed JSON also stops startup.
+
+**Allowed hosts** (`PILOTSWARM_IDENTITY_TOOL_HOSTS`, JSON `{tool: [host]}`):
+exact lowercase hostnames, or `*.suffix` for a dedicated service domain
+(`kusto.windows.net`, `kusto.azure.com`, `kusto.usgovcloudapi.net`,
+`kusto.chinacloudapi.cn`); a wildcard matches subdomains only. The default is the
+entry's `defaultHosts`. A malformed entry stops startup. A refused call names the
+host and the configured list.
+
+**Adding a delegated tool** = one registry entry + one live smoke call. The
+generated tests (registry × root, sub-agent, Workflow agent step, script step ×
+`user`/`off`) cover it with no new test file. A lint test fails if delegated-tool
+code branches on a tool name outside the registry.
+
+**Deferred.** Kusto management commands: blocked until user-selected permission
+scopes exist. Every `.` command is refused; the message suggests
+`<Table> | getschema` to find a table's columns.
 
 ## A note on prompt-injection blast radius
 
