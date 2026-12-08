@@ -946,12 +946,38 @@ export function canvasCommentKit() {
                 b.tabIndex = -1;
                 const stop = (e) => { e.stopPropagation(); };
                 const hold = (e) => { e.preventDefault(); e.stopPropagation(); };
-                b.addEventListener("pointerdown", hold);
+                // A touch acts on lift: some engines send no click for a tap
+                // on a shadow button. The click that may follow is ignored.
+                let actedAt = 0;
+                let touchAt = null;
+                const act = () => {
+                    if (Date.now() - actedAt < 600) return;
+                    actedAt = Date.now();
+                    if (b.psAct) b.psAct();
+                };
+                const lifted = (x, y) => touchAt && Math.hypot(x - touchAt.x, y - touchAt.y) < 10;
+                b.addEventListener("pointerdown", (e) => {
+                    hold(e);
+                    touchAt = e.pointerType && e.pointerType !== "mouse" ? { x: e.clientX, y: e.clientY } : null;
+                });
                 b.addEventListener("mousedown", hold);
-                b.addEventListener("touchstart", stop, { passive: true });
-                b.addEventListener("pointerup", stop);
+                b.addEventListener("touchstart", (e) => {
+                    stop(e);
+                    const t = e.changedTouches && e.changedTouches[0];
+                    if (t) touchAt = { x: t.clientX, y: t.clientY };
+                }, { passive: true });
+                b.addEventListener("pointerup", (e) => {
+                    stop(e);
+                    if (e.pointerType && e.pointerType !== "mouse" && lifted(e.clientX, e.clientY)) { touchAt = null; act(); }
+                });
+                b.addEventListener("touchend", (e) => {
+                    stop(e);
+                    const t = e.changedTouches && e.changedTouches[0];
+                    if (t && lifted(t.clientX, t.clientY)) { touchAt = null; act(); }
+                });
+                b.addEventListener("pointercancel", () => { touchAt = null; });
                 b.addEventListener("mouseup", stop);
-                b.addEventListener("click", (e) => { hold(e); if (b.psAct) b.psAct(); });
+                b.addEventListener("click", (e) => { hold(e); act(); });
                 buttons.set(key, b);
             }
             const face = kind + "|" + label + "|" + (count || 0);
