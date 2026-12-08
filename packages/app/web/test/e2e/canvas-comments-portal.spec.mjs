@@ -278,7 +278,7 @@ for (const width of [1280, 820, 390]) {
             await toast.getByRole("button", { name: "Undo" }).click();
             await expect(box(page).locator("textarea")).toHaveValue("Canary should be 2 days, not 1.");
             // A click outside keeps a box that has text.
-            await page.locator(".ps-cmt-list-head b").click();
+            await page.locator(".ps-canvas-pane .ps-artifact-pane-type").first().click();
             await expect(box(page)).toBeVisible();
             await box(page).locator("textarea").press("Enter");
             await expect(box(page)).toHaveCount(0);
