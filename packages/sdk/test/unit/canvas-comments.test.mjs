@@ -299,6 +299,8 @@ test("input checks: ids, text, anchors, unknown fields and the slot", async () =
         { ...base, rev: 6 },
         { ...base, anchor: { kind: "elsewhere" } },
         { ...base, anchor: { kind: "canvas", extra: 1 } },
+        { ...base, anchor: { ...ANCHOR, qhash: 7 } },
+        { ...base, anchor: { ...ANCHOR, qhash: "h".repeat(129) } },
         { ...base, anchor: { kind: "part", target: { tag: "p", text: "x".repeat(9000), hash: "h" } } },
         { ...base, color: "red" },
         { ...base, slot: 11 },
@@ -308,6 +310,14 @@ test("input checks: ids, text, anchors, unknown fields and the slot", async () =
         const r = await op(deps, WRITER, request);
         assert.equal(r.code, "INVALID_REQUEST", JSON.stringify(request).slice(0, 120));
     }
+});
+
+test("a text anchor from the comment script carries qhash, the hash of the whole selected text", async () => {
+    const deps = makeDeps(makeStore());
+    const anchor = { ...ANCHOR, qhash: "b".repeat(64) };
+    const r = await op(deps, WRITER, { op: "create", slot: 1, tid: tid(), anchor, quote: QUOTE, rev: 5, text: "Which flag?" });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.deepEqual(r.thread.anchor, anchor);
 });
 
 // ─── Thread operations by state ───────────────────────────────

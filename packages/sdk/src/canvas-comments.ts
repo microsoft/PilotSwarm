@@ -85,7 +85,11 @@ export type CommentTarget = {
 export type Anchor =
     | { kind: "canvas" }
     | { kind: "part"; target: CommentTarget }
-    | { kind: "text"; start: { target: CommentTarget; offset: number }; end: { target: CommentTarget; offset: number }; prefix: string; suffix: string };
+    | {
+        kind: "text"; start: { target: CommentTarget; offset: number }; end: { target: CommentTarget; offset: number }; prefix: string; suffix: string;
+        /** The SHA-256 of the whole normalized selected text (the quote keeps at most 1,000 characters). */
+        qhash?: string;
+    };
 
 /** What the agent sends to re-anchor: a part named by `id`, an svg `part`, or table evidence, and an optional quote. */
 export type ShortTarget = { tag: string; id?: string; part?: { svg: string; name: string }; table?: { key: string; cells: string[]; col?: number } };
@@ -289,10 +293,12 @@ export function validateCanvasCommentAnchor(anchor: unknown): string | null {
             bad = unknownKeys(anchor, ["kind", "target"]) ? "a part anchor has kind and target" : checkTarget(anchor.target);
             break;
         case "text":
-            bad = unknownKeys(anchor, ["kind", "start", "end", "prefix", "suffix"])
-                ? "a text anchor has kind, start, end, prefix and suffix"
+            bad = unknownKeys(anchor, ["kind", "start", "end", "prefix", "suffix", "qhash"])
+                ? "a text anchor has kind, start, end, prefix, suffix and qhash"
                 : checkPoint(anchor.start) ?? checkPoint(anchor.end)
-                    ?? (typeof anchor.prefix === "string" && typeof anchor.suffix === "string" ? null : "a text anchor needs prefix and suffix");
+                    ?? (typeof anchor.prefix === "string" && typeof anchor.suffix === "string" ? null : "a text anchor needs prefix and suffix")
+                    ?? (anchor.qhash === undefined || (typeof anchor.qhash === "string" && anchor.qhash.length > 0 && anchor.qhash.length <= 128)
+                        ? null : "a text anchor qhash must be a hash string");
             break;
         default:
             return "anchor.kind must be canvas, part or text";
