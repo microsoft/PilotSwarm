@@ -25,6 +25,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import * as toolPolicy from "../../dist/identity-tool-policy.js";
 import * as identitySessions from "../../dist/identity-sessions.js";
 import { createFactTools } from "../../dist/facts-tools.js";
 import { createGraphTools } from "../../dist/graph-tools.js";
@@ -103,8 +104,10 @@ function treeTools(extra = {}) {
 
 // ── Workflows ────────────────────────────────────────────────
 
+const WORKFLOW_TOOL_NAMES = ["enable_workflows", "spawn_workflow", "update_workflow", "read_workflow", "send_workflow_input", "workflow_definition", "complete_workflow_node", "child_workflows", "respond_session_request"];
+
 test("RB-W1 in a tree with Workflows on, every Workflow tool runs its own (tree-checked) handler", async () => {
-    const names = identitySessions.IDENTITY_WORKFLOW_TOOLS;
+    const names = WORKFLOW_TOOL_NAMES;
     for (const name of ["enable_workflows", "spawn_workflow", "send_workflow_input", "read_workflow", "update_workflow"]) {
         assert.ok(names.includes(name), `${name} is a Workflow tool`);
     }
@@ -117,7 +120,7 @@ test("RB-W1 in a tree with Workflows on, every Workflow tool runs its own (tree-
 });
 
 test("RB-W1b without the tree Workflow flag (no Workflow store), every Workflow tool still refuses and runs nothing", async () => {
-    const names = identitySessions.IDENTITY_WORKFLOW_TOOLS;
+    const names = WORKFLOW_TOOL_NAMES;
     const ran = [];
     const guarded = identitySessions.guardIdentitySessionToolHandlers(
         names.map((name) => ({ name, handler: async () => { ran.push(name); return "ran"; } })), { treeFactsEnabled: true });
@@ -132,17 +135,21 @@ test("RB-W1b without the tree Workflow flag (no Workflow store), every Workflow 
 
 // ── Facts inside the tree ────────────────────────────────────
 
+const TREE_FACT_TOOLS = ["store_fact", "read_facts", "delete_fact"];
+const USER_AUTH = "IDENTITY_USER_AUTH_UNAVAILABLE";
+
 test("RB-F1 the per-turn guard passes the three tree fact tools only when tree facts are on", async () => {
     const make = () => ["store_fact", "read_facts", "delete_fact", "facts_search", "bulk_store_facts"]
         .map((name) => ({ name, handler: async () => "ran" }));
     const on = identitySessions.guardIdentitySessionToolHandlers(make(), { treeFactsEnabled: true });
     for (const tool of on) {
         const result = await tool.handler({}, { sessionId: "ida-root" });
-        if (identitySessions.IDENTITY_FACTS_TREE_TOOLS.includes(tool.name)) assert.equal(result, "ran", tool.name);
-        else assert.equal(result?.code, OFF, `${tool.name} stays off: ${text(result)}`);
+        if (TREE_FACT_TOOLS.includes(tool.name)) assert.equal(result, "ran", tool.name);
+        else assert.equal(result?.code, USER_AUTH, `${tool.name} reaches shared data, so it is stamp: ${text(result)}`);
     }
     for (const tool of identitySessions.guardIdentitySessionToolHandlers(make())) {
-        assert.equal((await tool.handler({}, { sessionId: "ida-root" }))?.code, OFF, `${tool.name} is off without the flag`);
+        assert.equal((await tool.handler({}, { sessionId: "ida-root" }))?.code, TREE_FACT_TOOLS.includes(tool.name) ? OFF : USER_AUTH,
+            `${tool.name} is off without the flag`);
     }
 });
 
@@ -738,16 +745,16 @@ test("RB-C11 a malformed or unknown identity for the writer or the target refuse
     assert.ok(Number.isInteger((await ok.ops("m-under-noid").drawCanvas({ html: PAGE, session_id: "parent" })).rev), "managed still works");
 });
 
+const CANVAS_TREE_TOOLS = ["draw_canvas", "update_canvas", "read_canvas", "show_canvas"];
+
 test("RB-C6 the guard passes the four tree canvas tools only when tree canvas is on; kv, publish and find never run", async () => {
     const names = ["draw_canvas", "update_canvas", "read_canvas", "show_canvas", "canvas_kv", "publish_canvas_app", "find_canvas_app"];
-    assert.deepEqual([...identitySessions.IDENTITY_CANVAS_TREE_TOOLS].sort(), names.slice(0, 4).sort());
-    for (const name of identitySessions.IDENTITY_CANVAS_TREE_TOOLS) {
-        assert.ok(!identitySessions.IDENTITY_SESSION_TOOL_ALLOWLIST.includes(name), `${name} is not on the static allowlist`);
-    }
+    for (const name of names.slice(0, 4)) assert.equal(toolPolicy.toolCredentialClass(name), "tree-local", name);
+    for (const name of names.slice(4)) assert.equal(toolPolicy.isIdentityDeniedTool(name), true, `${name} is on the deny list`);
     const make = () => names.map((name) => ({ name, handler: async () => "ran" }));
     for (const tool of identitySessions.guardIdentitySessionToolHandlers(make(), { treeCanvasEnabled: true })) {
         const result = await tool.handler({}, { sessionId: "ida-root" });
-        if (identitySessions.IDENTITY_CANVAS_TREE_TOOLS.includes(tool.name)) assert.equal(result, "ran", tool.name);
+        if (CANVAS_TREE_TOOLS.includes(tool.name)) assert.equal(result, "ran", tool.name);
         else {
             assert.equal(result?.code, NOT_SUPPORTED, `${tool.name}: ${text(result)}`);
             assert.match(String(result.textResultForLlm), /Next:/, tool.name);
@@ -765,7 +772,7 @@ test("RB-C7 an identity root and child are offered the four canvas tools, can ca
     for (const id of ["ida-root", "ida-child"]) {
         await manager.getOrCreate(id, { toolNames: [] }, { turnIndex: 0 });
         const config = configs.at(-1);
-        for (const name of identitySessions.IDENTITY_CANVAS_TREE_TOOLS) {
+        for (const name of CANVAS_TREE_TOOLS) {
             assert.ok(config.availableTools.includes(name), `${id}: ${name} is offered`);
             const decision = await config.onPermissionRequest({ kind: "custom-tool", toolName: name }, { sessionId: id });
             assert.match(String(decision?.kind), /^approve/, `${id}: ${name} can be called`);

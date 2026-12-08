@@ -149,17 +149,21 @@ export {
     rethrowIdentityError,
     IDENTITY_TRANSPORT_INCOMPATIBLE,
     IDENTITY_FACTS_DISABLED,
-    IDENTITY_FACTS_DISABLED_TOOLS,
-    isIdentityFactsDisabledTool,
-    IDENTITY_SESSION_TOOL_ALLOWLIST,
-    IDENTITY_SESSION_CREDENTIAL_TOOLS,
-    IDENTITY_CANVAS_TREE_TOOLS,
-    IDENTITY_CANVAS_UNSUPPORTED_TOOLS,
     guardIdentitySessionToolHandlers,
-    isIdentitySessionToolAllowed,
     assertIdentityTreeAccessStrict,
     assertIdentityContactAllowed,
 } from "./identity-sessions.js";
+export {
+    IDENTITY_TOOL_CONTEXTS,
+    IDENTITY_DENIED_TOOLS,
+    explicitToolCredentialClass,
+    toolCredentialClass,
+    isIdentityDeniedTool,
+    identityToolRoute,
+    identityToolPolicy,
+    identityRouteRefusal,
+} from "./identity-tool-policy.js";
+export type { IdentityToolPolicyContext, IdentityToolFlags, IdentityToolRoute, IdentityToolCredentialClass } from "./identity-tool-policy.js";
 export type { SessionIdentity, SessionIdentityMode, SessionIdentityCatalog, IdentityAccess } from "./identity-sessions.js";
 export {
     sealIdentityToken,

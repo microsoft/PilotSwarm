@@ -11,6 +11,7 @@
  * database; see identityPlatformRefusal). Isolation of rows that already are identity sessions applies
  * regardless of the gate (fail closed).
  */
+import { STATIC_DELEGATED_TOOLS, delegatedToolNames, identityRouteRefusal, identityToolRoute, registerDelegatedTool, toolCredentialClass, type IdentityToolPolicyContext } from "./identity-tool-policy.js";
 
 export const IDENTITY_SESSION_DENIED = "IDENTITY_SESSION_DENIED";
 export const IDENTITY_SESSIONS_DISABLED = "IDENTITY_SESSIONS_DISABLED";
@@ -533,54 +534,31 @@ export function rethrowIdentityError(error: unknown): never {
 export const IDENTITY_TRANSPORT_INCOMPATIBLE = "IDENTITY_TRANSPORT_INCOMPATIBLE";
 
 /**
- * The only tools an identity session can call. Every
- * one acts inside the session's own tree and runs no external effect with the
- * stamp's credentials. Anything not listed is denied: CLI built-ins (shell,
- * files, web), MCP servers, native tasks, artifacts, cross-session messages,
- * shared/curated knowledge, packages, workspaces and every other tool.
- */
-export const IDENTITY_SESSION_TOOL_ALLOWLIST: readonly string[] = Object.freeze([
-    "wait", "wait_on_worker", "cron", "cron_at", "ask_user", "report_cycle", "load_skill",
-    "spawn_agent", "message_agent", "check_agents", "wait_for_agents",
-    "complete_agent", "cancel_agent", "delete_agent", "stop_agent_turn", "read_agent_events",
-    // The application's own ado_rest, run only through the owner's delegated token (see the guard).
-    "ado_rest",
-]);
-
-/**
  * Tools that act as the owner in an identity session. Same name and parameters as in a regular
  * session; in an identity tree the guard runs them only through the worker's trusted user-token delegate and
  * refuses them otherwise. A worker that registers one offers it to identity sessions.
  */
-export const IDENTITY_OWNER_TOKEN_TOOLS: readonly string[] = Object.freeze(["ado_rest"]);
+export const IDENTITY_OWNER_TOKEN_TOOLS: readonly string[] = STATIC_DELEGATED_TOOLS;
 
-/**
- * Tool names the worker added at registration because a statically registered tool carries the
- * IDENTITY_KUSTO_FETCH_DELEGATION binding. Each acts as the owner exactly like ado_rest: only through the trusted
- * delegate, refused otherwise.
- */
-const registeredOwnerTokenTools = new Set<string>();
 const OWNER_TOKEN_TOOL_NAME = /^[A-Za-z0-9_.-]{1,64}$/;
 
-/** Internal: called only by attachIdentityToolDelegates for a statically registered, marked tool. */
+/**
+ * Internal: called only by attachIdentityToolDelegates for a statically registered tool that carries the
+ * IDENTITY_KUSTO_FETCH_DELEGATION binding. It becomes delegated in the identity tool policy; a name that already has
+ * another class (a platform, tree-local or stamp tool) never does.
+ */
 export function registerIdentityOwnerTokenTool(name: string): boolean {
     if (typeof name !== "string" || !OWNER_TOKEN_TOOL_NAME.test(name)) return false;
-    if (IDENTITY_OWNER_TOKEN_TOOLS.includes(name) || registeredOwnerTokenTools.has(name)) return true;
-    // A tool the identity guard already handles another way never becomes an owner-token tool.
-    if (IDENTITY_SESSION_TOOL_ALLOWLIST.includes(name) || IDENTITY_SESSION_CREDENTIAL_TOOLS.includes(name)
-        || IDENTITY_FACTS_DISABLED_TOOLS.includes(name) || IDENTITY_CANVAS_TREE_TOOLS.includes(name)
-        || IDENTITY_CANVAS_UNSUPPORTED_TOOLS.includes(name) || isIdentityWorkflowTool(name)) return false;
-    registeredOwnerTokenTools.add(name);
-    return true;
+    return registerDelegatedTool(name);
 }
 
 /** Every tool that acts as the owner in a Run-as-me session: ado_rest plus the marked tools this worker registered. */
 export function identityOwnerTokenToolNames(): string[] {
-    return [...IDENTITY_OWNER_TOKEN_TOOLS, ...registeredOwnerTokenTools];
+    return delegatedToolNames();
 }
 
 export function isIdentityOwnerTokenTool(name: unknown): boolean {
-    return typeof name === "string" && (IDENTITY_OWNER_TOKEN_TOOLS.includes(name) || registeredOwnerTokenTools.has(name));
+    return typeof name === "string" && !name.startsWith("custom:") && toolCredentialClass(name) === "delegated";
 }
 
 /** Delegates created by the worker's identity token path, with the binding each serves. A tool cannot supply its own. */
@@ -750,25 +728,6 @@ export function identitySessionBasePrompt(text: string, principal?: IdentitySess
     return `${kept.join("\n").trimEnd()}\n\n${identitySessionUnavailableNote(offered)}\n\n${identitySessionActsAsNotice(principal)}`;
 }
 
-export function isIdentitySessionToolAllowed(toolName: string | null | undefined): boolean {
-    return typeof toolName === "string" && (IDENTITY_SESSION_TOOL_ALLOWLIST.includes(toolName) || registeredOwnerTokenTools.has(toolName));
-}
-
-/**
- * Tools that read or write the fact store, the knowledge graph or curated skills. In an identity
- * session tree every one refuses with IDENTITY_FACTS_DISABLED and never reaches a store (deferred to P6).
- */
-export const IDENTITY_FACTS_DISABLED_TOOLS: readonly string[] = Object.freeze([
-    "store_fact", "read_facts", "delete_fact", "bulk_store_facts", "facts_search", "facts_similar", "search_skills",
-    "manage_embedder", "facts_tombstone_stats", "facts_purge_tombstones", "facts_force_purge",
-    "facts_read_uncrawled", "facts_set_crawled",
-]);
-
-export function isIdentityFactsDisabledTool(toolName: string | null | undefined): boolean {
-    if (typeof toolName !== "string" || !toolName) return false;
-    return IDENTITY_FACTS_DISABLED_TOOLS.includes(toolName) || toolName.startsWith("graph_") || toolName.startsWith("facts_");
-}
-
 export function identityFactsDisabledError(toolName?: string | null): IdentitySessionError {
     const what = toolName ? `Tool ${String(toolName)} is` : "The fact store is";
     return new IdentitySessionError(
@@ -802,60 +761,6 @@ export function identityLoadSkillRefusal(name: unknown): IdentitySessionError | 
     if (source.startsWith("curated:")) return identityFactsDisabledError("load_skill");
     return new IdentitySessionError(
         `${IDENTITY_SESSION_DENIED}: load_skill in an identity session loads static and published skills by name only.`, IDENTITY_SESSION_DENIED);
-}
-
-/**
- * Tools known to act with the cluster managed identity or another stamp/worker
- * credential (blob artifacts and canvases, shells, files, web, MCP, packages,
- * workspaces, Decision models, fleet/graph/admin reads, cross-session control).
- * Never in the allowlist; tests check that the two lists do not meet. The
- * allowlist stays the rule: a tool in neither list is denied too.
- */
-export const IDENTITY_SESSION_CREDENTIAL_TOOLS: readonly string[] = Object.freeze([
-    "bash", "read_bash", "write_bash", "stop_bash", "list_bash", "view", "create", "edit", "str_replace_editor",
-    "apply_patch", "git_apply_patch", "glob", "rg", "grep", "web_fetch", "web_search", "task", "sql", "session_store_sql",
-    "write_artifact", "read_artifact", "list_artifacts", "show_artifact", "export_artifact",
-    "canvas_kv", "publish_canvas_app", "find_canvas_app",
-    "decide", "use_package", "search_capabilities", "load_agent_guidelines", "list_session_capabilities", "load_agent",
-    "set_session_workspace", "get_session_workspace", "create_session_clone", "push_branch",
-    "send_session_message", "reply_session_message", "message_agent_session", "manage_agent_session",
-    "create_agent_session", "list_sessions", "list_all_sessions", "read_session_info", "read_user_stats",
-    "bulk_store_facts", "facts_search", "facts_similar", "search_skills", "graph_search_nodes", "graph_upsert_node",
-    "regenerate_context", "regenerate_agent",
-    "create_work_pod", "exec_in_pod", "send_email", "github_repo_rest",
-]);
-
-/** The fact tools an identity tree can use when its fact store keeps the tree's facts apart from shared facts. */
-export const IDENTITY_FACTS_TREE_TOOLS: readonly string[] = Object.freeze(["store_fact", "read_facts", "delete_fact"]);
-
-/** Same value as the ado tool module's code; kept here so this module imports nothing from it. */
-const TOOL_NOT_SUPPORTED = "IDENTITY_TOOL_NOT_SUPPORTED";
-
-/**
- * The canvas tools an identity tree can use when its catalog reports identities: display-only, on the session's own
- * canvas or an ancestor's in the tree. The handlers (canvas-operations) enforce the tree and display-only rules.
- */
-export const IDENTITY_CANVAS_TREE_TOOLS: readonly string[] = Object.freeze(["draw_canvas", "update_canvas", "read_canvas", "show_canvas"]);
-
-/** Canvas tools that share state or reach outside the tree; refused in an identity tree with IDENTITY_TOOL_NOT_SUPPORTED. */
-export const IDENTITY_CANVAS_UNSUPPORTED_TOOLS: readonly string[] = Object.freeze(["canvas_kv", "publish_canvas_app", "find_canvas_app"]);
-
-/**
- * Workflow tools. In an identity tree whose catalog reports identities and keeps a Workflow store
- * (treeWorkflowsEnabled), they run on the tree's own Workflows: the bridge refuses any other tree, agent steps
- * inherit Run-as-me (identity-tagged, identity allowlist, owner delegation) and script steps run sandboxed with no
- * credentials (workflow/script-sandbox.ts). Otherwise each one refuses with IDENTITY_TOOL_NOT_SUPPORTED and a next step.
- */
-export const IDENTITY_WORKFLOW_TOOLS: readonly string[] = Object.freeze([
-    "enable_workflows", "spawn_workflow", "update_workflow", "read_workflow", "send_workflow_input",
-    "workflow_definition", "complete_workflow_node", "child_workflows", "respond_session_request",
-]);
-
-/** The Workflow tools an identity tree runs when treeWorkflowsEnabled; same set as IDENTITY_WORKFLOW_TOOLS. */
-export const IDENTITY_WORKFLOW_TREE_TOOLS: readonly string[] = IDENTITY_WORKFLOW_TOOLS;
-
-export function isIdentityWorkflowTool(toolName: string | null | undefined): boolean {
-    return typeof toolName === "string" && IDENTITY_WORKFLOW_TOOLS.includes(toolName);
 }
 
 /** A refusal returned as a tool result: the Copilot SDK hides thrown messages, a failure result reaches the model and chat. */
@@ -927,44 +832,26 @@ export function openIdentityOwnerTokenTool<T extends { name: string; handler?: (
 }
 
 /**
- * Execution-time guard for an identity session's tool handlers (root, child or
- * Workflow agent in the tree). Every tool is kept so a call never falls through
- * to another dispatcher, but a tool outside the allowlist runs a handler that
- * returns a coded refusal (IDENTITY_SESSION_DENIED or IDENTITY_FACTS_DISABLED)
- * and never reaches the original.
+ * Execution-time guard for an identity session's tool handlers (root, child or Workflow agent in the tree). Every
+ * declared tool is kept so a call never falls through to another dispatcher; identityToolRoute decides how its call
+ * runs: its own handler (tree-local), the owner-token entry point (delegated), or a coded refusal returned as a tool
+ * result (denied, stamp, or a tree setting that is off). The guard is the only place an identity session changes a handler.
  */
 export function guardIdentitySessionToolHandlers<T extends { name: string; handler?: (...args: any[]) => any }>(
     tools: readonly T[],
     opts?: { durableSessionId?: string; treeFactsEnabled?: boolean; treeCanvasEnabled?: boolean; treeWorkflowsEnabled?: boolean },
+    context: Exclude<IdentityToolPolicyContext, "script-step"> = "root",
 ): T[] {
+    const flags = {
+        facts: opts?.treeFactsEnabled === true, canvas: opts?.treeCanvasEnabled === true,
+        workflows: opts?.treeWorkflowsEnabled === true, delegatedApp: true,
+    };
     return tools.map(tool => {
-        const name = safeToolName(tool?.name);
-        // The tree fact tools run their own handlers, which keep every read and write inside the tree.
-        if (opts?.treeFactsEnabled === true && IDENTITY_FACTS_TREE_TOOLS.includes(tool?.name)) return tool;
-        // The tree canvas tools run their own handlers, which keep every canvas display-only and inside the tree.
-        if (opts?.treeCanvasEnabled === true && IDENTITY_CANVAS_TREE_TOOLS.includes(tool?.name)) return tool;
-        if (IDENTITY_CANVAS_UNSUPPORTED_TOOLS.includes(tool?.name)) {
-            const refusal = identityToolRefusal(TOOL_NOT_SUPPORTED,
-                `Tool ${name} is not available in a Run-as-me session: its canvases are display-only and stay in its tree. Nothing was done. `
-                + "Next: use a regular session for interactive or shared canvases (it runs as the cluster identity, not as you).");
-            return { ...tool, handler: async () => ({ ...refusal }) };
-        }
-        // The Workflow tools run their own bridge handlers, which keep every Workflow inside the tree (assertIdentityWorkflowTreeAccess).
-        if (opts?.treeWorkflowsEnabled === true && isIdentityWorkflowTool(tool?.name)) return tool;
-        if (isIdentityWorkflowTool(tool?.name)) {
-            const refusal = identityToolRefusal(TOOL_NOT_SUPPORTED,
-                `Tool ${name} is not available in a Run-as-me session: a Workflow cannot run as you yet. Nothing was started. `
-                + "Next: use a regular session for Workflows (it runs as the cluster identity, not as you).");
-            return { ...tool, handler: async () => ({ ...refusal }) };
-        }
-        if (isIdentityOwnerTokenTool(tool?.name)) return openIdentityOwnerTokenTool(tool, opts?.durableSessionId);
-        if (isIdentitySessionToolAllowed(tool?.name)) return tool;
-        if (isIdentityFactsDisabledTool(tool?.name)) {
-            const refusal = identityToolRefusal(IDENTITY_FACTS_DISABLED, identityFactsDisabledError(name).message);
-            return { ...tool, handler: async () => ({ ...refusal }) };
-        }
-        const refusal = identityToolRefusal(IDENTITY_SESSION_DENIED,
-            `Tool ${name} is not available in an identity session: it could act with stamp credentials.`);
+        const route = identityToolRoute(tool?.name, context, flags);
+        if (route === "run") return tool;
+        if (route === "delegated") return openIdentityOwnerTokenTool(tool, opts?.durableSessionId);
+        const refused = identityRouteRefusal(tool?.name, route)!;
+        const refusal = identityToolRefusal(refused.code, refused.message);
         return { ...tool, handler: async () => ({ ...refusal }) };
     });
 }

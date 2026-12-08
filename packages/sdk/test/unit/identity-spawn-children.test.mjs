@@ -12,7 +12,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "../../dist/session-manager.js";
 import * as identitySessions from "../../dist/identity-sessions.js";
-const { IDENTITY_SESSION_TOOL_ALLOWLIST, IdentitySessionError } = identitySessions;
+import * as toolPolicy from "../../dist/identity-tool-policy.js";
+const { IdentitySessionError } = identitySessions;
 
 const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";
 const ALICE = { provider: "test", subject: "alice" };
@@ -80,7 +81,7 @@ test("SPAWN-01 an identity parent's spawn, named or unnamed, with or without a g
     assert.deepEqual(capped, { toolCeiling: ["ado_rest"] }, "the tools ceiling is kept");
 });
 
-test("SPAWN-02 a child in an identity tree runs with only the identity allowlist, including ado_rest", async (t) => {
+test("SPAWN-02 a child in an identity tree is offered no denied tool, and keeps ado_rest", async (t) => {
     withFlag(t);
     const { manager, configs } = managerFixture(t);
     for (const config of [{ toolNames: [] }, { toolNames: ["ado_rest"], boundAgentName: undefined }]) {
@@ -88,20 +89,20 @@ test("SPAWN-02 a child in an identity tree runs with only the identity allowlist
         const offered = configs.at(-1).availableTools;
         assert.ok(offered.includes("ado_rest"));
         for (const name of offered) {
-            assert.ok(IDENTITY_SESSION_TOOL_ALLOWLIST.includes(name) || identitySessions.isIdentityFactsDisabledTool(name)
-                || identitySessions.IDENTITY_CANVAS_TREE_TOOLS.includes(name), `${name} is allowlisted`);
+            assert.equal(toolPolicy.isIdentityDeniedTool(name), false, `${name} is not a denied tool`);
         }
         await manager.dropWarmSession("ida-child");
     }
 });
 
-test("SPAWN-03 a child stored with the old spawn binding loads; its tools follow the identity allowlist", async (t) => {
+test("SPAWN-03 a child stored with the old spawn binding loads; its tools follow the identity tool policy", async (t) => {
     withFlag(t);
     const { manager, configs } = managerFixture(t);
     await manager.getOrCreate("ida-child", { toolNames: [], toolGrant: spawnBinding() }, { turnIndex: 0 });
     const offered = configs.at(-1).availableTools;
     assert.ok(offered.includes("ado_rest"));
-    assert.ok(!offered.includes("bash") && !offered.includes("write_artifact"));
+    assert.ok(!offered.includes("bash"), "CLI built-ins are not declared, so they are not offered");
+    assert.ok(offered.every(name => !toolPolicy.isIdentityDeniedTool(name)), "no denied tool");
 });
 
 test("SPAWN-04 a real Workflow binding is still refused in an identity tree, with a clear coded error", async (t) => {

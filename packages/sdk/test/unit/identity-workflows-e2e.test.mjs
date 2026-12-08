@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { SessionManager } from "../../dist/session-manager.js";
 import * as identitySessions from "../../dist/identity-sessions.js";
 import * as adoTools from "../../dist/identity-ado-tools.js";
+import * as toolPolicy from "../../dist/identity-tool-policy.js";
 import { fixtureKeyProviderEnv } from "../support/identity-token-fixture.mjs";
 
 const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";
@@ -171,7 +172,7 @@ test("E2E-WF-01 a Run-as-me session starts a Workflow; its agent step's ado_rest
     // 1. The Run-as-me root is offered a Workflow tool, and the turn's guard lets it run (no "cannot run as you yet").
     const root = await manager.getOrCreate(ROOT, { toolNames: [] }, { turnIndex: 0 });
     const offered = configs.get(ROOT).availableTools ?? [];
-    const workflowTool = ["spawn_workflow", "enable_workflows"].find(name => offered.includes(name));
+    const workflowTool = ["spawn_workflow", "enable_workflows", "workflow_definition", "read_workflow"].find(name => offered.includes(name));
     assert.ok(workflowTool, `the Run-as-me root is offered a Workflow tool (offered: ${offered.join(", ")})`);
     plans.set(ROOT, { tool: workflowTool, args: {} });
     await root.runTurn("Start a small Workflow.");
@@ -187,9 +188,7 @@ test("E2E-WF-01 a Run-as-me session starts a Workflow; its agent step's ado_rest
     assert.ok(stepOffered.includes("ado_rest"), "the agent step is offered ado_rest");
     assert.ok(stepOffered.includes("complete_workflow_node"), "the agent step can finish its node");
     for (const name of stepOffered) {
-        assert.ok(name === "complete_workflow_node" || identitySessions.isIdentitySessionToolAllowed(name)
-            || identitySessions.isIdentityFactsDisabledTool(name) || identitySessions.IDENTITY_CANVAS_TREE_TOOLS.includes(name),
-        `${name} is within the identity allowlist`);
+        assert.equal(toolPolicy.isIdentityDeniedTool(name), false, `${name} is not a denied tool`);
     }
     assert.ok(!stepOffered.includes("bash") && !stepOffered.includes("write_artifact"), "no cluster-credential tool");
 

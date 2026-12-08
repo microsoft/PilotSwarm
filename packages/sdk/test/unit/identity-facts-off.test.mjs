@@ -14,6 +14,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import * as toolPolicy from "../../dist/identity-tool-policy.js";
 import * as identitySessions from "../../dist/identity-sessions.js";
 import { createFactTools } from "../../dist/facts-tools.js";
 import { createGraphTools } from "../../dist/graph-tools.js";
@@ -72,23 +73,25 @@ function withFlag(t, value) {
     });
 }
 
-test("OFF-01 one error code names the facts-off tools: facts, graph and skill search", () => {
+test("OFF-01 with tree facts off, the three tree fact tools refuse with IDENTITY_FACTS_DISABLED; shared search and graph are stamp", () => {
     assert.equal(identitySessions.IDENTITY_FACTS_DISABLED, CODE);
-    const isOff = identitySessions.isIdentityFactsDisabledTool;
-    assert.equal(typeof isOff, "function");
-    for (const name of ["store_fact", "read_facts", "delete_fact", "bulk_store_facts", "facts_search", "facts_similar",
-        "search_skills", "manage_embedder", "facts_read_uncrawled", "graph_search_nodes", "graph_upsert_node",
-        "graph_upsert_edge", "graph_neighbourhood", "graph_list_namespaces", "graph_delete_node"]) {
-        assert.equal(isOff(name), true, `${name} is a facts-off tool`);
+    const off = { canvas: true, facts: false, workflows: true, delegatedApp: true };
+    for (const name of ["store_fact", "read_facts", "delete_fact"]) {
+        assert.equal(toolPolicy.toolCredentialClass(name), "tree-local", name);
+        assert.equal(toolPolicy.identityToolRoute(name, "root", off), "refuse-flag-facts", `${name} is a facts-off tool`);
     }
-    for (const name of ["load_skill", "spawn_agent", "wait", "bash", "write_artifact"]) assert.equal(isOff(name), false, `${name} is not`);
+    for (const name of ["bulk_store_facts", "facts_search", "facts_similar", "search_skills", "manage_embedder", "facts_read_uncrawled",
+        "graph_search_nodes", "graph_upsert_node", "graph_upsert_edge", "graph_neighbourhood", "graph_list_namespaces", "graph_delete_node"]) {
+        assert.equal(toolPolicy.toolCredentialClass(name), "stamp", `${name} reaches shared data: stamp`);
+        assert.equal(toolPolicy.identityToolRoute(name, "root", { ...off, facts: true }), "refuse-stamp", `${name} is refused even with facts on`);
+    }
+    for (const name of ["load_skill", "spawn_agent", "wait"]) assert.equal(toolPolicy.identityToolRoute(name, "root", off), "run", `${name} runs`);
 });
 
-test("OFF-02 the identity allowlist no longer holds the fact tools and holds load_skill", () => {
-    const allow = identitySessions.IDENTITY_SESSION_TOOL_ALLOWLIST;
-    for (const name of ["store_fact", "read_facts", "delete_fact"]) assert.equal(allow.includes(name), false, `${name} is not allowlisted`);
-    assert.equal(allow.includes("load_skill"), true, "static/published skills still load");
-    for (const name of identitySessions.IDENTITY_SESSION_CREDENTIAL_TOOLS) assert.equal(allow.includes(name), false, `${name} stays out`);
+test("OFF-02 no fact tool is on the deny list: a Run-as-me session is offered what a regular session is offered", () => {
+    for (const name of ["store_fact", "read_facts", "delete_fact", "load_skill"]) assert.equal(toolPolicy.isIdentityDeniedTool(name), false, name);
+    assert.deepEqual(toolPolicy.identityToolPolicy(["store_fact", "load_skill", "canvas_kv"], "root",
+        { canvas: true, facts: false, workflows: false, delegatedApp: false }), ["store_fact", "load_skill"]);
 });
 
 test("OFF-03 the per-turn guard refuses every facts-off tool with IDENTITY_FACTS_DISABLED and runs none", async () => {
@@ -103,7 +106,7 @@ test("OFF-03 the per-turn guard refuses every facts-off tool with IDENTITY_FACTS
             assert.equal(await tool.handler({}), "ok");
             continue;
         }
-        const code = tool.name === "bash" ? "IDENTITY_SESSION_DENIED" : CODE;
+        const code = ["store_fact", "read_facts", "delete_fact"].includes(tool.name) ? CODE : "IDENTITY_USER_AUTH_UNAVAILABLE";
         const result = await settle(tool.handler({}));
         assert.equal(result?.resultType, "failure", `${tool.name} returns a failure result: ${JSON.stringify(result)}`);
         assert.equal(result.code, code, `${tool.name} carries ${code}`);

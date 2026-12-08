@@ -1,0 +1,223 @@
+/**
+ * The one tool policy of a Run-as-me (identity) session.
+ *
+ * A Run-as-me session is offered the same tools as a regular session, in every context. Identity code changes only two
+ * things, both decided here:
+ *   1. the credential: toolCredentialClass(tool) says how a call runs —
+ *        delegated:  through the token broker, as the signed-in user;
+ *        tree-local: its normal handler (it holds no stamp credential and stays inside the session tree);
+ *        stamp:      refused with IDENTITY_USER_AUTH_UNAVAILABLE (it would act with a stamp credential or reach shared or
+ *                    cross-tree data). A tool with no explicit class is stamp (fail closed).
+ *   2. the deny list: IDENTITY_DENIED_TOOLS, each entry with its reason. A denied tool is not offered.
+ *
+ * Every assembly path (root, sub-agent and Workflow agent-step tool lists, the permission check, the handler guard and
+ * the script-step router) reads identityToolPolicy / identityToolRoute. No other module may filter tools by identity.
+ */
+import { COPILOT_NATIVE_TOOL_NAMES, reservedPlatformToolNames } from "./reserved-tool-names.js";
+
+export type IdentityToolCredentialClass = "delegated" | "tree-local" | "stamp";
+export type IdentityToolPolicyContext = "root" | "sub-agent" | "workflow-agent-step" | "script-step";
+export const IDENTITY_TOOL_CONTEXTS: readonly IdentityToolPolicyContext[] = Object.freeze(["root", "sub-agent", "workflow-agent-step", "script-step"]);
+
+/** The tree settings of one Run-as-me session. A flag never changes which tools are offered; it changes only how a call runs. */
+export interface IdentityToolFlags {
+    /** The tree's display-only canvases are available (the catalog reports identities). */
+    canvas: boolean;
+    /** store_fact, read_facts and delete_fact keep facts inside the tree (the fact store can scope them). */
+    facts: boolean;
+    /** The tree's own Workflows are available. */
+    workflows: boolean;
+    /** A trusted user-token delegate is attached to the delegated tools (without one, the entry point refuses them). */
+    delegatedApp: boolean;
+}
+
+/** Refusal codes. Same values as in identity-sessions, the ado tool module and the script sandbox; kept here so this module imports none of them. */
+export const IDENTITY_POLICY_CODES = Object.freeze({
+    notSupported: "IDENTITY_TOOL_NOT_SUPPORTED",
+    userAuthUnavailable: "IDENTITY_USER_AUTH_UNAVAILABLE",
+    factsDisabled: "IDENTITY_FACTS_DISABLED",
+    sessionDenied: "IDENTITY_SESSION_DENIED",
+    scriptToolDenied: "IDENTITY_TOOL_DENIED",
+});
+
+/**
+ * Policy denials: tools that are not yet safe in a Run-as-me session even though they hold no stamp credential.
+ * Not offered in any context; a call anyway refuses with IDENTITY_TOOL_NOT_SUPPORTED. Exit criterion for removal: the
+ * tool keeps its state and its audience inside the signed-in user's own tree.
+ */
+export const IDENTITY_DENIED_TOOLS: Readonly<Record<string, string>> = Object.freeze({
+    canvas_kv: "shared canvas state is written by every viewer of a canvas, not only the signed-in user",
+    publish_canvas_app: "publishing makes a canvas app visible to every session in the deployment",
+    find_canvas_app: "the app catalog is shared deployment data outside the session tree",
+    publish_agent_package: "PilotSwarm package publishing shares content outside the tree",
+    import_agent_package: "PilotSwarm package publishing shares content outside the tree",
+    republish_agent_package_version: "PilotSwarm package publishing shares content outside the tree",
+    pin_agent_package_version: "PilotSwarm package publishing shares content outside the tree",
+    set_agent_package_enabled: "PilotSwarm package publishing shares content outside the tree",
+    set_agent_package_scope: "PilotSwarm package publishing shares content outside the tree",
+    delete_agent_package: "PilotSwarm package publishing shares content outside the tree",
+    stage_agent_package_edit: "PilotSwarm package publishing shares content outside the tree",
+    propose_agent_patch: "PilotSwarm package publishing shares content outside the tree",
+    push_agent_package: "PilotSwarm package publishing shares content outside the tree",
+    publish_skill: "PilotSwarm package publishing shares content outside the tree",
+});
+
+const CANVAS_TOOLS = ["draw_canvas", "update_canvas", "read_canvas", "show_canvas"] as const;
+const FACT_TOOLS = ["store_fact", "read_facts", "delete_fact"] as const;
+const WORKFLOW_TOOLS = ["enable_workflows", "spawn_workflow", "update_workflow", "read_workflow", "send_workflow_input",
+    "workflow_definition", "complete_workflow_node", "child_workflows", "respond_session_request"] as const;
+
+/**
+ * Tools that hold no stamp credential and act only inside the session's own tree; their handlers keep them there.
+ * set_session_model and list_available_models act on this session only; the per-user provider allowance governs them.
+ */
+const TREE_LOCAL_TOOLS: ReadonlySet<string> = new Set([
+    "wait", "wait_on_worker", "cron", "cron_at", "ask_user", "report_cycle", "load_skill",
+    "spawn_agent", "message_agent", "check_agents", "wait_for_agents", "complete_agent", "cancel_agent", "delete_agent",
+    "stop_agent_turn", "read_agent_events",
+    "context_health", "list_available_models", "set_session_model",
+    ...FACT_TOOLS, ...CANVAS_TOOLS, ...WORKFLOW_TOOLS,
+]);
+
+/** Tools that act as the signed-in user through the broker. Workers add marked tools with registerDelegatedTool. */
+export const STATIC_DELEGATED_TOOLS: readonly string[] = Object.freeze(["ado_rest"]);
+const registeredDelegatedTools = new Set<string>();
+
+/**
+ * Tools that use a stamp credential or reach shared or cross-tree data. Explicit so that the class coverage test can
+ * tell a classified tool from a forgotten one; every other platform and CLI tool name is stamp too.
+ */
+const STAMP_TOOLS: ReadonlySet<string> = new Set([
+    // shared or cross-tree data
+    "list_sessions", "send_session_message", "reply_session_message", "bulk_store_facts", "facts_search", "facts_similar",
+    "search_skills", "manage_embedder", "write_artifact", "read_artifact", "show_artifact", "list_artifacts", "export_artifact",
+    "regenerate_context", "regenerate_agent", "read_transcript_page",
+    // capability, workspace and decision services (stamp credentials)
+    "decide", "use_package", "search_capabilities", "load_agent_guidelines", "list_session_capabilities", "load_agent",
+    "set_session_workspace", "get_session_workspace", "create_session_clone", "push_branch",
+    // fleet, admin and management
+    "ps_list_agents", "message_agent_session", "manage_agent_session", "create_agent_session", "list_all_sessions",
+    "read_session_info", "read_user_stats",
+    // CLI built-ins and well-known stamp application tools
+    "grep", "write_bash", "create_work_pod", "exec_in_pod", "send_email", "github_repo_rest",
+    ...COPILOT_NATIVE_TOOL_NAMES,
+    // the rest of the platform namespace (graph, facts admin, read_session_*, providers, features, motd, packages)
+    ...[...reservedPlatformToolNames()].filter(name => !TREE_LOCAL_TOOLS.has(name) && !STATIC_DELEGATED_TOOLS.includes(name)),
+]);
+
+function bareName(name: unknown): string {
+    return typeof name === "string" ? (name.startsWith("custom:") ? name.slice("custom:".length) : name) : "";
+}
+
+/** The explicit class of a tool, or null when it has none. */
+export function explicitToolCredentialClass(name: unknown): IdentityToolCredentialClass | null {
+    const tool = bareName(name);
+    if (!tool) return null;
+    if (STATIC_DELEGATED_TOOLS.includes(tool) || registeredDelegatedTools.has(tool)) return "delegated";
+    if (TREE_LOCAL_TOOLS.has(tool)) return "tree-local";
+    if (STAMP_TOOLS.has(tool) || Object.hasOwn(IDENTITY_DENIED_TOOLS, tool)) return "stamp";
+    return null;
+}
+
+/** How a call to this tool runs in a Run-as-me session. A tool with no explicit class is stamp (fail closed). */
+export function toolCredentialClass(name: unknown): IdentityToolCredentialClass {
+    return explicitToolCredentialClass(name) ?? "stamp";
+}
+
+/**
+ * A worker registers a tool whose binding acts as the session user (for example a Kusto tool). Refused for any name
+ * that already has another explicit class: a platform or stamp tool never becomes delegated.
+ */
+export function registerDelegatedTool(name: string): boolean {
+    const current = explicitToolCredentialClass(name);
+    if (current === "delegated") return true;
+    if (current !== null) return false;
+    registeredDelegatedTools.add(name);
+    return true;
+}
+
+/** Every delegated tool: ado_rest plus the marked tools this worker registered. */
+export function delegatedToolNames(): string[] {
+    return [...STATIC_DELEGATED_TOOLS, ...registeredDelegatedTools];
+}
+
+export function isIdentityDeniedTool(name: unknown): boolean {
+    return Object.hasOwn(IDENTITY_DENIED_TOOLS, bareName(name));
+}
+
+export type IdentityToolRoute =
+    | "run"
+    | "delegated"
+    | "refuse-denied"
+    | "refuse-stamp"
+    | "refuse-flag-canvas"
+    | "refuse-flag-workflows"
+    | "refuse-flag-facts"
+    | "host-canvas"
+    | "refuse-script-no-session";
+
+/** How one call runs in this context with these flags. */
+export function identityToolRoute(name: unknown, context: IdentityToolPolicyContext, flags: IdentityToolFlags): IdentityToolRoute {
+    const tool = bareName(name);
+    if (isIdentityDeniedTool(tool)) return "refuse-denied";
+    const cls = toolCredentialClass(tool);
+    if (cls === "stamp") return "refuse-stamp";
+    // The one entry point (openIdentityOwnerTokenTool) refuses with IDENTITY_SESSION_DENIED when no trusted delegate is attached.
+    if (cls === "delegated") return "delegated";
+    const canvas = (CANVAS_TOOLS as readonly string[]).includes(tool);
+    if (context === "script-step") {
+        // A script has no tool session: only the display-only canvases run, host-side.
+        return canvas && flags.canvas ? "host-canvas" : "refuse-script-no-session";
+    }
+    if (canvas && !flags.canvas) return "refuse-flag-canvas";
+    if ((WORKFLOW_TOOLS as readonly string[]).includes(tool) && !flags.workflows) return "refuse-flag-workflows";
+    if ((FACT_TOOLS as readonly string[]).includes(tool) && !flags.facts) return "refuse-flag-facts";
+    return "run";
+}
+
+/**
+ * The tools a Run-as-me session is offered in this context: exactly what a regular session is offered (normalTools),
+ * minus IDENTITY_DENIED_TOOLS. The flags and the context change only the route of each call.
+ */
+export function identityToolPolicy(normalTools: Iterable<string>, _context: IdentityToolPolicyContext, _flags: IdentityToolFlags): string[] {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const name of normalTools) {
+        if (typeof name !== "string" || seen.has(name) || isIdentityDeniedTool(name)) continue;
+        seen.add(name);
+        out.push(name);
+    }
+    return out;
+}
+
+/** Refusal code and text for a refused route. The text names only the tool: no argument, token or key is echoed. */
+export function identityRouteRefusal(name: unknown, route: IdentityToolRoute): { code: string; message: string } | null {
+    const tool = String(bareName(name)).replace(/[^A-Za-z0-9_.:-]/g, "").slice(0, 80) || "unknown";
+    switch (route) {
+        case "refuse-denied":
+            if ((["canvas_kv", "publish_canvas_app", "find_canvas_app"] as string[]).includes(tool)) {
+                return { code: IDENTITY_POLICY_CODES.notSupported, message: `Tool ${tool} is not available in a Run-as-me session: its canvases are `
+                    + "display-only and stay in its tree. Nothing was done. Next: use a regular session for interactive or shared canvases "
+                    + "(it runs as the cluster identity, not as you)." };
+            }
+            return { code: IDENTITY_POLICY_CODES.notSupported, message: `Tool ${tool} is not available in a Run-as-me session: `
+                + `${IDENTITY_DENIED_TOOLS[tool]}. Nothing was done. Next: use a regular session for it (it runs as the cluster identity, not as you).` };
+        case "refuse-stamp":
+            return { code: IDENTITY_POLICY_CODES.userAuthUnavailable, message: `Tool ${tool} cannot run as you: it would use a stamp credential `
+                + "or reach data outside this session tree, and a Run-as-me session never uses the cluster identity. Nothing was done. "
+                + "Next: use a regular session for it (it runs as the cluster identity, not as you)." };
+        case "refuse-flag-canvas":
+            return { code: IDENTITY_POLICY_CODES.notSupported, message: `Tool ${tool} is not available in this Run-as-me session: this `
+                + "deployment cannot keep its canvases inside the session tree. Nothing was done." };
+        case "refuse-flag-workflows":
+            return { code: IDENTITY_POLICY_CODES.notSupported, message: `Tool ${tool} is not available in a Run-as-me session: a Workflow cannot `
+                + "run as you yet. Nothing was started. Next: use a regular session for Workflows (it runs as the cluster identity, not as you)." };
+        case "refuse-flag-facts":
+            return { code: IDENTITY_POLICY_CODES.factsDisabled, message: `Tool ${tool} is not available in an identity session: facts, graph `
+                + "and skill search are off." };
+        case "refuse-script-no-session":
+            return { code: IDENTITY_POLICY_CODES.scriptToolDenied, message: `tool ${tool} is not available to scripts in identity sessions yet` };
+        default:
+            return null;
+    }
+}

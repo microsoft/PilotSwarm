@@ -1280,6 +1280,9 @@ export class PilotSwarmWorker {
                     return {
                         ownerTool: (name: string) => (worker.toolRegistry.get(name) as any) ?? null,
                         get audit() { return worker._identityAdoDelegation?.audit ?? null; },
+                        // Display-only tree canvas: no credential is used, so no audit row (the audit covers delegated calls).
+                        canvas: (name: string, args: unknown, opts: { workflowSessionId: string }) =>
+                            worker.sessionManager.runIdentityScriptCanvasTool(opts.workflowSessionId, name, args),
                     };
                 })(),
                 authorizeParentNotification: authorizeWorkflowParentNotification,

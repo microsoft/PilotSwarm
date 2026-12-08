@@ -344,8 +344,9 @@ test("KQ-10 a kusto-marked tool gets only the Kusto delegate; ado_rest gets only
     assert.equal(ado.identityDelegate, adoDelegate);
     assert.deepEqual([...sessions.IDENTITY_OWNER_TOKEN_TOOLS], ["ado_rest"], "the pinned list is unchanged");
     assert.ok(sessions.isIdentityOwnerTokenTool("kusto_query_native_test"));
-    assert.ok(sessions.isIdentitySessionToolAllowed("kusto_query_native_test"));
-    assert.ok(!sessions.isIdentitySessionToolAllowed("kusto_unmarked_test"));
+    const policy = await import("../../dist/identity-tool-policy.js");
+    assert.equal(policy.toolCredentialClass("kusto_query_native_test"), "delegated");
+    assert.equal(policy.toolCredentialClass("kusto_unmarked_test"), "stamp", "an unmarked app tool is stamp");
     assert.ok(sessions.identityToolActsAsSessionUser(kustoTool));
     assert.ok(!sessions.identityToolActsAsSessionUser({ name: "kusto_query_native_test" }));
 

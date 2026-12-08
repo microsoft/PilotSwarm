@@ -18,7 +18,7 @@ import { SessionManager } from "../../dist/session-manager.js";
 import { PilotSwarmManagementClient } from "../../dist/management-client.js";
 import { PilotSwarmClient } from "../../dist/client.js";
 import * as identitySessions from "../../dist/identity-sessions.js";
-const { IDENTITY_SESSION_TOOL_ALLOWLIST } = identitySessions;
+import * as toolPolicy from "../../dist/identity-tool-policy.js";
 
 const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";
 const ALICE = { provider: "test", subject: "alice" };
@@ -84,30 +84,20 @@ const identityCatalog = () => ({
     getSessionIdentity: async (id) => identityOf(id), getSession: async (id) => rowOf(id) });
 const declared = (config) => (config.tools ?? []).map((tool) => tool.name);
 
-// Tools that run with the stamp's credentials or reach outside the session's tree.
-const FORBIDDEN = ["bash", "view", "edit", "create", "glob", "grep", "web_fetch", "write_artifact", "read_artifact",
-    "send_session_message", "list_sessions", "use_package", "set_session_workspace", "task"];
-// The fact, graph and skill-search tools may be offered to an identity session, but only as refusals.
-const offeredAsRefusal = (name) => identitySessions.isIdentityFactsDisabledTool(name)
-    && !identitySessions.IDENTITY_SESSION_CREDENTIAL_TOOLS.includes(name);
-// The display-only tree canvas tools are offered when the catalog reports identities; their handlers keep the tree rule.
-const treeCanvas = (name) => (identitySessions.IDENTITY_CANVAS_TREE_TOOLS ?? []).includes(name);
+// CLI built-ins: never declared by PilotSwarm, so an identity session (which has an explicit tool list) is never offered them.
+const CLI_BUILTINS = ["bash", "view", "edit", "create", "glob", "grep", "web_fetch", "task"];
 
-test("(04a): an identity session is offered only its own session-tree tools", async (t) => {
+test("(04a): an identity session is offered a regular session's tools minus the deny list; CLI built-ins are not offered", async (t) => {
     withFlag(t, "1");
     const { manager, configs } = managerFixture(t, identityCatalog());
     await manager.getOrCreate("ida-root", { toolNames: [] }, { turnIndex: 0 });
     const config = configs.at(-1);
-    assert.ok(Array.isArray(config.availableTools), "an identity session has an explicit tool allowlist");
-    for (const name of FORBIDDEN) {
-        assert.equal(config.availableTools.includes(name), false, `${name} is not offered`);
-        assert.equal(declared(config).includes(name), false, `${name} is not declared`);
-    }
+    assert.ok(Array.isArray(config.availableTools), "an identity session has an explicit tool list");
+    for (const name of CLI_BUILTINS) assert.equal(config.availableTools.includes(name), false, `${name} is not offered`);
     assert.ok(config.availableTools.includes("store_fact") && config.availableTools.includes("spawn_agent"));
-    for (const name of declared(config)) assert.ok(config.availableTools.includes(name), `${name} is declared only if allowed`);
-    for (const name of config.availableTools) {
-        assert.ok(IDENTITY_SESSION_TOOL_ALLOWLIST.includes(name) || offeredAsRefusal(name) || treeCanvas(name), `${name} is allowlisted, refuses or is a tree canvas tool`);
-    }
+    for (const name of declared(config)) assert.ok(config.availableTools.includes(name), `${name} is declared only if offered`);
+    for (const name of config.availableTools) assert.equal(toolPolicy.isIdentityDeniedTool(name), false, `${name} is not denied`);
+    // A stamp tool may be offered (parity), but its handler refuses: see the hard-rule test below and identity-tool-parity.
 });
 
 test("(04a): an identity session has no MCP server, custom agent or file hook, and refuses other permissions", async (t) => {
@@ -120,7 +110,8 @@ test("(04a): an identity session has no MCP server, custom agent or file hook, a
     assert.notEqual(config.enableFileHooks, true);
     assert.equal(typeof config.onPermissionRequest, "function");
     for (const request of [{ kind: "shell", fullCommandText: "id" }, { kind: "write", fileName: "/tmp/x" }, { kind: "url", url: "https://example.invalid" },
-        { kind: "mcp", serverName: "remote", toolName: "x" }, { kind: "custom-tool", toolName: "write_artifact" }]) {
+        { kind: "mcp", serverName: "remote", toolName: "x" }, { kind: "custom-tool", toolName: "canvas_kv" },
+        { kind: "custom-tool", toolName: "zz_not_offered" }]) {
         const decision = await config.onPermissionRequest(request, { sessionId: "ida-root" });
         assert.notEqual(decision?.kind, "approved", `${request.kind} is not approved`);
         assert.match(String(decision?.kind), /reject|denied/);
@@ -133,8 +124,7 @@ test("(04a): a managed session keeps its tools", async (t) => {
     await manager.getOrCreate("m-alice", { toolNames: [] }, { turnIndex: 0 });
     const config = configs.at(-1);
     assert.equal(Object.hasOwn(config, "availableTools"), false);
-    assert.ok(declared(config).some((name) => !IDENTITY_SESSION_TOOL_ALLOWLIST.includes(name)),
-        "a managed session declares tools outside the identity allowlist");
+    assert.ok(declared(config).length > 0, "a managed session declares its tools");
 });
 
 test("(flag off): an existing identity session does not run, cold or warm", async (t) => {
@@ -244,28 +234,31 @@ const stampRegistry = () => new Map(STAMP_TOOLS.map((name) => [name, {
     name, description: name, parameters: { type: "object", properties: {} }, handler: async () => ({ ran: name }),
 }]));
 
-test("(hard rule): the full tool set of an identity root and child has no stamp-credential tool", async (t) => {
+test("(hard rule): no stamp-credential tool runs in an identity root or child; each refuses as a tool result", async (t) => {
     withFlag(t, "1");
-    const credential = identitySessions.IDENTITY_SESSION_CREDENTIAL_TOOLS ?? [];
-    assert.ok(credential.length > 0, "a credential tool list exists");
-    for (const name of credential) assert.equal(IDENTITY_SESSION_TOOL_ALLOWLIST.includes(name), false, `${name} is not allowlisted`);
+    for (const name of STAMP_TOOLS) assert.equal(toolPolicy.toolCredentialClass(name), "stamp", `${name} is stamp`);
     const { manager, configs } = managerFixture(t, identityCatalog());
     manager.setToolRegistry(stampRegistry());
     for (const id of ["ida-root", "ida-child"]) {
         await manager.getOrCreate(id, { toolNames: STAMP_TOOLS }, { turnIndex: 0 });
         const config = configs.at(-1);
-        const names = new Set([...declared(config), ...(config.availableTools ?? [])]);
         assert.ok(Array.isArray(config.availableTools), `${id} has a closed available tool list`);
-        for (const name of names) {
-            assert.ok(IDENTITY_SESSION_TOOL_ALLOWLIST.includes(name) || offeredAsRefusal(name) || treeCanvas(name), `${id}: ${name} is allowlisted, refuses or is a tree canvas tool`);
-            assert.equal(credential.includes(name), false, `${id}: ${name} is not a stamp-credential tool`);
-        }
         assert.deepEqual(Object.keys(config.mcpServers ?? {}), [], `${id} has no MCP server`);
+        const offered = (config.tools ?? []).filter((tool) => config.availableTools.includes(tool.name));
+        const guarded = identitySessions.guardIdentitySessionToolHandlers(offered, { durableSessionId: id, treeCanvasEnabled: true,
+            treeFactsEnabled: true, treeWorkflowsEnabled: true }, id === "ida-root" ? "root" : "sub-agent");
+        for (const tool of guarded.filter((tool) => STAMP_TOOLS.includes(tool.name))) {
+            const result = await tool.handler({}, { sessionId: id });
+            assert.notDeepEqual(result, { ran: tool.name }, `${id}: ${tool.name} never runs`);
+            assert.equal(result?.code, "IDENTITY_USER_AUTH_UNAVAILABLE", `${id}: ${tool.name} refuses: ${JSON.stringify(result)}`);
+            assert.equal(result?.resultType, "failure");
+        }
     }
-    // The same registry gives a managed session its stamp tools: the cut is identity-only.
+    // The same registry gives a managed session its stamp tools.
     await manager.getOrCreate("m-alice", { toolNames: STAMP_TOOLS }, { turnIndex: 0 });
     assert.ok(STAMP_TOOLS.every((name) => declared(configs.at(-1)).includes(name)));
 });
+
 
 test("(hard rule): a stamp-credential tool handler refuses at execution time in an identity session", async () => {
     const guard = identitySessions.guardIdentitySessionToolHandlers;
@@ -283,11 +276,13 @@ test("(hard rule): a stamp-credential tool handler refuses at execution time in 
     } });
     const guarded = guard(tools).map(asRejection);
     assert.deepEqual(guarded.map((tool) => tool.name), tools.map((tool) => tool.name));
-    for (const tool of guarded.filter((tool) => tool.name !== "store_fact")) {
-        await assert.rejects(tool.handler({}, { sessionId: "ida-root" }), (err) => err?.code === "IDENTITY_SESSION_DENIED");
+    // Each refusal carries its class's code: no delegate for ado_rest, canvas off for draw_canvas, facts off for
+    // store_fact, and the stamp refusal for every stamp-credential or unclassified tool.
+    const expected = { ado_rest: "IDENTITY_SESSION_DENIED", draw_canvas: "IDENTITY_TOOL_NOT_SUPPORTED", store_fact: "IDENTITY_FACTS_DISABLED" };
+    for (const tool of guarded) {
+        const code = expected[tool.name] ?? "IDENTITY_USER_AUTH_UNAVAILABLE";
+        await assert.rejects(tool.handler({}, { sessionId: "ida-root" }), (err) => err?.code === code, `${tool.name} refuses with ${code}`);
     }
-    // store_fact is no longer allowed in an identity session; it refuses with its own code.
-    await assert.rejects(guarded.find((tool) => tool.name === "store_fact").handler({}), (err) => err?.code === "IDENTITY_FACTS_DISABLED");
     assert.deepEqual(ran, [], "no stamp-credential or fact handler ran");
 });
 
@@ -301,7 +296,7 @@ test("a guarded refusal shows its code to the model and never echoes arguments",
         try { result = await tool.handler({ token: canaryToken, key: canaryKey, authorization: `Bearer ${canaryToken}` }, { sessionId: "ida-root" }); }
         catch (err) { result = { thrown: true }; }
         assert.equal(result?.resultType, "failure", `${tool.name} returns, does not throw`);
-        assert.match(String(result.textResultForLlm), /^IDENTITY_(SESSION_DENIED|FACTS_DISABLED): /);
+        assert.match(String(result.textResultForLlm), /^IDENTITY_(SESSION_DENIED|FACTS_DISABLED|USER_AUTH_UNAVAILABLE): /);
         assert.equal(typeof result.error, "string");
         const text = JSON.stringify(result);
         assert.equal(text.includes(canaryToken), false, `${tool.name} result has no token`);

@@ -83,12 +83,8 @@ import { approvePermissionForSession } from "./permissions.js";
 import { workflowTestPermission } from "./workflow/test-agent-tools.js";
 import { createHash, randomUUID } from "node:crypto";
 import { readSnapshotMarker, readTurnSentinel, supportsVersionedSnapshots, writeSnapshotMarker } from "./snapshot-protocol.js";
-import { IDENTITY_SESSION_TOOL_ALLOWLIST, IDENTITY_SESSIONS_DISABLED, identitySessionBasePrompt, identitySessionToolDeclarations, IDENTITY_TRANSPORT_INCOMPATIBLE, IdentitySessionError, identitySessionsDisabledReason, isIdentityFactsDisabledTool, isIdentitySessionToolAllowed, IDENTITY_SESSION_CREDENTIAL_TOOLS, IDENTITY_CANVAS_TREE_TOOLS, IDENTITY_WORKFLOW_TREE_TOOLS, IDENTITY_LOOKUP_UNAVAILABLE } from "./identity-sessions.js";
-
-/** A facts-off tool an identity session is offered only so that a call refuses with IDENTITY_FACTS_DISABLED. */
-function offeredAsFactsRefusal(name: unknown): boolean {
-    return typeof name === "string" && isIdentityFactsDisabledTool(name) && !IDENTITY_SESSION_CREDENTIAL_TOOLS.includes(name);
-}
+import { IDENTITY_SESSIONS_DISABLED, identitySessionBasePrompt, identitySessionToolDeclarations, IDENTITY_TRANSPORT_INCOMPATIBLE, IdentitySessionError, identitySessionsDisabledReason, IDENTITY_LOOKUP_UNAVAILABLE } from "./identity-sessions.js";
+import { identityRouteRefusal, identityToolPolicy, identityToolRoute, isIdentityDeniedTool, type IdentityToolPolicyContext } from "./identity-tool-policy.js";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -3340,7 +3336,7 @@ export class SessionManager {
         const desiredCapabilities = agentBinding ? { ...ownCapabilities, selections: agentBinding.capabilities.selections } : ownCapabilities;
         const workflowFlags = {
             // A Run-as-me session gets no Workflow tools, guidance, skills or scheduling hint, unless its tree runs its own Workflows.
-            restricted: isTunerSession || effectiveSerializableConfig.agentIdentity === "regen-distiller" || (identityRestricted && !identityTreeWorkflows),
+            restricted: isTunerSession || effectiveSerializableConfig.agentIdentity === "regen-distiller",
             manager: holdsManagerBundle(effectiveSerializableConfig.agentIdentity),
             workflowTools: Boolean(options?.workflowTools),
             ownsCheck: workflowContextOwnsCheck,
@@ -3863,19 +3859,17 @@ export class SessionManager {
         const v2InventoryFingerprint = v2Inventory ? capabilityHash(v2Inventory) : undefined;
         // FU-17: an agent state that limits its tools offers this session only those (the state's own session also keeps
         // complete_workflow_node, how it finishes the state).
-        // An identity session offers only the identity tool allowlist (cut further by any workflow limit).
+        // A Run-as-me session is offered what a regular session in the same context is offered, minus the identity deny
+        // list (identityToolPolicy). Its PilotSwarm tools only: a CLI built-in runs outside the handler guard, so it is
+        // never declared (it is a stamp tool; the permission check below refuses it too).
         const workflowToolAllowlist = workflowAgentToolAllowlist(config);
+        const pilotswarmDeclaredNames = new Set(allTools.map((tool: any) => tool?.name).filter((name: any) => typeof name === "string"));
+        const identityContext: IdentityToolPolicyContext = config.workflowAgentChild ? "workflow-agent-step" : catalogRow?.parentSessionId ? "sub-agent" : "root";
+        const identityFlags = { canvas: config.identityTreeCanvas === true, facts: config.identityTreeFacts === true,
+            workflows: config.identityTreeWorkflows === true, delegatedApp: true };
         const agentToolAllowlist = identityRestricted
-            ? (workflowToolAllowlist
-                ? workflowToolAllowlist.filter(name => isIdentitySessionToolAllowed(name)
-                    || (config.identityTreeWorkflows === true && IDENTITY_WORKFLOW_TREE_TOOLS.includes(name)))
-                // The declared facts-off tools are offered so a call gets IDENTITY_FACTS_DISABLED
-                // (a stamp-credential tool, such as bulk_store_facts, is never offered).
-                : [...IDENTITY_SESSION_TOOL_ALLOWLIST,
-                    ...identityOwnerTokenToolNames().filter(name => !IDENTITY_SESSION_TOOL_ALLOWLIST.includes(name)),
-                    ...(config.identityTreeCanvas === true ? IDENTITY_CANVAS_TREE_TOOLS : []),
-                    ...(config.identityTreeWorkflows === true ? IDENTITY_WORKFLOW_TREE_TOOLS : []),
-                    ...allTools.map((tool: any) => tool?.name).filter((name: any) => offeredAsFactsRefusal(name))])
+            ? identityToolPolicy((workflowToolAllowlist ?? [...pilotswarmDeclaredNames]).filter(name =>
+                pilotswarmDeclaredNames.has(name.startsWith("custom:") ? name.slice("custom:".length) : name)), identityContext, identityFlags)
             : workflowToolAllowlist;
         const nativeLimit = nativeWorkflowToolLimit(config.workflowToolLimit);
         const bindingFingerprint = bindingFingerprintDigest(buildBindingFingerprintInput({
@@ -4095,13 +4089,14 @@ export class SessionManager {
             const identityInner = typeof sessionConfig.onPermissionRequest === "function"
                 ? sessionConfig.onPermissionRequest : approvePermissionForSession;
             sessionConfig.onPermissionRequest = async (request: any, invocation: any) => {
-                if (request?.kind === "custom-tool"
-                    && (isIdentitySessionToolAllowed(request.toolName) || offeredAsFactsRefusal(request.toolName)
-                        || (config.identityTreeCanvas === true && IDENTITY_CANVAS_TREE_TOOLS.includes(request.toolName))
-                        || (config.identityTreeWorkflows === true && IDENTITY_WORKFLOW_TREE_TOOLS.includes(request.toolName)))) {
+                // An offered PilotSwarm tool goes to its handler, where the guard routes it (identityToolRoute).
+                if (request?.kind === "custom-tool" && agentToolAllowlist?.includes(request.toolName) && !isIdentityDeniedTool(request.toolName)) {
                     return identityInner(request, invocation);
                 }
-                return { kind: "reject", feedback: "Identity sessions can only use their own session-tree tools." };
+                const name = request?.kind === "custom-tool" ? request.toolName : request?.kind;
+                const refused = identityRouteRefusal(name, identityToolRoute(name, identityContext, identityFlags))
+                    ?? identityRouteRefusal(name, "refuse-stamp")!;
+                return { kind: "reject", feedback: `${refused.code}: ${refused.message}` };
             };
         }
         // What a workflow this session starts inherits (captureWorkflowToolBinding). Recorded here for the warm path and
@@ -5880,6 +5875,73 @@ export class SessionManager {
             if (result.length === 20) break;
         }
         return result;
+    }
+
+    /**
+     * A Run-as-me Workflow script's display-only canvas call (draw/update/read/show_canvas), run host-side with the
+     * Workflow session as the writer through the same canvas operations agent steps use: the target must be named (D1),
+     * must be in the writer's own Run-as-me tree, and the canvas stays display-only. No credential is used.
+     * Returns the canvas result object, or `{ error, code? }`.
+     */
+    async runIdentityScriptCanvasTool(workflowSessionId: string, name: string, rawArgs: unknown): Promise<Record<string, unknown>> {
+        if (!this.sessionCatalog || !this.artifactStore) return { error: `${name} is unavailable: this worker has no canvas store.` };
+        const args: Record<string, any> = rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs) ? rawArgs as Record<string, any> : {};
+        const ops = createCanvasOperations({
+            catalog: this.sessionCatalog, artifactStore: this.artifactStore, factStore: null,
+            writerSessionId: workflowSessionId, workerNodeId: this.workspaceWorkerNodeId ?? os.hostname(), agentIdentity: null, mode: "script",
+        });
+        const target = {
+            ...(args.slot !== undefined ? { slot: args.slot } : {}),
+            ...(args.session_id !== undefined ? { session_id: String(args.session_id) } : {}),
+        };
+        const note = args.note ? String(args.note) : undefined;
+        switch (name) {
+            case "draw_canvas": {
+                if (args.html !== undefined && typeof args.html !== "string") return { error: "html must be a string (the complete document; empty string clears)." };
+                const fromArtifact = args.fromArtifact && typeof args.fromArtifact === "object" ? args.fromArtifact : null;
+                if ((typeof args.html === "string") === Boolean(fromArtifact)) return { error: "pass exactly one source — html or fromArtifact." };
+                if (fromArtifact && !String(fromArtifact.filename || "").trim()) return { error: "fromArtifact.filename is required." };
+                if (typeof args.html === "string" && Buffer.byteLength(args.html, "utf8") > 900_000) return { error: "canvas document is over 900 KB." };
+                const result: any = await ops.drawCanvas({
+                    ...target, ...(args.name !== undefined ? { name: String(args.name) } : {}),
+                    ...(typeof args.html === "string" ? { html: args.html } : {}),
+                    ...(fromArtifact ? { fromArtifact: {
+                        ...(fromArtifact.sessionId ? { sessionId: String(fromArtifact.sessionId) } : {}),
+                        filename: String(fromArtifact.filename),
+                        ...(fromArtifact.expectedSha256 ? { expectedSha256: String(fromArtifact.expectedSha256) } : {}),
+                    } } : {}),
+                    note,
+                    ...(args.responseContract !== undefined ? { responseContract: args.responseContract } : {}),
+                });
+                if (result?.error) return result;
+                return { drawn: true, rev: result.rev, ...(result.slot ? { slot: result.slot } : {}), sizeBytes: result.sizeBytes };
+            }
+            case "update_canvas": {
+                const hasData = args.data !== undefined;
+                if (hasData === (args.patch !== undefined)) return { error: "pass exactly one of data or patch." };
+                const body = hasData ? args.data : args.patch;
+                if (!body || typeof body !== "object" || Array.isArray(body)) return { error: `${hasData ? "data" : "patch"} must be a JSON object.` };
+                if (Buffer.byteLength(JSON.stringify(body), "utf8") > 32_768) return { error: "tick is over the 32768-byte cap." };
+                const result: any = await ops.updateCanvas({ ...(hasData ? { data: body } : { patch: body }), note, ...target });
+                if (result?.error) return result;
+                return { updated: true, mode: result.mode ?? (hasData ? "data" : "patch"),
+                    ...(result.dataRev !== undefined ? { dataRev: result.dataRev } : {}), ...(result.seq !== undefined ? { seq: result.seq } : {}) };
+            }
+            case "show_canvas": {
+                const result: any = await ops.showCanvas(target);
+                if (result?.error) return result;
+                return { presented: true, slot: result.slot, rev: result.rev };
+            }
+            case "read_canvas": {
+                const result: any = await ops.readCanvas({
+                    offset: args.offset, maxBytes: args.maxBytes, manifestOnly: Boolean(args.manifestOnly),
+                    includeData: Boolean(args.include_data ?? args.includeData), ...target,
+                });
+                return result;
+            }
+            default:
+                return { error: `${name} is not a display-only canvas tool.` };
+        }
     }
 
     /**

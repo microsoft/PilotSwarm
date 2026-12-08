@@ -27,6 +27,7 @@ import { registerWorkflow, ROOT_SCOPE, WORKFLOW_ACTIVITIES, WORKFLOW_CONTROLLER_
 import * as identitySessions from "../../dist/identity-sessions.js";
 import * as adoTools from "../../dist/identity-ado-tools.js";
 import { createIdentityScriptToolCaller } from "../../dist/workflow/identity-script-tools.js";
+import { SessionManager } from "../../dist/session-manager.js";
 import { createIdentityToolAudit, createMemoryIdentityToolCallStore } from "../../dist/identity-tool-audit.js";
 import { fixtureKeyProviderEnv } from "../support/identity-token-fixture.mjs";
 import { setup as brokerSetup, BROKER_OWNER, BROKER_TREE } from "../support/identity-token-broker-fixture.mjs";
@@ -92,11 +93,11 @@ function ownerSetup(identities, hooks = {}, audit = null) {
 const catalogOf = (identities) => ({ getSessionIdentity: async (id) => identities[id] ?? null });
 
 function callerFixture({ identities = { [WF]: USER(), [ROOT]: USER() }, parent = ROOT, declared = ["ado_rest"], store,
-    ownerTool, ownerHooks, signal = new AbortController().signal } = {}) {
+    ownerTool, ownerHooks, signal = new AbortController().signal, canvas } = {}) {
     const st = store ?? createMemoryIdentityToolCallStore();
     const audit = createIdentityToolAudit(st);
     const { calls, adoRest } = ownerSetup(identities, ownerHooks, audit);
-    const call = createIdentityScriptToolCaller({ ownerTool: ownerTool ?? ((n) => (n === "ado_rest" ? adoRest : null)), audit }, {
+    const call = createIdentityScriptToolCaller({ ownerTool: ownerTool ?? ((n) => (n === "ado_rest" ? adoRest : null)), audit, ...(canvas ? { canvas } : {}) }, {
         catalog: catalogOf(identities), parentSessionIdOf: async () => parent, workflowSessionId: WF, runId: "run-1", revision: 1,
         irSha256: IR, nodeExecutionId: "nx-1", step: 1, declaredTools: declared, signal,
     });
@@ -511,7 +512,7 @@ states:
 `;
 
 /** The runScript activity over a fake store (as identity-workflows-isolation.test.mjs), with the WF-SCRIPT-TOOLS deps. */
-function scriptActivity({ source, identities, scriptTools = ["ado_rest"], store, testRun = false }) {
+function scriptActivity({ source, identities, scriptTools = ["ado_rest"], store, testRun = false, canvas }) {
     const compiled = compileWorkflow(`${SCRIPT_BASE}${scriptTools.length ? `scriptTools: [${scriptTools.join(", ")}]\n` : ""}`);
     assert.equal(compiled.valid, true, JSON.stringify(compiled.diagnostics));
     const reached = [];
@@ -543,7 +544,7 @@ function scriptActivity({ source, identities, scriptTools = ["ado_rest"], store,
         store: proxy, catalog: { getSession: async () => null, getSessionEvents: async () => [], ...catalogOf(identities) }, enabled: () => true,
         resolveToolBinding: async () => { reached.push("resolveToolBinding"); return null; },
         openToolExecutor: async () => { reached.push("openToolExecutor"); throw new Error("openToolExecutor reached"); },
-        identityScriptTools: { ownerTool: (n) => (n === "ado_rest" ? adoRest : null), audit },
+        identityScriptTools: { ownerTool: (n) => (n === "ado_rest" ? adoRest : null), audit, ...(canvas ? { canvas } : {}) },
         authorizeParentNotification: async () => true, notifyParent: async () => {}, deleteSession: async () => {},
     });
     const handler = activities.get(WORKFLOW_ACTIVITIES.runScript);
@@ -604,4 +605,111 @@ test("WFST-RUN refusals reach the script as coded errors; nothing is sent and no
         assert.equal(reached.includes("openToolExecutor"), false, c.label);
         assert.equal(JSON.stringify(answer).includes(CANARY), false, c.label);
     }
+});
+
+// ── BUG-2: display-only tree canvas from a Run-as-me script step ──
+
+/** A host canvas hook that records each call and answers like SessionManager.runIdentityScriptCanvasTool. */
+function canvasHook() {
+    const seen = [];
+    return { seen, canvas: async (name, args, opts) => { seen.push({ name, args, workflowSessionId: opts.workflowSessionId }); return { updated: true }; } };
+}
+
+test("BUG2-SCRIPT-CANVAS a script's update_canvas on its parent runs host-side as the Workflow; no broker, no audit row", async () => {
+    const hook = canvasHook();
+    const { call, calls, store } = callerFixture({ canvas: hook.canvas });
+    assert.deepEqual(await call("update_canvas", { session_id: "parent", patch: { n: 1 } }), { updated: true });
+    assert.deepEqual(hook.seen, [{ name: "update_canvas", args: { session_id: "parent", patch: { n: 1 } }, workflowSessionId: WF }]);
+    for (const name of ["draw_canvas", "read_canvas", "show_canvas"]) await call(name, { session_id: "parent" });
+    assert.deepEqual(hook.seen.map(s => s.name), ["update_canvas", "draw_canvas", "read_canvas", "show_canvas"]);
+    assert.equal(calls.broker.length + calls.fetch.length + calls.mi.length, 0, "a display-only canvas uses no credential");
+    assert.equal(store.calls.length, 0, "no audit row: the call uses no credential");
+});
+
+test("BUG2-SCRIPT-CANVAS a Workflow outside its parent's Run-as-me tree, or under a regular parent, never reaches the canvas", async () => {
+    for (const identities of [{ [WF]: USER(), [ROOT]: USER("other-root") }, { [WF]: USER(), [ROOT]: USER(ROOT, { provider: "test", subject: "mallory" }) },
+        { [WF]: USER(), [ROOT]: MANAGED }]) {
+        const hook = canvasHook();
+        const { call } = callerFixture({ identities, canvas: hook.canvas });
+        assert.equal((await codeOf(call("update_canvas", { session_id: "parent", patch: {} })))?.code, "IDENTITY_TREE_MISMATCH");
+        assert.equal(hook.seen.length, 0);
+    }
+});
+
+test("BUG2-SCRIPT-CANVAS canvas_kv and the canvas app tools stay refused; other tree-local tools stay refused in scripts", async () => {
+    const hook = canvasHook();
+    const { call } = callerFixture({ canvas: hook.canvas, declared: ["ado_rest", "canvas_kv", "store_fact"] });
+    for (const name of ["canvas_kv", "publish_canvas_app", "find_canvas_app"]) {
+        assert.equal((await codeOf(call(name, {})))?.code, "IDENTITY_TOOL_NOT_SUPPORTED", name);
+    }
+    assert.equal((await codeOf(call("store_fact", {})))?.code, "IDENTITY_TOOL_DENIED");
+    assert.equal((await codeOf(call("zz_unclassified_tool", {})))?.code, "IDENTITY_USER_AUTH_UNAVAILABLE", "an unknown tool is stamp");
+    assert.equal(hook.seen.length, 0);
+    // Without the worker's canvas hook the canvas is refused like any other script tool, not run another way.
+    const bare = callerFixture({});
+    assert.equal((await codeOf(bare.call("update_canvas", { session_id: "parent", patch: {} })))?.code, "IDENTITY_TOOL_DENIED");
+});
+
+test("BUG2-SCRIPT-CANVAS runtime: a sandboxed script's update_canvas reaches the host canvas hook; canvas_kv is a coded error", async () => {
+    const hook = canvasHook();
+    const source = `const out = {};
+try { out.canvas = await callTool("update_canvas", { session_id: "parent", patch: { status: "ok" } }); } catch (e) { out.canvasErr = { code: e.code ?? null, message: e.message }; }
+try { out.kv = await callTool("canvas_kv", { op: "get", key: "a" }); } catch (e) { out.kvErr = { code: e.code ?? null, message: e.message }; }
+await setResult("done", out);`;
+    const { runScript, reached } = scriptActivity({ source, identities: { [WF]: USER(), [ROOT]: USER() }, canvas: hook.canvas });
+    const out = succeeded(await runScript(), "script canvas");
+    assert.equal(out.canvasErr, undefined, JSON.stringify(out.canvasErr));
+    assert.deepEqual(out.canvas, { updated: true });
+    assert.deepEqual(hook.seen.map(s => [s.name, s.workflowSessionId]), [["update_canvas", WF]]);
+    assert.match(String(out.kvErr?.message), /IDENTITY_TOOL_NOT_SUPPORTED/);
+    assert.equal(reached.includes("openToolExecutor") || reached.includes("resolveToolBinding"), false, "no as-cluster tool session");
+});
+
+/** A SessionManager whose catalog keeps canvases in memory, for the host side of a script's canvas call. */
+function hostCanvasFixture(identities, parents) {
+    const events = []; const revs = new Map(); const live = new Map(); const files = new Map();
+    const at = (sid, slot) => `${sid}:${slot}`;
+    const manager = new SessionManager(undefined, null, {}, fs.mkdtempSync(path.join(process.env.TMPDIR || "/tmp", "ps-script-canvas-")));
+    manager.setSessionCatalog({
+        getSessionIdentity: async (id) => identities[id] ?? null,
+        getSession: async (id) => (id in parents ? { sessionId: id, parentSessionId: parents[id], sessionKind: id === WF ? "workflow" : "agent" } : null),
+        getSessionEventsBefore: async (sid, _b, limit, types) => events.filter(e => e.sessionId === sid && types.includes(e.eventType)).slice(-limit).reverse().map(e => ({ data: e.data })),
+        recordEvents: async (sid, evs) => { for (const e of evs) events.push({ sessionId: sid, eventType: e.eventType, data: e.data }); },
+        getSessionCanvases: async (sid) => [...revs].filter(([k]) => k.startsWith(`${sid}:`)).map(([k, latestRev]) => ({ slot: Number(k.split(":").pop()), latestRev })),
+        mintCanvasRev: async (sid, slot, seed) => { const n = Math.max(revs.get(at(sid, slot)) ?? 0, seed) + 1; revs.set(at(sid, slot), n); return n; },
+        upsertSessionCanvas: async (sid, slot, _n, rev) => { revs.set(at(sid, slot), rev); },
+        setCanvasKvManifest: async () => {},
+        canvasLiveAvailable: async () => true,
+        upsertCanvasLiveDoc: async (sid, slot) => { const n = { seq: (live.get(at(sid, slot))?.seq ?? 0) + 1, payload: {} }; live.set(at(sid, slot), n); return { seq: n.seq }; },
+        upsertCanvasLiveTick: async (sid, slot, body) => {
+            const cur = live.get(at(sid, slot)) ?? { seq: 0, payload: {} };
+            const n = { seq: cur.seq + 1, payload: body.patch !== undefined ? { ...cur.payload, ...body.patch } : body.data };
+            live.set(at(sid, slot), n); return n;
+        },
+    });
+    manager.artifactStore = {
+        uploadArtifact: async (sid, filename, t) => { files.set(`${sid}/${filename}`, t); },
+        downloadArtifactText: async (sid, filename) => { if (!files.has(`${sid}/${filename}`)) throw new Error("missing"); return files.get(`${sid}/${filename}`); },
+    };
+    return { manager, live: (sid, slot = 1) => live.get(at(sid, slot))?.payload, files };
+}
+
+test("BUG2-SCRIPT-CANVAS host: the Workflow draws and updates its parent's canvas; a session outside the tree is refused and unchanged", async () => {
+    const OUTSIDE = "st-outside";
+    const identities = { [ROOT]: USER(), [WF]: USER(), [OUTSIDE]: USER(OUTSIDE, { provider: "test", subject: "mallory" }) };
+    const { manager, live, files } = hostCanvasFixture(identities, { [ROOT]: null, [WF]: ROOT, [OUTSIDE]: null });
+    const drawn = await manager.runIdentityScriptCanvasTool(WF, "draw_canvas", { session_id: "parent", html: "<!doctype html><p>status</p>" });
+    assert.equal(drawn.error, undefined, JSON.stringify(drawn));
+    const updated = await manager.runIdentityScriptCanvasTool(WF, "update_canvas", { session_id: "parent", patch: { status: "green" } });
+    assert.equal(updated.error, undefined, JSON.stringify(updated));
+    assert.deepEqual(live(ROOT), { status: "green" }, "the tick landed on the parent's canvas");
+    for (const [name, args] of [["draw_canvas", { session_id: OUTSIDE, html: "<p>x</p>" }], ["update_canvas", { session_id: OUTSIDE, patch: { x: 1 } }],
+        ["read_canvas", { session_id: OUTSIDE }]]) {
+        const refused = await manager.runIdentityScriptCanvasTool(WF, name, args);
+        assert.ok(refused.error, `${name} on a session outside the tree is refused: ${JSON.stringify(refused)}`);
+    }
+    assert.equal(live(OUTSIDE), undefined, "nothing reached the outside session's canvas");
+    assert.equal([...files.keys()].some(k => k.startsWith(`${OUTSIDE}/`)), false);
+    const kv = await manager.runIdentityScriptCanvasTool(WF, "canvas_kv", { op: "get", key: "a" });
+    assert.ok(kv.error, "canvas_kv is not a script canvas tool");
 });

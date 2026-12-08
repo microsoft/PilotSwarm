@@ -108,9 +108,9 @@ test("ADO-01 ado_rest is the owner-token tool: allowed in identity sessions, no 
     assert.equal(mod.ADO_REST_TOOL, "ado_rest");
     assert.equal(mod.IDENTITY_ADO_FETCH_DELEGATION, "ado-fetch-v1");
     assert.deepEqual([...sessions.IDENTITY_OWNER_TOKEN_TOOLS], ["ado_rest"]);
-    assert.ok(sessions.isIdentitySessionToolAllowed("ado_rest"));
-    assert.ok(!sessions.isIdentitySessionToolAllowed("ado_connection_data"));
-    assert.ok(!sessions.IDENTITY_SESSION_CREDENTIAL_TOOLS.includes("ado_rest"));
+    const policy = await import("../../dist/identity-tool-policy.js");
+    assert.equal(policy.toolCredentialClass("ado_rest"), "delegated");
+    assert.equal(policy.toolCredentialClass("ado_connection_data"), "stamp");
     assert.equal(mod.createAdoConnectionDataTool, undefined);
     assert.equal(mod.createIdentityTokenTools, undefined);
     const index = fs.readFileSync(new URL("../../dist/index.js", import.meta.url), "utf8");

@@ -3,7 +3,10 @@
  *
  * The call runs on the host, through openIdentityOwnerTokenTool, the one entry point agent steps use too; the script
  * gets only the result on its fd 4 channel. The token never enters the sandbox. Every call, in this order:
- *   1. allowlist: the tool is a brokered owner-token tool and the root definition declares it in scriptTools;
+ *   1. route: identityToolRoute(tool, "script-step") decides. A delegated tool must be declared in the root definition's
+ *      scriptTools. A display-only canvas tool (host-canvas) runs host-side through the canvas handlers, which keep it
+ *      inside the tree and display-only; it holds no credential, so it writes no audit row. Every other tool is refused
+ *      with the policy's coded text (a stamp tool: IDENTITY_USER_AUTH_UNAVAILABLE);
  *   2. identity: the Workflow session and its parent are Run-as-me sessions of one identity and one root
  *      (identityTreePermits), and both match what the first call bound; anything else, or an as-cluster session on
  *      either side, fails closed (IDENTITY_TREE_MISMATCH) before any executor or tool binding is opened;
@@ -20,7 +23,8 @@
  * Run, step and session come from the host, never from the script's arguments.
  */
 import { identityTreePermits } from "./authority.js";
-import { IDENTITY_TOOL_DENIED, scriptToolError } from "./script-sandbox.js";
+import { scriptToolError } from "./script-sandbox.js";
+import { identityRouteRefusal, identityToolRoute } from "../identity-tool-policy.js";
 import { IDENTITY_SESSION_DENIED, IDENTITY_UNDELEGATED_TOOL, openIdentityOwnerTokenTool, type IdentitySendGate, type SessionIdentity } from "../identity-sessions.js";
 import { IDENTITY_SCRIPT_STOPPED } from "../identity-ado-tools.js";
 import {
@@ -31,8 +35,6 @@ export { IDENTITY_AUDIT_UNAVAILABLE, IDENTITY_OUTCOME_UNKNOWN };
 export const IDENTITY_TREE_MISMATCH = "IDENTITY_TREE_MISMATCH";
 export const IDENTITY_TOOL_NOT_DECLARED = "IDENTITY_TOOL_NOT_DECLARED";
 
-/** Owner-token tools a script may reach through the broker. Anything else keeps the existing script refusal. */
-export const IDENTITY_SCRIPT_BROKERED_TOOLS: readonly string[] = ["ado_rest"];
 /** The resource each brokered tool acts on, as the Allow prompt and audit rows name it. */
 const TOOL_RESOURCE: Readonly<Record<string, string>> = { ado_rest: "ado" };
 
@@ -41,15 +43,16 @@ export function identityScriptToolResource(name: string): string {
     return TOOL_RESOURCE[name] ?? name;
 }
 
-export function isIdentityScriptBrokeredTool(name: unknown): boolean {
-    return typeof name === "string" && IDENTITY_SCRIPT_BROKERED_TOOLS.includes(name);
-}
-
 export interface IdentityScriptToolsDeps {
     /** The worker's registered tool of this name (it carries the trusted identity delegate), or null. */
     ownerTool(name: string): { name: string; handler?: (...args: any[]) => any } | null;
     /** The delegation's one audit writer (AUDIT-1), or null when PILOTSWARM_IDENTITY_TOOL_AUDIT is off. */
     audit?: IdentityToolAudit | null;
+    /**
+     * Runs a display-only canvas tool (draw/update/read/show_canvas) host-side with the Workflow session as the writer,
+     * through the same canvas handlers agent steps use (tree and display-only checks included). Absent: canvas is refused.
+     */
+    canvas?(name: string, args: unknown, opts: { workflowSessionId: string; signal?: AbortSignal }): Promise<unknown>;
 }
 
 export interface IdentityScriptCallContext {
@@ -103,9 +106,34 @@ export function createIdentityScriptToolCaller(deps: IdentityScriptToolsDeps, ct
         rootSessionId: who?.rootSessionId ?? null, sessionId: ctx.workflowSessionId, ...workflow,
         tool: name, resource: identityScriptToolResource(name),
     }, code);
+    /** A display-only canvas call: the Workflow and its parent must be Run-as-me sessions of one tree; the canvas
+     * handlers then check the target (own tree, display-only). No credential is used, so no audit row is written. */
+    const callCanvas = async (name: string, args: unknown): Promise<unknown> => {
+        if (ctx.signal?.aborted) {
+            throw scriptToolError(`${IDENTITY_SCRIPT_STOPPED}: tool ${name} was not called because the script run was stopped. Nothing was sent.`);
+        }
+        const wf = await identityOf(ctx.catalog, ctx.workflowSessionId);
+        const parentId = await ctx.parentSessionIdOf().catch(() => null);
+        const parent = parentId ? await identityOf(ctx.catalog, parentId) : null;
+        if (!wf || !parent || wf.mode !== "user" || parent.mode !== "user" || !identityTreePermits(asAuthority(wf), asAuthority(parent))) {
+            throw scriptToolError(`${IDENTITY_TREE_MISMATCH}: tool ${name} was not called: the Workflow and its parent are not in one `
+                + `Run-as-me tree of one identity${MISMATCH_TAIL}`);
+        }
+        const result: any = await deps.canvas!(name, args, { workflowSessionId: ctx.workflowSessionId, signal: ctx.signal });
+        if (result && typeof result === "object" && typeof result.error === "string") {
+            throw Object.assign(scriptToolError(result.error), typeof result.code === "string" ? { code: result.code } : {});
+        }
+        return result;
+    };
     return async function callOwnerTool(name: string, args: unknown): Promise<unknown> {
-        if (!isIdentityScriptBrokeredTool(name)) {
-            throw scriptToolError(`${IDENTITY_TOOL_DENIED}: tool ${name} is not available to scripts in identity sessions yet`);
+        const route = identityToolRoute(name, "script-step", {
+            canvas: typeof deps.canvas === "function" && typeof ctx.catalog?.getSessionIdentity === "function",
+            facts: false, workflows: true, delegatedApp: true,
+        });
+        if (route === "host-canvas") return callCanvas(name, args);
+        if (route !== "delegated") {
+            const refused = identityRouteRefusal(name, route)!;
+            throw scriptToolError(`${refused.code}: ${refused.message}`);
         }
         if (!ctx.declaredTools.includes(name)) {
             throw scriptToolError(`${IDENTITY_TOOL_NOT_DECLARED}: tool ${name} is not declared in this Workflow's scriptTools, so a script `

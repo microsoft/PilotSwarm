@@ -2,7 +2,7 @@ import {
     WORKFLOW_STEP_KIND_NOT_ALLOWED, WORKFLOW_STEP_KINDS_VARIABLE, workflowStepKindAllowed, workflowStepKindModeOf, workflowStepKindOf,
     workflowStepKindRefusalText, type WorkflowStepKindPolicy,
 } from "./step-kind-policy.js";
-import { createIdentityScriptToolCaller, isIdentityScriptBrokeredTool, type IdentityScriptToolsDeps } from "./identity-script-tools.js";
+import { createIdentityScriptToolCaller, type IdentityScriptToolsDeps } from "./identity-script-tools.js";
 import { WORKFLOW_CONTROLLER_REGISTRY } from "./controller-registry.js";
 import { workflowPublicValuePreview, workflowPublicValueView, workflowTerminalErrorView } from "./actor-view.js";
 // Each frozen effect module keeps its own copy of the error redaction and clipping (about 110 lines) on purpose: a
@@ -3560,9 +3560,10 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
                 throw scriptToolError(scrubbed ? IDENTITY_USER_AUTH_UNAVAILABLE_MESSAGE : CREDENTIAL_REQUEST_UNSUPPORTED_MESSAGE);
             }
             if (scrubbed) {
-                // WF-SCRIPT-TOOLS: a brokered owner-token tool runs host-side as the owner (never in a test run); the token
-                // stays on the host and only the result reaches the script. Every other tool keeps its refusal.
-                if (testFixtures === null && deps.identityScriptTools && isIdentityScriptBrokeredTool(call.name)) {
+                // WF-SCRIPT-TOOLS: identityToolRoute decides each call. A delegated tool runs host-side as the owner and a
+                // display-only canvas tool runs host-side through the canvas handlers (never in a test run); the token
+                // stays on the host and only the result reaches the script. Every other tool is refused with coded text.
+                if (testFixtures === null && deps.identityScriptTools) {
                     if (scriptDone || tools.stop.signal.aborted) throw new Error("The script ended before its tool call ran.");
                     identityCaller ??= createIdentityScriptToolCaller(deps.identityScriptTools, {
                         catalog: deps.catalog,
