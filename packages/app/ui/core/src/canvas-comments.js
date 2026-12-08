@@ -301,13 +301,20 @@ function threadOrder(a, b) {
 export function canvasCommentThreadViews(entry, { clearedRev = 0 } = {}) {
     if (!entry?.threads) return [];
     const cleared = Number(clearedRev) || 0;
+    const batches = entry.batches || null;
     return Object.values(entry.threads).filter(isThreadView).sort(threadOrder).map((thread) => {
+        const threadKey = `${THREAD_KEY_PREFIX}${thread.tid}`;
+        const replies = replyList(thread).map((reply) => ({
+            ...reply,
+            status: canvasCommentItemStatus(reply, { key: `${threadKey}#${reply.rid}`, batches }),
+        }));
         const override = thread.override && typeof thread.override === "object" ? thread.override : null;
         const effectiveRev = override && Number.isFinite(Number(override.rev)) ? Number(override.rev) : Number(thread.rev) || 0;
         return {
             ...thread,
-            replies: replyList(thread),
-            count: 1 + replyList(thread).length,
+            status: canvasCommentItemStatus(thread, { key: threadKey, batches }),
+            replies,
+            count: 1 + replies.length,
             open: thread.resolved !== true,
             effectiveAnchor: override?.anchor ?? thread.anchor ?? null,
             effectiveRev,
@@ -323,13 +330,24 @@ export function canvasCommentOpenCount(entry) {
     return n;
 }
 
+const ITEM_STATUSES = new Set(["saved", "queued", "sent"]);
+
 /**
- * An item's status: the server's derived `status` ("sent" when `sent` is 1
- * or a live batch holds the item). An answer without it falls back to `sent`.
+ * An item's status: the server's derived `status`. "sent" only when `sent`
+ * is 1; "queued" while a live batch (claimed or queued) holds the item;
+ * otherwise "saved". An answer without `status` falls back to `sent` and to
+ * the live batches the server answered (`key`: the item key, "cm/t/<tid>" or
+ * "cm/t/<tid>#<rid>"). Queued items show like queued chat messages.
  */
-export function canvasCommentItemStatus(item) {
-    if (item?.status === "sent" || item?.status === "saved") return item.status;
-    return item?.sent === 1 ? "sent" : "saved";
+export function canvasCommentItemStatus(item, { key = null, batches = null } = {}) {
+    if (ITEM_STATUSES.has(item?.status)) return item.status;
+    if (item?.sent === 1) return "sent";
+    if (key && batches) {
+        for (const batch of Object.values(batches)) {
+            if (isCanvasCommentBatchOpen(batch) && Array.isArray(batch.items) && batch.items.includes(key)) return "queued";
+        }
+    }
+    return "saved";
 }
 
 /**
@@ -368,9 +386,9 @@ export function canvasCommentBatchItems(batch) {
 export function myCanvasCommentSavedItems(entry) {
     const items = [];
     for (const thread of canvasCommentThreadViews(entry)) {
-        if (canvasCommentItemStatus(thread) === "saved" && thread.canEdit === true) items.push({ tid: thread.tid, rid: null });
+        if (thread.status === "saved" && thread.canEdit === true) items.push({ tid: thread.tid, rid: null });
         for (const reply of thread.replies) {
-            if (canvasCommentItemStatus(reply) === "saved" && reply.canEdit === true && typeof reply.rid === "string") items.push({ tid: thread.tid, rid: reply.rid });
+            if (reply.status === "saved" && reply.canEdit === true && typeof reply.rid === "string") items.push({ tid: thread.tid, rid: reply.rid });
         }
     }
     return items;
@@ -389,7 +407,9 @@ export function canvasCommentRights(entry, { available = true } = {}) {
         canToggleMode: canComment,
         canResolve: canComment,
         canSend: canComment && myCanvasCommentSavedItems(entry).length > 0,
-        canEditItem: (thread, reply = null) => canComment && itemOf(thread, reply)?.canEdit === true,
+        // Queued and sent items are never edited, whatever the flag says.
+        canEditItem: (thread, reply = null) => canComment && itemOf(thread, reply)?.canEdit === true
+            && canvasCommentItemStatus(itemOf(thread, reply)) === "saved",
         canDeleteItem: (thread, reply = null) => available === true && itemOf(thread, reply)?.canDelete === true,
     };
 }

@@ -159,12 +159,32 @@ test("the mode keeps the newer mode-row krev", () => {
     assert.deepEqual(entryOf(s).mode, { on: false, setRev: 6, krev: 4 });
 });
 
-test("item status is the server's; without it, sent 1 means sent", () => {
-    assert.equal(canvasCommentItemStatus({ status: "sent", sent: 0 }), "sent", "a live batch holds it");
+test("item status is the server's: saved, queued or sent", () => {
+    assert.equal(canvasCommentItemStatus({ status: "queued", sent: 0 }), "queued", "a live batch holds it");
+    assert.equal(canvasCommentItemStatus({ status: "sent", sent: 1 }), "sent");
     assert.equal(canvasCommentItemStatus({ status: "saved", sent: 0 }), "saved");
+    // Without a status: sent 1 is sent; a live batch the server answered makes it queued.
     assert.equal(canvasCommentItemStatus({ sent: 1 }), "sent");
     assert.equal(canvasCommentItemStatus({ sent: 0 }), "saved");
+    const batches = {
+        "b-1": { batch: "b-1", items: ["cm/t/aaaaaa0001"], status: "claimed", stale: false },
+        "b-2": { batch: "b-2", items: ["cm/t/aaaaaa0002"], status: "returned", stale: false },
+    };
+    assert.equal(canvasCommentItemStatus({ sent: 0 }, { key: "cm/t/aaaaaa0001", batches }), "queued");
+    assert.equal(canvasCommentItemStatus({ sent: 0 }, { key: "cm/t/aaaaaa0002", batches }), "saved", "a returned batch holds nothing");
     assert.equal(canvasCommentItemStatus(null), "saved");
+});
+
+test("queued and sent items are not my saved items and cannot be edited", () => {
+    const queued = thread("aaaaaa0001", { status: "queued", canEdit: true });
+    const s = reduce([{ type: "canvasComments/loaded", sessionId: "s1", slot: 1, me: { canComment: true },
+        threads: [queued, thread("aaaaaa0002", { replies: [reply("rrrrrr0001", { status: "queued" })] })] }]);
+    assert.deepEqual(myCanvasCommentSavedItems(entryOf(s)), [{ tid: "aaaaaa0002", rid: null }]);
+    const r = canvasCommentRights(entryOf(s));
+    assert.equal(r.canEditItem(queued), false, "even when a stale flag says it may");
+    const views = canvasCommentThreadViews(entryOf(s));
+    assert.equal(views[0].status, "queued");
+    assert.equal(views[1].replies[0].status, "queued");
 });
 
 test("the batch action follows the server's status: same id for a stale claim, a new send for a returned batch", () => {

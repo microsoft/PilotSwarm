@@ -8376,7 +8376,7 @@ export class PilotSwarmUiController {
             op: "create", slot, tid: id, anchor, quote, rev, text, ...(batch ? { send: { batch } } : {}),
         });
         this._applyCanvasCommentResult(sessionId, slot, result);
-        return { ...result, tid: id, ...(batch ? { batch } : {}) };
+        return { ...result, tid: id, ...(batch ? { batch, batchView: result.batch ?? null } : {}) };
     }
 
     /** A reply. `rid` is made here unless a retry passes the earlier one. */
@@ -8387,7 +8387,7 @@ export class PilotSwarmUiController {
             op: "reply", slot, tid, rid: id, rev, text, ...(batch ? { send: { batch } } : {}),
         });
         this._applyCanvasCommentResult(sessionId, slot, result);
-        return { ...result, tid, rid: id, ...(batch ? { batch } : {}) };
+        return { ...result, tid, rid: id, ...(batch ? { batch, batchView: result.batch ?? null } : {}) };
     }
 
     async editCanvasComment(sessionId, slot, { tid, rid = null, text, expectRev } = {}) {
@@ -8469,7 +8469,8 @@ export class PilotSwarmUiController {
         if (!batchId) batchId = newCanvasCommentBatchId();
         const result = await this._canvasCommentRequest(sessionId, { op: "send", slot, batch: batchId, items: sendItems });
         this._applyCanvasCommentResult(sessionId, slot, result);
-        return { ...result, batch: result.batch?.batch || batchId };
+        // `batch` is the id; the server's batch view is `batchView`.
+        return { ...result, batch: result.batch?.batch || batchId, batchView: result.batch ?? null };
     }
 
     /** Ask the server to settle a batch against one session event (by its seq). */
