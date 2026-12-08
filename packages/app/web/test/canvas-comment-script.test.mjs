@@ -85,7 +85,9 @@ test("equal parts: the count and the neighbours at the index must both match", (
     // Reordered: same count, different neighbours at the index.
     assert.equal(sameIndexMatch(same, [{ prev: "P", next: "N" }, { prev: "N", next: "" }]), -1);
     assert.equal(sameIndexMatch({ count: 1, index: 0, prev: "", next: "" }, [{ prev: "", next: "" }]), 0);
-    assert.equal(sameIndexMatch({ count: 1, index: 0, prev: "a", next: "" }, [{ prev: "b", next: "" }]), -1);
+    // A part that was unique and is still unique matches where it moved to.
+    assert.equal(sameIndexMatch({ count: 1, index: 0, prev: "a", next: "" }, [{ prev: "b", next: "" }]), 0);
+    assert.equal(sameIndexMatch({ count: 1, index: 0, prev: "a", next: "" }, [{ prev: "a", next: "" }, { prev: "a", next: "" }]), -1);
     assert.equal(sameIndexMatch(undefined, [{ prev: "", next: "" }]), -1);
 });
 

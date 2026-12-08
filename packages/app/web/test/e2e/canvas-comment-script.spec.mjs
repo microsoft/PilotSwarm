@@ -166,7 +166,8 @@ test.describe("anchors", () => {
             ["The old scheduler stays behind a flag for one train.", "Flag sched.v1 keeps the old one."],
             ["no id and no scope around it.", "no id and no scope near it."]));
         expect(await resolveIn(frame, thread("a", withId))).toMatchObject({ status: "approximate", reason: "text-changed", k: "rollback" });
-        expect(await resolveIn(frame, thread("b", scoped))).toMatchObject({ status: "approximate", reason: "moved", k: "ship" });
+        // "Moved" points at the scope, never at whatever sits at the old path.
+        expect(await resolveIn(frame, thread("b", scoped))).toMatchObject({ status: "approximate", reason: "moved", k: "intro" });
         expect(await resolveIn(frame, thread("c", loose))).toMatchObject({ status: "lost", reason: "lost", k: null });
     });
 
@@ -196,7 +197,7 @@ test.describe("anchors", () => {
             [`<li data-k="note-a">`, `<li data-k="moved-quote">The old scheduler stays behind a flag for one train.</li><li data-k="note-a">`]));
         const r = await resolveIn(frame, thread("q", cap));
         expect(r.status).not.toBe("exact");
-        expect(r).toMatchObject({ status: "approximate", reason: "moved", k: "ship" });
+        expect(r).toMatchObject({ status: "approximate", reason: "moved", k: "intro" });
     });
 
     test("deleted and reordered duplicate rows never move a thread to the twin row", async ({ page }) => {
@@ -622,7 +623,8 @@ test.describe("page safety", () => {
         await page.setViewportSize({ width: 1280, height: 800 });
         const frame = await openCanvas(page, fixture("release.html"));
         const cap = await capturePart(frame, "loose");
-        await sendState(page, state([thread("x", cap)]));
+        const kept = await capturePart(frame, "rollback");
+        await sendState(page, state([thread("x", cap), thread("y", kept)]));
         await expect.poll(async () => (await messages(page, "canvas-comment-resolved")).length).toBeGreaterThan(0);
         await page.waitForTimeout(800);
         const idle = (await messages(page, "canvas-comment-resolved")).length;

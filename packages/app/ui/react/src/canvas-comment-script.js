@@ -1,0 +1,1423 @@
+// The canvas comment script. The portal adds CANVAS_COMMENT_SCRIPT to the
+// session canvas frame, after the doctype and before the page's own scripts.
+// It does nothing until the portal sends "canvas-comments-state". Then it
+// finds commentable parts, shows the round buttons and the thread markers,
+// resolves thread anchors, and posts hints to the portal:
+//
+//   portal -> page  canvas-comments-state   { gen, docRev, on, canWrite, clearedRev, threads }
+//   page -> portal  canvas-comment-target   { gen, anchor, quote, rect }
+//   page -> portal  canvas-comment-open     { gen, tid }
+//   page -> portal  canvas-comment-resolved { gen, results: [{ tid, status, reason, rect }] }
+//
+// It never receives comment text. It changes the page DOM in two ways only:
+// one <ps-comments> host with a closed shadow root, and one style element for
+// the text highlights. It calls preventDefault only on its own buttons, on its
+// own shortcut, and on the keys of the part picker while the picker is open.
+//
+// canvasCommentKit() holds everything. The script string is its source, so it
+// must not use any name from this module's scope. The pure helpers are also
+// exported for Node tests.
+
+export function canvasCommentKit() {
+    "use strict";
+
+    const PART_SELECTOR = "p,h1,h2,h3,h4,h5,h6,li,tr,td,th,pre,blockquote,figure";
+    const SVG_NS = "http://www.w3.org/2000/svg";
+    const HTML_NS = "http://www.w3.org/1999/xhtml";
+    const SKIP_TEXT = { script: 1, style: 1, noscript: 1, template: 1, textarea: 1, "ps-comments": 1 };
+    const HOST_TAG = "ps-comments";
+    const HIGHLIGHT = "ps-comments";
+    const MAX_ANCHOR_BYTES = 8192;
+    const MAX_QUOTE = 1000;
+    const TEXT_HALF = 500;
+    const QUOTE_HALF = 499;
+    const AFFIX = 32;
+    const CELL_MAX = 64;
+    const MAX_THREADS = 500;
+    const RESOLVE_MS = 250;
+    const SELECTION_MS = 150;
+    const POST_LIMIT = 20;
+    const REPAIR_MS = 1000;
+    const REPAIR_MAX = 5;
+    const BTN = 28;
+    const GAP = 6;
+
+    // ---- Pure helpers -------------------------------------------------------
+
+    function isSpaceCode(c) {
+        if (c <= 32) return c === 32 || (c >= 9 && c <= 13);
+        if (c < 160) return false;
+        return c === 160 || c === 0x1680 || (c >= 0x2000 && c <= 0x200a) || c === 0x2028 || c === 0x2029
+            || c === 0x202f || c === 0x205f || c === 0x3000 || c === 0xfeff;
+    }
+
+    // White space runs become one space; the ends are trimmed. node[i] and
+    // off[i] give the source chunk and offset of normalized character i.
+    function normalizeChunks(chunks) {
+        const out = [];
+        const node = [];
+        const off = [];
+        let pend = -1;
+        let pendOff = 0;
+        for (let k = 0; k < chunks.length; k++) {
+            const d = chunks[k];
+            for (let j = 0; j < d.length; j++) {
+                if (isSpaceCode(d.charCodeAt(j))) {
+                    if (out.length && pend < 0) { pend = k; pendOff = j; }
+                    continue;
+                }
+                if (pend >= 0) { out.push(" "); node.push(pend); off.push(pendOff); pend = -1; }
+                out.push(d[j]); node.push(k); off.push(j);
+            }
+        }
+        return { text: out.join(""), node, off };
+    }
+
+    function normalizeText(s) {
+        return normalizeChunks([String(s == null ? "" : s)]).text;
+    }
+
+    // SHA-256 runs synchronously: resolution reads the DOM and decides in one
+    // pass, so a DOM change cannot land between hashing and deciding. It also
+    // works in frames that are not a secure context, where crypto.subtle is
+    // missing.
+    const K = new Uint32Array(64);
+    (function initK() {
+        let n = 2;
+        let i = 0;
+        while (i < 64) {
+            let prime = true;
+            for (let f = 2; f * f <= n; f++) if (n % f === 0) { prime = false; break; }
+            if (prime) {
+                K[i++] = Math.floor((Math.cbrt(n) % 1) * 4294967296) >>> 0;
+            }
+            n++;
+        }
+    })();
+
+    function utf8(s) {
+        if (typeof TextEncoder === "function") return new TextEncoder().encode(s);
+        const b = unescape(encodeURIComponent(s));
+        const a = new Uint8Array(b.length);
+        for (let i = 0; i < b.length; i++) a[i] = b.charCodeAt(i);
+        return a;
+    }
+
+    function sha256Hex(str) {
+        const msg = utf8(String(str));
+        const len = msg.length;
+        const total = ((len + 9 + 63) >> 6) << 6;
+        const buf = new Uint8Array(total);
+        buf.set(msg);
+        buf[len] = 0x80;
+        const bits = len * 8;
+        const dv = new DataView(buf.buffer);
+        dv.setUint32(total - 8, Math.floor(bits / 4294967296));
+        dv.setUint32(total - 4, bits >>> 0);
+        const H = new Uint32Array([0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]);
+        const W = new Uint32Array(64);
+        for (let p = 0; p < total; p += 64) {
+            for (let t = 0; t < 16; t++) W[t] = dv.getUint32(p + t * 4);
+            for (let t = 16; t < 64; t++) {
+                const a = W[t - 15];
+                const b = W[t - 2];
+                const s0 = ((a >>> 7) | (a << 25)) ^ ((a >>> 18) | (a << 14)) ^ (a >>> 3);
+                const s1 = ((b >>> 17) | (b << 15)) ^ ((b >>> 19) | (b << 13)) ^ (b >>> 10);
+                W[t] = (W[t - 16] + s0 + W[t - 7] + s1) >>> 0;
+            }
+            let a = H[0], b = H[1], c = H[2], d = H[3], e = H[4], f = H[5], g = H[6], h = H[7];
+            for (let t = 0; t < 64; t++) {
+                const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+                const ch = (e & f) ^ (~e & g);
+                const t1 = (h + S1 + ch + K[t] + W[t]) >>> 0;
+                const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+                const mj = (a & b) ^ (a & c) ^ (b & c);
+                const t2 = (S0 + mj) >>> 0;
+                h = g; g = f; f = e; e = (d + t1) >>> 0; d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+            }
+            H[0] += a; H[1] += b; H[2] += c; H[3] += d; H[4] += e; H[5] += f; H[6] += g; H[7] += h;
+        }
+        let hex = "";
+        for (let i = 0; i < 8; i++) hex += (H[i] >>> 0).toString(16).padStart(8, "0");
+        return hex;
+    }
+
+    const hashCache = new Map();
+    function hashOf(text) {
+        let h = hashCache.get(text);
+        if (h === undefined) {
+            if (hashCache.size > 4000) hashCache.clear();
+            h = sha256Hex(text);
+            hashCache.set(text, h);
+        }
+        return h;
+    }
+
+    function headTail(s, half) {
+        s = String(s);
+        if (s.length <= half * 2 + 1) return s;
+        return s.slice(0, half) + "\u2026" + s.slice(s.length - half);
+    }
+
+    // A long cell keeps its start and a short hash of the whole cell. Only an
+    // anchor over 8 KB uses this form; comparison accepts both forms.
+    function compactCell(c) {
+        c = String(c);
+        if (c.length <= CELL_MAX) return c;
+        return c.slice(0, CELL_MAX - 16) + "\u2026#" + sha256Hex(c).slice(0, 12);
+    }
+
+    function cellEqual(stored, live) {
+        return stored === live || (typeof stored === "string" && stored.indexOf("\u2026#") >= 0 && stored === compactCell(live));
+    }
+
+    function cellsEqual(stored, live) {
+        if (!Array.isArray(stored) || !Array.isArray(live) || stored.length !== live.length) return false;
+        for (let i = 0; i < stored.length; i++) if (!cellEqual(stored[i], live[i])) return false;
+        return true;
+    }
+
+    function tableEvidenceEqual(stored, live) {
+        if (!stored && !live) return true;
+        if (!stored || !live) return false;
+        if (stored.key !== live.key || !cellsEqual(stored.cells, live.cells)) return false;
+        const sc = stored.col;
+        if (sc === undefined || sc === null) return live.col === undefined || live.col === null;
+        if (sc !== live.col) return false;
+        const sh = Array.isArray(stored.header) ? stored.header[sc] : undefined;
+        const lh = Array.isArray(live.header) ? live.header[sc] : undefined;
+        return cellEqual(sh === undefined ? "" : sh, lh === undefined ? "" : lh);
+    }
+
+    // Step 2 of the resolution order. A part that was unique and is still
+    // unique matches wherever it moved. Equal parts must number exactly
+    // same.count, and the part at same.index must keep its neighbours. A
+    // single survivor of a former pair is never a match.
+    function sameIndexMatch(same, live) {
+        if (!same || typeof same.count !== "number" || typeof same.index !== "number") return -1;
+        if (!Array.isArray(live) || live.length !== same.count) return -1;
+        if (same.count === 1) return same.index === 0 ? 0 : -1;
+        const c = live[same.index];
+        if (!c || c.prev !== same.prev || c.next !== same.next) return -1;
+        return same.index;
+    }
+
+    // The whole result of a text anchor from its two point results.
+    function textAnchorResult(start, end, textMatches) {
+        if (start.status === "exact" && end.status === "exact") {
+            return textMatches ? { status: "exact" } : { status: "approximate", reason: "text-changed", el: start.el };
+        }
+        if (start.status === "exact") return { status: "approximate", reason: "text-changed", el: start.el };
+        return start;
+    }
+
+    function finite(n) {
+        return typeof n === "number" && isFinite(n);
+    }
+
+    function overrideUsable(override, ctx) {
+        if (!override || typeof override !== "object" || !override.anchor || typeof override.anchor !== "object") return false;
+        if (!finite(override.rev) || !ctx || !finite(ctx.docRev)) return false;
+        const cleared = finite(ctx.clearedRev) ? ctx.clearedRev : 0;
+        return override.rev >= cleared && override.rev <= ctx.docRev;
+    }
+
+    function anchorBytes(anchor) {
+        return utf8(JSON.stringify(anchor)).length;
+    }
+
+    function mapTargets(anchor, fn) {
+        if (anchor.kind === "part") return { ...anchor, target: fn(anchor.target) };
+        if (anchor.kind === "text") {
+            return { ...anchor, start: { ...anchor.start, target: fn(anchor.start.target) }, end: { ...anchor.end, target: fn(anchor.end.target) } };
+        }
+        return anchor;
+    }
+
+    // Keep an anchor within 8 KB. Display text goes first, then long cells
+    // become their compact form, then the context. The hash and the cell
+    // evidence stay comparable. Returns null when nothing fits.
+    function shrinkAnchor(anchor) {
+        if (!anchor) return null;
+        if (anchorBytes(anchor) <= MAX_ANCHOR_BYTES) return anchor;
+        const steps = [
+            (a) => mapTargets(a, (t) => ({ ...t, text: headTail(t.text || "", 100) })),
+            (a) => mapTargets(a, (t) => (t.table ? { ...t, table: { ...t.table, cells: t.table.cells.map(compactCell), header: (t.table.header || []).map(compactCell) } } : t)),
+            (a) => (a.kind === "text" ? { ...a, prefix: String(a.prefix || "").slice(-8), suffix: String(a.suffix || "").slice(0, 8) } : a),
+            (a) => mapTargets(a, (t) => ({ ...t, text: headTail(t.text || "", 20) })),
+        ];
+        let a = anchor;
+        for (const step of steps) {
+            a = step(a);
+            if (anchorBytes(a) <= MAX_ANCHOR_BYTES) return a;
+        }
+        return null;
+    }
+
+    function validId(v) {
+        return typeof v === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(v);
+    }
+
+    function validGen(v) {
+        return finite(v) || (typeof v === "string" && v.length > 0 && v.length <= 64);
+    }
+
+    // The state is a hint from the portal. Keep known fields of known shape.
+    function validateState(d) {
+        if (!d || typeof d !== "object" || !validGen(d.gen)) return null;
+        const threads = [];
+        const list = Array.isArray(d.threads) ? d.threads : [];
+        for (let i = 0; i < list.length && threads.length < MAX_THREADS; i++) {
+            const t = list[i];
+            if (!t || typeof t !== "object" || !validId(t.tid)) continue;
+            if (!t.anchor || typeof t.anchor !== "object" || typeof t.anchor.kind !== "string") continue;
+            if (!finite(t.rev)) continue;
+            const o = t.override && typeof t.override === "object" && t.override.anchor && typeof t.override.anchor === "object" && finite(t.override.rev)
+                ? { anchor: t.override.anchor, rev: t.override.rev } : null;
+            threads.push({
+                tid: t.tid,
+                anchor: t.anchor,
+                quote: typeof t.quote === "string" ? t.quote.slice(0, MAX_QUOTE) : null,
+                rev: t.rev,
+                override: o,
+                count: finite(t.count) ? Math.max(0, Math.floor(t.count)) : 1,
+                open: t.open !== false,
+            });
+        }
+        return {
+            gen: d.gen,
+            docRev: finite(d.docRev) ? d.docRev : null,
+            on: d.on === true,
+            canWrite: d.canWrite === true,
+            clearedRev: finite(d.clearedRev) ? d.clearedRev : 0,
+            threads,
+        };
+    }
+
+    // ---- DOM: text and parts --------------------------------------------------
+
+    let epoch = null;
+    function cache() {
+        if (!epoch) epoch = { text: new WeakMap(), table: new WeakMap(), header: new WeakMap(), parts: null };
+        return epoch;
+    }
+    function invalidate() {
+        epoch = null;
+    }
+
+    function textNodesUnder(root) {
+        const doc = root.ownerDocument || root;
+        const nodes = [];
+        if (root.nodeType === 3) { nodes.push(root); return nodes; }
+        const walker = doc.createTreeWalker(root, 1 | 4, {
+            acceptNode(n) {
+                if (n.nodeType === 1) return SKIP_TEXT[String(n.localName).toLowerCase()] ? 2 : 3;
+                return 1;
+            },
+        });
+        for (let n = walker.nextNode(); n; n = walker.nextNode()) nodes.push(n);
+        return nodes;
+    }
+
+    function textInfo(el) {
+        const c = cache();
+        let info = c.text.get(el);
+        if (!info) {
+            const nodes = textNodesUnder(el);
+            const norm = normalizeChunks(nodes.map((n) => n.data));
+            info = { nodes, norm, text: norm.text, hash: null };
+            c.text.set(el, info);
+        }
+        if (info.hash === null) info.hash = hashOf(info.text);
+        return info;
+    }
+
+    function isSvgPart(el) {
+        return el.namespaceURI === SVG_NS && el.hasAttribute("data-part");
+    }
+
+    function isPart(el) {
+        if (!el || el.nodeType !== 1) return false;
+        if (el.namespaceURI === HTML_NS) return el.matches(PART_SELECTOR);
+        return isSvgPart(el);
+    }
+
+    function partOf(node) {
+        for (let n = node && node.nodeType === 1 ? node : node && node.parentNode; n && n.nodeType === 1; n = n.parentNode) {
+            if (isPart(n)) return n;
+        }
+        return null;
+    }
+
+    function allParts(doc) {
+        const c = cache();
+        if (!c.parts) {
+            c.parts = Array.prototype.filter.call(doc.querySelectorAll(PART_SELECTOR + ",[data-part]"), isPart);
+        }
+        return c.parts;
+    }
+
+    function inEditable(node) {
+        const el = node && (node.nodeType === 1 ? node : node.parentElement);
+        if (!el) return false;
+        if (el.isContentEditable) return true;
+        return !!el.closest("input,textarea,select,[contenteditable]:not([contenteditable=false])");
+    }
+
+    function scopeOf(el) {
+        const doc = el.ownerDocument;
+        const path = [];
+        for (let n = el; n && n !== doc.documentElement; n = n.parentElement) {
+            const p = n.parentElement;
+            if (!p) break;
+            let i = 0;
+            for (let s = n.previousElementSibling; s; s = s.previousElementSibling) if (s.localName === n.localName) i++;
+            path.unshift(n.localName + ":" + i);
+            if (p.id) return { id: p.id, path: path.join("/") };
+        }
+        return null;
+    }
+
+    function svgPartKey(el) {
+        if (!isSvgPart(el)) return null;
+        const svg = el.localName === "svg" && !el.ownerSVGElement ? el : (el.closest("svg") || el.ownerSVGElement);
+        let key = "";
+        if (svg && svg.id) key = "#" + svg.id;
+        else if (svg) key = "@" + Array.prototype.indexOf.call(el.ownerDocument.querySelectorAll("svg"), svg);
+        return { svg: key, name: el.getAttribute("data-part") };
+    }
+
+    function samePart(a, b) {
+        return !!a && !!b && a.svg === b.svg && a.name === b.name;
+    }
+
+    function rowOf(el) {
+        if (el.localName === "tr") return el;
+        if ((el.localName === "td" || el.localName === "th") && el.parentElement && el.parentElement.localName === "tr") return el.parentElement;
+        return null;
+    }
+
+    function headerOf(table) {
+        const c = cache();
+        let h = c.header.get(table);
+        if (!h) {
+            let row = table.tHead && table.tHead.rows[0];
+            if (!row) {
+                const first = table.rows[0];
+                if (first && first.cells.length && Array.prototype.every.call(first.cells, (x) => x.localName === "th")) row = first;
+            }
+            const cells = row ? Array.prototype.map.call(row.cells, (x) => textInfo(x).text) : [];
+            h = { cells, key: table.id ? "#" + table.id : "h:" + hashOf(cells.join("\t")) };
+            c.header.set(table, h);
+        }
+        return h;
+    }
+
+    function tableOf(el) {
+        const c = cache();
+        if (c.table.has(el)) return c.table.get(el);
+        let t;
+        const row = el.namespaceURI === HTML_NS ? rowOf(el) : null;
+        const table = row && row.closest("table");
+        if (table) {
+            const h = headerOf(table);
+            t = { key: h.key, cells: Array.prototype.map.call(row.cells, (x) => textInfo(x).text), header: h.cells.slice() };
+            if (el !== row) t.col = el.cellIndex;
+        }
+        c.table.set(el, t);
+        return t;
+    }
+
+    function neighborHash(el, dir) {
+        const row = el.localName === "td" || el.localName === "th" ? rowOf(el) : null;
+        const base = row || el;
+        const sib = dir < 0 ? base.previousElementSibling : base.nextElementSibling;
+        return sib ? textInfo(sib).hash : "";
+    }
+
+    function candidates(doc, tag, hash, table, part) {
+        const out = [];
+        for (const el of allParts(doc)) {
+            if (el.localName !== tag) continue;
+            if (part ? !samePart(part, svgPartKey(el)) : isSvgPart(el)) continue;
+            if (textInfo(el).hash !== hash) continue;
+            if (!tableEvidenceEqual(table, tableOf(el))) continue;
+            out.push(el);
+        }
+        return out;
+    }
+
+    function captureTarget(el) {
+        const doc = el.ownerDocument;
+        const info = textInfo(el);
+        const t = { tag: el.localName };
+        if (el.id) t.id = el.id;
+        const scope = scopeOf(el);
+        if (scope) t.scope = scope;
+        const part = svgPartKey(el);
+        if (part) t.part = part;
+        t.text = headTail(info.text, TEXT_HALF);
+        t.hash = info.hash;
+        const table = tableOf(el);
+        if (table) t.table = table;
+        const same = candidates(doc, t.tag, t.hash, table, part);
+        t.same = { count: same.length, index: same.indexOf(el), prev: neighborHash(el, -1), next: neighborHash(el, 1) };
+        return t;
+    }
+
+    // DOM boundary point -> normalized offset in the part's text.
+    function normOffset(el, container, offset) {
+        const info = textInfo(el);
+        const nodes = info.nodes;
+        let k = -1;
+        let j = 0;
+        if (container.nodeType === 3) {
+            k = nodes.indexOf(container);
+            j = offset;
+        }
+        if (k < 0) {
+            // An element boundary, or a text node we skip: the first text node
+            // at or after the boundary.
+            const doc = el.ownerDocument;
+            const probe = doc.createRange();
+            probe.setStart(container, container.nodeType === 3 ? Math.min(offset, container.data.length) : offset);
+            k = nodes.length;
+            j = 0;
+            for (let i = 0; i < nodes.length; i++) {
+                if (probe.comparePoint(nodes[i], 0) >= 0 && !(container.nodeType === 3 && nodes[i] === container)) { k = i; break; }
+            }
+        }
+        const map = info.norm;
+        let n = 0;
+        while (n < map.node.length && (map.node[n] < k || (map.node[n] === k && map.off[n] < j))) n++;
+        return n;
+    }
+
+    // Normalized offset -> DOM point. A start point sits before character i;
+    // an end point sits right after character i - 1.
+    function domPoint(el, i, isEnd) {
+        const info = textInfo(el);
+        const map = info.norm;
+        if (!map.node.length) return { node: el, offset: 0 };
+        if (isEnd && i > 0) {
+            const at = Math.min(i, map.node.length) - 1;
+            return { node: info.nodes[map.node[at]], offset: map.off[at] + 1 };
+        }
+        if (i >= map.node.length) {
+            const at = map.node.length - 1;
+            return { node: info.nodes[map.node[at]], offset: map.off[at] + 1 };
+        }
+        return { node: info.nodes[map.node[i]], offset: map.off[i] };
+    }
+
+    function rangeBetween(doc, startEl, so, endEl, eo) {
+        const s = domPoint(startEl, so, false);
+        const e = domPoint(endEl, eo, true);
+        const r = doc.createRange();
+        try {
+            r.setStart(s.node, s.offset);
+            r.setEnd(e.node, e.offset);
+        } catch (err) {
+            return null;
+        }
+        if (r.collapsed && (startEl !== endEl || so !== eo)) return null;
+        return r;
+    }
+
+    function rangeText(range) {
+        const root = range.commonAncestorContainer;
+        const nodes = textNodesUnder(root.nodeType === 3 ? root.parentNode || root : root);
+        const chunks = [];
+        for (const n of nodes) {
+            if (!range.intersectsNode(n)) continue;
+            let s = 0;
+            let e = n.data.length;
+            if (n === range.startContainer) s = range.startOffset;
+            if (n === range.endContainer) e = range.endOffset;
+            if (e > s) chunks.push(n.data.slice(s, e));
+        }
+        if (root.nodeType === 3 && !chunks.length) chunks.push(root.data.slice(range.startOffset, range.endOffset));
+        return normalizeText(chunks.join(""));
+    }
+
+    function quoteOf(text) {
+        return headTail(text, QUOTE_HALF);
+    }
+
+    function capturePart(el) {
+        if (!isPart(el)) return null;
+        const anchor = shrinkAnchor({ kind: "part", target: captureTarget(el) });
+        if (!anchor) return null;
+        return { anchor, quote: quoteOf(textInfo(el).text) };
+    }
+
+    function captureRange(range) {
+        if (!range || range.collapsed) return null;
+        const startEl = partOf(range.startContainer);
+        let endEl = partOf(range.endContainer);
+        if (!startEl || !endEl) return null;
+        if (inEditable(range.startContainer) || inEditable(range.endContainer)) return null;
+        const so = normOffset(startEl, range.startContainer, range.startOffset);
+        let eo = normOffset(endEl, range.endContainer, range.endOffset);
+        // A triple click ends at the start of the next part: end the range
+        // where its text ends instead.
+        if (eo === 0 && endEl !== startEl) {
+            const nodes = textNodesUnder(range.commonAncestorContainer.nodeType === 3 ? range.commonAncestorContainer.parentNode : range.commonAncestorContainer);
+            let last = null;
+            for (const n of nodes) {
+                if (range.intersectsNode(n) && n !== range.endContainer && /\S/.test(n.data) && partOf(n)) last = n;
+            }
+            if (!last) return null;
+            endEl = partOf(last);
+            eo = normOffset(endEl, last, last.data.length);
+        }
+        const text = rangeText(range);
+        if (!text) return null;
+        const startText = textInfo(startEl).text;
+        const endText = textInfo(endEl).text;
+        const anchor = shrinkAnchor({
+            kind: "text",
+            start: { target: captureTarget(startEl), offset: so },
+            end: { target: captureTarget(endEl), offset: eo },
+            prefix: startText.slice(Math.max(0, so - AFFIX), so),
+            suffix: endText.slice(eo, eo + AFFIX),
+        });
+        if (!anchor) return null;
+        return { anchor, quote: quoteOf(text) };
+    }
+
+    // ---- DOM: resolution -------------------------------------------------------
+
+    function resolveTarget(doc, t) {
+        if (!t || typeof t !== "object" || typeof t.tag !== "string") return { status: "lost", reason: "lost" };
+        let idEl = null;
+        if (typeof t.id === "string" && t.id) {
+            const el = doc.getElementById(t.id);
+            if (el && el.localName === t.tag) {
+                idEl = el;
+                if (textInfo(el).hash === t.hash && tableEvidenceEqual(t.table, tableOf(el))) return { status: "exact", el };
+            }
+        }
+        const live = candidates(doc, t.tag, t.hash, t.table, t.part);
+        const at = sameIndexMatch(t.same, live.map((el) => ({ prev: neighborHash(el, -1), next: neighborHash(el, 1) })));
+        if (at >= 0) return { status: "exact", el: live[at] };
+        if (idEl) return { status: "approximate", reason: "text-changed", el: idEl };
+        if (t.part) {
+            for (const el of allParts(doc)) {
+                if (el.localName === t.tag && samePart(t.part, svgPartKey(el))) return { status: "approximate", reason: "text-changed", el };
+            }
+        }
+        if (t.scope && typeof t.scope.id === "string") {
+            const sc = doc.getElementById(t.scope.id);
+            // The scope itself, never the part now at the old path: that may be
+            // another row or paragraph.
+            if (sc) return { status: "approximate", reason: "moved", el: sc };
+        }
+        return { status: "lost", reason: "lost" };
+    }
+
+    function resolveFull(doc, anchor, quote) {
+        if (anchor.kind === "canvas") return { status: "exact", canvas: true };
+        if (anchor.kind === "part") {
+            const r = resolveTarget(doc, anchor.target);
+            if (r.status === "exact" && r.el.namespaceURI === HTML_NS) {
+                const range = doc.createRange();
+                range.selectNodeContents(r.el);
+                r.range = range;
+            }
+            return r;
+        }
+        if (anchor.kind !== "text" || !anchor.start || !anchor.end) return { status: "lost", reason: "lost" };
+        const rs = resolveTarget(doc, anchor.start.target);
+        const re = resolveTarget(doc, anchor.end.target);
+        let range = null;
+        let matches = false;
+        if (rs.status === "exact" && re.status === "exact") {
+            const so = Number(anchor.start.offset) || 0;
+            const eo = Number(anchor.end.offset) || 0;
+            range = rangeBetween(doc, rs.el, so, re.el, eo);
+            if (range) {
+                const st = textInfo(rs.el).text;
+                const et = textInfo(re.el).text;
+                // A shrunk anchor keeps a shorter context, so compare the ends.
+                matches = typeof quote === "string" && quoteOf(rangeText(range)) === quote
+                    && st.slice(Math.max(0, so - AFFIX), so).endsWith(String(anchor.prefix || ""))
+                    && et.slice(eo, eo + AFFIX).startsWith(String(anchor.suffix || ""));
+            }
+        }
+        const whole = textAnchorResult(rs, re, matches);
+        if (whole.status === "exact") return { status: "exact", el: rs.el, range, text: true };
+        return whole;
+    }
+
+    function tableRowsByEvidence(doc, table) {
+        const out = [];
+        for (const t of doc.querySelectorAll("table")) {
+            if (headerOf(t).key !== table.key) continue;
+            for (const row of t.rows) {
+                if (cellsEqual(table.cells, Array.prototype.map.call(row.cells, (x) => textInfo(x).text))) out.push(row);
+            }
+        }
+        return out;
+    }
+
+    // An agent override names a part by id, svg part or table evidence, with
+    // an optional quote that must occur once in the part.
+    function resolveShort(doc, anchor) {
+        if (anchor.kind === "canvas") return { status: "exact", canvas: true };
+        const t = anchor.target;
+        if (!t || typeof t.tag !== "string") return { status: "lost", reason: "lost" };
+        const isTable = t.tag === "tr" || t.tag === "td" || t.tag === "th";
+        const tb = t.table;
+        if (isTable && (!tb || typeof tb.key !== "string" || !Array.isArray(tb.cells) || (t.tag !== "tr" && !finite(tb.col)))) {
+            return { status: "lost", reason: "lost" };
+        }
+        let el = null;
+        if (typeof t.id === "string" && t.id) {
+            const c = doc.getElementById(t.id);
+            if (c && c.localName === t.tag) el = c;
+        } else if (t.part && typeof t.part === "object") {
+            const found = allParts(doc).filter((c) => c.localName === t.tag && samePart(t.part, svgPartKey(c)));
+            if (found.length === 1) el = found[0];
+        } else if (isTable) {
+            const rows = tableRowsByEvidence(doc, tb);
+            if (rows.length === 1) el = t.tag === "tr" ? rows[0] : rows[0].cells[tb.col] || null;
+            if (el && el.localName !== t.tag) el = null;
+        }
+        if (!el) return { status: "lost", reason: "lost" };
+        if (isTable) {
+            const live = tableOf(el);
+            if (!live || live.key !== tb.key || !cellsEqual(tb.cells, live.cells)) return { status: "lost", reason: "lost" };
+            if (t.tag !== "tr" && live.col !== tb.col) return { status: "lost", reason: "lost" };
+        }
+        if (anchor.kind === "part" || typeof anchor.quote !== "string" || !anchor.quote) {
+            const r = { status: "exact", el };
+            if (el.namespaceURI === HTML_NS) { r.range = doc.createRange(); r.range.selectNodeContents(el); }
+            return r;
+        }
+        const text = textInfo(el).text;
+        const q = normalizeText(anchor.quote);
+        const first = q ? text.indexOf(q) : -1;
+        if (first < 0 || text.indexOf(q, first + 1) >= 0) return { status: "lost", reason: "lost" };
+        const range = rangeBetween(doc, el, first, el, first + q.length);
+        return range ? { status: "exact", el, range, text: true } : { status: "lost", reason: "lost" };
+    }
+
+    function resolveAny(doc, anchor, quote) {
+        if (!anchor || typeof anchor !== "object") return { status: "lost", reason: "lost" };
+        const full = anchor.kind === "canvas"
+            || (anchor.kind === "part" && anchor.target && typeof anchor.target.hash === "string")
+            || (anchor.kind === "text" && anchor.start && anchor.end);
+        return full ? resolveFull(doc, anchor, quote) : resolveShort(doc, anchor);
+    }
+
+    function resolveThread(doc, thread, ctx) {
+        try {
+            if (overrideUsable(thread.override, ctx)) {
+                const o = resolveAny(doc, thread.override.anchor, thread.override.anchor.quote);
+                if (o.status === "exact") { o.override = true; return o; }
+            }
+            if (finite(ctx && ctx.clearedRev) && thread.rev < ctx.clearedRev) return { status: "lost", reason: "cleared" };
+            return resolveAny(doc, thread.anchor, thread.quote);
+        } catch (err) {
+            return { status: "lost", reason: "lost" };
+        }
+    }
+
+    // ---- Geometry ---------------------------------------------------------------
+
+    function round(n) {
+        return Math.round(n * 10) / 10;
+    }
+
+    function clipRect(r, win) {
+        if (!r) return null;
+        const vw = win.innerWidth;
+        const vh = win.innerHeight;
+        const x1 = Math.max(0, r.left);
+        const y1 = Math.max(0, r.top);
+        const x2 = Math.min(vw, r.right);
+        const y2 = Math.min(vh, r.bottom);
+        if (!(x2 >= x1 && y2 >= y1) || ![x1, y1, x2, y2].every(isFinite)) return null;
+        if (x2 === x1 && y2 === y1 && r.width + r.height > 0) return null;
+        return { x: round(x1), y: round(y1), width: round(x2 - x1), height: round(y2 - y1) };
+    }
+
+    function resultRect(res) {
+        if (res.range) {
+            const r = res.range.getBoundingClientRect();
+            if (r.width || r.height) return r;
+        }
+        return res.el ? res.el.getBoundingClientRect() : null;
+    }
+
+    // ---- The running script -----------------------------------------------------
+
+    function start(win, options) {
+        const doc = win.document;
+        const opts = options || {};
+        let state = null;
+        let active = false;
+        let host = null;
+        let root = null;
+        let overlay = null;
+        let paint = null;
+        let styleEl = null;
+        let repairs = 0;
+        let lastRepair = 0;
+        let repairTimer = 0;
+        let mo = null;
+        let ro = null;
+        let resolveTimer = 0;
+        let lastResolve = 0;
+        let layoutFrame = 0;
+        let selectionTimer = 0;
+        let postTimer = 0;
+        let pointerDown = false;
+        let pointerType = "mouse";
+        let downAt = null;
+        let hoverEl = null;
+        let hoverHold = 0;
+        let hideTimer = 0;
+        let selTarget = null;
+        let picker = null;
+        let results = new Map();
+        let lastPosted = "";
+        const sent = [];
+        const listeners = [];
+
+        function post(msg, essential) {
+            const now = Date.now();
+            while (sent.length && now - sent[0] > 1000) sent.shift();
+            if (sent.length >= POST_LIMIT) return false;
+            if (!essential && sent.length >= POST_LIMIT - 4) return false;
+            sent.push(now);
+            try { win.parent.postMessage(msg, "*"); } catch (err) { return false; }
+            return true;
+        }
+
+        function postTarget(cap, rect) {
+            if (!cap || !state || !state.canWrite) return;
+            const r = clipRect(rect, win) || { x: 0, y: 0, width: 0, height: 0 };
+            post({ type: "canvas-comment-target", gen: state.gen, anchor: cap.anchor, quote: cap.quote, rect: r }, true);
+        }
+
+        // -- DOM footprint --
+
+        const CSS_TEXT = ":host{all:initial}"
+            + ".ov{position:fixed;inset:0;pointer-events:none;z-index:2147483647;overflow:hidden}"
+            + ".b{position:fixed;pointer-events:auto;display:inline-flex;align-items:center;justify-content:center;gap:3px;height:28px;min-width:28px;padding:0 6px;box-sizing:border-box;border-radius:14px;border:1px solid #d9d3c7;background:#fff;color:#6f6a62;font:600 12px/1 system-ui,-apple-system,Segoe UI,sans-serif;box-shadow:0 1px 3px rgba(0,0,0,.12);cursor:pointer;margin:0;touch-action:manipulation;-webkit-user-select:none;user-select:none}"
+            + ".b:hover{border-color:#b9b2a5;color:#3d3a35}"
+            + ".b.cnt{border-color:#e8c79f;background:#f8ead9;color:#8a4612}"
+            + ".b svg{width:14px;height:14px;flex:none}"
+            + ".ring{position:fixed;border:2px solid #1f6feb;border-radius:4px;box-shadow:0 0 0 2px rgba(31,111,235,.25);pointer-events:none}"
+            + ".tint{position:fixed;background:rgba(232,199,159,.45);pointer-events:none;border-radius:2px}"
+            + ".part{position:fixed;outline:2px solid rgba(232,199,159,.9);background:rgba(232,199,159,.25);pointer-events:none;border-radius:2px}";
+        const ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M12 7v6"/><path d="M9 10h6"/></g></svg>';
+        const ICON_PLAIN = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>';
+
+        function makeHost() {
+            host = doc.createElement(HOST_TAG);
+            host.setAttribute("style", "all:initial;position:fixed;inset:0;pointer-events:none;z-index:2147483647;display:block");
+            root = host.attachShadow({ mode: "closed" });
+            const st = doc.createElement("style");
+            st.textContent = CSS_TEXT;
+            overlay = doc.createElement("div");
+            overlay.className = "ov";
+            paint = doc.createElement("div");
+            overlay.appendChild(paint);
+            root.appendChild(st);
+            root.appendChild(overlay);
+            styleEl = doc.createElement("style");
+            styleEl.setAttribute("data-ps-comments", "");
+            styleEl.textContent = "::highlight(" + HIGHLIGHT + "){background-color:rgba(232,199,159,.55)}";
+        }
+
+        function attachHost() {
+            if (!host) makeHost();
+            if (host.parentNode !== doc.documentElement) doc.documentElement.appendChild(host);
+            if (!styleEl.isConnected) (doc.head || doc.documentElement).appendChild(styleEl);
+        }
+
+        function detachHost() {
+            if (host && host.parentNode) host.parentNode.removeChild(host);
+            if (styleEl && styleEl.parentNode) styleEl.parentNode.removeChild(styleEl);
+            clearHighlights();
+        }
+
+        function ours(node) {
+            return !!node && (node === host || node === styleEl || (styleEl && styleEl.contains(node)));
+        }
+
+        function repair() {
+            if (!active || repairTimer) return;
+            if (repairs >= REPAIR_MAX) return;
+            const wait = Math.max(0, lastRepair + REPAIR_MS - Date.now());
+            repairTimer = win.setTimeout(() => {
+                repairTimer = 0;
+                if (!active) return;
+                if (host.parentNode === doc.documentElement && styleEl.isConnected) return;
+                if (repairs >= REPAIR_MAX) return;
+                repairs++;
+                lastRepair = Date.now();
+                attachHost();
+                scheduleLayout();
+            }, wait);
+        }
+
+        // -- Highlights --
+
+        const canHighlight = !!(win.CSS && win.CSS.highlights && typeof win.Highlight === "function");
+
+        function clearHighlights() {
+            if (canHighlight) { try { win.CSS.highlights.delete(HIGHLIGHT); } catch (err) { /* ignore */ } }
+        }
+
+        function applyHighlights() {
+            if (!canHighlight || !active) return;
+            const ranges = [];
+            for (const t of state.threads) {
+                const r = results.get(t.tid);
+                if (t.open && r && r.status === "exact" && r.range) ranges.push(r.range);
+            }
+            try {
+                if (ranges.length) win.CSS.highlights.set(HIGHLIGHT, new win.Highlight(...ranges));
+                else win.CSS.highlights.delete(HIGHLIGHT);
+            } catch (err) { /* ignore */ }
+        }
+
+        // -- Resolution --
+
+        function resolveAll() {
+            resolveTimer = 0;
+            lastResolve = Date.now();
+            if (!state) return;
+            invalidate();
+            const ctx = { clearedRev: state.clearedRev, docRev: state.docRev };
+            const next = new Map();
+            for (const t of state.threads) next.set(t.tid, resolveThread(doc, t, ctx));
+            results = next;
+            applyHighlights();
+            scheduleLayout();
+            schedulePost();
+        }
+
+        function scheduleResolve(now) {
+            if (resolveTimer) return;
+            const wait = now ? 0 : Math.max(0, lastResolve + RESOLVE_MS - Date.now());
+            resolveTimer = win.setTimeout(resolveAll, wait);
+        }
+
+        function resolvedPayload() {
+            const out = [];
+            for (const t of state.threads) {
+                const r = results.get(t.tid) || { status: "lost", reason: "lost" };
+                const item = { tid: t.tid, status: r.status, rect: r.canvas ? null : clipRect(resultRect(r), win) };
+                if (r.reason) item.reason = r.reason;
+                out.push(item);
+            }
+            return out;
+        }
+
+        function schedulePost() {
+            if (postTimer || !state) return;
+            postTimer = win.setTimeout(() => {
+                postTimer = 0;
+                if (!state) return;
+                const payload = resolvedPayload();
+                const key = JSON.stringify(payload);
+                if (key === lastPosted) return;
+                if (post({ type: "canvas-comment-resolved", gen: state.gen, results: payload }, false)) lastPosted = key;
+                else schedulePost();
+            }, 100);
+        }
+
+        // -- Buttons and markers --
+
+        // Buttons live across layouts, keyed by what they point at, so a
+        // relayout between pointer down and click never loses the click.
+        // They take no tab stop: the page's tab order stays as it was.
+        const buttons = new Map();
+        function button(key, kind, label, count, act) {
+            let b = buttons.get(key);
+            if (!b) {
+                b = doc.createElement("button");
+                b.type = "button";
+                b.tabIndex = -1;
+                const stop = (e) => { e.stopPropagation(); };
+                const hold = (e) => { e.preventDefault(); e.stopPropagation(); };
+                b.addEventListener("pointerdown", hold);
+                b.addEventListener("mousedown", hold);
+                b.addEventListener("touchstart", stop, { passive: true });
+                b.addEventListener("pointerup", stop);
+                b.addEventListener("mouseup", stop);
+                b.addEventListener("click", (e) => { hold(e); if (b.psAct) b.psAct(); });
+                buttons.set(key, b);
+            }
+            const face = kind + "|" + label + "|" + (count || 0);
+            if (b.psFace !== face) {
+                b.psFace = face;
+                b.className = count ? "b cnt" : "b";
+                b.setAttribute("aria-label", label);
+                b.title = label;
+                b.dataset.kind = kind;
+                b.innerHTML = count ? ICON_PLAIN : ICON;
+                if (count) b.appendChild(doc.createTextNode(String(count)));
+            }
+            b.psAct = act;
+            b.psUsed = true;
+            return b;
+        }
+
+        function inViewport(r) {
+            return r && r.bottom > 0 && r.right > 0 && r.top < win.innerHeight && r.left < win.innerWidth && (r.width > 0 || r.height > 0);
+        }
+
+        // Outside the right edge, or inside it near the frame edge.
+        function spotOutside(r) {
+            const vw = win.innerWidth;
+            let x = r.right + GAP;
+            let dir = 1;
+            if (x + BTN > vw - 2) { x = r.right - BTN - 2; dir = -1; }
+            const y = r.top + Math.max(0, (Math.min(r.height, 40) - BTN) / 2);
+            return { x, y, dir };
+        }
+
+        function spotInside(r) {
+            return { x: r.right - BTN - 3, y: r.top + (r.height - BTN) / 2, dir: -1 };
+        }
+
+        function spotFor(el, kind) {
+            const r = el.getBoundingClientRect();
+            if (!inViewport(r)) return null;
+            return kind === "cell" ? spotInside(r) : spotOutside(r);
+        }
+
+        function kindOf(el) {
+            if (el.localName === "tr") return "row";
+            if ((el.localName === "td" || el.localName === "th") && rowOf(el)) return "cell";
+            return "part";
+        }
+
+        function labelFor(kind) {
+            if (kind === "row") return "Comment on this row";
+            if (kind === "cell") return "Comment on this cell";
+            if (kind === "sel") return "Comment on the selection";
+            return "Comment on this part";
+        }
+
+        function clampSpot(s) {
+            const vw = win.innerWidth;
+            const vh = win.innerHeight;
+            s.x = Math.min(Math.max(2, s.x), Math.max(2, vw - BTN - 2));
+            s.y = Math.min(Math.max(2, s.y), Math.max(2, vh - BTN - 2));
+            return s;
+        }
+
+        function overlaps(a, b) {
+            return Math.abs(a.x - b.x) < BTN + 2 && Math.abs(a.y - b.y) < BTN;
+        }
+
+        function markerGroups() {
+            const groups = new Map();
+            for (const t of state.threads) {
+                if (!t.open) continue;
+                const r = results.get(t.tid);
+                if (!r || r.canvas || r.status === "lost" || !r.el) continue;
+                let key;
+                let spot;
+                if (r.status === "exact" && r.range && r.text) {
+                    const rects = r.range.getClientRects();
+                    const last = rects[rects.length - 1];
+                    if (!last || !inViewport(last)) continue;
+                    key = "t:" + Math.round(last.right) + ":" + Math.round(last.top);
+                    spot = { x: last.right + 2, y: last.top + (last.height - BTN) / 2, dir: 1 };
+                } else {
+                    const kind = kindOf(r.el);
+                    spot = spotFor(r.el, kind);
+                    if (!spot) continue;
+                    key = r.el;
+                }
+                let g = groups.get(key);
+                if (!g) { g = { spot, tids: [], comments: 0, el: r.el }; groups.set(key, g); }
+                g.tids.push(t.tid);
+                g.comments += t.count;
+            }
+            return Array.from(groups.values());
+        }
+
+        function layout() {
+            layoutFrame = 0;
+            if (!active || !overlay) return;
+            paint.textContent = "";
+            for (const b of buttons.values()) b.psUsed = false;
+            const placed = [];
+            const place = (b, s) => {
+                clampSpot(s);
+                let guard = 0;
+                while (placed.some((p) => overlaps(p, s)) && guard++ < 8) { s.x += (s.dir || -1) * (BTN + 4); clampSpot(s); }
+                placed.push(s);
+                b.style.left = s.x + "px";
+                b.style.top = s.y + "px";
+                if (b.parentNode !== overlay) overlay.appendChild(b);
+            };
+            if (!canHighlight) {
+                for (const t of state.threads) {
+                    const r = results.get(t.tid);
+                    if (!t.open || !r || r.status !== "exact" || !r.range) continue;
+                    for (const q of r.range.getClientRects()) {
+                        if (!inViewport(q)) continue;
+                        const d = doc.createElement("div");
+                        d.className = "tint";
+                        d.style.cssText = "left:" + q.left + "px;top:" + q.top + "px;width:" + q.width + "px;height:" + q.height + "px";
+                        paint.appendChild(d);
+                    }
+                }
+            }
+            for (const t of state.threads) {
+                const r = results.get(t.tid);
+                if (!t.open || !r || r.status !== "exact" || r.range || !r.el) continue;
+                const q = r.el.getBoundingClientRect();
+                if (!inViewport(q)) continue;
+                const d = doc.createElement("div");
+                d.className = "part";
+                d.style.cssText = "left:" + q.left + "px;top:" + q.top + "px;width:" + q.width + "px;height:" + q.height + "px";
+                paint.appendChild(d);
+            }
+            for (const g of markerGroups()) {
+                const label = g.tids.length === 1 ? "1 comment thread" : g.tids.length + " comment threads";
+                const tid = g.tids[0];
+                const b = button("m:" + g.tids.join(" "), "marker", label, g.tids.length,
+                    () => post({ type: "canvas-comment-open", gen: state.gen, tid }, true));
+                b.dataset.tids = g.tids.join(" ");
+                place(b, g.spot);
+            }
+            if (state.canWrite && selTarget) {
+                const rects = selTarget.range.getClientRects();
+                const end = rects[rects.length - 1];
+                if (end && inViewport(end)) {
+                    const touch = pointerType === "touch";
+                    let y = touch ? end.bottom + GAP + 16 : end.top - BTN - GAP;
+                    if (!touch && y < 2) y = end.bottom + GAP;
+                    if (touch && y + BTN > win.innerHeight - 2) y = end.top - BTN - GAP;
+                    const cap = selTarget.cap;
+                    const range = selTarget.range;
+                    const b = button("sel", "sel", labelFor("sel"), 0,
+                        () => { postTarget(cap, range.getBoundingClientRect()); selTarget = null; scheduleLayout(); });
+                    place(b, { x: end.right - BTN / 2, y, dir: -1 });
+                }
+            }
+            if (state.canWrite && hoverEl && !selTarget && !picker && hoverEl.isConnected) {
+                const items = [];
+                const kind = kindOf(hoverEl);
+                if (kind === "cell") items.push([rowOf(hoverEl), "row"], [hoverEl, "cell"]);
+                else items.push([hoverEl, kind]);
+                for (const [el, k] of items) {
+                    const s = spotFor(el, k);
+                    if (!s) continue;
+                    const b = button("h:" + k, k, labelFor(k), 0, () => {
+                        invalidate();
+                        const cap = el.isConnected ? capturePart(el) : null;
+                        if (cap) postTarget(cap, el.getBoundingClientRect());
+                    });
+                    place(b, s);
+                }
+            }
+            if (picker) {
+                const el = picker.list[picker.i];
+                if (el) {
+                    const q = el.getBoundingClientRect();
+                    const d = doc.createElement("div");
+                    d.className = "ring";
+                    d.dataset.kind = "ring";
+                    d.style.cssText = "left:" + (q.left - 3) + "px;top:" + (q.top - 3) + "px;width:" + (q.width + 2) + "px;height:" + (q.height + 2) + "px";
+                    paint.appendChild(d);
+                }
+            }
+            for (const [key, b] of buttons) {
+                if (!b.psUsed) { if (b.parentNode) b.parentNode.removeChild(b); buttons.delete(key); }
+            }
+            schedulePost();
+        }
+
+        function scheduleLayout() {
+            if (layoutFrame || !active) return;
+            layoutFrame = win.requestAnimationFrame(layout);
+        }
+
+        // -- Hover, touch, selection --
+
+        function setHover(el, hold) {
+            win.clearTimeout(hideTimer);
+            hideTimer = 0;
+            if (el !== hoverEl) { hoverEl = el; scheduleLayout(); }
+            if (hold) hoverHold = Date.now() + hold;
+        }
+
+        function hideHoverSoon(ms) {
+            if (hideTimer || !hoverEl) return;
+            hideTimer = win.setTimeout(() => {
+                hideTimer = 0;
+                if (Date.now() < hoverHold) return;
+                hoverEl = null;
+                scheduleLayout();
+            }, ms);
+        }
+
+        function onMouseMove(e) {
+            if (!state || !state.canWrite || pointerDown) return;
+            if (e.target === host) { win.clearTimeout(hideTimer); hideTimer = 0; return; }
+            const el = partOf(e.target);
+            if (el && !inEditable(el)) setHover(el, 0);
+            else hideHoverSoon(300);
+        }
+
+        function onMouseOut(e) {
+            if (!e.relatedTarget) hideHoverSoon(200);
+        }
+
+        function onPointerDown(e) {
+            if (e.target === host) return;
+            pointerDown = true;
+            pointerType = e.pointerType || "mouse";
+            downAt = { x: e.clientX, y: e.clientY, t: Date.now() };
+            if (picker) closePicker();
+        }
+
+        function onPointerUp(e) {
+            if (e.target === host) return;
+            pointerDown = false;
+            pointerType = e.pointerType || pointerType;
+            if (pointerType === "touch" && downAt && state && state.canWrite
+                && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) < 10 && Date.now() - downAt.t < 600) {
+                const el = partOf(e.target);
+                if (el && !inEditable(el)) setHover(el, 5000);
+            }
+            downAt = null;
+            scheduleSelection();
+        }
+
+        function currentSelectionTarget() {
+            const sel = win.getSelection ? win.getSelection() : null;
+            if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
+            if (inEditable(sel.anchorNode) || inEditable(sel.focusNode)) return null;
+            const first = sel.getRangeAt(0);
+            const last = sel.getRangeAt(sel.rangeCount - 1);
+            const range = doc.createRange();
+            range.setStart(first.startContainer, first.startOffset);
+            range.setEnd(last.endContainer, last.endOffset);
+            const cap = captureRange(range);
+            return cap ? { cap, range } : null;
+        }
+
+        function checkSelection() {
+            selectionTimer = 0;
+            if (!state || !state.canWrite) return;
+            if (pointerDown) { scheduleSelection(); return; }
+            invalidate();
+            selTarget = currentSelectionTarget();
+            if (selTarget) hoverEl = null;
+            scheduleLayout();
+        }
+
+        function scheduleSelection() {
+            win.clearTimeout(selectionTimer);
+            selectionTimer = win.setTimeout(checkSelection, SELECTION_MS);
+        }
+
+        function onSelectionChange() {
+            if (selTarget) { selTarget = null; scheduleLayout(); }
+            scheduleSelection();
+        }
+
+        // -- Keyboard --
+
+        function isMac() {
+            const p = (win.navigator && (win.navigator.userAgentData && win.navigator.userAgentData.platform || win.navigator.platform)) || "";
+            return /mac|iphone|ipad/i.test(p);
+        }
+
+        function isShortcut(e) {
+            if (!(e.code === "KeyM" || String(e.key).toLowerCase() === "m") || e.shiftKey || !e.altKey) return false;
+            return isMac() ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+        }
+
+        function eat(e) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+        }
+
+        function openPicker() {
+            invalidate();
+            const list = allParts(doc).filter((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && !inEditable(el); });
+            if (!list.length) return;
+            let i = list.findIndex((el) => el.getBoundingClientRect().bottom > 0);
+            if (i < 0) i = 0;
+            picker = { list, i };
+            hoverEl = null;
+            scheduleLayout();
+        }
+
+        function closePicker() {
+            picker = null;
+            scheduleLayout();
+        }
+
+        function movePicker(d) {
+            picker.i = Math.max(0, Math.min(picker.list.length - 1, picker.i + d));
+            const el = picker.list[picker.i];
+            try { el.scrollIntoView({ block: "nearest", inline: "nearest" }); } catch (err) { /* ignore */ }
+            scheduleLayout();
+        }
+
+        function onKeyDown(e) {
+            if (!state || !state.canWrite) return;
+            if (picker) {
+                if (e.key === "ArrowDown" || e.key === "ArrowRight") { eat(e); movePicker(1); return; }
+                if (e.key === "ArrowUp" || e.key === "ArrowLeft") { eat(e); movePicker(-1); return; }
+                if (e.key === "Enter") {
+                    eat(e);
+                    const el = picker.list[picker.i];
+                    closePicker();
+                    invalidate();
+                    const cap = el && el.isConnected ? capturePart(el) : null;
+                    if (cap) postTarget(cap, el.getBoundingClientRect());
+                    return;
+                }
+                if (e.key === "Escape") { eat(e); closePicker(); return; }
+                if (e.key === "Tab") closePicker();
+                if (!isShortcut(e)) return;
+            }
+            if (!isShortcut(e)) return;
+            if (inEditable(e.target)) return;
+            eat(e);
+            if (picker) { closePicker(); return; }
+            invalidate();
+            const s = currentSelectionTarget();
+            if (s) { postTarget(s.cap, s.range.getBoundingClientRect()); return; }
+            openPicker();
+        }
+
+        // -- Page changes --
+
+        function onMutations(records) {
+            let mine = true;
+            let lost = false;
+            for (const r of records) {
+                if (r.type === "childList") {
+                    for (const n of r.removedNodes) if (n === host || n === styleEl) lost = true;
+                    const nodes = Array.prototype.concat.call([], Array.from(r.addedNodes), Array.from(r.removedNodes));
+                    if (ours(r.target) || (nodes.length && nodes.every(ours))) continue;
+                } else if (ours(r.target)) continue;
+                mine = false;
+            }
+            if (lost) repair();
+            if (mine) return;
+            invalidate();
+            scheduleResolve(false);
+        }
+
+        function on(target, type, fn, opt) {
+            target.addEventListener(type, fn, opt);
+            listeners.push([target, type, fn, opt]);
+        }
+
+        function activate() {
+            attachHost();
+            if (active) return;
+            active = true;
+            const passive = { capture: true, passive: true };
+            on(win, "mousemove", onMouseMove, passive);
+            on(doc, "mouseout", onMouseOut, { passive: true });
+            on(win, "pointerdown", onPointerDown, passive);
+            on(win, "pointerup", onPointerUp, passive);
+            on(win, "pointercancel", onPointerUp, passive);
+            on(doc, "selectionchange", onSelectionChange, { passive: true });
+            on(win, "keydown", onKeyDown, { capture: true });
+            on(win, "scroll", scheduleLayout, passive);
+            on(win, "resize", scheduleLayout, { passive: true });
+            mo = new win.MutationObserver(onMutations);
+            mo.observe(doc, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["id", "data-part"] });
+            if (typeof win.ResizeObserver === "function") {
+                ro = new win.ResizeObserver(scheduleLayout);
+                ro.observe(doc.documentElement);
+                if (doc.body) ro.observe(doc.body);
+            }
+        }
+
+        function deactivate() {
+            if (!active) { detachHost(); return; }
+            active = false;
+            for (const [t, type, fn, opt] of listeners) t.removeEventListener(type, fn, opt);
+            listeners.length = 0;
+            if (mo) mo.disconnect();
+            if (ro) ro.disconnect();
+            mo = ro = null;
+            for (const id of [resolveTimer, selectionTimer, hideTimer, repairTimer]) win.clearTimeout(id);
+            resolveTimer = selectionTimer = hideTimer = repairTimer = 0;
+            if (layoutFrame) win.cancelAnimationFrame(layoutFrame);
+            layoutFrame = 0;
+            hoverEl = null;
+            selTarget = null;
+            picker = null;
+            pointerDown = false;
+            for (const b of buttons.values()) if (b.parentNode) b.parentNode.removeChild(b);
+            buttons.clear();
+            if (paint) paint.textContent = "";
+            detachHost();
+        }
+
+        function apply() {
+            if (!state) return;
+            const mayRun = state.on;
+            if (mayRun) {
+                activate();
+                scheduleResolve(true);
+            } else {
+                deactivate();
+                // One resolution so the thread list can show its notes.
+                if (state.threads.length) resolveAll();
+            }
+        }
+
+        function onMessage(e) {
+            if (e.source && e.source !== win.parent) return;
+            const d = e.data;
+            if (!d || typeof d !== "object" || d.type !== "canvas-comments-state") return;
+            const next = validateState(d);
+            if (!next) return;
+            if (state && state.gen !== next.gen) lastPosted = "";
+            state = next;
+            if (doc.readyState === "loading") doc.addEventListener("DOMContentLoaded", apply, { once: true });
+            else apply();
+        }
+
+        win.addEventListener("message", onMessage);
+        if (opts.exposeForTests) {
+            win.__psCommentsTest = { root: () => root, host: () => host, repairs: () => repairs, results: () => results };
+        }
+    }
+
+    return {
+        normalizeChunks, normalizeText, sha256Hex, headTail, compactCell, cellsEqual, tableEvidenceEqual,
+        sameIndexMatch, textAnchorResult, overrideUsable, anchorBytes, shrinkAnchor, validateState,
+        partOf, isPart, captureTarget, capturePart, captureRange, resolveThread, invalidate, start,
+    };
+}
+
+export const CANVAS_COMMENT_SCRIPT = "<script>(" + canvasCommentKit.toString() + ")().start(window);</script>";
+
+const kit = canvasCommentKit();
+export const normalizeChunks = kit.normalizeChunks;
+export const normalizeText = kit.normalizeText;
+export const sha256Hex = kit.sha256Hex;
+export const headTail = kit.headTail;
+export const compactCell = kit.compactCell;
+export const cellsEqual = kit.cellsEqual;
+export const tableEvidenceEqual = kit.tableEvidenceEqual;
+export const sameIndexMatch = kit.sameIndexMatch;
+export const textAnchorResult = kit.textAnchorResult;
+export const overrideUsable = kit.overrideUsable;
+export const anchorBytes = kit.anchorBytes;
+export const shrinkAnchor = kit.shrinkAnchor;
+export const validateState = kit.validateState;
