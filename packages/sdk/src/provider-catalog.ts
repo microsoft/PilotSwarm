@@ -19,8 +19,8 @@
 import { qualifyDecisionProvider } from "./decision-provider.js";
 import type { DecisionModelDescriptor, ModelDescriptor, ModelProviderConfig, ModelProvidersFile, ResolvedProvider } from "./model-providers.js";
 import {
-    effectiveWireApi, ModelProviderRegistry, providerHeaders, providerTypeUsesWorkloadIdentity, resolveEnvValue,
-    toSdkProviderType,
+    copilotSignedInUserEnabled, effectiveWireApi, ModelProviderRegistry, providerHeaders, providerTypeUsesWorkloadIdentity,
+    resolveEnvValue, toSdkProviderType,
 } from "./model-providers.js";
 import type { DefaultTuple, ProviderCredential, ProviderStore } from "./provider-store.js";
 import { WORKLOAD_IDENTITY_KIND } from "./provider-store.js";
@@ -225,7 +225,12 @@ export function buildRuntimeRegistry(
         // A workload-identity provider is exempt because it borrows nothing:
         // its credential is the worker's own identity, which is the same one
         // whatever row names it, so there is no other key to fall through to.
-        if (!secret && !workloadIdentity) continue;
+        //
+        // A shared github provider with no token is exempt only when the
+        // worker runs on its host's Copilot sign-in (copilotSignedInUserEnabled);
+        // that borrows no other key either. A personal one is still dropped.
+        const signedInUser = type.type === "github" && inst.class === "shared" && copilotSignedInUserEnabled();
+        if (!secret && !workloadIdentity && !signedInUser) continue;
         // But it is a CLUSTER credential, so it may only be a shared provider.
         // A personal one would spend the organization's own Anthropic account
         // under a name no administrator can cap, hold or even delete —
@@ -580,7 +585,7 @@ function resolveCatalogProviderCredential(
 
     if (type.type === "github") {
         const token = secretValue(credential.secretRef);
-        if (!token) return null;
+        if (!token && !(credential.class === "shared" && copilotSignedInUserEnabled())) return null;
         return {
             providerId: credential.name,
             ...(credential.instanceId ? { providerInstanceId: credential.instanceId } : {}),

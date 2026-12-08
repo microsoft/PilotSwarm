@@ -34,6 +34,8 @@ DATABASE_URL=postgresql://user:password@localhost:5432/pilotswarm
 # Admin Console → Model Providers or through PilotSwarmManagementClient.
 # GITHUB_TOKEN=github_pat_xxxxxxxxxxxx
 # AZURE_OAI_KEY=your-key
+# Optional — single-user worker on a machine already signed in to Copilot
+# PILOTSWARM_COPILOT_SIGNED_IN_USER=1
 
 # Optional — session dehydration to blob storage
 AZURE_STORAGE_CONNECTION_STRING=DefaultEndpointsProtocol=https;AccountName=...
@@ -334,6 +336,27 @@ Duroxide runtime concurrency, and process-wide worker limits.
   `PilotSwarmWorker({ copilotClientIdleStopMs })` option takes precedence. It
   is parsed the same way, except that a number is rounded down, and an
   invalid option falls back to the default, not to the env var.
+- `PILOTSWARM_COPILOT_SIGNED_IN_USER`
+  For a single-user worker on a developer's machine that is already signed in
+  to GitHub Copilot (for example with the Copilot CLI). With `1`, GitHub
+  Copilot work that has no token runs on that sign-in, so the worker needs no
+  separate `GITHUB_TOKEN`. Off by default; any other value leaves behavior
+  unchanged. When it is on:
+  - A **shared** `github` provider with no stored token is kept and runs on
+    the host's sign-in. A personal one with no token is still dropped, and a
+    provider, worker or per-user token, when there is one, is used as before.
+  - The worker no longer refuses a GitHub Copilot turn for a missing key. If
+    the host is not signed in, the turn fails in the Copilot runtime instead.
+  - The Copilot runtime for token-less work keeps the user's own
+    `COPILOT_HOME` (where the sign-in lives) instead of the session-state
+    folder; each session names PilotSwarm's state folder as its
+    `configDirectory`, so session state still lands there and the user's own
+    Copilot settings and MCP servers are not loaded into sessions.
+  - Every session without a token runs as the signed-in person and spends
+    their Copilot allowance. Do not set it on a worker that serves more than
+    one person.
+  - Set it on every process that builds the provider list (the worker and,
+    for example, the portal), or they disagree about which providers exist.
 - `PILOTSWARM_COPILOT_RUNTIME_OOM_SCORE_ADJ`
   Linux only. Gives each Copilot runtime the worker starts this
   `oom_score_adj`, a whole number from -999 to 1000. Unset by default: nothing
