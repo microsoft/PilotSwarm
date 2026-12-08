@@ -102,6 +102,28 @@ test("state is kept per session and slot, under canvasKey", () => {
     assert.deepEqual(entryOf(s, 2).threads.aaaaaa0001, undefined);
 });
 
+test("a refused send returns its items: the batch decides their status; an equal-krev answer never replaces the row", () => {
+    // The thread row does not change when the queue refuses a send (the batch
+    // row is the commit point). The batch's new status makes the items saved
+    // again; a late answer for the same krev cannot reorder that.
+    const sentBatch = { batch: "b-aaaaaaaaa1", createdAt: "x", items: ["aaaaaa0001", "aaaaaa0001/bbbbbb0001"], status: "queued", stale: false };
+    const queued = thread("aaaaaa0001", { krev: 5, status: "queued", canEdit: false, replies: [reply("bbbbbb0001", { status: "queued", canEdit: false, canDelete: false })] });
+    let s = reduce([
+        { type: "canvasComments/threadUpdated", sessionId: "s1", slot: 1, thread: queued },
+        { type: "canvasComments/batchUpdated", sessionId: "s1", slot: 1, batch: sentBatch },
+        { type: "canvasComments/batchUpdated", sessionId: "s1", slot: 1, batch: { ...sentBatch, status: "returned" } },
+    ]);
+    const [t] = canvasCommentThreadViews(entryOf(s));
+    assert.equal(t.status, "saved");
+    assert.equal(t.canEdit, true);
+    assert.equal(t.replies[0].status, "saved");
+    assert.equal(t.replies[0].canEdit, true);
+    const late = thread("aaaaaa0001", { krev: 5, status: "queued", canEdit: false, text: "a stale copy" });
+    const same = appReducer(s, { type: "canvasComments/threadUpdated", sessionId: "s1", slot: 1, thread: late });
+    assert.equal(same, s, "an equal-krev answer changes nothing");
+    assert.equal(canvasCommentThreadViews(entryOf(same))[0].status, "saved");
+});
+
 test("a thread update keeps the newer krev; an older or equal one is ignored", () => {
     let s = reduce([{ type: "canvasComments/threadUpdated", sessionId: "s1", slot: 1, thread: thread("aaaaaa0001", { krev: 3, text: "three" }) }]);
     const before = s;
@@ -444,6 +466,23 @@ test("send again on a stale claimed batch reuses its id and items; a returned ba
     const refused = await c.sendCanvasComments("s1", 1, { batch: "b-unknown001" });
     assert.equal(refused.ok, false);
     assert.equal(t.calls.length, 2);
+});
+
+test("a send that queues items of a returned batch drops that batch, as the server does; other returned batches stay", async () => {
+    const t = fakeTransport((req) => ({ ok: true, batch: { batch: req.batch, createdAt: "x", items: req.items.map((i) => (i.rid ? `${i.tid}/${i.rid}` : i.tid)), status: "queued", stale: false } }));
+    const c = controllerWith(t);
+    c.dispatch({ type: "canvasComments/loaded", sessionId: "s1", slot: 1, me: { canComment: true },
+        threads: [thread("aaaaaa0003"), thread("aaaaaa0004")],
+        batches: [
+            { batch: "b-returned01", createdAt: "x", items: ["aaaaaa0003"], status: "returned", stale: false },
+            { batch: "b-returned02", createdAt: "x", items: ["aaaaaa0004"], status: "returned", stale: false },
+        ] });
+    const again = await c.sendCanvasComments("s1", 1, { batch: "b-returned01" });
+    assert.equal(again.ok, true);
+    const batches = entryOf(c.getState()).batches;
+    assert.equal(batches["b-returned01"], undefined, "the returned send is done with");
+    assert.equal(batches["b-returned02"].status, "returned", "a returned send of other items stays");
+    assert.equal(batches[again.batch].status, "queued");
 });
 
 test("send with nothing saved does not call the server", async () => {
