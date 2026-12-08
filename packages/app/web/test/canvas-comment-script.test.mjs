@@ -63,7 +63,7 @@ test("cells compare exactly, or against their compact form", () => {
     // Only a stored cell of the compact length can stand for a long cell.
     const fake = long.slice(0, 10) + "\u2026#" + compactCell(long).slice(-12);
     assert.ok(!cellsEqual([fake], [long]));
-    assert.ok(!cellsEqual([compactCell(long)], [compactCell(long).slice(0, 63)]));
+    assert.ok(!cellsEqual([compactCell(long)], [compactCell(long).slice(0, 61)]));
 });
 
 test("table evidence needs the key, every cell, and the header at the column", () => {
