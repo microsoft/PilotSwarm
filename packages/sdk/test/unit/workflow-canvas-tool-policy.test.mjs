@@ -124,10 +124,10 @@ test("Review focus 5: a starter holding both a bare and an MCP draw_canvas captu
 test("Amendment 6: a namespaced canvas name, and bare publish_canvas_app and find_canvas_app, get M4 at Start, at live resolution and at admission, whatever the grant holds", () => {
     const source = form => `await callTool(${JSON.stringify(form)}, { session_id: "parent", html: "x" });`;
     const ir = text => ({ nodes: { poll: { id: "poll", type: "script", source: text } } });
-    // Every refused form: the namespaced forms of all seven canvas names, and the two refused bare names themselves.
+    // Every refused form: the namespaced forms of all eight canvas names, and the three refused bare names themselves.
     const refusals = [...allowed, ...refused].flatMap(name => namespacedForms(name).map(form => ({ name, form })))
         .concat(refused.map(name => ({ name, form: name })));
-    assert.equal(refusals.length, 37);
+    assert.equal(refusals.length, 43);
     for (const { name, form } of refusals) {
         const bare = metadata(name);
         const namespaced = form === name ? `x/${name}` : form;
