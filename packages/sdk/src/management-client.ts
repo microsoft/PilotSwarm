@@ -4562,12 +4562,15 @@ export class PilotSwarmManagementClient {
      * canvas-comments.ts. A person's write to a session in a Workflow agent state's subtree is refused, as for
      * canvas_kv; a send enqueues through sendMessage, so it gets every check a chat message gets.
      * `options.sender` is the server-stamped sender of the send; it is part of the measured queued record.
+     * `options.enqueue` replaces that enqueue: a host passes its start-aware chat sender, which starts or revives
+     * the orchestration as portal chat does. It must keep `clientMessageIds`, and mark an error after which the
+     * message may be queued with `enqueueOutcomeUnknown: true`.
      */
     async canvasComments(
         sessionId: string,
         request: unknown,
         principal: CanvasKvPrincipal,
-        options: { sender?: MessageSender } = {},
+        options: { sender?: MessageSender; enqueue?: (prompt: string, options: { clientMessageIds: string[] }) => Promise<void> } = {},
     ): Promise<CommentResult> {
         const store = this._canvasKvStore() as unknown as CanvasCommentStore;
         const op = request && typeof request === "object" ? String((request as { op?: unknown }).op ?? "") : "";
@@ -4583,7 +4586,8 @@ export class PilotSwarmManagementClient {
             store,
             sessionId,
             sender,
-            enqueue: (prompt, { clientMessageIds }) => this.sendMessage(sessionId, prompt, { clientMessageIds, ...(sender ? { sender } : {}) }),
+            enqueue: options.enqueue
+                ?? ((prompt, { clientMessageIds }) => this.sendMessage(sessionId, prompt, { clientMessageIds, ...(sender ? { sender } : {}) })),
         }, principal, request);
     }
 

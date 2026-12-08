@@ -29,7 +29,7 @@ import {
 import { startEmbeddedWorkers, stopEmbeddedWorkers } from "./embedded-workers.js";
 import { getPluginDirsFromEnv } from "./plugin-config.js";
 import { guessArtifactContentType as guessSharedArtifactContentType } from "pilotswarm/ui-core";
-import { artifactUri } from "pilotswarm-sdk/api";
+import { artifactUri, reservedClientMessageId, reservedClientMessageIdError } from "pilotswarm-sdk/api";
 
 const EXPORTS_DIR = path.resolve(
     expandUserPath(process.env.PILOTSWARM_EXPORT_DIR || path.join(os.homedir(), "pilotswarm-exports")),
@@ -1579,6 +1579,19 @@ export class NodeSdkTransport {
     }
 
     async sendMessage(sessionId, prompt, options = {}) {
+        // Canvas comment sends own every "cm:" queue id (canvasComments queues them itself).
+        const reservedId = reservedClientMessageId(options?.clientMessageIds);
+        if (reservedId !== null) throw reservedClientMessageIdError(reservedId);
+        return this._deliverMessage(sessionId, prompt, options);
+    }
+
+    /**
+     * Queue one prompt on a session through its session handle, which starts
+     * or revives the orchestration when it must (the portal chat path). Every
+     * sender of a person's message comes here: sendMessage, and canvas comment
+     * sends with their server-owned queue id.
+     */
+    async _deliverMessage(sessionId, prompt, options = {}) {
         const session = await this.mgmt.getSession(sessionId);
         if (!session) {
             throw new Error(`Session ${sessionId.slice(0, 8)} was not found.`);
@@ -2252,7 +2265,14 @@ export class NodeSdkTransport {
             isAdmin: false,
             label: String(this.currentUser?.displayName || this.currentUser?.email || this.currentUser?.subject || "").trim() || null,
         };
-        return this.mgmt.canvasComments(sessionId, request, caller, options);
+        // A send queues through the same start-aware path as portal chat, so a session that needs its
+        // orchestration started or revived takes comments as it takes chat. A refusal before the queue write is
+        // definite; a failed queue write carries enqueueOutcomeUnknown from the SDK client.
+        const sender = options?.sender;
+        const enqueue = (prompt, { clientMessageIds }) => this._deliverMessage(sessionId, prompt, {
+            enqueueOnly: true, clientMessageIds, ...(sender ? { sender } : {}),
+        });
+        return this.mgmt.canvasComments(sessionId, request, caller, { ...(options || {}), enqueue });
     }
 
     /** Whether this deployment serves canvas comments: the management client has the operations. */

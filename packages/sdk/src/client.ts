@@ -1140,7 +1140,7 @@ export class PilotSwarmClient {
         trace(`[client] updateSession running done (${Date.now() - updateAt}ms)`);
 
         const enqueueAt = Date.now();
-        await this.duroxideClient.enqueueEvent(
+        const enqueue = async () => this.duroxideClient.enqueueEvent(
             orchestrationId,
             "messages",
             JSON.stringify({
@@ -1160,6 +1160,14 @@ export class PilotSwarmClient {
                 })(),
             }),
         );
+        try {
+            await enqueue();
+        } catch (error) {
+            // The queue may have taken the message before the error: a caller that tracks it (canvas comments)
+            // must treat the outcome as unknown, not as a refusal (as PilotSwarmManagementClient.sendMessage).
+            if (error && typeof error === "object") (error as { enqueueOutcomeUnknown?: boolean }).enqueueOutcomeUnknown = true;
+            throw error;
+        }
         trace(`[client] enqueueEvent done (${Date.now() - enqueueAt}ms bootstrap=${opts?.bootstrap === true})`);
         trace("[client] ensureOrchestrationAndSend complete");
 
