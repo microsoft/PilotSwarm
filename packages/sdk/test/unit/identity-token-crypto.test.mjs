@@ -22,7 +22,7 @@ const CANARY = "CANARY-eyJ0eXAiOiJKV1Qi.s2-canary-token.sig";
 const BINDING = Object.freeze({
     purpose: "cache",
     rootSessionId: "root-1",
-    resource: "ado",
+    resource: "example-api",
     ownerProvider: "entra",
     ownerSubject: "oid-alice",
 });
@@ -50,7 +50,7 @@ test("a value copied to another tree, resource, owner or purpose fails to decryp
     const env = await sealIdentityToken(kp, BINDING, CANARY);
     for (const change of [
         { rootSessionId: "root-2" },
-        { resource: "kusto" },
+        { resource: "other-api" },
         { ownerSubject: "oid-bob" },
         { ownerProvider: "dev" },
         { purpose: "handoff" },
@@ -93,15 +93,15 @@ test("each seal uses a fresh data key and IV", async () => {
     assert.notEqual(a.ct, b.ct);
 });
 
-test("only key-vault is selectable from settings: k8s-secret and fixture are refused even on a test stamp", async () => {
+test("only key-vault is selectable from settings: k8s-secret and fixture are refused; there is no test-stamp switch", async () => {
     const mod = await load();
     assert.equal(mod.createK8sSecretKeyProvider, undefined, "the k8s-secret provider is removed");
+    assert.equal(mod.IDENTITY_TEST_STAMP_ENV, undefined, "no test-stamp setting is exported");
     for (const kind of ["k8s-secret", "fixture", "memory", "Key-Vault"]) {
         assert.throws(
             () => mod.keyProviderFromEnv({
                 PILOTSWARM_IDENTITY_TOKEN_KEY_PROVIDER: kind,
                 PILOTSWARM_IDENTITY_TOKEN_KEY: KEY,
-                PILOTSWARM_IDENTITY_TEST_STAMP: "1",
             }),
             (err) => err?.code === "IDENTITY_TOKEN_KEY_PROVIDER_REFUSED" && !String(err.message).includes(KEY),
             kind,

@@ -674,7 +674,7 @@ export class PortalRuntime {
      * Identity sessions: the token settings (tests override runtime.identityTokens with keyResolver/now and
      * a test key provider, which is still refused unless it is authentic): the auth provider (only Entra may
      * hand over tokens), the resources and the Key Vault key provider. The tenant and client are required
-     * settings read by the validator (no default); the ADO audience and scope are fixed and are not settings.
+     * settings read by the validator (no default); each audience and scope comes from the resource settings.
      */
     _identityTokenSettings() {
         if (!this.identityTokens) {
@@ -744,7 +744,7 @@ export class PortalRuntime {
      */
     /**
      * Where the portal seals, the complete token configuration must hold (live switch, key provider, tenant and
-     * client, Azure DevOps organization, key pins, the portal's vault identity), and the portal's Entra sign-in
+     * client, token resources, key pins, the portal's vault identity), and the portal's Entra sign-in
      * tenant must be the token profile's tenant. Checked on every submit, before the request lookup, any vault
      * call or a handoff write, also when the key provider was built earlier with good settings.
      */
@@ -882,7 +882,7 @@ export class PortalRuntime {
                     sessionId: String(row.rootSessionId),
                     sessionShortId: String(row.rootSessionId).slice(0, 8),
                     sessionTitle: row.title ?? null,
-                    resourceOrganization: resources?.[row.resource]?.organization ?? null,
+                    resourceDisplayName: resources?.[row.resource]?.displayName ?? null,
                     lastApprovedAtUtc: iso(row.lastApprovedAt),
                     accessTokenExpiresAtUtc: iso(row.expiresAt),
                     accessTokenRemainingSeconds: Number.isFinite(row.expiresAt) ? Math.max(0, Math.floor((row.expiresAt - now) / 1000)) : null,

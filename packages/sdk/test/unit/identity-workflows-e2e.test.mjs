@@ -1,6 +1,6 @@
 /**
  * Acceptance (owner, Feature 5932093): a Run-as-me session starts a small Workflow, the Workflow's agent step calls
- * ado_rest, and the call uses the owner's delegate — never the cluster identity.
+ * a tool that declares `identityCredential: "user"`, and the call uses the owner's delegate — never the cluster identity.
  *
  * The test drives the real SessionManager and ManagedSession turn path. Only the Copilot CLI session is a fake: its
  * "model" calls the tool it is told to call through the handlers the turn registered.
@@ -14,15 +14,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "../../dist/session-manager.js";
 import * as identitySessions from "../../dist/identity-sessions.js";
-import * as adoTools from "../../dist/identity-ado-tools.js";
+import * as userFetch from "../../dist/identity-user-fetch.js";
 import * as toolPolicy from "../../dist/identity-tool-policy.js";
-import { fixtureKeyProviderEnv } from "../support/identity-token-fixture.mjs";
+import { FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, fixtureKeyProviderEnv } from "../support/identity-token-fixture.mjs";
 
 const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";
-const CANARY = "CANARY-eyJ0eXAiOiJKV1Qi.wf1-ado-canary.sig";
-const ORG = "contoso";
+const CANARY = "CANARY-eyJ0eXAiOiJKV1Qi.wf1-user-canary.sig";
+const USER_TOOL = "example_rest";
 const ALICE = { provider: "test", subject: "alice" };
-const ALICE_ADO = { id: "ado-alice", providerDisplayName: "Alice Owner" };
+const ALICE_USER = { id: "example-alice", providerDisplayName: "Alice Owner" };
 const ROOT = "ida-root";
 const WORKFLOW = "ida-wf";
 const AGENT_STEP = "ida-wf-agent";
@@ -43,42 +43,42 @@ function withEnv(t, values) {
     t.after(() => { for (const [k, v] of Object.entries(before)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } });
 }
 
-/** The application's ado_rest stand-in: the identity context's adoFetch when one is active, its own cluster credential otherwise. */
-function stubAdoRest(calls) {
+/** The application's user-credential tool: ctx.userFetch when the identity context is active, its own cluster credential otherwise. */
+function stubUserTool(calls) {
     return {
-        name: "ado_rest",
-        description: "Call the Azure DevOps REST API.",
+        name: USER_TOOL,
+        description: "Call the Example API.",
         parameters: { type: "object", properties: { path: { type: "string" } } },
-        identityDelegation: "ado-fetch-v1",
+        identityCredential: "user",
         handler: async (args) => {
             const ctx = globalThis[Symbol.for("pilotswarm.identityToolContext")]?.getStore?.();
-            const url = `https://dev.azure.com/${ORG}/${args.path}`;
+            const url = `https://${FIXTURE_RESOURCE_HOST}/${args.path}`;
             let res;
-            if (ctx) res = await ctx.adoFetch(url, { method: "GET", headers: { Accept: "application/json" } });
-            else { calls.mi.push(url); res = new Response(JSON.stringify({ authenticatedUser: { id: "cluster-mi" } }), { status: 200 }); }
+            if (ctx) {
+                res = await ctx.userFetch({ audience: FIXTURE_RESOURCE, describe: { routeTemplate: "/v1/{path}", target: "profile", readOnly: true } },
+                    url, { method: "GET", headers: { Accept: "application/json" } });
+            } else { calls.mi.push(url); res = new Response(JSON.stringify({ authenticatedUser: { id: "cluster-mi" } }), { status: 200 }); }
             return { url, status: res.status, ok: res.ok, body: await res.json() };
         },
     };
 }
 
-/** The worker's trusted delegate, built from a test broker (the same wrapper createIdentityAdoDelegation installs). */
-function ownerDelegate(calls) {
+/** The worker's trusted delegation (createIdentityUserDelegation) over a test broker and a fake service. */
+function ownerDelegation(calls) {
     const broker = {
         async getToken(req) { calls.broker.push(req); return { token: CANARY, expiresAt: Date.now() + 3_600_000, lease: { id: "lease-1" } }; },
         async assertCurrent() {},
     };
     const fetchImpl = async (url, init) => {
         calls.fetch.push({ url: String(url), authorization: new Headers(init?.headers).get("authorization") });
-        return new Response(JSON.stringify({ authenticatedUser: ALICE_ADO, authorizedUser: ALICE_ADO }),
+        return new Response(JSON.stringify({ authenticatedUser: ALICE_USER, authorizedUser: ALICE_USER }),
             { status: 200, headers: { "content-type": "application/json" } });
     };
-    const adoFetchFor = adoTools.createIdentityAdoFetch({ broker, resolveIdentity: async (id) => identityOf(id), organization: ORG,
-        env: { ...fixtureKeyProviderEnv(), PILOTSWARM_IDENTITY_ADO_ORGANIZATION: ORG }, fetch: fetchImpl, log: () => {} });
-    const storage = adoTools.identityToolContextStorage();
-    const delegate = (handler, durableSessionId) => async (args, inv) =>
-        storage.run({ mode: "user", adoFetch: adoFetchFor({ ...inv, durableSessionId }) }, () => handler(args, inv));
-    identitySessions.trustIdentityToolDelegate(delegate, "ado-fetch-v1");
-    return { delegate };
+    const catalog = { identityTokenStore: () => ({}), recordEvents: async () => {}, getSessionIdentity: async (id) => identityOf(id) };
+    const delegation = userFetch.createIdentityUserDelegation({ catalog, env: { ...fixtureKeyProviderEnv(), [FLAG]: "1" }, toolAudit: "off",
+        broker, fetch: fetchImpl, log: () => {} });
+    assert.ok(delegation, "the worker delegation is built");
+    return delegation;
 }
 
 /**
@@ -147,14 +147,14 @@ function managerFixture(t, calls, catalogOverrides = {}) {
     });
     // A Workflow store is present: this worker runs Workflows. No Workflow is ever stored for another tree.
     const workflowStore = () => ({
-        readAgentToolLimit: async () => ["ado_rest"],
+        readAgentToolLimit: async () => [USER_TOOL],
         readNodeExecution: async () => null,
     });
     manager.setSessionCatalog({ cmsSchema: "cms_idwfe2e", getSessionIdentity: async (id) => identityOf(id), getSession: async (id) => rowOf(id),
         getSessionCreationConfig: async () => null, workflowStore, ...catalogOverrides });
-    const adoRest = stubAdoRest(calls);
-    adoTools.attachIdentityToolDelegates([adoRest], ownerDelegate(calls));
-    manager.setToolRegistry(new Map([["ado_rest", adoRest]]), { staticNames: new Set(["ado_rest"]) });
+    const userTool = stubUserTool(calls);
+    userFetch.attachIdentityToolDelegates([userTool], ownerDelegation(calls));
+    manager.setToolRegistry(new Map([[USER_TOOL, userTool]]), { staticNames: new Set([USER_TOOL]) });
     t.after(async () => {
         for (const id of [...manager.sessions.keys()]) await manager.dropWarmSession(id);
         fs.rmSync(home, { recursive: true, force: true });
@@ -164,8 +164,8 @@ function managerFixture(t, calls, catalogOverrides = {}) {
 
 const text = (r) => (typeof r === "string" ? r : JSON.stringify(r));
 
-test("E2E-WF-01 a Run-as-me session starts a Workflow; its agent step's ado_rest acts as the owner, never the cluster identity", async (t) => {
-    withEnv(t, { [FLAG]: "1", ...fixtureKeyProviderEnv(), PILOTSWARM_IDENTITY_ADO_ORGANIZATION: ORG });
+test("E2E-WF-01 a Run-as-me session starts a Workflow; its agent step's user-credential tool acts as the owner, never the cluster identity", async (t) => {
+    withEnv(t, { [FLAG]: "1", ...fixtureKeyProviderEnv() });
     const calls = { mi: [], broker: [], fetch: [] };
     const { manager, configs, plans, results } = managerFixture(t, calls);
 
@@ -182,22 +182,22 @@ test("E2E-WF-01 a Run-as-me session starts a Workflow; its agent step's ado_rest
 
     // 2. The Workflow runtime opens the agent step (the createChild path) inside the Run-as-me tree.
     const step = await manager.getOrCreate(AGENT_STEP, {
-        toolNames: ["ado_rest"], workflowAgentChild: true, workflowToolLimit: ["ado_rest"],
+        toolNames: [USER_TOOL], workflowAgentChild: true, workflowToolLimit: [USER_TOOL],
     }, { turnIndex: 0, workflowAgentTools: { workflowSessionId: WORKFLOW, nodeExecutionId: "wf1-node-1" } });
     const stepOffered = configs.get(AGENT_STEP).availableTools ?? [];
-    assert.ok(stepOffered.includes("ado_rest"), "the agent step is offered ado_rest");
+    assert.ok(stepOffered.includes(USER_TOOL), "the agent step is offered the user-credential tool");
     assert.ok(stepOffered.includes("complete_workflow_node"), "the agent step can finish its node");
     for (const name of stepOffered) {
         assert.equal(toolPolicy.isIdentityDeniedTool(name), false, `${name} is not a denied tool`);
     }
     assert.ok(!stepOffered.includes("bash") && !stepOffered.includes("write_artifact"), "no cluster-credential tool");
 
-    // 3. The agent step's model calls ado_rest: the owner's delegate sends the owner's token; the cluster identity is never used.
-    plans.set(AGENT_STEP, { tool: "ado_rest", args: { path: "_apis/connectionData" } });
+    // 3. The agent step's model calls the user-credential tool: the owner's delegate sends the owner's token; the cluster identity is never used.
+    plans.set(AGENT_STEP, { tool: USER_TOOL, args: { path: "v1/profile/me" } });
     await step.runTurn("Read the connection data.");
     const call = results.find(r => r.sessionId === AGENT_STEP);
-    assert.ok(call?.offered, "ado_rest has a handler in the agent step's turn");
-    assert.equal(call.result?.body?.authenticatedUser?.id, "ado-alice", `acts as the owner: ${text(call.result)}`);
+    assert.ok(call?.offered, "the user-credential tool has a handler in the agent step's turn");
+    assert.equal(call.result?.body?.authenticatedUser?.id, ALICE_USER.id, `acts as the owner: ${text(call.result)}`);
     assert.deepEqual(calls.mi, [], "the cluster identity was never used");
     assert.equal(calls.broker.length, 1, "one owner token request");
     assert.equal(calls.fetch.length, 1);
@@ -207,10 +207,10 @@ test("E2E-WF-01 a Run-as-me session starts a Workflow; its agent step's ado_rest
 
 const OTHER_ROOT = "idb-root";
 const stepOptions = (workflowSessionId = WORKFLOW) => ({ turnIndex: 0, workflowAgentTools: { workflowSessionId, nodeExecutionId: "wf1-node-1" } });
-const stepConfig = { toolNames: ["ado_rest"], workflowAgentChild: true, workflowToolLimit: ["ado_rest"] };
+const stepConfig = { toolNames: [USER_TOOL], workflowAgentChild: true, workflowToolLimit: [USER_TOOL] };
 
 test("E2E-WF-02 an agent step whose identity lookup fails or is unknown never runs (fail closed, never regular)", async (t) => {
-    withEnv(t, { [FLAG]: "1", ...fixtureKeyProviderEnv(), PILOTSWARM_IDENTITY_ADO_ORGANIZATION: ORG });
+    withEnv(t, { [FLAG]: "1", ...fixtureKeyProviderEnv() });
     const cases = [
         ["the Workflow's lookup throws", async (id) => { if (id === WORKFLOW) throw new Error("db down"); return identityOf(id); }],
         ["the step's lookup throws", async (id) => { if (id === AGENT_STEP) throw new Error("db down"); return identityOf(id); }],
@@ -230,16 +230,16 @@ test("E2E-WF-02 an agent step whose identity lookup fails or is unknown never ru
 });
 
 test("E2E-WF-03 a Run-as-me tree's script tool session is still refused (scripts run only in the sandbox, never as an agent)", async (t) => {
-    withEnv(t, { [FLAG]: "1", ...fixtureKeyProviderEnv(), PILOTSWARM_IDENTITY_ADO_ORGANIZATION: ORG });
+    withEnv(t, { [FLAG]: "1", ...fixtureKeyProviderEnv() });
     const { manager, configs } = managerFixture(t, { mi: [], broker: [], fetch: [] });
-    await assert.rejects(manager.getOrCreate(AGENT_STEP, { toolNames: ["ado_rest"] },
-        { turnIndex: 0, workflowTools: { workflowSessionId: WORKFLOW, nodeExecutionId: "wf1-node-2", tools: ["ado_rest"] } }),
+    await assert.rejects(manager.getOrCreate(AGENT_STEP, { toolNames: [USER_TOOL] },
+        { turnIndex: 0, workflowTools: { workflowSessionId: WORKFLOW, nodeExecutionId: "wf1-node-2", tools: [USER_TOOL] } }),
     (error) => /a Workflow script cannot open a tool session in a Run-as-me session\. Scripts run only in the sandbox/.test(error?.message ?? ""));
     assert.equal(configs.has(AGENT_STEP), false);
 });
 
 test("E2E-WF-04 a regular session's Workflow tools and guard are unchanged", async (t) => {
-    withEnv(t, { [FLAG]: "1", ...fixtureKeyProviderEnv(), PILOTSWARM_IDENTITY_ADO_ORGANIZATION: ORG });
+    withEnv(t, { [FLAG]: "1", ...fixtureKeyProviderEnv() });
     const { manager, configs } = managerFixture(t, { mi: [], broker: [], fetch: [] });
     await manager.getOrCreate("regular-root", { toolNames: [] }, { turnIndex: 0 });
     const config = configs.get("regular-root");
@@ -283,8 +283,8 @@ test("E2E-WF-06 the Run-as-me prompt says Workflows are available, with their li
     assert.match(off, /Workflows and facts are not available|Canvas, Workflows and facts are not available/);
 });
 
-test("E2E-WF-07 an inline agent step with a captured per-step tool binding gets the delegated ado_rest, run as the owner", async (t) => {
-    withEnv(t, { [FLAG]: "1", ...fixtureKeyProviderEnv(), PILOTSWARM_IDENTITY_ADO_ORGANIZATION: ORG });
+test("E2E-WF-07 an inline agent step with a captured per-step tool binding gets the delegated user-credential tool, run as the owner", async (t) => {
+    withEnv(t, { [FLAG]: "1", ...fixtureKeyProviderEnv() });
     const calls = { mi: [], broker: [], fetch: [] };
     const creations = new Map();
     const { manager, configs, plans, results } = managerFixture(t, calls, {
@@ -292,7 +292,7 @@ test("E2E-WF-07 an inline agent step with a captured per-step tool binding gets 
         getSessionCreationConfig: async (id) => JSON.parse(JSON.stringify(creations.get(id) ?? null)),
         getSession: async (id) => (id === WORKFLOW ? { ...rowOf(id), sessionKind: "workflow" } : rowOf(id)),
         workflowStore: () => ({
-            readAgentToolLimit: async () => ["ado_rest"],
+            readAgentToolLimit: async () => [USER_TOOL],
             readAgentInvocation: async () => ({ childSessionId: AGENT_STEP, workflowSessionId: WORKFLOW }),
             readNodeExecution: async () => ({ nodeId: "query_recent", state: "pending" }),
         }),
@@ -301,7 +301,7 @@ test("E2E-WF-07 an inline agent step with a captured per-step tool binding gets 
     // The Run-as-me root starts a Workflow: its tool binding is captured the production way, then pinned per agent state.
     await manager.getOrCreate(ROOT, { toolNames: [] }, { turnIndex: 0 });
     const { agentStepStateId, ...binding } = await manager.captureWorkflowToolBinding(ROOT);
-    assert.ok(binding.tools.some(tool => tool.name === "ado_rest"), "the captured binding delegates ado_rest");
+    assert.ok(binding.tools.some(tool => tool.name === USER_TOOL), "the captured binding delegates the user-credential tool");
     creations.set(WORKFLOW, { workflowToolBinding: { ...binding, agentStepBindings: { query_recent: {
         capabilities: binding.capabilities, tools: binding.tools, sourceRevisions: binding.sourceRevisions,
         toolSources: binding.toolSources, packagePins: binding.packagePins, mcpSources: binding.mcpSources,
@@ -309,13 +309,13 @@ test("E2E-WF-07 an inline agent step with a captured per-step tool binding gets 
 
     const step = await manager.getOrCreate(AGENT_STEP, stepConfig, stepOptions());
     const registered = (configs.get(AGENT_STEP).tools ?? []).map(tool => tool.name);
-    assert.ok(registered.includes("ado_rest"), `the inline agent step registers the delegated ado_rest (registered: ${registered.join(", ")})`);
+    assert.ok(registered.includes(USER_TOOL), `the inline agent step registers the delegated user-credential tool (registered: ${registered.join(", ")})`);
 
-    plans.set(AGENT_STEP, { tool: "ado_rest", args: { path: "_apis/connectionData" } });
+    plans.set(AGENT_STEP, { tool: USER_TOOL, args: { path: "v1/profile/me" } });
     await step.runTurn("Query recent items.");
     const call = results.find(r => r.sessionId === AGENT_STEP);
-    assert.ok(call?.offered, "ado_rest has a handler in the agent step's turn");
-    assert.equal(call.result?.body?.authenticatedUser?.id, "ado-alice", `acts as the owner: ${text(call.result)}`);
+    assert.ok(call?.offered, "the user-credential tool has a handler in the agent step's turn");
+    assert.equal(call.result?.body?.authenticatedUser?.id, ALICE_USER.id, `acts as the owner: ${text(call.result)}`);
     assert.deepEqual(calls.mi, [], "the cluster identity was never used");
     assert.equal(calls.fetch.length, 1);
     assert.equal(calls.fetch[0].authorization, `Bearer ${CANARY}`);

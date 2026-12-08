@@ -2,7 +2,7 @@
  * Identity sessions — the portal checks the complete token profile before it seals.
  *
  * Submit needs every token setting where the portal seals: the live switch, the key provider, the tenant and
- * client, the Azure DevOps organization, the vault key pins and the portal's vault identity. The portal's
+ * client, the token resources, the vault key pins and the portal's vault identity. The portal's
  * Entra sign-in tenant must be the token profile's tenant. A missing or invalid setting refuses with a fixed
  * code before any vault call or handoff write, also when the key provider was built earlier with good settings.
  *
@@ -18,6 +18,8 @@ import {
     resetFixtureVault,
     FIXTURE_TENANT_ID,
     FIXTURE_CLIENT_ID,
+    FIXTURE_RESOURCE_KEY,
+    FIXTURE_RESOURCE,
     fixtureProfileEnv,
     fixturePortalEnv,
 } from "../../../sdk/test/support/identity-token-fixture.mjs";
@@ -26,8 +28,9 @@ Object.assign(process.env, fixtureProfileEnv());
 process.env.PILOTSWARM_IDENTITY_SESSIONS = "1";
 
 const TENANT = FIXTURE_TENANT_ID;
-const ADO = "499b84ac-1321-427f-aa17-267ca6975798";
-const RESOURCES = { ado: { resource: ADO, audiences: [ADO, "https://app.vssps.visualstudio.com"], scope: `${ADO}/.default` } };
+const KEY = FIXTURE_RESOURCE_KEY;
+const API = FIXTURE_RESOURCE;
+const RESOURCES = { [KEY]: { resource: API, audiences: [API, "https://api.example.test"], scope: `${API}/.default` } };
 const ALICE = { provider: "entra", subject: "oid-alice" };
 const as = (p) => ({ principal: { ...p, tenantId: TENANT, oid: p.subject, tid: TENANT }, authorization: { role: "user" } });
 const NOW = Date.UTC(2026, 11, 3, 17, 0, 0);
@@ -39,12 +42,12 @@ const kp = createFixtureKeyProvider();
 async function mint() {
     const iat = Math.floor(NOW / 1000);
     return new jose.SignJWT({
-        aud: ADO, tid: TENANT, oid: ALICE.subject, scp: "vso.code vso.work", ver: "1.0",
+        aud: API, tid: TENANT, oid: ALICE.subject, scp: "items.read items.write", ver: "1.0",
         iss: `https://sts.windows.net/${TENANT}/`, iat, nbf: iat, exp: iat + 3600, appid: FIXTURE_CLIENT_ID,
     }).setProtectedHeader({ alg: "RS256", kid: "k1" }).sign(privateKey);
 }
 
-const REQUEST = { sessionId: "ida", rootSessionId: "ida", resource: "ado", owner: ALICE, status: "pending", requestedScope: RESOURCES.ado.scope,
+const REQUEST = { sessionId: "ida", rootSessionId: "ida", resource: KEY, owner: ALICE, status: "pending", requestedScope: RESOURCES[KEY].scope,
     action: "read repos", expiresAt: Date.now() + 600_000, generation: 0 };
 
 function fixture(env) {
@@ -80,8 +83,6 @@ async function submit(env, requestId = "r-1") {
 }
 
 const PARTIAL = [
-    ["organization missing", { PILOTSWARM_IDENTITY_ADO_ORGANIZATION: undefined }, "IDENTITY_ADO_ORGANIZATION_INVALID", 503],
-    ["organization invalid", { PILOTSWARM_IDENTITY_ADO_ORGANIZATION: "contoso/x" }, "IDENTITY_ADO_ORGANIZATION_INVALID", 503],
     ["tenant missing", { PILOTSWARM_IDENTITY_TOKEN_TENANT_ID: undefined }, "IDENTITY_TOKEN_PROFILE_UNCONFIGURED", 503],
     ["client missing", { PILOTSWARM_IDENTITY_TOKEN_CLIENT_ID: undefined }, "IDENTITY_TOKEN_PROFILE_UNCONFIGURED", 503],
     ["live off", { PILOTSWARM_IDENTITY_TOKEN_LIVE: "0" }, "IDENTITY_TOKEN_LIVE_DISABLED", 503],

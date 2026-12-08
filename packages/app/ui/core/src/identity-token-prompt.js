@@ -22,11 +22,12 @@ export const IDENTITY_TOKEN_CONTEXT_FIELDS = APPROVAL_FIELDS.slice(9);
 export const IDENTITY_TOKEN_APPROVAL_TITLE = "Allow as you?";
 const SESSION_TITLE_LIMIT = 80;
 
-const SERVICE_LABELS = { ado: "Azure DevOps" };
-
-export function identityTokenServiceLabel(resource) {
+/** The service the prompt names: the resource's display name (the event's provider), else its key. */
+export function identityTokenServiceLabel(resource, displayName) {
+    const label = identityTokenDisplayText(displayName, 80);
+    if (label) return label;
     const key = String(resource ?? "").trim();
-    return SERVICE_LABELS[key] || key || "a service";
+    return key || "a service";
 }
 
 /** The approval event with only its known, non-secret fields. */
@@ -49,7 +50,7 @@ export function identityTokenApprovalFresh(event, now = Date.now()) {
 }
 
 export function identityTokenApprovalMessage(data) {
-    const service = identityTokenServiceLabel(data.resource);
+    const service = identityTokenServiceLabel(data.resource, data.provider);
     const agent = data.agent ? String(data.agent) : "the agent";
     const action = data.action ? String(data.action) : "a tool";
     return `This session needs your sign-in for the next tool call. Allow ${agent} to call ${service} (${action}) as you? `

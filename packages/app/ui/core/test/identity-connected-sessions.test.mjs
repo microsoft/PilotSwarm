@@ -14,8 +14,8 @@ import { PilotSwarmUiController, appReducer, createInitialState, createStore, se
 const ALICE = { provider: "entra", subject: "oid-alice", displayName: "Alice" };
 const NOW = Date.UTC(2026, 11, 3, 17, 0, 0);
 const ROW = {
-    resource: "ado", sessionId: "11111111-2222-3333-4444-555555555555", sessionShortId: "11111111", sessionTitle: "Work items",
-    resourceOrganization: null, lastApprovedAtUtc: new Date(NOW - 600_000).toISOString(),
+    resource: "example-api", sessionId: "11111111-2222-3333-4444-555555555555", sessionShortId: "11111111", sessionTitle: "Work items",
+    resourceDisplayName: "Example API", lastApprovedAtUtc: new Date(NOW - 600_000).toISOString(),
     accessTokenExpiresAtUtc: new Date(NOW + 3_000_000).toISOString(), accessTokenRemainingSeconds: 3000,
     lastServedAtUtc: new Date(NOW - 60_000).toISOString(), consentExpiresAtUtc: null, consentRemainingSeconds: null,
     revocationScope: "session-tree", envelope: "must-not-survive",
@@ -73,7 +73,8 @@ test("CS-03 the view shows Eastern times, remaining minutes, and the plain revok
     const [row] = connectedSessionsView([ROW], NOW);
     assert.equal(row.title, "Work items");
     assert.equal(row.shortId, "11111111");
-    assert.equal(row.service, "Azure DevOps");
+    assert.equal(row.service, "Example API", "the resource's display name");
+    assert.equal(connectedSessionsView([{ ...ROW, resourceDisplayName: null }], NOW)[0].service, "example-api", "else the resource key");
     assert.equal(row.lastApprovedAt, "Dec 3, 11:50 AM EST");
     assert.equal(row.lastServedAt, "Dec 3, 11:59 AM EST");
     assert.equal(row.expires, "Dec 3, 12:50 PM EST (in 50 min)");

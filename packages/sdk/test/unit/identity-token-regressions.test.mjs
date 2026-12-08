@@ -24,6 +24,9 @@ import {
     FIXTURE_CLIENT_ID,
     FIXTURE_PORTAL_VAULT_CLIENT_ID,
     fixtureProfileEnv,
+    FIXTURE_RESOURCE,
+    FIXTURE_RESOURCE_KEY,
+    FIXTURE_RESOURCES_JSON,
 } from "../support/identity-token-fixture.mjs";
 
 // A module absent from the pre-fix build fails the test by assertion, not at link time.
@@ -44,7 +47,7 @@ const dekForms = (dek) => [dek.toString("base64"), dek.toString("base64url"), de
 
 // ── consent-profile ─────────────────────────────────────────────────────
 
-test("W21-01 the consent profile comes from required settings: tenant, full client id, fixed ADO audience and origin; no scope list", async () => {
+test("W21-01 the consent profile comes from required settings: tenant, full client id; no audience, origin or scope list", async () => {
     const { identityTokenProfile } = await load("identity-token-profile");
     assert.equal(typeof identityTokenProfile, "function", "the profile module exports identityTokenProfile");
     const P = identityTokenProfile(fixtureProfileEnv());
@@ -52,15 +55,13 @@ test("W21-01 the consent profile comes from required settings: tenant, full clie
     assert.equal(P.tenantId, FIXTURE_TENANT_ID);
     assert.equal(P.clientId, FIXTURE_CLIENT_ID);
     assert.deepEqual([...P.issuers], [`https://sts.windows.net/${FIXTURE_TENANT_ID}/`, `https://login.microsoftonline.com/${FIXTURE_TENANT_ID}/v2.0`]);
-    assert.deepEqual([...P.adoAudiences], ["499b84ac-1321-427f-aa17-267ca6975798"]);
-    assert.equal("adoScopes" in P, false, "the server keeps no scope allow-list");
-    assert.equal("adoScope" in P, false);
-    assert.equal(P.adoOrigin, "https://dev.azure.com");
+    assert.deepEqual(Object.keys(P).sort(), ["clientId", "clockSkewSeconds", "issuers", "tenantId"],
+        "the profile names no resource, audience, origin or scope list: those come only from the configured token resources");
     assert.equal(P.clockSkewSeconds, 0); // no early tolerance on nbf/iat
 });
 
-test("W21-01b the profile fails closed when the tenant, client or organization is missing or malformed", async () => {
-    const { identityTokenProfile, identityAdoOrganization } = await load("identity-token-profile");
+test("W21-01b the profile fails closed when the tenant or client is missing or malformed", async () => {
+    const { identityTokenProfile } = await load("identity-token-profile");
     const good = fixtureProfileEnv();
     for (const env of [
         {},
@@ -74,24 +75,21 @@ test("W21-01b the profile fails closed when the tenant, client or organization i
     ]) {
         assert.throws(() => identityTokenProfile(env), CODE("IDENTITY_TOKEN_PROFILE_UNCONFIGURED"), JSON.stringify(env));
     }
-    for (const org of [undefined, "", "contoso/other", "https://dev.azure.com/contoso", "-contoso", "con toso"]) {
-        assert.throws(() => identityAdoOrganization({ ...good, PILOTSWARM_IDENTITY_ADO_ORGANIZATION: org }),
-            CODE("IDENTITY_ADO_ORGANIZATION_INVALID"), String(org));
-    }
-    // Positive controls.
+    // Positive control.
     assert.equal(identityTokenProfile(good).tenantId, FIXTURE_TENANT_ID);
-    assert.equal(identityAdoOrganization(good), "contoso");
 });
 
-test("W21-02 configuration cannot widen or override the pinned ado resource", async () => {
+test("W21-02 there are no built-in resources and configuration cannot widen a resource's scope", async () => {
     const { resolveIdentityTokenResources } = await load("identity-token-resources");
-    assert.equal(resolveIdentityTokenResources({}).ado.scope, "499b84ac-1321-427f-aa17-267ca6975798/.default");
+    assert.deepEqual(resolveIdentityTokenResources({}), {}, "no resource unless configured");
+    assert.equal(resolveIdentityTokenResources(fixtureProfileEnv())[FIXTURE_RESOURCE_KEY].scope, `${FIXTURE_RESOURCE}/.default`);
     for (const override of [
-        { ado: { scope: "499b84ac-1321-427f-aa17-267ca6975798/user_impersonation" } },
-        { ado: { scope: "499b84ac-1321-427f-aa17-267ca6975798/.default" } },
-        { ado: { scope: "499b84ac-1321-427f-aa17-267ca6975798/vso.code 499b84ac-1321-427f-aa17-267ca6975798/vso.work 499b84ac-1321-427f-aa17-267ca6975798/vso.code_write" } },
-        { ado: { audiences: ["499b84ac-1321-427f-aa17-267ca6975798", "https://app.vssps.visualstudio.com"] } },
-        { ado: { displayName: "x" } },
+        { [FIXTURE_RESOURCE_KEY]: { resource: FIXTURE_RESOURCE, scope: `${FIXTURE_RESOURCE}/user_impersonation` } },
+        { [FIXTURE_RESOURCE_KEY]: { resource: FIXTURE_RESOURCE, scope: `${FIXTURE_RESOURCE}/code.read ${FIXTURE_RESOURCE}/items.read` } },
+        { [FIXTURE_RESOURCE_KEY]: { resource: FIXTURE_RESOURCE, scope: `${FIXTURE_RESOURCE}/.default offline_access` } },
+        { [FIXTURE_RESOURCE_KEY]: { resource: `${FIXTURE_RESOURCE}/.default` } },
+        { [FIXTURE_RESOURCE_KEY]: { displayName: "x" } },
+        { [FIXTURE_RESOURCE_KEY]: "api://example-api" },
     ]) {
         assert.throws(() => resolveIdentityTokenResources({ PILOTSWARM_IDENTITY_TOKEN_RESOURCES: JSON.stringify(override) }),
             CODE("IDENTITY_TOKEN_RESOURCE_INVALID"), JSON.stringify(override));
@@ -115,7 +113,7 @@ test("W21-04 seal and open refuse a hand-made provider; only keyProviderFromEnv 
     const { sealIdentityToken, isAuthenticIdentityTokenKeyProvider } = await load("identity-token-crypto");
     const fake = Object.freeze({ kind: "key-vault", kid: FIXTURE_KEY_ID,
         wrapKey: async (k) => ({ kid: "x", wrapped: Buffer.from(k).toString("base64") }), unwrapKey: async (w) => Buffer.from(w, "base64") });
-    const binding = { purpose: "cache", rootSessionId: "root", resource: "ado", ownerProvider: "entra", ownerSubject: "oid-owner" };
+    const binding = { purpose: "cache", rootSessionId: "root", resource: FIXTURE_RESOURCE_KEY, ownerProvider: "entra", ownerSubject: "oid-owner" };
     await assert.rejects(sealIdentityToken(fake, binding, CANARY), CODE("IDENTITY_TOKEN_KEY_PROVIDER_REFUSED"));
     assert.equal(isAuthenticIdentityTokenKeyProvider(fake), false);
     // Positive control: the fixture goes through keyProviderFromEnv and is authentic.
@@ -129,7 +127,7 @@ test("W21-05 keyProviderFromEnv fails closed: live switch off, unknown kinds, un
     const cases = [
         [{ ...good, PILOTSWARM_IDENTITY_TOKEN_LIVE: undefined }, "IDENTITY_TOKEN_LIVE_DISABLED"],
         [{ ...good, PILOTSWARM_IDENTITY_TOKEN_LIVE: "0" }, "IDENTITY_TOKEN_LIVE_DISABLED"],
-        [{ ...good, PILOTSWARM_IDENTITY_TOKEN_KEY_PROVIDER: "k8s-secret", PILOTSWARM_IDENTITY_TEST_STAMP: "1" }, "IDENTITY_TOKEN_KEY_PROVIDER_REFUSED"],
+        [{ ...good, PILOTSWARM_IDENTITY_TOKEN_KEY_PROVIDER: "k8s-secret" }, "IDENTITY_TOKEN_KEY_PROVIDER_REFUSED"],
         [{ ...good, PILOTSWARM_IDENTITY_TOKEN_KEY_PROVIDER: "fixture" }, "IDENTITY_TOKEN_KEY_PROVIDER_REFUSED"],
         [{ ...good, PILOTSWARM_IDENTITY_TOKEN_KEY_ID: `https://${FIXTURE_VAULT_HOST}/keys/${FIXTURE_KEY_NAME}` }, "IDENTITY_TOKEN_KEY_PROVIDER_REFUSED"],
         [{ ...good, PILOTSWARM_IDENTITY_TOKEN_KEY_ID: `https://${FIXTURE_VAULT_HOST}/keys/${FIXTURE_KEY_NAME}/${"0".repeat(32)}` }, "IDENTITY_TOKEN_KEY_PROVIDER_REFUSED"],
@@ -155,7 +153,7 @@ test("W21-05 keyProviderFromEnv fails closed: live switch off, unknown kinds, un
 test("W21-06 a vault answer with another kid, a redirect or a failure is refused; nothing secret is in the error", async () => {
     const { sealIdentityToken, openIdentityToken } = await load("identity-token-crypto");
     const kp = createFixtureKeyProvider();
-    const binding = { purpose: "cache", rootSessionId: "root", resource: "ado", ownerProvider: "entra", ownerSubject: "oid-owner" };
+    const binding = { purpose: "cache", rootSessionId: "root", resource: FIXTURE_RESOURCE_KEY, ownerProvider: "entra", ownerSubject: "oid-owner" };
     const deks = [];
     resetFixtureVault();
     fixtureVault.onDek = (dek) => deks.push(Buffer.from(dek));
@@ -229,7 +227,7 @@ async function brokerWith(store, onRequest, extra = {}) {
     const events = [];
     const answered = new Set();
     const broker = createIdentityTokenBroker({
-        store, keyProvider: createFixtureKeyProvider(), resources: resolveIdentityTokenResources({}),
+        store, keyProvider: createFixtureKeyProvider(), resources: resolveIdentityTokenResources({ PILOTSWARM_IDENTITY_TOKEN_RESOURCES: FIXTURE_RESOURCES_JSON }),
         // A sub-agent's request is also recorded on the tree root; the owner answers each request once.
         recordEvent: async (sessionId, ev) => {
             events.push(ev);
@@ -242,7 +240,7 @@ async function brokerWith(store, onRequest, extra = {}) {
     return { broker, events };
 }
 
-const REQ = { sessionId: "s1", rootSessionId: "root-1", owner: OWNER, resourceKey: "ado", action: "read repos", agent: "a" };
+const REQ = { sessionId: "s1", rootSessionId: "root-1", owner: OWNER, resourceKey: FIXTURE_RESOURCE_KEY, action: "read repos", agent: "a" };
 
 async function approve(store, data, { action = data.action, generation, tokenExpiresAt = Date.now() + 3_600_000 } = {}) {
     const { sealIdentityToken, identityTokenHandoffBinding } = await load("identity-token-crypto");
@@ -316,8 +314,8 @@ test("W21-11 sign-in expired pauses the session through onSignInExpired", async 
         onSignInExpired: (sessionId) => { paused.push(sessionId); },
     });
     const { sealIdentityToken } = await load("identity-token-crypto");
-    const binding = { purpose: "cache", rootSessionId: "root-1", resource: "ado", ownerProvider: OWNER.provider, ownerSubject: OWNER.subject };
-    s.tokens.set(`root-1|ado|${OWNER.subject}`, { envelope: await sealIdentityToken(createFixtureKeyProvider(), binding, CANARY), expiresAt: clock - 1 });
+    const binding = { purpose: "cache", rootSessionId: "root-1", resource: FIXTURE_RESOURCE_KEY, ownerProvider: OWNER.provider, ownerSubject: OWNER.subject };
+    s.tokens.set(`root-1|${FIXTURE_RESOURCE_KEY}|${OWNER.subject}`, { envelope: await sealIdentityToken(createFixtureKeyProvider(), binding, CANARY), expiresAt: clock - 1 });
     await assert.rejects(broker.getToken(REQ), CODE("IDENTITY_SIGNIN_EXPIRED"));
     assert.deepEqual(paused, ["s1"]);
 });

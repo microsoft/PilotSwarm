@@ -9,45 +9,31 @@
  * scope allow-list or deny-list: the app registration's tenant consent decides
  * the token's scopes, and a write-capable consent is accepted. The owner is checked by a match of the
  * token tid+oid against the authenticated portal principal and the immutable
- * identity-session binding; there is no oid allowlist. ADO egress goes only to
- * https://dev.azure.com and the configured organization, read-only.
+ * identity-session binding; there is no oid allowlist. Where a token may be
+ * sent is the calling tool's own policy, not the SDK's.
  *
- * The tenant, client and organization are deployment settings with no
- * defaults: a missing or malformed value refuses with a fixed code. The ADO
- * resource, audience and origin are public constants, not settings.
+ * The tenant and client are deployment settings with no defaults: a missing
+ * or malformed value refuses with a fixed code.
  */
 import { IdentitySessionError } from "./identity-sessions.js";
 
 export const IDENTITY_TOKEN_TENANT_ID_ENV = "PILOTSWARM_IDENTITY_TOKEN_TENANT_ID";
 export const IDENTITY_TOKEN_CLIENT_ID_ENV = "PILOTSWARM_IDENTITY_TOKEN_CLIENT_ID";
-export const IDENTITY_ADO_ORGANIZATION_ENV = "PILOTSWARM_IDENTITY_ADO_ORGANIZATION";
 
 export const IDENTITY_TOKEN_PROFILE_MISMATCH = "IDENTITY_TOKEN_PROFILE_MISMATCH";
 export const IDENTITY_TOKEN_PROFILE_UNCONFIGURED = "IDENTITY_TOKEN_PROFILE_UNCONFIGURED";
-export const IDENTITY_ADO_ORGANIZATION_INVALID = "IDENTITY_ADO_ORGANIZATION_INVALID";
 
-/** The public Azure DevOps resource (first-party app id) and its fixed profile. */
-export const IDENTITY_ADO_RESOURCE = "499b84ac-1321-427f-aa17-267ca6975798";
-export const IDENTITY_ADO_PROFILE = Object.freeze({
-    adoResource: IDENTITY_ADO_RESOURCE,
-    adoAudiences: Object.freeze([IDENTITY_ADO_RESOURCE]),
-    adoOrigin: "https://dev.azure.com",
-    // No early tolerance: a future nbf or iat is refused.
-    clockSkewSeconds: 0,
-});
+/** No early tolerance: a future nbf or iat is refused. */
+const CLOCK_SKEW_SECONDS = 0;
 
 export interface IdentityTokenProfile {
     tenantId: string;
     clientId: string;
     issuers: readonly string[];
-    adoResource: string;
-    adoAudiences: readonly string[];
-    adoOrigin: string;
     clockSkewSeconds: number;
 }
 
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const ORGANIZATION = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,48}[A-Za-z0-9])?$/;
 
 type Env = Record<string, string | undefined>;
 
@@ -72,7 +58,7 @@ export function identityTokenProfile(env: Env = process.env): IdentityTokenProfi
     const clientId = guidSetting(env, IDENTITY_TOKEN_CLIENT_ID_ENV);
     if (!tenantId || !clientId) throw unconfigured();
     return Object.freeze({
-        ...IDENTITY_ADO_PROFILE,
+        clockSkewSeconds: CLOCK_SKEW_SECONDS,
         tenantId,
         clientId,
         issuers: Object.freeze([
@@ -82,16 +68,3 @@ export function identityTokenProfile(env: Env = process.env): IdentityTokenProfi
     });
 }
 
-/**
- * The configured Azure DevOps organization (a bare organization name). Missing or malformed refuses with
- * IDENTITY_ADO_ORGANIZATION_INVALID; there is no default.
- */
-export function identityAdoOrganization(env: Env = process.env): string {
-    const value = String(env?.[IDENTITY_ADO_ORGANIZATION_ENV] ?? "").trim();
-    if (!ORGANIZATION.test(value)) {
-        throw new IdentitySessionError(
-            `${IDENTITY_ADO_ORGANIZATION_INVALID}: the Azure DevOps organization is not configured.`,
-            IDENTITY_ADO_ORGANIZATION_INVALID, 503);
-    }
-    return value;
-}

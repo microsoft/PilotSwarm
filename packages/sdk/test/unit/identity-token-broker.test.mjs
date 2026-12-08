@@ -18,7 +18,7 @@ import fs from "node:fs";
 const loadBroker = () => import("../../dist/identity-token-broker.js");
 const loadCrypto = () => import("../../dist/identity-token-crypto.js");
 const loadResources = () => import("../../dist/identity-token-resources.js");
-import { createFixtureKeyProvider, fixtureKeyProviderEnv, resetFixtureVault } from "../support/identity-token-fixture.mjs";
+import { createFixtureKeyProvider, fixtureKeyProviderEnv, resetFixtureVault, FIXTURE_RESOURCE, FIXTURE_RESOURCE_KEY, FIXTURE_RESOURCES_JSON } from "../support/identity-token-fixture.mjs";
 
 /** A JWT-shaped test token: the broker reads the verified claims from the payload; the signature carries the marker. */
 const fakeJwt = (scp, marker) => [
@@ -32,22 +32,24 @@ const claimsJwt = (claims, marker) => [
     Buffer.from(JSON.stringify(claims)).toString("base64url"),
     marker,
 ].join(".");
-const CANARY = fakeJwt("vso.code vso.work", "CANARY-s2-broker-canary-sig");
-const OLD_TOKEN = fakeJwt("vso.code vso.work", "old-token");
+const CANARY = fakeJwt("code.read items.read", "CANARY-s2-broker-canary-sig");
+const OLD_TOKEN = fakeJwt("code.read items.read", "old-token");
 const OWNER = Object.freeze({ provider: "entra", subject: "oid-alice" });
 const TREE = "root-1";
 const KEY = crypto.randomBytes(32).toString("base64");
 
 import { memoryStore, setup } from "../support/identity-token-broker-fixture.mjs";
 
-const REQ = { sessionId: "child-1", rootSessionId: TREE, owner: OWNER, resourceKey: "ado", action: "read connection data", agent: "generic" };
+const REQ = { sessionId: "child-1", rootSessionId: TREE, owner: OWNER, resourceKey: FIXTURE_RESOURCE_KEY, action: "read connection data", agent: "generic" };
 
-test("every resource is requested as <resource>/.default from configuration; the pinned ado resource cannot be changed", async () => {
+test("every resource is requested as <resource>/.default from configuration; there are no built-in resources", async () => {
     const { resolveIdentityTokenResources } = await loadResources();
-    const defaults = resolveIdentityTokenResources({});
-    assert.equal(defaults.ado.resource, "499b84ac-1321-427f-aa17-267ca6975798");
-    assert.equal(defaults.ado.scope, "499b84ac-1321-427f-aa17-267ca6975798/.default");
-    assert.ok(defaults.ado.audiences.includes("499b84ac-1321-427f-aa17-267ca6975798"));
+    assert.deepEqual(resolveIdentityTokenResources({}), {}, "no resource without configuration");
+    const fixture = resolveIdentityTokenResources({ PILOTSWARM_IDENTITY_TOKEN_RESOURCES: FIXTURE_RESOURCES_JSON })[FIXTURE_RESOURCE_KEY];
+    assert.equal(fixture.resource, FIXTURE_RESOURCE);
+    assert.equal(fixture.scope, `${FIXTURE_RESOURCE}/.default`);
+    assert.deepEqual(fixture.audiences, [FIXTURE_RESOURCE]);
+    assert.equal(fixture.displayName, "Example API");
     // A made-up resource from configuration: its scope is derived, its audience defaults to the resource.
     const env = (cfg) => ({ PILOTSWARM_IDENTITY_TOKEN_RESOURCES: JSON.stringify(cfg) });
     const widgets = resolveIdentityTokenResources(env({ widgets: { resource: "api://contoso-widgets/" } })).widgets;
@@ -56,12 +58,12 @@ test("every resource is requested as <resource>/.default from configuration; the
     assert.equal(resolveIdentityTokenResources(env({ widgets: { resource: "api://contoso-widgets", scope: "api://contoso-widgets/.default" } })).widgets.scope,
         "api://contoso-widgets/.default", "the same derived scope may be spelled out");
     const refused = [
-        [{ ado: { scope: "499b84ac-1321-427f-aa17-267ca6975798/.default" } }, "the pinned ado resource cannot be overridden"],
         [{ widgets: { scope: "offline_access" } }, "a resource is required"],
         [{ widgets: { resource: "api://contoso-widgets", scope: "api://contoso-widgets/Widgets.Read" } }, "a resource cannot name its scopes"],
         [{ widgets: { resource: "api://contoso-widgets", scope: "api://contoso-widgets/.default offline_access" } }, "no refresh-token scope"],
         [{ widgets: { resource: "api://contoso-widgets/.default" } }, "the resource is not a scope"],
         [{ widgets: { resource: "api://contoso widgets" } }, "a malformed resource"],
+        [{ "Bad Key": { resource: "api://contoso-widgets" } }, "a malformed key"],
     ];
     for (const [cfg, why] of refused) {
         assert.throws(() => resolveIdentityTokenResources(env(cfg)), (err) => err?.code === "IDENTITY_TOKEN_RESOURCE_INVALID", why);
@@ -83,8 +85,8 @@ test("stored-token miss: posts an approval event with no token, takes the handof
     const [event] = ctx.events;
     assert.equal(event.eventType, "identity.token_approval_requested");
     assert.equal(event.sessionId, "child-1");
-    assert.equal(event.data.resource, "ado");
-    assert.equal(event.data.scope, "499b84ac-1321-427f-aa17-267ca6975798/.default");
+    assert.equal(event.data.resource, FIXTURE_RESOURCE_KEY);
+    assert.equal(event.data.scope, `${FIXTURE_RESOURCE}/.default`);
     assert.equal(event.data.action, "read connection data");
     assert.equal(event.data.kind, "approval");
     assert.equal(typeof event.data.requestId, "string");
@@ -123,9 +125,9 @@ test("a stored value bound to another tree is not usable here", async () => {
     const ctx = await setup({ options: { approvalTimeoutMs: 3_000 } });
     const { sealIdentityToken } = await loadCrypto();
     const foreign = await sealIdentityToken(ctx.keyProvider, {
-        purpose: "cache", rootSessionId: "root-OTHER", resource: "ado", ownerProvider: OWNER.provider, ownerSubject: OWNER.subject,
+        purpose: "cache", rootSessionId: "root-OTHER", resource: FIXTURE_RESOURCE_KEY, ownerProvider: OWNER.provider, ownerSubject: OWNER.subject,
     }, CANARY);
-    await ctx.store.putStoredToken({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: foreign, expiresAt: ctx.now() + 3_600_000 });
+    await ctx.store.putStoredToken({ rootSessionId: TREE, resource: FIXTURE_RESOURCE_KEY, owner: OWNER, envelope: foreign, expiresAt: ctx.now() + 3_600_000 });
     await assert.rejects(
         () => ctx.broker.getToken(REQ),
         (err) => err?.code !== undefined && !String(err.message).includes(CANARY),
@@ -155,7 +157,7 @@ test("no answer in 2 minutes ends the call with IDENTITY_TOKEN_APPROVAL_TIMEOUT"
 test("an expired grant with no tab answers IDENTITY_SIGNIN_EXPIRED after a renewal request", async () => {
     const ctx = await setup();
     const old = await ctx.seal("cache", CANARY);
-    await ctx.store.putStoredToken({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: old, expiresAt: ctx.now() - 1_000 });
+    await ctx.store.putStoredToken({ rootSessionId: TREE, resource: FIXTURE_RESOURCE_KEY, owner: OWNER, envelope: old, expiresAt: ctx.now() - 1_000 });
     await assert.rejects(() => ctx.broker.getToken(REQ), (err) => err?.code === "IDENTITY_SIGNIN_EXPIRED");
     assert.equal(ctx.events.length, 1);
     assert.equal(ctx.events[0].data.kind, "renewal");
@@ -164,7 +166,7 @@ test("an expired grant with no tab answers IDENTITY_SIGNIN_EXPIRED after a renew
 test("near expiry with a tab open: the stored token is served and one silent renewal is requested", async () => {
     const ctx = await setup();
     const sealed = await ctx.seal("cache", CANARY);
-    await ctx.store.putStoredToken({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: sealed, expiresAt: ctx.now() + 2 * 60_000 });
+    await ctx.store.putStoredToken({ rootSessionId: TREE, resource: FIXTURE_RESOURCE_KEY, owner: OWNER, envelope: sealed, expiresAt: ctx.now() + 2 * 60_000 });
     const out = await ctx.broker.getToken(REQ);
     assert.equal(out.token.reveal(), CANARY);
     assert.equal(ctx.events.length, 1);
@@ -176,7 +178,7 @@ test("near expiry with a tab open: the stored token is served and one silent ren
 test("a renewal handoff is picked up on the next call and replaces the stored token", async () => {
     const ctx = await setup();
     const old = await ctx.seal("cache", OLD_TOKEN);
-    await ctx.store.putStoredToken({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: old, expiresAt: ctx.now() + 2 * 60_000 });
+    await ctx.store.putStoredToken({ rootSessionId: TREE, resource: FIXTURE_RESOURCE_KEY, owner: OWNER, envelope: old, expiresAt: ctx.now() + 2 * 60_000 });
     const first = await ctx.broker.getToken(REQ);
     assert.equal(first.token.reveal(), OLD_TOKEN);
     assert.equal(ctx.events.at(-1).data.kind, "renewal");
@@ -189,7 +191,7 @@ test("a renewal handoff is picked up on the next call and replaces the stored to
 test("a renewal the store rejects as written by an outdated release returns no token, not the live stored token", async () => {
     const ctx = await setup();
     const old = await ctx.seal("cache", OLD_TOKEN);
-    await ctx.store.putStoredToken({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: old, expiresAt: ctx.now() + 2 * 60_000 });
+    await ctx.store.putStoredToken({ rootSessionId: TREE, resource: FIXTURE_RESOURCE_KEY, owner: OWNER, envelope: old, expiresAt: ctx.now() + 2 * 60_000 });
     await ctx.broker.getToken(REQ);
     assert.equal(ctx.events.at(-1).data.kind, "renewal");
     await ctx.handOff(CANARY, ctx.now() + 3_600_000);
@@ -208,7 +210,7 @@ test("an unknown resource, a missing key provider or a non-identity tree is refu
     await assert.rejects(() => ctx.broker.getToken({ ...REQ, resourceKey: "graph" }), (err) => err?.code === "IDENTITY_TOKEN_RESOURCE_UNKNOWN");
     await assert.rejects(() => ctx.broker.getToken({ ...REQ, owner: null }), (err) => err?.code === "IDENTITY_TOKEN_NOT_IDENTITY_TREE");
     const noKeys = createIdentityTokenBroker({
-        store: memoryStore(), keyProvider: null, resources: resolveIdentityTokenResources({}),
+        store: memoryStore(), keyProvider: null, resources: resolveIdentityTokenResources({ PILOTSWARM_IDENTITY_TOKEN_RESOURCES: FIXTURE_RESOURCES_JSON }),
         recordEvent: async () => {}, now: () => 0, sleep: async () => {}, env: fixtureKeyProviderEnv(),
     });
     await assert.rejects(() => noKeys.getToken(REQ), (err) => err?.code === "IDENTITY_TOKEN_KEY_PROVIDER_MISSING");
@@ -247,18 +249,19 @@ test("no token reaches logs or events on any path", async () => {
     assert.equal(seen.join("\n").includes(CANARY), false, "no canary in console output");
 });
 
-// Security F1 (owner decisions): the approval event and the request row carry a provider-generic tool call only:
-// tool name, provider display name from the fixed registry, a target the provider derived from validated values,
-// and the masked call (method and route template). No prompt text, title, query, body, header or tool argument.
-const ORG_ENV = () => ({ ...fixtureKeyProviderEnv(), PILOTSWARM_IDENTITY_ADO_ORGANIZATION: "contoso" });
+// Security F1 (owner decisions): the approval event and the request row carry a resource-generic tool call only:
+// tool name, the resource's configured display name, the tool's own target and route template when they pass the
+// fixed character checks (else every path segment masked), and the method. No prompt text, title, query, body,
+// header or tool argument.
+const DESCRIBE = Object.freeze({ routeTemplate: "/{project}/items/{id}", target: "contoso", readOnly: true });
 
 test("F1 the approval event and request row carry no prompt text and no session title", async () => {
-    const ctx = await setup({ options: { approvalTimeoutMs: 3_000, env: ORG_ENV() } });
+    const ctx = await setup({ options: { approvalTimeoutMs: 3_000 } });
     const req = {
         ...REQ,
         sessionId: "child-1",
         call: {
-            toolName: "ado_rest", httpMethod: "get", httpPath: "/contoso/_apis/connectionData?token=leak#frag",
+            toolName: "example_rest", httpMethod: "get", httpPath: "/contoso/items/42?token=leak#frag", describe: DESCRIBE,
             authorization: `Bearer ${CANARY}`, body: CANARY,
             promptExcerpt: "Please list my work items", askingSessionTitle: "Work item helper", parentSessionTitle: "Owner root",
         },
@@ -269,104 +272,107 @@ test("F1 the approval event and request row carry no prompt text and no session 
         "action", "agent", "askingSessionId", "expiresAt", "kind", "maskedCall", "provider", "requestId", "resource",
         "rootSessionId", "scope", "target", "toolName",
     ]);
-    const expected = { toolName: "ado_rest", provider: "Azure DevOps", target: "contoso", maskedCall: "GET /{organization}/_apis/connectionData" };
+    const expected = { toolName: "example_rest", provider: "Example API", target: "contoso", maskedCall: "GET /{project}/items/{id}" };
     for (const [key, value] of Object.entries(expected)) assert.equal(event.data[key], value, key);
     const [row] = [...ctx.store.requests.values()];
     assert.deepEqual(row.context, { ...expected, requestedScope: event.data.scope });
     const dump = JSON.stringify([ctx.allEvents, [...ctx.store.requests.values()]]);
-    for (const needle of [CANARY, "leak", "authorization", "Please list", "Work item helper", "Owner root", "promptExcerpt", "Title", "httpRoute", "httpPath"]) {
+    for (const needle of [CANARY, "leak", "authorization", "Please list", "Work item helper", "Owner root", "promptExcerpt", "Title", "httpRoute", "httpPath", "readOnly"]) {
         assert.equal(dump.includes(needle), false, `persisted ${needle}`);
     }
 });
 
-test("F1 user path values become placeholders; only fixed API words are kept, never the organization or project from the path", async () => {
-    const { identityTokenRouteTemplate } = await loadBroker();
+test("F1 without a valid route template every path segment becomes a placeholder; query and fragment are dropped", async () => {
+    const { identityTokenMaskedPath, identityTokenCallContext } = await loadBroker();
     const cases = [
-        ["/org/Fabrikam%20Web/_apis/wit/workitems/123", "/{organization}/{project}/_apis/wit/workitems/{id}"],
-        ["/org/proj/_apis/wit/wiql", "/{organization}/{project}/_apis/wit/wiql"],
-        ["/org/proj/team-a/_apis/work/teamsettings/iterations", "/{organization}/{project}/{team}/_apis/work/teamsettings/iterations"],
-        ["/org/proj/_apis/git/repositories/secret-repo/items", "/{organization}/{project}/_apis/git/repositories/{value}/items"],
-        ["/org/_apis/git/repositories/0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0/pullrequests/42/threads", "/{organization}/_apis/git/repositories/{id}/pullrequests/{id}/threads"],
-        ["/org/_apis/wit/queries/My%20Queries/Ship%20it%20%E2%80%AE", "/{organization}/_apis/wit/queries/{value}/{value}"],
-        ["/org/Proj%E2%80%AEevil/_apis/projects", "/{organization}/{project}/_apis/projects"],
-        ["/org/proj/notapi/stuff", "/{organization}/{project}/{team}/{value}"],
+        ["/org/Fabrikam%20Web/items/123", "/{value}/{value}/{value}/{value}"],
+        ["/org/proj/items?q=secret#frag", "/{value}/{value}/{value}"],
+        ["/org/Proj%E2%80%AEevil/projects", "/{value}/{value}/{value}"],
+        ["", ""],
+        [undefined, ""],
+        [7, ""],
     ];
-    for (const [path, route] of cases) {
-        assert.deepEqual(identityTokenRouteTemplate(path), { route }, path);
+    for (const [path, route] of cases) assert.equal(identityTokenMaskedPath(path), route, String(path));
+    const resource = { displayName: "Example API" };
+    const call = (describe) => ({ toolName: "example_rest", httpMethod: "GET", httpPath: "/contoso/secret-repo/items/7", describe });
+    assert.equal(identityTokenCallContext(resource, call({ routeTemplate: "/{project}/items/{id}" })).maskedCall, "GET /{project}/items/{id}");
+    // A template with a query, spaces, control or bidi characters, no leading slash or over 400 characters is dropped.
+    for (const routeTemplate of ["/{project}/items?id=7", "/a b", "/a\nb", "/a\u202eb", "items/{id}", `/${"a".repeat(400)}`, 7, null]) {
+        assert.equal(identityTokenCallContext(resource, call({ routeTemplate })).maskedCall, "GET /{value}/{value}/{value}/{value}", JSON.stringify(routeTemplate));
     }
 });
 
-test("F1 the target comes only from the provider's validated values: the configured organization, never a project or a tool argument", async () => {
-    const { identityTokenCallContext, IDENTITY_TOKEN_PROVIDERS } = await loadBroker();
-    assert.deepEqual(Object.keys(IDENTITY_TOKEN_PROVIDERS).sort(), ["ado", "kusto"]);
-    const env = ORG_ENV();
-    const call = (httpPath, extra = {}) => ({ toolName: "ado_rest", httpMethod: "GET", httpPath, ...extra });
-    assert.deepEqual(identityTokenCallContext("ado", call("/contoso/Fabrikam/_apis/wit/wiql"), env),
-        { provider: "Azure DevOps", toolName: "ado_rest", target: "contoso", maskedCall: "GET /{organization}/{project}/_apis/wit/wiql" });
-    // A path under another organization, an unconfigured organization or a free-form argument gives no target.
-    assert.equal("target" in identityTokenCallContext("ado", call("/other/_apis/projects"), env), false);
-    assert.equal("target" in identityTokenCallContext("ado", call("/contoso/_apis/projects"), { ...fixtureKeyProviderEnv(), PILOTSWARM_IDENTITY_ADO_ORGANIZATION: "" }), false);
-    assert.equal("target" in identityTokenCallContext("ado", call("/x/_apis/projects", { target: "contoso", resourceOrganization: "contoso" }), env), false);
-    // Kusto has no allowlist yet: provider name only. An unknown resource has no provider.
-    assert.deepEqual(identityTokenCallContext("kusto", { toolName: "kusto_query" }, env), { provider: "Kusto", toolName: "kusto_query" });
-    assert.deepEqual(identityTokenCallContext("__proto__", { toolName: "x" }, env), { toolName: "x" });
+test("F1 the target comes only from the tool's description and only when it passes the fixed character check", async () => {
+    const { identityTokenCallContext } = await loadBroker();
+    const resource = { displayName: "Example API" };
+    const call = (describe, extra = {}) => ({ toolName: "example_rest", httpMethod: "GET", httpPath: "/contoso/items", describe, ...extra });
+    assert.deepEqual(identityTokenCallContext(resource, call({ routeTemplate: "/{account}/items", target: "contoso" })),
+        { provider: "Example API", toolName: "example_rest", target: "contoso", maskedCall: "GET /{account}/items" });
+    // A target with spaces, slashes, control characters or over 80 characters gives none.
+    for (const target of ["two words", "a/b", "a\u202eb", "x".repeat(81), "", 7]) {
+        assert.equal("target" in identityTokenCallContext(resource, call({ target })), false, JSON.stringify(target));
+    }
+    // Free-form fields on the call itself are never a target.
+    assert.equal("target" in identityTokenCallContext(resource, call(undefined, { target: "contoso", resourceOrganization: "contoso" })), false);
+    // The provider is the resource's display name; no resource gives no provider. A malformed tool name is dropped.
+    assert.deepEqual(identityTokenCallContext(null, { toolName: "x" }), { toolName: "x" });
+    assert.deepEqual(identityTokenCallContext(resource, { toolName: "bad name" }), { provider: "Example API" });
 });
 
 test("F1 regression: a credential-like string in tool args never reaches the stored request context or the approval events", async () => {
     const SECRET = "pat token abc123SECRETxyz";
-    const ctx = await setup({ options: { approvalTimeoutMs: 3_000, env: ORG_ENV() } });
+    const ctx = await setup({ options: { approvalTimeoutMs: 3_000 } });
     await assert.rejects(() => ctx.broker.getToken({ ...REQ, sessionId: "child-1", call: {
-        toolName: "ado_rest", httpMethod: "POST",
-        httpPath: `/contoso/${encodeURIComponent(SECRET)}/_apis/wit/workitems/987654?q=${encodeURIComponent(SECRET)}`,
+        toolName: "example_rest", httpMethod: "POST",
+        httpPath: `/contoso/${encodeURIComponent(SECRET)}/items/987654?q=${encodeURIComponent(SECRET)}`,
+        describe: { routeTemplate: `/{project}/${SECRET}`, target: SECRET, action: SECRET },
         project: SECRET, resourceProject: SECRET, resourceOrganization: SECRET, target: SECRET, provider: SECRET,
         maskedCall: SECRET, args: { query: SECRET }, body: SECRET,
     } }));
     const data = ctx.events[0].data;
-    assert.equal(data.maskedCall, "POST /{organization}/{project}/_apis/wit/workitems/{id}");
-    assert.equal(data.target, "contoso", "only the validated organization");
-    assert.equal(data.provider, "Azure DevOps");
+    assert.equal(data.maskedCall, "POST /{value}/{value}/{value}/{value}");
+    assert.equal("target" in data, false, "no target that fails the check");
+    assert.equal(data.provider, "Example API");
     const dump = JSON.stringify([ctx.allEvents, [...ctx.store.requests.values()]]);
     for (const needle of ["SECRET", "abc123", "pat token", "pat%20token", "987654", "resourceProject", "project\"", "resourceOrganization"]) {
         assert.equal(dump.includes(needle), false, `persisted ${needle}`);
     }
 });
 
-
-const ADO_GUID = "499b84ac-1321-427f-aa17-267ca6975798";
+const SCOPE = `${FIXTURE_RESOURCE}/.default`;
 
 test("F1-S one bound scope: the event and the request row carry exactly the scope the sign-in acquires", async () => {
-    const ctx = await setup({ options: { approvalTimeoutMs: 3_000, env: ORG_ENV() } });
-    await assert.rejects(() => ctx.broker.getToken({ ...REQ, call: { toolName: "ado_rest", httpMethod: "POST", httpPath: "/contoso/_apis/wit/wiql" } }),
+    const ctx = await setup({ options: { approvalTimeoutMs: 3_000 } });
+    await assert.rejects(() => ctx.broker.getToken({ ...REQ, call: { toolName: "example_rest", httpMethod: "POST", httpPath: "/contoso/items/query", describe: DESCRIBE } }),
         (err) => err?.code === "IDENTITY_TOKEN_APPROVAL_TIMEOUT");
     const { data } = ctx.events[0];
     const [row] = [...ctx.store.requests.values()];
-    const acquired = `${ADO_GUID}/.default`;
-    assert.equal(data.scope, acquired, "the event names the scope the browser acquires");
-    assert.equal(row.context.requestedScope, acquired, "the request row is bound to the same scope");
+    assert.equal(data.scope, SCOPE, "the event names the scope the browser acquires");
+    assert.equal(row.context.requestedScope, SCOPE, "the request row is bound to the same scope");
     assert.equal("requestedScope" in data, false, "the event carries the bound scope once, as scope");
 });
 
 test("F1-S a resource with no canonical scope is refused before anything is asked", async () => {
     const { identityTokenRequestScope } = await loadBroker();
-    assert.equal(identityTokenRequestScope({ scope: `${ADO_GUID}/vso.code` }), `${ADO_GUID}/vso.code`);
-    for (const scope of [undefined, "", ` ${ADO_GUID}/vso.code`, `${ADO_GUID}/vso.code\n${ADO_GUID}/vso.work`, "a;b"]) {
+    assert.equal(identityTokenRequestScope({ scope: `${FIXTURE_RESOURCE}/code.read` }), `${FIXTURE_RESOURCE}/code.read`);
+    for (const scope of [undefined, "", ` ${FIXTURE_RESOURCE}/code.read`, `${FIXTURE_RESOURCE}/code.read\n${FIXTURE_RESOURCE}/items.read`, "a;b"]) {
         assert.throws(() => identityTokenRequestScope({ scope }), (err) => err?.code === "IDENTITY_TOKEN_SCOPE_UNBOUND" && err?.status === 500, JSON.stringify(scope));
     }
-    const defaultResources = (await loadResources()).resolveIdentityTokenResources({});
-    const unbound = await setup({ options: { approvalTimeoutMs: 3_000, env: ORG_ENV(),
-        resources: { ...defaultResources, ado: { ...defaultResources.ado, scope: "a;b" } } } });
+    const configured = (await loadResources()).resolveIdentityTokenResources({ PILOTSWARM_IDENTITY_TOKEN_RESOURCES: FIXTURE_RESOURCES_JSON });
+    const unbound = await setup({ options: { approvalTimeoutMs: 3_000,
+        resources: { ...configured, [FIXTURE_RESOURCE_KEY]: { ...configured[FIXTURE_RESOURCE_KEY], scope: "a;b" } } } });
     await assert.rejects(() => unbound.broker.getToken(REQ), (err) => err?.code === "IDENTITY_TOKEN_SCOPE_UNBOUND");
     assert.equal(unbound.events.length + unbound.store.requests.size, 0, "nothing is asked");
 });
 
 test("F1-S the stored bound scope keeps only a well-formed value", async () => {
     const { sanitizeIdentityTokenRequestContext } = await import("../../dist/identity-token-store.js");
-    const ok = `${ADO_GUID}/vso.code ${ADO_GUID}/vso.work`;
+    const ok = `${FIXTURE_RESOURCE}/code.read ${FIXTURE_RESOURCE}/items.read`;
     assert.equal(sanitizeIdentityTokenRequestContext({ requestedScope: ok }).requestedScope, ok);
-    for (const bad of [`${ok}\n${CANARY}`, "a;b", "", "   ", "a".repeat(1001), 7, null, ["vso.code"], `Bearer ${CANARY}`.replace(" ", "\t")]) {
+    for (const bad of [`${ok}\n${CANARY}`, "a;b", "", "   ", "a".repeat(1001), 7, null, ["code.read"], `Bearer ${CANARY}`.replace(" ", "\t")]) {
         assert.equal("requestedScope" in sanitizeIdentityTokenRequestContext({ requestedScope: bad }), false, JSON.stringify(bad));
     }
-    assert.equal("permissions" in sanitizeIdentityTokenRequestContext({ requestedScope: ok, permissions: [{ permissionScope: "vso.code" }] }), false,
+    assert.equal("permissions" in sanitizeIdentityTokenRequestContext({ requestedScope: ok, permissions: [{ permissionScope: "code.read" }] }), false,
         "no permission list is stored");
 });
 
@@ -388,7 +394,7 @@ const REVOKED = (err) => err?.code === "IDENTITY_TOKEN_REVOKED" && !String(err.m
 test("F2 race regression: a warm stored token read before a revoke whose decrypt finishes after it is refused at the dispatch boundary", async () => {
     for (const revoke of [(c) => c.store.bump(TREE), (c) => c.store.markOwnerRevoked()]) {
         const ctx = await setup({ options: { approvalTimeoutMs: 3_000 } });
-        await ctx.store.putStoredToken({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: await ctx.seal("cache", CANARY), expiresAt: ctx.now() + 3_600_000 });
+        await ctx.store.putStoredToken({ rootSessionId: TREE, resource: FIXTURE_RESOURCE_KEY, owner: OWNER, envelope: await ctx.seal("cache", CANARY), expiresAt: ctx.now() + 3_600_000 });
         const live = await ctx.broker.getToken(REQ);
         await ctx.broker.assertCurrent(live.lease);
         const read = ctx.store.getStoredToken;
@@ -416,7 +422,7 @@ test("F2 the dispatch check fails closed without a lease or when the store canno
     for (const lease of [undefined, null, {}, { rootSessionId: TREE }]) {
         await assert.rejects(() => ctx.broker.assertCurrent(lease), REVOKED);
     }
-    await ctx.store.putStoredToken({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: await ctx.seal("cache", CANARY), expiresAt: ctx.now() + 3_600_000 });
+    await ctx.store.putStoredToken({ rootSessionId: TREE, resource: FIXTURE_RESOURCE_KEY, owner: OWNER, envelope: await ctx.seal("cache", CANARY), expiresAt: ctx.now() + 3_600_000 });
     const got = await ctx.broker.getToken(REQ);
     ctx.store.isCurrent = async () => { throw new Error("db down"); };
     await assert.rejects(() => ctx.broker.assertCurrent(got.lease), (err) => typeof err?.code === "string" && err.code !== "" && !String(err.message).includes("db down"));
@@ -425,10 +431,10 @@ test("F2 the dispatch check fails closed without a lease or when the store canno
 test("F2 last served is stamped only when a live stored token is served, never for an expired row", async () => {
     const ctx = await setup({ options: { approvalTimeoutMs: 3_000 } });
     const sealed = await ctx.seal("cache", CANARY);
-    await ctx.store.putStoredToken({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: sealed, expiresAt: ctx.now() + 3_600_000 });
+    await ctx.store.putStoredToken({ rootSessionId: TREE, resource: FIXTURE_RESOURCE_KEY, owner: OWNER, envelope: sealed, expiresAt: ctx.now() + 3_600_000 });
     await ctx.broker.getToken(REQ);
     assert.equal(ctx.store.served.length, 1);
-    await ctx.store.putStoredToken({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: sealed, expiresAt: ctx.now() - 1_000 });
+    await ctx.store.putStoredToken({ rootSessionId: TREE, resource: FIXTURE_RESOURCE_KEY, owner: OWNER, envelope: sealed, expiresAt: ctx.now() - 1_000 });
     await assert.rejects(() => ctx.broker.getToken(REQ));
     assert.equal(ctx.store.served.length, 1);
 });
@@ -441,7 +447,7 @@ test("durable wait: no answer in 2 minutes marks the asking session waiting, end
     assert.match(err.message, /waiting on your approval/i);
     assert.match(err.message, /Retry and ask me/);
     assert.deepEqual([...ctx.store.waiting.values()].map((w) => [w.sessionId, w.rootSessionId, w.resource, w.owner.subject]),
-        [["child-1", TREE, "ado", OWNER.subject]]);
+        [["child-1", TREE, FIXTURE_RESOURCE_KEY, OWNER.subject]]);
     assert.deepEqual(ended, ["child-1"], "the asking session's turn is ended, so no worker is held");
 });
 
@@ -465,7 +471,7 @@ test("durable wait: a failed flag write still fails closed; a renewal timeout is
     await assert.rejects(() => ctx.broker.getToken(REQ), (err) => err?.code === "IDENTITY_TOKEN_APPROVAL_TIMEOUT");
     const ctx2 = await setup();
     const old = await ctx2.seal("cache", CANARY);
-    await ctx2.store.putStoredToken({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: old, expiresAt: ctx2.now() - 1_000 });
+    await ctx2.store.putStoredToken({ rootSessionId: TREE, resource: FIXTURE_RESOURCE_KEY, owner: OWNER, envelope: old, expiresAt: ctx2.now() - 1_000 });
     await assert.rejects(() => ctx2.broker.getToken(REQ), (err) => err?.code === "IDENTITY_SIGNIN_EXPIRED");
     assert.equal(ctx2.store.waiting.size, 0);
 });
@@ -497,7 +503,7 @@ test("durable wait: a late Allow of the expired request runs nothing; a wake ask
 });
 
 const CLAIMS_REFUSED = (err) => err?.code === "IDENTITY_TOKEN_CLAIMS_REFUSED" && err?.status === 403 && !String(err.message).includes("CANARY");
-const ROLES_TOKEN = claimsJwt({ roles: ["Things.Read"], scp: "vso.code vso.work" }, "CANARY-roles");
+const ROLES_TOKEN = claimsJwt({ roles: ["Things.Read"], scp: "code.read items.read" }, "CANARY-roles");
 
 /** A broker whose only request is answered with `token`, handed off once. */
 const handingOff = (token) => {
@@ -513,18 +519,18 @@ const handingOff = (token) => {
 
 test("TOKEN-CLAIMS the broker refuses app tokens and any roles claim on handoff and on a stored-token hit; nothing is stored", async () => {
     const bad = [
-        { idtyp: "app", scp: "vso.code vso.work" },
-        { roles: ["vso.code"] },
-        { roles: ["vso.code"], scp: "vso.code vso.work" },
-        { roles: [], scp: "vso.code vso.work" },
-        { roles: null, scp: "vso.code vso.work" },
+        { idtyp: "app", scp: "code.read items.read" },
+        { roles: ["code.read"] },
+        { roles: ["code.read"], scp: "code.read items.read" },
+        { roles: [], scp: "code.read items.read" },
+        { roles: null, scp: "code.read items.read" },
     ];
     for (const claims of bad) {
         const ctx = await handingOff(claimsJwt(claims, "CANARY-claims"));
         await assert.rejects(() => ctx.broker.getToken(REQ), CLAIMS_REFUSED, JSON.stringify(claims));
         assert.equal(ctx.store.tokens.size, 0);
         const ctx2 = await setup({ options: { approvalTimeoutMs: 3_000 } });
-        await ctx2.store.putStoredToken({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: await ctx2.seal("cache", claimsJwt(claims, "CANARY-claims-cache")), expiresAt: ctx2.now() + 3_600_000 });
+        await ctx2.store.putStoredToken({ rootSessionId: TREE, resource: FIXTURE_RESOURCE_KEY, owner: OWNER, envelope: await ctx2.seal("cache", claimsJwt(claims, "CANARY-claims-cache")), expiresAt: ctx2.now() + 3_600_000 });
         await assert.rejects(() => ctx2.broker.getToken(REQ), CLAIMS_REFUSED, JSON.stringify(claims));
         assert.equal(ctx2.store.tokens.size, 0, `${JSON.stringify(claims)}: the refused grant is dropped from the token store`);
         assert.equal(ctx2.events.length, 0, "no renewal asked for a refused grant");
@@ -540,8 +546,8 @@ test("TOKEN-CLAIMS the broker refuses app tokens and any roles claim on handoff 
 
 test("TOKEN-CLAIMS the broker does not filter scopes: write-capable, extra, missing or no scp grants are served", async () => {
     for (const claims of [
-        { scp: "vso.code vso.work vso.work_write vso.code_write" },
-        { scp: "vso.work" },
+        { scp: "code.read items.read items.write code.write" },
+        { scp: "items.read" },
         { scp: "user_impersonation" },
         { scp: "   " },
         {},
@@ -557,7 +563,7 @@ test("TOKEN-CLAIMS the broker does not filter scopes: write-capable, extra, miss
 test("TOKEN-CLAIMS a renewal handoff with a roles claim never replaces the stored token", async () => {
     const ctx = await setup();
     const old = await ctx.seal("cache", OLD_TOKEN);
-    await ctx.store.putStoredToken({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: old, expiresAt: ctx.now() + 2 * 60_000 });
+    await ctx.store.putStoredToken({ rootSessionId: TREE, resource: FIXTURE_RESOURCE_KEY, owner: OWNER, envelope: old, expiresAt: ctx.now() + 2 * 60_000 });
     assert.equal((await ctx.broker.getToken(REQ)).token.reveal(), OLD_TOKEN);
     assert.equal(ctx.events.at(-1).data.kind, "renewal");
     await ctx.handOff(ROLES_TOKEN, ctx.now() + 3_600_000);
@@ -569,13 +575,13 @@ test("TOKEN-CLAIMS a renewal handoff with a roles claim never replaces the store
 test("SCOPE-GRANT-RENEWAL-RACE a refused stored-token hit evicts only the version it read; a newer row written meanwhile survives", async () => {
     const ctx = await setup();
     const bad = await ctx.seal("cache", ROLES_TOKEN);
-    await ctx.store.putStoredToken({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: bad, expiresAt: ctx.now() + 3_600_000 });
+    await ctx.store.putStoredToken({ rootSessionId: TREE, resource: FIXTURE_RESOURCE_KEY, owner: OWNER, envelope: bad, expiresAt: ctx.now() + 3_600_000 });
     const fresh = await ctx.seal("cache", CANARY);
     const read = ctx.store.getStoredToken.bind(ctx.store);
     ctx.store.getStoredToken = async (...args) => {
         const row = await read(...args);
         // A concurrent renewal commits a good row after this read.
-        await ctx.store.putStoredToken({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: fresh, expiresAt: ctx.now() + 3_600_000, generation: 0 });
+        await ctx.store.putStoredToken({ rootSessionId: TREE, resource: FIXTURE_RESOURCE_KEY, owner: OWNER, envelope: fresh, expiresAt: ctx.now() + 3_600_000, generation: 0 });
         ctx.store.getStoredToken = read;
         return row;
     };
@@ -592,15 +598,15 @@ test("SCOPE-GRANT-RENEWAL-RACE an eviction invalidates outstanding renewals: a r
     const { resolveIdentityTokenResources } = await loadResources();
     const ctx = await setup({ options: { approvalTimeoutMs: 3_000 } });
     const brokerB = createIdentityTokenBroker({
-        store: ctx.store, keyProvider: ctx.keyProvider, resources: resolveIdentityTokenResources({}),
+        store: ctx.store, keyProvider: ctx.keyProvider, resources: resolveIdentityTokenResources({ PILOTSWARM_IDENTITY_TOKEN_RESOURCES: FIXTURE_RESOURCES_JSON }),
         recordEvent: async () => {}, now: ctx.now, sleep: async (ms) => { ctx.advance(ms); }, pollMs: 1_000,
         env: fixtureKeyProviderEnv(), approvalTimeoutMs: 3_000,
     });
     // Worker A serves a token near expiry and asks for a silent renewal.
-    await ctx.store.putStoredToken({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: await ctx.seal("cache", OLD_TOKEN), expiresAt: ctx.now() + 2 * 60_000 });
+    await ctx.store.putStoredToken({ rootSessionId: TREE, resource: FIXTURE_RESOURCE_KEY, owner: OWNER, envelope: await ctx.seal("cache", OLD_TOKEN), expiresAt: ctx.now() + 2 * 60_000 });
     assert.equal((await ctx.broker.getToken(REQ)).token.reveal(), OLD_TOKEN);
     assert.equal(ctx.events.at(-1).data.kind, "renewal");
-    const RENEWED = fakeJwt("vso.code vso.work", "CANARY-renewed");
+    const RENEWED = fakeJwt("code.read items.read", "CANARY-renewed");
     await ctx.handOff(RENEWED, ctx.now() + 3_600_000);
     // Worker A takes the renewal handoff; before it stores it, worker B refuses the stored row and evicts it.
     const take = ctx.store.takeHandoff.bind(ctx.store);
@@ -608,7 +614,7 @@ test("SCOPE-GRANT-RENEWAL-RACE an eviction invalidates outstanding renewals: a r
         const h = await take(...args);
         ctx.store.takeHandoff = take;
         // A refused row replaces the stored tokend one (same generation); worker B reads it, refuses it and evicts it.
-        await ctx.store.putStoredToken({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: await ctx.seal("cache", ROLES_TOKEN), expiresAt: ctx.now() + 3_600_000, generation: 0 });
+        await ctx.store.putStoredToken({ rootSessionId: TREE, resource: FIXTURE_RESOURCE_KEY, owner: OWNER, envelope: await ctx.seal("cache", ROLES_TOKEN), expiresAt: ctx.now() + 3_600_000, generation: 0 });
         await assert.rejects(() => brokerB.getToken(REQ), CLAIMS_REFUSED);
         return h;
     };

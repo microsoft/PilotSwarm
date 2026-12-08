@@ -12,8 +12,7 @@
  * regardless of the gate (fail closed).
  */
 import { runInIdentityTree } from "./identity-stamp-guard.js";
-import { STATIC_DELEGATED_TOOLS, delegatedToolNames, identityRouteRefusal, identityToolRoute, registerDelegatedTool, toolCredentialClass, type IdentityToolPolicyContext } from "./identity-tool-policy.js";
-import { IDENTITY_ADO_FETCH_DELEGATION, IDENTITY_KUSTO_FETCH_DELEGATION, delegatedEntryForTool } from "./identity-delegated-tools.js";
+import { delegatedToolNames, identityRouteRefusal, identityToolRoute, registerDelegatedTool, toolCredentialClass, type IdentityToolPolicyContext } from "./identity-tool-policy.js";
 
 export const IDENTITY_SESSION_DENIED = "IDENTITY_SESSION_DENIED";
 export const IDENTITY_SESSIONS_DISABLED = "IDENTITY_SESSIONS_DISABLED";
@@ -535,26 +534,20 @@ export function rethrowIdentityError(error: unknown): never {
 /** A transport or catalog that cannot enforce identity isolation. */
 export const IDENTITY_TRANSPORT_INCOMPATIBLE = "IDENTITY_TRANSPORT_INCOMPATIBLE";
 
-/**
- * Tools that act as the owner in an identity session. Same name and parameters as in a regular
- * session; in an identity tree the guard runs them only through the worker's trusted user-token delegate and
- * refuses them otherwise. A worker that registers one offers it to identity sessions.
- */
-export const IDENTITY_OWNER_TOKEN_TOOLS: readonly string[] = STATIC_DELEGATED_TOOLS;
-
 const OWNER_TOKEN_TOOL_NAME = /^[A-Za-z0-9_.-]{1,64}$/;
 
 /**
- * Internal: called only by attachIdentityToolDelegates for a statically registered tool that carries the
- * IDENTITY_KUSTO_FETCH_DELEGATION binding. It becomes delegated in the identity tool policy; a name that already has
- * another class (a platform, tree-local or stamp tool) never does.
+ * Internal: called only by attachIdentityToolDelegates for a statically registered tool that declares
+ * `identityCredential: "user"`. Same name and parameters as in a regular session; in an identity tree the guard runs
+ * it only through the worker's trusted user-token delegate and refuses it otherwise. It becomes delegated in the
+ * identity tool policy; a name that already has another class (a platform, tree-local or stamp tool) never does.
  */
 export function registerIdentityOwnerTokenTool(name: string): boolean {
     if (typeof name !== "string" || !OWNER_TOKEN_TOOL_NAME.test(name)) return false;
     return registerDelegatedTool(name);
 }
 
-/** Every tool that acts as the owner in a Run-as-me session: ado_rest plus the marked tools this worker registered. */
+/** Every tool that acts as the owner in a Run-as-me session: the tools this worker registered with `identityCredential: "user"`. */
 export function identityOwnerTokenToolNames(): string[] {
     return delegatedToolNames();
 }
@@ -566,7 +559,7 @@ export function isIdentityOwnerTokenTool(name: unknown): boolean {
 /** Delegates created by the worker's identity token path, with the binding each serves. A tool cannot supply its own. */
 const trustedIdentityToolDelegates = new WeakMap<Function, string>();
 
-/** Internal: called only by createIdentityAdoDelegation. Not exported from the package index. */
+/** Internal: called only by createIdentityUserDelegation. Not exported from the package index. */
 export function trustIdentityToolDelegate(delegate: Function, delegation: string): void {
     trustedIdentityToolDelegates.set(delegate, delegation);
 }
@@ -576,12 +569,13 @@ export function trustedIdentityDelegateBinding(delegate: unknown): string | null
     return typeof delegate === "function" ? trustedIdentityToolDelegates.get(delegate) ?? null : null;
 }
 
-/** True when the delegate is trusted and serves exactly the binding the tool carries (ado_rest: the ADO binding). */
+/** The binding the worker's user-token delegate serves. */
+const USER_FETCH_BINDING = "user-fetch-v1";
+
+/** True when the tool declares that it acts as the user and the delegate is the worker's trusted user-token delegate. */
 function trustedDelegateFor(tool: any, delegate: unknown): boolean {
-    if (typeof delegate !== "function") return false;
-    const served = trustedIdentityToolDelegates.get(delegate);
-    const entry = delegatedEntryForTool(tool);
-    return !!entry && served === entry.delegation;
+    if (typeof delegate !== "function" || tool?.identityCredential !== "user") return false;
+    return trustedIdentityToolDelegates.get(delegate) === USER_FETCH_BINDING;
 }
 
 /** Base-prompt sections that teach tools a Run-as-me session does not have, or teach them with shared or stamp access. */
@@ -604,7 +598,7 @@ Workflows are available in this Run-as-me session, with these limits:
 
 - A Workflow you start runs inside this session tree only. You cannot read, change or answer another tree's Workflows.
 - Agent steps act as the signed-in user, with the same tool limits and approvals as this session. They never use a cluster, managed, or workload identity.
-- Script steps run in a sandbox with no network and no credentials: no cluster identity and no user token. A script can call ado_rest as the user when the Workflow lists it in \`scriptTools\`. The call runs outside the sandbox, with the same Allow prompt and the same approval as an agent step's call, and the script gets only the result. Any other credential tool fails with IDENTITY_USER_AUTH_UNAVAILABLE.
+- Script steps run in a sandbox with no network and no credentials: no cluster identity and no user token. A script can call a tool that acts as the user (TOOLS_ACTING_AS_USER) when the Workflow lists it in \`scriptTools\`. The call runs outside the sandbox, with the same Allow prompt and the same approval as an agent step's call, and the script gets only the result. Any other credential tool fails with IDENTITY_USER_AUTH_UNAVAILABLE.
 - The deployment's step-kind policy can turn off script or agent steps in Run-as-me sessions. A run that uses a step kind it turns off is refused, also after a restart.
 - If the worker cannot sandbox a script, the run is refused with IDENTITY_SCRIPT_SANDBOX_UNAVAILABLE. It never runs unsandboxed.`;
 
@@ -620,7 +614,10 @@ export function identitySessionUnavailableNote(offered?: IdentitySessionOfferedT
 
 ${list} ${plural ? "are" : "is"} not available in this Run-as-me session. Do not offer, promise or plan to use ${plural ? "them" : "it"}. Show results as Markdown tables or text in your reply${offered?.facts ? "" : ", and keep state in the conversation"}. If the user asks for ${missing.length === 1 ? single[missing[0]] : "one of them"}, say plainly that this session cannot use it, and that a regular session can.`);
     }
-    if (offered?.workflows) parts.push(IDENTITY_SESSION_WORKFLOWS_NOTE);
+    if (offered?.workflows) {
+        const names = identityOwnerTokenToolNames().map((n) => `\`${n}\``);
+        parts.push(IDENTITY_SESSION_WORKFLOWS_NOTE.replace("TOOLS_ACTING_AS_USER", names.length ? names.join(", ") : "none on this worker"));
+    }
     if (offered?.facts) {
         parts.push(`## Facts in this session
 
@@ -643,15 +640,12 @@ export interface IdentitySessionPrincipal {
     email?: string | null;
 }
 
-/** The delegated-tool bindings live in the registry (identity-delegated-tools). */
-export { IDENTITY_ADO_FETCH_DELEGATION, IDENTITY_KUSTO_FETCH_DELEGATION };
-
 /**
- * True when the tool's binding says it authenticates as the session user in a Run-as-me session: a delegated tool whose
- * binding is its registry entry's. A tool's description cannot claim this; only its binding.
+ * True when the tool authenticates as the session user in a Run-as-me session: a delegated tool that declares
+ * `identityCredential: "user"`. A tool's description cannot claim this; only its declaration.
  */
-export function identityToolActsAsSessionUser(tool: { name?: string; identityDelegation?: unknown } | null | undefined): boolean {
-    return isIdentityOwnerTokenTool(tool?.name) && delegatedEntryForTool(tool) !== null;
+export function identityToolActsAsSessionUser(tool: { name?: string; identityCredential?: unknown } | null | undefined): boolean {
+    return isIdentityOwnerTokenTool(tool?.name) && tool?.identityCredential === "user";
 }
 
 const CLUSTER_IDENTITY_WORDING = /\b(?:workload|managed|cluster)[\s-]+identit(?:y|ies)(?:'s)?/i;
@@ -663,7 +657,7 @@ const AS_CLUSTER_IDENTITY = /\b(?:the\s+)?(?:[A-Z][\w-]*\s+)?(?:workload|managed
  * the signed-in user in place of the identity it names in a regular session; any other sentence that names a
  * cluster, managed or workload identity is dropped. A regular session never calls this.
  */
-export function identitySessionToolDescription(tool: { name?: string; description?: unknown; identityDelegation?: unknown }): string {
+export function identitySessionToolDescription(tool: { name?: string; description?: unknown; identityCredential?: unknown }): string {
     const text = typeof tool?.description === "string" ? tool.description : "";
     const actsAsUser = identityToolActsAsSessionUser(tool);
     if (!CLUSTER_IDENTITY_WORDING.test(text)) return text;
@@ -781,12 +775,6 @@ export function identityToolRefusal(code: string, message: string): IdentityTool
     return { resultType: "failure", textResultForLlm: `${code}: ${body}`, error: body, code };
 }
 
-/** Test hook: observes every entry into openIdentityOwnerTokenTool (agent and script callers alike). */
-let ownerTokenEntryObserver: ((entry: { tool: string; durableSessionId: string | undefined; interactive: true }) => void) | null = null;
-export function __observeIdentityOwnerTokenEntryForTests(observer: typeof ownerTokenEntryObserver): void {
-    ownerTokenEntryObserver = observer;
-}
-
 /**
  * The host's check at the send boundary of a Workflow script step's owner-token call (SEC-WFST-005). The trusted fetch
  * runs it after the token's dispatch check and immediately before it sends: a stopped caller (signal) sends nothing.
@@ -814,7 +802,6 @@ export function openIdentityOwnerTokenTool<T extends { name: string; handler?: (
     opts?: { sendGate?: IdentitySendGate; workflow?: { runId: string; nodeExecutionId: string; step: number } },
 ): T {
     const name = safeToolName(tool?.name);
-    ownerTokenEntryObserver?.({ tool: name, durableSessionId, interactive: true });
     const delegate = (tool as any)?.identityDelegate;
     if (isIdentityOwnerTokenTool(tool?.name) && trustedDelegateFor(tool, delegate) && typeof tool.handler === "function") {
         const handler = opts?.sendGate || opts?.workflow

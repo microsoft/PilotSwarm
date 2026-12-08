@@ -13,9 +13,11 @@ import { join } from "node:path";
 import { SessionManager } from "../../dist/session-manager.js";
 import * as identitySessions from "../../dist/identity-sessions.js";
 import * as toolPolicy from "../../dist/identity-tool-policy.js";
+import { attachIdentityToolDelegates } from "../../dist/identity-user-fetch.js";
 const { IdentitySessionError } = identitySessions;
 
 const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";
+const USER_TOOL = "example_rest";
 const ALICE = { provider: "test", subject: "alice" };
 const ROWS = {
     "ida-root": { root: "ida-root", mode: "user" },
@@ -51,8 +53,11 @@ function managerFixture(t) {
         deleteSession: async () => {},
     });
     manager.setSessionCatalog({ cmsSchema: "cms_idspawn", getSessionIdentity: async (id) => identityOf(id), getSession: async (id) => rowOf(id) });
-    const adoRest = { name: "ado_rest", description: "owner token", parameters: { type: "object", properties: {} }, handler: async () => ({}) };
-    manager.setToolRegistry(new Map([["ado_rest", adoRest]]), { staticNames: new Set(["ado_rest"]) });
+    // An application tool that acts as the user, registered as a worker would (the declaration; no delegate needed here).
+    const userTool = { name: USER_TOOL, description: "owner token", parameters: { type: "object", properties: {} },
+        identityCredential: "user", handler: async () => ({}) };
+    attachIdentityToolDelegates([userTool], null);
+    manager.setToolRegistry(new Map([[USER_TOOL, userTool]]), { staticNames: new Set([USER_TOOL]) });
     t.after(async () => {
         for (const id of [...manager.sessions.keys()]) await manager.dropWarmSession(id);
         fs.rmSync(home, { recursive: true, force: true });
@@ -63,31 +68,31 @@ function managerFixture(t) {
 /** The shape captureSpawnTools stored on children spawned before this fix. */
 const spawnBinding = (stateId = "spawn") => ({
     policy: "node-parent-tools-v1", parentSessionId: "ida-root", owner: ALICE, config: {},
-    capabilities: { selections: [] }, tools: [{ name: "ado_rest", schemaHash: "h" }], sourceRevisions: {}, excludedTools: [],
+    capabilities: { selections: [] }, tools: [{ name: USER_TOOL, schemaHash: "h" }], sourceRevisions: {}, excludedTools: [],
     boundAgentFingerprint: "", ...(stateId === null ? {} : { agentStepStateId: stateId }),
 });
 
-const NAMED = { name: "ado-work-item-manager", tools: ["ado_rest"] };
+const NAMED = { name: "example-item-manager", tools: [USER_TOOL] };
 
 test("SPAWN-01 an identity parent's spawn, named or unnamed, with or without a grant, carries no Workflow binding", async (t) => {
     withFlag(t);
     const { manager } = managerFixture(t);
-    for (const [agent, grant] of [[NAMED, ["ado_rest"]], [NAMED, undefined], [null, ["ado_rest"]], [null, "all"], [null, undefined]]) {
+    for (const [agent, grant] of [[NAMED, [USER_TOOL]], [NAMED, undefined], [null, [USER_TOOL]], [null, "all"], [null, undefined]]) {
         const what = `${agent ? "named" : "unnamed"} grant=${JSON.stringify(grant)}`;
         const composition = await manager.captureSpawnTools("ida-root", { toolNames: [] }, grant, undefined, agent);
         assert.equal(composition.toolGrant, undefined, `${what}: no Workflow binding`);
     }
-    const capped = await manager.captureSpawnTools("ida-root", { toolNames: [] }, ["ado_rest"], ["ado_rest"], NAMED);
-    assert.deepEqual(capped, { toolCeiling: ["ado_rest"] }, "the tools ceiling is kept");
+    const capped = await manager.captureSpawnTools("ida-root", { toolNames: [] }, [USER_TOOL], [USER_TOOL], NAMED);
+    assert.deepEqual(capped, { toolCeiling: [USER_TOOL] }, "the tools ceiling is kept");
 });
 
-test("SPAWN-02 a child in an identity tree is offered no denied tool, and keeps ado_rest", async (t) => {
+test("SPAWN-02 a child in an identity tree is offered no denied tool, and keeps its user-credential tool", async (t) => {
     withFlag(t);
     const { manager, configs } = managerFixture(t);
-    for (const config of [{ toolNames: [] }, { toolNames: ["ado_rest"], boundAgentName: undefined }]) {
+    for (const config of [{ toolNames: [] }, { toolNames: [USER_TOOL], boundAgentName: undefined }]) {
         await manager.getOrCreate("ida-child", config, { turnIndex: 0 });
         const offered = configs.at(-1).availableTools;
-        assert.ok(offered.includes("ado_rest"));
+        assert.ok(offered.includes(USER_TOOL));
         for (const name of offered) {
             assert.equal(toolPolicy.isIdentityDeniedTool(name), false, `${name} is not a denied tool`);
         }
@@ -100,7 +105,7 @@ test("SPAWN-03 a child stored with the old spawn binding loads; its tools follow
     const { manager, configs } = managerFixture(t);
     await manager.getOrCreate("ida-child", { toolNames: [], toolGrant: spawnBinding() }, { turnIndex: 0 });
     const offered = configs.at(-1).availableTools;
-    assert.ok(offered.includes("ado_rest"));
+    assert.ok(offered.includes(USER_TOOL));
     assert.ok(!offered.includes("bash"), "CLI built-ins are not declared, so they are not offered");
     assert.ok(offered.every(name => !toolPolicy.isIdentityDeniedTool(name)), "no denied tool");
 });

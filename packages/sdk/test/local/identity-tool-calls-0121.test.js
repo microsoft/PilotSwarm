@@ -41,18 +41,18 @@ describe("migration 0121: identity_tool_calls, one audit table for every tool ca
             expect(rls).toEqual({ relrowsecurity: true, relforcerowsecurity: true });
 
             const store = createPgIdentityToolCallStore({ pool, schema });
-            const chat = { owner: ALICE, rootSessionId: "root-a", sessionId: "chat-a", tool: "ado_rest", resource: "ado" };
+            const chat = { owner: ALICE, rootSessionId: "root-a", sessionId: "chat-a", tool: "example_rest", resource: "example-api" };
             const id = await store.recordAttempt({ ...chat, outcome: "attempt" });
             expect((await store.listCalls(ALICE, { sessionId: "chat-a" }))[0].outcome).toBe("attempt");
             await store.settle(id, ALICE, "ok");
             await store.settle(id, ALICE, "HTTP_500"); // settled once
             await store.recordAttempt({ ...chat, outcome: "IDENTITY_TOKEN_APPROVAL_DENIED" });
             await store.recordAttempt({ owner: ALICE, rootSessionId: "root-a", sessionId: "wf-a", runId: "run-1", nodeExecutionId: "n-1",
-                step: 1, tool: "kusto_query", resource: "kusto", outcome: "attempt" });
+                step: 1, tool: "example_query", resource: "other-api", outcome: "attempt" });
             const own = await store.listCalls(ALICE, { sessionId: "chat-a" });
             expect(own.map(r => [r.outcome, r.runId, r.step, r.endedAt !== null])).toEqual([["ok", null, null, true],
                 ["IDENTITY_TOKEN_APPROVAL_DENIED", null, null, true]]);
-            expect((await store.listCalls(ALICE, { runId: "run-1" })).map(r => [r.sessionId, r.step, r.tool])).toEqual([["wf-a", 1, "kusto_query"]]);
+            expect((await store.listCalls(ALICE, { runId: "run-1" })).map(r => [r.sessionId, r.step, r.tool])).toEqual([["wf-a", 1, "example_query"]]);
             expect(await store.listCalls(BOB)).toEqual([]); // row security: another owner sees nothing
             await store.settle(id, BOB, "ok"); // and cannot settle (no row visible)
             expect((await store.listCalls(ALICE, { sessionId: "chat-a" }))[0].outcome).toBe("ok");
@@ -78,7 +78,7 @@ describe("migration 0121: identity_tool_calls, one audit table for every tool ca
                 const T = `"${schema}".identity_tool_calls`;
                 const rid = randomUUID();
                 await asRole(null, `INSERT INTO ${T} (call_id, owner_provider, owner_subject, root_session_id, session_id, tool, resource)
-                    VALUES ($1, 'entra', 'oid-alice', 'root-a', 'child-a', 'ado_rest', 'ado')`, [rid]);
+                    VALUES ($1, 'entra', 'oid-alice', 'root-a', 'child-a', 'example_rest', 'example-api')`, [rid]);
                 expect((await asRole(null, `SELECT count(*)::int AS n FROM ${T}`)).rows[0].n).toBe(0);
                 expect((await asRole("entra\u0001oid-bob", `SELECT count(*)::int AS n FROM ${T}`)).rows[0].n).toBe(0);
                 expect((await asRole("entra\u0001oid-alice", `SELECT count(*)::int AS n FROM ${T} WHERE session_id = 'child-a'`)).rows[0].n).toBe(1);
@@ -110,8 +110,8 @@ describe("migration 0121: identity_tool_calls, one audit table for every tool ca
             const T0 = `"${schema}".workflow_identity_tool_calls`;
             await pool.query(`INSERT INTO ${T0} (owner_provider, owner_subject, root_session_id, workflow_session_id, run_id,
                 node_execution_id, step, tool, resource, outcome, ended_at)
-                VALUES ('entra', 'oid-alice', 'root-a', 'wf-a', 'run-1', 'n-1', 1, 'ado_rest', 'ado', 'ok', now()),
-                       ('entra', 'oid-alice', 'root-a', 'wf-a', 'run-1', 'n-1', 2, 'ado_rest', 'ado', 'attempt', NULL)`);
+                VALUES ('entra', 'oid-alice', 'root-a', 'wf-a', 'run-1', 'n-1', 1, 'example_rest', 'example-api', 'ok', now()),
+                       ('entra', 'oid-alice', 'root-a', 'wf-a', 'run-1', 'n-1', 2, 'example_rest', 'example-api', 'attempt', NULL)`);
             expect((await pool.query(`SELECT count(*)::int AS n FROM ${T0}`)).rows[0].n).toBe(2);
             const applied = async () => (await pool.query(`SELECT version FROM "${schema}".schema_migrations ORDER BY version`)).rows.map(r => r.version);
             expect((await applied()).slice(-1)).toEqual(["0120"]);
@@ -136,7 +136,7 @@ describe("migration 0121: identity_tool_calls, one audit table for every tool ca
             const store = createPgIdentityToolCallStore({ pool, schema });
             expect(await store.listCalls(ALICE)).toEqual([]);
             const id = await store.recordAttempt({ owner: ALICE, rootSessionId: "root-a", sessionId: "wf-a", runId: "run-1",
-                nodeExecutionId: "n-1", step: 1, tool: "ado_rest", resource: "ado", outcome: "attempt" });
+                nodeExecutionId: "n-1", step: 1, tool: "example_rest", resource: "example-api", outcome: "attempt" });
             await store.settle(id, ALICE, "ok");
             expect((await store.listCalls(ALICE, { runId: "run-1" })).map(r => [r.sessionId, r.step, r.outcome])).toEqual([["wf-a", 1, "ok"]]);
         } finally {
@@ -169,11 +169,11 @@ describe("migration 0122: identity_tool_calls.base_url", () => {
                 } catch (err) { await c.query("ROLLBACK"); throw err; } finally { c.release(); }
             };
             const ins = (url) => asAlice(`INSERT INTO ${T} (call_id, owner_provider, owner_subject, root_session_id, session_id, tool, resource, outcome, base_url)
-                VALUES ($1, 'entra', 'oid-alice', 'root-a', 's-a', 'ado_rest', 'ado', 'attempt', $2)`, [randomUUID(), url]);
-            const base = "https://dev.azure.com/msdata/Database%20Systems/_apis/wit/wiql";
+                VALUES ($1, 'entra', 'oid-alice', 'root-a', 's-a', 'example_rest', 'example-api', 'attempt', $2)`, [randomUUID(), url]);
+            const base = "https://api.example.test/contoso/Database%20Systems/items/query";
             const id = randomUUID();
             await asAlice(`INSERT INTO ${T} (call_id, owner_provider, owner_subject, root_session_id, session_id, tool, resource, outcome, base_url)
-                VALUES ($1, 'entra', 'oid-alice', 'root-a', 's-a', 'ado_rest', 'ado', 'attempt', $2)`, [id, base]);
+                VALUES ($1, 'entra', 'oid-alice', 'root-a', 's-a', 'example_rest', 'example-api', 'attempt', $2)`, [id, base]);
             await expect(ins(`${base}?api-version=7.1`)).rejects.toThrow(/identity_tool_calls_base_url_shape/);
             await expect(ins(`${base}#x`)).rejects.toThrow(/identity_tool_calls_base_url_shape/);
             await expect(ins(`https://h/${"a".repeat(600)}`)).rejects.toThrow(/identity_tool_calls_base_url_shape/);
@@ -182,8 +182,8 @@ describe("migration 0122: identity_tool_calls.base_url", () => {
             await asAlice(`UPDATE ${T} SET outcome = 'ok', ended_at = now() WHERE call_id = $1`, [id]);
             expect((await asAlice(`SELECT base_url FROM ${T} WHERE call_id = $1`, [id])).rows[0].base_url).toBe(base);
             const store = createPgIdentityToolCallStore({ pool, schema });
-            const id2 = await store.recordAttempt({ owner: ALICE, rootSessionId: "root-a", sessionId: "s-a", tool: "ado_rest",
-                resource: "ado", outcome: "attempt", baseUrl: base });
+            const id2 = await store.recordAttempt({ owner: ALICE, rootSessionId: "root-a", sessionId: "s-a", tool: "example_rest",
+                resource: "example-api", outcome: "attempt", baseUrl: base });
             await store.settle(id2, ALICE, "ok");
             expect((await store.listCalls(ALICE)).find(r => r.callId === id2)?.baseUrl).toBe(base);
         } finally {

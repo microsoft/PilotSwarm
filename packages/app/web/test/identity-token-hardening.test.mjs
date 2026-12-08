@@ -24,7 +24,8 @@ import {
     createFixtureKeyProvider,
     FIXTURE_TENANT_ID,
     FIXTURE_CLIENT_ID,
-    FIXTURE_ADO_ORGANIZATION,
+    FIXTURE_RESOURCE_KEY,
+    FIXTURE_RESOURCE,
     fixtureProfileEnv,
     fixturePortalEnv,
 } from "../../../sdk/test/support/identity-token-fixture.mjs";
@@ -38,8 +39,9 @@ import { createJsonRpcError } from "../server.js";
 process.env.PILOTSWARM_IDENTITY_SESSIONS = "1";
 
 const TENANT = FIXTURE_TENANT_ID;
-const ADO = "499b84ac-1321-427f-aa17-267ca6975798";
-const RESOURCES = { ado: { resource: ADO, audiences: [ADO], scope: `${ADO}/.default` } };
+const KEY = FIXTURE_RESOURCE_KEY;
+const API = FIXTURE_RESOURCE;
+const RESOURCES = { [KEY]: { resource: API, audiences: [API], scope: `${API}/.default` } };
 const CLIENT = FIXTURE_CLIENT_ID;
 const ALICE = { provider: "entra", subject: "oid-alice" };
 const CAROL = { provider: "entra", subject: "oid-carol" };
@@ -55,14 +57,14 @@ const keyResolver = async () => publicKey;
 async function mint(claims = {}, { key = privateKey, expSeconds = 3600 } = {}) {
     const iat = Math.floor(NOW / 1000);
     const body = {
-        aud: ADO, tid: TENANT, oid: ALICE.subject, scp: "vso.code vso.work", ver: "1.0", appid: CLIENT,
+        aud: API, tid: TENANT, oid: ALICE.subject, scp: "items.read items.write", ver: "1.0", appid: CLIENT,
         iss: `https://sts.windows.net/${TENANT}/`, iat, nbf: iat, exp: iat + expSeconds, ...claims,
     };
     for (const k of Object.keys(body)) if (body[k] === undefined) delete body[k];
     return new jose.SignJWT(body).setProtectedHeader({ alg: "RS256", kid: "k1" }).sign(key);
 }
 
-const vopts = (over = {}) => ({ resource: RESOURCES.ado, owner: ALICE, principal: signedIn(ALICE), keyResolver, now: () => NOW, ...over });
+const vopts = (over = {}) => ({ resource: RESOURCES[KEY], owner: ALICE, principal: signedIn(ALICE), keyResolver, now: () => NOW, ...over });
 
 async function refusal(promise) {
     try { await promise; } catch (e) { return e; }
@@ -137,7 +139,7 @@ test("PH-01b without the tenant or client setting the validator refuses before r
 
 // ── fixture for runtime calls ───────────────────────────────────────────
 
-const REQ = { "r-1": { sessionId: "ida", rootSessionId: "ida", resource: "ado", owner: ALICE, status: "pending", action: "read repos", requestedScope: RESOURCES.ado.scope, expiresAt: NOW + 3_600_000 * 24 * 365, generation: 0 } };
+const REQ = { "r-1": { sessionId: "ida", rootSessionId: "ida", resource: KEY, owner: ALICE, status: "pending", action: "read repos", requestedScope: RESOURCES[KEY].scope, expiresAt: NOW + 3_600_000 * 24 * 365, generation: 0 } };
 
 function fixture({ settings = {}, writeFails = null } = {}) {
     const handoffs = [];

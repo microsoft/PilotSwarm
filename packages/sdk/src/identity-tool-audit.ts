@@ -8,8 +8,8 @@
  * call refused before that point gets one row with the refusal's code. No row holds a token, header, argument or
  * result.
  *
- * The one writer is the trusted delegate (identity-ado-tools.ts): createIdentityAdoDelegation builds it and both the
- * ADO and the Kusto fetch use it; a script step's refusals before the delegate use the same writer. The deployment
+ * The one writer is the trusted delegate (identity-user-fetch.ts): createIdentityUserDelegation builds it and every
+ * userFetch call uses it; a script step's refusals before the delegate use the same writer. The deployment
  * setting PILOTSWARM_IDENTITY_TOOL_AUDIT (off | on, unset = off) decides whether it writes: off writes no row for any
  * source, and only the `[identity] ...` log line and the services' own logs remain.
  */

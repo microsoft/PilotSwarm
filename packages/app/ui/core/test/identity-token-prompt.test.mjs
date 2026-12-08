@@ -16,7 +16,7 @@ import assert from "node:assert/strict";
 import { PilotSwarmUiController, appReducer, createInitialState, createStore, selectConfirmModal, selectSessionRows, selectIdentityWaitingBar, IDENTITY_WAKE_PROMPT } from "../src/index.js";
 
 const CANARY = "CANARY-eyJ0eXAiOiJKV1Qi.ui-canary.sig";
-const SCOPE = "499b84ac-1321-427f-aa17-267ca6975798/.default";
+const SCOPE = "api://example-api/.default";
 const ALICE = { provider: "entra", subject: "oid-alice", displayName: "Alice" };
 const NOW = Date.now();
 
@@ -76,7 +76,7 @@ const approvalEvent = (over = {}) => ({
     eventType: "identity.token_approval_requested",
     seq: 10,
     createdAt: new Date(NOW).toISOString(),
-    data: { requestId: "r-1", resource: "ado", scope: SCOPE, action: "Read Azure DevOps as you (ado_rest GET)", agent: "generic", kind: "approval", ...over },
+    data: { requestId: "r-1", resource: "example-api", scope: SCOPE, action: "Use Example API as you (example_rest GET)", agent: "generic", kind: "approval", ...over },
 });
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -92,8 +92,8 @@ test("TP-01 an approval request in the owner's identity tree opens a confirm pro
     assert.equal(modal.action, "identityTokenApproval");
     assert.equal(modal.sessionId, "idc");
     assert.equal(modal.requestId, "r-1");
-    assert.match(String(modal.message), /Azure DevOps|ADO/);
-    assert.match(String(modal.message), /ado_rest/);
+    assert.match(String(modal.message), /example-api/, "no display name in the event: the resource key");
+    assert.match(String(modal.message), /example_rest/);
     assert.match(String(modal.message), /generic/i);
     assert.equal(calls.acquire.length, 0, "nothing is acquired before the owner allows");
 });
@@ -105,7 +105,7 @@ test("TP-02 Allow acquires a token for the scope (popup allowed) and submits it;
     await controller.confirmModal();
     await settle();
     assert.deepEqual(calls.acquire, [{ scope: SCOPE, interactive: true }]);
-    assert.deepEqual(calls.submit, [{ sessionId: "idc", requestId: "r-1", token: CANARY, action: "Read Azure DevOps as you (ado_rest GET)" }]);
+    assert.deepEqual(calls.submit, [{ sessionId: "idc", requestId: "r-1", token: CANARY, action: "Use Example API as you (example_rest GET)" }]);
     assert.equal(modalOf(store), null);
     noCanary(store);
     assert.ok(!String(store.getState().ui.statusText ?? "").includes(CANARY));
@@ -117,7 +117,7 @@ test("TP-03 Deny (closing the prompt) tells the portal; no token is acquired", a
     await settle();
     controller.closeModal();
     await settle();
-    assert.deepEqual(calls.deny, [{ sessionId: "idc", requestId: "r-1", action: "Read Azure DevOps as you (ado_rest GET)" }]);
+    assert.deepEqual(calls.deny, [{ sessionId: "idc", requestId: "r-1", action: "Use Example API as you (example_rest GET)" }]);
     assert.equal(calls.acquire.length, 0);
     assert.equal(calls.submit.length, 0);
     assert.equal(modalOf(store), null);
@@ -130,7 +130,7 @@ test("TP-04 a renewal near expiry is answered silently, without a prompt", async
     await settle();
     assert.equal(modalOf(store), null);
     assert.deepEqual(calls.acquire, [{ scope: SCOPE, interactive: false }]);
-    assert.deepEqual(calls.submit, [{ sessionId: "idc", requestId: "r-2", token: CANARY, action: "Read Azure DevOps as you (ado_rest GET)" }]);
+    assert.deepEqual(calls.submit, [{ sessionId: "idc", requestId: "r-2", token: CANARY, action: "Use Example API as you (example_rest GET)" }]);
     noCanary(store);
 });
 
@@ -145,7 +145,7 @@ test("TP-05 a renewal whose silent sign-in fails falls back to the prompt", asyn
     assert.equal(calls.submit.length, 0);
     await controller.confirmModal();
     await settle();
-    assert.deepEqual(calls.submit, [{ sessionId: "idc", requestId: "r-3", token: CANARY, action: "Read Azure DevOps as you (ado_rest GET)" }]);
+    assert.deepEqual(calls.submit, [{ sessionId: "idc", requestId: "r-3", token: CANARY, action: "Use Example API as you (example_rest GET)" }]);
 });
 
 test("TP-06 a sign-in failure after Allow denies the request and reaches the status line without a token", async () => {
@@ -157,7 +157,7 @@ test("TP-06 a sign-in failure after Allow denies the request and reaches the sta
     await controller.confirmModal();
     await settle();
     assert.equal(calls.submit.length, 0);
-    assert.deepEqual(calls.deny, [{ sessionId: "idc", requestId: "r-1", action: "Read Azure DevOps as you (ado_rest GET)" }]);
+    assert.deepEqual(calls.deny, [{ sessionId: "idc", requestId: "r-1", action: "Use Example API as you (example_rest GET)" }]);
     assert.match(String(store.getState().ui.statusText ?? ""), /sign-in|consent/i);
 });
 
@@ -244,8 +244,8 @@ test("TP-11 the pop-up shows exactly the calling session ID, its live title and 
     controller.mergeSessionEvent("ida", approvalEvent({
         requestId: "r-ctx", askingSessionId: "idc",
         askingSessionTitle: "Stale event title", promptExcerpt: "List my work items",
-        toolName: "ado_rest", provider: "Azure DevOps", target: `contoso${BIDI}`, maskedCall: "POST /{organization}/{project}/_apis/wit/wiql",
-        httpMethod: "POST", httpRoute: "/x", resourceOrganization: "contoso", resourceProject: "Fabrikam", project: "Fabrikam",
+        toolName: "example_rest", provider: "Example API", target: `acct${BIDI}`, maskedCall: "POST /{account}/{project}/items/query",
+        httpMethod: "POST", httpRoute: "/x", resourceAccount: "acct", resourceProject: "Fabrikam", project: "Fabrikam",
         parentSessionId: "ida", parentSessionTitle: "Mine", rootSessionTitle: "Mine",
         body: CANARY, authorization: `Bearer ${CANARY}`, headers: { authorization: CANARY },
     }));
@@ -259,9 +259,10 @@ test("TP-11 the pop-up shows exactly the calling session ID, its live title and 
     assert.equal(details["Session ID"].text, "idc");
     assert.equal(details["Session ID"].sessionId, "idc");
     assert.equal(details["Session title"].text, "Child", "the title comes from the session list, not the event");
-    assert.equal(details["Tool call"].text, "ado_rest · Azure DevOps · contoso · POST /{organization}/{project}/_apis/wit/wiql", "provider-generic; a project value is never shown");
+    assert.equal(details["Tool call"].text, "example_rest · Example API · acct · POST /{account}/{project}/items/query", "provider-generic; a project value is never shown");
+    assert.match(String(modal.message), /call Example API \(/, "the prompt names the resource's display name");
     const dump = JSON.stringify(store.getState(), (k, v) => (v instanceof Map ? [...v.entries()] : v));
-    for (const needle of ["List my work items", "Stale event title", "parentSessionTitle", "promptExcerpt", "Fabrikam", "resourceProject", "httpRoute", "resourceOrganization"]) {
+    for (const needle of ["List my work items", "Stale event title", "parentSessionTitle", "promptExcerpt", "Fabrikam", "resourceProject", "httpRoute", "resourceAccount"]) {
         assert.ok(!dump.includes(needle), `UI state keeps ${needle}`);
     }
     noCanary(store);
@@ -269,7 +270,7 @@ test("TP-11 the pop-up shows exactly the calling session ID, its live title and 
 
 test("TP-12 the title is read live when the pop-up renders: a rename shows at once, and direction and control characters are stripped", async () => {
     const { controller, store } = makeController();
-    controller.mergeSessionEvent("ida", approvalEvent({ requestId: "r-root", askingSessionId: "ida", toolName: "ado_rest", provider: "Azure DevOps", target: "contoso", maskedCall: "GET /{organization}/_apis/connectionData" }));
+    controller.mergeSessionEvent("ida", approvalEvent({ requestId: "r-root", askingSessionId: "ida", toolName: "example_rest", provider: "Example API", target: "acct", maskedCall: "GET /{account}/me/profile" }));
     await settle();
     assert.equal(detailsOf(store)["Session title"].text, "Mine");
     store.dispatch({ type: "sessions/merged", session: { sessionId: "ida", title: `Pay${BIDI}roll   ${"x".repeat(200)}`, status: "running", identityMode: "user", rootSessionId: "ida" } });
@@ -277,21 +278,21 @@ test("TP-12 the title is read live when the pop-up renders: a rename shows at on
     assert.ok(title.startsWith("Pay roll x"), `renamed, cleaned title: ${title}`);
     assert.ok(!/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(title), "no direction or control characters");
     assert.ok(title.length <= 80 && title.endsWith("…"), "clipped");
-    assert.equal(detailsOf(store)["Tool call"].text, "ado_rest · Azure DevOps · contoso · GET /{organization}/_apis/connectionData");
+    assert.equal(detailsOf(store)["Tool call"].text, "example_rest · Example API · acct · GET /{account}/me/profile");
 });
 
 // The owner-wide approval queue: the portal lists every pending request of the signed-in owner, so the
 // prompt appears whichever session is selected, or none. Sessions "cron1" and "cron2" are not in the list.
 const queued = (over = {}) => ({
     requestId: "q-1", sessionId: "cron1", sessionShortId: "cron1", rootSessionId: "cron1",
-    resource: "ado", scope: SCOPE, action: "Read Azure DevOps as you (ado_rest GET)", agent: "generic", kind: "approval",
+    resource: "example-api", scope: SCOPE, action: "Use Example API as you (example_rest GET)", agent: "generic", kind: "approval",
     expiresAt: NOW + 90_000, expiresAtUtc: new Date(NOW + 90_000).toISOString(),
-    toolName: "ado_rest", provider: "Azure DevOps", target: "org", maskedCall: "GET /{organization}/_apis/connectionData",
+    toolName: "example_rest", provider: "Example API", target: "acct", maskedCall: "GET /{account}/me/profile",
     ...over,
 });
 const childOfUnselectedRoot = () => queued({
     requestId: "q-2", sessionId: "cron2-child", sessionShortId: "cron2-ch", rootSessionId: "cron2",
-    maskedCall: "POST /{organization}/{project}/_apis/wit/wiql", resourceProject: "Fabrikam",
+    maskedCall: "POST /{account}/{project}/items/query", resourceProject: "Fabrikam",
 });
 const REMOTE = { cron1: { sessionId: "cron1", title: "Nightly digest" }, "cron2-child": { sessionId: "cron2-child", title: "Query\u202e helper" } };
 
@@ -324,7 +325,7 @@ test("TP-14 a request from a child of an unselected root names the child itself:
     assert.deepEqual(Object.keys(details), ["Session ID", "Session title", "Tool call"]);
     assert.equal(details["Session ID"].text, "cron2-child");
     assert.equal(details["Session title"].text, "Query helper");
-    assert.equal(details["Tool call"].text, "ado_rest · Azure DevOps · org · POST /{organization}/{project}/_apis/wit/wiql");
+    assert.equal(details["Tool call"].text, "example_rest · Example API · acct · POST /{account}/{project}/items/query");
     assert.ok(!JSON.stringify(store.getState()).includes("Fabrikam"), "a served project value is dropped");
 });
 
@@ -492,14 +493,14 @@ test("TP-26 a request that expires during sign-in is not submitted; a stale rene
     noCanary(store);
 
     const renew = makeController();
-    await renew.controller._renewIdentityTokenSilently({ sessionId: "idc", requestId: "r-old", scope: SCOPE, resource: "ado", kind: "renewal", expiresAt: Date.now() - 1 });
+    await renew.controller._renewIdentityTokenSilently({ sessionId: "idc", requestId: "r-old", scope: SCOPE, resource: "example-api", kind: "renewal", expiresAt: Date.now() - 1 });
     await settle();
     assert.deepEqual(renew.calls.acquire, [], "a stale renewal does not sign in");
     assert.deepEqual(renew.calls.submit, []);
 });
 
 // Durable wait: an unanswered request leaves the session flagged "waiting on your approval" until the owner wakes it.
-const waitingRow = (over = {}) => ({ sessionId: "idc", rootSessionId: "ida", resource: "ado", since: NOW - 60_000, ...over });
+const waitingRow = (over = {}) => ({ sessionId: "idc", rootSessionId: "ida", resource: "example-api", since: NOW - 60_000, ...over });
 
 test("TP-22 a session waiting on the owner's approval, and its root, show a \"Waiting for you\" badge; the waiting:me filter lists them", async () => {
     let waiting = [waitingRow()];
@@ -994,32 +995,32 @@ test("TP-38f MED-1-LIVE the earliest deadline seen for a request holds while its
 });
 
 // UX-2: the card shows the request's base URL (scheme, host and path). Never a query string or body.
-const WIQL_BASE = "https://dev.azure.com/msdata/Database%20Systems/_apis/wit/wiql";
+const QUERY_BASE = "https://api.example.test/acct/Project%20Space/items/query";
 
-test("TP-UX2-1 the card shows the base URL of a WIQL POST as its own row; no query string or body reaches UI state", async () => {
+test("TP-UX2-1 the card shows the base URL of a query POST as its own row; no query string or body reaches UI state", async () => {
     const { controller, store } = makeController();
     controller.mergeSessionEvent("ida", approvalEvent({
-        requestId: "r-url", askingSessionId: "ida", toolName: "ado_rest", provider: "Azure DevOps", target: "msdata",
-        maskedCall: "POST /{organization}/{project}/_apis/wit/wiql", baseUrl: WIQL_BASE, body: `{"query":"${CANARY}"}`,
+        requestId: "r-url", askingSessionId: "ida", toolName: "example_rest", provider: "Example API", target: "acct",
+        maskedCall: "POST /{account}/{project}/items/query", baseUrl: QUERY_BASE, body: `{"query":"${CANARY}"}`,
     }));
     await settle();
     const details = detailsOf(store);
     assert.deepEqual(Object.keys(details), ["Session ID", "Session title", "Tool call", "Request URL"]);
-    assert.equal(details["Request URL"].text, WIQL_BASE);
-    assert.equal(details["Tool call"].text, "ado_rest · Azure DevOps · msdata · POST /{organization}/{project}/_apis/wit/wiql", "the route template is unchanged");
+    assert.equal(details["Request URL"].text, QUERY_BASE);
+    assert.equal(details["Tool call"].text, "example_rest · Example API · acct · POST /{account}/{project}/items/query", "the route template is unchanged");
     noCanary(store);
 });
 
 test("TP-UX2-2 a request URL that carries a query, fragment or userinfo is not shown; the queue keeps a capped URL whole", async () => {
-    for (const bad of [`${WIQL_BASE}?api-version=7.1&sig=x`, `${WIQL_BASE}#f`, "https://u:p@dev.azure.com/x", "javascript:alert(1)"]) {
+    for (const bad of [`${QUERY_BASE}?api-version=7.1&sig=x`, `${QUERY_BASE}#f`, "https://u:p@api.example.test/x", "javascript:alert(1)"]) {
         const { controller, store } = makeController();
-        controller.mergeSessionEvent("ida", approvalEvent({ requestId: "r-bad", askingSessionId: "ida", toolName: "ado_rest", baseUrl: bad }));
+        controller.mergeSessionEvent("ida", approvalEvent({ requestId: "r-bad", askingSessionId: "ida", toolName: "example_rest", baseUrl: bad }));
         await settle();
         assert.deepEqual(Object.keys(detailsOf(store)), ["Session ID", "Session title", "Tool call"], bad);
         const dump = JSON.stringify(detailsOf(store));
         assert.ok(!dump.includes("sig") && !dump.includes("?"), bad);
     }
-    const long = `https://dev.azure.com/${"a".repeat(600)}`.slice(0, 511) + "…";
+    const long = `https://api.example.test/${"a".repeat(600)}`.slice(0, 511) + "…";
     const { controller, store } = makeController({ pending: [queued({ baseUrl: long })], remote: REMOTE });
     await controller.refreshIdentityTokenRequests();
     await settle();

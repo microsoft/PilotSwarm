@@ -22,7 +22,9 @@ import {
     identityTokenHandoffBinding,
     FIXTURE_TENANT_ID,
     FIXTURE_CLIENT_ID,
-    FIXTURE_ADO_ORGANIZATION,
+    FIXTURE_RESOURCE_KEY,
+    FIXTURE_RESOURCE,
+    FIXTURE_RESOURCES_JSON,
     fixtureProfileEnv,
     fixturePortalEnv,
     fixtureKeyProviderEnv,
@@ -38,9 +40,10 @@ process.env.PILOTSWARM_IDENTITY_SESSIONS = "1";
 import { validateIdentityToken } from "../identity-token-validate.js";
 
 const TENANT = FIXTURE_TENANT_ID;
-const ADO = "499b84ac-1321-427f-aa17-267ca6975798";
-const ADO_SCOPE = `${ADO}/.default`;
-const RESOURCES = { ado: { resource: ADO, audiences: [ADO, `https://app.vssps.visualstudio.com`], scope: ADO_SCOPE } };
+const KEY = FIXTURE_RESOURCE_KEY;
+const API = FIXTURE_RESOURCE;
+const API_SCOPE = `${API}/.default`;
+const RESOURCES = { [KEY]: { displayName: "Example API", resource: API, audiences: [API, "https://api.example.test"], scope: API_SCOPE } };
 const ALICE = { provider: "entra", subject: "oid-alice" };
 const BOB = { provider: "entra", subject: "oid-bob" };
 const ADA = { provider: "entra", subject: "oid-ada" };
@@ -57,7 +60,7 @@ const CLIENT = FIXTURE_CLIENT_ID;
 async function mint(claims = {}, { key = privateKey, expSeconds = 3600 } = {}) {
     const iat = Math.floor(NOW / 1000);
     const body = {
-        aud: ADO, tid: TENANT, oid: ALICE.subject, scp: "vso.code vso.work", ver: "1.0",
+        aud: API, tid: TENANT, oid: ALICE.subject, scp: "items.read items.write", ver: "1.0",
         iss: `https://sts.windows.net/${TENANT}/`, iat, nbf: iat, exp: iat + expSeconds,
         upn: "alice@contoso.test", appid: CLIENT, ...claims,
     };
@@ -158,14 +161,14 @@ function fixture({ requests = {}, cacheRows = [], pendingRows = [], waitingRows 
     return { runtime, handoffs, revokes, audits, lists, ownerRevokes, pendingLists, sweeps, sent, cleared, waiting };
 }
 
-const LIVE = { action: "read repos", expiresAt: Date.now() + 600_000, generation: 0, requestedScope: ADO_SCOPE };
+const LIVE = { action: "read repos", expiresAt: Date.now() + 600_000, generation: 0, requestedScope: API_SCOPE };
 const REQ = {
-    "r-1": { sessionId: "idc", rootSessionId: "ida", resource: "ado", owner: ALICE, status: "pending", ...LIVE },
-    "r-m": { sessionId: "m1", rootSessionId: "m1", resource: "ado", owner: BOB, status: "pending", ...LIVE },
-    "r-other": { sessionId: "zz", rootSessionId: "zz", resource: "ado", owner: ALICE, status: "pending", ...LIVE },
-    "r-done": { sessionId: "ida", rootSessionId: "ida", resource: "ado", owner: ALICE, status: "answered", ...LIVE },
-    "r-dev": { sessionId: "idd", rootSessionId: "idd", resource: "ado", owner: DEVAL, status: "pending", ...LIVE },
-    "r-late": { sessionId: "idc", rootSessionId: "ida", resource: "ado", owner: ALICE, status: "pending", ...LIVE, expiresAt: Date.now() - 1 },
+    "r-1": { sessionId: "idc", rootSessionId: "ida", resource: KEY, owner: ALICE, status: "pending", ...LIVE },
+    "r-m": { sessionId: "m1", rootSessionId: "m1", resource: KEY, owner: BOB, status: "pending", ...LIVE },
+    "r-other": { sessionId: "zz", rootSessionId: "zz", resource: KEY, owner: ALICE, status: "pending", ...LIVE },
+    "r-done": { sessionId: "ida", rootSessionId: "ida", resource: KEY, owner: ALICE, status: "answered", ...LIVE },
+    "r-dev": { sessionId: "idd", rootSessionId: "idd", resource: KEY, owner: DEVAL, status: "pending", ...LIVE },
+    "r-late": { sessionId: "idc", rootSessionId: "ida", resource: KEY, owner: ALICE, status: "pending", ...LIVE, expiresAt: Date.now() - 1 },
 };
 
 function captureConsole() {
@@ -190,9 +193,9 @@ async function rejectsWith(promise, { status, code, reason } = {}) {
 
 // ── validator ───────────────────────────────────────────────────────────
 
-const vopts = (over = {}) => ({ resource: RESOURCES.ado, owner: ALICE, principal: { ...ALICE, tenantId: TENANT, oid: ALICE.subject, tid: TENANT }, keyResolver, now: () => NOW, ...over });
+const vopts = (over = {}) => ({ resource: RESOURCES[KEY], owner: ALICE, principal: { ...ALICE, tenantId: TENANT, oid: ALICE.subject, tid: TENANT }, keyResolver, now: () => NOW, ...over });
 
-test("PT-01 the validator accepts a v1 and a v2 ADO token for the owner and returns its expiry", async () => {
+test("PT-01 the validator accepts a v1 and a v2 resource token for the owner and returns its expiry", async () => {
     const v1 = await validateIdentityToken(await mint(), vopts());
     assert.equal(v1.expiresAt, NOW + 3600 * 1000);
     const v2 = await validateIdentityToken(await mint({ ver: "2.0", iss: `https://login.microsoftonline.com/${TENANT}/v2.0` }), vopts());
@@ -259,7 +262,7 @@ test("PT-06 other users and admins get NOT_FOUND for submit, deny and revoke", a
     for (const ctx of [as(BOB), as(ADA, "admin")]) {
         await rejectsWith(runtime.call("submitIdentityToken", { sessionId: "idc", requestId: "r-1", action: "read repos", token }, ctx), { status: 404, code: "NOT_FOUND" });
         await rejectsWith(runtime.call("denyIdentityToken", { sessionId: "idc", requestId: "r-1", action: "read repos" }, ctx), { status: 404, code: "NOT_FOUND" });
-        await rejectsWith(runtime.call("revokeIdentityToken", { sessionId: "idc", resource: "ado" }, ctx), { status: 404, code: "NOT_FOUND" });
+        await rejectsWith(runtime.call("revokeIdentityToken", { sessionId: "idc", resource: KEY }, ctx), { status: 404, code: "NOT_FOUND" });
     }
     assert.equal(handoffs.length, 0);
     assert.equal(revokes.length, 0);
@@ -301,7 +304,7 @@ test("PT-10 deny writes a denied handoff with no envelope", async () => {
 
 test("PT-11 a one-resource revoke marks the whole tree revoked (requests and handoffs too), and says it is still revoking", async () => {
     const { runtime, revokes, ownerRevokes } = fixture({ requests: REQ });
-    const res = await runtime.call("revokeIdentityToken", { sessionId: "idc", resource: "ado" }, as(ALICE));
+    const res = await runtime.call("revokeIdentityToken", { sessionId: "idc", resource: KEY }, as(ALICE));
     assert.deepEqual(revokes, []);
     assert.deepEqual(ownerRevokes, [{ owner: ALICE, rootSessionId: "ida" }]);
     assert.equal(res.revoked, true);
@@ -324,12 +327,12 @@ test("PT-33 WF-SCRIPT-TOOLS: there is no per-step or per-tool grant route; the o
     assert.equal(getOperation("grantWorkflowScriptTool") ?? null, null);
     const { runtime } = fixture();
     assert.equal(typeof runtime.transport.setIdentityScriptToolGrant, "undefined");
-    await assert.rejects(runtime.call("grantWorkflowScriptTool", { sessionId: "idc", revision: 2, tool: "ado_rest", granted: true }, as(ALICE)));
+    await assert.rejects(runtime.call("grantWorkflowScriptTool", { sessionId: "idc", revision: 2, tool: "example_rest", granted: true }, as(ALICE)));
 });
 
 const CACHE_ROWS = [
-    { owner: ALICE, rootSessionId: "ida", title: "Work items", resource: "ado", lastApprovedAt: NOW - 600_000, expiresAt: NOW + 3_000_000, lastServedAt: NOW - 60_000 },
-    { owner: BOB, rootSessionId: "idb", title: "Bob's tree", resource: "ado", lastApprovedAt: NOW - 600_000, expiresAt: NOW + 3_000_000, lastServedAt: null },
+    { owner: ALICE, rootSessionId: "ida", title: "Work items", resource: KEY, lastApprovedAt: NOW - 600_000, expiresAt: NOW + 3_000_000, lastServedAt: NOW - 60_000 },
+    { owner: BOB, rootSessionId: "idb", title: "Bob's tree", resource: KEY, lastApprovedAt: NOW - 600_000, expiresAt: NOW + 3_000_000, lastServedAt: null },
 ];
 
 test("PT-13 the owner lists only their connected sessions: times in UTC, no token, no envelope", async () => {
@@ -339,7 +342,7 @@ test("PT-13 the owner lists only their connected sessions: times in UTC, no toke
     assert.equal(res.rows.length, 1);
     const [row] = res.rows;
     assert.deepEqual(row, {
-        resource: "ado", sessionId: "ida", sessionShortId: "ida", sessionTitle: "Work items", resourceOrganization: null,
+        resource: KEY, sessionId: "ida", sessionShortId: "ida", sessionTitle: "Work items", resourceDisplayName: "Example API",
         lastApprovedAtUtc: new Date(NOW - 600_000).toISOString(),
         accessTokenExpiresAtUtc: new Date(NOW + 3_000_000).toISOString(), accessTokenRemainingSeconds: 3000,
         lastServedAtUtc: new Date(NOW - 60_000).toISOString(),
@@ -377,9 +380,9 @@ test("PT-15 revoke without a resource drops every resource of that tree; another
 
 test("PT-16 a one-resource revoke is audited too; list and revoke-all are refused when identity sessions are off", async () => {
     const { runtime, audits } = fixture({ requests: REQ, cacheRows: CACHE_ROWS });
-    const res = await runtime.call("revokeIdentityToken", { sessionId: "idc", resource: "ado" }, as(ALICE));
-    assert.equal(res.resource, "ado");
-    assert.ok(audits.some((a) => a.action === "identity_token_revoked" && a.target === "ado"));
+    const res = await runtime.call("revokeIdentityToken", { sessionId: "idc", resource: KEY }, as(ALICE));
+    assert.equal(res.resource, KEY);
+    assert.ok(audits.some((a) => a.action === "identity_token_revoked" && a.target === KEY));
     assert.equal(res.audit, "recorded");
     const saved = process.env.PILOTSWARM_IDENTITY_SESSIONS;
     process.env.PILOTSWARM_IDENTITY_SESSIONS = "0";
@@ -403,20 +406,20 @@ test("PT-17 list and revoke-all are authenticated owner-scoped routes", async ()
 const PENDING_ROWS = [
     {
         owner: ALICE, requestId: "q-root", sessionId: "cron1", rootSessionId: "cron1", rootSessionTitle: "Nightly digest",
-        resource: "ado", action: "Read Azure DevOps as you (ado_rest GET)", agent: "generic", kind: "approval", expiresAt: NOW + 90_000,
-        context: { askingSessionTitle: "Nightly digest", promptExcerpt: "Summarize my work items", toolName: "ado_rest", httpMethod: "GET", httpPath: "/org/_apis/connectionData", resourceOrganization: "org", requestedScope: ADO_SCOPE },
+        resource: KEY, action: "Read Example API as you (example_rest GET)", agent: "generic", kind: "approval", expiresAt: NOW + 90_000,
+        context: { askingSessionTitle: "Nightly digest", promptExcerpt: "Summarize my work items", toolName: "example_rest", httpMethod: "GET", httpPath: "/acct/items/me", resourceOrganization: "acct", requestedScope: API_SCOPE },
     },
     {
         owner: ALICE, requestId: "q-child", sessionId: "cron2-child", rootSessionId: "cron2", rootSessionTitle: "Hourly check",
-        resource: "ado", action: "Read Azure DevOps as you (ado_rest POST)", agent: "helper", kind: "approval", expiresAt: NOW + 60_000,
+        resource: KEY, action: "Read Example API as you (example_rest POST)", agent: "helper", kind: "approval", expiresAt: NOW + 60_000,
         context: {
             askingSessionTitle: "Query helper", parentSessionId: "cron2", parentSessionTitle: "Hourly check", promptExcerpt: "List my bugs",
-            toolName: "ado_rest", provider: "Azure DevOps", target: "org", maskedCall: "POST /{organization}/{project}/_apis/wit/wiql",
-            httpMethod: "POST", httpPath: "/org/Secret/_apis/wit/wiql", httpRoute: "/x", resourceOrganization: "org", resourceProject: "Secret",
-            requestedScope: ADO_SCOPE,
+            toolName: "example_rest", provider: "Example API", target: "acct", maskedCall: "POST /{account}/{project}/items/query",
+            httpMethod: "POST", httpPath: "/acct/Secret/items/query", httpRoute: "/x", resourceOrganization: "acct", resourceProject: "Secret",
+            requestedScope: API_SCOPE,
         },
     },
-    { owner: BOB, requestId: "q-bob", sessionId: "bobroot", rootSessionId: "bobroot", rootSessionTitle: "Bob", resource: "ado", action: "x", agent: "generic", kind: "approval", expiresAt: NOW + 60_000, context: {} },
+    { owner: BOB, requestId: "q-bob", sessionId: "bobroot", rootSessionId: "bobroot", rootSessionTitle: "Bob", resource: KEY, action: "x", agent: "generic", kind: "approval", expiresAt: NOW + 60_000, context: {} },
 ];
 
 test("PT-18 the owner's approval queue lists pending requests from any of their trees, including a child of an unselected root, with the tool call only", async () => {
@@ -427,17 +430,17 @@ test("PT-18 the owner's approval queue lists pending requests from any of their 
     const child = res.requests.find((r) => r.requestId === "q-child");
     assert.deepEqual(child, {
         requestId: "q-child", sessionId: "cron2-child", sessionShortId: "cron2-ch", rootSessionId: "cron2",
-        resource: "ado", scope: ADO_SCOPE, action: "Read Azure DevOps as you (ado_rest POST)", agent: "helper", kind: "approval",
+        resource: KEY, scope: API_SCOPE, action: "Read Example API as you (example_rest POST)", agent: "helper", kind: "approval",
         expiresAtUtc: new Date(NOW + 60_000).toISOString(), expiresAt: NOW + 60_000,
-        toolName: "ado_rest", provider: "Azure DevOps", target: "org", maskedCall: "POST /{organization}/{project}/_apis/wit/wiql",
+        toolName: "example_rest", provider: "Example API", target: "acct", maskedCall: "POST /{account}/{project}/items/query",
     });
     assert.doesNotMatch(JSON.stringify(res), /envelope|bearer|"token"/i);
     // Titles are read live by the page; prompt text and raw paths are never served.
-    assert.doesNotMatch(JSON.stringify(res), /Title|promptExcerpt|Nightly digest|Hourly check|Query helper|List my bugs|httpPath|\/org\/Secret|Secret|resourceProject|resourceOrganization|httpRoute|httpMethod/);
+    assert.doesNotMatch(JSON.stringify(res), /Title|promptExcerpt|Nightly digest|Hourly check|Query helper|List my bugs|httpPath|\/acct\/Secret|Secret|resourceProject|resourceOrganization|httpRoute|httpMethod/);
 });
 
 test("PT-UX2 the owner's queue serves a stored base URL and drops one that carries a query string", async () => {
-    const base = "https://dev.azure.com/msdata/Database%20Systems/_apis/wit/wiql";
+    const base = "https://api.example.test/acct/Project%20Space/items/query";
     const rows = [
         { ...PENDING_ROWS[0], requestId: "q-url", context: { ...PENDING_ROWS[0].context, baseUrl: base } },
         { ...PENDING_ROWS[0], requestId: "q-query", context: { ...PENDING_ROWS[0].context, baseUrl: `${base}?api-version=7.1&sig=x` } },
@@ -462,14 +465,14 @@ test("PT-30 one bound scope end to end: the broker's event, the stored request, 
         markWaiting: async () => true,
     };
     const broker = createIdentityTokenBroker({
-        store, keyProvider: kp, resources: resolveIdentityTokenResources({}),
+        store, keyProvider: kp, resources: resolveIdentityTokenResources({ PILOTSWARM_IDENTITY_TOKEN_RESOURCES: FIXTURE_RESOURCES_JSON }),
         recordEvent: async (sessionId, event) => { events.push({ sessionId, ...event }); },
         now: () => clock, sleep: async (ms) => { clock += ms; }, pollMs: 1_000, approvalTimeoutMs: 3_000,
-        env: { ...fixtureKeyProviderEnv(), PILOTSWARM_IDENTITY_ADO_ORGANIZATION: FIXTURE_ADO_ORGANIZATION },
+        env: fixtureKeyProviderEnv(),
     });
     await assert.rejects(() => broker.getToken({
-        sessionId: "idc", rootSessionId: "ida", owner: ALICE, resourceKey: "ado", action: "read repos", agent: "generic",
-        call: { toolName: "ado_rest", httpMethod: "POST", httpPath: `/${FIXTURE_ADO_ORGANIZATION}/_apis/wit/wiql` },
+        sessionId: "idc", rootSessionId: "ida", owner: ALICE, resourceKey: KEY, action: "read repos", agent: "generic",
+        call: { toolName: "example_rest", httpMethod: "POST", httpPath: "/acct/items/query", describe: { routeTemplate: "/{account}/items/query", target: "acct", readOnly: true } },
     }), (err) => err?.code === "IDENTITY_TOKEN_APPROVAL_TIMEOUT");
     const [row] = [...rows.values()];
     const event = events.find((e) => e.sessionId === "idc");
@@ -484,7 +487,7 @@ test("PT-30 one bound scope end to end: the broker's event, the stored request, 
     const queued = identityTokenQueueRequest(item);
 
     const acquired = queued.scope;
-    assert.equal(acquired, ADO_SCOPE, "the sign-in acquires the configured resource scope");
+    assert.equal(acquired, API_SCOPE, "the sign-in acquires the configured resource scope");
     for (const [name, value] of [["event", fromEvent.scope], ["stored", row.context.requestedScope], ["queue item", item.scope]]) {
         assert.equal(value, acquired, `${name} scope equals the acquired scope`);
     }
@@ -495,7 +498,7 @@ test("PT-30 one bound scope end to end: the broker's event, the stored request, 
 });
 
 test("PT-31 a request bound to a scope other than the one now configured is refused at sign-in; a legacy row is listed as expired", async () => {
-    const bound = { ...REQ["r-1"], requestedScope: `${ADO}/vso.work` };
+    const bound = { ...REQ["r-1"], requestedScope: `${API}/items.read` };
     const { runtime, handoffs } = fixture({ requests: { "r-b": bound } });
     await rejectsWith(runtime.call("submitIdentityToken", { sessionId: "idc", requestId: "r-b", action: "read repos", token: await mint() }, as(ALICE)),
         { status: 404, code: "IDENTITY_TOKEN_REQUEST_NOT_FOUND" });
@@ -519,10 +522,10 @@ test("PT-32 a request with no valid bound scope fails closed: submit is refused,
         "r-blank": { ...unbound, requestedScope: "   " },
         "r-null": { ...unbound, requestedScope: null },
         "r-number": { ...unbound, requestedScope: 7 },
-        "r-padded": { ...unbound, requestedScope: ` ${ADO_SCOPE} ` },
-        "r-double": { ...unbound, requestedScope: `${ADO_SCOPE}  ${ADO_SCOPE}` },
-        "r-bad": { ...unbound, requestedScope: `${ADO_SCOPE} bad scope!` },
-        "r-named": { ...unbound, requestedScope: `${ADO}/vso.code` },
+        "r-padded": { ...unbound, requestedScope: ` ${API_SCOPE} ` },
+        "r-double": { ...unbound, requestedScope: `${API_SCOPE}  ${API_SCOPE}` },
+        "r-bad": { ...unbound, requestedScope: `${API_SCOPE} bad scope!` },
+        "r-named": { ...unbound, requestedScope: `${API}/items.write` },
     };
     const { runtime, handoffs } = fixture({ requests: rows });
     const token = await mint();
@@ -538,10 +541,10 @@ test("PT-32 a request with no valid bound scope fails closed: submit is refused,
         const { requestedScope: _s, ...context } = PENDING_ROWS[0].context;
         return { ...PENDING_ROWS[0], requestId: `q-${String(scope)}`, context: scope === undefined ? context : { ...context, requestedScope: scope } };
     };
-    const { runtime: r2 } = fixture({ pendingRows: [pending(undefined), pending(""), pending("bad scope!"), pending(` ${ADO_SCOPE}`), pending(ADO_SCOPE)] });
+    const { runtime: r2 } = fixture({ pendingRows: [pending(undefined), pending(""), pending("bad scope!"), pending(` ${API_SCOPE}`), pending(API_SCOPE)] });
     const items = (await r2.call("listIdentityTokenRequests", {}, as(ALICE))).requests;
     const live = items.filter((i) => !i.expired);
-    assert.deepEqual(live.map((i) => [i.requestId, i.scope]), [[`q-${ADO_SCOPE}`, ADO_SCOPE]]);
+    assert.deepEqual(live.map((i) => [i.requestId, i.scope]), [[`q-${API_SCOPE}`, API_SCOPE]]);
     for (const item of items.filter((i) => i.expired)) {
         assert.equal(item.scope, null, item.requestId);
     }
@@ -585,7 +588,7 @@ test("PT-22 a failed audit write is reported to the caller; the revoke itself st
 });
 
 test("PT-22b F2 Medium: a revoke the store did not mark is refused, with no success and no allow audit, and no sweep", async () => {
-    for (const [method, params] of [["revokeIdentityToken", { sessionId: "idc", resource: "ado" }], ["revokeIdentityToken", { sessionId: "idc" }], ["revokeAllIdentityTokens", {}]]) {
+    for (const [method, params] of [["revokeIdentityToken", { sessionId: "idc", resource: KEY }], ["revokeIdentityToken", { sessionId: "idc" }], ["revokeAllIdentityTokens", {}]]) {
         const { runtime, ownerRevokes, audits, sweeps } = fixture({ requests: REQ, cacheRows: CACHE_ROWS, markFails: true });
         let err;
         try { await runtime.call(method, params, as(ALICE)); } catch (e) { err = e; }
@@ -626,15 +629,15 @@ test("PT-23 revoke status is an authenticated owner-scoped GET: revoking until t
 // ── durable wait: "Waiting on your approval" ──────────────────────────────
 
 const WAITING_ROWS = [
-    { sessionId: "idc", rootSessionId: "ida", resource: "ado", since: NOW - 300_000, owner: ALICE },
-    { sessionId: "m9", rootSessionId: "m9", resource: "ado", since: NOW - 60_000, owner: BOB },
+    { sessionId: "idc", rootSessionId: "ida", resource: KEY, since: NOW - 300_000, owner: ALICE },
+    { sessionId: "m9", rootSessionId: "m9", resource: KEY, since: NOW - 60_000, owner: BOB },
 ];
 
 test("PT-24 the owner's list carries the sessions waiting on their approval (owner-bound; ids, resource and time only)", async () => {
     const { runtime } = fixture({ pendingRows: [], waitingRows: WAITING_ROWS });
     const res = await runtime.call("listIdentityTokenRequests", {}, as(ALICE));
     assert.deepEqual(res.waiting, [{
-        sessionId: "idc", sessionShortId: "idc", rootSessionId: "ida", resource: "ado", sinceUtc: new Date(NOW - 300_000).toISOString(), since: NOW - 300_000,
+        sessionId: "idc", sessionShortId: "idc", rootSessionId: "ida", resource: KEY, sinceUtc: new Date(NOW - 300_000).toISOString(), since: NOW - 300_000,
     }]);
     const bob = await runtime.call("listIdentityTokenRequests", {}, as(BOB));
     assert.deepEqual(bob.waiting.map((w) => w.sessionId), ["m9"]);

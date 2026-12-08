@@ -14,7 +14,6 @@
  * the script-step router) reads identityToolPolicy / identityToolRoute. No other module may filter tools by identity.
  */
 import { COPILOT_NATIVE_TOOL_NAMES, reservedPlatformToolNames } from "./reserved-tool-names.js";
-import { exactDelegatedToolNames, identityToolAuthFromEnv, identityToolHostsFromEnv } from "./identity-delegated-tools.js";
 
 export type IdentityToolCredentialClass = "delegated" | "tree-local" | "stamp";
 export type IdentityToolPolicyContext = "root" | "sub-agent" | "workflow-agent-step" | "script-step";
@@ -32,7 +31,7 @@ export interface IdentityToolFlags {
     delegatedApp: boolean;
 }
 
-/** Refusal codes. Same values as in identity-sessions, the ado tool module and the script sandbox; kept here so this module imports none of them. */
+/** Refusal codes. Same values as in identity-sessions, the user-fetch module and the script sandbox; kept here so this module imports none of them. */
 export const IDENTITY_POLICY_CODES = Object.freeze({
     notSupported: "IDENTITY_TOOL_NOT_SUPPORTED",
     userAuthUnavailable: "IDENTITY_USER_AUTH_UNAVAILABLE",
@@ -82,11 +81,11 @@ const TREE_LOCAL_TOOLS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Tools that act as the signed-in user through the broker: the delegated-tool registry's exact entries. Workers add
- * the tools that carry a marker entry's binding with registerDelegatedTool.
+ * Tools that act as the signed-in user through the broker. The SDK names none: a worker adds each tool that declares
+ * `identityCredential: "user"` with registerDelegatedTool, and each that declares "stamp" with registerStampTool.
  */
-export const STATIC_DELEGATED_TOOLS: readonly string[] = Object.freeze(exactDelegatedToolNames());
 const registeredDelegatedTools = new Set<string>();
+const registeredStampTools = new Set<string>();
 
 /**
  * Tools that use a stamp credential or reach shared or cross-tree data. Explicit so that the class coverage test can
@@ -103,11 +102,11 @@ const STAMP_TOOLS: ReadonlySet<string> = new Set([
     // fleet, admin and management
     "ps_list_agents", "message_agent_session", "manage_agent_session", "create_agent_session", "list_all_sessions",
     "read_session_info", "read_user_stats",
-    // CLI built-ins and well-known stamp application tools
-    "grep", "write_bash", "create_work_pod", "exec_in_pod", "send_email", "github_repo_rest",
+    // CLI built-ins
+    "grep", "write_bash",
     ...COPILOT_NATIVE_TOOL_NAMES,
     // the rest of the platform namespace (graph, facts admin, read_session_*, providers, features, motd, packages)
-    ...[...reservedPlatformToolNames()].filter(name => !TREE_LOCAL_TOOLS.has(name) && !STATIC_DELEGATED_TOOLS.includes(name)),
+    ...[...reservedPlatformToolNames()].filter(name => !TREE_LOCAL_TOOLS.has(name)),
 ]);
 
 function bareName(name: unknown): string {
@@ -118,9 +117,9 @@ function bareName(name: unknown): string {
 export function explicitToolCredentialClass(name: unknown): IdentityToolCredentialClass | null {
     const tool = bareName(name);
     if (!tool) return null;
-    if (STATIC_DELEGATED_TOOLS.includes(tool) || registeredDelegatedTools.has(tool)) return "delegated";
+    if (registeredDelegatedTools.has(tool)) return "delegated";
     if (TREE_LOCAL_TOOLS.has(tool)) return "tree-local";
-    if (STAMP_TOOLS.has(tool) || Object.hasOwn(IDENTITY_DENIED_TOOLS, tool)) return "stamp";
+    if (STAMP_TOOLS.has(tool) || registeredStampTools.has(tool) || Object.hasOwn(IDENTITY_DENIED_TOOLS, tool)) return "stamp";
     return null;
 }
 
@@ -130,8 +129,8 @@ export function toolCredentialClass(name: unknown): IdentityToolCredentialClass 
 }
 
 /**
- * A worker registers a tool whose binding acts as the session user (for example a Kusto tool). Refused for any name
- * that already has another explicit class: a platform or stamp tool never becomes delegated.
+ * A worker registers a tool that declares `identityCredential: "user"`. Refused for any name that already has another
+ * explicit class: a platform or stamp tool never becomes delegated.
  */
 export function registerDelegatedTool(name: string): boolean {
     const current = explicitToolCredentialClass(name);
@@ -141,9 +140,21 @@ export function registerDelegatedTool(name: string): boolean {
     return true;
 }
 
-/** Every delegated tool: ado_rest plus the marked tools this worker registered. */
+/**
+ * A worker registers a tool that declares `identityCredential: "stamp"`: it uses the deployment's own credential, so a
+ * Run-as-me session refuses it. Refused for a name that is already delegated or tree-local.
+ */
+export function registerStampTool(name: string): boolean {
+    const current = explicitToolCredentialClass(name);
+    if (current === "stamp") return true;
+    if (current !== null) return false;
+    registeredStampTools.add(name);
+    return true;
+}
+
+/** Every delegated tool this worker registered. */
 export function delegatedToolNames(): string[] {
-    return [...STATIC_DELEGATED_TOOLS, ...registeredDelegatedTools];
+    return [...registeredDelegatedTools];
 }
 
 export function isIdentityDeniedTool(name: unknown): boolean {
@@ -225,13 +236,4 @@ export function identityRouteRefusal(name: unknown, route: IdentityToolRoute): {
         default:
             return null;
     }
-}
-
-/**
- * Startup validation of the two Run-as-me tool settings (PILOTSWARM_IDENTITY_TOOL_AUTH, PILOTSWARM_IDENTITY_TOOL_HOSTS).
- * Throws IdentityToolSettingsError with a clear message; a worker must not start with a bad value.
- */
-export function validateIdentityToolSettings(env: Record<string, string | undefined> = process.env): void {
-    identityToolAuthFromEnv(env, explicitToolCredentialClass);
-    identityToolHostsFromEnv(env);
 }

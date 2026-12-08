@@ -40,10 +40,9 @@ import type { GraphStore } from "./graph-store.js";
 import { DEFAULT_CMS_SCHEMA, resolveStorageConfig, type StorageConfig } from "./storage-config.js";
 import { createFactSessionClassifier, createIdentityRegistryBackfill, recordIdentityPlatformRefusal } from "./identity-sessions.js";
 import type { IdentityRegistryBackfill } from "./identity-sessions.js";
-import { attachIdentityToolDelegates, createIdentityAdoDelegation } from "./identity-ado-tools.js";
-import type { IdentityAdoDelegation } from "./identity-ado-tools.js";
+import { attachIdentityToolDelegates, createIdentityUserDelegation } from "./identity-user-fetch.js";
+import type { IdentityUserDelegation } from "./identity-user-fetch.js";
 import { identityToolAuditFromEnv, parseIdentityToolAudit, type IdentityToolAuditMode } from "./identity-tool-audit.js";
-import { validateIdentityToolSettings } from "./identity-tool-policy.js";
 import { maybeInstallIdentityRedaction } from "./identity-secret-redaction.js";
 import { getDuroxideStorageProvider, getRuntimeStorageProvider } from "./storage-providers.js";
 import { createSweeperTools } from "./sweeper-tools.js";
@@ -342,7 +341,7 @@ export class PilotSwarmWorker {
     private _spawnSdkClient: Promise<{ stop(): Promise<void>; _workflowAgentModelCheck(): any; _workflowDecisionCapability(): any; _workflowDecisionProviderBindings(): any }> | null = null;
     /** Worker-level tool registry — name → Tool. */
     private toolRegistry = new Map<string, Tool<any>>();
-    private _identityAdoDelegation: IdentityAdoDelegation | null = null;
+    private _identityUserDelegation: IdentityUserDelegation | null = null;
     /** Loaded skill directories from plugins + direct config. */
     private _loadedSkillDirs: string[] = [];
     /** Loaded skills by name for agent-declared eager prompt injection. */
@@ -711,8 +710,8 @@ export class PilotSwarmWorker {
         for (const tool of tools) {
             this.toolRegistry.set((tool as any).name, tool);
         }
-        // A statically registered ado_rest that asks for it acts as the owner in a Run-as-me session.
-        attachIdentityToolDelegates(tools, this._identityAdoDelegation);
+        // A statically registered tool that declares identityCredential "user" acts as the owner in a Run-as-me session.
+        attachIdentityToolDelegates(tools, this._identityUserDelegation);
         this._pushMergedToolRegistry();
     }
 
@@ -1238,8 +1237,6 @@ export class PilotSwarmWorker {
         const workflowStepKinds = resolveWorkflowStepKindPolicy(this.config.workflowStepKinds);
         this.sessionManager.workflowStepKinds = workflowStepKinds;
         const identityToolAudit = resolveIdentityToolAudit(this.config.identityToolAudit);
-        // PILOTSWARM_IDENTITY_TOOL_AUTH and PILOTSWARM_IDENTITY_TOOL_HOSTS: a bad value stops the worker here, with a clear error.
-        validateIdentityToolSettings(process.env);
         const workflowClient = new Client(this._provider);
         const resolveWorkflowToolBinding = async (sessionId: string) => {
             if (!this._catalog?.getSessionCreationConfig) throw new Error("Workflow tool-policy storage is unavailable.");
@@ -1282,7 +1279,7 @@ export class PilotSwarmWorker {
                     const worker = this;
                     return {
                         ownerTool: (name: string) => (worker.toolRegistry.get(name) as any) ?? null,
-                        get audit() { return worker._identityAdoDelegation?.audit ?? null; },
+                        get audit() { return worker._identityUserDelegation?.audit ?? null; },
                         // Display-only tree canvas: no credential is used, so no audit row (the audit covers delegated calls).
                         canvas: (name: string, args: unknown, opts: { workflowSessionId: string }) =>
                             worker.sessionManager.runIdentityScriptCanvasTool(opts.workflowSessionId, name, args),
@@ -1409,10 +1406,10 @@ export class PilotSwarmWorker {
             },
         });
         this.registerTools([listAgentsTool]);
-        // The owner-token path for ado_rest, only when the flag, token store, organization and key
-        // provider all admit it. Without it a Run-as-me session refuses ado_rest (never the cluster identity).
+        // The owner-token path for tools that act as the user, only when the flag, token store, token resources and key
+        // provider all admit it. Without it a Run-as-me session refuses those tools (never the cluster identity).
         // An expired sign-in with no open tab pauses the session's turn rather than only failing the tool.
-        this._identityAdoDelegation = createIdentityAdoDelegation({
+        this._identityUserDelegation = createIdentityUserDelegation({
             catalog: this._catalog as any,
             toolAudit: identityToolAudit,
             brokerOptions: {
@@ -1420,7 +1417,7 @@ export class PilotSwarmWorker {
                 onApprovalWaiting: (sessionId: string) => this.sessionManager.abortWarmSessionTurn(sessionId, { reason: "identity approval waiting" }),
             },
         });
-        if (this._identityAdoDelegation && attachIdentityToolDelegates(this.toolRegistry.values(), this._identityAdoDelegation)) {
+        if (this._identityUserDelegation && attachIdentityToolDelegates(this.toolRegistry.values(), this._identityUserDelegation)) {
             this._pushMergedToolRegistry();
         }
 

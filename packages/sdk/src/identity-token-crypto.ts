@@ -20,7 +20,7 @@
 import crypto from "node:crypto";
 import { IdentitySessionError } from "./identity-sessions.js";
 import { registerSensitiveKey } from "./identity-secret-redaction.js";
-import { identityAdoOrganization, identityTokenProfile, type IdentityTokenProfile } from "./identity-token-profile.js";
+import { identityTokenProfile, type IdentityTokenProfile } from "./identity-token-profile.js";
 
 export const IDENTITY_TOKEN_DECRYPT_FAILED = "IDENTITY_TOKEN_DECRYPT_FAILED";
 export const IDENTITY_TOKEN_KEY_PROVIDER_REFUSED = "IDENTITY_TOKEN_KEY_PROVIDER_REFUSED";
@@ -31,7 +31,6 @@ export const IDENTITY_TOKEN_KEY_PROVIDER_UNAVAILABLE = "IDENTITY_TOKEN_KEY_PROVI
 export const IDENTITY_TOKEN_KEY_PROVIDER_ENV = "PILOTSWARM_IDENTITY_TOKEN_KEY_PROVIDER";
 export const IDENTITY_TOKEN_KEY_ENV = "PILOTSWARM_IDENTITY_TOKEN_KEY";
 export const IDENTITY_TOKEN_KEY_ID_ENV = "PILOTSWARM_IDENTITY_TOKEN_KEY_ID";
-export const IDENTITY_TEST_STAMP_ENV = "PILOTSWARM_IDENTITY_TEST_STAMP";
 
 const KEY_VAULT_API_VERSION = "7.4";
 const KEY_VAULT_WRAP_ALG = "RSA-OAEP-256";
@@ -371,7 +370,6 @@ function vaultIdentityFromEnv(env: Record<string, string | undefined>): { client
 /** The complete token configuration: every setting a seal, an open or a call with a user token depends on. */
 export interface IdentityTokenConfig {
     readonly profile: IdentityTokenProfile;
-    readonly organization: string;
     readonly keyId: string;
     readonly pins: KeyPins;
 }
@@ -380,8 +378,7 @@ export interface IdentityTokenConfig {
  * Validate the complete token configuration. The portal checks it before it seals, the worker before it
  * registers the tool and again before every token use (also a warm-cache hit). Checks, in order: a key
  * provider is configured (IDENTITY_TOKEN_KEY_PROVIDER_MISSING) and is key-vault, the live switch is exactly "1"
- * (IDENTITY_TOKEN_LIVE_DISABLED), the tenant and client (IDENTITY_TOKEN_PROFILE_UNCONFIGURED), the Azure DevOps
- * organization (IDENTITY_ADO_ORGANIZATION_INVALID), then the key pins, the active key id and the dedicated vault
+ * (IDENTITY_TOKEN_LIVE_DISABLED), the tenant and client (IDENTITY_TOKEN_PROFILE_UNCONFIGURED), then the key pins, the active key id and the dedicated vault
  * identity (IDENTITY_TOKEN_KEY_PROVIDER_REFUSED). Nothing is defaulted and nothing is called.
  */
 export function identityTokenConfigFromEnv(env: Record<string, string | undefined> = process.env): IdentityTokenConfig {
@@ -394,12 +391,11 @@ export function identityTokenConfigFromEnv(env: Record<string, string | undefine
         throw own(new IdentitySessionError(`${IDENTITY_TOKEN_LIVE_DISABLED}: live user tokens are switched off.`, IDENTITY_TOKEN_LIVE_DISABLED, 503));
     }
     const profile = identityTokenProfile(env);
-    const organization = identityAdoOrganization(env);
     const pins = keyPinsFromEnv(env);
     const keyId = String(env?.[IDENTITY_TOKEN_KEY_ID_ENV] ?? "").trim();
     if (!pinnedKeyId(keyId, pins)) throw refused(`${IDENTITY_TOKEN_KEY_ID_ENV} must be the approved Key Vault key and version.`);
     vaultIdentityFromEnv(env);
-    return Object.freeze({ profile, organization, keyId, pins });
+    return Object.freeze({ profile, keyId, pins });
 }
 
 /**
@@ -446,8 +442,7 @@ function federatedVaultTokenSource(env: Record<string, string | undefined>): () 
 /**
  * Build the key provider from settings; this is the only way to get an authentic provider. No provider configured
  * answers null (callers refuse with IDENTITY_TOKEN_KEY_PROVIDER_MISSING). key-vault needs the complete token
- * configuration (identityTokenConfigFromEnv): the live switch, the tenant and client, the Azure DevOps
- * organization, the key pins, an active key id inside them, and the dedicated vault identity; anything missing
+ * configuration (identityTokenConfigFromEnv): the live switch, the tenant and client, the key pins, an active key id inside them, and the dedicated vault identity; anything missing
  * or else is refused.
  * There is no injection point: no provider, token source or fetch can be passed in.
  */

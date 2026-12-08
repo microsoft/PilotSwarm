@@ -38,7 +38,7 @@ states:
   finish: { type: terminal, outcome: succeeded }
 `;
 const ACTOR = { kind: "system", name: "step-kind-test" };
-// The Mort policy (regular: every kind; Run-as-me: scripts only).
+// An example application policy (regular: every kind; Run-as-me: scripts only).
 const POLICY_TEXT = "managed=agent,script,decision,spawn;user=script";
 
 const untouchable = what => new Proxy({}, { get: (_target, name) => { throw new Error(`${what}.${String(name)} was used`); } });
@@ -332,7 +332,7 @@ test("SEC-SI28-001: an admitted step its mode still allows, or with no policy, g
     }
 });
 
-test("Run-as-me scripts: an admitted script step is refused after a restart under a policy that no longer allows scripts; Mort's user=agent,script still runs it", async () => {
+test("Run-as-me scripts: an admitted script step is refused after a restart under a policy that no longer allows scripts; a policy with user=agent,script still runs it", async () => {
     const refusedRun = await runAdmittedEffect(SCRIPT_YAML, "runScript", "user", parse("managed=agent,script,decision,spawn;user=agent"));
     assert.equal(refusedRun.error, null, refusedRun.error?.stack);
     assert.deepEqual(refusedRun.reached, [], `runScript reached ${refusedRun.reached.join(", ")}`);

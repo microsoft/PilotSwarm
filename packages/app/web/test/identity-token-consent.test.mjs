@@ -5,7 +5,7 @@
  *   /api/v1 and /api/rpc; anything else is INTERNAL_ERROR.
  * - Portal submission is refused while identity sessions are off.
  * - One end-to-end canary: a real portal server, the real broker and the
- *   user-token fetch behind ado_rest in a Run-as-me session, on the success path and on every failure path.
+ *   user-token fetch (ctx.userFetch) of a tool in a Run-as-me session, on the success path and on every failure path.
  *   Logs, delayed traces, events/history, facts, artifacts, store dumps and
  *   HTTP bodies are scanned for the token and the data keys, each with a
  *   positive control proving the sink saw data.
@@ -22,7 +22,10 @@ import {
     resetFixtureVault,
     FIXTURE_TENANT_ID,
     FIXTURE_CLIENT_ID,
-    FIXTURE_ADO_ORGANIZATION,
+    FIXTURE_RESOURCE_KEY,
+    FIXTURE_RESOURCE,
+    FIXTURE_RESOURCE_HOST,
+    FIXTURE_RESOURCES_JSON,
     fixtureProfileEnv,
     fixtureKeyProviderEnv,
     fixturePortalEnv,
@@ -37,12 +40,13 @@ const need = (name) => sdk[name] ?? (() => assert.fail(`pilotswarm-sdk does not 
 const createIdentityTokenBroker = need("createIdentityTokenBroker");
 const resolveIdentityTokenResources = need("resolveIdentityTokenResources");
 const createRedactingSpanProcessor = need("createRedactingSpanProcessor");
-const createIdentityAdoFetch = need("createIdentityAdoFetch");
+const createIdentityUserFetch = need("createIdentityUserFetch");
 
 const TENANT = FIXTURE_TENANT_ID;
-const ADO = "499b84ac-1321-427f-aa17-267ca6975798";
+const KEY = FIXTURE_RESOURCE_KEY;
+const API = FIXTURE_RESOURCE;
 const CLIENT = FIXTURE_CLIENT_ID;
-const RESOURCES = resolveIdentityTokenResources({});
+const RESOURCES = resolveIdentityTokenResources({ PILOTSWARM_IDENTITY_TOKEN_RESOURCES: FIXTURE_RESOURCES_JSON });
 const ALICE = Object.freeze({ provider: "entra", subject: "oid-alice" });
 const PRINCIPAL = { ...ALICE, tenantId: TENANT, oid: ALICE.subject, tid: TENANT, email: "alice@contoso.test", displayName: "Alice", roles: ["user"], groups: [] };
 
@@ -51,7 +55,7 @@ const OTHER = await jose.generateKeyPair("RS256");
 
 async function mint(claims = {}, key = privateKey) {
     const iat = Math.floor(Date.now() / 1000);
-    const body = { aud: ADO, tid: TENANT, oid: ALICE.subject, scp: "vso.code vso.work", ver: "1.0", appid: CLIENT,
+    const body = { aud: API, tid: TENANT, oid: ALICE.subject, scp: "items.read items.write", ver: "1.0", appid: CLIENT,
         iss: `https://sts.windows.net/${TENANT}/`, iat, nbf: iat, exp: iat + 3600, ...claims };
     return new jose.SignJWT(body).setProtectedHeader({ alg: "RS256", kid: "k1" }).sign(key);
 }
@@ -228,9 +232,9 @@ async function post(path, body, { token } = {}) {
 const v1 = (op, body, opts) => post(`/api/v1/sessions/ida/identity-token/${op}`, body, opts);
 const rpc = (method, params, opts) => post("/api/rpc", { method, params: { sessionId: "ida", ...params } }, opts);
 
-/** Run the ADO tool against a broker on the shared store; `answer(event)` plays the owner's tab. */
+/** Run a user-token tool against a broker on the shared store; `answer(event)` plays the owner's tab. */
 async function runTool(answer, { approvalTimeoutMs = 10_000 } = {}) {
-    let ado = null;
+    let sent = null;
     const workerEnv = fixtureKeyProviderEnv();
     const broker = createIdentityTokenBroker({
         store: state.store, keyProvider: createFixtureKeyProvider(), resources: RESOURCES, env: workerEnv,
@@ -240,19 +244,21 @@ async function runTool(answer, { approvalTimeoutMs = 10_000 } = {}) {
         },
         pollMs: 5, approvalTimeoutMs,
     });
-    const adoFetchFor = createIdentityAdoFetch({
-        broker, organization: FIXTURE_ADO_ORGANIZATION, env: workerEnv,
+    const userFetchFor = createIdentityUserFetch({
+        broker, env: workerEnv,
         resolveIdentity: async (id) => (id === "ida" ? { ...IDENTITY } : null),
         fetch: async (url, init) => {
-            ado = { url: String(url), authorization: new Headers(init?.headers).get("authorization") };
-            const user = { id: "ado-alice", providerDisplayName: "Alice Owner" };
+            sent = { url: String(url), authorization: new Headers(init?.headers).get("authorization") };
+            const user = { id: "example-alice", providerDisplayName: "Alice Owner" };
             return new Response(JSON.stringify({ authenticatedUser: user, authorizedUser: user }), { status: 200, headers: { "content-type": "application/json" } });
         },
     });
-    // The shape ado_rest gives the model: the parsed body, or a failure result carrying the code.
+    // The shape a user-token tool gives the model: the parsed body, or a failure result carrying the code.
     let result;
     try {
-        const res = await adoFetchFor({ sessionId: "ida", toolName: "ado_rest", agent: "generic" })(`https://dev.azure.com/${FIXTURE_ADO_ORGANIZATION}/_apis/connectionData`);
+        const userFetch = userFetchFor({ sessionId: "ida", toolName: "example_rest", agent: "generic" });
+        const res = await userFetch({ audience: API, describe: { routeTemplate: "/me/profile", target: "me", readOnly: true } },
+            `https://${FIXTURE_RESOURCE_HOST}/me/profile`);
         result = await res.json();
     } catch (error) {
         result = { resultType: "failure", error: error?.code, textResultForLlm: String(error?.message) };
@@ -263,15 +269,15 @@ async function runTool(answer, { approvalTimeoutMs = 10_000 } = {}) {
     sinks.facts.set(`tool/${sinks.facts.size}`, text);
     sinks.artifacts.set(`tool-${sinks.artifacts.size}.json`, text);
     sinks.dumps.push(state.store.dump());
-    return { result, ado };
+    return { result, sent };
 }
 
 // ── route allowlist and flag-off gate ───────────────────────────────────
 
 test("W21-P01 portal submission is refused while identity sessions are off; nothing is written", async () => {
     state.store = memoryStore();
-    await state.store.createRequest({ requestId: "r-off", sessionId: "ida", rootSessionId: "ida", resource: "ado", owner: { ...ALICE },
-        requestedScope: RESOURCES.ado.scope, action: "act", agent: "a", kind: "approval", expiresAt: Date.now() + 60_000 });
+    await state.store.createRequest({ requestId: "r-off", sessionId: "ida", rootSessionId: "ida", resource: KEY, owner: { ...ALICE },
+        requestedScope: RESOURCES[KEY].scope, action: "act", agent: "a", kind: "approval", expiresAt: Date.now() + 60_000 });
     const token = await mint();
     delete process.env.PILOTSWARM_IDENTITY_SESSIONS;
     try {
@@ -294,8 +300,8 @@ test("W21-P01 portal submission is refused while identity sessions are off; noth
 
 test("W21-P02 token routes answer only fixed allowlisted bodies on /api/v1 and /api/rpc; anything else is INTERNAL_ERROR", async () => {
     state.store = memoryStore();
-    await state.store.createRequest({ requestId: "r-1", sessionId: "ida", rootSessionId: "ida", resource: "ado", owner: { ...ALICE },
-        requestedScope: RESOURCES.ado.scope, action: "act", agent: "a", kind: "approval", expiresAt: Date.now() + 60_000 });
+    await state.store.createRequest({ requestId: "r-1", sessionId: "ida", rootSessionId: "ida", resource: KEY, owner: { ...ALICE },
+        requestedScope: RESOURCES[KEY].scope, action: "act", agent: "a", kind: "approval", expiresAt: Date.now() + 60_000 });
     const good = await mint();
     const wrongAud = await mint({ aud: "https://management.azure.com" });
     const cases = [
@@ -338,19 +344,21 @@ test("W21-P03 end-to-end canary through real HTTP, the broker and the tool: succ
     const tokens = [];
     const outcomes = {};
 
-    // Success: the owner's tab submits the canary; the tool calls ADO with it.
+    // Success: the owner's tab submits the canary; the tool calls the resource with it.
     const canary = await mint();
     tokens.push(canary);
     const ok = await runTool((d) => v1("submit", { requestId: d.requestId, action: d.action, token: canary }, { token: canary }));
     outcomes.success = ok.result;
-    assert.equal(ok.ado?.authorization, `Bearer ${canary}`, "positive control: the token reached ADO");
+    assert.equal(ok.sent?.authorization, `Bearer ${canary}`, "positive control: the token reached the resource");
+    assert.equal(ok.sent?.url, `https://${FIXTURE_RESOURCE_HOST}/me/profile`);
     assert.equal(ok.result.authenticatedUser?.providerDisplayName, "Alice Owner");
     assert.equal(state.store.tokens.size, 1, "positive control: the token store holds a sealed token");
 
     // Replay of an answered request is refused.
-    const replay = await v1("submit", { requestId: JSON.parse(sinks.events.at(-1)).data.requestId, action: "Read your Azure DevOps profile (connectionData)", token: canary }, { token: canary });
+    const answered = JSON.parse(sinks.events.at(-1)).data;
+    const replay = await v1("submit", { requestId: answered.requestId, action: answered.action, token: canary }, { token: canary });
     assert.equal(replay.status, 404);
-    await v1("revoke", { resource: "ado" });
+    await v1("revoke", { resource: KEY });
     state.store.tokens.clear();
 
     // Failure paths, each ended by the owner's deny so the tool returns.
@@ -376,7 +384,7 @@ test("W21-P03 end-to-end canary through real HTTP, the broker and the tool: succ
             await v1("deny", { requestId: d.requestId, action: d.action });
         });
         outcomes[name] = r.result;
-        assert.equal(r.ado, null, `${name}: nothing was sent to ADO`);
+        assert.equal(r.sent, null, `${name}: nothing was sent to the resource`);
         assert.equal(r.result.resultType, "failure", `${name}: the tool failed`);
         assert.equal(r.result.error, "IDENTITY_TOKEN_APPROVAL_DENIED", `${name}: the code reaches the model`);
     }

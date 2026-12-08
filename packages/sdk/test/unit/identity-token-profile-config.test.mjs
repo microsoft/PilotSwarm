@@ -2,8 +2,9 @@
  * Identity sessions — the complete token profile is required wherever a token
  * is sealed, opened or sent.
  *
- * The tenant, the client, the Azure DevOps organization, the live switch, the
- * pinned key and the dedicated vault identity are all required settings. A
+ * The tenant, the client, the live switch, the pinned key and the dedicated
+ * vault identity are all required settings, and a token is only ever asked for
+ * a configured token resource (PILOTSWARM_IDENTITY_TOKEN_RESOURCES). A
  * missing or malformed one refuses with a fixed code before any vault call: no
  * key provider is built, no tool is registered, and a warm stored token is never
  * opened or used. Key versions are parsed strictly and the projected vault
@@ -16,7 +17,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import * as cryptoModule from "../../dist/identity-token-crypto.js";
 import * as brokerModule from "../../dist/identity-token-broker.js";
-import * as toolModule from "../../dist/identity-ado-tools.js";
+import * as toolModule from "../../dist/identity-user-fetch.js";
 import { guardIdentitySessionToolHandlers } from "../../dist/identity-sessions.js";
 import { resolveIdentityTokenResources } from "../../dist/identity-token-resources.js";
 import {
@@ -25,6 +26,10 @@ import {
     fixtureVault,
     resetFixtureVault,
     FIXTURE_KEY_VERSION,
+    FIXTURE_RESOURCE,
+    FIXTURE_RESOURCE_HOST,
+    FIXTURE_RESOURCE_KEY,
+    FIXTURE_RESOURCES_JSON,
     FIXTURE_TENANT_ID,
 } from "../support/identity-token-fixture.mjs";
 
@@ -34,20 +39,20 @@ const { keyProviderFromEnv, sealIdentityToken } = cryptoModule;
 const { createIdentityTokenBroker } = brokerModule;
 
 /**
- * The worker's user-token delegation applied to a stand-in for the application's ado_rest, as a
+ * The worker's user-token delegation applied to a stand-in application tool that declares the user credential, as a
  * Run-as-me session runs it (through the guard). No delegation means no tool, exactly as before.
  */
 function createIdentityTokenTools({ catalog, env, log }) {
-    const delegation = toolModule.createIdentityAdoDelegation({ catalog, env, log });
+    const delegation = toolModule.createIdentityUserDelegation({ catalog, env, log });
     if (!delegation) return [];
-    const url = `https://dev.azure.com/${fullEnv().PILOTSWARM_IDENTITY_ADO_ORGANIZATION}/_apis/connectionData`;
+    const url = `https://${FIXTURE_RESOURCE_HOST}/contoso/me`;
     const tool = {
-        name: "ado_rest",
-        identityDelegation: "ado-fetch-v1",
+        name: "example_rest",
+        identityCredential: "user",
         handler: async () => {
             const ctx = globalThis[Symbol.for("pilotswarm.identityToolContext")]?.getStore?.();
             try {
-                const res = await ctx.adoFetch(url);
+                const res = await ctx.userFetch({ audience: FIXTURE_RESOURCE, describe: { routeTemplate: "/{account}/me", target: "contoso", readOnly: true } }, url);
                 return { status: res.status, ok: res.ok, body: await res.json() };
             } catch (e) {
                 return { resultType: "failure", textResultForLlm: e.message };
@@ -72,8 +77,6 @@ const PARTIAL = [
     ["tenant invalid", { PILOTSWARM_IDENTITY_TOKEN_TENANT_ID: "contoso.onmicrosoft.com" }, "IDENTITY_TOKEN_PROFILE_UNCONFIGURED"],
     ["client missing", { PILOTSWARM_IDENTITY_TOKEN_CLIENT_ID: undefined }, "IDENTITY_TOKEN_PROFILE_UNCONFIGURED"],
     ["client invalid", { PILOTSWARM_IDENTITY_TOKEN_CLIENT_ID: "00000000-0000-4000-8000-00000000000Z" }, "IDENTITY_TOKEN_PROFILE_UNCONFIGURED"],
-    ["organization missing", { PILOTSWARM_IDENTITY_ADO_ORGANIZATION: undefined }, "IDENTITY_ADO_ORGANIZATION_INVALID"],
-    ["organization invalid", { PILOTSWARM_IDENTITY_ADO_ORGANIZATION: "contoso/x" }, "IDENTITY_ADO_ORGANIZATION_INVALID"],
     ["live off", { PILOTSWARM_IDENTITY_TOKEN_LIVE: "0" }, "IDENTITY_TOKEN_LIVE_DISABLED"],
     ["key provider missing", { PILOTSWARM_IDENTITY_TOKEN_KEY_PROVIDER: undefined }, "IDENTITY_TOKEN_KEY_PROVIDER_MISSING"],
     ["vault host missing", { PILOTSWARM_IDENTITY_TOKEN_KEY_VAULT_HOST: undefined }, "IDENTITY_TOKEN_KEY_PROVIDER_REFUSED"],
@@ -99,15 +102,15 @@ function codeOf(fn) {
     return null;
 }
 
-/** Intercept Azure DevOps calls (the fixture already answers Entra and the fake vault). */
-const adoCalls = [];
+/** Intercept calls to the fictional resource host (the fixture already answers Entra and the fake vault). */
+const apiCalls = [];
 fixtureKeyProviderEnv(); // installs the fixture's Entra and vault answers first
 const baseFetch = globalThis.fetch;
 globalThis.fetch = async (input, init) => {
     const url = String(typeof input === "string" ? input : input?.url ?? input);
-    if (url.startsWith("https://dev.azure.com/")) {
-        adoCalls.push(url);
-        return new Response(JSON.stringify({ authenticatedUser: { id: "ado-alice", providerDisplayName: "Alice" } }),
+    if (url.startsWith(`https://${FIXTURE_RESOURCE_HOST}/`)) {
+        apiCalls.push(url);
+        return new Response(JSON.stringify({ user: { id: "user-alice", displayName: "Alice" } }),
             { status: 200, headers: { "content-type": "application/json" } });
     }
     return baseFetch(input, init);
@@ -137,9 +140,9 @@ function memoryStore() {
 async function warmStore() {
     const store = memoryStore();
     const envelope = await sealIdentityToken(createFixtureKeyProvider(), {
-        purpose: "cache", rootSessionId: TREE, resource: "ado", ownerProvider: OWNER.provider, ownerSubject: OWNER.subject,
+        purpose: "cache", rootSessionId: TREE, resource: FIXTURE_RESOURCE_KEY, ownerProvider: OWNER.provider, ownerSubject: OWNER.subject,
     }, CANARY);
-    store.tokens.set(JSON.stringify([TREE, "ado", OWNER.provider, OWNER.subject]), { envelope, expiresAt: Date.now() + 3_600_000 });
+    store.tokens.set(JSON.stringify([TREE, FIXTURE_RESOURCE_KEY, OWNER.provider, OWNER.subject]), { envelope, expiresAt: Date.now() + 3_600_000 });
     return store;
 }
 
@@ -159,7 +162,7 @@ test("PC-01 the complete profile is one validated, frozen configuration", () => 
     const config = identityTokenConfigFromEnv(fullEnv());
     assert.ok(Object.isFrozen(config), "frozen");
     assert.equal(config.profile.tenantId, FIXTURE_TENANT_ID);
-    assert.equal(config.organization, "contoso");
+    assert.deepEqual(Object.keys(config).sort(), ["keyId", "pins", "profile"], "the token configuration holds only the profile and the key");
     assert.deepEqual([...config.pins.versions], [FIXTURE_KEY_VERSION]);
     for (const [name, change, code] of PARTIAL) {
         assert.equal(codeOf(() => identityTokenConfigFromEnv(apply(fullEnv(), change))), code, name);
@@ -201,15 +204,15 @@ test("PC-04 no key provider is built from a partial profile", () => {
 test("PC-05 the worker registers no tool from a partial profile and logs only the fixed code", () => {
     const names = (tools) => tools.map((tool) => tool.name);
     assert.deepEqual(names(createIdentityTokenTools({ catalog: wiringCatalog(memoryStore()), env: fullEnv(), log: () => {} })),
-        ["ado_rest"], "positive control");
-    for (const [name, change, code] of PARTIAL) {
-        if (name === "organization missing") continue; // no organization: the tool is simply not offered
+        ["example_rest"], "positive control");
+    const fixed = /^\[identity\] user-token delegation not enabled: [A-Za-z_ .]+$/;
+    for (const [name, change, code] of [...PARTIAL, ["resources missing", { PILOTSWARM_IDENTITY_TOKEN_RESOURCES: undefined }, null],
+        ["resources malformed", { PILOTSWARM_IDENTITY_TOKEN_RESOURCES: "{not json" }, "IDENTITY_TOKEN_RESOURCE_INVALID"]]) {
         const logs = [];
         const tools = createIdentityTokenTools({ catalog: wiringCatalog(memoryStore()), env: apply(fullEnv(), change), log: (m) => logs.push(m) });
         assert.deepEqual(names(tools), [], name);
-        assert.ok(logs.length > 0 && logs.every((line) => /^\[identity\] ado_rest user-token delegation not enabled: [A-Za-z_ .]+$/.test(line)),
-            `${name}: only a fixed line is logged`);
-        if (code !== "IDENTITY_TOKEN_KEY_PROVIDER_MISSING") assert.ok(logs.some((line) => line.endsWith(`: ${code}`)), `${name}: logs ${code}`);
+        assert.ok(logs.length > 0 && logs.every((line) => fixed.test(line)), `${name}: only a fixed line is logged`);
+        if (code && code !== "IDENTITY_TOKEN_KEY_PROVIDER_MISSING") assert.ok(logs.some((line) => line.endsWith(`: ${code}`)), `${name}: logs ${code}`);
     }
 });
 
@@ -219,11 +222,11 @@ test("PC-06 a warm stored token is never opened or used when the worker's profil
         const env = fullEnv();
         const [tool] = createIdentityTokenTools({ catalog: wiringCatalog(await warmStore()), env, log: () => {} });
         resetFixtureVault();
-        adoCalls.length = 0;
+        apiCalls.length = 0;
         const result = await tool.handler({}, { sessionId: TREE });
         assert.notEqual(result?.resultType, "failure", resultText(result));
         assert.ok(fixtureVault.calls.includes("unwrapkey"), "the stored token was opened");
-        assert.equal(adoCalls.length, 1, "the call was sent");
+        assert.equal(apiCalls.length, 1, "the call was sent");
     }
     for (const [name, change, code] of PARTIAL) {
         const env = fullEnv();
@@ -231,29 +234,42 @@ test("PC-06 a warm stored token is never opened or used when the worker's profil
         assert.ok(tool, `${name}: registered with the full profile`);
         apply(env, change);
         resetFixtureVault();
-        adoCalls.length = 0;
+        apiCalls.length = 0;
         const result = await tool.handler({}, { sessionId: TREE });
         assert.equal(result?.resultType, "failure", `${name}: refused`);
         assert.match(resultText(result), new RegExp(`^${code}:`), name);
         assert.ok(!fixtureVault.calls.includes("unwrapkey"), `${name}: the stored token was not opened`);
-        assert.equal(adoCalls.length, 0, `${name}: nothing was sent`);
+        assert.equal(apiCalls.length, 0, `${name}: nothing was sent`);
         assert.ok(!resultText(result).includes(CANARY));
+    }
+    // The resource removed from the worker's settings after registration: the audience is unknown, nothing is opened or sent.
+    {
+        const env = fullEnv();
+        const [tool] = createIdentityTokenTools({ catalog: wiringCatalog(await warmStore()), env, log: () => {} });
+        apply(env, { PILOTSWARM_IDENTITY_TOKEN_RESOURCES: undefined });
+        resetFixtureVault();
+        apiCalls.length = 0;
+        const result = await tool.handler({}, { sessionId: TREE });
+        assert.equal(result?.resultType, "failure", "resources removed: refused");
+        assert.match(resultText(result), /^IDENTITY_TOKEN_RESOURCE_UNKNOWN:/);
+        assert.ok(!fixtureVault.calls.includes("unwrapkey"), "resources removed: the stored token was not opened");
+        assert.equal(apiCalls.length, 0, "resources removed: nothing was sent");
     }
 });
 
 test("PC-07 the broker refuses before opening a warm stored token when its profile is partial", async () => {
-    const resources = resolveIdentityTokenResources({});
+    const resources = resolveIdentityTokenResources({ PILOTSWARM_IDENTITY_TOKEN_RESOURCES: FIXTURE_RESOURCES_JSON });
     const full = createIdentityTokenBroker({ store: await warmStore(), keyProvider: createFixtureKeyProvider(), resources,
         recordEvent: async () => {}, env: fullEnv() });
     resetFixtureVault();
-    const ok = await full.getToken({ sessionId: TREE, rootSessionId: TREE, owner: OWNER, resourceKey: "ado", action: "x", agent: "a" });
+    const ok = await full.getToken({ sessionId: TREE, rootSessionId: TREE, owner: OWNER, resourceKey: FIXTURE_RESOURCE_KEY, action: "x", agent: "a" });
     assert.equal(ok.token.reveal(), CANARY, "positive control: the stored token is opened");
     for (const [name, change, code] of PARTIAL) {
         const broker = createIdentityTokenBroker({ store: await warmStore(), keyProvider: createFixtureKeyProvider(), resources,
             recordEvent: async () => {}, env: apply(fullEnv(), change) });
         resetFixtureVault();
         let err;
-        try { await broker.getToken({ sessionId: TREE, rootSessionId: TREE, owner: OWNER, resourceKey: "ado", action: "x", agent: "a" }); } catch (e) { err = e; }
+        try { await broker.getToken({ sessionId: TREE, rootSessionId: TREE, owner: OWNER, resourceKey: FIXTURE_RESOURCE_KEY, action: "x", agent: "a" }); } catch (e) { err = e; }
         assert.equal(err?.code, code, name);
         assert.ok(!fixtureVault.calls.includes("unwrapkey"), `${name}: the stored token was not opened`);
     }
@@ -264,10 +280,10 @@ test("PC-08 a broker given no settings reads the process settings and refuses wh
     for (const name of Object.keys(fullEnv())) { saved[name] = process.env[name]; delete process.env[name]; }
     try {
         const broker = createIdentityTokenBroker({ store: await warmStore(), keyProvider: createFixtureKeyProvider(),
-            resources: resolveIdentityTokenResources({}), recordEvent: async () => {} });
+            resources: resolveIdentityTokenResources({ PILOTSWARM_IDENTITY_TOKEN_RESOURCES: FIXTURE_RESOURCES_JSON }), recordEvent: async () => {} });
         resetFixtureVault();
         let err;
-        try { await broker.getToken({ sessionId: TREE, rootSessionId: TREE, owner: OWNER, resourceKey: "ado", action: "x", agent: "a" }); } catch (e) { err = e; }
+        try { await broker.getToken({ sessionId: TREE, rootSessionId: TREE, owner: OWNER, resourceKey: FIXTURE_RESOURCE_KEY, action: "x", agent: "a" }); } catch (e) { err = e; }
         assert.match(String(err?.code), /^IDENTITY_TOKEN_(KEY_PROVIDER_MISSING|PROFILE_UNCONFIGURED|LIVE_DISABLED)$/);
         assert.ok(!fixtureVault.calls.includes("unwrapkey"), "the stored token was not opened");
     } finally {

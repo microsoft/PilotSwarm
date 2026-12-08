@@ -3,7 +3,7 @@
  * with a fake clock. Shared by the broker tests and the Workflow script-tool tests (WF-SCRIPT-TOOLS), which drive the
  * same Allow prompt through it.
  */
-import { createFixtureKeyProvider, fixtureKeyProviderEnv, resetFixtureVault } from "./identity-token-fixture.mjs";
+import { createFixtureKeyProvider, fixtureKeyProviderEnv, resetFixtureVault, FIXTURE_RESOURCES_JSON, FIXTURE_RESOURCE_KEY } from "./identity-token-fixture.mjs";
 
 const loadBroker = () => import("../../dist/identity-token-broker.js");
 const loadCrypto = () => import("../../dist/identity-token-crypto.js");
@@ -99,7 +99,7 @@ export async function setup(overrides = {}) {
     const broker = createIdentityTokenBroker({
         store,
         keyProvider,
-        resources: resolveIdentityTokenResources({}),
+        resources: resolveIdentityTokenResources({ PILOTSWARM_IDENTITY_TOKEN_RESOURCES: FIXTURE_RESOURCES_JSON }),
         recordEvent: async (sessionId, event) => { events.push({ sessionId, ...event }); },
         now: () => clock,
         sleep: async (ms) => { clock += ms; await overrides.onSleep?.(ctx, clock); },
@@ -108,7 +108,7 @@ export async function setup(overrides = {}) {
         ...overrides.options,
     });
     const seal = (purpose, token) => sealIdentityToken(keyProvider, {
-        purpose, rootSessionId: overrides.tree ?? BROKER_TREE, resource: "ado", ownerProvider: (overrides.owner ?? BROKER_OWNER).provider, ownerSubject: (overrides.owner ?? BROKER_OWNER).subject,
+        purpose, rootSessionId: overrides.tree ?? BROKER_TREE, resource: FIXTURE_RESOURCE_KEY, ownerProvider: (overrides.owner ?? BROKER_OWNER).provider, ownerSubject: (overrides.owner ?? BROKER_OWNER).subject,
     }, token);
     /** Seal and post the portal's handoff for the newest request, bound to it exactly. */
     const handOff = async (token, tokenExpiresAt, extra = {}) => {

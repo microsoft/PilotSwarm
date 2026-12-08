@@ -20,15 +20,17 @@ import { join } from "node:path";
 import { SessionManager } from "../../dist/session-manager.js";
 import * as identitySessions from "../../dist/identity-sessions.js";
 import * as policy from "../../dist/identity-tool-policy.js";
-import * as adoTools from "../../dist/identity-ado-tools.js";
-import { fixtureKeyProviderEnv } from "../support/identity-token-fixture.mjs";
+import * as userFetch from "../../dist/identity-user-fetch.js";
+import { FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, fixtureKeyProviderEnv } from "../support/identity-token-fixture.mjs";
 import { createIdentityScriptToolCaller } from "../../dist/workflow/identity-script-tools.js";
 
 const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";
 const CANARY = "CANARY-eyJ0eXAiOiJKV1Qi.parity-canary.sig";
-const ORG = "contoso";
 const ALICE = { provider: "test", subject: "alice" };
-const ALICE_ADO = { id: "ado-alice", providerDisplayName: "Alice Owner" };
+const ALICE_USER = { id: "example-alice", providerDisplayName: "Alice Owner" };
+const USER_TOOL = "example_rest";
+const STAMP_TOOL = "example_stamp_tool";
+const APP_TOOLS = [USER_TOOL, STAMP_TOOL];
 const ROOT = "par-root";
 const CHILD = "par-child";
 const WORKFLOW = "par-wf";
@@ -80,40 +82,52 @@ function fakeCopilotSession(sessionId, plans, results, config) {
     };
 }
 
-function stubAdoRest(calls) {
+/** The application's tool that declares `identityCredential: "user"`: it acts as the owner through ctx.userFetch. */
+function stubUserTool(calls) {
     return {
-        name: "ado_rest",
-        description: "Call the Azure DevOps REST API.",
+        name: USER_TOOL,
+        description: "Call the Example API.",
         parameters: { type: "object", properties: { path: { type: "string" } } },
-        identityDelegation: "ado-fetch-v1",
+        identityCredential: "user",
         handler: async () => {
             const ctx = globalThis[Symbol.for("pilotswarm.identityToolContext")]?.getStore?.();
-            const url = `https://dev.azure.com/${ORG}/_apis/connectionData`;
+            const url = `https://${FIXTURE_RESOURCE_HOST}/v1/me`;
             let res;
-            if (ctx) res = await ctx.adoFetch(url, { method: "GET", headers: { Accept: "application/json" } });
-            else { calls.mi.push(url); res = new Response(JSON.stringify({ authenticatedUser: { id: "cluster-mi" } }), { status: 200 }); }
+            if (ctx) {
+                res = await ctx.userFetch({ audience: FIXTURE_RESOURCE, describe: { routeTemplate: "/v1/me", target: "me", readOnly: true } },
+                    url, { method: "GET", headers: { Accept: "application/json" } });
+            } else { calls.mi.push(url); res = new Response(JSON.stringify({ authenticatedUser: { id: "cluster-mi" } }), { status: 200 }); }
             return { url, status: res.status, ok: res.ok, body: await res.json() };
         },
     };
 }
 
-function ownerDelegate(calls, identityOf) {
+/** The application's tool that declares `identityCredential: "stamp"`: it uses the deployment's own credential. */
+function stubStampTool(calls) {
+    return {
+        name: STAMP_TOOL,
+        description: "Call the Example API with the deployment's credential.",
+        parameters: { type: "object", properties: {} },
+        identityCredential: "stamp",
+        handler: async () => { calls.mi.push(STAMP_TOOL); return { ok: true }; },
+    };
+}
+
+function ownerDelegation(calls, identityOf) {
     const broker = {
         async getToken(req) { calls.broker.push(req); return { token: CANARY, expiresAt: Date.now() + 3_600_000, lease: { id: "lease-1" } }; },
         async assertCurrent() {},
     };
     const fetchImpl = async (url, init) => {
         calls.fetch.push({ url: String(url), authorization: new Headers(init?.headers).get("authorization") });
-        return new Response(JSON.stringify({ authenticatedUser: ALICE_ADO, authorizedUser: ALICE_ADO }),
+        return new Response(JSON.stringify({ authenticatedUser: ALICE_USER, authorizedUser: ALICE_USER }),
             { status: 200, headers: { "content-type": "application/json" } });
     };
-    const adoFetchFor = adoTools.createIdentityAdoFetch({ broker, resolveIdentity: async (id) => identityOf(id), organization: ORG,
-        env: { ...fixtureKeyProviderEnv(), PILOTSWARM_IDENTITY_ADO_ORGANIZATION: ORG }, fetch: fetchImpl, log: () => {} });
-    const storage = adoTools.identityToolContextStorage();
-    const delegate = (handler, durableSessionId) => async (args, inv) =>
-        storage.run({ mode: "user", adoFetch: adoFetchFor({ ...inv, durableSessionId }) }, () => handler(args, inv));
-    identitySessions.trustIdentityToolDelegate(delegate, "ado-fetch-v1");
-    return { delegate };
+    const catalog = { identityTokenStore: () => ({}), recordEvents: async () => {}, getSessionIdentity: async (id) => identityOf(id) };
+    const delegation = userFetch.createIdentityUserDelegation({ catalog, env: { ...fixtureKeyProviderEnv(), [FLAG]: "1" }, toolAudit: "off",
+        broker, fetch: fetchImpl, log: () => {} });
+    assert.ok(delegation, "the worker delegation is built");
+    return delegation;
 }
 
 /** One SessionManager whose tree is either regular ("managed") or Run-as-me ("user"), with the given tree settings. */
@@ -158,9 +172,10 @@ function managerFixture(t, mode, flags) {
             readNodeExecution: async () => ({ nodeId: "step", state: "pending" }),
         }) } : {}),
     });
-    const adoRest = stubAdoRest(calls);
-    if (flags.delegatedApp) adoTools.attachIdentityToolDelegates([adoRest], ownerDelegate(calls, identityOf));
-    manager.setToolRegistry(new Map([["ado_rest", adoRest]]), { staticNames: new Set(["ado_rest"]) });
+    // As the worker does: the declarations are registered on every worker; the delegate only where user tokens are on.
+    const appTools = [stubUserTool(calls), stubStampTool(calls)];
+    userFetch.attachIdentityToolDelegates(appTools, flags.delegatedApp ? ownerDelegation(calls, identityOf) : null);
+    manager.setToolRegistry(new Map(appTools.map(tool => [tool.name, tool])), { staticNames: new Set(APP_TOOLS) });
     t.after(async () => {
         for (const id of [...manager.sessions.keys()]) await manager.dropWarmSession(id);
         fs.rmSync(home, { recursive: true, force: true });
@@ -175,10 +190,10 @@ function offeredTools(config) {
 }
 
 const CONTEXTS = {
-    root: { id: ROOT, config: { toolNames: ["ado_rest"] }, options: { turnIndex: 0 } },
-    "sub-agent": { id: CHILD, config: { toolNames: ["ado_rest"] }, options: { turnIndex: 0 } },
+    root: { id: ROOT, config: { toolNames: [...APP_TOOLS] }, options: { turnIndex: 0 } },
+    "sub-agent": { id: CHILD, config: { toolNames: [...APP_TOOLS] }, options: { turnIndex: 0 } },
     // A step with no stored tool limit: it is offered what its context offers.
-    "workflow-agent-step": { id: STEP, config: { toolNames: ["ado_rest"], workflowAgentChild: true },
+    "workflow-agent-step": { id: STEP, config: { toolNames: [...APP_TOOLS], workflowAgentChild: true },
         options: { turnIndex: 0, workflowAgentTools: { workflowSessionId: WORKFLOW, nodeExecutionId: "par-node-1" } } },
 };
 
@@ -204,7 +219,7 @@ const covered = { combos: 0, tools: 0, scriptCombos: 0, scriptTools: 0 };
 for (const [context, spec] of Object.entries(CONTEXTS)) {
     for (const flags of sessionFlagSets) {
         test(`PARITY ${context} ${label(flags)}: Run-as-me tools = regular tools - IDENTITY_DENIED_TOOLS; each call follows its class`, async (t) => {
-            withEnv(t, { [FLAG]: "1", ...fixtureKeyProviderEnv(), PILOTSWARM_IDENTITY_ADO_ORGANIZATION: ORG });
+            withEnv(t, { [FLAG]: "1", ...fixtureKeyProviderEnv() });
             const regular = managerFixture(t, "managed", flags);
             const identity = managerFixture(t, "user", flags);
             const open = async (fx) => {
@@ -255,7 +270,7 @@ for (const [context, spec] of Object.entries(CONTEXTS)) {
                 } else if (cls === "delegated") {
                     if (flags.delegatedApp) {
                         assert.equal(call.threw, null, `${name}: ${call.threw?.message}`);
-                        assert.equal(call.result?.body?.authenticatedUser?.id, "ado-alice", `${name} acts as the user: ${text(call.result)}`);
+                        assert.equal(call.result?.body?.authenticatedUser?.id, ALICE_USER.id, `${name} acts as the user: ${text(call.result)}`);
                     } else {
                         assert.match(text(call.result) + String(call.threw?.message ?? ""), /IDENTITY_SESSION_DENIED/, `${name}: no delegate, refused`);
                     }
@@ -269,7 +284,7 @@ for (const [context, spec] of Object.entries(CONTEXTS)) {
                 }
             }
             assert.deepEqual(identity.calls.mi, [], "the cluster identity was never used");
-            assert.ok(identity.calls.fetch.every(call => call.authorization === `Bearer ${CANARY}`), "every ADO call carried the user's token");
+            assert.ok(identity.calls.fetch.every(call => call.authorization === `Bearer ${CANARY}`), "every user-credential call carried the user's token");
             covered.combos++;
             covered.tools += asMe.length;
         });
@@ -277,7 +292,7 @@ for (const [context, spec] of Object.entries(CONTEXTS)) {
 }
 
 test("PARITY coverage: every tool a regular session is offered has an explicit credential class", async (t) => {
-    withEnv(t, { [FLAG]: "1", ...fixtureKeyProviderEnv(), PILOTSWARM_IDENTITY_ADO_ORGANIZATION: ORG });
+    withEnv(t, { [FLAG]: "1", ...fixtureKeyProviderEnv() });
     const all = new Set();
     for (const [, spec] of Object.entries(CONTEXTS)) {
         const fx = managerFixture(t, "managed", { canvas: true, facts: true, workflows: true, delegatedApp: true });
@@ -309,7 +324,7 @@ async function regularToolUniverse(t) {
 const DISPLAY_CANVAS = /^(draw|update|read|show)_canvas$/;
 for (const flags of flagSets()) {
     test(`PARITY script-step ${label(flags)}: each tool follows its class through the real script caller`, async (t) => {
-        withEnv(t, { [FLAG]: "1", ...fixtureKeyProviderEnv(), PILOTSWARM_IDENTITY_ADO_ORGANIZATION: ORG });
+        withEnv(t, { [FLAG]: "1", ...fixtureKeyProviderEnv() });
         const universe = await regularToolUniverse(t);
         const identity = { mode: "user", provider: ALICE.provider, subject: ALICE.subject, rootSessionId: ROOT };
         const hostCanvas = []; const ownerRuns = []; const ownerAsked = [];

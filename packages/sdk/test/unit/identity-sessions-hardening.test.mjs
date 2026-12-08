@@ -19,6 +19,7 @@ import { PilotSwarmManagementClient } from "../../dist/management-client.js";
 import { PilotSwarmClient } from "../../dist/client.js";
 import * as identitySessions from "../../dist/identity-sessions.js";
 import * as toolPolicy from "../../dist/identity-tool-policy.js";
+import { attachIdentityToolDelegates } from "../../dist/identity-user-fetch.js";
 import { declaresNoIdentityLookup } from "../helpers/identity-mode.mjs";
 
 const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";
@@ -229,11 +230,20 @@ test("(04b): the SDK client refuses spawn-under an identity session from a forei
 
 // Owner hard rule (2026-12-02 12:42): no tool backed by the managed identity or another stamp/worker credential is
 // available or executable in identity mode, for the root and every session in its tree.
-// ado_rest is no longer here; in an identity tree it runs only as the owner (or refuses).
-const STAMP_TOOLS = ["write_artifact", "github_repo_rest", "send_email", "create_work_pod", "exec_in_pod"];
+// A platform stamp tool and application tools that declare `identityCredential: "stamp"`. A tool that declares "user"
+// is not here; in an identity tree it runs only as the owner (or refuses).
+const APP_STAMP_TOOLS = ["example_stamp_tool", "example_stamp_mailer", "example_stamp_pod"];
+const STAMP_TOOLS = ["write_artifact", ...APP_STAMP_TOOLS];
 const stampRegistry = () => new Map(STAMP_TOOLS.map((name) => [name, {
     name, description: name, parameters: { type: "object", properties: {} }, handler: async () => ({ ran: name }),
+    ...(APP_STAMP_TOOLS.includes(name) ? { identityCredential: "stamp" } : {}),
 }]));
+/** The application's tool that acts as the user. */
+const USER_TOOL = "example_rest";
+const userTool = (extra = {}) => ({ name: USER_TOOL, description: "owner token", parameters: { type: "object", properties: {} },
+    identityCredential: "user", handler: async () => ({}), ...extra });
+// Registered as a worker registers its static tools (the declarations; no delegate on this worker).
+attachIdentityToolDelegates([...stampRegistry().values(), userTool()], null);
 
 test("(hard rule): no stamp-credential tool runs in an identity root or child; each refuses as a tool result", async (t) => {
     withFlag(t, "1");
@@ -265,8 +275,9 @@ test("(hard rule): a stamp-credential tool handler refuses at execution time in 
     const guard = identitySessions.guardIdentitySessionToolHandlers;
     assert.equal(typeof guard, "function", "an execution-time guard exists");
     const ran = [];
-    // ado_rest without the worker's trusted user-token delegate refuses too (never the cluster identity).
-    const tools = [...STAMP_TOOLS, "ado_rest", "draw_canvas", "bash", "store_fact"].map((name) => ({ name, handler: async () => { ran.push(name); return "ok"; } }));
+    // A user-credential tool without the worker's trusted user-token delegate refuses too (never the cluster identity),
+    // and an undeclared application tool is stamp (fail closed).
+    const tools = [...STAMP_TOOLS, USER_TOOL, "example_undeclared_tool", "draw_canvas", "bash", "store_fact"].map((name) => ({ name, handler: async () => { ran.push(name); return "ok"; } }));
     // Refusals are failure tool results that carry the code (a thrown error is hidden by the Copilot SDK).
     // asRejection checks that shape and rethrows only its code, so the refusal assertions below hold; a throw fails.
     const asRejection = (tool) => ({ ...tool, handler: async (...args) => {
@@ -277,9 +288,9 @@ test("(hard rule): a stamp-credential tool handler refuses at execution time in 
     } });
     const guarded = guard(tools).map(asRejection);
     assert.deepEqual(guarded.map((tool) => tool.name), tools.map((tool) => tool.name));
-    // Each refusal carries its class's code: no delegate for ado_rest, canvas off for draw_canvas, facts off for
+    // Each refusal carries its class's code: no delegate for the user tool, canvas off for draw_canvas, facts off for
     // store_fact, and the stamp refusal for every stamp-credential or unclassified tool.
-    const expected = { ado_rest: "IDENTITY_SESSION_DENIED", draw_canvas: "IDENTITY_TOOL_NOT_SUPPORTED", store_fact: "IDENTITY_FACTS_DISABLED" };
+    const expected = { [USER_TOOL]: "IDENTITY_SESSION_DENIED", draw_canvas: "IDENTITY_TOOL_NOT_SUPPORTED", store_fact: "IDENTITY_FACTS_DISABLED" };
     for (const tool of guarded) {
         const code = expected[tool.name] ?? "IDENTITY_USER_AUTH_UNAVAILABLE";
         await assert.rejects(tool.handler({}, { sessionId: "ida-root" }), (err) => err?.code === code, `${tool.name} refuses with ${code}`);
@@ -291,7 +302,7 @@ test("a guarded refusal shows its code to the model and never echoes arguments",
     const guard = identitySessions.guardIdentitySessionToolHandlers;
     const canaryToken = "eyJhbGciOiJSUzI1NiJ9.eyJjYW5hcnkiOiJnYXA2In0.c2lnbmF0dXJlLWNhbmFyeQ";
     const canaryKey = "Q0FOQVJZLURFSy1HQVA2LTAwMDAwMDAwMDAwMDAwMDA=";
-    const guarded = guard(["ado_rest", "facts_search", "store_fact"].map((name) => ({ name, handler: async () => "ran" })));
+    const guarded = guard([USER_TOOL, "facts_search", "store_fact"].map((name) => ({ name, handler: async () => "ran" })));
     for (const tool of guarded) {
         let result;
         try { result = await tool.handler({ token: canaryToken, key: canaryKey, authorization: `Bearer ${canaryToken}` }, { sessionId: "ida-root" }); }
@@ -309,27 +320,25 @@ test("a guarded refusal shows its code to the model and never echoes arguments",
 test("a registered owner-token tool is offered to identity sessions only", async (t) => {
     withFlag(t, "1");
     const { manager, configs } = managerFixture(t, identityCatalog());
-    const tool = { name: "ado_rest", description: "owner token", parameters: { type: "object", properties: {} }, handler: async () => ({}) };
-    manager.setToolRegistry(new Map([["ado_rest", tool]]), { staticNames: new Set(["ado_rest"]) });
+    manager.setToolRegistry(new Map([[USER_TOOL, userTool()]]), { staticNames: new Set([USER_TOOL]) });
     for (const id of ["ida-root", "ida-child"]) {
         await manager.getOrCreate(id, { toolNames: [] }, { turnIndex: 0 });
         const config = configs.at(-1);
-        assert.ok(declared(config).includes("ado_rest"), `${id} declares ado_rest`);
-        assert.ok(config.availableTools.includes("ado_rest"), `${id} is offered ado_rest`);
+        assert.ok(declared(config).includes(USER_TOOL), `${id} declares the user-credential tool`);
+        assert.ok(config.availableTools.includes(USER_TOOL), `${id} is offered the user-credential tool`);
     }
     await manager.getOrCreate("m-alice", { toolNames: [] }, { turnIndex: 0 });
-    assert.equal(declared(configs.at(-1)).includes("ado_rest"), false, "a managed session gets ado_rest only by asking for it, as before");
+    assert.equal(declared(configs.at(-1)).includes(USER_TOOL), false, "a managed session gets the tool only by asking for it, as before");
 });
 
 test("(owner tool contract): every tool a Run-as-me session is offered is offered to a regular session with the same name and input schema", async (t) => {
     withFlag(t, "1");
     const { manager, configs } = managerFixture(t, identityCatalog());
     const registry = stampRegistry();
-    registry.set("ado_rest", {
-        name: "ado_rest", description: "Call the Azure DevOps REST API.",
-        parameters: { type: "object", properties: { organization: { type: "string" }, path: { type: "string" }, method: { type: "string" } }, required: ["organization", "path"] },
-        handler: async () => ({}),
-    });
+    registry.set(USER_TOOL, userTool({
+        description: "Call the Example API.",
+        parameters: { type: "object", properties: { item: { type: "string" }, path: { type: "string" }, method: { type: "string" } }, required: ["item", "path"] },
+    }));
     manager.setToolRegistry(registry, { staticNames: new Set(registry.keys()) });
     const toolNames = [...registry.keys()];
     await manager.getOrCreate("m-alice", { toolNames }, { turnIndex: 0 });
@@ -338,7 +347,7 @@ test("(owner tool contract): every tool a Run-as-me session is offered is offere
         await manager.getOrCreate(id, { toolNames }, { turnIndex: 0 });
         const config = configs.at(-1);
         const offered = (config.tools ?? []).filter((tool) => config.availableTools.includes(tool.name));
-        assert.ok(offered.some((tool) => tool.name === "ado_rest"), `${id} is offered ado_rest`);
+        assert.ok(offered.some((tool) => tool.name === USER_TOOL), `${id} is offered the user-credential tool`);
         for (const tool of offered) {
             assert.ok(regular.has(tool.name), `${id}: ${tool.name} is also offered to a regular session`);
             assert.deepEqual(tool.parameters, regular.get(tool.name).parameters, `${id}: ${tool.name} has the same input schema`);

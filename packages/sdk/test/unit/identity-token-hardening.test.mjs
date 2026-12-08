@@ -17,17 +17,17 @@ import fs from "node:fs";
 const redaction = () => import("../../dist/identity-secret-redaction.js");
 const cryptoMod = () => import("../../dist/identity-token-crypto.js");
 const brokerMod = () => import("../../dist/identity-token-broker.js");
-const adoMod = () => import("../../dist/identity-ado-tools.js");
+const userFetchMod = () => import("../../dist/identity-user-fetch.js");
 const resourcesMod = () => import("../../dist/identity-token-resources.js");
-import { createFixtureKeyProvider, fixtureKeyProviderEnv, fixtureVault, resetFixtureVault, FIXTURE_VAULT_ACCESS, FIXTURE_VAULT_HOST, FIXTURE_ADO_ORGANIZATION, identityTokenHandoffBinding } from "../support/identity-token-fixture.mjs";
+import { createFixtureKeyProvider, fixtureKeyProviderEnv, fixtureVault, resetFixtureVault, FIXTURE_VAULT_ACCESS, FIXTURE_VAULT_HOST, FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, FIXTURE_RESOURCE_KEY, FIXTURE_RESOURCES_JSON, identityTokenHandoffBinding } from "../support/identity-token-fixture.mjs";
 
-const ORG_ENV = Object.freeze({ ...fixtureKeyProviderEnv(), PILOTSWARM_IDENTITY_ADO_ORGANIZATION: FIXTURE_ADO_ORGANIZATION });
+const TOKEN_ENV = Object.freeze({ ...fixtureKeyProviderEnv() });
 
 const CANARY = "eyJ0eXAiOiJKV1QiLCJhbGciOiJSUzI1NiJ9.eyJjYW5hcnkiOiJoYXJkZW5pbmciLCJzY3AiOiJ2c28uY29kZSB2c28ud29yayJ9.c2lnLWNhbmFyeS1oYXJkZW5pbmc";
 const BEARER = `Bearer ${CANARY}`;
 const DEK = Buffer.from("0f1e2d3c4b5a69788796a5b4c3d2e1f00112233445566778899aabbccddeeff", "hex");
 const DEK_FORMS = () => [DEK.toString("base64"), DEK.toString("base64url"), DEK.toString("hex")];
-const BINDING = Object.freeze({ purpose: "cache", rootSessionId: "root-1", resource: "ado", ownerProvider: "entra", ownerSubject: "oid-alice" });
+const BINDING = Object.freeze({ purpose: "cache", rootSessionId: "root-1", resource: FIXTURE_RESOURCE_KEY, ownerProvider: "entra", ownerSubject: "oid-alice" });
 const OWNER = Object.freeze({ provider: "entra", subject: "oid-alice" });
 
 function assertClean(label, text, extra = []) {
@@ -197,7 +197,7 @@ test("H-05 only keyProviderFromEnv builds a provider; fixture kinds are refused;
     const dump = util.inspect(kp, { showHidden: true, depth: 8 }) + JSON.stringify(kp);
     assert.ok(!/[A-Za-z0-9+/]{43}=/.test(dump), "no 32-byte key in the provider dump");
     assert.ok(!dump.includes(FIXTURE_VAULT_ACCESS), "no vault token in the provider dump");
-    assert.throws(() => keyProviderFromEnv({ PILOTSWARM_IDENTITY_TOKEN_KEY_PROVIDER: "fixture", PILOTSWARM_IDENTITY_TEST_STAMP: "1" }),
+    assert.throws(() => keyProviderFromEnv({ PILOTSWARM_IDENTITY_TOKEN_KEY_PROVIDER: "fixture" }),
         (e) => e?.code === "IDENTITY_TOKEN_KEY_PROVIDER_REFUSED");
 });
 
@@ -303,8 +303,8 @@ test("H-09 the broker returns the token as an IdentitySecret; every failure path
     const { sealIdentityToken } = await cryptoMod();
     const { IdentitySecret, REDACTED } = await redaction();
     const { resolveIdentityTokenResources } = await resourcesMod();
-    const resources = resolveIdentityTokenResources({});
-    const req = { sessionId: "root-1", rootSessionId: "root-1", owner: OWNER, resourceKey: "ado", action: "read", agent: "generic" };
+    const resources = resolveIdentityTokenResources({ PILOTSWARM_IDENTITY_TOKEN_RESOURCES: FIXTURE_RESOURCES_JSON });
+    const req = { sessionId: "root-1", rootSessionId: "root-1", owner: OWNER, resourceKey: FIXTURE_RESOURCE_KEY, action: "read", agent: "generic" };
     const exp = () => Date.now() + 3_600_000;
     const handoff = (kp, request, change = {}) => {
         const tokenExpiresAt = exp();
@@ -355,21 +355,22 @@ test("H-09 the broker returns the token as an IdentitySecret; every failure path
     }
 });
 
-// ── H-10 ADO user-token fetch ───────────────────────────────────────────────────────
+// ── H-10 user-token fetch ───────────────────────────────────────────────
 
-test("H-10 adoFetch sends the revealed token only in the Authorization header; failures and logs are clean", async () => {
-    const { createIdentityAdoFetch } = await adoMod();
+test("H-10 userFetch sends the revealed token only in the Authorization header; failures and logs are clean", async () => {
+    const { createIdentityUserFetch } = await userFetchMod();
     const { identitySecret } = await redaction();
     const resolveIdentity = async () => ({ mode: "user", rootSessionId: "root-1", provider: OWNER.provider, subject: OWNER.subject });
     const broker = { getToken: async () => ({ token: identitySecret(CANARY), expiresAt: Date.now() + 3_600_000 }), assertCurrent: async () => {} };
-    const url = `https://dev.azure.com/${FIXTURE_ADO_ORGANIZATION}/_apis/connectionData`;
+    const url = `https://${FIXTURE_RESOURCE_HOST}/contoso/items`;
+    const request = { audience: FIXTURE_RESOURCE, describe: { routeTemplate: "/{account}/items", target: "contoso", readOnly: true } };
     const auth = (init) => new Headers(init.headers).get("authorization");
     const sent = [];
     const logs = [];
-    const ok = createIdentityAdoFetch({ broker, resolveIdentity, organization: FIXTURE_ADO_ORGANIZATION, env: ORG_ENV, log: (m) => logs.push(m),
+    const ok = createIdentityUserFetch({ broker, resolveIdentity, env: TOKEN_ENV, log: (m) => logs.push(m),
         fetch: async (u, init) => { sent.push(auth(init)); return new Response(JSON.stringify({ authenticatedUser: { id: "a" } }), { status: 200 }); } });
-    const res = await ok({ durableSessionId: "root-1" })(url);
-    assert.equal(sent[0], `Bearer ${CANARY}`, "the real token is sent to ADO");
+    const res = await ok({ durableSessionId: "root-1", toolName: "example_rest" })(request, url);
+    assert.equal(sent[0], `Bearer ${CANARY}`, "the real token is sent upstream");
     assertClean("ok response", await res.text());
     assertClean("ok logs", logs.join("\n"));
 
@@ -378,11 +379,11 @@ test("H-10 adoFetch sends the revealed token only in the Authorization header; f
         http401: async () => new Response("denied", { status: 401 }),
     })) {
         const lines = [];
-        const fetchFor = createIdentityAdoFetch({ broker, resolveIdentity, organization: FIXTURE_ADO_ORGANIZATION, env: ORG_ENV, fetch: fetchImpl, log: (m) => lines.push(m) });
+        const fetchFor = createIdentityUserFetch({ broker, resolveIdentity, env: TOKEN_ENV, fetch: fetchImpl, log: (m) => lines.push(m) });
         const con = captureConsole();
         let out;
-        try { out = await fetchFor({ durableSessionId: "root-1" })(url); } catch (e) { out = { message: e.message, stack: e.stack, code: e.code }; } finally { con.restore(); }
-        if (name === "throws") assert.equal(out.code, "IDENTITY_ADO_REQUEST_FAILED");
+        try { out = await fetchFor({ durableSessionId: "root-1", toolName: "example_rest" })(request, url); } catch (e) { out = { message: e.message, stack: e.stack, code: e.code }; } finally { con.restore(); }
+        if (name === "throws") assert.equal(out.code, "IDENTITY_DELEGATED_REQUEST_FAILED");
         else assert.equal(out.status, 401);
         assertClean(name, JSON.stringify(out) + lines.join("\n") + con.lines.join("\n"));
     }

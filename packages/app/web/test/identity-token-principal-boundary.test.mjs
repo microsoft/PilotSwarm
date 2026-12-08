@@ -2,7 +2,7 @@
  * Identity token portal regressions.
  *
  * consent-profile:
- * - The signed-in principal must carry explicit Entra oid AND tid claims; both must match the ADO token and
+ * - The signed-in principal must carry explicit Entra oid AND tid claims; both must match the resource token and
  *   the immutable session binding. No `sub` fallback. Principals are built by the real Entra normalizer.
  * - A token whose nbf (or iat) is in the future is refused; there is no early tolerance.
  *
@@ -21,7 +21,9 @@ import {
     resetFixtureVault,
     FIXTURE_TENANT_ID,
     FIXTURE_CLIENT_ID,
-    FIXTURE_ADO_ORGANIZATION,
+    FIXTURE_RESOURCE_KEY,
+    FIXTURE_RESOURCE,
+    FIXTURE_RESOURCES_JSON,
     fixtureProfileEnv,
     fixturePortalEnv,
 } from "../../../sdk/test/support/identity-token-fixture.mjs";
@@ -36,9 +38,10 @@ const resolveIdentityTokenResources = sdk.resolveIdentityTokenResources ?? (() =
 
 const TENANT = FIXTURE_TENANT_ID;
 const OTHER_TENANT = "00000000-0000-0000-0000-0000000000aa";
-const ADO = "499b84ac-1321-427f-aa17-267ca6975798";
+const KEY = FIXTURE_RESOURCE_KEY;
+const API = FIXTURE_RESOURCE;
 const CLIENT = FIXTURE_CLIENT_ID;
-const RESOURCES = resolveIdentityTokenResources({});
+const RESOURCES = resolveIdentityTokenResources({ PILOTSWARM_IDENTITY_TOKEN_RESOURCES: FIXTURE_RESOURCES_JSON });
 const ALICE = Object.freeze({ provider: "entra", subject: "oid-alice" });
 const CANARY = "t22-boundary-canary-7f3a";
 
@@ -47,7 +50,7 @@ const keyResolver = async () => publicKey;
 
 async function mint(claims = {}) {
     const iat = Math.floor(Date.now() / 1000);
-    const body = { aud: ADO, tid: TENANT, oid: ALICE.subject, scp: "vso.code vso.work", ver: "1.0", appid: CLIENT,
+    const body = { aud: API, tid: TENANT, oid: ALICE.subject, scp: "items.read items.write", ver: "1.0", appid: CLIENT,
         iss: `https://sts.windows.net/${TENANT}/`, iat, nbf: iat, exp: iat + 3600, ...claims };
     for (const [k, v] of Object.entries(body)) if (v === undefined) delete body[k];
     return new jose.SignJWT(body).setProtectedHeader({ alg: "RS256", kid: "k1" }).sign(privateKey);
@@ -60,7 +63,7 @@ const portalClaims = (over = {}) => {
     return c;
 };
 const signIn = (over) => normalizeEntraPrincipal(portalClaims(over));
-const vopts = (principal) => ({ resource: RESOURCES.ado, owner: { ...ALICE }, principal, keyResolver, now: () => Date.now() });
+const vopts = (principal) => ({ resource: RESOURCES[KEY], owner: { ...ALICE }, principal, keyResolver, now: () => Date.now() });
 
 async function refused(promise, reason) {
     await assert.rejects(promise, (e) => {
@@ -168,7 +171,7 @@ function transport() {
 }
 
 function pending(requestId) {
-    state.requests.set(requestId, { sessionId: "ida", rootSessionId: "ida", resource: "ado", owner: { ...ALICE }, action: "act", requestedScope: RESOURCES.ado.scope,
+    state.requests.set(requestId, { sessionId: "ida", rootSessionId: "ida", resource: KEY, owner: { ...ALICE }, action: "act", requestedScope: RESOURCES[KEY].scope,
         agent: "a", kind: "approval", status: "pending", generation: 0, expiresAt: Date.now() + 60_000 });
 }
 
@@ -272,7 +275,7 @@ test("W22-B02 a runtime start-up failure on a token route leaves only INTERNAL_E
     try {
         for (const [label, call] of [
             ["v1 submit", () => v1("submit", { requestId: "r", action: "act", token: "x" })],
-            ["v1 revoke", () => v1("revoke", { resource: "ado" })],
+            ["v1 revoke", () => v1("revoke", { resource: KEY })],
             ["rpc submit", () => rpc("submitIdentityToken", { requestId: "r", action: "act", token: "x" })],
             ["rpc deny", () => rpc("denyIdentityToken", { requestId: "r", action: "act" })],
         ]) {
@@ -301,7 +304,7 @@ test("W22-B03 an authorization failure before the token handler leaves only INTE
         for (const [label, call] of [
             ["v1 submit", () => v1("submit", { requestId: "r", action: "act", token: "x" })],
             ["v1 deny", () => v1("deny", { requestId: "r", action: "act" })],
-            ["rpc revoke", () => rpc("revokeIdentityToken", { resource: "ado" })],
+            ["rpc revoke", () => rpc("revokeIdentityToken", { resource: KEY })],
             ["rpc submit", () => rpc("submitIdentityToken", { requestId: "r", action: "act", token: "x" })],
         ]) {
             assertFixed(await call(), INTERNAL, label);

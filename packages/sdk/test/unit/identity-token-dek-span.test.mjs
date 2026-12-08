@@ -19,7 +19,7 @@ const load = async (m) => {
     catch (e) { if (e?.code === "ERR_MODULE_NOT_FOUND") assert.fail(`dist/${m}.js is missing`); throw e; }
 };
 const CANARY = "eyJ0eXAiOiJKV1QifQ.eyJ0MjIiOiJjYW5hcnkifQ.t22-canary-signature";
-const BINDING = { purpose: "cache", rootSessionId: "root-22", resource: "ado", ownerProvider: "entra", ownerSubject: "oid-owner" };
+const BINDING = { purpose: "cache", rootSessionId: "root-22", resource: "example-api", ownerProvider: "entra", ownerSubject: "oid-owner" };
 const dekForms = (dek) => [dek.toString("base64"), dek.toString("base64url"), dek.toString("hex")];
 
 function assertRedacted(redact, dek, label) {

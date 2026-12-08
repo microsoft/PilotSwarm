@@ -49,8 +49,6 @@ export const CONNECTED_SESSIONS_TEXT = Object.freeze({
     open: "Open session",
 });
 
-const CONNECTED_SERVICE_NAMES = { ado: "Azure DevOps" };
-
 function easternTime(iso) {
     const ms = Date.parse(iso ?? "");
     if (!Number.isFinite(ms)) return null;
@@ -81,7 +79,7 @@ export function connectedSessionsView(rows, now = Date.now()) {
             sessionId,
             shortId: String(row?.sessionShortId || sessionId.slice(0, 8)),
             title: row?.sessionTitle || "Untitled session",
-            service: CONNECTED_SERVICE_NAMES[row?.resource] ?? String(row?.resource ?? ""),
+            service: String(row?.resourceDisplayName || row?.resource || ""),
             lastApprovedAt: easternTime(row?.lastApprovedAtUtc) ?? "Unknown",
             lastServedAt: easternTime(row?.lastServedAtUtc) ?? "Not used yet",
             expires: expiresAt ? `${expiresAt}${remaining ? ` (${remaining})` : ""}` : "Unknown",
@@ -91,6 +89,6 @@ export function connectedSessionsView(rows, now = Date.now()) {
 
 /** Keep only the non-secret fields of a connected-session row in UI state. */
 export function pickConnectedSessionRow(row) {
-    const keep = ["resource", "sessionId", "sessionShortId", "sessionTitle", "lastApprovedAtUtc", "accessTokenExpiresAtUtc", "lastServedAtUtc"];
+    const keep = ["resource", "resourceDisplayName", "sessionId", "sessionShortId", "sessionTitle", "lastApprovedAtUtc", "accessTokenExpiresAtUtc", "lastServedAtUtc"];
     return Object.fromEntries(keep.map((k) => [k, row?.[k] ?? null]));
 }

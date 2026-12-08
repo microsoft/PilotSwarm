@@ -190,8 +190,6 @@ export {
 } from "./identity-token-crypto.js";
 export {
     identityTokenProfile,
-    identityAdoOrganization,
-    IDENTITY_ADO_PROFILE,
     IDENTITY_TOKEN_TENANT_ID_ENV,
     IDENTITY_TOKEN_CLIENT_ID_ENV,
     IDENTITY_TOKEN_PROFILE_MISMATCH,
@@ -208,22 +206,15 @@ export {
     IDENTITY_TOKEN_REVOKED,
 } from "./identity-token-broker.js";
 export { checkDelegatedTokenClaims, identityTokenClaimsOf, IDENTITY_TOKEN_CLAIMS_REFUSED } from "./identity-token-claims.js";
-export { resolveIdentityTokenResources, getIdentityTokenResource, IDENTITY_TOKEN_RESOURCE_INVALID, IDENTITY_TOKEN_RESOURCE_UNKNOWN } from "./identity-token-resources.js";
+export { resolveIdentityTokenResources, getIdentityTokenResource, identityTokenResourceForAudience, IDENTITY_TOKEN_RESOURCES_ENV, IDENTITY_TOKEN_RESOURCE_INVALID, IDENTITY_TOKEN_RESOURCE_UNKNOWN } from "./identity-token-resources.js";
 export { createPgIdentityTokenStore, checkIdentityTokenLogin, IDENTITY_TOKEN_LOGIN_BYPASSES_RLS, sanitizeIdentityTokenRequestedScope, IDENTITY_TOKEN_REQUEST_NOT_FOUND, IDENTITY_TOKEN_HANDOFF_MAX_TTL_MS } from "./identity-token-store.js";
 export {
-    ADO_REST_TOOL, IDENTITY_ADO_FETCH_DELEGATION, IDENTITY_TOOL_NOT_SUPPORTED, IDENTITY_RATE_LIMITED, IDENTITY_TOOL_CONTEXT_SYMBOL,
-    createIdentityAdoFetch,
-    IDENTITY_ADO_ORGANIZATION_ENV, IDENTITY_ADO_ORGANIZATION_INVALID,
-    IDENTITY_KUSTO_FETCH_DELEGATION, createIdentityKustoFetch, IdentityKustoError, IDENTITY_KUSTO_ALLOWED_HOSTS,
-    IDENTITY_KUSTO_FORCED_OPTIONS, IDENTITY_KUSTO_MAX_SERVER_TIMEOUT_SECONDS, IDENTITY_KUSTO_RESOURCE_KEY, IDENTITY_KUSTO_HOST_INVALID, IDENTITY_KUSTO_REQUEST_FAILED,
-    IDENTITY_KUSTO_RESPONSE_TOO_LARGE,
-} from "./identity-ado-tools.js";
-export type { IdentityToolContext, IdentityKustoFetchInit } from "./identity-ado-tools.js";
-export {
-    DELEGATED_TOOL_REGISTRY, IDENTITY_TOOL_AUTH_ENV, IDENTITY_TOOL_HOSTS_ENV, IDENTITY_TOOL_SETTINGS_INVALID, IdentityToolSettingsError,
-    identityToolHostsFromEnv, identityToolAuthFromEnv,
-} from "./identity-delegated-tools.js";
-export type { DelegatedToolEntry, IdentityToolAuthMode } from "./identity-delegated-tools.js";
+    IDENTITY_TOOL_NOT_SUPPORTED, IDENTITY_RATE_LIMITED, IDENTITY_TOOL_CONTEXT_SYMBOL,
+    IDENTITY_DELEGATED_URL_INVALID, IDENTITY_DELEGATED_REQUEST_FAILED, IDENTITY_DELEGATED_RESPONSE_TOO_LARGE,
+    IDENTITY_USER_FETCH_DEFAULT_MAX_RESPONSE_BYTES, IDENTITY_USER_FETCH_DEFAULT_TIMEOUT_MS,
+    IdentityUserFetchError, createIdentityUserFetch,
+} from "./identity-user-fetch.js";
+export type { IdentityToolContext, IdentityUserFetchRequest, IdentityUserFetchInit } from "./identity-user-fetch.js";
 export {
     IDENTITY_STAMP_CREDENTIAL_REFUSED, IdentityStampCredentialError, assertNoStampCredentialInIdentityTree, isInIdentityTree, runInIdentityTree,
 } from "./identity-stamp-guard.js";

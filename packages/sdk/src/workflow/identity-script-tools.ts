@@ -1,5 +1,6 @@
 /**
- * WF-SCRIPT-TOOLS (design rev 3): a Workflow script step in a Run-as-me tree calls an owner-token tool (first, ado_rest).
+ * WF-SCRIPT-TOOLS (design rev 3): a Workflow script step in a Run-as-me tree calls an owner-token tool (a tool that
+ * declares `identityCredential: "user"`).
  *
  * The call runs on the host, through openIdentityOwnerTokenTool, the one entry point agent steps use too; the script
  * gets only the result on its fd 4 channel. The token never enters the sandbox. Every call, in this order:
@@ -26,9 +27,8 @@ import { identityTreePermits } from "./authority.js";
 import { scriptToolError } from "./script-sandbox.js";
 import { identityRouteRefusal, identityToolRoute } from "../identity-tool-policy.js";
 import { runInIdentityTree } from "../identity-stamp-guard.js";
-import { delegatedEntryByName, delegatedEntryForTool } from "../identity-delegated-tools.js";
 import { IDENTITY_SESSION_DENIED, IDENTITY_UNDELEGATED_TOOL, openIdentityOwnerTokenTool, type IdentitySendGate, type SessionIdentity } from "../identity-sessions.js";
-import { IDENTITY_SCRIPT_STOPPED } from "../identity-ado-tools.js";
+import { IDENTITY_SCRIPT_STOPPED } from "../identity-user-fetch.js";
 import {
     IDENTITY_AUDIT_UNAVAILABLE, IDENTITY_OUTCOME_UNKNOWN, identityToolOutcome, type IdentityToolAudit,
 } from "../identity-tool-audit.js";
@@ -37,10 +37,12 @@ export { IDENTITY_AUDIT_UNAVAILABLE, IDENTITY_OUTCOME_UNKNOWN };
 export const IDENTITY_TREE_MISMATCH = "IDENTITY_TREE_MISMATCH";
 export const IDENTITY_TOOL_NOT_DECLARED = "IDENTITY_TOOL_NOT_DECLARED";
 
-/** The resource this brokered tool acts on, as the Allow prompt and audit rows name it: its registry entry's token profile. */
-export function identityScriptToolResource(name: string, tool?: { name?: unknown; identityDelegation?: unknown } | null): string {
-    const entry = (tool ? delegatedEntryForTool(tool) : null) ?? delegatedEntryByName(name);
-    return entry?.tokenProfile.resourceKey ?? name;
+/**
+ * The resource a refused script call names in its audit row. A refusal happens before the tool chooses a token
+ * audience, so the row names the tool; a call that is sent records the resource its audience resolves to.
+ */
+export function identityScriptToolResource(name: string): string {
+    return name;
 }
 
 export interface IdentityScriptToolsDeps {

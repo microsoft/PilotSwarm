@@ -35,7 +35,6 @@ import {
     type IdentityTokenKeyProvider,
 } from "./identity-token-crypto.js";
 import { getIdentityTokenResource, type IdentityTokenResource, type IdentityTokenResources } from "./identity-token-resources.js";
-import { identityAdoOrganization } from "./identity-token-profile.js";
 import { identitySecret, type IdentitySecret } from "./identity-secret-redaction.js";
 import { sanitizeIdentityTokenRequestedScope, type IdentityTokenRequestContext } from "./identity-token-store.js";
 import { checkDelegatedTokenClaims, identityTokenClaimsOf } from "./identity-token-claims.js";
@@ -128,73 +127,30 @@ export interface IdentityTokenCall {
     httpPath?: string;
     /** UX-2, input only: reduced to the base URL (scheme, host, path) before anything is stored or posted. */
     url?: string;
+    /**
+     * The calling tool's own description of the call: a route template and a short target. Each is checked against a
+     * fixed character set and dropped when it does not match; free text never reaches the prompt.
+     */
+    describe?: IdentityTokenCallDescription;
 }
 
-/** Fixed Azure DevOps API words a route template keeps after `_apis`. Every other segment becomes a placeholder. */
-const ADO_ROUTE_WORDS = new Set([
-    "_apis", "approvals", "artifacts", "attachments", "branches", "build", "builds", "changes", "classificationnodes",
-    "comments", "commits", "connectiondata", "core", "definitions", "diffs", "distributedtask", "fields", "git", "graph",
-    "identities", "items", "iterations", "labels", "logs", "me", "pipelines", "policy", "profile", "profiles", "projects",
-    "pullrequests", "pushes", "queries", "refs", "release", "releases", "repositories", "revisions", "reviewers", "runs",
-    "search", "stats", "statuses", "tags", "teams", "teamsettings", "test", "threads", "timeline", "updates", "users",
-    "wiql", "wit", "work", "workitems", "workitemsbatch", "workitemtypes",
-]);
-const ROUTE_ID = /^(?:\d{1,20}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+export interface IdentityTokenCallDescription {
+    /** A path template such as `/{project}/items/{id}`: no query, at most 400 characters. */
+    routeTemplate?: string;
+    /** A short name the tool validated itself, for example an account or project: at most 80 characters. */
+    target?: string;
+    readOnly?: boolean;
+}
 
-/**
- * A request path as a route template: `/org/proj/_apis/wit/workitems/123?x` becomes
- * `/{organization}/{project}/_apis/wit/workitems/{id}`. Query and fragment are dropped, fixed API words are kept,
- * and every user value, the organization and project included, is a placeholder.
- */
-export function identityTokenRouteTemplate(path: unknown): { route: string } {
+const TARGET_TEXT = /^[A-Za-z0-9_.-]{1,80}$/;
+const ROUTE_TEXT = /^\/[A-Za-z0-9_.~{}:$@!*+,;=%/-]{0,399}$/;
+
+/** A request path with every segment masked: `/a/b/123?x` becomes `/{value}/{value}/{value}`. */
+export function identityTokenMaskedPath(path: unknown): string {
     const raw = typeof path === "string" ? path.split(/[?#]/)[0] : "";
     const segments = raw.split("/").filter(Boolean).slice(0, 32);
-    const apis = segments.findIndex((segment) => segment.toLowerCase() === "_apis");
-    const prefixEnd = apis < 0 ? segments.length : apis;
-    const prefix = ["{organization}", "{project}", "{team}"];
-    const parts = segments.map((segment, index) => {
-        if (index < prefixEnd) return prefix[index] ?? "{value}";
-        if (ADO_ROUTE_WORDS.has(segment.toLowerCase())) return segment;
-        return ROUTE_ID.test(segment) ? "{id}" : "{value}";
-    });
-    return { route: parts.length ? `/${parts.join("/")}` : "" };
+    return segments.length ? `/${segments.map(() => "{value}").join("/")}` : "";
 }
-
-const TARGET_LIMIT = 80;
-const TARGET_TEXT = /^[A-Za-z0-9_.-]{1,80}$/;
-
-/**
- * The fixed provider registry: the display name the pop-up shows, and the adapter that derives a short target
- * only from values the broker validates itself against its configuration. Free-form tool input is never a target;
- * a provider that cannot derive a validated target gives none.
- */
-export const IDENTITY_TOKEN_PROVIDERS: Readonly<Record<string, {
-    displayName: string;
-    target: (call: IdentityTokenCall, env: Record<string, string | undefined>) => string | undefined;
-    /** The masked route for the prompt, when the provider's paths are not Azure DevOps routes. */
-    route?: (call: IdentityTokenCall) => string;
-}>> = Object.freeze({
-    ado: {
-        displayName: "Azure DevOps",
-        // The configured organization, and only when the call's path is under it. No project: it is not allowlisted.
-        target: (call, env) => {
-            let org = "";
-            try { org = identityAdoOrganization(env); } catch { return undefined; }
-            const first = typeof call.httpPath === "string" ? call.httpPath.split(/[?#]/)[0].split("/").filter(Boolean)[0] : undefined;
-            return first === org && TARGET_TEXT.test(org) ? org.slice(0, TARGET_LIMIT) : undefined;
-        },
-    },
-    kusto: {
-        displayName: "Kusto",
-        // No cluster or database allowlist exists yet, so no validated target.
-        target: () => undefined,
-        // Only the fixed query and management routes are shown; any other path shows no route.
-        route: (call) => {
-            const path = typeof call.httpPath === "string" ? call.httpPath.split(/[?#]/)[0] : "";
-            return path === "/v1/rest/query" || path === "/v2/rest/query" || path === "/v1/rest/mgmt" ? path : "";
-        },
-    },
-});
 
 /**
  * The generations a token was released under. The tool checks it with `assertCurrent` as the last step before it
@@ -253,21 +209,23 @@ function clip(text: unknown, max: number): string {
 }
 
 /**
- * The pop-up context of a call, provider-generic: the tool name, the provider's display name from the fixed
- * registry, the provider's validated target, the masked call (method word and route template) and the base URL
- * (scheme, host and path; UX-2). No query, body, header, session title, prompt text or other tool argument.
+ * The pop-up context of a call: the tool name, the resource's display name, the tool's own target and route template
+ * when they pass the fixed character checks (else every path segment masked), and the base URL (scheme, host and path;
+ * UX-2). No query, body, header, session title, prompt text or other tool argument.
  */
-export function identityTokenCallContext(resourceKey: string, call: IdentityTokenCall | undefined, env: Record<string, string | undefined>): IdentityTokenRequestContext {
+export function identityTokenCallContext(resource: Pick<IdentityTokenResource, "displayName"> | null | undefined, call: IdentityTokenCall | undefined): IdentityTokenRequestContext {
     const out: IdentityTokenRequestContext = {};
-    const provider = Object.prototype.hasOwnProperty.call(IDENTITY_TOKEN_PROVIDERS, resourceKey) ? IDENTITY_TOKEN_PROVIDERS[resourceKey] : undefined;
-    if (provider) out.provider = provider.displayName;
+    const displayName = typeof resource?.displayName === "string" ? resource.displayName.trim().slice(0, 80) : "";
+    if (displayName) out.provider = displayName;
     if (!call || typeof call !== "object") return out;
     const toolName = typeof call.toolName === "string" ? call.toolName.trim() : "";
     if (/^[A-Za-z0-9_.-]{1,64}$/.test(toolName)) out.toolName = toolName;
-    const target = provider?.target(call, env);
-    if (target) out.target = target;
+    const describe = call.describe && typeof call.describe === "object" ? call.describe : undefined;
+    const target = typeof describe?.target === "string" ? describe.target.trim() : "";
+    if (TARGET_TEXT.test(target)) out.target = target;
     const method = typeof call.httpMethod === "string" ? call.httpMethod.trim().toUpperCase() : "";
-    const route = (provider?.route ? provider.route(call) : identityTokenRouteTemplate(call.httpPath).route).slice(0, 400);
+    const template = typeof describe?.routeTemplate === "string" ? describe.routeTemplate.trim() : "";
+    const route = ROUTE_TEXT.test(template) ? template : identityTokenMaskedPath(call.httpPath);
     const masked = [/^[A-Z]{1,10}$/.test(method) ? method : "", route].filter(Boolean).join(" ");
     if (masked) out.maskedCall = masked;
     const baseUrl = identityBaseUrl(call.url);
@@ -412,7 +370,7 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
         const expiresAt = Math.trunc(now()) + approvalTimeoutMs;
         // One bound scope: what the prompt shows is what the sign-in acquires and what the portal checks.
         const scope = identityTokenRequestScope(resource);
-        const callContext = identityTokenCallContext(req.resourceKey, req.call, env);
+        const callContext = identityTokenCallContext(resource, req.call);
         const context: IdentityTokenRequestContext = { ...callContext, requestedScope: scope };
         const created = await store.createRequest({
             requestId, sessionId: req.sessionId, rootSessionId: req.rootSessionId, resource: req.resourceKey, owner: req.owner,
