@@ -188,25 +188,25 @@ test("W21-06 a vault answer with another kid, a redirect or a failure is refused
 function memoryStore() {
     const requests = new Map();
     const handoffs = new Map();
-    const cache = new Map();
+    const tokens = new Map();
     const gens = new Map();
     const gen = (root) => gens.get(root) ?? 0;
     return {
-        requests, handoffs, cache,
+        requests, handoffs, tokens,
         bump(root) {
             gens.set(root, gen(root) + 1);
             for (const [id, r] of requests) if (r.rootSessionId === root) { requests.delete(id); handoffs.delete(id); }
-            for (const k of cache.keys()) if (k.startsWith(`${root}|`)) cache.delete(k);
+            for (const k of tokens.keys()) if (k.startsWith(`${root}|`)) tokens.delete(k);
         },
-        async getCache(root, resource, owner) { return cache.get(`${root}|${resource}|${owner.subject}`) ?? null; },
-        async putCache(row) {
+        async getStoredToken(root, resource, owner) { return tokens.get(`${root}|${resource}|${owner.subject}`) ?? null; },
+        async putStoredToken(row) {
             if ((row.generation ?? 0) !== gen(row.rootSessionId)) return false;
-            cache.set(`${row.rootSessionId}|${row.resource}|${row.owner.subject}`, row);
+            tokens.set(`${row.rootSessionId}|${row.resource}|${row.owner.subject}`, row);
             return true;
         },
-        async revokeCache(root, resource, owner) { return cache.delete(`${root}|${resource}|${owner.subject}`); },
-        async evictCache({ rootSessionId, resource, owner, generation, envelope }) {
-            const row = cache.get(`${rootSessionId}|${resource}|${owner.subject}`);
+        async revokeStoredToken(root, resource, owner) { return tokens.delete(`${root}|${resource}|${owner.subject}`); },
+        async evictStoredToken({ rootSessionId, resource, owner, generation, envelope }) {
+            const row = tokens.get(`${rootSessionId}|${resource}|${owner.subject}`);
             if (!row || generation !== gen(rootSessionId) || (row.generation ?? 0) !== generation || JSON.stringify(row.envelope) !== JSON.stringify(envelope)) return false;
             this.bump(rootSessionId);
             return true;
@@ -262,7 +262,7 @@ test("W21-07 an approval is bound to its request and action: another action fail
     const s = memoryStore();
     const { broker: b2 } = await brokerWith(s, (d) => approve(s, d, { action: "delete repos" }));
     await assert.rejects(b2.getToken(REQ), CODE("IDENTITY_TOKEN_DECRYPT_FAILED"));
-    assert.equal(s.cache.size, 0);
+    assert.equal(s.tokens.size, 0);
 });
 
 test("W21-08 revoke while waiting fails at once with IDENTITY_TOKEN_REVOKED, not a timeout", async () => {
@@ -273,7 +273,7 @@ test("W21-08 revoke while waiting fails at once with IDENTITY_TOKEN_REVOKED, not
     assert.ok(Date.now() - t0 < 5_000, "did not wait for the timeout");
 });
 
-test("W21-09 a handoff written under an older generation (revoke in flight) is refused and not cached", async () => {
+test("W21-09 a handoff written under an older generation (revoke in flight) is refused and not stored", async () => {
     const s = memoryStore();
     const { broker } = await brokerWith(s, async (d) => {
         await approve(s, d);
@@ -282,7 +282,7 @@ test("W21-09 a handoff written under an older generation (revoke in flight) is r
         s.handoffs.set(d.requestId, h);
     });
     await assert.rejects(broker.getToken(REQ), CODE("IDENTITY_TOKEN_REVOKED"));
-    assert.equal(s.cache.size, 0);
+    assert.equal(s.tokens.size, 0);
 });
 
 test("W21-10 the deadline is checked after decrypt: an answer that decrypts past the deadline is a timeout", async () => {
@@ -304,7 +304,7 @@ test("W21-10 the deadline is checked after decrypt: an answer that decrypts past
     } finally {
         globalThis.fetch = realFetch;
     }
-    assert.equal(s.cache.size, 0);
+    assert.equal(s.tokens.size, 0);
 });
 
 test("W21-11 sign-in expired pauses the session through onSignInExpired", async () => {
@@ -317,7 +317,7 @@ test("W21-11 sign-in expired pauses the session through onSignInExpired", async 
     });
     const { sealIdentityToken } = await load("identity-token-crypto");
     const binding = { purpose: "cache", rootSessionId: "root-1", resource: "ado", ownerProvider: OWNER.provider, ownerSubject: OWNER.subject };
-    s.cache.set(`root-1|ado|${OWNER.subject}`, { envelope: await sealIdentityToken(createFixtureKeyProvider(), binding, CANARY), expiresAt: clock - 1 });
+    s.tokens.set(`root-1|ado|${OWNER.subject}`, { envelope: await sealIdentityToken(createFixtureKeyProvider(), binding, CANARY), expiresAt: clock - 1 });
     await assert.rejects(broker.getToken(REQ), CODE("IDENTITY_SIGNIN_EXPIRED"));
     assert.deepEqual(paused, ["s1"]);
 });

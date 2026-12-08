@@ -69,7 +69,7 @@ BEGIN
         VALUES (NEW.session_id, 1, now())
         ON CONFLICT (root_session_id) DO UPDATE
             SET generation = ${s}.identity_token_generations.generation + 1, updated_at = now();
-    DELETE FROM ${s}.identity_token_cache WHERE root_session_id = NEW.session_id;
+    DELETE FROM ${s}.identity_tokens WHERE root_session_id = NEW.session_id;
     DELETE FROM ${s}.identity_token_handoffs WHERE root_session_id = NEW.session_id;
     DELETE FROM ${s}.identity_token_requests WHERE root_session_id = NEW.session_id OR session_id = NEW.session_id;
     DELETE FROM ${s}.identity_token_waiting WHERE root_session_id = NEW.session_id OR session_id = NEW.session_id;

@@ -6,7 +6,7 @@
  * - Identity: the Workflow and its parent are Run-as-me sessions of one identity and one root, checked on every call;
  *   a cross-tree, other-user or as-cluster (managed) side fails closed (IDENTITY_TREE_MISMATCH) before anything runs.
  * - Consent: the one Allow prompt, exactly as for agent steps. A script call asks the token broker like an agent tool does:
- *   a cache hit is used, a miss asks the owner (identity.token_approval_requested) per session tree and service. There is
+ *   a stored-token hit is used, a miss asks the owner (identity.token_approval_requested) per session tree and service. There is
  *   no stored per-step or per-tool grant and no grant-only mode.
  * - Allowlist: only brokered tools the definition declares in scriptTools (IDENTITY_TOOL_NOT_DECLARED otherwise).
  * - Audit: an attempt row (with resource) is written before dispatch; if it fails nothing is sent.
@@ -283,7 +283,7 @@ async function brokerCaller({ onSleep, approvalTimeoutMs } = {}) {
     return { b, call, fetched, store };
 }
 
-test("WFST-CONSENT a cache miss raises the normal Allow prompt; after the owner allows it the delegated token is sent", async () => {
+test("WFST-CONSENT a stored-token miss raises the normal Allow prompt; after the owner allows it the delegated token is sent", async () => {
     const BEARER = "eyJ0eXAiOiJKV1QiLCJhbGciOiJub25lIn0.eyJzY3AiOiJ2c28uY29kZSJ9.CANARY-wfst-allow";
     let handed = false;
     const { b, call, fetched, store } = await brokerCaller({ onSleep: async (c, clock) => {

@@ -2,13 +2,13 @@
  * Migration 0117 — Run-as-me token rows are served only to this release.
  *
  * The 0115 writer epoch refuses inserts from an older build, but an older
- * build could still read a live cached token, renew it, or keep using a lease
+ * build could still read a live stored token, renew it, or keep using a lease
  * it took before the upgrade (an old pod during a rollout, or a rollback).
- * Request, handoff, cache and waiting rows are now under forced row security:
+ * Request, handoff, token and waiting rows are now under forced row security:
  * a connection sees or writes them only after it sets
  * pilotswarm.identity_epoch to this release's value, which the session catalog
  * does on every connection it opens. An older build sets nothing, so it finds
- * no cached token, no request and no handoff, and every token write it tries
+ * no stored token, no request and no handoff, and every token write it tries
  * is refused.
  *
  * Every tree generation is bumped once, so a lease taken before this
@@ -30,7 +30,7 @@ export function identityTokenReleaseFenceMigration(schema: string): string {
     const s = `"${schema.replace(/"/g, '""')}"`;
     // A later release that must fence this one out adds a migration that replaces the policies with its own value.
     const value = "'1'";
-    const fenced = ["identity_token_requests", "identity_token_handoffs", "identity_token_cache", "identity_token_waiting"];
+    const fenced = ["identity_token_requests", "identity_token_handoffs", "identity_tokens", "identity_token_waiting"];
     const policies = fenced.map((table) => `
 ALTER TABLE ${s}.${table} ENABLE ROW LEVEL SECURITY;
 ALTER TABLE ${s}.${table} FORCE ROW LEVEL SECURITY;
@@ -39,11 +39,11 @@ CREATE POLICY identity_token_release_fence ON ${s}.${table} FOR ALL
     USING (current_setting('${SETTING}', true) = ${value})
     WITH CHECK (current_setting('${SETTING}', true) = ${value});`).join("\n");
     return `
-LOCK TABLE ${s}.identity_token_generations, ${s}.identity_token_cache, ${s}.identity_token_handoffs,
+LOCK TABLE ${s}.identity_token_generations, ${s}.identity_tokens, ${s}.identity_token_handoffs,
     ${s}.identity_token_requests, ${s}.identity_token_waiting IN ACCESS EXCLUSIVE MODE NOWAIT;
 ${policies}
 
--- A lease or cached row from before the fence is never current again.
+-- A lease or stored row from before the fence is never current again.
 UPDATE ${s}.identity_token_generations SET generation = generation + 1, updated_at = now();
 INSERT INTO ${s}.identity_token_generations (root_session_id, generation, updated_at)
     SELECT x.session_id, 1, now() FROM ${s}.sessions x
@@ -58,7 +58,7 @@ BEGIN
         VALUES (NEW.session_id, 1, now())
         ON CONFLICT (root_session_id) DO UPDATE
             SET generation = ${s}.identity_token_generations.generation + 1, updated_at = now();
-    DELETE FROM ${s}.identity_token_cache WHERE root_session_id = NEW.session_id;
+    DELETE FROM ${s}.identity_tokens WHERE root_session_id = NEW.session_id;
     DELETE FROM ${s}.identity_token_handoffs WHERE root_session_id = NEW.session_id;
     DELETE FROM ${s}.identity_token_requests WHERE root_session_id = NEW.session_id OR session_id = NEW.session_id;
     DELETE FROM ${s}.identity_token_waiting WHERE root_session_id = NEW.session_id OR session_id = NEW.session_id;

@@ -131,7 +131,7 @@ function fixture({ requests = {}, cacheRows = [], pendingRows = [], waitingRows 
             swept = false;
             return { marked: true, rootSessionIds: input.rootSessionId ? [input.rootSessionId] : [] };
         },
-        sweepRevokedIdentityTokens: async (input) => { sweeps.push(input); swept = true; return { requests: 0, handoffs: 0, cache: 0 }; },
+        sweepRevokedIdentityTokens: async (input) => { sweeps.push(input); swept = true; return { requests: 0, handoffs: 0, tokens: 0 }; },
         getOwnerIdentityTokenRevokeStatus: async ({ owner }) => {
             if (!marked.has(`${owner.provider}/${owner.subject}`)) return { state: "none" };
             return { state: swept ? "revoked" : "revoking" };
@@ -442,7 +442,7 @@ test("PT-30 one bound scope end to end: the broker's event, the stored request, 
     const events = [];
     let clock = NOW;
     const store = {
-        getCache: async () => null,
+        getStoredToken: async () => null,
         isCurrent: async () => true,
         createRequest: async (row) => { rows.set(row.requestId, { ...row, context: sanitizeIdentityTokenRequestContext(row.context), status: "pending", generation: 0, ownerGeneration: 0 }); return { generation: 0, ownerGeneration: 0 }; },
         takeHandoff: async () => null,

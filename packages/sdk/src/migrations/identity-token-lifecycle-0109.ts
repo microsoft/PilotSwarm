@@ -2,7 +2,7 @@
  * Migration 0109 — token approval lifecycle (approval lifecycle).
  *
  * - identity_token_generations: one counter per identity tree. Revoke, cancel
- *   and delete bump it; a request, handoff or cache write from an older
+ *   and delete bump it; a request, handoff or token write from an older
  *   generation is refused, so in-flight approvals die with the revoke.
  * - Requests and handoffs record the generation they were made under.
  * - A handoff is keyed by its request id (one answer per request), never by
@@ -36,7 +36,7 @@ BEGIN
         VALUES (NEW.session_id, 1, now())
         ON CONFLICT (root_session_id) DO UPDATE
             SET generation = ${s}.identity_token_generations.generation + 1, updated_at = now();
-    DELETE FROM ${s}.identity_token_cache WHERE root_session_id = NEW.session_id;
+    DELETE FROM ${s}.identity_tokens WHERE root_session_id = NEW.session_id;
     DELETE FROM ${s}.identity_token_handoffs WHERE root_session_id = NEW.session_id;
     DELETE FROM ${s}.identity_token_requests WHERE root_session_id = NEW.session_id OR session_id = NEW.session_id;
     RETURN NEW;

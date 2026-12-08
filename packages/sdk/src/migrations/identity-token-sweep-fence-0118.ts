@@ -25,7 +25,7 @@ CREATE OR REPLACE FUNCTION ${s}.cms_identity_token_sweep_fence()
 RETURNS TRIGGER AS $$
 BEGIN
     IF current_setting('${SETTING}', true) IS DISTINCT FROM '1'
-       AND row_security_active(format('%I.%I', '${fenced}', 'identity_token_cache')::regclass) THEN
+       AND row_security_active(format('%I.%I', '${fenced}', 'identity_tokens')::regclass) THEN
         IF TG_OP = 'INSERT' THEN
             NEW.swept_seq := 0;
             NEW.swept_at := NULL;

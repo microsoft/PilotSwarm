@@ -61,29 +61,29 @@ async function mint(claims = {}, key = privateKey) {
 function memoryStore() {
     const requests = new Map();
     const handoffs = new Map();
-    const cache = new Map();
+    const tokens = new Map();
     const gens = new Map();
     const gen = (root) => gens.get(root) ?? 0;
     return {
-        requests, handoffs, cache,
-        dump: () => JSON.stringify({ requests: [...requests], handoffs: [...handoffs], cache: [...cache] }),
-        async getCache(root, resource, owner) {
-            const row = cache.get(`${root}|${resource}|${owner.subject}`);
+        requests, handoffs, tokens,
+        dump: () => JSON.stringify({ requests: [...requests], handoffs: [...handoffs], tokens: [...tokens] }),
+        async getStoredToken(root, resource, owner) {
+            const row = tokens.get(`${root}|${resource}|${owner.subject}`);
             return row ? { ...row, generation: row.generation ?? 0, ownerGeneration: 0 } : null;
         },
         async isCurrent({ rootSessionId, generation, ownerGeneration }) { return generation === gen(rootSessionId) && ownerGeneration === 0; },
-        async putCache(row) {
+        async putStoredToken(row) {
             if ((row.generation ?? 0) !== gen(row.rootSessionId)) return false;
-            cache.set(`${row.rootSessionId}|${row.resource}|${row.owner.subject}`, row);
+            tokens.set(`${row.rootSessionId}|${row.resource}|${row.owner.subject}`, row);
             return true;
         },
-        async revokeCache(root, resource, owner) { return cache.delete(`${root}|${resource}|${owner.subject}`); },
-        async evictCache({ rootSessionId, resource, owner, generation, envelope }) {
-            const row = cache.get(`${rootSessionId}|${resource}|${owner.subject}`);
+        async revokeStoredToken(root, resource, owner) { return tokens.delete(`${root}|${resource}|${owner.subject}`); },
+        async evictStoredToken({ rootSessionId, resource, owner, generation, envelope }) {
+            const row = tokens.get(`${rootSessionId}|${resource}|${owner.subject}`);
             if (!row || generation !== gen(rootSessionId) || (row.generation ?? 0) !== generation || JSON.stringify(row.envelope) !== JSON.stringify(envelope)) return false;
             gens.set(rootSessionId, gen(rootSessionId) + 1);
             for (const [id, r] of requests) if (r.rootSessionId === rootSessionId) { requests.delete(id); handoffs.delete(id); }
-            for (const key of cache.keys()) if (key.startsWith(`${rootSessionId}|`)) cache.delete(key);
+            for (const key of tokens.keys()) if (key.startsWith(`${rootSessionId}|`)) tokens.delete(key);
             return true;
         },
         async createRequest(row) { requests.set(row.requestId, { ...row, status: "pending", generation: gen(row.rootSessionId) }); return { generation: gen(row.rootSessionId), ownerGeneration: 0 }; },
@@ -345,13 +345,13 @@ test("W21-P03 end-to-end canary through real HTTP, the broker and the tool: succ
     outcomes.success = ok.result;
     assert.equal(ok.ado?.authorization, `Bearer ${canary}`, "positive control: the token reached ADO");
     assert.equal(ok.result.authenticatedUser?.providerDisplayName, "Alice Owner");
-    assert.equal(state.store.cache.size, 1, "positive control: the cache holds a sealed token");
+    assert.equal(state.store.tokens.size, 1, "positive control: the token store holds a sealed token");
 
     // Replay of an answered request is refused.
     const replay = await v1("submit", { requestId: JSON.parse(sinks.events.at(-1)).data.requestId, action: "Read your Azure DevOps profile (connectionData)", token: canary }, { token: canary });
     assert.equal(replay.status, 404);
     await v1("revoke", { resource: "ado" });
-    state.store.cache.clear();
+    state.store.tokens.clear();
 
     // Failure paths, each ended by the owner's deny so the tool returns.
     const failures = {

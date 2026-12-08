@@ -272,18 +272,18 @@ test("H-08 worker telemetry wraps the OTLP trace exporter with the redacting exp
 
 /** A request-bound memory store; `respond(request)` produces the portal's handoff for a request, once. */
 function memStore(respond = async () => null) {
-    const rows = { cache: new Map(), requests: [] };
+    const rows = { tokens: new Map(), requests: [] };
     const key = (r, res, o) => JSON.stringify([r, res, o.provider, o.subject]);
     const answered = new Set();
     const store = {
         rows,
-        getCache: async (r, res, o) => rows.cache.get(key(r, res, o)) ?? null,
-        putCache: async (row) => { rows.cache.set(key(row.rootSessionId, row.resource, row.owner), { envelope: row.envelope, expiresAt: row.expiresAt }); return true; },
-        revokeCache: async (r, res, o) => rows.cache.delete(key(r, res, o)),
-        evictCache: async ({ rootSessionId, resource, owner, generation, envelope }) => {
-            const row = rows.cache.get(key(rootSessionId, resource, owner));
+        getStoredToken: async (r, res, o) => rows.tokens.get(key(r, res, o)) ?? null,
+        putStoredToken: async (row) => { rows.tokens.set(key(row.rootSessionId, row.resource, row.owner), { envelope: row.envelope, expiresAt: row.expiresAt }); return true; },
+        revokeStoredToken: async (r, res, o) => rows.tokens.delete(key(r, res, o)),
+        evictStoredToken: async ({ rootSessionId, resource, owner, generation, envelope }) => {
+            const row = rows.tokens.get(key(rootSessionId, resource, owner));
             if (!row || generation !== (row.generation ?? 0) || JSON.stringify(row.envelope) !== JSON.stringify(envelope)) return false;
-            return rows.cache.delete(key(rootSessionId, resource, owner));
+            return rows.tokens.delete(key(rootSessionId, resource, owner));
         },
         createRequest: async (row) => { rows.requests.push({ ...row, generation: 0 }); return { generation: 0 }; },
         takeHandoff: async (requestId) => {

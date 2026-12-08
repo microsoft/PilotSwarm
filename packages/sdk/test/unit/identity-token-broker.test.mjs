@@ -1,9 +1,9 @@
 /**
  * Identity sessions — the worker token broker.
  *
- * getToken(tree, resource): cache hit, else an "approval requested" event (no
+ * getToken(tree, resource): stored-token hit, else an "approval requested" event (no
  * token in it), wait up to 2 minutes for the portal's encrypted handoff, take
- * it once, cache it encrypted and bound to (tree, resource, owner). Deny and
+ * it once, store it encrypted and bound to (tree, resource, owner). Deny and
  * timeout fail clearly; an expired grant with no open tab answers "sign-in
  * expired". There is no managed-identity path at all.
  *
@@ -68,7 +68,7 @@ test("every resource is requested as <resource>/.default from configuration; the
     }
 });
 
-test("cache miss: posts an approval event with no token, takes the handoff once, caches it encrypted", async () => {
+test("stored-token miss: posts an approval event with no token, takes the handoff once, stores it encrypted", async () => {
     let handed = false;
     const ctx = await setup({
         onSleep: async (c, clock) => {
@@ -90,13 +90,13 @@ test("cache miss: posts an approval event with no token, takes the handoff once,
     assert.equal(typeof event.data.requestId, "string");
     assert.equal(JSON.stringify(ctx.allEvents).includes(CANARY), false, "no token in the event");
     assert.equal(ctx.store.handoffs.size, 0, "handoff consumed");
-    const cached = [...ctx.store.cache.values()][0];
-    assert.ok(cached, "cached");
-    assert.equal(JSON.stringify(cached).includes(CANARY), false, "cache holds ciphertext only");
+    const cached = [...ctx.store.tokens.values()][0];
+    assert.ok(cached, "stored");
+    assert.equal(JSON.stringify(cached).includes(CANARY), false, "the token store holds ciphertext only");
     // Cache lifetime = token exp minus skew.
     assert.ok(cached.expiresAt < ctx.now() + 60 * 60_000 && cached.expiresAt > ctx.now() + 50 * 60_000);
 
-    // A later call hits the cache: no new event, no wait.
+    // A later call hits the token store: no new event, no wait.
     const before = ctx.now();
     const again = await ctx.broker.getToken(REQ);
     assert.equal(again.token.reveal(), CANARY);
@@ -119,13 +119,13 @@ test("a sub-agent's request is also posted to the tree root, where the owner's p
     assert.equal(root.allEvents[0].data.askingSessionId, TREE);
 });
 
-test("a cached value bound to another tree is not usable here", async () => {
+test("a stored value bound to another tree is not usable here", async () => {
     const ctx = await setup({ options: { approvalTimeoutMs: 3_000 } });
     const { sealIdentityToken } = await loadCrypto();
     const foreign = await sealIdentityToken(ctx.keyProvider, {
         purpose: "cache", rootSessionId: "root-OTHER", resource: "ado", ownerProvider: OWNER.provider, ownerSubject: OWNER.subject,
     }, CANARY);
-    await ctx.store.putCache({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: foreign, expiresAt: ctx.now() + 3_600_000 });
+    await ctx.store.putStoredToken({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: foreign, expiresAt: ctx.now() + 3_600_000 });
     await assert.rejects(
         () => ctx.broker.getToken(REQ),
         (err) => err?.code !== undefined && !String(err.message).includes(CANARY),
@@ -155,16 +155,16 @@ test("no answer in 2 minutes ends the call with IDENTITY_TOKEN_APPROVAL_TIMEOUT"
 test("an expired grant with no tab answers IDENTITY_SIGNIN_EXPIRED after a renewal request", async () => {
     const ctx = await setup();
     const old = await ctx.seal("cache", CANARY);
-    await ctx.store.putCache({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: old, expiresAt: ctx.now() - 1_000 });
+    await ctx.store.putStoredToken({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: old, expiresAt: ctx.now() - 1_000 });
     await assert.rejects(() => ctx.broker.getToken(REQ), (err) => err?.code === "IDENTITY_SIGNIN_EXPIRED");
     assert.equal(ctx.events.length, 1);
     assert.equal(ctx.events[0].data.kind, "renewal");
 });
 
-test("near expiry with a tab open: the cached token is served and one silent renewal is requested", async () => {
+test("near expiry with a tab open: the stored token is served and one silent renewal is requested", async () => {
     const ctx = await setup();
     const sealed = await ctx.seal("cache", CANARY);
-    await ctx.store.putCache({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: sealed, expiresAt: ctx.now() + 2 * 60_000 });
+    await ctx.store.putStoredToken({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: sealed, expiresAt: ctx.now() + 2 * 60_000 });
     const out = await ctx.broker.getToken(REQ);
     assert.equal(out.token.reveal(), CANARY);
     assert.equal(ctx.events.length, 1);
@@ -173,10 +173,10 @@ test("near expiry with a tab open: the cached token is served and one silent ren
     assert.equal(ctx.events.length, 1, "one renewal request while one is pending");
 });
 
-test("a renewal handoff is picked up on the next call and replaces the cache", async () => {
+test("a renewal handoff is picked up on the next call and replaces the stored token", async () => {
     const ctx = await setup();
     const old = await ctx.seal("cache", OLD_TOKEN);
-    await ctx.store.putCache({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: old, expiresAt: ctx.now() + 2 * 60_000 });
+    await ctx.store.putStoredToken({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: old, expiresAt: ctx.now() + 2 * 60_000 });
     const first = await ctx.broker.getToken(REQ);
     assert.equal(first.token.reveal(), OLD_TOKEN);
     assert.equal(ctx.events.at(-1).data.kind, "renewal");
@@ -186,16 +186,16 @@ test("a renewal handoff is picked up on the next call and replaces the cache", a
     assert.equal(ctx.store.handoffs.size, 0);
 });
 
-test("a renewal the store rejects as written by an outdated release returns no token, not the live cache", async () => {
+test("a renewal the store rejects as written by an outdated release returns no token, not the live stored token", async () => {
     const ctx = await setup();
     const old = await ctx.seal("cache", OLD_TOKEN);
-    await ctx.store.putCache({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: old, expiresAt: ctx.now() + 2 * 60_000 });
+    await ctx.store.putStoredToken({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: old, expiresAt: ctx.now() + 2 * 60_000 });
     await ctx.broker.getToken(REQ);
     assert.equal(ctx.events.at(-1).data.kind, "renewal");
     await ctx.handOff(CANARY, ctx.now() + 3_600_000);
     const { IdentitySessionError } = await import("../../dist/identity-sessions.js");
     // As the PG store maps the 0115 fence.
-    ctx.store.putCache = async () => {
+    ctx.store.putStoredToken = async () => {
         throw new IdentitySessionError("the token write is from an older release", "IDENTITY_TOKEN_WRITER_OUTDATED", 400);
     };
     await assert.rejects(() => ctx.broker.getToken(REQ), (err) => err?.code === "IDENTITY_TOKEN_WRITER_OUTDATED");
@@ -370,7 +370,7 @@ test("F1-S the stored bound scope keeps only a well-formed value", async () => {
         "no permission list is stored");
 });
 
-test("F2 a handoff created before the owner's revoke is refused; nothing is cached", async () => {
+test("F2 a handoff created before the owner's revoke is refused; nothing is stored", async () => {
     let step = 0;
     const ctx = await setup({
         onSleep: async (c, clock) => {
@@ -380,33 +380,33 @@ test("F2 a handoff created before the owner's revoke is refused; nothing is cach
         },
     });
     await assert.rejects(() => ctx.broker.getToken(REQ), (err) => err?.code === "IDENTITY_TOKEN_REVOKED" && !String(err.message).includes(CANARY));
-    assert.equal(ctx.store.cache.size, 0);
+    assert.equal(ctx.store.tokens.size, 0);
 });
 
 const REVOKED = (err) => err?.code === "IDENTITY_TOKEN_REVOKED" && !String(err.message).includes(CANARY);
 
-test("F2 race regression: a warm cache read before a revoke whose decrypt finishes after it is refused at the dispatch boundary", async () => {
+test("F2 race regression: a warm stored token read before a revoke whose decrypt finishes after it is refused at the dispatch boundary", async () => {
     for (const revoke of [(c) => c.store.bump(TREE), (c) => c.store.markOwnerRevoked()]) {
         const ctx = await setup({ options: { approvalTimeoutMs: 3_000 } });
-        await ctx.store.putCache({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: await ctx.seal("cache", CANARY), expiresAt: ctx.now() + 3_600_000 });
+        await ctx.store.putStoredToken({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: await ctx.seal("cache", CANARY), expiresAt: ctx.now() + 3_600_000 });
         const live = await ctx.broker.getToken(REQ);
         await ctx.broker.assertCurrent(live.lease);
-        const read = ctx.store.getCache;
+        const read = ctx.store.getStoredToken;
         // The row is read under the old generation; the revoke commits while the token is being decrypted.
-        ctx.store.getCache = async (...args) => { const row = await read(...args); revoke(ctx); return row; };
+        ctx.store.getStoredToken = async (...args) => { const row = await read(...args); revoke(ctx); return row; };
         const raced = await ctx.broker.getToken(REQ);
         await assert.rejects(() => ctx.broker.assertCurrent(raced.lease), REVOKED);
         await assert.rejects(() => ctx.broker.assertCurrent(live.lease), REVOKED, "an earlier lease is refused too");
     }
 });
 
-test("F2 race regression: a revoke after the handoff's last cache write is refused at the dispatch boundary", async () => {
+test("F2 race regression: a revoke after the handoff's last token write is refused at the dispatch boundary", async () => {
     let step = 0;
     const ctx = await setup({
         onSleep: async (c, clock) => { if (step++ === 0) await c.handOff(CANARY, clock + 60 * 60_000); },
     });
-    const write = ctx.store.putCache;
-    ctx.store.putCache = async (row) => { const ok = await write(row); ctx.store.markOwnerRevoked(); return ok; };
+    const write = ctx.store.putStoredToken;
+    ctx.store.putStoredToken = async (row) => { const ok = await write(row); ctx.store.markOwnerRevoked(); return ok; };
     const got = await ctx.broker.getToken(REQ);
     await assert.rejects(() => ctx.broker.assertCurrent(got.lease), REVOKED);
 });
@@ -416,19 +416,19 @@ test("F2 the dispatch check fails closed without a lease or when the store canno
     for (const lease of [undefined, null, {}, { rootSessionId: TREE }]) {
         await assert.rejects(() => ctx.broker.assertCurrent(lease), REVOKED);
     }
-    await ctx.store.putCache({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: await ctx.seal("cache", CANARY), expiresAt: ctx.now() + 3_600_000 });
+    await ctx.store.putStoredToken({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: await ctx.seal("cache", CANARY), expiresAt: ctx.now() + 3_600_000 });
     const got = await ctx.broker.getToken(REQ);
     ctx.store.isCurrent = async () => { throw new Error("db down"); };
     await assert.rejects(() => ctx.broker.assertCurrent(got.lease), (err) => typeof err?.code === "string" && err.code !== "" && !String(err.message).includes("db down"));
 });
 
-test("F2 last served is stamped only when a live cached token is served, never for an expired row", async () => {
+test("F2 last served is stamped only when a live stored token is served, never for an expired row", async () => {
     const ctx = await setup({ options: { approvalTimeoutMs: 3_000 } });
     const sealed = await ctx.seal("cache", CANARY);
-    await ctx.store.putCache({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: sealed, expiresAt: ctx.now() + 3_600_000 });
+    await ctx.store.putStoredToken({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: sealed, expiresAt: ctx.now() + 3_600_000 });
     await ctx.broker.getToken(REQ);
     assert.equal(ctx.store.served.length, 1);
-    await ctx.store.putCache({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: sealed, expiresAt: ctx.now() - 1_000 });
+    await ctx.store.putStoredToken({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: sealed, expiresAt: ctx.now() - 1_000 });
     await assert.rejects(() => ctx.broker.getToken(REQ));
     assert.equal(ctx.store.served.length, 1);
 });
@@ -465,7 +465,7 @@ test("durable wait: a failed flag write still fails closed; a renewal timeout is
     await assert.rejects(() => ctx.broker.getToken(REQ), (err) => err?.code === "IDENTITY_TOKEN_APPROVAL_TIMEOUT");
     const ctx2 = await setup();
     const old = await ctx2.seal("cache", CANARY);
-    await ctx2.store.putCache({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: old, expiresAt: ctx2.now() - 1_000 });
+    await ctx2.store.putStoredToken({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: old, expiresAt: ctx2.now() - 1_000 });
     await assert.rejects(() => ctx2.broker.getToken(REQ), (err) => err?.code === "IDENTITY_SIGNIN_EXPIRED");
     assert.equal(ctx2.store.waiting.size, 0);
 });
@@ -481,10 +481,10 @@ test("durable wait: a late Allow of the expired request runs nothing; a wake ask
     });
     await assert.rejects(() => ctx.broker.getToken(REQ), (err) => err?.code === "IDENTITY_TOKEN_APPROVAL_TIMEOUT");
     const expired = [...ctx.store.requests.values()].at(-1);
-    // The owner clicks Allow on the expired request: nothing is waiting on it, nothing is cached or run.
+    // The owner clicks Allow on the expired request: nothing is waiting on it, nothing is stored or run.
     await ctx.handOff(CANARY, ctx.now() + 3_600_000);
     ctx.advance(5_000);
-    assert.equal(ctx.store.cache.size, 0, "a late Allow caches nothing");
+    assert.equal(ctx.store.tokens.size, 0, "a late Allow stores nothing");
     // The wake: a fresh call makes a new request with a new id, answered on its own.
     expiredId = expired.requestId;
     const got = await ctx.broker.getToken(REQ);
@@ -511,7 +511,7 @@ const handingOff = (token) => {
     });
 };
 
-test("TOKEN-CLAIMS the broker refuses app tokens and any roles claim on handoff and on a cache hit; nothing is cached", async () => {
+test("TOKEN-CLAIMS the broker refuses app tokens and any roles claim on handoff and on a stored-token hit; nothing is stored", async () => {
     const bad = [
         { idtyp: "app", scp: "vso.code vso.work" },
         { roles: ["vso.code"] },
@@ -522,11 +522,11 @@ test("TOKEN-CLAIMS the broker refuses app tokens and any roles claim on handoff 
     for (const claims of bad) {
         const ctx = await handingOff(claimsJwt(claims, "CANARY-claims"));
         await assert.rejects(() => ctx.broker.getToken(REQ), CLAIMS_REFUSED, JSON.stringify(claims));
-        assert.equal(ctx.store.cache.size, 0);
+        assert.equal(ctx.store.tokens.size, 0);
         const ctx2 = await setup({ options: { approvalTimeoutMs: 3_000 } });
-        await ctx2.store.putCache({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: await ctx2.seal("cache", claimsJwt(claims, "CANARY-claims-cache")), expiresAt: ctx2.now() + 3_600_000 });
+        await ctx2.store.putStoredToken({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: await ctx2.seal("cache", claimsJwt(claims, "CANARY-claims-cache")), expiresAt: ctx2.now() + 3_600_000 });
         await assert.rejects(() => ctx2.broker.getToken(REQ), CLAIMS_REFUSED, JSON.stringify(claims));
-        assert.equal(ctx2.store.cache.size, 0, `${JSON.stringify(claims)}: the refused grant is dropped from the cache`);
+        assert.equal(ctx2.store.tokens.size, 0, `${JSON.stringify(claims)}: the refused grant is dropped from the token store`);
         assert.equal(ctx2.events.length, 0, "no renewal asked for a refused grant");
         // The next call does not reuse it: it asks for a fresh approval.
         await assert.rejects(() => ctx2.broker.getToken(REQ), (err) => err?.code === "IDENTITY_TOKEN_APPROVAL_TIMEOUT");
@@ -535,7 +535,7 @@ test("TOKEN-CLAIMS the broker refuses app tokens and any roles claim on handoff 
     // A handoff that is not a readable JWT payload is refused the same way.
     const ctx = await handingOff("CANARY-not-a-jwt");
     await assert.rejects(() => ctx.broker.getToken(REQ), CLAIMS_REFUSED);
-    assert.equal(ctx.store.cache.size, 0);
+    assert.equal(ctx.store.tokens.size, 0);
 });
 
 test("TOKEN-CLAIMS the broker does not filter scopes: write-capable, extra, missing or no scp grants are served", async () => {
@@ -549,40 +549,40 @@ test("TOKEN-CLAIMS the broker does not filter scopes: write-capable, extra, miss
         const token = claimsJwt(claims, "delegated-sig");
         const ctx = await handingOff(token);
         assert.equal((await ctx.broker.getToken(REQ)).token.reveal(), token, JSON.stringify(claims));
-        assert.equal(ctx.store.cache.size, 1, `${JSON.stringify(claims)}: cached`);
-        assert.equal((await ctx.broker.getToken(REQ)).token.reveal(), token, `${JSON.stringify(claims)}: served from cache`);
+        assert.equal(ctx.store.tokens.size, 1, `${JSON.stringify(claims)}: stored`);
+        assert.equal((await ctx.broker.getToken(REQ)).token.reveal(), token, `${JSON.stringify(claims)}: served from the token store`);
     }
 });
 
-test("TOKEN-CLAIMS a renewal handoff with a roles claim never replaces the cache", async () => {
+test("TOKEN-CLAIMS a renewal handoff with a roles claim never replaces the stored token", async () => {
     const ctx = await setup();
     const old = await ctx.seal("cache", OLD_TOKEN);
-    await ctx.store.putCache({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: old, expiresAt: ctx.now() + 2 * 60_000 });
+    await ctx.store.putStoredToken({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: old, expiresAt: ctx.now() + 2 * 60_000 });
     assert.equal((await ctx.broker.getToken(REQ)).token.reveal(), OLD_TOKEN);
     assert.equal(ctx.events.at(-1).data.kind, "renewal");
     await ctx.handOff(ROLES_TOKEN, ctx.now() + 3_600_000);
     const out = await ctx.broker.getToken(REQ);
-    assert.equal(out.token.reveal(), OLD_TOKEN, "the refused renewal is not cached; the still-valid grant is served");
-    assert.equal(JSON.stringify([...ctx.store.cache.values()]).includes("CANARY-roles"), false);
+    assert.equal(out.token.reveal(), OLD_TOKEN, "the refused renewal is not stored; the still-valid grant is served");
+    assert.equal(JSON.stringify([...ctx.store.tokens.values()]).includes("CANARY-roles"), false);
 });
 
-test("SCOPE-GRANT-RENEWAL-RACE a refused cache hit evicts only the version it read; a newer row written meanwhile survives", async () => {
+test("SCOPE-GRANT-RENEWAL-RACE a refused stored-token hit evicts only the version it read; a newer row written meanwhile survives", async () => {
     const ctx = await setup();
     const bad = await ctx.seal("cache", ROLES_TOKEN);
-    await ctx.store.putCache({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: bad, expiresAt: ctx.now() + 3_600_000 });
+    await ctx.store.putStoredToken({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: bad, expiresAt: ctx.now() + 3_600_000 });
     const fresh = await ctx.seal("cache", CANARY);
-    const read = ctx.store.getCache.bind(ctx.store);
-    ctx.store.getCache = async (...args) => {
+    const read = ctx.store.getStoredToken.bind(ctx.store);
+    ctx.store.getStoredToken = async (...args) => {
         const row = await read(...args);
         // A concurrent renewal commits a good row after this read.
-        await ctx.store.putCache({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: fresh, expiresAt: ctx.now() + 3_600_000, generation: 0 });
-        ctx.store.getCache = read;
+        await ctx.store.putStoredToken({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: fresh, expiresAt: ctx.now() + 3_600_000, generation: 0 });
+        ctx.store.getStoredToken = read;
         return row;
     };
     await assert.rejects(() => ctx.broker.getToken(REQ), CLAIMS_REFUSED);
     assert.equal(ctx.store.evictions.length, 1);
     assert.equal(ctx.store.evictions[0].generation, 0, "the eviction names the version it rejected");
-    assert.equal(ctx.store.cache.size, 1, "the newer row is not deleted");
+    assert.equal(ctx.store.tokens.size, 1, "the newer row is not deleted");
     assert.equal(ctx.store.generations.get(TREE) ?? 0, 0, "nothing was invalidated for a row already replaced");
     assert.equal((await ctx.broker.getToken(REQ)).token.reveal(), CANARY);
 });
@@ -597,29 +597,29 @@ test("SCOPE-GRANT-RENEWAL-RACE an eviction invalidates outstanding renewals: a r
         env: fixtureKeyProviderEnv(), approvalTimeoutMs: 3_000,
     });
     // Worker A serves a token near expiry and asks for a silent renewal.
-    await ctx.store.putCache({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: await ctx.seal("cache", OLD_TOKEN), expiresAt: ctx.now() + 2 * 60_000 });
+    await ctx.store.putStoredToken({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: await ctx.seal("cache", OLD_TOKEN), expiresAt: ctx.now() + 2 * 60_000 });
     assert.equal((await ctx.broker.getToken(REQ)).token.reveal(), OLD_TOKEN);
     assert.equal(ctx.events.at(-1).data.kind, "renewal");
     const RENEWED = fakeJwt("vso.code vso.work", "CANARY-renewed");
     await ctx.handOff(RENEWED, ctx.now() + 3_600_000);
-    // Worker A takes the renewal handoff; before it caches it, worker B refuses the cached row and evicts it.
+    // Worker A takes the renewal handoff; before it stores it, worker B refuses the stored row and evicts it.
     const take = ctx.store.takeHandoff.bind(ctx.store);
     ctx.store.takeHandoff = async (...args) => {
         const h = await take(...args);
         ctx.store.takeHandoff = take;
-        // A refused row replaces the cached one (same generation); worker B reads it, refuses it and evicts it.
-        await ctx.store.putCache({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: await ctx.seal("cache", ROLES_TOKEN), expiresAt: ctx.now() + 3_600_000, generation: 0 });
+        // A refused row replaces the stored tokend one (same generation); worker B reads it, refuses it and evicts it.
+        await ctx.store.putStoredToken({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: await ctx.seal("cache", ROLES_TOKEN), expiresAt: ctx.now() + 3_600_000, generation: 0 });
         await assert.rejects(() => brokerB.getToken(REQ), CLAIMS_REFUSED);
         return h;
     };
     await assert.rejects(() => ctx.broker.getToken(REQ));
-    assert.equal(JSON.stringify([...ctx.store.cache.values()]).includes("CANARY-renewed"), false, "the renewal never commits after the eviction");
+    assert.equal(JSON.stringify([...ctx.store.tokens.values()]).includes("CANARY-renewed"), false, "the renewal never commits after the eviction");
     assert.equal(ctx.store.generations.get(TREE), 1);
 });
 
 // ── Workflow script steps use the same Allow prompt as agent steps: there is no non-interactive (grant-only) mode ──
 
-test("WF-SCRIPT-TOOLS a request flagged interactive:false still asks the owner on a cache miss (the one Allow prompt)", async () => {
+test("WF-SCRIPT-TOOLS a request flagged interactive:false still asks the owner on a stored-token miss (the one Allow prompt)", async () => {
     let handed = false;
     const ctx = await setup({
         onSleep: async (c, clock) => {

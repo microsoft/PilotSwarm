@@ -14,7 +14,7 @@ export const BROKER_TREE = "root-1";
 
 /** In-memory store with the same contract as the PG store (request-bound handoffs, tree generations). */
 export function memoryStore() {
-    const cache = new Map();
+    const tokens = new Map();
     const requests = new Map();
     const handoffs = new Map();
     const generations = new Map();
@@ -23,38 +23,38 @@ export function memoryStore() {
     const k = (root, resource, p, s) => JSON.stringify([root, resource, p, s]);
     const gen = (root) => generations.get(root) ?? 0;
     return {
-        cache, requests, handoffs, generations, served,
-        async getCache(root, resource, owner) {
-            const row = cache.get(k(root, resource, owner.provider, owner.subject));
+        tokens, requests, handoffs, generations, served,
+        async getStoredToken(root, resource, owner) {
+            const row = tokens.get(k(root, resource, owner.provider, owner.subject));
             if (!row || row.generation !== gen(root) || row.ownerGeneration !== ownerGeneration) return null;
             return { ...row };
         },
         async isCurrent({ rootSessionId, generation, ownerGeneration: og }) {
             return generation === gen(rootSessionId) && og === ownerGeneration;
         },
-        async markCacheServed(root, resource, owner) {
+        async markStoredTokenServed(root, resource, owner) {
             served.push(k(root, resource, owner.provider, owner.subject));
         },
-        async putCache(row) {
+        async putStoredToken(row) {
             if (row.generation !== undefined && row.generation !== gen(row.rootSessionId)) return false;
             if (row.ownerGeneration !== undefined && row.ownerGeneration !== ownerGeneration) return false;
-            cache.set(k(row.rootSessionId, row.resource, row.owner.provider, row.owner.subject),
+            tokens.set(k(row.rootSessionId, row.resource, row.owner.provider, row.owner.subject),
                 { envelope: row.envelope, expiresAt: row.expiresAt, generation: gen(row.rootSessionId), ownerGeneration });
             return true;
         },
-        async revokeCache(root, resource, owner) {
-            return cache.delete(k(root, resource, owner.provider, owner.subject));
+        async revokeStoredToken(root, resource, owner) {
+            return tokens.delete(k(root, resource, owner.provider, owner.subject));
         },
         evictions: [],
         /** As the PG store: only the rejected row version is evicted, and the tree generation moves on with it. */
-        async evictCache({ rootSessionId, resource, owner, generation, envelope }) {
+        async evictStoredToken({ rootSessionId, resource, owner, generation, envelope }) {
             this.evictions.push({ rootSessionId, resource, generation });
-            const row = cache.get(k(rootSessionId, resource, owner.provider, owner.subject));
+            const row = tokens.get(k(rootSessionId, resource, owner.provider, owner.subject));
             if (!row || row.generation !== generation || gen(rootSessionId) !== generation
                 || JSON.stringify(row.envelope) !== JSON.stringify(envelope)) return false;
             generations.set(rootSessionId, generation + 1);
             for (const [id, r] of requests) if (r.rootSessionId === rootSessionId) { requests.delete(id); handoffs.delete(id); }
-            for (const key of [...cache.keys()]) if (JSON.parse(key)[0] === rootSessionId) cache.delete(key);
+            for (const key of [...tokens.keys()]) if (JSON.parse(key)[0] === rootSessionId) tokens.delete(key);
             for (const [id, w] of this.waiting) if (w.rootSessionId === rootSessionId) this.waiting.delete(id);
             return true;
         },

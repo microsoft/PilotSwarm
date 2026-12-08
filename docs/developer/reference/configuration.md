@@ -1100,7 +1100,7 @@ the live switch, the key provider, the tenant and client, the Azure DevOps
 organization, the key pins and this process's vault identity. The portal
 checks them on every token submit, before it reads the request, calls the
 vault or writes a handoff. The worker checks them when it registers the ADO
-tool, on every tool call, and on every broker request, also when a cached
+tool, on every tool call, and on every broker request, also when a stored
 token would answer it. Any missing or invalid setting refuses with no seal,
 unwrap or call to Azure DevOps. The portal also requires its Entra sign-in
 tenant (`PORTAL_AUTH_ENTRA_TENANT_ID`) to equal
@@ -1121,19 +1121,19 @@ tool calls only `https://dev.azure.com/<organization>`.
 
 User-token storage migrations are forward-only. Every token write and every
 revoke or eviction locks the tree's generation row first (migration 0114).
-Migration 0115 refuses a request, handoff or cache row from a writer built
+Migration 0115 refuses a request, handoff or token row from a writer built
 before that order: the insert fails at once with
 `IDENTITY_TOKEN_WRITER_OUTDATED` and its transaction rolls back, so an older
 writer's token insert does not go on to take locks in the old order. A worker from this release treats
 `IDENTITY_TOKEN_WRITER_OUTDATED` as final: it returns no token, not even a
-cached one.
+stored one.
 
 Migration 0117 fences the token rows to this release. Request, handoff,
-cache and waiting rows are under forced row security: a connection sees or
+token and waiting rows are under forced row security: a connection sees or
 writes them only after it sets `pilotswarm.identity_epoch` to this release's
 value, which the session catalog does on every connection before the pool
 hands it out. A process built before 0117 sets nothing, so during a rollout
-overlap or after a binary rollback it finds no cached token, request or
+overlap or after a binary rollback it finds no stored token, request or
 handoff, and every token write it tries is refused: its Run-as-me requests fail
 closed. 0117 also moves every tree to a new generation once, so a lease taken
 before the upgrade is never current again; each Run-as-me session asks its

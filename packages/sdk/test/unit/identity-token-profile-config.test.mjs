@@ -5,7 +5,7 @@
  * The tenant, the client, the Azure DevOps organization, the live switch, the
  * pinned key and the dedicated vault identity are all required settings. A
  * missing or malformed one refuses with a fixed code before any vault call: no
- * key provider is built, no tool is registered, and a warm cache is never
+ * key provider is built, no tool is registered, and a warm stored token is never
  * opened or used. Key versions are parsed strictly and the projected vault
  * tenant must be a canonical GUID. Synthetic values only.
  *
@@ -114,18 +114,18 @@ globalThis.fetch = async (input, init) => {
 };
 
 function memoryStore() {
-    const cache = new Map();
+    const tokens = new Map();
     const k = (root, resource, owner) => JSON.stringify([root, resource, owner.provider, owner.subject]);
     return {
-        cache,
-        async getCache(root, resource, owner) { const row = cache.get(k(root, resource, owner)); return row ? { ...row, generation: 0, ownerGeneration: 0 } : null; },
+        tokens,
+        async getStoredToken(root, resource, owner) { const row = tokens.get(k(root, resource, owner)); return row ? { ...row, generation: 0, ownerGeneration: 0 } : null; },
         async isCurrent({ generation, ownerGeneration }) { return generation === 0 && ownerGeneration === 0; },
-        async putCache(row) { cache.set(k(row.rootSessionId, row.resource, row.owner), { envelope: row.envelope, expiresAt: row.expiresAt }); return true; },
-        async revokeCache(root, resource, owner) { return cache.delete(k(root, resource, owner)); },
-        async evictCache({ rootSessionId, resource, owner, generation, envelope }) {
-            const row = cache.get(k(rootSessionId, resource, owner));
+        async putStoredToken(row) { tokens.set(k(row.rootSessionId, row.resource, row.owner), { envelope: row.envelope, expiresAt: row.expiresAt }); return true; },
+        async revokeStoredToken(root, resource, owner) { return tokens.delete(k(root, resource, owner)); },
+        async evictStoredToken({ rootSessionId, resource, owner, generation, envelope }) {
+            const row = tokens.get(k(rootSessionId, resource, owner));
             if (!row || generation !== 0 || JSON.stringify(row.envelope) !== JSON.stringify(envelope)) return false;
-            return cache.delete(k(rootSessionId, resource, owner));
+            return tokens.delete(k(rootSessionId, resource, owner));
         },
         async createRequest() { return { generation: 0, ownerGeneration: 0 }; },
         async takeHandoff() { return null; },
@@ -133,13 +133,13 @@ function memoryStore() {
     };
 }
 
-/** A store whose cache already holds a sealed token for the tree (sealed with the full settings). */
+/** A store whose token store already holds a sealed token for the tree (sealed with the full settings). */
 async function warmStore() {
     const store = memoryStore();
     const envelope = await sealIdentityToken(createFixtureKeyProvider(), {
         purpose: "cache", rootSessionId: TREE, resource: "ado", ownerProvider: OWNER.provider, ownerSubject: OWNER.subject,
     }, CANARY);
-    store.cache.set(JSON.stringify([TREE, "ado", OWNER.provider, OWNER.subject]), { envelope, expiresAt: Date.now() + 3_600_000 });
+    store.tokens.set(JSON.stringify([TREE, "ado", OWNER.provider, OWNER.subject]), { envelope, expiresAt: Date.now() + 3_600_000 });
     return store;
 }
 
@@ -213,8 +213,8 @@ test("PC-05 the worker registers no tool from a partial profile and logs only th
     }
 });
 
-test("PC-06 a warm cache is never opened or used when the worker's profile becomes partial", async () => {
-    // Positive control: with the full profile the cached token is opened and sent once.
+test("PC-06 a warm stored token is never opened or used when the worker's profile becomes partial", async () => {
+    // Positive control: with the full profile the stored token is opened and sent once.
     {
         const env = fullEnv();
         const [tool] = createIdentityTokenTools({ catalog: wiringCatalog(await warmStore()), env, log: () => {} });
@@ -222,7 +222,7 @@ test("PC-06 a warm cache is never opened or used when the worker's profile becom
         adoCalls.length = 0;
         const result = await tool.handler({}, { sessionId: TREE });
         assert.notEqual(result?.resultType, "failure", resultText(result));
-        assert.ok(fixtureVault.calls.includes("unwrapkey"), "the cache was opened");
+        assert.ok(fixtureVault.calls.includes("unwrapkey"), "the stored token was opened");
         assert.equal(adoCalls.length, 1, "the call was sent");
     }
     for (const [name, change, code] of PARTIAL) {
@@ -235,19 +235,19 @@ test("PC-06 a warm cache is never opened or used when the worker's profile becom
         const result = await tool.handler({}, { sessionId: TREE });
         assert.equal(result?.resultType, "failure", `${name}: refused`);
         assert.match(resultText(result), new RegExp(`^${code}:`), name);
-        assert.ok(!fixtureVault.calls.includes("unwrapkey"), `${name}: the cache was not opened`);
+        assert.ok(!fixtureVault.calls.includes("unwrapkey"), `${name}: the stored token was not opened`);
         assert.equal(adoCalls.length, 0, `${name}: nothing was sent`);
         assert.ok(!resultText(result).includes(CANARY));
     }
 });
 
-test("PC-07 the broker refuses before opening a warm cache when its profile is partial", async () => {
+test("PC-07 the broker refuses before opening a warm stored token when its profile is partial", async () => {
     const resources = resolveIdentityTokenResources({});
     const full = createIdentityTokenBroker({ store: await warmStore(), keyProvider: createFixtureKeyProvider(), resources,
         recordEvent: async () => {}, env: fullEnv() });
     resetFixtureVault();
     const ok = await full.getToken({ sessionId: TREE, rootSessionId: TREE, owner: OWNER, resourceKey: "ado", action: "x", agent: "a" });
-    assert.equal(ok.token.reveal(), CANARY, "positive control: the cache is opened");
+    assert.equal(ok.token.reveal(), CANARY, "positive control: the stored token is opened");
     for (const [name, change, code] of PARTIAL) {
         const broker = createIdentityTokenBroker({ store: await warmStore(), keyProvider: createFixtureKeyProvider(), resources,
             recordEvent: async () => {}, env: apply(fullEnv(), change) });
@@ -255,7 +255,7 @@ test("PC-07 the broker refuses before opening a warm cache when its profile is p
         let err;
         try { await broker.getToken({ sessionId: TREE, rootSessionId: TREE, owner: OWNER, resourceKey: "ado", action: "x", agent: "a" }); } catch (e) { err = e; }
         assert.equal(err?.code, code, name);
-        assert.ok(!fixtureVault.calls.includes("unwrapkey"), `${name}: the cache was not opened`);
+        assert.ok(!fixtureVault.calls.includes("unwrapkey"), `${name}: the stored token was not opened`);
     }
 });
 
@@ -269,7 +269,7 @@ test("PC-08 a broker given no settings reads the process settings and refuses wh
         let err;
         try { await broker.getToken({ sessionId: TREE, rootSessionId: TREE, owner: OWNER, resourceKey: "ado", action: "x", agent: "a" }); } catch (e) { err = e; }
         assert.match(String(err?.code), /^IDENTITY_TOKEN_(KEY_PROVIDER_MISSING|PROFILE_UNCONFIGURED|LIVE_DISABLED)$/);
-        assert.ok(!fixtureVault.calls.includes("unwrapkey"), "the cache was not opened");
+        assert.ok(!fixtureVault.calls.includes("unwrapkey"), "the stored token was not opened");
     } finally {
         for (const [name, value] of Object.entries(saved)) if (value !== undefined) process.env[name] = value;
     }
