@@ -1623,6 +1623,13 @@ export interface PilotSwarmWorkerOptions {
         enabled?: boolean;
     };
     /**
+     * SI-28: which Workflow step kinds each session mode may run, in the
+     * PILOTSWARM_WORKFLOW_STEP_KINDS format (`managed=agent,script;user=script`;
+     * step-kind-policy.ts). Overrides that variable; null or an empty string is
+     * no policy. A malformed value stops the worker at start.
+     */
+    workflowStepKinds?: string | null;
+    /**
      * @internal Test-only tuning. Every worker serves the full Workflow engine (the Workflow controller and session orchestration
      * 1.0.83's intake and request turns; workflow/milestone-worker.ts), so nothing here turns it on or off.
      * `intakeAdmissionRetryDelaysMs` replaces the in-place waits of the intake admission's transient retries

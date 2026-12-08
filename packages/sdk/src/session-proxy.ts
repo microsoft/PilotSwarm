@@ -3259,6 +3259,7 @@ export function registerActivities(
                 readPackagePins: id => import("./workflow/package-pins.js").then(module => module.readWorkflowPackagePins(catalog, id)),
                 // Stage 2.0: this worker's script setting gates script nodes at save and Start (scripts-gate.ts).
                 scripts: sessionManager.workflowScriptsEnabled,
+                stepKinds: sessionManager.workflowStepKinds,
                 // Stage 2.3: packages' Workflow Definitions, for a session to attach and start.
                 ...(packageWorkflowSource ? { packageWorkflows: packageWorkflowSource } : {}),
                 // OF-S2-7: Agent and Decision choices use their separate current catalogs.

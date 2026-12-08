@@ -3,6 +3,7 @@ import { resolveWorkflowCapabilitySnapshot, type WorkflowToolLabels, type Workfl
 import type { WorkflowToolBinding } from "./workflow/tool-policy.js";
 import { isWorkflowTestBench } from "./workflow/test-bench.js";
 import { workflowScriptsEnabledFromEnv } from "./workflow/scripts-gate.js";
+import { parseWorkflowStepKindPolicy, workflowStepKindPolicyFromEnv, type WorkflowStepKindPolicy } from "./workflow/step-kind-policy.js";
 import { skillsIndexLine, skillsIndexSection, WORKFLOW_SKILLS_DIR, WORKFLOW_TEST_MODE_SKILLS_DIR } from "./workflow/guidance.js";
 import { workflowTestModeFromEnv } from "./workflow/test-mode-switch.js";
 import { AGENT_HANDOFF_CAPABILITY, TURN_CONTROL_CAPABILITY, WORKSPACE_CAPABILITY } from "./activity-routing.js";
@@ -156,6 +157,17 @@ export function resolveWorkflowScriptSettings(
     env: Record<string, string | undefined> = process.env,
 ): { enabled: boolean } {
     return { enabled: config?.enabled ?? workflowScriptsEnabledFromEnv(env) };
+}
+
+/**
+ * @internal SI-28 step-kind policy: explicit option > deployment env (PILOTSWARM_WORKFLOW_STEP_KINDS) > none. A malformed
+ * value throws (WORKFLOW_STEP_KINDS_INVALID), so the worker does not start rather than run without the policy.
+ */
+export function resolveWorkflowStepKindPolicy(
+    config: PilotSwarmWorkerOptions["workflowStepKinds"],
+    env: Record<string, string | undefined> = process.env,
+): WorkflowStepKindPolicy | null {
+    return config !== undefined ? parseWorkflowStepKindPolicy(config) : workflowStepKindPolicyFromEnv(env);
 }
 
 /** @internal Resolve the worker-wide turn cap: explicit option > deployment env > SDK default. */
@@ -1210,6 +1222,8 @@ export class PilotSwarmWorker {
         // whose script nodes this worker does not run is refused with a clear message instead of waiting.
         const workflowScriptSettings = resolveWorkflowScriptSettings(this.config.workflowScripts);
         this.sessionManager.workflowScriptsEnabled = workflowScriptSettings.enabled;
+        const workflowStepKinds = resolveWorkflowStepKindPolicy(this.config.workflowStepKinds);
+        this.sessionManager.workflowStepKinds = workflowStepKinds;
         const workflowClient = new Client(this._provider);
         const resolveWorkflowToolBinding = async (sessionId: string) => {
             if (!this._catalog?.getSessionCreationConfig) throw new Error("Workflow tool-policy storage is unavailable.");
@@ -1243,6 +1257,7 @@ export class PilotSwarmWorker {
                 store: this._catalog.workflowStore(),
                 catalog: this._catalog,
                 enabled: () => workflowScriptSettings.enabled,
+                stepKinds: () => workflowStepKinds,
                 resolveToolBinding: resolveWorkflowToolBinding,
                 openToolExecutor: (sessionId, binding, step, options) => this.sessionManager.openWorkflowToolExecutor(sessionId, binding, step, options),
                 // WF-SCRIPT-TOOLS: a Run-as-me script's owner-token tool runs here, through the same entry point agent steps use.
@@ -1290,6 +1305,7 @@ export class PilotSwarmWorker {
                         duroxideClient: client,
                         readPackagePins: id => readWorkflowPackagePins(this._catalog!, id),
                         scripts: workflowScriptSettings.enabled,
+                        stepKinds: workflowStepKinds,
                         ...(packageWorkflows ? { packageWorkflows } : {}),
                         checkAgentModel: sdkClient._workflowAgentModelCheck(),
                         decisionCapability: sdkClient._workflowDecisionCapability(),

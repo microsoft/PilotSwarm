@@ -46,6 +46,7 @@ import { mergeWorkflowAgentModels, parseWorkflowAgentModels, parseWorkflowDecisi
 import { createWorkflow, dispatchWorkflowRun, readWorkflowCreateReceipt, requireNoAgentBringsWorkflows, workflowCreateRequestSha256, workflowAgentOffers,
     type CreateWorkflowRequest, type RerunClaimPin, type WorkflowHost } from "./service.js";
 import { requireWorkflowScripts, workflowScriptNodes } from "./scripts-gate.js";
+import { requireWorkflowStepKinds } from "./step-kind-policy.js";
 import { compileWorkflow, type WorkflowCompileResult, type WorkflowDiagnostic, type WorkflowIR } from "./compiler.js";
 import { workflowGraphJson } from "./tools.js";
 import { requireWorkflowToolRequirements, workflowToolDiagnostics } from "./tool-requirements.js";
@@ -387,6 +388,7 @@ export async function saveSessionWorkflowDefinition(host: WorkflowHost, request:
         throw new WorkflowStoreError("WORKFLOW_NAME_MISMATCH", `The YAML's metadata.name is ${compiled.name}, not ${name}. Nothing was saved.`);
     }
     requireWorkflowScripts(host, compiled.ir, "save");
+    await requireWorkflowStepKinds(host, compiled.ir, request.ownerSessionId, "save");
     // A2 (stage 2.3): an agent state may not use an agent that brings definitions.
     await requireNoAgentBringsWorkflows(host, compiled.ir, request.ownerSessionId, "Nothing was saved.");
     let binding: WorkflowToolBinding | null = null;
@@ -714,6 +716,7 @@ async function replaySessionStart(host: WorkflowHost, request: Parameters<typeof
                 + `${first ? ` (${first.path}): ${first.message}` : "."} Save it again with that change. Nothing was started.`, { revision: prior.revision });
         }
         requireWorkflowScripts(host, again.ir, "start");
+        await requireWorkflowStepKinds(host, again.ir, parentSessionId, "start");
         try {
             await requireWorkflowStartLimits(host, parentSessionId, request.nestingLevel ?? null, { claimedWorkflowSessionId: workflowSessionId });
         } catch (error) {
@@ -1458,6 +1461,7 @@ export async function startSessionWorkflowDefinition(host: WorkflowHost, request
         if (host.scripts === false) {
             requireWorkflowScripts(host, prepared.targetIr, "start");
         }
+        await requireWorkflowStepKinds(host, prepared.targetIr, request.parentSessionId ?? request.ownerSessionId, "start");
         await requireWorkflowStartLimits(host, parentSessionId, request.nestingLevel ?? null);
         const resolvedGrant = await resolveRerunToolBinding(host, request, rf.workflowId, prepared.targetIr, definition.name);
         const binding = resolvedGrant.binding;
@@ -1553,6 +1557,10 @@ export async function startSessionWorkflowDefinition(host: WorkflowHost, request
     }
     if (host.scripts === false) {
         requireWorkflowScripts(host, await host.store.sessionDefinitions.readRevisionIr(definition.definitionId, revision), "start");
+    }
+    if (host.stepKinds) {
+        await requireWorkflowStepKinds(host, await host.store.sessionDefinitions.readRevisionIr(definition.definitionId, revision),
+            request.parentSessionId ?? request.ownerSessionId, "start");
     }
     // Stage 2.4: spawn_agent's depth limit and its shared budget of running children, after the scripts gate. A repeated
     // start (the same operation) was answered from its receipt above, so a retry is never refused by the Workflow it made.

@@ -1439,6 +1439,8 @@ export class SessionManager {
     artifactStore: import("./session-store.js").ArtifactStore | null = null;
     /** Whether this worker runs workflow scripts; set by the worker at start. On by default (an opt-out since 2026-11-08T15:45Z). */
     workflowScriptsEnabled = true;
+    /** SI-28: the deployment's step-kind policy (PILOTSWARM_WORKFLOW_STEP_KINDS); set by the worker at start, null for none. */
+    workflowStepKinds: import("./workflow/step-kind-policy.js").WorkflowStepKindPolicy | null = null;
     /** The worker's provider-type catalog; null until the worker loads it. */
     private modelProviderTypes: import("./model-providers.js").ModelProviderRegistry | null = null;
 

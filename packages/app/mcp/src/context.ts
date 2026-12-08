@@ -12,6 +12,7 @@ import {
     isEnhancedFactStore,
     horizonConfigFromEnv,
     workflowScriptsOptionFromEnv,
+    workflowStepKindsOptionFromEnv,
     loadModelProviders,
     ModelProviderRegistry,
     loadSkills,
@@ -313,6 +314,7 @@ export async function createContext(opts: CreateContextOptions): Promise<ServerC
             artifactStore,
             ...(opts.workflowCommands !== undefined ? { workflowCommands: opts.workflowCommands } : {}),
             ...workflowScriptsOptionFromEnv(),
+            ...workflowStepKindsOptionFromEnv(),
         });
         await mgmt.start();
 

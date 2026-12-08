@@ -1054,6 +1054,13 @@ export interface PilotSwarmManagementClientOptions {
      * server pass what their own process's setting says (workflowScriptsOptionFromEnv: on unless it is 0, false, no or off).
      */
     workflowScripts?: boolean;
+    /**
+     * SI-28: the deployment's step-kind policy (PILOTSWARM_WORKFLOW_STEP_KINDS, step-kind-policy.ts): a person's save, test
+     * or Start of a definition with a step kind its session's mode may not run is refused (WORKFLOW_STEP_KIND_NOT_ALLOWED).
+     * Absent: no refusal here; the workers still check each step. The portal and the MCP server pass what their own
+     * process's setting says (workflowStepKindsOptionFromEnv, which throws on a malformed value).
+     */
+    workflowStepKinds?: import("./workflow/step-kind-policy.js").WorkflowStepKindPolicy;
 }
 
 // ─── Management Client ──────────────────────────────────────────
@@ -2580,6 +2587,7 @@ export class PilotSwarmManagementClient {
             catalog: this._catalog!, store, duroxideClient: this._duroxideClient,
             // Stage 2.0: script nodes refused at save and Start only when this client knows the workers run none.
             ...(typeof this.config.workflowScripts === "boolean" ? { scripts: this.config.workflowScripts } : {}),
+            ...(this.config.workflowStepKinds ? { stepKinds: this.config.workflowStepKinds } : {}),
             testMode: resolveWorkflowTestMode(enabled.testMode),
             resolveAgent: createRegistryWorkflowAgentResolver(this._catalog!),
             // OF7-R2: a person's real-agent test, start or publish_and_start with agent models is checked against the owning
@@ -2646,6 +2654,7 @@ export class PilotSwarmManagementClient {
         const host: WorkflowHost = {
             catalog: this._catalog!, store, duroxideClient: this._duroxideClient,
             ...(typeof this.config.workflowScripts === "boolean" ? { scripts: this.config.workflowScripts } : {}),
+            ...(this.config.workflowStepKinds ? { stepKinds: this.config.workflowStepKinds } : {}),
             testMode: resolveWorkflowTestMode(enabled.testMode),
         };
         try {
@@ -2693,6 +2702,7 @@ export class PilotSwarmManagementClient {
         return {
             catalog: this._catalog!, store, duroxideClient: this._duroxideClient,
             ...(typeof this.config.workflowScripts === "boolean" ? { scripts: this.config.workflowScripts } : {}),
+            ...(this.config.workflowStepKinds ? { stepKinds: this.config.workflowStepKinds } : {}),
             ...(enabled ? { testMode: resolveWorkflowTestMode(enabled.testMode), resolveAgent: createRegistryWorkflowAgentResolver(this._catalog!) } : {}),
             // Stage 2.3: packages' Workflow Definitions (attach, Make a copy, a newer version).
             ...(packages ? { packageWorkflows: packages } : {}),
@@ -3019,6 +3029,7 @@ export class PilotSwarmManagementClient {
             }
             return await validateWorkflowYaml(yaml, {
                 ...(this.config.workflowScripts !== undefined ? { scripts: this.config.workflowScripts } : {}),
+                ...(this.config.workflowStepKinds ? { stepKinds: { policy: this.config.workflowStepKinds, mode: null } } : {}),
                 decisionCapability: () => this._workflowDecisionCapability(),
             });
         } catch (error) {
