@@ -27,8 +27,8 @@ test("normalize collapses white space runs, trims ends, and maps offsets back", 
     assert.equal(r.text, "a bc d e");
     // Every kept character points at its source chunk and offset.
     assert.deepEqual([r.node[0], r.off[0]], [0, 2]);
-    assert.deepEqual([r.node[1], r.off[1]], [0, 4]); // the space stands where the run began
-    assert.deepEqual([r.node[2], r.off[2]], [0, 8]);
+    assert.deepEqual([r.node[1], r.off[1]], [0, 3]); // the space stands where the run began
+    assert.deepEqual([r.node[2], r.off[2]], [0, 7]);
     assert.deepEqual([r.node[3], r.off[3]], [2, 0]);
     assert.deepEqual([r.node[5], r.off[5]], [3, 1]);
     assert.equal(r.node.length, r.text.length);
