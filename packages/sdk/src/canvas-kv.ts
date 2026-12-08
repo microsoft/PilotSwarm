@@ -383,7 +383,8 @@ export async function writeCanvasKv(
             }
             ifMatch = n;
         }
-        const existingRow = await store.canvasKvGet(sessionId, slot, op.key);
+        // A cm/ key is refused before its row is read: no row read can turn the refusal into another error.
+        const existingRow = op.key.startsWith(CANVAS_COMMENT_PREFIX) ? null : await store.canvasKvGet(sessionId, slot, op.key);
         const existing = existingRow ? { by: rowToEntry(existingRow).by } : null;
         const decision = decideCanvasKvWrite(viewer, op, existing);
         if (!decision.ok) { results.push({ key: op.key, ok: false, code: decision.code, error: decision.error }); continue; }

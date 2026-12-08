@@ -11,13 +11,17 @@
  * and comment rows do not block each other.
  *
  * 1. `cms_canvas_kv_key_class(key)` names the class.
- * 2. `cms_canvas_kv_write` keeps its signature. A put to a counted class takes a transaction advisory lock per
- *    session, slot and class before it locks the row and counts, so two concurrent first writes cannot both pass the
- *    count. A create-only write (`p_if_match = 0`) on a cm/ key also refuses a tombstone: a comment id is never
- *    created twice. A cm/ write's NOTIFY carries the key and rev, never the value.
- * 3. `cms_canvas_kv_list` gains `p_exclude_prefix TEXT DEFAULT NULL`, applied before the limit, so a page and its
- *    cursor never name an excluded key. Five-argument callers still resolve.
- * 4. `cms_canvas_kv_stats` keeps `keys` and `bytes` (every live row) and adds per-class totals.
+ * 2. `cms_canvas_kv_write` keeps its signature. A put to a counted class (app or thread) takes a transaction
+ *    advisory lock per session, slot and class before it locks the row and counts, so two concurrent first writes
+ *    cannot both pass the count. The count needs a fresh snapshot after the lock, so a thread put outside
+ *    READ COMMITTED raises CANVAS_KV_ISOLATION. A create-only write (`p_if_match = 0`) on a cm/ key also refuses a
+ *    tombstone: a comment id is never created twice. A lost claim reports the current rev. A cm/ write's NOTIFY
+ *    carries the key and rev, never the value.
+ * 3. A new six-argument `cms_canvas_kv_list` adds `p_exclude_prefix`, applied before the limit, so a page and its
+ *    cursor never name an excluded key. The five-argument function (0064) stays as it is for old workers.
+ * 4. A new `cms_canvas_kv_stats_by_class` returns the total and per-class totals. `cms_canvas_kv_stats` (0064) stays.
+ *
+ * No function is dropped, so old workers keep every function they call, with the same result shape.
  */
 export function canvasCommentBudgetMigration(schema: string): string {
     const s = `"${schema.replace(/"/g, '""')}"`;
@@ -62,8 +66,14 @@ BEGIN
     END IF;
 
     -- A put to a counted class serializes per session, slot and class before
-    -- the row lock and the count. Lock order: this lock, then the row.
-    IF p_value IS NOT NULL AND v_max_keys IS NOT NULL THEN
+    -- the row lock and the count. Lock order: this lock, then the row. The
+    -- count after the lock must see the rows the previous holder committed,
+    -- which only READ COMMITTED gives; the comment budget refuses anything else.
+    IF p_value IS NOT NULL AND v_class <> 'control' THEN
+        IF v_class = 'thread' AND current_setting('transaction_isolation') <> 'read committed' THEN
+            RAISE EXCEPTION 'CANVAS_KV_ISOLATION: a comment thread write needs READ COMMITTED, got %',
+                current_setting('transaction_isolation');
+        END IF;
         PERFORM pg_advisory_xact_lock(hashtextextended(
             ${schemaLiteral} || ':canvas_kv:' || p_session_id || ':' || p_slot::text || ':' || v_class, 0));
     END IF;
@@ -105,16 +115,17 @@ BEGIN
     END IF;
 
     -- Budget check against every OTHER live key of this canvas in this class.
-    IF v_max_keys IS NOT NULL THEN
+    -- A NULL limit is not checked, as in 0064.
+    IF v_class <> 'control' THEN
         SELECT count(*), COALESCE(sum(octet_length(k.value::text)), 0) INTO v_keys, v_bytes
           FROM ${s}.canvas_kv k
          WHERE k.session_id = p_session_id AND k.slot = p_slot AND k.deleted_at IS NULL
            AND k.key <> p_key AND ${keyClass("k.key")} = v_class;
-        IF NOT v_live AND v_keys + 1 > v_max_keys THEN
+        IF NOT v_live AND v_max_keys IS NOT NULL AND v_keys + 1 > v_max_keys THEN
             RETURN QUERY SELECT 'quota_keys'::TEXT, COALESCE(v_rev, 0)::BIGINT, v_size;
             RETURN;
         END IF;
-        IF v_bytes + v_size > v_max_bytes THEN
+        IF v_max_bytes IS NOT NULL AND v_bytes + v_size > v_max_bytes THEN
             RETURN QUERY SELECT 'quota_bytes'::TEXT, COALESCE(v_rev, 0)::BIGINT, v_size;
             RETURN;
         END IF;
@@ -129,6 +140,9 @@ BEGIN
         ON CONFLICT (session_id, slot, key) DO NOTHING
         RETURNING ${s}.canvas_kv.rev INTO v_new_rev;
         IF v_new_rev IS NULL THEN
+            -- A concurrent first insert won: report its rev, not the earlier miss.
+            SELECT k.rev INTO v_rev FROM ${s}.canvas_kv k
+             WHERE k.session_id = p_session_id AND k.slot = p_slot AND k.key = p_key;
             RETURN QUERY SELECT 'conflict'::TEXT, COALESCE(v_rev, 0)::BIGINT, v_size;
             RETURN;
         END IF;
@@ -140,6 +154,9 @@ BEGIN
         WHERE ${s}.canvas_kv.deleted_at IS NOT NULL
         RETURNING ${s}.canvas_kv.rev INTO v_new_rev;
         IF v_new_rev IS NULL THEN
+            -- A concurrent first insert won: report its rev, not the earlier miss.
+            SELECT k.rev INTO v_rev FROM ${s}.canvas_kv k
+             WHERE k.session_id = p_session_id AND k.slot = p_slot AND k.key = p_key;
             RETURN QUERY SELECT 'conflict'::TEXT, COALESCE(v_rev, 0)::BIGINT, v_size;
             RETURN;
         END IF;
@@ -167,11 +184,12 @@ END;
 $$ LANGUAGE plpgsql;
 
 -- Prefix listing, key-ordered, cursor = the last key of the previous page.
--- p_exclude_prefix drops keys under it before the limit.
-DROP FUNCTION IF EXISTS ${s}.cms_canvas_kv_list(TEXT, INT, TEXT, INT, TEXT);
+-- p_exclude_prefix drops keys under it before the limit. An overload of the
+-- five-argument 0064 function, which stays for old workers; no default, so a
+-- five-argument call still resolves to 0064's function alone.
 CREATE OR REPLACE FUNCTION ${s}.cms_canvas_kv_list(
     p_session_id TEXT, p_slot INT, p_prefix TEXT, p_limit INT, p_after_key TEXT,
-    p_exclude_prefix TEXT DEFAULT NULL
+    p_exclude_prefix TEXT
 ) RETURNS TABLE(key TEXT, value JSONB, rev BIGINT, updated_at TIMESTAMPTZ) AS $$
     SELECT k.key, k.value, k.rev, k.updated_at
       FROM ${s}.canvas_kv k
@@ -183,8 +201,8 @@ CREATE OR REPLACE FUNCTION ${s}.cms_canvas_kv_list(
      LIMIT GREATEST(1, LEAST(COALESCE(p_limit, 200), 200));
 $$ LANGUAGE sql STABLE;
 
-DROP FUNCTION IF EXISTS ${s}.cms_canvas_kv_stats(TEXT, INT);
-CREATE OR REPLACE FUNCTION ${s}.cms_canvas_kv_stats(
+-- The 0064 cms_canvas_kv_stats keeps its result shape for old workers.
+CREATE OR REPLACE FUNCTION ${s}.cms_canvas_kv_stats_by_class(
     p_session_id TEXT, p_slot INT
 ) RETURNS TABLE(keys BIGINT, bytes BIGINT,
                 app_keys BIGINT, app_bytes BIGINT,

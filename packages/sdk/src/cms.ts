@@ -3247,7 +3247,7 @@ export class PgSessionCatalog implements SessionCatalog {
 
     async canvasKvStats(sessionId: string, slot: number): Promise<CanvasKvStats> {
         const { rows } = await this.pool.query(
-            `SELECT * FROM "${this.sql.schema}".cms_canvas_kv_stats($1, $2)`,
+            `SELECT * FROM "${this.sql.schema}".cms_canvas_kv_stats_by_class($1, $2)`,
             [sessionId, slot],
         );
         const row = rows[0] ?? {};

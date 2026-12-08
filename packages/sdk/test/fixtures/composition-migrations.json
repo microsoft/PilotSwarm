@@ -261,7 +261,7 @@
   },
   {
     "path": "src/migrations/0106_diff.md",
-    "blob": "e1f00e1961545078af35d1ad953d8010d86230dc"
+    "blob": "9c9d4b28755d73a4380e0013a16b499d063b33f3"
   },
   {
     "path": "src/migrations/base-agent-v2-0079.ts",
@@ -269,7 +269,7 @@
   },
   {
     "path": "src/migrations/canvas-comment-budget-0106.ts",
-    "blob": "087dd115681f90aa4486895d6c82575819e7cded"
+    "blob": "9e1bc746393ab62f3fc67d3e3f703685780b9d79"
   },
   {
     "path": "src/migrations/canvas-ten-slots-0095.ts",
