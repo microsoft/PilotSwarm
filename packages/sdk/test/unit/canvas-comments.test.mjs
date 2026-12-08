@@ -616,7 +616,7 @@ test("send: the message is one line of JSON with the items, enqueued with the ba
     const row = store.batchRow(b);
     assert.equal(row.status, "queued");
     assert.equal(row.items.length, 2);
-    assert.match(row.items[0], new RegExp(`^${t}/-@\\d+$`));
+    assert.match(row.items[0], new RegExp(`^${t}/-@\\d+#[0-9a-f]{8}$`), "the item, its claim revision and its text hash");
     assert.ok(row.afterSeq >= 1);
 });
 
@@ -1265,4 +1265,57 @@ test("review: strict input: inherited op names and unknown nested anchor fields"
     assert.equal(r.code, "INVALID_REQUEST");
     const get = await op(deps, READER, { op: "list", slot: 1 });
     assert.equal(get.ok, true);
+});
+
+// ─── Integrated code review fixes ────────────────────────────────
+
+test("IC-1: a user.message with the queue id settles only when it carries the comment line of that batch", async () => {
+    const store = makeStore();
+    const deps = makeDeps(store);
+    const { tid: t } = await createThread(deps, WRITER);
+    const b = bid();
+    assert.equal((await op(deps, WRITER, { op: "send", slot: 1, batch: b, items: [{ tid: t, rid: null }] })).ok, true);
+    const prompt = deps.sent[0].prompt;
+    const forged = [
+        { content: "just chatting", clientMessageIds: [qid(b)] },
+        { content: msg(bid()), clientMessageIds: [qid(b)] },
+        { content: msg(b, 2), clientMessageIds: [qid(b)] },
+        { content: `see ${prompt}`, clientMessageIds: [qid(b)] },
+        { content: prompt, clientMessageIds: [`${qid(b)}x`] },
+    ];
+    for (const data of forged) {
+        const ev = store.addEvent("user.message", data);
+        const r = await op(deps, WRITER, { op: "reconcile", slot: 1, batch: b, seq: ev.seq });
+        assert.equal(r.batch.status, "queued", JSON.stringify(data).slice(0, 80));
+    }
+    const listed = await op(deps, WRITER, { op: "list", slot: 1 });
+    assert.equal(listed.batches.find((x) => x.batch === b).status, "queued", "the list scan does not settle on them either");
+    assert.equal(store.thread(t).sent, 0);
+    // A shared session prefixes the writer's name; the comment line still settles it.
+    const ev = store.addEvent("user.message", { content: `[FROM: Wes (collaborator)]\n${prompt}`, clientMessageIds: [qid(b)] });
+    assert.equal((await op(deps, WRITER, { op: "reconcile", slot: 1, batch: b, seq: ev.seq })).batch.status, "delivered");
+    assert.equal(store.thread(t).sent, 1);
+});
+
+test("IC-6: delivery marks an item only when its text still matches the claim; a reply on the same thread does not block it", async () => {
+    const store = makeStore();
+    const deps = makeDeps(store);
+    const { tid: edited } = await createThread(deps, WRITER, { text: "first text" });
+    const { tid: replied } = await createThread(deps, WRITER, { text: "stays" });
+    const b = bid();
+    assert.equal((await op(deps, WRITER, { op: "send", slot: 1, batch: b, items: [{ tid: edited, rid: null }, { tid: replied, rid: null }] })).ok, true);
+    // An edit that slipped past the hold (the row changed outside this send), and another person's reply.
+    const raw = await store.canvasKvGet(SID, 1, `cm/t/${edited}`);
+    const envelope = structuredClone(raw.value);
+    envelope.v.text = "second text";
+    assert.equal((await store.canvasKvWrite(SID, 1, `cm/t/${edited}`, envelope, raw.rev, {})).status, "written");
+    assert.equal((await op(deps, WRITER2, { op: "reply", slot: 1, tid: replied, rid: tid(), rev: 5, text: "a reply" })).ok, true);
+    const ev = store.addEvent("user.message", { content: deps.sent[0].prompt, clientMessageIds: [qid(b)] });
+    const r = await op(deps, WRITER, { op: "reconcile", slot: 1, batch: b, seq: ev.seq });
+    assert.equal(r.batch.status, "delivered");
+    assert.equal(store.thread(edited).sent, 0, "the edited text was never sent: it stays saved");
+    assert.equal(store.thread(replied).sent, 1, "a reply by someone else does not change the sent item");
+    assert.deepEqual(store.batchRow(b).notes, [`${edited}: edited after send`]);
+    const view = r.threads.find((x) => x.tid === edited);
+    assert.equal(view.status, "saved");
 });

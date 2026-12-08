@@ -1,6 +1,6 @@
 import { NodeSdkTransport } from "pilotswarm/host";
 import { systemSessionSharingError, workflowApprovalAnswers, workflowReaderView } from "pilotswarm-sdk";
-import { adminCanAccessResource, adminCapabilities, ADMIN_SCOPE_POLICY_VERSION, getOperation, isOwnerOnlyArtifact, normalizeCanvasSlot, CANVAS_SLOT_ERROR, CANVAS_COMMENT_KEY_PREFIX } from "pilotswarm-sdk/api";
+import { adminCanAccessResource, adminCapabilities, ADMIN_SCOPE_POLICY_VERSION, getOperation, isOwnerOnlyArtifact, normalizeCanvasSlot, CANVAS_SLOT_ERROR, CANVAS_COMMENT_KEY_PREFIX, reservedClientMessageId, reservedClientMessageIdError } from "pilotswarm-sdk/api";
 import { projectFleetAccounting, projectUserAccounting, projectAgentWorkerState, projectWorker } from "pilotswarm-sdk/api";
 import {
     loadAuthzConfig,
@@ -1421,6 +1421,10 @@ export class PortalRuntime {
                 return this._callProvider(method, safeParams, { principal: owner, isAdmin, adminScope: this.authz.adminScope });
 
             case "sendMessage": {
+                // Canvas comment sends own every "cm:" queue id: the server settles a send from the queue event that
+                // carries its id, so an ordinary message may not use one.
+                const reservedId = reservedClientMessageId(safeParams.options?.clientMessageIds);
+                if (reservedId !== null) throw reservedClientMessageIdError(reservedId);
                 // Canvas actions are CREATOR-only — not shared writers, not
                 // admins. The canvas mutates: two viewers can be looking at
                 // different revisions of the same surface, so only the one

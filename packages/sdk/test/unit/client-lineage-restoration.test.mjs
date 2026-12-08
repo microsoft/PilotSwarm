@@ -277,3 +277,14 @@ test("a first send on another client to an ended orchestration is refused in wor
         assert.equal(h.messages.length, 1);
     }
 });
+
+test("a failed queue write after the start marks its outcome unknown; a refusal before it does not", async () => {
+    const h = fixture([ROOT]);
+    h.client.duroxideClient.enqueueEvent = async () => { throw new Error("connection reset"); };
+    await assert.rejects(h.client._ensureOrchestrationAndSend("root", "hi", { clientMessageIds: ["cm:1:b-0000000001"] }),
+        (error) => error.enqueueOutcomeUnknown === true);
+    const refused = fixture([ROOT]);
+    refused.client.duroxideClient.startOrchestrationVersioned = async () => { throw new Error("start refused"); };
+    await assert.rejects(refused.client._ensureOrchestrationAndSend("root", "hi"), (error) => error.enqueueOutcomeUnknown === undefined);
+    assert.equal(refused.messages.length, 0);
+});

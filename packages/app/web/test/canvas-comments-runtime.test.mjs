@@ -214,3 +214,19 @@ test("the share-link door never hands out a cm/ cursor", async () => {
     const read = await runtime.getCanvasShareKv("tok", {});
     assert.equal(read.nextAfter, null);
 });
+
+test("IC-1: an ordinary message may not use a canvas comment queue id (cm:...)", async () => {
+    const sent = [];
+    const { runtime } = runtimeWith({
+        recordAuthzAudit: async () => {},
+        mgmt: { getSession: async () => null },
+        sendMessage: async (sessionId, prompt, options) => { sent.push({ sessionId, prompt, options }); },
+    });
+    for (const ids of [["cm:1:b-0000000001"], ["mine", "cm:"], ["cm:2:anything"]]) {
+        await assert.rejects(runtime.call("sendMessage", { sessionId: "private", prompt: "hi", options: { clientMessageIds: ids } }, ALICE),
+            (error) => error.code === "INVALID_REQUEST" && /cm:/.test(error.message), JSON.stringify(ids));
+    }
+    assert.equal(sent.length, 0, "nothing is queued");
+    await runtime.call("sendMessage", { sessionId: "private", prompt: "hi", options: { clientMessageIds: ["c-1", "xcm:1"] } }, ALICE);
+    assert.deepEqual(sent[0].options.clientMessageIds, ["c-1", "xcm:1"]);
+});

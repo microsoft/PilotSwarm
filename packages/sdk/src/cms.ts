@@ -3262,8 +3262,10 @@ export class PgSessionCatalog implements SessionCatalog {
 
     async canvasKvGet(sessionId: string, slot: number, key: string): Promise<{ key: string; value: any; rev: number; updatedAt: string } | null> {
         const { rows } = await this.pool.query(
-            `SELECT * FROM "${this.sql.schema}".cms_canvas_kv_get($1, $2, $3)`,
-            [sessionId, slot, key],
+            // The four-argument get (0106) also returns cm/ rows; the 0064 three-argument get that older servers
+            // call hides them.
+            `SELECT * FROM "${this.sql.schema}".cms_canvas_kv_get($1, $2, $3, $4)`,
+            [sessionId, slot, key, true],
         );
         return rows.length > 0 ? rowToCanvasKv(rows[0]) : null;
     }

@@ -10,6 +10,12 @@ export declare const WEB_MODE_UNSUPPORTED: string;
 export declare const WS_FEATURE_CANVAS_COMMENTS: "canvas-comments";
 /** The canvas KV key prefix reserved for canvas comments. */
 export declare const CANVAS_COMMENT_KEY_PREFIX: "cm/";
+/** The client message id prefix reserved for canvas comment sends ("cm:<slot>:<batch>"). */
+export declare const CANVAS_COMMENT_QUEUE_ID_PREFIX: "cm:";
+/** The first reserved canvas comment queue id in `ids`, or null. */
+export declare function reservedClientMessageId(ids: unknown): string | null;
+/** The INVALID_REQUEST (400) refusal for a message that names a reserved queue id. */
+export declare function reservedClientMessageIdError(id: string): Error & { code: "INVALID_REQUEST"; status: 400 };
 export declare const TEXT_ARTIFACT_MAX_BYTES: number;
 export declare function artifactUri(sessionId: string, filename: string): string;
 export declare function normalizeArtifactContentType(contentType?: string | null): string;

@@ -8285,9 +8285,16 @@ export class PilotSwarmUiController {
         }
     }
 
-    /** Merge the parts of a CommentResult that carry state. */
+    /**
+     * Merge the parts of a CommentResult that carry state. A refusal merges
+     * only its `thread`: a create or reply that saved the item but did not
+     * send it answers the saved thread with the refusal.
+     */
     _applyCanvasCommentResult(sessionId, slot, result) {
-        if (!result?.ok) return;
+        if (!result?.ok) {
+            if (result?.thread) this.dispatch({ type: "canvasComments/threadUpdated", sessionId, slot, thread: result.thread });
+            return;
+        }
         this.batch(() => {
             if (result.thread) this.dispatch({ type: "canvasComments/threadUpdated", sessionId, slot, thread: result.thread });
             if (Array.isArray(result.threads)) {
@@ -8512,9 +8519,31 @@ export class PilotSwarmUiController {
                 const batch = id.slice(prefix.length);
                 if (isCanvasCommentBatchOpen(batches[batch])) {
                     this.reconcileCanvasCommentBatch(sessionId, slot, { batch, seq }).catch(() => {});
+                } else if (!batches[batch]) {
+                    // A batch this tab does not know yet: another tab's send, or the outcome came before this
+                    // tab's own send answered. The list reconciles the caller's live batches.
+                    this.scheduleCanvasCommentRelist(sessionId, slot);
                 }
             }
         }
+    }
+
+    /**
+     * Re-list one slot's comments after a short quiet period, so a burst of
+     * batch changes costs one list (`canvasCommentRelistDelayMs`, 250 ms).
+     */
+    scheduleCanvasCommentRelist(sessionId, slot) {
+        if (!this._canvasCommentRelists) this._canvasCommentRelists = new Map();
+        const key = `${sessionId}\u0000${slot}`;
+        if (this._canvasCommentRelists.has(key)) return;
+        const delay = Number.isFinite(this.canvasCommentRelistDelayMs) ? this.canvasCommentRelistDelayMs : 250;
+        const timer = setTimeout(() => {
+            this._canvasCommentRelists.delete(key);
+            if (!selectCanvasCommentSlot(this.getState(), sessionId, slot)) return;
+            this.loadCanvasComments(sessionId, slot).catch(() => {});
+        }, delay);
+        timer?.unref?.();
+        this._canvasCommentRelists.set(key, timer);
     }
 
     /**
@@ -8539,6 +8568,9 @@ export class PilotSwarmUiController {
         } else if (target?.kind === "mode") {
             if (rev && (entry.mode?.krev || 0) >= rev) return;
             this._reloadCanvasCommentMode(sessionId, slot).catch(() => {});
+        } else if (target?.kind === "batch") {
+            // A send changed (this tab's or another's): the list answers the caller's batches with their status.
+            this.scheduleCanvasCommentRelist(sessionId, slot);
         }
     }
 

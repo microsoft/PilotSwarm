@@ -9,7 +9,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import {
     CanvasCommentsHeaderControl, CanvasCommentsSendChip, CanvasCommentsSurface, commentErrorText, commentHeaderModel,
     commentKeyAction, commentResolutionNote, commentWhere, createCommentRateLimiter, mapCommentRect, placeCommentBox,
-    validateCommentFrameMessage,
+    validateCommentFrameMessage, commentSendOutcomeText, submitCommentDraft,
 } from "../../ui/react/src/canvas-comments-layer.js";
 import { CommentList } from "../../ui/react/src/canvas-comments-list.js";
 import { createInitialState } from "../../ui/core/src/state.js";
@@ -237,4 +237,63 @@ test("web-app adds the comment script only on the canvas path, and wires all thr
     assert.equal((APP.match(/CanvasCommentsHeaderControl, \{ ui: commentsUi, variant: "(bar|strip|toolbar)" \}/g) || []).length, 3);
     assert.match(APP, /comments: commentsUi\.frame/);
     assert.match(APP, /useCanvasCommentFrameBridge\(\{ comments, live, liveIframeElRef, postToCanvas, sessionId, slot, visible \}\)/);
+});
+
+// ── integrated code review fixes ───────────────────────────────────────────
+
+test("IC-4: send results read as their status; queued is never called sent", () => {
+    assert.equal(commentSendOutcomeText("claimed"), "Not confirmed yet");
+    assert.equal(commentSendOutcomeText("queued"), "Queued for the agent");
+    assert.equal(commentSendOutcomeText("delivered"), "Sent to the agent");
+    assert.equal(commentSendOutcomeText("returned"), "Not delivered. Send again.");
+    assert.equal(commentSendOutcomeText(undefined), "Not confirmed yet", "no batch view is not a confirmation");
+    for (const status of ["claimed", "queued", "returned", undefined]) assert.doesNotMatch(commentSendOutcomeText(status), /\bsent\b/i, String(status));
+});
+
+function fakeCommentController(answers) {
+    const calls = [];
+    const answer = (name, args) => { calls.push({ name, args }); return answers[name](args, calls.length); };
+    return {
+        calls,
+        createCanvasComment: async (sessionId, slot, args) => answer("create", args),
+        replyCanvasComment: async (sessionId, slot, args) => answer("reply", args),
+        editCanvasComment: async (sessionId, slot, args) => answer("edit", args),
+        sendCanvasComments: async (sessionId, slot, args) => answer("send", args),
+    };
+}
+
+test("IC-5: saved but not sent keeps the box on the saved item; Send again sends it and never creates it again", async () => {
+    const saved = { tid: "aaaaaa0001", krev: 4, text: "Name the flag.", status: "saved" };
+    const controller = fakeCommentController({
+        create: (args) => ({ ok: false, code: "CONFLICT", error: "Not sent: the session has ended", tid: args.tid, thread: saved }),
+        send: () => ({ ok: true, batch: "b-aaaaaaaaa1", batchView: { batch: "b-aaaaaaaaa1", status: "queued" } }),
+        edit: () => { throw new Error("no edit: the text did not change"); },
+    });
+    const draft = { kind: "new", sessionId: "s1", slot: 1, tid: "aaaaaa0001", anchor: { kind: "canvas" }, quote: "", rev: 5, text: "Name the flag." };
+    const first = await submitCommentDraft(controller, draft, { send: true });
+    assert.equal(first.close, false);
+    assert.equal(first.draft.kind, "edit", "the box now edits the saved item");
+    assert.equal(first.draft.tid, "aaaaaa0001");
+    assert.equal(first.draft.expectRev, 4);
+    assert.equal(first.draft.error, "Saved, not sent: the session has ended");
+    const again = await submitCommentDraft(controller, { ...draft, ...first.draft }, { send: true });
+    assert.equal(again.close, true);
+    assert.equal(again.toast, "Queued for the agent");
+    assert.deepEqual(controller.calls.map((c) => c.name), ["create", "send"]);
+    assert.deepEqual(controller.calls[1].args, { items: [{ tid: "aaaaaa0001", rid: null }] });
+});
+
+test("IC-5: a reply saved but not sent keeps its reply id; an unsaved failure keeps the old words", async () => {
+    const controller = fakeCommentController({
+        reply: (args) => ({ ok: false, code: "QUOTA", error: "Too many sends are waiting for the agent.", tid: args.tid, rid: "bbbbbb0001",
+            thread: { tid: args.tid, krev: 7, replies: [{ rid: "bbbbbb0001", text: "More." }] } }),
+        create: () => ({ ok: false, code: "QUOTA", error: "too many" }),
+    });
+    const r = await submitCommentDraft(controller, { kind: "reply", sessionId: "s1", slot: 1, tid: "aaaaaa0001", rid: "bbbbbb0001", rev: 5, text: "More." }, { send: true });
+    assert.equal(r.draft.kind, "edit");
+    assert.equal(r.draft.rid, "bbbbbb0001");
+    assert.equal(r.draft.error, "Saved, not sent: Too many sends are waiting for the agent.");
+    const unsaved = await submitCommentDraft(controller, { kind: "new", sessionId: "s1", slot: 1, tid: "aaaaaa0002", anchor: { kind: "canvas" }, quote: "", rev: 5, text: "x" }, { send: true });
+    assert.equal(unsaved.draft.kind, undefined, "no saved item: the box stays a new comment");
+    assert.equal(unsaved.draft.error, "This canvas has too many comments. Delete some to add more.");
 });

@@ -219,6 +219,67 @@ export function commentErrorText(result, { kind = "new" } = {}) {
     }
 }
 
+/**
+ * What a send's answer means, from the server's batch status. Queue
+ * acceptance is not delivery: only `delivered` reads as sent.
+ */
+export function commentSendOutcomeText(status) {
+    switch (status) {
+        case "queued": return "Queued for the agent";
+        case "delivered": return "Sent to the agent";
+        case "returned": return "Not delivered. Send again.";
+        default: return "Not confirmed yet";
+    }
+}
+
+/** "Saved, not sent: <reason>" for a create or reply that saved its item but whose send was refused. */
+export function commentSavedNotSentText(result) {
+    const reason = String(result?.error || "").replace(/^Not sent:\s*/i, "").trim() || commentErrorText(result) || "the send was refused";
+    return `Saved, not sent: ${reason}`;
+}
+
+/**
+ * Save and, with `send`, send one comment box. Answers what the box does next:
+ * `{ close: true, toast }`, or `{ close: false, draft }` with the fields to
+ * change. A create or reply whose item was saved but not sent turns the box
+ * into an edit of the saved item, so "Send again" sends that item (op send)
+ * and never creates it again.
+ */
+export async function submitCommentDraft(controller, current, { send = false } = {}) {
+    const text = String(current?.text ?? "").trim();
+    let result;
+    let saved = false;
+    if (current.kind === "new") {
+        result = await controller.createCanvasComment(current.sessionId, current.slot, { tid: current.tid, anchor: current.anchor, quote: current.quote, rev: current.rev, text, send });
+    } else if (current.kind === "reply") {
+        result = await controller.replyCanvasComment(current.sessionId, current.slot, { tid: current.tid, rid: current.rid, rev: current.rev, text, send });
+    } else {
+        const patch = {};
+        if (text !== (current.original || "").trim()) {
+            result = await controller.editCanvasComment(current.sessionId, current.slot, { tid: current.tid, rid: current.rid, text, expectRev: current.expectRev });
+            if (!result?.ok) return { close: false, draft: { busy: false, error: commentErrorText(result, { kind: "edit" }) } };
+            // The edit is saved: a retry of a failed send must not edit again.
+            Object.assign(patch, { original: text, expectRev: Number(result.thread?.krev) || current.expectRev });
+        }
+        if (!send) return { close: true, toast: null };
+        saved = true;
+        result = await controller.sendCanvasComments(current.sessionId, current.slot, { items: [{ tid: current.tid, rid: current.rid ?? null }] });
+        if (!result?.ok) return { close: false, draft: { ...patch, busy: false, error: commentSavedNotSentText(result) } };
+    }
+    if (!result?.ok) {
+        if (send && !saved && result?.thread && typeof result.thread.tid === "string") {
+            const rid = current.kind === "reply" ? (result.rid ?? current.rid ?? null) : null;
+            return {
+                close: false,
+                draft: { kind: "edit", tid: result.thread.tid, rid, text, original: text, expectRev: Number(result.thread.krev) || 0,
+                    busy: false, error: commentSavedNotSentText(result) },
+            };
+        }
+        return { close: false, draft: { busy: false, error: commentErrorText(result, { kind: current.kind }) } };
+    }
+    return { close: true, toast: send ? commentSendOutcomeText(result.batchView?.status) : null };
+}
+
 export function personName(person) {
     if (!person || typeof person !== "object") return "Someone";
     if (person.kind === "agent") return "Agent";
@@ -428,14 +489,12 @@ export function useCanvasCommentsUi({ controller, view, mobile = false, visible 
         if (!count) return;
         const result = await controller.sendCanvasComments(sessionId, slot);
         if (!result?.ok) showToast(commentErrorText(result) || "Not sent.");
-        else if (result.batchView?.status === "returned") showToast("Not delivered. Send again.");
-        else if (result.batchView?.status === "claimed") showToast("Not confirmed yet. The comments show as queued until the agent gets them.");
-        else showToast(count === 1 ? "1 comment sent to the agent" : `${count} comments sent to the agent`);
+        else showToast(commentSendOutcomeText(result.batchView?.status));
     };
     ui.sendBatchAgain = async (batch) => {
         const result = await controller.sendCanvasComments(sessionId, slot, { batch });
         if (!result?.ok) showToast(commentErrorText(result) || "Not sent.");
-        else if (result.batchView?.status === "returned") showToast("Not delivered. Send again.");
+        else showToast(commentSendOutcomeText(result.batchView?.status));
     };
     ui.newWholeCanvas = () => {
         if (!writer) return;
@@ -705,32 +764,13 @@ function CommentBox({ ui, overlayRef }) {
         if (!text) { update({ error: "Write a comment first." }); return; }
         if (text.length > COMMENT_MAX_TEXT) { update({ error: `A comment is at most ${COMMENT_MAX_TEXT.toLocaleString()} characters.` }); return; }
         update({ busy: true, error: null });
-        let result;
-        let sent = send;
-        if (current.kind === "new") {
-            result = await controller.createCanvasComment(current.sessionId, current.slot, { tid: current.tid, anchor: current.anchor, quote: current.quote, rev: current.rev, text, send });
-        } else if (current.kind === "reply") {
-            result = await controller.replyCanvasComment(current.sessionId, current.slot, { tid: current.tid, rid: current.rid, rev: current.rev, text, send });
-        } else {
-            if (text !== (current.original || "").trim()) {
-                result = await controller.editCanvasComment(current.sessionId, current.slot, { tid: current.tid, rid: current.rid, text, expectRev: current.expectRev });
-                // The edit is saved: a retry of a failed send must not edit again.
-                if (result?.ok) update({ original: text, expectRev: Number(result.thread?.krev) || current.expectRev });
-            } else result = { ok: true };
-            if (result.ok && send) {
-                result = await controller.sendCanvasComments(current.sessionId, current.slot, { items: [{ tid: current.tid, rid: current.rid }] });
-            }
-            sent = send;
-        }
-        if (!result?.ok) {
-            update({ busy: false, error: commentErrorText(result, { kind: current.kind }) });
+        const outcome = await submitCommentDraft(controller, { ...current, text }, { send });
+        if (!outcome.close) {
+            update(outcome.draft);
             return;
         }
         ui.setDraft(null);
-        const batch = result.batchView || null;
-        if (sent && batch?.status === "returned") ui.showToast("Not delivered. Send again.");
-        else if (sent && batch?.status === "claimed") ui.showToast("Not confirmed yet. The comment shows as queued until the agent gets it.");
-        else if (sent) ui.showToast("Sent to the agent");
+        if (outcome.toast) ui.showToast(outcome.toast);
     };
     const remove = async () => {
         const current = ui.draftRef.current;

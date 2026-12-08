@@ -672,3 +672,60 @@ test("the transient canvas_comments_resync event re-lists every watched slot (T6
     await settle();
     assert.deepEqual(t.calls.map((x) => x.request), [{ op: "list", slot: 2 }]);
 });
+
+// ── integrated code review fixes ───────────────────────────────────────────
+
+const BATCH = (status, over = {}) => ({ batch: "b-aaaaaaaaa1", createdAt: "2026-12-08T01:00:00.000Z", items: ["aaaaaa0001"], status, stale: false, ...over });
+
+test("IC-3: a batch never moves back from a settled status, by an update or by a list that started before it", () => {
+    let s = reduce([{ type: "canvasComments/batchUpdated", sessionId: "s1", slot: 1, batch: BATCH("claimed") }]);
+    s = appReducer(s, { type: "canvasComments/batchUpdated", sessionId: "s1", slot: 1, batch: BATCH("queued") });
+    assert.equal(entryOf(s).batches["b-aaaaaaaaa1"].status, "queued");
+    s = appReducer(s, { type: "canvasComments/batchUpdated", sessionId: "s1", slot: 1, batch: BATCH("claimed") });
+    assert.equal(entryOf(s).batches["b-aaaaaaaaa1"].status, "queued", "claimed does not replace queued");
+    s = appReducer(s, { type: "canvasComments/batchUpdated", sessionId: "s1", slot: 1, batch: BATCH("delivered") });
+    for (const stale of ["claimed", "queued"]) {
+        s = appReducer(s, { type: "canvasComments/batchUpdated", sessionId: "s1", slot: 1, batch: BATCH(stale) });
+        assert.equal(entryOf(s).batches["b-aaaaaaaaa1"].status, "delivered", `${stale} does not replace delivered`);
+        s = appReducer(s, { type: "canvasComments/loaded", sessionId: "s1", slot: 1, replace: true, threads: [], batches: [BATCH(stale)] });
+        assert.equal(entryOf(s).batches["b-aaaaaaaaa1"].status, "delivered", `a stale list with ${stale} does not replace delivered`);
+    }
+    s = appReducer(s, { type: "canvasComments/batchUpdated", sessionId: "s1", slot: 1, batch: BATCH("claimed", { batch: "b-aaaaaaaaa2" }) });
+    s = appReducer(s, { type: "canvasComments/batchUpdated", sessionId: "s1", slot: 1, batch: BATCH("claimed", { batch: "b-aaaaaaaaa2", stale: true }) });
+    assert.equal(entryOf(s).batches["b-aaaaaaaaa2"].stale, true, "the same status takes the newer answer");
+});
+
+test("IC-3: a cm/b invalidation and an outcome for a batch this tab does not know re-list the slot once", async () => {
+    const t = fakeTransport(() => ({ ok: true, threads: [], nextAfter: null,
+        batches: [BATCH("delivered")] }));
+    const c = controllerWith(t);
+    c.canvasCommentRelistDelayMs = 20;
+    c.dispatch({ type: "canvasComments/loaded", sessionId: "s1", slot: 1, threads: [] });
+    // Another tab settles a send; a receipt arrives before this tab's own request registered the batch.
+    c.mergeSessionEvent("s1", { eventType: "session.canvas_kv", sessionId: "s1", transient: true, data: { slot: 1, key: "cm/b/b-aaaaaaaaa1", rev: 3, op: "put" } });
+    c.mergeSessionEvent("s1", { eventType: "session.canvas_kv", sessionId: "s1", transient: true, data: { slot: 1, key: "cm/b/b-aaaaaaaaa1", rev: 4, op: "put" } });
+    c.mergeSessionEvent("s1", liveEvent("user.message", 60, { content: "[canvas-comments] {}", clientMessageIds: ["cm:1:b-aaaaaaaaa9"] }));
+    c.mergeSessionEvent("s1", { eventType: "session.canvas_kv", sessionId: "s1", transient: true, data: { slot: 3, key: "cm/b/b-aaaaaaaaa1", rev: 4, op: "put" } });
+    await settle();
+    assert.equal(t.calls.length, 0, "coalesced: nothing yet");
+    await new Promise((r) => setTimeout(r, 60));
+    await settle();
+    assert.deepEqual(t.calls.map((x) => x.request), [{ op: "list", slot: 1 }], "one list, for the watched slot only");
+    assert.equal(entryOf(c.getState()).batches["b-aaaaaaaaa1"].status, "delivered");
+});
+
+test("IC-5: a create with send that saved the thread but did not send it merges the saved thread", async () => {
+    const t = fakeTransport((req) => ({ ok: false, code: "CONFLICT", error: "Not sent: the session has ended",
+        thread: thread(req.tid, { krev: 4, status: "saved" }) }));
+    const c = controllerWith(t);
+    const r = await c.createCanvasComment("s1", 1, { anchor: {}, quote: "q", rev: 5, text: "now", send: true });
+    assert.equal(r.ok, false);
+    assert.equal(r.thread.tid, r.tid);
+    assert.equal(entryOf(c.getState()).threads[r.tid].krev, 4, "the saved thread is shown");
+    const reply = fakeTransport((req) => ({ ok: false, code: "QUOTA", error: "Too many sends are waiting for the agent.",
+        thread: thread(req.tid, { krev: 6, replies: [reply2(req.rid)] }) }));
+    function reply2(rid) { return { rid, author: person("p/me"), createdAt: "x", rev: 5, text: "r", sent: 0, status: "saved", canEdit: true, canDelete: true }; }
+    const c2 = controllerWith(reply);
+    const rr = await c2.replyCanvasComment("s1", 1, { tid: "aaaaaa0001", rev: 5, text: "r", send: true });
+    assert.equal(entryOf(c2.getState()).threads.aaaaaa0001.replies[0].rid, rr.rid);
+});
