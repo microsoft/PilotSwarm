@@ -62,6 +62,8 @@ function makeStore(opts = {}) {
         kvSettings: { kvAccess: "readers", kvManifest: { write: "viewers", shared: ["*"] }, latestRev: 5 },
         /** Runs once before the next write of `key` reaches the rows (a racing writer). */
         beforeWriteOf: new Map(),
+        /** The next put of `key` answers this store status (a refusal that is not a conflict). */
+        failWriteOf: new Map(),
         async getSessionAccess(_sid, viewer) { return snapshotFor(viewer.subject, s.visibility); },
         async getCanvasKvSettings() { return s.kvSettings; },
         async getCanvasCommentSettings() { return { ...s.settings }; },
@@ -80,6 +82,8 @@ function makeStore(opts = {}) {
         async canvasKvWrite(_sid, slot, key, value, ifMatch, limits) {
             const hook = s.beforeWriteOf.get(key);
             if (hook) { s.beforeWriteOf.delete(key); await hook(); }
+            const forced = s.failWriteOf.get(key);
+            if (forced && value !== null) { s.failWriteOf.delete(key); return { status: forced, rev: rows.get(`${slot}|${key}`)?.rev ?? 0, sizeBytes: 1 }; }
             const id = `${slot}|${key}`;
             const row = rows.get(id);
             const live = Boolean(row && !row.deleted);
@@ -145,6 +149,8 @@ function makeDeps(store, extra = {}) {
 }
 
 const op = (deps, principal, request) => canvasCommentOp(deps, principal, request);
+/** The content of a recorded `[canvas-comments]` prompt for a batch. */
+const msg = (b, slot = 1) => `${CANVAS_COMMENTS_MESSAGE_PREFIX}${JSON.stringify({ slot, batch: b, count: 1, items: [] })}`;
 
 async function createThread(deps, principal = WRITER, over = {}) {
     const id = over.tid ?? tid();
@@ -360,7 +366,7 @@ test("a sent reply cannot be deleted; a sent thread can be withdrawn by its auth
     await op(deps, WRITER, { op: "reply", slot: 1, tid: t, rid, rev: 5, text: "More" });
     const b = bid();
     await op(deps, WRITER, { op: "send", slot: 1, batch: b, items: [{ tid: t, rid: null }, { tid: t, rid }] });
-    store.addEvent("user.message", { content: "x", clientMessageIds: [b] });
+    store.addEvent("user.message", { content: msg(b), clientMessageIds: [b] });
     await op(deps, WRITER, { op: "reconcile", slot: 1, batch: b, seq: store.events.length });
     const krev = (await store.canvasKvGet(SID, 1, `cm/t/${t}`)).rev;
     const r = await op(deps, WRITER, { op: "delete", slot: 1, tid: t, rid, expectRev: krev });
@@ -726,7 +732,7 @@ test("delivery: two replies and the root of one thread are marked sent with one 
     const b = bid();
     await op(deps, WRITER, { op: "send", slot: 1, batch: b, items: [{ tid: t, rid: null }, { tid: t, rid: r1 }, { tid: t, rid: r2 }] });
     const before = store.writes.filter((w) => w.key === `cm/t/${t}`).length;
-    const ev = store.addEvent("user.message", { content: "x", clientMessageIds: ["other", b] });
+    const ev = store.addEvent("user.message", { content: `hello\n\n${msg(b)}`, clientMessageIds: ["other", b] });
     const r = await op(deps, WRITER, { op: "reconcile", slot: 1, batch: b, seq: ev.seq });
     assert.equal(r.batch.status, "delivered");
     assert.equal(store.writes.filter((w) => w.key === `cm/t/${t}`).length - before, 1);
@@ -750,7 +756,7 @@ test("delivery: a conflict re-reads the thread, and items deleted after the send
     store.beforeWriteOf.set(`cm/t/${t}`, async () => {
         await op(deps, AGENT, { op: "reply", slot: 1, tid: t, text: "racing reply" });
     });
-    const ev = store.addEvent("user.message", { content: "x", clientMessageIds: [b] });
+    const ev = store.addEvent("user.message", { content: msg(b), clientMessageIds: [b] });
     const r = await op(deps, WRITER, { op: "reconcile", slot: 1, batch: b, seq: ev.seq });
     assert.equal(r.batch.status, "delivered");
     assert.equal(store.thread(t).sent, 1);
@@ -766,7 +772,7 @@ test("delivery never fails on the thread budget: the sent flag keeps the row siz
     await op(deps, WRITER, { op: "send", slot: 1, batch: b, items: [{ tid: t, rid: null }] });
     const used = [...store.rows.entries()].filter(([k]) => k.startsWith("1|cm/t/")).reduce((n, [, r]) => n + Buffer.byteLength(JSON.stringify(r.value), "utf8"), 0);
     store.threadMaxBytes = used + 2; // full: the timestamp of a new envelope may differ, so leave the width of nothing else
-    const ev = store.addEvent("user.message", { content: "x", clientMessageIds: [b] });
+    const ev = store.addEvent("user.message", { content: msg(b), clientMessageIds: [b] });
     const r = await op(deps, WRITER, { op: "reconcile", slot: 1, batch: b, seq: ev.seq });
     assert.equal(r.batch.status, "delivered", JSON.stringify(r));
     assert.equal(store.thread(t).sent, 1);
@@ -781,7 +787,7 @@ test("list reconciles a tab that closed before the outcome: delivery and refusal
     await op(deps, WRITER, { op: "send", slot: 1, batch: b1, items: [{ tid: t1, rid: null }] });
     await op(deps, WRITER, { op: "send", slot: 1, batch: b2, items: [{ tid: t2, rid: null }] });
     for (let i = 0; i < 250; i++) store.addEvent("user.message", { content: `noise ${i}`, clientMessageIds: [`c-${i}`] }, 120_000);
-    store.addEvent("user.message", { content: "x", clientMessageIds: [b1] }, 120_000);
+    store.addEvent("user.message", { content: msg(b1), clientMessageIds: [b1] }, 120_000);
     store.addEvent("pending_messages.cancelled", { clientMessageIds: [b2], reason: "user" }, 120_000);
     const list = await op(deps, WRITER, { op: "list", slot: 1 });
     const byTid = Object.fromEntries(list.threads.map((x) => [x.tid, x.status]));
@@ -885,6 +891,7 @@ test("reanchor: the agent stores an override; revisions and table evidence are c
     assert.deepEqual(ok.thread.anchor, ANCHOR, "the original anchor never changes");
     const bad = [
         { rev: 2, anchor: { kind: "part", target: { tag: "p", id: "x" } } },
+        { rev: 3, anchor: { kind: "part", target: { tag: "p", id: "x" } } },
         { rev: 7, anchor: { kind: "part", target: { tag: "p", id: "x" } } },
         { rev: 6, anchor: { kind: "part", target: { tag: "p" } } },
         { rev: 6, anchor: { kind: "part", target: { tag: "tr", id: "r1" } } },
@@ -1000,4 +1007,169 @@ test("the canvas_comment tool: its operations, and a description that explains b
     assert.match(tool.description, /table evidence/);
     const kv = ManagedSession.systemToolDefs().find((t) => t.name === "canvas_kv");
     assert.ok(kv, "canvas_kv stays");
+});
+
+// ─── Review cases: send identity, fences, unknown outcomes ────
+
+test("review: a batch id live on another slot is refused; a plain chat message with a colliding id does not deliver", async () => {
+    const store = makeStore();
+    const deps = makeDeps(store);
+    const { tid: t1 } = await createThread(deps, WRITER);
+    const t2 = tid();
+    assert.equal((await op(deps, WRITER, { op: "create", slot: 2, tid: t2, anchor: { kind: "canvas" }, quote: "", rev: 5, text: "slot two" })).ok, true);
+    const b = bid();
+    assert.equal((await op(deps, WRITER, { op: "send", slot: 1, batch: b, items: [{ tid: t1, rid: null }] })).ok, true);
+    const other = await op(deps, WRITER, { op: "send", slot: 2, batch: b, items: [{ tid: t2, rid: null }] });
+    assert.equal(other.code, "CONFLICT");
+    const chat = store.addEvent("user.message", { content: "just chatting", clientMessageIds: [b] });
+    const r = await op(deps, WRITER, { op: "reconcile", slot: 1, batch: b, seq: chat.seq });
+    assert.equal(r.batch.status, "queued", "a message without the comment line is not a delivery");
+    const wrongSlot = store.addEvent("user.message", { content: msg(b, 2), clientMessageIds: [b] });
+    assert.equal((await op(deps, WRITER, { op: "reconcile", slot: 1, batch: b, seq: wrongSlot.seq })).batch.status, "queued");
+});
+
+test("review: a reference-only message names each thread, and the agent can read it after delivery", async () => {
+    const store = makeStore();
+    const deps = makeDeps(store);
+    const items = [];
+    for (let i = 0; i < 10; i++) items.push({ tid: (await createThread(deps, WRITER, { text: `${i}`.padEnd(4000, "z") })).tid, rid: null });
+    const b = bid();
+    await op(deps, WRITER, { op: "send", slot: 1, batch: b, items });
+    const body = JSON.parse(deps.sent[0].prompt.slice(CANVAS_COMMENTS_MESSAGE_PREFIX.length));
+    assert.match(body.note, /get/);
+    const ev = store.addEvent("user.message", { content: deps.sent[0].prompt, clientMessageIds: [b] });
+    assert.equal((await op(deps, WRITER, { op: "reconcile", slot: 1, batch: b, seq: ev.seq })).batch.status, "delivered");
+    const krev = (await store.canvasKvGet(SID, 1, `cm/t/${items[1].tid}`)).rev;
+    await op(deps, WRITER, { op: "delete", slot: 1, tid: items[1].tid, expectRev: krev });
+    const first = await op(deps, AGENT, { op: "get", slot: 1, tid: body.items[0].key.slice("cm/t/".length) });
+    assert.equal(first.ok, true);
+    assert.equal(first.thread.status, "sent");
+    assert.equal((await op(deps, AGENT, { op: "get", slot: 1, tid: items[1].tid })).code, "NOT_FOUND", "withdrawn");
+});
+
+test("review: an edit that read the thread before the claim fails after the fence; the agent gets the sent text", async () => {
+    const store = makeStore();
+    const deps = makeDeps(store);
+    const { tid: t } = await createThread(deps, WRITER, { text: "Original" });
+    const krev = (await store.canvasKvGet(SID, 1, `cm/t/${t}`)).rev;
+    let release;
+    const held = new Promise((r) => { release = r; });
+    let reached;
+    const atWrite = new Promise((r) => { reached = r; });
+    store.beforeWriteOf.set(`cm/t/${t}`, async () => { reached(); await held; });
+    const edit = op(deps, WRITER, { op: "edit", slot: 1, tid: t, text: "Changed", expectRev: krev });
+    await atWrite; // the edit read the row and found no claim; its write waits
+    const b = bid();
+    const sent = await op(deps, WRITER, { op: "send", slot: 1, batch: b, items: [{ tid: t, rid: null }] });
+    assert.equal(sent.batch.status, "queued");
+    release();
+    assert.equal((await edit).code, "CONFLICT");
+    assert.equal(JSON.parse(deps.sent[0].prompt.slice(CANVAS_COMMENTS_MESSAGE_PREFIX.length)).items[0].text, "Original");
+    assert.equal(store.thread(t).text, "Original");
+});
+
+test("review: an edit that lands between step 1 and the fence is what the agent gets", async () => {
+    const store = makeStore();
+    const { tid: t } = await createThread(makeDeps(store), WRITER, { text: "Original" });
+    const deps = makeDeps(store, {
+        hooks: {
+            beforeClaim: async () => {
+                const krev = (await store.canvasKvGet(SID, 1, `cm/t/${t}`)).rev;
+                assert.equal((await op(makeDeps(store), WRITER, { op: "edit", slot: 1, tid: t, text: "Edited", expectRev: krev })).ok, true);
+            },
+        },
+    });
+    const r = await op(deps, WRITER, { op: "send", slot: 1, batch: bid(), items: [{ tid: t, rid: null }] });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(JSON.parse(deps.sent[0].prompt.slice(CANVAS_COMMENTS_MESSAGE_PREFIX.length)).items[0].text, "Edited");
+});
+
+test("review: a stale claim sent again after another batch delivered its items is withdrawn", async () => {
+    const store = makeStore();
+    let now = Date.parse("2026-12-08T00:00:00Z");
+    const { tid: t } = await createThread(makeDeps(store), WRITER);
+    const stopped = makeDeps(store, { now: () => now, hooks: { afterClaim: () => { throw new Error("server stopped"); } } });
+    const b1 = "b-0000000001";
+    await assert.rejects(op(stopped, WRITER, { op: "send", slot: 1, batch: b1, items: [{ tid: t, rid: null }] }));
+    // The stopped claim holds the item; delete it the way a tie would, then another send delivers the item.
+    const row = await store.canvasKvGet(SID, 1, `cm/b/${b1}`);
+    const saved = structuredClone(row);
+    store.rows.delete(`1|cm/b/${b1}`);
+    const deps = makeDeps(store, { now: () => now });
+    const b2 = bid();
+    await op(deps, WRITER, { op: "send", slot: 1, batch: b2, items: [{ tid: t, rid: null }] });
+    const ev = store.addEvent("user.message", { content: msg(b2), clientMessageIds: [b2] });
+    await op(deps, WRITER, { op: "reconcile", slot: 1, batch: b2, seq: ev.seq });
+    store.rows.set(`1|cm/b/${b1}`, { value: saved.value, rev: saved.rev, deleted: false, updatedAt: saved.updatedAt });
+    now += 121_000;
+    const again = await op(deps, WRITER, { op: "send", slot: 1, batch: b1, items: [{ tid: t, rid: null }] });
+    assert.equal(again.code, "CONFLICT");
+    assert.equal(deps.sent.length, 1, "nothing was sent twice");
+    assert.equal(store.batchRow(b1), null);
+});
+
+test("review: an enqueue whose outcome is unknown keeps the claim; the later event settles it", async () => {
+    const store = makeStore();
+    const deps = makeDeps(store, { enqueueImpl: async () => { throw Object.assign(new Error("connection reset"), { enqueueOutcomeUnknown: true }); } });
+    const { tid: t } = await createThread(deps, WRITER);
+    const b = bid();
+    const r = await op(deps, WRITER, { op: "send", slot: 1, batch: b, items: [{ tid: t, rid: null }] });
+    assert.equal(r.ok, true);
+    assert.equal(r.batch.status, "claimed");
+    assert.equal(r.threads[0].status, "queued", "not editable while the outcome is unknown");
+    const ev = store.addEvent("user.message", { content: msg(b), clientMessageIds: [b] }, 120_000);
+    const list = await op(makeDeps(store), WRITER, { op: "list", slot: 1 });
+    assert.equal(list.threads[0].status, "sent");
+    assert.equal(ev.seq > 0, true);
+});
+
+test("review: a delivery whose thread write is refused keeps the batch live; the next reconcile finishes it", async () => {
+    const store = makeStore();
+    const deps = makeDeps(store);
+    const { tid: t } = await createThread(deps, WRITER);
+    const b = bid();
+    await op(deps, WRITER, { op: "send", slot: 1, batch: b, items: [{ tid: t, rid: null }] });
+    const ev = store.addEvent("user.message", { content: msg(b), clientMessageIds: [b] });
+    store.failWriteOf.set(`cm/t/${t}`, "quota_bytes");
+    const r = await op(deps, WRITER, { op: "reconcile", slot: 1, batch: b, seq: ev.seq });
+    assert.equal(r.batch.status, "queued");
+    assert.equal(r.threads[0].status, "queued");
+    assert.notEqual(store.batchRow(b), null);
+    const again = await op(deps, WRITER, { op: "reconcile", slot: 1, batch: b, seq: ev.seq });
+    assert.equal(again.batch.status, "delivered");
+    assert.equal(store.thread(t).sent, 1);
+});
+
+test("review: a deleted reply id is never used again; a batch id is not reused for other items", async () => {
+    const store = makeStore();
+    const deps = makeDeps(store);
+    const { tid: t } = await createThread(deps, WRITER);
+    const rid = tid();
+    const r1 = await op(deps, WRITER, { op: "reply", slot: 1, tid: t, rid, rev: 5, text: "oops" });
+    assert.equal((await op(deps, WRITER, { op: "delete", slot: 1, tid: t, rid, expectRev: r1.thread.krev })).ok, true);
+    assert.equal((await op(deps, WRITER, { op: "reply", slot: 1, tid: t, rid, rev: 5, text: "oops" })).code, "CONFLICT");
+    const { tid: t2 } = await createThread(deps, WRITER);
+    const b = bid();
+    await op(deps, WRITER, { op: "send", slot: 1, batch: b, items: [{ tid: t, rid: null }] });
+    assert.equal((await op(deps, WRITER, { op: "send", slot: 1, batch: b, items: [{ tid: t2, rid: null }] })).code, "CONFLICT");
+});
+
+test("review: a record that missed its draw's write is not trusted; the latest draw event decides", async () => {
+    const store = makeStore({ settings: { comments: true, clearedRev: 0, drawnRev: 5, latestRev: 6 } });
+    store.addEvent("session.canvas_updated", { rev: 6, slot: 1, comments: false, clearedRev: 0 });
+    const deps = makeDeps(store);
+    const r = await op(deps, WRITER, { op: "create", slot: 1, tid: tid(), anchor: { kind: "canvas" }, quote: "", rev: 6, text: "x" });
+    assert.equal(r.code, "OPTED_OUT");
+});
+
+test("review: strict input: inherited op names and unknown nested anchor fields", async () => {
+    const deps = makeDeps(makeStore());
+    for (const opName of ["constructor", "toString", "__proto__"]) {
+        assert.equal((await op(deps, WRITER, { op: opName, slot: 1 })).code, "INVALID_REQUEST", opName);
+    }
+    const target = { tag: "p", text: "x", hash: "h", scope: { id: "s", path: "p", extra: 1 } };
+    const r = await op(deps, WRITER, { op: "create", slot: 1, tid: tid(), anchor: { kind: "part", target }, quote: "", rev: 5, text: "x" });
+    assert.equal(r.code, "INVALID_REQUEST");
+    const get = await op(deps, READER, { op: "list", slot: 1 });
+    assert.equal(get.ok, true);
 });

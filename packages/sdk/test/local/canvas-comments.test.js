@@ -122,7 +122,7 @@ describe("canvas comment operations", () => {
             assertEqual(returned.threads[0].status, "saved");
             const b2 = `b-${id()}`;
             assertEqual((await canvasCommentOp(quiet, user(CAROL), { op: "send", slot: 1, batch: b2, items: [{ tid: t, rid: null }] })).batch.status, "queued");
-            await catalog.recordEvents(sid, [{ eventType: "user.message", data: { content: "x", clientMessageIds: [b2] } }]);
+            await catalog.recordEvents(sid, [{ eventType: "user.message", data: { content: `[canvas-comments] ${JSON.stringify({ slot: 1, batch: b2, count: 1, items: [] })}`, clientMessageIds: [b2] } }]);
             const [um] = await catalog.getSessionEventsBefore(sid, Number.MAX_SAFE_INTEGER, 1);
             const delivered = await canvasCommentOp(quiet, user(CAROL), { op: "reconcile", slot: 1, batch: b2, seq: um.seq });
             assertEqual(delivered.batch.status, "delivered");
