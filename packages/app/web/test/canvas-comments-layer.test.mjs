@@ -297,3 +297,27 @@ test("IC-5: a reply saved but not sent keeps its reply id; an unsaved failure ke
     assert.equal(unsaved.draft.kind, undefined, "no saved item: the box stays a new comment");
     assert.equal(unsaved.draft.error, "This canvas has too many comments. Delete some to add more.");
 });
+
+test("IC-6: a delivered send with items edited after it says so, and the list offers to send them again while they stay saved", () => {
+    const delivered = { batch: "b-x", createdAt: "x", items: ["aaaaaa0001", "aaaaaa0002", "aaaaaa0003"], status: "delivered", stale: false, edited: ["aaaaaa0002", "aaaaaa0003"] };
+    assert.equal(commentSendOutcomeText(delivered), "Sent to the agent, except 2 edited after send — send again");
+    assert.equal(commentSendOutcomeText({ ...delivered, edited: ["aaaaaa0002"] }), "Sent to the agent, except 1 edited after send — send again");
+    assert.equal(commentSendOutcomeText({ ...delivered, edited: [] }), "Sent to the agent");
+    assert.equal(commentSendOutcomeText({ ...delivered, status: "queued", edited: [] }), "Queued for the agent");
+    const comments = commentsFor([
+        threadRow("aaaaaa0001", { sent: 1, status: "sent", canEdit: false }),
+        threadRow("aaaaaa0002", { status: "queued", canEdit: false }),
+        threadRow("aaaaaa0003", { status: "queued", canEdit: false }),
+    ], { batches: [delivered] });
+    assert.deepEqual(comments.threads.map((t) => t.status), ["sent", "saved", "saved"], "the edited items stay saved");
+    const html = render(React.createElement(CommentList, { ui: fakeUi(comments, { listOpen: true }) }));
+    assert.match(html, /Sent to the agent, except 2 edited after send — send again/);
+    assert.match(html, />Send again</);
+    // Once those items are sent again, the notice goes.
+    const later = commentsFor([
+        threadRow("aaaaaa0001", { sent: 1, status: "sent", canEdit: false }),
+        threadRow("aaaaaa0002", { sent: 1, status: "sent", canEdit: false }),
+        threadRow("aaaaaa0003", { sent: 1, status: "sent", canEdit: false }),
+    ], { batches: [delivered] });
+    assert.doesNotMatch(render(React.createElement(CommentList, { ui: fakeUi(later, { listOpen: true }) })), /edited after send/);
+});

@@ -694,3 +694,85 @@ test("IC-5: a create with send that saved the thread but did not send it merges 
     const rr = await c2.replyCanvasComment("s1", 1, { tid: "aaaaaa0001", rev: 5, text: "r", send: true });
     assert.equal(entryOf(c2.getState()).threads.aaaaaa0001.replies[0].rid, rr.rid);
 });
+
+// ── second review fixes ────────────────────────────────────────────────────
+
+test("IC-3: item status follows the slot's batches, not the thread revision: a returned batch makes its items saved again", () => {
+    const sent = BATCH("queued", { items: ["aaaaaa0001", "aaaaaa0001/rrrrrr0001"] });
+    let s = reduce([
+        { type: "canvasComments/loaded", sessionId: "s1", slot: 1, me: { canComment: true },
+            threads: [thread("aaaaaa0001", { krev: 4, status: "queued", canEdit: false, replies: [reply("rrrrrr0001", { status: "queued", canEdit: false, canDelete: false })] })] },
+        { type: "canvasComments/batchUpdated", sessionId: "s1", slot: 1, batch: sent },
+    ]);
+    let [view] = canvasCommentThreadViews(entryOf(s));
+    assert.equal(view.status, "queued");
+    assert.equal(view.replies[0].status, "queued");
+    assert.deepEqual(myCanvasCommentSavedItems(entryOf(s)), []);
+    // The batch returns. The thread row did not change, so no thread answer comes with a newer revision.
+    s = appReducer(s, { type: "canvasComments/batchUpdated", sessionId: "s1", slot: 1, batch: { ...sent, status: "returned" } });
+    assertKrev(s, "aaaaaa0001", 4);
+    [view] = canvasCommentThreadViews(entryOf(s));
+    assert.equal(view.status, "saved", "the returned batch holds nothing");
+    assert.equal(view.replies[0].status, "saved");
+    assert.equal(view.canEdit, true, "an item of my own send is mine to edit again");
+    assert.equal(view.replies[0].canEdit, true);
+    assert.equal(view.replies[0].canDelete, true);
+    assert.deepEqual(myCanvasCommentSavedItems(entryOf(s)), [{ tid: "aaaaaa0001", rid: null }, { tid: "aaaaaa0001", rid: "rrrrrr0001" }]);
+    assert.equal(canvasCommentRights(entryOf(s)).canEditItem(view), true);
+    // A new send of the same items queues them again.
+    s = appReducer(s, { type: "canvasComments/batchUpdated", sessionId: "s1", slot: 1, batch: BATCH("claimed", { batch: "b-aaaaaaaaa2", items: ["aaaaaa0001"] }) });
+    [view] = canvasCommentThreadViews(entryOf(s));
+    assert.equal(view.status, "queued");
+    assert.equal(view.canEdit, false);
+    assert.equal(view.replies[0].status, "saved");
+    // A sent flag always wins.
+    assert.equal(canvasCommentItemStatus({ sent: 1, status: "saved" }, { key: "aaaaaa0001", batches: entryOf(s).batches }), "sent");
+    // The server's status is used only for items none of my batches name (another person's send).
+    const batches = { "b-2": { batch: "b-2", items: ["aaaaaa0002"], status: "returned", stale: false } };
+    assert.equal(canvasCommentItemStatus({ sent: 0, status: "queued" }, { key: "aaaaaa0002", batches }), "saved");
+    assert.equal(canvasCommentItemStatus({ sent: 0, status: "queued" }, { key: "aaaaaa0009", batches }), "queued");
+});
+
+function assertKrev(state, tid, krev) {
+    assert.equal(entryOf(state).threads[tid].krev, krev);
+}
+
+test("IC-3: a list that started after the last update refreshes item status at the same thread revision; an older list does not", () => {
+    // Another person's comment, queued by their send (a batch this tab never sees).
+    let s = reduce([{ type: "canvasComments/loaded", sessionId: "s1", slot: 1, me: { canComment: true },
+        threads: [thread("aaaaaa0002", { krev: 2, status: "queued", canEdit: false })] }]);
+    const since = entryOf(s).seq;
+    s = appReducer(s, { type: "canvasComments/loaded", sessionId: "s1", slot: 1, replace: true, sinceSeq: since,
+        threads: [thread("aaaaaa0002", { krev: 2, status: "saved", canEdit: false })], batches: [] });
+    assert.equal(canvasCommentThreadViews(entryOf(s))[0].status, "saved", "their send returned: the fresh list says so");
+    assertKrev(s, "aaaaaa0002", 2);
+    // A list that started before a newer answer for that thread does not replace it.
+    const before = entryOf(s).seq;
+    s = appReducer(s, { type: "canvasComments/threadUpdated", sessionId: "s1", slot: 1, thread: thread("aaaaaa0002", { krev: 3, status: "queued", canEdit: false }) });
+    s = appReducer(s, { type: "canvasComments/loaded", sessionId: "s1", slot: 1, replace: true, sinceSeq: before,
+        threads: [thread("aaaaaa0002", { krev: 3, status: "saved", canEdit: false })], batches: [] });
+    assert.equal(canvasCommentThreadViews(entryOf(s))[0].status, "queued");
+    // A list without a start point (an append page) never replaces a view at the same revision.
+    s = appReducer(s, { type: "canvasComments/loaded", sessionId: "s1", slot: 1,
+        threads: [thread("aaaaaa0002", { krev: 3, status: "saved", canEdit: false })] });
+    assert.equal(canvasCommentThreadViews(entryOf(s))[0].status, "queued");
+});
+
+test("IC-6: a delivered batch with items edited after the send keeps them saved and offers to send them again", async () => {
+    const delivered = BATCH("delivered", { items: ["aaaaaa0001", "aaaaaa0002"], edited: ["aaaaaa0002"] });
+    assert.equal(canvasCommentBatchAction(delivered), "send-again-edited");
+    assert.equal(canvasCommentBatchAction({ ...delivered, edited: [] }), null);
+    assert.equal(canvasCommentBatchAction(BATCH("delivered")), null, "a server without edited");
+    const t = fakeTransport((req) => ({ ok: true, batch: { batch: req.batch, createdAt: "x", items: req.items.map((i) => i.tid), status: "queued", stale: false, edited: [] } }));
+    const c = controllerWith(t);
+    c.dispatch({ type: "canvasComments/loaded", sessionId: "s1", slot: 1, me: { canComment: true },
+        threads: [thread("aaaaaa0001", { krev: 3, status: "sent", canEdit: false }), thread("aaaaaa0002", { krev: 3, status: "queued", canEdit: false })] });
+    c.dispatch({ type: "canvasComments/batchUpdated", sessionId: "s1", slot: 1, batch: delivered });
+    const views = canvasCommentThreadViews(entryOf(c.getState()));
+    assert.deepEqual(views.map((v) => v.status), ["sent", "saved"], "the edited item stays saved");
+    const r = await c.sendCanvasComments("s1", 1, { batch: delivered.batch });
+    assert.equal(r.ok, true);
+    assert.equal(t.calls[0].request.op, "send");
+    assert.notEqual(t.calls[0].request.batch, delivered.batch, "a new send");
+    assert.deepEqual(t.calls[0].request.items, [{ tid: "aaaaaa0002", rid: null }], "only the edited items");
+});

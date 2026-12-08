@@ -9,6 +9,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { createConnectionHandler } from "../api/ws.js";
+import { createCanvasPlane } from "../api/canvas-plane.js";
 
 function fakeSocket() {
     const ws = new EventEmitter();
@@ -196,4 +197,45 @@ test("ambient identity from another site cannot declare canvas comments; an expl
     const native = await signedIn({ hello: HELLO, req: { headers: { "sec-websocket-protocol": "access_token, tok" }, url: "/api/v1/ws" } });
     native.emit(THREAD_ROW);
     assert.equal(kvEvents(native.ws).length, 1, "a native client with a token");
+});
+
+test("IC-2: a comment ping from the comment channel reaches only signed-in clients that declared canvas-comments", async () => {
+    const clients = [];
+    const createClient = () => {
+        const client = new EventEmitter();
+        client.connect = async () => {};
+        client.query = async () => {};
+        client.end = async () => {};
+        clients.push(client);
+        return client;
+    };
+    const plane = createCanvasPlane({ connection: { connectionString: "postgres://db.example.test/cms" }, schema: "test", createClient });
+    await plane.start();
+    try {
+        const runtime = {
+            start: async () => {}, noteSignInRole: () => {}, authorizeSessionSubscribe: async () => {},
+            mayReadCanvasComments: async () => true, canvasPlane: plane,
+            resolveCanvasShareToken: async () => ({ sessionId: "s1", slot: 1 }),
+        };
+        const capable = fakeSocket();
+        const old = fakeSocket();
+        const share = fakeSocket();
+        await createConnectionHandler(runtime)(capable, PORTAL_REQ);
+        await createConnectionHandler(runtime)(old, PORTAL_REQ);
+        await createConnectionHandler(runtime)(share, { headers: {}, url: "/api/v1/ws?canvasShare=tok" });
+        capable.emit("message", JSON.stringify(HELLO));
+        share.emit("message", JSON.stringify(HELLO));
+        for (const ws of [capable, old]) ws.emit("message", JSON.stringify({ type: "subscribeCanvas", sessionId: "s1" }));
+        share.emit("message", JSON.stringify({ type: "subscribeCanvas" }));
+        await tick();
+        const ping = (channel, key) => clients[0].emit("notification", { channel, payload: JSON.stringify({ schema: "test", sessionId: "s1", slot: 1, kind: "kv", key, rev: 4, op: "put" }) });
+        ping("pilotswarm_canvas_comments", "cm/t/aaaaaa0001");
+        ping("pilotswarm_canvas_live", "cm/t/aaaaaa0002");
+        ping("pilotswarm_canvas_live", "app/item");
+        assert.deepEqual(kvEvents(capable).map((m) => m.key), ["cm/t/aaaaaa0001", "app/item"]);
+        assert.deepEqual(kvEvents(old).map((m) => m.key), ["app/item"]);
+        assert.deepEqual(share.sent.filter((m) => m.type === "canvasLive").map((m) => m.key), ["app/item"]);
+    } finally {
+        await plane.stop();
+    }
 });

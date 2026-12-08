@@ -224,27 +224,51 @@ test("a liveness probe that does not answer is never followed by a second query 
     t.after(() => plane.stop());
     await plane.start();
     const [first] = stub.clients;
-    assert.deepEqual(queries.get(first), ["LISTEN pilotswarm_canvas_live"]);
+    assert.deepEqual(queries.get(first), ["LISTEN pilotswarm_canvas_live", "LISTEN pilotswarm_canvas_comments"]);
 
     t.mock.timers.tick(30_000);
     await settle();
-    assert.deepEqual(queries.get(first), ["LISTEN pilotswarm_canvas_live", "SELECT 1"]);
+    assert.deepEqual(queries.get(first), ["LISTEN pilotswarm_canvas_live", "LISTEN pilotswarm_canvas_comments", "SELECT 1"]);
     // The next tick: the probe is still out. No second query; the connection is dropped and a new one opened.
     t.mock.timers.tick(30_000);
     await settle();
-    assert.deepEqual(queries.get(first), ["LISTEN pilotswarm_canvas_live", "SELECT 1"], "no second query on a busy client");
+    assert.deepEqual(queries.get(first), ["LISTEN pilotswarm_canvas_live", "LISTEN pilotswarm_canvas_comments", "SELECT 1"], "no second query on a busy client");
     assert.equal(first.ended, 1, "the stalled connection is closed");
     t.mock.timers.tick(1_000);
     await settle();
     assert.equal(stub.clients.length, 2, "one new LISTEN connection");
     const [, second] = stub.clients;
-    assert.deepEqual(queries.get(second), ["LISTEN pilotswarm_canvas_live"]);
+    assert.deepEqual(queries.get(second), ["LISTEN pilotswarm_canvas_live", "LISTEN pilotswarm_canvas_comments"]);
     // The new connection answers its probes: one query per tick, and it stays.
     for (let tick = 0; tick < 3; tick++) {
         t.mock.timers.tick(30_000);
         await settle();
     }
-    assert.deepEqual(queries.get(second), ["LISTEN pilotswarm_canvas_live", "SELECT 1", "SELECT 1", "SELECT 1"]);
+    assert.deepEqual(queries.get(second), ["LISTEN pilotswarm_canvas_live", "LISTEN pilotswarm_canvas_comments", "SELECT 1", "SELECT 1", "SELECT 1"]);
     assert.equal(stub.clients.length, 2);
     assert.equal(second.ended, undefined);
+});
+
+// IC-2: comment keys travel on their own channel. An older server LISTENs on pilotswarm_canvas_live only and never
+// learns them; this server takes cm/ keys only from pilotswarm_canvas_comments, as invalidations without a value.
+test("IC-2: the plane takes cm/ keys only from the comment channel, as pointers; app keys only from the canvas channel", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+    const stub = stubClients();
+    const plane = createCanvasPlane({ connection: { connectionString: "postgres://db.example.test/cms" }, schema: "test", createClient: stub.createClient });
+    t.after(() => plane.stop());
+    await plane.start();
+    const got = [];
+    plane.subscribe("s1", (u) => got.push(u));
+    const [client] = stub.clients;
+    const ping = (channel, body) => client.emit("notification", { channel, payload: JSON.stringify({ schema: "test", sessionId: "s1", slot: 1, kind: "kv", rev: 2, op: "put", ...body }) });
+    ping("pilotswarm_canvas_live", { key: "app/a", value: { v: 1 } });
+    ping("pilotswarm_canvas_live", { key: "cm/t/aaaaaa0001" });
+    ping("pilotswarm_canvas_comments", { key: "cm/t/aaaaaa0002", value: { v: { text: "secret" }, src: "cm" } });
+    ping("pilotswarm_canvas_comments", { key: "app/b", value: { v: 1 } });
+    ping("pilotswarm_canvas_comments", { kind: "data", seq: 3, key: undefined });
+    ping("pilotswarm_canvas_comments", { key: "cm/b/b-aaaaaa0001", op: "delete" });
+    assert.deepEqual(got.map((u) => u.key), ["app/a", "cm/t/aaaaaa0002", "cm/b/b-aaaaaa0001"]);
+    assert.deepEqual(got[1], { slot: 1, kind: "kv", key: "cm/t/aaaaaa0002", rev: 2, op: "put" }, "never the value");
+    assert.deepEqual(got[2], { slot: 1, kind: "kv", key: "cm/b/b-aaaaaa0001", rev: 2, op: "delete" });
+    assert.deepEqual(got[0].value, { v: 1 }, "app rows keep their value");
 });

@@ -1309,3 +1309,51 @@ test("IC-6: delivery marks an item only when its text still matches the claim; a
     const view = r.threads.find((x) => x.tid === edited);
     assert.equal(view.status, "saved");
 });
+
+test("IC-6: a delivered send names the items edited after the send (edited), on reconcile, list by batch and the author's list", async () => {
+    const store = makeStore();
+    const deps = makeDeps(store);
+    const { tid: kept } = await createThread(deps, WRITER, { text: "kept" });
+    const { tid: edited } = await createThread(deps, WRITER, { text: "first text" });
+    const { tid: replied } = await createThread(deps, WRITER, { text: "root" });
+    const rid = tid();
+    assert.equal((await op(deps, WRITER, { op: "reply", slot: 1, tid: replied, rid, rev: 5, text: "reply text" })).ok, true);
+    const b = bid();
+    const items = [{ tid: kept, rid: null }, { tid: edited, rid: null }, { tid: replied, rid }];
+    const sent = await op(deps, WRITER, { op: "send", slot: 1, batch: b, items });
+    assert.equal(sent.ok, true);
+    assert.deepEqual(sent.batch.edited, [], "a send has no edited items yet");
+    for (const [t, change] of [[edited, (v) => { v.text = "second text"; }], [replied, (v) => { v.replies[0].text = "changed reply"; }]]) {
+        const raw = await store.canvasKvGet(SID, 1, `cm/t/${t}`);
+        const envelope = structuredClone(raw.value);
+        change(envelope.v);
+        assert.equal((await store.canvasKvWrite(SID, 1, `cm/t/${t}`, envelope, raw.rev, {})).status, "written");
+    }
+    const ev = store.addEvent("user.message", { content: deps.sent[0].prompt, clientMessageIds: [qid(b)] });
+    const r = await op(deps, WRITER, { op: "reconcile", slot: 1, batch: b, seq: ev.seq });
+    assert.equal(r.batch.status, "delivered");
+    assert.deepEqual(r.batch.edited, [edited, `${replied}/${rid}`]);
+    assert.deepEqual(r.batch.items, [kept, edited, `${replied}/${rid}`]);
+    assert.equal(store.thread(kept).sent, 1);
+    assert.equal(store.thread(edited).sent, 0);
+    assert.equal(store.thread(replied).replies[0].sent, 0);
+    const byBatch = await op(deps, WRITER, { op: "list", slot: 1, batch: b });
+    assert.deepEqual(byBatch.batch.edited, [edited, `${replied}/${rid}`]);
+    const agent = await op(deps, AGENT, { op: "list", slot: 1, batch: b });
+    assert.deepEqual(agent.batch.edited, [edited, `${replied}/${rid}`], "the agent sees which items it did not get");
+    // The author's list keeps a delivered send while it has edited items, so the portal can offer to send them again.
+    const listed = await op(deps, WRITER, { op: "list", slot: 1 });
+    const receipt = listed.batches.find((x) => x.batch === b);
+    assert.equal(receipt?.status, "delivered");
+    assert.deepEqual(receipt.edited, [edited, `${replied}/${rid}`]);
+    assert.equal(listed.threads.find((x) => x.tid === edited).status, "saved");
+    // A delivered send without edited items is not listed, as before.
+    const { tid: plain } = await createThread(deps, WRITER, { text: "plain" });
+    const b2 = bid();
+    assert.equal((await op(deps, WRITER, { op: "send", slot: 1, batch: b2, items: [{ tid: plain, rid: null }] })).ok, true);
+    const ev2 = store.addEvent("user.message", { content: deps.sent[1].prompt, clientMessageIds: [qid(b2)] });
+    const r2 = await op(deps, WRITER, { op: "reconcile", slot: 1, batch: b2, seq: ev2.seq });
+    assert.equal(r2.batch.status, "delivered");
+    assert.deepEqual(r2.batch.edited, []);
+    assert.equal((await op(deps, WRITER, { op: "list", slot: 1 })).batches.some((x) => x.batch === b2), false);
+});

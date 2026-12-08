@@ -581,6 +581,7 @@ describe("canvas comments store (migration 0106)", () => {
             const s = quoteIdent(env.cmsSchema);
             await Promise.all([client.connect(), listener.connect()]);
             await listener.query("LISTEN pilotswarm_canvas_live");
+            await listener.query("LISTEN pilotswarm_canvas_comments");
             const pings = [];
             listener.on("notification", (msg) => { try { const p = JSON.parse(msg.payload); if (p.schema === env.cmsSchema && p.sessionId === sid) pings.push(p); } catch { /* not ours */ } });
             const by = { kind: "user", id: "test/kv-alice", label: "Alice" };
@@ -620,6 +621,64 @@ describe("canvas comments store (migration 0106)", () => {
             assert(cmPings.every((p) => !("value" in p)), JSON.stringify(cmPings));
         } finally {
             await Promise.all([client.end(), listener.end()].map((x) => x.catch(() => {})));
+            await catalog.close?.();
+        }
+    });
+
+    it("IC-6: the largest delivered send receipt (300 items, 20 notes, all edited) fits the 16 KB control row", { timeout: TIMEOUT }, async () => {
+        const env = await getEnv();
+        const catalog = await createCatalog(env);
+        try {
+            const sid = await setup(catalog, env);
+            const id = (n) => n.toString(36).padStart(10, "z");
+            const label = "L".repeat(120);
+            const author = { kind: "user", id: `entra/${"s".repeat(90)}`, label };
+            const items = Array.from({ length: 300 }, (_, i) => `${id(i)}/${id(i + 1000)}@${9_999_000 + i}#0123abcd`);
+            const notes = Array.from({ length: 20 }, (_, i) => `${id(i)}/${id(i + 1000)}: deleted after send`);
+            const row = { v: 1, author, createdAt: "2026-12-08T00:00:00.000Z", items, status: "delivered", settledAt: "2026-12-08T00:00:01.000Z",
+                notes, edited: items.map((_, i) => i), afterSeq: 9_999_999_999, scanSeq: 9_999_999_999 };
+            const w = await writeCanvasCommentRow(catalog, sid, 1, "cm/b/b-zzzzzzzzzz", row, null, { kind: "user", id: author.id, label });
+            assert(w.ok, JSON.stringify(w));
+        } finally {
+            await catalog.close?.();
+        }
+    });
+
+    it("IC-2: a cm/ change pings only pilotswarm_canvas_comments, without a value; an app change pings only pilotswarm_canvas_live", { timeout: TIMEOUT }, async () => {
+        // An older server LISTENs on pilotswarm_canvas_live only, so it never learns a comment key.
+        const env = await getEnv();
+        const catalog = await createCatalog(env);
+        const listener = new pg.Client({ connectionString: env.store });
+        try {
+            const sid = await setup(catalog, env);
+            await listener.connect();
+            await listener.query("LISTEN pilotswarm_canvas_live");
+            await listener.query("LISTEN pilotswarm_canvas_comments");
+            const pings = [];
+            listener.on("notification", (msg) => {
+                try {
+                    const p = JSON.parse(msg.payload);
+                    if (p.schema === env.cmsSchema && p.sessionId === sid) pings.push({ channel: msg.channel, ...p });
+                } catch { /* not ours */ }
+            });
+            const by = { kind: "user", id: "test/kv-alice", label: "Alice" };
+            await writeCanvasKv(catalog, sid, 1, user(ALICE), [put("app/a", { n: 1 })]);
+            assertEqual((await writeCanvasCommentRow(catalog, sid, 1, "cm/t/0000000001", { text: "hidden" }, 0, by)).ok, true);
+            assertEqual((await writeCanvasCommentRow(catalog, sid, 1, "cm/mode", { on: true, setRev: 1 }, 0, by)).ok, true);
+            assertEqual((await catalog.canvasKvWrite(sid, 1, "cm/t/0000000001", null, null, HUGE)).status, "deleted");
+            await writeCanvasKv(catalog, sid, 1, user(ALICE), [{ op: "delete", key: "app/a" }]);
+            const deadline = Date.now() + 5000;
+            while (pings.length < 5 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+            await new Promise((r) => setTimeout(r, 200)); // no late duplicates on the other channel
+            const on = (channel) => pings.filter((p) => p.channel === channel).map((p) => `${p.op} ${p.key}`);
+            assertEqual(on("pilotswarm_canvas_live").join(","), "put app/a,delete app/a", JSON.stringify(pings));
+            assertEqual(on("pilotswarm_canvas_comments").join(","), "put cm/t/0000000001,put cm/mode,delete cm/t/0000000001", JSON.stringify(pings));
+            for (const p of pings.filter((x) => x.channel === "pilotswarm_canvas_comments")) {
+                assertEqual(Object.keys(p).sort().join(","), "channel,key,kind,op,rev,schema,sessionId,slot", "a pointer only");
+                assertEqual(p.kind, "kv");
+            }
+        } finally {
+            await listener.end().catch(() => {});
             await catalog.close?.();
         }
     });
