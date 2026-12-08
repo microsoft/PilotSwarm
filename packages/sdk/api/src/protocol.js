@@ -55,6 +55,27 @@ export const WS_FEATURE_CANVAS_COMMENTS = "canvas-comments";
 /** The canvas KV key prefix reserved for canvas comments. */
 export const CANVAS_COMMENT_KEY_PREFIX = "cm/";
 
+/**
+ * The client message id prefix reserved for canvas comment sends. The server
+ * queues each send as "cm:<slot>:<batch>" and settles it from the queue event
+ * that carries that id, so a caller may not use the prefix on any other message.
+ */
+export const CANVAS_COMMENT_QUEUE_ID_PREFIX = "cm:";
+
+/** The first reserved canvas comment queue id in `ids`, or null. */
+export function reservedClientMessageId(ids) {
+    if (!Array.isArray(ids)) return null;
+    return ids.find((id) => typeof id === "string" && id.startsWith(CANVAS_COMMENT_QUEUE_ID_PREFIX)) ?? null;
+}
+
+/** The refusal for a message that names a reserved canvas comment queue id: INVALID_REQUEST (400). */
+export function reservedClientMessageIdError(id) {
+    return Object.assign(
+        new Error(`clientMessageIds may not start with "${CANVAS_COMMENT_QUEUE_ID_PREFIX}" (got ${JSON.stringify(id)}): those ids belong to canvas comment sends.`),
+        { code: "INVALID_REQUEST", status: 400 },
+    );
+}
+
 /** Error code used when an SDK web-mode method has no API equivalent. */
 export const WEB_MODE_UNSUPPORTED = "WEB_MODE_UNSUPPORTED";
 
