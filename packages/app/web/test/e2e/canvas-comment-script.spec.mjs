@@ -457,7 +457,9 @@ for (const width of [1280, 820, 390]) {
             // Select backwards with the mouse, across two paragraphs.
             const end = await rectOf(frame, "#rollback");
             const start = await rectOf(frame, `[data-k="ship"]`);
-            await page.mouse.move(end.x + 60, end.y + end.h / 2);
+            // Start inside the first line: a press exactly on a line boundary
+            // makes no selection in Chromium, with or without the script.
+            await page.mouse.move(end.x + 60, end.y + 10);
             await page.mouse.down();
             await page.mouse.move(start.x + 30, start.y + 6, { steps: 8 });
             await page.mouse.up();
