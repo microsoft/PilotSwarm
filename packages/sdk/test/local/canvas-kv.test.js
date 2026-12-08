@@ -304,6 +304,27 @@ describe("canvas comments store (migration 0106)", () => {
             r = await catalog.canvasKvWrite(sid, 2, "app/after", sized(15_000), null, { maxKeys: 10, maxBytes: 20_000, maxValueBytes: 16 * 1024 });
             assertEqual(r.status, "written", "a full thread budget leaves the app budget alone");
 
+            // A NULL app limit is not checked, as in 0064; the other app limits still are.
+            const direct = (key, value, maxKeys, maxBytes, maxValue) => client.query(writeSql(env.cmsSchema),
+                [sid, 6, key, JSON.stringify(value), null, maxKeys, maxBytes, maxValue, env.cmsSchema]).then((x) => x.rows[0].status);
+            assertEqual(await direct("app/n1", sized(20), null, 30, 1000), "written", "NULL key cap");
+            assertEqual(await direct("app/n2", sized(20), null, 30, 1000), "quota_bytes", "a NULL key cap keeps the finite byte cap");
+            assertEqual(await direct("app/n2", sized(20), 1, null, 1000), "quota_keys", "a NULL byte cap keeps the finite key cap");
+            assertEqual(await direct("app/n1", sized(2000), 5, null, null), "written", "NULL byte and value caps");
+
+            // The thread budget needs a fresh snapshot after its lock: other isolation levels are refused.
+            for (const level of ["REPEATABLE READ", "SERIALIZABLE"]) {
+                await client.query(`BEGIN ISOLATION LEVEL ${level}`);
+                let refused = null;
+                try { await client.query(writeSql(env.cmsSchema), writeArgs(env.cmsSchema, sid, 7, "cm/t/iso", sized(20))); } catch (e) { refused = e.message; }
+                await client.query("ROLLBACK");
+                assert(/CANVAS_KV_ISOLATION/.test(refused || ""), `${level}: ${refused}`);
+            }
+            await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ");
+            const ctlIso = (await client.query(writeSql(env.cmsSchema), writeArgs(env.cmsSchema, sid, 7, "cm/mode", sized(20)))).rows[0].status;
+            await client.query("COMMIT");
+            assertEqual(ctlIso, "written", "control rows are not counted, so any isolation level writes them");
+
             // Stats: the old total plus the classes.
             const stats = await catalog.canvasKvStats(sid, 1);
             assertEqual(stats.classes.thread.keys, 500);
@@ -351,6 +372,17 @@ describe("canvas comments store (migration 0106)", () => {
             // Two parallel claims of the same new thread id: one wins, one conflicts.
             const claims = await Promise.all([1, 2].map(() => catalog.canvasKvWrite(sid, 5, "cm/t/same", sized(20), 0, HUGE)));
             assertEqual(claims.map((x) => x.status).sort().join(","), "conflict,written");
+            // Same for a control key, which takes no class lock: both claims may miss the first read. The loser
+            // reports the winner's rev, and the winner's value stays.
+            for (let i = 0; i < 10; i++) {
+                const key = `cm/b/claim${i}`;
+                const [x, y] = await Promise.all([{ v: "x" }, { v: "y" }].map((value) => catalog.canvasKvWrite(sid, 5, key, value, 0, HUGE)));
+                const won = x.status === "written" ? "x" : "y";
+                const lost = won === "x" ? y : x;
+                assertEqual(`${x.status},${y.status}`.split(",").sort().join(","), "conflict,written", key);
+                assertEqual(lost.rev, 1, `${key}: the losing claim reports the winner's rev`);
+                assertEqual((await catalog.canvasKvGet(sid, 5, key)).value.v, won, `${key}: the winner was not overwritten`);
+            }
         } finally {
             await client.end().catch(() => {});
             await catalog.close?.();
@@ -482,8 +514,24 @@ describe("canvas comments store (migration 0106)", () => {
             const pre = await snapshot();
             const oldList = (await pool.query(`SELECT key FROM ${s}.cms_canvas_kv_list($1, $2, $3, $4, $5)`, [sid, 1, null, 500, null])).rows.length;
             assertEqual(oldList, 106);
+            // An old worker's connection, open across the upgrade, with its statements prepared before it.
+            const oldWorker = new pg.Client({ connectionString: env.store });
+            await oldWorker.connect();
+            const oldStats = { name: "old-stats", text: `SELECT * FROM ${s}.cms_canvas_kv_stats($1, $2)`, values: [sid, 1] };
+            const oldListQ = { name: "old-list", text: `SELECT * FROM ${s}.cms_canvas_kv_list($1, $2, $3, $4, $5)`, values: [sid, 1, null, 500, null] };
+            const statsBefore = (await oldWorker.query(oldStats)).rows[0];
+            assertEqual(statsBefore.keys, "106");
+            await oldWorker.query(oldListQ);
 
             await catalog.initialize();
+            // The old worker's prepared statements still run, with the same result shape.
+            try {
+                const stats0 = (await oldWorker.query(oldStats)).rows[0];
+                assertEqual(JSON.stringify(stats0), JSON.stringify(statsBefore), "same shape and the same totals");
+                assertEqual((await oldWorker.query(oldListQ)).rows.length, 106, "the old list still returns every row to an old worker");
+            } finally {
+                await oldWorker.end().catch(() => {});
+            }
             assertEqual(JSON.stringify(await snapshot()), JSON.stringify(pre), "the upgrade changes no row");
             const versions = (await pool.query(`SELECT version FROM ${s}.schema_migrations ORDER BY version DESC LIMIT 1`)).rows;
             assertEqual(versions[0].version, "0106");

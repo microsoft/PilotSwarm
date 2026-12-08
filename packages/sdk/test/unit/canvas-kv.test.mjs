@@ -303,7 +303,7 @@ test("key classes: thread is cm/t/, control is the rest of cm/, every other key 
 
 test("generic write refuses every cm/ key for every principal, before the store is touched", async () => {
     const store = fakeStore({ policy: "readers", manifest: { write: "viewers", shared: ["*"] } });
-    for (const principal of [ALICE, BOB, ADA, AGENT]) {
+    for (const principal of [ALICE, BOB, ADA, AGENT, { ...LINK, writeEnabled: true }]) {
         const out = await writeCanvasKv(store, "s1", 1, principal, [
             put("cm/t/abc", { text: "x" }), put("cm/mode", { on: true }), { op: "delete", key: "cm/b/1" }, put("cm/t/new", 1, { ifMatch: 0 }),
         ]);
@@ -314,6 +314,7 @@ test("generic write refuses every cm/ key for every principal, before the store 
         }
     }
     assert.equal(store.writes.length, 0, "no refused op reached the store");
+    assert.deepEqual(store.gets.filter((k) => k.startsWith("cm/")), [], "no reserved row was read either");
     const refused = decideCanvasKvWrite(agent, put("cm/t/x", 1), null);
     assert.deepEqual(refused, { ok: false, code: "FORBIDDEN", error: "cm/* is reserved for canvas comments" });
     const ok = await writeCanvasKv(store, "s1", 1, ALICE, [put("cmx/1", 1), put("app/cm/t/1", 1)]);
