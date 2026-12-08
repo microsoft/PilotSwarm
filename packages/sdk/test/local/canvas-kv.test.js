@@ -6,6 +6,10 @@
  * policy × manifest × relation matrix through real session shares, the
  * req/* status cap, author binding, and the NOTIFY the live path rides on.
  *
+ * Canvas comments (migration 0106): per-class budgets in SQL, the per-slot
+ * and class lock under concurrent first writes, tombstoned cm/ ids, cm/ hidden
+ * from people and links, and the upgrade of a populated 0105 store.
+ *
  * Run: npx vitest run test/local/canvas-kv.test.js
  */
 
@@ -14,7 +18,10 @@ import pg from "pg";
 import { useSuiteEnv } from "../helpers/local-env.js";
 import { createCatalog } from "../helpers/cms-helpers.js";
 import { assert, assertEqual } from "../helpers/assertions.js";
-import { readCanvasKv, writeCanvasKv, CANVAS_KV_VALUE_MAX_BYTES } from "../../dist/canvas-kv.js";
+import { readCanvasKv, writeCanvasKv, writeCanvasCommentRow, CANVAS_KV_VALUE_MAX_BYTES } from "../../dist/canvas-kv.js";
+import { CMS_MIGRATIONS } from "../../src/cms-migrations.ts";
+import { runMigrations } from "../../src/pg-migrator.ts";
+import { PgSessionCatalogProvider } from "../../src/index.ts";
 
 const TIMEOUT = 120_000;
 const getEnv = useSuiteEnv(import.meta.url);
@@ -180,6 +187,335 @@ describe("canvas KV store", () => {
         } finally {
             await listener.end().catch(() => {});
             await catalog.close?.();
+        }
+    });
+});
+
+// ─── Canvas comments: migration 0106 ─────────────────────────────
+
+const CMS_SEED = 0x63_6d_73;
+const quoteIdent = (name) => `"${String(name).replace(/"/g, '""')}"`;
+const AGENT_PRINCIPAL = (sid) => ({ kind: "agent", sessionId: sid });
+const LINK = { kind: "link", writerId: "link", label: null, writeEnabled: false };
+/** An envelope whose jsonb text is exactly `bytes` long: {"v": "xxx"} is 9 bytes plus the x's. */
+const sized = (bytes) => ({ v: "x".repeat(bytes - 9) });
+const HUGE = { maxKeys: 1_000_000, maxBytes: 1_000_000_000, maxValueBytes: 10_000_000 };
+
+/** Insert `count` live rows straight into canvas_kv, each with a jsonb text of `bytes` bytes. */
+async function seedRows(client, schema, sid, slot, prefix, count, bytes = 20) {
+    await client.query(
+        `INSERT INTO ${quoteIdent(schema)}.canvas_kv (session_id, slot, key, value)
+         SELECT $1, $2, $3 || lpad(i::text, 5, '0'), jsonb_build_object('v', repeat('x', $5::int - 9))
+           FROM generate_series(1, $4::int) AS i`,
+        [sid, slot, prefix, count, bytes],
+    );
+}
+
+const writeSql = (schema) => `SELECT * FROM ${quoteIdent(schema)}.cms_canvas_kv_write($1, $2, $3, $4, $5, $6, $7, $8, $9)`;
+const writeArgs = (schema, sid, slot, key, value, limits = HUGE, ifMatch = null) =>
+    [sid, slot, key, JSON.stringify(value), ifMatch, limits.maxKeys, limits.maxBytes, limits.maxValueBytes, schema];
+
+/**
+ * Two writers at a cap. A writes inside an open transaction; B starts while A
+ * holds its lock. B must wait for A (an advisory lock wait), and see A's row
+ * when it counts. Without the lock, B would not wait and both would pass.
+ */
+async function raceAtCap(env, schema, sid, slot, keyA, keyB, value, limits) {
+    const a = new pg.Client({ connectionString: env.store });
+    const b = new pg.Client({ connectionString: env.store });
+    const watch = new pg.Client({ connectionString: env.store });
+    await Promise.all([a.connect(), b.connect(), watch.connect()]);
+    try {
+        await a.query("BEGIN");
+        const ra = (await a.query(writeSql(schema), writeArgs(schema, sid, slot, keyA, value, limits))).rows[0];
+        const bPid = (await b.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+        let bDone = null;
+        const pB = b.query(writeSql(schema), writeArgs(schema, sid, slot, keyB, value, limits)).then((r) => { bDone = r.rows[0]; return bDone; });
+        let waited = false;
+        const deadline = Date.now() + 5000;
+        while (!bDone && Date.now() < deadline) {
+            const { rows } = await watch.query("SELECT wait_event_type, wait_event FROM pg_stat_activity WHERE pid = $1", [bPid]);
+            if (rows[0]?.wait_event_type === "Lock") { waited = rows[0].wait_event; break; }
+            await new Promise((r) => setTimeout(r, 20));
+        }
+        await a.query("COMMIT");
+        const rb = await pB;
+        return { a: ra.status, b: rb.status, waited };
+    } finally {
+        await Promise.all([a.end(), b.end(), watch.end()].map((p) => p.catch(() => {})));
+    }
+}
+
+describe("canvas comments store (migration 0106)", () => {
+    it("thread, control and app classes: SQL limits win over the passed limits; control is not counted", { timeout: TIMEOUT }, async () => {
+        const env = await getEnv();
+        const catalog = await createCatalog(env);
+        const client = new pg.Client({ connectionString: env.store });
+        await client.connect();
+        try {
+            const sid = await setup(catalog, env);
+            // Thread value cap: 32 KB, whatever the caller passes.
+            let r = await catalog.canvasKvWrite(sid, 1, "cm/t/big", sized(20_000), null, { maxKeys: 3, maxBytes: 100, maxValueBytes: 200 });
+            assertEqual(r.status, "written", "an old caller's small app limits do not apply to a thread row");
+            r = await catalog.canvasKvWrite(sid, 1, "cm/t/big", sized(32 * 1024), null, HUGE);
+            assertEqual(r.status, "written", "exactly 32 KB fits");
+            r = await catalog.canvasKvWrite(sid, 1, "cm/t/big", sized(32 * 1024 + 1), null, HUGE);
+            assertEqual(r.status, "too_large", "passing a bigger cap does not raise the thread cap");
+            // Control value cap: 16 KB.
+            r = await catalog.canvasKvWrite(sid, 1, "cm/mode", sized(16 * 1024), null, HUGE);
+            assertEqual(r.status, "written");
+            r = await catalog.canvasKvWrite(sid, 1, "cm/b/batch1", sized(16 * 1024 + 1), null, HUGE);
+            assertEqual(r.status, "too_large");
+
+            // Thread key cap: 500, counting thread rows only.
+            await seedRows(client, env.cmsSchema, sid, 1, "cm/t/k", 498);
+            r = await catalog.canvasKvWrite(sid, 1, "cm/t/k-last", sized(20), null, HUGE);
+            assertEqual(r.status, "written", "the 500th thread row");
+            r = await catalog.canvasKvWrite(sid, 1, "cm/t/k-over", sized(20), null, HUGE);
+            assertEqual(r.status, "quota_keys", "the 501st thread row, whatever the caller passes");
+            r = await catalog.canvasKvWrite(sid, 1, "cm/t/k00001", sized(30), null, HUGE);
+            assertEqual(r.status, "written", "rewriting a thread row at the cap is not a new key");
+
+            // Control rows are not counted: they pass with threads at their cap and apps at theirs.
+            await seedRows(client, env.cmsSchema, sid, 1, "app/k", 3);
+            for (let i = 0; i < 30; i++) {
+                r = await catalog.canvasKvWrite(sid, 1, `cm/b/b${i}`, sized(100), null, { maxKeys: 0, maxBytes: 0, maxValueBytes: 0 });
+                assertEqual(r.status, "written", `control row ${i}`);
+            }
+            // App rows: the passed limits, counting app rows only (500 threads and 31 control rows are not app rows).
+            const appLimits = { maxKeys: 4, maxBytes: 1_000_000, maxValueBytes: 16 * 1024 };
+            r = await catalog.canvasKvWrite(sid, 1, "app/fourth", sized(20), null, appLimits);
+            assertEqual(r.status, "written");
+            r = await catalog.canvasKvWrite(sid, 1, "app/fifth", sized(20), null, appLimits);
+            assertEqual(r.status, "quota_keys");
+            r = await catalog.canvasKvWrite(sid, 1, "app/fifth", sized(17 * 1024), null, { ...appLimits, maxKeys: 100 });
+            assertEqual(r.status, "too_large", "the app value cap is still the passed one");
+            r = await catalog.canvasKvWrite(sid, 1, "app/fifth", sized(20), null, { ...appLimits, maxKeys: 100, maxBytes: 99 });
+            assertEqual(r.status, "quota_bytes", "app bytes count app rows only: 4 rows of 20 bytes plus 20 is over 99");
+            r = await catalog.canvasKvWrite(sid, 1, "app/fifth", sized(20), null, { ...appLimits, maxKeys: 100, maxBytes: 100 });
+            assertEqual(r.status, "written", "the thread and control bytes are not in the app budget");
+
+            // Thread byte budget: 2 MB of thread rows. Start over on slot 2.
+            await seedRows(client, env.cmsSchema, sid, 2, "cm/t/b", 68, 30_000);
+            r = await catalog.canvasKvWrite(sid, 2, "cm/t/b-fits", sized(30_000), null, HUGE);
+            assertEqual(r.status, "written", "69 x 30,000 = 2,070,000 bytes is under 2,097,152");
+            r = await catalog.canvasKvWrite(sid, 2, "cm/t/b-over", sized(30_000), null, HUGE);
+            assertEqual(r.status, "quota_bytes", "70 x 30,000 is over the thread budget, whatever the caller passes");
+            r = await catalog.canvasKvWrite(sid, 2, "app/after", sized(15_000), null, { maxKeys: 10, maxBytes: 20_000, maxValueBytes: 16 * 1024 });
+            assertEqual(r.status, "written", "a full thread budget leaves the app budget alone");
+
+            // Stats: the old total plus the classes.
+            const stats = await catalog.canvasKvStats(sid, 1);
+            assertEqual(stats.classes.thread.keys, 500);
+            assertEqual(stats.classes.control.keys, 31);
+            assertEqual(stats.classes.app.keys, 5);
+            assertEqual(stats.keys, 500 + 31 + 5, "the old total counts every class");
+            assertEqual(stats.bytes, stats.classes.app.bytes + stats.classes.thread.bytes + stats.classes.control.bytes);
+            assertEqual(stats.classes.app.bytes, 5 * 20);
+        } finally {
+            await client.end().catch(() => {});
+            await catalog.close?.();
+        }
+    });
+
+    it("concurrent first writes at a cap: the second writer waits for the first and is refused", { timeout: TIMEOUT }, async () => {
+        const env = await getEnv();
+        const catalog = await createCatalog(env);
+        const client = new pg.Client({ connectionString: env.store });
+        await client.connect();
+        try {
+            const sid = await setup(catalog, env);
+            const schema = env.cmsSchema;
+            // Thread keys: 499 rows, two new threads.
+            await seedRows(client, schema, sid, 1, "cm/t/k", 499);
+            const both = (a, b) => JSON.stringify({ a, b, waited: "advisory" });
+            let race = await raceAtCap(env, schema, sid, 1, "cm/t/race-a", "cm/t/race-b", sized(20), HUGE);
+            assertEqual(JSON.stringify(race), both("written", "quota_keys"), "thread keys");
+            // App keys at the passed cap, on slot 1 next to 500 threads.
+            await seedRows(client, schema, sid, 1, "app/k", 2);
+            race = await raceAtCap(env, schema, sid, 1, "app/race-a", "app/race-b", sized(20), { maxKeys: 3, maxBytes: 1_000_000, maxValueBytes: 1000 });
+            assertEqual(JSON.stringify(race), both("written", "quota_keys"), "app keys");
+            // Thread bytes on slot 3: 68 x 30,000 bytes, then two writes of 30,000 (each fits alone, not both).
+            await seedRows(client, schema, sid, 3, "cm/t/b", 68, 30_000);
+            race = await raceAtCap(env, schema, sid, 3, "cm/t/race-a", "cm/t/race-b", sized(30_000), HUGE);
+            assertEqual(JSON.stringify(race), both("written", "quota_bytes"), "thread bytes");
+            // App bytes on slot 3, at the passed budget, next to a full thread budget.
+            await seedRows(client, schema, sid, 3, "app/b", 2, 100);
+            race = await raceAtCap(env, schema, sid, 3, "app/race-a", "app/race-b", sized(100), { maxKeys: 100, maxBytes: 350, maxValueBytes: 1000 });
+            assertEqual(JSON.stringify(race), both("written", "quota_bytes"), "app bytes");
+            // Two writers in parallel through the store at the thread byte budget.
+            await seedRows(client, schema, sid, 4, "cm/t/b", 68, 30_000);
+            const parallel = await Promise.all(["cm/t/p-a", "cm/t/p-b"].map((key) =>
+                catalog.canvasKvWrite(sid, 4, key, sized(30_000), 0, HUGE)));
+            assertEqual(parallel.map((x) => x.status).sort().join(","), "quota_bytes,written", "two parallel writers at the thread byte budget");
+            // Two parallel claims of the same new thread id: one wins, one conflicts.
+            const claims = await Promise.all([1, 2].map(() => catalog.canvasKvWrite(sid, 5, "cm/t/same", sized(20), 0, HUGE)));
+            assertEqual(claims.map((x) => x.status).sort().join(","), "conflict,written");
+        } finally {
+            await client.end().catch(() => {});
+            await catalog.close?.();
+        }
+    });
+
+    it("a create-only write refuses a tombstoned cm/ id; app keys still resurrect", { timeout: TIMEOUT }, async () => {
+        const env = await getEnv();
+        const catalog = await createCatalog(env);
+        try {
+            const sid = await setup(catalog, env);
+            const by = { kind: "user", id: "test/kv-alice", label: "Alice" };
+            let r = await writeCanvasCommentRow(catalog, sid, 1, "cm/t/once", { text: "first" }, 0, by);
+            assertEqual(r.ok, true, JSON.stringify(r));
+            r = await writeCanvasCommentRow(catalog, sid, 1, "cm/t/once", { text: "again" }, 0, by);
+            assertEqual(r.code, "CONFLICT", "a live id");
+            r = await writeCanvasCommentRow(catalog, sid, 1, "cm/t/once", null, 1, by);
+            assertEqual(r.ok, true, "deleted");
+            r = await writeCanvasCommentRow(catalog, sid, 1, "cm/t/once", { text: "reborn" }, 0, by);
+            assertEqual(r.code, "CONFLICT", "a tombstoned id is never created again");
+            assertEqual(r.rev, 2, "the tombstone's rev is reported");
+            assertEqual(await catalog.canvasKvGet(sid, 1, "cm/t/once"), null, "the tombstone stays a tombstone");
+            const ctl = await catalog.canvasKvWrite(sid, 1, "cm/b/x", sized(20), 0, HUGE);
+            assertEqual(ctl.status, "written");
+            await catalog.canvasKvWrite(sid, 1, "cm/b/x", null, null, HUGE);
+            assertEqual((await catalog.canvasKvWrite(sid, 1, "cm/b/x", sized(20), 0, HUGE)).status, "conflict", "control rows too");
+            await writeCanvasKv(catalog, sid, 1, user(ALICE), [put("app/x", 1)]);
+            await writeCanvasKv(catalog, sid, 1, user(ALICE), [{ op: "delete", key: "app/x" }]);
+            const out = await writeCanvasKv(catalog, sid, 1, user(ALICE), [put("app/x", 2, { ifMatch: 0 })]);
+            assertEqual(out.results[0].ok, true, "an app claim still resurrects a tombstone");
+            assertEqual(out.results[0].rev, 3);
+        } finally {
+            await catalog.close?.();
+        }
+    });
+
+    it("cm/ is hidden from people and links before paging, refused to generic writes, and read raw by the agent", { timeout: TIMEOUT }, async () => {
+        const env = await getEnv();
+        const catalog = await createCatalog(env);
+        const listener = new pg.Client({ connectionString: env.store });
+        try {
+            const sid = await setup(catalog, env);
+            await listener.connect();
+            await listener.query("LISTEN pilotswarm_canvas_live");
+            const pings = [];
+            listener.on("notification", (msg) => { try { const p = JSON.parse(msg.payload); if (p.schema === env.cmsSchema && p.sessionId === sid) pings.push(p); } catch { /* not ours */ } });
+
+            await writeCanvasKv(catalog, sid, 1, user(ALICE), [put("a/1", 1), put("b/1", 1), put("d/1", 1)]);
+            const by = { kind: "user", id: "test/kv-alice", label: "Alice" };
+            for (let i = 0; i < 250; i++) {
+                const r = await writeCanvasCommentRow(catalog, sid, 1, `cm/t/${String(i).padStart(3, "0")}`, { text: `t${i}` }, 0, by);
+                assertEqual(r.ok, true, JSON.stringify(r));
+            }
+            await writeCanvasCommentRow(catalog, sid, 1, "cm/mode", { on: true, setRev: 1 }, 0, by);
+            await catalog.setCanvasKvAccess(sid, 1, "link");
+
+            for (const [name, principal] of [["alice", user(ALICE)], ["bob", user(BOB)], ["carol", user(CAROL)], ["link", LINK]]) {
+                const seen = [];
+                let after = null;
+                for (let i = 0; i < 10; i++) {
+                    const page = await readCanvasKv(catalog, sid, 1, principal, { limit: 1, ...(after ? { after } : {}) });
+                    seen.push(...page.entries.map((e) => e.key));
+                    if (page.nextAfter) assert(!page.nextAfter.startsWith("cm/"), `${name}: cursor ${page.nextAfter}`);
+                    if (!page.nextAfter) break;
+                    after = page.nextAfter;
+                }
+                assertEqual(seen.join(","), "a/1,b/1,d/1", `${name}: every app row, no comment row`);
+                const page = await readCanvasKv(catalog, sid, 1, principal, { limit: 2, after: "b/1" });
+                assertEqual(page.entries.map((e) => e.key).join(","), "d/1", `${name}: the page after b/1 skips 251 comment rows`);
+                assertEqual(page.nextAfter, null);
+                assertEqual((await readCanvasKv(catalog, sid, 1, principal, { prefix: "cm/" })).entries.length, 0);
+                assertEqual((await readCanvasKv(catalog, sid, 1, principal, { key: "cm/t/000" })).entries.length, 0, `${name}: get`);
+                assertEqual((await readCanvasKv(catalog, sid, 1, principal, { key: "cm/mode" })).entries.length, 0);
+            }
+
+            const agent = AGENT_PRINCIPAL(sid);
+            const raw = await readCanvasKv(catalog, sid, 1, agent, { key: "cm/t/007" });
+            assertEqual(raw.entries[0].v.text, "t7");
+            assertEqual(raw.entries[0].src, "cm");
+            assertEqual(raw.entries[0].by.id, "test/kv-alice");
+            const all = await readCanvasKv(catalog, sid, 1, agent, { prefix: "cm/", limit: 200 });
+            assertEqual(all.entries.length, 200);
+            assertEqual(all.nextAfter, all.entries[199].key);
+
+            for (const principal of [user(ALICE), user(CAROL), agent]) {
+                const out = await writeCanvasKv(catalog, sid, 1, principal, [put("cm/t/000", { text: "x" }), { op: "delete", key: "cm/mode" }, put("cm/t/new", 1)]);
+                assertEqual(out.results.map((r) => r.code).join(","), "FORBIDDEN,FORBIDDEN,FORBIDDEN");
+                assertEqual(out.results[0].error, "cm/* is reserved for canvas comments");
+            }
+            assertEqual((await catalog.canvasKvGet(sid, 1, "cm/t/000")).value.v.text, "t0", "unchanged");
+            assertEqual((await catalog.canvasKvGet(sid, 1, "cm/t/new")), null);
+
+            // A comment write's NOTIFY carries the key and rev, never the value.
+            const deadline = Date.now() + 5000;
+            while (pings.length < 3 + 251 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+            const cmPings = pings.filter((p) => p.key.startsWith("cm/"));
+            assertEqual(cmPings.length, 251);
+            assert(cmPings.every((p) => p.value === undefined && p.rev >= 1 && p.op === "put"), "no comment value on the live channel");
+            assert(pings.find((p) => p.key === "a/1").value !== undefined, "app rows still ride the ping");
+        } finally {
+            await listener.end().catch(() => {});
+            await catalog.close?.();
+        }
+    });
+
+    it("upgrades a populated 0105 store: rows kept, old callers still work, new rules apply", { timeout: TIMEOUT }, async () => {
+        const env = await getEnv();
+        const schema = `ps_test_cms_kvup_${env.runId}`;
+        const s = quoteIdent(schema);
+        const pool = new pg.Pool({ connectionString: env.store, max: 3 });
+        let catalog = null;
+        try {
+            await runMigrations(pool, schema, CMS_MIGRATIONS(schema).filter((m) => m.version <= "0105"), CMS_SEED);
+            catalog = await PgSessionCatalogProvider.create(env.store, schema);
+            const sid = `kv-up-${env.runId}`;
+            await catalog.createSession(sid, { model: "m", owner: ALICE });
+            const env1 = (v) => JSON.stringify({ v, by: { kind: "user", id: "test/kv-alice", label: "Alice" }, at: "t" });
+            const old = (key, value, limits = { maxKeys: 1000, maxBytes: 2 * 1024 * 1024, maxValueBytes: 16 * 1024 }, ifMatch = null) =>
+                pool.query(`SELECT * FROM ${s}.cms_canvas_kv_write($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+                    [sid, 1, key, value, ifMatch, limits.maxKeys, limits.maxBytes, limits.maxValueBytes, schema]).then((r) => r.rows[0]);
+            // An 0105 store: app rows, an app's own rows under cm/ (no marker), a tombstone.
+            for (const key of ["app/a", "app/b", "cm/t/legacy", "cm/mode", "cm/b/1", "z/1", "app/gone"]) {
+                assertEqual((await old(key, env1(key))).status, "written", key);
+            }
+            assertEqual((await old("app/gone", null)).status, "deleted");
+            await seedRows(pool, schema, sid, 1, "cm/t/old", 100);
+            const snapshot = async () => (await pool.query(
+                `SELECT key, value, rev, deleted_at IS NOT NULL AS dead FROM ${s}.canvas_kv WHERE session_id = $1 ORDER BY key`, [sid])).rows;
+            const pre = await snapshot();
+            const oldList = (await pool.query(`SELECT key FROM ${s}.cms_canvas_kv_list($1, $2, $3, $4, $5)`, [sid, 1, null, 500, null])).rows.length;
+            assertEqual(oldList, 106);
+
+            await catalog.initialize();
+            assertEqual(JSON.stringify(await snapshot()), JSON.stringify(pre), "the upgrade changes no row");
+            const versions = (await pool.query(`SELECT version FROM ${s}.schema_migrations ORDER BY version DESC LIMIT 1`)).rows;
+            assertEqual(versions[0].version, "0106");
+
+            // An old caller's five-argument list still resolves and still sees every row.
+            assertEqual((await pool.query(`SELECT key FROM ${s}.cms_canvas_kv_list($1, $2, $3, $4, $5)`, [sid, 1, null, 500, null])).rows.length, 106);
+            // People no longer see cm/ rows; the agent does, without the marker an old row never had.
+            const alice = await readCanvasKv(catalog, sid, 1, user(ALICE), { limit: 200 });
+            assertEqual(alice.entries.map((e) => e.key).join(","), "app/a,app/b,z/1");
+            const legacy = await readCanvasKv(catalog, sid, 1, AGENT_PRINCIPAL(sid), { key: "cm/t/legacy" });
+            assertEqual(legacy.entries[0].v, "cm/t/legacy");
+            assertEqual("src" in legacy.entries[0], false);
+            // The old app budget counted the 103 comment rows; the new one does not.
+            const stats = await catalog.canvasKvStats(sid, 1);
+            assertEqual(stats.keys, 106);
+            assertEqual(stats.classes.app.keys, 3);
+            assertEqual(stats.classes.thread.keys, 101);
+            assertEqual(stats.classes.control.keys, 2);
+            // Existing thread rows count against the new thread cap.
+            await seedRows(pool, schema, sid, 1, "cm/t/more", 399);
+            assertEqual((await old("cm/t/next", env1(1))).status, "quota_keys", "an old SDK's write path meets the new thread cap");
+            // A tombstoned app key resurrects; the tombstone of an old cm/ id does not.
+            assertEqual((await old("app/gone", env1(2), undefined, 0)).status, "written");
+            assertEqual((await old("cm/b/1", null)).status, "deleted");
+            assertEqual((await old("cm/b/1", env1(3), undefined, 0)).status, "conflict");
+            // The 0106 SQL applies again without error (idempotent).
+            const m = CMS_MIGRATIONS(schema).find((x) => x.version === "0106");
+            await pool.query(m.sql);
+        } finally {
+            await catalog?.close?.();
+            await pool.query(`DROP SCHEMA IF EXISTS ${s} CASCADE`).catch(() => {});
+            await pool.end().catch(() => {});
         }
     });
 });

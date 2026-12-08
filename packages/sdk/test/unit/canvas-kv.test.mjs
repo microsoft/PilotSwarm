@@ -15,6 +15,7 @@ import {
     validateCanvasKvKey, canvasKvGlobMatches, resolveCanvasKvViewer, decideCanvasKvWrite,
     readCanvasKv, writeCanvasKv, CANVAS_KV_VALUE_MAX_BYTES,
 } from "../../dist/canvas-kv.js";
+import * as canvasKv from "../../dist/canvas-kv.js";
 import { extractCanvasAppManifest, normalizeCanvasKvManifest } from "../../dist/canvas-app-manifest.js";
 
 const ALICE = { kind: "user", provider: "test", subject: "alice", isAdmin: false, label: "Alice" };
@@ -146,15 +147,22 @@ test("a viewer with no write may not write anything", () => {
 
 function fakeStore({ policy = "readers", manifest = VIEWERS, rows = new Map(), statuses = [] } = {}) {
     const writes = [];
+    const lists = [];
+    const gets = [];
     return {
         writes,
+        lists,
+        gets,
         rows,
         getSessionAccess: async (_sid, who) => snapshot({ viewerIsOwner: who.subject === "alice", viewerShareAccess: who.subject === "bob" ? "read" : null }),
         getCanvasKvSettings: async () => ({ kvAccess: policy, kvManifest: manifest, latestRev: 1 }),
-        canvasKvGet: async (_s, _slot, key) => rows.get(key) ?? null,
-        canvasKvList: async (_s, _slot, prefix, limit, after) => [...rows.values()]
-            .filter((r) => (!prefix || r.key.startsWith(prefix)) && (!after || r.key > after))
-            .sort((a, b) => a.key.localeCompare(b.key)).slice(0, limit),
+        canvasKvGet: async (_s, _slot, key) => { gets.push(key); return rows.get(key) ?? null; },
+        canvasKvList: async (_s, _slot, prefix, limit, after, exclude = null) => {
+            lists.push({ prefix, limit, after, exclude });
+            return [...rows.values()]
+                .filter((r) => (!prefix || r.key.startsWith(prefix)) && (!after || r.key > after) && (!exclude || !r.key.startsWith(exclude)))
+                .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)).slice(0, limit);
+        },
         canvasKvWrite: async (_s, _slot, key, value, ifMatch, limits) => {
             writes.push({ key, value, ifMatch, limits });
             const forced = statuses.shift();
@@ -257,6 +265,166 @@ test("a principal with no access is refused before any row is read", async () =>
     await assert.rejects(readCanvasKv(store, "s1", 1, { kind: "user", provider: "test", subject: "dave", isAdmin: false }), (e) => e.code === "FORBIDDEN");
     await assert.rejects(writeCanvasKv(store, "s1", 1, { kind: "user", provider: "test", subject: "dave", isAdmin: false }, [put("app/x", 1)]), (e) => e.code === "FORBIDDEN");
     assert.equal(store.writes.length, 0);
+});
+
+// ─── Canvas comments: the cm/ prefix ──────────────────────────
+
+const {
+    canvasKvKeyClass, writeCanvasCommentRow,
+    CANVAS_COMMENT_THREAD_MAX_KEYS, CANVAS_COMMENT_THREAD_MAX_BYTES,
+    CANVAS_COMMENT_THREAD_VALUE_MAX_BYTES, CANVAS_COMMENT_CONTROL_VALUE_MAX_BYTES,
+} = canvasKv;
+
+const rowOf = (key, by, extra = {}) => ({ key, value: { v: key, by, at: "t", ...extra }, rev: 1, updatedAt: "now" });
+const ALICE_BY = { kind: "user", id: "test/alice", label: "Alice" };
+
+/** app rows around comment rows: cm/ sorts between them, so paging must skip it. */
+function commentRows() {
+    const rows = new Map();
+    for (const key of ["a/1", "b/1", "cm/b/x", "cm/mode", "cm/t/aaa", "cm/t/bbb", "d/1", "z/1"]) {
+        rows.set(key, rowOf(key, ALICE_BY, key.startsWith("cm/") ? { src: "cm" } : {}));
+    }
+    return rows;
+}
+
+test("key classes: thread is cm/t/, control is the rest of cm/, every other key is app", () => {
+    assert.equal(canvasKvKeyClass("cm/t/abc"), "thread");
+    assert.equal(canvasKvKeyClass("cm/mode"), "control");
+    assert.equal(canvasKvKeyClass("cm/b/batch1"), "control");
+    assert.equal(canvasKvKeyClass("cm/other"), "control");
+    assert.equal(canvasKvKeyClass("cm"), "app");
+    assert.equal(canvasKvKeyClass("cmx/t/1"), "app");
+    assert.equal(canvasKvKeyClass("app/cm/t/1"), "app");
+    assert.equal(CANVAS_COMMENT_THREAD_MAX_KEYS, 500);
+    assert.equal(CANVAS_COMMENT_THREAD_MAX_BYTES, 2 * 1024 * 1024);
+    assert.equal(CANVAS_COMMENT_THREAD_VALUE_MAX_BYTES, 32 * 1024);
+    assert.equal(CANVAS_COMMENT_CONTROL_VALUE_MAX_BYTES, 16 * 1024);
+});
+
+test("generic write refuses every cm/ key for every principal, before the store is touched", async () => {
+    const store = fakeStore({ policy: "readers", manifest: { write: "viewers", shared: ["*"] } });
+    for (const principal of [ALICE, BOB, ADA, AGENT]) {
+        const out = await writeCanvasKv(store, "s1", 1, principal, [
+            put("cm/t/abc", { text: "x" }), put("cm/mode", { on: true }), { op: "delete", key: "cm/b/1" }, put("cm/t/new", 1, { ifMatch: 0 }),
+        ]);
+        for (const r of out.results) {
+            assert.equal(r.ok, false, `${principal.kind}:${r.key}`);
+            assert.equal(r.code, "FORBIDDEN");
+            assert.equal(r.error, "cm/* is reserved for canvas comments");
+        }
+    }
+    assert.equal(store.writes.length, 0, "no refused op reached the store");
+    const refused = decideCanvasKvWrite(agent, put("cm/t/x", 1), null);
+    assert.deepEqual(refused, { ok: false, code: "FORBIDDEN", error: "cm/* is reserved for canvas comments" });
+    const ok = await writeCanvasKv(store, "s1", 1, ALICE, [put("cmx/1", 1), put("app/cm/t/1", 1)]);
+    assert.ok(ok.results.every((r) => r.ok), "only the cm/ prefix is reserved");
+});
+
+test("user and link reads hide cm/ in the store query: paging never names a cm/ key, get reports not found", async () => {
+    for (const principal of [ALICE, BOB, ADA, LINK]) {
+        const store = fakeStore({ rows: commentRows() });
+        const seen = [];
+        let after = null;
+        for (let i = 0; i < 20; i++) {
+            const page = await readCanvasKv(store, "s1", 1, principal, { limit: 1, ...(after ? { after } : {}) });
+            seen.push(...page.entries.map((e) => e.key));
+            if (page.nextAfter) assert.ok(!page.nextAfter.startsWith("cm/"), `${principal.kind}: cursor ${page.nextAfter}`);
+            if (!page.nextAfter) break;
+            after = page.nextAfter;
+        }
+        assert.deepEqual(seen, ["a/1", "b/1", "d/1", "z/1"], principal.kind);
+        assert.ok(store.lists.every((l) => l.exclude === "cm/"), "the exclusion is in the store query, before the limit");
+        const full = await readCanvasKv(store, "s1", 1, principal, { prefix: "cm/" });
+        assert.deepEqual(full.entries, [], "an explicit cm/ prefix finds nothing");
+        const getsBefore = store.gets.length;
+        for (const key of ["cm/t/aaa", "cm/mode", "cm/b/x"]) {
+            const one = await readCanvasKv(store, "s1", 1, principal, { key });
+            assert.deepEqual(one.entries, [], `${principal.kind}: ${key} is not found`);
+        }
+        assert.equal(store.gets.length, getsBefore, "a hidden key is never read");
+    }
+});
+
+test("the agent reads cm/ rows raw, with the envelope marker; a caller may ask to hide them", async () => {
+    const store = fakeStore({ rows: commentRows() });
+    const all = await readCanvasKv(store, "s1", 1, AGENT, {});
+    assert.deepEqual(all.entries.map((e) => e.key), ["a/1", "b/1", "cm/b/x", "cm/mode", "cm/t/aaa", "cm/t/bbb", "d/1", "z/1"]);
+    assert.equal(store.lists[0].exclude, null);
+    const thread = await readCanvasKv(store, "s1", 1, AGENT, { key: "cm/t/aaa" });
+    assert.equal(thread.entries[0].src, "cm");
+    assert.equal(thread.entries[0].v, "cm/t/aaa");
+    const app = await readCanvasKv(store, "s1", 1, AGENT, { key: "a/1" });
+    assert.equal("src" in app.entries[0], false, "an app row has no marker");
+    const hidden = await readCanvasKv(store, "s1", 1, AGENT, { limit: 3 }, { hideComments: true });
+    assert.deepEqual(hidden.entries.map((e) => e.key), ["a/1", "b/1", "d/1"]);
+    assert.equal(hidden.nextAfter, "d/1");
+    assert.deepEqual((await readCanvasKv(store, "s1", 1, AGENT, { key: "cm/mode" }, { hideComments: true })).entries, []);
+});
+
+test("writeCanvasCommentRow stamps {v, by, at, src: \"cm\"} and passes the class limits", async () => {
+    const store = fakeStore();
+    const by = { kind: "user", id: "test/alice", label: "Alice" };
+    let r = await writeCanvasCommentRow(store, "s1", 1, "cm/t/abc", { text: "hi" }, 0, by);
+    assert.deepEqual(r, { key: "cm/t/abc", ok: true, rev: 1 });
+    const w = store.writes[0];
+    assert.deepEqual(w.value.v, { text: "hi" });
+    assert.deepEqual(w.value.by, by);
+    assert.equal(w.value.src, "cm");
+    assert.match(w.value.at, /^\d{4}-\d{2}-\d{2}T/);
+    assert.equal(w.ifMatch, 0);
+    assert.deepEqual(w.limits, { maxKeys: 500, maxBytes: 2 * 1024 * 1024, maxValueBytes: 32 * 1024 });
+    r = await writeCanvasCommentRow(store, "s1", 1, "cm/mode", { on: true, setRev: 2 }, null);
+    assert.equal(r.ok, true);
+    assert.equal(store.writes[1].limits.maxValueBytes, 16 * 1024);
+    assert.equal(store.writes[1].value.src, "cm");
+    assert.equal(store.writes[1].value.by.kind, "user", "a default writer when none is given");
+    r = await writeCanvasCommentRow(store, "s1", 1, "cm/t/abc", null, 1);
+    assert.deepEqual(r, { key: "cm/t/abc", ok: true, rev: 2 });
+    assert.equal(store.writes[2].value, null, "null is a delete");
+    const entry = (await readCanvasKv(store, "s1", 1, AGENT, { key: "cm/mode" })).entries[0];
+    assert.equal(entry.src, "cm");
+});
+
+test("writeCanvasCommentRow refuses non-cm/ keys, bad keys, bad ifMatch and bad slots", async () => {
+    const store = fakeStore();
+    for (const key of ["app/x", "cm", "cmx/t/1", "cm/t/a b", "cm/t/../x"]) {
+        const r = await writeCanvasCommentRow(store, "s1", 1, key, {}, null);
+        assert.equal(r.ok, false, key);
+        assert.equal(r.code, "INVALID_KEY", key);
+    }
+    for (const ifMatch of [-1, 2.5, "abc"]) {
+        const r = await writeCanvasCommentRow(store, "s1", 1, "cm/t/a", {}, ifMatch);
+        assert.equal(r.code, "INVALID_REQUEST", String(ifMatch));
+    }
+    await assert.rejects(writeCanvasCommentRow(store, "s1", 11, "cm/t/a", {}, null), (e) => e.code === "INVALID_REQUEST");
+    assert.equal(store.writes.length, 0);
+});
+
+test("store statuses map to results whose messages name the limits of the key's class", async () => {
+    const statuses = () => [
+        { status: "conflict", rev: 3, sizeBytes: null },
+        { status: "too_large", rev: 0, sizeBytes: 40000 },
+        { status: "quota_keys", rev: 0, sizeBytes: 5 },
+        { status: "quota_bytes", rev: 0, sizeBytes: 5 },
+        { status: "not_found", rev: 0, sizeBytes: null },
+    ];
+    const thread = fakeStore({ statuses: statuses() });
+    const t = [];
+    for (const value of [1, 1, 1, 1, null]) t.push(await writeCanvasCommentRow(thread, "s1", 1, "cm/t/a", value, null));
+    assert.deepEqual(t.map((r) => [r.ok, r.code ?? null]), [[false, "CONFLICT"], [false, "TOO_LARGE"], [false, "QUOTA"], [false, "QUOTA"], [true, null]]);
+    assert.equal(t[0].rev, 3);
+    assert.match(t[1].error, /40000 bytes; the cap is 32768/);
+    assert.match(t[2].error, /500 comment threads/);
+    assert.match(t[3].error, /2097152-byte/);
+    assert.match(t[3].error, /comment/);
+    const control = fakeStore({ statuses: [{ status: "too_large", rev: 0, sizeBytes: 20000 }] });
+    const c = await writeCanvasCommentRow(control, "s1", 1, "cm/b/1", 1, null);
+    assert.match(c.error, /20000 bytes; the cap is 16384/);
+    const app = fakeStore({ statuses: statuses() });
+    const out = await writeCanvasKv(app, "s1", 1, ALICE, [put("app/a", 1), put("app/b", 1), put("app/c", 1), put("app/d", 1)]);
+    assert.match(out.results[1].error, /the cap is 16384/);
+    assert.match(out.results[2].error, /1000 keys/);
+    assert.match(out.results[3].error, /2097152-byte/);
 });
 
 // ─── Manifest ──────────────────────────────────────────────────
