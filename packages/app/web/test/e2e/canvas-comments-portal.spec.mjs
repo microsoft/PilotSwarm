@@ -213,6 +213,7 @@ for (const width of [1280, 820, 390]) {
             await page.mouse.click(spot.x, spot.y);
             await expect(box(page)).toBeVisible();
             await expect(box(page)).toContainText("“Rollback takes about 15 minutes and needs no data migration.”");
+            await expect(box(page).locator("textarea")).toBeFocused();
             // Esc on an empty box closes it without an Undo.
             await page.keyboard.press("Escape");
             await expect(box(page)).toHaveCount(0);
@@ -256,7 +257,7 @@ for (const width of [1280, 820, 390]) {
             const list = page.getByTestId("canvas-comments-list");
             await expect(list).toBeVisible();
             const surfaceWidth = (await page.locator(".ps-cmt-surface").first().boundingBox()).width;
-            if (!phone && surfaceWidth >= 700) {
+            if (surfaceWidth >= 700) {
                 // A side panel 250 px wide, beside the frame (not over it).
                 const lb = await list.boundingBox();
                 const fb = await frameEl.boundingBox();

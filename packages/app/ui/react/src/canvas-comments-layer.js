@@ -891,7 +891,7 @@ export function CanvasCommentsSurface({ ui, children }) {
     const overlayRef = React.useRef(null);
     const width = useWidth(rootRef);
     const active = Boolean(ui?.available);
-    const overlayList = Boolean(ui?.mobile) || (width > 0 && width < COMMENT_LIST_SIDE_MIN_PANE);
+    const overlayList = width > 0 && width < COMMENT_LIST_SIDE_MIN_PANE;
     const listShown = active && ui.listOpen;
     return React.createElement("div", {
         ref: rootRef,
