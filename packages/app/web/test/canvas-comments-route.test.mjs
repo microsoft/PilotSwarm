@@ -71,9 +71,9 @@ test("JSON only: another content type or a non-object body is refused", async ()
     const list = await h.post(ROUTE, { headers: alice, raw: "[1,2]" });
     assert.equal(list.status, 400);
     assert.equal(list.json.code, "INVALID_REQUEST");
+    // Malformed JSON fails in the app's body parser, before the route.
     const broken = await h.post(ROUTE, { headers: alice, raw: "{oops" });
     assert.equal(broken.status, 400);
-    assert.equal(broken.json.ok, false);
     assert.equal(h.calls.length, before);
 });
 

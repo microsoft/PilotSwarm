@@ -11,6 +11,7 @@ let h;
 before(async () => {
     h = await startCommentServer({
         PORTAL_AUTH_PROVIDER: "proxy", PORTAL_AUTH_PROXY_MODE: "header", PORTAL_AUTH_PROXY_TRUST_HEADERS: "true",
+        PORTAL_AUTHZ_DEFAULT_ROLE: "user",
     });
 });
 after(async () => { await h?.close(); });
