@@ -11,8 +11,8 @@
 //
 // It never receives comment text. It changes the page DOM in two ways only:
 // one <ps-comments> host with a closed shadow root, and one style element for
-// the text highlights. It calls preventDefault only on its own buttons, on its
-// own shortcut, and on the keys of the part picker while the picker is open.
+// the text highlights. It calls preventDefault only on its own buttons and on
+// the arrow keys, Enter and Esc while its part picker is open.
 //
 // canvasCommentKit() holds everything. The script string is its source, so it
 // must not use any name from this module's scope. The pure helpers are also
@@ -618,6 +618,9 @@ export function canvasCommentKit() {
             end: { target: captureTarget(endEl), offset: eo },
             prefix: startText.slice(Math.max(0, so - AFFIX), so),
             suffix: endText.slice(eo, eo + AFFIX),
+            // The quote shows at most 1,000 characters; this hash covers all
+            // of the selected text, so a change in the middle is seen.
+            qhash: hashOf(text),
         });
         if (!anchor) return null;
         return { anchor, quote: quoteOf(text) };
@@ -684,7 +687,9 @@ export function canvasCommentKit() {
                 const st = textInfo(rs.el).text;
                 const et = textInfo(re.el).text;
                 // A shrunk anchor keeps a shorter context, so compare the ends.
-                matches = typeof quote === "string" && quoteOf(rangeText(range)) === quote
+                const live = rangeText(range);
+                matches = typeof anchor.qhash === "string" && anchor.qhash === hashOf(live)
+                    && typeof quote === "string" && quoteOf(live) === quote
                     && st.slice(Math.max(0, so - AFFIX), so).endsWith(String(anchor.prefix || ""))
                     && et.slice(eo, eo + AFFIX).startsWith(String(anchor.suffix || ""));
             }
@@ -1376,7 +1381,8 @@ export function canvasCommentKit() {
             }
             if (!isShortcut(e)) return;
             if (inEditable(e.target)) return;
-            eat(e);
+            // The shortcut itself reaches the page untouched: only the
+            // picker keys, while the picker is open, are taken.
             if (picker) { closePicker(); return; }
             invalidate();
             const s = currentSelectionTarget();

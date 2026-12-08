@@ -380,6 +380,25 @@ test.describe("anchors", () => {
         expect(await resolveIn(frame, thread("m", multi))).toMatchObject({ status: "approximate", reason: "text-changed", k: "ship" });
     });
 
+    test("a long selection records the hash of its full text, so a middle edit is not exact", async ({ page }) => {
+        const mid = "middle words ".repeat(120).trim();
+        const base = `<!doctype html><html><body><p id="a">Start of the range here.</p><p data-k="mid">${mid}</p><p id="b">End of the range here.</p></body></html>`;
+        let frame = await openCanvas(page, base);
+        const cap = await captureText(frame, "of the range", "End of the");
+        expect(cap.quote.length).toBeLessThanOrEqual(1000);
+        expect(cap.anchor.qhash).toMatch(/^[0-9a-f]{64}$/);
+        expect(cap.anchor.qhash).not.toBe(cap.anchor.start.target.hash);
+        expect(await resolveIn(frame, thread("q", cap))).toMatchObject({ status: "exact" });
+        // Only the middle changes; both ends and the shown quote stay the same.
+        frame = await openCanvas(page, edit(base, [`${mid}</p>`, `${mid.slice(0, -5)}wards</p>`]));
+        expect(await resolveIn(frame, thread("q", cap))).toMatchObject({ status: "approximate", reason: "text-changed", k: "a" });
+        // Without the hash, a stored text anchor is never exact.
+        const bare = JSON.parse(JSON.stringify(cap));
+        delete bare.anchor.qhash;
+        frame = await openCanvas(page, base);
+        expect((await resolveIn(frame, thread("q", bare))).status).not.toBe("exact");
+    });
+
     test("an agent override with table evidence places the thread; without it, the original rules apply", async ({ page }) => {
         const base = fixture("release.html");
         let frame = await openCanvas(page, base);
@@ -573,6 +592,7 @@ for (const width of [1280, 820, 390]) {
         test("keyboard: the shortcut comments on a selection, or opens the part picker", async ({ page }) => {
             const frame = await openCanvas(page, fixture("release.html"));
             await sendState(page, state());
+            await frame.evaluate(() => { window.__keys = []; addEventListener("keydown", (e) => { if (e.code === "KeyM") window.__keys.push(e.defaultPrevented); }); });
             const p = await rectOf(frame, `[data-k="title"]`);
             await page.mouse.click(p.x + 2, p.y + 2);
             await page.keyboard.press("Control+Alt+KeyM");
@@ -597,6 +617,8 @@ for (const width of [1280, 820, 390]) {
             await page.keyboard.press("Control+Alt+KeyM");
             await expect.poll(async () => (await messages(page, "canvas-comment-target")).length).toBe(2);
             const second = (await messages(page, "canvas-comment-target"))[1];
+            // The shortcut itself reaches the page untouched.
+            expect(await frame.evaluate(() => window.__keys || [])).toEqual([false, false, false]);
             expect(second).toMatchObject({ quote: "Rollback", anchor: { kind: "text" } });
             expect(await frame.evaluate(() => document.querySelectorAll("[tabindex]").length)).toBe(0);
         });
