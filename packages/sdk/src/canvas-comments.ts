@@ -127,8 +127,10 @@ export type BatchRow = {
     status: "claimed" | "queued" | "returned" | "delivered";
     /** When the outcome was settled (delivered or returned). */
     settledAt?: string;
-    /** Items that were not marked sent at delivery, because they were deleted after the send. */
+    /** Items that were not marked sent at delivery, because they were deleted after the send (at most 20). */
     notes?: string[];
+    /** The sequence of the user.message that delivered it, while its thread writes are not all done. */
+    deliveredSeq?: number;
     /** The last session event sequence before the enqueue. */
     afterSeq: number;
     /** The last event sequence that a list scan has read. */
@@ -487,7 +489,7 @@ class Ctx {
         const data = (latest.data ?? {}) as Record<string, unknown>;
         const fromEvent = {
             comments: data.comments !== false,
-            clearedRev: Math.max(record?.clearedRev ?? 0, Number(data.clearedRev) || 0),
+            clearedRev: Math.max(record?.clearedRev ?? 0, Number(data.clearedRev) || 0, await canvasCommentClearedRevFromEvents(this.store, this.sid, this.slot)),
             drawnRev: latest.rev,
         };
         if (latest.rev > 0) {
@@ -790,7 +792,12 @@ function checkSend(send: unknown): string | null {
 async function withSend(ctx: Ctx, saved: Extract<CommentResult, { ok: true }>, send: unknown, items: Array<{ tid: string; rid: string | null }>): Promise<CommentResult> {
     if (!isPlainObject(send)) return saved;
     const sent = await sendItems(ctx, String(send.batch), items);
-    if (!sent.ok) return { ...sent, ...(saved.thread ? { thread: saved.thread } : {}) };
+    if (!sent.ok) {
+        // The failed send may have fenced the thread: answer its current revision.
+        const tid = saved.thread?.tid;
+        const fresh = tid ? (await ctx.viewsOf([tid]))[0] : undefined;
+        return { ...sent, ...(fresh ?? saved.thread ? { thread: fresh ?? saved.thread } : {}) };
+    }
     const thread = sent.threads?.find((t) => t.tid === saved.thread?.tid) ?? saved.thread;
     return { ok: true, thread, batch: sent.batch, ...(sent.threads ? { threads: sent.threads } : {}) };
 }
@@ -917,11 +924,33 @@ async function opMode(ctx: Ctx, r: Record<string, any>): Promise<CommentResult> 
 
 /** True when a `session.canvas_updated` event of this slot records `rev` as a draw that is not a clear. */
 async function committedDraw(ctx: Ctx, rev: number): Promise<boolean> {
-    const rows = await ctx.store.getSessionEventsBefore(ctx.sid, Number.MAX_SAFE_INTEGER, CANVAS_EVENT_WINDOW, ["session.canvas_updated"]);
-    return (rows || []).some((row) => {
-        const data = (row?.data ?? {}) as Record<string, unknown>;
-        return eventSlot(row) === ctx.slot && Number(data.rev) === rev && Number(data.clearedRev) !== rev;
-    });
+    // Page back through the draw events of every slot until this slot's revisions are older than `rev`.
+    let before = Number.MAX_SAFE_INTEGER;
+    for (let page = 0; page < 10; page++) {
+        const rows = await ctx.store.getSessionEventsBefore(ctx.sid, before, CANVAS_EVENT_WINDOW, ["session.canvas_updated"]);
+        if (!rows?.length) return false;
+        let older = false;
+        for (const row of rows) {
+            const data = (row?.data ?? {}) as Record<string, unknown>;
+            if (eventSlot(row) !== ctx.slot) continue;
+            if (Number(data.rev) === rev) return Number(data.clearedRev) !== rev;
+            if (Number(data.rev) < rev) older = true;
+        }
+        if (older || rows.length < CANVAS_EVENT_WINDOW) return false;
+        before = Math.min(...rows.map((row) => Number(row.seq) || 0));
+    }
+    return false;
+}
+
+/** The highest clear revision any recent draw of this slot records (a clear whose record write failed counts). */
+export async function canvasCommentClearedRevFromEvents(store: Pick<CanvasCommentStore, "getSessionEventsBefore">, sessionId: string, slot: number): Promise<number> {
+    const rows = await store.getSessionEventsBefore(sessionId, Number.MAX_SAFE_INTEGER, CANVAS_EVENT_WINDOW, ["session.canvas_updated"]);
+    let cleared = 0;
+    for (const row of rows || []) {
+        if (eventSlot(row) !== slot) continue;
+        cleared = Math.max(cleared, Number(((row?.data ?? {}) as Record<string, unknown>).clearedRev) || 0);
+    }
+    return cleared;
 }
 
 async function opReanchor(ctx: Ctx, r: Record<string, any>): Promise<CommentResult> {
@@ -985,7 +1014,7 @@ async function sendItems(ctx: Ctx, batch: string, items: Array<{ tid: string; ri
         const view = ctx.batchView(batch, row);
         if ([...view.items].sort().join(",") !== [...wanted].sort().join(",")) return fail("CONFLICT", "This send id was used for other comments.");
         if (row.status === "claimed" && view.stale) {
-            return fenceAndEnqueue(ctx, batch, { value: row, krev: existing.krev, updatedAt: existing.updatedAt });
+            return fenceAndEnqueue(ctx, batch, { value: row, krev: existing.krev, updatedAt: existing.updatedAt }, false);
         }
         return { ok: true, batch: view, threads: await ctx.viewsOf(view.items.map((k) => k.split("/")[0])) };
     }
@@ -1028,26 +1057,37 @@ async function sendItems(ctx: Ctx, batch: string, items: Array<{ tid: string; ri
     await ctx.deps.hooks?.afterClaim?.();
     const me = await ctx.batchRow(batch);
     if (!me) return fail("CONFLICT", "This send was withdrawn.");
-    return fenceAndEnqueue(ctx, batch, me);
+    return fenceAndEnqueue(ctx, batch, me, true);
 }
 
 /**
- * After a claim (a new one, or a stale one sent again): check it still may send, fence the threads, then enqueue.
+ * After a claim: check it still may send, fence the threads, then enqueue. `first` is true for a new claim (no
+ * attempt of this batch can have reached the queue) and false for "Send again" of a stale claim.
  *
- * 1. Of two live batches that hold one item, the one claimed first wins; a tie stops both.
- * 2. Each thread of the batch is written again with the same content at its current revision (a fence). An edit
- *    or a reply delete that read the row before the claim now fails its compare-and-set; one that reads after it
- *    sees the claim and is refused. The content never changes, so a refused send leaves no mark but a revision.
- * 3. Every item must still exist, be the caller's and be unsent at the fenced revision. The message is built from
- *    the fenced rows, so the agent reads exactly the text that delivery marks as sent.
+ * New claim:
+ * 1. An older live batch that holds one of the items stops it; a later claim stops itself when it reads this one.
+ * 2. Each thread is written again with the same content at the revision step 1 read (a fence). If any write
+ *    conflicts, something changed after step 1 (an edit, a reply, another batch's fence): the claim is withdrawn.
+ *    Two claims of one item read the same revision, so at most one fence succeeds; a claim that reads after a fence
+ *    sees the other claim in step 1. An edit that read before the fence fails; one that reads after it is refused.
+ * 3. Every item must still be the caller's and unsent. Items deleted before the fence leave the batch row.
+ * 4. A proven refusal of the enqueue withdraws the claim; an unknown outcome keeps it.
+ *
+ * Stale claim sent again: an earlier attempt may have reached the queue, so the claim is never withdrawn here. Its
+ * own outcome is looked for first; an item already marked sent can only be this batch's (partial) delivery.
  */
-async function fenceAndEnqueue(ctx: Ctx, batch: string, me: Row<BatchRow>): Promise<CommentResult> {
+async function fenceAndEnqueue(ctx: Ctx, batch: string, me: Row<BatchRow>, first: boolean): Promise<CommentResult> {
     const batchKey = BATCH_PREFIX + batch;
     const mine = new Set(itemKeysOf(me.value));
     const withdraw = async (result: Fail): Promise<Fail> => {
-        await deleteBatch(ctx, batch, "withdrawing the send");
+        if (first) await deleteBatch(ctx, batch, "withdrawing the send");
         return result;
     };
+    if (!first) {
+        const { found } = await scanOutcomes(ctx, [{ batch, ...me }], (b) => Math.max(Number(b.value.afterSeq) || 0, Number(b.value.scanSeq) || 0));
+        const outcome = found.get(batch);
+        if (outcome) return applyOutcome(ctx, batch, me, outcome.kind, outcome.seq);
+    }
     const clash: string[] = [];
     for (const b of await ctx.batches()) {
         if (b.batch === batch || !isLive(b.value)) continue;
@@ -1057,43 +1097,56 @@ async function fenceAndEnqueue(ctx: Ctx, batch: string, me: Row<BatchRow>): Prom
     }
     if (clash.length) return withdraw(fail("CONFLICT", "Another send already holds these comments.", { changed: [...new Set(clash)] }));
     const parsed = (me.value.items || []).map(parseBatchItem).filter((x): x is NonNullable<typeof x> => x !== null);
-    const byThread = new Map<string, Array<string | null>>();
+    const byThread = new Map<string, { krev: number; rids: Array<string | null> }>();
     for (const it of parsed) {
-        if (!byThread.has(it.tid)) byThread.set(it.tid, []);
-        byThread.get(it.tid)!.push(it.rid);
+        if (!byThread.has(it.tid)) byThread.set(it.tid, { krev: it.krev, rids: [] });
+        byThread.get(it.tid)!.rids.push(it.rid);
     }
-    const parts: Array<{ tid: string; rid: string | null; thread: ThreadRow; reply: Reply | null }> = [];
+    const parts: Array<{ tid: string; rid: string | null; thread: ThreadRow; reply: Reply | null; krev: number }> = [];
     const changed: string[] = [];
-    for (const [tid, rids] of byThread) {
-        let fenced: ThreadRow | null = null;
-        for (let attempt = 0; attempt <= RETRIES; attempt++) {
-            const t = await ctx.thread(tid);
-            if (!t) break; // withdrawn by its author, the owner or an admin
-            const w = await ctx.put(THREAD_PREFIX + tid, t.value, t.krev, "fencing the thread", t.by ?? ctx.who.by);
-            if (w.ok) { fenced = t.value; break; }
-            if (w.code !== "CONFLICT") return withdraw(writeFail(w, "thread"));
-        }
-        if (!fenced) {
-            if (await ctx.thread(tid)) return withdraw(fail("CONFLICT", "The thread changed too often. Send again.", { changed: rids.map((rid) => itemKey(tid, rid)) }));
-            continue;
+    let partlySent = false;
+    for (const [tid, { krev, rids }] of byThread) {
+        const t = await ctx.thread(tid);
+        if (!t) continue; // withdrawn by its author, the owner or an admin
+        let fencedKrev = t.krev;
+        if (first) {
+            const w = await ctx.put(THREAD_PREFIX + tid, t.value, krev, "fencing the thread", t.by ?? ctx.who.by);
+            if (!w.ok) {
+                return withdraw(w.code === "CONFLICT"
+                    ? fail("CONFLICT", "These comments changed while sending. Send again.", { changed: rids.map((rid) => itemKey(tid, rid)) })
+                    : writeFail(w, "thread"));
+            }
+            fencedKrev = w.rev ?? t.krev;
         }
         for (const rid of rids) {
-            const reply = rid ? fenced.replies.find((x) => x.rid === rid) ?? null : null;
+            const reply = rid ? t.value.replies.find((x) => x.rid === rid) ?? null : null;
             if (rid && !reply) continue; // withdrawn
-            const item = reply ?? fenced;
-            if (!samePerson(item.author, ctx.who.person) || item.sent === 1) { changed.push(itemKey(tid, rid)); continue; }
-            parts.push({ tid, rid, thread: fenced, reply });
+            const item = reply ?? t.value;
+            if (!samePerson(item.author, ctx.who.person)) { changed.push(itemKey(tid, rid)); continue; }
+            if (item.sent === 1) { if (first) changed.push(itemKey(tid, rid)); else partlySent = true; continue; }
+            parts.push({ tid, rid, thread: t.value, reply, krev: fencedKrev });
         }
     }
+    if (partlySent) return applyOutcome(ctx, batch, me, "delivered", null);
     if (changed.length) return withdraw(fail("CONFLICT", "Some comments cannot be sent: they changed or were sent.", { changed }));
     const tids = [...byThread.keys()];
-    if (parts.length === 0) return withdraw(fail("NOT_FOUND", "Every comment of this send was deleted."));
+    if (parts.length === 0) {
+        if (first) return withdraw(fail("NOT_FOUND", "Every comment of this send was deleted."));
+        return applyOutcome(ctx, batch, me, "returned", null);
+    }
+    if (first && parts.length !== parsed.length) {
+        // Keep only what is sent, so settlement and the receipt name the real membership.
+        const row: BatchRow = { ...me.value, items: parts.map((p) => `${p.tid}/${p.rid ?? "-"}@${p.krev}`) };
+        const w = await ctx.put(batchKey, row, me.krev, "recording the sent items");
+        if (!w.ok) return withdraw(fail("CONFLICT", "This send changed. Send again."));
+        me = { ...me, value: row, krev: w.rev ?? me.krev };
+    }
     const prompt = buildMessage(ctx.slot, batch, parts, ctx.deps.sender);
     // Step 2, enqueue.
     try {
         await ctx.deps.enqueue!(prompt, { clientMessageIds: [canvasCommentQueueId(ctx.slot, batch)] });
     } catch (error: any) {
-        if (error?.enqueueOutcomeUnknown === true) {
+        if (error?.enqueueOutcomeUnknown === true || !first) {
             // The queue may have taken it. The claim stays: an event settles it, or "Send again" after 2 minutes
             // enqueues the same id, which the queue drops while the first copy is pending or recent.
             const cur = await ctx.batchRow(batch);
@@ -1166,17 +1219,18 @@ async function opReconcile(ctx: Ctx, r: Record<string, any>): Promise<CommentRes
         return fail("NOT_FOUND", "This send is not known.");
     }
     if (!samePerson(cur.value.author, ctx.who.person)) return fail("FORBIDDEN", "Only the person who sent it reconciles a send.");
+    if (isLive(cur.value) && Number(cur.value.deliveredSeq) > 0) return applyOutcome(ctx, r.batch, cur, "delivered", Number(cur.value.deliveredSeq));
     if (!isLive(cur.value) || !outcome || r.seq <= (Number(cur.value.afterSeq) || 0)) {
         return { ok: true, batch: ctx.batchView(r.batch, cur.value), threads: await ctx.viewsOf(batchTids(cur.value)) };
     }
-    return applyOutcome(ctx, r.batch, cur, outcome);
+    return applyOutcome(ctx, r.batch, cur, outcome, r.seq);
 }
 
 function batchTids(row: BatchRow): string[] {
     return (row.items || []).map(parseBatchItem).filter((x): x is NonNullable<typeof x> => x !== null).map((x) => x.tid);
 }
 
-async function applyOutcome(ctx: Ctx, batch: string, start: Row<BatchRow>, outcome: "delivered" | "returned"): Promise<Extract<CommentResult, { ok: true }>> {
+async function applyOutcome(ctx: Ctx, batch: string, start: Row<BatchRow>, outcome: "delivered" | "returned", seq: number | null): Promise<Extract<CommentResult, { ok: true }>> {
     const batchKey = BATCH_PREFIX + batch;
     const tids = batchTids(start.value);
     if (outcome === "returned") {
@@ -1225,18 +1279,34 @@ async function applyOutcome(ctx: Ctx, batch: string, start: Row<BatchRow>, outco
         if (!done) complete = false;
     }
     if (!complete) {
-        const cur = await ctx.batchRow(batch);
+        // Remember the delivery, so the next list settles it without finding the event again.
+        let cur = await ctx.batchRow(batch);
+        if (cur && seq !== null && isLive(cur.value) && cur.value.deliveredSeq !== seq) {
+            const row: BatchRow = { ...cur.value, deliveredSeq: seq };
+            const w = await ctx.put(batchKey, row, cur.krev, "recording the delivery event");
+            if (w.ok) cur = { ...cur, value: row, krev: w.rev ?? cur.krev };
+        }
         return { ok: true, batch: ctx.batchView(batch, (cur ?? start).value), threads: await ctx.viewsOf(tids) };
     }
     // The batch stays as a receipt the agent can still list by batch id; the author's list prunes it later.
+    // Delivered is reported only once the receipt is stored.
     for (let attempt = 0; attempt <= RETRIES + 2; attempt++) {
         const cur = await ctx.batchRow(batch);
-        if (!cur || cur.value.status === "delivered") break;
-        const row: BatchRow = { ...cur.value, status: "delivered", settledAt: ctx.iso(), ...(notes.length ? { notes: [...new Set(notes)] } : {}) };
+        if (!cur || cur.value.status === "delivered") {
+            return { ok: true, batch: ctx.batchView(batch, (cur ?? start).value, "delivered"), threads: await ctx.viewsOf(tids) };
+        }
+        const { deliveredSeq: _done, ...rest } = cur.value;
+        const kept = [...new Set(notes)];
+        const row: BatchRow = {
+            ...rest, status: "delivered", settledAt: ctx.iso(),
+            ...(kept.length ? { notes: kept.length > 20 ? [...kept.slice(0, 19), `${kept.length - 19} more deleted after send`] : kept } : {}),
+        };
         const w = await ctx.put(batchKey, row, cur.krev, "recording the delivery");
-        if (w.ok || w.code !== "CONFLICT") break;
+        if (w.ok) return { ok: true, batch: ctx.batchView(batch, row), threads: await ctx.viewsOf(tids) };
+        if (w.code !== "CONFLICT") break;
     }
-    return { ok: true, batch: ctx.batchView(batch, start.value, "delivered"), threads: await ctx.viewsOf(tids) };
+    const cur = await ctx.batchRow(batch);
+    return { ok: true, batch: ctx.batchView(batch, (cur ?? start).value), threads: await ctx.viewsOf(tids) };
 }
 
 /**
@@ -1244,10 +1314,10 @@ async function applyOutcome(ctx: Ctx, batch: string, start: Row<BatchRow>, outco
  * Returns the outcomes found and the highest sequence older than the safety lag (a cursor a batch may store).
  */
 async function scanOutcomes(ctx: Ctx, batches: Array<{ batch: string } & Row<BatchRow>>, cursor: (b: Row<BatchRow>) => number):
-    Promise<{ found: Map<string, "delivered" | "returned">; safe: number }> {
+    Promise<{ found: Map<string, { kind: "delivered" | "returned"; seq: number }>; safe: number }> {
     const now = ctx.now();
     let after = Math.min(...batches.map(cursor));
-    const found = new Map<string, "delivered" | "returned">();
+    const found = new Map<string, { kind: "delivered" | "returned"; seq: number }>();
     let safe = after;
     let young = false;
     for (let page = 0; page < CANVAS_COMMENT_SCAN_MAX_PAGES && found.size < batches.length; page++) {
@@ -1257,7 +1327,7 @@ async function scanOutcomes(ctx: Ctx, batches: Array<{ batch: string } & Row<Bat
             for (const b of batches) {
                 if (found.has(b.batch) || seq <= cursor(b)) continue;
                 const outcome = outcomeOf(ev, ctx.slot, b.batch);
-                if (outcome) found.set(b.batch, outcome);
+                if (outcome) found.set(b.batch, { kind: outcome, seq });
             }
             const at = ev.createdAt instanceof Date ? ev.createdAt.getTime() : Date.parse(String(ev.createdAt));
             if (!young && Number.isFinite(at) && now - at >= CANVAS_COMMENT_SCAN_SAFETY_MS) safe = Math.max(safe, seq);
@@ -1286,13 +1356,17 @@ async function reconcileMine(ctx: Ctx): Promise<BatchView[]> {
         }
     }
     const cursor = (b: Row<BatchRow>) => Math.max(Number(b.value.afterSeq) || 0, Number(b.value.scanSeq) || 0);
-    const live = mine.filter((b) => isLive(b.value));
+    // A delivery found before, whose thread writes did not all land, settles without another scan.
+    for (const b of mine) {
+        if (isLive(b.value) && Number(b.value.deliveredSeq) > 0) await applyOutcome(ctx, b.batch, b, "delivered", Number(b.value.deliveredSeq));
+    }
+    const live = mine.filter((b) => isLive(b.value) && !(Number(b.value.deliveredSeq) > 0));
     if (live.length > 0) {
         const { found, safe } = await scanOutcomes(ctx, live, cursor);
         for (const b of live) {
             const outcome = found.get(b.batch);
             if (outcome) {
-                await applyOutcome(ctx, b.batch, b, outcome);
+                await applyOutcome(ctx, b.batch, b, outcome.kind, outcome.seq);
             } else if (safe > cursor(b)) {
                 await ctx.put(BATCH_PREFIX + b.batch, { ...b.value, scanSeq: safe }, b.krev, "storing the scan cursor").catch(() => undefined);
             }

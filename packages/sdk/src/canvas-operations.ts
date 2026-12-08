@@ -24,7 +24,7 @@ import {
     CANVAS_COMMENT_THREAD_MAX_KEYS, CANVAS_KV_LIST_PAGE, CANVAS_KV_MAX_KEYS, readCanvasKv, writeCanvasKv, type CanvasKvEntry,
 } from "./canvas-kv.js";
 import { publishCanvasApp } from "./canvas-app-catalog.js";
-import { canvasCommentAutoOn, canvasCommentOp, type CanvasCommentStore } from "./canvas-comments.js";
+import { canvasCommentAutoOn, canvasCommentClearedRevFromEvents, canvasCommentOp, type CanvasCommentStore } from "./canvas-comments.js";
 import { CANVAS_SLOT_ERROR, WORKFLOW_SCRIPT_MUST_NAME_CANVAS, canvasArtifactFilename, normalizeCanvasSlot, eventSlot, latestCanvasEventData, latestCanvasRev } from "./canvas-support.js";
 import { CANVAS_EVENT_WINDOW } from "../api/src/canvas-slots.js";
 import { isOwnerOnlyArtifact } from "../api/src/session-authz.js";
@@ -388,9 +388,8 @@ async function carriedClearedRev(catalog: any, target: string, slot: number): Pr
     try {
         fromRecord = Number((await catalog.getCanvasCommentSettings?.(target, slot))?.clearedRev) || 0;
     } catch { /* the event decides */ }
-    // The event too: a record write can fail after its draw event, and the record would then miss that clear.
-    const latest = await latestCanvasEventData(catalog, target, slot);
-    return Math.max(fromRecord, Number((latest.data as any)?.clearedRev) || 0);
+    // The recent draw events too: a record write can fail after its draw event, and the record would miss that clear.
+    return Math.max(fromRecord, await canvasCommentClearedRevFromEvents(catalog, target, slot));
 }
 
 export function createCanvasOperations(deps: CanvasOperationDeps) {
