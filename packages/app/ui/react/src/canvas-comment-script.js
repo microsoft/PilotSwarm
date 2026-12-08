@@ -885,7 +885,7 @@ export function canvasCommentKit() {
         let hoverEl = null;
         let hoverHold = 0;
         let hideTimer = 0;
-        let widenTo = null;
+        let hoverNext = null;
         let selTarget = null;
         let picker = null;
         let results = new Map();
@@ -1051,7 +1051,7 @@ export function canvasCommentKit() {
         // relayout between pointer down and click never loses the click.
         // They take no tab stop: the page's tab order stays as it was.
         const buttons = new Map();
-        function button(key, kind, label, count, act) {
+        function button(key, kind, label, count, act, target) {
             let b = buttons.get(key);
             if (!b) {
                 b = doc.createElement("button");
@@ -1060,12 +1060,15 @@ export function canvasCommentKit() {
                 const stop = (e) => { e.stopPropagation(); };
                 const hold = (e) => { e.preventDefault(); e.stopPropagation(); };
                 // A touch acts on lift: some engines send no click for a tap
-                // on a shadow button. The click that may follow is ignored.
+                // on a shadow button. The click that may follow is ignored,
+                // unless the button points at another part by then.
                 let actedAt = 0;
+                let actedFor = null;
                 let touchAt = null;
                 const act = () => {
-                    if (Date.now() - actedAt < 600) return;
+                    if (Date.now() - actedAt < 600 && actedFor === b.psFor) return;
                     actedAt = Date.now();
+                    actedFor = b.psFor;
                     if (b.psAct) b.psAct();
                 };
                 const lifted = (x, y) => touchAt && Math.hypot(x - touchAt.x, y - touchAt.y) < 10;
@@ -1104,6 +1107,7 @@ export function canvasCommentKit() {
                 if (count) b.appendChild(doc.createTextNode(String(count)));
             }
             b.psAct = act;
+            b.psFor = target || null;
             b.psUsed = true;
             return b;
         }
@@ -1269,7 +1273,7 @@ export function canvasCommentKit() {
                         invalidate();
                         const cap = el.isConnected ? capturePart(el) : null;
                         if (cap) postTarget(cap, el.getBoundingClientRect());
-                    });
+                    }, el);
                     place(b, s);
                 }
             }
@@ -1300,15 +1304,15 @@ export function canvasCommentKit() {
         function setHover(el, hold) {
             win.clearTimeout(hideTimer);
             hideTimer = 0;
-            widenTo = null;
+            hoverNext = null;
             if (el !== hoverEl) { hoverEl = el; scheduleLayout(); }
             if (hold) hoverHold = Date.now() + hold;
         }
 
         function hideHoverSoon(ms) {
-            if ((hideTimer && !widenTo) || !hoverEl) return;
+            if ((hideTimer && !hoverNext) || !hoverEl) return;
             win.clearTimeout(hideTimer);
-            widenTo = null;
+            hoverNext = null;
             hideTimer = win.setTimeout(() => {
                 hideTimer = 0;
                 if (Date.now() < hoverHold) return;
@@ -1317,16 +1321,16 @@ export function canvasCommentKit() {
             }, ms);
         }
 
-        // From a part to the part around it (a label to its diagram): wait a
-        // moment, so the pointer can cross the outer part to the inner part's
-        // button.
-        function widenHoverSoon(el, ms) {
-            if (hideTimer && widenTo === el) return;
+        // Between nested parts (a label and its diagram) the hover moves after
+        // a moment, so the pointer can cross one part on its way to the
+        // other part's button.
+        function moveHoverSoon(el, ms) {
+            if (hideTimer && hoverNext === el) return;
             win.clearTimeout(hideTimer);
-            widenTo = el;
+            hoverNext = el;
             hideTimer = win.setTimeout(() => {
                 hideTimer = 0;
-                widenTo = null;
+                hoverNext = null;
                 if (Date.now() < hoverHold || !el.isConnected) return;
                 hoverEl = el;
                 scheduleLayout();
@@ -1335,10 +1339,10 @@ export function canvasCommentKit() {
 
         function onMouseMove(e) {
             if (!state || !state.canWrite || pointerDown) return;
-            if (e.target === host) { win.clearTimeout(hideTimer); hideTimer = 0; widenTo = null; return; }
+            if (e.target === host) { win.clearTimeout(hideTimer); hideTimer = 0; hoverNext = null; return; }
             const el = partOf(e.target);
             if (el && !inEditable(el)) {
-                if (hoverEl && el !== hoverEl && hoverEl.isConnected && el.contains(hoverEl)) widenHoverSoon(el, 300);
+                if (hoverEl && el !== hoverEl && hoverEl.isConnected && (el.contains(hoverEl) || hoverEl.contains(el))) moveHoverSoon(el, 300);
                 else setHover(el, 0);
             } else hideHoverSoon(300);
         }
@@ -1531,7 +1535,7 @@ export function canvasCommentKit() {
             if (layoutFrame) win.cancelAnimationFrame(layoutFrame);
             layoutFrame = 0;
             hoverEl = null;
-            widenTo = null;
+            hoverNext = null;
             selTarget = null;
             picker = null;
             pointerDown = false;
