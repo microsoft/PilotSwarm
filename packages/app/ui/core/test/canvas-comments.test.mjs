@@ -618,3 +618,19 @@ test("a socket reconnect re-lists every watched slot of the session", async () =
     const lists = t.calls.filter((x) => x.request.op === "list").map((x) => x.request.slot).sort();
     assert.deepEqual(lists, [1, 3]);
 });
+
+test("the transient canvas_comments_resync event re-lists every watched slot (T6 wiring)", async () => {
+    let onEvent = null;
+    const t = fakeTransport(() => ({ ok: true, threads: [], nextAfter: null }), {
+        subscribeSession: (_sid, handler) => { onEvent = handler; return () => {}; },
+        getSessionEvents: async () => [],
+    });
+    const c = controllerWith(t);
+    c.dispatch({ type: "canvasComments/loaded", sessionId: "s1", slot: 2, threads: [] });
+    c.attachActiveSession("s1");
+    await settle();
+    t.calls.length = 0;
+    onEvent({ eventType: "session.canvas_comments_resync", sessionId: "s1", transient: true });
+    await settle();
+    assert.deepEqual(t.calls.map((x) => x.request), [{ op: "list", slot: 2 }]);
+});
