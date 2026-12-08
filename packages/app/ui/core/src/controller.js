@@ -31,7 +31,7 @@ import {
 import { applySessionUsageEvent, cloneContextUsageSnapshot } from "./context-usage.js";
 import { validateCanvasAction, formatCanvasActionPrompt, createCanvasActionLimiter } from "./canvas-actions.js";
 import {
-    canvasCommentBatchAction, canvasCommentBatchItems, canvasCommentKeyKind, isCanvasCommentBatchOpen, isCanvasCommentKey,
+    canvasCommentBatchAction, canvasCommentBatchItems, canvasCommentItemKey, canvasCommentKeyKind, isCanvasCommentBatchOpen, isCanvasCommentKey,
     myCanvasCommentSavedItems, newCanvasCommentBatchId, newCanvasCommentId, selectCanvasCommentSlot,
 } from "./canvas-comments.js";
 import { shouldKeepSessionWarning } from "./session-errors.js";
@@ -8467,6 +8467,19 @@ export class PilotSwarmUiController {
         if (!batchId) batchId = newCanvasCommentBatchId();
         const result = await this._canvasCommentRequest(sessionId, { op: "send", slot, batch: batchId, items: sendItems });
         this._applyCanvasCommentResult(sessionId, slot, result);
+        // Once the new send is queued (or delivered), the server deletes my
+        // returned sends that held any of its items; drop them here too, so
+        // their "Not delivered" notice goes.
+        if (result?.ok && ["queued", "delivered"].includes(result.batch?.status)) {
+            const sent = new Set(sendItems.map((item) => canvasCommentItemKey(item.tid, item.rid)));
+            const held = selectCanvasCommentSlot(this.getState(), sessionId, slot)?.batches || {};
+            for (const old of Object.values(held)) {
+                if (old?.status !== "returned" || old.batch === batchId || !Array.isArray(old.items)) continue;
+                if (old.items.some((key) => sent.has(key))) {
+                    this.dispatch({ type: "canvasComments/batchUpdated", sessionId, slot, batchId: old.batch, removed: true });
+                }
+            }
+        }
         // `batch` is the id; the server's batch view is `batchView`.
         return { ...result, batch: result.batch?.batch || batchId, batchView: result.batch ?? null };
     }
