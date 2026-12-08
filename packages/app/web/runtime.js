@@ -2124,7 +2124,11 @@ export class PortalRuntime {
         if (typeof this.transport.canvasComments !== "function") {
             throw Object.assign(new Error("Canvas comments are not available on this deployment."), { code: "NOT_FOUND", status: 404 });
         }
-        return this.transport.canvasComments(String(sessionId), request, this._canvasKvPrincipal(authContext, owner, resourceAdmin));
+        const sender = op === "send" || request.send
+            ? this._buildSender(authContext, snapshot, { isAdmin: resourceAdmin, origin: "portal" })
+            : undefined;
+        return this.transport.canvasComments(String(sessionId), request,
+            this._canvasKvPrincipal(authContext, owner, resourceAdmin), sender ? { sender } : undefined);
     }
 
     /**

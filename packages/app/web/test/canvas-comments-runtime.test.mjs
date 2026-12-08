@@ -39,8 +39,8 @@ function runtimeWith(transportOverrides = {}) {
     runtime.transport = {
         getSessionAccess: async (sessionId, viewer) => snapshotFor(sessionId, viewer),
         getWorkflowInputPolicy: async () => ({ canSendPrompt: true }),
-        canvasComments: async (sessionId, request, principal) => {
-            calls.push({ sessionId, request, principal });
+        canvasComments: async (sessionId, request, principal, options) => {
+            calls.push({ sessionId, request, principal, options });
             // An app-row policy that admits readers must not matter: the fake
             // accepts everything, so any refusal below is the runtime's.
             return { ok: true, echo: request.op };
@@ -63,6 +63,17 @@ test("passes the request and the signed-in principal, built as for canvas KV, to
     assert.deepEqual(calls[0].principal, { kind: "user", provider: "dev", subject: "alice", isAdmin: false, label: "Alice Anderson" });
     await runtime.canvasComments("private", LIST, ADA);
     assert.equal(calls[1].principal.isAdmin, true, "a resource admin is marked admin");
+});
+
+test("a send carries the server-stamped sender; other operations carry none", async () => {
+    const { runtime, calls } = runtimeWith();
+    await runtime.canvasComments("private", { op: "send", slot: 1, batch: "b-1", items: [] }, ALICE);
+    await runtime.canvasComments("private", { ...CREATE, send: { batch: "b-2" } }, ALICE);
+    await runtime.canvasComments("private", CREATE, ALICE);
+    assert.equal(calls[0].options.sender.subject, "alice");
+    assert.equal(calls[0].options.sender.origin, "portal");
+    assert.equal(calls[1].options.sender.subject, "alice");
+    assert.equal(calls[2].options, undefined);
 });
 
 test("reads need session read; a stranger gets NOT_FOUND even while ownership enforcement is off", async () => {

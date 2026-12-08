@@ -8481,7 +8481,7 @@ export class PilotSwarmUiController {
     /**
      * A queue event that names one of my open batches (claimed or queued)
      * reconciles it: user.message, session.fifo_overflow and
-     * pending_messages.cancelled carry the batch id in clientMessageIds.
+     * pending_messages.cancelled carry "cm:<slot>:<batch>" in clientMessageIds.
      */
     reconcileCanvasCommentBatchesForEvent(sessionId, event) {
         if (!["user.message", "session.fifo_overflow", "pending_messages.cancelled"].includes(event?.eventType)) return;
@@ -8492,9 +8492,13 @@ export class PilotSwarmUiController {
         for (let slot = 1; slot <= CANVAS_SLOT_MAX; slot += 1) {
             const batches = bySlotKey[canvasPrefKey(sessionId, slot)]?.batches;
             if (!batches) continue;
+            // The server queues a send as "cm:<slot>:<batch>" (canvasCommentQueueId).
+            const prefix = `cm:${slot}:`;
             for (const id of ids) {
-                if (typeof id === "string" && isCanvasCommentBatchOpen(batches[id])) {
-                    this.reconcileCanvasCommentBatch(sessionId, slot, { batch: id, seq }).catch(() => {});
+                if (typeof id !== "string" || !id.startsWith(prefix)) continue;
+                const batch = id.slice(prefix.length);
+                if (isCanvasCommentBatchOpen(batches[batch])) {
+                    this.reconcileCanvasCommentBatch(sessionId, slot, { batch, seq }).catch(() => {});
                 }
             }
         }
