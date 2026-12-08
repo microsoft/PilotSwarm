@@ -271,11 +271,11 @@ describe("canvas comments store (migration 0106)", () => {
 
             // Thread key cap: 500, counting thread rows only.
             await seedRows(client, env.cmsSchema, sid, 1, "cm/t/k", 498);
-            r = await catalog.canvasKvWrite(sid, 1, "cm/t/k-last", sizedCm(20), null, HUGE);
+            r = await catalog.canvasKvWrite(sid, 1, "cm/t/k-last", sizedCm(40), null, HUGE);
             assertEqual(r.status, "written", "the 500th thread row");
-            r = await catalog.canvasKvWrite(sid, 1, "cm/t/k-over", sizedCm(20), null, HUGE);
+            r = await catalog.canvasKvWrite(sid, 1, "cm/t/k-over", sizedCm(40), null, HUGE);
             assertEqual(r.status, "quota_keys", "the 501st thread row, whatever the caller passes");
-            r = await catalog.canvasKvWrite(sid, 1, "cm/t/k00001", sizedCm(30), null, HUGE);
+            r = await catalog.canvasKvWrite(sid, 1, "cm/t/k00001", sizedCm(50), null, HUGE);
             assertEqual(r.status, "written", "rewriting a thread row at the cap is not a new key");
 
             // Control rows are not counted: they pass with threads at their cap and apps at theirs.
@@ -318,12 +318,12 @@ describe("canvas comments store (migration 0106)", () => {
             for (const level of ["REPEATABLE READ", "SERIALIZABLE"]) {
                 await client.query(`BEGIN ISOLATION LEVEL ${level}`);
                 let refused = null;
-                try { await client.query(writeSql(env.cmsSchema), writeArgs(env.cmsSchema, sid, 7, "cm/t/iso", sizedCm(20))); } catch (e) { refused = e.message; }
+                try { await client.query(writeSql(env.cmsSchema), writeArgs(env.cmsSchema, sid, 7, "cm/t/iso", sizedCm(40))); } catch (e) { refused = e.message; }
                 await client.query("ROLLBACK");
                 assert(/CANVAS_KV_ISOLATION/.test(refused || ""), `${level}: ${refused}`);
             }
             await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ");
-            const ctlIso = (await client.query(writeSql(env.cmsSchema), writeArgs(env.cmsSchema, sid, 7, "cm/mode", sizedCm(20)))).rows[0].status;
+            const ctlIso = (await client.query(writeSql(env.cmsSchema), writeArgs(env.cmsSchema, sid, 7, "cm/mode", sizedCm(40)))).rows[0].status;
             await client.query("COMMIT");
             assertEqual(ctlIso, "written", "control rows are not counted, so any isolation level writes them");
 
@@ -352,7 +352,7 @@ describe("canvas comments store (migration 0106)", () => {
             // Thread keys: 499 rows, two new threads.
             await seedRows(client, schema, sid, 1, "cm/t/k", 499);
             const both = (a, b) => JSON.stringify({ a, b, waited: "advisory" });
-            let race = await raceAtCap(env, schema, sid, 1, "cm/t/race-a", "cm/t/race-b", sizedCm(20), HUGE);
+            let race = await raceAtCap(env, schema, sid, 1, "cm/t/race-a", "cm/t/race-b", sizedCm(40), HUGE);
             assertEqual(JSON.stringify(race), both("written", "quota_keys"), "thread keys");
             // App keys at the passed cap, on slot 1 next to 500 threads.
             await seedRows(client, schema, sid, 1, "app/k", 2);
@@ -372,7 +372,7 @@ describe("canvas comments store (migration 0106)", () => {
                 catalog.canvasKvWrite(sid, 4, key, sizedCm(30_000), 0, HUGE)));
             assertEqual(parallel.map((x) => x.status).sort().join(","), "quota_bytes,written", "two parallel writers at the thread byte budget");
             // Two parallel claims of the same new thread id: one wins, one conflicts.
-            const claims = await Promise.all([1, 2].map(() => catalog.canvasKvWrite(sid, 5, "cm/t/same", sizedCm(20), 0, HUGE)));
+            const claims = await Promise.all([1, 2].map(() => catalog.canvasKvWrite(sid, 5, "cm/t/same", sizedCm(40), 0, HUGE)));
             assertEqual(claims.map((x) => x.status).sort().join(","), "conflict,written");
             // Same for a control key, which takes no class lock: both claims may miss the first read. The loser
             // reports the winner's rev, and the winner's value stays.
@@ -407,10 +407,10 @@ describe("canvas comments store (migration 0106)", () => {
             assertEqual(r.code, "CONFLICT", "a tombstoned id is never created again");
             assertEqual(r.rev, 2, "the tombstone's rev is reported");
             assertEqual(await catalog.canvasKvGet(sid, 1, "cm/t/once"), null, "the tombstone stays a tombstone");
-            const ctl = await catalog.canvasKvWrite(sid, 1, "cm/b/x", sizedCm(20), 0, HUGE);
+            const ctl = await catalog.canvasKvWrite(sid, 1, "cm/b/x", sizedCm(40), 0, HUGE);
             assertEqual(ctl.status, "written");
             await catalog.canvasKvWrite(sid, 1, "cm/b/x", null, null, HUGE);
-            assertEqual((await catalog.canvasKvWrite(sid, 1, "cm/b/x", sizedCm(20), 0, HUGE)).status, "conflict", "control rows too");
+            assertEqual((await catalog.canvasKvWrite(sid, 1, "cm/b/x", sizedCm(40), 0, HUGE)).status, "conflict", "control rows too");
             await writeCanvasKv(catalog, sid, 1, user(ALICE), [put("app/x", 1)]);
             await writeCanvasKv(catalog, sid, 1, user(ALICE), [{ op: "delete", key: "app/x" }]);
             const out = await writeCanvasKv(catalog, sid, 1, user(ALICE), [put("app/x", 2, { ifMatch: 0 })]);
