@@ -207,9 +207,23 @@ export interface CapturedEvent {
  * What PilotSwarm adds to the Copilot SDK's invocation (the handler's second argument) for a worker-registered tool.
  * The SDK's own fields (`sessionId`, `toolCallId`, `signal`, ...) are still there.
  */
+export interface WorkflowScriptInvocation {
+    readonly kind: "script";
+    readonly workflowSessionId: string;
+    readonly runId: string;
+    readonly nodeExecutionId: string;
+    readonly stateId: string;
+}
+
 export interface PilotSwarmToolInvocationContext {
     /** The calling PilotSwarm session (the SDK's `sessionId` is its internal session id). */
     durableSessionId: string;
+    /**
+     * Host-bound identity of this exact Workflow script call, never tool arguments.
+     * Absent in agent steps, native tasks and test interceptions. Consumers must
+     * still verify current run/node/owner/definition authority in the catalog.
+     */
+    workflowScriptInvocation?: WorkflowScriptInvocation;
     /** Tool-private facts of the calling session, when the worker has a facts store. */
     facts?: import("./tool-facts-accessor.js").ToolFactsAccessor;
     /**
@@ -218,6 +232,8 @@ export interface PilotSwarmToolInvocationContext {
      * committed: the retry runs it again from the last committed turn, so the model may ask for the same call again.
      * A handler with external effects should check this signal before each effect; effects it completes before the
      * loss are delivered at least once.
+     * For a live Workflow script, aborted on script stop, its monitored Copilot runtime's exit,
+     * or this call's settlement or executor close. It does not abort the script or sibling calls.
      */
     turnSignal?: AbortSignal;
     /** Counts this call against the tool's per-turn calls and returns the count so far. */

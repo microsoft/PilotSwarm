@@ -1,0 +1,282 @@
+[
+  {
+    "id": "inv.single",
+    "module": "WorkflowToolInvocation",
+    "group": "implementation",
+    "spec": "Spec",
+    "config": "inv.single.cfg",
+    "invariants": [
+      "TypeOK",
+      "OneUse",
+      "NoCancelledEffect",
+      "SiblingIsolation",
+      "ReleaseKeepsNewBinding",
+      "CancellationVisible"
+    ],
+    "properties": [],
+    "expected": "PASS",
+    "deadlock": false,
+    "batch": "inv1",
+    "head": "see README correspondence",
+    "note": "Bounded safety: OneUse, NoCancelledEffect, SiblingIsolation, ReleaseKeepsNewBinding, CancellationVisible",
+    "tlc": {
+      "comment": "inv.single: expected PASS",
+      "spec": "Spec",
+      "constants": {
+        "Owners": "1",
+        "Attempts": "1",
+        "Fault": "\"none\""
+      },
+      "invariants": [
+        "TypeOK",
+        "OneUse",
+        "NoCancelledEffect",
+        "SiblingIsolation",
+        "ReleaseKeepsNewBinding",
+        "CancellationVisible"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "inv.siblings",
+    "module": "WorkflowToolInvocation",
+    "group": "implementation",
+    "spec": "Spec",
+    "config": "inv.siblings.cfg",
+    "invariants": [
+      "TypeOK",
+      "OneUse",
+      "NoCancelledEffect",
+      "SiblingIsolation",
+      "ReleaseKeepsNewBinding",
+      "CancellationVisible"
+    ],
+    "properties": [],
+    "expected": "PASS",
+    "deadlock": false,
+    "batch": "inv1",
+    "head": "see README correspondence",
+    "note": "Bounded safety: OneUse, NoCancelledEffect, SiblingIsolation, ReleaseKeepsNewBinding, CancellationVisible",
+    "tlc": {
+      "comment": "inv.siblings: expected PASS",
+      "spec": "Spec",
+      "constants": {
+        "Owners": "2",
+        "Attempts": "1",
+        "Fault": "\"none\""
+      },
+      "invariants": [
+        "TypeOK",
+        "OneUse",
+        "NoCancelledEffect",
+        "SiblingIsolation",
+        "ReleaseKeepsNewBinding",
+        "CancellationVisible"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "inv.rebind",
+    "module": "WorkflowToolInvocation",
+    "group": "implementation",
+    "spec": "Spec",
+    "config": "inv.rebind.cfg",
+    "invariants": [
+      "TypeOK",
+      "OneUse",
+      "NoCancelledEffect",
+      "SiblingIsolation",
+      "ReleaseKeepsNewBinding",
+      "CancellationVisible"
+    ],
+    "properties": [],
+    "expected": "PASS",
+    "deadlock": false,
+    "batch": "inv1",
+    "head": "see README correspondence",
+    "note": "Bounded safety: OneUse, NoCancelledEffect, SiblingIsolation, ReleaseKeepsNewBinding, CancellationVisible",
+    "tlc": {
+      "comment": "inv.rebind: expected PASS",
+      "spec": "Spec",
+      "constants": {
+        "Owners": "1",
+        "Attempts": "2",
+        "Fault": "\"none\""
+      },
+      "invariants": [
+        "TypeOK",
+        "OneUse",
+        "NoCancelledEffect",
+        "SiblingIsolation",
+        "ReleaseKeepsNewBinding",
+        "CancellationVisible"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "inv.late-callback",
+    "module": "WorkflowToolInvocation",
+    "group": "fault",
+    "spec": "Spec",
+    "config": "inv.late-callback.cfg",
+    "invariants": [
+      "TypeOK",
+      "NoCancelledEffect"
+    ],
+    "properties": [],
+    "expected": "VIOLATION",
+    "deadlock": false,
+    "batch": "inv1",
+    "head": "see README correspondence",
+    "note": "Bounded safety: NoCancelledEffect",
+    "tlc": {
+      "comment": "inv.late-callback: expected VIOLATION",
+      "spec": "Spec",
+      "constants": {
+        "Owners": "1",
+        "Attempts": "1",
+        "Fault": "\"late-admission\""
+      },
+      "invariants": [
+        "TypeOK",
+        "NoCancelledEffect"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "inv.replayed-callback",
+    "module": "WorkflowToolInvocation",
+    "group": "fault",
+    "spec": "Spec",
+    "config": "inv.replayed-callback.cfg",
+    "invariants": [
+      "TypeOK",
+      "OneUse"
+    ],
+    "properties": [],
+    "expected": "VIOLATION",
+    "deadlock": false,
+    "batch": "inv1",
+    "head": "see README correspondence",
+    "note": "Bounded safety: OneUse",
+    "tlc": {
+      "comment": "inv.replayed-callback: expected VIOLATION",
+      "spec": "Spec",
+      "constants": {
+        "Owners": "1",
+        "Attempts": "1",
+        "Fault": "\"late-admission\""
+      },
+      "invariants": [
+        "TypeOK",
+        "OneUse"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "inv.missing-release-abort",
+    "module": "WorkflowToolInvocation",
+    "group": "fault",
+    "spec": "Spec",
+    "config": "inv.missing-release-abort.cfg",
+    "invariants": [
+      "TypeOK",
+      "NoCancelledEffect"
+    ],
+    "properties": [],
+    "expected": "VIOLATION",
+    "deadlock": false,
+    "batch": "inv1",
+    "head": "see README correspondence",
+    "note": "Bounded safety: NoCancelledEffect",
+    "tlc": {
+      "comment": "inv.missing-release-abort: expected VIOLATION",
+      "spec": "Spec",
+      "constants": {
+        "Owners": "1",
+        "Attempts": "1",
+        "Fault": "\"no-release-abort\""
+      },
+      "invariants": [
+        "TypeOK",
+        "NoCancelledEffect"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "inv.cross-cancel",
+    "module": "WorkflowToolInvocation",
+    "group": "fault",
+    "spec": "Spec",
+    "config": "inv.cross-cancel.cfg",
+    "invariants": [
+      "TypeOK",
+      "SiblingIsolation"
+    ],
+    "properties": [],
+    "expected": "VIOLATION",
+    "deadlock": false,
+    "batch": "inv1",
+    "head": "see README correspondence",
+    "note": "Bounded safety: SiblingIsolation",
+    "tlc": {
+      "comment": "inv.cross-cancel: expected VIOLATION",
+      "spec": "Spec",
+      "constants": {
+        "Owners": "2",
+        "Attempts": "1",
+        "Fault": "\"cross-cancel\""
+      },
+      "invariants": [
+        "TypeOK",
+        "SiblingIsolation"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  },
+  {
+    "id": "inv.stale-release",
+    "module": "WorkflowToolInvocation",
+    "group": "fault",
+    "spec": "Spec",
+    "config": "inv.stale-release.cfg",
+    "invariants": [
+      "TypeOK",
+      "ReleaseKeepsNewBinding"
+    ],
+    "properties": [],
+    "expected": "VIOLATION",
+    "deadlock": false,
+    "batch": "inv1",
+    "head": "see README correspondence",
+    "note": "Bounded safety: ReleaseKeepsNewBinding",
+    "tlc": {
+      "comment": "inv.stale-release: expected VIOLATION",
+      "spec": "Spec",
+      "constants": {
+        "Owners": "1",
+        "Attempts": "2",
+        "Fault": "\"stale-release\""
+      },
+      "invariants": [
+        "TypeOK",
+        "ReleaseKeepsNewBinding"
+      ],
+      "properties": [],
+      "deadlock": false
+    }
+  }
+]

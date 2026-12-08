@@ -9,6 +9,43 @@ import { captureWorkflowTools, workflowToolPermission } from "../../src/workflow
 import { ManagedSession } from "../../src/managed-session.ts";
 
 describe("workflow native tool executor", () => {
+    it("carries one-use script provenance through the real CLI callback without inference", { timeout: 60_000 }, async () => {
+        const directory = await mkdtemp(path.join(os.tmpdir(), "workflow-provenance-"));
+        const provider = await createNativeCopilotProvider(() => { throw new Error("Unexpected inference"); });
+        const client = new CopilotClient({ env: { ...process.env, COPILOT_HOME: path.join(directory, "home") }, logLevel: "error" });
+        const observed = [];
+        const tool = { name: "observe_context", description: "Observe host invocation context", parameters: { type: "object" },
+            handler: async (args, ctx) => { observed.push(ctx.workflowScriptInvocation); return JSON.stringify({ observed: true }); } };
+        let session, executor;
+        try {
+            await client.start();
+            session = await client.createSession({
+                model: "test-model", provider: { type: "openai", baseUrl: provider.baseUrl, apiKey: "test-only" },
+                workingDirectory: directory, tools: [tool], availableTools: ["observe_context"],
+                onPermissionRequest: workflowToolPermission,
+            });
+            const managed = new ManagedSession("workflow-provenance", session, { tools: [tool] });
+            await managed.prepareWorkflowTools(new Set(["observe_context"]), new Map());
+            const metadata = await session.rpc.tools.getCurrentMetadata();
+            const invocation = { kind: "script", workflowSessionId: "workflow-provenance", runId: "actual-run",
+                nodeExecutionId: "actual-node", stateId: "publish" };
+            executor = await createWorkflowToolExecutor({
+                session, grants: captureWorkflowTools(metadata.tools), invocationPrefix: "unparsed-prefix",
+                authorize: async () => {}, dispose: async () => session.disconnect(),
+                bindInvocation: (id, name) => managed.bindWorkflowToolInvocation(id, name, invocation),
+            });
+            await executor.call("observe_context", { workflowScriptInvocation: { runId: "forged" } });
+            expect(observed).toEqual([invocation]);
+            expect(provider.requests).toHaveLength(0);
+        } finally {
+            if (executor) await executor.close();
+            else if (session) await session.disconnect();
+            await client.stop();
+            await provider.close();
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
     it("permits a real MCP tool but cancels sampling without inference", { timeout: 60_000 }, async () => {
         const directory = await mkdtemp(path.join(os.tmpdir(), "workflow-sampling-"));
         const serverPath = path.join(directory, "sampling.mjs");

@@ -27,6 +27,8 @@ export interface WorkflowToolExecutorOptions {
      */
     dispose: (outcome: { settled: boolean }) => Promise<void>;
     invocationPrefix: string;
+    /** Bind host provenance to this RPC call only; release it when the call settles or its executor closes. */
+    bindInvocation?: (toolCallId: string, toolName: string) => () => void;
     maxCalls?: number;
     cleanupTimeoutMs?: number;
     /**
@@ -100,6 +102,7 @@ export async function createWorkflowToolExecutor(options: WorkflowToolExecutorOp
      */
     let turnInProgress: { done: Promise<void> | null } | null = null;
     let closePromise: Promise<void> | undefined;
+    let releaseInvocation: (() => void) | undefined;
     /** Rejects this handle's call while it still waits for its turn (G1b): a close turns such a call away at once. */
     let rejectPending: (() => void) | null = null;
     const ended = () => options.signal?.aborted === true;
@@ -141,11 +144,18 @@ export async function createWorkflowToolExecutor(options: WorkflowToolExecutorOp
                     const tool = resolveWorkflowTool(name, options.grants, current.tools, options.excludedTools);
                     validateWorkflowToolArguments(tool.name, args);
                     refuse();
-                    return workflowToolResult(await options.session.rpc.tools.execute({
-                        name: tool.name,
-                        arguments: args as Parameters<CopilotSession["rpc"]["tools"]["execute"]>[0]["arguments"],
-                        toolCallId: invocationId,
-                    }));
+                    const unbind = options.bindInvocation?.(invocationId, tool.name);
+                    releaseInvocation = unbind;
+                    try {
+                        return workflowToolResult(await options.session.rpc.tools.execute({
+                            name: tool.name,
+                            arguments: args as Parameters<CopilotSession["rpc"]["tools"]["execute"]>[0]["arguments"],
+                            toolCallId: invocationId,
+                        }));
+                    } finally {
+                        unbind?.();
+                        if (releaseInvocation === unbind) releaseInvocation = undefined;
+                    }
                 } finally {
                     running = false;
                 }
@@ -161,6 +171,8 @@ export async function createWorkflowToolExecutor(options: WorkflowToolExecutorOp
             closePromise ??= (async () => {
                 closed = true;
                 rejectPending?.();
+                releaseInvocation?.();
+                releaseInvocation = undefined;
                 const executing = running;
                 const turnEnd = turnInProgress?.done ?? null;
                 const errors: unknown[] = [];
