@@ -63,7 +63,8 @@ test("HZ-03 a session write without a classifier, or with a failing one, is refu
     assert.equal(inner.writes.length, 0);
 });
 
-test("HZ-04 managed-session writes and shared writes with no session pass through", async () => {
+// HZ-02..HZ-05 describe a deployment with the identity flag off; HZ-06 and HZ-07 the flag on.
+test("HZ-04 managed-session writes and shared writes with no session pass through", () => withIdentityFlag(undefined, async () => {
     const inner = fakeHorizonStore();
     const store = guardHorizonIdentityFacts(inner);
     await store.storeFact({ key: "skills/x", value: 1, shared: true });
@@ -72,7 +73,7 @@ test("HZ-04 managed-session writes and shared writes with no session pass throug
     const batch = await store.storeFact([{ key: "a", value: 1, sessionId: "m-bob" }, { key: "b", value: 2, shared: true }]);
     assert.equal(batch.stored, 2);
     assert.deepEqual(inner.writes.map((w) => w.key), ["skills/x", "k", "a", "b"]);
-});
+}));
 
 function retainingStore(sessionIds) {
     const inner = fakeHorizonStore();
@@ -92,7 +93,7 @@ async function withIdentityFlag(value, fn) {
     }
 }
 
-test("HZ-05 initialize refuses a store that holds facts of a Run-as-me or unknown session, or that cannot be checked", async () => {
+test("HZ-05 initialize refuses a store that holds facts of a Run-as-me or unknown session, or that cannot be checked", () => withIdentityFlag(undefined, async () => {
     for (const ids of [["m-bob", "u-alice"], ["x-gone"]]) {
         const store = guardHorizonIdentityFacts(retainingStore(ids));
         store.setSessionClassifier(classifier);
@@ -110,7 +111,7 @@ test("HZ-05 initialize refuses a store that holds facts of a Run-as-me or unknow
     const managed = guardHorizonIdentityFacts(retainingStore(["m-bob"]));
     managed.setSessionClassifier(classifier);
     await managed.initialize();
-});
+}));
 
 test("HZ-06 in identity mode a store with no classifier initializes only when it holds no session facts", async () => {
     await withIdentityFlag("true", async () => {

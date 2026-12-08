@@ -27,11 +27,10 @@ import { CANVAS_EVENT_WINDOW } from "../api/src/canvas-slots.js";
 import { isOwnerOnlyArtifact } from "../api/src/session-authz.js";
 import { ARTIFACT_OWNER_ONLY, ownerOnlyArtifactMessage } from "./artifact-tools.js";
 import { assertIdentityTreeAccess, IDENTITY_SESSION_DENIED, identityFlagOn } from "./identity-sessions.js";
+import { identityRouteRefusal } from "./identity-tool-policy.js";
 
 /** A Run-as-me canvas call outside the tree, or not display-only. */
 const IDENTITY_CANVAS_FORBIDDEN = "FORBIDDEN";
-/** Same value as the ado tool module's IDENTITY_TOOL_NOT_SUPPORTED; kept here so this module imports nothing from it. */
-const IDENTITY_CANVAS_NOT_SUPPORTED = "IDENTITY_TOOL_NOT_SUPPORTED";
 
 export interface CanvasOperationDeps {
     catalog: SessionCatalog | null;
@@ -237,6 +236,11 @@ export function canvasIdentityClass(identity: unknown): "managed" | "user" | nul
     return null;
 }
 
+/** Fail-closed: under identity protection an ancestor with no catalog row cannot be checked for its owner, so it is refused. */
+export function canvasUnverifiedSessionRefusal(id: string): string {
+    return `session_id ${id} could not be verified: the catalog has no record of that session. Nothing was done.`;
+}
+
 export async function resolveCanvasTarget(deps: CanvasOperationDeps, requested: unknown): Promise<{ target: string; crossSession: boolean } | { error: string }> {
     const writer = deps.writerSessionId;
     const requestedId = String(requested ?? "").trim();
@@ -275,7 +279,7 @@ export async function resolveCanvasTarget(deps: CanvasOperationDeps, requested: 
         }
         if (isWorkflow(ancestor.row)) return { error: workflowHasNoCanvas(id) };
         if (!ancestor.row && canvasIdentityProtectionActive(deps.catalog)) {
-            return { error: `session_id ${id} could not be verified: the catalog has no record of that session. Nothing was done.` };
+            return { error: canvasUnverifiedSessionRefusal(id) };
         }
         return { target: id, crossSession: true };
     };
@@ -476,11 +480,11 @@ export function createCanvasOperations(deps: CanvasOperationDeps) {
             && String(identity.rootSessionId || target) === writer.treeRoot;
         return sameTree ? null : treeRefusal(action, tail);
     };
-    const notSupported = (action: string) => ({
-        error: `${action} is not available in a Run-as-me session: its canvases are display-only and stay in its tree. Nothing was done. `
-            + "Next: use a regular session for interactive or shared canvases (it runs as the cluster identity, not as you).",
-        code: IDENTITY_CANVAS_NOT_SUPPORTED,
-    });
+    /** The classifier's deny-list refusal: one text for the tool layer and this layer. */
+    const notSupported = (action: string) => {
+        const refusal = identityRouteRefusal(action, "refuse-denied")!;
+        return { error: refusal.message, code: refusal.code };
+    };
     /**
      * A write's target, resolved and authorized in one step: the tree rule runs before a tick takes any budget or
      * queue place on the target. Draw and tick both come through here, so their queue order is still call order.

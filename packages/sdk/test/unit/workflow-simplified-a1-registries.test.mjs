@@ -15,6 +15,7 @@ import fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "../../dist/session-manager.js";
+import { identityRefusesMcp } from "../helpers/identity-mode.mjs";
 import {
     WORKFLOW_DEFINITION_TOOLS_REFUSAL_TEXT, WORKFLOW_DEFINITION_TOOLS_REFUSED, workflowDefinitionMcpPermission, workflowDefinitionMcpToolFilters,
 } from "../../dist/workflow/input-policy.js";
@@ -80,6 +81,11 @@ test("a session inside a Workflow is offered no MCP definition tool and is refus
 
     await manager.getOrCreate("node-owner", { toolNames: [], workflowInsideWorkflow: true }, { turnIndex: 0 });
     const inside = configs.at(-1);
+    if (await identityRefusesMcp(assert, inside, [mcpUpdate, mcpRead], { sessionId: "node-owner" })) {
+        await manager.getOrCreate("plain", { toolNames: [] }, { turnIndex: 0 });
+        assert.ok(await identityRefusesMcp(assert, configs.at(-1), [mcpUpdate, mcpRead], { sessionId: "plain" }));
+        return;
+    }
     assert.deepEqual(Object.keys(inside.mcpServers), ["pilotswarm"]);
     for (const filter of ["mcp:pilotswarm-update_workflow", "pilotswarm-update_workflow", "mcp:pilotswarm-spawn_workflow"]) {
         assert.ok(inside.excludedTools.includes(filter), filter);

@@ -26,6 +26,7 @@ import fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as toolPolicy from "../../dist/identity-tool-policy.js";
+import { withoutIdentitySessions } from "../helpers/identity-mode.mjs";
 import * as identitySessions from "../../dist/identity-sessions.js";
 import { createFactTools } from "../../dist/facts-tools.js";
 import { createGraphTools } from "../../dist/graph-tools.js";
@@ -711,8 +712,8 @@ test("RB-C10 with identity lookup on, a missing writer or target identity and an
     const ok = canvasWorld();
     assert.ok(Number.isInteger((await ok.ops("m-under-noid").drawCanvas({ html: PAGE, session_id: "parent" })).rev));
     const legacy = canvasWorld({ noLookup: true });
-    assert.ok(Number.isInteger((await legacy.ops("m-orphan").drawCanvas({ html: PAGE, session_id: "gone-parent" })).rev),
-        "without identity support the old lineage rule applies");
+    await withoutIdentitySessions(async () => assert.ok(Number.isInteger((await legacy.ops("m-orphan").drawCanvas({ html: PAGE, session_id: "gone-parent" })).rev),
+        "without identity support the old lineage rule applies"));
 });
 
 test("RB-C11 a malformed or unknown identity for the writer or the target refuses, like Workflows; only managed and well-formed user pass", async () => {

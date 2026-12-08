@@ -10,6 +10,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { createCanvasOperations } from "../../dist/canvas-operations.js";
+import { identityFixture } from "../helpers/identity-mode.mjs";
 
 let seq = 0;
 const sessionId = (label) => `co-${label}-${process.pid}-${(seq += 1)}`;
@@ -71,7 +72,7 @@ function canvasWorld() {
         },
     };
     return {
-        catalog,
+        catalog: identityFixture(catalog),
         artifactStore,
         calls,
         livePayload: (sid, slot = 1) => live.get(at(sid, slot))?.payload,

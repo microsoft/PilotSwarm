@@ -4093,7 +4093,10 @@ export class SessionManager {
                 if (request?.kind === "custom-tool" && agentToolAllowlist?.includes(request.toolName) && !isIdentityDeniedTool(request.toolName)) {
                     return identityInner(request, invocation);
                 }
-                const name = request?.kind === "custom-tool" ? request.toolName : request?.kind;
+                // An MCP tool is named as its CLI filter is (mcp:<server>-<tool>); it is never classified, so it is stamp.
+                const name = request?.kind === "custom-tool" ? request.toolName
+                    : request?.kind === "mcp" && request.serverName && request.toolName ? `mcp:${request.serverName}-${request.toolName}`
+                    : request?.kind;
                 const refused = identityRouteRefusal(name, identityToolRoute(name, identityContext, identityFlags))
                     ?? identityRouteRefusal(name, "refuse-stamp")!;
                 return { kind: "reject", feedback: `${refused.code}: ${refused.message}` };

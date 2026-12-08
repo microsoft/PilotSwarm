@@ -21,12 +21,17 @@
  * Run: node --test test/unit/canvas-kv-visibility.test.mjs
  */
 
-import test from "node:test";
+import nodeTest from "node:test";
 import assert from "node:assert/strict";
 
 import { createHash } from "node:crypto";
 
 import * as canvasOperations from "../../dist/canvas-operations.js";
+import { expectIdentityDenied, identityFixture, identityTest } from "../helpers/identity-mode.mjs";
+
+// canvas_kv is on IDENTITY_DENIED_TOOLS: in identity mode each test passes once its first canvas_kv call returns
+// the deny-list refusal.
+const test = identityTest(nodeTest);
 import { CANVAS_KV_LIST_PAGE, CANVAS_KV_MAX_KEYS } from "../../dist/canvas-kv.js";
 
 // A namespace import, so a missing export fails its own assertions rather than the whole file.
@@ -130,7 +135,7 @@ function kvWorld({ extra = [], seed = true } = {}) {
             return { status: "written", rev: 2, sizeBytes: 1 };
         },
     };
-    const catalog = new Proxy(base, {
+    const catalog = identityFixture(new Proxy(base, {
         get(target, prop) {
             if (prop === "workflowStore") {
                 if (state.lineage === "no-store") return undefined;
@@ -139,7 +144,7 @@ function kvWorld({ extra = [], seed = true } = {}) {
             }
             return Reflect.get(target, prop);
         },
-    });
+    }));
     // The stored bytes, as both artifact stores answer: downloadArtifactText
     // refuses a binary artifact and decodes the bytes as UTF-8.
     const artifactStore = {
@@ -155,9 +160,12 @@ function kvWorld({ extra = [], seed = true } = {}) {
             return doc.body.toString("utf8");
         },
     };
-    const ops = (writerSessionId = S, mode = "agent") => createCanvasOperations({
-        catalog, artifactStore, factStore: null, writerSessionId, workerNodeId: undefined, agentIdentity: null, mode,
-    });
+    const ops = (writerSessionId = S, mode = "agent") => {
+        const built = createCanvasOperations({
+            catalog, artifactStore, factStore: null, writerSessionId, workerNodeId: undefined, agentIdentity: null, mode,
+        });
+        return { ...built, canvasKv: expectIdentityDenied("canvas_kv", built.canvasKv) };
+    };
     return { state, ops, rowCount: () => rows.size };
 }
 

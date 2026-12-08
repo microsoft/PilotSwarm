@@ -19,6 +19,7 @@ import { PilotSwarmManagementClient } from "../../dist/management-client.js";
 import { PilotSwarmClient } from "../../dist/client.js";
 import * as identitySessions from "../../dist/identity-sessions.js";
 import * as toolPolicy from "../../dist/identity-tool-policy.js";
+import { declaresNoIdentityLookup } from "../helpers/identity-mode.mjs";
 
 const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";
 const ALICE = { provider: "test", subject: "alice" };
@@ -141,7 +142,7 @@ test("(flag off): an existing identity session does not run, cold or warm", asyn
 test("(flag off/on): a catalog that cannot report identities refuses the turn", async (t) => {
     for (const flag of [undefined, "1"]) {
         withFlag(t, flag);
-        const { manager, configs } = managerFixture(t, { getSession: async (id) => rowOf(id) });
+        const { manager, configs } = managerFixture(t, declaresNoIdentityLookup({ getSession: async (id) => rowOf(id) }));
         await assert.rejects(manager.getOrCreate("ida-root", { toolNames: [] }, { turnIndex: 0 }), /cannot report identity/);
         assert.equal(configs.length, 0);
     }
