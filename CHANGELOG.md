@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Streamed shell output is no longer kept for the turn or written to the CMS
+
+A shell command that keeps running after the bash tool returns streams its
+output as `tool.shell_output` chunks of up to 4 KB, sometimes a million in one
+turn. The worker kept every chunk in memory until the turn ended, copied the
+call's arguments into each one and wrote each to the CMS `session_events`
+table, so one such command could fill the worker heap and crash the worker
+(#471). Now these chunks, from the session or a native sub-agent, go only to
+live `onEvent` consumers, as the Copilot SDK intends. The tool's result is
+still recorded as `tool.execution_complete`. `tool.execution_partial_result`
+and `tool.execution_progress` are still recorded: the portal shows them for a
+running call and when it loads the session's history.
+
 ## 0.8.23 — 2026-12-05
 
 **Upgrade: rolling deploy from 0.8.22 works.** No migration and no

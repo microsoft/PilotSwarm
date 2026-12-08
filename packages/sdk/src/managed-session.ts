@@ -4676,7 +4676,9 @@ export class ManagedSession {
                                 ? eventType : `native.${eventType}`,
                             data: { ...eventData, nativeAgentId: event.agentId ?? eventData.nativeAgentId ?? eventData.parentToolCallId },
                         };
-                        collectedEvents.push(nativeEvent);
+                        // Same rule as below: a child's shell output reaches
+                        // live consumers only (#471).
+                        if (!TURN_RESULT_EXCLUDED_EVENT_TYPES.has(nativeEvent.eventType)) collectedEvents.push(nativeEvent);
                         try { opts?.onEvent?.(nativeEvent); } catch {}
                         return;
                     }
