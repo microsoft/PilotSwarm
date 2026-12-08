@@ -19,8 +19,8 @@ import { CopilotClient, type CopilotSession, type SectionOverride, type SessionC
 import { BYOK_CLIENT_PREFIX, createCopilotClient, needsByokRequestCompatibility, stopCopilotClient } from "./copilot-client.js";
 import { CopilotRuntimeMonitor, COPILOT_RUNTIME_EXIT_MARKER, describeCopilotRuntimeExit, transportLossMessage, type CopilotRuntimeExit } from "./copilot-runtime-monitor.js";
 import { runtimeMetrics } from "./runtime-metrics.js";
-import { ManagedSession, TASK_CANCEL_WAIT_MS } from "./managed-session.js";
-import { killListedShells, type ListedShell } from "./process-tree.js";
+import { ManagedSession, TASK_CANCEL_WAIT_MS, type LostRuntimeShells } from "./managed-session.js";
+import { killListedShells, listedShellTask, type ListedShell, type ProcessIdentity } from "./process-tree.js";
 import { isPinnedAgentPackageId, pinnedAgentPackageId } from "./agent-package-pins.js";
 import { readWorkflowPackagePins, refuseLostWorkflowTool, retryWorkflowPackageCheck, withoutWorkflowPackageCheck, workflowUnavailableToolMessages, WorkflowPackageCheckError, type WorkflowCapabilitySnapshot, type WorkflowToolLabels } from "./workflow/package-pins.js";
 import type { SessionStateStore } from "./session-store.js";
@@ -239,6 +239,65 @@ function emitSessionManagerTrace(
 function isMissingDehydrateSnapshotError(error: unknown): boolean {
     const message = error instanceof Error ? error.message : String(error ?? "");
     return /Session state directory not ready during dehydrate/i.test(message);
+}
+
+/**
+ * Issue 385: who tries a session's unconfirmed shells again after its runtime exit. "teardown": the handle is still
+ * open, so its next teardown does, or its destroy when that teardown ran no kill after the exit. "shutdown": a worker
+ * shutdown is stopping the runtime, and its own kill tries those of them that its list before the stop still found,
+ * with what the handle kept since; an exit heard before that kill leaves it only the shells that kill fully covers.
+ * "none": the handle was closed (destroyed), so nothing does.
+ */
+type LostShellRetry = "teardown" | "shutdown" | "none";
+
+/** Issue 385: what a runtime exit did to a session's listed shells, for its trace. */
+function describeLostRuntimeShells(shells: LostRuntimeShells, retry: LostShellRetry): string {
+    const left = retry === "teardown" ? "kept for the next teardown"
+        : retry === "shutdown" ? "the shutdown's kill tries only those its own list found" : "not retried";
+    if (shells.error !== undefined) {
+        return `background shells not ended: ${normalizeError(shells.error).message}; ${shells.tracked} listed shell(s) ${left}`;
+    }
+    if (shells.tracked === 0 && !shells.stale) {
+        return shells.listed ? "no background shell was running at its last shell listing" : "no shell listing finished while it ran";
+    }
+    let text = `ended ${shells.ended} of ${shells.tracked} listed background shell(s)`;
+    if (shells.unbound > 0) text += `, ${shells.unbound} unbound (not signalled)`;
+    if (shells.unconfirmed > 0) text += `, ${shells.unconfirmed} unconfirmed (${left})`;
+    if (shells.deferred) {
+        text += `; ${shells.deferred} not signalled: the process table could not be read in full`;
+        if (retry === "shutdown") text += " (the shutdown's kill tries them)";
+    }
+    if (shells.stale) text += "; the last shell list had failed or not finished";
+    return text;
+}
+
+/** Issue 385: a shell the exit may have left running, or one it may have missed or could not signal, is a warning. */
+function lostRuntimeShellsLevel(shells: LostRuntimeShells): "info" | "warn" {
+    return shells.unconfirmed > 0 || shells.unbound > 0 || shells.stale || shells.error !== undefined ? "warn" : "info";
+}
+
+/**
+ * Issue 385 (review C4-1, C5-1, C6-1, C7-1): the shells a worker shutdown kills after its stop. Its own list (or, when
+ * that failed, the shells listed earlier) decides which shells and scopes: a shell it did not list is not brought back,
+ * even when the handle still keeps it. An exit heard before this kill left it only the shells this kill covers: those
+ * its list bound to the same process (or to none) and the same scope as the handle (review C10-1, C11-1;
+ * ManagedSession's shutdownKillCovers must match this function). A listed shell whose task (pid and start) the handle
+ * keeps gains the processes below it that the handle kept since (ListedShell.pending), for example from an exit heard
+ * during the stop, and, when the list could not bind it again, the process identity the handle verified earlier. Not
+ * the earlier scope. Each kept process is read again by pid and exact start before it is signalled. Nothing is bound
+ * here.
+ */
+function withKeptPending(listed: ReadonlyArray<ListedShell>, kept: ReadonlyArray<ListedShell>): ListedShell[] {
+    const keptByTask = new Map(kept.map((shell) => [listedShellTask(shell), shell] as const));
+    return listed.map((shell) => {
+        const earlier = keptByTask.get(listedShellTask(shell));
+        if (!earlier) return shell;
+        const identity = shell.identity ?? earlier.identity;
+        if (!earlier.pending?.length) return identity === shell.identity ? shell : { ...shell, identity };
+        const pending = new Map<string, ProcessIdentity>();
+        for (const entry of [...(shell.pending ?? []), ...earlier.pending]) pending.set(`${entry.pid}:${entry.start}`, entry);
+        return { ...shell, identity, pending: [...pending.values()] };
+    });
 }
 
 /**
@@ -465,6 +524,11 @@ export interface WorkerDefaults {
      * worker resolves its own default, DEFAULT_COPILOT_CLIENT_IDLE_STOP_MS).
      */
     copilotClientIdleStopMs?: number;
+    /**
+     * The Linux oom_score_adj (-999 to 1000) each Copilot runtime this
+     * manager starts gets (issue 441). Undefined sets none.
+     */
+    copilotRuntimeOomScoreAdj?: number;
 }
 
 /** Resolve every part of a bound agent using the same authorized package copy. */
@@ -1148,9 +1212,12 @@ export class SessionManager {
     private readonly runtimeMonitor = new CopilotRuntimeMonitor(
         (client, exit) => this._onRuntimeLost(client as CopilotClient, exit),
         () => this._onRuntimeUnclaimed(),
+        { runtimeOomScoreAdj: () => this.workerDefaults?.copilotRuntimeOomScoreAdj },
     );
     /** The client each warm session was created or resumed on, for the runtime-loss log (review S8). */
     private readonly runtimeClients = new WeakMap<ManagedSession, CopilotClient>();
+    /** Issue 385: handles a worker shutdown dropped; its own kill tries their listed shells after the stop. */
+    private readonly shutdownHandles = new WeakSet<ManagedSession>();
     /**
      * Clients this manager created over the SDK's stdio transport
      * (`createCopilotClient`), whose start must spawn a runtime the monitor
@@ -2036,9 +2103,12 @@ export class SessionManager {
         const warm = [...this.sessions].filter(([, managed]) => this.runtimeClients.get(managed) === client);
         const inFlight = warm.filter(([, managed]) => managed.getActiveTurn() !== null).map(([id]) => id);
         const idle = warm.filter(([, managed]) => managed.getActiveTurn() === null).map(([id]) => id);
+        const score = exit.oomScoreAdj !== undefined ? `, oom_score_adj ${exit.oomScoreAdj}` : "";
         console.warn(`[SessionManager] Copilot runtime exited ${exit.duringStartup ? "during startup" : "after startup"} `
-            + `(${describeCopilotRuntimeExit(exit)}); its client leaves the pool (${keys} key(s)) and is not reused. `
+            + `(${describeCopilotRuntimeExit(exit)}${score}); its client leaves the pool (${keys} key(s)) and is not reused. `
             + `In-flight turns: [${inFlight.join(", ")}]; idle warm sessions: [${idle.join(", ")}].`);
+        // Issue 385: each session killed its own listed shells at the exit, or left them to its next kill, before this
+        // (ManagedSession.bindRuntimeWatch).
         runtimeMetrics().copilotRuntime(exit.duringStartup ? "during_startup" : "after_startup");
         this._evictClient(client);
         // Out of the pool, it is never stopped for idleness: it is force-stopped here.
@@ -2066,7 +2136,17 @@ export class SessionManager {
 
     /** Bind a warm session to the runtime of the client it was created or resumed on. */
     private _bindRuntimeWatch(managed: ManagedSession, client: CopilotClient): void {
-        managed.bindRuntimeWatch(this.runtimeMonitor.watch(client));
+        const sessionId = managed.sessionId;
+        managed.bindRuntimeWatch(this.runtimeMonitor.watch(client), (shells, exit, { atExit, retryLater }) => {
+            // A requested stop of a runtime that never listed a shell has nothing to report.
+            if (shells.tracked === 0 && !shells.stale && shells.error === undefined && !shells.listed && exit.requested) return;
+            // Review V-3: only an open handle has a later kill to retry its shells: its teardown (or, failing that, its
+            // destroy), or a worker shutdown's own kill of the ones it listed.
+            const retry: LostShellRetry = !retryLater ? "none" : this.shutdownHandles.has(managed) ? "shutdown" : "teardown";
+            const what = atExit ? `Copilot runtime ${exit.requested ? "stopped" : "exited"}` : "after its Copilot runtime exited";
+            emitSessionManagerTrace(sessionId, `${what}: ${describeLostRuntimeShells(shells, retry)}`,
+                { level: lostRuntimeShellsLevel(shells) });
+        });
         this.runtimeClients.set(managed, client);
     }
 
@@ -4267,12 +4347,63 @@ export class SessionManager {
         deadlineMs = WORKSPACE_RELEASE_DEADLINE_MS,
     ): Promise<number> {
         if (!managed || typeof managed.cancelBackgroundTasks !== "function") return 0;
+        const deadline = Date.now() + deadlineMs;
+        // The kill gets only what the cancel left of the deadline; the cancel's budget is read from the same deadline.
+        const outcome = await this._endSessionShells(sessionId, managed,
+            () => cancelBackgroundTasksWithin(managed, "task cancel", Math.max(0, deadline - Date.now())), deadline);
+        if ("error" in outcome) {
+            emitSessionManagerTrace(sessionId, `background tasks not cancelled before ${reason}: ${normalizeError(outcome.error).message}`, { level: "warn" });
+        } else if (outcome.cancelled > 0 && !outcome.lost) {
+            emitSessionManagerTrace(sessionId, `cancelled ${outcome.cancelled} background task(s) before ${reason}`);
+        }
+        return outcome.cancelled;
+    }
+
+    /**
+     * Issue 385: run a teardown's task cancel, or, once the runtime has exited, kill the shells it last listed instead
+     * (its exit usually did). A cancel that fails because the runtime exited meanwhile falls back to that kill. A
+     * cancel that fails while the runtime still runs leaves the shells listed: the handle's exit watch ends them if
+     * the runtime exits later (ManagedSession.destroy). The kill, like the cancel, reads and signals nothing after the
+     * caller's `deadline` (Date.now() ms). Never throws.
+     */
+    private async _endSessionShells(
+        sessionId: string,
+        managed: ManagedSession,
+        cancel: () => Promise<number>,
+        deadline: number,
+    ): Promise<{ cancelled: number; lost?: true; error?: unknown }> {
+        if (managed.runtimeLost) return { cancelled: this._killShellsOfLostRuntime(sessionId, managed, deadline), lost: true };
         try {
-            const cancelled = await cancelBackgroundTasksWithin(managed, "task cancel", deadlineMs);
-            if (cancelled > 0) emitSessionManagerTrace(sessionId, `cancelled ${cancelled} background task(s) before ${reason}`);
-            return cancelled;
+            const cancelled = await cancel();
+            if (typeof managed.shellsCancelled === "function") managed.shellsCancelled();
+            return { cancelled };
         } catch (error: unknown) {
-            emitSessionManagerTrace(sessionId, `background tasks not cancelled before ${reason}: ${normalizeError(error).message}`, { level: "warn" });
+            return { cancelled: managed.runtimeLost ? this._killShellsOfLostRuntime(sessionId, managed, deadline) : 0, error };
+        }
+    }
+
+    /**
+     * Issue 385: SIGKILL the shells a session listed while its runtime ran, once that runtime exited
+     * (ManagedSession.killShellsOfLostRuntime), until the caller's `deadline`. Returns how many it signalled. Never
+     * throws.
+     */
+    private _killShellsOfLostRuntime(sessionId: string, managed: ManagedSession, deadline: number): number {
+        if (typeof managed.killShellsOfLostRuntime !== "function") return 0;
+        // The teardown drops the handle, so this is the last kill: it signals what a partial process table shows, and a
+        // shell it does not confirm is not tried again (review V-3).
+        try {
+            const shells = managed.killShellsOfLostRuntime({ deadline });
+            if (!shells) return 0;
+            if (shells.tracked > 0) {
+                emitSessionManagerTrace(sessionId, `after its Copilot runtime exited: ${describeLostRuntimeShells(shells, "none")}`,
+                    { level: lostRuntimeShellsLevel(shells) });
+            }
+            return shells.ended;
+        } catch (error: unknown) {
+            const listed = typeof managed.listedShells === "function" ? managed.listedShells().length : 0;
+            emitSessionManagerTrace(sessionId, `after its Copilot runtime exited: ${describeLostRuntimeShells({
+                tracked: listed, ended: 0, unbound: 0, unconfirmed: listed, stale: false, listed: true, error,
+            }, "none")}`, { level: "warn" });
             return 0;
         }
     }
@@ -4290,7 +4421,7 @@ export class SessionManager {
     ): Promise<void> {
         const deadline = Date.now() + deadlineMs;
         await this._cancelSessionShells(sessionId, managed, reason, deadlineMs);
-        const disconnecting = Promise.resolve().then(() => managed.destroy());
+        const disconnecting = Promise.resolve().then(() => managed.destroy({ deadline }));
         try {
             await withWorkspaceDeadline(disconnecting, "disconnect", Math.max(0, deadline - Date.now()));
         } catch (error: unknown) {
@@ -4302,15 +4433,23 @@ export class SessionManager {
     /**
      * A worker shutdown's half of _cancelSessionShells: list a warm session's running shells without stopping them, so
      * that CopilotClient.stop stays the first thing to end a running model turn (shutdown). The caller kills them once
-     * the runtime has stopped (killListedShells). Never throws: an error or the deadline gives an empty list.
+     * the runtime has stopped (killListedShells). Never throws: on an error or at the deadline it returns the shells
+     * the session last listed while its runtime ran (issue 385).
      */
     private async _listSessionShells(sessionId: string, managed: ManagedSession, reason: string, deadlineMs: number): Promise<ListedShell[]> {
         if (typeof managed.listBackgroundShells !== "function") return [];
+        const listedEarlier = () => (typeof managed.listedShells === "function" ? managed.listedShells() : []);
+        // Issue 385: no CLI is left to ask; its exit usually ended these already.
+        if (managed.runtimeLost) return listedEarlier();
         try {
-            return await withWorkspaceDeadline(managed.listBackgroundShells(), "task list", deadlineMs);
+            // Issue 456: the timer cannot stop the list's synchronous table read; the list itself starts none after it.
+            return await withWorkspaceDeadline(managed.listBackgroundShells([], { deadline: Date.now() + deadlineMs }), "task list", deadlineMs);
         } catch (error: unknown) {
-            emitSessionManagerTrace(sessionId, `background shells not listed before ${reason}: ${normalizeError(error).message}`, { level: "warn" });
-            return [];
+            // Issue 385 (review SF-1): fall back to the shells it last listed while it ran.
+            const listed = listedEarlier();
+            emitSessionManagerTrace(sessionId, `background shells not listed before ${reason}: ${normalizeError(error).message}`
+                + (listed.length > 0 ? `; using the ${listed.length} listed earlier` : ""), { level: "warn" });
+            return listed;
         }
     }
 
@@ -4686,21 +4825,24 @@ export class SessionManager {
         if (managed) {
             // One deadline over the cancel and the disconnect: a CLI frozen by a
             // hung mount never answers, and the caller holds the session lock
-            // (review R9). The handle is dropped either way.
+            // (review R9). The handle is dropped either way. The wait is armed
+            // before the work starts: once the runtime has exited, the shell
+            // kill runs synchronously, on the same deadline (review C12-1).
             try {
                 const deadlineMs = opts.deadlineMs ?? WORKSPACE_RELEASE_DEADLINE_MS;
                 const deadline = Date.now() + deadlineMs;
-                await withWorkspaceDeadline((async () => {
-                    try {
-                        cancelled = await managed.cancelBackgroundTasks({ deadline });
-                    } catch (error: unknown) {
+                await withWorkspaceDeadline(Promise.resolve().then(async () => {
+                    const outcome = await this._endSessionShells(sessionId, managed,
+                        () => managed.cancelBackgroundTasks({ deadline }), deadline);
+                    cancelled = outcome.cancelled;
+                    if ("error" in outcome) {
                         // The cancel gives up at the deadline itself (review 377 SF-6).
                         detail = Date.now() >= deadline
                             ? `task cancel did not finish within ${deadlineMs} ms`
-                            : `task cancel: ${normalizeError(error).message}`;
+                            : `task cancel: ${normalizeError(outcome.error).message}`;
                     }
-                    try { await managed.destroy(); } catch { /* the handle is dropped either way */ }
-                })(), "task cancel and disconnect", deadlineMs);
+                    try { await managed.destroy({ deadline }); } catch { /* the handle is dropped either way */ }
+                }), "task cancel and disconnect", deadlineMs);
             } catch (error: unknown) {
                 detail = [detail, normalizeError(error).message].filter(Boolean).join("; ");
             }
@@ -5074,6 +5216,7 @@ export class SessionManager {
         this.clientLeases.clear();
         const retiring = this.clientRetirement;
         const warmSessions = [...this.sessions];
+        for (const [, managed] of warmSessions) this.shutdownHandles.add(managed);
         for (const session of this.sessions.values()) session.closeWorkflowTools();
         this.sessions.clear();
         this.workflowParentAgentTools.clear();
@@ -5099,11 +5242,22 @@ export class SessionManager {
             const owner = bound && clients.includes(bound) ? bound : undefined;
             sessionsOf.set(owner, [...(sessionsOf.get(owner) ?? []), [sessionId, managed]]);
         }
-        const listShells = (own: Array<[string, ManagedSession]>) => Promise.all(own.map(([sessionId, managed]) =>
-            this._listSessionShells(sessionId, managed, "a worker shutdown", SHUTDOWN_TASK_CANCEL_DEADLINE_MS)));
+        // Issue 385 (review C10-1, C11-1): each handle hears which shells its shutdown kill tries, and how they were bound,
+        // so an exit heard during the stop leaves that kill only the shells it covers, and kills any other as far as
+        // the table can be read.
+        const listShells = (own: Array<[string, ManagedSession]>) => Promise.all(own.map(async ([sessionId, managed]) => {
+            const shells = await this._listSessionShells(sessionId, managed, "a worker shutdown", SHUTDOWN_TASK_CANCEL_DEADLINE_MS);
+            if (typeof managed.shutdownListedShells === "function") managed.shutdownListedShells(shells);
+            return shells;
+        }));
         const killShells = (own: Array<[string, ManagedSession]>, shells: ListedShell[][]) => own.forEach(([sessionId, managed], index) => {
-            const ended = killListedShells(shells[index], { host: managed.processHost });
+            // Issue 385 (review C4-1): an exit heard during the stop may have killed a listed shell and kept the processes
+            // below it that it could not signal. The shell is gone now, so only those kept identities reach them.
+            const kept = typeof managed.listedShells === "function" ? managed.listedShells() : [];
+            const ended = killListedShells(withKeptPending(shells[index], kept), { host: managed.processHost });
             if (ended > 0) emitSessionManagerTrace(sessionId, `ended ${ended} background shell(s) after a worker shutdown`);
+            // This was the handle's last kill: an exit heard later kills what it can read, without waiting for another.
+            if (typeof managed.closeShellListing === "function") managed.closeShellListing({ killLeft: false });
         });
         const unbound = sessionsOf.get(undefined) ?? [];
         const unboundShells = listShells(unbound);
@@ -5992,7 +6146,10 @@ export class SessionManager {
             if (own) {
                 try { await cancelBackgroundTasksWithin(own, "workflow task cancel"); }
                 catch (error) { errors.push(error); }
-                try { await withWorkspaceDeadline(own.destroy(), "workflow disconnect"); }
+                // The wait is armed before destroy() runs: a kill at the handle's close runs inside it, on the same
+                // deadline, so the two never take more than one budget (review C11).
+                const deadline = Date.now() + WORKSPACE_RELEASE_DEADLINE_MS;
+                try { await withWorkspaceDeadline(Promise.resolve().then(() => own.destroy({ deadline })), "workflow disconnect"); }
                 catch (error) { errors.push(error); }
             }
             if (errors.length) {

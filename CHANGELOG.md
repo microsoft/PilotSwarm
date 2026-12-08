@@ -1,5 +1,79 @@
 # Changelog
 
+## 0.8.23 — 2026-12-05
+
+**Upgrade: rolling deploy from 0.8.22 works.** No migration and no
+orchestration or Workflow controller version.
+
+### A shell kill after a runtime loss no longer signals another session
+
+When a Copilot runtime is lost, or the worker shuts down, the worker kills the
+tool shells it listed and the daemons left in a shell's own process session or
+group (#385). When that session's leader had exited, its id could pass to a
+new session or group, and the kill then signalled that session's processes.
+Now such a kill sweeps a session or group whose leader is gone only when it
+saw that leader, with its recorded start, before it signalled anything (#453).
+Otherwise it skips that sweep, though it still kills the shell's own tree, and
+when live processes remain there the shell counts as not confirmed. So a
+daemon is left when its session's leader ended and was reaped before the kill,
+for example when an earlier kill ended it, or the shell led that session and
+ended after it was last listed. An id that passes to a new leader during one
+kill, whose new leader then exits before the sweep, is not covered. Cancelling
+a session's shells while its runtime runs is unchanged.
+
+### A killed Copilot runtime takes its tool shells with it
+
+When a Copilot runtime exits, for example after an out-of-memory kill, the
+worker now kills its sessions' tool shells, sync or background, and the
+daemons left in a shell's own process session or group, when that session or
+group could be bound (#385). Before, they kept running beside the retry,
+because no runtime was left to cancel them. The worker lists each session's
+shells while the runtime runs, and kills the ones still running at the last
+listing. A kill counts as done only when every process it had to check was
+signalled or proven gone; otherwise the session's next teardown tries again
+within its own deadline, also on the processes below the shell that the first
+kill could not signal. When the session is still open and the exit cannot
+read the process table in full before it signals anything, it signals nothing
+for the shells a later kill will try in full, and leaves them to that kill: the
+session's teardown or its close. During a worker shutdown, those are only the
+shells the shutdown's own list found with the handle's scope, if it has one,
+and bound either to the handle's process or to no process; the exit kills the
+others as far as the table shows. Except at a worker shutdown, what the last
+kill cannot confirm is logged as a warning.
+Not covered: a shell started just before the exit, a daemon whose shell had
+already ended, a child that a kept process starts after the first kill, and a
+child left out of a partial process table at the last kill. POSIX only.
+
+### The OOM killer can prefer the Copilot runtime
+
+New opt-in worker option `copilotRuntimeOomScoreAdj` (env
+`PILOTSWARM_COPILOT_RUNTIME_OOM_SCORE_ADJ`), a whole number from -999 to 1000
+(#441). On Linux, the worker writes it to each Copilot runtime's
+`oom_score_adj` as the runtime starts; tools the runtime starts inherit it.
+With `1000`, an out-of-memory kill usually takes a runtime, which the worker
+replaces (#329), rather than the worker, which drops every session. It does
+not help where the kernel kills the container's processes together, and then
+a node-wide shortage can take the whole worker container. A value below the
+worker's own score is not written; when the worker cannot read its own score,
+only 0 or more is written. Unset changes nothing. The worker tries to kill the
+tool shells it last listed for a killed runtime (#385, above), with the limits
+that entry lists, and a runtime killed again and again can repeat a turn
+(#384). See [configuration](docs/developer/reference/configuration.md) for the
+limits.
+
+### Shell binding keeps the teardown's deadline
+
+A teardown's cancel and a worker shutdown's shell list now start no
+process-table or process read after their deadline (#456). Before, the reads
+that bind each shell and check that it still runs had none, so on a slow host
+they could run past it. A shutdown list whose process table is not read in
+full by its deadline uses the shells listed earlier, as when its timer fires.
+A shell not bound in time is not signalled by the pid it listed, though a
+shutdown can still use an identity it verified earlier; a teardown still asks
+the runtime to cancel it. On Linux, the boot time and clock tick rate that
+turn a process's start into a time are now read from files, once, and not
+after the deadline; the tick rate no longer runs `getconf`.
+
 ## 0.8.22 — 2026-12-01
 
 **Upgrade: rolling deploy from 0.8.21 works.** No migration and no
