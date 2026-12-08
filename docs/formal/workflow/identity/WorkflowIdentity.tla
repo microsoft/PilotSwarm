@@ -3,7 +3,7 @@
 (* Identity propagation across session -> Workflow -> agent step and       *)
 (* script step, for Run-as-me ("identity") sessions.                       *)
 (*                                                                         *)
-(* Code bound (worktree branch waldemort/run-as-me-workflows):             *)
+(* Code bound (worktree branch run-as-me-workflows):                       *)
 (*  - stored mode: a child row inherits its parent's identity (cms.ts      *)
 (*    trigger); a fault may store a wrong ("managed") step row.            *)
 (*  - agent step: session-manager.ts _workflowStepIdentityRestricted.      *)

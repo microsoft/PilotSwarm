@@ -204,14 +204,14 @@ that transition.
 
 ## Audit of calls made as you (Run-as-me)
 
-In a Run-as-me session, a tool that acts as you (`ado_rest`, or a Kusto query
-tool) sends your delegated token to the service. The deployment decides whether
+In a Run-as-me session, a tool that acts as you (one that declares
+`identityCredential: "user"`) sends your delegated token to the service. The deployment decides whether
 PilotSwarm also keeps its own record of each such call, with the worker setting
 `PILOTSWARM_IDENTITY_TOOL_AUDIT`:
 
 | Value | Meaning |
 |---|---|
-| unset or `off` | No internal per-call audit. No row is written for any call: chat, agent step or Workflow script step. The only records are the services' own logs (Azure DevOps and Azure Data Explorer audit logs, under your name) and the worker's `[identity] ...` log line. |
+| unset or `off` | No internal per-call audit. No row is written for any call: chat, agent step or Workflow script step. The only records are the services' own audit logs (under your name) and the worker's `[identity] ...` log line. |
 | `on` | One row per call in the `identity_tool_calls` table. |
 
 Any other value, a blank one included, stops the worker at startup with
@@ -223,7 +223,7 @@ With the audit on, each row names:
 - the session whose tool ran: your chat session, an agent step's session, or
   the Workflow's session for a script step;
 - for a Workflow script step, also its run, node execution and step;
-- the tool, the service (`ado`, `kusto`), the start and end time;
+- the tool, the service (the resource key from `PILOTSWARM_IDENTITY_TOKEN_RESOURCES`), the start and end time;
 - the outcome: `attempt` while the call runs, then `ok`, `HTTP_<status>`, an
   error code, or `IDENTITY_OUTCOME_UNKNOWN` when the request left and no answer
   came back. A call refused before it is sent gets one row with the refusal's
@@ -248,51 +248,55 @@ so they run as in any other session. Inside an identity tree, the worker's own
 credential sources (`DefaultAzureCredential`, workload-identity token reads)
 throw `IDENTITY_STAMP_CREDENTIAL_REFUSED`.
 
-**Registry.** Each delegated tool is one entry in `IDENTITY_DELEGATED_TOOLS`
-(`identity-delegated-tools.ts`). One generic path serves every entry: consent,
-approval card, token fetch, audit row and refusal codes.
+**Resources.** The deployment names every service a tool may ask your token
+for in `PILOTSWARM_IDENTITY_TOKEN_RESOURCES` (JSON
+`{key: {displayName, resource, audiences?}}`); there are no built-in
+resources. The Allow prompt and Connected sessions show the resource's
+`displayName`. The browser asks Entra for `<resource>/.default` only.
 
-| Field | Meaning | `ado_rest` | `kusto` |
-|---|---|---|---|
-| `name` / `toolMatch` | which tool the entry serves | `ado_rest` | tools marked `kusto-fetch-v1` |
-| token profile | broker resource (audience) | `ado` | `kusto` |
-| `defaultHosts` | allowed hosts when not configured | `dev.azure.com` | `sqladhoc.kusto.windows.net` |
-| attach | how the token is sent | bearer header | bearer header |
-| base URL | what the card and audit row show | scheme, host, path | scheme, host, path |
+**How a tool declares its credential.** Each tool the application registers
+declares one of:
 
-**Credential mode per tool** (`PILOTSWARM_IDENTITY_TOOL_AUTH`, JSON `{tool: mode}`;
-Run-as-me sessions only, regular sessions are unchanged):
+| `identityCredential` | In a Run-as-me session |
+|---|---|
+| `"user"` | Acts as you. Its handler gets `ctx.userFetch` and calls the service only through it. |
+| `"stamp"` | Uses the deployment's own credential, so it is refused with `IDENTITY_USER_AUTH_UNAVAILABLE`. |
+| none | Treated as stamp (fail closed), unless it is a tree-local platform tool. |
 
-| Tool kind | Default | `user` | `off` |
-|---|---|---|---|
-| Registry tool (`ado_rest`, `kusto`) | `user` | your token through the broker | refused |
-| Other stamp-credential tool | `off` | not allowed: startup fails | refused |
-| Unknown tool | `off` | not allowed: startup fails | refused |
-| Tree-local tool | always runs | not configurable: startup fails | not configurable: startup fails |
+Regular sessions are unchanged. A tool cannot claim `"user"` through its
+description, and a platform or stamp tool never becomes a user tool.
 
-`cluster` is not a mode: the worker stops at startup and says Run-as-me sessions
-cannot use the cluster identity. Malformed JSON also stops startup.
+**`ctx.userFetch({ audience, describe }, url, init)`.** `audience` must be the
+`resource` or one of the `audiences` of a configured resource; anything else
+refuses with `IDENTITY_TOKEN_RESOURCE_UNKNOWN`. `describe` is
+`{ routeTemplate, target, readOnly, action? }`: the route template (for example
+`/{project}/items/{id}`) and short target the Allow prompt shows. The prompt
+never shows prompt text, a query string or a body. `init` takes `method`,
+`headers`, `body`, `timeoutMs`, `signal`, `maxResponseBytes` and an optional
+`rateLimit: { key, calls, windowMs }`. The SDK attaches your token as a bearer
+header, sends one request and returns the `Response`; the token never reaches
+the tool, its result, an event or a log.
 
-**Allowed hosts** (`PILOTSWARM_IDENTITY_TOOL_HOSTS`, JSON `{tool: [host]}`):
-exact lowercase hostnames, or `*.suffix` for a dedicated service domain
-(`kusto.windows.net`, `kusto.azure.com`, `kusto.usgovcloudapi.net`,
-`kusto.chinacloudapi.cn`); a wildcard matches subdomains only. The default is the
-entry's `defaultHosts`. A malformed entry stops startup. A refused call names the
-host and the configured list.
+**What the SDK enforces: transport hygiene only.**
 
-**Adding a delegated tool** = one registry entry + one live smoke call. The
-generated tests (registry × root, sub-agent, Workflow agent step, script step ×
-`user`/`off`) cover it with no new test file. A lint test fails if delegated-tool
-code branches on a tool name outside the registry.
+- https only; no user name, password or port in the URL
+  (`IDENTITY_DELEGATED_URL_INVALID`);
+- redirects are refused, so the token is never forwarded
+  (`IDENTITY_DELEGATED_REQUEST_FAILED`);
+- the tool may not set `Authorization`, `Proxy-Authorization`, `Cookie` or a
+  method-override header (`IDENTITY_TOOL_NOT_SUPPORTED`);
+- the response is capped at 16 MiB (`IDENTITY_DELEGATED_RESPONSE_TOO_LARGE`)
+  and the call times out after 60 s by default;
+- an optional per-session rate limit refuses with `IDENTITY_RATE_LIMITED`,
+  naming the seconds to wait before a retry;
+- an expired token is never sent, a revoke seen by the last check before the
+  send stops the call (best effort), and an abort before the send sends
+  nothing.
 
-**Kusto management commands.** A Run-as-me session runs a management command
-only when its first token is `.show` (any case, after leading whitespace and
-`//` comments). It goes to `/v1/rest/mgmt` with your token and the same forced
-read-only options, so Kusto checks your own rights. Every other `.` command
-(`.drop`, `.set`, `.append`, `.execute`, `.create`, `.alter`, ...) is refused
-with `IDENTITY_TOOL_NOT_SUPPORTED` and nothing is sent; the message suggests
-`<Table> | getschema` to find a table's columns. The host allow-list applies
-to `.show` calls too.
+**What the hosting application owns.** Which hosts, paths, methods and
+parameters a tool may use (its host allow-list and request rules) is the
+application's policy. The tool checks it before it calls `userFetch`. The SDK
+keeps no host allow-list.
 
 ## A note on prompt-injection blast radius
 

@@ -1082,10 +1082,8 @@ is not enough.
 | `PILOTSWARM_IDENTITY_SESSIONS` | off | `1` or `true` lets an authenticated person create identity sessions (`createSession` with `identityMode: "user"`): bound to the creator's identity for good, always private, never shared, reachable only by their owner and from their own session tree. Off: creating one is refused (`IDENTITY_SESSIONS_DISABLED`) and existing identity sessions do not run; their isolation applies either way. In an identity session tree, `store_fact`, `read_facts` and `delete_fact` work inside the tree when the fact store keeps the tree's facts private (PostgreSQL); otherwise they, the graph tools and `search_skills` refuse with `IDENTITY_FACTS_DISABLED`. Upgrading: see [Run-as-me facts upgrade](#run-as-me-facts-upgrade). |
 | `PILOTSWARM_IDENTITY_TOKEN_TENANT_ID` | none (required for user tokens) | The Entra tenant whose access tokens an identity session's owner may hand over, as a lowercase GUID (for example `00000000-0000-0000-0000-000000000000`). Read by the portal's token validator. Missing or malformed: every token route answers `503 IDENTITY_TOKEN_PROFILE_UNCONFIGURED` ("User tokens are not configured."). |
 | `PILOTSWARM_IDENTITY_TOKEN_CLIENT_ID` | none (required for user tokens) | The full client ID of the app registration that requests the owner's token, as a lowercase GUID. A token issued to any other client is refused. Missing or malformed: as for the tenant. |
-| `PILOTSWARM_IDENTITY_ADO_ORGANIZATION` | none (required for the ADO tool) | The one Azure DevOps organization the owner-token tool may call, as a bare name (for example `contoso`), on `https://dev.azure.com`. Missing or malformed: the worker does not offer the tool, and a call refuses with `IDENTITY_ADO_ORGANIZATION_INVALID`. |
+| `PILOTSWARM_IDENTITY_TOKEN_RESOURCES` | none (required for user tokens) | JSON `{key: {displayName, resource, audiences?}}`: every resource a tool may ask the owner's token for. There are no built-in resources. `key` is lowercase (`[a-z][a-z0-9_-]{0,31}`); `resource` is the Entra resource (for example `api://example-api`); `audiences` lists the token audiences accepted for it (default: the resource itself); `displayName` is what the Allow prompt and Connected sessions show (default: the key). The scope is always `<resource>/.default` and cannot be named. A tool names a resource by its audience; an audience no resource lists refuses with `IDENTITY_TOKEN_RESOURCE_UNKNOWN`. Malformed JSON or an invalid entry refuses with `IDENTITY_TOKEN_RESOURCE_INVALID`. Example: `{"example-api":{"displayName":"Example API","resource":"api://example-api"}}`. Set the same value on the portal and the workers. |
 | `PILOTSWARM_IDENTITY_TOKEN_KEY_PROVIDER` | none | The data-key wrapper for user tokens. Only `key-vault` is accepted; any other value refuses with `IDENTITY_TOKEN_KEY_PROVIDER_REFUSED`. Unset: no key provider, so no token is stored or handed over. |
-| `PILOTSWARM_IDENTITY_TOOL_AUTH` | registry tools `user`; others `off` | JSON `{tool: "user"\|"off"}`, Run-as-me sessions only. `user` is allowed only for a delegated-registry tool (`ado_rest`, `kusto`). `cluster`, an unknown tool, a tree-local tool, or malformed JSON stops the worker at startup. See [Delegated tools and credentials](../../user-guide/security-and-sharing.md#delegated-tools-and-credentials-run-as-me). |
-| `PILOTSWARM_IDENTITY_TOOL_HOSTS` | `{"ado_rest":["dev.azure.com"],"kusto":["sqladhoc.kusto.windows.net"]}` | JSON `{tool: [host]}`: allowed hosts per delegated tool. Exact lowercase hostnames, or `*.suffix` for a dedicated service domain only. A malformed entry stops the worker at startup. |
 | `PILOTSWARM_IDENTITY_TOKEN_LIVE` | off | The live switch. Only exactly `1` lets the `key-vault` provider seal or open a token; otherwise it refuses with `IDENTITY_TOKEN_LIVE_DISABLED`. Leave it unset until the deployment is approved for live user tokens. |
 | `PILOTSWARM_IDENTITY_TOKEN_KEY_VAULT_HOST` | none (required for `key-vault`) | The Key Vault host of the wrapping key, for example `<vault-name>.vault.azure.net`. |
 | `PILOTSWARM_IDENTITY_TOKEN_KEY_NAME` | none (required for `key-vault`) | The wrapping key's name in that vault, for example `<key-name>`. |
@@ -1094,33 +1092,45 @@ is not enough.
 | `PILOTSWARM_IDENTITY_PORTAL_VAULT_CLIENT_ID` | none (required for `key-vault`) | The client ID (lowercase GUID) of the portal's dedicated vault identity. Set it on the portal and the workers. |
 | `PILOTSWARM_IDENTITY_WORKER_VAULT_CLIENT_ID` | none (required for `key-vault`) | The client ID (lowercase GUID) of the workers' dedicated vault identity. Set it on the portal and the workers. |
 | `PILOTSWARM_IDENTITY_VAULT_CLIENT_ID` | none (required for `key-vault`) | This process's own vault identity: the portal's or the worker's client ID from the two settings above. It must equal the projected workload identity (`AZURE_CLIENT_ID`); the provider never falls back to another identity. The projected tenant (`AZURE_TENANT_ID`) must be a canonical GUID (`8-4-4-4-12` hex). |
-| `PILOTSWARM_IDENTITY_TOOL_AUDIT` | `off` | `on` writes one `identity_tool_calls` row (migration 0121) for every tool call made as the user in a Run-as-me session: chat `ado_rest` and Kusto calls, agent-step sessions and Workflow script steps. The trusted delegate writes it: an `attempt` row before the send (if it cannot be written, nothing is sent), settled after; a refused call gets one row with its code. No token, header, argument or result is stored. `on` with no audit table in the catalog gives no user-token delegation (`IDENTITY_AUDIT_UNAVAILABLE`), so such calls refuse. Unset or `off`: no row for any source; only the services' own logs and the worker's `[identity] ...` log line remain. Any other value, a blank one included, stops the worker at startup (`IDENTITY_TOOL_AUDIT_INVALID`). The `identityToolAudit` worker option wins. |
+| `PILOTSWARM_IDENTITY_TOOL_AUDIT` | `off` | `on` writes one `identity_tool_calls` row (migration 0121) for every tool call made as the user in a Run-as-me session (every tool that declares `identityCredential: "user"`): chat calls, agent-step sessions and Workflow script steps. The trusted delegate writes it: an `attempt` row before the send (if it cannot be written, nothing is sent), settled after; a refused call gets one row with its code. No token, header, argument or result is stored. `on` with no audit table in the catalog gives no user-token delegation (`IDENTITY_AUDIT_UNAVAILABLE`), so such calls refuse. Unset or `off`: no row for any source; only the services' own logs and the worker's `[identity] ...` log line remain. Any other value, a blank one included, stops the worker at startup (`IDENTITY_TOOL_AUDIT_INVALID`). The `identityToolAudit` worker option wins. |
 | `PILOTSWARM_WORKER_SHUTDOWN_GRACE_MS` | `15000` | A worker's shutdown waits for its runtime to drain (`PILOTSWARM_WORKER_SHUTDOWN_TIMEOUT_MS`, 60 s by default), then this long for the release of its sessions and the closes; a step still waiting then is left behind and the process exits. |
 | `PILOTSWARM_PORTAL_SHUTDOWN_TIMEOUT_MS` | `20000` | The portal's whole shutdown ends within this. Unset with embedded workers: their own budget (`PILOTSWARM_WORKER_SHUTDOWN_TIMEOUT_MS` plus `PILOTSWARM_WORKER_SHUTDOWN_GRACE_MS`) plus 5 s. |
 
 The user-token settings are checked as one profile wherever a token is used:
-the live switch, the key provider, the tenant and client, the Azure DevOps
-organization, the key pins and this process's vault identity. The portal
-checks them on every token submit, before it reads the request, calls the
-vault or writes a handoff. The worker checks them when it registers the ADO
-tool, on every tool call, and on every broker request, also when a stored
-token would answer it. Any missing or invalid setting refuses with no seal,
-unwrap or call to Azure DevOps. The portal also requires its Entra sign-in
+the live switch, the key provider, the tenant and client, the key pins and
+this process's vault identity. The portal checks them on every token submit,
+before it reads the request, calls the vault or writes a handoff. The worker
+checks them when it sets up user-token delegation, on every `userFetch` call,
+and on every broker request, also when a stored token would answer it. Any
+missing or invalid setting refuses with no seal, unwrap or call to the
+resource. The portal also requires its Entra sign-in
 tenant (`PORTAL_AUTH_ENTRA_TENANT_ID`) to equal
 `PILOTSWARM_IDENTITY_TOKEN_TENANT_ID`; otherwise a submit refuses with
 `503 IDENTITY_TOKEN_PORTAL_TENANT_MISMATCH` ("User tokens are not
 configured.").
 
 The owner's browser asks Entra for a token for one resource, with the scope
-`<resource>/.default`; the resource comes from the tool's configuration. The
+`<resource>/.default`; the resource is the one in `PILOTSWARM_IDENTITY_TOKEN_RESOURCES`
+whose audience the tool named. The
 token carries whatever delegated permissions the app registration's tenant
 consent grants, write permissions included: that consent is the only scope
 gate. The server keeps no scope allow-list or deny-list and does not narrow
 scopes. It checks that the token is for the signed-in owner, issued to the
 configured client in the configured tenant, and that its audience is the
 configured resource; it refuses an application token (any `roles` claim, or
-`idtyp` `app`). Where the token may be sent is fixed by the tool: the ADO
-tool calls only `https://dev.azure.com/<organization>`.
+`idtyp` `app`).
+
+Where the token may be sent is the hosting application's policy, not the
+SDK's. A tool that declares `identityCredential: "user"` calls
+`ctx.userFetch({ audience, describe }, url, init)`; the tool itself checks
+its host allow-list and request rules before that call. The SDK applies only
+transport hygiene: https only, no user name, password or port in the URL,
+redirects refused (the token is never forwarded), no `Authorization`,
+`Proxy-Authorization`, `Cookie` or method-override header from the tool, a
+response size cap (16 MiB) and a timeout (60 s), and an optional per-session
+rate limit (`init.rateLimit`, refused with `IDENTITY_RATE_LIMITED` and a
+retry-after time). A tool that declares `identityCredential: "stamp"` uses
+the deployment's own credential and is refused in a Run-as-me session.
 
 User-token storage migrations are forward-only. Every token write and every
 revoke or eviction locks the tree's generation row first (migration 0114).
