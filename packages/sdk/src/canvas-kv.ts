@@ -408,6 +408,8 @@ function storeOutcome(key: string, outcome: { status: string; rev: number; sizeB
             return { key, ok: true, rev: outcome.rev, ...(capped ? { capped } : {}) };
         case "not_found":
             return { key, ok: true, rev: outcome.rev };
+        case "forbidden":
+            return { key, ok: false, code: "FORBIDDEN", error: CANVAS_COMMENT_RESERVED };
         case "conflict":
             return { key, ok: false, code: "CONFLICT", rev: outcome.rev, error: `rev mismatch (current ${outcome.rev})` };
         case "too_large":

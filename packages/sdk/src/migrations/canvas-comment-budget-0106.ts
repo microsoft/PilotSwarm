@@ -19,10 +19,21 @@
  *    tombstone: a comment id is never created twice. A lost claim reports the current rev. A cm/ write's NOTIFY
  *    carries the key and rev, never the value.
  * 3. A new six-argument `cms_canvas_kv_list` adds `p_exclude_prefix`, applied before the limit, so a page and its
- *    cursor never name an excluded key. The five-argument function (0064) stays as it is for old workers.
+ *    cursor never name an excluded key.
  * 4. A new `cms_canvas_kv_stats_by_class` returns the total and per-class totals. `cms_canvas_kv_stats` (0064) stays.
  *
- * No function is dropped, so old workers keep every function they call, with the same result shape.
+ * Isolation from older servers (a rolling upgrade, or an older server on the same store). They know nothing of
+ * comments, so the store keeps the rows from them:
+ *
+ * 5. The 0064 five-argument `cms_canvas_kv_list` and three-argument `cms_canvas_kv_get` never return a cm/ row. New
+ *    code reads through the six-argument list and the new four-argument get (`p_include_reserved`), and decides
+ *    who may see comment rows itself.
+ * 6. `cms_canvas_kv_write` refuses a put to a cm/ key whose envelope lacks `src: "cm"` (status `forbidden`). Only the
+ *    comment operations write that marker; a generic write's envelope is built by the server, so a page cannot set it.
+ * 7. A cm/ NOTIFY carries the key and rev, never the value, so an older socket server can only fetch the row again
+ *    through the hiding get.
+ *
+ * No function is dropped and no result shape changes, so old workers keep every function they call.
  */
 export function canvasCommentBudgetMigration(schema: string): string {
     const s = `"${schema.replace(/"/g, '""')}"`;
@@ -37,8 +48,9 @@ $$ LANGUAGE sql IMMUTABLE;
 
 -- The write. p_value NULL = delete. p_if_match NULL = no CAS; 0 = the key
 -- must not be live (claim), and for a cm/ key must never have existed;
--- N = the live rev must be N. Statuses:
---   written | deleted | not_found | conflict | too_large | quota_keys | quota_bytes
+-- N = the live rev must be N. A put to a cm/ key needs the comment marker
+-- (src "cm") in its envelope. Statuses:
+--   written | deleted | not_found | conflict | too_large | quota_keys | quota_bytes | forbidden
 CREATE OR REPLACE FUNCTION ${s}.cms_canvas_kv_write(
     p_session_id TEXT, p_slot INT, p_key TEXT, p_value JSONB, p_if_match BIGINT,
     p_max_keys INT, p_max_bytes BIGINT, p_max_value_bytes INT, p_schema TEXT
@@ -59,6 +71,12 @@ DECLARE
     v_new_rev BIGINT;
 BEGIN
     v_class := ${keyClass("p_key")};
+    -- Only comment operations write cm/ rows, and they mark the envelope. An older server's generic write
+    -- (an envelope of v, by and at) is refused before it reads or locks anything.
+    IF p_value IS NOT NULL AND v_class <> 'app' AND (p_value->>'src') IS DISTINCT FROM 'cm' THEN
+        RETURN QUERY SELECT 'forbidden'::TEXT, 0::BIGINT, NULL::INT;
+        RETURN;
+    END IF;
     IF v_class = 'thread' THEN
         v_max_keys := 500; v_max_bytes := 2097152; v_max_value := 32768;
     ELSIF v_class = 'control' THEN
@@ -189,10 +207,46 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
+-- The 0064 five-argument list and three-argument get, as older servers call
+-- them: the same signatures and result shapes, but they never return a cm/
+-- row. (CREATE OR REPLACE keeps grants; an open prepared statement re-plans.)
+CREATE OR REPLACE FUNCTION ${s}.cms_canvas_kv_list(
+    p_session_id TEXT, p_slot INT, p_prefix TEXT, p_limit INT, p_after_key TEXT
+) RETURNS TABLE(key TEXT, value JSONB, rev BIGINT, updated_at TIMESTAMPTZ) AS $$
+    SELECT k.key, k.value, k.rev, k.updated_at
+      FROM ${s}.canvas_kv k
+     WHERE k.session_id = p_session_id AND k.slot = p_slot AND k.deleted_at IS NULL
+       AND left(k.key, 3) <> 'cm/'
+       AND (p_prefix IS NULL OR p_prefix = '' OR left(k.key, length(p_prefix)) = p_prefix)
+       AND (p_after_key IS NULL OR k.key > p_after_key)
+     ORDER BY k.key
+     LIMIT GREATEST(1, LEAST(COALESCE(p_limit, 200), 200));
+$$ LANGUAGE sql STABLE;
+
+CREATE OR REPLACE FUNCTION ${s}.cms_canvas_kv_get(
+    p_session_id TEXT, p_slot INT, p_key TEXT
+) RETURNS TABLE(key TEXT, value JSONB, rev BIGINT, updated_at TIMESTAMPTZ) AS $$
+    SELECT k.key, k.value, k.rev, k.updated_at
+      FROM ${s}.canvas_kv k
+     WHERE k.session_id = p_session_id AND k.slot = p_slot AND k.key = p_key AND k.deleted_at IS NULL
+       AND left(k.key, 3) <> 'cm/';
+$$ LANGUAGE sql STABLE;
+
+-- The get new code calls. p_include_reserved true also returns a cm/ row.
+-- No default, so a three-argument call still resolves to the hiding get alone.
+CREATE OR REPLACE FUNCTION ${s}.cms_canvas_kv_get(
+    p_session_id TEXT, p_slot INT, p_key TEXT, p_include_reserved BOOLEAN
+) RETURNS TABLE(key TEXT, value JSONB, rev BIGINT, updated_at TIMESTAMPTZ) AS $$
+    SELECT k.key, k.value, k.rev, k.updated_at
+      FROM ${s}.canvas_kv k
+     WHERE k.session_id = p_session_id AND k.slot = p_slot AND k.key = p_key AND k.deleted_at IS NULL
+       AND (p_include_reserved IS TRUE OR left(k.key, 3) <> 'cm/');
+$$ LANGUAGE sql STABLE;
+
 -- Prefix listing, key-ordered, cursor = the last key of the previous page.
 -- p_exclude_prefix drops keys under it before the limit. An overload of the
--- five-argument 0064 function, which stays for old workers; no default, so a
--- five-argument call still resolves to 0064's function alone.
+-- five-argument function; no default, so a five-argument call still resolves
+-- to the hiding list alone. New code always calls this one.
 CREATE OR REPLACE FUNCTION ${s}.cms_canvas_kv_list(
     p_session_id TEXT, p_slot INT, p_prefix TEXT, p_limit INT, p_after_key TEXT,
     p_exclude_prefix TEXT

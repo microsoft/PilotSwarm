@@ -261,7 +261,7 @@
   },
   {
     "path": "src/migrations/0106_diff.md",
-    "blob": "4ec41b20f87de96de7d3a7560b7311daa79f1e69"
+    "blob": "a6b6c99de7ba07f0e4f9738468d64a544fee57ed"
   },
   {
     "path": "src/migrations/0107_diff.md",
@@ -273,7 +273,7 @@
   },
   {
     "path": "src/migrations/canvas-comment-budget-0106.ts",
-    "blob": "546461d3600800ad5e2ac8133fdcbfe37abf088b"
+    "blob": "06024e3598e343ed2778dd77925f9766167769a4"
   },
   {
     "path": "src/migrations/canvas-comment-record-0107.ts",
