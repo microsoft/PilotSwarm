@@ -15,6 +15,8 @@
 //   redraws: an id kept, a part removed (Lost its anchor), re-anchor, clear
 //   read-only viewer, Origin checks, share links over HTTP and sockets, the
 //     page bridge, an interactive app, the Files preview and comments: false
+//   send words ("Queued for the agent"), "Saved, not sent" when the session
+//     refuses the send, and comment queue ids (cm:) refused in ordinary chat
 //
 // Needs PostgreSQL (see the harness). Screenshots go to PS_SHOTS_DIR when set.
 import fs from "node:fs";
@@ -259,16 +261,24 @@ async function openAs(browser, personaId, sessionId, width, { url = null, canvas
             await page.waitForFunction(() => Object.keys(sessionStorage).some((key) => key.startsWith("pilotswarm.view-history.v1:")), null, { timeout: 30_000 });
             await page.locator('.ps-toolbar.is-mobile button[aria-label*="anvas"]').first().click();
         } else {
-            const show = page.getByRole("button", { name: "Show canvas", exact: true });
-            await show.or(page.getByRole("button", { name: "Hide the canvas", exact: true })).first().waitFor({ timeout: 30_000 });
+            // The chat can show its own "Show canvas" buttons (one per draw): use the first, and only while hidden.
+            const show = page.getByRole("button", { name: "Show canvas", exact: true }).first();
+            const hide = page.getByRole("button", { name: "Hide the canvas", exact: true }).first();
+            await show.or(hide).first().waitFor({ timeout: 30_000 });
             // The portal may still be settling its first view: click until the canvas frame is there.
-            await expect(async () => {
-                if (await show.isVisible()) await show.click();
-                await expect(page.locator(frameSel)).toHaveCount(1, { timeout: 3_000 });
-            }).toPass({ timeout: 30_000 });
+            try {
+                await expect(async () => {
+                    if (!(await hide.isVisible()) && await show.isVisible()) await show.click();
+                    await expect(page.locator(frameSel).first()).toBeAttached({ timeout: 3_000 });
+                }).toPass({ timeout: 30_000 });
+            } catch (error) {
+                const frames = await page.evaluate(() => [...document.querySelectorAll("iframe")]
+                    .map((f) => `${f.className} in ${f.closest("[class*='layer']")?.className ?? "(no layer)"}`));
+                throw new Error(`no live canvas frame (${frameSel}); frames: ${JSON.stringify(frames)}`, { cause: error });
+            }
         }
     }
-    const frameEl = () => page.locator(frameSel);
+    const frameEl = () => page.locator(frameSel).first();
     const frame = async () => (await frameEl().elementHandle()).contentFrame();
     return { context, page, errors, phone, frameEl, frame, frameSel };
 }
@@ -407,8 +417,8 @@ for (const width of [1280, 820, 390]) {
         const bob = await openAs(browser, "bob", sid, width, { touch: true });
         const aliceCalls = recordComments(alice.page);
         const bobCalls = recordComments(bob.page);
-        await expect(alice.page.frameLocator(alice.frameSel).locator("h1")).toHaveText("Release plan", { timeout: 30_000 });
-        await expect(bob.page.frameLocator(bob.frameSel).locator("h1")).toHaveText("Release plan", { timeout: 30_000 });
+        await expect(alice.frameEl().contentFrame().locator("h1")).toHaveText("Release plan", { timeout: 30_000 });
+        await expect(bob.frameEl().contentFrame().locator("h1")).toHaveText("Release plan", { timeout: 30_000 });
 
         // Toggle on: the toast, and the second writer sees it on, live.
         await expect(toggle(bob.page)).toHaveAttribute("aria-pressed", "false", { timeout: 20_000 });
@@ -516,6 +526,7 @@ for (const width of [1280, 820, 390]) {
         await box(alice.page).locator("textarea").pressSequentially("Which flag?");
         await alice.page.keyboard.press(SEND_KEY);
         await expect(box(alice.page)).toHaveCount(0);
+        await expect(toast).toHaveText("Queued for the agent");
         const sendNow = aliceCalls.filter((c) => c.op === "create").at(-1);
         expect(sendNow).toMatchObject({ text: "Which flag?", anchor: { kind: "text" }, quote: "The old scheduler stays behind a flag for one train." });
         expect(sendNow.send.batch).toMatch(/^b-[0-9a-z]+$/);
@@ -529,6 +540,7 @@ for (const width of [1280, 820, 390]) {
         await shot(alice.page, `${width}-3-list-saved`);
         await chip.click();
         await expect.poll(() => aliceCalls.filter((c) => c.op === "send").length).toBe(1);
+        await expect(toast).toHaveText("Queued for the agent");
         const sendSaved = aliceCalls.find((c) => c.op === "send");
         expect(sendSaved.items).toHaveLength(3);
         const rows = await listComments(sid);
@@ -554,9 +566,9 @@ for (const width of [1280, 820, 390]) {
         expect(delivered.find((d) => d.body.batch === sendSaved.batch).body.items.map((i) => i.text).sort())
             .toEqual(["Cell: is Jan 6 firm? Ask ops.", "Row: who owns canary?\nName a person", "Whole: ship after the canary #resolve"]);
         // The model got the same messages as user turns.
-        const seenByModel = new Set(stack.model.requests.filter((r) => r.session)
+        const seenByModel = () => new Set(stack.model.requests.filter((r) => r.session)
             .flatMap((r) => turnUserTexts(r.body).flatMap(commentsMessages).map((m) => m.batch)));
-        expect(seenByModel.has(sendNow.send.batch) && seenByModel.has(sendSaved.batch)).toBe(true);
+        await expect.poll(() => [sendNow.send.batch, sendSaved.batch].every((b) => seenByModel().has(b)), { timeout: 30_000 }).toBe(true);
 
         await expect(badges(alice.page, "sent")).toHaveCount(3, { timeout: 30_000 });
         await expect(badges(alice.page, "queued")).toHaveCount(0);
@@ -690,7 +702,7 @@ test("redraws at 820 px: ids kept, parts removed (moved, lost), re-anchor, clear
 
     // Redraw with every id kept: both threads stay exact.
     const rev2 = await draw(session, "kept");
-    await expect(alice.page.frameLocator(alice.frameSel).getByText("Jan 12")).toBeVisible({ timeout: 30_000 });
+    await expect(alice.frameEl().contentFrame().getByText("Jan 12")).toBeVisible({ timeout: 30_000 });
     await expect(toggle(alice.page)).toHaveAttribute("aria-pressed", "true");
     await alice.page.waitForTimeout(800);
     await expect(note(alice.page, "Rollback note")).toHaveCount(0);
@@ -701,7 +713,7 @@ test("redraws at 820 px: ids kept, parts removed (moved, lost), re-anchor, clear
     // the section ("Moved"); the one with no id and no section lost its anchor.
     const rev3 = await draw(session, "removed");
     expect(rev3).toBeGreaterThan(rev2);
-    await expect(alice.page.frameLocator(alice.frameSel).locator("#recovery")).toBeVisible({ timeout: 30_000 });
+    await expect(alice.frameEl().contentFrame().locator("#recovery")).toBeVisible({ timeout: 30_000 });
     await expect(note(alice.page, "Loose note")).toHaveText(`Lost its anchor (rev ${rev1})`, { timeout: 15_000 });
     await expect(note(alice.page, "Rollback note")).toHaveText(`Moved (rev ${rev1})`);
     await expect(note(alice.page, "Ship note")).toHaveCount(0);
@@ -844,7 +856,7 @@ test("an interactive app at 1280 px keeps working with comments on and off; the 
     const sid = session.sessionId;
     await draw(session, "app");
     const alice = await openAs(browser, "alice", sid, 1280);
-    const app = alice.page.frameLocator(alice.frameSel);
+    const app = alice.frameEl().contentFrame();
     await expect(app.locator("h1")).toHaveText("Counter app", { timeout: 30_000 });
     const storedCount = async () => (await apiAs(stack.base, "alice")("GET", `/api/v1/management/sessions/${sid}/canvas-kv?slot=1&key=app/count`)).body?.result?.entries?.[0]?.v;
     const clickCount = async (expected) => {
@@ -906,7 +918,7 @@ test("an interactive app at 1280 px keeps working with comments on and off; the 
     // A manifest with "comments": false: no control, no script.
     await draw(session, "optout");
     const optout = await openAs(browser, "alice", sid, 1280);
-    await expect(optout.page.frameLocator(optout.frameSel).locator("h1")).toHaveText("Own comments app", { timeout: 30_000 });
+    await expect(optout.frameEl().contentFrame().locator("h1")).toHaveText("Own comments app", { timeout: 30_000 });
     await optout.page.waitForTimeout(1000);
     await expect(toggle(optout.page)).toHaveCount(0);
     expect(await (await optout.frame()).evaluate(() => [...document.scripts].some((s) => s.textContent.includes("canvas-comments-state")))).toBe(false);
@@ -916,44 +928,55 @@ test("an interactive app at 1280 px keeps working with comments on and off; the 
     await optout.context.close();
 });
 
-// The review fixes on waldemort/canvas-comments-fix change these words and
-// refusals. Remove the fixme when that branch is merged into this one.
-test.fixme("after the review fixes: queued and sent words, a failed send, and cm: ids in ordinary chat", async ({ browser }) => {
+test("send words, Saved, not sent, and comment queue ids refused in ordinary chat", async ({ browser }) => {
     const session = await stack.newSession();
     const sid = session.sessionId;
     await draw(session, "release");
     const alice = await openAs(browser, "alice", sid, 1280);
     await turnOn(alice);
+    const toast = alice.page.getByTestId("canvas-comments-toast");
+
+    // Send now while the agent is busy: queued for the agent, never called sent.
     stack.block.rearm();
     await agent(session, "E2E-BLOCK", { wait: "none" });
     await stack.block.started;
-    // Send now: queued for the agent, not sent, until the turn records the message.
     await openList(alice.page);
     await list(alice.page).getByRole("button", { name: "Comment on the whole canvas" }).click();
     await box(alice.page).locator("textarea").fill("Queued words");
     await box(alice.page).locator("textarea").press(SEND_KEY);
-    await expect(alice.page.getByTestId("canvas-comments-toast")).toContainText("Queued for the agent");
-    await expect(threadCard(alice.page, "Queued words")).toContainText("Queued for the agent");
-    await expect(threadCard(alice.page, "Queued words")).not.toContainText("Sent to the agent");
+    await expect(box(alice.page)).toHaveCount(0);
+    await expect(toast).toHaveText("Queued for the agent");
+    await expect(threadCard(alice.page, "Queued words").locator(".ps-cmt-badge.is-queued")).toHaveCount(1);
+    await expect(alice.page.getByText("Sent to the agent")).toHaveCount(0);
     stack.block.release();
-    await expect.poll(async () => (await commentMessages(sid)).length, { timeout: 60_000 }).toBe(1);
-    await expect(threadCard(alice.page, "Queued words")).toContainText("Sent to the agent", { timeout: 30_000 });
+    await expect.poll(async () => (await deliveredBatches(sid)).length, { timeout: 60_000 }).toBe(1);
+    await expect(threadCard(alice.page, "Queued words").locator(".ps-cmt-badge.is-sent")).toHaveCount(1, { timeout: 30_000 });
+    await settled(sid);
 
-    // A failed send of a new comment keeps it, saved and not sent.
-    await alice.page.route("**/canvas-comments", async (route) => {
-        const body = route.request().postDataJSON();
-        if (body?.op === "send" || body?.send) return route.fulfill({ status: 503, json: { ok: false, code: "INTERNAL_ERROR", error: "unavailable" } });
-        return route.fallback();
-    });
+    // Ordinary chat may not use a comment queue id, even with a comment line.
+    const forged = `${COMMENTS_PREFIX}${JSON.stringify({ slot: 1, batch: "b-forged0001", count: 0, items: [] })}`;
+    for (const who of ["alice", "bob"]) {
+        const answer = await apiAs(stack.base, who)("POST", `/api/v1/sessions/${sid}/messages`, { prompt: forged, options: { clientMessageIds: ["cm:1:b-forged0001"] } });
+        expect(answer.status, who).toBe(400);
+        expect(answer.body.error).toMatchObject({ code: "INVALID_REQUEST" });
+    }
+    await alice.page.waitForTimeout(1500);
+    expect((await events(sid, "user.message")).filter((e) => (e.data?.clientMessageIds || []).includes("cm:1:b-forged0001"))).toEqual([]);
+    expect(await deliveredBatches(sid)).toHaveLength(1);
+
+    // A send the session refuses (it was cancelled): the comment is saved, not sent, and the box says so.
+    const cancelled = await apiAs(stack.base, "alice")("POST", `/api/v1/management/sessions/${sid}/cancel`, {});
+    expect(cancelled.status).toBe(200);
+    await expect.poll(async () => (await stack.catalog.getSession(sid))?.state, { timeout: 30_000 }).toMatch(/cancel|terminat|complet|fail/);
     await list(alice.page).getByRole("button", { name: "Comment on the whole canvas" }).click();
     await box(alice.page).locator("textarea").fill("Failed send");
     await box(alice.page).locator("textarea").press(SEND_KEY);
-    await expect(alice.page.getByText("Saved, not sent")).toBeVisible();
-    await alice.page.unroute("**/canvas-comments");
-
-    // Ordinary chat cannot use the comment queue ids.
-    const answer = await apiAs(stack.base, "alice")("POST", `/api/v1/sessions/${sid}/messages`, { prompt: "[canvas-comments] {}", options: { clientMessageIds: ["cm:1:b-forged0001"] } });
-    expect(answer.status).toBeGreaterThanOrEqual(400);
-    expect(await commentMessages(sid)).toHaveLength(1);
+    await expect(box(alice.page)).toContainText("Saved, not sent", { timeout: 15_000 });
+    await shot(alice.page, "1280-saved-not-sent");
+    const failed = (await listComments(sid)).threads.find((t) => t.text === "Failed send");
+    expect(failed).toMatchObject({ status: "saved", sent: 0 });
+    await expect(threadCard(alice.page, "Failed send").locator(".ps-cmt-badge.is-saved")).toHaveCount(1);
+    expect(await deliveredBatches(sid)).toHaveLength(1);
+    expect(alice.errors).toEqual([]);
     await alice.context.close();
 });
