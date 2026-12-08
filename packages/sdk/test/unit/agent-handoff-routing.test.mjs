@@ -3,18 +3,21 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { createSessionManagerProxy, createSessionProxy } from "../../dist/session-proxy.js";
 import { routeHandoffActivity, AGENT_HANDOFF_CAPABILITY, WORKSPACE_CAPABILITY } from "../../dist/activity-routing.js";
+import { SIGNAL_ACTIVITY_CAPABILITY } from "../../dist/session-signals.js";
 import { DURABLE_SESSION_ORCHESTRATION_REGISTRY } from "../../dist/orchestration-registry.js";
 const { OrchestrationContext } = createRequire(import.meta.url)("duroxide");
 const context = () => new OrchestrationContext({ instanceId: "parent", executionId: "1", orchestrationName: "test", orchestrationVersion: "1.0.82" });
 const wire = (value) => JSON.parse(JSON.stringify(value));
 
-test("registry retains 1.0.82 through 1.0.85 separately and activates 1.0.86 as latest", () => {
+test("registry retains 1.0.82 through 1.0.86 separately and activates 1.0.87 as latest", () => {
     const latest = DURABLE_SESSION_ORCHESTRATION_REGISTRY.at(-1);
     assert.equal(latest.handler.name, `durableSessionOrchestration_${latest.version.replaceAll(".", "_")}`);
     assert.equal(DURABLE_SESSION_ORCHESTRATION_REGISTRY.find(r => r.version === "1.0.82").handler.name, "durableSessionOrchestration_1_0_82");
     assert.equal(DURABLE_SESSION_ORCHESTRATION_REGISTRY.find(r => r.version === "1.0.83").handler.name, "durableSessionOrchestration_1_0_83");
     assert.equal(DURABLE_SESSION_ORCHESTRATION_REGISTRY.find(r => r.version === "1.0.84").handler.name, "durableSessionOrchestration_1_0_84");
     assert.equal(DURABLE_SESSION_ORCHESTRATION_REGISTRY.find(r => r.version === "1.0.85").handler.name, "durableSessionOrchestration_1_0_85");
+    assert.equal(DURABLE_SESSION_ORCHESTRATION_REGISTRY.find(r => r.version === "1.0.86").handler.name, "durableSessionOrchestration_1_0_86");
+    assert.equal(latest.version, "1.0.87");
 });
 
 test("legacy proxy descriptors retain their serialized names, inputs and affinity, without tags", () => {
@@ -96,4 +99,27 @@ test("a workspace session's turns and workspace activities go only to workers th
     // A session that never had a workspace keeps the handoff tag.
     const plain = createSessionProxy(ctx, "child", "affinity", { model: "m" }, "agent-handoff-v2");
     assert.equal(plain.runTurn("work", false, 1).tag, AGENT_HANDOFF_CAPABILITY);
+});
+
+test("signal-capable workspace turns cannot be claimed by workspace-only workers", () => {
+    const workspace = { schema: 1, root: "a", folder: "repo-x" };
+    for (const config of [{ durableSignals: true, workspace }, { durableSignals: true }]) {
+        const proxy = createSessionProxy(context(), "child", "affinity", config, "signals-v1");
+        for (const epochStart of [false, true]) {
+            const task = wire(proxy.runTurn("work", false, 2, { epochStart, workspaceRevision: 2 }));
+            assert.equal(task.name, epochStart ? "runTurnSignalsEpochV1" : "runTurnSignalsV1");
+            assert.equal(task.tag, SIGNAL_ACTIVITY_CAPABILITY);
+            assert.equal(task.sessionId, "affinity");
+            assert.equal(JSON.parse(task.input).workspaceRevision, 2);
+            assert.deepEqual(JSON.parse(task.input).config, config);
+        }
+        assert.equal(proxy.releaseWorkspace({ reason: "idle", revision: 2, turnIndex: 2 }).tag, WORKSPACE_CAPABILITY);
+    }
+});
+
+test("historical turn contracts ignore caller-supplied signal configuration", () => {
+    for (const [contract, name] of [["workflow-intake-v1", "runTurnV5"], ["tool-composition-v1", "runTurnV6"]]) {
+        const proxy = createSessionProxy(context(), "child", "affinity", { durableSignals: true }, contract);
+        assert.equal(wire(proxy.runTurn("work", false, 2, {})).name, name);
+    }
 });

@@ -61,6 +61,7 @@ const RemoteWorkspacePane = React.lazy(() => import("./workspace-pane.js").then(
 const RemoteMotdSplash = React.lazy(() => import("./motd.js").then((m) => ({ default: m.MotdSplash })));
 const RemoteMotdAdminPanel = React.lazy(() => import("./motd.js").then((m) => ({ default: m.MotdAdminPanel })));
 const RemoteFeatureFlagsPanel = React.lazy(() => import("./feature-flags-panel.js").then((m) => ({ default: m.FeatureFlagsPanel })));
+const RemoteAdminWebhooksSection = React.lazy(() => import("./webhook-panel.js").then((m) => ({ default: m.AdminWebhooksSection })));
 
 export function WorkflowTab(props) {
     return React.createElement(
@@ -99,5 +100,13 @@ export function FeatureFlagsPanel(props) {
         LazySurfaceErrorBoundary,
         { label: "Feature flags" },
         React.createElement(React.Suspense, { fallback: null }, React.createElement(RemoteFeatureFlagsPanel, props)),
+    );
+}
+
+export function AdminWebhooksSection(props) {
+    return React.createElement(
+        LazySurfaceErrorBoundary,
+        { label: "Webhook settings" },
+        React.createElement(React.Suspense, { fallback: null }, React.createElement(RemoteAdminWebhooksSection, props)),
     );
 }

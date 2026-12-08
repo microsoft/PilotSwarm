@@ -203,10 +203,11 @@ describe("sessions without a workspace (C2)", () => {
             "1.0.83",
             "1.0.84",
             "1.0.85",
+            "1.0.86",
             DURABLE_SESSION_LATEST_VERSION,
         ]);
 
-        for (const version of ["1.0.82", "1.0.83", "1.0.84", "1.0.85", DURABLE_SESSION_LATEST_VERSION]) {
+        for (const version of ["1.0.82", "1.0.83", "1.0.84", "1.0.85", "1.0.86", DURABLE_SESSION_LATEST_VERSION]) {
             const result = await run(version);
             const all = result.segments.flat().join("\n");
             expect(all, `${version} wait timer`).toContain("timer(120000)");

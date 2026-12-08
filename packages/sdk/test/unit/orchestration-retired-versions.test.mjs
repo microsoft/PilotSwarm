@@ -67,7 +67,7 @@ test("retiredSessionOrchestrationError carries exact structured metadata and act
     assert.equal(err.status, 409);
     assert.equal(err.version, "1.0.64");
     assert.equal(err.retiredRange, "1.0.26..1.0.81");
-    assert.equal(err.supportedRange, "1.0.82..1.0.86");
+    assert.equal(err.supportedRange, "1.0.82..1.0.87");
     assert.equal(err.archiveBranch, DURABLE_SESSION_LEGACY_ARCHIVE_BRANCH);
     assert.equal(err.archiveUrl, DURABLE_SESSION_LEGACY_ARCHIVE_URL);
     assert.equal(err.buildGuide, DURABLE_SESSION_LEGACY_BUILD_DOC);
@@ -75,7 +75,7 @@ test("retiredSessionOrchestrationError carries exact structured metadata and act
     assert.deepEqual(err.details, {
         version: "1.0.64",
         retiredRange: "1.0.26..1.0.81",
-        supportedRange: "1.0.82..1.0.86",
+        supportedRange: "1.0.82..1.0.87",
         archiveBranch: "waldemort/archive-tui-and-legacy-orchestrations",
         archiveUrl: "https://github.com/microsoft/PilotSwarm/tree/waldemort/archive-tui-and-legacy-orchestrations",
         buildGuide: "docs/developer/legacy-orchestration-build.md",
@@ -86,20 +86,20 @@ test("retiredSessionOrchestrationError carries exact structured metadata and act
     assert.match(err.message, /Cannot send:/);
     assert.match(err.message, /Session abcdef12 uses retired orchestration version 1\.0\.64/);
     assert.match(err.message, /1\.0\.26\.\.1\.0\.81/);
-    assert.match(err.message, /1\.0\.82\.\.1\.0\.86/);
+    assert.match(err.message, /1\.0\.82\.\.1\.0\.87/);
     assert.match(err.message, /waldemort\/archive-tui-and-legacy-orchestrations/);
     assert.match(err.message, /https:\/\/github\.com\/microsoft\/PilotSwarm\/tree\/waldemort\/archive-tui-and-legacy-orchestrations/);
     assert.match(err.message, /docs\/developer\/legacy-orchestration-build\.md/);
 });
 
-test("active registry and retired sentinels partition 1.0.26..1.0.86 cleanly", () => {
+test("active registry and retired sentinels partition 1.0.26..1.0.87 cleanly", () => {
     assert.equal(DURABLE_SESSION_COMPATIBILITY_FLOOR_VERSION, "1.0.82");
-    assert.equal(DURABLE_SESSION_LATEST_VERSION, "1.0.86");
+    assert.equal(DURABLE_SESSION_LATEST_VERSION, "1.0.87");
     assert.equal(DURABLE_SESSION_RETIRED_MIN_VERSION, "1.0.26");
     assert.equal(DURABLE_SESSION_RETIRED_MAX_VERSION, "1.0.81");
 
     const active = DURABLE_SESSION_ORCHESTRATION_REGISTRY.map((entry) => entry.version);
-    assert.deepEqual(active, ["1.0.82", "1.0.83", "1.0.84", "1.0.85", "1.0.86"]);
+    assert.deepEqual(active, ["1.0.82", "1.0.83", "1.0.84", "1.0.85", "1.0.86", "1.0.87"]);
 
     const sentinels = DURABLE_SESSION_RETIRED_ORCHESTRATION_SENTINELS.map((entry) => entry.version);
     assert.equal(sentinels.length, 56);

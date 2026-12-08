@@ -1,0 +1,72 @@
+import { webhookIsOpen } from "./webhook-state.js";
+
+const methodNames = [
+    "_patchWebhooks", "_webhookRequest", "setWebhookTab", "setWebhookSession", "refreshAdminWebhooks",
+    "_loadWebhookList", "_loadWebhookHealth", "_loadWebhookSignalState", "_loadWebhookReceipts",
+    "loadWebhookReceipt", "selectWebhookResource", "stepWebhookResource", "scrollWebhookDetails",
+    "setWebhookScrollLimit", "pageWebhookReceipts", "openWebhookEditor", "setWebhookEditorField",
+    "stepWebhookEditorField", "editWebhookFieldInput", "closeWebhookDialog", "submitWebhookEditor",
+    "requestWebhookRevoke", "requestWebhookReplay", "confirmWebhookAction", "showWebhookResourceReceipts",
+    "openWebhookReceiptSession", "getWebhookCapability", "copyWebhookCapability", "copyWebhookConnectorUrl",
+    "_copyWebhookUrl",
+];
+
+/** @internal Browser-only loading boundary; the shared implementation owns all policy and capabilities. */
+export function createLazyWebhookController(load = () => import("./webhook-controller.js")) {
+    const entries = new WeakMap();
+    let modulePromise;
+    const entryFor = controller => {
+        let entry = entries.get(controller);
+        if (!entry) { entry = { epoch: 0 }; entries.set(controller, entry); }
+        return entry;
+    };
+    function initializeWebhookController(controller) {
+        entryFor(controller).epoch++;
+    }
+    function disposeWebhookController(controller) {
+        const entry = entryFor(controller);
+        entry.epoch++;
+        if (entry.module) entry.module.disposeWebhookController(controller);
+        else controller.dispatch({ type: "admin/webhooks/dispose" });
+    }
+    const webhookControllerMethods = Object.fromEntries(methodNames.map(name => [name, function (...args) {
+        const entry = entryFor(this);
+        if (entry.module) return entry.module.webhookControllerMethods[name].apply(this, args);
+        if (name === "getWebhookCapability") return null;
+        if (name === "closeWebhookDialog") {
+            this.dispatch({ type: "admin/webhooks/closeDialog" });
+            return;
+        }
+        const state = this.getState();
+        if (!webhookIsOpen(state)) return;
+        const generation = state.admin.webhooks.generation;
+        const epoch = entry.epoch;
+        if (name === "refreshAdminWebhooks") {
+            this.dispatch({ type: "admin/webhooks/patch", patch: { activating: true }, generation });
+        }
+        return (async () => {
+            let module;
+            try { module = await (modulePromise ??= load()); }
+            catch {
+                if (entry.epoch === epoch && this.getState().admin.webhooks.generation === generation && webhookIsOpen(this.getState())) {
+                    this.dispatch({ type: "admin/webhooks/patch", generation, patch: {
+                        activating: false, error: "Unable to load webhook settings. Reload the portal before trying again.",
+                    } });
+                }
+                return;
+            }
+            if (entry.epoch !== epoch || !webhookIsOpen(this.getState())
+                || this.getState().admin.webhooks.generation !== generation) return;
+            entry.module = module;
+            module.initializeWebhookController(this);
+            Object.assign(this, module.webhookControllerMethods);
+            this.dispatch({ type: "admin/webhooks/patch", generation, patch: { activating: false } });
+            return module.webhookControllerMethods[name].apply(this, args);
+        })();
+    }]));
+    return { initializeWebhookController, disposeWebhookController, webhookControllerMethods };
+}
+
+export const {
+    initializeWebhookController, disposeWebhookController, webhookControllerMethods,
+} = createLazyWebhookController();

@@ -50,19 +50,19 @@ function importsOf(text) {
         .map(match => match[1] ?? match[2] ?? match[3]);
 }
 
-test("the registry keeps 1.0.85 frozen and registers 1.0.86 from the live tree", () => {
-    assert.equal(DURABLE_SESSION_LATEST_VERSION, "1.0.86");
+test("the registry keeps 1.0.85 and 1.0.86 frozen and registers 1.0.87 from the live tree", () => {
+    assert.equal(DURABLE_SESSION_LATEST_VERSION, "1.0.87");
     const frozen = DURABLE_SESSION_ORCHESTRATION_REGISTRY.filter(entry => entry.version === "1.0.85");
     assert.equal(frozen.length, 1);
     assert.equal(frozen[0].handler.name, "durableSessionOrchestration_1_0_85");
     const latest = DURABLE_SESSION_ORCHESTRATION_REGISTRY.at(-1);
-    assert.deepEqual([latest.version, latest.handler.name], ["1.0.86", "durableSessionOrchestration_1_0_86"]);
+    assert.deepEqual([latest.version, latest.handler.name], ["1.0.87", "durableSessionOrchestration_1_0_87"]);
     assert.notEqual(latest.handler, frozen[0].handler);
     const registry = read("orchestration-registry.ts");
     assert.match(registry, /import \{ durableSessionOrchestration_1_0_85 \} from "\.\/orchestration_1_0_85\/index\.js";/);
-    assert.match(registry, /import \{ durableSessionOrchestration_1_0_86 \} from "\.\/orchestration\/index\.js";/);
+    assert.match(registry, /import \{ durableSessionOrchestration_1_0_86 \} from "\.\/orchestration_1_0_86\/index\.js";/);
     assert.match(registry, /\{ version: "1\.0\.85", handler: durableSessionOrchestration_1_0_85 \}/);
-    assert.match(registry, /\{ version: DURABLE_SESSION_LATEST_VERSION, handler: durableSessionOrchestration_1_0_86 \}/);
+    assert.match(registry, /\{ version: DURABLE_SESSION_LATEST_VERSION, handler: durableSessionOrchestration_1_0_87 \}/);
 });
 
 test("frozen 1.0.85 names its version as a literal and continues as new to the live latest", () => {
