@@ -8,7 +8,7 @@
 // The page learns anchors, quotes, counts and open state, never comment text.
 import React from "react";
 import {
-    canvasCommentPageState, newCanvasCommentId, selectCanvasComments, selectCanvasCommentSlot,
+    canvasCommentBatchEdited, canvasCommentPageState, newCanvasCommentId, selectCanvasComments, selectCanvasCommentSlot,
 } from "../../core/src/canvas-comments.js";
 import { selectWorkflowInputNote } from "../../core/src/workflow-projection.js";
 import { useControllerSelector } from "./use-controller-state.js";
@@ -220,13 +220,18 @@ export function commentErrorText(result, { kind = "new" } = {}) {
 }
 
 /**
- * What a send's answer means, from the server's batch status. Queue
- * acceptance is not delivery: only `delivered` reads as sent.
+ * What a send's answer means, from the server's batch view (or its status).
+ * Queue acceptance is not delivery: only `delivered` reads as sent. Items
+ * edited after the send stayed saved and were not sent; the text says so.
  */
-export function commentSendOutcomeText(status) {
+export function commentSendOutcomeText(batch) {
+    const status = typeof batch === "string" ? batch : batch?.status;
     switch (status) {
         case "queued": return "Queued for the agent";
-        case "delivered": return "Sent to the agent";
+        case "delivered": {
+            const edited = canvasCommentBatchEdited(batch).length;
+            return edited ? `Sent to the agent, except ${edited} edited after send — send again` : "Sent to the agent";
+        }
         case "returned": return "Not delivered. Send again.";
         default: return "Not confirmed yet";
     }
@@ -277,7 +282,7 @@ export async function submitCommentDraft(controller, current, { send = false } =
         }
         return { close: false, draft: { busy: false, error: commentErrorText(result, { kind: current.kind }) } };
     }
-    return { close: true, toast: send ? commentSendOutcomeText(result.batchView?.status) : null };
+    return { close: true, toast: send ? commentSendOutcomeText(result.batchView) : null };
 }
 
 export function personName(person) {
@@ -489,12 +494,12 @@ export function useCanvasCommentsUi({ controller, view, mobile = false, visible 
         if (!count) return;
         const result = await controller.sendCanvasComments(sessionId, slot);
         if (!result?.ok) showToast(commentErrorText(result) || "Not sent.");
-        else showToast(commentSendOutcomeText(result.batchView?.status));
+        else showToast(commentSendOutcomeText(result.batchView));
     };
     ui.sendBatchAgain = async (batch) => {
         const result = await controller.sendCanvasComments(sessionId, slot, { batch });
         if (!result?.ok) showToast(commentErrorText(result) || "Not sent.");
-        else showToast(commentSendOutcomeText(result.batchView?.status));
+        else showToast(commentSendOutcomeText(result.batchView));
     };
     ui.newWholeCanvas = () => {
         if (!writer) return;

@@ -1,11 +1,12 @@
 // The canvas comment thread list (design "Comment Box and Keyboard",
 // mock-up v2 step 5): open and resolved counts, badges, edit and delete for
 // one's own saved items, replies, resolve, and "Send again" for a batch the
-// queue refused. Loaded on first open, outside the startup bundle.
+// queue refused or for items edited after a delivered send. Loaded on first
+// open, outside the startup bundle.
 import React from "react";
-import { canvasCommentBatchAction } from "../../core/src/canvas-comments.js";
+import { canvasCommentBatchAction, canvasCommentBatchEdited, canvasCommentItemKey } from "../../core/src/canvas-comments.js";
 import {
-    CanvasCommentsSendChip, CloseGlyph, COMMENT_TIPS, commentResolutionNote, commentWhere, EyeGlyph, PenGlyph, personName, TrashGlyph,
+    CanvasCommentsSendChip, CloseGlyph, COMMENT_TIPS, commentResolutionNote, commentSendOutcomeText, commentWhere, EyeGlyph, PenGlyph, personName, TrashGlyph,
 } from "./canvas-comments-layer.js";
 
 function StatusBadge({ status }) {
@@ -82,13 +83,27 @@ function ThreadCard({ ui, thread, focused }) {
 
 function BatchNotices({ ui }) {
     const notices = [];
+    // Item key -> shown status, for the items edited after a delivered send that are still saved.
+    const statusOf = new Map();
+    for (const thread of ui.comments.threads) {
+        statusOf.set(canvasCommentItemKey(thread.tid), thread.status);
+        for (const reply of thread.replies) statusOf.set(canvasCommentItemKey(thread.tid, reply.rid), reply.status);
+    }
     for (const batch of ui.comments.batches) {
         const action = canvasCommentBatchAction(batch);
         if (!action) continue;
-        const n = Array.isArray(batch.items) ? batch.items.length : 0;
-        const what = n === 1 ? "1 comment" : `${n} comments`;
+        let text;
+        if (action === "send-again-edited") {
+            const edited = canvasCommentBatchEdited(batch).filter((key) => statusOf.get(key) === "saved");
+            if (!edited.length) continue;
+            text = commentSendOutcomeText({ status: "delivered", edited });
+        } else {
+            const n = Array.isArray(batch.items) ? batch.items.length : 0;
+            const what = n === 1 ? "1 comment" : `${n} comments`;
+            text = action === "send-again-new" ? `${what}: Not delivered. Send again.` : `${what}: Not confirmed.`;
+        }
         notices.push(React.createElement("div", { key: batch.batch, className: "ps-cmt-batch", role: "status" },
-            React.createElement("span", null, action === "send-again-new" ? `${what}: Not delivered. Send again.` : `${what}: Not confirmed.`),
+            React.createElement("span", null, text),
             ui.writer ? React.createElement("button", { type: "button", className: "ps-cmt-link", onClick: () => ui.sendBatchAgain(batch.batch) }, "Send again") : null));
     }
     return notices.length ? React.createElement("div", { className: "ps-cmt-batches" }, notices) : null;
