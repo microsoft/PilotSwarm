@@ -1155,11 +1155,6 @@ export class NodeSdkTransport {
         return this.mgmt.revokeIdentityTokens(input);
     }
 
-    /** WF-SCRIPT-TOOLS: the owner's grant (or withdrawal) for one Workflow revision's script steps to call one tool. */
-    async setIdentityScriptToolGrant(input) {
-        return this.mgmt.setIdentityScriptToolGrant(input);
-    }
-
     /** Identity sessions: remove the owner's revoked rows (idempotent background sweep). */
     async sweepRevokedIdentityTokens(input) {
         return this.mgmt.sweepRevokedIdentityTokens(input);

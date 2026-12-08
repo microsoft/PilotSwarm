@@ -1108,6 +1108,16 @@ sessions, messages to other sessions, and every Workflow tool but
 `child_workflows`, which reaches only its own child Workflows. A script never
 gets more access than its session had.
 
+In a Run-as-me session, a script's call to a tool that acts as you (for
+example `ado_rest`) uses your delegated token, the same as an agent step. The
+only approval is the normal Allow prompt for that service and session tree;
+there is no separate approval per step or per tool. If no token is cached, the
+call waits for the prompt. A denied or expired prompt fails the call, and
+there is never a fallback to the deployment's managed identity. Each such call
+is recorded for audit (`workflow_identity_tool_calls`). The deployment can
+still forbid script steps for Run-as-me sessions with
+`PILOTSWARM_WORKFLOW_STEP_KINDS`.
+
 ### Package tools for Agent Smith
 
 Agent Smith builds and publishes packages, including their Workflows:

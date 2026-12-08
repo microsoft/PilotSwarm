@@ -1266,7 +1266,6 @@ export class PilotSwarmWorker {
                     return { identityScriptTools: {
                         ownerTool: (name: string) => (this.toolRegistry.get(name) as any) ?? null,
                         store,
-                        consent: store,
                     } };
                 })() : {}),
                 authorizeParentNotification: authorizeWorkflowParentNotification,

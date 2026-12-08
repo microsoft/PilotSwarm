@@ -48,8 +48,6 @@ export const IDENTITY_TOKEN_NOT_IDENTITY_TREE = "IDENTITY_TOKEN_NOT_IDENTITY_TRE
 export const IDENTITY_TOKEN_STORE_UNAVAILABLE = "IDENTITY_TOKEN_STORE_UNAVAILABLE";
 export const IDENTITY_TOKEN_REVOKED = "IDENTITY_TOKEN_REVOKED";
 export const IDENTITY_TOKEN_WRITER_OUTDATED = "IDENTITY_TOKEN_WRITER_OUTDATED";
-/** A non-interactive caller (a Workflow script step) needs a grant the owner has not given yet; the owner is never asked. */
-export const IDENTITY_GRANT_REQUIRED = "IDENTITY_GRANT_REQUIRED";
 
 /** The longest the broker waits for the owner to answer; also the handoff TTL ceiling. */
 export const IDENTITY_TOKEN_APPROVAL_TIMEOUT_MS = 120_000;
@@ -119,11 +117,6 @@ export interface IdentityTokenRequest {
     agent?: string;
     /** The tool call the token is for. Only its route template and names are kept, never the raw path. */
     call?: IdentityTokenCall;
-    /**
-     * false: never ask the owner, never start a renewal and never take a renewal handoff. Only a current cached token
-     * the owner already approved is served; anything else is IDENTITY_GRANT_REQUIRED. Absent means interactive.
-     */
-    interactive?: boolean;
 }
 
 export interface IdentityTokenCall {
@@ -471,10 +464,9 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
             const checkGrant = (token: string) => {
                 checkDelegatedTokenClaims(identityTokenClaimsOf(token));
             };
-            const interactive = request.interactive !== false;
 
             // A silent renewal this broker asked for may have been answered: take that request's handoff only.
-            const renewal = interactive ? pendingRenewals.get(renewalKey) : undefined;
+            const renewal = pendingRenewals.get(renewalKey);
             if (renewal) {
                 if (renewal.expiresAt <= now()) {
                     pendingRenewals.delete(renewalKey);
@@ -515,7 +507,7 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
                 }
                 // "Last served" is bookkeeping: a failed stamp never blocks a live token.
                 await store.markCacheServed?.(req.rootSessionId, req.resourceKey, req.owner).catch(() => {});
-                if (interactive && cached.expiresAt - now() <= IDENTITY_TOKEN_RENEW_WINDOW_MS && !pendingRenewals.has(renewalKey)) {
+                if (cached.expiresAt - now() <= IDENTITY_TOKEN_RENEW_WINDOW_MS && !pendingRenewals.has(renewalKey)) {
                     pendingRenewals.set(renewalKey, await requestToken(req, resource, "renewal"));
                 }
                 return {
@@ -523,13 +515,6 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
                     expiresAt: cached.expiresAt + IDENTITY_TOKEN_EXPIRY_SKEW_MS,
                     lease: leaseOf(req.rootSessionId, req.owner, cached.generation, cached.ownerGeneration),
                 };
-            }
-
-            if (!interactive) {
-                throw new IdentitySessionError(
-                    `No current ${resource.displayName} grant from the owner for this tree; nothing was sent and the owner was not asked. `
-                    + "Next: the owner uses the tool once in the session to approve it, then the Workflow is run again.",
-                    IDENTITY_GRANT_REQUIRED, 403);
             }
 
             if (cached) {
