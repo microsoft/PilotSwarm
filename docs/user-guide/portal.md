@@ -287,7 +287,9 @@ changes anywhere, your browser reflects it within a poll cycle.
   saved** sends all your saved comments in one message. You can edit or
   delete your own comments until they are sent. A sent comment shows as
   queued until the agent's turn records it; if the queue refuses it, it goes
-  back to saved with **Send again**. Click the count beside the icon to open
+  back to saved with **Send again**. If a comment is saved but the send is
+  refused, the box says **Saved, not sent** with the reason, and
+  **Ctrl+Enter** sends the saved comment again. Click the count beside the icon to open
   the list of threads, with replies, resolved threads, and comments whose
   place changed after a redraw. People with read access see comments but
   cannot add them. **Anyone with link** viewers do not see comments.

@@ -2,10 +2,12 @@
 
 ## Unreleased
 
-**Upgrade: rolling deploy needs migrations 0106 and 0107, and a drained fleet
-before comments are used.** The portal shows comment controls only when the
-server advertises the feature. A rollback below this release shows stored
-comment rows to canvas pages again.
+**Upgrade: migrations 0106 and 0107.** The portal shows comment controls only
+when the server advertises the feature. During a rolling deploy, older servers
+on the same store see no comment rows and cannot write them: migration 0106
+hides `cm/` rows from the store calls they make, refuses their `cm/` writes,
+and sends only the key and revision of a `cm/` change on the live channel. A
+rollback below this release shows stored comment rows to canvas pages again.
 
 ### Comments on a canvas
 
@@ -21,6 +23,9 @@ comments; share-link viewers do not, yet.
 - Comment rows live under the reserved canvas store prefix `cm/`. Pages, share
   links and `canvas_kv` writes cannot use it. An app that stored its own rows
   under `cm/` loses access to them.
+- Message ids that start with `cm:` are reserved for comment sends. A
+  `sendMessage` call (API, host or MCP `send_message`) with such a
+  `clientMessageIds` entry is refused with `INVALID_REQUEST`.
 - Comments have their own budget (500 threads, 2 MB per slot), so they cannot
   block an app's rows.
 - An app opts out with `"comments": false` in its manifest.
