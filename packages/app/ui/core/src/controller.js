@@ -32,7 +32,7 @@ import { applySessionUsageEvent, cloneContextUsageSnapshot } from "./context-usa
 import { validateCanvasAction, formatCanvasActionPrompt, createCanvasActionLimiter } from "./canvas-actions.js";
 import {
     canvasCommentBatchAction, canvasCommentBatchEdited, canvasCommentBatchItems, canvasCommentItemKey, canvasCommentKeyKind, isCanvasCommentBatchOpen, isCanvasCommentKey,
-    myCanvasCommentSavedItems, newCanvasCommentBatchId, newCanvasCommentId, selectCanvasCommentSlot,
+    CANVAS_COMMENT_SEND_MAX, myCanvasCommentSavedItems, myCanvasCommentSendOrder, newCanvasCommentBatchId, newCanvasCommentId, selectCanvasCommentSlot,
 } from "./canvas-comments.js";
 import { shouldKeepSessionWarning } from "./session-errors.js";
 import {
@@ -8447,8 +8447,8 @@ export class PilotSwarmUiController {
     /**
      * Send saved comments to the agent.
      *
-     * - No `batch`: a new send of `items` (default: all my saved items on
-     *   this slot) with a new batch id.
+     * - No `batch`: a new send of `items` (default: my saved items on this
+     *   slot, oldest first) with a new batch id.
      * - `batch` of a stale `claimed` batch (server status): "Send again" with
      *   the SAME id and its items.
      * - `batch` of a `returned` batch: a new send of its items with a new id.
@@ -8456,7 +8456,9 @@ export class PilotSwarmUiController {
      *   those items that are still my saved items.
      *
      * A retry after an error is a new send; the server refuses items an older
-     * live batch already holds.
+     * live batch already holds. One send carries at most
+     * CANVAS_COMMENT_SEND_MAX items; `remaining` counts the items left saved
+     * for the next send.
      */
     async sendCanvasComments(sessionId, slot, { items = null, batch = null } = {}) {
         let batchId = null;
@@ -8474,11 +8476,13 @@ export class PilotSwarmUiController {
             }
             if (!sendItems) sendItems = canvasCommentBatchItems(held);
         }
-        if (!sendItems) sendItems = myCanvasCommentSavedItems(selectCanvasCommentSlot(this.getState(), sessionId, slot));
+        if (!sendItems) sendItems = myCanvasCommentSendOrder(selectCanvasCommentSlot(this.getState(), sessionId, slot));
         sendItems = sendItems
             .filter((item) => item && typeof item.tid === "string" && item.tid)
             .map((item) => ({ tid: item.tid, rid: typeof item.rid === "string" && item.rid ? item.rid : null }));
         if (sendItems.length === 0) return { ok: false, code: "INVALID_REQUEST", error: "There are no saved comments to send." };
+        const remaining = Math.max(0, sendItems.length - CANVAS_COMMENT_SEND_MAX);
+        sendItems = sendItems.slice(0, CANVAS_COMMENT_SEND_MAX);
         if (!batchId) batchId = newCanvasCommentBatchId();
         const result = await this._canvasCommentRequest(sessionId, { op: "send", slot, batch: batchId, items: sendItems });
         this._applyCanvasCommentResult(sessionId, slot, result);
@@ -8496,7 +8500,7 @@ export class PilotSwarmUiController {
             }
         }
         // `batch` is the id; the server's batch view is `batchView`.
-        return { ...result, batch: result.batch?.batch || batchId, batchView: result.batch ?? null };
+        return { ...result, batch: result.batch?.batch || batchId, batchView: result.batch ?? null, remaining };
     }
 
     /** Ask the server to settle a batch against one session event (by its seq). */

@@ -8,7 +8,7 @@
 // The page learns anchors, quotes, counts and open state, never comment text.
 import React from "react";
 import {
-    canvasCommentBatchEdited, canvasCommentPageState, newCanvasCommentId, selectCanvasComments, selectCanvasCommentSlot,
+    CANVAS_COMMENT_SEND_MAX, canvasCommentBatchEdited, canvasCommentPageState, newCanvasCommentId, selectCanvasComments, selectCanvasCommentSlot,
 } from "../../core/src/canvas-comments.js";
 import { selectWorkflowInputNote } from "../../core/src/workflow-projection.js";
 import { useControllerSelector } from "./use-controller-state.js";
@@ -235,6 +235,13 @@ export function commentSendOutcomeText(batch) {
         case "returned": return "Not delivered. Send again.";
         default: return "Not confirmed yet";
     }
+}
+
+/** The toast after "Send N saved": the outcome, and how many stay saved for the next send. */
+export function commentSendSavedText(result) {
+    const text = commentSendOutcomeText(result?.batchView);
+    const more = Number(result?.remaining) || 0;
+    return more > 0 ? `${text}. ${more} more saved; send again.` : text;
 }
 
 /** "Saved, not sent: <reason>" for a create or reply that saved its item but whose send was refused. */
@@ -499,7 +506,7 @@ export function useCanvasCommentsUi({ controller, view, mobile = false, visible 
         if (!count) return;
         const result = await controller.sendCanvasComments(sessionId, slot);
         if (!result?.ok) showToast(commentErrorText(result) || "Not sent.");
-        else showToast(commentSendOutcomeText(result.batchView));
+        else showToast(commentSendSavedText(result));
     };
     ui.sendBatchAgain = async (batch) => {
         const result = await controller.sendCanvasComments(sessionId, slot, { batch });
@@ -673,16 +680,23 @@ export function CanvasCommentsHeaderControl({ ui, variant = "bar" }) {
             : null);
 }
 
-/** "Send N saved": sends only the signed-in person's saved comments on this slot. */
+/**
+ * "Send N saved": sends only the signed-in person's saved comments on this
+ * slot, at most CANVAS_COMMENT_SEND_MAX (oldest first); the rest stay saved.
+ */
 export function CanvasCommentsSendChip({ ui }) {
-    const count = ui?.writer ? ui.comments.mySaved.length : 0;
-    if (!count) return null;
+    const saved = ui?.writer ? ui.comments.mySaved.length : 0;
+    if (!saved) return null;
+    const count = Math.min(saved, CANVAS_COMMENT_SEND_MAX);
+    const more = saved - count;
+    const tip = `Sends your ${count === 1 ? "saved comment" : `${more ? "oldest " : ""}${count} saved comments`} to the agent in one message.`
+        + (more ? ` ${more} more stay saved; send again after this.` : "") + " Other people send theirs.";
     return React.createElement("button", {
         type: "button",
         className: "ps-cmt-chip",
         onClick: () => { ui.sendSaved(); },
         "data-testid": "canvas-comments-send-saved",
-    }, `Send ${count} saved`, React.createElement(Tip, null, `Sends your ${count === 1 ? "saved comment" : `${count} saved comments`} to the agent in one message. Other people send theirs.`));
+    }, `Send ${count} saved`, React.createElement(Tip, null, tip));
 }
 
 // ── the box ─────────────────────────────────────────────────────────────────

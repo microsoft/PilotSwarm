@@ -473,6 +473,26 @@ export function myCanvasCommentSavedItems(entry) {
     return items;
 }
 
+/** The most items one send carries; the server refuses more. */
+export const CANVAS_COMMENT_SEND_MAX = 300;
+
+/** My saved items in send order: oldest first by creation time, then display order. */
+export function myCanvasCommentSendOrder(entry) {
+    const items = [];
+    for (const thread of canvasCommentThreadViews(entry)) {
+        if (thread.status === "saved" && thread.canEdit === true) items.push({ tid: thread.tid, rid: null, at: String(thread.createdAt || "") });
+        for (const reply of thread.replies) {
+            if (reply.status === "saved" && reply.canEdit === true && typeof reply.rid === "string") {
+                items.push({ tid: thread.tid, rid: reply.rid, at: String(reply.createdAt || "") });
+            }
+        }
+    }
+    return items
+        .map((item, n) => ({ ...item, n }))
+        .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.n - b.n))
+        .map(({ tid, rid }) => ({ tid, rid }));
+}
+
 /**
  * Effective rights. `canComment` comes from the server's `me`; per-item edit
  * and delete come from the item's own `canEdit` / `canDelete`. Without `me`,
