@@ -283,7 +283,9 @@ changes anywhere, your browser reflects it within a poll cycle.
   paragraph, heading, list item, table row or cell, a card or section (a
   box with no other block inside it), a diagram, a diagram label, or any
   box the agent marked with `data-part`, or select text, then click the
-  round comment button. On a touch screen, tap a part to show its button
+  round comment button. A labelled section that holds other parts shows
+  its button only over its own text; the part picker always offers it. The
+  button never covers a button, link or field of the canvas. On a touch screen, tap a part to show its button
   for a few seconds, then tap the button. To comment on the canvas as a
   whole, open the list and click **Comment on the whole canvas**. With a
   keyboard, select text and press **Ctrl+Alt+M** (**⌘+Option+M** on a
@@ -292,7 +294,8 @@ changes anywhere, your browser reflects it within a poll cycle.
   closes the picker. **Enter** saves the comment for later,
   **Ctrl+Enter** (**⌘+Enter** on a Mac) sends it to the agent now,
   **Shift+Enter** or **Alt+Enter** adds a line, and **Esc** cancels. **Send N
-  saved** sends all your saved comments in one message. You can edit or
+  saved** sends your saved comments in one message, at most 300, oldest
+  first; the rest stay saved for the next send. You can edit or
   delete your own comments until they are sent. A sent comment shows as
   queued until the agent's turn records it; if the queue refuses it, it goes
   back to saved with **Send again**. If a comment is saved but the send is
