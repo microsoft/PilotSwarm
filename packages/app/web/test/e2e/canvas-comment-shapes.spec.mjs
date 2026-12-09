@@ -122,6 +122,7 @@ test("an inner scrolling container: a scroll inside it moves the marker with the
     expect(await frame.evaluate(() => document.scrollingElement.scrollHeight <= innerHeight + 1)).toBe(true);
     const cap = await capturePart(frame, "e6");
     await sendState(page, [thread("t6", cap)]);
+    await expect.poll(() => lastResult(page, "t6").then((r) => r && r.status)).toBe("exact");
     await expect.poll(() => marker(frame, "t6")).not.toBeNull();
     const before = await marker(frame, "t6");
     const partBefore = await top(frame, "#e6");
@@ -131,5 +132,4 @@ test("an inner scrolling container: a scroll inside it moves the marker with the
     const moved = (await top(frame, "#e6")) - partBefore;
     expect(moved).toBeCloseTo(-120, 0);
     await expect.poll(async () => Math.round((await marker(frame, "t6")).y - before.y)).toBe(Math.round(moved));
-    expect(await lastResult(page, "t6")).toMatchObject({ status: "exact" });
 });
