@@ -1135,7 +1135,8 @@ body{margin:0;padding:16px 60px 16px 16px;font:15px system-ui}
         await expect.poll(marks).toBe(0);
         await expect.poll(painted).toBe(0);
         // The threads stay on the hidden twin: identity does not follow visibility.
-        expect((await messages(page, "canvas-comment-resolved")).at(-1).results.map((r) => r.status)).toEqual(["exact", "exact"]);
+        // The script posts its results 100 ms after a layout.
+        await expect.poll(async () => (await messages(page, "canvas-comment-resolved")).at(-1)?.results.map((r) => r.status)).toEqual(["exact", "exact"]);
         await page.setViewportSize({ width: 1280, height: 800 });
         await expect.poll(marks).toBeGreaterThan(0);
         // A selection inside or starting in a control is not captured.
