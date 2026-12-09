@@ -4,8 +4,8 @@
  * "user") runs credential-scrubbed: an environment built only from a short allowlist (then checked against a credential
  * denylist), file access only to its fresh work folder, and a private network namespace (`unshare --net`) with no route
  * to the instance-metadata token endpoint or anything else; it reaches PilotSwarm only through an inherited pipe (fd 4).
- * When it needs auth it must run as the user, and no user-token broker exists yet, so a credential request fails closed
- * (IDENTITY_USER_AUTH_UNAVAILABLE); it never falls back to the worker's identity.
+ * Eligible declared tool calls run on the host as the owner, subject to approval. The script receives only the
+ * result, never a raw credential. Direct credential requests refuse; there is no fallback to the worker's identity.
  *
  * Security item 3 (most restrictive wins): only an explicit, successful "managed" answer selects normal execution; a
  * missing, failed or ambiguous identity lookup refuses the run (IDENTITY_LOOKUP_FAILED). And the Node permission model is

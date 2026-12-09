@@ -642,18 +642,6 @@ export class WebPilotSwarmManagementClient {
         return this._api.call("getFactsTombstoneStats", { ttlSeconds: opts.ttlSeconds });
     }
 
-    async getSharedFactsVisibility(): Promise<any> {
-        return this._api.call("getSharedFactsVisibility");
-    }
-
-    async getIdentityRegistryStatus(): Promise<any> {
-        return this._api.call("getIdentityRegistryStatus");
-    }
-
-    async retryIdentityRegistryBackfill(): Promise<any> {
-        return this._api.call("retryIdentityRegistryBackfill");
-    }
-
     async pruneDeletedSummaries(olderThan: Date): Promise<any> {
         return this._api.call("pruneDeletedSummaries", { olderThan: toIso(olderThan) });
     }

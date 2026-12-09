@@ -1079,7 +1079,7 @@ is not enough.
 | `PILOTSWARM_WORKFLOW_SCRIPTS` | on | An opt-out. Unset or empty: script states run on this worker. `0`, `false`, `no` or `off` turns them off; `1`, `true` or `yes` keeps them on; any other value keeps them on, with one startup warning. The `workflowScripts.enabled` option wins. Off, a definition with a script node is refused at save and Start (`WORKFLOW_SCRIPTS_DISABLED`). Set the same value on the portal and the MCP server, so a person's save or Start is checked there. |
 | `PILOTSWARM_WORKFLOW_STEP_KINDS` | unset (every kind in every mode) | The Workflow step kinds each session mode may run. Format: `mode=kind,kind;mode=kind`. Modes: `managed` (regular sessions) and `user` (Run-as-me sessions). Kinds: `agent`, `script`, `decision`, `spawn`; control states (choice, parallel, request, wait, terminal) are never limited. A mode that is not named allows every kind; `user=` allows none. Example: `managed=agent,script,decision,spawn;user=script`. A step kind the policy forbids is refused when a session saves, tests or starts a definition, and again before the step starts (`WORKFLOW_STEP_KIND_NOT_ALLOWED`, naming the kind and the mode), so an older definition cannot bypass it. Other gates, such as `PILOTSWARM_WORKFLOW_SCRIPTS`, still apply. A malformed value, a blank or whitespace-only one included, stops the worker, portal or MCP server at startup (`WORKFLOW_STEP_KINDS_INVALID`); it never falls back to allowing everything. Each worker checks the current value again before a step's effect starts and on each retry, and before a turn of an agent step's session (or a session it started) runs its model; such a turn is refused, not retried, and its step fails. Only workers that enforce the setting apply it: drain every worker that does not (an older image), and drain queued child turns, before you rely on a tighter value. The `workflowStepKinds` option wins. Set the same value on the workers, the portal and the MCP server. |
 | `PILOTSWARM_WORKFLOW_TEST_MODE` | off | Exactly `on` turns test mode on: the `update_workflow` operations `test`, `test_respond` and `test_advance`, test runs in reads, and test controls in the portal. Unset, empty or any other value: off. A session's Workflow Definition tests (`workflow_definition` `test`) run on every deployment without it. See [Durable workflows](../building/workflow-sessions.md). |
-| `PILOTSWARM_IDENTITY_SESSIONS` | off | `1` or `true` lets an authenticated person create identity sessions (`createSession` with `identityMode: "user"`): bound to the creator's identity for good, always private, never shared, reachable only by their owner and from their own session tree. Off: creating one is refused (`IDENTITY_SESSIONS_DISABLED`) and existing identity sessions do not run; their isolation applies either way. In an identity session tree, `store_fact`, `read_facts` and `delete_fact` work inside the tree when the fact store keeps the tree's facts private (PostgreSQL); otherwise they, the graph tools and `search_skills` refuse with `IDENTITY_FACTS_DISABLED`. Upgrading: see [Run-as-me facts upgrade](#run-as-me-facts-upgrade). |
+| `PILOTSWARM_IDENTITY_SESSIONS` | off | `1` or `true` lets an authenticated person create identity sessions (`createSession` with `identityMode: "user"`): bound to the creator's identity for good, always private, never shared, reachable only by their owner and from their own session tree. Off: creating one is refused (`IDENTITY_SESSIONS_DISABLED`) and existing identity sessions do not run; their isolation applies either way. Facts, graph tools and skill search refuse with `IDENTITY_FACTS_DISABLED` throughout the tree. MCP cannot create or contact identity sessions on any transport. For a test stamp with the former facts schema, see [Facts schema transition](#facts-schema-transition). |
 | `PILOTSWARM_IDENTITY_TOKEN_TENANT_ID` | none (required for user tokens) | The Entra tenant whose access tokens an identity session's owner may hand over, as a lowercase GUID (for example `00000000-0000-0000-0000-000000000000`). Read by the portal's token validator. Missing or malformed: every token route answers `503 IDENTITY_TOKEN_PROFILE_UNCONFIGURED` ("User tokens are not configured."). |
 | `PILOTSWARM_IDENTITY_TOKEN_CLIENT_ID` | none (required for user tokens) | The full client ID of the app registration that requests the owner's token, as a lowercase GUID. A token issued to any other client is refused. Missing or malformed: as for the tenant. |
 | `PILOTSWARM_IDENTITY_ADO_ORGANIZATION` | none (required for the ADO tool) | The one Azure DevOps organization the owner-token tool may call, as a bare name (for example `contoso`), on `https://dev.azure.com`. Missing or malformed: the worker does not offer the tool, and a call refuses with `IDENTITY_ADO_ORGANIZATION_INVALID`. |
@@ -1219,257 +1219,23 @@ Once the database has the identity migrations, never roll the worker or
 portal back below the floor by another path either: a deploy script from an
 older checkout, a GitOps revert or a manual image edit is not checked.
 
-### Run-as-me facts upgrade
+### Facts schema transition
 
-The fact store records each session that writes facts as managed or private
-(Run-as-me). The database functions open a session's rows to cross-session
-paths only when the session is recorded managed and not private. Rows of any
-session that is not classified yet are private: cross-session reads, the
-crawl queue, crawl flags, counts, stats, operator purges and bulk deletes
-skip them, and targeted changes to them refuse. Shared facts written by a
-session that is not classified yet are hidden in the same way. Facts with no
-session are not affected.
+A test stamp that ran facts migration 0027 cannot run this build against that
+facts schema. Removing migrations from source does not undo applied functions,
+privileges or ledger entries. Do not edit the ledger, clear tables, or run a
+down-migration. Keep the existing facts schema offline and access-restricted.
 
-The upgrade is a drained cutover, and the store enforces the fence itself
-(fact schema 0024):
+For a separately authorized test-stamp cutover:
 
-- Every fact table has forced row-level security. A row is visible or
-  writable only on a connection that carries the current facts epoch. The
-  new store sets it on every connection it opens, and the publisher routine
-  sets it for its own call. Direct SQL from an older build reads and changes
-  nothing, even with the owner credential. The owner can set the epoch or
-  turn row security off, so this is a version fence, not a boundary against
-  the owner (see the trusted-service rule below).
-- Before it migrates, and again before it serves, the store checks the
-  effective access of every other login, and of every role with an open
-  backend even when its `LOGIN` was removed, and refuses to start
-  (`FACTS_ACCESS_FENCE`) while one can reach the fact tables or a
-  `SECURITY DEFINER` fact routine. The check follows every role a login can
-  become, and counts table and column grants, predefined roles such as
-  `pg_read_all_data`, schema ownership, membership of the owner and
-  `BYPASSRLS`. Only the owner, superusers, and a publisher with `EXECUTE` on
-  `facts_publish_skill_v2(text, jsonb, text[])` alone (matched by exact
-  signature) pass. A view, materialized view or SQL-body function outside
-  the facts schema that depends on a fact table also refuses the start. The
-  0024 migration refuses (`55000`) in the same case.
-- With `PILOTSWARM_IDENTITY_SESSIONS` on, the store also checks the drain,
-  before it migrates and before it serves. It refuses to start while the
-  runtime login is a superuser or has `BYPASSRLS`, or while any open backend
-  on the facts database belongs to another role that is a superuser or has
-  access in the check above. Backends of the runtime login itself are fenced
-  by the epoch: a release that changes what the store checks before it
-  trusts a session mark moves the epoch in a migration (fact schema 0027
-  moved it from `24` to `27`), so an undrained backend of the preceding
-  release on the same login reads and changes nothing once that migration
-  commits, even after a credential rotation left its connection open. On a managed server whose platform keeps superuser
-  monitoring sessions on the database, the start is refused until they end.
-- Fact schema 0018 renamed every fact function, and the old names refuse with
-  `55000`. Fact schema 0020 locks both old registry tables before it copies
-  them, so a private mark written during the copy is kept.
-
-Cutover:
-
-1. Before the upgrade, run `node scripts/facts-access-preflight.mjs` with the
-   owner's `DATABASE_URL` and `PILOTSWARM_IDENTITY_SESSIONS=1`. It is
-   read-only, lists every role with access, outside dependents and open
-   backends, and exits 1 while any role other than those above has access or
-   an undrained backend is open. Revoke that access.
-2. Block older clients from connecting (stop them, or revoke their `CONNECT`
-   or `LOGIN`), then end each of their backends with
-   `pg_terminate_backend(<pid>)`. Do this before the migration.
-3. Rotate the owner's credential and give it only to the new release.
-4. Start the new release. It runs the migrations and refuses to serve while
-   the check fails.
-5. Run the preflight script again, and `SELECT * FROM
-   facts_access_inventory_v2()` as the owner. Reopen only when no violation
-   is listed and every backend belongs to the new release.
-
-Use a login for the migration and the runtime that is not a superuser and has
-no `BYPASSRLS`; such a role skips row security. A logical dump of the fact
-tables needs a superuser.
-
-The runtime role owns the fact store and is trusted-service only. It is also
-the migration role; a separate non-login owner is not required. This is an
-accepted residual: a `plpgsql` wrapper the owner creates outside the facts
-schema is not visible as a dependency, so the check cannot find it. Its holders
-are the workers, the portal and management server, and the migration runner.
-No user, session, agent tool or other untrusted SQL can reach it. A holder
-can set the epoch and bypass the functions with direct SQL, so do not give the role or its
-connection string to anything else, including scripts.
-
-Scripts that publish skills use a separate least-privilege role that can only
-call the publisher routine (fact schema 0022):
-
-```sql
-CREATE ROLE facts_publisher LOGIN PASSWORD '...';
-GRANT USAGE ON SCHEMA pilotswarm_facts TO facts_publisher;
-GRANT EXECUTE ON FUNCTION pilotswarm_facts.facts_publish_skill_v2(text, jsonb, text[])
-  TO facts_publisher;
-```
-
-Run `scripts/publish-skill-as-fact.mjs` with that role's `DATABASE_URL`. The
-routine accepts keys under `skills/` only. It sets the scope, sharing and
-attribution itself: a shared fact with no session and no agent. It refuses to
-replace a row that a session owns, a non-shared row or a deleted row. The
-role cannot read or write the table, call the general store or delete
-functions, classify sessions, reset marks or read the inventory. Do not grant
-it the guarded store function. Use the schema name of your deployment.
-
-The fact store keeps one classification row per session (fact schema 0020,
-bound in 0023): `managed`, `pending` or `private`, plus the session's
-incarnation. Every session catalog row has an immutable random incarnation
-(catalog migration 0119); a session that is removed and created again with the
-same ID gets a new one. Only `managed` opens a session's rows to other
-readers. A private answer always replaces a managed one, a managed answer
-never reopens a private row, and the row's session ID and incarnation cannot
-change. Only the bind function writes these rows; the old classifier function
-refuses, and the old registry names are read-only views.
-
-Every write, read and delete that names a session binds it to the catalog
-first: the store looks up the session's mode and incarnation and binds them.
-A managed session whose incarnation matches stays managed. A different
-incarnation for a session that already has facts or a tombstone marks the
-row private for good and refuses the call with `IDENTITY_SESSION_DENIED`, so
-a reused ID never reads, overwrites or deletes the facts of the earlier
-session. A session ID with no facts left rebinds to the new incarnation. A
-session the catalog does not know turns a managed mark into `pending`
-(closed), and a failed lookup refuses the call. Rows classified before 0023
-carry no incarnation; they adopt only the `legacy:` incarnation that 0119
-gives to sessions that existed before it, so a session created after the
-upgrade never adopts an older row.
-
-Reads and changes that are not limited to one named session check every
-other session they touch against the catalog in the same call: global and
-shared reads, unrestricted reads, the crawler's uncrawled read, writes to an
-existing key, and pattern or exact deletes. The check uses the current
-incarnation, so it does not depend on an earlier read or on the periodic
-pass. A read drops the rows of a session the catalog does not confirm as
-managed with the same incarnation. A change refuses with
-`IDENTITY_SESSION_DENIED` when the lookup fails or a session's incarnation
-changed. In identity mode a store with no session classifier opens no session
-rows at all and refuses calls that name a session.
-
-A scoped read's reader and granted session IDs open session rows only when
-the catalog answers positively for each one: a known mode with a non-empty
-incarnation that matches. An ID the catalog omits or reports as unknown is
-dropped from the read, so it opens no rows. Session fact cleanup by a trusted
-caller is separate and still removes rows of unknown IDs.
-
-A periodic pass (every 5 min, and once at start) binds the rest, deleted
-sessions included, from the session catalog, and then checks every managed
-mark against the catalog again. A session that is not `managed` in the
-catalog, or whose incarnation changed, is closed. A failed pass retries after
-5 s, 30 s, 2 min, then every 5 min. Upgrading to 0020 drops every managed mark
-from earlier schemas and keeps the private marks, so no older mark is trusted
-until a pass confirms it.
-
-Restore, import or ID reuse: the catalog and the fact store must come from
-the same point in time. Restore them together with every process stopped,
-then withdraw all managed marks (`resetIdentityManagedSessions` in the SDK,
-or SQL `SELECT facts_reset_classification_v2()` from any session of the
-fact-owner role; the routine sets the fact epoch itself; marks become
-`pending`), start the new
-release, and reopen only after the checks below pass. Limits:
-
-- ID reuse before the upgrade to 0119 cannot be detected; the catalog and
-  fact store must be paired.
-- A session whose ID once belonged to another incarnation with retained facts
-  stays private, and its own fact tools refuse. This fails closed.
-- A writer with no session classifier (for example the MCP server's direct
-  mode) cannot bind sessions; their rows stay private, and in identity mode
-  it opens no session rows.
-- Per-session and tree fact statistics, and session fact cleanup, check the
-  session's current incarnation first. A reused ID returns no statistics and
-  deletes nothing; a failed catalog lookup, or identity mode with no
-  classifier, refuses. Rows left by the earlier incarnation need an operator
-  purge. Admin aggregate counts (shared statistics) do not bind; they count
-  rows and never disclose them.
-
-Check the classifier with `getIdentityRegistryStatus`
-(`GET /api/v1/management/facts/identity-registry`, fleet read). `pending`
-shows `attempts`, `lastError` and `nextRetryAt`; an admin can run a pass now
-with `retryIdentityRegistryBackfill`. `unsupported` means the fact store
-cannot classify sessions (not PostgreSQL), so identity sessions keep their
-facts off.
-
-The Horizon facts provider (`factsProvider: "horizon"`) has no SQL
-protection for private session rows, so it keeps no Run-as-me facts. Its
-fact tools stay off in identity sessions, and the store refuses with
-`IDENTITY_SESSION_DENIED` every write that carries a session id the catalog
-does not classify as managed: Run-as-me, unknown, or unclassifiable. Such a
-write is also refused when the store has no session classifier, for example
-in the MCP server's direct mode; shared facts with no session id still
-work there. The store also refuses to initialize when it already holds
-rows of a session the catalog does not confirm as managed, when that check
-fails. In identity mode (`PILOTSWARM_IDENTITY_SESSIONS` on) the store keeps
-no session facts at all: it records no incarnation, so a restored Run-as-me
-row whose ID now belongs to a managed session would look managed. It refuses
-to initialize when it holds any session rows, and it refuses every write
-that carries a session id. Only facts with no session id, such as published
-skills, work there; use the PostgreSQL fact store for session facts in
-identity deployments. A store with no session rows still starts. Remove such rows, or move them to the PostgreSQL fact store,
-before starting. Reads and searches go straight to the provider, so the
-management API filters Run-as-me rows from every facts read that is not
-scoped to one session, for administrators and other callers alike. Do not
-import or restore identity session facts into a Horizon fact store.
-
-Before the cutover, inventory and rehearse:
-
-1. On a copy of the production fact store, run the upgrade with the new
-   release and read `getSharedFactsVisibility` after the first pass. This
-   shows how many shared facts stay hidden and how many fall in `private`.
-2. List the sessions behind `private` that you expect to be managed (for
-   example, sessions the catalog no longer has). Their shared facts stay
-   hidden after the cutover; plan to publish that content again (see
-   Recovery below) before you start.
-
-After the upgrade, shared facts written by a session stay hidden, and writes
-to their keys from other sessions refuse, until that session is classified.
-Count them with `getSharedFactsVisibility`
-(`GET /api/v1/management/facts/shared-visibility`). It needs the admin role
-in every ownership mode, including dark launch, and returns counts only:
-`visible`, `private`, `unclassified` and `unclassifiedSessions`. `private`
-counts the facts of Run-as-me sessions and of sessions the catalog does not
-know; both stay hidden for good. The 5 min interval is the schedule of the
-pass, not a bound on recovery: a pass that keeps failing keeps the rows
-hidden.
-
-Before you reopen the fleet after the cutover, check all of these:
-
-1. `getIdentityRegistryStatus` shows `ready` with `lastError` null.
-2. `getSharedFactsVisibility` shows `unclassified` at zero, apart from writes
-   that land between passes.
-3. `private` matches the rehearsal, or every difference is explained.
-
-`unclassified` at zero alone does not prove recovery: a session the catalog
-does not know moves to `private`, not to `visible`.
-
-Recovery, when `unclassified` stays above zero:
-
-1. Read `getIdentityRegistryStatus`. If it is `pending`, fix the cause in
-   `lastError` (usually the session catalog), then run
-   `retryIdentityRegistryBackfill`.
-2. A session whose catalog row says `managed` is opened by the next pass.
-   There is no manual way to mark a session managed, and none must be added.
-3. A session that the catalog does not know (for example, purged) is marked
-   private for good, because its owner cannot be confirmed. Its shared facts
-   stay hidden and its keys stay taken. To keep such content, read it through
-   the owning session if it still exists, then publish it again from a
-   managed session or an operator script under a new key.
-
-The status field `unclassified` reports the end of the last pass; use
-`getSharedFactsVisibility` for the current count.
-
-Supported versions: only SDK releases that include fact schema 0024 can
-serve after the upgrade. Earlier releases see no rows: their function calls
-refuse with `55000`, and their direct SQL is fenced by row security.
-
-Rollback: roll forward to a build that includes 0024, or keep the services
-offline. Fact migrations are forward-only and have no down path. Never give
-an older build a new credential against retained identity data: an older
-build that runs as a superuser or with `BYPASSRLS` skips the fence. An older build's registry writes target read-only views and fail.
-Turning Run-as-me off does not make a schema downgrade safe: it does not drain
-sessions or remove the private and unclassified rows the older functions would
-expose. Restoring a database backup from before 0016 is unsupported unless
-every process is stopped and all private and unclassified rows and their
-tombstones are first removed or moved out of the facts table.
+1. Stop all facts clients and writers, including workers, portal, MCP, publishers
+   and background jobs. Preserve the old schema under its existing controls.
+2. Select a **new, empty facts schema with its own empty migration ledger**.
+   Do not copy rows, routines, roles or grants from the old schema. Keep CMS,
+   its migration ledger (through 0122), and all non-facts storage unchanged.
+3. Point only the facts configuration at the new schema. Initialize it once
+   with the ordinary managed facts setup. Verify the facts ledger contains
+   0001 through 0012 only and the new managed runtime role can read and write.
+4. Before restarting traffic, verify all facts clients use the new schema and
+   Run-as-me roots and children refuse facts without store access. If any
+   check fails, keep traffic stopped. Do not point this build at the old data.

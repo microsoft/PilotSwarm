@@ -90,12 +90,12 @@ const { default: pg } = await import("pg");
 const client = new pg.Client({ connectionString: url });
 await client.connect();
 try {
-    // The publisher routine accepts keys under skills/ only and sets the
-    // scope, sharing and attribution itself; it never replaces a row that a
-    // session owns or a deleted one.
     await client.query(
-        `SELECT "${schema}".facts_publish_skill_v2($1, $2::jsonb, $3::text[])`,
-        [key, JSON.stringify(value), ["skill", "canvas"]],
+        `INSERT INTO ${schema}.facts (scope_key, key, value, shared, transient, tags)
+         VALUES ($1, $2, $3::jsonb, TRUE, FALSE, ARRAY['skill','canvas'])
+         ON CONFLICT (scope_key) DO UPDATE
+            SET value = EXCLUDED.value, updated_at = now(), deleted_at = NULL`,
+        [`shared:${key}`, key, JSON.stringify(value)],
     );
     console.log(`\npublished shared:${key}`);
 } finally {

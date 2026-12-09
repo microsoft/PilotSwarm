@@ -345,7 +345,7 @@ test("WFST-ALLOW an undeclared brokered tool answers IDENTITY_TOOL_NOT_DECLARED;
     assert.equal((await codeOf(call("ado_rest", { path: "x" })))?.code, "IDENTITY_TOOL_NOT_DECLARED");
     assert.equal(store.calls.length, 0, "an undeclared tool is refused before identity is read");
     const other = callerFixture({ declared: ["ado_rest", "store_fact"] });
-    assert.equal((await codeOf(other.call("store_fact", {})))?.code, "IDENTITY_TOOL_DENIED");
+    assert.equal((await codeOf(other.call("store_fact", {})))?.code, "IDENTITY_FACTS_DISABLED");
     assert.equal(calls.broker.length + other.calls.broker.length, 0);
 });
 
@@ -645,7 +645,7 @@ test("BUG2-SCRIPT-CANVAS canvas_kv and the canvas app tools stay refused; other 
     for (const name of ["canvas_kv", "publish_canvas_app", "find_canvas_app"]) {
         assert.equal((await codeOf(call(name, {})))?.code, "IDENTITY_TOOL_NOT_SUPPORTED", name);
     }
-    assert.equal((await codeOf(call("store_fact", {})))?.code, "IDENTITY_TOOL_DENIED");
+    assert.equal((await codeOf(call("store_fact", {})))?.code, "IDENTITY_FACTS_DISABLED");
     assert.equal((await codeOf(call("zz_unclassified_tool", {})))?.code, "IDENTITY_USER_AUTH_UNAVAILABLE", "an unknown tool is stamp");
     assert.equal(hook.seen.length, 0);
     // Without the worker's canvas hook the canvas is refused like any other script tool, not run another way.

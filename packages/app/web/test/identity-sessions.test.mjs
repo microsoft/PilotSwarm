@@ -623,16 +623,3 @@ test("P-C1: canvas KV, canvas files and page actions on an identity session refu
     assert.equal(calls.filter(([n]) => n === "sendMessage").length, 2);
     assert.equal(calls.filter(([n]) => n === "readCanvasKv").length, 1);
 });
-
-test("N7 the shared-facts visibility counts need the admin role, with ownership enforcement on or off", async () => {
-    for (const enforce of [false, true]) {
-        const { runtime } = fixture();
-        runtime.authz = { ...runtime.authz, enforce };
-        runtime.transport.getSharedFactsVisibility = async () => { runtime.__counted = (runtime.__counted || 0) + 1; return { visible: 1, private: 2, unclassified: 3, unclassifiedSessions: 1 }; };
-        const forbidden = (err) => { assert.equal(err.status, 403, `enforce=${enforce}: expected 403, got ${err.status}`); return true; };
-        await assert.rejects(runtime.call("getSharedFactsVisibility", {}, bob), forbidden, `a non-admin is refused (enforce=${enforce})`);
-        assert.equal(runtime.__counted || 0, 0, "the count never ran for a non-admin");
-        const counts = await runtime.call("getSharedFactsVisibility", {}, admin);
-        assert.equal(counts.private, 2, "an admin reads the counts");
-    }
-});

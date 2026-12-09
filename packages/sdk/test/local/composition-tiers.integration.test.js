@@ -116,8 +116,6 @@ describe("Tier 1: base fact store ONLY (through the tool layer)", () => {
         ({ schema } = uniqueNames("base"));
         factStore = await PgFactStore.create(PG_URL, schema);
         await factStore.initialize();
-        // The store shows a session's facts only once the session is classified as managed.
-        await factStore.markIdentityManagedSessions([{ sessionId: "t1", incarnation: "fixture:t1" }]);
     }, 60_000);
     afterAll(async () => {
         await factStore?.close().catch(() => {});

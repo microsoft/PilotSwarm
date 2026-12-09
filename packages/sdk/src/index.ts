@@ -242,14 +242,6 @@ export {
     createRedactingSpanProcessor,
     RETIRED_KEY_MS,
 } from "./identity-secret-redaction.js";
-export {
-    USER_AUTH_NOT_IMPLEMENTED,
-    USER_AUTH_NOT_IMPLEMENTED_MESSAGE,
-    UserAuthNotImplementedError,
-    authenticateIdentityUser,
-    userAuthNotImplemented,
-} from "./identity-user-auth.js";
-export type { UserAuthRequest, UserAuthResult, UserAuthPrincipal, UserAuthSurface } from "./identity-user-auth.js";
 export type {
     FactStore,
     FactRecord,
@@ -261,7 +253,6 @@ export type {
     DeletedFactsResult,
     FactsStatsRow,
     FactsTombstoneStats,
-    SharedFactsVisibility,
     ForcePurgeFactsInput,
     FactsNamespace,
     AccessContext,

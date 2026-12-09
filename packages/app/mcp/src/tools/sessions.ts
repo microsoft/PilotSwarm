@@ -4,7 +4,7 @@ import { sessionIdShape } from "../session-id.js";
 import type { PilotSwarmSession } from "pilotswarm-sdk";
 import type { ServerContext } from "../context.js";
 import { jsonResult, errorResult, withToolErrors } from "../util/respond.js";
-import { IDENTITY_SESSION_CALLER_REQUIRED, IDENTITY_SESSION_DENIED } from "../identity-guard.js";
+import { IDENTITY_SESSION_DENIED, SESSION_UNREACHABLE_MESSAGE } from "../identity-guard.js";
 
 // Cache session objects so send_and_wait can reuse them instead of
 // calling resumeSession() which incorrectly assumes the orchestration
@@ -34,21 +34,12 @@ export function registerSessionTools(server: McpServer, ctx: ServerContext) {
                 splash: z.string().optional().describe("Splash text shown in the portal UI (agent-bound sessions only)"),
                 workspace_root: z.string().optional().describe("Session workspaces: a root name the deployment serves; the session works in that root"),
                 workspace_folder: z.string().optional().describe("Session workspaces: a folder relative to workspace_root (needs workspace_root)"),
-                identity_mode: z.enum(["managed", "user"]).optional().describe("\"user\" binds the session to YOUR identity for good: private, never shared, unreachable by anyone else. Needs stdio MCP with --api-url and your own `pilotswarm auth login`"),
+                identity_mode: z.enum(["managed", "user"]).optional().describe("MCP supports managed sessions only"),
             },
         },
         async ({ model, agent, system_message, title, prompt, reasoning_effort, context_tier, group_id, splash, workspace_root, workspace_folder, identity_mode }) => {
             try {
-                const identity = identity_mode === "user";
-                if (identity && ctx.identityCaller !== true) {
-                    return errorResult(
-                        `${IDENTITY_SESSION_CALLER_REQUIRED}: an identity session needs a per-user caller (stdio MCP with --api-url and your own pilotswarm auth login); this server's credential is not one person`,
-                        { code: IDENTITY_SESSION_CALLER_REQUIRED },
-                    );
-                }
-                if (identity && agent) {
-                    return errorResult(`${IDENTITY_SESSION_DENIED}: named-agent identity sessions are not supported yet`, { code: IDENTITY_SESSION_DENIED });
-                }
+                if (identity_mode === "user") return errorResult(SESSION_UNREACHABLE_MESSAGE, { code: IDENTITY_SESSION_DENIED });
                 if (workspace_folder !== undefined && !workspace_root) {
                     return errorResult("workspace_folder needs workspace_root", {});
                 }
@@ -91,7 +82,6 @@ export function registerSessionTools(server: McpServer, ctx: ServerContext) {
                 } else {
                     session = await ctx.client.createSession({
                         model,
-                        ...(identity ? { identityMode: "user" } : {}),
                         ...(ctx.webMode ? {} : { systemMessage: system_message }),
                         reasoningEffort: reasoning_effort,
                         contextTier: context_tier,

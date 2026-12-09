@@ -106,7 +106,7 @@ test("OFF-03 the per-turn guard refuses every facts-off tool with IDENTITY_FACTS
             assert.equal(await tool.handler({}), "ok");
             continue;
         }
-        const code = ["store_fact", "read_facts", "delete_fact"].includes(tool.name) ? CODE : "IDENTITY_USER_AUTH_UNAVAILABLE";
+        const code = tool.name === "bash" ? "IDENTITY_USER_AUTH_UNAVAILABLE" : CODE;
         const result = await settle(tool.handler({}));
         assert.equal(result?.resultType, "failure", `${tool.name} returns a failure result: ${JSON.stringify(result)}`);
         assert.equal(result.code, code, `${tool.name} carries ${code}`);
@@ -226,6 +226,8 @@ test("OFF-10 the knowledge index activity reads nothing for an identity session"
     const ctx = (instanceId) => ({ instanceId, traceInfo() {}, traceWarn() {} });
     assert.deepEqual(await run(ctx("session-ida-child"), { cap: 50 }), { skills: [], asks: [] });
     assert.deepEqual(calls, [], "no read for an identity session");
+    assert.deepEqual(await run(ctx("session-unknown"), { cap: 50 }), { skills: [], asks: [] });
+    assert.deepEqual(calls, [], "no read for an unknown session");
     await run(ctx("session-m-alice"), { cap: 50 });
     assert.ok(calls.length > 0, "a managed session still reads its knowledge index");
 });

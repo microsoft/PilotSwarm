@@ -7730,7 +7730,7 @@ export function registerActivities(
                 } catch {
                     mode = "user";
                 }
-                if (mode === "user") {
+                if (mode !== "managed") {
                     activityCtx.traceInfo("[loadKnowledgeIndex] identity session: the fact store is off");
                     return { skills: [], asks: [] };
                 }

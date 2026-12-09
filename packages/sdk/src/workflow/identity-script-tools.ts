@@ -27,7 +27,7 @@ import { scriptToolError } from "./script-sandbox.js";
 import { identityRouteRefusal, identityToolRoute } from "../identity-tool-policy.js";
 import { runInIdentityTree } from "../identity-stamp-guard.js";
 import { delegatedEntryByName, delegatedEntryForTool } from "../identity-delegated-tools.js";
-import { IDENTITY_SESSION_DENIED, IDENTITY_UNDELEGATED_TOOL, openIdentityOwnerTokenTool, type IdentitySendGate, type SessionIdentity } from "../identity-sessions.js";
+import { IDENTITY_SESSION_DENIED, IDENTITY_UNDELEGATED_TOOL, identityFactsDisabledError, isIdentityFactsDisabledTool, openIdentityOwnerTokenTool, type IdentitySendGate, type SessionIdentity } from "../identity-sessions.js";
 import { IDENTITY_SCRIPT_STOPPED } from "../identity-ado-tools.js";
 import {
     IDENTITY_AUDIT_UNAVAILABLE, IDENTITY_OUTCOME_UNKNOWN, identityToolOutcome, type IdentityToolAudit,
@@ -130,6 +130,7 @@ export function createIdentityScriptToolCaller(deps: IdentityScriptToolsDeps, ct
         return runInIdentityTree(ctx.workflowSessionId, () => callOwnerToolInTree(name, args));
     };
     async function callOwnerToolInTree(name: string, args: unknown): Promise<unknown> {
+        if (isIdentityFactsDisabledTool(name)) throw scriptToolError(identityFactsDisabledError(name).message);
         const route = identityToolRoute(name, "script-step", {
             canvas: typeof deps.canvas === "function" && typeof ctx.catalog?.getSessionIdentity === "function",
             facts: false, workflows: true, delegatedApp: true,

@@ -553,18 +553,6 @@ export class HttpApiTransport {
         return this.api.call("getFactsTombstoneStats", { ttlSeconds: opts.ttlSeconds });
     }
 
-    async getSharedFactsVisibility() {
-        return this.api.call("getSharedFactsVisibility");
-    }
-
-    async getIdentityRegistryStatus() {
-        return this.api.call("getIdentityRegistryStatus");
-    }
-
-    async retryIdentityRegistryBackfill() {
-        return this.api.call("retryIdentityRegistryBackfill");
-    }
-
     async pruneDeletedSummaries(olderThan) {
         return this.api.call("pruneDeletedSummaries", { olderThan: toIso(olderThan) });
     }

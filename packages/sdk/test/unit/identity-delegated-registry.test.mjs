@@ -117,7 +117,7 @@ function assemble(entry, context, { mode = "user", brokerError = null, expiresIn
         },
     };
     assert.equal(adoTools.attachIdentityToolDelegates([probe], delegation), 1, "the registry entry's delegate attaches to its tool");
-    const flags = { durableSessionId: SESSION, treeFactsEnabled: true, treeCanvasEnabled: true, treeWorkflowsEnabled: true };
+    const flags = { durableSessionId: SESSION, treeCanvasEnabled: true, treeWorkflowsEnabled: true };
     let invoke;
     if (context === "script-step") {
         const call = createIdentityScriptToolCaller({ ownerTool: (n) => (n === probe.name ? probe : null), audit: delegation.audit }, {
