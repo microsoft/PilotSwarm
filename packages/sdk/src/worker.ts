@@ -3,7 +3,8 @@ import { resolveWorkflowCapabilitySnapshot, type WorkflowToolLabels, type Workfl
 import type { WorkflowToolBinding } from "./workflow/tool-policy.js";
 import { isWorkflowTestBench } from "./workflow/test-bench.js";
 import { workflowScriptsEnabledFromEnv } from "./workflow/scripts-gate.js";
-import { parseWorkflowStepKindPolicy, workflowStepKindPolicyFromEnv, type WorkflowStepKindPolicy } from "./workflow/step-kind-policy.js";
+import { deploymentStepKindPolicy, workflowStepKindPolicyFromEnv, type WorkflowStepKindPolicy } from "./workflow/step-kind-policy.js";
+import { configureUserSessionSettings, parseUserSessionSettings } from "./user-session-settings.js";
 import { skillsIndexLine, skillsIndexSection, WORKFLOW_SKILLS_DIR, WORKFLOW_TEST_MODE_SKILLS_DIR } from "./workflow/guidance.js";
 import { workflowTestModeFromEnv } from "./workflow/test-mode-switch.js";
 import { AGENT_HANDOFF_CAPABILITY, TURN_CONTROL_CAPABILITY, WORKSPACE_CAPABILITY } from "./activity-routing.js";
@@ -161,14 +162,15 @@ export function resolveWorkflowScriptSettings(
 }
 
 /**
- * @internal SI-28 step-kind policy: explicit option > deployment env (PILOTSWARM_WORKFLOW_STEP_KINDS) > none. A malformed
- * value throws (WORKFLOW_STEP_KINDS_INVALID), so the worker does not start rather than run without the policy.
+ * @internal SI-28 step-kind policy: regular sessions follow the explicit option > deployment env (PILOTSWARM_WORKFLOW_STEP_KINDS)
+ * > every kind; Run-as-me sessions follow the user-session settings. A malformed value throws (WORKFLOW_STEP_KINDS_INVALID),
+ * so the worker does not start rather than run without the policy.
  */
 export function resolveWorkflowStepKindPolicy(
     config: PilotSwarmWorkerOptions["workflowStepKinds"],
     env: Record<string, string | undefined> = process.env,
-): WorkflowStepKindPolicy | null {
-    return config !== undefined ? parseWorkflowStepKindPolicy(config) : workflowStepKindPolicyFromEnv(env);
+): WorkflowStepKindPolicy {
+    return config !== undefined ? deploymentStepKindPolicy(config) : workflowStepKindPolicyFromEnv(env);
 }
 
 /**
@@ -474,6 +476,9 @@ export class PilotSwarmWorker {
     private _registryReporting = false;
 
     constructor(options: PilotSwarmWorkerOptions) {
+        // What Run-as-me sessions may use (PILOTSWARM_USER_SESSION_*, the userSessionSettings option wins); a bad value or an
+        // unknown setting stops the worker here. The settings are per process.
+        configureUserSessionSettings(parseUserSessionSettings(process.env, options.userSessionSettings));
         this.config = {
             ...options,
             waitThreshold: options.waitThreshold ?? 30,

@@ -16,6 +16,7 @@ import { SessionManager } from "../../dist/session-manager.js";
 import * as identitySessions from "../../dist/identity-sessions.js";
 import * as userFetch from "../../dist/identity-user-fetch.js";
 import * as toolPolicy from "../../dist/identity-tool-policy.js";
+import { configureUserSessionSettings, parseUserSessionSettings, resetUserSessionSettingsForTests } from "../../dist/user-session-settings.js";
 import { FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, fixtureKeyProviderEnv } from "../support/identity-token-fixture.mjs";
 
 const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";
@@ -36,6 +37,13 @@ const identityOf = (id) => (ROWS[id]
     : { mode: "managed", provider: null, subject: null, rootSessionId: id });
 const rowOf = (id) => (ROWS[id] ? { sessionId: id, owner: ALICE, state: "running", status: "running", isSystem: false,
     ...(ROWS[id].parent ? { parentSessionId: ROWS[id].parent } : {}) } : null);
+
+/** The deployment lets Run-as-me sessions run Workflows, with script and agent steps, in isolated trees. */
+function withUserWorkflows(t, env = {}) {
+    configureUserSessionSettings(parseUserSessionSettings({
+        PILOTSWARM_USER_SESSION_INTERACTION: "isolated", PILOTSWARM_USER_SESSION_WORKFLOWS: "true", PILOTSWARM_USER_SESSION_STEP_KINDS: "script,agent", ...env }));
+    t.after(resetUserSessionSettingsForTests);
+}
 
 function withEnv(t, values) {
     const before = {};
@@ -166,6 +174,7 @@ const text = (r) => (typeof r === "string" ? r : JSON.stringify(r));
 
 test("E2E-WF-01 a Run-as-me session starts a Workflow; its agent step's user-credential tool acts as the owner, never the cluster identity", async (t) => {
     withEnv(t, { [FLAG]: "1", ...fixtureKeyProviderEnv() });
+    withUserWorkflows(t);
     const calls = { mi: [], broker: [], fetch: [] };
     const { manager, configs, plans, results } = managerFixture(t, calls);
 
@@ -211,6 +220,7 @@ const stepConfig = { toolNames: [USER_TOOL], workflowAgentChild: true, workflowT
 
 test("E2E-WF-02 an agent step whose identity lookup fails or is unknown never runs (fail closed, never regular)", async (t) => {
     withEnv(t, { [FLAG]: "1", ...fixtureKeyProviderEnv() });
+    withUserWorkflows(t);
     const cases = [
         ["the Workflow's lookup throws", async (id) => { if (id === WORKFLOW) throw new Error("db down"); return identityOf(id); }],
         ["the step's lookup throws", async (id) => { if (id === AGENT_STEP) throw new Error("db down"); return identityOf(id); }],
@@ -231,6 +241,7 @@ test("E2E-WF-02 an agent step whose identity lookup fails or is unknown never ru
 
 test("E2E-WF-03 a Run-as-me tree's script tool session is still refused (scripts run only in the sandbox, never as an agent)", async (t) => {
     withEnv(t, { [FLAG]: "1", ...fixtureKeyProviderEnv() });
+    withUserWorkflows(t);
     const { manager, configs } = managerFixture(t, { mi: [], broker: [], fetch: [] });
     await assert.rejects(manager.getOrCreate(AGENT_STEP, { toolNames: [USER_TOOL] },
         { turnIndex: 0, workflowTools: { workflowSessionId: WORKFLOW, nodeExecutionId: "wf1-node-2", tools: [USER_TOOL] } }),
@@ -256,14 +267,23 @@ test("E2E-WF-05 the Workflow bridge reaches only the caller's own tree, and fail
     const tree = (root) => ({ mode: "user", provider: "test", subject: "alice", rootSessionId: root });
     const ids = { a: tree(ROOT), "a-wf": tree(ROOT), b: tree(OTHER_ROOT), "b-wf": tree(OTHER_ROOT), m: { mode: "managed", rootSessionId: "m" } };
     const catalog = { getSessionIdentity: async (id) => { if (id === "boom") throw new Error("db down"); return ids[id] ?? null; } };
-    const check = (caller, target, cat = catalog) => identitySessions.assertIdentityWorkflowTreeAccess(cat, caller, target);
+    const isolated = parseUserSessionSettings({ PILOTSWARM_USER_SESSION_INTERACTION: "isolated" });
+    const open = parseUserSessionSettings({});
+    const check = (caller, target, cat = catalog, settings = isolated) => identitySessions.checkSessionInteraction(cat, caller, target,
+        { action: "Workflow access", workflow: true, settings });
     await check("a", "a-wf");
     await check("a", "a");
-    await check("m", "b-wf"); // a regular caller is not checked here: its Workflow access rules are unchanged
+    await check("m", "missing"); // a regular caller keeps its own not-found path
     const denied = (error) => error?.code === identitySessions.IDENTITY_SESSION_DENIED && /Nothing was read or changed/.test(error.message);
-    for (const [caller, target, cat] of [["a", "b-wf"], ["a", "m"], ["a", "missing"], ["a", "boom"], ["a", null], ["boom", "a-wf"],
-        ["missing", "a-wf"], ["a", "a-wf", {}]]) {
+    for (const [caller, target, cat] of [["a", "b-wf"], ["a", "m"], ["m", "b-wf"], ["a", "missing"], ["a", "boom"], ["a", null],
+        ["boom", "a-wf"], ["missing", "a-wf"], ["a", "a-wf", {}]]) {
         await assert.rejects(check(caller, target, cat), denied, `${caller} -> ${target}`);
+    }
+    // open: across trees is allowed; an unknown caller or target still fails closed.
+    await check("a", "b-wf", catalog, open);
+    await check("m", "b-wf", catalog, open);
+    for (const [caller, target] of [["a", "missing"], ["a", "boom"], ["boom", "a-wf"]]) {
+        await assert.rejects(check(caller, target, catalog, open), denied, `open ${caller} -> ${target}`);
     }
 });
 
@@ -285,6 +305,7 @@ test("E2E-WF-06 the Run-as-me prompt says Workflows are available, with their li
 
 test("E2E-WF-07 an inline agent step with a captured per-step tool binding gets the delegated user-credential tool, run as the owner", async (t) => {
     withEnv(t, { [FLAG]: "1", ...fixtureKeyProviderEnv() });
+    withUserWorkflows(t);
     const calls = { mi: [], broker: [], fetch: [] };
     const creations = new Map();
     const { manager, configs, plans, results } = managerFixture(t, calls, {

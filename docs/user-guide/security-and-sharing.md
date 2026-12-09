@@ -194,6 +194,8 @@ Operators control the posture with these environment variables:
 | `AUTHZ_ENFORCE_OWNERSHIP` | `true` / `false` | Enforce the rules above. `false` = legacy everyone-sees-everything, but still records would-be denials for a safe dark-launch. |
 | `SESSIONS_DEFAULT_VISIBILITY` | `private` / `shared_read` / `shared_write` | Visibility for newly created sessions. `shared_write` reproduces the old trusted-team behavior. |
 | `SESSIONS_SYSTEM_VISIBILITY` | `read` / `admin` | Whether users can see system sessions at all. |
+| `PILOTSWARM_USER_SESSION_INTERACTION` | `isolated` / `open` | Whether sessions with different identity bindings (a regular session and a Run-as-me session, or two people's Run-as-me sessions) may message, control, inspect or read each other. Default `open`, as for regular sessions; `isolated` keeps them apart. |
+| `PILOTSWARM_USER_SESSION_WORKFLOWS`, `_STEP_KINDS`, `_CANVAS`, `_CANVAS_SCRIPTS` | see [Configuration](../developer/reference/configuration.md) | What Run-as-me sessions may use: Workflows, step kinds (`script`, `agent`), canvases, canvas page scripts. All are on by default, as for regular sessions. |
 
 `SESSIONS_DEFAULT_VISIBILITY` affects only sessions created after the setting
 is deployed. Migration `0029` stamps existing sessions as `private`; changing

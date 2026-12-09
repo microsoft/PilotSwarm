@@ -4,7 +4,7 @@
  * An identity session (identity_mode='user') can only be reached from its own
  * spawn tree. Every tool that takes a foreign session id must refuse a target
  * in another tree when either side is an identity session
- * (assertIdentityTreeAccess, packages/sdk/src/identity-sessions.ts).
+ * (checkSessionInteraction, packages/sdk/src/identity-sessions.ts).
  *
  * Tools that read another session take a `catalog` (with getSessionIdentity /
  * getSessionIdentities) so they can run the tree check.
@@ -19,7 +19,7 @@ import {
     IDENTITY_SESSIONS_DISABLED,
     IdentitySessionError,
     identitySessionsEnabled,
-    assertIdentityTreeAccess,
+    checkSessionInteraction,
     filterIdentityVisibleSessions,
 } from "../../dist/index.js";
 import { sendInternalSessionMessage, replyInternalSessionMessage, resetSessionMessageRateLimitsForTests } from "../../dist/session-messages.js";
@@ -27,6 +27,10 @@ import { createArtifactTools } from "../../dist/artifact-tools.js";
 import { createFactTools } from "../../dist/facts-tools.js";
 import { createCanvasOperations } from "../../dist/canvas-operations.js";
 import { createInspectTools } from "../../dist/inspect-tools.js";
+import { configureUserSessionSettings, parseUserSessionSettings } from "../../dist/user-session-settings.js";
+
+// These cases cover the isolated interaction setting; the unconfigured default is open.
+configureUserSessionSettings(parseUserSessionSettings({ PILOTSWARM_USER_SESSION_INTERACTION: "isolated" }));
 
 // Trees: alice's identity tree (ida-root > ida-child), bob's identity root,
 // a managed tree (m-root > m-child), an unrelated managed root, and alice's
@@ -118,13 +122,13 @@ test("K00 module surface: gate, error, legacy catalog doubles", async () => {
     assert.equal(err.code, IDENTITY_SESSION_DENIED);
     assert.equal(err.status, 403);
     // A catalog without getSessionIdentity (legacy doubles) is not refused.
-    await assertIdentityTreeAccess({}, "m-root", "ida-root");
+    await checkSessionInteraction({}, "m-root", "ida-root");
     // Missing target: no refusal from this helper.
-    await assertIdentityTreeAccess(fakeCatalog(), "m-root", "nope");
-    await assert.rejects(assertIdentityTreeAccess(fakeCatalog(), "m-root", "ida-root"), { code: IDENTITY_SESSION_DENIED });
-    await assert.rejects(assertIdentityTreeAccess(fakeCatalog(), "ida-root", "idb-root"), { code: IDENTITY_SESSION_DENIED });
-    await assertIdentityTreeAccess(fakeCatalog(), "ida-child", "ida-root");
-    await assertIdentityTreeAccess(fakeCatalog(), "m-root", "m-other");
+    await checkSessionInteraction(fakeCatalog(), "m-root", "nope");
+    await assert.rejects(checkSessionInteraction(fakeCatalog(), "m-root", "ida-root"), { code: IDENTITY_SESSION_DENIED });
+    await assert.rejects(checkSessionInteraction(fakeCatalog(), "ida-root", "idb-root"), { code: IDENTITY_SESSION_DENIED });
+    await checkSessionInteraction(fakeCatalog(), "ida-child", "ida-root");
+    await checkSessionInteraction(fakeCatalog(), "m-root", "m-other");
 });
 
 test("K01 send_session_message to an identity session from another tree is refused", async () => {
@@ -292,9 +296,9 @@ test("K09 read_agent_events (tuner path) on an identity session outside the tree
 test("K10 regression: parent->child stays allowed; managed messaging unaffected", async () => {
     // spawn_agent/message_agent act on direct children only (orchestration-level, closed on base); the tree check
     // they would hit must keep parent->child in one identity tree open.
-    await assertIdentityTreeAccess(fakeCatalog(), "ida-root", "ida-child");
-    await assertIdentityTreeAccess(fakeCatalog(), "m-root", "m-child");
-    await assert.rejects(assertIdentityTreeAccess(fakeCatalog(), "m-root", "ida-child"), { code: IDENTITY_SESSION_DENIED });
+    await checkSessionInteraction(fakeCatalog(), "ida-root", "ida-child");
+    await checkSessionInteraction(fakeCatalog(), "m-root", "m-child");
+    await assert.rejects(checkSessionInteraction(fakeCatalog(), "m-root", "ida-child"), { code: IDENTITY_SESSION_DENIED });
 });
 
 test("K11 an identity tree cannot write shared facts", async () => {

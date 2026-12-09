@@ -26,7 +26,7 @@ import { CANVAS_SLOT_ERROR, WORKFLOW_SCRIPT_MUST_NAME_CANVAS, canvasArtifactFile
 import { CANVAS_EVENT_WINDOW } from "../api/src/canvas-slots.js";
 import { isOwnerOnlyArtifact } from "../api/src/session-authz.js";
 import { ARTIFACT_OWNER_ONLY, ownerOnlyArtifactMessage } from "./artifact-tools.js";
-import { assertIdentityTreeAccess, IDENTITY_SESSION_DENIED, identityFlagOn } from "./identity-sessions.js";
+import { checkSessionInteraction, IDENTITY_SESSION_DENIED, identityFlagOn } from "./identity-sessions.js";
 import { identityRouteRefusal } from "./identity-tool-policy.js";
 
 /** A Run-as-me canvas call outside the tree, or not display-only. */
@@ -412,7 +412,7 @@ export function createCanvasOperations(deps: CanvasOperationDeps) {
     const identityRefusal = async (targetSessionId: string, action: string): Promise<{ error: string; code: string } | null> => {
         if (!targetSessionId || targetSessionId === deps.writerSessionId) return null;
         try {
-            await assertIdentityTreeAccess(catalog, deps.writerSessionId, targetSessionId, { action });
+            await checkSessionInteraction(catalog, deps.writerSessionId, targetSessionId, { action });
             return null;
         } catch (err: any) {
             return {

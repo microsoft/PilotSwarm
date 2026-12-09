@@ -15,6 +15,8 @@ import { workflowDefinitionFromTool } from "../../dist/workflow/definition-tool.
 import { validateWorkflowYaml } from "../../dist/workflow/validation.js";
 import { registerWorkflow, WORKFLOW_ACTIVITIES } from "../../dist/workflow/runtime.js";
 import { resolveWorkflowStepKindPolicy } from "../../dist/worker.js";
+import { workflowStepKindAllowed } from "../../dist/workflow/step-kind-policy.js";
+import { parseUserSessionSettings } from "../../dist/user-session-settings.js";
 
 const CODE = "WORKFLOW_STEP_KIND_NOT_ALLOWED";
 const SETTING = "PILOTSWARM_WORKFLOW_STEP_KINDS";
@@ -51,16 +53,23 @@ async function refusal(promise) {
 }
 const parse = text => sdk.parseWorkflowStepKindPolicy(text);
 
-test("parse: unset is no policy; a valid value parses; the SDK exports the setting", () => {
+const USER_OFF = parseUserSessionSettings({ PILOTSWARM_USER_SESSION_WORKFLOWS: "false" });
+const USER_SCRIPTS = parseUserSessionSettings({ PILOTSWARM_USER_SESSION_STEP_KINDS: "script" });
+
+test("parse: unset is no regular-session policy; a valid value parses; the SDK exports the setting", () => {
     assert.equal(sdk.WORKFLOW_STEP_KINDS_VARIABLE, SETTING);
     assert.equal(sdk.WORKFLOW_STEP_KIND_NOT_ALLOWED, CODE);
     for (const unset of [undefined, null]) assert.equal(parse(unset), null, JSON.stringify(unset));
-    assert.deepEqual(sdk.workflowStepKindsOptionFromEnv({}), {});
+    // The deployment policy always carries the Run-as-me mode, from the user-session settings.
+    const off = sdk.workflowStepKindsOptionFromEnv({}, USER_OFF).workflowStepKinds;
+    assert.equal(off.modes.managed, undefined);
+    assert.deepEqual([...off.modes.user], []);
+    assert.deepEqual([...sdk.workflowStepKindsOptionFromEnv({}, USER_SCRIPTS).workflowStepKinds.modes.user], ["script"]);
     const policy = parse(" managed = agent , script ; user=script; ");
     assert.deepEqual([...policy.modes.managed].sort(), ["agent", "script"]);
     assert.deepEqual([...policy.modes.user], ["script"]);
     assert.deepEqual([...parse("user=").modes.user], []);
-    assert.ok(sdk.workflowStepKindsOptionFromEnv({ [SETTING]: POLICY_TEXT }).workflowStepKinds.modes.user.has("script"));
+    assert.ok(sdk.workflowStepKindsOptionFromEnv({ [SETTING]: "managed=agent,script" }, USER_OFF).workflowStepKinds.modes.managed.has("agent"));
 });
 
 test("parse: a malformed value is refused with WORKFLOW_STEP_KINDS_INVALID, never read as no policy", () => {
@@ -70,11 +79,13 @@ test("parse: a malformed value is refused with WORKFLOW_STEP_KINDS_INVALID, neve
         // The worker resolves it at start: a malformed value stops it.
         assert.throws(() => resolveWorkflowStepKindPolicy(undefined, { [SETTING]: bad }), error => error.code === "WORKFLOW_STEP_KINDS_INVALID", bad);
     }
-    assert.equal(resolveWorkflowStepKindPolicy(undefined, {}), null);
+    // The Run-as-me mode is set only by the user-session settings: naming it here stops the worker.
+    assert.throws(() => resolveWorkflowStepKindPolicy(undefined, { [SETTING]: "user=script" }),
+        error => error.code === "WORKFLOW_STEP_KINDS_INVALID" && /PILOTSWARM_USER_SESSION_WORKFLOWS/.test(error.message));
     // An explicit option wins over the variable.
-    assert.equal(resolveWorkflowStepKindPolicy(null, { [SETTING]: "user=script" }), null);
-    assert.throws(() => resolveWorkflowStepKindPolicy("  ", { [SETTING]: "user=script" }), error => error.code === "WORKFLOW_STEP_KINDS_INVALID");
-    assert.ok(resolveWorkflowStepKindPolicy(undefined, { [SETTING]: "user=script" }).modes.user.has("script"));
+    assert.equal(resolveWorkflowStepKindPolicy(null, { [SETTING]: "user=script" }).modes.managed, undefined);
+    assert.throws(() => resolveWorkflowStepKindPolicy("  ", { [SETTING]: "managed=agent" }), error => error.code === "WORKFLOW_STEP_KINDS_INVALID");
+    assert.ok(resolveWorkflowStepKindPolicy(undefined, { [SETTING]: "managed=script" }).modes.managed.has("script"));
 });
 
 test("create: an agent step in a Run-as-me session is refused, naming the kind and the mode, before anything is written", async () => {
@@ -210,12 +221,17 @@ test("parse: a blank or whitespace value is refused (WORKFLOW_STEP_KINDS_INVALID
     }
 });
 
-test("parse: an unset variable stays backward compatible (no policy, every kind everywhere)", () => {
-    assert.equal(parse(undefined), null);
-    assert.equal(parse(null), null);
-    assert.deepEqual(sdk.workflowStepKindsOptionFromEnv({}), {});
-    assert.equal(resolveWorkflowStepKindPolicy(undefined, {}), null);
-    assert.equal(resolveWorkflowStepKindPolicy(undefined, { OTHER: "x" }), null);
+test("parse: an unset variable leaves regular sessions unrestricted; Run-as-me follows the user-session settings", () => {
+    for (const env of [{}, { OTHER: "x" }]) {
+        for (const [settings, userKinds] of [[USER_OFF, []], [USER_SCRIPTS, ["script"]],
+            [parseUserSessionSettings({}), ["agent", "script"]]]) {
+            const policy = sdk.workflowStepKindsOptionFromEnv(env, settings).workflowStepKinds;
+            for (const kind of ["agent", "script", "decision", "spawn"]) {
+                assert.equal(workflowStepKindAllowed(policy, "managed", kind), true, `managed ${kind}`);
+                assert.equal(workflowStepKindAllowed(policy, "user", kind), userKinds.includes(kind), `user ${kind} under ${[...settings.stepKinds]}`);
+            }
+        }
+    }
 });
 
 const DECISION_YAML = `

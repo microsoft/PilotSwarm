@@ -17,7 +17,7 @@ import { findCanvasApp } from "./canvas-app-catalog.js";
 import { createCanvasOperations } from "./canvas-operations.js";
 import type { SessionStateStore } from "./session-store.js";
 import { resolveEffectiveSpawnOwner, type SessionCatalog } from "./cms.js";
-import { assertIdentityTreeAccessStrict, assertIdentityWorkflowTreeAccess, filterIdentityVisibleSessions, IdentitySessionError } from "./identity-sessions.js";
+import { checkSessionInteraction, filterIdentityVisibleSessions, IdentitySessionError } from "./identity-sessions.js";
 import { recordSessionEndRequested } from "./session-end-mark.js";
 import { admissionToWait, PROVIDER_BUDGET_WAKE_PROMPT } from "./provider-budgets.js";
 import { applySessionWorkspaceSelection, applyWorkspaceDefaults, capturedWorkspaceDefaultsRecord, checkWorkspaceForSpawn, defaultsRecordOf, orchestrationSupportsWorkspaces, prepareWorkspace, prepareWorkspaceExtras, readDefaultsRecord, resolveWorkspaceDefaults, sameDefaultsRecord, workflowWorkspaceDefaults, workflowWorkspaceDefaultsSnapshot, WORKSPACE_PARTIAL_CHANGES_NOTE, workspaceOpenedKey } from "./workspace.js";
@@ -3263,7 +3263,7 @@ export function registerActivities(
         // not checked here; its Workflow access rules are unchanged.
         const identityWorkflowTreeCheck = async (workflowId: unknown): Promise<void> => {
             if (session?.identityRestricted !== true) return;
-            await assertIdentityWorkflowTreeAccess(catalog as any, input.sessionId, typeof workflowId === "string" && workflowId ? workflowId : null);
+            await checkSessionInteraction(catalog as any, input.sessionId, typeof workflowId === "string" && workflowId ? workflowId : "", { action: "Workflow access", workflow: true });
         };
         const identityWorkflowRefusalPayload = (error: unknown): string => error instanceof IdentitySessionError
             ? JSON.stringify({ ok: false, error: { code: error.code, message: error.message } })
@@ -3476,7 +3476,7 @@ export function registerActivities(
             // An identity session is reached only from its own tree; no admin bypass, and a
             // catalog that cannot report identities refuses (fail closed).
             try {
-                await assertIdentityTreeAccessStrict(catalog as any, input.sessionId, targetSessionId, { action: "Session control" });
+                await checkSessionInteraction(catalog as any, input.sessionId, targetSessionId, { action: "Session control", failClosed: true });
             } catch (error) {
                 return { ok: false, reason: (error as Error).message };
             }
@@ -4508,7 +4508,7 @@ export function registerActivities(
                         child = descendant;
                     }
                     // Defense in depth; the child must share the caller's identity tree (fail closed).
-                    await assertIdentityTreeAccessStrict(catalog as any, input.sessionId, child.sessionId, { action: "message_agent" });
+                    await checkSessionInteraction(catalog as any, input.sessionId, child.sessionId, { action: "message_agent", failClosed: true });
                     if (child.sessionKind === "workflow") {
                         return `[SYSTEM: message_agent refused — ${child.orchId} is a workflow session; it runs a workflow graph and takes no messages. `
                             + `Use cancel_agent or delete_agent to stop it.]`;
@@ -7034,7 +7034,7 @@ export function registerActivities(
      */
     const assertActivityIdentityAccess = async (activityCtx: any, sdkClient: PilotSwarmClient, targetSessionId: string, action: string): Promise<string | null> => {
         const caller = sessionIdOfInstance(activityCtx?.instanceId);
-        await assertIdentityTreeAccessStrict((sdkClient as any)._catalog, caller, targetSessionId, { action });
+        await checkSessionInteraction((sdkClient as any)._catalog, caller, targetSessionId, { action, failClosed: true });
         return caller;
     };
 

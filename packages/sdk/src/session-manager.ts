@@ -84,6 +84,7 @@ import { workflowTestPermission } from "./workflow/test-agent-tools.js";
 import { createHash, randomUUID } from "node:crypto";
 import { readSnapshotMarker, readTurnSentinel, supportsVersionedSnapshots, writeSnapshotMarker } from "./snapshot-protocol.js";
 import { IDENTITY_SESSIONS_DISABLED, identitySessionBasePrompt, identitySessionToolDeclarations, IDENTITY_TRANSPORT_INCOMPATIBLE, IdentitySessionError, identitySessionsDisabledReason, IDENTITY_LOOKUP_UNAVAILABLE } from "./identity-sessions.js";
+import { userSessionSettings } from "./user-session-settings.js";
 import { identityRouteRefusal, identityToolPolicy, identityToolRoute, isIdentityDeniedTool, type IdentityToolPolicyContext } from "./identity-tool-policy.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -2901,9 +2902,10 @@ export class SessionManager {
                 ? await this._workflowStepIdentityRestricted(sessionId, options.workflowAgentTools.workflowSessionId)
                 : await this._identityRestrictedSession(sessionId)
             : false;
-        // A Run-as-me tree runs its own Workflows when the catalog reports identities (each Workflow tool checks the tree)
-        // and keeps a Workflow store. Its agent steps inherit Run-as-me; its script steps run sandboxed with no credentials.
-        const identityTreeWorkflows = identityRestricted && typeof (this.sessionCatalog as any)?.getSessionIdentity === "function"
+        // A Run-as-me tree runs its own Workflows when the deployment allows it (PILOTSWARM_USER_SESSION_WORKFLOWS), the
+        // catalog reports identities (each Workflow tool checks the tree) and it keeps a Workflow store. Its agent steps
+        // inherit Run-as-me; its script steps run sandboxed with no credentials.
+        const identityTreeWorkflows = identityRestricted && userSessionSettings().workflows && typeof (this.sessionCatalog as any)?.getSessionIdentity === "function"
             && typeof (this.sessionCatalog as any)?.workflowStore === "function";
         const storedBinding = readWorkflowToolBinding(serializableConfig.toolGrant);
         // An ordinary spawn in an identity tree carries no Workflow binding (captureSpawnTools). A child created before
@@ -3392,6 +3394,7 @@ export class SessionManager {
             // Workflows are always on (owner 2026-11-08T08:03Z): every other session is declared the workflow tools. Script nodes
             // are refused at save and Start where this worker runs no scripts.
             .filter((tool: any) => !isTunerSession || readOnlyTunerSubAgentToolNames.has(tool.name));
+        // Facts are not a PILOTSWARM_USER_SESSION_* setting (user-session-settings.ts): a later private-facts change adds one.
         // In an identity session tree the fact and graph tools are declared, but each one refuses with
         // IDENTITY_FACTS_DISABLED and never reaches a store. When the fact store can keep a tree's facts apart from
         // shared facts, store_fact, read_facts and delete_fact work inside the tree instead.
@@ -3406,8 +3409,9 @@ export class SessionManager {
             }
         }
         config.identityTreeFacts = identityTreeFacts;
-        // Display-only canvases inside the tree need the catalog's identity lookup, which the canvas handlers enforce with.
-        config.identityTreeCanvas = identityRestricted && typeof (this.sessionCatalog as any)?.getSessionIdentity === "function";
+        // Display-only canvases inside the tree, when the deployment allows them (PILOTSWARM_USER_SESSION_CANVAS), need the
+        // catalog's identity lookup, which the canvas handlers enforce with.
+        config.identityTreeCanvas = identityRestricted && userSessionSettings().canvas && typeof (this.sessionCatalog as any)?.getSessionIdentity === "function";
         config.identityTreeWorkflows = identityTreeWorkflows;
         const factTools = this._createSessionFactTools({
             agentIdentity: effectiveSerializableConfig.agentIdentity,
@@ -5888,6 +5892,10 @@ export class SessionManager {
      */
     async runIdentityScriptCanvasTool(workflowSessionId: string, name: string, rawArgs: unknown): Promise<Record<string, unknown>> {
         if (!this.sessionCatalog || !this.artifactStore) return { error: `${name} is unavailable: this worker has no canvas store.` };
+        if (!userSessionSettings().canvas) {
+            const refused = identityRouteRefusal(name, "refuse-flag-canvas")!;
+            return { error: refused.message, code: refused.code };
+        }
         const args: Record<string, any> = rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs) ? rawArgs as Record<string, any> : {};
         const ops = createCanvasOperations({
             catalog: this.sessionCatalog, artifactStore: this.artifactStore, factStore: null,

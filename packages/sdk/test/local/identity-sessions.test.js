@@ -17,8 +17,12 @@ import {
     IDENTITY_SESSION_DENIED,
     IDENTITY_SESSIONS_DISABLED,
     IdentitySessionError,
-    assertIdentityTreeAccess,
+    checkSessionInteraction,
 } from "../../dist/identity-sessions.js";
+import { configureUserSessionSettings, parseUserSessionSettings } from "../../dist/user-session-settings.js";
+
+// These cases cover the isolated interaction setting; the unconfigured default is open.
+configureUserSessionSettings(parseUserSessionSettings({ PILOTSWARM_USER_SESSION_INTERACTION: "isolated" }));
 
 const DATABASE_URL = process.env.DATABASE_URL;
 const SCHEMA = `tids_${Date.now().toString(36)}`;
@@ -290,13 +294,13 @@ describe.skipIf(!DATABASE_URL)("identity sessions (migration 0106)", () => {
         expect((await catalog.getSessionIdentity(managed)).incarnation).toBe(incs[2]);
     });
 
-    it("T10 assertIdentityTreeAccess: symmetric tree rule against the real catalog", async () => {
-        await expectCode(assertIdentityTreeAccess(catalog, managed, root), IDENTITY_SESSION_DENIED);
-        await expectCode(assertIdentityTreeAccess(catalog, managed, child), IDENTITY_SESSION_DENIED);
-        await expectCode(assertIdentityTreeAccess(catalog, child, managedOther), IDENTITY_SESSION_DENIED);
-        await expectCode(assertIdentityTreeAccess(catalog, null, root), IDENTITY_SESSION_DENIED);
-        await assertIdentityTreeAccess(catalog, child, root);
-        await assertIdentityTreeAccess(catalog, root, child);
-        await assertIdentityTreeAccess(catalog, managed, managedOther);
+    it("T10 checkSessionInteraction: symmetric tree rule against the real catalog", async () => {
+        await expectCode(checkSessionInteraction(catalog, managed, root), IDENTITY_SESSION_DENIED);
+        await expectCode(checkSessionInteraction(catalog, managed, child), IDENTITY_SESSION_DENIED);
+        await expectCode(checkSessionInteraction(catalog, child, managedOther), IDENTITY_SESSION_DENIED);
+        await expectCode(checkSessionInteraction(catalog, null, root), IDENTITY_SESSION_DENIED);
+        await checkSessionInteraction(catalog, child, root);
+        await checkSessionInteraction(catalog, root, child);
+        await checkSessionInteraction(catalog, managed, managedOther);
     });
 });

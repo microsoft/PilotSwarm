@@ -224,10 +224,10 @@ export function identityRouteRefusal(name: unknown, route: IdentityToolRoute): {
                 + "Next: use a regular session for it (it runs as the cluster identity, not as you)." };
         case "refuse-flag-canvas":
             return { code: IDENTITY_POLICY_CODES.notSupported, message: `Tool ${tool} is not available in this Run-as-me session: this `
-                + "deployment cannot keep its canvases inside the session tree. Nothing was done." };
+                + "deployment does not offer canvases in Run-as-me sessions, or cannot keep them inside the session tree. Nothing was done." };
         case "refuse-flag-workflows":
-            return { code: IDENTITY_POLICY_CODES.notSupported, message: `Tool ${tool} is not available in a Run-as-me session: a Workflow cannot `
-                + "run as you yet. Nothing was started. Next: use a regular session for Workflows (it runs as the cluster identity, not as you)." };
+            return { code: IDENTITY_POLICY_CODES.notSupported, message: `Tool ${tool} is not available in this Run-as-me session: this `
+                + "deployment does not run Workflows in Run-as-me sessions. Nothing was started. Next: use a regular session for Workflows (it runs as the cluster identity, not as you)." };
         case "refuse-flag-facts":
             return { code: IDENTITY_POLICY_CODES.factsDisabled, message: `Tool ${tool} is not available in an identity session: facts, graph `
                 + "and skill search are off." };

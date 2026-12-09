@@ -47,7 +47,7 @@ import { formatOwnerBucketLabel, formatSessionOwnerLabel, getSessionOwnerKind, m
 // One predicate, two surfaces: this is the same function the portal's HTTP
 // layer evaluates for /api/v1 routes.
 import { evaluateSessionAccess, systemSessionsReadable } from "../api/src/session-authz.js";
-import { assertIdentityTreeAccess, IDENTITY_SESSION_DENIED } from "./identity-sessions.js";
+import { checkSessionInteraction, IDENTITY_SESSION_DENIED } from "./identity-sessions.js";
 import { adminCanAccessResource, type AdminScope } from "../api/src/admin-scope.js";
 import { projectUserAccounting, projectFleetAccounting } from "../api/src/admin-diagnostics.js";
 // MANAGER_AGENT_IDS lives there so the declaration and the per-turn handler
@@ -282,7 +282,7 @@ export function createInspectTools(opts: CreateInspectToolsOptions): Tool<any>[]
      */
     const ensureIdentityTree = async (toolName: string, targetSessionId: string, callerSessionId?: string | null): Promise<null | { error: string }> => {
         try {
-            await assertIdentityTreeAccess(catalog, callerSessionId ?? null, targetSessionId, { action: toolName });
+            await checkSessionInteraction(catalog, callerSessionId ?? null, targetSessionId, { action: toolName });
             return null;
         } catch (err: any) {
             return {

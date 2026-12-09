@@ -147,8 +147,8 @@ test("the portal has no still-render path: no sanitizer, no DOM parser, no restr
 
 test("a canvas from a session with no known identity mode is drawn as source before any frame code runs", () => {
     const wrapper = slice("CanvasFrame");
-    assert.match(wrapper, /canvasFramePolicy\(state\?\.sessions\?\.byId\?\.\[sessionId\]\)/);
-    assert.match(wrapper, /policy\.rendered\s*\?\s*React\.createElement\(ScriptedCanvasFrame, props\)\s*:\s*React\.createElement\(IdentityCanvasSource, props\)/);
+    assert.match(wrapper, /canvasFramePolicy\(state\?\.sessions\?\.byId\?\.\[sessionId\], state\?\.ui\)/);
+    assert.match(wrapper, /policy\.rendered\s*\?\s*React\.createElement\(ScriptedCanvasFrame, \{ \.\.\.props, framePolicy: policy \}\)\s*:\s*React\.createElement\(IdentityCanvasSource, props\)/);
     const source = slice("IdentityCanvasSource");
     assert.doesNotMatch(source, /iframe|fetchArtifactHtmlObjectUrl|createObjectURL|postMessage|subscribeCanvasKv/);
     assert.match(source, /React\.createElement\(HtmlSourceText/);
@@ -159,7 +159,7 @@ test("a canvas from a session with no known identity mode is drawn as source bef
 
 test("an HTML artifact preview from a session with no known identity mode shows source, never a frame (N1/F1)", () => {
     const panel = slice("HtmlArtifactPreviewPanel");
-    assert.match(panel, /canvasFramePolicy\(state\?\.sessions\?\.byId\?\.\[sessionId\]\)/, "classified by the artifact's source session");
+    assert.match(panel, /canvasFramePolicy\(state\?\.sessions\?\.byId\?\.\[sessionId\], state\?\.ui\)/, "classified by the artifact's source session");
     assert.match(panel, /const restricted = !framePolicy\.rendered;/);
     assert.match(panel, /const viewMode = restricted \? "source" : mode;/);
     assert.match(panel, /if \(viewMode !== "rendered"/, "no fetch for a frame unless it renders");

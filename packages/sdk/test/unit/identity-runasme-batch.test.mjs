@@ -33,6 +33,10 @@ import { createGraphTools } from "../../dist/graph-tools.js";
 import { SessionManager } from "../../dist/session-manager.js";
 import { PilotSwarmManagementClient } from "../../dist/management-client.js";
 import { createCanvasOperations, canvasTickKeyCount } from "../../dist/canvas-operations.js";
+import { configureUserSessionSettings, parseUserSessionSettings } from "../../dist/user-session-settings.js";
+
+// These cases cover the isolated interaction setting; the unconfigured default is open.
+configureUserSessionSettings(parseUserSessionSettings({ PILOTSWARM_USER_SESSION_INTERACTION: "isolated" }));
 
 const DENIED = "IDENTITY_SESSION_DENIED";
 const OFF = "IDENTITY_FACTS_DISABLED";

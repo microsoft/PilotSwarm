@@ -1,5 +1,5 @@
 import { NodeSdkTransport } from "pilotswarm/host";
-import { systemSessionSharingError, workflowApprovalAnswers, workflowReaderView, IdentitySessionError, IDENTITY_TRANSPORT_INCOMPATIBLE, IDENTITY_FACTS_DISABLED, IDENTITY_TOOL_NOT_SUPPORTED, identitySessionsEnabled } from "pilotswarm-sdk";
+import { systemSessionSharingError, workflowApprovalAnswers, workflowReaderView, IdentitySessionError, IDENTITY_TRANSPORT_INCOMPATIBLE, IDENTITY_FACTS_DISABLED, IDENTITY_TOOL_NOT_SUPPORTED, identitySessionsEnabled, configureUserSessionSettings, parseUserSessionSettings } from "pilotswarm-sdk";
 import { resolveAuthProviderId } from "./auth/config.js";
 import { sealIdentityToken, keyProviderFromEnv, identityTokenConfigFromEnv, isAuthenticIdentityTokenKeyProvider, identityTokenHandoffBinding, resolveIdentityTokenResources, getIdentityTokenResource, IDENTITY_TOKEN_NOT_IDENTITY_TREE, IDENTITY_TOKEN_REQUEST_NOT_FOUND, IDENTITY_TOKEN_HANDOFF_MAX_TTL_MS, sanitizeIdentityTokenRequestedScope } from "pilotswarm-sdk";
 import { validateIdentityToken } from "./identity-token-validate.js";
@@ -333,6 +333,8 @@ function identityTokenBoundScope(requestedScope, configuredScope) {
 
 export class PortalRuntime {
     constructor({ store, mode, useManagedIdentity, cmsFactsDatabaseUrl, aadDbUser, workflowCommands } = {}) {
+        // What Run-as-me sessions may use (PILOTSWARM_USER_SESSION_*). A bad value or an unknown setting stops the portal here.
+        this.userSessions = configureUserSessionSettings(parseUserSessionSettings(process.env));
         // workflowCommands (Workflow): a person's workflow commands; unset, the management client's default (taken). Only a
         // test passes null.
         this.transport = new NodeSdkTransport({ store, mode, useManagedIdentity, cmsFactsDatabaseUrl, aadDbUser,
@@ -1356,6 +1358,8 @@ export class PortalRuntime {
                 : null,
             // Whether "Run as me" can be offered. Configuration only; createSession decides again.
             identitySessions: identitySessionsEnabled(process.env) ? "available" : "unavailable",
+            // Whether a Run-as-me session's canvas pages run their scripts here; off, the page renders them static.
+            userSessions: { canvasScripts: this.userSessions.canvasScripts === true },
         };
     }
 

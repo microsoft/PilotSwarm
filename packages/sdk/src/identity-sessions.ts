@@ -12,6 +12,7 @@
  * regardless of the gate (fail closed).
  */
 import { runInIdentityTree } from "./identity-stamp-guard.js";
+import { sessionInteractionPermits, userSessionSettings, type InteractionParty, type UserSessionSettings } from "./user-session-settings.js";
 import { delegatedToolNames, identityRouteRefusal, identityToolRoute, registerDelegatedTool, toolCredentialClass, type IdentityToolPolicyContext } from "./identity-tool-policy.js";
 
 export const IDENTITY_SESSION_DENIED = "IDENTITY_SESSION_DENIED";
@@ -451,45 +452,128 @@ function treeRoot(identity: SessionIdentity, sessionId: string): string {
     return identity.rootSessionId || sessionId;
 }
 
+function interactionParty(identity: SessionIdentity | null | undefined, sessionId: string): InteractionParty {
+    if (!identity) return { identityMode: null };
+    return {
+        identityMode: identity.mode,
+        identity: { provider: identity.provider, subject: identity.subject },
+        rootSessionId: treeRoot(identity, sessionId),
+    };
+}
+
 /**
- * Symmetric tree rule: refuse when either side is a user-mode (identity)
- * session and the two are not in the same session tree (same root).
- * A missing target is not refused here (the caller's not-found path applies);
- * a catalog without getSessionIdentity (legacy doubles) refuses nothing.
+ * Who is acting: a session (its ID, or null for no session), or an `access` context on a direct SDK contact path (a
+ * person the caller has authenticated as `owner`, and/or a session it acts from).
  */
-export async function assertIdentityTreeAccess(
+export type SessionInteractionSource = string | null | undefined | { access: IdentityAccess | null | undefined };
+
+export interface SessionInteractionOptions {
+    /** Words for the refusal, e.g. "message_agent". */
+    action?: string;
+    /**
+     * Fail closed: a catalog that cannot report identities, or a failed lookup, refuses. Without it (the agent tool
+     * paths) such a catalog refuses nothing and a lookup error propagates. An `access` source always fails closed.
+     */
+    failClosed?: boolean;
+    /** The Workflow bridge: the caller must have a known mode, and a Run-as-me caller must name a known target. */
+    workflow?: boolean;
+    /** Defaults to this process's settings (user-session-settings.ts). */
+    settings?: Pick<UserSessionSettings, "interaction">;
+}
+
+/**
+ * The one check before a session (or a direct contact) reaches another session: message, message_agent, control,
+ * inspect, or read its artifacts, canvas or facts. The rule is sessionInteractionPermits: across a binding difference
+ * (managed and user, or two user trees) only when the deployment's PILOTSWARM_USER_SESSION_INTERACTION is open. A person
+ * authenticated as the owner of a user session reaches it whatever the setting. A missing target is not refused (the
+ * caller's not-found path applies), except on the Workflow bridge for a Run-as-me caller. Throws IdentitySessionError.
+ */
+export async function checkSessionInteraction(
     catalog: SessionIdentityCatalog | null | undefined,
-    callerSessionId: string | null | undefined,
+    source: SessionInteractionSource,
     targetSessionId: string,
-    opts?: { action?: string },
+    opts: SessionInteractionOptions = {},
 ): Promise<void> {
-    if (!catalog || typeof catalog.getSessionIdentity !== "function") return;
+    const action = opts.action || "Access";
+    const accessForm = typeof source === "object" && source !== null;
+    const failClosed = accessForm || opts.workflow === true || opts.failClosed === true;
+    const refuse = (message: string, code: string = IDENTITY_SESSION_DENIED): never => {
+        throw new IdentitySessionError(message, code);
+    };
+    let lookup: SessionIdentityCatalog["getSessionIdentity"] | undefined;
+    try { lookup = catalog?.getSessionIdentity; } catch { lookup = undefined; }
+    if (typeof lookup !== "function") {
+        if (!failClosed) return;
+        if (opts.workflow) refuse(`${IDENTITY_SESSION_DENIED}: ${action} refused: the session catalog cannot report session identities. Nothing was read or changed.`);
+        refuse(`${action} refused: the session catalog cannot report session identities.`, IDENTITY_TRANSPORT_INCOMPATIBLE);
+    }
+    const read = async (sessionId: string): Promise<SessionIdentity | null> => {
+        if (!failClosed) return lookup!.call(catalog, sessionId);
+        try {
+            return await lookup!.call(catalog, sessionId);
+        } catch {
+            return refuse(opts.workflow
+                ? `${IDENTITY_SESSION_DENIED}: ${action} refused: the session identity lookup failed. Nothing was read or changed.`
+                : `${action} refused: the session identity lookup failed.`);
+        }
+    };
+    const access = accessForm ? (source as { access: IdentityAccess | null | undefined }).access : null;
+    const callerSessionId = accessForm
+        ? (typeof access?.sessionId === "string" && access.sessionId ? access.sessionId : null)
+        : ((source as string | null | undefined) || null);
+
+    if (opts.workflow) {
+        const denied = (why: string): never => refuse(`${IDENTITY_SESSION_DENIED}: ${action} refused: ${why}. Nothing was read or changed.`);
+        let caller: SessionIdentity | null = null;
+        try { caller = callerSessionId ? await lookup!.call(catalog, callerSessionId) : null; } catch { caller = null; }
+        if (!caller || (caller.mode !== "managed" && caller.mode !== "user")) denied("this session's identity could not be established");
+        if (!targetSessionId) {
+            if (caller!.mode === "managed") return;
+            denied("the Workflow is not known");
+        }
+        if (targetSessionId === callerSessionId) return;
+        const target = await read(targetSessionId);
+        if (!target) {
+            if (caller!.mode === "managed") return;
+            denied("the Workflow is not in this session tree");
+        }
+        if (!sessionInteractionPermits(interactionParty(caller, callerSessionId!), interactionParty(target, targetSessionId), opts.settings)) {
+            denied("the Workflow is in another session tree");
+        }
+        return;
+    }
+
     if (!targetSessionId) return;
     if (callerSessionId && callerSessionId === targetSessionId) return;
-    const target = await catalog.getSessionIdentity(targetSessionId);
+    const target = await read(targetSessionId);
     if (!target) return;
-    const caller = callerSessionId ? await catalog.getSessionIdentity(callerSessionId) : null;
-    const targetIsIdentity = target.mode === "user";
-    const callerIsIdentity = caller?.mode === "user";
-    if (!targetIsIdentity && !callerIsIdentity) return;
-    if (caller && callerSessionId && treeRoot(caller, callerSessionId) === treeRoot(target, targetSessionId)) return;
-    const action = opts?.action || "Access";
-    if (targetIsIdentity) {
-        throw new IdentitySessionError(
-            `${action} refused: session ${targetSessionId} is an identity session; only its owner can reach it.`);
+    if (accessForm && access?.owner && principalMatchesIdentity(target, access.owner)) return;
+    const targetIsUser = target.mode === "user";
+    if (accessForm && !callerSessionId) {
+        if (!targetIsUser) return;
+        refuse(`${action} refused: session ${targetSessionId} is an identity session; only its owner can reach it.`);
     }
-    throw new IdentitySessionError(
-        `${action} refused: session ${callerSessionId} is an identity session; it cannot reach sessions outside its own tree.`);
+    const caller = callerSessionId ? await read(callerSessionId) : null;
+    // No calling session (or none the catalog knows) acts as a managed one.
+    const callerParty: InteractionParty = caller ? interactionParty(caller, callerSessionId!) : { identityMode: "managed" };
+    if (sessionInteractionPermits(callerParty, interactionParty(target, targetSessionId), opts.settings)) return;
+    if (targetIsUser) {
+        refuse(`${action} refused: session ${targetSessionId} is an identity session; only its owner can reach it.`);
+    }
+    refuse(`${action} refused: session ${callerSessionId} is an identity session; it cannot reach sessions outside its own tree.`);
 }
 
 /**
  * Filter session rows for a caller session: a managed (or unknown) caller
  * sees no identity rows; a caller inside an identity tree sees only its own tree.
+ * With PILOTSWARM_USER_SESSION_INTERACTION=open, every row is visible.
  */
 export function filterIdentityVisibleSessions<T extends { sessionId: string; rootSessionId?: string | null; identityMode?: string | null }>(
     rows: T[],
     callerIdentity: SessionIdentity | null | undefined,
+    settings: Pick<UserSessionSettings, "interaction"> = userSessionSettings(),
 ): T[] {
+    if (settings.interaction === "open") return rows;
     if (callerIdentity?.mode === "user") {
         const root = callerIdentity.rootSessionId;
         return rows.filter((row) => (row.rootSessionId || row.sessionId) === root);
@@ -596,7 +680,7 @@ export const IDENTITY_SESSION_WORKFLOWS_NOTE = `## Workflows in this session
 
 Workflows are available in this Run-as-me session, with these limits:
 
-- A Workflow you start runs inside this session tree only. You cannot read, change or answer another tree's Workflows.
+- A Workflow you start runs inside this session tree. Unless the deployment allows interaction across trees, you cannot read, change or answer another tree's Workflows.
 - Agent steps act as the signed-in user, with the same tool limits and approvals as this session. They never use a cluster, managed, or workload identity.
 - Script steps run in a sandbox with no network and no credentials: no cluster identity and no user token. A script can call a tool that acts as the user (TOOLS_ACTING_AS_USER) when the Workflow lists it in \`scriptTools\`. The call runs outside the sandbox, with the same Allow prompt and the same approval as an agent step's call, and the script gets only the result. Any other credential tool fails with IDENTITY_USER_AUTH_UNAVAILABLE.
 - The deployment's step-kind policy can turn off script or agent steps in Run-as-me sessions. A run that uses a step kind it turns off is refused, also after a restart.
@@ -847,78 +931,6 @@ export function guardIdentitySessionToolHandlers<T extends { name: string; handl
 }
 
 /**
- * Fail-closed tree rule for effectful contact paths (manager bridge,
- * activities, spawn-under). Same rule as assertIdentityTreeAccess, but a
- * catalog that cannot report identities, a failed lookup, or an unknown caller
- * refuses instead of allowing.
- */
-export async function assertIdentityTreeAccessStrict(
-    catalog: SessionIdentityCatalog | null | undefined,
-    callerSessionId: string | null | undefined,
-    targetSessionId: string,
-    opts?: { action?: string },
-): Promise<void> {
-    const action = opts?.action || "Access";
-    if (!catalog || typeof catalog.getSessionIdentity !== "function") {
-        throw new IdentitySessionError(
-            `${action} refused: the session catalog cannot report session identities.`, IDENTITY_TRANSPORT_INCOMPATIBLE);
-    }
-    if (!targetSessionId) return;
-    if (callerSessionId && callerSessionId === targetSessionId) return;
-    let target: SessionIdentity | null;
-    let caller: SessionIdentity | null;
-    try {
-        target = await catalog.getSessionIdentity(targetSessionId);
-        caller = callerSessionId ? await catalog.getSessionIdentity(callerSessionId) : null;
-    } catch {
-        throw new IdentitySessionError(`${action} refused: the session identity lookup failed.`);
-    }
-    if (!target) return;
-    const targetIsIdentity = target.mode === "user";
-    const callerIsIdentity = caller?.mode === "user";
-    if (!targetIsIdentity && !callerIsIdentity) return;
-    if (caller && callerSessionId && treeRoot(caller, callerSessionId) === treeRoot(target, targetSessionId)) return;
-    if (targetIsIdentity) {
-        throw new IdentitySessionError(
-            `${action} refused: session ${targetSessionId} is an identity session; only its owner can reach it.`);
-    }
-    throw new IdentitySessionError(
-        `${action} refused: session ${callerSessionId} is an identity session; it cannot reach sessions outside its own tree.`);
-}
-
-/**
- * The Workflow bridge's tree rule (update_workflow, read_workflow, send_workflow_input, respond_session_request).
- * A caller whose identity lookup answers { mode: "managed" } is not checked here (regular sessions are unchanged; the
- * Workflow access rules still apply). Any other answer fails closed as Run-as-me: no lookup, a throw, no row or an
- * unknown mode. Such a caller reaches only a Workflow of its own tree: a target that is missing, unknown, managed, in
- * another tree or whose lookup fails is refused with IDENTITY_SESSION_DENIED before anything is read or changed.
- */
-export async function assertIdentityWorkflowTreeAccess(
-    catalog: SessionIdentityCatalog | null | undefined,
-    callerSessionId: string,
-    targetSessionId: string | null | undefined,
-): Promise<void> {
-    const refuse = (why: string): never => {
-        throw new IdentitySessionError(`${IDENTITY_SESSION_DENIED}: Workflow access refused: ${why}. Nothing was read or changed.`);
-    };
-    let caller: SessionIdentity | null = null;
-    let lookup: SessionIdentityCatalog["getSessionIdentity"] | undefined;
-    try { lookup = catalog?.getSessionIdentity; } catch { lookup = undefined; }
-    if (typeof lookup === "function") {
-        try { caller = await lookup.call(catalog, callerSessionId); } catch { caller = null; }
-        if (caller && caller.mode === "managed") return;
-    }
-    if (typeof lookup !== "function") refuse("the session catalog cannot report session identities");
-    if (!caller || caller.mode !== "user") refuse("this session's identity could not be established");
-    if (!targetSessionId) refuse("the Workflow is not known");
-    if (targetSessionId === callerSessionId) return;
-    let target: SessionIdentity | null;
-    try { target = await lookup!.call(catalog, targetSessionId!); } catch { return refuse("the Workflow's identity lookup failed"); }
-    if (!target || target.mode !== "user") refuse("the Workflow is not in this Run-as-me session tree");
-    if (treeRoot(target!, targetSessionId!) !== treeRoot(caller!, callerSessionId)) refuse("the Workflow is in another session tree");
-}
-
-/**
  * Trusted authorization context for the direct SDK contact paths
  * (PilotSwarmManagementClient). Sender attribution is not authorization: a
  * caller that wants to reach an identity session must pass this explicitly,
@@ -928,45 +940,6 @@ export async function assertIdentityWorkflowTreeAccess(
 export interface IdentityAccess {
     owner?: { provider?: string | null; subject?: string | null } | null;
     sessionId?: string | null;
-}
-
-/**
- * Refuse a direct SDK contact with an identity session unless `access` names
- * its owner or a session of its own tree. A catalog that cannot report
- * identities, or a failed lookup, refuses.
- */
-export async function assertIdentityContactAllowed(
-    catalog: SessionIdentityCatalog | null | undefined,
-    targetSessionId: string,
-    access: IdentityAccess | null | undefined,
-    opts?: { action?: string },
-): Promise<void> {
-    const action = opts?.action || "Access";
-    if (!catalog || typeof catalog.getSessionIdentity !== "function") {
-        throw new IdentitySessionError(
-            `${action} refused: the session catalog cannot report session identities.`, IDENTITY_TRANSPORT_INCOMPATIBLE);
-    }
-    let target: SessionIdentity | null;
-    try {
-        target = await catalog.getSessionIdentity(targetSessionId);
-    } catch {
-        throw new IdentitySessionError(`${action} refused: the session identity lookup failed.`);
-    }
-    if (!target || target.mode !== "user") return;
-    if (access?.owner && principalMatchesIdentity(target, access.owner)) return;
-    const viaSession = typeof access?.sessionId === "string" ? access.sessionId : "";
-    if (viaSession) {
-        if (viaSession === targetSessionId) return;
-        let via: SessionIdentity | null = null;
-        try {
-            via = await catalog.getSessionIdentity(viaSession);
-        } catch {
-            via = null;
-        }
-        if (via?.mode === "user" && treeRoot(via, viaSession) === treeRoot(target, targetSessionId)) return;
-    }
-    throw new IdentitySessionError(
-        `${action} refused: session ${targetSessionId} is an identity session; only its owner can reach it.`);
 }
 
 /** ENG-WF-001: the error code when a Workflow agent step's persisted row is not the step its Run-as-me Workflow expects. */

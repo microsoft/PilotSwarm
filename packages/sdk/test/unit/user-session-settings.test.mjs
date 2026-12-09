@@ -1,0 +1,291 @@
+/**
+ * The deployment settings for what Run-as-me (user-mode) sessions may use (PILOTSWARM_USER_SESSION_*), and the one
+ * interaction check that reads them.
+ *
+ * Run: node --test test/unit/user-session-settings.test.mjs
+ */
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+    DEFAULT_USER_SESSION_SETTINGS,
+    IDENTITY_SESSION_DENIED,
+    PilotSwarmWorker,
+    USER_SESSION_SETTINGS_INVALID,
+    checkSessionInteraction,
+    filterIdentityVisibleSessions,
+    parseUserSessionSettings,
+    sessionInteractionPermits,
+    userSessionSettings,
+} from "../../dist/index.js";
+import { configureUserSessionSettings, resetUserSessionSettingsForTests } from "../../dist/user-session-settings.js";
+import { sendInternalSessionMessage, replyInternalSessionMessage, resetSessionMessageRateLimitsForTests } from "../../dist/session-messages.js";
+import { createArtifactTools } from "../../dist/artifact-tools.js";
+import { createFactTools } from "../../dist/facts-tools.js";
+import { createCanvasOperations } from "../../dist/canvas-operations.js";
+import { createInspectTools } from "../../dist/inspect-tools.js";
+import { deploymentStepKindPolicy, workflowStepKindPolicyFromEnv } from "../../dist/workflow/step-kind-policy.js";
+
+// alice's user tree (ua-root > ua-child), bob's user root, a managed tree (m-root > m-child), and alice's own managed root.
+const ROWS = {
+    "ua-root": { parent: null, root: "ua-root", mode: "user", provider: "dev", subject: "alice" },
+    "ua-child": { parent: "ua-root", root: "ua-root", mode: "user", provider: "dev", subject: "alice" },
+    "ub-root": { parent: null, root: "ub-root", mode: "user", provider: "dev", subject: "bob" },
+    "m-root": { parent: null, root: "m-root", mode: "managed", provider: null, subject: null },
+    "m-child": { parent: "m-root", root: "m-root", mode: "managed", provider: null, subject: null },
+    "m-alice": { parent: null, root: "m-alice", mode: "managed", provider: "dev", subject: "alice" },
+};
+const identityOf = (id) => {
+    const r = ROWS[id];
+    return r ? { mode: r.mode, provider: r.provider, subject: r.subject, rootSessionId: r.root } : null;
+};
+function fakeCatalog() {
+    const calls = [];
+    return {
+        calls,
+        async getSessionIdentity(id) { return identityOf(id); },
+        async getSessionIdentities(ids) { return new Map(ids.filter((id) => ROWS[id]).map((id) => [id, identityOf(id)])); },
+        async getSession(id) {
+            const r = ROWS[id];
+            if (!r) return null;
+            return {
+                sessionId: id, parentSessionId: r.parent, rootSessionId: r.root, state: "running", sessionKind: "agent",
+                isSystem: false, agentId: null, owner: r.subject ? { provider: r.provider, subject: r.subject } : null,
+                identityMode: r.mode,
+            };
+        },
+        async getDescendantSessionIds(id) { return Object.keys(ROWS).filter((k) => ROWS[k].parent === id); },
+        async getSessionAccess(id) {
+            const r = ROWS[id];
+            return r ? { rootSessionId: r.root, isSystem: false, visibility: "private", viewerIsOwner: false, owner: null, viewerShareAccess: null, identityMode: r.mode } : null;
+        },
+        async getSessionEventsBefore(id) { calls.push(["getSessionEventsBefore", id]); return []; },
+        async getSessionEvents(id) { calls.push(["getSessionEvents", id]); return []; },
+        async recordEvents(id) { calls.push(["recordEvents", id]); },
+    };
+}
+function fakeBlobStore() {
+    const calls = [];
+    const meta = (sessionId, filename) => ({ sessionId, filename, sizeBytes: 5, contentType: "text/plain", sha256: "0".repeat(64), uploadedAt: new Date().toISOString(), pinned: false });
+    return {
+        calls,
+        async downloadArtifact(s, f) { calls.push(["downloadArtifact", s, f]); return { body: Buffer.from("<p>x</p>"), isBinary: false, contentType: "text/html", sizeBytes: 8 }; },
+        async downloadArtifactText(s, f) { calls.push(["downloadArtifactText", s, f]); return "[]"; },
+        async statArtifact(s, f) { calls.push(["statArtifact", s, f]); return meta(s, f); },
+        async listArtifacts(s) { calls.push(["listArtifacts", s]); return []; },
+        async copyArtifact(fs, ff, ts, tf) { calls.push(["copyArtifact", fs, ff, ts, tf]); return meta(ts, tf); },
+        async uploadArtifact(s, f) { calls.push(["uploadArtifact", s, f]); return meta(s, f); },
+    };
+}
+async function outcome(fn) {
+    try { return { value: await fn() }; } catch (error) { return { error }; }
+}
+const refusedText = (o) => {
+    if (o.error) return String(o.error.code || "") + " " + String(o.error.message);
+    const v = o.value;
+    return typeof v === "string" ? v : JSON.stringify(v ?? null);
+};
+const isRefused = (o) => /IDENTITY_SESSION|identity session/i.test(refusedText(o));
+const byName = (tools) => Object.fromEntries(tools.map((t) => [t.name, t]));
+
+const ISOLATED = parseUserSessionSettings({ PILOTSWARM_USER_SESSION_INTERACTION: "isolated" });
+const OPEN = parseUserSessionSettings({});
+
+/** Run fn with this process's settings set to `settings`, then go back to unconfigured. */
+async function withSettings(settings, fn) {
+    configureUserSessionSettings(settings);
+    try { return await fn(); } finally { resetUserSessionSettingsForTests(); }
+}
+
+// The cross-binding pairs: managed -> user, user -> managed (the same person's managed session too), user A -> user B.
+const CROSS = [["m-root", "ua-root"], ["m-alice", "ua-child"], ["ua-child", "m-root"], ["ua-root", "m-alice"], ["ua-root", "ub-root"], ["ub-root", "ua-child"]];
+
+test("U01 defaults match regular sessions: open, Workflows, script and agent steps, canvas on, canvas scripts on", () => {
+    const s = parseUserSessionSettings({});
+    assert.equal(s.interaction, "open");
+    assert.equal(s.workflows, true);
+    assert.deepEqual([...s.stepKinds].sort(), ["agent", "script"]);
+    assert.equal(s.canvas, true);
+    assert.equal(s.canvasScripts, true);
+    assert.deepEqual({ ...s, stepKinds: [...s.stepKinds].sort() }, { ...DEFAULT_USER_SESSION_SETTINGS, stepKinds: ["agent", "script"] });
+});
+
+test("U02 each setting takes its non-default value from env, and an option wins over env", () => {
+    const s = parseUserSessionSettings({
+        PILOTSWARM_USER_SESSION_INTERACTION: "isolated",
+        PILOTSWARM_USER_SESSION_WORKFLOWS: "false",
+        PILOTSWARM_USER_SESSION_STEP_KINDS: " script ",
+        PILOTSWARM_USER_SESSION_CANVAS: "false",
+        PILOTSWARM_USER_SESSION_CANVAS_SCRIPTS: "FALSE",
+    });
+    assert.equal(s.interaction, "isolated");
+    assert.equal(s.workflows, false);
+    assert.deepEqual([...s.stepKinds], ["script"]);
+    assert.equal(s.canvas, false);
+    assert.equal(s.canvasScripts, false);
+    assert.deepEqual([...parseUserSessionSettings({ PILOTSWARM_USER_SESSION_STEP_KINDS: "agent" }).stepKinds], ["agent"]);
+    const o = parseUserSessionSettings({ PILOTSWARM_USER_SESSION_WORKFLOWS: "false", PILOTSWARM_USER_SESSION_INTERACTION: "isolated" },
+        { workflows: true, interaction: "open", stepKinds: ["agent"], canvas: false, canvasScripts: false });
+    assert.equal(o.workflows, true);
+    assert.equal(o.interaction, "open");
+    assert.deepEqual([...o.stepKinds], ["agent"]);
+    assert.equal(o.canvas, false);
+    assert.equal(o.canvasScripts, false);
+    assert.ok(Object.isFrozen(s));
+});
+
+test("U03 a bad value, an unknown PILOTSWARM_USER_SESSION_ variable, or an unknown option key fails", () => {
+    const bad = [
+        [{ PILOTSWARM_USER_SESSION_INTERACTION: "shared" }],
+        [{ PILOTSWARM_USER_SESSION_WORKFLOWS: "yes" }],
+        [{ PILOTSWARM_USER_SESSION_WORKFLOWS: "" }],
+        [{ PILOTSWARM_USER_SESSION_STEP_KINDS: "script,decision" }],
+        [{ PILOTSWARM_USER_SESSION_STEP_KINDS: "" }],
+        [{ PILOTSWARM_USER_SESSION_CANVAS: "1" }],
+        [{ PILOTSWARM_USER_SESSION_CANVAS_SCRIPTS: "on" }],
+        [{ PILOTSWARM_USER_SESSION_FACTS: "true" }],
+        [{ PILOTSWARM_USER_SESSION_INTERACTIONS: "open" }],
+        [{}, { facts: true }],
+        [{}, { interaction: "everyone" }],
+        [{}, { stepKinds: 7 }],
+    ];
+    for (const [env, options] of bad) {
+        assert.throws(() => parseUserSessionSettings(env, options), (e) => e.code === USER_SESSION_SETTINGS_INVALID
+            && e.message.startsWith(`${USER_SESSION_SETTINGS_INVALID}:`), JSON.stringify([env, options]));
+    }
+    // Other prefixes are not this module's business.
+    parseUserSessionSettings({ PILOTSWARM_USER_SESSIONS: "x", PILOTSWARM_IDENTITY_SESSIONS: "1" });
+});
+
+test("U04 with no setting the process is open; a malformed env fails the first read and the worker constructor", () => {
+    const saved = { ...process.env };
+    try {
+        for (const k of Object.keys(process.env)) if (k.startsWith("PILOTSWARM_USER_SESSION_")) delete process.env[k];
+        resetUserSessionSettingsForTests();
+        assert.equal(userSessionSettings().interaction, "open");
+        process.env.PILOTSWARM_USER_SESSION_INTERACTION = "sometimes";
+        resetUserSessionSettingsForTests();
+        assert.throws(() => userSessionSettings(), { code: USER_SESSION_SETTINGS_INVALID });
+        assert.throws(() => new PilotSwarmWorker({ store: "postgres://127.0.0.1:1/none" }), (e) => /USER_SESSION_SETTINGS_INVALID/.test(String(e?.message)));
+        delete process.env.PILOTSWARM_USER_SESSION_INTERACTION;
+        assert.throws(() => new PilotSwarmWorker({ store: "postgres://127.0.0.1:1/none", userSessionSettings: { canvas: "maybe" } }),
+            (e) => /USER_SESSION_SETTINGS_INVALID/.test(String(e?.message)));
+    } finally {
+        for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+        Object.assign(process.env, saved);
+        resetUserSessionSettingsForTests();
+    }
+});
+
+test("U05 the rule: isolated refuses every binding difference, open allows it; same tree and managed pairs always allowed", () => {
+    const p = (id) => ({ identityMode: ROWS[id].mode, identity: { provider: ROWS[id].provider, subject: ROWS[id].subject }, rootSessionId: ROWS[id].root });
+    for (const [a, b] of CROSS) {
+        assert.equal(sessionInteractionPermits(p(a), p(b), ISOLATED), false, `${a} -> ${b} isolated`);
+        assert.equal(sessionInteractionPermits(p(a), p(b), OPEN), true, `${a} -> ${b} open`);
+    }
+    for (const s of [ISOLATED, OPEN]) {
+        assert.equal(sessionInteractionPermits(p("ua-child"), p("ua-root"), s), true);
+        assert.equal(sessionInteractionPermits(p("m-root"), p("m-alice"), s), true);
+        // An unknown or malformed side permits nothing, even open.
+        assert.equal(sessionInteractionPermits({ identityMode: null }, p("m-root"), s), false);
+        assert.equal(sessionInteractionPermits({ identityMode: "user", identity: null, rootSessionId: "ua-root" }, p("ua-root"), s), false);
+        assert.equal(sessionInteractionPermits({ identityMode: "user", identity: { provider: "dev", subject: "alice" }, rootSessionId: "" }, p("m-root"), s), false);
+    }
+});
+
+test("U06 send_session_message and replies across trees: refused when isolated (both directions, user A -> user B), allowed when open", async () => {
+    for (const [settings, allowed] of [[ISOLATED, false], [OPEN, true]]) {
+        await withSettings(settings, async () => {
+            const enqueued = [];
+            const runtime = {
+                catalog: fakeCatalog(),
+                duroxideClient: { async getStatus() { return { status: "Running" }; }, async enqueueEvent(...args) { enqueued.push(args); } },
+            };
+            resetSessionMessageRateLimitsForTests();
+            for (const [from, to] of CROSS) {
+                const send = await outcome(() => sendInternalSessionMessage(runtime, { fromSessionId: from, toSessionId: to, subject: "s", body: "b" }));
+                const reply = await outcome(() => replyInternalSessionMessage(runtime, { requestId: "r1", fromSessionId: from, toSessionId: to, body: "b" }));
+                for (const [kind, o] of [["send", send], ["reply", reply]]) {
+                    if (allowed) assert.ok(!o.error, `${settings.interaction} ${kind} ${from} -> ${to}: ${o.error?.message}`);
+                    else assert.ok(isRefused(o), `${settings.interaction} ${kind} ${from} -> ${to} must be refused`);
+                }
+            }
+            assert.equal(enqueued.length, allowed ? CROSS.length * 2 : 0);
+        });
+    }
+});
+
+test("U07 message_agent and session control across trees: refused when isolated, allowed when open", async () => {
+    for (const action of ["message_agent", "Session control"]) {
+        for (const [a, b] of CROSS) {
+            await assert.rejects(checkSessionInteraction(fakeCatalog(), a, b, { action, failClosed: true, settings: ISOLATED }),
+                { code: IDENTITY_SESSION_DENIED }, `${action} ${a} -> ${b}`);
+            await checkSessionInteraction(fakeCatalog(), a, b, { action, failClosed: true, settings: OPEN });
+            // The process setting is what call sites read when they pass none.
+            await withSettings(ISOLATED, () => assert.rejects(checkSessionInteraction(fakeCatalog(), a, b, { action, failClosed: true }), { code: IDENTITY_SESSION_DENIED }));
+            await withSettings(OPEN, () => checkSessionInteraction(fakeCatalog(), a, b, { action, failClosed: true }));
+        }
+        await checkSessionInteraction(fakeCatalog(), "ua-root", "ua-child", { action, failClosed: true, settings: ISOLATED });
+    }
+});
+
+test("U08 direct contact as a principal: open lets a managed caller in, but only a user session's owner may reach it without a session", async () => {
+    const access = (provider, subject, sessionId) => ({ access: { owner: { provider, subject }, ...(sessionId ? { sessionId } : {}) } });
+    await assert.rejects(checkSessionInteraction(fakeCatalog(), access("dev", "carol", "m-root"), "ua-root", { settings: ISOLATED }), { code: IDENTITY_SESSION_DENIED });
+    await checkSessionInteraction(fakeCatalog(), access("dev", "carol", "m-root"), "ua-root", { settings: OPEN });
+    for (const s of [ISOLATED, OPEN]) await checkSessionInteraction(fakeCatalog(), access("dev", "alice"), "ua-root", { settings: s });
+});
+
+test("U09 artifacts, facts, canvas and inspect across trees: refused when isolated, allowed when open", async () => {
+    for (const [settings, allowed] of [[ISOLATED, false], [OPEN, true]]) {
+        await withSettings(settings, async () => {
+            const check = (o, what) => {
+                if (allowed) assert.ok(!isRefused(o), `${settings.interaction} ${what}: ${refusedText(o).slice(0, 200)}`);
+                else assert.ok(isRefused(o), `${settings.interaction} ${what} must be refused`);
+            };
+            for (const [from, to] of CROSS) {
+                const blob = fakeBlobStore();
+                const art = byName(createArtifactTools({ blobStore: blob, catalog: fakeCatalog() }));
+                check(await outcome(() => art.read_artifact.handler({ sessionId: to, filename: "a.md" }, { durableSessionId: from })), `read_artifact ${from} -> ${to}`);
+                check(await outcome(() => art.list_artifacts.handler({ sessionId: to }, { durableSessionId: from })), `list_artifacts ${from} -> ${to}`);
+
+                const factStore = { async storeFact(i) { const a = Array.isArray(i) ? i : [i]; return { stored: a.length, facts: [] }; } };
+                const facts = byName(createFactTools({ factStore, artifactStore: fakeBlobStore(), catalog: fakeCatalog(), agentIdentity: "t" }));
+                check(await outcome(() => facts.bulk_store_facts.handler({ from: { filename: "f.json", session_id: to } }, { sessionId: from })), `bulk_store_facts ${from} -> ${to}`);
+
+                const ops = createCanvasOperations({ catalog: fakeCatalog(), artifactStore: fakeBlobStore(), factStore: null, writerSessionId: from, workerNodeId: "w1", agentIdentity: null, mode: "agent" });
+                const drawn = await outcome(() => ops.drawCanvas({ fromArtifact: { sessionId: to, filename: "page.html" } }));
+                // A Run-as-me canvas draws only its own artifacts, whatever the setting; a managed writer follows the setting.
+                if (ROWS[from].mode === "user") assert.match(refusedText(drawn), /draws only its own artifacts/, `drawCanvas ${from} -> ${to}`);
+                else check(drawn, `drawCanvas fromArtifact ${from} -> ${to}`);
+
+                const catalog = fakeCatalog();
+                const inspect = byName(createInspectTools({ catalog, agentIdentity: "agent-tuner", resolveViewer: () => ({ provider: "", subject: "", isAdmin: true, isSystemPrincipal: true }) }));
+                const res = await outcome(() => inspect.read_agent_events.handler({ agent_id: to }, { sessionId: from }));
+                const inspectRefused = Boolean(res.error) || /identity/i.test(String(res.value?.error ?? ""));
+                assert.equal(inspectRefused, !allowed, `${settings.interaction} read_agent_events ${from} -> ${to}: ${refusedText(res).slice(0, 200)}`);
+            }
+        });
+    }
+});
+
+test("U10 list_sessions visibility follows the setting", () => {
+    const rows = Object.keys(ROWS).map((id) => ({ sessionId: id, rootSessionId: ROWS[id].root, identityMode: ROWS[id].mode }));
+    const ids = (caller, s) => filterIdentityVisibleSessions(rows, caller, s).map((r) => r.sessionId).sort();
+    assert.deepEqual(ids(identityOf("m-root"), ISOLATED), ["m-alice", "m-child", "m-root"]);
+    assert.deepEqual(ids(identityOf("ua-child"), ISOLATED), ["ua-child", "ua-root"]);
+    assert.deepEqual(ids(identityOf("ua-child"), OPEN), Object.keys(ROWS).sort());
+    assert.deepEqual(ids(identityOf("m-root"), OPEN), Object.keys(ROWS).sort());
+});
+
+test("U11 user-session step kinds come from the settings, not from the step-kind variable", () => {
+    const off = parseUserSessionSettings({ PILOTSWARM_USER_SESSION_WORKFLOWS: "false" });
+    const on = parseUserSessionSettings({ PILOTSWARM_USER_SESSION_STEP_KINDS: "script" });
+    const both = parseUserSessionSettings({});
+    assert.deepEqual([...deploymentStepKindPolicy(undefined, off).modes.user].sort(), []);
+    assert.deepEqual([...deploymentStepKindPolicy(undefined, on).modes.user].sort(), ["script"]);
+    assert.deepEqual([...deploymentStepKindPolicy(undefined, both).modes.user].sort(), ["agent", "script"]);
+    assert.deepEqual([...workflowStepKindPolicyFromEnv({}, both).modes.user].sort(), ["agent", "script"]);
+    assert.throws(() => deploymentStepKindPolicy("user=script,agent", on), { code: "WORKFLOW_STEP_KINDS_INVALID" });
+    assert.throws(() => workflowStepKindPolicyFromEnv({ PILOTSWARM_WORKFLOW_STEP_KINDS: "user=agent" }, on), { code: "WORKFLOW_STEP_KINDS_INVALID" });
+});

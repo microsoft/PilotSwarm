@@ -26,7 +26,8 @@ import {
     workflowStepKindsOptionFromEnv,
     isRetiredSessionOrchestrationVersion,
     retiredSessionOrchestrationError,
-    assertIdentityContactAllowed,
+    checkSessionInteraction,
+    userSessionSettings,
 } from "pilotswarm-sdk";
 import { startEmbeddedWorkers, stopEmbeddedWorkers } from "./embedded-workers.js";
 import { getPluginDirsFromEnv } from "./plugin-config.js";
@@ -594,7 +595,7 @@ export class NodeSdkTransport {
     }
 
     async _assertIdentityContact(sessionId, options, action) {
-        await assertIdentityContactAllowed(this.mgmt?._catalog, sessionId, this._identityAccess(options), { action });
+        await checkSessionInteraction(this.mgmt?._catalog, { access: this._identityAccess(options) }, sessionId, { action });
     }
 
     getCurrentUserPrincipal() {
@@ -1343,6 +1344,11 @@ export class NodeSdkTransport {
      */
     async getWorkflowCapabilities() {
         return this.mgmt.getWorkflowCapabilities();
+    }
+
+    /** What Run-as-me sessions may use here, for the UI: whether their canvas pages run scripts. */
+    getUserSessionCapabilities() {
+        return { canvasScripts: userSessionSettings().canvasScripts === true };
     }
 
     async setSessionWorkspace(sessionId, input = {}, options = {}) {

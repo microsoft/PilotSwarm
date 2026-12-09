@@ -6,8 +6,8 @@ import * as identityCanvas from "../src/identity-canvas.js";
 
 const { canvasFramePolicy, IDENTITY_HTML_SOURCE_NOTICE } = identityCanvas;
 
-test("a Run as me session's HTML renders the same way a managed session's does", () => {
-    const policy = canvasFramePolicy({ sessionId: "s1", identityMode: "user" });
+test("a Run as me session's HTML renders the same way a managed session's does when canvas scripts are on", () => {
+    const policy = canvasFramePolicy({ sessionId: "s1", identityMode: "user" }, { userSessionCanvasScripts: true });
     assert.equal(policy, canvasFramePolicy({ sessionId: "s2", identityMode: "managed" }));
     assert.equal(policy.restricted, false);
     assert.equal(policy.rendered, true);
@@ -15,6 +15,16 @@ test("a Run as me session's HTML renders the same way a managed session's does",
     assert.doesNotMatch(policy.sandbox, /allow-same-origin/);
     assert.equal(policy.bridges, true);
     assert.equal(policy.liveData, true);
+});
+
+test("a Run as me session's HTML renders static when canvas scripts are off or not yet known", () => {
+    for (const ui of [{ userSessionCanvasScripts: false }, {}, undefined]) {
+        const policy = canvasFramePolicy({ sessionId: "s1", identityMode: "user" }, ui);
+        assert.equal(policy.rendered, true);
+        assert.equal(policy.sandbox, "");
+        assert.equal(policy.bridges, false);
+        assert.equal(policy.liveData, false);
+    }
 });
 
 test("the restricted policy has no frame, no sandbox and no bridges", () => {

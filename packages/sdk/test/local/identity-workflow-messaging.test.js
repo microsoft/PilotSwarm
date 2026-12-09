@@ -18,6 +18,10 @@ import { intakeEnvelopeSha256 } from "../../src/workflow/intake.ts";
 import { runWorkflowIntakeClaim } from "../../src/workflow/intake-activities.ts";
 import { workflowLiveControllerInstanceId } from "../../src/workflow/runtime.ts";
 import { WORKFLOW_INBOX_LIMITS, WorkflowStore, nodeExecutionIdFor } from "../../src/workflow/store.ts";
+import { configureUserSessionSettings, parseUserSessionSettings } from "../../src/user-session-settings.ts";
+
+// These cases cover the isolated interaction setting; the unconfigured default is open.
+configureUserSessionSettings(parseUserSessionSettings({ PILOTSWARM_USER_SESSION_INTERACTION: "isolated" }));
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TIMEOUT = 120_000;

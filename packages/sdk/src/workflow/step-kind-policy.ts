@@ -1,7 +1,10 @@
 /**
- * Step-kind policy (SI-28): which Workflow step kinds a session mode may run, set by the deployment. PilotSwarm holds no
- * rule of its own: with PILOTSWARM_WORKFLOW_STEP_KINDS unset every kind runs in every mode (other gates, such as
- * PILOTSWARM_WORKFLOW_SCRIPTS, still apply). It follows scripts-gate.ts: one variable, read at startup, a refusal in words
+ * Step-kind policy (SI-28): which Workflow step kinds a session mode may run, set by the deployment. Regular sessions
+ * (`managed`) follow PILOTSWARM_WORKFLOW_STEP_KINDS: unset, every kind runs (other gates, such as
+ * PILOTSWARM_WORKFLOW_SCRIPTS, still apply). Run-as-me sessions (`user`) follow PILOTSWARM_USER_SESSION_WORKFLOWS and
+ * PILOTSWARM_USER_SESSION_STEP_KINDS (user-session-settings.ts): no kind when Workflows are off, else the listed kinds.
+ * The deployment's policy (deploymentStepKindPolicy) therefore always limits `user`, and PILOTSWARM_WORKFLOW_STEP_KINDS
+ * may not name it. It follows scripts-gate.ts: one variable, read at startup, a refusal in words
  * when a definition is saved, tested or started (WORKFLOW_STEP_KIND_NOT_ALLOWED), and the same check before each step
  * starts (runtime.ts), so an older definition or a session whose mode changed cannot run a kind its mode does not allow.
  *
@@ -14,6 +17,7 @@
 import type { SessionIdentity, SessionIdentityMode } from "../identity-sessions.js";
 import type { WorkflowIR } from "./compiler.js";
 import { WorkflowStoreError } from "./store.js";
+import { USER_SESSION_SETTING_VARIABLES, userSessionSettings, type UserSessionSettings } from "../user-session-settings.js";
 
 export const WORKFLOW_STEP_KINDS_VARIABLE = "PILOTSWARM_WORKFLOW_STEP_KINDS";
 export const WORKFLOW_STEP_KIND_NOT_ALLOWED = "WORKFLOW_STEP_KIND_NOT_ALLOWED";
@@ -66,15 +70,31 @@ export function parseWorkflowStepKindPolicy(raw: string | null | undefined): Wor
     return { modes };
 }
 
-/** The policy from `env`'s PILOTSWARM_WORKFLOW_STEP_KINDS (parseWorkflowStepKindPolicy). The worker, portal and MCP server read it here. */
-export function workflowStepKindPolicyFromEnv(env: Record<string, string | undefined> = process.env): WorkflowStepKindPolicy | null {
-    return parseWorkflowStepKindPolicy(env[WORKFLOW_STEP_KINDS_VARIABLE]);
+/**
+ * The deployment's policy: `raw` (PILOTSWARM_WORKFLOW_STEP_KINDS) for regular sessions, and the user-session settings for
+ * Run-as-me sessions. Throws WORKFLOW_STEP_KINDS_INVALID when `raw` is malformed or names the `user` mode.
+ */
+export function deploymentStepKindPolicy(raw: string | null | undefined,
+    settings: Pick<UserSessionSettings, "workflows" | "stepKinds"> = userSessionSettings()): WorkflowStepKindPolicy {
+    const parsed = parseWorkflowStepKindPolicy(raw);
+    if (parsed?.modes.user) {
+        throw invalid(`mode 'user' is not set here; Run-as-me step kinds are set by ${USER_SESSION_SETTING_VARIABLES.workflows} `
+            + `and ${USER_SESSION_SETTING_VARIABLES.stepKinds}.`);
+    }
+    const user = new Set<WorkflowStepKind>(settings.workflows ? settings.stepKinds : []);
+    return { modes: { ...(parsed?.modes ?? {}), user } };
 }
 
-/** A management client's `workflowStepKinds` option from this process's PILOTSWARM_WORKFLOW_STEP_KINDS (throws when malformed). */
-export function workflowStepKindsOptionFromEnv(env: Record<string, string | undefined> = process.env): { workflowStepKinds?: WorkflowStepKindPolicy } {
-    const policy = workflowStepKindPolicyFromEnv(env);
-    return policy ? { workflowStepKinds: policy } : {};
+/** The deployment's policy from `env` (deploymentStepKindPolicy). The worker, portal and MCP server read it here. */
+export function workflowStepKindPolicyFromEnv(env: Record<string, string | undefined> = process.env,
+    settings?: Pick<UserSessionSettings, "workflows" | "stepKinds">): WorkflowStepKindPolicy {
+    return deploymentStepKindPolicy(env[WORKFLOW_STEP_KINDS_VARIABLE], settings);
+}
+
+/** A management client's `workflowStepKinds` option from this process's settings (throws when malformed). */
+export function workflowStepKindsOptionFromEnv(env: Record<string, string | undefined> = process.env,
+    settings?: Pick<UserSessionSettings, "workflows" | "stepKinds">): { workflowStepKinds: WorkflowStepKindPolicy } {
+    return { workflowStepKinds: workflowStepKindPolicyFromEnv(env, settings) };
 }
 
 /** A node's governed step kind, or null for a control state. */
@@ -97,7 +117,9 @@ export function workflowStepKindAllowed(policy: WorkflowStepKindPolicy | null | 
 export function workflowStepKindRefusalText(kind: WorkflowStepKind, mode: SessionIdentityMode | null, nodes: readonly string[]): string {
     const where = mode ? `a ${MODE_WORDS[mode]} session (mode ${mode})` : "a session whose identity mode is not known";
     const list = nodes.slice(0, 5).join(", ") + (nodes.length > 5 ? `, and ${nodes.length - 5} more` : "");
-    return `${kind} steps are not allowed in ${where}: the deployment's ${WORKFLOW_STEP_KINDS_VARIABLE} does not allow them `
+    const setting = mode === "user" ? `${USER_SESSION_SETTING_VARIABLES.workflows} and ${USER_SESSION_SETTING_VARIABLES.stepKinds} do`
+        : `${WORKFLOW_STEP_KINDS_VARIABLE} does`;
+    return `${kind} steps are not allowed in ${where}: the deployment's ${setting} not allow them `
         + `(state${nodes.length === 1 ? "" : "s"} ${list}).`;
 }
 

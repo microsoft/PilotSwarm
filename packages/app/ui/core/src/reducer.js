@@ -4683,6 +4683,12 @@ function baseReducer(state, action) {
             return state.ui.workflowTestMode === on ? state : { ...state, ui: { ...state.ui, workflowTestMode: on } };
         }
 
+        // The server's word on Run as me canvas scripts (bootstrap userSessions.canvasScripts); anything but true is off.
+        case "ui/userSessionCanvasScripts": {
+            const on = action.on === true;
+            return state.ui.userSessionCanvasScripts === on ? state : { ...state, ui: { ...state.ui, userSessionCanvasScripts: on } };
+        }
+
         case "ui/workflowDecision": {
             const decision = action.decision && typeof action.decision === "object" && !Array.isArray(action.decision)
                 ? action.decision : { available: false, defaultModel: null, models: [], reason: "no_cluster_decision_default" };

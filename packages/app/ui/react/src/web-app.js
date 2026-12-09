@@ -4075,7 +4075,7 @@ function HtmlArtifactPreviewPanel({
     // something as ordinary as rotating the phone.
     // HTML from a session that is not loaded or has no known identity mode is never rendered: it is shown as source
     // text, the same as its canvas, and no frame or object URL is made for it.
-    const framePolicy = useControllerSelector(controller, (state) => canvasFramePolicy(state?.sessions?.byId?.[sessionId]));
+    const framePolicy = useControllerSelector(controller, (state) => canvasFramePolicy(state?.sessions?.byId?.[sessionId], state?.ui));
     const restricted = !framePolicy.rendered;
     const viewMode = restricted ? "source" : mode;
     const frames = useHtmlPreviewReload(frameHostRef, viewMode === "rendered" && !fitActive, `${sessionId}/${filename}`, zoom);
@@ -4176,7 +4176,7 @@ function HtmlArtifactPreviewPanel({
                         src: frameUrl,
                         title: filename || "HTML artifact",
                         // No allow-same-origin — see the block comment above.
-                        // Only a managed session reaches here; its policy carries the scripted sandbox.
+                        // A rendered policy carries its sandbox: scripted, or static (no script) for a Run as me page.
                         sandbox: framePolicy.sandbox,
                         // Opaque origin ≠ "self", so the autoplay policy would
                         // silently mute an interactive artifact (same fix the
@@ -8878,7 +8878,7 @@ function ArtifactTakeoverPane({ controller, onClose, maximized = false, onToggle
     const descriptor = describeArtifact(view.filename);
     // A Run as me page has no Rendered view, so it gets none of the rendering controls (Security F1).
     const pageRenders = useControllerSelector(controller,
-        (state) => canvasFramePolicy(state?.sessions?.byId?.[view.sessionId]).rendered);
+        (state) => canvasFramePolicy(state?.sessions?.byId?.[view.sessionId], state?.ui).rendered);
     const storedHtmlViewMode = useControllerSelector(controller, (state) => state.files.htmlViewMode || "rendered");
     const htmlViewMode = pageRenders ? storedHtmlViewMode : "source";
     const htmlFitWidth = useControllerSelector(controller, (state) => Boolean(state.files.htmlFitWidth));
@@ -9658,12 +9658,13 @@ const CANVAS_WS_READS = new Set(["info", "list", "stat", "read"]);
 const CANVAS_WS_CHANGES = new Set(["write", "mkdir", "move", "delete", "run"]);
 const CANVAS_WS_FIELDS = ["path", "toPath", "contentBase64", "ifMatch", "recursive", "createParents", "command", "params"];
 
-// A session with a known identity mode (managed or Run as me) gets the scripted canvas frame. A canvas whose session is
-// not loaded or has no known identity mode is shown as source text.
+// A session with a known identity mode (managed or Run as me) gets a rendered canvas frame: scripted, or static for a Run
+// as me session when the deployment does not allow its canvas scripts. A canvas whose session is not loaded or has no
+// known identity mode is shown as source text.
 function CanvasFrame(props) {
     const { controller, sessionId } = props;
-    const policy = useControllerSelector(controller, (state) => canvasFramePolicy(state?.sessions?.byId?.[sessionId]));
-    return policy.rendered ? React.createElement(ScriptedCanvasFrame, props) : React.createElement(IdentityCanvasSource, props);
+    const policy = useControllerSelector(controller, (state) => canvasFramePolicy(state?.sessions?.byId?.[sessionId], state?.ui));
+    return policy.rendered ? React.createElement(ScriptedCanvasFrame, { ...props, framePolicy: policy }) : React.createElement(IdentityCanvasSource, props);
 }
 
 /**
@@ -9716,9 +9717,8 @@ function IdentityCanvasSource({ controller, sessionId, slot = 1, latestRev, visi
 
 const SCRIPTED_FRAME_POLICY = canvasFramePolicy({ identityMode: "managed" });
 
-function ScriptedCanvasFrame({ controller, sessionId, slot = 1, latestRev, zoom, visible = true, focusOnPromote = false, dataRev = 0, dataPayload = null, dataPatch = null, onPanelKey = null }) {
+function ScriptedCanvasFrame({ controller, sessionId, slot = 1, latestRev, zoom, visible = true, focusOnPromote = false, dataRev = 0, dataPayload = null, dataPatch = null, onPanelKey = null, framePolicy = SCRIPTED_FRAME_POLICY }) {
     const panelKeyRef = React.useRef(onPanelKey); panelKeyRef.current = onPanelKey;
-    const framePolicy = SCRIPTED_FRAME_POLICY;
     const panelKeys = Boolean(onPanelKey);
     const [live, setLive] = React.useState(null);       // { url, rev }
     const [staging, setStaging] = React.useState(null); // { url, rev }

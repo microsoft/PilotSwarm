@@ -514,10 +514,10 @@ states, clock waits, revision tests and a person's workflow commands, on every
 deployment. Script states run by default; `PILOTSWARM_WORKFLOW_SCRIPTS=0` on
 every worker (and the portal and the MCP server) turns them off. Workflow test
 mode still needs `PILOTSWARM_WORKFLOW_TEST_MODE=on`.
-`PILOTSWARM_WORKFLOW_STEP_KINDS` (unset: every step kind in every session
-mode) limits the step kinds per session mode, for example
-`managed=agent,script,decision,spawn;user=script`; set it on the workers, the
-portal and the MCP server alike. A malformed or blank value fails startup.
+`PILOTSWARM_WORKFLOW_STEP_KINDS` (unset: every step kind) limits the step
+kinds of regular sessions, for example `managed=agent,script,decision,spawn`;
+Run-as-me sessions follow the `PILOTSWARM_USER_SESSION_*` settings. Set them on
+the workers, the portal and the MCP server alike. A malformed or blank value fails startup.
 Drain every worker that does not enforce the setting (an older image) before
 you rely on it.
 

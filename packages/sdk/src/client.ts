@@ -44,7 +44,7 @@ import { WebPilotSwarmClient } from "./web/web-client.js";
 import { loadModelProviderTypes, type ModelProviderRegistry } from "./model-providers.js";
 import { resolveClusterDecisionCapability, resolveRuntimeDecisionProviderBinding, resolveRuntimeModelSelection,
     type ClusterDecisionCapability, type RuntimeDecisionProviderBinding, type RuntimeModelSelection } from "./provider-catalog.js";
-import { IDENTITY_SESSION_DENIED, IDENTITY_SESSIONS_DISABLED, IdentitySessionError, WORKFLOW_STEP_PARENT, assertIdentityContactAllowed, assertWorkflowStepRow, authorizeWorkflowStepParent, type WorkflowStepParent, createFactSessionClassifier, identitySessionsDisabledReason, type IdentityAccess, type SessionIdentityMode } from "./identity-sessions.js";
+import { IDENTITY_SESSION_DENIED, IDENTITY_SESSIONS_DISABLED, IdentitySessionError, WORKFLOW_STEP_PARENT, checkSessionInteraction, assertWorkflowStepRow, authorizeWorkflowStepParent, type WorkflowStepParent, createFactSessionClassifier, identitySessionsDisabledReason, type IdentityAccess, type SessionIdentityMode } from "./identity-sessions.js";
 
 // duroxide is CommonJS — use createRequire for ESM compatibility
 import { createRequire } from "node:module";
@@ -246,7 +246,7 @@ export class PilotSwarmClient {
                 stepParent = await authorizeWorkflowStepParent(this._catalog as any, config.parentSessionId, config.owner);
             }
             if (!stepParent) {
-                await assertIdentityContactAllowed(this._catalog as any, config.parentSessionId, config.identityAccess, { action: "Spawn under" });
+                await checkSessionInteraction(this._catalog as any, { access: config.identityAccess }, config.parentSessionId, { action: "Spawn under" });
             }
         }
         const isSubAgent = !!config?.parentSessionId;
@@ -596,7 +596,7 @@ export class PilotSwarmClient {
         identityAccess?: IdentityAccess;
     }): Promise<PilotSwarmSession> {
         // The handle sends and enqueues; an identity session gives one only to its owner or its own tree.
-        await assertIdentityContactAllowed(this._catalog as any, sessionId, config?.identityAccess, { action: "Resume session" });
+        await checkSessionInteraction(this._catalog as any, { access: config?.identityAccess }, sessionId, { action: "Resume session" });
         if (config) {
             const { identityAccess: _identityAccess, ...rest } = config;
             config = rest as typeof config;
@@ -700,7 +700,7 @@ export class PilotSwarmClient {
     }
 
     async deleteSession(sessionId: string, options: { identityAccess?: IdentityAccess } = {}): Promise<void> {
-        await assertIdentityContactAllowed(this._catalog as any, sessionId, options.identityAccess, { action: "Delete session" });
+        await checkSessionInteraction(this._catalog as any, { access: options.identityAccess }, sessionId, { action: "Delete session" });
         await this._deleteSessionAuthorized(sessionId);
     }
 
@@ -795,7 +795,7 @@ export class PilotSwarmClient {
     async cancelPendingMessage(sessionId: string, clientMessageIds: string[], options: { identityAccess?: IdentityAccess } = {}): Promise<void> {
         const ids = (clientMessageIds || []).filter((id): id is string => typeof id === "string" && Boolean(id));
         if (ids.length === 0) return;
-        await assertIdentityContactAllowed(this._catalog as any, sessionId, options.identityAccess, { action: "Cancel pending message" });
+        await checkSessionInteraction(this._catalog as any, { access: options.identityAccess }, sessionId, { action: "Cancel pending message" });
         if (!this.duroxideClient) return;
         const orchestrationId = `session-${sessionId}`;
         await this._assertOrchestrationVersionSupported(orchestrationId, sessionId, "cancelPendingMessage");

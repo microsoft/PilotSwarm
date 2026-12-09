@@ -5,7 +5,7 @@ import type { EnhancedFactStore, FactStore } from "./facts-store.js";
 import type { ArtifactStore } from "./session-store.js";
 import { isOwnerOnlyArtifact } from "../api/src/session-authz.js";
 import { ARTIFACT_OWNER_ONLY, ownerOnlyArtifactMessage } from "./artifact-tools.js";
-import { assertIdentityTreeAccess, catalogHasIdentityLookup, disableFactsToolHandlers, IDENTITY_SESSION_DENIED, lookupSessionIdentities, type SessionIdentity, type SessionIdentityCatalog } from "./identity-sessions.js";
+import { checkSessionInteraction, catalogHasIdentityLookup, disableFactsToolHandlers, IDENTITY_SESSION_DENIED, lookupSessionIdentities, type SessionIdentity, type SessionIdentityCatalog } from "./identity-sessions.js";
 
 // ─── Knowledge Pipeline Namespace Access Control ────────────────────────────
 const FACTS_MANAGER_AGENT_ID = "facts-manager";
@@ -663,7 +663,7 @@ export function createFactTools(opts: {
                 // of any session outside it) is not read. A failed lookup refuses.
                 if (sourceSessionId !== ctx?.sessionId) {
                     try {
-                        await assertIdentityTreeAccess(catalog, ctx?.sessionId ?? null, sourceSessionId, { action: "bulk_store_facts" });
+                        await checkSessionInteraction(catalog, ctx?.sessionId ?? null, sourceSessionId, { action: "bulk_store_facts" });
                     } catch (err: any) {
                         return identityError(err?.code === IDENTITY_SESSION_DENIED
                             ? `${err.message} Nothing was written.`

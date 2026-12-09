@@ -11,7 +11,8 @@ import {
     assertJsonValue, canonicalJson, isJsonObject, isStorableText, jsonbSafeText, jsonbSafeValue, jsonSha256, kindValueSha256, parseStoredJson, sha256Hex,
     utf8ByteLength, WORKFLOW_PAYLOAD_MAX_BYTES, WorkflowJsonError, type JsonValue, type JsonObject,
 } from "./json.js";
-import { decideRequestAuthority, decideTypedInputAuthority, identityTreePermits, TYPED_INPUT_REFUSALS, type AuthoritySession, type TypedInputAuthority } from "./authority.js";
+import { sessionInteractionPermits } from "../user-session-settings.js";
+import { decideRequestAuthority, decideTypedInputAuthority, TYPED_INPUT_REFUSALS, type AuthoritySession, type TypedInputAuthority } from "./authority.js";
 import {
     redactErrorThenClip, redactThenClip, redactWorkflowErrorText, redactWorkflowErrorValue, redactWorkflowEventData, redactWorkflowSecrets,
     type WorkflowErrorRedaction,
@@ -7077,8 +7078,8 @@ export class WorkflowStore {
         return this.transaction<WorkflowIntakeClaimResult>(async client => {
             const locked = await this.lockIntakeExchange(client, envelope.exchangeId, recipientSessionId);
             if (!locked) return { result: "unverified", reason: "the exchange has no message to this session" };
-            // SEC-WF-001: a message never crosses a Run-as-me tree, whenever it was written; nothing is claimed or written.
-            if (!locked.sender || !locked.recipient || !identityTreePermits(locked.sender, locked.recipient)) {
+            // SEC-WF-001: a message crosses a Run-as-me tree only when the deployment opens interaction (user-session-settings.ts), checked whenever it was written; else nothing is claimed or written.
+            if (!locked.sender || !locked.recipient || !sessionInteractionPermits(locked.sender, locked.recipient)) {
                 return { result: "unverified", reason: "the exchange's sender and this session are not in the same identity tree" };
             }
             const { outbox } = locked;

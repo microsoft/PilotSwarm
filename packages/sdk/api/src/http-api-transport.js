@@ -131,6 +131,12 @@ export class HttpApiTransport {
         return this.getWorkflowCapabilities();
     }
 
+    /** What Run as me sessions may use, as the server advertised it in its bootstrap (`userSessions`), or null. */
+    getUserSessionCapabilities() {
+        const value = this.bootstrap?.userSessions;
+        return value && typeof value === "object" && !Array.isArray(value) ? value : null;
+    }
+
     getAuthContext() {
         if (this.bootstrap?.auth) return { ...this.bootstrap.auth, adminScope: this.bootstrap.authz?.adminScope ?? "unrestricted" };
         return {

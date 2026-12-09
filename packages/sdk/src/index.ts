@@ -142,7 +142,7 @@ export {
     IdentitySessionError,
     identitySessionsEnabled,
     principalMatchesIdentity,
-    assertIdentityTreeAccess,
+    checkSessionInteraction,
     filterIdentityVisibleSessions,
     identityDenialFor,
     isIdentitySessionRefusal,
@@ -150,9 +150,15 @@ export {
     IDENTITY_TRANSPORT_INCOMPATIBLE,
     IDENTITY_FACTS_DISABLED,
     guardIdentitySessionToolHandlers,
-    assertIdentityTreeAccessStrict,
-    assertIdentityContactAllowed,
+    type SessionInteractionOptions,
+    type SessionInteractionSource,
 } from "./identity-sessions.js";
+// What Run-as-me (user-mode) sessions may use: the PILOTSWARM_USER_SESSION_* settings.
+export {
+    DEFAULT_USER_SESSION_SETTINGS, USER_SESSION_SETTING_PREFIX, USER_SESSION_SETTING_VARIABLES, USER_SESSION_SETTINGS_INVALID,
+    USER_SESSION_STEP_KINDS, configureUserSessionSettings, parseUserSessionSettings, sessionInteractionPermits, userSessionSettings,
+    type InteractionParty, type UserSessionInteraction, type UserSessionSettings, type UserSessionSettingsOptions, type UserSessionStepKind,
+} from "./user-session-settings.js";
 export {
     IDENTITY_TOOL_CONTEXTS,
     IDENTITY_DENIED_TOOLS,

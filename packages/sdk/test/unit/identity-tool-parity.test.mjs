@@ -23,6 +23,7 @@ import * as policy from "../../dist/identity-tool-policy.js";
 import * as userFetch from "../../dist/identity-user-fetch.js";
 import { FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, fixtureKeyProviderEnv } from "../support/identity-token-fixture.mjs";
 import { createIdentityScriptToolCaller } from "../../dist/workflow/identity-script-tools.js";
+import { configureUserSessionSettings, parseUserSessionSettings, resetUserSessionSettingsForTests } from "../../dist/user-session-settings.js";
 
 const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";
 const CANARY = "CANARY-eyJ0eXAiOiJKV1Qi.parity-canary.sig";
@@ -220,6 +221,10 @@ for (const [context, spec] of Object.entries(CONTEXTS)) {
     for (const flags of sessionFlagSets) {
         test(`PARITY ${context} ${label(flags)}: Run-as-me tools = regular tools - IDENTITY_DENIED_TOOLS; each call follows its class`, async (t) => {
             withEnv(t, { [FLAG]: "1", ...fixtureKeyProviderEnv() });
+            // workflows=on: the deployment lets Run-as-me sessions run Workflows, with agent steps.
+            configureUserSessionSettings(parseUserSessionSettings(flags.workflows
+                ? { PILOTSWARM_USER_SESSION_WORKFLOWS: "true", PILOTSWARM_USER_SESSION_STEP_KINDS: "script,agent" } : {}));
+            t.after(resetUserSessionSettingsForTests);
             const regular = managerFixture(t, "managed", flags);
             const identity = managerFixture(t, "user", flags);
             const open = async (fx) => {

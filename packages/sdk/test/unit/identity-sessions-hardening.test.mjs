@@ -21,6 +21,10 @@ import * as identitySessions from "../../dist/identity-sessions.js";
 import * as toolPolicy from "../../dist/identity-tool-policy.js";
 import { attachIdentityToolDelegates } from "../../dist/identity-user-fetch.js";
 import { declaresNoIdentityLookup } from "../helpers/identity-mode.mjs";
+import { configureUserSessionSettings, parseUserSessionSettings } from "../../dist/user-session-settings.js";
+
+// These cases cover the isolated interaction setting; the unconfigured default is open.
+configureUserSessionSettings(parseUserSessionSettings({ PILOTSWARM_USER_SESSION_INTERACTION: "isolated" }));
 
 const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";
 const ALICE = { provider: "test", subject: "alice" };

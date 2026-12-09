@@ -94,7 +94,7 @@ import type {
 import { SYSTEM_USER_PRINCIPAL } from "./cms.js";
 import type { SessionIdentity, IdentityAccess, IdentityRegistryBackfill, IdentityRegistryStatus } from "./identity-sessions.js";
 import {
-    assertIdentityContactAllowed,
+    checkSessionInteraction,
     catalogHasIdentityLookup,
     createFactSessionClassifier,
     createIdentityRegistryBackfill,
@@ -1617,7 +1617,7 @@ export class PilotSwarmManagementClient {
      * session of its own tree. Sender attribution is not authorization.
      */
     private async _assertIdentityContact(sessionId: string, access: IdentityAccess | null | undefined, action: string): Promise<void> {
-        await assertIdentityContactAllowed(this._catalog as any, sessionId, access, { action });
+        await checkSessionInteraction(this._catalog as any, { access }, sessionId, { action });
     }
 
     /** Set the sharing level on the ROOT of the given session's tree. */

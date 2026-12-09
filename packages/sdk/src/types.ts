@@ -1623,10 +1623,11 @@ export interface PilotSwarmWorkerOptions {
         enabled?: boolean;
     };
     /**
-     * SI-28: which Workflow step kinds each session mode may run, in the
-     * PILOTSWARM_WORKFLOW_STEP_KINDS format (`managed=agent,script;user=script`;
-     * step-kind-policy.ts). Overrides that variable; null or an empty string is
-     * no policy. A malformed value stops the worker at start.
+     * SI-28: which Workflow step kinds regular sessions may run, in the
+     * PILOTSWARM_WORKFLOW_STEP_KINDS format (`managed=agent,script`;
+     * step-kind-policy.ts). Overrides that variable; null is no limit for
+     * regular sessions. Run-as-me sessions follow userSessionSettings (it may
+     * not name `user`). A malformed value stops the worker at start.
      */
     workflowStepKinds?: string | null;
     /**
@@ -1635,6 +1636,13 @@ export interface PilotSwarmWorkerOptions {
      * stops the worker at start. Off writes no rows; the `[identity] ...` log line is written either way.
      */
     identityToolAudit?: string | null;
+    /**
+     * What Run-as-me (user-mode) sessions may use: interaction across trees, Workflows and their step kinds, canvases and
+     * canvas scripts (user-session-settings.ts). Each key overrides its PILOTSWARM_USER_SESSION_* variable. An unknown key,
+     * an unknown PILOTSWARM_USER_SESSION_* variable or a bad value stops the worker at construction. Regular sessions are
+     * not affected.
+     */
+    userSessionSettings?: import("./user-session-settings.js").UserSessionSettingsOptions;
     /**
      * @internal Test-only tuning. Every worker serves the full Workflow engine (the Workflow controller and session orchestration
      * 1.0.83's intake and request turns; workflow/milestone-worker.ts), so nothing here turns it on or off.

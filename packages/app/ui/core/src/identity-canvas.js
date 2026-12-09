@@ -1,7 +1,10 @@
 /**
- * The frame policy for session HTML (canvases and HTML artifact previews). A session with a known identity mode,
- * managed or Run as me, renders in the scripted sandbox. A session the page has not loaded, or one with a missing or
- * unknown identity mode, fails closed: the page source is shown as text and the browser never parses it.
+ * The frame policy for session HTML (canvases and HTML artifact previews). A regular (managed) session renders in the
+ * scripted sandbox. A Run as me session renders in the scripted sandbox only when the deployment allows canvas scripts
+ * in Run as me sessions (PILOTSWARM_USER_SESSION_CANVAS_SCRIPTS, sent in the bootstrap as userSessions.canvasScripts and
+ * kept as state.ui.userSessionCanvasScripts); otherwise it renders static, in a sandbox that runs no script. A session
+ * the page has not loaded, or one with a missing or unknown identity mode, fails closed: the page source is shown as
+ * text and the browser never parses it.
  * Kept free of imports so the browser test can load it as a plain script.
  */
 export const IDENTITY_HTML_SOURCE_NOTICE =
@@ -18,9 +21,15 @@ const SCRIPTED = Object.freeze({
     liveData: true,
 });
 
-const KNOWN_IDENTITY_MODES = new Set(["managed", "user"]);
+// No script runs: an empty sandbox attribute applies every restriction.
+const STATIC = Object.freeze({ restricted: false, rendered: true, sandbox: "", bridges: false, liveData: false });
 
-/** Scripted for a loaded session whose identity mode is known (managed or user); restricted otherwise. */
-export function canvasFramePolicy(session) {
-    return KNOWN_IDENTITY_MODES.has(session?.identityMode) ? SCRIPTED : RESTRICTED;
+/**
+ * Scripted for a managed session; for a Run as me session scripted when `ui.userSessionCanvasScripts` is true, static
+ * otherwise; restricted for anything else.
+ */
+export function canvasFramePolicy(session, ui) {
+    if (session?.identityMode === "managed") return SCRIPTED;
+    if (session?.identityMode === "user") return ui?.userSessionCanvasScripts === true ? SCRIPTED : STATIC;
+    return RESTRICTED;
 }

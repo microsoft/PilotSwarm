@@ -1,5 +1,6 @@
 import type { SessionCatalog, SessionRow } from "../cms.js";
 import type { WorkflowStore } from "./store.js";
+import { sessionInteractionPermits } from "../user-session-settings.js";
 
 /**
  * Who may give a workflow run typed input (send_workflow_input), and who
@@ -46,28 +47,6 @@ export interface AuthoritySession {
     rootSessionId?: string | null;
 }
 
-/**
- * SEC-WF-001: whether two sessions may exchange Workflow messages under the identity rule. Two managed sessions may (the
- * rule below then decides as it always did). A Run-as-me session may only with a session of its own tree: both Run-as-me,
- * bound to the same exact identity, with the same known root. Every other pair, an unknown mode on either side included,
- * is refused: a managed session and a Run-as-me one never exchange messages, whoever owns them.
- */
-export function identityTreePermits(a: Pick<AuthoritySession, "identityMode" | "identity" | "rootSessionId">,
-    b: Pick<AuthoritySession, "identityMode" | "identity" | "rootSessionId">): boolean {
-    if (a.identityMode === "managed" && b.identityMode === "managed") return true;
-    if (a.identityMode !== "user" || b.identityMode !== "user") return false;
-    const key = (side: typeof a): string | null => {
-        const provider = side.identity?.provider;
-        const subject = side.identity?.subject;
-        if (typeof provider !== "string" || typeof subject !== "string" || !provider.trim() || !subject.trim()) return null;
-        return JSON.stringify([provider, subject]);
-    };
-    const ka = key(a);
-    const kb = key(b);
-    if (ka === null || kb === null || ka !== kb) return false;
-    return typeof a.rootSessionId === "string" && a.rootSessionId !== "" && a.rootSessionId === b.rootSessionId;
-}
-
 /** The error text of each refusal, the same for the catalog's check and the store's. */
 export const TYPED_INPUT_REFUSALS: Readonly<Record<Exclude<TypedInputAuthority, "allowed">, string>> = {
     unavailable: "The sending session or the workflow session is not available.",
@@ -99,7 +78,7 @@ export function decideTypedInputAuthority(input: {
     const { workflow, definition, sender, senderSessionId } = input;
     if (!workflow || workflow.deleted || workflow.sessionKind !== "workflow" || !definition) return "unavailable";
     if (!sender || sender.deleted) return "unavailable";
-    if (!identityTreePermits(workflow, sender)) return "forbidden";
+    if (!sessionInteractionPermits(workflow, sender)) return "forbidden";
     if (workflow.parentSessionId === senderSessionId && definition.parentSessionId === senderSessionId) return "allowed";
     const senderOwner = userOwnerKey(sender);
     const workflowOwner = userOwnerKey(workflow);

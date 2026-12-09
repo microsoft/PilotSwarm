@@ -36,7 +36,7 @@ import type { Tool } from "@github/copilot-sdk";
 import type { ArtifactStore } from "./session-store.js";
 import { isOwnerOnlyArtifact } from "../api/src/session-authz.js";
 import { artifactUri } from "../api/src/artifact-uri.js";
-import { assertIdentityTreeAccess, IDENTITY_SESSION_DENIED, type SessionIdentityCatalog } from "./identity-sessions.js";
+import { checkSessionInteraction, IDENTITY_SESSION_DENIED, type SessionIdentityCatalog } from "./identity-sessions.js";
 
 const INLINE_READ_DEFAULT_BYTES = 65_536;
 const INLINE_READ_MAX_BYTES = 262_144;
@@ -77,7 +77,7 @@ async function identityRefusal(
 ): Promise<string | null> {
     if (!targetSessionId || targetSessionId === callerSessionId) return null;
     try {
-        await assertIdentityTreeAccess(catalog, callerSessionId, String(targetSessionId), { action });
+        await checkSessionInteraction(catalog, callerSessionId, String(targetSessionId), { action });
         return null;
     } catch (err: any) {
         const message = err?.code === IDENTITY_SESSION_DENIED

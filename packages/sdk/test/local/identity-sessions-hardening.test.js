@@ -14,6 +14,10 @@ import { PilotSwarmClient } from "../../src/client.ts";
 import { PilotSwarmManagementClient } from "../../src/management-client.ts";
 import { resetSessionMessageRateLimitsForTests } from "../../src/session-messages.ts";
 import { makeRunTurnHarness } from "../helpers/run-turn-activity-harness.mjs";
+import { configureUserSessionSettings, parseUserSessionSettings } from "../../src/user-session-settings.ts";
+
+// These cases cover the isolated interaction setting; the unconfigured default is open.
+configureUserSessionSettings(parseUserSessionSettings({ PILOTSWARM_USER_SESSION_INTERACTION: "isolated" }));
 
 const ALICE = { provider: "test", subject: "alice" };
 const BOB = { provider: "test", subject: "bob" };
