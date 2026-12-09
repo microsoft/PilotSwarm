@@ -258,21 +258,6 @@ test("SCRIPT-TOOL-ID forged session, run or step ids in the arguments are ignore
     assert.deepEqual([store.calls[0].sessionId, store.calls[0].runId, store.calls[0].step], [WF, "run-1", 1]);
 });
 
-// ── Consent: the one Allow prompt ──
-
-test("SCRIPT-TOOL-CONSENT no grant row and no consent source: the call reaches the broker as an agent call does and sends the delegated token", async () => {
-    const { call, calls, store } = callerFixture();
-    const out = await call(USER_TOOL, { path: ME_PATH });
-    assert.equal(out.status, 200);
-    assert.equal(calls.broker.length, 1);
-    assert.equal(calls.broker[0].interactive, undefined, "no grant-only mode: the broker may ask the owner");
-    assert.equal(calls.fetch[0].authorization, `Bearer ${CANARY}`, "the session's delegated token");
-    assert.equal(calls.mi.length, 0, "never the cluster identity");
-    assert.deepEqual(store.calls.map(c => c.outcome), ["ok"]);
-    assert.equal(typeof store.setGrant, "undefined");
-    assert.equal(typeof store.approval, "undefined");
-});
-
 /** A script caller over the real token broker (memory store, fixture key vault): the Allow prompt is the broker's. */
 async function brokerCaller({ onSleep, approvalTimeoutMs } = {}) {
     const b = await brokerSetup({ onSleep, ...(approvalTimeoutMs ? { options: { approvalTimeoutMs } } : {}) });

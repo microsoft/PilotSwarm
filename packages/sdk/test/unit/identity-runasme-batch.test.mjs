@@ -146,29 +146,6 @@ function managerFixture(t, storeExtra) {
 }
 const toolOf = (config, name) => (config.tools ?? []).find((tool) => tool.name === name);
 
-test("RB-F6 a scoping store receives no calls from an identity root or child", async (t) => {
-    withFlag(t, "1");
-    const { manager, configs, facts } = managerFixture(t, { supportsIdentityScoping: true });
-    for (const id of ["ida-root", "ida-child"]) {
-        await manager.getOrCreate(id, { toolNames: [] }, { turnIndex: 0 });
-        const config = configs.at(-1);
-        for (const name of ["store_fact", "read_facts", "delete_fact"]) {
-            const result = await toolOf(config, name).handler({ key: "k", value: 1 }, { sessionId: id });
-            assert.equal(result?.code, OFF, `${id}: ${name} must refuse`);
-        }
-        assert.deepEqual(facts.calls, [], `${id}: no reads, writes or private marks`);
-    }
-});
-
-test("RB-F7 a store without identity scoping keeps facts off in an identity tree", async (t) => {
-    withFlag(t, "1");
-    const { manager, configs, facts } = managerFixture(t, {});
-    await manager.getOrCreate("ida-root", { toolNames: [] }, { turnIndex: 0 });
-    const result = await toolOf(configs.at(-1), "store_fact").handler({ key: "k", value: 1 }, { sessionId: "ida-root" });
-    assert.match(text(result), new RegExp(OFF));
-    assert.deepEqual(facts.calls, []);
-});
-
 test("RB-F8 the crawler queue never returns a Run-as-me session's facts, and fails closed when the lookup fails", async () => {
     const rows = [
         { key: "a", sessionId: "ida-root", scopeKey: "session:ida-root:a" },

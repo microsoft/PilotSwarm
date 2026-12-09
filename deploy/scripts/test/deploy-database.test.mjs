@@ -11,6 +11,7 @@ import { ALL_SEQUENCE } from "../lib/service-info.mjs";
 import { renderLocalEnv } from "../new-env.mjs";
 import { DATABASE_INPUT_KEYS } from "../lib/database-env.mjs";
 import { gzipSync } from "node:zlib";
+import { ROLLBACK_FLOOR_REJECTIONS } from "./rollback-floor-rejections.mjs";
 
 // The release runner signs in to Azure with GitHub's OIDC, so its job has
 // these settings. A fixture deploy must not use them: the sign-in refresh
@@ -253,22 +254,24 @@ function preseededFixture(t) {
   });
 }
 
-for (const service of ["worker", "portal"]) {
-  for (const [label, ambient] of [
-    ["an image with no source revision label", { FIXTURE_NO_REVISION: "1" }],
-    ["an image below the rollback floor", { FLOOR_MISSING: "1" }],
-    ["an image index", { FIXTURE_IMAGE_KIND: "index" }],
-    ["an index with a nested index", { FIXTURE_IMAGE_KIND: "nested-index" }],
-    ["a manifest whose body does not match its media type", { FIXTURE_IMAGE_KIND: "media-type-mismatch" }],
-  ]) {
-    test(`${service} manifests-only refuses ${label} before publishing`, (t) => {
-      const f = preseededFixture(t);
-      const result = f.run(service, "manifests", ambient);
-      assert.equal(result.status, 1);
-      assert.match(result.stderr, /Run-as-me rollback floor/);
-      assert.ok(!f.calls().some(({ args }) => args.includes("upload-batch")));
-    });
-  }
+// Each refused image kind is verified in rollback-floor.test.mjs. Here every
+// service and CLI path is checked to refuse once, rotating through the shared
+// rejections so each kind still reaches the CLI's registry and git adapters.
+const REFUSAL_PATHS = ["manifests", "push", "push,manifests"];
+const FLOOR_SERVICES = ["worker", "portal"];
+const rejectionFor = (service, steps) => ROLLBACK_FLOOR_REJECTIONS[
+  (FLOOR_SERVICES.indexOf(service) * REFUSAL_PATHS.length + REFUSAL_PATHS.indexOf(steps)) % ROLLBACK_FLOOR_REJECTIONS.length
+];
+
+for (const service of FLOOR_SERVICES) {
+  const { label, ambient, error } = rejectionFor(service, "manifests");
+  test(`${service} manifests-only refuses ${label} before publishing`, (t) => {
+    const f = preseededFixture(t);
+    const result = f.run(service, "manifests", ambient);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, error);
+    assert.ok(!f.calls().some(({ args }) => args.includes("upload-batch")));
+  });
 
   test(`${service} manifests after a local build with no push are refused`, (t) => {
     const f = preseededFixture(t);
@@ -295,28 +298,21 @@ for (const service of ["worker", "portal"]) {
   const stagingRef = new RegExp(`^test\\.azurecr\\.io/pilotswarm-${service}:staging-[0-9a-f]{24}$`);
   const untags = f => f.calls().filter(({ tool, args }) => tool === "az" && args.includes("untag"));
   for (const steps of ["push", "push,manifests"]) {
-    for (const [label, ambient] of [
-      ["below the rollback floor", { FLOOR_MISSING: "1" }],
-      ["with no source revision label", { FIXTURE_NO_REVISION: "1" }],
-      ["that is an image index", { FIXTURE_IMAGE_KIND: "index" }],
-      ["that is an index with a nested index", { FIXTURE_IMAGE_KIND: "nested-index" }],
-      ["whose body does not match its media type", { FIXTURE_IMAGE_KIND: "media-type-mismatch" }],
-    ]) {
-      test(`${service} --steps ${steps} leaves the requested tag unchanged for a staged image ${label}`, (t) => {
-        const f = preseededFixture(t);
-        stageArchive(f);
-        const result = f.run(service, steps, { ...ambient, FIXTURE_PUSH_DIGEST: pushed });
-        assert.equal(result.status, 1);
-        assert.match(result.stderr, /Run-as-me rollback floor/);
-        assert.equal(f.registry()[live], previous);
-        const copies = oras(f, "cp");
-        assert.equal(copies.length, 1);
-        assert.match(copies[0].args.at(-1), stagingRef);
-        assert.deepEqual(oras(f, "tag"), []);
-        assert.equal(untags(f).length, 1);
-        assert.ok(!f.calls().some(({ args }) => args.includes("upload-batch")));
-      });
-    }
+    const { label, ambient, error } = rejectionFor(service, steps);
+    test(`${service} --steps ${steps} leaves the requested tag unchanged for a staged image: ${label}`, (t) => {
+      const f = preseededFixture(t);
+      stageArchive(f);
+      const result = f.run(service, steps, { ...ambient, FIXTURE_PUSH_DIGEST: pushed });
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, error);
+      assert.equal(f.registry()[live], previous);
+      const copies = oras(f, "cp");
+      assert.equal(copies.length, 1);
+      assert.match(copies[0].args.at(-1), stagingRef);
+      assert.deepEqual(oras(f, "tag"), []);
+      assert.equal(untags(f).length, 1);
+      assert.ok(!f.calls().some(({ args }) => args.includes("upload-batch")));
+    });
 
     test(`${service} --steps ${steps} promotes only the verified staging digest to the requested tag`, (t) => {
       const f = preseededFixture(t);

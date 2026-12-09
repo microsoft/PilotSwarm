@@ -102,12 +102,9 @@ const CROSS = [["m-root", "ua-root"], ["m-alice", "ua-child"], ["ua-child", "m-r
 
 test("U01 defaults match regular sessions: open, Workflows, script and agent steps, canvas on, canvas scripts on", () => {
     const s = parseUserSessionSettings({});
-    assert.equal(s.interaction, "open");
-    assert.equal(s.workflows, true);
-    assert.deepEqual([...s.stepKinds].sort(), ["agent", "script"]);
-    assert.equal(s.canvas, true);
-    assert.equal(s.canvasScripts, true);
-    assert.deepEqual({ ...s, stepKinds: [...s.stepKinds].sort() }, { ...DEFAULT_USER_SESSION_SETTINGS, stepKinds: ["agent", "script"] });
+    const literal = { interaction: "open", workflows: true, stepKinds: ["agent", "script"], canvas: true, canvasScripts: true };
+    assert.deepEqual({ ...s, stepKinds: [...s.stepKinds].sort() }, literal);
+    assert.deepEqual({ ...DEFAULT_USER_SESSION_SETTINGS, stepKinds: [...DEFAULT_USER_SESSION_SETTINGS.stepKinds].sort() }, literal);
 });
 
 test("U02 each setting takes its non-default value from env, and an option wins over env", () => {
@@ -281,11 +278,8 @@ test("U10 list_sessions visibility follows the setting", () => {
 test("U11 user-session step kinds come from the settings, not from the step-kind variable", () => {
     const off = parseUserSessionSettings({ PILOTSWARM_USER_SESSION_WORKFLOWS: "false" });
     const on = parseUserSessionSettings({ PILOTSWARM_USER_SESSION_STEP_KINDS: "script" });
-    const both = parseUserSessionSettings({});
     assert.deepEqual([...deploymentStepKindPolicy(undefined, off).modes.user].sort(), []);
     assert.deepEqual([...deploymentStepKindPolicy(undefined, on).modes.user].sort(), ["script"]);
-    assert.deepEqual([...deploymentStepKindPolicy(undefined, both).modes.user].sort(), ["agent", "script"]);
-    assert.deepEqual([...workflowStepKindPolicyFromEnv({}, both).modes.user].sort(), ["agent", "script"]);
     assert.throws(() => deploymentStepKindPolicy("user=script,agent", on), { code: "WORKFLOW_STEP_KINDS_INVALID" });
     assert.throws(() => workflowStepKindPolicyFromEnv({ PILOTSWARM_WORKFLOW_STEP_KINDS: "user=agent" }, on), { code: "WORKFLOW_STEP_KINDS_INVALID" });
 });

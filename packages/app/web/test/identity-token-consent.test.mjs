@@ -321,6 +321,8 @@ test("P02 token routes answer only fixed allowlisted bodies on /api/v1 and /api/
             let r;
             try { r = await call(); } finally { state.transportFault = null; }
             assert.equal(r.status, c.want.status, `${c.name} ${route}`);
+            assert.deepEqual(Object.keys(r.body).sort(), ["error", "ok"], `${c.name} ${route}: envelope`);
+            assert.equal(r.body.ok, false, `${c.name} ${route}`);
             assert.deepEqual(Object.keys(r.body.error).sort(), ["code", "message"], `${c.name} ${route}: only code and message`);
             if (c.want.error) assert.deepEqual(r.body.error, c.want.error, `${c.name} ${route}`);
             else {

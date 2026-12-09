@@ -6,15 +6,17 @@ import * as identityCanvas from "../src/identity-canvas.js";
 
 const { canvasFramePolicy, IDENTITY_HTML_SOURCE_NOTICE } = identityCanvas;
 
-test("a Run as me session's HTML renders the same way a managed session's does when canvas scripts are on", () => {
-    const policy = canvasFramePolicy({ sessionId: "s1", identityMode: "user" }, { userSessionCanvasScripts: true });
-    assert.equal(policy, canvasFramePolicy({ sessionId: "s2", identityMode: "managed" }));
-    assert.equal(policy.restricted, false);
-    assert.equal(policy.rendered, true);
-    assert.match(policy.sandbox, /allow-scripts/);
-    assert.doesNotMatch(policy.sandbox, /allow-same-origin/);
-    assert.equal(policy.bridges, true);
-    assert.equal(policy.liveData, true);
+test("managed sessions, and Run as me sessions with canvas scripts on, get the same scripted policy", () => {
+    const managed = canvasFramePolicy({ sessionId: "s2", identityMode: "managed" });
+    const user = canvasFramePolicy({ sessionId: "s1", identityMode: "user" }, { userSessionCanvasScripts: true });
+    assert.equal(user, managed);
+    assert.equal(managed.restricted, false);
+    assert.equal(managed.rendered, true);
+    assert.match(managed.sandbox, /allow-scripts/);
+    assert.doesNotMatch(managed.sandbox, /allow-same-origin/);
+    assert.equal(managed.allow, "autoplay *");
+    assert.equal(managed.bridges, true);
+    assert.equal(managed.liveData, true);
 });
 
 test("a Run as me session's HTML renders static when canvas scripts are off or not yet known", () => {
@@ -27,39 +29,28 @@ test("a Run as me session's HTML renders static when canvas scripts are off or n
     }
 });
 
-test("the restricted policy has no frame, no sandbox and no bridges", () => {
-    const policy = canvasFramePolicy(null);
-    assert.equal(policy.sandbox, undefined);
-    assert.equal(policy.allow, undefined);
-    assert.equal(policy.bridges, false);
-    assert.equal(policy.liveData, false);
-});
+const RESTRICTED_SESSIONS = [
+    ["no session", null],
+    ["undefined session", undefined],
+    ["missing identity mode", { sessionId: "s3" }],
+    ["null identity mode", { sessionId: "s4", identityMode: null }],
+    ["empty identity mode", { sessionId: "s5", identityMode: "" }],
+    ["unknown identity mode", { sessionId: "s6", identityMode: "service" }],
+    ["wrong-case identity mode", { sessionId: "s7", identityMode: "USER" }],
+    ["non-string identity mode", { sessionId: "s8", identityMode: ["managed"] }],
+];
 
-test("an unknown session fails closed to the restricted policy", () => {
-    for (const session of [null, undefined]) {
-        assert.equal(canvasFramePolicy(session).restricted, true);
-        assert.equal(canvasFramePolicy(session).rendered, false);
-    }
-});
-
-test("an ordinary (managed) session keeps the scripted canvas", () => {
-    const policy = canvasFramePolicy({ sessionId: "s2", identityMode: "managed" });
-    assert.equal(policy.restricted, false);
-    assert.equal(policy.rendered, true);
-    assert.match(policy.sandbox, /allow-scripts/);
-    assert.equal(policy.bridges, true);
-    assert.equal(policy.liveData, true);
-});
-
-test("a loaded session with a missing or unknown identity mode is restricted, not scripted (F1)", () => {
-    for (const session of [{ sessionId: "s3" }, { sessionId: "s4", identityMode: null }, { sessionId: "s5", identityMode: "" },
-        { sessionId: "s6", identityMode: "service" }, { sessionId: "s7", identityMode: "USER" }, { sessionId: "s8", identityMode: ["managed"] }]) {
+for (const [label, session] of RESTRICTED_SESSIONS) {
+    test(`fails closed to the restricted policy (no frame, sandbox, bridges or live data): ${label}`, () => {
         const policy = canvasFramePolicy(session);
-        assert.equal(policy.restricted, true, JSON.stringify(session));
-        assert.equal(policy.rendered, false, JSON.stringify(session));
-        assert.equal(policy.bridges, false, JSON.stringify(session));
-    }
-});
+        assert.equal(policy.restricted, true);
+        assert.equal(policy.rendered, false);
+        assert.equal(policy.sandbox, undefined);
+        assert.equal(policy.allow, undefined);
+        assert.equal(policy.bridges, false);
+        assert.equal(policy.liveData, false);
+    });
+}
 
 test("the policy objects are frozen and the source notice does not blame Run as me", () => {
     assert.equal(Object.isFrozen(canvasFramePolicy(null)), true);

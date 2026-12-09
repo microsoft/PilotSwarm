@@ -333,12 +333,3 @@ test("B05 an invalid session id on a v1 token route answers the fixed INVALID_RE
     assertFixed(await v1("submit", { requestId: "r", action: "act", token: "x" }, "portal-session", "a..b"),
         { status: 400, code: "INVALID_REQUEST", message: "Invalid request." }, "v1 bad id");
 });
-
-test("B06 positive control: an allowlisted handler code passes through with its fixed message on both transports", async () => {
-    for (const [label, call] of [
-        ["v1", () => v1("submit", { requestId: "missing", action: "act", token: "x" })],
-        ["rpc", () => rpc("submitIdentityToken", { requestId: "missing", action: "act", token: "x" })],
-    ]) {
-        assertFixed(await call(), { status: 404, code: "IDENTITY_TOKEN_REQUEST_NOT_FOUND", message: "No pending token request matches." }, label);
-    }
-});

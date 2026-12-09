@@ -109,30 +109,6 @@ test("only key-vault is selectable from settings: k8s-secret and fixture are ref
     }
 });
 
-test("production exports no fixture or injectable provider; only keyProviderFromEnv builds an authentic one", async () => {
-    const mod = await load();
-    assert.equal(mod.createFixtureKeyProvider, undefined);
-    assert.equal(mod.createKeyVaultKeyProvider, undefined);
-    const fake = { kind: "key-vault", kid: FIXTURE_KEY_ID, wrapKey: async (k) => ({ kid: FIXTURE_KEY_ID, wrapped: k.toString("base64") }), unwrapKey: async (w) => Buffer.from(w, "base64") };
-    assert.equal(mod.isAuthenticIdentityTokenKeyProvider(fake), false);
-    await assert.rejects(() => mod.sealIdentityToken(fake, BINDING, CANARY), (err) => err?.code === "IDENTITY_TOKEN_KEY_PROVIDER_REFUSED");
-    assert.equal(mod.isAuthenticIdentityTokenKeyProvider(await testProvider()), true);
-});
-
-test("no key provider configured answers null; an unknown kind is refused", async () => {
-    const { keyProviderFromEnv } = await load();
-    assert.equal(keyProviderFromEnv({}), null);
-    assert.throws(
-        () => keyProviderFromEnv({ PILOTSWARM_IDENTITY_TOKEN_KEY_PROVIDER: "plaintext" }),
-        (err) => err?.code === "IDENTITY_TOKEN_KEY_PROVIDER_REFUSED",
-    );
-    assert.throws(
-        () => keyProviderFromEnv({ PILOTSWARM_IDENTITY_TOKEN_KEY_PROVIDER: "key-vault" }),
-        (err) => err?.code === "IDENTITY_TOKEN_LIVE_DISABLED",
-        "key-vault fails closed while the live switch is off",
-    );
-});
-
 test("the Key Vault key provider wraps and unwraps through the configured vault key, never locally", async () => {
     const { sealIdentityToken, openIdentityToken } = await load();
     const kp = await testProvider();

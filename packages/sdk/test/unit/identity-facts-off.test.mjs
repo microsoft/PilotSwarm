@@ -160,11 +160,11 @@ test("OFF-07 load_skill in an identity session: names load, curated refs refuse 
     assert.equal(check(capabilityRef("pkg-1", "r1", "skill", "s"))?.code, "IDENTITY_SESSION_DENIED", "capability refs stay off");
 });
 
-function managerFixture(t) {
+function managerFixture(t, storeExtra) {
     const home = fs.mkdtempSync(join(tmpdir(), "ps-identity-off-"));
     const configs = [];
     const manager = new SessionManager(undefined, null, {}, home);
-    const facts = loggingStore();
+    const facts = loggingStore(storeExtra);
     manager.setFactStore(facts.store);
     const open = (config) => {
         configs.push(config);
@@ -187,22 +187,27 @@ const toolOf = (config, name) => (config.tools ?? []).find((tool) => tool.name =
 
 test("OFF-08 an identity root and child are offered the fact tools only as refusals; the store is never called", async (t) => {
     withFlag(t, "1");
-    const { manager, configs, facts } = managerFixture(t);
-    for (const id of ["ida-root", "ida-child"]) {
-        await manager.getOrCreate(id, { toolNames: [] }, { turnIndex: 0 });
-        const config = configs.at(-1);
-        assert.ok(config.availableTools.includes("load_skill"), `${id}: load_skill is offered`);
-        for (const name of ["store_fact", "read_facts", "delete_fact"]) {
-            const tool = toolOf(config, name);
-            assert.ok(tool, `${id}: ${name} is declared so the model gets the clear code`);
-            assert.ok(config.availableTools.includes(name), `${id}: ${name} is offered`);
-            const result = await tool.handler({ key: "k", value: 1 }, { sessionId: id });
-            assert.match(refusal(result), new RegExp(CODE), `${id}: ${name} refuses`);
+    // With or without the store's identity-scoping marker, facts stay off in an identity tree.
+    for (const storeExtra of [{}, { supportsIdentityScoping: true }]) {
+        const label = JSON.stringify(storeExtra);
+        const { manager, configs, facts } = managerFixture(t, storeExtra);
+        for (const id of ["ida-root", "ida-child"]) {
+            await manager.getOrCreate(id, { toolNames: [] }, { turnIndex: 0 });
+            const config = configs.at(-1);
+            assert.ok(config.availableTools.includes("load_skill"), `${label} ${id}: load_skill is offered`);
+            for (const name of ["store_fact", "read_facts", "delete_fact"]) {
+                const tool = toolOf(config, name);
+                assert.ok(tool, `${label} ${id}: ${name} is declared so the model gets the clear code`);
+                assert.ok(config.availableTools.includes(name), `${label} ${id}: ${name} is offered`);
+                const result = await tool.handler({ key: "k", value: 1 }, { sessionId: id });
+                assert.equal(result?.code, CODE, `${label} ${id}: ${name} refuses with the exact code`);
+                assert.match(refusal(result), new RegExp(CODE), `${label} ${id}: ${name} refuses in the visible text`);
+            }
+            const decision = await config.onPermissionRequest({ kind: "custom-tool", toolName: "store_fact" }, { sessionId: id });
+            assert.match(String(decision?.kind), /^approve/, `${label} ${id}: the declared refusal can be called`);
         }
-        const decision = await config.onPermissionRequest({ kind: "custom-tool", toolName: "store_fact" }, { sessionId: id });
-        assert.match(String(decision?.kind), /^approve/, `${id}: the declared refusal can be called`);
+        assert.deepEqual(facts.calls, [], `${label}: no identity call reached the fact store`);
     }
-    assert.deepEqual(facts.calls, [], "no identity call reached the fact store");
 });
 
 test("OFF-09 a managed session keeps working fact tools", async (t) => {

@@ -96,7 +96,6 @@ test("RR02 a disabled Run as me toggle renders its short reason", async () => {
 
 test("RR03 the session list renders the Run as me badge only for identity sessions; sharing is hidden for them", async () => {
     const { sessionAllowsSharing } = await import("../src/index.js");
-    assert.equal(typeof sessionAllowsSharing, "function", "sessionAllowsSharing is exported");
     for (const identityMode of ["user", "managed"]) {
         const controller = makeController();
         controller.dispatch({ type: "sessions/loaded", sessions: [{ sessionId: "id-1", title: "Mine", status: "idle", createdAt: 1, updatedAt: 1, identityMode, owner: ALICE }] });

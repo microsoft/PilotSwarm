@@ -142,56 +142,32 @@ const noSecrets = (rows) => {
     for (const s of [CANARY, "q-canary-4410", "Bearer", "user-alice"]) assert.ok(!text.includes(s), `no ${s} in a row`);
 };
 
-test("AUD-01 on: a chat call of a user-credential tool writes one settled row keyed by the chat session", async () => {
+test("on: chat, second-resource chat, agent-step child and script step calls each add exactly one settled row", async () => {
     const w = await wire({ setting: "on" });
     assert.ok(w.delegation?.audit, "the delegation carries the one writer");
     const sessions = await loadSessions();
-    const [guarded] = sessions.guardIdentitySessionToolHandlers([w.rest], { durableSessionId: ROOT });
-    assert.deepEqual(await guarded.handler({}, { sessionId: "sdk-internal" }), { status: 200 });
-    assert.equal(w.auditStore.calls.length, 1);
-    const [row] = w.auditStore.calls;
-    assert.deepEqual({ owner: row.owner, rootSessionId: row.rootSessionId, sessionId: row.sessionId, tool: row.tool, resource: row.resource, outcome: row.outcome, runId: row.runId, step: row.step },
-        { owner: OWNER, rootSessionId: ROOT, sessionId: ROOT, tool: "example_rest", resource: FIXTURE_RESOURCE_KEY, outcome: "ok", runId: null, step: null });
-    assert.ok(row.endedAt, "settled");
-    noSecrets(w.auditStore.calls);
-});
-
-test("AUD-02 on: a chat call of a second tool on a second resource writes one settled row naming that resource", async () => {
-    const w = await wire({ setting: "on" });
-    const sessions = await loadSessions();
-    const [guarded] = sessions.guardIdentitySessionToolHandlers([w.query], { durableSessionId: ROOT });
-    assert.deepEqual(await guarded.handler({}, { sessionId: "sdk-internal", toolName: "example_query" }), { status: 200 });
-    assert.equal(w.sent.length, 1);
-    assert.equal(w.auditStore.calls.length, 1);
-    const [row] = w.auditStore.calls;
-    assert.equal(row.sessionId, ROOT);
-    assert.equal(row.tool, "example_query");
-    assert.equal(row.resource, OTHER_KEY);
-    assert.equal(row.baseUrl, QUERY_URL);
-    assert.equal(row.outcome, "ok");
-    noSecrets(w.auditStore.calls);
-});
-
-test("AUD-03 on: an agent-step child's call writes one row with session_id = the child", async () => {
-    const w = await wire({ setting: "on" });
-    const sessions = await loadSessions();
-    const [guarded] = sessions.guardIdentitySessionToolHandlers([w.rest], { durableSessionId: CHILD });
-    await guarded.handler({}, { sessionId: "sdk-internal" });
-    assert.equal(w.auditStore.calls.length, 1);
-    assert.equal(w.auditStore.calls[0].sessionId, CHILD);
-    assert.equal(w.auditStore.calls[0].rootSessionId, ROOT);
-    assert.equal(w.auditStore.calls[0].outcome, "ok");
-});
-
-test("AUD-04 on: a script step's call writes one row with its run, node execution and step", async () => {
-    const w = await wire({ setting: "on" });
-    const sessions = await loadSessions();
-    const tool = sessions.openIdentityOwnerTokenTool(w.rest, WF_SESSION, { workflow: { runId: "run-1", nodeExecutionId: "ne-1", step: 3 } });
-    await tool.handler({}, { sessionId: "sdk-internal" });
-    assert.equal(w.auditStore.calls.length, 1);
-    const [row] = w.auditStore.calls;
-    assert.deepEqual({ sessionId: row.sessionId, runId: row.runId, nodeExecutionId: row.nodeExecutionId, step: row.step, outcome: row.outcome },
-        { sessionId: WF_SESSION, runId: "run-1", nodeExecutionId: "ne-1", step: 3, outcome: "ok" });
+    const [chatRest, chatQuery] = sessions.guardIdentitySessionToolHandlers([w.rest, w.query], { durableSessionId: ROOT });
+    const [childRest] = sessions.guardIdentitySessionToolHandlers([w.rest], { durableSessionId: CHILD });
+    const scriptRest = sessions.openIdentityOwnerTokenTool(w.rest, WF_SESSION, { workflow: { runId: "run-1", nodeExecutionId: "ne-1", step: 3 } });
+    // [label, tool, call context, expected row fields]; `settled` is Boolean(row.endedAt).
+    const steps = [
+        ["chat", chatRest, {}, { owner: OWNER, rootSessionId: ROOT, sessionId: ROOT, tool: "example_rest", resource: FIXTURE_RESOURCE_KEY, outcome: "ok", runId: null, step: null, settled: true }],
+        ["chat, second resource", chatQuery, { toolName: "example_query" }, { sessionId: ROOT, tool: "example_query", resource: OTHER_KEY, baseUrl: QUERY_URL, outcome: "ok" }],
+        ["agent-step child", childRest, {}, { sessionId: CHILD, rootSessionId: ROOT, outcome: "ok" }],
+        ["script step", scriptRest, {}, { sessionId: WF_SESSION, runId: "run-1", nodeExecutionId: "ne-1", step: 3, outcome: "ok" }],
+    ];
+    for (const [label, tool, context, want] of steps) {
+        const sentBefore = w.sent.length, rowsBefore = w.auditStore.calls.length;
+        assert.deepEqual(await tool.handler({}, { sessionId: "sdk-internal", ...context }), { status: 200 }, label);
+        assert.equal(w.sent.length, sentBefore + 1, `${label}: one request sent`);
+        assert.equal(w.auditStore.calls.length, rowsBefore + 1, `${label}: one row added`);
+        const row = { ...w.auditStore.calls.at(-1), settled: Boolean(w.auditStore.calls.at(-1).endedAt) };
+        assert.deepEqual(Object.fromEntries(Object.keys(want).map((k) => [k, row[k]])), want, label);
+        noSecrets(w.auditStore.calls);
+    }
+    assert.deepEqual(w.auditStore.calls.map((r) => [r.sessionId, r.tool, r.outcome]), [
+        [ROOT, "example_rest", "ok"], [ROOT, "example_query", "ok"], [CHILD, "example_rest", "ok"], [WF_SESSION, "example_rest", "ok"],
+    ]);
 });
 
 test("AUD-05 on: a refused call writes one refusal row and sends nothing", async () => {
@@ -212,15 +188,6 @@ test("AUD-05 on: a refused call writes one refusal row and sends nothing", async
     assert.equal(row.baseUrl, `https://${FIXTURE_RESOURCE_HOST}/fabrikam/me`);
     const { baseUrl: _base, ...rest } = row;
     assert.ok(!JSON.stringify(rest).includes("fabrikam"), "no other argument in the row");
-    noSecrets(w.auditStore.calls);
-});
-
-test("AUD-06 on: every source writes exactly one row (four calls, four rows)", async () => {
-    const w = await wire({ setting: "on" });
-    await callEverySource(w);
-    assert.deepEqual(w.auditStore.calls.map((r) => [r.sessionId, r.tool, r.outcome]), [
-        [ROOT, "example_rest", "ok"], [ROOT, "example_query", "ok"], [CHILD, "example_rest", "ok"], [WF_SESSION, "example_rest", "ok"],
-    ]);
     noSecrets(w.auditStore.calls);
 });
 

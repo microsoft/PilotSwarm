@@ -66,50 +66,38 @@ const CASES = [
     ["bob", BOB, new Set(["m", "o"])],
 ];
 
-test("the next cursor never carries a hidden row (test bench or another identity's session)", async () => {
+test("viewer × limit matrix: pages walk every shown row once, in order, full, with cursors that never carry a hidden row", async () => {
     for (const [label, viewer, shownKinds] of CASES) {
-        for (const limit of [1, 2, 3, 4]) {
+        for (const limit of [1, 2, 3, 4, 50]) {
+            const at = `${label}/${limit}`;
             const rows = catalogRows();
             const hidden = rows.filter((r) => !shownKinds.has(r.sessionId[0]));
-            for (const page of await walk(fakeCatalog(rows), limit, viewer)) {
+            const expected = rows.filter((r) => shownKinds.has(r.sessionId[0])).map((r) => r.sessionId);
+            const pages = await walk(fakeCatalog(rows), limit, viewer);
+            const ids = pages.flatMap((p) => p.sessions.map((s) => s.sessionId));
+            // Complete, ordered, unique: only shown kinds (no bench, no other identity's session even if the catalog returned it).
+            assert.deepEqual(ids, expected, `${at}: every shown row, in order`);
+            assert.equal(new Set(ids).size, ids.length, `${at}: no row shown twice`);
+            if (limit >= expected.length) assert.equal(pages.length, 1, `${at}: one page holds everything`);
+            for (const [i, page] of pages.entries()) {
+                assert.ok(page.sessions.length <= limit, `${at}: page within limit`);
                 const text = JSON.stringify(page.nextCursor ?? null);
                 for (const h of hidden) {
-                    assert.equal(text.includes(h.sessionId), false, `${label}/${limit}: cursor carries hidden id ${h.sessionId}`);
-                    assert.equal(text.includes(String(h.updatedAt.getTime())), false, `${label}/${limit}: cursor carries hidden updatedAt of ${h.sessionId}`);
+                    assert.equal(text.includes(h.sessionId), false, `${at}: cursor carries hidden id ${h.sessionId}`);
+                    assert.equal(text.includes(String(h.updatedAt.getTime())), false, `${at}: cursor carries hidden updatedAt of ${h.sessionId}`);
                 }
-                if (page.hasMore) {
+                if (i < pages.length - 1) {
+                    assert.equal(page.hasMore, true, `${at}: more pages follow`);
+                    assert.equal(page.sessions.length, limit, `${at}: page filled`);
                     const last = page.sessions.at(-1);
-                    assert.ok(last, `${label}/${limit}: hasMore on an empty page`);
-                    assert.deepEqual(page.nextCursor, { updatedAt: last.updatedAt, sessionId: last.sessionId }, `${label}/${limit}: cursor is the last row shown`);
+                    assert.deepEqual(page.nextCursor, { updatedAt: last.updatedAt, sessionId: last.sessionId }, `${at}: cursor is the last row shown`);
                 } else {
-                    assert.equal(page.nextCursor, undefined, `${label}/${limit}: no cursor on the last page`);
+                    assert.equal(page.hasMore, false, `${at}: last page says so`);
+                    assert.equal(page.nextCursor, undefined, `${at}: no cursor on the last page`);
                 }
             }
         }
     }
-});
-
-test("paging past hidden rows reaches every shown row exactly once, in order, with full pages", async () => {
-    for (const [label, viewer, shownKinds] of CASES) {
-        for (const limit of [1, 2, 3, 4, 50]) {
-            const rows = catalogRows();
-            const expected = rows.filter((r) => shownKinds.has(r.sessionId[0])).map((r) => r.sessionId);
-            const pages = await walk(fakeCatalog(rows), limit, viewer);
-            assert.deepEqual(pages.flatMap((p) => p.sessions.map((s) => s.sessionId)), expected, `${label}/${limit}`);
-            for (const p of pages.slice(0, -1)) assert.equal(p.sessions.length, limit, `${label}/${limit}: page filled`);
-            for (const p of pages) assert.ok(p.sessions.length <= limit);
-        }
-    }
-});
-
-test("a viewer-scoped page never shows another identity's session (backstop over the catalog)", async () => {
-    const rows = catalogRows();
-    const page = await listPage(fakeCatalog(rows), { limit: 50, viewer: ALICE });
-    const ids = page.sessions.map((s) => s.sessionId);
-    assert.equal(ids.some((id) => id.startsWith("o-")), false, `bob's identity sessions listed for alice: ${ids}`);
-    assert.equal(ids.some((id) => id.startsWith("b-")), false, "test benches listed");
-    assert.deepEqual(ids.filter((id) => id.startsWith("a-")), ["a-03", "a-12"], "alice's own identity sessions are listed");
-    assert.equal(page.hasMore, false);
 });
 
 test("a page that ends on hidden rows: cursor = last shown row, and the next page resumes after the hidden ones", async () => {

@@ -181,21 +181,6 @@ test("TP-07 managed sessions, duplicate and stale requests do not prompt", async
     assert.equal(calls.submit.length, 1);
 });
 
-test("TP-10 a sub-agent's request shown in the root view opens one prompt and is answered for the tree", async () => {
-    const { controller, store, calls } = makeController();
-    controller.mergeSessionEvent("ida", approvalEvent({ requestId: "r-sub", askingSessionId: "idc" }));
-    await settle();
-    const modal = modalOf(store);
-    assert.equal(modal?.action, "identityTokenApproval");
-    assert.equal(modal.identityTokenRequest.askingSessionId, "idc");
-    controller.mergeSessionEvent("idc", approvalEvent({ requestId: "r-sub", askingSessionId: "idc" }));
-    await settle();
-    await controller.confirmModal();
-    await settle();
-    assert.deepEqual(calls.submit.map((c) => [c.sessionId, c.requestId]), [["idc", "r-sub"]], "one answer, for the asking sub-agent");
-    assert.equal(modalOf(store), null, "the child's copy does not prompt again");
-});
-
 test("TP-08 the approval event never carries a token into the transcript", async () => {
     const { controller, store } = makeController();
     controller.mergeSessionEvent("idc", approvalEvent({ token: CANARY }));
@@ -577,12 +562,17 @@ const tick = () => new Promise((resolve) => setImmediate(resolve));
 test("TP-28 a prompt raised from the parent's stream answers for the asking child, once, whichever stream it came from", async () => {
     const { controller, store, calls } = makeController();
     controller.mergeSessionEvent("ida", approvalEvent({ requestId: "r-ask", askingSessionId: "idc" }));
+    await settle();
+    assert.equal(modalOf(store)?.action, "identityTokenApproval");
+    assert.equal(modalOf(store).identityTokenRequest.askingSessionId, "idc");
+    // The child's copy arrives later on its own stream: still one prompt.
     controller.mergeSessionEvent("idc", approvalEvent({ requestId: "r-ask", askingSessionId: "idc" }));
     await settle();
     assert.equal(modalOf(store)?.identityTokenQueue?.total, 1, "one prompt for the two copies");
     await controller.confirmModal();
     await settle();
     assert.deepEqual(calls.submit.map((c) => [c.sessionId, c.requestId]), [["idc", "r-ask"]], "submitted for the asking child");
+    assert.equal(modalOf(store), null, "the child's copy does not prompt again");
 
     const deny = makeController();
     deny.controller.mergeSessionEvent("ida", approvalEvent({ requestId: "r-ask", askingSessionId: "idc" }));

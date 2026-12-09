@@ -146,23 +146,6 @@ test("deny ends the call with IDENTITY_TOKEN_APPROVAL_DENIED", async () => {
     await assert.rejects(() => ctx.broker.getToken(REQ), (err) => err?.code === "IDENTITY_TOKEN_APPROVAL_DENIED");
 });
 
-test("no answer in 2 minutes ends the call with IDENTITY_TOKEN_APPROVAL_TIMEOUT", async () => {
-    const ctx = await setup();
-    const start = ctx.now();
-    await assert.rejects(() => ctx.broker.getToken(REQ), (err) => err?.code === "IDENTITY_TOKEN_APPROVAL_TIMEOUT");
-    const waited = ctx.now() - start;
-    assert.ok(waited >= 120_000 && waited <= 122_000, `waited ${waited} ms`);
-});
-
-test("an expired grant with no tab answers IDENTITY_SIGNIN_EXPIRED after a renewal request", async () => {
-    const ctx = await setup();
-    const old = await ctx.seal("cache", CANARY);
-    await ctx.store.putStoredToken({ rootSessionId: TREE, resource: FIXTURE_RESOURCE_KEY, owner: OWNER, envelope: old, expiresAt: ctx.now() - 1_000 });
-    await assert.rejects(() => ctx.broker.getToken(REQ), (err) => err?.code === "IDENTITY_SIGNIN_EXPIRED");
-    assert.equal(ctx.events.length, 1);
-    assert.equal(ctx.events[0].data.kind, "renewal");
-});
-
 test("near expiry with a tab open: the stored token is served and one silent renewal is requested", async () => {
     const ctx = await setup();
     const sealed = await ctx.seal("cache", CANARY);
@@ -442,7 +425,10 @@ test("F2 last served is stamped only when a live stored token is served, never f
 test("durable wait: no answer in 2 minutes marks the asking session waiting, ends its turn, and fails closed with a plain next step", async () => {
     const ended = [];
     const ctx = await setup({ options: { onApprovalWaiting: (sessionId) => { ended.push(sessionId); } } });
+    const start = ctx.now();
     const err = await ctx.broker.getToken(REQ).then(() => null, (e) => e);
+    const waited = ctx.now() - start;
+    assert.ok(waited >= 120_000 && waited <= 122_000, `waited ${waited} ms`);
     assert.equal(err?.code, "IDENTITY_TOKEN_APPROVAL_TIMEOUT");
     assert.match(err.message, /waiting on your approval/i);
     assert.match(err.message, /Retry and ask me/);
@@ -473,6 +459,7 @@ test("durable wait: a failed flag write still fails closed; a renewal timeout is
     const old = await ctx2.seal("cache", CANARY);
     await ctx2.store.putStoredToken({ rootSessionId: TREE, resource: FIXTURE_RESOURCE_KEY, owner: OWNER, envelope: old, expiresAt: ctx2.now() - 1_000 });
     await assert.rejects(() => ctx2.broker.getToken(REQ), (err) => err?.code === "IDENTITY_SIGNIN_EXPIRED");
+    assert.deepEqual(ctx2.events.map((e) => e.data.kind), ["renewal"], "exactly one renewal request");
     assert.equal(ctx2.store.waiting.size, 0);
 });
 

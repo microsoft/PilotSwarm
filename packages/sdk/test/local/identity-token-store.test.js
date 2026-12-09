@@ -239,48 +239,14 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0106)", () => {
         await store.revokeStoredToken(other, "example-api", OWNER);
     });
 
-    it("TS08 canary: a full approval through the real broker leaves no plaintext token in any CMS table", async () => {
-        const events = [];
-        const broker = createIdentityTokenBroker({
-            store, keyProvider, resources: resolveIdentityTokenResources({ PILOTSWARM_IDENTITY_TOKEN_RESOURCES: FIXTURE_RESOURCES_JSON }), env: fixtureKeyProviderEnv(),
-            recordEvent: async (sessionId, event) => {
-                events.push({ sessionId, ...event });
-                await catalog.recordEvents(sessionId, [event]);
-                // The portal answers the request in the root view, where the owner sees it (steps 4–10).
-                if (sessionId !== tree) return;
-                const request = await store.getRequest(event.data.requestId);
-                const tokenExpiresAt = Date.now() + 3_600_000;
-                const envelope = await sealFor(request, tokenExpiresAt);
-                await store.writeHandoff({ requestId: request.requestId, status: "approved", envelope, tokenExpiresAt, ttlMs: 120_000 });
-            },
-            pollMs: 5,
-        });
-        const { token } = await broker.getToken({ sessionId: child, rootSessionId: tree, owner: OWNER, resourceKey: "example-api", action: "read repo", agent: "generic" });
-        expect(String(token)).toBe("[REDACTED]");
-        expect(JSON.stringify({ token })).not.toContain(CANARY);
-        expect(token.reveal()).toBe(CANARY);
-        expect(events.map((e) => e.eventType)).toEqual(["identity.token_approval_requested", "identity.token_approval_requested"]);
-        expect(events.map((e) => e.sessionId)).toEqual([child, tree]);
-        expect(JSON.stringify(events)).not.toContain(CANARY);
-        // Second call hits the token store: no new event.
-        expect((await broker.getToken({ sessionId: child, rootSessionId: tree, owner: OWNER, resourceKey: "example-api", action: "read repo", agent: "generic" })).token.reveal()).toBe(CANARY);
-        expect(events.length).toBe(2);
-
-        expect(await schemaContains(CANARY)).toEqual([]);
-        expect(await schemaContains(Buffer.from(CANARY).toString("base64"))).toEqual([]);
-        const dump = schemaDump();
-        expect(dump).toContain("identity.token_approval_requested");
-        expect(dump.includes(CANARY)).toBe(false);
-        const { rows } = await q(`SELECT count(*)::int AS n FROM ${S}.identity_tokens WHERE root_session_id = $1`, [tree]);
-        expect(rows[0].n).toBe(1);
-    });
-
-    it("TS09 canary token and DEKs: success, deny, a handoff for another request, revoke in flight and timeout leave neither in any table, dump, event or error", async () => {
+    it("TS09 canary token and DEKs: a child's approval answered in the root, deny, a handoff for another request, revoke in flight and timeout leave neither in any table, dump, event or error", async () => {
         resetFixtureVault();
         const deks = [];
         fixtureVault.onDek = (dek) => deks.push(Buffer.from(dek));
         const t2 = sid("ts09");
         await catalog.createSession(t2, { model: "m", owner: ownerInfo(OWNER), identityMode: "user" });
+        const c2 = sid("ts09-child");
+        await catalog.createSession(c2, { model: "m", parentSessionId: t2, owner: ownerInfo(OWNER) });
         const errors = [];
         const events = [];
         const outcomes = {};
@@ -306,18 +272,37 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0106)", () => {
         };
         for (const [name, answer] of Object.entries(plans)) {
             await store.revokeStoredToken(t2, "example-api", OWNER);
+            // The approval comes from a child; every other outcome from the root itself.
+            const session = name === "approve" ? c2 : t2;
+            const recipients = [];
             const broker = createIdentityTokenBroker({
                 store, keyProvider, resources: resolveIdentityTokenResources({ PILOTSWARM_IDENTITY_TOKEN_RESOURCES: FIXTURE_RESOURCES_JSON }), env: fixtureKeyProviderEnv(),
                 recordEvent: async (sessionId, event) => {
                     events.push(event);
+                    recipients.push({ sessionId, eventType: event.eventType });
                     await catalog.recordEvents(sessionId, [event]);
-                    if (answer) await answer(await store.getRequest(event.data.requestId));
+                    // The portal answers the request in the root view, where the owner sees it.
+                    if (answer && sessionId === t2) await answer(await store.getRequest(event.data.requestId));
                 },
                 pollMs: 5, approvalTimeoutMs: 300,
             });
-            const err = await caught(broker.getToken({ sessionId: t2, rootSessionId: t2, owner: OWNER, resourceKey: "example-api", action: name, agent: "generic" }));
+            const call = () => broker.getToken({ sessionId: session, rootSessionId: t2, owner: OWNER, resourceKey: "example-api", action: name, agent: "generic" });
+            const err = await caught(call());
             outcomes[name] = err ? err.code : "ok";
             if (err) errors.push(err);
+            if (name !== "approve") continue;
+            expect(recipients).toEqual([
+                { sessionId: c2, eventType: "identity.token_approval_requested" },
+                { sessionId: t2, eventType: "identity.token_approval_requested" },
+            ]);
+            const { token } = await call();
+            expect(String(token)).toBe("[REDACTED]");
+            expect(JSON.stringify({ token })).not.toContain(CANARY);
+            expect(token.reveal()).toBe(CANARY);
+            // The second call above hit the token store: no new event.
+            expect(recipients.length).toBe(2);
+            const { rows } = await q(`SELECT count(*)::int AS n FROM ${S}.identity_tokens WHERE root_session_id = $1`, [t2]);
+            expect(rows[0].n).toBe(1);
         }
         expect(outcomes).toEqual({
             approve: "ok",

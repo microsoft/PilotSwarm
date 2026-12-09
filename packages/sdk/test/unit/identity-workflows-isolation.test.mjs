@@ -428,28 +428,6 @@ test("fail closed for one run: no namespace, or no identity, refuses that run; t
     }
 });
 
-test("control: a managed session's script runs as before: loopback TCP endpoint, no namespace, no probe", async () => {
-    const sandbox = await sandboxModule();
-    // A failing probe changes nothing for a run that is not scrubbed.
-    sandbox.__setScriptSandboxProbeForTests(async () => ({ ok: false, reason: "test: must not be consulted" }));
-    try {
-        // An unknown (null) identity no longer runs as managed; identity-workflows-discovery S01 covers its refusal.
-        for (const [label, identity] of [["managed", MANAGED]]) {
-            const source = `let credential;
-try { await requestCredential("scope"); credential = "resolved"; } catch (error) { credential = error.message; }
-await setResult("done", { keys: Object.keys(process.env).sort(), endpoint: process.env.PILOTSWARM_WORKFLOW_ENDPOINT, credential });`;
-            const { runScript, reached } = scriptActivity({ source, catalog: { getSessionIdentity: async () => identity }, workflowSessionId: "wf-managed" });
-            const output = succeeded(await runScript(), label);
-            assert.match(output.endpoint, /^http:\/\/127\.0\.0\.1:\d+$/, `${label}: the loopback endpoint, reachable only outside a namespace`);
-            assert.ok(output.keys.includes("NO_COLOR"), `${label}: the unscrubbed environment as before`);
-            assert.match(output.credential, /^CREDENTIAL_REQUEST_UNSUPPORTED: scripts cannot request credentials/, label);
-            assert.ok(reached.includes("resolveToolBinding"), `${label}: its tool grant is read as before`);
-        }
-    } finally {
-        sandbox.__setScriptSandboxProbeForTests(null);
-    }
-});
-
 // ── Pure helpers ──
 
 test("env denylist: a crafted scrubbed environment carrying a credential is refused", async () => {

@@ -13,6 +13,7 @@
 
 import { describe, it, beforeAll, afterAll, expect } from "vitest";
 import { PgSessionCatalog } from "../../dist/cms.js";
+import { CMS_MIGRATIONS } from "../../dist/cms-migrations.js";
 
 const DATABASE_URL = process.env.DATABASE_URL;
 const SCHEMA = `tidsec8_${Date.now().toString(36)}`;
@@ -68,13 +69,11 @@ describe.skipIf(!DATABASE_URL)("identity sessions: no discovery through session 
         }
     });
 
-    it("S8-00 migration 0106 (identity sessions, with group discovery) is applied", async () => {
-        const { rows } = await q(`SELECT version FROM ${S}.schema_migrations WHERE version = '0106'`);
-        expect(rows.length).toBe(1);
-        const { rows: fn } = await q(
-            `SELECT pg_get_functiondef(p.oid) AS def FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-              WHERE n.nspname = $1 AND p.proname = 'cms_list_session_groups' AND p.pronargs = 0`, [SCHEMA]);
-        expect(fn[0]?.def ?? "").toMatch(/cms_is_identity_session/);
+    it("S8-00 the registered identity migration 0106 is the last one applied", async () => {
+        const registered = CMS_MIGRATIONS(SCHEMA).map((m) => m.version);
+        expect(registered.at(-1)).toBe("0106");
+        const { rows } = await q(`SELECT version FROM ${S}.schema_migrations ORDER BY version DESC LIMIT 1`);
+        expect(rows[0]?.version).toBe("0106");
     });
 
     it("S8-01 direct (unscoped) group aggregates leave identity sessions and their trees out", async () => {

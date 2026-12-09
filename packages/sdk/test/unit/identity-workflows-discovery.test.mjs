@@ -206,11 +206,14 @@ test("regression: an explicit managed identity still runs managed (loopback TCP,
     sandbox.__setScriptSandboxProbeForTests(async () => ({ ok: false, reason: "test: must not be consulted" }));
     await setSandboxOptions({ setpriv: "/nonexistent/setpriv", preflight: async () => { throw new Error("test: must not be consulted"); } });
     try {
-        const { runScript, reached } = scriptActivity({ source: `await setResult("done", { keys: Object.keys(process.env).sort(),
-            endpoint: process.env.PILOTSWARM_WORKFLOW_ENDPOINT });`, catalog: identityCatalog({ "wf-managed": MANAGED }), workflowSessionId: "wf-managed" });
+        const { runScript, reached } = scriptActivity({ source: `let credential;
+try { await requestCredential("scope"); credential = "resolved"; } catch (error) { credential = error.message; }
+await setResult("done", { keys: Object.keys(process.env).sort(), endpoint: process.env.PILOTSWARM_WORKFLOW_ENDPOINT, credential });`,
+            catalog: identityCatalog({ "wf-managed": MANAGED }), workflowSessionId: "wf-managed" });
         const output = succeeded(await runScript(), "managed");
         assert.match(output.endpoint, /^http:\/\/127\.0\.0\.1:\d+$/, "the loopback endpoint, as before");
         assert.ok(output.keys.includes("NO_COLOR"), "the unscrubbed environment, as before");
+        assert.match(output.credential, /^CREDENTIAL_REQUEST_UNSUPPORTED: scripts cannot request credentials/, "a credential request is still refused");
         assert.ok(reached.includes("resolveToolBinding"), "its tool grant is read, as before");
         assert.ok(reached.includes("enterScript"));
     } finally {

@@ -189,16 +189,13 @@ test("H-04 seal and open zero every DEK; the DEK is redacted while live; wrap an
 
 // ── H-05 provider selection ─────────────────────────────────────────────
 
-test("H-05 only keyProviderFromEnv builds a provider; fixture kinds are refused; no key is reachable from the object", async () => {
-    const { keyProviderFromEnv } = await cryptoMod();
+test("H-05 the provider is a frozen key-vault provider; no key is reachable from the object", async () => {
     const kp = createFixtureKeyProvider();
     assert.equal(kp.kind, "key-vault");
     assert.ok(Object.isFrozen(kp));
     const dump = util.inspect(kp, { showHidden: true, depth: 8 }) + JSON.stringify(kp);
     assert.ok(!/[A-Za-z0-9+/]{43}=/.test(dump), "no 32-byte key in the provider dump");
     assert.ok(!dump.includes(FIXTURE_VAULT_ACCESS), "no vault token in the provider dump");
-    assert.throws(() => keyProviderFromEnv({ PILOTSWARM_IDENTITY_TOKEN_KEY_PROVIDER: "fixture" }),
-        (e) => e?.code === "IDENTITY_TOKEN_KEY_PROVIDER_REFUSED");
 });
 
 // ── H-06 Key Vault failure paths ────────────────────────────────────────

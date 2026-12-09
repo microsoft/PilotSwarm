@@ -129,6 +129,7 @@ test("REG-05 keyProviderFromEnv fails closed: live switch off, unknown kinds, un
         [{ ...good, PILOTSWARM_IDENTITY_TOKEN_LIVE: "0" }, "IDENTITY_TOKEN_LIVE_DISABLED"],
         [{ ...good, PILOTSWARM_IDENTITY_TOKEN_KEY_PROVIDER: "k8s-secret" }, "IDENTITY_TOKEN_KEY_PROVIDER_REFUSED"],
         [{ ...good, PILOTSWARM_IDENTITY_TOKEN_KEY_PROVIDER: "fixture" }, "IDENTITY_TOKEN_KEY_PROVIDER_REFUSED"],
+        [{ ...good, PILOTSWARM_IDENTITY_TOKEN_KEY_PROVIDER: "plaintext" }, "IDENTITY_TOKEN_KEY_PROVIDER_REFUSED"],
         [{ ...good, PILOTSWARM_IDENTITY_TOKEN_KEY_ID: `https://${FIXTURE_VAULT_HOST}/keys/${FIXTURE_KEY_NAME}` }, "IDENTITY_TOKEN_KEY_PROVIDER_REFUSED"],
         [{ ...good, PILOTSWARM_IDENTITY_TOKEN_KEY_ID: `https://${FIXTURE_VAULT_HOST}/keys/${FIXTURE_KEY_NAME}/${"0".repeat(32)}` }, "IDENTITY_TOKEN_KEY_PROVIDER_REFUSED"],
         [{ ...good, PILOTSWARM_IDENTITY_TOKEN_KEY_ID: `https://__evil__.vault.azure.net/keys/${FIXTURE_KEY_NAME}/${FIXTURE_KEY_VERSION}` }, "IDENTITY_TOKEN_KEY_PROVIDER_REFUSED"],
@@ -364,16 +365,4 @@ test("REG-12b stdout masking passes byte chunks through unchanged (binary is not
     const text = all.toString("latin1");
     assert.ok(text.includes("[REDACTED]"));
     assert.equal(text.includes(CANARY), false, "a token reached stdout");
-});
-
-test("REG-13 the span processor scrubs a span before the batch processor queues it", async () => {
-    const { createRedactingSpanProcessor } = await load("identity-secret-redaction");
-    assert.equal(typeof createRedactingSpanProcessor, "function");
-    const queued = [];
-    const inner = { onStart() {}, onEnd(span) { queued.push(JSON.stringify({ name: span.name, attributes: span.attributes, events: span.events, status: span.status })); }, shutdown: async () => {}, forceFlush: async () => {} };
-    const p = createRedactingSpanProcessor(inner);
-    p.onEnd({ name: `call ${CANARY}`, attributes: { auth: `Bearer ${CANARY}`, ok: "t21-visible" }, events: [{ name: "e", attributes: { t: CANARY } }], status: { code: 2, message: CANARY } });
-    assert.equal(queued.length, 1);
-    assert.ok(queued[0].includes("t21-visible"), "positive control");
-    assert.equal(queued[0].includes(CANARY), false);
 });

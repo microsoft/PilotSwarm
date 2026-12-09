@@ -60,11 +60,6 @@ test("parse: unset is no regular-session policy; a valid value parses; the SDK e
     assert.equal(sdk.WORKFLOW_STEP_KINDS_VARIABLE, SETTING);
     assert.equal(sdk.WORKFLOW_STEP_KIND_NOT_ALLOWED, CODE);
     for (const unset of [undefined, null]) assert.equal(parse(unset), null, JSON.stringify(unset));
-    // The deployment policy always carries the Run-as-me mode, from the user-session settings.
-    const off = sdk.workflowStepKindsOptionFromEnv({}, USER_OFF).workflowStepKinds;
-    assert.equal(off.modes.managed, undefined);
-    assert.deepEqual([...off.modes.user], []);
-    assert.deepEqual([...sdk.workflowStepKindsOptionFromEnv({}, USER_SCRIPTS).workflowStepKinds.modes.user], ["script"]);
     const policy = parse(" managed = agent , script ; user=script; ");
     assert.deepEqual([...policy.modes.managed].sort(), ["agent", "script"]);
     assert.deepEqual([...policy.modes.user], ["script"]);

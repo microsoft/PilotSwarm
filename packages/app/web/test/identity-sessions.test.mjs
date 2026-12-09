@@ -169,32 +169,6 @@ test("P06 listSessions / listSessionsPage hide identity rows from everyone but t
     }
 });
 
-test("P07 readFacts (unscoped) / searchFacts / similarFacts drop identity facts (the owner's too)", async () => {
-    const { runtime } = fixture();
-    const adminFacts = factSessions(await runtime.call("readFacts", {}, admin));
-    assert.deepEqual(adminFacts.filter((s) => s === "ida" || s === "ida-child" || s === "idb"), []);
-    assert.ok(adminFacts.includes("m1") && adminFacts.includes(null), "non-identity facts kept");
-
-    const aliceFacts = factSessions(await runtime.call("readFacts", {}, alice));
-    assert.ok(!aliceFacts.includes("ida") && !aliceFacts.includes("idb"), `alice sees no identity facts: ${aliceFacts}`);
-
-    for (const [method, params] of [["searchFacts", { query: "f" }], ["similarFacts", { scopeKey: "shared:fs" }]]) {
-        const seen = factSessions(await runtime.call(method, params, admin));
-        assert.deepEqual(seen.filter((s) => s === "ida" || s === "ida-child" || s === "idb"), [], `${method} admin`);
-        const own = factSessions(await runtime.call(method, params, bob));
-        assert.ok(!own.includes("ida") && !own.includes("ida-child"), `${method} bob: ${own}`);
-    }
-
-    // Admin naming an identity session directly: refused or filtered, never its facts.
-    try {
-        const direct = factSessions(await runtime.call("readFacts", { sessionId: "ida" }, admin));
-        assert.ok(!direct.includes("ida"), "admin sessionId read leaks identity facts");
-    } catch (err) {
-        notFound(err);
-    }
-    await assert.rejects(runtime.call("readFacts", { sessionId: "ida" }, bob), notFound);
-});
-
 test("P08 a public canvas link to an identity session resolves to null", async () => {
     const { runtime, called } = fixture();
     runtime.__tokenSession = "ida";
@@ -534,6 +508,7 @@ test("P22: unscoped facts reads never return an identity session's facts, its ow
             const seen = factSessions(await runtime.call(method, params, caller));
             assert.deepEqual(seen.filter((s) => s === "ida" || s === "ida-child" || s === "idb"), [], `${method}`);
             assert.ok(seen.includes("m1"), `${method}: managed facts are unchanged`);
+            if (method === "readFacts" && caller === admin) assert.ok(seen.includes(null), "global facts are unchanged");
         }
     }
 });
