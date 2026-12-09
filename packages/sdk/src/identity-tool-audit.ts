@@ -1,5 +1,5 @@
 /**
- * The audit of every tool call made as the user (migration 0121, table identity_tool_calls).
+ * The audit of every tool call made as the user (migration 0106, table identity_tool_calls).
  *
  * One row per delegated call, keyed by the session whose tool ran: a chat session, an agent-step child or a Workflow
  * session. A Workflow script step adds its run, node execution and step. The row is written before the call is sent
@@ -118,7 +118,7 @@ export function createMemoryIdentityToolCallStore(): IdentityToolCallStore & { c
 
 /**
  * The Postgres store. Inserts need no read (the id is made here, no RETURNING); a settle and a read run in one
- * transaction that sets the owner setting, so row security (migration 0121) shows only that owner's rows.
+ * transaction that sets the owner setting, so row security (migration 0106) shows only that owner's rows.
  */
 export function createPgIdentityToolCallStore(options: { pool: any; schema: string }): IdentityToolCallStore {
     const s = `"${options.schema.replace(/"/g, '""')}"`;

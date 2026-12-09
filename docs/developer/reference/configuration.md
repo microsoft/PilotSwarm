@@ -1098,7 +1098,7 @@ is not enough.
 | `PILOTSWARM_IDENTITY_PORTAL_VAULT_CLIENT_ID` | none (required for `key-vault`) | The client ID (lowercase GUID) of the portal's dedicated vault identity. Set it on the portal and the workers. |
 | `PILOTSWARM_IDENTITY_WORKER_VAULT_CLIENT_ID` | none (required for `key-vault`) | The client ID (lowercase GUID) of the workers' dedicated vault identity. Set it on the portal and the workers. |
 | `PILOTSWARM_IDENTITY_VAULT_CLIENT_ID` | none (required for `key-vault`) | This process's own vault identity: the portal's or the worker's client ID from the two settings above. It must equal the projected workload identity (`AZURE_CLIENT_ID`); the provider never falls back to another identity. The projected tenant (`AZURE_TENANT_ID`) must be a canonical GUID (`8-4-4-4-12` hex). |
-| `PILOTSWARM_IDENTITY_TOOL_AUDIT` | `off` | `on` writes one `identity_tool_calls` row (migration 0121) for every tool call made as the user in a Run-as-me session (every tool that declares `identityCredential: "user"`): chat calls, agent-step sessions and Workflow script steps. The trusted delegate writes it: an `attempt` row before the send (if it cannot be written, nothing is sent), settled after; a refused call gets one row with its code. No token, header, argument or result is stored. `on` with no audit table in the catalog gives no user-token delegation (`IDENTITY_AUDIT_UNAVAILABLE`), so such calls refuse. Unset or `off`: no row for any source; only the services' own logs and the worker's `[identity] ...` log line remain. Any other value, a blank one included, stops the worker at startup (`IDENTITY_TOOL_AUDIT_INVALID`). The `identityToolAudit` worker option wins. |
+| `PILOTSWARM_IDENTITY_TOOL_AUDIT` | `off` | `on` writes one `identity_tool_calls` row (migration 0106) for every tool call made as the user in a Run-as-me session (every tool that declares `identityCredential: "user"`): chat calls, agent-step sessions and Workflow script steps. The trusted delegate writes it: an `attempt` row before the send (if it cannot be written, nothing is sent), settled after; a refused call gets one row with its code. No token, header, argument or result is stored. `on` with no audit table in the catalog gives no user-token delegation (`IDENTITY_AUDIT_UNAVAILABLE`), so such calls refuse. Unset or `off`: no row for any source; only the services' own logs and the worker's `[identity] ...` log line remain. Any other value, a blank one included, stops the worker at startup (`IDENTITY_TOOL_AUDIT_INVALID`). The `identityToolAudit` worker option wins. |
 | `PILOTSWARM_WORKER_SHUTDOWN_GRACE_MS` | `15000` | A worker's shutdown waits for its runtime to drain (`PILOTSWARM_WORKER_SHUTDOWN_TIMEOUT_MS`, 60 s by default), then this long for the release of its sessions and the closes; a step still waiting then is left behind and the process exits. |
 | `PILOTSWARM_PORTAL_SHUTDOWN_TIMEOUT_MS` | `20000` | The portal's whole shutdown ends within this. Unset with embedded workers: their own budget (`PILOTSWARM_WORKER_SHUTDOWN_TIMEOUT_MS` plus `PILOTSWARM_WORKER_SHUTDOWN_GRACE_MS`) plus 5 s. |
 
@@ -1140,48 +1140,38 @@ rate limit (`init.rateLimit`, refused with `IDENTITY_RATE_LIMITED` and a
 retry-after time). A tool that declares `identityCredential: "stamp"` uses
 the deployment's own credential and is refused in a Run-as-me session.
 
-User-token storage migrations are forward-only. Every token write and every
-revoke or eviction locks the tree's generation row first (migration 0114).
-Migration 0115 refuses a request, handoff or token row from a writer built
-before that order: the insert fails at once with
-`IDENTITY_TOKEN_WRITER_OUTDATED` and its transaction rolls back, so an older
-writer's token insert does not go on to take locks in the old order. A worker from this release treats
-`IDENTITY_TOKEN_WRITER_OUTDATED` as final: it returns no token, not even a
-stored one.
+User-token storage is created by migration 0106 and is forward-only. Every
+token write and every revoke or eviction locks the tree's generation row
+first. An insert trigger refuses a request, handoff or token row that lacks
+this release's writer epoch: the insert fails at once with
+`IDENTITY_TOKEN_WRITER_OUTDATED` and its transaction rolls back, so a writer
+that does not follow that lock order does not go on to take locks. A worker
+from this release treats `IDENTITY_TOKEN_WRITER_OUTDATED` as final: it returns
+no token, not even a stored one.
 
-Migration 0117 fences the token rows to this release. Request, handoff,
-token and waiting rows are under forced row security: a connection sees or
-writes them only after it sets `pilotswarm.identity_epoch` to this release's
-value, which the session catalog does on every connection before the pool
-hands it out. A process built before 0117 sets nothing, so during a rollout
-overlap or after a binary rollback it finds no stored token, request or
-handoff, and every token write it tries is refused: its Run-as-me requests fail
-closed. 0117 also moves every tree to a new generation once, so a lease taken
-before the upgrade is never current again; each Run-as-me session asks its
-owner to approve once more after the upgrade. A revoke from an older process
-still invalidates the tree, and a session delete from an older process also
-removes the tree's token rows.
+The token rows are also fenced to this release. Request, handoff, token and
+waiting rows are under forced row security: a connection sees or writes them
+only after it sets `pilotswarm.identity_epoch` to this release's value, which
+the session catalog does on every connection before the pool hands it out. A
+process that sets nothing (for example a binary from before Run-as-me during a
+rollout overlap or after a rollback) finds no stored token, request or
+handoff, and every token write it tries is refused: its Run-as-me requests
+fail closed. A revoke from such a process still invalidates the tree, and a
+session delete from it also removes the tree's token rows.
 
-An older process's revoke sweep cannot see the fenced rows, so it removes
-none. Migration 0118 keeps the owner's sweep marker unchanged for a writer
-that lacks the epoch and is subject to row security, so the revoke status
-stays `revoking` instead of reporting `revoked` while encrypted rows remain.
-Those rows are never served, because the revoke moved a generation; the next
-sweep from this release (the owner's next revoke-status request) or expiry
-removes them, and only then does the status become `revoked`.
+A revoke sweep from a process without the epoch cannot see the fenced rows,
+so it removes none. The sweep keeps the owner's sweep marker unchanged for a
+writer that lacks the epoch and is subject to row security, so the revoke
+status stays `revoking` instead of reporting `revoked` while encrypted rows
+remain. Those rows are never served, because the revoke moved a generation;
+the next sweep from this release (the owner's next revoke-status request) or
+expiry removes them, and only then does the status become `revoked`.
 
 The portal and worker Deployments use the `Recreate` strategy: each stops its
 old pods before it starts new ones, so an old and a new pod of the same
 Deployment never run together. Expect a short outage of that component on
-every rollout. Migrations run when the catalog starts. 0114, 0115, 0117 and
-0118 lock the token tables `NOWAIT`: while live token traffic holds one, the
-migration fails at once instead of queueing behind it, and the migrator rolls
-it back and retries it every 500 ms for up to one minute before start-up
-fails. `NOWAIT` covers only these migrations' table locks against online token
-traffic (token writes, revokes, evictions and soft deletes); it is not general
-deadlock freedom. The tests for it exercise the store and migrator against a
-database, not a full rollout. Hard deletes of session rows stay offline, as
-below.
+every rollout. Migrations run when the catalog starts. Hard deletes of
+session rows stay offline, as below.
 
 Limits of the fence: it is a release check, not an authorization boundary. A
 superuser or a role with `BYPASSRLS` bypasses row security, so the database
@@ -1201,7 +1191,7 @@ worker (or the reverse) during a rollout; its token traffic fails closed as
 above. The catalog sets the epoch through the `onConnect` hook of `pg-pool`
 3.13 or later; with an older `pg-pool` no connection carries the epoch and
 every Run-as-me token operation fails closed. Do not revert the schema below
-0117. Sessions are only soft-deleted online; deleting session rows outright is
+0106. Sessions are only soft-deleted online; deleting session rows outright is
 an offline operation, with every portal and worker stopped.
 
 Rollback floor: a worker or portal built before Run-as-me has no identity

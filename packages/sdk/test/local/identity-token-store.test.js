@@ -1,5 +1,5 @@
 /**
- * Identity sessions — the PG token-broker store (migration 0108).
+ * Identity sessions — the PG token-broker store (migration 0106).
  *
  * Requests, single-use encrypted handoffs with a 2-minute TTL, and the
  * encrypted token store bound to (tree, resource, owner). Only identity trees can
@@ -23,7 +23,6 @@ import fs from "node:fs";
 import { resolveIdentityTokenResources } from "../../dist/identity-token-resources.js";
 import { CMS_MIGRATIONS } from "../../dist/cms-migrations.js";
 import { runMigrations } from "../../dist/pg-migrator.js";
-import { identityTokenWriterEpochMigration } from "../../dist/migrations/identity-token-writer-epoch-0115.js";
 
 const DATABASE_URL = process.env.DATABASE_URL;
 const SCHEMA = `tidtok_${Date.now().toString(36)}`;
@@ -40,7 +39,7 @@ async function caught(promise) {
     return null;
 }
 
-describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
+describe.skipIf(!DATABASE_URL)("identity token store (migration 0106)", () => {
     let catalog, pool, store, keyProvider, savedGate;
     let tree, child, managed;
     const S = `"${SCHEMA}"`;
@@ -89,7 +88,7 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
         await catalog.initialize();
         const { default: pg } = await import("pg");
         pool = new pg.Pool({ connectionString: DATABASE_URL, max: 2 });
-        // Migration 0117 fences token rows to connections that carry the release epoch, as the catalog pool sets it.
+        // Migration 0106 fences token rows to connections that carry the release epoch, as the catalog pool sets it.
         pool.on("connect", (client) => client.query("SELECT set_config('pilotswarm.identity_epoch', '1', false)"));
         store = createPgIdentityTokenStore({ pool, schema: SCHEMA });
         keyProvider = createFixtureKeyProvider();
@@ -112,13 +111,13 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
         }
     });
 
-    it("TS01 migrations 0108 and 0109 create the request, handoff, token and generation tables", async () => {
+    it("TS01 migration 0106 creates the request, handoff, token and generation tables", async () => {
         const { rows } = await q(
             `SELECT table_name FROM information_schema.tables WHERE table_schema = $1 AND (table_name LIKE 'identity\\_token\\_%' OR table_name = 'identity_tokens') ORDER BY table_name COLLATE "C"`,
             [SCHEMA]);
         expect(rows.map((r) => r.table_name)).toEqual(["identity_token_generations", "identity_token_handoffs", "identity_token_owner_generations", "identity_token_requests", "identity_token_waiting", "identity_tokens"]);
-        const { rows: v } = await q(`SELECT version FROM ${S}.schema_migrations WHERE version IN ('0108', '0109') ORDER BY 1`);
-        expect(v.map((r) => r.version)).toEqual(["0108", "0109"]);
+        const { rows: v } = await q(`SELECT version FROM ${S}.schema_migrations WHERE version = '0106'`);
+        expect(v.map((r) => r.version)).toEqual(["0106"]);
         // A handoff answers exactly one request: it is keyed by the request id.
         const { rows: pk } = await q(
             `SELECT a.attname FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)
@@ -933,7 +932,7 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
         await old.connect();
         try {
             await old.query("SET deadlock_timeout = '100ms'");
-            // The pre-0114 writeHandoff: lock the request row by answering it, then insert the handoff.
+            // An older writeHandoff (no writer epoch): lock the request row by answering it, then insert the handoff.
             await old.query("BEGIN");
             const answered = await old.query(
                 `UPDATE ${S}.identity_token_requests SET status = 'answered' WHERE request_id = $1 AND status = 'pending'
@@ -958,63 +957,7 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
             await old.end();
         }
     });
-    it("TS30 ROLLOUT-LOCKS: the 0115 schema change never waits on a token-table lock: it fails at once, and the migrator retries until the lock is free", async () => {
-        const { default: pg } = await import("pg");
-        const deleting = new pg.Client({ connectionString: DATABASE_URL });
-        const migrating = new pg.Client({ connectionString: DATABASE_URL });
-        const retrying = new pg.Pool({ connectionString: DATABASE_URL, max: 1 });
-        await deleting.connect();
-        await migrating.connect();
-        try {
-            // A soft delete or a handoff transaction holds a token table.
-            await deleting.query("BEGIN");
-            await deleting.query(`DELETE FROM ${S}.identity_tokens WHERE false`);
-            // The schema change does not queue behind it, so it cannot close a lock cycle with it.
-            await migrating.query("BEGIN");
-            const started = Date.now();
-            const err = await caught(migrating.query(identityTokenWriterEpochMigration(SCHEMA)));
-            expect(err?.code).toBe("55P03");
-            expect(Date.now() - started).toBeLessThan(2_000);
-            await migrating.query("ROLLBACK");
-            // The migrator retries a lock conflict instead of failing the start-up.
-            const probe = { version: "9115", name: "writer_epoch_retry_probe", sql: identityTokenWriterEpochMigration(SCHEMA) };
-            const migration = caught(runMigrations(retrying, SCHEMA, [probe], 0x5151));
-            await new Promise((resolve) => setTimeout(resolve, 600));
-            expect(await caught(deleting.query(`DELETE FROM ${S}.identity_token_handoffs WHERE false`))).toBe(null);
-            expect(await caught(deleting.query(`DELETE FROM ${S}.identity_token_requests WHERE false`))).toBe(null);
-            await deleting.query("COMMIT");
-            expect(await migration).toBe(null);
-            const { rows } = await q(`SELECT count(*)::int AS n FROM ${S}.schema_migrations WHERE version = '9115'`);
-            expect(rows[0].n).toBe(1);
-        } finally {
-            await deleting.query("ROLLBACK").catch(() => {});
-            await migrating.query("ROLLBACK").catch(() => {});
-            await q(`DELETE FROM ${S}.schema_migrations WHERE version = '9115'`).catch(() => {});
-            await deleting.end();
-            await migrating.end();
-            await retrying.end();
-        }
-    });
-
-    it("TS31 ROLLOUT-LOCKS: a direct upgrade that stops after 0114 already refuses a token write without the writer epoch", async () => {
-        const { default: pg } = await import("pg");
-        const schema = `${SCHEMA}_to0114`;
-        const upgrade = new pg.Pool({ connectionString: DATABASE_URL, max: 1 });
-        try {
-            const upTo0114 = CMS_MIGRATIONS(schema).filter((m) => m.version <= "0114");
-            expect(upTo0114.at(-1).version).toBe("0114");
-            await runMigrations(upgrade, schema, upTo0114, 0x5150);
-            for (const table of ["identity_token_requests", "identity_token_handoffs", "identity_tokens"]) {
-                const err = await caught(upgrade.query(`INSERT INTO "${schema}".${table} (root_session_id) VALUES ('any')`));
-                expect(err?.message ?? "").toMatch(/IDENTITY_TOKEN_WRITER_OUTDATED/);
-            }
-        } finally {
-            await upgrade.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`).catch(() => {});
-            await upgrade.end();
-        }
-    });
-
-    it("TS32 WRITER-OUTDATED-CACHE: after the release fence, a warm-cache worker without the release epoch (rollout overlap or rollback) serves no token and writes nothing", async () => {
+    it("TS32 WRITER-OUTDATED-CACHE: a worker without the release epoch (rollout overlap or rollback) serves no token and writes nothing", async () => {
         const { default: pg } = await import("pg");
         const schema = `${SCHEMA}_fence`;
         const F = `"${schema}"`;
@@ -1022,39 +965,33 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
         const admin = new pg.Pool({ connectionString: DATABASE_URL, max: 2 });
         // The application login: not a superuser, so row security applies to it.
         const asApp = (url) => { const u = new URL(url); u.searchParams.set("options", `-c role=${role}`); return u.toString(); };
-        let oldCatalog, newCatalog, oldPool;
+        let newCatalog, oldPool;
         try {
-            const all = CMS_MIGRATIONS(schema);
-            const fence = all.find((m) => m.name === "identity_token_release_fence");
-            expect(fence?.version).toBe("0117");
-            await runMigrations(admin, schema, all.filter((m) => m.version < fence.version), 0x5151);
+            await runMigrations(admin, schema, CMS_MIGRATIONS(schema), 0x5151);
             await admin.query(`CREATE ROLE "${role}" NOLOGIN`);
             await admin.query(`GRANT USAGE ON SCHEMA ${F} TO "${role}"`);
             await admin.query(`GRANT ALL ON ALL TABLES IN SCHEMA ${F} TO "${role}"`);
             await admin.query(`GRANT ALL ON ALL SEQUENCES IN SCHEMA ${F} TO "${role}"`);
             await admin.query(`GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA ${F} TO "${role}"`);
 
-            // Before the upgrade: a worker stores a token and holds its lease.
-            oldCatalog = await PgSessionCatalog.create(DATABASE_URL, schema);
+            // This release sets the epoch on every catalog connection: it stores a token and holds its lease.
+            newCatalog = await PgSessionCatalog.create(asApp(DATABASE_URL), schema);
             const t = sid("ts32");
-            await oldCatalog.createSession(t, { model: "m", owner: ownerInfo(OWNER), identityMode: "user" });
-            const before = createPgIdentityTokenStore({ pool: admin, schema });
+            await newCatalog.createSession(t, { model: "m", owner: ownerInfo(OWNER), identityMode: "user" });
+            const current = newCatalog.identityTokenStore();
             const envelope = await sealIdentityToken(keyProvider, binding("cache", t), CANARY);
             const expiresAt = Date.now() + 50 * 60_000;
-            expect(await before.putStoredToken({ rootSessionId: t, resource: "example-api", owner: OWNER, envelope, expiresAt, generation: 0 })).toBe(true);
-            const warm = await before.getStoredToken(t, "example-api", OWNER);
+            const gen = await current.getGeneration(t);
+            expect(await current.putStoredToken({ rootSessionId: t, resource: "example-api", owner: OWNER, envelope, expiresAt, generation: gen })).toBe(true);
+            const warm = await current.getStoredToken(t, "example-api", OWNER);
             expect(warm.envelope).toEqual(envelope);
             const lease = { rootSessionId: t, owner: OWNER, generation: warm.generation, ownerGeneration: warm.ownerGeneration };
+            expect(await current.isCurrent(lease)).toBe(true);
 
-            await runMigrations(admin, schema, all, 0x5151);
-
-            // An older binary (still running during the rollout, or rolled back to) sets no release epoch.
+            // An older binary (still running during a rollout, or rolled back to) sets no release epoch.
             oldPool = new pg.Pool({ connectionString: asApp(DATABASE_URL), max: 1 });
             const old = createPgIdentityTokenStore({ pool: oldPool, schema });
-            expect(await old.isCurrent(lease)).toBe(false);
             expect(await old.getStoredToken(t, "example-api", OWNER)).toBeNull();
-            const gen = await before.getGeneration(t);
-            expect(gen).toBe(warm.generation + 1);
             const put = await caught(old.putStoredToken({ rootSessionId: t, resource: "example-api", owner: OWNER, envelope, expiresAt, generation: gen }));
             expect(put).not.toBe(null);
             const request = await caught(old.createRequest({
@@ -1062,30 +999,18 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
                 action: "x", agent: "generic", kind: "approval", expiresAt: Date.now() + 120_000,
             }));
             expect(request).not.toBe(null);
-            const { rows: none } = await admin.query(
-                `SELECT (SELECT count(*) FROM ${F}.identity_tokens WHERE root_session_id = $1 AND generation = $2)::int
-                      + (SELECT count(*) FROM ${F}.identity_token_requests WHERE root_session_id = $1)::int AS n`, [t, gen]);
+            const { rows: none } = await admin.query(`SELECT count(*)::int AS n FROM ${F}.identity_token_requests WHERE root_session_id = $1`, [t]);
             expect(none[0].n).toBe(0);
-
-            // This release sets the epoch on every catalog connection: the old lease is still refused,
-            // and the owner approves once more at the new generation.
-            newCatalog = await PgSessionCatalog.create(asApp(DATABASE_URL), schema);
-            const current = newCatalog.identityTokenStore();
-            expect(await current.isCurrent(lease)).toBe(false);
-            expect(await current.getStoredToken(t, "example-api", OWNER)).toBeNull();
-            expect(await current.putStoredToken({ rootSessionId: t, resource: "example-api", owner: OWNER, envelope, expiresAt, generation: gen })).toBe(true);
             expect((await current.getStoredToken(t, "example-api", OWNER)).envelope).toEqual(envelope);
-            expect(await old.getStoredToken(t, "example-api", OWNER)).toBeNull();
 
             // A soft delete from the older binary still clears the tree's token rows.
             await oldPool.query(`UPDATE ${F}.sessions SET deleted_at = now() WHERE session_id = $1`, [t]);
             const { rows: left } = await admin.query(`SELECT count(*)::int AS n FROM ${F}.identity_tokens WHERE root_session_id = $1`, [t]);
             expect(left[0].n).toBe(0);
-            expect(await before.getGeneration(t)).toBe(gen + 1);
+            expect(await createPgIdentityTokenStore({ pool: admin, schema }).getGeneration(t)).toBe(gen + 1);
         } finally {
             await oldPool?.end().catch(() => {});
             await newCatalog?.close?.().catch(() => {});
-            await oldCatalog?.close?.().catch(() => {});
             await admin.query(`DROP SCHEMA IF EXISTS ${F} CASCADE`).catch(() => {});
             await admin.query(`DROP OWNED BY "${role}"`).catch(() => {});
             await admin.query(`DROP ROLE IF EXISTS "${role}"`).catch(() => {});

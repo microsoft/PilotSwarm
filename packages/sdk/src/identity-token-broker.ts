@@ -84,7 +84,7 @@ export interface IdentityTokenStore {
      * Evict one refused token row version: only while the row still holds `envelope` under `generation`. In the same
      * transaction the tree generation moves on, so every renewal, handoff or token write taken under the old
      * generation is refused, even one that commits later. False when the row was already replaced or revoked.
-     * Eviction and every token-row insert serialize on the tree generation row (migration 0114): a replacement that
+     * Eviction and every token-row insert serialize on the tree generation row (migration 0106): a replacement that
      * commits first survives and the eviction answers false; a write that waits behind the eviction is refused.
      * The bump is tree-wide and happens only after a true match on the refused version. It fails closed: the tree's
      * other resources, pending approvals and outstanding leases end too and must be asked for again.

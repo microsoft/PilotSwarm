@@ -1,7 +1,7 @@
 [
   {
     "path": "src/cms-migrations.ts",
-    "blob": "e03d29a725abdaf90c96ac8addccd1a4c2bb8f3b"
+    "blob": "7074eea8bbcb74f50f5ec34d57a8ae21a8357f58"
   },
   {
     "path": "src/facts-migrations.ts",
@@ -304,20 +304,8 @@
     "blob": "89080d388eff1ac515a5cea17f281277b34232c0"
   },
   {
-    "path": "src/migrations/identity-group-discovery-0107.ts",
-    "blob": "6bdad222098d9239b21cd143fd2642b0191d4552"
-  },
-  {
     "path": "src/migrations/identity-sessions-0106.ts",
-    "blob": "0300216238a4fb655a805f4f140b674ff556dc80"
-  },
-  {
-    "path": "src/migrations/identity-token-broker-0108.ts",
-    "blob": "e0ff8f171a07f86ed31bb14707edc4deae72791a"
-  },
-  {
-    "path": "src/migrations/identity-token-lifecycle-0109.ts",
-    "blob": "42b719747a9d5e40d39e2062b2d7b89b1aae1768"
+    "blob": "7ecdef8b7cf0493db9d790d15f393d741a5709ad"
   },
   {
     "path": "src/migrations/model-event-logging-flag-0081.ts",

@@ -163,7 +163,7 @@ export interface SessionIdentity {
     provider: string | null;
     subject: string | null;
     rootSessionId: string | null;
-    /** Immutable per catalog row (CMS 0119); a reused session ID gets a new one. */
+    /** Immutable per catalog row (CMS 0106); a reused session ID gets a new one. */
     incarnation?: string | null;
 }
 

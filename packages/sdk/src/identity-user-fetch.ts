@@ -462,7 +462,7 @@ export interface IdentityTokenToolsCatalog {
     identityTokenStore?(): IdentityTokenStore;
     recordEvents(sessionId: string, events: { eventType: string; data: unknown }[]): Promise<void>;
     getSessionIdentity(sessionId: string): Promise<IdentityTreeInfo | null>;
-    /** Required when PILOTSWARM_IDENTITY_TOOL_AUDIT is on (migration 0121). */
+    /** Required when PILOTSWARM_IDENTITY_TOOL_AUDIT is on (migration 0106). */
     identityToolCallStore?(): IdentityToolCallStore;
 }
 

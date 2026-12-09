@@ -1248,9 +1248,9 @@ export interface SessionCatalog {
      * answers for soft-deleted sessions, so a deleted Run-as-me session's facts stay private.
      */
     getSessionIdentities?(sessionIds: string[], opts?: { includeDeleted?: boolean }): Promise<Map<string, SessionIdentity>>;
-    /** Identity sessions (migration 0108): the token approval/handoff/cache store. Optional for other stores. */
+    /** Identity sessions (migration 0106): the token approval/handoff/cache store. Optional for other stores. */
     identityTokenStore?(): IdentityTokenStore;
-    /** The audit of every tool call made as the user (migration 0121). */
+    /** The audit of every tool call made as the user (migration 0106). */
     identityToolCallStore?(): IdentityToolCallStore;
     /** S2RT-F3: the parent's running children as the shared budget counts them (child-budget.ts). */
     countBudgetChildren?(parentSessionId: string, excluding?: string): Promise<number>;
@@ -1790,7 +1790,7 @@ export class PgSessionCatalog implements SessionCatalog {
 
     private _identityTokenStore: IdentityTokenStore | null = null;
 
-    /** Identity sessions: the token store on this catalog's pool and schema (migration 0108). */
+    /** Identity sessions: the token store on this catalog's pool and schema (migration 0106). */
     identityTokenStore(): IdentityTokenStore {
         this._identityTokenStore ??= createPgIdentityTokenStore({
             pool: this.pool, schema: this.sql.schema,
@@ -1801,7 +1801,7 @@ export class PgSessionCatalog implements SessionCatalog {
 
     private _identityToolCallStore: IdentityToolCallStore | null = null;
 
-    /** The audit of every tool call made as the user (migration 0121). */
+    /** The audit of every tool call made as the user (migration 0106). */
     identityToolCallStore(): IdentityToolCallStore {
         this._identityToolCallStore ??= createPgIdentityToolCallStore({ pool: this.pool, schema: this.sql.schema });
         return this._identityToolCallStore;
@@ -1834,7 +1834,7 @@ export class PgSessionCatalog implements SessionCatalog {
         // query deadlines. Abandoning pool.connect() alone leaves a pending
         // physical connection that can prevent pool.end() during shutdown.
         poolConfig.connectionTimeoutMillis = 10_000;
-        // Migration 0117: Run-as-me token rows are served only to connections that carry this release's epoch. The pool
+        // Migration 0106: Run-as-me token rows are served only to connections that carry this release's epoch. The pool
         // sets it before it hands a new connection out; a connection on which it fails is closed, never used.
         (poolConfig as Record<string, unknown>).onConnect = (client: { query(sql: string): Promise<unknown> }) =>
             client.query(`SELECT set_config('${IDENTITY_TOKEN_RELEASE_SETTING}', '${IDENTITY_TOKEN_RELEASE_EPOCH}', false)`);

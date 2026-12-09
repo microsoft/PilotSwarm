@@ -36,22 +36,6 @@ import { workflowChildWorkflowsMigration } from "./migrations/workflow-child-wor
 import { workflowRerunMigration } from "./migrations/workflow-rerun-0104.js";
 import { catalogAndEventWakeMigration } from "./migrations/catalog-and-event-wake-0105.js";
 import { identitySessionsMigration } from "./migrations/identity-sessions-0106.js";
-import { identityGroupDiscoveryMigration } from "./migrations/identity-group-discovery-0107.js";
-import { identityTokenBrokerMigration } from "./migrations/identity-token-broker-0108.js";
-import { identityTokenLifecycleMigration } from "./migrations/identity-token-lifecycle-0109.js";
-import { identityTokenLastUseMigration } from "./migrations/identity-token-last-use-0110.js";
-import { identityTokenRequestContextMigration } from "./migrations/identity-token-request-context-0111.js";
-import { identityTokenRevokeMigration } from "./migrations/identity-token-revoke-0112.js";
-import { identityTokenWaitingMigration } from "./migrations/identity-token-waiting-0113.js";
-import { identityTokenGenerationFenceMigration } from "./migrations/identity-token-generation-fence-0114.js";
-import { identityTokenWriterEpochMigration } from "./migrations/identity-token-writer-epoch-0115.js";
-import { identityModeFixedMigration } from "./migrations/identity-mode-fixed-0116.js";
-import { identityTokenReleaseFenceMigration } from "./migrations/identity-token-release-fence-0117.js";
-import { identityTokenSweepFenceMigration } from "./migrations/identity-token-sweep-fence-0118.js";
-import { identityIncarnationMigration } from "./migrations/identity-incarnation-0119.js";
-import { identityScriptToolsMigration } from "./migrations/identity-script-tools-0120.js";
-import { identityToolCallsMigration } from "./migrations/identity-tool-calls-0121.js";
-import { identityToolCallBaseUrlMigration } from "./migrations/identity-tool-call-base-url-0122.js";
 
 /**
  * Return the ordered list of CMS migrations for a given schema.
@@ -468,22 +452,6 @@ export function CMS_MIGRATIONS(schema: string): MigrationEntry[] {
         { version: "0104", name: "workflow_rerun", steps: workflowRerunMigration(schema) },
         { version: "0105", name: "session_catalog_perf_and_event_notify", sql: catalogAndEventWakeMigration(schema) },
         { version: "0106", name: "identity_sessions", sql: identitySessionsMigration(schema) },
-        { version: "0107", name: "identity_group_discovery", sql: identityGroupDiscoveryMigration(schema) },
-        { version: "0108", name: "identity_token_broker", sql: identityTokenBrokerMigration(schema) },
-        { version: "0109", name: "identity_token_lifecycle", sql: identityTokenLifecycleMigration(schema) },
-        { version: "0110", name: "identity_token_last_use", sql: identityTokenLastUseMigration(schema) },
-        { version: "0111", name: "identity_token_request_context", sql: identityTokenRequestContextMigration(schema) },
-        { version: "0112", name: "identity_token_revoke_marker", sql: identityTokenRevokeMigration(schema) },
-        { version: "0113", name: "identity_token_waiting", sql: identityTokenWaitingMigration(schema) },
-        { version: "0114", name: "identity_token_generation_fence", sql: identityTokenGenerationFenceMigration(schema) },
-        { version: "0115", name: "identity_token_writer_epoch", sql: identityTokenWriterEpochMigration(schema) },
-        { version: "0116", name: "identity_mode_fixed", sql: identityModeFixedMigration(schema) },
-        { version: "0117", name: "identity_token_release_fence", sql: identityTokenReleaseFenceMigration(schema) },
-        { version: "0118", name: "identity_token_sweep_fence", sql: identityTokenSweepFenceMigration(schema) },
-        { version: "0119", name: "identity_incarnation", sql: identityIncarnationMigration(schema) },
-        { version: "0120", name: "identity_script_tools", sql: identityScriptToolsMigration(schema) },
-        { version: "0121", name: "identity_tool_calls", sql: identityToolCallsMigration(schema) },
-        { version: "0122", name: "identity_tool_call_base_url", sql: identityToolCallBaseUrlMigration(schema) },
     ];
 }
 

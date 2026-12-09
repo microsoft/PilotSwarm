@@ -196,7 +196,7 @@ test("a renewal the store rejects as written by an outdated release returns no t
     assert.equal(ctx.events.at(-1).data.kind, "renewal");
     await ctx.handOff(CANARY, ctx.now() + 3_600_000);
     const { IdentitySessionError } = await import("../../dist/identity-sessions.js");
-    // As the PG store maps the 0115 fence.
+    // As the PG store maps the writer-epoch fence.
     ctx.store.putStoredToken = async () => {
         throw new IdentitySessionError("the token write is from an older release", "IDENTITY_TOKEN_WRITER_OUTDATED", 400);
     };

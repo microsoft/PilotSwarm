@@ -1,6 +1,6 @@
 /**
  * Security review of identity sessions, item 1 "Session discovery" — CMS group procedures,
- * migration 0107 (identity_group_discovery), failing-first.
+ * migration 0106 (identity sessions: group discovery), failing-first.
  *
  * Group aggregates, group membership and placement answers must not reveal that an identity session
  * exists to anyone but its identity: not to a direct (unscoped) caller, not to an admin, not to the
@@ -25,7 +25,7 @@ const viewer = (p, isAdmin = false) => ({ provider: p.provider, subject: p.subje
 let seq = 0;
 const sid = (tag) => `idsdisc-${tag}-${Date.now().toString(36)}-${++seq}`;
 
-describe.skipIf(!DATABASE_URL)("identity sessions: no discovery through session groups (migration 0107)", () => {
+describe.skipIf(!DATABASE_URL)("identity sessions: no discovery through session groups (migration 0106)", () => {
     let catalog, pool, savedGate;
     let idRoot, idChild, mAlice, mBob;
     let gDirect, gBob, gAlice;
@@ -68,8 +68,8 @@ describe.skipIf(!DATABASE_URL)("identity sessions: no discovery through session 
         }
     });
 
-    it("S8-00 migration 0107 identity_group_discovery is applied", async () => {
-        const { rows } = await q(`SELECT version FROM ${S}.schema_migrations WHERE version = '0107'`);
+    it("S8-00 migration 0106 (identity sessions, with group discovery) is applied", async () => {
+        const { rows } = await q(`SELECT version FROM ${S}.schema_migrations WHERE version = '0106'`);
         expect(rows.length).toBe(1);
         const { rows: fn } = await q(
             `SELECT pg_get_functiondef(p.oid) AS def FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
