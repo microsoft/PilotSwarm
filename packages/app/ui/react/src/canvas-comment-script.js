@@ -22,6 +22,20 @@ export function canvasCommentKit() {
     "use strict";
 
     const PART_SELECTOR = "p,h1,h2,h3,h4,h5,h6,li,tr,td,th,pre,blockquote,figure";
+    const STATIC_TAGS = { p: 1, h1: 1, h2: 1, h3: 1, h4: 1, h5: 1, h6: 1, li: 1, tr: 1, td: 1, th: 1, pre: 1, blockquote: 1, figure: 1 };
+    // Generic blocks. A block is a part when it is a leaf (it holds text and
+    // no smaller block or part inside it holds text), or a named region.
+    const BLOCK_TAGS = { div: 1, section: 1, article: 1, aside: 1, header: 1, footer: 1, main: 1, nav: 1, figcaption: 1, dt: 1, dd: 1, summary: 1 };
+    // Controls: native ones, editable and inert areas, and interactive ARIA
+    // roles. Hover stops at a control and never walks up past it.
+    const CONTROL_TAGS = { button: 1, input: 1, select: 1, textarea: 1, label: 1, summary: 1 };
+    const CONTROL_ROLES = { button: 1, link: 1, checkbox: 1, radio: 1, switch: 1, tab: 1, menuitem: 1, option: 1, slider: 1, spinbutton: 1, textbox: 1, combobox: 1 };
+    const SPACE_RUN = /[\t-\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+/g;
+    const NON_SPACE = /[^\t-\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]/;
+    const PICKER_MAX = 1000;
+    const MARKER_MAX = 200;
+    const LABEL_MAX = 500;
+    const CLASSES_MAX = 512;
     const SVG_NS = "http://www.w3.org/2000/svg";
     const HTML_NS = "http://www.w3.org/1999/xhtml";
     const SKIP_TEXT = { script: 1, style: 1, noscript: 1, template: 1, textarea: 1, "ps-comments": 1 };
@@ -73,8 +87,12 @@ export function canvasCommentKit() {
         return { text: out.join(""), node, off };
     }
 
+    // The same result as normalizeChunks(...).text, without the offset maps.
     function normalizeText(s) {
-        return normalizeChunks([String(s == null ? "" : s)]).text;
+        let t = String(s == null ? "" : s).replace(SPACE_RUN, " ");
+        if (t.charCodeAt(0) === 32) t = t.slice(1);
+        if (t.charCodeAt(t.length - 1) === 32) t = t.slice(0, -1);
+        return t;
     }
 
     // SHA-256 runs synchronously: resolution reads the DOM and decides in one
@@ -304,10 +322,13 @@ export function canvasCommentKit() {
     // ---- DOM: text and parts --------------------------------------------------
 
     let epoch = null;
+    let builds = 0;
     function cache() {
-        if (!epoch) epoch = { text: new WeakMap(), table: new WeakMap(), header: new WeakMap(), parts: null };
+        if (!epoch) epoch = { text: new WeakMap(), table: new WeakMap(), header: new WeakMap(), svgKey: new WeakMap(), index: null };
         return epoch;
     }
+    // The page changed: the index and the text summaries are built again on
+    // their next use. Layout changes (resize, scroll) never call this.
     function invalidate() {
         epoch = null;
     }
@@ -326,17 +347,31 @@ export function canvasCommentKit() {
         return nodes;
     }
 
-    function textInfo(el) {
+    // The normalized text of an element. The offset maps are built only when
+    // a range needs them, and the hash only when it is compared.
+    function textBase(el) {
         const c = cache();
         let info = c.text.get(el);
         if (!info) {
             const nodes = textNodesUnder(el);
-            const norm = normalizeChunks(nodes.map((n) => n.data));
-            info = { nodes, norm, text: norm.text, hash: null };
+            let raw = "";
+            for (const n of nodes) raw += n.data;
+            info = { nodes, text: normalizeText(raw), hash: null, map: null };
             c.text.set(el, info);
         }
+        return info;
+    }
+
+    function textInfo(el) {
+        const info = textBase(el);
         if (info.hash === null) info.hash = hashOf(info.text);
         return info;
+    }
+
+    function normMap(el) {
+        const info = textBase(el);
+        if (!info.map) info.map = normalizeChunks(info.nodes.map((n) => n.data));
+        return info.map;
     }
 
     function isSvgPart(el) {
@@ -347,15 +382,140 @@ export function canvasCommentKit() {
         return el.localName === "svg" && !(el.parentElement && el.parentElement.closest("svg"));
     }
 
-    // Parts: the HTML blocks of PART_SELECTOR, any element with data-part, an
-    // svg label (<text>) and a whole diagram (an svg with no svg around it).
-    // A node belongs to its innermost part.
+    function roleOf(el) {
+        const r = String(el.getAttribute("role") || "").trim().toLowerCase();
+        return r.length <= 64 ? r : "";
+    }
+
+    function editableOrInert(el) {
+        if (el.hasAttribute("inert")) return true;
+        const ce = el.getAttribute("contenteditable");
+        return ce !== null && String(ce).toLowerCase() !== "false";
+    }
+
+    function isControl(el) {
+        const tag = el.localName;
+        if (el.namespaceURI === HTML_NS && CONTROL_TAGS[tag]) return true;
+        if (tag === "a" && (el.hasAttribute("href") || el.hasAttribute("xlink:href"))) return true;
+        const role = roleOf(el).split(/\s+/)[0];
+        if (role && CONTROL_ROLES[role]) return true;
+        return editableOrInert(el);
+    }
+
+    function isHiddenSelf(el) {
+        return el.hasAttribute("hidden") || el.getAttribute("aria-hidden") === "true";
+    }
+
+    function ariaLabel(el) {
+        const l = normalizeText(el.getAttribute("aria-label") || "");
+        return l.length <= LABEL_MAX ? l : "";
+    }
+
+    function labelledText(el) {
+        const ids = String(el.getAttribute("aria-labelledby") || "").trim();
+        if (!ids) return "";
+        const doc = el.ownerDocument;
+        const out = [];
+        for (const id of ids.split(/\s+/)) {
+            const t = doc.getElementById(id);
+            if (t && t !== el) { const s = normalizeText(t.textContent); if (s) out.push(s); }
+        }
+        return out.join(" ");
+    }
+
+    function classesOf(el) {
+        const raw = String(el.getAttribute("class") || "").trim();
+        if (!raw) return "";
+        const s = Array.from(new Set(raw.split(SPACE_RUN))).sort().join(" ");
+        return s.length <= CLASSES_MAX ? s : "";
+    }
+
+    // Static parts: the HTML blocks of PART_SELECTOR, any element with
+    // data-part, an svg label (<text>) and a whole diagram (an svg with no svg
+    // around it). They do not depend on the rest of the page.
+    function isStaticPart(el, inSvg) {
+        if (el.hasAttribute("data-part")) return true;
+        if (el.namespaceURI === HTML_NS) return !!STATIC_TAGS[el.localName];
+        if (el.namespaceURI === SVG_NS) return el.localName === "text" || (el.localName === "svg" && (inSvg === undefined ? isOuterSvg(el) : !inSvg));
+        return false;
+    }
+
+    // The index: one walk of the page per DOM change. It holds, for every
+    // element, whether its subtree holds text, whether a smaller block or part
+    // inside it holds text, whether it is in a control or hidden, and whether
+    // it is a part. It depends on tags, attributes and text only, never on
+    // layout or computed style, so it is the same at every width. Hidden
+    // elements stay in it: only the buttons skip them.
+    function index(doc) {
+        const c = cache();
+        if (c.index && c.index.doc === doc) return c.index;
+        builds++;
+        const idx = { doc, rec: new WeakMap(), parts: [], pool: new Map(), ids: new Map(), labels: new Map(), dataParts: [] };
+        c.index = idx;
+        const root = doc.documentElement;
+        if (!root) return idx;
+        const order = [];
+        const push = (map, key, el) => { const a = map.get(key); if (a) a.push(el); else map.set(key, [el]); };
+        const visit = (el, p) => {
+            const rec = {
+                el, parent: p, txt: false, content: false,
+                ctl: isControl(el),
+                inCtl: !!p && (p.inCtl || p.ctl),
+                hidden: (!!p && p.hidden) || isHiddenSelf(el),
+                inSvg: !!p && (p.inSvg || p.el.localName === "svg"),
+                block: el.namespaceURI === HTML_NS && !!BLOCK_TAGS[el.localName],
+                stat: false, part: false,
+            };
+            rec.stat = isStaticPart(el, rec.inSvg);
+            for (let ch = el.firstChild; ch; ch = ch.nextSibling) {
+                if (ch.nodeType === 3 && NON_SPACE.test(ch.data)) { rec.txt = true; break; }
+            }
+            idx.rec.set(el, rec);
+            order.push(rec);
+            if (el.id) push(idx.ids, el.id, el);
+            const label = ariaLabel(el);
+            if (label) push(idx.labels, label, el);
+            if (el.hasAttribute("data-part")) idx.dataParts.push(el);
+        };
+        visit(root, null);
+        const walker = doc.createTreeWalker(root, 1, {
+            acceptNode(n) { return SKIP_TEXT[String(n.localName).toLowerCase()] ? 2 : 1; },
+        });
+        for (let n = walker.nextNode(); n; n = walker.nextNode()) visit(n, idx.rec.get(n.parentNode) || null);
+        // Children come after their parent, so a reverse pass folds each
+        // child into its parent. A control keeps its subtree to itself.
+        for (let i = order.length - 1; i > 0; i--) {
+            const r = order[i];
+            const p = r.parent;
+            if (!p) continue;
+            if (r.txt) p.txt = true;
+            if (!r.ctl && (r.content || ((r.stat || r.block) && r.txt))) p.content = true;
+        }
+        for (const r of order) {
+            const el = r.el;
+            if (r.stat) r.part = true;
+            else if (r.block && !r.inCtl && !editableOrInert(el)) {
+                r.part = (r.txt && !r.content) || !!ariaLabel(el) || !!labelledText(el);
+            }
+            if (r.part) idx.parts.push(el);
+            // The pool for anonymous matching: every block, part or not, so a
+            // card that grew is still counted and a new inner leaf never
+            // stands in for it.
+            if (r.block || (r.part && !el.hasAttribute("data-part"))) push(idx.pool, el.localName, el);
+        }
+        return idx;
+    }
+
+    function recOf(el) {
+        return el && el.nodeType === 1 ? index(el.ownerDocument).rec.get(el) : undefined;
+    }
+
+    // One classifier for hover, the picker and selection capture.
     function isPart(el) {
         if (!el || el.nodeType !== 1) return false;
-        if (el.hasAttribute("data-part")) return true;
-        if (el.namespaceURI === HTML_NS) return el.matches(PART_SELECTOR);
-        if (el.namespaceURI === SVG_NS) return el.localName === "text" || isOuterSvg(el);
-        return false;
+        const r = recOf(el);
+        if (r) return r.part;
+        return isStaticPart(el);
     }
 
     function partOf(node) {
@@ -365,19 +525,37 @@ export function canvasCommentKit() {
         return null;
     }
 
-    function allParts(doc) {
-        const c = cache();
-        if (!c.parts) {
-            c.parts = Array.prototype.filter.call(doc.querySelectorAll(PART_SELECTOR + ",[data-part],svg,text"), isPart);
+    // The part a pointer over this node may comment on. A control on the
+    // way up stops the walk; a part in a control, in an editable or inert
+    // area, or in a hidden subtree gets no button.
+    function hoverPartOf(node) {
+        for (let n = node && node.nodeType === 1 ? node : node && node.parentNode; n && n.nodeType === 1; n = n.parentNode) {
+            const r = recOf(n);
+            if (r ? r.ctl : isControl(n)) return null;
+            if (r ? r.part : isStaticPart(n)) {
+                if (r ? r.inCtl || r.hidden : !!n.closest("[hidden],[aria-hidden=true],[inert]")) return null;
+                return n;
+            }
         }
-        return c.parts;
+        return null;
+    }
+
+    // A part the keyboard picker may reach: summary and custom controls too,
+    // but not parts inside controls, editable areas or hidden subtrees.
+    function pickable(el) {
+        const r = recOf(el);
+        return !!r && r.part && !r.inCtl && !r.hidden && !editableOrInert(el);
+    }
+
+    function allParts(doc) {
+        return index(doc).parts;
     }
 
     function inEditable(node) {
         const el = node && (node.nodeType === 1 ? node : node.parentElement);
         if (!el) return false;
         if (el.isContentEditable) return true;
-        return !!el.closest("input,textarea,select,[contenteditable]:not([contenteditable=false])");
+        return !!el.closest("input,textarea,select,[contenteditable]:not([contenteditable=false]),[inert]");
     }
 
     function scopeOf(el) {
@@ -402,9 +580,14 @@ export function canvasCommentKit() {
         let key = "";
         if (svg && svg.id) key = "#" + svg.id;
         else if (svg) {
-            const names = Array.prototype.map.call(svg.querySelectorAll("[data-part]"), (x) => x.getAttribute("data-part"));
-            if (svg.hasAttribute("data-part")) names.push(svg.getAttribute("data-part"));
-            key = "$" + hashOf(names.sort().join("\n")).slice(0, 16);
+            const c = cache();
+            key = c.svgKey.get(svg);
+            if (key === undefined) {
+                const names = Array.prototype.map.call(svg.querySelectorAll("[data-part]"), (x) => x.getAttribute("data-part"));
+                if (svg.hasAttribute("data-part")) names.push(svg.getAttribute("data-part"));
+                key = "$" + hashOf(names.sort().join("\n")).slice(0, 16);
+                c.svgKey.set(svg, key);
+            }
         }
         return { svg: key, name: el.getAttribute("data-part") };
     }
@@ -477,16 +660,39 @@ export function canvasCommentKit() {
         return sib ? textInfo(sib).hash : "";
     }
 
-    function candidates(doc, tag, hash, table, part) {
+    // A stored text without the head-tail mark is the whole text, so a
+    // different live text cannot have the same hash: skip the hash.
+    function mayEqual(stored, live) {
+        return typeof stored !== "string" || stored === live || stored.indexOf("\u2026") >= 0;
+    }
+
+    // Parts with the same tag and text: the data-part parts of one name, or
+    // the anonymous pool (every block, and the other parts without data-part).
+    function candidates(doc, tag, hash, table, part, text) {
+        const idx = index(doc);
         const out = [];
-        for (const el of allParts(doc)) {
+        const list = part ? idx.dataParts : (idx.pool.get(tag) || []);
+        for (const el of list) {
             if (el.localName !== tag) continue;
             if (part ? !samePart(part, partKey(el)) : el.hasAttribute("data-part")) continue;
+            if (!mayEqual(text, textBase(el).text)) continue;
             if (textInfo(el).hash !== hash) continue;
             if (!tableEvidenceEqual(table, tableOf(el))) continue;
             out.push(el);
         }
         return out;
+    }
+
+    function scopeElement(doc, scope) {
+        if (!scope || typeof scope.id !== "string" || !scope.id) return null;
+        const els = index(doc).ids.get(scope.id);
+        return els && els.length === 1 ? els[0] : null;
+    }
+
+    // Elements with this aria-label inside the scope (or the page).
+    function labelled(doc, label, within, tag) {
+        const els = index(doc).labels.get(label) || [];
+        return els.filter((e) => (!tag || e.localName === tag) && (!within || within.contains(e)));
     }
 
     function captureTarget(el) {
@@ -502,6 +708,14 @@ export function canvasCommentKit() {
         t.hash = info.hash;
         const table = tableOf(el);
         if (table) t.table = table;
+        // Supporting evidence. A label counts only when no other element in
+        // the same scope has it.
+        const role = roleOf(el);
+        if (role) t.role = role;
+        const label = ariaLabel(el);
+        if (label && labelled(doc, label, scope ? scopeElement(doc, scope) : null).length === 1) t.label = label;
+        const classes = classesOf(el);
+        if (classes) t.classes = classes;
         const same = candidates(doc, t.tag, t.hash, table, part);
         t.same = { count: same.length, index: same.indexOf(el), prev: neighborHash(el, -1), next: neighborHash(el, 1) };
         return t;
@@ -529,7 +743,7 @@ export function canvasCommentKit() {
                 if (probe.comparePoint(nodes[i], 0) >= 0 && !(container.nodeType === 3 && nodes[i] === container)) { k = i; break; }
             }
         }
-        const map = info.norm;
+        const map = normMap(el);
         let n = 0;
         while (n < map.node.length && (map.node[n] < k || (map.node[n] === k && map.off[n] < j))) n++;
         return n;
@@ -539,7 +753,7 @@ export function canvasCommentKit() {
     // an end point sits right after character i - 1.
     function domPoint(el, i, isEnd) {
         const info = textInfo(el);
-        const map = info.norm;
+        const map = normMap(el);
         if (!map.node.length) return { node: el, offset: 0 };
         if (isEnd && i > 0) {
             const at = Math.min(i, map.node.length) - 1;
@@ -597,11 +811,12 @@ export function canvasCommentKit() {
                 if (s) labels.push(s);
             }
             if (labels.length) return labels.join(" \u00b7 ");
-        } else if (el.namespaceURI === HTML_NS && el.hasAttribute("data-part") && typeof el.innerText === "string") {
+        } else if (el.namespaceURI === HTML_NS && (el.hasAttribute("data-part") || BLOCK_TAGS[el.localName]) && typeof el.innerText === "string") {
             const s = normalizeText(el.innerText);
             if (s) return s;
         }
-        return textInfo(el).text;
+        const s = textInfo(el).text;
+        return s || ariaLabel(el) || labelledText(el);
     }
 
     function capturePart(el) {
@@ -674,37 +889,70 @@ export function canvasCommentKit() {
 
     // ---- DOM: resolution -------------------------------------------------------
 
+    // A part found by its key (id, data-part name or unique label). Same
+    // text and table evidence: exact, unless it is no longer a part (it grew
+    // into a container), which is approximate. Other text: approximate. Table
+    // evidence that differs with the same text means the key moved to another
+    // row: no match.
+    function keyedResult(el, t) {
+        if (el.localName !== t.tag) return t.table ? null : { status: "approximate", reason: "text-changed", el };
+        if (textInfo(el).hash === t.hash) {
+            if (!tableEvidenceEqual(t.table, tableOf(el))) return null;
+            return isPart(el) ? { status: "exact", el } : { status: "approximate", reason: "text-changed", el };
+        }
+        return { status: "approximate", reason: "text-changed", el };
+    }
+
+    // The surviving scope, never a part at the old path: that may be another
+    // row or paragraph.
+    function scopeResult(doc, t) {
+        const sc = scopeElement(doc, t.scope);
+        return sc ? { status: "approximate", reason: "moved", el: sc } : { status: "lost", reason: "lost" };
+    }
+
     function resolveTarget(doc, t) {
         if (!t || typeof t !== "object" || typeof t.tag !== "string") return { status: "lost", reason: "lost" };
-        let idEl = null;
-        if (typeof t.id === "string" && t.id) {
-            const el = doc.getElementById(t.id);
-            if (el && el.localName === t.tag) {
-                if (textInfo(el).hash === t.hash) {
-                    if (tableEvidenceEqual(t.table, tableOf(el))) return { status: "exact", el };
-                } else idEl = el;
+        const idx = index(doc);
+        // An explicit key decides alone. If it is missing or on two elements,
+        // the thread goes to its scope or is lost: never to an anonymous match.
+        const hasId = typeof t.id === "string" && !!t.id;
+        const hasPart = !!t.part && typeof t.part === "object";
+        if (hasId || hasPart) {
+            const byId = hasId ? (idx.ids.get(t.id) || []) : [];
+            if (byId.length === 1) {
+                const r = keyedResult(byId[0], t);
+                if (r) return r;
+            } else if (hasPart && byId.length === 0) {
+                const named = idx.dataParts.filter((el) => samePart(t.part, partKey(el)));
+                if (named.length === 1) {
+                    const r = keyedResult(named[0], t);
+                    if (r) return r;
+                }
+            }
+            return scopeResult(doc, t);
+        }
+        // A label that was unique in its scope, and still is, names the part.
+        const scopeEl = scopeElement(doc, t.scope);
+        if (typeof t.label === "string" && t.label) {
+            const els = labelled(doc, t.label, scopeEl, t.tag);
+            if (els.length === 1) {
+                const r = keyedResult(els[0], t);
+                if (r) return r;
             }
         }
-        const live = candidates(doc, t.tag, t.hash, t.table, t.part);
+        const live = candidates(doc, t.tag, t.hash, t.table, null, t.text);
         let evidence = false;
         if (live.length === 1) {
-            const sc = scopeOf(live[0]);
-            evidence = !!t.table || (!!t.scope && !!sc && sc.id === t.scope.id);
+            const el = live[0];
+            const sc = scopeOf(el);
+            evidence = !!t.table || (!!t.scope && !!sc && sc.id === t.scope.id)
+                || (!!t.label && ariaLabel(el) === t.label)
+                || (!!t.classes && classesOf(el) === t.classes)
+                || (!!t.role && roleOf(el) === t.role);
         }
         const at = sameIndexMatch(t.same, live.map((el) => ({ prev: neighborHash(el, -1), next: neighborHash(el, 1) })), evidence);
         if (at >= 0) return { status: "exact", el: live[at] };
-        if (idEl) return { status: "approximate", reason: "text-changed", el: idEl };
-        if (t.part) {
-            const named = allParts(doc).filter((el) => el.localName === t.tag && samePart(t.part, partKey(el)));
-            if (named.length === 1 && textInfo(named[0]).hash !== t.hash) return { status: "approximate", reason: "text-changed", el: named[0] };
-        }
-        if (t.scope && typeof t.scope.id === "string") {
-            const sc = doc.getElementById(t.scope.id);
-            // The scope itself, never the part now at the old path: that may be
-            // another row or paragraph.
-            if (sc) return { status: "approximate", reason: "moved", el: sc };
-        }
-        return { status: "lost", reason: "lost" };
+        return scopeResult(doc, t);
     }
 
     function resolveFull(doc, anchor, quote) {
@@ -772,7 +1020,7 @@ export function canvasCommentKit() {
             const c = doc.getElementById(t.id);
             if (c && c.localName === t.tag) el = c;
         } else if (t.part && typeof t.part === "object") {
-            const found = allParts(doc).filter((c) => c.localName === t.tag && samePart(t.part, partKey(c)));
+            const found = index(doc).dataParts.filter((c) => c.localName === t.tag && samePart(t.part, partKey(c)));
             if (found.length === 1) el = found[0];
         } else if (isTable) {
             const rows = tableRowsByEvidence(doc, tb);
@@ -1003,7 +1251,9 @@ export function canvasCommentKit() {
             resolveTimer = 0;
             lastResolve = Date.now();
             if (!state) return;
-            invalidate();
+            // While the mode is on, the observer marks page changes. Without
+            // it, read the page again.
+            if (!active) invalidate();
             const ctx = { clearedRev: state.clearedRev, docRev: state.docRev };
             const next = new Map();
             for (const t of state.threads) next.set(t.tid, resolveThread(doc, t, ctx));
@@ -1231,7 +1481,7 @@ export function canvasCommentKit() {
                 d.style.cssText = "left:" + q.left + "px;top:" + q.top + "px;width:" + q.width + "px;height:" + q.height + "px";
                 paint.appendChild(d);
             }
-            for (const g of markerGroups()) {
+            for (const g of markerGroups().slice(0, MARKER_MAX)) {
                 const label = g.tids.length === 1 ? "1 comment thread" : g.tids.length + " comment threads";
                 const tid = g.tids[0];
                 const b = button("m:" + g.tids.join(" "), "marker", label, g.tids.length,
@@ -1340,9 +1590,11 @@ export function canvasCommentKit() {
         function onMouseMove(e) {
             if (!state || !state.canWrite || pointerDown) return;
             if (e.target === host) { win.clearTimeout(hideTimer); hideTimer = 0; hoverNext = null; return; }
-            const el = partOf(e.target);
-            if (el && !inEditable(el)) {
-                if (hoverEl && el !== hoverEl && hoverEl.isConnected && (el.contains(hoverEl) || hoverEl.contains(el))) moveHoverSoon(el, 300);
+            const el = hoverPartOf(e.target);
+            if (el) {
+                // One hover button. It holds its part while the pointer
+                // crosses other parts on the way to it.
+                if (hoverEl && el !== hoverEl && hoverEl.isConnected) moveHoverSoon(el, 300);
                 else setHover(el, 0);
             } else hideHoverSoon(300);
         }
@@ -1365,8 +1617,8 @@ export function canvasCommentKit() {
             pointerType = e.pointerType || pointerType;
             if (pointerType === "touch" && downAt && state && state.canWrite
                 && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) < 10 && Date.now() - downAt.t < 600) {
-                const el = partOf(e.target);
-                if (el && !inEditable(el)) setHover(el, 5000);
+                const el = hoverPartOf(e.target);
+                if (el) setHover(el, 5000);
             }
             downAt = null;
             scheduleSelection();
@@ -1423,7 +1675,14 @@ export function canvasCommentKit() {
 
         function openPicker() {
             invalidate();
-            const list = allParts(doc).filter((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && !inEditable(el); });
+            // The picker list is capped; the index behind resolution is not.
+            const list = [];
+            for (const el of allParts(doc)) {
+                if (list.length >= PICKER_MAX) break;
+                if (!pickable(el) || inEditable(el)) continue;
+                const r = el.getBoundingClientRect();
+                if (r.width > 0 && r.height > 0) list.push(el);
+            }
             if (!list.length) return;
             let i = list.findIndex((el) => el.getBoundingClientRect().bottom > 0);
             if (i < 0) i = 0;
@@ -1514,7 +1773,8 @@ export function canvasCommentKit() {
             on(win, "scroll", scheduleLayout, passive);
             on(win, "resize", scheduleLayout, { passive: true });
             mo = new win.MutationObserver(onMutations);
-            mo.observe(doc, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["id", "data-part"] });
+            mo.observe(doc, { childList: true, subtree: true, characterData: true, attributes: true,
+                attributeFilter: ["id", "data-part", "class", "role", "aria-label", "aria-labelledby", "aria-hidden", "hidden", "contenteditable", "inert", "href"] });
             if (typeof win.ResizeObserver === "function") {
                 ro = new win.ResizeObserver(scheduleLayout);
                 ro.observe(doc.documentElement);
@@ -1576,14 +1836,18 @@ export function canvasCommentKit() {
 
         win.addEventListener("message", onMessage);
         if (opts.exposeForTests) {
-            win.__psCommentsTest = { root: () => root, host: () => host, repairs: () => repairs, results: () => results };
+            win.__psCommentsTest = {
+                root: () => root, host: () => host, repairs: () => repairs, results: () => results,
+                indexBuilds: () => builds,
+                pickerKeys: () => (picker ? picker.list.map((el) => el.getAttribute("data-k") || el.localName) : []),
+            };
         }
     }
 
     return {
         normalizeChunks, normalizeText, sha256Hex, headTail, compactCell, cellsEqual, tableEvidenceEqual,
         sameIndexMatch, textAnchorResult, overrideUsable, anchorBytes, shrinkAnchor, validateState,
-        partOf, isPart, captureTarget, capturePart, captureRange, resolveThread, invalidate, start,
+        partOf, isPart, hoverPartOf, allParts, captureTarget, capturePart, captureRange, resolveThread, invalidate, start,
     };
 }
 
