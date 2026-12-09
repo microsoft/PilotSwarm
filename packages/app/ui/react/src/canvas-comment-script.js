@@ -1680,7 +1680,6 @@ export function canvasCommentKit() {
             selectionTimer = 0;
             if (!state || !state.canWrite) return;
             if (pointerDown) { scheduleSelection(); return; }
-            invalidate();
             selTarget = currentSelectionTarget();
             if (selTarget) hoverEl = null;
             scheduleLayout();
@@ -1713,15 +1712,20 @@ export function canvasCommentKit() {
             e.stopImmediatePropagation();
         }
 
+        // While the mode is on, the observer keeps the index current, so the
+        // picker and the selection reuse it.
         function openPicker() {
-            invalidate();
             // The picker list is capped; the index behind resolution is not.
+            // Rendered visibility only decides what the picker offers.
             const list = [];
             for (const el of allParts(doc)) {
                 if (list.length >= PICKER_MAX) break;
                 if (!pickable(el) || inEditable(el)) continue;
                 const r = el.getBoundingClientRect();
-                if (r.width > 0 && r.height > 0) list.push(el);
+                if (!(r.width > 0 && r.height > 0)) continue;
+                const cs = win.getComputedStyle ? win.getComputedStyle(el) : null;
+                if (cs && cs.visibility !== "visible") continue;
+                list.push(el);
             }
             if (!list.length) return;
             let i = list.findIndex((el) => el.getBoundingClientRect().bottom > 0);
@@ -1766,7 +1770,6 @@ export function canvasCommentKit() {
             // The shortcut itself reaches the page untouched: only the
             // picker keys, while the picker is open, are taken.
             if (picker) { closePicker(); return; }
-            invalidate();
             const s = currentSelectionTarget();
             if (s) { postTarget(s.cap, s.range.getBoundingClientRect()); return; }
             openPicker();

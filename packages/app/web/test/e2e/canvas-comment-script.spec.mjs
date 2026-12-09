@@ -755,7 +755,9 @@ test.describe("leaf blocks", () => {
             expect(r.status, k).not.toBe("exact");
             expect(r.k, k).not.toBe(other);
         }
-        expect(await resolveIn(frame, thread("users", caps.users))).toMatchObject({ status: "exact", k: "users" });
+        // A unique card with new neighbours and no scope or label to vouch for it: lost, as a paragraph is.
+        expect(await resolveIn(frame, thread("users", caps.users))).toMatchObject({ status: "lost", k: null });
+        expect(await resolveIn(frame, thread("uptime", caps.uptime))).toMatchObject({ status: "exact", k: "uptime" });
         // The first twin is deleted: its thread does not move to the survivor.
         frame = await openCanvas(page, edit(base, [cardHtml(base, "sat"), ""]));
         expect(await resolveIn(frame, thread("sat", caps.sat))).toMatchObject({ status: "lost", k: null });
@@ -900,8 +902,8 @@ test.describe("leaf blocks", () => {
         const moved = await resolveIn(frame, thread("m", us));
         expect(moved.k).not.toBe("sat2");
         // A label that is not unique is not recorded.
-        frame = await openCanvas(page, edit(base, [`aria-label="CSAT EU"`, `aria-label="CSAT US"`]));
-        expect((await capturePart(frame, "sat2")).anchor.target.label).toBeUndefined();
+        frame = await openCanvas(page, edit(base, [`class="kpi" data-k="sat2"`, `class="kpi" aria-label="CSAT US" data-k="sat2"`]));
+        expect((await capturePart(frame, "sat")).anchor.target.label).toBeUndefined();
     });
 
     test("L-5: controls, custom controls and editable areas stop the hover; the picker reaches summary and custom controls", async ({ page }) => {
