@@ -218,7 +218,7 @@ export function canvasCommentKit() {
     // scope. Equal parts must number exactly same.count. A neighbour counts
     // as evidence only when it holds text. A unique part must keep one such
     // neighbour, or carry other structural evidence (full row text, the same
-    // scope id, or the same place in the same parent). Twins (count 2 or
+    // scope id, or the same path as an only child). Twins (count 2 or
     // more) must keep both neighbours at same.index, so a single survivor of
     // a former pair is never a match; two twins that no neighbour tells apart
     // never match. Candidates nested in each other with the same text (a part
@@ -1028,21 +1028,23 @@ export function canvasCommentKit() {
         // An anonymous part: only candidates in its captured scope.
         const live = candidates(doc, t.tag, t.hash, t.table, null, t.text, { bound: true, scope: t.scope || null });
         const chain = live.length > 1 ? chains(live) : [0];
+        const near = live.map((el, i) => ({ prev: neighborHash(el, -1), next: neighborHash(el, 1), chain: chain[i] }));
         let evidence = false;
         const at0 = t.same && typeof t.same.index === "number" ? live[t.same.index] : undefined;
         if (at0) {
             const sc = scopeOf(at0);
+            const n0 = near[t.same.index];
             // Structural evidence for a unique part: its row, its scope id,
-            // its place in the same parent, or a label that is still unique
-            // in the same scope. Role and classes are recorded for the agent;
-            // they never vouch for a part, since utility classes repeat
-            // across the page.
+            // the same path when it has no neighbour with text then or now
+            // (an only child), or a label that is still unique in the same
+            // scope. Role and classes are recorded for the agent; they never
+            // vouch for a part, since utility classes repeat across the page.
             evidence = !!t.table || (!!t.scope && !!t.scope.id)
-                || (!!t.scope && !t.scope.id && !!sc && sc.path === t.scope.path)
+                || (!!t.scope && !t.scope.id && !!sc && sc.path === t.scope.path && !t.same.prev && !t.same.next && !n0.prev && !n0.next)
                 || (typeof t.label === "string" && !!t.label && ariaLabel(at0) === t.label
                     && labelled(doc, t.label, sc && sc.id ? scopeElement(doc, sc) : null).length === 1);
         }
-        const at = sameIndexMatch(t.same, live.map((el, i) => ({ prev: neighborHash(el, -1), next: neighborHash(el, 1), chain: chain[i] })), evidence);
+        const at = sameIndexMatch(t.same, near, evidence);
         // A match that is no longer a part (it grew into a container) goes to
         // the scope: a new inner leaf never takes the thread.
         if (at >= 0 && isPart(live[at])) return { status: "exact", el: live[at] };
