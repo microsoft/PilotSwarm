@@ -9,7 +9,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import {
     CanvasCommentsHeaderControl, CanvasCommentsSendChip, CanvasCommentsSurface, commentErrorText, commentHeaderModel,
     commentKeyAction, commentResolutionNote, commentWhere, createCommentRateLimiter, mapCommentRect, placeCommentBox,
-    validateCommentFrameMessage, commentSendOutcomeText, submitCommentDraft,
+    validateCommentFrameMessage, commentSendOutcomeText, commentSendSavedText, submitCommentDraft,
 } from "../../ui/react/src/canvas-comments-layer.js";
 import { CommentList } from "../../ui/react/src/canvas-comments-list.js";
 import { createInitialState } from "../../ui/core/src/state.js";
@@ -187,6 +187,16 @@ test("Send N saved counts only my saved items", () => {
     ]);
     assert.match(render(React.createElement(CanvasCommentsSendChip, { ui: fakeUi(comments) })), />Send 2 saved</);
     assert.equal(render(React.createElement(CanvasCommentsSendChip, { ui: fakeUi(commentsFor([threadRow("aaaaaa0001", { canEdit: false })])) })), "");
+});
+
+test("F-5: Send N saved names at most 300, and the rest wait for the next send", () => {
+    const many = commentsFor(Array.from({ length: 305 }, (_, i) => threadRow(`t${String(i).padStart(9, "0")}`)));
+    assert.equal(many.mySaved.length, 305);
+    const html = render(React.createElement(CanvasCommentsSendChip, { ui: fakeUi(many) }));
+    assert.match(html, />Send 300 saved</);
+    assert.match(html, /5 more stay saved/);
+    assert.equal(commentSendSavedText({ ok: true, remaining: 5, batchView: { status: "queued" } }), "Queued for the agent. 5 more saved; send again.");
+    assert.equal(commentSendSavedText({ ok: true, remaining: 0, batchView: { status: "queued" } }), "Queued for the agent");
 });
 
 test("the list: counts, badges, pencil only on my saved items, whole-canvas entry, Read only", () => {

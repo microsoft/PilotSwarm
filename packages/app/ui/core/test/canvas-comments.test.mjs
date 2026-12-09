@@ -493,6 +493,32 @@ test("send with nothing saved does not call the server", async () => {
     assert.equal(t.calls.length, 0);
 });
 
+test("F-5: a send takes at most 300 saved items, oldest first; the rest stay saved for the next send", async () => {
+    const tid = (i) => `t${String(i).padStart(9, "0")}`;
+    const at = (i) => new Date(Date.UTC(2026, 11, 8, 0, 0, 0) + i * 1000).toISOString();
+    // Listed newest first; one reply on the oldest thread was saved last.
+    const threads = Array.from({ length: 305 }, (_, k) => 304 - k).map((i) => thread(tid(i), { createdAt: at(i),
+        replies: i === 0 ? [{ ...reply("rrrrrr0001"), createdAt: at(400) }] : [] }));
+    const t = fakeTransport((req) => (req.op === "list"
+        ? { ok: true, me: { canComment: true }, nextAfter: null, threads }
+        : { ok: true, batch: { batch: req.batch, createdAt: "x", items: req.items.map((i) => (i.rid ? `${i.tid}/${i.rid}` : i.tid)), status: "queued", stale: false } }));
+    const c = controllerWith(t);
+    await c.loadCanvasComments("s1", 1);
+    assert.equal(myCanvasCommentSavedItems(entryOf(c.getState())).length, 306);
+    const first = await c.sendCanvasComments("s1", 1);
+    assert.equal(first.ok, true);
+    const sent = t.calls.filter((x) => x.request.op === "send").map((x) => x.request.items);
+    assert.equal(sent[0].length, 300);
+    assert.deepEqual(sent[0].slice(0, 2), [{ tid: tid(0), rid: null }, { tid: tid(1), rid: null }]);
+    assert.deepEqual(sent[0].at(-1), { tid: tid(299), rid: null });
+    assert.equal(first.remaining, 6);
+    assert.equal(myCanvasCommentSavedItems(entryOf(c.getState())).length, 6, "the rest stay saved");
+    const second = await c.sendCanvasComments("s1", 1);
+    assert.equal(second.ok, true);
+    assert.equal(second.remaining, 0);
+    assert.deepEqual(t.calls.filter((x) => x.request.op === "send")[1].request.items.at(-1), { tid: tid(0), rid: "rrrrrr0001" });
+});
+
 test("edit, delete and resolve send exactly the contract fields", async () => {
     const t = fakeTransport((req) => {
         if (req.op === "delete" && !req.rid) return { ok: true, krev: 10 };

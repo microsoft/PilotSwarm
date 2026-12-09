@@ -764,7 +764,7 @@ test.describe("leaf blocks", () => {
         expect((await resolveIn(frame, thread("sat2", caps.sat2))).status).not.toBe("exact");
     });
 
-    test("a named region takes a group comment; a card takes its own; a link and a button keep their clicks", async ({ page }) => {
+    test("a card takes its own comment; a named region gives none in its gaps; a link and a button keep their clicks", async ({ page }) => {
         await page.setViewportSize({ width: 1280, height: 800 });
         const frame = await openCanvas(page, kpi());
         await sendState(page, state());
@@ -782,11 +782,11 @@ test.describe("leaf blocks", () => {
         await page.mouse.move(v.x + 5, v.y + v.h / 2);
         let t = await click((b) => b.kind === "part" && Math.abs(b.x - (sat.right + 6)) < 3, 1);
         expect(t).toMatchObject({ quote: "4.7 / 5 Satisfaction", anchor: { kind: "part", target: { tag: "div", classes: "kpi" } } });
-        // The gap between cards belongs to the named region.
+        // The gap between cards is not the region's own text: no region button there. The picker offers the region.
         const region = await rectOf(frame, `[data-k="metrics"]`);
         await page.mouse.move(sat.right + 8, sat.y + sat.h / 2);
-        t = await click((b) => b.kind === "part" && Math.abs(b.x - (region.right + 6)) < 3, 2);
-        expect(t.anchor.target).toMatchObject({ tag: "section", label: "Key metrics" });
+        expect(await noPartButton(frame)).toEqual([]);
+        expect(region.w).toBeGreaterThan(0);
         // A link and a button in a card get no comment button and keep their clicks.
         await page.mouse.move(5, 5);
         for (const k of ["uptime-link", "uptime-btn"]) {
@@ -1026,6 +1026,173 @@ test.describe("leaf blocks", () => {
         frame = await openCanvas(page, `<!doctype html><html><body><div data-k="w"><button>Buy</button></div><div role="menuitemcheckbox" data-k="m">Bold</div></body></html>`);
         expect(await isPartK(frame, "w")).toBe(false);
         expect(await frame.evaluate(() => window.__kit.hoverPartOf(document.querySelector("[data-k=m]").firstChild))).toBeNull();
+    });
+
+    test("F-1: an anonymous part stays in its scope; equal twins go to the scope; empty neighbours never vouch", async ({ page }) => {
+        const c = (k, t) => `<div class="kpi" data-k="${k}">${t}</div>`;
+        const two = (n, s, ids = false) => `<!doctype html><html><body><section ${ids ? `id="north" ` : ""}aria-label="North" data-k="north"><div class="grid">${n}</div></section>`
+            + `<section ${ids ? `id="south" ` : ""}aria-label="South" data-k="south"><div class="grid">${s}</div></section></body></html>`;
+        // A KPI replaced in North does not pass its thread to an equal KPI in South.
+        for (const ids of [false, true]) {
+            let frame = await openCanvas(page, two(c("rev", "Revenue 12") + c("u1", "Users 5"), c("cost", "Cost 3") + c("u2", "Users 5"), ids));
+            const rev = await capturePart(frame, "rev");
+            expect(await resolveIn(frame, thread("r", rev)), String(ids)).toMatchObject({ status: "exact", k: "rev" });
+            frame = await openCanvas(page, two(c("rev", "Revenue 15") + c("u1", "Users 5"), c("rev2", "Revenue 12") + c("u2", "Users 5"), ids));
+            expect(await resolveIn(frame, thread("r", rev)), String(ids)).toMatchObject(ids ? { status: "approximate", reason: "moved", k: "north" } : { status: "lost", k: null });
+        }
+        // Two equal cards with the same neighbours: the thread stays on the scope, before and after they swap.
+        const board = (keys) => `<!doctype html><html><body><div id="board" data-k="board">${keys.map((k) => c(k, k[0] === "a" ? "Alpha" : "Beta")).join("")}</div></body></html>`;
+        let frame = await openCanvas(page, board(["b1", "a1", "b2", "a2", "b3"]));
+        const a1 = await capturePart(frame, "a1");
+        expect(a1.anchor.target.same).toMatchObject({ count: 2, index: 0 });
+        expect(await resolveIn(frame, thread("a", a1))).toMatchObject({ status: "approximate", reason: "moved", k: "board" });
+        frame = await openCanvas(page, board(["b1", "a2", "b2", "a1", "b3"]));
+        expect(await resolveIn(frame, thread("a", a1))).toMatchObject({ status: "approximate", reason: "moved", k: "board" });
+        // The last card keeps no neighbour after it: that empty side does not vouch for it.
+        const grid = (cards) => `<!doctype html><html><body><h1>Board</h1><div class="grid">${cards}</div></body></html>`;
+        frame = await openCanvas(page, grid(c("u", "Users 5") + c("c", "Cost 3") + c("r", "Revenue 12")));
+        const r = await capturePart(frame, "r");
+        expect(await resolveIn(frame, thread("r", r))).toMatchObject({ status: "exact", k: "r" });
+        frame = await openCanvas(page, grid(c("c", "Cost 9") + c("r", "Revenue 12")));
+        expect(await resolveIn(frame, thread("r", r))).toMatchObject({ status: "lost", k: null });
+        // An only child in the same place stays exact.
+        frame = await openCanvas(page, grid(`<div class="card"><p data-k="only">Hello there</p></div>`));
+        const only = await capturePart(frame, "only");
+        expect(await resolveIn(frame, thread("o", only))).toMatchObject({ status: "exact", k: "only" });
+    });
+
+    test("F-2: the comment button never covers an app control; a control clears the hover at once; a region needs its own text", async ({ page }) => {
+        await page.setViewportSize({ width: 1280, height: 800 });
+        const html = `<!doctype html><html><body style="margin:0;padding:8px;font:15px system-ui">
+<div class="card" data-k="card" style="position:relative;padding:12px 60px 12px 12px;border:1px solid #999"><span data-k="card-text">Quarterly revenue is up</span>
+<button type="button" data-k="close" style="position:absolute;top:0;right:0;width:44px;height:40px">X</button></div>
+<section aria-label="Totals" data-k="totals" style="margin-top:20px;padding:10px 10px 10px 10px"><span data-k="own">Totals for the year</span><p data-k="t1">One</p><p data-k="t2">Two</p></section>
+<script>window.log = []; document.querySelector("[data-k=close]").addEventListener("click", (e) => log.push("close:" + e.defaultPrevented));</script>
+</body></html>`;
+        const frame = await openCanvas(page, edit(html, [`<span data-k="own">Totals for the year</span>`, `Totals for the year`]));
+        await sendState(page, state());
+        const text = await rectOf(frame, `[data-k="card-text"]`);
+        const close = await rectOf(frame, `[data-k="close"]`);
+        await page.mouse.move(text.x + 5, text.y + text.h / 2);
+        const [b] = await waitButtons(frame, (x) => x.kind === "part");
+        const covers = b.x < close.right && b.x + b.w > close.x && b.y < close.bottom && b.y + b.h > close.y;
+        expect(covers, JSON.stringify({ b, close })).toBe(false);
+        // Onto the app button: the comment button goes at once, and the app gets its click.
+        await page.mouse.move(close.x + close.w / 2, close.y + close.h / 2);
+        await page.waitForTimeout(120);
+        expect((await shadowButtons(frame)).filter((x) => x.kind === "part")).toEqual([]);
+        await page.mouse.click(close.x + close.w / 2, close.y + close.h / 2);
+        expect(await frame.evaluate(() => window.log.slice())).toEqual(["close:false"]);
+        expect(await messages(page, "canvas-comment-target")).toEqual([]);
+        // A named region: its own text gives its button; its padding and its child parts do not.
+        const totals = await rectOf(frame, `[data-k="totals"]`);
+        await page.mouse.move(totals.right - 20, totals.y + 4);
+        expect(await noPartButton(frame)).toEqual([]);
+        const own = await frame.evaluate(() => {
+            const n = document.querySelector("[data-k=totals]").firstChild;
+            const r = document.createRange();
+            r.selectNodeContents(n);
+            const q = r.getBoundingClientRect();
+            return { x: q.left, y: q.top, w: q.width, h: q.height };
+        });
+        await page.mouse.move(own.x + own.w / 2, own.y + own.h / 2);
+        await waitButtons(frame, (x) => x.kind === "part" && Math.abs(x.x - (totals.right + 6)) < 3);
+        const t1 = await rectOf(frame, `[data-k="t1"]`);
+        await page.mouse.move(t1.x + 3, t1.y + t1.h / 2);
+        await waitButtons(frame, (x) => x.kind === "part" && Math.abs(x.x - (t1.right + 6)) < 3);
+    });
+
+    test("F-3: hidden twins get no marker or highlight; selections in controls get no button; commits check the part again", async ({ page }) => {
+        await page.setViewportSize({ width: 1280, height: 800 });
+        const html = `<!doctype html><html><head><style>
+body{margin:0;padding:16px 60px 16px 16px;font:15px system-ui}
+.narrow{visibility:hidden} @media (max-width:600px){.wide{visibility:hidden}.narrow{visibility:visible}}
+.stack{position:relative;height:60px}.stack>div{position:absolute;inset:0;padding:8px;border:1px solid #999}
+</style></head><body><h1>Plan</h1><div class="stack"><div class="wide" data-k="wide">Ship on Friday</div><div class="narrow" data-k="narrow">Ship on Friday</div></div>
+<p data-k="end">End of the plan.</p><div role="button" tabindex="0" data-k="rb">Open the report</div><p data-k="lp">Before <a href="#x">link text</a> after.</p>
+<div class="kpi" data-k="card">Revenue 12</div></body></html>`;
+        const frame = await openCanvas(page, html);
+        const wide = await capturePart(frame, "wide");
+        const sel = await captureText(frame, "Ship", "Friday");
+        expect(sel.anchor.start.target.same).toMatchObject({ count: 2, index: 0 });
+        await sendState(page, state([thread("w", wide), thread("s", sel)]));
+        const marks = async () => (await shadowButtons(frame)).filter((b) => b.kind === "marker").length;
+        const painted = () => frame.evaluate(() => (window.CSS && CSS.highlights ? (CSS.highlights.get("ps-comments")?.size || 0)
+            : window.__psCommentsTest.root().querySelectorAll(".tint").length));
+        await expect.poll(marks).toBeGreaterThan(0);
+        await expect.poll(painted).toBeGreaterThan(0);
+        await page.setViewportSize({ width: 390, height: 800 });
+        expect(await frame.evaluate(() => getComputedStyle(document.querySelector("[data-k=wide]")).visibility)).toBe("hidden");
+        await expect.poll(marks).toBe(0);
+        await expect.poll(painted).toBe(0);
+        // The threads stay on the hidden twin: identity does not follow visibility.
+        expect((await messages(page, "canvas-comment-resolved")).at(-1).results.map((r) => r.status)).toEqual(["exact", "exact"]);
+        await page.setViewportSize({ width: 1280, height: 800 });
+        await expect.poll(marks).toBeGreaterThan(0);
+        // A selection inside or starting in a control is not captured.
+        expect(await captureText(frame, "Open the", "report")).toBeNull();
+        expect(await captureText(frame, "link text", "after")).toBeNull();
+        expect(await captureText(frame, "End of", "plan")).not.toBeNull();
+        // The hover button and the picker check the part again when used.
+        await sendState(page, state());
+        const card = await rectOf(frame, `[data-k="card"]`);
+        await page.mouse.move(card.x + 5, card.y + card.h / 2);
+        const [b] = await waitButtons(frame, (x) => x.kind === "part");
+        await frame.evaluate(() => { document.querySelector("[data-k=card]").style.visibility = "hidden"; });
+        await page.mouse.click(...center(b));
+        await page.waitForTimeout(150);
+        expect(await messages(page, "canvas-comment-target")).toEqual([]);
+        await frame.evaluate(() => { document.querySelector("[data-k=card]").style.visibility = ""; });
+        await page.mouse.click(2, 2);
+        await page.keyboard.press("Control+Alt+KeyM");
+        await expect.poll(() => frame.evaluate(() => window.__psCommentsTest.pickerKeys().length)).toBeGreaterThan(0);
+        await frame.evaluate(() => { for (const el of document.querySelectorAll("h1,p,div")) el.style.display = "none"; });
+        await page.keyboard.press("Enter");
+        await page.waitForTimeout(150);
+        expect(await messages(page, "canvas-comment-target")).toEqual([]);
+    });
+
+    test("F-4: a hover comment reuses the index; capture on a deep page stays within budget", async ({ page }) => {
+        await page.setViewportSize({ width: 1280, height: 800 });
+        const wrap = (s, n) => (n ? `<div class="w">${wrap(s, n - 1)}</div>` : s);
+        const cards = Array.from({ length: 200 }, (_, i) => wrap(`<div class="kpi" data-k="c${i}"><strong>${i}.${i % 10}</strong> <span>Metric ${i}</span></div>`, 8)).join("");
+        const html = `<!doctype html><html><body style="margin:0;padding:16px 60px 16px 16px;font:14px system-ui"><main id="root">${wrap(`<div class="grid">${cards}</div>`, 8)}</main></body></html>`;
+        const frame = await openCanvas(page, html);
+        const perf = await frame.evaluate(() => {
+            const kit = window.__kit;
+            kit.invalidate();
+            kit.allParts(document);
+            const times = [];
+            const threads = [];
+            for (let i = 0; i < 200; i += 10) {
+                const el = document.querySelector(`[data-k="c${i}"]`);
+                const t0 = performance.now();
+                const cap = kit.capturePart(el);
+                times.push(performance.now() - t0);
+                threads.push({ tid: "t" + i, anchor: cap.anchor, quote: cap.quote, rev: 5, count: 1, open: true });
+            }
+            let exact = 0;
+            kit.invalidate();
+            for (const t of threads) if (kit.resolveThread(document, t, { clearedRev: 0, docRev: 5 }).status === "exact") exact++;
+            return { elements: document.getElementsByTagName("*").length, first: times[0], max: Math.max(...times), exact, same: threads[1].anchor.target.same };
+        });
+        console.log(`PERF capture ${browserName} ${JSON.stringify(perf)}`);
+        test.info().annotations.push({ type: "perf", description: JSON.stringify(perf) });
+        expect(perf.elements).toBeGreaterThan(2000);
+        expect(perf.same).toMatchObject({ count: 9, index: 8 });
+        expect(perf.exact).toBe(20);
+        expect(perf.max).toBeLessThan(browserName === "chromium" ? 30 : 60);
+        // A hover comment on an unchanged page does not build the index again.
+        await sendState(page, state());
+        const c3 = await rectOf(frame, `[data-k="c3"] span`);
+        await page.mouse.move(c3.x + 3, c3.y + c3.h / 2);
+        const [b] = await waitButtons(frame, (x) => x.kind === "part");
+        const builds = await frame.evaluate(() => window.__psCommentsTest.indexBuilds());
+        await page.mouse.move(...center(b), { steps: 2 });
+        await page.mouse.click(...center(b));
+        await expect.poll(async () => (await messages(page, "canvas-comment-target")).length).toBe(1);
+        expect((await messages(page, "canvas-comment-target"))[0].quote).toBe("3.3 Metric 3");
+        expect(await frame.evaluate(() => window.__psCommentsTest.indexBuilds())).toBe(builds);
     });
 
     test("a page change while comments are off is seen when they turn on", async ({ page }) => {

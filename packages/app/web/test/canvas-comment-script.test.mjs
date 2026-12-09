@@ -105,6 +105,24 @@ test("a unique part keeps one neighbour, or has structural evidence, to stay exa
     assert.equal(sameIndexMatch(one, [{ prev: "a", next: "b" }, { prev: "a", next: "b" }]), -1);
 });
 
+test("F-1: an empty neighbour never vouches; indistinguishable twins never match; a nested chain is one part", () => {
+    // First or last child: the missing neighbour is not evidence.
+    assert.equal(sameIndexMatch({ count: 1, index: 0, prev: "", next: "b" }, [{ prev: "", next: "x" }]), -1);
+    assert.equal(sameIndexMatch({ count: 1, index: 0, prev: "a", next: "" }, [{ prev: "x", next: "" }]), -1);
+    assert.equal(sameIndexMatch({ count: 1, index: 0, prev: "", next: "" }, [{ prev: "", next: "" }]), -1);
+    assert.equal(sameIndexMatch({ count: 1, index: 0, prev: "", next: "" }, [{ prev: "", next: "" }], true), 0);
+    // Two equal parts with the same nonempty neighbours: never one of them.
+    const twin = { count: 2, index: 0, prev: "P", next: "N" };
+    assert.equal(sameIndexMatch(twin, [{ prev: "P", next: "N" }, { prev: "P", next: "N" }]), -1);
+    // Twins whose only neighbours are empty are not told apart.
+    assert.equal(sameIndexMatch({ count: 2, index: 0, prev: "", next: "" }, [{ prev: "", next: "" }, { prev: "", next: "" }]), -1);
+    // A part inside a wrapper with the same text (one chain) counts as one part.
+    const chain = { count: 2, index: 1, prev: "", next: "" };
+    const nested = [{ prev: "", next: "", chain: 0 }, { prev: "", next: "", chain: 0 }];
+    assert.equal(sameIndexMatch(chain, nested, true), 1);
+    assert.equal(sameIndexMatch(chain, nested), -1);
+});
+
 test("a text anchor is exact only when both points, the quote and the context match", () => {
     const ex = { status: "exact", el: "S" }, exEnd = { status: "exact", el: "E" };
     const moved = { status: "approximate", reason: "moved", el: "M" };
