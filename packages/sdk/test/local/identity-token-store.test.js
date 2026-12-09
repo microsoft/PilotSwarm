@@ -1080,4 +1080,61 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0106)", () => {
             }
         }
     });
+
+    it("TS35 APP-LOGIN-MIGRATION: an ordinary login with no parameter grant runs the migrations, and its soft delete still clears the tree", async () => {
+        const { default: pg } = await import("pg");
+        const schema = `${SCHEMA}_app`;
+        const F = `"${schema}"`;
+        const role = `${schema}_owner`;
+        const asApp = () => { const u = new URL(DATABASE_URL); u.searchParams.set("options", `-c role=${role}`); return u.toString(); };
+        const admin = new pg.Pool({ connectionString: DATABASE_URL, max: 2 });
+        let appPool, appCatalog;
+        try {
+            // Not a superuser, and no GRANT SET ON PARAMETER: only CREATE on the database, like an application login.
+            await admin.query(`CREATE ROLE "${role}" NOLOGIN`);
+            const { rows: [{ db }] } = await admin.query("SELECT current_database() AS db");
+            await admin.query(`GRANT CREATE ON DATABASE "${db}" TO "${role}"`);
+            appPool = new pg.Pool({ connectionString: asApp(), max: 2 });
+            await runMigrations(appPool, schema, CMS_MIGRATIONS(schema), 0x5135);
+            const { rows: applied } = await admin.query(`SELECT max(version) AS v FROM ${F}.schema_migrations`);
+            expect(applied[0].v).toBe("0106");
+            const { rows: fn } = await admin.query(
+                `SELECT p.proconfig FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = $1 AND p.proname = 'cms_identity_token_rows_on_delete'`, [schema]);
+            expect(fn).toHaveLength(1);
+            expect(fn[0].proconfig).toBeNull();
+
+            appCatalog = await PgSessionCatalog.create(asApp(), schema);
+            const t = sid("ts35");
+            await appCatalog.createSession(t, { model: "m", owner: ownerInfo(OWNER), identityMode: "user" });
+            const appStore = appCatalog.identityTokenStore();
+            const gen = await appStore.getGeneration(t);
+            const envelope = await sealIdentityToken(keyProvider, binding("cache", t), CANARY);
+            expect(await appStore.putStoredToken({ rootSessionId: t, resource: "example-api", owner: OWNER, envelope, expiresAt: Date.now() + 50 * 60_000, generation: gen })).toBe(true);
+
+            // A delete from a connection without the release epoch: the trigger sets it for its own work and puts the caller's value back.
+            const client = await appPool.connect();
+            try {
+                await client.query("BEGIN");
+                await client.query(`UPDATE ${F}.sessions SET deleted_at = now() WHERE session_id = $1`, [t]);
+                const { rows: [after] } = await client.query("SELECT coalesce(current_setting('pilotswarm.identity_epoch', true), '') AS epoch");
+                expect(after.epoch).toBe("");
+                await client.query("COMMIT");
+            } finally {
+                await client.query("ROLLBACK").catch(() => {});
+                client.release();
+            }
+            const { rows: left } = await admin.query(`SELECT count(*)::int AS n FROM ${F}.identity_tokens WHERE root_session_id = $1`, [t]);
+            expect(left[0].n).toBe(0);
+            expect(await createPgIdentityTokenStore({ pool: admin, schema }).getGeneration(t)).toBe(gen + 1);
+        } finally {
+            await appCatalog?.close?.().catch(() => {});
+            await appPool?.end().catch(() => {});
+            await admin.query(`DROP SCHEMA IF EXISTS ${F} CASCADE`).catch(() => {});
+            const { rows: [{ db }] } = await admin.query("SELECT current_database() AS db");
+            await admin.query(`REVOKE CREATE ON DATABASE "${db}" FROM "${role}"`).catch(() => {});
+            await admin.query(`DROP OWNED BY "${role}"`).catch(() => {});
+            await admin.query(`DROP ROLE IF EXISTS "${role}"`).catch(() => {});
+            await admin.end();
+        }
+    });
 });

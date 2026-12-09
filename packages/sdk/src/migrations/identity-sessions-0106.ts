@@ -794,10 +794,15 @@ CREATE TRIGGER cms_identity_token_waiting_guard
     FOR EACH ROW EXECUTE FUNCTION ${s}.cms_identity_token_rows_guard();
 
 -- Soft-deleting a tree root bumps its generation and removes every token row of the tree.
--- It runs with the release epoch, so any build's session delete clears the tree.
+-- It runs with the release epoch, so any build's session delete clears the tree. The epoch is set in the body and
+-- put back before it returns: a function-level SET clause on a custom setting needs a superuser or a parameter grant
+-- when the function is created, which an application login does not have.
 CREATE OR REPLACE FUNCTION ${s}.cms_identity_token_rows_on_delete()
 RETURNS TRIGGER AS $$
+DECLARE
+    prior TEXT := current_setting('${SETTING}', true);
 BEGIN
+    PERFORM set_config('${SETTING}', ${value}, true);
     INSERT INTO ${s}.identity_token_generations (root_session_id, generation, updated_at)
         VALUES (NEW.session_id, 1, now())
         ON CONFLICT (root_session_id) DO UPDATE
@@ -806,9 +811,10 @@ BEGIN
     DELETE FROM ${s}.identity_token_handoffs WHERE root_session_id = NEW.session_id;
     DELETE FROM ${s}.identity_token_requests WHERE root_session_id = NEW.session_id OR session_id = NEW.session_id;
     DELETE FROM ${s}.identity_token_waiting WHERE root_session_id = NEW.session_id OR session_id = NEW.session_id;
+    PERFORM set_config('${SETTING}', coalesce(prior, ''), true);
     RETURN NEW;
 END;
-$$ LANGUAGE plpgsql SET ${SETTING} = ${value};
+$$ LANGUAGE plpgsql;
 
 DROP TRIGGER IF EXISTS cms_identity_token_rows_on_delete ON ${s}.sessions;
 CREATE TRIGGER cms_identity_token_rows_on_delete
