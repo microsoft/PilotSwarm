@@ -1,5 +1,5 @@
 /**
- * SEC-WF-001 (Feature 5932093), on the real PostgreSQL store: Workflow session-to-session messaging never crosses a
+ * SEC-WF-001, on the real PostgreSQL store: Workflow session-to-session messaging never crosses a
  * Run-as-me tree. With synthetic identities (two Run-as-me trees of one principal, and managed sessions of the same
  * owner), a send is refused at entry (no outbox row, so no delivery and no wake), a pending delivery to a session of
  * another tree is refused on every attempt (a retry included), a durable intake claim across trees writes nothing,

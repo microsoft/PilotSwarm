@@ -1,5 +1,5 @@
 /**
- * ENG-WF-001 (Feature 5932093), on the production path with no worker, model or cluster credential: the Workflow agent
+ * ENG-WF-001, on the production path with no worker, model or cluster credential: the Workflow agent
  * host's client creator -> the SDK client -> PostgreSQL. An agent step of a Run-as-me Workflow is created without an
  * identityAccess grant (the host has none), inherits the Workflow's identity and root, and is verified as stored before it
  * is used. A pre-existing row with the step's id that is not that step is refused (IDENTITY_STEP_MISMATCH) and nothing is

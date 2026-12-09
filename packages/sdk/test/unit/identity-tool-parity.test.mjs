@@ -1,5 +1,5 @@
 /**
- * BUG-2 (Feature 5932093): one tool policy for Run-as-me sessions.
+ * BUG-2: one tool policy for Run-as-me sessions.
  *
  * Generated parity: for every session context and every combination of tree settings, the same session is built
  * twice through the real SessionManager assembly, once regular and once Run-as-me. The Run-as-me session must be

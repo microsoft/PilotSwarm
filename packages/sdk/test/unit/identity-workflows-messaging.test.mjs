@@ -1,5 +1,5 @@
 /**
- * SEC-WF-001 (Feature 5932093): Workflow session-to-session messaging never crosses a Run-as-me tree. The locked
+ * SEC-WF-001: Workflow session-to-session messaging never crosses a Run-as-me tree. The locked
  * typed-input rule (send, typed input, receive admission, delivery and its retries) and the request rule refuse
  * any pair where either session is Run-as-me, unless both are Run-as-me sessions of the same principal in the same
  * tree. An unknown identity mode fails closed. Managed pairs are decided exactly as before.

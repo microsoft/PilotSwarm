@@ -1,5 +1,5 @@
 ------------------------- MODULE WorkflowMessaging -------------------------
-(* SEC-WF-001 (Feature 5932093): Workflow session-to-session messaging never   *)
+(* SEC-WF-001: Workflow session-to-session messaging never                *)
 (* crosses a Run-as-me tree. Sessions have a mode (managed / user / unknown), *)
 (* a principal and a tree root. A send, a request, a response or typed input  *)
 (* is checked when it is entered and again on every delivery attempt (the     *)

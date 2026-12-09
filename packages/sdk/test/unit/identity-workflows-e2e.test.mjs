@@ -1,5 +1,5 @@
 /**
- * Acceptance (owner, Feature 5932093): a Run-as-me session starts a small Workflow, the Workflow's agent step calls
+ * Acceptance (owner): a Run-as-me session starts a small Workflow, the Workflow's agent step calls
  * a tool that declares `identityCredential: "user"`, and the call uses the owner's delegate — never the cluster identity.
  *
  * The test drives the real SessionManager and ManagedSession turn path. Only the Copilot CLI session is a fake: its
