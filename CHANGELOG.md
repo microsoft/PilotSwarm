@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+**Migration 0106** adds the `sessions.agent_package` column and
+`cms_set_session_agent_package`. It is additive: workers and portals of the
+previous release ignore the column, so a rolling deploy works.
+
+### Session details show the package version the session's agent ran
+
+After a package was re-uploaded, nothing showed whether a session already ran
+the new version: Session details showed only the agent's name. Now each turn
+that resolves a session's bound agent records the agent's published package
+(name, installed version and SHA256) on the session row. The row changes only
+when the value changes. Session details show it on the Agent row
+(`triager · fixture-kit 1.1.0`), and the terminal session summary adds a
+Package line. `SessionRow` and `PilotSwarmSessionView` carry it as
+`agentPackage`. An agent that is not from a published package shows its name
+only, as before.
+
 ## 0.8.24 — 2026-12-08
 
 **Upgrade: rolling deploy from 0.8.23 works.** No migration and no
