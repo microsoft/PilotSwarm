@@ -253,25 +253,17 @@ function managerFixture(t, storeExtra) {
 }
 const toolOf = (config, name) => (config.tools ?? []).find((tool) => tool.name === name);
 
-test("RB-F6 an identity root and child on a scoping store get working tree facts; search and graph stay off", async (t) => {
+test("RB-F6 a scoping store receives no calls from an identity root or child", async (t) => {
     withFlag(t, "1");
     const { manager, configs, facts } = managerFixture(t, { supportsIdentityScoping: true });
     for (const id of ["ida-root", "ida-child"]) {
         await manager.getOrCreate(id, { toolNames: [] }, { turnIndex: 0 });
         const config = configs.at(-1);
         for (const name of ["store_fact", "read_facts", "delete_fact"]) {
-            assert.ok(config.availableTools.includes(name), `${id}: ${name} is offered`);
-            const decision = await config.onPermissionRequest({ kind: "custom-tool", toolName: name }, { sessionId: id });
-            assert.match(String(decision?.kind), /^approve/, `${id}: ${name} can be called`);
+            const result = await toolOf(config, name).handler({ key: "k", value: 1 }, { sessionId: id });
+            assert.equal(result?.code, OFF, `${id}: ${name} must refuse`);
         }
-        const before = facts.calls.length;
-        const stored = await toolOf(config, "store_fact").handler({ key: "k", value: 1 }, { sessionId: id });
-        assert.doesNotMatch(text(stored), new RegExp(`${OFF}|${DENIED}`), `${id}: ${text(stored)}`);
-        const methods = facts.calls.slice(before).map((call) => call.method);
-        assert.ok(methods.includes("storeFact"), `${id}: the fact is written`);
-        assert.ok(methods.indexOf("markIdentityPrivateSessions") < methods.indexOf("storeFact"), `${id}: the session is marked private before the write`);
-        const search = toolOf(config, "facts_search");
-        if (search) assert.match(text(await search.handler({ query: "q" }, { sessionId: id })), new RegExp(OFF));
+        assert.deepEqual(facts.calls, [], `${id}: no reads, writes or private marks`);
     }
 });
 
