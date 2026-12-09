@@ -29,7 +29,10 @@ export function canvasCommentKit() {
     // Controls: native ones, editable and inert areas, and interactive ARIA
     // roles. Hover stops at a control and never walks up past it.
     const CONTROL_TAGS = { button: 1, input: 1, select: 1, textarea: 1, label: 1, summary: 1 };
-    const CONTROL_ROLES = { button: 1, link: 1, checkbox: 1, radio: 1, switch: 1, tab: 1, menuitem: 1, option: 1, slider: 1, spinbutton: 1, textbox: 1, combobox: 1 };
+    const CONTROL_ROLES = {
+        button: 1, link: 1, checkbox: 1, radio: 1, switch: 1, tab: 1, menuitem: 1, menuitemcheckbox: 1, menuitemradio: 1,
+        option: 1, slider: 1, spinbutton: 1, textbox: 1, searchbox: 1, combobox: 1, treeitem: 1, scrollbar: 1,
+    };
     const SPACE_RUN = /[\t-\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+/g;
     const NON_SPACE = /[^\t-\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]/;
     const PICKER_MAX = 1000;
@@ -486,11 +489,12 @@ export function canvasCommentKit() {
             }
             idx.rec.set(el, rec);
             order.push(rec);
-            if (el.id) push(idx.ids, el.id, el);
             const label = ariaLabel(el);
             if (label) push(idx.labels, label, el);
             if (el.hasAttribute("data-part")) idx.dataParts.push(el);
         };
+        // Keys are counted on every element, also inside skipped ones.
+        for (const el of doc.querySelectorAll("[id]")) if (el.id) push(idx.ids, el.id, el);
         visit(root, null);
         const walker = doc.createTreeWalker(root, 1, {
             acceptNode(n) { return SKIP_TEXT[String(n.localName).toLowerCase()] ? 2 : 1; },
@@ -502,7 +506,9 @@ export function canvasCommentKit() {
             const r = order[i];
             const p = r.parent;
             if (!p) continue;
-            if (r.txt) p.txt = true;
+            // A control keeps its text to itself: a wrapper around a button
+            // is not a leaf for the button's label.
+            if (r.txt && !r.ctl) p.txt = true;
             if (r.skipIn) p.skipIn = true;
             if (!r.ctl && (r.content || ((r.stat || r.block) && r.txt))) p.content = true;
         }
@@ -932,6 +938,11 @@ export function canvasCommentKit() {
             if (!tableEvidenceEqual(t.table, tableOf(el))) return null;
             return isPart(el) ? { status: "exact", el } : { status: "approximate", reason: "text-changed", el };
         }
+        // A changed table part must still be in the same table and column.
+        if (t.table) {
+            const live = tableOf(el);
+            if (!live || live.key !== t.table.key || (live.col === undefined ? t.table.col !== undefined : live.col !== t.table.col)) return null;
+        }
         return { status: "approximate", reason: "text-changed", el };
     }
 
@@ -963,29 +974,24 @@ export function canvasCommentKit() {
             }
             return scopeResult(doc, t);
         }
-        // A label that was unique in its scope, and still is, supports a
-        // match with the same text, even when the neighbours changed. It is
-        // not a key: with other text, the anonymous rules decide.
-        const scopeEl = scopeElement(doc, t.scope);
-        if (typeof t.label === "string" && t.label) {
-            const els = labelled(doc, t.label, scopeEl, t.tag);
-            if (els.length === 1 && textInfo(els[0]).hash === t.hash) {
-                const r = keyedResult(els[0], t);
-                if (r) return r;
-            }
-        }
         const live = candidates(doc, t.tag, t.hash, t.table, null, t.text);
         let evidence = false;
         if (live.length === 1) {
             const el = live[0];
             const sc = scopeOf(el);
-            evidence = !!t.table || (!!t.scope && !!sc && sc.id === t.scope.id)
-                || (!!t.label && ariaLabel(el) === t.label)
-                || (!!t.classes && classesOf(el) === t.classes)
-                || (!!t.role && roleOf(el) === t.role);
+            const sameScope = t.scope ? !!sc && sc.id === t.scope.id : !sc;
+            // Structural evidence for a unique part: its row, its scope id, or
+            // a label that is still unique in the same scope. Role and classes
+            // are recorded for the agent; they never vouch for a part, since
+            // utility classes repeat across the page.
+            evidence = !!t.table || (!!t.scope && sameScope)
+                || (sameScope && typeof t.label === "string" && !!t.label && ariaLabel(el) === t.label
+                    && labelled(doc, t.label, sc ? scopeElement(doc, sc) : null).length === 1);
         }
         const at = sameIndexMatch(t.same, live.map((el) => ({ prev: neighborHash(el, -1), next: neighborHash(el, 1) })), evidence);
-        if (at >= 0) return { status: "exact", el: live[at] };
+        // A match that is no longer a part (it grew into a container) goes to
+        // the scope: a new inner leaf never takes the thread.
+        if (at >= 0 && isPart(live[at])) return { status: "exact", el: live[at] };
         return scopeResult(doc, t);
     }
 
@@ -1051,11 +1057,11 @@ export function canvasCommentKit() {
         }
         let el = null;
         if (typeof t.id === "string" && t.id) {
-            const c = doc.getElementById(t.id);
-            if (c && c.localName === t.tag) el = c;
+            const found = index(doc).ids.get(t.id) || [];
+            if (found.length === 1 && found[0].localName === t.tag) el = found[0];
         } else if (t.part && typeof t.part === "object") {
-            const found = index(doc).dataParts.filter((c) => c.localName === t.tag && samePart(t.part, partKey(c)));
-            if (found.length === 1) el = found[0];
+            const found = index(doc).dataParts.filter((c) => samePart(t.part, partKey(c)));
+            if (found.length === 1 && found[0].localName === t.tag) el = found[0];
         } else if (isTable) {
             const rows = tableRowsByEvidence(doc, tb);
             if (rows.length === 1) el = t.tag === "tr" ? rows[0] : rows[0].cells[tb.col] || null;
