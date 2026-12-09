@@ -931,11 +931,13 @@ export function canvasCommentKit() {
             }
             return scopeResult(doc, t);
         }
-        // A label that was unique in its scope, and still is, names the part.
+        // A label that was unique in its scope, and still is, supports a
+        // match with the same text, even when the neighbours changed. It is
+        // not a key: with other text, the anonymous rules decide.
         const scopeEl = scopeElement(doc, t.scope);
         if (typeof t.label === "string" && t.label) {
             const els = labelled(doc, t.label, scopeEl, t.tag);
-            if (els.length === 1) {
+            if (els.length === 1 && textInfo(els[0]).hash === t.hash) {
                 const r = keyedResult(els[0], t);
                 if (r) return r;
             }

@@ -921,7 +921,7 @@ test.describe("leaf blocks", () => {
         const c = await rectOf(frame, `[data-k="card-text"]`);
         await page.mouse.move(c.x + 3, c.y + c.h / 2);
         await waitButtons(frame, (b) => b.kind === "part");
-        await page.mouse.move(2, 2);
+        await page.mouse.click(2, 2);
         await page.keyboard.press("Control+Alt+KeyM");
         await expect.poll(() => frame.evaluate(() => window.__psCommentsTest.pickerKeys().length)).toBeGreaterThan(0);
         const keys = await frame.evaluate(() => window.__psCommentsTest.pickerKeys());
@@ -979,7 +979,7 @@ test.describe("leaf blocks", () => {
         await frame.evaluate(() => { document.querySelector("[data-k=title]").textContent = "Service health now"; });
         await expect.poll(() => frame.evaluate(() => window.__psCommentsTest.indexBuilds())).toBeGreaterThan(builds);
         expect((await messages(page, "canvas-comment-resolved")).at(-1).results[0].status).toBe("exact");
-        await page.mouse.move(2, 2);
+        await page.mouse.click(2, 2);
         await page.keyboard.press("Control+Alt+KeyM");
         await expect.poll(() => frame.evaluate(() => window.__psCommentsTest.pickerKeys().length)).toBe(1000);
     });
