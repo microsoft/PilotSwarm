@@ -984,6 +984,16 @@ test.describe("leaf blocks", () => {
         await expect.poll(() => frame.evaluate(() => window.__psCommentsTest.pickerKeys().length)).toBe(1000);
     });
 
+    test("a page change while comments are off is seen when they turn on", async ({ page }) => {
+        const frame = await openCanvas(page, kpi());
+        const users = await capturePart(frame, "users");
+        await sendState(page, state([thread("u", users)], { on: false }));
+        await expect.poll(async () => (await messages(page, "canvas-comment-resolved")).at(-1)?.results[0].status).toBe("exact");
+        await frame.evaluate(() => { document.querySelector("[data-k=users] strong").textContent = "13,001"; });
+        await sendState(page, state([thread("u", users)], { gen: 2 }));
+        await expect.poll(async () => (await messages(page, "canvas-comment-resolved")).filter((m) => m.gen === 2).at(-1)?.results[0].status).toBe("lost");
+    });
+
     test("a dense dashboard of 2,000 elements resolves within budget", async ({ page }) => {
         const cards = Array.from({ length: 500 }, (_, i) => `<div class="kpi" data-k="c${i}"><strong>${(i * 37) % 1000}.${i % 10}</strong><span>Metric ${i}</span><small>${i % 7 ? "steady" : "rising"}</small></div>`).join("");
         const html = `<!doctype html><html><body><h1>Dense</h1><section aria-label="All metrics"><div class="grid">${cards}</div></section></body></html>`;
