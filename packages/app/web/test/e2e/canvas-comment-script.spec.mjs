@@ -757,7 +757,8 @@ test.describe("leaf blocks", () => {
         }
         // A unique card with new neighbours and no scope or label to vouch for it: lost, as a paragraph is.
         expect(await resolveIn(frame, thread("users", caps.users))).toMatchObject({ status: "lost", k: null });
-        expect(await resolveIn(frame, thread("uptime", caps.uptime))).toMatchObject({ status: "exact", k: "uptime" });
+        // The last card keeps only its missing next neighbour, which never vouches (F-1).
+        expect(await resolveIn(frame, thread("uptime", caps.uptime))).toMatchObject({ status: "lost", k: null });
         // The first twin is deleted: its thread does not move to the survivor.
         frame = await openCanvas(page, edit(base, [cardHtml(base, "sat"), ""]));
         expect(await resolveIn(frame, thread("sat", caps.sat))).toMatchObject({ status: "lost", k: null });
@@ -1095,11 +1096,18 @@ test.describe("leaf blocks", () => {
             const q = r.getBoundingClientRect();
             return { x: q.left, y: q.top, w: q.width, h: q.height };
         });
-        await page.mouse.move(own.x + own.w / 2, own.y + own.h / 2);
-        await waitButtons(frame, (x) => x.kind === "part" && Math.abs(x.x - (totals.right + 6)) < 3);
+        const commentOn = async (x, y, n) => {
+            await page.mouse.move(x, y);
+            const [btn] = await waitButtons(frame, (b) => b.kind === "part");
+            await page.mouse.move(...center(btn), { steps: 2 });
+            await page.mouse.click(...center(btn));
+            await expect.poll(async () => (await messages(page, "canvas-comment-target")).length).toBe(n);
+            return (await messages(page, "canvas-comment-target"))[n - 1].anchor.target;
+        };
+        expect(await commentOn(own.x + own.w / 2, own.y + own.h / 2, 1)).toMatchObject({ tag: "section", label: "Totals" });
+        await page.mouse.move(2, 2);
         const t1 = await rectOf(frame, `[data-k="t1"]`);
-        await page.mouse.move(t1.x + 3, t1.y + t1.h / 2);
-        await waitButtons(frame, (x) => x.kind === "part" && Math.abs(x.x - (t1.right + 6)) < 3);
+        expect(await commentOn(t1.x + 3, t1.y + t1.h / 2, 2)).toMatchObject({ tag: "p", text: "One" });
     });
 
     test("F-3: hidden twins get no marker or highlight; selections in controls get no button; commits check the part again", async ({ page }) => {

@@ -216,7 +216,7 @@ export function canvasCommentKit() {
 
     // Step 2 of the resolution order, over the candidates in the captured
     // scope. Equal parts must number exactly same.count. A neighbour counts
-    // as evidence only when it holds text. A unique part must keep one such
+    // as evidence only when it exists ("" is none). A unique part must keep one
     // neighbour, or carry other structural evidence (full row text, the same
     // scope id, or the same path as an only child). Twins (count 2 or
     // more) must keep both neighbours at same.index, so a single survivor of
@@ -763,14 +763,15 @@ export function canvasCommentKit() {
         return t;
     }
 
-    // A neighbour without text is no neighbour: "" for both.
+    // A missing neighbour is "". A neighbour without text is named by its
+    // tag, so a shape next to an svg label still counts.
     function neighborHash(el, dir) {
         const row = el.localName === "td" || el.localName === "th" ? rowOf(el) : null;
         const base = row || el;
         const sib = dir < 0 ? base.previousElementSibling : base.nextElementSibling;
         if (!sib) return "";
         const info = textInfo(sib);
-        return info.text ? info.hash : "";
+        return info.text ? info.hash : "<" + sib.localName;
     }
 
     // A stored text without the head-tail mark is the whole text, so a
@@ -1094,7 +1095,7 @@ export function canvasCommentKit() {
             const sc = scopeOf(at0);
             const n0 = near[t.same.index];
             // Structural evidence for a unique part: its row, its scope id,
-            // the same path when it has no neighbour with text then or now
+            // the same path when it has no neighbour then or now
             // (an only child), or a label that is still unique in the same
             // scope. Role and classes are recorded for the agent; they never
             // vouch for a part, since utility classes repeat across the page.
