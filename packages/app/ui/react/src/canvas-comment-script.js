@@ -1294,6 +1294,7 @@ export function canvasCommentKit() {
         let resolveTimer = 0;
         let lastResolve = 0;
         let layoutFrame = 0;
+        let layouts = 0;
         let selectionTimer = 0;
         let postTimer = 0;
         let pointerDown = false;
@@ -1651,6 +1652,7 @@ export function canvasCommentKit() {
         function layout() {
             layoutFrame = 0;
             if (!active || !overlay) return;
+            layouts++;
             paint.textContent = "";
             for (const b of buttons.values()) b.psUsed = false;
             const placed = [];
@@ -1983,15 +1985,24 @@ export function canvasCommentKit() {
         function onMutations(records) {
             let mine = true;
             let lost = false;
+            let restyled = false;
             for (const r of records) {
                 if (r.type === "childList") {
                     for (const n of r.removedNodes) if (n === host || n === styleEl) lost = true;
                     const nodes = Array.prototype.concat.call([], Array.from(r.addedNodes), Array.from(r.removedNodes));
                     if (ours(r.target) || (nodes.length && nodes.every(ours))) continue;
                 } else if (ours(r.target)) continue;
+                // A style or class change can hide or move a part without a
+                // resize: lay out again. Only a class change can change
+                // identity, so a style change alone keeps the index.
+                if (r.type === "attributes" && (r.attributeName === "style" || r.attributeName === "class")) {
+                    restyled = true;
+                    if (r.attributeName === "style") continue;
+                }
                 mine = false;
             }
             if (lost || (!mine && (host.parentNode !== doc.documentElement || !styleEl.isConnected))) repair();
+            if (restyled) scheduleLayout();
             if (mine) return;
             invalidate();
             scheduleResolve(false);
@@ -2029,9 +2040,13 @@ export function canvasCommentKit() {
             on(win, "keydown", onKeyDown, { capture: true });
             on(win, "scroll", scheduleLayout, passive);
             on(win, "resize", scheduleLayout, { passive: true });
+            // A finished transition or animation can hide or move a part
+            // with no DOM change and no resize.
+            on(doc, "transitionend", scheduleLayout, passive);
+            on(doc, "animationend", scheduleLayout, passive);
             mo = new win.MutationObserver(onMutations);
             mo.observe(doc, { childList: true, subtree: true, characterData: true, attributes: true,
-                attributeFilter: ["id", "data-part", "class", "role", "aria-label", "aria-labelledby", "aria-hidden", "hidden", "contenteditable", "inert", "href"] });
+                attributeFilter: ["id", "data-part", "class", "style", "role", "aria-label", "aria-labelledby", "aria-hidden", "hidden", "contenteditable", "inert", "href"] });
             if (typeof win.ResizeObserver === "function") {
                 ro = new win.ResizeObserver(scheduleLayout);
                 ro.observe(doc.documentElement);
@@ -2095,7 +2110,7 @@ export function canvasCommentKit() {
         if (opts.exposeForTests) {
             win.__psCommentsTest = {
                 root: () => root, host: () => host, repairs: () => repairs, results: () => results,
-                indexBuilds: () => builds,
+                indexBuilds: () => builds, layouts: () => layouts,
                 pickerKeys: () => (picker ? picker.list.map((el) => el.getAttribute("data-k") || el.localName) : []),
             };
         }
