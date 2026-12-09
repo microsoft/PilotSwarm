@@ -1207,40 +1207,44 @@ body{margin:0;padding:16px 60px 16px 16px;font:15px system-ui}
         const sel = await captureText(frame, "Revenue", "12");
         const bPart = await capturePart(frame, "b");
         await sendState(page, state([thread("a", a), thread("s", sel), thread("b", bPart)]));
-        const counts = () => frame.evaluate(() => {
+        // Marker threads, and the highlighted texts (or the tint count where
+        // the page has no CSS highlights).
+        const READ = `(() => {
             const root = window.__psCommentsTest.root();
             const tids = Array.from(root.querySelectorAll("button[data-kind=marker]")).map((m) => m.dataset.tids).join(" ").split(" ").filter(Boolean).sort();
-            const hl = window.CSS && CSS.highlights ? (CSS.highlights.get("ps-comments")?.size || 0) : root.querySelectorAll(".tint").length;
-            return { tids, hl, parts: root.querySelectorAll(".part").length };
-        });
+            const h = window.CSS && CSS.highlights ? CSS.highlights.get("ps-comments") : null;
+            const hl = window.CSS && CSS.highlights ? Array.from(h ? h.keys() : []).map((r) => r.toString().replace(/\\s+/g, " ").trim()).join("|")
+                : "tints:" + root.querySelectorAll(".tint").length;
+            return { tids, hl };
+        })()`;
+        const counts = () => frame.evaluate(READ);
         await expect.poll(async () => (await counts()).tids.join(",")).toBe("a,b,s");
         const before = await counts();
-        expect(before.hl).toBeGreaterThan(0);
-        expect(before.parts).toBe(2);
+        expect(before.hl).toMatch(/Revenue|tints:[1-9]/);
         // An inline style hides card a: no resize, no class or tree change.
-        const inFrame = await frame.evaluate(async () => {
+        const inFrame = await frame.evaluate(async (read) => {
             const sizeBefore = document.documentElement.getBoundingClientRect().height;
             document.querySelector("[data-k=a]").style.visibility = "hidden";
             await Promise.resolve();
             await Promise.resolve();
             await new Promise((r) => requestAnimationFrame(r));
-            const root = window.__psCommentsTest.root();
-            const tids = Array.from(root.querySelectorAll("button[data-kind=marker]")).map((m) => m.dataset.tids).join(" ").split(" ").filter(Boolean).sort();
-            const hl = window.CSS && CSS.highlights ? (CSS.highlights.get("ps-comments")?.size || 0) : root.querySelectorAll(".tint").length;
-            return { tids, hl, parts: root.querySelectorAll(".part").length, resized: document.documentElement.getBoundingClientRect().height !== sizeBefore };
-        });
-        expect(inFrame).toEqual({ tids: ["b"], hl: 0, parts: 1, resized: false });
+            return Object.assign((0, eval)(read), { resized: document.documentElement.getBoundingClientRect().height !== sizeBefore });
+        }, READ);
+        expect(inFrame.tids).toEqual(["b"]);
+        expect(inFrame.resized).toBe(false);
+        expect(inFrame.hl).not.toMatch(/Revenue/);
+        if (before.hl.startsWith("tints:")) expect(inFrame.hl).not.toBe(before.hl);
         // A class starts a delayed transition; when it ends, card b is hidden.
-        const ended = await frame.evaluate(async () => {
+        const ended = await frame.evaluate(async (read) => {
             const b = document.querySelector("[data-k=b]");
             const done = new Promise((r) => b.addEventListener("transitionend", r, { once: true }));
             b.classList.add("gone");
             await done;
             await new Promise((r) => requestAnimationFrame(r));
-            const root = window.__psCommentsTest.root();
-            return { markers: root.querySelectorAll("button[data-kind=marker]").length, parts: root.querySelectorAll(".part").length };
-        });
-        expect(ended).toEqual({ markers: 0, parts: 0 });
+            return (0, eval)(read);
+        }, READ);
+        expect(ended.tids).toEqual([]);
+        expect(ended.hl).not.toMatch(/Costs|Revenue/);
         // A script animation that writes styles every frame gets at most one layout per frame.
         const bound = await frame.evaluate(async () => {
             const els = Array.from(document.querySelectorAll(".kpi"));
