@@ -10376,6 +10376,8 @@ function CanvasPane({ controller, mobile = false, visible = true, focusOnPromote
     const foldable = mobile && maximized && landscape;
     const [pillOpen, setPillOpen] = React.useState(false);
     const pillTouch = React.useRef(0);
+    // A dialog opened from the controls keeps them open: the share dialog, the comment box or the thread list.
+    const holdPill = shareOpen || Boolean(commentsUi.listOpen || commentsUi.draft);
     React.useEffect(() => { if (!foldable) setPillOpen(false); }, [foldable]);
     React.useEffect(() => {
         if (!foldable || !pillOpen) return undefined;
@@ -10383,15 +10385,14 @@ function CanvasPane({ controller, mobile = false, visible = true, focusOnPromote
         const arm = () => {
             clearTimeout(timer);
             timer = setTimeout(() => {
-                // A dialog opened from the controls keeps them open.
-                if (shareOpen) { arm(); return; }
+                if (holdPill) { arm(); return; }
                 setPillOpen(false);
             }, CANVAS_PILL_FOLD_MS);
         };
         arm();
         pillTouch.current = arm;
         return () => { clearTimeout(timer); pillTouch.current = 0; };
-    }, [foldable, pillOpen, shareOpen]);
+    }, [foldable, pillOpen, holdPill]);
     const folded = foldable && !pillOpen;
     // Zen and full screen, one set for the canvas and the Workflow tab (owner, 2026-11-06T06:28Z: "exact same behavior as
     // the canvas"). Both use the same stored flags, so switching between the canvas and the Workflow tab keeps the mode.

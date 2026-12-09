@@ -280,8 +280,16 @@ changes anywhere, your browser reflects it within a poll cycle.
   on any canvas. Click the speech-bubble icon in the canvas header to turn
   comments on or off. The setting applies to everyone who views that canvas,
   and a redraw turns it on again while open comments exist. Hover a
-  paragraph, heading, list item, table row or cell, or select text, then
-  click the round comment button. **Enter** saves the comment for later,
+  paragraph, heading, list item, table row or cell, a card or section (a
+  box with no other block inside it), a diagram, a diagram label, or any
+  box the agent marked with `data-part`, or select text, then click the
+  round comment button. On a touch screen, tap a part to show its button
+  for a few seconds, then tap the button. To comment on the canvas as a
+  whole, open the list and click **Comment on the whole canvas**. With a
+  keyboard, select text and press **Ctrl+Alt+M** (**⌘+Option+M** on a
+  Mac). With no selection, the same keys open the part picker: the arrow
+  keys move between parts, **Enter** opens the comment box, and **Esc**
+  closes the picker. **Enter** saves the comment for later,
   **Ctrl+Enter** (**⌘+Enter** on a Mac) sends it to the agent now,
   **Shift+Enter** or **Alt+Enter** adds a line, and **Esc** cancels. **Send N
   saved** sends all your saved comments in one message. You can edit or
@@ -686,6 +694,11 @@ as your app's portal.
 | Filter sessions | Filter input in Sessions pane header |
 | Toggle session summary | Click **Summary** / **Chat** in the top toolbar; Summary is read-only and hides the prompt box |
 | Open Admin Console | Admin / settings menu → Model Providers |
+| Turn canvas comments on or off | Speech-bubble icon in the canvas header (people who can write to the session) |
+| Comment on a canvas part or text | Comments on: hover the part, or select text, and click the round button. Touch: tap the part, then tap its button. Keyboard: `Ctrl+Alt+M` (`⌘+Option+M` on macOS) on a selection |
+| Pick a canvas part with the keyboard | Comments on, no selection: `Ctrl+Alt+M` (`⌘+Option+M` on macOS) opens the part picker; arrow keys move, `Enter` opens the comment box, `Esc` closes |
+| Comment on the whole canvas | Open the comment list (the count beside the speech-bubble icon) → **Comment on the whole canvas** |
+| Save / send a canvas comment | In the comment box: `Enter` saves for later, `Ctrl+Enter` (`⌘+Enter` on macOS) sends now, `Shift+Enter` or `Alt+Enter` adds a line, `Esc` cancels |
 
 Many of the portal keys (`j`/`k` to navigate, `r` to refresh,
 etc.) work inside the portal too when no input is focused.

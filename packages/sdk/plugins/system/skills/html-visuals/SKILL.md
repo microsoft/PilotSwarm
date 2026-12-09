@@ -133,8 +133,9 @@ Patch rules (RFC 7386 merge patch, applied server-side):
 
 ### Shared dashboards (sub-agents writing the parent's canvas)
 
-Every canvas tool takes `session_id` targeting an ANCESTOR session —
-parent, grandparent, root; never siblings or strangers. The pattern for a
+Every canvas tool except `canvas_comment` takes `session_id` targeting an
+ANCESTOR session — parent, grandparent, root; never siblings or strangers.
+`canvas_comment` works on the session's own canvas only. The pattern for a
 parent with N children keeping one dashboard live:
 
 1. Parent draws the shell once with a `tiles` region per child.
@@ -327,11 +328,12 @@ unless asked; they add a lot of script for something the user did not request.
 ## People comment on your canvas
 
 People can comment on any canvas in the portal, and send you their comments as
-one `[canvas-comments]` message. Answer with the `canvas_comment` tool. To keep
-their comments in place:
+one `[canvas-comments]` message. Answer with the `canvas_comment` tool. It works
+on this session's own canvas only: unlike the other canvas tools, it has no
+`session_id`. To keep their comments in place:
 
-- Give sections, table rows and charts a stable `id`, and keep it when you
-  redraw.
+- Give sections, tables, table rows and charts a stable `id`, and keep it
+  when you redraw.
 - Give every diagram an `id`. Wrap each node, its shape and its labels, in
   `<g id="..." data-part="...">`. For HTML boxes, put `data-part` on the
   box. Then people can comment on a whole box, and the comment stays exact

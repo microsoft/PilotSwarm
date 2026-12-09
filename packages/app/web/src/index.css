@@ -14739,6 +14739,8 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
     inset: -4px;
   }
   .ps-mobile-canvas-layer.is-maximized .ps-artifact-pane-bar.is-rev-strip.is-unfolded { opacity: 0.94; }
+  /* The comment list opens under the controls, which stay open while it is open: its head starts below them. */
+  .ps-mobile-canvas-layer.is-maximized .ps-cmt-list { padding-top: calc(max(6px, env(safe-area-inset-top, 0px)) + 46px); }
 }
 /* The first zoom tells you how to move around: two fingers, like a map. */
 .ps-canvas-pinch-hint {

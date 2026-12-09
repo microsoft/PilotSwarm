@@ -103,10 +103,10 @@ function fakeComments({ canComment = true, on = false, seed = true } = {}) {
     return { calls, handle, threads };
 }
 
-async function openPortal(page, { width, fake, advert = true, optOut = false }) {
+async function openPortal(page, { width, height = width <= 600 ? 844 : 900, phone = width <= 600, fake, advert = true, optOut = false }) {
     const errors = [];
     page.on("pageerror", collectPageErrors(errors));
-    await page.setViewportSize({ width, height: width <= 600 ? 844 : 900 });
+    await page.setViewportSize({ width, height });
     await page.route("**/api/v1/**", async (route) => {
         const request = route.request();
         const url = new URL(request.url());
@@ -124,7 +124,6 @@ async function openPortal(page, { width, fake, advert = true, optOut = false }) 
         return route.fallback();
     });
     await page.goto(`http://127.0.0.1:${stub.port}/?session=${SESSION}`);
-    const phone = width <= 600;
     if (phone) {
         await page.waitForFunction(() => Object.keys(sessionStorage).some((key) => key.startsWith("pilotswarm.view-history.v1:")));
         await page.locator('.ps-toolbar.is-mobile button[aria-label*="anvas"]').first().click();
@@ -376,4 +375,72 @@ test("with the advert, the session canvas frame gets the comment script", async 
     const fake = fakeComments();
     const { frame } = await openPortal(page, { width: 1280, fake });
     expect(await frame.evaluate(() => [...document.scripts].some((s) => s.textContent.includes("canvas-comments-state")))).toBe(true);
+});
+
+test("at 125% canvas zoom, the round button and the comment box sit at the zoomed part", async ({ page }) => {
+    const fake = fakeComments();
+    const { frame, frameEl, errors } = await openPortal(page, { width: 1280, fake });
+    await page.getByTestId("canvas-comments-toggle").click();
+    await expect.poll(() => frame.evaluate(() => !!document.querySelector("ps-comments"))).toBe(true);
+    const zoomIn = page.locator(".ps-canvas-pane").getByRole("button", { name: "Zoom in" }).first();
+    await zoomIn.click();
+    await zoomIn.click();
+    await expect(page.locator(".ps-canvas-pane").getByRole("button", { name: /^Zoom 125 percent/ }).first()).toBeVisible();
+    await expect.poll(async () => {
+        const fb = await frameEl.boundingBox();
+        return Math.round((fb.width / await frameEl.evaluate((el) => el.offsetWidth)) * 100);
+    }).toBe(125);
+    // Frame pixels times the zoom, from the frame's corner: where the part is on the page.
+    const fb = await frameEl.boundingBox();
+    const scale = fb.width / await frameEl.evaluate((el) => el.offsetWidth);
+    const r = await frame.evaluate(() => { const b = document.querySelector('[data-k="rollback"]').getBoundingClientRect(); return { left: b.left, top: b.top, right: b.right, bottom: b.bottom, height: b.height }; });
+    const vw = await frame.evaluate(() => innerWidth);
+    const part = { left: fb.x + r.left * scale, top: fb.y + r.top * scale, bottom: fb.y + r.bottom * scale };
+    let bx = r.right + 6;
+    if (bx + 28 > vw - 2) bx = r.right - 28 - 2;
+    const spot = { x: fb.x + (bx + 14) * scale, y: fb.y + (r.top + Math.max(0, (Math.min(r.height, 40) - 28) / 2) + 14) * scale };
+    await page.mouse.move(part.left + 20, (part.top + part.bottom) / 2);
+    await page.waitForTimeout(250);
+    await page.mouse.move(spot.x, spot.y, { steps: 4 });
+    await page.mouse.click(spot.x, spot.y);
+    await expect(box(page)).toBeVisible();
+    await expect(box(page)).toContainText("Rollback takes about 15 minutes");
+    // The box opens 8 px under the zoomed part, at its left edge (or above it when there is no room below).
+    await expect.poll(async () => {
+        const b = await box(page).boundingBox();
+        const under = Math.abs(b.y - (part.bottom + 8)) <= 2;
+        const over = Math.abs(b.y + b.height - (part.top - 8)) <= 2;
+        return { left: Math.abs(b.x - part.left) <= 2, placed: under || over };
+    }).toEqual({ left: true, placed: true });
+    await page.keyboard.press("Escape");
+    expect(errors).toEqual([]);
+});
+
+test.describe("phone held sideways", () => {
+    test.use({ hasTouch: true, isMobile: true });
+
+    test("the folded controls stay open while the comment list is open, and fold after it closes", async ({ page }) => {
+        const fake = fakeComments({ on: true });
+        await openPortal(page, { width: 844, height: 390, phone: true, fake });
+        const layer = page.locator(".ps-mobile-canvas-layer");
+        await expect(layer).toHaveClass(/is-maximized/);
+        const handle = layer.getByRole("button", { name: "Canvas controls" });
+        const restore = layer.getByRole("button", { name: "Restore canvas" });
+        await handle.tap();
+        await expect(restore).toBeVisible();
+        await layer.getByTestId("canvas-comments-count").tap();
+        const list = page.getByTestId("canvas-comments-list");
+        await expect(list).toBeVisible();
+        // Longer than the fold delay (4 s): the controls stay open under the list.
+        await page.waitForTimeout(5_500);
+        await expect(restore).toBeVisible();
+        // The list's head is below the controls, so its own buttons stay reachable.
+        const close = list.getByRole("button", { name: "Close the comment list" });
+        const strip = await layer.locator(".ps-artifact-pane-bar.is-rev-strip").boundingBox();
+        expect((await close.boundingBox()).y).toBeGreaterThanOrEqual(strip.y + strip.height);
+        await close.tap();
+        await expect(list).toHaveCount(0);
+        await expect(restore).toHaveCount(0, { timeout: 7_000 });
+        await expect(handle).toBeVisible();
+    });
 });
