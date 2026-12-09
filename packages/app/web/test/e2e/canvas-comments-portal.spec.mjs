@@ -103,10 +103,10 @@ function fakeComments({ canComment = true, on = false, seed = true } = {}) {
     return { calls, handle, threads };
 }
 
-async function openPortal(page, { width, fake, advert = true, optOut = false }) {
+async function openPortal(page, { width, height = width <= 600 ? 844 : 900, phone = width <= 600, fake, advert = true, optOut = false }) {
     const errors = [];
     page.on("pageerror", collectPageErrors(errors));
-    await page.setViewportSize({ width, height: width <= 600 ? 844 : 900 });
+    await page.setViewportSize({ width, height });
     await page.route("**/api/v1/**", async (route) => {
         const request = route.request();
         const url = new URL(request.url());
@@ -124,7 +124,6 @@ async function openPortal(page, { width, fake, advert = true, optOut = false }) 
         return route.fallback();
     });
     await page.goto(`http://127.0.0.1:${stub.port}/?session=${SESSION}`);
-    const phone = width <= 600;
     if (phone) {
         await page.waitForFunction(() => Object.keys(sessionStorage).some((key) => key.startsWith("pilotswarm.view-history.v1:")));
         await page.locator('.ps-toolbar.is-mobile button[aria-label*="anvas"]').first().click();
@@ -376,4 +375,29 @@ test("with the advert, the session canvas frame gets the comment script", async 
     const fake = fakeComments();
     const { frame } = await openPortal(page, { width: 1280, fake });
     expect(await frame.evaluate(() => [...document.scripts].some((s) => s.textContent.includes("canvas-comments-state")))).toBe(true);
+});
+
+test.describe("phone held sideways", () => {
+    test.use({ hasTouch: true, isMobile: true });
+
+    test("the folded controls stay open while the comment list is open, and fold after it closes", async ({ page }) => {
+        const fake = fakeComments({ on: true });
+        await openPortal(page, { width: 844, height: 390, phone: true, fake });
+        const layer = page.locator(".ps-mobile-canvas-layer");
+        await expect(layer).toHaveClass(/is-maximized/);
+        const handle = layer.getByRole("button", { name: "Canvas controls" });
+        const restore = layer.getByRole("button", { name: "Restore canvas" });
+        await handle.tap();
+        await expect(restore).toBeVisible();
+        await layer.getByTestId("canvas-comments-count").tap();
+        const list = page.getByTestId("canvas-comments-list");
+        await expect(list).toBeVisible();
+        // Longer than the fold delay (4 s): the controls stay open under the list.
+        await page.waitForTimeout(5_500);
+        await expect(restore).toBeVisible();
+        await list.getByRole("button", { name: "Close the comment list" }).tap();
+        await expect(list).toHaveCount(0);
+        await expect(restore).toHaveCount(0, { timeout: 7_000 });
+        await expect(handle).toBeVisible();
+    });
 });
