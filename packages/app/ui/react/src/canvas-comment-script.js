@@ -781,19 +781,21 @@ export function canvasCommentKit() {
 
     // Parts with the same tag and text: the data-part parts of one name, or
     // the anonymous pool (every block, and the other parts without data-part)
-    // inside the captured scope.
+    // inside the captured scope. Capture passes the full text, and a stored
+    // text without the head-tail mark is full too: both look up the text
+    // bucket, so only parts with that exact text are hashed.
     function candidates(doc, tag, hash, table, part, text, opts) {
         const idx = index(doc);
         const o = opts || {};
         const out = [];
         let list;
         if (part) list = idx.dataParts;
-        else if (typeof text === "string" && text.indexOf("\u2026") < 0) list = textBucket(idx, tag).get(text) || [];
+        else if (typeof text === "string" && (o.full || text.indexOf("\u2026") < 0)) list = textBucket(idx, tag).get(text) || [];
         else list = idx.pool.get(tag) || [];
         for (const el of list) {
             if (el.localName !== tag) continue;
             if (part ? !samePart(part, partKey(el)) : el.hasAttribute("data-part")) continue;
-            if (!mayEqual(text, textBase(el).text)) continue;
+            if (!o.full && !mayEqual(text, textBase(el).text)) continue;
             if (textInfo(el).hash !== hash) continue;
             if (!tableEvidenceEqual(table, tableOf(el))) continue;
             if (!part && o.bound && !inScope(doc, el, o.scope)) continue;
@@ -863,7 +865,7 @@ export function canvasCommentKit() {
         if (label && labelled(doc, label, scope ? scopeElement(doc, scope) : null).length === 1) t.label = label;
         const classes = classesOf(el);
         if (classes) t.classes = classes;
-        const same = candidates(doc, t.tag, t.hash, table, part, undefined, { bound: true, scope: scope || null });
+        const same = candidates(doc, t.tag, t.hash, table, part, info.text, { bound: true, scope: scope || null, full: true });
         t.same = { count: same.length, index: same.indexOf(el), prev: neighborHash(el, -1), next: neighborHash(el, 1) };
         return t;
     }
@@ -1696,7 +1698,7 @@ export function canvasCommentKit() {
                         () => {
                             // Capture again: the page may have changed the
                             // text since the button appeared.
-                            invalidate();
+                            freshen();
                             const cap = captureRange(range);
                             if (cap) postTarget(cap, range.getBoundingClientRect());
                             selTarget = null;
@@ -1712,7 +1714,7 @@ export function canvasCommentKit() {
                 else items.push([hoverEl, kind]);
                 for (const [el, k] of items) {
                     const b = button("h:" + k, k, labelFor(k), 0, () => {
-                        invalidate();
+                        freshen();
                         // The page may have hidden or changed the part since
                         // the button appeared.
                         if (!eligible(el)) { hoverEl = null; scheduleLayout(); return; }
@@ -1848,6 +1850,7 @@ export function canvasCommentKit() {
             // Several ranges (Firefox table or Ctrl selections) cannot be one
             // anchor without taking in text that was not selected.
             if (sel.rangeCount !== 1) return null;
+            freshen();
             const range = sel.getRangeAt(0).cloneRange();
             const cap = captureRange(range);
             return cap ? { cap, range } : null;
@@ -1933,7 +1936,7 @@ export function canvasCommentKit() {
                     eat(e);
                     const el = picker.list[picker.i];
                     closePicker();
-                    invalidate();
+                    freshen();
                     const cap = eligible(el) ? capturePart(el) : null;
                     if (cap) postTarget(cap, el.getBoundingClientRect());
                     return;
@@ -1969,6 +1972,15 @@ export function canvasCommentKit() {
             if (mine) return;
             invalidate();
             scheduleResolve(false);
+        }
+
+        // Before a capture: apply the page changes the observer holds but has
+        // not delivered yet, so the index is current and reused. Without the
+        // observer, read the page again.
+        function freshen() {
+            if (!mo) { invalidate(); return; }
+            const pending = mo.takeRecords();
+            if (pending.length) onMutations(pending);
         }
 
         function on(target, type, fn, opt) {
