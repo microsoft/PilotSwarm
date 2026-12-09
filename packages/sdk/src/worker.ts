@@ -283,6 +283,8 @@ export async function resolveSpawnTreeSessionIds(
 interface PackageDirProvenance {
     packageId: string;
     revision: string;
+    /** The installed version's semver. */
+    version?: string;
     scope: "shared" | "user";
     owner: { provider: string; subject: string } | null;
     /** Set for an exact earlier revision installed for pinned sessions (agent-package-pins.ts): the package it is a revision of. */
@@ -1832,11 +1834,11 @@ export class PilotSwarmWorker {
             // privacy, MCP qualification, and skill scoping all at once.
             const packageDirOwners = new Map<string, PackageDirProvenance>();
             for (const p of result.packages) {
-                if (p.status === "ok") packageDirOwners.set(path.resolve(p.dir), { packageId: p.packageId, revision: p.sha256, scope: p.scope, owner: p.owner });
+                if (p.status === "ok") packageDirOwners.set(path.resolve(p.dir), { packageId: p.packageId, revision: p.sha256, version: p.semver, scope: p.scope, owner: p.owner });
             }
             for (const p of pinnedRevisions) {
                 if (p.status !== "ok") continue;
-                packageDirOwners.set(path.resolve(p.dir), { packageId: p.packageId, revision: p.sha256, scope: p.scope, owner: p.owner, pinnedOf: p.pinnedOf });
+                packageDirOwners.set(path.resolve(p.dir), { packageId: p.packageId, revision: p.sha256, version: p.semver, scope: p.scope, owner: p.owner, pinnedOf: p.pinnedOf });
             }
             // The interfaces the active versions export (a pinned revision's agents are not listed). Checked when they are read.
             const packageWorkflowInterfaces = new Map<string, unknown>();
@@ -2545,6 +2547,9 @@ export class PilotSwarmWorker {
                     packageId: agent.packageId,
                     packageScope: agent.packageScope ?? "shared",
                     packageOwner: agent.packageOwner ?? null,
+                    ...(agent.packageName ? { packageName: agent.packageName } : {}),
+                    ...(agent.packageVersion ? { packageVersion: agent.packageVersion } : {}),
+                    ...(agent.packageRevision ? { packageRevision: agent.packageRevision } : {}),
                 } : {}),
                 ...(agent.pinnedRevision ? { pinnedRevision: agent.pinnedRevision } : {}),
             });
@@ -2761,6 +2766,10 @@ export class PilotSwarmWorker {
                     if (provenance) {
                         (agent as any).packageId = provenance.packageId;
                         (agent as any).packageDir = absDir;
+                        // What a session's agent ran, as its session row shows it (migration 0106).
+                        (agent as any).packageName = namespace;
+                        (agent as any).packageRevision = provenance.revision;
+                        if (provenance.version) (agent as any).packageVersion = provenance.version;
                     }
                     if (pinnedRevision) {
                         (agent as any).pinnedRevision = pinnedRevision;

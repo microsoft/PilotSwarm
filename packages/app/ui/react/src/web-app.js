@@ -1,4 +1,5 @@
 import { normalizeSessionSortMode, normalizeSessionUsage } from "../../core/src/session-sort.js";
+import { sessionAgentLabel } from "../../core/src/session-agent.js";
 import { normalizeWorkflowLayouts } from "../../core/src/workflow-layouts.js";
 import { workflowSessionDetails, workflowStepLogHistory, workflowStepLogScope, workflowStepParent } from "../../core/src/workflow-view.js";
 import { ChatCallLine } from "./chat-call-line.js";
@@ -5706,7 +5707,8 @@ function SessionDetailBox({ session, childCount = 0, pause = null, controller = 
             field("Model", model),
             field("Context", context, percent != null && percent >= 85 ? "is-hot" : percent != null && percent >= 70 ? "is-warm" : ""),
             stepOf ? sessionField("Step of", stepOf) : field("Cron", cron, session?.cronActive === true ? "is-armed" : ""),
-            field("Agent", session?.agentId),
+            // The agent, and the package version its latest turn ran (migration 0106).
+            field("Agent", sessionAgentLabel(session)),
         ]),
         // "when, and what it is doing" in one row. The status comes from the
         // shared derivation rather than the raw field — see

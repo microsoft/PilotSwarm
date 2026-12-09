@@ -122,6 +122,28 @@ export interface HourlyTokenBucketRow {
 }
 
 /** A row in the sessions table. */
+/** The published package a session's agent came from (migration 0106). */
+export interface SessionAgentPackage {
+    /** The package name (plugin.json `name`). */
+    name: string;
+    /** The installed version (semver); absent when the worker did not know it. */
+    version?: string;
+    /** The installed package's SHA256. */
+    revision?: string;
+}
+
+/** A well-formed SessionAgentPackage from a stored or supplied value, or null. */
+export function normalizeSessionAgentPackage(value: unknown): SessionAgentPackage | null {
+    if (!value || typeof value !== "object") return null;
+    const v = value as Record<string, unknown>;
+    const text = (x: unknown, max: number) => typeof x === "string" && x.trim() && x.length <= max ? x.trim() : undefined;
+    const name = text(v.name, 214);
+    if (!name) return null;
+    const version = text(v.version, 256);
+    const revision = typeof v.revision === "string" && /^[0-9a-f]{64}$/.test(v.revision) ? v.revision : undefined;
+    return { name, ...(version ? { version } : {}), ...(revision ? { revision } : {}) };
+}
+
 export interface SessionRow {
     sessionId: string;
     sessionKind: import("./types.js").SessionKind;
@@ -178,6 +200,12 @@ export interface SessionRow {
     workflowRef?: string | null;
     /** Agent definition ID (e.g. "sweeper"). Links session to its agent config. */
     agentId: string | null;
+    /**
+     * Migration 0106: the published package of the session's bound agent, as a
+     * worker resolved it for the session's latest turn. Null for an agent that
+     * is not from a published package, and before the session's first turn.
+     */
+    agentPackage?: SessionAgentPackage | null;
     /** Splash banner (terminal markup) from the agent definition. */
     splash: string | null;
     /** Narrow-viewport splash variant, used when the main splash art is wider than the pane. */
@@ -1255,6 +1283,8 @@ export interface SessionCatalog {
     updateSessionTitleIfUnlocked(sessionId: string, title: string): Promise<boolean>;
     /** Publish the in-flight turn index (stop-turn targeting). */
     setActiveTurnIndex(sessionId: string, turnIndex: number): Promise<void>;
+    /** Record the agent package the session's latest turn resolved (migration 0106); null clears it. Writes only a change. */
+    setSessionAgentPackage?(sessionId: string, agentPackage: SessionAgentPackage | null): Promise<void>;
 
     // ── Session turn control (migration 0082) ───────────────────
     /** Client: add a Steer or a Stop to the running turn, or get a refusal. */
@@ -1639,6 +1669,7 @@ function sqlForSchema(schema: string) {
             insertTurnMetric:           `${s}.cms_insert_turn_metric`,
             completeTurnWriteback:      `${s}.cms_complete_turn_writeback`,
             setActiveTurnIndex:         `${s}.cms_set_active_turn_index`,
+            setSessionAgentPackage:     `${s}.cms_set_session_agent_package`,
             turnControlAdd:             `${s}.cms_turn_control_add`,
             turnStart:                  `${s}.cms_turn_start`,
             turnLook:                   `${s}.cms_turn_look`,
@@ -2233,6 +2264,14 @@ export class PgSessionCatalog implements SessionCatalog {
         );
     }
 
+    async setSessionAgentPackage(sessionId: string, agentPackage: SessionAgentPackage | null): Promise<void> {
+        const value = normalizeSessionAgentPackage(agentPackage);
+        await this.pool.query(
+            `SELECT ${this.sql.fn.setSessionAgentPackage}($1, $2::jsonb)`,
+            [sessionId, value ? JSON.stringify(value) : null],
+        );
+    }
+
     // ── Session turn control (migration 0082) ───────────────────
 
     /** Adds a control atomically, or returns its refusal or existing request-id receipt. */
@@ -2386,7 +2425,7 @@ export class PgSessionCatalog implements SessionCatalog {
         // Service columns join the raw table (same reasoning as getSession —
         // never widen a shared proc's RETURNS TABLE).
         const { rows } = await this.pool.query(
-            `SELECT g.*, s.session_kind, s.service_kind, s.service_of, s.workflow_ref, s.context_tier, s.model_resolution_source
+            `SELECT g.*, s.session_kind, s.service_kind, s.service_of, s.workflow_ref, s.context_tier, s.model_resolution_source, s.agent_package
                FROM ${this.sql.fn.listSessions}($1, $2) g
                JOIN "${this.sql.schema}".sessions s ON s.session_id = g.session_id`,
             [placement?.provider ?? null, placement?.subject ?? null],
@@ -2405,7 +2444,7 @@ export class PgSessionCatalog implements SessionCatalog {
         placement?: { provider: string; subject: string } | null;
     }): Promise<SessionRow[]> {
         const { rows } = await this.pool.query(
-            `SELECT g.*, s.session_kind, s.service_kind, s.service_of, s.workflow_ref, s.context_tier, s.model_resolution_source
+            `SELECT g.*, s.session_kind, s.service_kind, s.service_of, s.workflow_ref, s.context_tier, s.model_resolution_source, s.agent_package
                FROM ${this.sql.fn.listSessionsPage}($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) g
                JOIN "${this.sql.schema}".sessions s ON s.session_id = g.session_id`,
             [
@@ -2430,7 +2469,7 @@ export class PgSessionCatalog implements SessionCatalog {
         placement?: { provider: string; subject: string } | null,
     ): Promise<SessionRow[]> {
         const { rows } = await this.pool.query(
-            `SELECT g.*, s.session_kind, s.service_kind, s.service_of, s.workflow_ref, s.context_tier, s.model_resolution_source
+            `SELECT g.*, s.session_kind, s.service_kind, s.service_of, s.workflow_ref, s.context_tier, s.model_resolution_source, s.agent_package
                FROM ${this.sql.fn.listSessionsVisible}($1, $2, $3, $4, $5) g
                JOIN "${this.sql.schema}".sessions s ON s.session_id = g.session_id`,
             [viewer.provider, viewer.subject, viewer.systemVisible ?? true, placement?.provider ?? null, placement?.subject ?? null],
@@ -2458,7 +2497,7 @@ export class PgSessionCatalog implements SessionCatalog {
         // the earlier migration that CREATE-OR-REPLACEs it with the old shape.
         const { rows } = await this.pool.query(
                 `SELECT g.*, s.transcript_epoch, s.last_regenerated_at, s.session_kind, s.service_kind, s.service_of,
-                    s.workflow_ref, s.context_tier, s.model_resolution_source, s.turn_high
+                    s.workflow_ref, s.context_tier, s.model_resolution_source, s.turn_high, s.agent_package
                FROM ${this.sql.fn.getSession}($1, $2, $3) g
                JOIN "${this.sql.schema}".sessions s ON s.session_id = g.session_id`,
             [sessionId, placement?.provider ?? null, placement?.subject ?? null],
@@ -4518,6 +4557,7 @@ function rowToSessionRow(row: any): SessionRow {
         serviceOf: row.service_of ?? null,
         workflowRef: row.workflow_ref ?? null,
         agentId: row.agent_id ?? null,
+        agentPackage: normalizeSessionAgentPackage(row.agent_package),
         splash: row.splash ?? null,
         splashMobile: row.splash_mobile ?? null,
         groupId: row.group_id ?? null,

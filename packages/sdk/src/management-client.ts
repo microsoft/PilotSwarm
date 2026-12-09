@@ -576,6 +576,7 @@ function sessionViewFromCmsRow(row: SessionRow): PilotSwarmSessionView {
         sessionKind: row.sessionKind ?? "agent",
         title: row.title ?? undefined,
         agentId: row.agentId ?? undefined,
+        ...(row.agentPackage ? { agentPackage: row.agentPackage } : {}),
         splash: row.splash ?? undefined,
         splashMobile: row.splashMobile ?? undefined,
         owner: row.owner ?? undefined,
@@ -615,6 +616,8 @@ export interface PilotSwarmSessionView {
     sessionKind: import("./types.js").SessionKind;
     title?: string;
     agentId?: string;
+    /** The published package of the session's agent, as its latest turn resolved it (name, version, SHA256). */
+    agentPackage?: import("./cms.js").SessionAgentPackage;
     splash?: string;
     /** Narrow-viewport splash variant, used when the main splash art is wider than the pane. */
     splashMobile?: string;
@@ -1715,6 +1718,7 @@ export class PilotSwarmManagementClient {
             sessionKind: row.sessionKind ?? "agent",
             title: row.title ?? undefined,
             agentId: row.agentId ?? undefined,
+            ...(row.agentPackage ? { agentPackage: row.agentPackage } : {}),
             splash: row.splash ?? undefined,
             splashMobile: row.splashMobile ?? undefined,
             owner: row.owner ?? undefined,

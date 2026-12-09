@@ -127,3 +127,17 @@ test("0028: drops the old SETOF signature and joins owners", () => {
     const code = sql.split("\n").filter((ln) => !ln.trimStart().startsWith("--")).join("\n");
     assert.doesNotMatch(code, /RETURNS SETOF/, "paged list must not regress to SETOF sessions");
 });
+
+test("0106: sessions.agent_package and a setter that writes only a change and bumps updated_at", () => {
+    const m106 = migrations.find((m) => m.version === "0106");
+    assert.ok(m106, "migration 0106 must be registered");
+    assert.equal(m106.name, "session_agent_package");
+    assert.match(m106.sql, /ALTER TABLE "shape_check"\.sessions ADD COLUMN IF NOT EXISTS agent_package JSONB;/);
+    assert.match(m106.sql, /CREATE OR REPLACE FUNCTION "shape_check"\.cms_set_session_agent_package\(\s*p_session_id TEXT,\s*p_agent_package JSONB\s*\)/);
+    assert.match(m106.sql, /SET agent_package = p_agent_package,\s+updated_at = now\(\)/);
+    assert.match(m106.sql, /AND agent_package IS DISTINCT FROM p_agent_package;/);
+    // No shared RETURNS TABLE proc is reshaped: reads join the raw column.
+    assert.doesNotMatch(m106.sql, /RETURNS TABLE/);
+    const quoted = CMS_MIGRATIONS('pilot"swarm').find((m) => m.version === "0106");
+    assert.ok(quoted.sql.includes('"pilot""swarm".sessions'), "0106 must quote-escape the schema name");
+});
