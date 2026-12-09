@@ -89,6 +89,8 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
         await catalog.initialize();
         const { default: pg } = await import("pg");
         pool = new pg.Pool({ connectionString: DATABASE_URL, max: 2 });
+        // Migration 0117 fences token rows to connections that carry the release epoch, as the catalog pool sets it.
+        pool.on("connect", (client) => client.query("SELECT set_config('pilotswarm.identity_epoch', '1', false)"));
         store = createPgIdentityTokenStore({ pool, schema: SCHEMA });
         keyProvider = createFixtureKeyProvider();
 

@@ -267,7 +267,7 @@ for (const [context, spec] of Object.entries(CONTEXTS)) {
                 assert.ok(call?.offered, `${name} has a handler in the turn`);
                 const route = policy.identityToolRoute(name, context, flags);
                 const cls = policy.toolCredentialClass(name);
-                if (identitySessions.isIdentityFactsDisabledTool(name)) {
+                if (policy.isIdentityFactsOffTool(name)) {
                     assert.equal(call.result?.code, "IDENTITY_FACTS_DISABLED", name);
                 } else if (cls === "stamp") {
                     assert.equal(call.threw, null, `${name}: the refusal is a tool result, not a crash`);
@@ -350,7 +350,7 @@ for (const flags of flagSets()) {
             const cls = policy.toolCredentialClass(name);
             const where = `${name} (${cls})`;
             if (policy.isIdentityDeniedTool(name)) assert.equal(threw?.code, "IDENTITY_TOOL_NOT_SUPPORTED", where);
-            else if (identitySessions.isIdentityFactsDisabledTool(name)) assert.equal(threw?.code, "IDENTITY_FACTS_DISABLED", where);
+            else if (policy.isIdentityFactsOffTool(name)) assert.equal(threw?.code, "IDENTITY_FACTS_DISABLED", where);
             else if (cls === "stamp") assert.equal(threw?.code, "IDENTITY_USER_AUTH_UNAVAILABLE", where);
             else if (cls === "delegated") {
                 assert.ok(ownerAsked.includes(name), `${where}: reaches the owner-token entry point`);

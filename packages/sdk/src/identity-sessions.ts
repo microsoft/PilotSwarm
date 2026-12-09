@@ -13,7 +13,7 @@
  */
 import { runInIdentityTree } from "./identity-stamp-guard.js";
 import { sessionInteractionPermits, userSessionSettings, type InteractionParty, type UserSessionSettings } from "./user-session-settings.js";
-import { delegatedToolNames, identityRouteRefusal, identityToolRoute, registerDelegatedTool, toolCredentialClass, type IdentityToolPolicyContext } from "./identity-tool-policy.js";
+import { delegatedToolNames, identityRouteRefusal, identityToolRoute, isIdentityFactsOffTool, registerDelegatedTool, toolCredentialClass, type IdentityToolPolicyContext } from "./identity-tool-policy.js";
 
 export const IDENTITY_SESSION_DENIED = "IDENTITY_SESSION_DENIED";
 export const IDENTITY_SESSIONS_DISABLED = "IDENTITY_SESSIONS_DISABLED";
@@ -592,13 +592,6 @@ export function identitySessionBasePrompt(text: string, principal?: IdentitySess
     return `${kept.join("\n").trimEnd()}\n\n${identitySessionUnavailableNote(offered)}\n\n${identitySessionActsAsNotice(principal)}`;
 }
 
-/** No identity tool context can grant access to either the fact store or graph. */
-export function isIdentityFactsDisabledTool(name: string): boolean {
-    const tool = name.replace(/^custom:/, "");
-    return tool.startsWith("facts_") || tool.startsWith("graph_") ||
-        ["store_fact", "read_facts", "delete_fact", "bulk_store_facts", "search_skills", "manage_embedder"].includes(tool);
-}
-
 export function identityFactsDisabledError(toolName?: string | null): IdentitySessionError {
     const what = toolName ? `Tool ${String(toolName)} is` : "The fact store is";
     return new IdentitySessionError(
@@ -714,7 +707,7 @@ export function guardIdentitySessionToolHandlers<T extends { name: string; handl
     const inTree = <U extends { handler?: (...args: any[]) => any }>(tool: U): U => typeof tool.handler !== "function" ? tool
         : { ...tool, handler: (...args: any[]) => runInIdentityTree(opts?.durableSessionId, () => tool.handler!(...args)) };
     return tools.map(tool => {
-        if (isIdentityFactsDisabledTool(tool.name)) {
+        if (isIdentityFactsOffTool(tool.name)) {
             const refusal = identityToolRefusal(IDENTITY_FACTS_DISABLED, identityFactsDisabledError(tool.name).message);
             return { ...tool, handler: async () => ({ ...refusal }) };
         }

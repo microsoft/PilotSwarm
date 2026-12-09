@@ -32,7 +32,7 @@ import { SESSION_STATE_MISSING_PREFIX, type AbortTurnResult, type ManagedSession
 import type { ModelDescriptor, ModelProviderRegistry, ToolCatalogCapability } from "./model-providers.js";
 import { applyReasoningEffortToProviderConfig, catalogModelNames, providerTypeUsesWorkloadIdentity } from "./model-providers.js";
 import { clipDescription } from "./skills.js";
-import { identityFactsDisabledError, isIdentityFactsDisabledTool, identityOwnerTokenToolNames } from "./identity-sessions.js";
+import { identityFactsDisabledError, identityOwnerTokenToolNames } from "./identity-sessions.js";
 import { createFactTools } from "./facts-tools.js";
 import { createToolFactsAccessor } from "./tool-facts-accessor.js";
 import { createScriptSessionTools } from "./workflow/session-tools.js";
@@ -85,7 +85,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readSnapshotMarker, readTurnSentinel, supportsVersionedSnapshots, writeSnapshotMarker } from "./snapshot-protocol.js";
 import { IDENTITY_SESSIONS_DISABLED, identitySessionBasePrompt, identitySessionToolDeclarations, IDENTITY_TRANSPORT_INCOMPATIBLE, IdentitySessionError, identitySessionsDisabledReason, IDENTITY_LOOKUP_UNAVAILABLE } from "./identity-sessions.js";
 import { userSessionSettings } from "./user-session-settings.js";
-import { identityRouteRefusal, identityToolPolicy, identityToolRoute, isIdentityDeniedTool, type IdentityToolPolicyContext } from "./identity-tool-policy.js";
+import { identityRouteRefusal, identityToolPolicy, identityToolRoute, isIdentityDeniedTool, isIdentityFactsOffTool, type IdentityToolPolicyContext } from "./identity-tool-policy.js";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -4090,7 +4090,7 @@ export class SessionManager {
                 const name = request?.kind === "custom-tool" ? request.toolName
                     : request?.kind === "mcp" && request.serverName && request.toolName ? `mcp:${request.serverName}-${request.toolName}`
                     : request?.kind;
-                if (typeof name === "string" && isIdentityFactsDisabledTool(name)) {
+                if (typeof name === "string" && isIdentityFactsOffTool(name)) {
                     return { kind: "reject", feedback: identityFactsDisabledError().message };
                 }
                 const refused = identityRouteRefusal(name, identityToolRoute(name, identityContext, identityFlags))

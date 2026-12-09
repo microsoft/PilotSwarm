@@ -27,7 +27,7 @@ function recordingMgmt(calls) {
     const track = (name, ret) => async (...args) => { calls.push([name, ...args]); return ret; };
     return {
         listSessions: track("listSessions", []),
-        getSession: track("getSession", { sessionId: "s" }),
+        getSession: track("getSession", { sessionId: "s", identityMode: "managed" }),
         getDefaultModel: track("getDefaultModel", "m"),
         listRuntimeModels: track("listRuntimeModels", [
             { providerId: "team", providerType: "github", modelName: "sonnet5", qualifiedName: "team:sonnet5",

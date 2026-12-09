@@ -157,6 +157,14 @@ export function delegatedToolNames(): string[] {
     return [...registeredDelegatedTools];
 }
 
+/** Facts, graph and skill-search tools: no identity tool context can reach the fact store or the graph. */
+const FACTS_OFF_TOOLS: ReadonlySet<string> = new Set([...FACT_TOOLS, "bulk_store_facts", "search_skills", "manage_embedder"]);
+
+export function isIdentityFactsOffTool(name: unknown): boolean {
+    const tool = bareName(name);
+    return tool.startsWith("facts_") || tool.startsWith("graph_") || FACTS_OFF_TOOLS.has(tool);
+}
+
 export function isIdentityDeniedTool(name: unknown): boolean {
     return Object.hasOwn(IDENTITY_DENIED_TOOLS, bareName(name));
 }
