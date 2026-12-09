@@ -349,17 +349,30 @@ export function canvasCommentKit() {
 
     // The normalized text of an element. The offset maps are built only when
     // a range needs them, and the hash only when it is compared.
+    // A subtree without script, style or other skipped elements reads its
+    // text natively; the text nodes are listed only when a range needs them.
     function textBase(el) {
         const c = cache();
         let info = c.text.get(el);
         if (!info) {
-            const nodes = textNodesUnder(el);
-            let raw = "";
-            for (const n of nodes) raw += n.data;
-            info = { nodes, text: normalizeText(raw), hash: null, map: null };
+            const r = el.nodeType === 1 && c.index && c.index.doc === el.ownerDocument ? c.index.rec.get(el) : undefined;
+            if (r && !r.skipIn) {
+                info = { nodes: null, el, text: normalizeText(el.textContent), hash: null, map: null };
+            } else {
+                const nodes = textNodesUnder(el);
+                let raw = "";
+                for (const n of nodes) raw += n.data;
+                info = { nodes, el, text: normalizeText(raw), hash: null, map: null };
+            }
             c.text.set(el, info);
         }
         return info;
+    }
+
+    function textNodes(el) {
+        const info = textBase(el);
+        if (!info.nodes) info.nodes = textNodesUnder(el);
+        return info.nodes;
     }
 
     function textInfo(el) {
@@ -370,7 +383,7 @@ export function canvasCommentKit() {
 
     function normMap(el) {
         const info = textBase(el);
-        if (!info.map) info.map = normalizeChunks(info.nodes.map((n) => n.data));
+        if (!info.map) info.map = normalizeChunks(textNodes(el).map((n) => n.data));
         return info.map;
     }
 
@@ -450,7 +463,7 @@ export function canvasCommentKit() {
         const c = cache();
         if (c.index && c.index.doc === doc) return c.index;
         builds++;
-        const idx = { doc, rec: new WeakMap(), parts: [], pool: new Map(), ids: new Map(), labels: new Map(), dataParts: [] };
+        const idx = { doc, rec: new WeakMap(), parts: [], pool: new Map(), byText: new Map(), ids: new Map(), labels: new Map(), dataParts: [] };
         c.index = idx;
         const root = doc.documentElement;
         if (!root) return idx;
@@ -464,11 +477,12 @@ export function canvasCommentKit() {
                 hidden: (!!p && p.hidden) || isHiddenSelf(el),
                 inSvg: !!p && (p.inSvg || p.el.localName === "svg"),
                 block: el.namespaceURI === HTML_NS && !!BLOCK_TAGS[el.localName],
-                stat: false, part: false,
+                stat: false, part: false, skipIn: false,
             };
             rec.stat = isStaticPart(el, rec.inSvg);
             for (let ch = el.firstChild; ch; ch = ch.nextSibling) {
-                if (ch.nodeType === 3 && NON_SPACE.test(ch.data)) { rec.txt = true; break; }
+                if (ch.nodeType === 3) { if (!rec.txt && NON_SPACE.test(ch.data)) rec.txt = true; }
+                else if (ch.nodeType === 1 && SKIP_TEXT[String(ch.localName).toLowerCase()]) rec.skipIn = true;
             }
             idx.rec.set(el, rec);
             order.push(rec);
@@ -489,6 +503,7 @@ export function canvasCommentKit() {
             const p = r.parent;
             if (!p) continue;
             if (r.txt) p.txt = true;
+            if (r.skipIn) p.skipIn = true;
             if (!r.ctl && (r.content || ((r.stat || r.block) && r.txt))) p.content = true;
         }
         for (const r of order) {
@@ -671,7 +686,10 @@ export function canvasCommentKit() {
     function candidates(doc, tag, hash, table, part, text) {
         const idx = index(doc);
         const out = [];
-        const list = part ? idx.dataParts : (idx.pool.get(tag) || []);
+        let list;
+        if (part) list = idx.dataParts;
+        else if (typeof text === "string" && text.indexOf("\u2026") < 0) list = textBucket(idx, tag).get(text) || [];
+        else list = idx.pool.get(tag) || [];
         for (const el of list) {
             if (el.localName !== tag) continue;
             if (part ? !samePart(part, partKey(el)) : el.hasAttribute("data-part")) continue;
@@ -681,6 +699,22 @@ export function canvasCommentKit() {
             out.push(el);
         }
         return out;
+    }
+
+    // The anonymous pool of one tag, by normalized text. Built once per
+    // index, on first use.
+    function textBucket(idx, tag) {
+        let b = idx.byText.get(tag);
+        if (!b) {
+            b = new Map();
+            for (const el of idx.pool.get(tag) || []) {
+                const t = textBase(el).text;
+                const a = b.get(t);
+                if (a) a.push(el); else b.set(t, [el]);
+            }
+            idx.byText.set(tag, b);
+        }
+        return b;
     }
 
     function scopeElement(doc, scope) {
@@ -724,7 +758,7 @@ export function canvasCommentKit() {
     // DOM boundary point -> normalized offset in the part's text.
     function normOffset(el, container, offset) {
         const info = textInfo(el);
-        const nodes = info.nodes;
+        const nodes = textNodes(el);
         let k = -1;
         let j = 0;
         if (container.nodeType === 3) {
@@ -757,13 +791,13 @@ export function canvasCommentKit() {
         if (!map.node.length) return { node: el, offset: 0 };
         if (isEnd && i > 0) {
             const at = Math.min(i, map.node.length) - 1;
-            return { node: info.nodes[map.node[at]], offset: map.off[at] + 1 };
+            return { node: textNodes(el)[map.node[at]], offset: map.off[at] + 1 };
         }
         if (i >= map.node.length) {
             const at = map.node.length - 1;
-            return { node: info.nodes[map.node[at]], offset: map.off[at] + 1 };
+            return { node: textNodes(el)[map.node[at]], offset: map.off[at] + 1 };
         }
-        return { node: info.nodes[map.node[i]], offset: map.off[i] };
+        return { node: textNodes(el)[map.node[i]], offset: map.off[i] };
     }
 
     function rangeBetween(doc, startEl, so, endEl, eo) {
