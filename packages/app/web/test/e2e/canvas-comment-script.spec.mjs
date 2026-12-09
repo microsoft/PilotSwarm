@@ -885,13 +885,20 @@ test.describe("leaf blocks", () => {
         expect(await resolveIn(frame, thread("u", users))).toMatchObject({ status: "exact", k: "users" });
         // A translated label: the region still matches by its text.
         expect(await resolveIn(frame, thread("r", region))).toMatchObject({ status: "exact", k: "metrics" });
-        // A unique label tells equal twins apart when their neighbours change.
-        base = edit(kpi(), [`class="kpi" data-k="sat"`, `class="kpi" aria-label="CSAT US" data-k="sat"`], [`class="kpi" data-k="sat2"`, `class="kpi" aria-label="CSAT EU" data-k="sat2"`]);
+        // A unique label vouches for a unique card whose neighbours both changed.
+        base = edit(kpi(), [`class="kpi" data-k="users"`, `class="kpi" aria-label="Users now" data-k="users"`]);
         frame = await openCanvas(page, base);
-        const eu = await capturePart(frame, "sat2");
-        expect(eu.anchor.target.label).toBe("CSAT EU");
-        frame = await openCanvas(page, edit(base, [cardHtml(base, "sat2"), ""], [cardHtml(base, "sat"), cardHtml(base, "sat2") + cardHtml(base, "sat")]));
-        expect(await resolveIn(frame, thread("e", eu))).toMatchObject({ status: "exact", k: "sat2" });
+        const lab = await capturePart(frame, "users");
+        expect(lab.anchor.target.label).toBe("Users now");
+        frame = await openCanvas(page, edit(base, [cardHtml(base, "users"), ""], [cardHtml(base, "sat"), cardHtml(base, "users") + cardHtml(base, "sat")]));
+        expect(await resolveIn(frame, thread("l", lab))).toMatchObject({ status: "exact", k: "users" });
+        // A label is never a key: moved to the equal twin, it does not pull the thread there.
+        base = edit(kpi(), [`class="kpi" data-k="sat"`, `class="kpi" aria-label="CSAT US" data-k="sat"`]);
+        frame = await openCanvas(page, base);
+        const us = await capturePart(frame, "sat");
+        frame = await openCanvas(page, edit(base, [`class="kpi" aria-label="CSAT US" data-k="sat"`, `class="kpi" data-k="sat"`], [`class="kpi" data-k="sat2"`, `class="kpi" aria-label="CSAT US" data-k="sat2"`]));
+        const moved = await resolveIn(frame, thread("m", us));
+        expect(moved.k).not.toBe("sat2");
         // A label that is not unique is not recorded.
         frame = await openCanvas(page, edit(base, [`aria-label="CSAT EU"`, `aria-label="CSAT US"`]));
         expect((await capturePart(frame, "sat2")).anchor.target.label).toBeUndefined();
@@ -982,6 +989,35 @@ test.describe("leaf blocks", () => {
         await page.mouse.click(2, 2);
         await page.keyboard.press("Control+Alt+KeyM");
         await expect.poll(() => frame.evaluate(() => window.__psCommentsTest.pickerKeys().length)).toBe(1000);
+    });
+
+    test("review: class is not identity, a grown card is not a part, keys are counted everywhere", async ({ page }) => {
+        // A unique card with the same class, moved to another section: not exact.
+        let base = `<!doctype html><html><body><section id="a"><h2>A</h2><div class="k" data-k="x">Revenue 12</div><p>a1</p></section><section id="b"><h2>B</h2><p>b1</p></section></body></html>`;
+        let frame = await openCanvas(page, base);
+        const card = await capturePart(frame, "x");
+        frame = await openCanvas(page, edit(base, [`<div class="k" data-k="x">Revenue 12</div>`, ""], [`<p>b1</p>`, `<p>b1</p><div class="k" data-k="x2">Revenue 12</div>`]));
+        expect(await resolveIn(frame, thread("c", card))).toMatchObject({ status: "approximate", reason: "moved", k: "a" });
+        // A card that grew into a container with the same text: not exact on the container.
+        base = `<!doctype html><html><body><section id="s"><div data-k="g">Alpha</div></section></body></html>`;
+        frame = await openCanvas(page, base);
+        const grown = await capturePart(frame, "g");
+        frame = await openCanvas(page, edit(base, [`<div data-k="g">Alpha</div>`, `<div data-k="g"><p data-k="gp">Alpha</p></div>`]));
+        expect(await resolveIn(frame, thread("g", grown))).toMatchObject({ status: "approximate", reason: "moved", k: "s" });
+        // An id that a skipped element also holds is duplicated.
+        base = `<!doctype html><html><body><div id="kk" data-k="kk">Alpha</div><p>x</p></body></html>`;
+        frame = await openCanvas(page, base);
+        const keyed = await capturePart(frame, "kk");
+        frame = await openCanvas(page, edit(base, [`<p>x</p>`, `<p>x</p><template id="kk"></template>`]));
+        expect(await resolveIn(frame, thread("k", keyed))).toMatchObject({ status: "lost", k: null });
+        // An agent override that names a duplicated id is not placed.
+        const short = { tid: "o", anchor: keyed.anchor, quote: keyed.quote, rev: 5, count: 1, open: true, override: { rev: 5, anchor: { kind: "part", target: { tag: "div", id: "kk" } } } };
+        frame = await openCanvas(page, edit(base, [`<p>x</p>`, `<p>x</p><div id="kk" data-k="kk2">Alpha</div>`]));
+        expect((await resolveIn(frame, short)).override).toBe(false);
+        // Text inside a control does not make its wrapper a leaf; all menu roles are controls.
+        frame = await openCanvas(page, `<!doctype html><html><body><div data-k="w"><button>Buy</button></div><div role="menuitemcheckbox" data-k="m">Bold</div></body></html>`);
+        expect(await isPartK(frame, "w")).toBe(false);
+        expect(await frame.evaluate(() => window.__kit.hoverPartOf(document.querySelector("[data-k=m]").firstChild))).toBeNull();
     });
 
     test("a page change while comments are off is seen when they turn on", async ({ page }) => {
