@@ -95,6 +95,15 @@ it('reports the deadline of an explicit material wait', () => {
     expect(parseChildUpdate(f.sent[0].prompt)).toMatchObject({ updateType: 'wait', state: 'running', next: new Date(13000).toISOString() });
 });
 
+it.each(['idle', 'running'])('check_agents and wait_for_agents agree on a %s child', status => {
+    const f = fixture({ subAgents: [{ sessionId: 'kid', orchId: 'session-kid', task: 'audit', status: 'running' }] },
+        { status: { status, result: 'answer' } });
+    f.drive(handleSubAgentAction(f.runtime, { type: 'check_agents' }));
+    expect(f.runtime.state.subAgents[0].status).toBe(status);
+    f.drive(handleSubAgentAction(f.runtime, { type: 'wait_for_agents', agentIds: ['session-kid'] }));
+    expect(Boolean(f.runtime.state.waitingForAgentIds)).toBe(status === 'running');
+});
+
 it('carries a bounded cycle summary and a verbatim multiline answer through the digest', () => {
     const f = fixture();
     const answer = '  Result ID abc123\n' + '0123456789'.repeat(220);

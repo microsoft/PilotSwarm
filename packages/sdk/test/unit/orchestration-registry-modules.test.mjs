@@ -46,7 +46,7 @@ test("each registered version is its own module's handler, exactly; the latest (
     const frozen = await import(new URL("orchestration_1_0_82/index.js", DIST).href);
     const live = await import(new URL("orchestration/index.js", DIST).href);
     assert.equal(DURABLE_SESSION_ORCHESTRATION_REGISTRY.find(entry => entry.version === "1.0.82").handler, frozen.durableSessionOrchestration_1_0_82);
-    assert.equal(DURABLE_SESSION_ORCHESTRATION_REGISTRY.at(-1).handler, live.durableSessionOrchestration_1_0_86);
+    assert.equal(DURABLE_SESSION_ORCHESTRATION_REGISTRY.at(-1).handler, live.durableSessionOrchestration_1_0_87);
     assert.equal("durableSessionOrchestration_1_0_82" in live, false, "the live tree is not 1.0.82");
 
     const sentinelVersions = DURABLE_SESSION_RETIRED_ORCHESTRATION_SENTINELS.map(entry => entry.version);

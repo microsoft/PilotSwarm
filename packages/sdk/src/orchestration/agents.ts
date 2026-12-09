@@ -249,6 +249,8 @@ export function applyChildStatusRead(
         agent.status = "completed";
     } else if (parsed.status === "cancelled") {
         agent.status = "cancelled";
+    } else if (parsed.status === "running" && updateType === "check_agents") {
+        agent.status = "running";
     } else if (parsed.status === "waiting" && updateType !== "completed") {
         // A "completed" update means the child turn ended with a final
         // answer; a concurrent "waiting" probe at that moment is almost

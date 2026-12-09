@@ -86,7 +86,7 @@ test("retiredSessionOrchestrationError carries exact structured metadata and act
     assert.match(err.message, /Cannot send:/);
     assert.match(err.message, /Session abcdef12 uses retired orchestration version 1\.0\.64/);
     assert.match(err.message, /1\.0\.26\.\.1\.0\.81/);
-    assert.match(err.message, /1\.0\.82\.\.1\.0\.86/);
+    assert.match(err.message, /1\.0\.82\.\.1\.0\.87/);
     assert.match(err.message, /waldemort\/archive-tui-and-legacy-orchestrations/);
     assert.match(err.message, /https:\/\/github\.com\/microsoft\/PilotSwarm\/tree\/waldemort\/archive-tui-and-legacy-orchestrations/);
     assert.match(err.message, /docs\/developer\/legacy-orchestration-build\.md/);

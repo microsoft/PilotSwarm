@@ -516,6 +516,7 @@ export function restorePendingChildDigest(
 
 export function childUpdateRank(updateType: string): number {
     switch (updateType) {
+        case "idle":
         case "failed":
         case "cancelled":
         case "deleted":
