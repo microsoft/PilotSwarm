@@ -13,7 +13,7 @@ const POLICY = "identity-tool-policy.ts";
 // A line is identity-conditional when it branches on the Run-as-me state.
 const IDENTITY_CONDITION = /identityRestricted|identityTree(Canvas|Facts|Workflows)\b|isIdentity\w*Session|_identityRestrictedSession|mode\s*===\s*["']user["']/;
 // A line shapes a tool set when it names a tool list, a limit, a ceiling or an allowlist.
-const TOOL_SHAPING = /\btools\b|toolNames|ToolNames|ToolLimit|toolLimit|toolCeiling|ToolCeiling|[Aa]llowlist|excludedTools|scriptTools|staticTool/;
+const TOOL_SHAPING = /\btools\b|toolNames|ToolNames|ToolLimit|toolLimit|toolCeiling|ToolCeiling|[Aa]llowlist|excludedTools|staticTool/;
 
 // The only identity-conditional lines that touch tools outside the policy module. Each is a credential swap, a
 // deny-list or policy application, or the removal of a whole channel that holds no tool list of its own.

@@ -9,9 +9,10 @@
  * - Consent: the one Allow prompt, exactly as for agent steps. A script call asks the token broker like an agent tool does:
  *   a stored-token hit is used, a miss asks the owner (identity.token_approval_requested) per session tree and service. There is
  *   no stored per-step or per-tool grant and no grant-only mode.
- * - Allowlist: only brokered tools the definition declares in scriptTools (IDENTITY_TOOL_NOT_DECLARED otherwise).
+ * - No declaration: a script calls any brokered tool without listing it in the definition; the Allow prompt is the gate.
+   Every other tool is refused with the policy's coded text.
  * - Audit (setting on): the delegate's one writer records an attempt row (with resource, run and step) before
- *   dispatch; if it fails nothing is sent. Refusals after the allowlist check are recorded too. The script sees fixed coded text, never tool or broker text.
+ *   dispatch; if it fails nothing is sent. Refusals after the route check are recorded too. The script sees fixed coded text, never tool or broker text.
  * - Canary: the fake token never reaches the sandbox env, the script's output or errors, the audit or events.
  *
  * The "runtime" tests run a real script in the credential-scrubbed sandbox (needs unshare and user namespaces).
@@ -23,7 +24,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { compileWorkflow, parseWorkflowIr } from "../../dist/workflow/compiler.js";
+import { compileWorkflow } from "../../dist/workflow/compiler.js";
 import { registerWorkflow, ROOT_SCOPE, WORKFLOW_ACTIVITIES, WORKFLOW_CONTROLLER_VERSION } from "../../dist/workflow/runtime.js";
 import * as identitySessions from "../../dist/identity-sessions.js";
 import * as userFetchModule from "../../dist/identity-user-fetch.js";
@@ -107,13 +108,13 @@ function ownerSetup(identities, hooks = {}, store = null) {
 
 const catalogOf = (identities) => ({ getSessionIdentity: async (id) => identities[id] ?? null });
 
-function callerFixture({ identities = { [WF]: USER(), [ROOT]: USER() }, parent = ROOT, declared = [USER_TOOL], store,
+function callerFixture({ identities = { [WF]: USER(), [ROOT]: USER() }, parent = ROOT, store,
     ownerTool, ownerHooks, signal = new AbortController().signal, canvas } = {}) {
     const st = store ?? createMemoryIdentityToolCallStore();
     const { calls, userTool, audit } = ownerSetup(identities, ownerHooks, st);
     const call = createIdentityScriptToolCaller({ ownerTool: ownerTool ?? ((n) => (n === USER_TOOL ? userTool : null)), audit, ...(canvas ? { canvas } : {}) }, {
         catalog: catalogOf(identities), parentSessionIdOf: async () => parent, workflowSessionId: WF, runId: "run-1", revision: 1,
-        irSha256: IR, nodeExecutionId: "nx-1", step: 1, declaredTools: declared, signal,
+        irSha256: IR, nodeExecutionId: "nx-1", step: 1, signal,
     });
     return { call, calls, store: st, identities };
 }
@@ -271,12 +272,12 @@ async function brokerCaller({ onSleep, approvalTimeoutMs } = {}) {
     } });
     const call = createIdentityScriptToolCaller({ ownerTool: (n) => (n === USER_TOOL ? userTool : null), audit }, {
         catalog: catalogOf(identities), parentSessionIdOf: async () => BROKER_TREE, workflowSessionId: WF, runId: "run-1", revision: 1,
-        irSha256: IR, nodeExecutionId: "nx-1", step: 1, declaredTools: [USER_TOOL], signal: new AbortController().signal,
+        irSha256: IR, nodeExecutionId: "nx-1", step: 1, signal: new AbortController().signal,
     });
     return { b, call, fetched, store };
 }
 
-test("SCRIPT-TOOL-CONSENT a stored-token miss raises the normal Allow prompt; after the owner allows it the delegated token is sent", async () => {
+test("SCRIPT-TOOL-CONSENT an undeclared brokered tool: a stored-token miss raises the normal Allow prompt; after the owner allows it the delegated token is sent", async () => {
     const BEARER = "eyJ0eXAiOiJKV1QiLCJhbGciOiJub25lIn0.eyJzY3AiOiJ2c28uY29kZSJ9.CANARY-wfst-allow";
     let handed = false;
     const { b, call, fetched, store } = await brokerCaller({ onSleep: async (c, clock) => {
@@ -326,16 +327,22 @@ test("SCRIPT-TOOL-CONSENT static: no per-step or per-tool grant remains in the S
     assert.deepEqual(hits, []);
 });
 
-test("SCRIPT-TOOL-ALLOW an undeclared brokered tool answers IDENTITY_TOOL_NOT_DECLARED; a non-brokered tool IDENTITY_TOOL_DENIED", async () => {
-    const { call, calls, store } = callerFixture({ declared: [] });
-    assert.equal((await codeOf(call(USER_TOOL, { path: "x" })))?.code, "IDENTITY_TOOL_NOT_DECLARED");
-    assert.equal(store.calls.length, 0, "an undeclared tool is refused before identity is read");
-    const other = callerFixture({ declared: [USER_TOOL, "store_fact"] });
-    assert.equal((await codeOf(other.call("store_fact", {})))?.code, "IDENTITY_FACTS_DISABLED");
-    assert.equal(calls.broker.length + other.calls.broker.length, 0);
+test("SCRIPT-TOOL-ALLOW a brokered tool needs no declaration; a non-brokered tool is refused with coded text and nothing is sent", async () => {
+    const { call, calls, store } = callerFixture();
+    const out = await call(USER_TOOL, { path: ME_PATH });
+    assert.equal(out.status, 200);
+    assert.deepEqual(store.calls.map(c => c.outcome), ["ok"]);
+    for (const [tool, code] of [["store_fact", "IDENTITY_FACTS_DISABLED"], ["zz_unclassified_tool", "IDENTITY_USER_AUTH_UNAVAILABLE"]]) {
+        const other = callerFixture();
+        const refused = await codeOf(other.call(tool, {}));
+        assert.equal(refused?.code, code, tool);
+        assert.match(refused.message, new RegExp(`^${code}: `), tool);
+        assert.equal(other.calls.broker.length + other.calls.fetch.length, 0, `${tool}: nothing sent`);
+    }
+    assert.equal(calls.broker.length > 0, true);
 });
 
-test("SCRIPT-TOOL-ALLOW the compiler keeps scriptTools in the IR; without it the IR hash is unchanged", () => {
+test("SCRIPT-TOOL-ALLOW the definition spec has no scriptTools key", () => {
     const base = `apiVersion: pilotswarm.dev/v1
 kind: Workflow
 metadata: { name: poller, version: "1.0.0" }
@@ -344,19 +351,10 @@ states:
   poll: { type: script, runtime: node, source: "await setResult('done', {});", timeoutSeconds: 30, transition: { next: { done: finish } } }
   finish: { type: terminal, outcome: succeeded }
 `;
-    const plain = compileWorkflow(base);
-    assert.equal(plain.valid, true, JSON.stringify(plain.diagnostics));
-    assert.equal("scriptTools" in plain.ir, false);
-    const declared = compileWorkflow(`${base}scriptTools: [${USER_TOOL}, ${USER_TOOL}]\n`);
-    assert.equal(declared.valid, true, JSON.stringify(declared.diagnostics));
-    assert.deepEqual(declared.ir.scriptTools, [USER_TOOL]);
-    assert.notEqual(declared.irSha256, plain.irSha256);
-    assert.deepEqual(parseWorkflowIr(JSON.parse(JSON.stringify(declared.ir))).scriptTools, [USER_TOOL]);
-    for (const bad of [`scriptTools: ${USER_TOOL}`, "scriptTools: [1]", "scriptTools: ['Bad Name']"]) {
-        const out = compileWorkflow(`${base}${bad}\n`);
-        assert.equal(out.valid, false, bad);
-        assert.ok(out.diagnostics.some(d => d.code === "WORKFLOW_FIELD_INVALID" && d.path === "scriptTools"), bad);
-    }
+    assert.equal(compileWorkflow(base).valid, true);
+    const out = compileWorkflow(`${base}scriptTools: [${USER_TOOL}]\n`);
+    assert.equal(out.valid, false);
+    assert.ok(out.diagnostics.some(d => d.code === "WORKFLOW_FIELD_UNKNOWN" && d.path === "$.scriptTools"), JSON.stringify(out.diagnostics));
 });
 
 // ── Audit ──
@@ -500,8 +498,8 @@ states:
 `;
 
 /** The runScript activity over a fake store (as identity-workflows-isolation.test.mjs), with the script-tool deps. */
-function scriptActivity({ source, identities, scriptTools = [USER_TOOL], store, testRun = false, canvas }) {
-    const compiled = compileWorkflow(`${SCRIPT_BASE}${scriptTools.length ? `scriptTools: [${scriptTools.join(", ")}]\n` : ""}`);
+function scriptActivity({ source, identities, store, testRun = false, canvas }) {
+    const compiled = compileWorkflow(SCRIPT_BASE);
     assert.equal(compiled.valid, true, JSON.stringify(compiled.diagnostics));
     const reached = [];
     const events = [];
@@ -550,7 +548,7 @@ try { out.user = await callTool("${USER_TOOL}", { path: "${ME_PATH}" }); } catch
 try { out.fd = require("fs").readdirSync("/proc/self/fd").join(","); } catch { out.fd = null; }
 await setResult("done", out);`;
 
-test("SCRIPT-TOOL-RUN same tree and declared, no grant row: the sandboxed script gets the result; the token stays on the host (canary)", async () => {
+test("SCRIPT-TOOL-RUN same tree, no declaration and no grant row: the sandboxed script gets the result; the token stays on the host (canary)", async () => {
     const store = createMemoryIdentityToolCallStore();
     const forged = PROBE.replace(`{ path: "${ME_PATH}" }`, `{ path: "${ME_PATH}", runId: "forged", step: 99, workflowSessionId: "victim" }`);
     const { runScript, reached, calls, events } = scriptActivity({ source: forged, identities: { [WF]: USER(), [ROOT]: USER() }, store });
@@ -574,12 +572,10 @@ test("SCRIPT-TOOL-RUN refusals reach the script as coded errors; nothing is sent
     const cases = [
         { label: "cross-tree", identities: { [WF]: USER(), [ROOT]: USER("other") }, code: "IDENTITY_TREE_MISMATCH" },
         { label: "mixed mode", identities: { [WF]: USER(), [ROOT]: MANAGED }, code: "IDENTITY_TREE_MISMATCH" },
-        { label: "undeclared", identities: { [WF]: USER(), [ROOT]: USER() }, scriptTools: [], code: "IDENTITY_TOOL_NOT_DECLARED" },
     ];
     for (const c of cases) {
         const store = createMemoryIdentityToolCallStore();
-        const { runScript, reached, calls } = scriptActivity({ source: PROBE, identities: c.identities, store,
-            ...(c.scriptTools ? { scriptTools: c.scriptTools } : {}) });
+        const { runScript, reached, calls } = scriptActivity({ source: PROBE, identities: c.identities, store });
         const answer = await runScript();
         if (c.label === "mixed mode" && answer?.result?.resultKind === "runtime_error") {
             // A run whose Workflow is in a user tree but whose parent is as-cluster may also be refused before the script.
@@ -625,7 +621,7 @@ test("SCRIPT-CANVAS a Workflow outside its parent's Run-as-me tree, or under a r
 
 test("SCRIPT-CANVAS canvas_kv and the canvas app tools stay refused; other tree-local tools stay refused in scripts", async () => {
     const hook = canvasHook();
-    const { call } = callerFixture({ canvas: hook.canvas, declared: [USER_TOOL, "canvas_kv", "store_fact"] });
+    const { call } = callerFixture({ canvas: hook.canvas });
     for (const name of ["canvas_kv", "publish_canvas_app", "find_canvas_app"]) {
         assert.equal((await codeOf(call(name, {})))?.code, "IDENTITY_TOOL_NOT_SUPPORTED", name);
     }

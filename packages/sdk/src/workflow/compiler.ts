@@ -498,9 +498,6 @@ export interface WorkflowIRSpawn extends WorkflowIRCarrying {
 
 export type WorkflowIRNode = WorkflowIRScript | WorkflowIRWait | WorkflowIRApproval | WorkflowIRMessaging | WorkflowIRDecision | WorkflowIRSpawn | WorkflowIRAgent | WorkflowIRParallel | WorkflowIRTerminal;
 
-/** A declared script tool name. */
-const WORKFLOW_SCRIPT_TOOL_NAME = /^[a-z][a-z0-9_]{0,63}$/;
-
 export interface WorkflowIR extends WorkflowIRAnnotations {
     irVersion: typeof WORKFLOW_IR_VERSION;
     apiVersion: typeof WORKFLOW_API_VERSION;
@@ -527,11 +524,6 @@ export interface WorkflowIR extends WorkflowIRAnnotations {
     /** The root contracts (an empty map when there are none). Its messaging states name them. */
     contracts: Record<string, WorkflowIRContract>;
     nodes: Record<string, WorkflowIRNode>;
-    /**
-     * The owner-token tools this Workflow's scripts may call in a Run-as-me tree (default none). Absent
-     * when empty, so a definition without it keeps its IR hash.
-     */
-    scriptTools?: string[];
 }
 
 export interface WorkflowCompileResult {
@@ -1958,7 +1950,7 @@ export function compileWorkflow(yaml: string): WorkflowCompileResult {
     }
     if (!isJsonObject(parsed)) { diagnostics.error("WORKFLOW_FIELD_INVALID", "$", "a workflow document must be a mapping."); return result(null, null, null); }
     const root: Record<string, unknown> = parsed;
-    checkKeys(root, ["apiVersion", "kind", "metadata", "description", "notes", "inputs", "outputSchema", "initial", "initialInput", "limits", "catchAll", "schemas", "contracts", "states", "scriptTools"], "$", diagnostics);
+    checkKeys(root, ["apiVersion", "kind", "metadata", "description", "notes", "inputs", "outputSchema", "initial", "initialInput", "limits", "catchAll", "schemas", "contracts", "states"], "$", diagnostics);
     if (root.apiVersion !== WORKFLOW_API_VERSION) diagnostics.error("WORKFLOW_API_VERSION", "apiVersion", `apiVersion must be '${WORKFLOW_API_VERSION}'.`);
     if (root.kind !== WORKFLOW_KIND) diagnostics.error("WORKFLOW_KIND", "kind", `kind must be '${WORKFLOW_KIND}'.`);
 
@@ -2393,13 +2385,6 @@ export function compileWorkflow(yaml: string): WorkflowCompileResult {
         }
     }
     const notes = Object.hasOwn(root, "notes") ? compileNote(root.notes, "notes", diagnostics) : undefined;
-    let scriptTools: string[] = [];
-    if (root.scriptTools !== undefined) {
-        if (!Array.isArray(root.scriptTools) || root.scriptTools.length > 16
-            || !root.scriptTools.every(tool => typeof tool === "string" && WORKFLOW_SCRIPT_TOOL_NAME.test(tool))) {
-            diagnostics.error("WORKFLOW_FIELD_INVALID", "scriptTools", "scriptTools must be a list of at most 16 tool names.");
-        } else scriptTools = [...new Set(root.scriptTools as string[])].sort();
-    }
     const ir: WorkflowIR = {
         irVersion: WORKFLOW_IR_VERSION,
         apiVersion: WORKFLOW_API_VERSION,
@@ -2415,7 +2400,6 @@ export function compileWorkflow(yaml: string): WorkflowCompileResult {
         schemaDefs: schemas.defs,
         contracts,
         nodes,
-        ...(scriptTools.length ? { scriptTools } : {}),
     };
     try { canonicalJson(ir); }
     catch (error) {
@@ -3218,9 +3202,6 @@ export function parseWorkflowIr(value: JsonValue): WorkflowIR {
     need(catchAll === null || Object.hasOwn(nodes, catchAll), "stored IR catch-all state is missing");
     need(catchAll === null || !bodyMembers.has(catchAll), "stored IR catch-all state is a body state");
     need(!Object.hasOwn(value, "notes") || validNote(value.notes), "stored IR root notes are invalid");
-    const scriptTools = value.scriptTools;
-    need(scriptTools === undefined || (Array.isArray(scriptTools) && scriptTools.length > 0 && scriptTools.length <= 16
-        && scriptTools.every(tool => typeof tool === "string" && WORKFLOW_SCRIPT_TOOL_NAME.test(tool))), "stored IR scriptTools are invalid");
     return {
         irVersion: WORKFLOW_IR_VERSION, apiVersion: WORKFLOW_API_VERSION, name: value.name, version: value.version,
         description: value.description, initial: value.initial, initialInput: value.initialInput,
@@ -3229,6 +3210,5 @@ export function parseWorkflowIr(value: JsonValue): WorkflowIR {
         limits: { maxNodeExecutions: value.limits.maxNodeExecutions,
             ...(typeof deadlineSeconds === "number" ? { timeoutSeconds: deadlineSeconds, onExceeded: "expired" as const } : {}) },
         schemaDefs, contracts, nodes,
-        ...(Array.isArray(scriptTools) ? { scriptTools: [...scriptTools as string[]] } : {}),
     };
 }

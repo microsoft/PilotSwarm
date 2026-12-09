@@ -473,7 +473,7 @@ Workflows are available in this Run-as-me session, with these limits:
 
 - A Workflow you start runs inside this session tree. Unless the deployment allows interaction across trees, you cannot read, change or answer another tree's Workflows.
 - Agent steps act as the signed-in user, with the same tool limits and approvals as this session. They never use a cluster, managed, or workload identity.
-- Script steps run in a sandbox with no network and no credentials: no cluster identity and no user token. A script can call a tool that acts as the user (TOOLS_ACTING_AS_USER) when the Workflow lists it in \`scriptTools\`. The call runs outside the sandbox, with the same Allow prompt and the same approval as an agent step's call, and the script gets only the result. Any other credential tool fails with IDENTITY_USER_AUTH_UNAVAILABLE.
+- Script steps run in a sandbox with no network and no credentials: no cluster identity and no user token. Scripts can call tools that act as the user (TOOLS_ACTING_AS_USER), gated by the same Allow prompt and approval as an agent step's call. The call runs outside the sandbox, and the script gets only the result. Any other credential tool fails with IDENTITY_USER_AUTH_UNAVAILABLE.
 - The deployment's step-kind policy can turn off script or agent steps in Run-as-me sessions. A run that uses a step kind it turns off is refused, also after a restart.
 - If the worker cannot sandbox a script, the run is refused with IDENTITY_SCRIPT_SANDBOX_UNAVAILABLE. It never runs unsandboxed.`;
 

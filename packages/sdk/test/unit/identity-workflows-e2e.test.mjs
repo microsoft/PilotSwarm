@@ -294,7 +294,8 @@ test("E2E-WF-06 the Run-as-me prompt says Workflows are available, with their li
     assert.match(on, /Workflows are available in this Run-as-me session/);
     assert.match(on, /IDENTITY_SCRIPT_SANDBOX_UNAVAILABLE/);
     assert.match(on, /IDENTITY_USER_AUTH_UNAVAILABLE/);
-    assert.match(on, /scriptTools/);
+    assert.doesNotMatch(on, /scriptTools/, "a script needs no tool declaration");
+    assert.match(on, /Scripts can call tools that act as the user/);
     assert.match(on, /same Allow prompt/, "script tool calls use the session's one approval");
     assert.doesNotMatch(on, /IDENTITY_GRANT_REQUIRED|granted it/, "no per-step or per-tool grant");
     assert.doesNotMatch(on, /Workflows? (are|is) not available/);

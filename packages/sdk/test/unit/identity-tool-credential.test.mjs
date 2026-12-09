@@ -133,7 +133,7 @@ function invoker(tool, context, delegation) {
         const call = createIdentityScriptToolCaller({ ownerTool: (n) => (n === tool.name ? tool : null), audit: delegation?.audit ?? null }, {
             catalog: { getSessionIdentity: async (id) => IDENTITIES[id] ?? null }, parentSessionIdOf: async () => ROOT,
             workflowSessionId: SESSION, runId: "run-1", revision: 1, irSha256: "ir-1", nodeExecutionId: "nx-1", step: 1,
-            declaredTools: [tool.name], signal: new AbortController().signal,
+            signal: new AbortController().signal,
         });
         return (args) => call(tool.name, args);
     }

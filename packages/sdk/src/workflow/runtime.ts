@@ -3569,7 +3569,7 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
                         catalog: deps.catalog,
                         parentSessionIdOf: async () => (await store.readDefinition(run.workflowSessionId))?.parentSessionId ?? null,
                         workflowSessionId: run.workflowSessionId, runId: run.runId, revision: run.revision, irSha256: run.irSha256,
-                        nodeExecutionId: executed.nodeExecutionId, step: executed.ordinal, declaredTools: ir.scriptTools ?? [],
+                        nodeExecutionId: executed.nodeExecutionId, step: executed.ordinal,
                         signal: tools.stop.signal,
                     });
                     return identityCaller(call.name, call.arguments);

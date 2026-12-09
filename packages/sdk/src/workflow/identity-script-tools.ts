@@ -4,8 +4,8 @@
  *
  * The call runs on the host, through openIdentityOwnerTokenTool, the one entry point agent steps use too; the script
  * gets only the result on its fd 4 channel. The token never enters the sandbox. Every call, in this order:
- *   1. route: identityToolRoute(tool, "script-step") decides. A delegated tool must be declared in the root definition's
- *      scriptTools. A display-only canvas tool (host-canvas) runs host-side through the canvas handlers, which keep it
+ *   1. route: identityToolRoute(tool, "script-step") decides. A delegated tool needs no declaration in the definition:
+ *      like an agent step's call, it is gated by the consent below. A display-only canvas tool (host-canvas) runs host-side through the canvas handlers, which keep it
  *      inside the tree and display-only; it holds no credential, so it writes no audit row. Every other tool is refused
  *      with the policy's coded text (a stamp tool: IDENTITY_USER_AUTH_UNAVAILABLE);
  *   2. identity: the Workflow session and its parent are Run-as-me sessions of one identity and one root
@@ -35,7 +35,6 @@ import {
 
 export { IDENTITY_AUDIT_UNAVAILABLE, IDENTITY_OUTCOME_UNKNOWN };
 export const IDENTITY_TREE_MISMATCH = "IDENTITY_TREE_MISMATCH";
-export const IDENTITY_TOOL_NOT_DECLARED = "IDENTITY_TOOL_NOT_DECLARED";
 
 /**
  * The resource a refused script call names in its audit row. A refusal happens before the tool chooses a token
@@ -68,8 +67,6 @@ export interface IdentityScriptCallContext {
     irSha256: string;
     nodeExecutionId: string;
     step: number;
-    /** The root definition's declared script tools. */
-    declaredTools: readonly string[];
     /** The run's trusted stop signal (timeout or cancel): once aborted, no call is started or sent. */
     signal?: AbortSignal;
 }
@@ -141,10 +138,6 @@ export function createIdentityScriptToolCaller(deps: IdentityScriptToolsDeps, ct
         if (route !== "delegated") {
             const refused = identityRouteRefusal(name, route)!;
             throw scriptToolError(`${refused.code}: ${refused.message}`);
-        }
-        if (!ctx.declaredTools.includes(name)) {
-            throw scriptToolError(`${IDENTITY_TOOL_NOT_DECLARED}: tool ${name} is not declared in this Workflow's scriptTools, so a script `
-                + "may not call it. Nothing was sent. Next: declare it in the definition's scriptTools.");
         }
         let wf: SessionIdentity | null = null;
         let tool: NonNullable<ReturnType<IdentityScriptToolsDeps["ownerTool"]>>;

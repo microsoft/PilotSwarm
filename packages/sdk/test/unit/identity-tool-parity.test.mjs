@@ -214,7 +214,7 @@ const label = (flags) => Object.entries(flags).map(([k, v]) => `${k}=${v ? "on" 
 const sessionFlagSets = flagSets().filter(flags => flags.canvas);
 
 const text = (r) => (typeof r === "string" ? r : JSON.stringify(r ?? null));
-const covered = { combos: 0, tools: 0, scriptCombos: 0, scriptTools: 0 };
+const covered = { combos: 0, tools: 0, scriptCombos: 0, scriptCalls: 0 };
 
 for (const [context, spec] of Object.entries(CONTEXTS)) {
     for (const flags of sessionFlagSets) {
@@ -341,7 +341,7 @@ for (const flags of flagSets()) {
             ...(flags.canvas ? { canvas: async (name) => { hostCanvas.push(name); return { ok: true }; } } : {}),
         }, {
             catalog: { getSessionIdentity: async () => identity }, parentSessionIdOf: async () => ROOT, workflowSessionId: WORKFLOW,
-            runId: "run-1", revision: 1, irSha256: "a".repeat(64), nodeExecutionId: "nx-1", step: 1, declaredTools: universe,
+            runId: "run-1", revision: 1, irSha256: "a".repeat(64), nodeExecutionId: "nx-1", step: 1,
             signal: new AbortController().signal,
         });
         for (const name of universe) {
@@ -365,7 +365,7 @@ for (const flags of flagSets()) {
         assert.equal(ownerAsked.every(name => policy.toolCredentialClass(name) === "delegated"), true, "only delegated tools reach the owner path");
         assert.equal(hostCanvas.every(name => DISPLAY_CANVAS.test(name)), true, "only display-only canvases run host-side");
         covered.scriptCombos++;
-        covered.scriptTools += universe.length;
+        covered.scriptCalls += universe.length;
     });
 }
 
@@ -374,5 +374,5 @@ test("PARITY coverage summary", () => {
     assert.equal(covered.combos, Object.keys(CONTEXTS).length * sessionFlagSets.length);
     assert.equal(covered.scriptCombos, 16);
     console.log(`# parity: ${covered.combos} context x flag sets assembled, ${covered.tools} tool calls checked; `
-        + `script-step: ${covered.scriptCombos} flag sets, ${covered.scriptTools} tool calls checked`);
+        + `script-step: ${covered.scriptCombos} flag sets, ${covered.scriptCalls} tool calls checked`);
 });
