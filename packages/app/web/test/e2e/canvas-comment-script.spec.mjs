@@ -1106,6 +1106,7 @@ test.describe("leaf blocks", () => {
         };
         expect(await commentOn(own.x + own.w / 2, own.y + own.h / 2, 1)).toMatchObject({ tag: "section", label: "Totals" });
         await page.mouse.move(2, 2);
+        expect(await noPartButton(frame)).toEqual([]);
         const t1 = await rectOf(frame, `[data-k="t1"]`);
         expect(await commentOn(t1.x + 3, t1.y + t1.h / 2, 2)).toMatchObject({ tag: "p", text: "One" });
     });
