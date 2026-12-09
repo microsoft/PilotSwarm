@@ -17,6 +17,39 @@ Every token-less session runs as the signed-in person, so it is not for a
 worker that serves several people. Unset changes nothing. See
 [configuration](docs/developer/reference/configuration.md).
 
+## 0.8.24 — 2026-12-08
+
+**Upgrade: rolling deploy from 0.8.23 works.** No migration and no
+orchestration or Workflow controller version.
+
+### Streamed shell output is no longer kept for the turn or written to the CMS
+
+A shell command that keeps running after the bash tool returns streams its
+output as `tool.shell_output` chunks of up to 4 KB, sometimes a million in one
+turn. The worker kept every chunk in memory until the turn ended, copied the
+call's arguments into each one and wrote each to the CMS `session_events`
+table, so one such command could fill the worker heap and crash the worker
+(#471). Now these chunks, from the session or a native sub-agent, go only to
+live `onEvent` consumers, as the Copilot SDK intends. The tool's result is
+still recorded as `tool.execution_complete`. `tool.execution_partial_result`
+and `tool.execution_progress` are still recorded: the portal shows them for a
+running call and when it loads the session's history.
+
+### Tools called by a Workflow script learn which script called them
+
+A worker-registered tool that a live Workflow script calls now receives
+`workflowScriptInvocation` in its invocation context: the Workflow session,
+run, node execution and state that made the call (#463). The runtime binds it
+to that one call. Tool arguments cannot set or replace it, and it is absent for
+ordinary agent calls, native tasks and test interceptions. The SDK exports its
+type, `WorkflowScriptInvocation`. For these calls, `turnSignal` also aborts
+when the script stops, the Copilot runtime exits, or the call settles, without
+cancelling the script or sibling calls. A Workflow tool callback that arrives
+after its binding was released, or as a replay, is refused before the tool's
+handler runs. This identity is provenance, not permission: check the run's
+current state in the catalog before an external write. It does not make
+external writes exactly-once. Ordinary agent tool calls are unchanged.
+
 ## 0.8.23 — 2026-12-05
 
 **Upgrade: rolling deploy from 0.8.22 works.** No migration and no

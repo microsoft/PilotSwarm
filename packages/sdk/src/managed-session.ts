@@ -45,6 +45,7 @@ import { answerAsksParent, turnAskedForAnswer, turnScheduleEffect, workflowAgent
 import { WORKFLOW_ASK_USER_REFUSAL, workflowDefinitionToolsRefusal } from "./workflow/input-policy.js";
 import { workflowScheduleRefusal } from "./workflow/agent-scheduling.js";
 import { WORKFLOW_SCRIPT_CANVAS_TOOLS, WorkflowToolAuthorityError, workflowScriptCanvasResult } from "./workflow/tool-policy.js";
+import type { WorkflowScriptInvocation } from "./types.js";
 import type { CanvasOperations } from "./canvas-operations.js";
 import { interceptWorkflowTestTools } from "./workflow/test-agent-tools.js";
 
@@ -969,6 +970,7 @@ function isEmptyAnswerQueryError(eventData: any): boolean {
  * @internal
  */
 export class ManagedSession {
+    private readonly workflowToolInvocations = new Map<string, { toolName: string; provenance?: WorkflowScriptInvocation; signal: AbortSignal }>();
     readonly sessionId: string;
     private copilotSession: CopilotSession;
     private config: ManagedSessionConfig;
@@ -2398,7 +2400,7 @@ export class ManagedSession {
         }
     }
 
-    private buildToolHandlers(turnState: TurnState, opts?: TurnOptions): Tool<any>[] {
+    private buildToolHandlers(turnState: TurnState, opts?: TurnOptions, workflowTools = false): Tool<any>[] {
         // Review S5 (#376): each bridge call runs in this turn's context, so the bridge stops its remaining steps once
         // the turn has ended (control-bridge-fence.ts).
         const controlBridge = fenceControlBridge(opts?.controlToolBridge, turnState.stop?.signal);
@@ -3719,11 +3721,20 @@ export class ManagedSession {
                     if (hasTerminalTurnBoundary(turnState)) return blockedAfterTurnBoundary((t as any).name ?? "tool");
                     const counts = turnState.toolCallCounts;
                     const name = String((t as any).name);
+                    const bound = this.workflowToolInvocations.get(invocation?.toolCallId);
+                    this.workflowToolInvocations.delete(invocation?.toolCallId);
+                    const matched = bound?.toolName === name && !invocation?.nativeTaskName && !invocation?.nativeSessionId
+                        ? bound : undefined;
+                    if (workflowTools && (!matched || matched.signal.aborted)) {
+                        return failureToolResult(new Error("Workflow tool callback has no live invocation binding."));
+                    }
                     const augmented = {
                         ...invocation,
                         durableSessionId,
+                        workflowScriptInvocation: matched && !matched.signal?.aborted ? matched.provenance : undefined,
                         ...(this.factsAccessor ? { facts: this.factsAccessor } : {}),
                         ...(turnState.stop ? { turnSignal: turnState.stop.signal } : {}),
+                        ...(matched?.signal ? { turnSignal: matched.signal } : {}),
                         ...(counts ? { countTurnCall: () => { const count = (counts.get(name) ?? 0) + 1; counts.set(name, count); return count; } } : {}),
                     };
                     try {
@@ -4276,6 +4287,31 @@ export class ManagedSession {
             : allTools;
     }
 
+    /** A one-use binding created by the live script executor, not by RPC arguments. */
+    bindWorkflowToolInvocation(toolCallId: string, toolName: string, provenance?: WorkflowScriptInvocation, signal?: AbortSignal): () => void {
+        if (!toolCallId || !toolName || this.workflowToolInvocations.has(toolCallId)
+            || (provenance && (provenance.kind !== "script" || provenance.workflowSessionId !== this.sessionId
+                || !provenance.runId || !provenance.nodeExecutionId || !provenance.stateId))) {
+            throw new Error("Invalid or duplicate Workflow script invocation binding.");
+        }
+        const bound = provenance ? Object.freeze({ kind: "script" as const, workflowSessionId: this.sessionId,
+            runId: provenance.runId, nodeExecutionId: provenance.nodeExecutionId, stateId: provenance.stateId }) : undefined;
+        const lifetime = new AbortController();
+        const callSignal = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
+        const offExit = this.runtimeWatch?.onExit(exit => lifetime.abort(new Error(copilotRuntimeExitMessage(exit))));
+        const binding = { toolName, provenance: bound, signal: callSignal };
+        this.workflowToolInvocations.set(toolCallId, binding);
+        let released = false;
+        // Admission is consumed at handler entry; its lifetime must remain cancellable until release.
+        return () => {
+            if (released) return;
+            released = true;
+            if (this.workflowToolInvocations.get(toolCallId) === binding) this.workflowToolInvocations.delete(toolCallId);
+            offExit?.();
+            lifetime.abort(new Error("The Workflow tool call ended."));
+        };
+    }
+
     /**
      * Reuse the same data-tool handlers without a conversational turn or model send.
      * The caller supplies declarations already restricted to the captured tool ceiling.
@@ -4297,7 +4333,7 @@ export class ManagedSession {
             ? new Map(this.buildToolHandlers(state, { controlToolBridge: canvasBridge as unknown as NonNullable<TurnOptions["controlToolBridge"]> })
                 .filter(tool => WORKFLOW_SCRIPT_CANVAS_TOOLS.includes(tool.name)).map(tool => [tool.name, tool] as const))
             : null;
-        const tools = this.buildToolHandlers(state).filter(tool => allowedNames.has(tool.name)).map(unbridged => {
+        const tools = this.buildToolHandlers(state, undefined, true).filter(tool => allowedNames.has(tool.name)).map(unbridged => {
             const tool = bridgedCanvasTools?.get(unbridged.name) ?? unbridged;
             const handler = overrides.get(tool.name) ?? tool.handler;
             if (!handler) throw new Error(`Workflow tool '${tool.name}' has no handler.`);
@@ -4640,7 +4676,9 @@ export class ManagedSession {
                                 ? eventType : `native.${eventType}`,
                             data: { ...eventData, nativeAgentId: event.agentId ?? eventData.nativeAgentId ?? eventData.parentToolCallId },
                         };
-                        collectedEvents.push(nativeEvent);
+                        // Same rule as below: a child's shell output reaches
+                        // live consumers only (#471).
+                        if (!TURN_RESULT_EXCLUDED_EVENT_TYPES.has(nativeEvent.eventType)) collectedEvents.push(nativeEvent);
                         try { opts?.onEvent?.(nativeEvent); } catch {}
                         return;
                     }

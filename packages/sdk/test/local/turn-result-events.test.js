@@ -7,7 +7,10 @@
  * tool call with a large argument can stream thousands of
  * `assistant.tool_call_delta` events, some of them after the tool started, and
  * copying the call's arguments into each of those made turn results of
- * hundreds of megabytes (issue #121).
+ * hundreds of megabytes (issue #121). A shell command that keeps running
+ * after the bash tool returns streams its output as `tool.shell_output`
+ * chunks, up to a million in one turn, and keeping those filled the worker
+ * heap (issue #471).
  *
  * Run: npx vitest run test/local/turn-result-events.test.js
  */
@@ -52,9 +55,9 @@ class FakeCopilotSession {
         this.registeredTools = tools;
     }
 
-    emit(eventType, data = {}) {
-        for (const handler of this.catchAllHandlers) handler({ type: eventType, data });
-        for (const handler of this.listeners.get(eventType) ?? []) handler({ type: eventType, data });
+    emit(eventType, data = {}, fields = {}) {
+        for (const handler of this.catchAllHandlers) handler({ type: eventType, data, ...fields });
+        for (const handler of this.listeners.get(eventType) ?? []) handler({ type: eventType, data, ...fields });
     }
 
     async send() {
@@ -134,6 +137,79 @@ function latePiecesTurn({ argumentChars, latePieces }) {
         session.emit("session.idle", {});
     };
 }
+
+/**
+ * One turn whose bash call returns while its command keeps printing, the
+ * shape seen in #471: 4 KB `tool.shell_output` chunks before and after the
+ * call completes. With `agentId` the call runs in a native sub-agent.
+ */
+function shellOutputTurn({ chunks, agentId }) {
+    const fields = agentId ? { agentId } : {};
+    const emitChunks = (session, from, to) => {
+        for (let sequence = from; sequence < to; sequence++) {
+            session.emit("tool.shell_output", { toolCallId: "call-rg", sequence, text: "o".repeat(4096) }, fields);
+        }
+    };
+    return (session) => {
+        session.emit("assistant.turn_start", {});
+        session.emit("tool.execution_start", {
+            toolCallId: "call-rg", toolName: "bash", arguments: { command: "rg -n needle /" },
+        }, fields);
+        emitChunks(session, 0, chunks / 2);
+        session.emit("tool.execution_complete", {
+            toolCallId: "call-rg", toolName: "bash", success: true, result: "Output too large to read at once",
+        }, fields);
+        emitChunks(session, chunks / 2, chunks);
+        session.emit("assistant.usage", { inputTokens: 1200, outputTokens: 900 });
+        session.emit("assistant.message", { messageId: "m1", content: "Done." });
+        session.emit("assistant.turn_end", {});
+        session.emit("session.idle", {});
+    };
+}
+
+describe("streamed shell output (#471)", () => {
+    for (const { from, agentId, prefix } of [
+        { from: "the session", agentId: undefined, prefix: "" },
+        { from: "a native sub-agent", agentId: "native-agent-1", prefix: "native." },
+    ]) {
+        it(`from ${from} reaches onEvent only: not the turn's events, the turn result or the CMS`, async () => {
+            const chunks = 2_000; // 8 MB of output
+            const live = [];
+            let turnEvents;
+            const harness = makeRunTurnHarness({
+                turn: async (opts) => {
+                    const session = new FakeCopilotSession(shellOutputTurn({ chunks, agentId }));
+                    const turn = await new ManagedSession("shell-output", session, {}).runTurn("go", {
+                        ...opts,
+                        onEvent: (event) => {
+                            live.push(event);
+                            opts.onEvent?.(event);
+                        },
+                    });
+                    turnEvents = turn.events;
+                    return turn;
+                },
+            });
+            const result = await harness.runTurn("shell-output");
+            const type = `${prefix}tool.shell_output`;
+
+            expect(result.type).toBe("completed");
+            const delivered = live.filter((event) => event.eventType === type);
+            expect(delivered).toHaveLength(chunks);
+            // The copy rule leaves every chunk as it came: no copy of the call's arguments.
+            for (const event of delivered) expect(event.data.arguments).toBeUndefined();
+
+            expect(turnEvents.map((event) => event.eventType)).not.toContain(type);
+            expect(bytesOf(turnEvents)).toBeLessThan(20_000);
+            expect(result.events.map((event) => event.eventType)).not.toContain(type);
+            const recorded = harness.recordedEvents.map((event) => event.eventType);
+            expect(recorded).not.toContain(type);
+            // The call itself is still recorded.
+            expect(recorded).toContain(`${prefix}tool.execution_start`);
+            expect(recorded).toContain(`${prefix}tool.execution_complete`);
+        });
+    }
+});
 
 describe("turn events collected by ManagedSession", () => {
     it("leaves streaming fragments and the messages snapshot out", async () => {
