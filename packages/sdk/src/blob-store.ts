@@ -41,6 +41,7 @@ import os from "node:os";
 import path from "node:path";
 import { faultPoint } from "./fault-injection.js";
 import {
+    OPAQUE_NUMBER_MAX,
     OpaqueArchiveError,
     REMOTE_TURN_COMMIT_MAX_BYTES,
     SnapshotConflictError,
@@ -819,7 +820,7 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
             throw new OpaqueArchiveError("ARCHIVE_REPRESENTATION_CONFLICT", `the object stored as the sandbox archive of ${sessionId} is not an opaque archive`);
         }
         const version = Number(metadata.psver);
-        if (!Number.isSafeInteger(version) || version < 1) throw new OpaqueArchiveError("ARCHIVE_CORRUPT", `the sandbox archive of ${sessionId} has no valid version`);
+        if (!Number.isSafeInteger(version) || version < 1 || version > OPAQUE_NUMBER_MAX) throw new OpaqueArchiveError("ARCHIVE_CORRUPT", `the sandbox archive of ${sessionId} has no valid version`);
         // The codec is declared, never sniffed: a missing or unknown one is damage, not gzip.
         const codec = metadata.pscodec;
         if (codec !== "gzip" && codec !== "brotli") throw new OpaqueArchiveError("ARCHIVE_CORRUPT", `the sandbox archive of ${sessionId} has no valid codec`);

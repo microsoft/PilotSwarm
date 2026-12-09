@@ -15,7 +15,9 @@
  *   - deletion removes only names the fail-closed parser accepts for that session and that store, and no legacy name of any session id (dotted or not) is an
  *     opaque name: deleting one session never touches another's files;
  *   - the opaque commit has its own fault points, apart from the local tar chain's;
- *   - a large or non-JSON turn result is stored as a bounded compact record instead of being dropped.
+ *   - a filesystem commit that fails before its head moves leaves none of its files (record, archive, temporary meta), and a head version over 2^31 - 1 is damage;
+ *   - a large turn result keeps every field but its events and display text (cut to fit); one that still does not fit is refused, and a non-JSON result gets a
+ *     bounded compact record.
  * Fakes only. These prove nothing about real Blob Storage or a real sandbox.
  */
 import crypto from "node:crypto";
@@ -86,6 +88,14 @@ function makeFs() {
             const file = path.join(storeDir, `${SESSION}.sandbox.head.json`);
             fs.writeFileSync(file, JSON.stringify(change(JSON.parse(fs.readFileSync(file, "utf8")))));
         },
+        /** Move the head to another version, with its archive under that version's name (so only the version can be wrong). */
+        setHeadVersion: (version) => {
+            const file = path.join(storeDir, `${SESSION}.sandbox.head.json`);
+            const meta = JSON.parse(fs.readFileSync(file, "utf8"));
+            const binFile = `${SESSION}.sandbox.v${version}.bin`;
+            fs.renameSync(path.join(storeDir, meta.binFile), path.join(storeDir, binFile));
+            fs.writeFileSync(file, JSON.stringify({ ...meta, version, binFile }));
+        },
         /** Set (or with undefined, drop) the head's content hash (`hash`) or record stamp (`recordStamp`). */
         damageHeadField: (field, value) => {
             const file = path.join(storeDir, `${SESSION}.sandbox.head.json`);
@@ -118,6 +128,7 @@ function makeBlob() {
         writeRecord: (turnKey, content, epoch) => fake.replace(records(turnKey, epoch)[0], content),
         plant: (name, content = "planted") => fake.replace(name, content),
         tamperArchive: () => fake.replace(`${SESSION}.sandbox.bin`, "tampered", { psver: "1", psturnkey: "t1", pssha: "0".repeat(64), pscodec: "brotli", psopaque: "1" }),
+        setHeadVersion: (version) => fake.editMetadata(`${SESSION}.sandbox.bin`, (metadata) => ({ ...metadata, psver: String(version) })),
         damageHeadField: (field, value) => fake.editMetadata(`${SESSION}.sandbox.bin`, (metadata) => {
             const key = { hash: "pssha", recordStamp: "psrecsha" }[field];
             if (value === undefined) delete metadata[key];
@@ -407,6 +418,24 @@ for (const [label, make] of [["filesystem", makeFs], ["blob", makeBlob]]) {
                 }
                 expect(await rejection(w.store.probeSnapshotArchive(SESSION))).toMatchObject({ code: "ARCHIVE_CORRUPT" });
                 expect(await rejection(w.store.readSnapshotArchive(SESSION))).toMatchObject({ code: "ARCHIVE_CORRUPT" });
+            }
+        });
+
+        it("a head whose version is over 2^31 - 1 is damage at probe; a head at 2^31 - 1 is read", async () => {
+            for (const version of [OPAQUE_NUMBER_MAX + 1, 2 ** 53, OPAQUE_NUMBER_MAX]) {
+                const w = make();
+                const input = { baseVersion: 0, turnKey: "t1", archiveBytes: bytes("one"), codec: "brotli", turnCommit: { turnKey: "t1", result: "first" } };
+                await w.store.commitSnapshotArchive(SESSION, input);
+                await w.setHeadVersion(version);
+                if (version > OPAQUE_NUMBER_MAX) {
+                    expect(await rejection(w.store.probeSnapshotArchive(SESSION)), String(version)).toMatchObject({ name: "OpaqueArchiveError", code: "ARCHIVE_CORRUPT" });
+                    expect(await rejection(w.store.readSnapshotArchive(SESSION)), String(version)).toMatchObject({ name: "OpaqueArchiveError", code: "ARCHIVE_CORRUPT" });
+                    expect(await rejection(w.store.readTrustedTurnCommit(SESSION)), String(version)).toMatchObject({ name: "OpaqueArchiveError", code: "ARCHIVE_CORRUPT" });
+                    expect(await rejection(w.store.commitSnapshotArchive(SESSION, input)), String(version)).toMatchObject({ name: "OpaqueArchiveError", code: "ARCHIVE_CORRUPT" });
+                } else {
+                    expect(await w.store.probeSnapshotArchive(SESSION)).toMatchObject({ exists: true, version, turnKey: "t1", contentHash: sha256(Buffer.from("one")) });
+                    expect(text((await w.store.readSnapshotArchive(SESSION)).archiveBytes)).toBe("one");
+                }
             }
         });
 
@@ -951,29 +980,54 @@ describe("the filesystem store, specifically", () => {
         expect(fs.readFileSync(path.join(w.sessionStateDir, SESSION, "session.db"), "utf8")).toBe("db-seed");
     });
 
-    it("a commit that fails after its record was written leaves no record and the head unchanged; the retry lands", async () => {
+    // Each fails after the record was written: at the fault point after the archive rename, while the temporary meta is written (part of it lands), or at the meta rename.
+    for (const failure of ["archive-renamed fault", "temporary meta write", "meta rename"]) it(`a commit that fails before its head moves (${failure}) leaves none of its files and the head unchanged; the retry lands`, async () => {
         const w = makeFs();
         await first(w);
         const pin = await pinOf(w);
+        const before = w.names();
         const input = { baseVersion: 1, turnKey: "t2", archiveBytes: bytes("two"), codec: "brotli", expectedEtag: pin, turnCommit: { turnKey: "t2", result: "second" } };
+        const isTmpMeta = (file) => path.basename(String(file)).startsWith(`${SESSION}.sandbox.head.json.tmp-`);
         const saved = process.env.PILOTSWARM_FAULT_INJECT;
+        const { writeFileSync, renameSync } = fs;
         let failed;
         try {
-            process.env.PILOTSWARM_FAULT_INJECT = "store.opaque.commit.archive-renamed:throw";
+            if (failure === "archive-renamed fault") process.env.PILOTSWARM_FAULT_INJECT = "store.opaque.commit.archive-renamed:throw";
+            if (failure === "temporary meta write") {
+                fs.writeFileSync = (file, data, ...rest) => {
+                    if (!isTmpMeta(file)) return writeFileSync(file, data, ...rest);
+                    writeFileSync(file, String(data).slice(0, 10));
+                    throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+                };
+            }
+            if (failure === "meta rename") {
+                fs.renameSync = (from, ...rest) => {
+                    if (isTmpMeta(from)) throw Object.assign(new Error("EIO: i/o error, rename"), { code: "EIO" });
+                    return renameSync(from, ...rest);
+                };
+            }
             failed = await rejection(w.store.commitSnapshotArchive(SESSION, input));
         } finally {
+            fs.writeFileSync = writeFileSync;
+            fs.renameSync = renameSync;
             if (saved === undefined) delete process.env.PILOTSWARM_FAULT_INJECT;
             else process.env.PILOTSWARM_FAULT_INJECT = saved;
         }
-        expect(failed).toMatchObject({ message: "fault-injection: store.opaque.commit.archive-renamed" });
+        expect(failed).toMatchObject({ message: { "archive-renamed fault": "fault-injection: store.opaque.commit.archive-renamed", "temporary meta write": "ENOSPC: no space left on device", "meta rename": "EIO: i/o error, rename" }[failure] });
+        // No record, no v2 archive, no temporary meta, no staged archive: exactly the files of v1.
         expect(w.records("t2")).toEqual([]);
+        expect(fs.existsSync(path.join(w.storeDir, `${SESSION}.sandbox.v2.bin`))).toBe(false);
+        expect(fs.readdirSync(w.storeDir).filter((name) => name.includes(".tmp-") || name.includes(".staging-"))).toEqual([]);
+        expect(w.names()).toEqual(before);
         expect(await w.store.probeSnapshotArchive(SESSION)).toMatchObject({ exists: true, version: 1, turnKey: "t1", etag: pin });
         expect(await w.store.readTrustedTurnCommit(SESSION)).toEqual({ turnKey: "t1", result: "first" });
         expect(text((await w.store.readSnapshotArchive(SESSION)).archiveBytes)).toBe("one");
 
         expect(await w.store.commitSnapshotArchive(SESSION, input)).toMatchObject({ version: 2, alreadyCommitted: false });
         expect(await w.store.readTrustedTurnCommit(SESSION)).toEqual({ turnKey: "t2", result: "second" });
+        expect(text((await w.store.readSnapshotArchive(SESSION)).archiveBytes)).toBe("two");
         expect(w.names().filter((name) => name.includes(".turn-commit."))).toEqual(w.records("t2"));
+        expect(fs.readdirSync(w.storeDir).filter((name) => name.includes(".tmp-"))).toEqual([]);
     });
 
     for (const sameTurn of [false, true]) it(`two store instances on one folder commit on the same base at once (${sameTurn ? "two attempts of one turn" : "two turns"}): one winner, one record`, async () => {
@@ -1035,21 +1089,82 @@ describe("opaque names and session ids", () => {
     });
 });
 
-describe("a large turn result is stored as a bounded compact record", () => {
-    it("keeps a result that fits, drops the events of one that does not, and truncates the rest", () => {
+describe("a large turn result keeps every field but its events and display text", () => {
+    const CAP = REMOTE_TURN_COMMIT_MAX_BYTES;
+    const recordBytes = (turnCommit) => Buffer.byteLength(JSON.stringify(turnCommit), "utf8");
+    const tooLarge = (result) => {
+        try {
+            fitTurnCommit("k", result);
+        } catch (error) {
+            return error;
+        }
+        return null;
+    };
+    /** A wait with every field recovery needs: the control cursor and fence, the intake witness, queued actions with their arguments, and the wait's own. */
+    const waitWithEverything = (content) => ({
+        type: "wait", seconds: 30, reason: "polling", preserveWorkerAffinity: true, material: false, content,
+        controlCursor: { turn: 3, cursor: 7 }, turnVisitFence: { turn: 3, visit: "v-9" }, intakeDispatch: { invocationId: "inv-1", sent: true },
+        carriedSteersConsumed: true, lateSteers: [{ seq: 8, text: "later" }], workspaceAttached: true,
+        queuedActions: [
+            { type: "spawn_agent", task: "review the plan", model: "m", contract: { k: 1 } },
+            { type: "message_agent", agentId: "a-1", message: "carry on" },
+            { type: "cron", action: "set", intervalSeconds: 60, reason: "tick" },
+        ],
+        events: [{ eventType: "assistant.message", data: { blob: "e".repeat(CAP) } }],
+    });
+
+    it("keeps a result that fits, and drops the events of one that fits without them", () => {
         const small = { type: "completed", content: "hello", events: [{ n: 1 }] };
         expect(fitTurnCommit("k", small)).toEqual({ turnCommit: { turnKey: "k", result: small }, record: "stored" });
-
-        const withEvents = { type: "completed", content: "answer", events: [{ blob: "e".repeat(REMOTE_TURN_COMMIT_MAX_BYTES) }] };
+        const withEvents = { type: "completed", content: "answer", events: [{ blob: "e".repeat(CAP) }] };
         expect(fitTurnCommit("k", withEvents)).toEqual({ turnCommit: { turnKey: "k", result: { type: "completed", content: "answer" } }, record: "compacted" });
+    });
 
-        const huge = { type: "completed", status: "ok", content: "c".repeat(REMOTE_TURN_COMMIT_MAX_BYTES * 3), extra: { nested: "n".repeat(REMOTE_TURN_COMMIT_MAX_BYTES) }, events: [] };
-        const fit = fitTurnCommit("k", huge);
+    it("cuts only the display text: a huge content, the control cursor, queued actions and a wait's seconds all survive", () => {
+        const result = waitWithEverything("c".repeat(CAP * 3));
+        const fit = fitTurnCommit("k", result);
         expect(fit.record).toBe("compacted");
-        expect(fit.turnCommit.result).toMatchObject({ type: "completed", status: "ok", truncated: true });
-        expect(fit.turnCommit.result.content.length).toBeLessThan(huge.content.length);
-        expect(Buffer.byteLength(JSON.stringify(fit.turnCommit), "utf8")).toBeLessThanOrEqual(REMOTE_TURN_COMMIT_MAX_BYTES);
-        expect(fitTurnCommit("k", "x".repeat(REMOTE_TURN_COMMIT_MAX_BYTES * 2)).turnCommit.result).toEqual({ truncated: true });
+        const { events: _events, content, ...kept } = result;
+        const { content: cut, truncated, ...rest } = fit.turnCommit.result;
+        expect(rest).toEqual(kept);
+        expect(truncated).toBe(true);
+        expect(content.startsWith(cut)).toBe(true);
+        // The longest prefix that fits, far more than the old 4,096 characters.
+        expect(cut.length).toBeGreaterThan(CAP - 2048);
+        expect(recordBytes(fit.turnCommit)).toBeLessThanOrEqual(CAP);
+        expect(recordBytes(fit.turnCommit)).toBeGreaterThan(CAP - 16);
+    });
+
+    it("an error's message is display text (retryable survives); a message_agent's message is its argument and is never cut", () => {
+        const error = { type: "error", message: "m".repeat(CAP * 2), retryable: false, events: [] };
+        const fit = fitTurnCommit("k", error);
+        expect(fit.turnCommit.result).toMatchObject({ type: "error", retryable: false, truncated: true });
+        expect(Object.keys(fit.turnCommit.result).sort()).toEqual(["message", "retryable", "truncated", "type"]);
+        expect(error.message.startsWith(fit.turnCommit.result.message)).toBe(true);
+        expect(recordBytes(fit.turnCommit)).toBeLessThanOrEqual(CAP);
+
+        // Both texts at once are cut to the same length; a surrogate pair is never split.
+        const both = fitTurnCommit("k", { type: "stopped", content: "\u{1F600}".repeat(CAP), message: "x".repeat(CAP), reason: "user" }).turnCommit.result;
+        expect(both).toMatchObject({ type: "stopped", reason: "user", truncated: true });
+        expect(both.content.length).toBeGreaterThan(1000);
+        expect(both.content.length % 2).toBe(0);
+        expect(Buffer.from(both.content, "utf8").toString("utf8")).toBe(both.content);
+
+        const message = { type: "message_agent", agentId: "a-1", message: "m".repeat(CAP), controlCursor: { turn: 1, cursor: 2 } };
+        expect(tooLarge(message)).toMatchObject({ name: "OpaqueArchiveError", code: "ARCHIVE_TOO_LARGE" });
+        expect(fitTurnCommit("k", { ...message, message: "short", content: "c".repeat(CAP) }).turnCommit.result).toMatchObject({ type: "message_agent", agentId: "a-1", message: "short", controlCursor: { turn: 1, cursor: 2 }, truncated: true });
+    });
+
+    it("a result whose other fields alone are over the cap is refused as too large", () => {
+        for (const [label, result] of [
+            ["a spawn_agent task", { type: "spawn_agent", task: "t".repeat(CAP), content: "c".repeat(CAP) }],
+            ["queued actions", { ...waitWithEverything("c"), queuedActions: [{ type: "spawn_agent", task: "t".repeat(CAP) }] }],
+            ["a nested object", { type: "completed", status: "ok", content: "c".repeat(CAP * 3), extra: { nested: "n".repeat(CAP) }, events: [] }],
+            ["a string", "x".repeat(CAP * 2)],
+            ["an array", ["x".repeat(CAP * 2)]],
+        ]) {
+            expect(tooLarge(result), label).toMatchObject({ name: "OpaqueArchiveError", code: "ARCHIVE_TOO_LARGE" });
+        }
     });
 
     it("returns a detached copy parsed from the JSON it measured, never the caller's object", async () => {
@@ -1075,16 +1190,35 @@ describe("a large turn result is stored as a bounded compact record", () => {
         }
     });
 
-    it("the compact record is accepted by both stores", async () => {
+    it("both stores accept the cut record and read it back whole", async () => {
         for (const make of [makeFs, makeBlob]) {
             const w = make();
-            const { turnCommit } = fitTurnCommit("t1", { type: "completed", content: "c".repeat(REMOTE_TURN_COMMIT_MAX_BYTES * 2) });
+            const { turnCommit } = fitTurnCommit("t1", waitWithEverything("c".repeat(CAP * 2)));
             await w.store.commitSnapshotArchive(SESSION, { baseVersion: 0, turnKey: "t1", archiveBytes: bytes("one"), codec: "brotli", turnCommit });
-            expect(await w.store.readTrustedTurnCommit(SESSION)).toEqual(turnCommit);
+            const stored = await w.store.readTrustedTurnCommit(SESSION);
+            expect(stored).toEqual(turnCommit);
+            expect(stored.result).toMatchObject({ type: "wait", seconds: 30, controlCursor: { turn: 3, cursor: 7 }, truncated: true });
+            expect(stored.result.queuedActions).toHaveLength(3);
         }
     });
 
-    it("never throws for a result that is not JSON data: it gets the compact record, which both stores accept", async () => {
+    it("a result that is JSON data but for its events keeps its other fields: a wait whose event carries a BigInt keeps its seconds and control cursor", () => {
+        const wait = { type: "wait", seconds: 45, reason: "poll", content: "waiting", controlCursor: { turn: 2, cursor: 3 }, events: [{ eventType: "x", data: { n: 1n } }] };
+        expect(fitTurnCommit("k", wait)).toEqual({
+            turnCommit: { turnKey: "k", result: { type: "wait", seconds: 45, reason: "poll", content: "waiting", controlCursor: { turn: 2, cursor: 3 } } },
+            record: "compacted",
+        });
+        // A large one has its display text cut, as a JSON result's is.
+        const cut = fitTurnCommit("k", { ...wait, content: "c".repeat(CAP * 2) });
+        expect(cut.record).toBe("compacted");
+        expect(cut.turnCommit.result).toMatchObject({ type: "wait", seconds: 45, reason: "poll", controlCursor: { turn: 2, cursor: 3 }, truncated: true });
+        expect(cut.turnCommit.result.events).toBeUndefined();
+        expect(recordBytes(cut.turnCommit)).toBeLessThanOrEqual(CAP);
+        // A result that is not JSON data without its events either keeps the compact record.
+        expect(fitTurnCommit("k", { type: "completed", content: "kept", n: 1n, events: [] }).turnCommit.result).toEqual({ truncated: true, type: "completed", content: "kept" });
+    });
+
+    it("a result that is not JSON data never throws: it gets the compact record, which both stores accept", async () => {
         const cyclic = { type: "completed", content: "kept" };
         cyclic.self = cyclic;
         const throwing = { get type() { throw new Error("getter"); } };

@@ -417,6 +417,7 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
     return proto === Object.prototype || proto === null;
 }
 
+/** A non-JSON result's record: its `type`, `status`, `reason` and the first part of its `content` or `message`, marked `truncated: true`. */
 function compactTurnResult(result: unknown): Record<string, unknown> {
     const out: Record<string, unknown> = { truncated: true };
     if (isPlainRecord(result)) {
@@ -432,39 +433,97 @@ function compactTurnResult(result: unknown): Record<string, unknown> {
     return out;
 }
 
+/** The display text a record may cut: `content`, and `message` unless it is `message_agent`'s argument. */
+function isDisplayText(result: Record<string, unknown>, key: string): boolean {
+    return (key === "content" || (key === "message" && result.type !== "message_agent")) && typeof result[key] === "string";
+}
+
+/** The first `chars` UTF-16 units of `text`, never ending in half a surrogate pair. */
+function textPrefix(text: string, chars: number): string {
+    const cut = text.slice(0, chars);
+    const last = cut.charCodeAt(cut.length - 1);
+    return last >= 0xd800 && last <= 0xdbff ? cut.slice(0, -1) : cut;
+}
+
 /**
- * The turn record that fits 64 KiB: the result itself; else the result without its `events`; else a bounded compact result (its `type`, `status`, `reason` and the first
- * part of its `content` or `message`, marked `truncated: true`). A turn is never left without a record because its result was large, and this never throws: a result
- * that is not JSON data (a BigInt, a cycle, `undefined`, a function) also gets the compact record. The result returned is a copy parsed from the JSON that was measured,
- * never the caller's object. The turn key is not checked here; the commit refuses a bad one.
+ * The turn record that fits 64 KiB: the result itself; else the result without its `events`; else that with its display text (`content`, and `message` unless it is
+ * `message_agent`'s argument) cut to the longest prefix that fits, marked `truncated: true`. Every other field is kept as it is (`type`, `reason`, `retryable`,
+ * `controlCursor`, `queuedActions`, action arguments, nested objects), so a retry that answers from the record returns the same action. A result that still does not
+ * fit (its other fields alone are over 64 KiB, or it is not an object) throws `ARCHIVE_TOO_LARGE`: the turn cannot commit. A result that is JSON data only without its
+ * `events` (an event that carries a BigInt, for example) is fitted the same way from the rest. Any other result that is not JSON data (a BigInt, a cycle, `undefined`, a
+ * function) gets a bounded compact record (`compactTurnResult`). The result returned is a copy parsed from the JSON that was measured, never the caller's object. The
+ * turn key is not checked here; the commit refuses a bad one.
  */
 export function fitTurnCommit(turnKey: string, result: unknown): { turnCommit: TrustedTurnCommit; record: "stored" | "compacted" } {
-    // The result parsed back from its JSON when that fits; null for anything too large or that JSON.stringify refuses or drops (a non-JSON value never fits).
-    const fitted = (value: unknown): { result: unknown } | null => {
-        if (value === undefined || typeof value === "function" || typeof value === "symbol") return null;
+    // The record's JSON and whether it fits; undefined when JSON.stringify refuses or drops the value.
+    const measure = (value: unknown): { json: string; fits: boolean } | undefined => {
         let json: string | undefined;
         try {
             json = JSON.stringify({ turnKey, result: value });
         } catch {
-            return null;
+            return undefined;
         }
-        if (json === undefined || Buffer.byteLength(json, "utf8") > REMOTE_TURN_COMMIT_MAX_BYTES) return null;
-        const parsed = JSON.parse(json) as { result?: unknown };
-        return parsed.result === undefined ? null : { result: parsed.result };
+        return json === undefined ? undefined : { json, fits: Buffer.byteLength(json, "utf8") <= REMOTE_TURN_COMMIT_MAX_BYTES };
     };
-    try {
-        const whole = fitted(result);
-        if (whole) return { turnCommit: { turnKey, result: whole.result }, record: "stored" };
-        if (isPlainRecord(result) && Object.hasOwn(result, "events")) {
-            const { events: _events, ...rest } = result;
-            const trimmed = fitted(rest);
-            if (trimmed) return { turnCommit: { turnKey, result: trimmed.result }, record: "compacted" };
+    const parsed = (json: string) => (JSON.parse(json) as { result?: unknown }).result;
+    const tooLarge = () => new OpaqueArchiveError("ARCHIVE_TOO_LARGE", `the turn result is over ${REMOTE_TURN_COMMIT_MAX_BYTES} bytes without its events and display text; nothing was stored`);
+    const whole = typeof result === "function" || typeof result === "symbol" ? undefined : measure(result);
+    const copy = whole ? parsed(whole.json) : undefined;
+    let rest: Record<string, unknown>;
+    if (whole && copy !== undefined) {
+        if (whole.fits) return { turnCommit: { turnKey, result: copy }, record: "stored" };
+        if (!isPlainRecord(copy)) throw tooLarge();
+        const { events: _events, ...others } = copy;
+        rest = others;
+        if (Object.hasOwn(copy, "events")) {
+            const trimmed = measure(rest)!;
+            if (trimmed.fits) return { turnCommit: { turnKey, result: parsed(trimmed.json) }, record: "compacted" };
         }
-        return { turnCommit: { turnKey, result: compactTurnResult(result) }, record: "compacted" };
-    } catch {
-        // A getter or proxy that throws while the compact form is built.
-        return { turnCommit: { turnKey, result: { truncated: true } }, record: "compacted" };
+    } else {
+        // Not JSON data. A result that is JSON without its events keeps its other fields, as a large one does; any other gets the compact record.
+        let plain: unknown;
+        try {
+            if (isPlainRecord(result) && Object.hasOwn(result, "events")) {
+                const { events: _events, ...others } = result;
+                const trimmed = measure(others);
+                plain = trimmed ? parsed(trimmed.json) : undefined;
+                if (trimmed?.fits && isPlainRecord(plain)) return { turnCommit: { turnKey, result: plain }, record: "compacted" };
+            }
+        } catch {
+            plain = undefined;
+        }
+        if (!isPlainRecord(plain)) {
+            try {
+                return { turnCommit: { turnKey, result: compactTurnResult(result) }, record: "compacted" };
+            } catch {
+                // A getter or proxy that throws while the compact form is built.
+                return { turnCommit: { turnKey, result: { truncated: true } }, record: "compacted" };
+            }
+        }
+        rest = plain;
     }
+    // Each display text cut to the same length: the longest that fits (n characters take at least n bytes, so never more than the cap).
+    const texts = Object.keys(rest).filter((key) => isDisplayText(rest, key));
+    const cut = (chars: number) => {
+        const out: Record<string, unknown> = { ...rest, truncated: true };
+        for (const key of texts) out[key] = textPrefix(rest[key] as string, chars);
+        return measure(out)!;
+    };
+    let best = cut(0);
+    if (!best.fits) throw tooLarge();
+    let lo = 0;
+    let hi = Math.min(REMOTE_TURN_COMMIT_MAX_BYTES, Math.max(0, ...texts.map((key) => (rest[key] as string).length)));
+    while (lo < hi) {
+        const mid = Math.ceil((lo + hi) / 2);
+        const candidate = cut(mid);
+        if (candidate.fits) {
+            lo = mid;
+            best = candidate;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    return { turnCommit: { turnKey, result: parsed(best.json) }, record: "compacted" };
 }
 
 /** The 32-hex scope of a turn's record name and head stamp. */

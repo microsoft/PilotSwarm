@@ -16,6 +16,7 @@ import {
 } from "../api/src/artifact-content-types.js";
 import { artifactUri } from "../api/src/artifact-uri.js";
 import {
+    OPAQUE_NUMBER_MAX,
     OpaqueArchiveError,
     REMOTE_TURN_COMMIT_MAX_BYTES,
     SnapshotConflictError,
@@ -887,6 +888,8 @@ export class FilesystemSessionStore implements SessionStateStore, VersionedSnaps
     // name carries the SHA-256 of its bytes), and the head stamps that digest; the worker never unpacks the bytes. The "ETag" of a head in this store is its content
     // hash. Every read and delete of the chain also takes the lock (an mkdir lock, so it holds across processes sharing the folder): a reader never sees a head whose
     // archive or record a concurrent commit or delete is removing.
+    // The names carry the session id as given, so the store needs a case-sensitive volume: on a case-insensitive one, ids that differ only by case share names (as
+    // the tar chain's do).
 
     /** The meta of the chain's head. Missing = no head; unreadable as a JSON object = `ARCHIVE_CORRUPT`; any other read error propagates. */
     private readOpaqueMeta(sessionId: string, epoch?: number): OpaqueMeta | null {
@@ -908,7 +911,7 @@ export class FilesystemSessionStore implements SessionStateStore, VersionedSnaps
         if (!meta) return { exists: false, version: 0 };
         const version = meta.version;
         // The archive is exactly the one this store names for the version (never a file the meta points elsewhere), with a real digest and a declared codec.
-        if (meta.opaque !== true || !Number.isSafeInteger(version) || version! < 1 || meta.binFile !== this.opaqueBinName(sessionId, epoch, version!)
+        if (meta.opaque !== true || !Number.isSafeInteger(version) || version! < 1 || version! > OPAQUE_NUMBER_MAX || meta.binFile !== this.opaqueBinName(sessionId, epoch, version!)
             || !isSha256Hex(meta.contentHash) || (meta.codec !== "gzip" && meta.codec !== "brotli")) {
             throw new OpaqueArchiveError("ARCHIVE_CORRUPT", `the sandbox archive meta of ${sessionId} is not valid`);
         }
@@ -992,13 +995,17 @@ export class FilesystemSessionStore implements SessionStateStore, VersionedSnaps
                     throw new SnapshotConflictError(sessionId, valid.baseVersion, storedVersion, storedTurnKey);
                 }
                 const binName = this.opaqueBinName(sessionId, epoch, version);
+                const binPath = path.join(this.storeDir, binName);
                 const recordPath = recordName ? path.join(this.storeDir, recordName) : null;
+                let archived = false;
+                let tmpMeta: string | null = null;
                 try {
                     // 1. The turn record, BEFORE the head: a crash after it leaves an orphan no head stamps, never a head without its record.
                     if (record && recordPath) this.putTurnCommitRecord(sessionId, recordPath, record.text);
                     faultPoint("store.opaque.commit.record-written");
                     // 2. The archive, then the meta rename: the single commit point.
-                    fs.renameSync(staged, path.join(this.storeDir, binName));
+                    fs.renameSync(staged, binPath);
+                    archived = true;
                     faultPoint("store.opaque.commit.archive-renamed");
                     const metadata: OpaqueMeta = {
                         sessionId,
@@ -1016,18 +1023,21 @@ export class FilesystemSessionStore implements SessionStateStore, VersionedSnaps
                         ...(record ? { recSuffix: record.suffix, recSha: record.sha256 } : {}),
                         ...(isLegacyEpoch(epoch) ? {} : { epoch }),
                     };
-                    const tmpMeta = `${this.opaqueMetaPath(sessionId, epoch)}.tmp-${process.pid}-${Date.now()}`;
+                    tmpMeta = `${this.opaqueMetaPath(sessionId, epoch)}.tmp-${process.pid}-${Date.now()}`;
                     fs.writeFileSync(tmpMeta, JSON.stringify(metadata));
                     fs.renameSync(tmpMeta, this.opaqueMetaPath(sessionId, epoch));
                 } catch (error) {
-                    // No head stamps the record yet, and under the lock none can: remove it (best-effort).
+                    // The head is still at base and, under the lock, nothing else writes here: this call's record, archive (base + 1, which no head names) and
+                    // temporary meta go (best-effort). Nothing else collects a `.tmp-` meta.
                     if (recordPath) { try { fs.unlinkSync(recordPath); } catch {} }
+                    if (tmpMeta) { try { fs.unlinkSync(tmpMeta); } catch {} }
+                    if (archived) { try { fs.unlinkSync(binPath); } catch {} }
                     throw error;
                 }
                 faultPoint("store.opaque.commit.after-write");
                 // 3. Superseded objects, by their exact names (best-effort; never the ones just written).
                 if (head.exists) {
-                    if (head.binPath !== path.join(this.storeDir, binName)) { try { fs.unlinkSync(head.binPath); } catch {} }
+                    if (head.binPath !== binPath) { try { fs.unlinkSync(head.binPath); } catch {} }
                     const superseded = this.stampedRecordName(sessionId, epoch, head.meta);
                     if (superseded && superseded !== recordName) { try { fs.unlinkSync(path.join(this.storeDir, superseded)); } catch {} }
                 }
