@@ -89,7 +89,7 @@ export async function handoffHarness(transport, options, run) {
     manager.setToolRegistry(flat, { byPackage, staticNames });
     manager.setFactStore({ readFacts: async () => ({ facts: [], count: 0 }), storeFact: async () => ({}), deleteFact: async () => ({}) });
     const catalog = {
-        getSessionIdentity: async () => null,
+        getSessionIdentity: async id => ({ mode: "managed", provider: null, subject: null, rootSessionId: id }),
         getSession: async id => rows.get(id) ?? null,
         getSessionCreationConfig: async id => JSON.parse(JSON.stringify(id === parentId ? parentConfig : rows.get(id) ?? null)),
         updateSession: async (id, patch) => Object.assign(rows.get(id) ?? {}, patch),

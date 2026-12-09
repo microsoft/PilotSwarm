@@ -179,7 +179,7 @@ describe("native subagents (real Copilot SDK/CLI, scripted local inference)", ()
             await policy.set(false);
             const configuredManager = () => {
                 const manager = createManager();
-                if (scope === "user") manager.setSessionCatalog({ getSession: async () => ({ owner }), getSessionIdentity: async () => null, recordEvents: async () => {}, getUserRole: async () => ({ role: "user", seenAt: new Date() }) });
+                if (scope === "user") manager.setSessionCatalog({ getSession: async () => ({ owner }), getSessionIdentity: async id => ({ mode: "managed", provider: null, subject: null, rootSessionId: id }), recordEvents: async () => {}, getUserRole: async () => ({ role: "user", seenAt: new Date() }) });
                 return manager;
             };
             let manager = configuredManager();

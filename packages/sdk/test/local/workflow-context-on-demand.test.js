@@ -48,7 +48,7 @@ function fixture({ catalogStorage = true, agentIdentity, sources = [], native = 
     let fault = null;
     const row = { sessionId: "chat", owner, isSystem: false, parentSessionId: null, rootSessionId: "chat", ...(agentIdentity ? { agentId: agentIdentity } : {}) };
     const catalog = {
-        getSessionIdentity: async () => null,
+        getSessionIdentity: async id => ({ mode: "managed", provider: null, subject: null, rootSessionId: id }),
         getSession: async id => (id === row.sessionId ? row : null),
         getUserRole: async () => ({ role: "user", seenAt: new Date() }),
         recordEvents: async () => {},

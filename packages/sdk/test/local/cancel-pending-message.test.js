@@ -75,7 +75,7 @@ describe("cancelPendingMessage API surface", () => {
         const fake = createFakeDuroxideClient();
         const client = new PilotSwarmClient({});
         client.duroxideClient = fake;
-        client._catalog = { getSessionIdentity: async () => null };
+        client._catalog = { getSessionIdentity: async id => ({ mode: "managed", provider: null, subject: null, rootSessionId: id }) };
 
         await client.cancelPendingMessage("sess-xyz", ["msg:42"]);
 
@@ -90,7 +90,7 @@ describe("cancelPendingMessage API surface", () => {
         const fake = createFakeDuroxideClient();
         const client = new PilotSwarmClient({});
         client.duroxideClient = fake;
-        client._catalog = { getSessionIdentity: async () => null };
+        client._catalog = { getSessionIdentity: async id => ({ mode: "managed", provider: null, subject: null, rootSessionId: id }) };
 
         await client.cancelPendingMessage("sess-xyz", []);
         assertEqual(fake.calls.length, 0, "empty ids should not enqueue anything");
@@ -100,7 +100,7 @@ describe("cancelPendingMessage API surface", () => {
         const fake = createFakeDuroxideClient();
         const mgmt = new PilotSwarmManagementClient({});
         mgmt._duroxideClient = fake;
-        mgmt._catalog = { getSessionIdentity: async () => null };
+        mgmt._catalog = { getSessionIdentity: async id => ({ mode: "managed", provider: null, subject: null, rootSessionId: id }) };
         mgmt._started = true;
 
         await mgmt.cancelPendingMessage("sess-mgmt", ["msg:99", "msg:100"]);
@@ -116,7 +116,7 @@ describe("cancelPendingMessage API surface", () => {
         const fake = createFakeDuroxideClient();
         const mgmt = new PilotSwarmManagementClient({});
         mgmt._duroxideClient = fake;
-        mgmt._catalog = { getSessionIdentity: async () => null };
+        mgmt._catalog = { getSessionIdentity: async id => ({ mode: "managed", provider: null, subject: null, rootSessionId: id }) };
         mgmt._started = true;
 
         await mgmt.cancelPendingMessage("sess-mgmt", []);
@@ -131,10 +131,10 @@ describe("cancelPendingMessage API surface", () => {
         const session = new PilotSwarmSession("sess-shape", { _getDuroxideClient: () => fakeSession });
         const client = new PilotSwarmClient({});
         client.duroxideClient = fakeClient;
-        client._catalog = { getSessionIdentity: async () => null };
+        client._catalog = { getSessionIdentity: async id => ({ mode: "managed", provider: null, subject: null, rootSessionId: id }) };
         const mgmt = new PilotSwarmManagementClient({});
         mgmt._duroxideClient = fakeMgmt;
-        mgmt._catalog = { getSessionIdentity: async () => null };
+        mgmt._catalog = { getSessionIdentity: async id => ({ mode: "managed", provider: null, subject: null, rootSessionId: id }) };
         mgmt._started = true;
 
         await session.cancelPendingMessage(["msg:a", "msg:b"]);
