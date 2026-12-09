@@ -696,12 +696,12 @@ export function CanvasCommentsSendChip({ ui }) {
         className: "ps-cmt-chip",
         onClick: () => { ui.sendSaved(); },
         "data-testid": "canvas-comments-send-saved",
-    }, `Send ${count} saved`, React.createElement(Tip, nu// ── the box (its own chunk: canvas-comments-box.js) ─────────────────────────
+    }, `Send ${count} saved`, React.createElement(Tip, null, tip));
+}
+
+// ── the box (its own chunk: canvas-comments-box.js) ─────────────────────────
 
 const CommentBox = React.lazy(() => import("./canvas-comments-box.js").then((m) => ({ default: m.CommentBox })));
-
-turn body;
-}
 
 // ── the list (its own chunk: canvas-comments-list.js) ─────────────────────
 
