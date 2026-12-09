@@ -434,7 +434,11 @@ test.describe("phone held sideways", () => {
         // Longer than the fold delay (4 s): the controls stay open under the list.
         await page.waitForTimeout(5_500);
         await expect(restore).toBeVisible();
-        await list.getByRole("button", { name: "Close the comment list" }).tap();
+        // The list's head is below the controls, so its own buttons stay reachable.
+        const close = list.getByRole("button", { name: "Close the comment list" });
+        const strip = await layer.locator(".ps-artifact-pane-bar.is-rev-strip").boundingBox();
+        expect((await close.boundingBox()).y).toBeGreaterThanOrEqual(strip.y + strip.height);
+        await close.tap();
         await expect(list).toHaveCount(0);
         await expect(restore).toHaveCount(0, { timeout: 7_000 });
         await expect(handle).toBeVisible();
