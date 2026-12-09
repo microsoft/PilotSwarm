@@ -912,6 +912,7 @@ test.describe("leaf blocks", () => {
 <div contenteditable="true" data-k="ed">Editable notes</div>
 <a href="#x" data-k="cardlink"><div data-k="inlink">Linked card</div></a>
 <div class="card" data-k="card"><span data-k="card-text">Card text</span> <button type="button" data-k="go">Go</button></div>
+<div style="visibility:hidden" data-k="vh">Secret</div>
 </body></html>`;
         const frame = await openCanvas(page, html);
         expect(await isPartK(frame, "sum")).toBe(true);
@@ -935,6 +936,7 @@ test.describe("leaf blocks", () => {
         expect(keys).toEqual(expect.arrayContaining(["sum", "custom", "card", "body"]));
         expect(keys).not.toContain("ed");
         expect(keys).not.toContain("inlink");
+        expect(keys).not.toContain("vh");
     });
 
     test("L-6: an id alone does not make a region; one hover button holds its target on the way", async ({ page }) => {
@@ -986,9 +988,13 @@ test.describe("leaf blocks", () => {
         await frame.evaluate(() => { document.querySelector("[data-k=title]").textContent = "Service health now"; });
         await expect.poll(() => frame.evaluate(() => window.__psCommentsTest.indexBuilds())).toBeGreaterThan(builds);
         expect((await messages(page, "canvas-comment-resolved")).at(-1).results[0].status).toBe("exact");
+        await page.waitForTimeout(400);
+        const before = await frame.evaluate(() => window.__psCommentsTest.indexBuilds());
         await page.mouse.click(2, 2);
         await page.keyboard.press("Control+Alt+KeyM");
         await expect.poll(() => frame.evaluate(() => window.__psCommentsTest.pickerKeys().length)).toBe(1000);
+        // Opening the picker on an unchanged page reuses the index.
+        expect(await frame.evaluate(() => window.__psCommentsTest.indexBuilds())).toBe(before);
     });
 
     test("review: class is not identity, a grown card is not a part, keys are counted everywhere", async ({ page }) => {
