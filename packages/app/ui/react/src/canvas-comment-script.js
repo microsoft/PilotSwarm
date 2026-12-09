@@ -582,6 +582,43 @@ export function canvasCommentKit() {
         return !!r && r.part && !r.inCtl && !r.hidden && !editableOrInert(el);
     }
 
+    // A node in a control, or in an editable or inert area. Hover, the
+    // selection button and button placement stop there.
+    function inControl(node) {
+        for (let n = node && node.nodeType === 1 ? node : node && node.parentNode; n && n.nodeType === 1; n = n.parentNode) {
+            const r = recOf(n);
+            if (r) return r.ctl || r.inCtl;
+            if (isControl(n)) return true;
+        }
+        return false;
+    }
+
+    // A named region (or data-part box) that holds smaller parts. Hover
+    // offers it only over its own text.
+    function broadPart(el) {
+        const r = recOf(el);
+        return !!r && r.part && r.content && el.namespaceURI === HTML_NS && (r.block || el.hasAttribute("data-part"));
+    }
+
+    // Whether the point is over a text node that is a direct child of el.
+    function overOwnText(el, x, y) {
+        if (!el || el.nodeType !== 1) return false;
+        const range = el.ownerDocument.createRange();
+        for (let ch = el.firstChild; ch; ch = ch.nextSibling) {
+            if (ch.nodeType !== 3 || !NON_SPACE.test(ch.data)) continue;
+            range.selectNodeContents(ch);
+            for (const q of range.getClientRects()) if (x >= q.left && x <= q.right && y >= q.top && y <= q.bottom) return true;
+        }
+        return false;
+    }
+
+    // The part a pointer at (x, y) over this element may comment on.
+    function pointerPart(target, x, y) {
+        const el = hoverPartOf(target);
+        if (!el || !broadPart(el)) return el;
+        return overOwnText(target && target.nodeType === 1 ? target : target && target.parentElement, x, y) ? el : null;
+    }
+
     function allParts(doc) {
         return index(doc).parts;
     }
@@ -1482,6 +1519,31 @@ export function canvasCommentKit() {
             return kind === "cell" ? spotInside(r) : spotOutside(r);
         }
 
+        // The other side of the part: outside its left edge, or inside it.
+        function spotOther(el, kind) {
+            const r = el.getBoundingClientRect();
+            if (!inViewport(r)) return null;
+            if (kind === "cell") return { x: r.left + 3, y: r.top + (r.height - BTN) / 2, dir: 1 };
+            let x = r.left - BTN - GAP;
+            let dir = -1;
+            if (x < 2) { x = r.left + 2; dir = 1; }
+            return { x, y: r.top + Math.max(0, (Math.min(r.height, 40) - BTN) / 2), dir };
+        }
+
+        // Whether a button at this spot would cover a page control: the
+        // topmost page element at its centre or a corner is in a control.
+        function coversControl(s) {
+            if (typeof doc.elementsFromPoint !== "function") return false;
+            const pts = [[BTN / 2, BTN / 2], [3, 3], [BTN - 3, 3], [3, BTN - 3], [BTN - 3, BTN - 3]];
+            for (const [dx, dy] of pts) {
+                let els = [];
+                try { els = doc.elementsFromPoint(s.x + dx, s.y + dy); } catch (err) { return false; }
+                const top = els.find((n) => !ours(n));
+                if (top && inControl(top)) return true;
+            }
+            return false;
+        }
+
         function kindOf(el) {
             if (el.localName === "tr") return "row";
             if ((el.localName === "td" || el.localName === "th") && rowOf(el)) return "cell";
@@ -1545,15 +1607,19 @@ export function canvasCommentKit() {
             paint.textContent = "";
             for (const b of buttons.values()) b.psUsed = false;
             const placed = [];
-            const place = (b, s) => {
+            const settle = (s) => {
                 clampSpot(s);
                 let guard = 0;
                 while (placed.some((p) => overlaps(p, s)) && guard++ < 8) { s.x += (s.dir || -1) * (BTN + 4); clampSpot(s); }
+                return s;
+            };
+            const put = (b, s) => {
                 placed.push(s);
                 b.style.left = s.x + "px";
                 b.style.top = s.y + "px";
                 if (b.parentNode !== overlay) overlay.appendChild(b);
             };
+            const place = (b, s) => put(b, settle(s));
             if (!canHighlight) {
                 for (const t of state.threads) {
                     const r = results.get(t.tid);
@@ -1613,14 +1679,23 @@ export function canvasCommentKit() {
                 if (kind === "cell") items.push([rowOf(hoverEl), "row"], [hoverEl, "cell"]);
                 else items.push([hoverEl, kind]);
                 for (const [el, k] of items) {
-                    const s = spotFor(el, k);
-                    if (!s) continue;
                     const b = button("h:" + k, k, labelFor(k), 0, () => {
                         invalidate();
                         const cap = el.isConnected ? capturePart(el) : null;
                         if (cap) postTarget(cap, el.getBoundingClientRect());
                     }, el);
-                    place(b, s);
+                    // Never over a page control: try the other side, else no
+                    // hover button (the picker still offers the part).
+                    let shown = false;
+                    for (const s0 of [spotFor(el, k), spotOther(el, k)]) {
+                        if (!s0) continue;
+                        const s = settle(s0);
+                        if (coversControl(s)) continue;
+                        put(b, s);
+                        shown = true;
+                        break;
+                    }
+                    if (!shown) b.psUsed = false;
                 }
             }
             if (picker) {
@@ -1683,10 +1758,21 @@ export function canvasCommentKit() {
             }, ms);
         }
 
+        function clearHover() {
+            win.clearTimeout(hideTimer);
+            hideTimer = 0;
+            hoverNext = null;
+            hoverHold = 0;
+            if (hoverEl) { hoverEl = null; scheduleLayout(); }
+        }
+
         function onMouseMove(e) {
             if (!state || !state.canWrite || pointerDown) return;
             if (e.target === host) { win.clearTimeout(hideTimer); hideTimer = 0; hoverNext = null; return; }
-            const el = hoverPartOf(e.target);
+            // Over a control the button goes at once: it must not take the
+            // control's click.
+            if (inControl(e.target)) { clearHover(); return; }
+            const el = pointerPart(e.target, e.clientX, e.clientY);
             if (el) {
                 // One hover button. It holds its part while the pointer
                 // crosses other parts on the way to it.
@@ -1713,7 +1799,7 @@ export function canvasCommentKit() {
             pointerType = e.pointerType || pointerType;
             if (pointerType === "touch" && downAt && state && state.canWrite
                 && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) < 10 && Date.now() - downAt.t < 600) {
-                const el = hoverPartOf(e.target);
+                const el = pointerPart(e.target, e.clientX, e.clientY);
                 if (el) setHover(el, 5000);
             }
             downAt = null;
