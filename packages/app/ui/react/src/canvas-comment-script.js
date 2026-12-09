@@ -619,6 +619,25 @@ export function canvasCommentKit() {
         return overOwnText(target && target.nodeType === 1 ? target : target && target.parentElement, x, y) ? el : null;
     }
 
+    // Whether an element is rendered visible now. Identity ignores this;
+    // markers, highlights and commits use it.
+    function renderedVisible(el) {
+        if (!el || el.nodeType !== 1 || !el.isConnected) return false;
+        try {
+            if (typeof el.checkVisibility === "function" && !el.checkVisibility({ checkVisibilityCSS: true, visibilityProperty: true })) return false;
+            const view = el.ownerDocument.defaultView;
+            const cs = view && view.getComputedStyle ? view.getComputedStyle(el) : null;
+            if (cs && (cs.display === "none" || cs.visibility !== "visible")) return false;
+        } catch (err) { /* keep the rectangle test */ }
+        const r = el.getBoundingClientRect();
+        return r.width > 0 || r.height > 0;
+    }
+
+    // A part a button or the picker may still comment on when it is used.
+    function eligible(el) {
+        return !!el && el.isConnected && pickable(el) && renderedVisible(el);
+    }
+
     function allParts(doc) {
         return index(doc).parts;
     }
@@ -974,11 +993,12 @@ export function canvasCommentKit() {
     function captureRange(range) {
         if (!range || range.collapsed) return null;
         if (inEditable(range.startContainer) || inEditable(range.endContainer)) return null;
+        if (inControl(range.startContainer) || inControl(range.endContainer)) return null;
         const ends = rangeEnds(range);
         if (!ends) return null;
         const [sn, so0] = ends.start;
         let [en, eo0] = ends.end;
-        if (inEditable(sn) || inEditable(en)) return null;
+        if (inEditable(sn) || inEditable(en) || inControl(sn) || inControl(en)) return null;
         const startEl = partOf(sn);
         let endEl = partOf(en);
         // Svg labels sit apart on the drawing, so a selection from one label
@@ -1360,18 +1380,19 @@ export function canvasCommentKit() {
         // -- Highlights --
 
         const canHighlight = !!(win.CSS && win.CSS.highlights && typeof win.Highlight === "function");
+        let highlighted = null;
 
         function clearHighlights() {
+            highlighted = null;
             if (canHighlight) { try { win.CSS.highlights.delete(HIGHLIGHT); } catch (err) { /* ignore */ } }
         }
 
-        function applyHighlights() {
+        // The ranges of open exact threads whose part is rendered visible,
+        // set at layout time. An unchanged list is not set again.
+        function applyHighlights(ranges) {
             if (!canHighlight || !active) return;
-            const ranges = [];
-            for (const t of state.threads) {
-                const r = results.get(t.tid);
-                if (t.open && r && r.status === "exact" && r.range) ranges.push(r.range);
-            }
+            if (highlighted && highlighted.length === ranges.length && highlighted.every((r, i) => r === ranges[i])) return;
+            highlighted = ranges;
             try {
                 if (ranges.length) win.CSS.highlights.set(HIGHLIGHT, new win.Highlight(...ranges));
                 else win.CSS.highlights.delete(HIGHLIGHT);
@@ -1392,7 +1413,6 @@ export function canvasCommentKit() {
             for (const t of state.threads) next.set(t.tid, resolveThread(doc, t, ctx));
             results = next;
             resultsSeq = stateSeq;
-            applyHighlights();
             scheduleLayout();
             schedulePost();
         }
@@ -1569,12 +1589,14 @@ export function canvasCommentKit() {
             return Math.abs(a.x - b.x) < BTN + 2 && Math.abs(a.y - b.y) < BTN;
         }
 
-        function markerGroups() {
+        // Markers of parts that are rendered visible now. A hidden twin keeps
+        // its thread but shows no marker.
+        function markerGroups(vis) {
             const groups = new Map();
             for (const t of state.threads) {
                 if (!t.open) continue;
                 const r = results.get(t.tid);
-                if (!r || r.canvas || r.status === "lost" || !r.el) continue;
+                if (!r || r.canvas || r.status === "lost" || !r.el || !vis(r.el)) continue;
                 let key;
                 let spot;
                 if (r.status === "exact" && r.range && r.text) {
@@ -1620,11 +1642,21 @@ export function canvasCommentKit() {
                 if (b.parentNode !== overlay) overlay.appendChild(b);
             };
             const place = (b, s) => put(b, settle(s));
-            if (!canHighlight) {
-                for (const t of state.threads) {
-                    const r = results.get(t.tid);
-                    if (!t.open || !r || r.status !== "exact" || !r.range) continue;
-                    for (const q of r.range.getClientRects()) {
+            const seen = new Map();
+            const vis = (el) => {
+                let v = seen.get(el);
+                if (v === undefined) { v = renderedVisible(el); seen.set(el, v); }
+                return v;
+            };
+            const ranges = [];
+            for (const t of state.threads) {
+                const r = results.get(t.tid);
+                if (t.open && r && r.status === "exact" && r.range && r.el && vis(r.el)) ranges.push(r.range);
+            }
+            if (canHighlight) applyHighlights(ranges);
+            else {
+                for (const range of ranges) {
+                    for (const q of range.getClientRects()) {
                         if (!inViewport(q)) continue;
                         const d = doc.createElement("div");
                         d.className = "tint";
@@ -1635,7 +1667,7 @@ export function canvasCommentKit() {
             }
             for (const t of state.threads) {
                 const r = results.get(t.tid);
-                if (!t.open || !r || r.status !== "exact" || r.range || !r.el) continue;
+                if (!t.open || !r || r.status !== "exact" || r.range || !r.el || !vis(r.el)) continue;
                 const q = r.el.getBoundingClientRect();
                 if (!inViewport(q)) continue;
                 const d = doc.createElement("div");
@@ -1643,7 +1675,7 @@ export function canvasCommentKit() {
                 d.style.cssText = "left:" + q.left + "px;top:" + q.top + "px;width:" + q.width + "px;height:" + q.height + "px";
                 paint.appendChild(d);
             }
-            for (const g of markerGroups().slice(0, MARKER_MAX)) {
+            for (const g of markerGroups(vis).slice(0, MARKER_MAX)) {
                 const label = g.tids.length === 1 ? "1 comment thread" : g.tids.length + " comment threads";
                 const tid = g.tids[0];
                 const b = button("m:" + g.tids.join(" "), "marker", label, g.tids.length,
@@ -1681,7 +1713,10 @@ export function canvasCommentKit() {
                 for (const [el, k] of items) {
                     const b = button("h:" + k, k, labelFor(k), 0, () => {
                         invalidate();
-                        const cap = el.isConnected ? capturePart(el) : null;
+                        // The page may have hidden or changed the part since
+                        // the button appeared.
+                        if (!eligible(el)) { hoverEl = null; scheduleLayout(); return; }
+                        const cap = capturePart(el);
                         if (cap) postTarget(cap, el.getBoundingClientRect());
                     }, el);
                     // Never over a page control: try the other side, else no
@@ -1899,7 +1934,7 @@ export function canvasCommentKit() {
                     const el = picker.list[picker.i];
                     closePicker();
                     invalidate();
-                    const cap = el && el.isConnected ? capturePart(el) : null;
+                    const cap = eligible(el) ? capturePart(el) : null;
                     if (cap) postTarget(cap, el.getBoundingClientRect());
                     return;
                 }
