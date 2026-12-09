@@ -683,6 +683,354 @@ test.describe("diagrams", () => {
     }
 });
 
+// ------------------------------------------------------------ leaf blocks ---
+
+// Is the element with this data-k a part, and which parts are there, by data-k.
+const isPartK = (frame, k) => frame.evaluate((key) => window.__kit.isPart(document.querySelector(`[data-k="${key}"]`)), k);
+const partKeys = (frame) => frame.evaluate(() => { window.__kit.invalidate(); return window.__kit.allParts(document).map((el) => el.getAttribute("data-k") || el.localName); });
+const kpi = () => fixture("kpi.html");
+const CARDS = ["sat", "nps", "sat2", "users", "uptime"];
+// The same page with an id on every card.
+const kpiWithIds = () => CARDS.reduce((h, k) => edit(h, [`data-k="${k}"><strong`, `id="kpi-${k}" data-k="${k}"><strong`]), kpi());
+const card = (k) => new RegExp(`<div class="kpi"[^>]*data-k="${k}">[\\s\\S]*?</div>\\n`);
+const cardHtml = (html, k) => card(k).exec(html)[0];
+
+async function noPartButton(frame, ms = 450) {
+    await new Promise((r) => setTimeout(r, ms));
+    return (await shadowButtons(frame)).filter((b) => b.kind === "part");
+}
+
+test.describe("leaf blocks", () => {
+    test("KPI cards are parts, the wrapper is not, the innermost part wins, at every width", async ({ page }) => {
+        await page.setViewportSize({ width: 1280, height: 800 });
+        let frame = await openCanvas(page, kpi());
+        for (const k of CARDS) expect(await isPartK(frame, k), k).toBe(true);
+        expect(await isPartK(frame, "grid")).toBe(false);
+        expect(await isPartK(frame, "metrics")).toBe(true);
+        expect(await partKOf(frame, "sat-value", { text: true })).toBe("sat");
+        expect(await partKOf(frame, "grid")).toBe("metrics");
+        const sat = await capturePart(frame, "sat");
+        expect(sat.quote).toBe("4.7 / 5 Satisfaction");
+        expect(sat.anchor.target).toMatchObject({ tag: "div", classes: "kpi", same: { count: 2, index: 0 } });
+        expect((await capturePart(frame, "sat2")).anchor.target.same).toMatchObject({ count: 2, index: 1 });
+        const region = await capturePart(frame, "metrics");
+        expect(region.anchor.target).toMatchObject({ tag: "section", label: "Key metrics" });
+        expect(region.quote.startsWith("4.7 / 5 Satisfaction")).toBe(true);
+        const wide = await partKeys(frame);
+        expect(wide).toContain("note");
+        await page.setViewportSize({ width: 390, height: 800 });
+        frame = await openCanvas(page, kpi());
+        expect(await partKeys(frame)).toEqual(wide);
+    });
+
+    test("a redraw that changes one card: lost without ids, text changed with ids; the others stay exact", async ({ page }) => {
+        for (const [name, base] of [["no ids", kpi()], ["ids", kpiWithIds()]]) {
+            let frame = await openCanvas(page, base);
+            const caps = {};
+            for (const k of CARDS) caps[k] = await capturePart(frame, k);
+            frame = await openCanvas(page, edit(base, ["99.95%", "99.90%"]));
+            for (const k of CARDS.filter((x) => x !== "uptime")) expect(await resolveIn(frame, thread(k, caps[k])), name + " " + k).toMatchObject({ status: "exact", k });
+            const r = await resolveIn(frame, thread("u", caps.uptime));
+            if (name === "ids") expect(r).toMatchObject({ status: "approximate", reason: "text-changed", k: "uptime" });
+            else expect(r).toMatchObject({ status: "lost", k: null });
+        }
+    });
+
+    test("reordered cards: exact with ids; without ids the equal twins are never swapped", async ({ page }) => {
+        let base = kpiWithIds();
+        let frame = await openCanvas(page, base);
+        let caps = {};
+        for (const k of CARDS) caps[k] = await capturePart(frame, k);
+        const moved = edit(base, [cardHtml(base, "sat2"), ""], [cardHtml(base, "sat"), cardHtml(base, "sat2") + cardHtml(base, "sat")]);
+        frame = await openCanvas(page, edit(moved, [cardHtml(moved, "users"), ""], [cardHtml(moved, "sat2"), cardHtml(moved, "users") + cardHtml(moved, "sat2")]));
+        for (const k of CARDS) expect(await resolveIn(frame, thread(k, caps[k])), k).toMatchObject({ status: "exact", k });
+        base = kpi();
+        frame = await openCanvas(page, base);
+        caps = {};
+        for (const k of CARDS) caps[k] = await capturePart(frame, k);
+        // users moves to the front: both twins get new neighbours.
+        frame = await openCanvas(page, edit(base, [cardHtml(base, "users"), ""], [cardHtml(base, "sat"), cardHtml(base, "users") + cardHtml(base, "sat")]));
+        for (const [k, other] of [["sat", "sat2"], ["sat2", "sat"]]) {
+            const r = await resolveIn(frame, thread(k, caps[k]));
+            expect(r.status, k).not.toBe("exact");
+            expect(r.k, k).not.toBe(other);
+        }
+        expect(await resolveIn(frame, thread("users", caps.users))).toMatchObject({ status: "exact", k: "users" });
+        // The first twin is deleted: its thread does not move to the survivor.
+        frame = await openCanvas(page, edit(base, [cardHtml(base, "sat"), ""]));
+        expect(await resolveIn(frame, thread("sat", caps.sat))).toMatchObject({ status: "lost", k: null });
+        expect((await resolveIn(frame, thread("sat2", caps.sat2))).status).not.toBe("exact");
+    });
+
+    test("a named region takes a group comment; a card takes its own; a link and a button keep their clicks", async ({ page }) => {
+        await page.setViewportSize({ width: 1280, height: 800 });
+        const frame = await openCanvas(page, kpi());
+        await sendState(page, state());
+        const click = async (pred, n) => {
+            const [b] = await waitButtons(frame, pred);
+            expect(insideView(b, 1280, 800)).toBe(true);
+            await page.mouse.move(...center(b), { steps: 3 });
+            await page.mouse.click(...center(b));
+            await expect.poll(async () => (await messages(page, "canvas-comment-target")).length).toBe(n);
+            return (await messages(page, "canvas-comment-target"))[n - 1];
+        };
+        // The value inside a card gives the card button.
+        const v = await rectOf(frame, `[data-k="sat-value"]`);
+        const sat = await rectOf(frame, `[data-k="sat"]`);
+        await page.mouse.move(v.x + 5, v.y + v.h / 2);
+        let t = await click((b) => b.kind === "part" && Math.abs(b.x - (sat.right + 6)) < 3, 1);
+        expect(t).toMatchObject({ quote: "4.7 / 5 Satisfaction", anchor: { kind: "part", target: { tag: "div", classes: "kpi" } } });
+        // The gap between cards belongs to the named region.
+        const region = await rectOf(frame, `[data-k="metrics"]`);
+        await page.mouse.move(sat.right + 8, sat.y + sat.h / 2);
+        t = await click((b) => b.kind === "part" && Math.abs(b.x - (region.right + 6)) < 3, 2);
+        expect(t.anchor.target).toMatchObject({ tag: "section", label: "Key metrics" });
+        // A link and a button in a card get no comment button and keep their clicks.
+        await page.mouse.move(5, 5);
+        for (const k of ["uptime-link", "uptime-btn"]) {
+            const r = await rectOf(frame, `[data-k="${k}"]`);
+            await page.mouse.move(r.x + r.w / 2, r.y + r.h / 2);
+            expect(await noPartButton(frame), k).toEqual([]);
+            await page.mouse.click(r.x + r.w / 2, r.y + r.h / 2);
+        }
+        expect(await frame.evaluate(() => window.log.slice())).toEqual(["link:false", "refresh:false"]);
+    });
+
+    test("L-1: a card that gains nested content keeps its thread only by its key, never on a new leaf", async ({ page }) => {
+        const trend = (h, k) => edit(h, [cardHtml(h, k), cardHtml(h, k).replace("</div>", `<div class="trend" data-k="trend"><p data-k="trend-p">Up 3% this week</p></div></div>`)]);
+        const wrap = (h, k) => edit(h, [cardHtml(h, k), cardHtml(h, k).replace("><strong", `><div class="body" data-k="${k}-body"><strong`).replace("</div>", "</div></div>")]);
+        // With ids: approximate on the card itself.
+        let base = kpiWithIds();
+        let frame = await openCanvas(page, base);
+        const users = await capturePart(frame, "users");
+        const sat = await capturePart(frame, "sat");
+        frame = await openCanvas(page, trend(base, "users"));
+        expect(await isPartK(frame, "users")).toBe(false);
+        expect(await partKOf(frame, "trend-p", { text: true })).toBe("trend-p");
+        expect(await resolveIn(frame, thread("u", users))).toMatchObject({ status: "approximate", reason: "text-changed", k: "users" });
+        frame = await openCanvas(page, wrap(base, "sat"));
+        expect(await isPartK(frame, "sat-body")).toBe(true);
+        expect(await resolveIn(frame, thread("s", sat))).toMatchObject({ status: "approximate", reason: "text-changed", k: "sat" });
+        // Without ids: lost, never the new inner leaf or the twin.
+        base = kpi();
+        frame = await openCanvas(page, base);
+        const users2 = await capturePart(frame, "users");
+        const sat2 = await capturePart(frame, "sat");
+        frame = await openCanvas(page, trend(base, "users"));
+        expect(await capturePart(frame, "users")).toBeNull();
+        expect(await resolveIn(frame, thread("u", users2))).toMatchObject({ status: "lost", k: null });
+        frame = await openCanvas(page, wrap(base, "sat"));
+        expect(await resolveIn(frame, thread("s", sat2))).toMatchObject({ status: "lost", k: null });
+    });
+
+    test("L-2: a missing or duplicated key never falls back to anonymous matching", async ({ page }) => {
+        const base = kpiWithIds();
+        let frame = await openCanvas(page, base);
+        const users = await capturePart(frame, "users");
+        // Ids gone, text the same: no anonymous match.
+        frame = await openCanvas(page, CARDS.reduce((h, k) => edit(h, [`id="kpi-${k}" `, ""]), base));
+        expect(await resolveIn(frame, thread("u", users))).toMatchObject({ status: "lost", k: null });
+        // The id on two cards.
+        frame = await openCanvas(page, edit(base, [`id="kpi-nps"`, `id="kpi-users"`]));
+        expect(await resolveIn(frame, thread("u", users))).toMatchObject({ status: "lost", k: null });
+        // A scoped data-part name on two cards: the scope, never a card.
+        const parts = edit(kpi(), [`<div class="grid" data-k="grid">`, `<div class="grid" id="board" data-k="grid">`],
+            [`class="kpi" data-k="users"`, `class="kpi" data-part="users" data-k="users"`]);
+        frame = await openCanvas(page, parts);
+        const named = await capturePart(frame, "users");
+        expect(named.anchor.target.part).toEqual({ svg: "html#board", name: "users" });
+        frame = await openCanvas(page, edit(parts, [`class="kpi" data-k="nps"`, `class="kpi" data-part="users" data-k="nps"`]));
+        expect(await resolveIn(frame, thread("n", named))).toMatchObject({ status: "approximate", reason: "moved", k: "grid" });
+    });
+
+    test("L-3: hidden copies stay in the identity index; no button on them; their threads never move to a visible twin", async ({ page }) => {
+        await page.setViewportSize({ width: 1280, height: 800 });
+        const base = `<!doctype html><html><body style="padding:16px 56px 16px 16px">
+<div class="kpi" data-k="hid" hidden><strong>4.7 / 5</strong><span>Satisfaction</span></div>
+<div class="kpi" data-k="vis"><strong>4.7 / 5</strong><span>Satisfaction</span></div>
+<div class="kpi" data-k="deco" aria-hidden="true"><strong>Decor</strong><span>only</span></div>
+<p data-k="end">End.</p></body></html>`;
+        let frame = await openCanvas(page, base);
+        expect(await isPartK(frame, "hid")).toBe(true);
+        const hid = await capturePart(frame, "hid");
+        expect(hid.anchor.target.same).toMatchObject({ count: 2, index: 0 });
+        frame = await openCanvas(page, edit(base, [`<div class="kpi" data-k="hid" hidden><strong>4.7 / 5</strong><span>Satisfaction</span></div>\n`, ""]));
+        const r = await resolveIn(frame, thread("h", hid));
+        expect(r.status).not.toBe("exact");
+        expect(r.k).not.toBe("vis");
+        frame = await openCanvas(page, base);
+        await sendState(page, state());
+        const deco = await rectOf(frame, `[data-k="deco"]`);
+        await page.mouse.move(deco.x + 5, deco.y + deco.h / 2);
+        expect(await noPartButton(frame)).toEqual([]);
+        const vis = await rectOf(frame, `[data-k="vis"]`);
+        await page.mouse.move(vis.x + 5, vis.y + vis.h / 2);
+        await waitButtons(frame, (b) => b.kind === "part");
+    });
+
+    test("L-4: role, label and classes support anonymous matches and never block keyed ones", async ({ page }) => {
+        // Keyed: a class change does not matter.
+        let base = edit(kpiWithIds(), [`class="kpi" id="kpi-sat"`, `class="selected kpi" id="kpi-sat"`]);
+        let frame = await openCanvas(page, base);
+        const sat = await capturePart(frame, "sat");
+        expect(sat.anchor.target.classes).toBe("kpi selected");
+        frame = await openCanvas(page, edit(base, [`class="selected kpi" id="kpi-sat"`, `class="kpi" id="kpi-sat"`]));
+        expect(await resolveIn(frame, thread("s", sat))).toMatchObject({ status: "exact", k: "sat" });
+        // Anonymous: a class change with the same neighbours stays exact.
+        base = kpi();
+        frame = await openCanvas(page, base);
+        const users = await capturePart(frame, "users");
+        const region = await capturePart(frame, "metrics");
+        frame = await openCanvas(page, edit(base, [`class="kpi" data-k="users"`, `class="kpi selected" data-k="users"`], [`aria-label="Key metrics"`, `aria-label="Indicateurs clés"`]));
+        expect(await resolveIn(frame, thread("u", users))).toMatchObject({ status: "exact", k: "users" });
+        // A translated label: the region still matches by its text.
+        expect(await resolveIn(frame, thread("r", region))).toMatchObject({ status: "exact", k: "metrics" });
+        // A unique label tells equal twins apart when their neighbours change.
+        base = edit(kpi(), [`class="kpi" data-k="sat"`, `class="kpi" aria-label="CSAT US" data-k="sat"`], [`class="kpi" data-k="sat2"`, `class="kpi" aria-label="CSAT EU" data-k="sat2"`]);
+        frame = await openCanvas(page, base);
+        const eu = await capturePart(frame, "sat2");
+        expect(eu.anchor.target.label).toBe("CSAT EU");
+        frame = await openCanvas(page, edit(base, [cardHtml(base, "sat2"), ""], [cardHtml(base, "sat"), cardHtml(base, "sat2") + cardHtml(base, "sat")]));
+        expect(await resolveIn(frame, thread("e", eu))).toMatchObject({ status: "exact", k: "sat2" });
+        // A label that is not unique is not recorded.
+        frame = await openCanvas(page, edit(base, [`aria-label="CSAT EU"`, `aria-label="CSAT US"`]));
+        expect((await capturePart(frame, "sat2")).anchor.target.label).toBeUndefined();
+    });
+
+    test("L-5: controls, custom controls and editable areas stop the hover; the picker reaches summary and custom controls", async ({ page }) => {
+        await page.setViewportSize({ width: 1280, height: 800 });
+        const html = `<!doctype html><html><body style="padding:16px 80px 16px 16px;font:15px system-ui">
+<details open><summary data-k="sum">More detail</summary><p data-k="body">Body text.</p></details>
+<div role="button" tabindex="0" data-k="custom">Open report</div>
+<div contenteditable="true" data-k="ed">Editable notes</div>
+<a href="#x" data-k="cardlink"><div data-k="inlink">Linked card</div></a>
+<div class="card" data-k="card"><span data-k="card-text">Card text</span> <button type="button" data-k="go">Go</button></div>
+</body></html>`;
+        const frame = await openCanvas(page, html);
+        expect(await isPartK(frame, "sum")).toBe(true);
+        expect(await isPartK(frame, "custom")).toBe(true);
+        expect(await isPartK(frame, "ed")).toBe(false);
+        expect(await isPartK(frame, "inlink")).toBe(false);
+        expect(await isPartK(frame, "card")).toBe(true);
+        await sendState(page, state());
+        for (const k of ["sum", "custom", "ed", "inlink", "go"]) {
+            const r = await rectOf(frame, `[data-k="${k}"]`);
+            await page.mouse.move(r.x + 3, r.y + r.h / 2);
+            expect(await noPartButton(frame), k).toEqual([]);
+        }
+        const c = await rectOf(frame, `[data-k="card-text"]`);
+        await page.mouse.move(c.x + 3, c.y + c.h / 2);
+        await waitButtons(frame, (b) => b.kind === "part");
+        await page.mouse.move(2, 2);
+        await page.keyboard.press("Control+Alt+KeyM");
+        await expect.poll(() => frame.evaluate(() => window.__psCommentsTest.pickerKeys().length)).toBeGreaterThan(0);
+        const keys = await frame.evaluate(() => window.__psCommentsTest.pickerKeys());
+        expect(keys).toEqual(expect.arrayContaining(["sum", "custom", "card", "body"]));
+        expect(keys).not.toContain("ed");
+        expect(keys).not.toContain("inlink");
+    });
+
+    test("L-6: an id alone does not make a region; one hover button holds its target on the way", async ({ page }) => {
+        await page.setViewportSize({ width: 1280, height: 800 });
+        const html = `<!doctype html><html><body style="margin:0;padding:16px 80px 16px 16px;font:15px system-ui">
+<div id="app" data-k="app" style="padding:30px"><div class="grid" style="display:flex;gap:30px">
+<div class="kpi" data-k="a" style="padding:10px;border:1px solid #999">Alpha card</div><div class="kpi" data-k="b" style="padding:10px;border:1px solid #999">Beta card</div></div>
+<h2 id="t2" data-k="t2">Totals</h2><div aria-labelledby="t2" data-k="named"><p>One.</p><p>Two.</p></div>
+<nav role="navigation" data-k="nav"><p>Home</p><p>Docs</p></nav></div></body></html>`;
+        const frame = await openCanvas(page, html);
+        expect(await isPartK(frame, "app")).toBe(false);
+        expect(await isPartK(frame, "named")).toBe(true);
+        expect(await isPartK(frame, "nav")).toBe(false);
+        await sendState(page, state());
+        await page.mouse.move(20, 20);
+        expect(await noPartButton(frame)).toEqual([]);
+        // Card A's button sits over card B; the pointer crosses B on its way.
+        const a = await rectOf(frame, `[data-k="a"]`);
+        const b = await rectOf(frame, `[data-k="b"]`);
+        await page.mouse.move(a.x + 5, a.y + a.h / 2);
+        const [btn] = await waitButtons(frame, (x) => x.kind === "part" && Math.abs(x.x - (a.right + 6)) < 3);
+        await page.mouse.move(b.x + 4, b.y + b.h / 2);
+        await page.mouse.move(...center(btn), { steps: 2 });
+        await page.mouse.click(...center(btn));
+        await expect.poll(async () => (await messages(page, "canvas-comment-target")).length).toBe(1);
+        expect((await messages(page, "canvas-comment-target"))[0].quote).toBe("Alpha card");
+    });
+
+    test("L-7: one index per page change, none on resize or hover; the picker is capped, resolution is not", async ({ page }) => {
+        await page.setViewportSize({ width: 1280, height: 800 });
+        const items = Array.from({ length: 1200 }, (_, i) => `<li data-k="i${i}">Item ${i}</li>`).join("");
+        const html = edit(kpi(), [`<p data-k="note"`, `<ul>${items}</ul><p data-k="note"`]);
+        const frame = await openCanvas(page, html);
+        const far = await capturePart(frame, "i1150");
+        await sendState(page, state([thread("far", far)]));
+        await expect.poll(async () => (await messages(page, "canvas-comment-resolved")).length).toBeGreaterThan(0);
+        await page.waitForTimeout(400);
+        const builds = await frame.evaluate(() => window.__psCommentsTest.indexBuilds());
+        expect(builds).toBeGreaterThan(0);
+        await page.setViewportSize({ width: 390, height: 800 });
+        await page.waitForTimeout(150);
+        await page.setViewportSize({ width: 1280, height: 800 });
+        for (const k of CARDS) {
+            const r = await rectOf(frame, `[data-k="${k}"]`);
+            await page.mouse.move(r.x + 5, r.y + 5);
+        }
+        await page.waitForTimeout(400);
+        expect(await frame.evaluate(() => window.__psCommentsTest.indexBuilds())).toBe(builds);
+        await frame.evaluate(() => { document.querySelector("[data-k=title]").textContent = "Service health now"; });
+        await expect.poll(() => frame.evaluate(() => window.__psCommentsTest.indexBuilds())).toBeGreaterThan(builds);
+        expect((await messages(page, "canvas-comment-resolved")).at(-1).results[0].status).toBe("exact");
+        await page.mouse.move(2, 2);
+        await page.keyboard.press("Control+Alt+KeyM");
+        await expect.poll(() => frame.evaluate(() => window.__psCommentsTest.pickerKeys().length)).toBe(1000);
+    });
+
+    test("a dense dashboard of 2,000 elements resolves within budget", async ({ page }) => {
+        const cards = Array.from({ length: 500 }, (_, i) => `<div class="kpi" data-k="c${i}"><strong>${(i * 37) % 1000}.${i % 10}</strong><span>Metric ${i}</span><small>${i % 7 ? "steady" : "rising"}</small></div>`).join("");
+        const html = `<!doctype html><html><body><h1>Dense</h1><section aria-label="All metrics"><div class="grid">${cards}</div></section></body></html>`;
+        const frame = await openCanvas(page, html);
+        const perf = await frame.evaluate(() => {
+            const kit = window.__kit;
+            const n = document.getElementsByTagName("*").length;
+            const threads = [];
+            for (let i = 0; i < 50; i++) {
+                const cap = kit.capturePart(document.querySelector(`[data-k="c${i * 10}"]`));
+                threads.push({ tid: "t" + i, anchor: cap.anchor, quote: cap.quote, rev: 5, count: 1, open: true });
+            }
+            const ctx = { clearedRev: 0, docRev: 5 };
+            const run = () => {
+                kit.invalidate();
+                const t0 = performance.now();
+                let exact = 0;
+                for (const t of threads) if (kit.resolveThread(document, t, ctx).status === "exact") exact++;
+                return { ms: performance.now() - t0, exact };
+            };
+            const cold = run();
+            const warm = [];
+            for (let i = 0; i < 9; i++) warm.push(run().ms);
+            warm.sort((a, b) => a - b);
+            // Hover: the part under the pointer for every element, from a fresh index.
+            const els = Array.from(document.querySelectorAll("strong,span,small"));
+            kit.invalidate();
+            const h0 = performance.now();
+            for (const el of els) kit.hoverPartOf(el.firstChild);
+            const hoverMs = performance.now() - h0;
+            const h1 = performance.now();
+            for (const el of els) kit.hoverPartOf(el.firstChild);
+            const hoverWarm = (performance.now() - h1) / els.length;
+            return { elements: n, cold: cold.ms, exact: cold.exact, warmMedian: warm[4], warmMax: warm[8], hoverFirstMs: hoverMs, hoverPerCallMs: hoverWarm };
+        });
+        console.log(`PERF ${browserName} ${JSON.stringify(perf)}`);
+        test.info().annotations.push({ type: "perf", description: JSON.stringify(perf) });
+        expect(perf.elements).toBeGreaterThanOrEqual(2000);
+        expect(perf.exact).toBe(50);
+        if (browserName === "chromium") {
+            expect(perf.warmMedian).toBeLessThan(30);
+            expect(perf.cold).toBeLessThan(60);
+            expect(perf.hoverPerCallMs).toBeLessThan(0.5);
+        }
+    });
+});
+
 // ------------------------------------------------------------ interaction ---
 
 for (const width of [1280, 820, 390]) {

@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>KPI cards</title>
+<style>
+html, body { margin: 0; background: #0d1117; color: #e6edf3; font: 15px/1.45 system-ui, sans-serif; }
+body { padding: 16px 56px 16px 16px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 16px; }
+.kpi { background: #161b22; border: 1px solid #30363d; border-radius: 10px; padding: 14px; }
+.kpi strong { display: block; font-size: 22px; }
+.kpi span { display: block; color: #8b949e; font-size: 12px; }
+.kpi a, .kpi button { display: inline-block; margin-top: 6px; font: inherit; font-size: 12px; color: #79c0ff; }
+@media (max-width: 500px) { .wide-only { display: none; } }
+</style>
+</head>
+<body>
+<h1 data-k="title">Service health</h1>
+<section aria-label="Key metrics" data-k="metrics">
+  <div class="grid" data-k="grid">
+    <div class="kpi" data-k="sat"><strong data-k="sat-value">4.7 / 5</strong><span>Satisfaction</span></div>
+    <div class="kpi" data-k="nps"><strong>62</strong><span>Net promoter score</span></div>
+    <div class="kpi" data-k="sat2"><strong>4.7 / 5</strong><span>Satisfaction</span></div>
+    <div class="kpi" data-k="users"><strong>12,480</strong><span>Active users</span></div>
+    <div class="kpi" data-k="uptime"><strong>99.95%</strong><span>Uptime</span><a href="#uptime" data-k="uptime-link">Details</a> <button type="button" data-k="uptime-btn">Refresh</button></div>
+  </div>
+</section>
+<p data-k="note" class="wide-only">Numbers refresh every five minutes.</p>
+<script>
+  window.log = [];
+  document.querySelector("[data-k=uptime-btn]").addEventListener("click", (e) => window.log.push("refresh:" + e.defaultPrevented));
+  document.querySelector("[data-k=uptime-link]").addEventListener("click", (e) => { window.log.push("link:" + e.defaultPrevented); e.preventDefault(); });
+</script>
+</body>
+</html>
