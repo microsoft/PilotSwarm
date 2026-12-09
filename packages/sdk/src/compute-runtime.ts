@@ -381,26 +381,48 @@ export function forwardedRemoteHeaders(headers: Headers, secrets: RemoteSecretMa
 
 /**
  * The request handler for a remote runtime, made for one session: a request whose runtime-reported `context.sessionId` names another session is refused
- * (so a shared host cannot use another bound session's grant), and one that names none is that session's. It serves one binding of that session, the
- * one whose grant it first uses: another binding's grant (a later turn's) is refused, with or without credentials. For each model request it checks the
+ * (so a shared host cannot use another bound session's grant), and one that names none is that session's. It serves one binding of that session: the
+ * one it is pinned to (pinBinding), or else the one whose grant it first uses. Another binding's grant (a later turn's) is refused, with or without credentials.
+ * A handler made with `requirePin` refuses every request until it is pinned, and one that was revoked refuses every request. For each model request it checks the
  * destination, endpoint, query and model against the session's current grant, forwards only the allowed headers (forwardedRemoteHeaders), swaps
  * placeholders strictly in their permitted headers, and sends the grant's query and the checked body, with redirects refused, unless the grant ended or
- * was replaced before the send (while the body was read, the credentials were resolved or the body was read again for the tool-catalog adaptation).
+ * was replaced, or the handler revoked, before the send (while the body was read, the credentials were resolved or the body was read again for the tool-catalog adaptation).
  * WebSocket transports are refused.
  */
 export class RemoteRuntimeRequestHandler extends ByokRequestCompatibility {
-    /** The binding this handler serves: that of the first grant it used. */
+    /** The binding this handler serves: the one it was pinned to, or that of the first grant it used. */
     private servedBinding: unknown;
+    private revoked = false;
+    private readonly requirePin: boolean;
 
+    /** `options.requirePin`: serve no request before pinBinding (a store-owned turn's handler); without it the handler serves the binding whose grant it first uses. */
     constructor(
         private readonly expectedSessionId: string,
         private readonly grantFor: (sessionId: string) => RemoteSessionGrant | undefined,
         toolCatalog?: ConstructorParameters<typeof ByokRequestCompatibility>[0],
+        options: { requirePin?: boolean } = {},
     ) {
         super(toolCatalog);
+        this.requirePin = options.requirePin === true;
         if (typeof expectedSessionId !== "string" || !expectedSessionId) {
             throw new RemoteRuntimeError("REMOTE_RUNTIME_INVALID", "a remote model request handler serves one session and needs its id");
         }
+    }
+
+    /**
+     * Pin this handler to one binding, the token `bindRemoteRuntime` returned, before it serves a request: it then serves that binding's grant only, so a client that
+     * made no request in its own turn never serves a later turn's grant. A handler already serving another binding is refused.
+     */
+    pinBinding(binding: symbol): void {
+        if (this.revoked || typeof binding !== "symbol" || (this.servedBinding !== undefined && this.servedBinding !== binding)) {
+            throw new RemoteRuntimeError("REMOTE_RUNTIME_INVALID", "a remote model request handler serves one binding; it cannot be pinned to another");
+        }
+        this.servedBinding = binding;
+    }
+
+    /** Refuse every later request, whatever binding or grant is current: the turn this handler was made for has ended. Idempotent. */
+    revoke(): void {
+        this.revoked = true;
     }
 
     protected override async sendRequest(request: Request, context: CopilotRequestContext): Promise<Response> {
@@ -408,6 +430,8 @@ export class RemoteRuntimeRequestHandler extends ByokRequestCompatibility {
         if (context.sessionId && context.sessionId !== sessionId) {
             throw new Error("refusing a model request: session does not match this runtime's bound session");
         }
+        if (this.revoked) throw new Error("refusing a model request: this runtime's turn ended");
+        if (this.requirePin && this.servedBinding === undefined) throw new Error("refusing a model request: this runtime's turn has not bound it");
         const grant = this.grantFor(sessionId);
         if (!grant) throw new Error("refusing a model request: this session holds no model grant on this worker");
         // A runtime opened for one turn never uses a later turn's grant. A grant made again for the same binding (an open retried on it) is still
@@ -423,10 +447,10 @@ export class RemoteRuntimeRequestHandler extends ByokRequestCompatibility {
         const headers = forwardedRemoteHeaders(request.headers, grant.secrets);
         const checked = new Request(grantedRequestUrl(request, grant), { method: request.method, headers, body });
         const injected = await injectSecrets(checked, grant.secrets);
-        // The binding may be released, or a new turn granted, while the body is read or a token is fetched: checked with nothing awaited between
+        // The binding may be released, the handler revoked, or a new turn granted, while the body is read or a token is fetched: checked with nothing awaited between
         // the check and the send, so nothing is sent on a grant that is no longer current.
         return this.sendAdapted(new Request(injected, { redirect: "error" }), context, () => {
-            if (this.grantFor(sessionId) !== grant) {
+            if (this.revoked || this.grantFor(sessionId) !== grant) {
                 throw new Error("refusing a model request: this session's model grant ended before the request was sent");
             }
         });

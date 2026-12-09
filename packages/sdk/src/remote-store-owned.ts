@@ -12,11 +12,13 @@
  *      download; anything else (cold start, cache miss, a replaced or evicted sandbox) hydrates from the stored archive;
  *   4. checks that the sandbox holds exactly the stored head, then runs the ordinary turn on the lease's client (no model key reaches the host);
  *   5. asks the host to dehydrate ONE opaque archive and commits it with the conditional `store-wins` write, pinned to the exact head the turn started from, together with the
- *      worker-owned turn record (a stopped turn, a cancelled attempt, or one that lost its Copilot runtime connection, flagged or in the connection-closed words,
- *      commits nothing and is reported unpublished: "stopped", "cancelled", "transport_loss");
+ *      worker-owned turn record (a stopped turn, a cancelled attempt, also one whose cancellation is read just before the write, or one that lost its Copilot
+ *      runtime connection, flagged or in the connection-closed words, commits nothing and is reported unpublished: "stopped", "cancelled", "transport_loss");
  *   6. on a `store-wins` conflict does NOT brick the session: it invalidates the warm cache, reports the turn unpublished with reason "conflict", and returns the turn's
  *      outcome, so the next turn rehydrates whatever won;
  *   7. always closes the lease.
+ * The lease's own calls (`invalidateWarmCache`, `acknowledgeCommit`, `close`) are bounded (STORE_OWNED_LEASE_CALL_MAX_MS); one that does not answer is traced and never
+ * replaces the turn's outcome. A lease that reports a warm sandbox it cannot drop (no `invalidateWarmCache`) is refused.
  *
  * WHAT IT IS NOT. The worker never unpacks, parses or lists the archive: it is bytes between the host and the store, hashed with SHA-256 and capped (16 MiB, lower if
  * configured). Sandbox state is never authoritative: any turn that does not commit invalidates the warm cache, so a diverged sandbox is never mistaken for the stored head.
@@ -62,7 +64,9 @@ export type StoreOwnedErrorCode =
     | "STORE_OWNED_DEADLINE"
     | "STORE_OWNED_ABORTED"
     | "STORE_OWNED_SESSION_UNAVAILABLE"
-    | "STORE_OWNED_BROKER_REFUSED";
+    | "STORE_OWNED_BROKER_REFUSED"
+    | "STORE_OWNED_CATALOG_UNAVAILABLE"
+    | "STORE_OWNED_LOCK_TIMEOUT";
 
 /**
  * A typed refusal with fixed text. `terminal`: repeating the turn cannot help (or must not happen on its own). A non-terminal error is safe to retry: the stored head stands and
@@ -111,6 +115,13 @@ export const STORE_OWNED_DEFAULT_DEADLINES_MS: Readonly<StoreOwnedDeadlinesMs> =
     commit: 60_000,
 });
 const MAX_DEADLINE_MS = 60 * 60 * 1000;
+
+/**
+ * The bound on each of the lease's own calls (`invalidateWarmCache`, `acknowledgeCommit`, `close`): the session manager's bound on a remote disconnect (5 s), or the
+ * target's `open` deadline when that is lower. A call past it is abandoned and traced (it may still settle later); it never replaces the turn's outcome, and a `close`
+ * past it is reported as `leaseCloseFailed`.
+ */
+export const STORE_OWNED_LEASE_CALL_MAX_MS = 5_000;
 
 /** A target's `storeOwned` settings block: optional bounds that are only ever lower than the defaults' hard limits. */
 export interface StoreOwnedTargetSettings {
@@ -196,20 +207,21 @@ export interface RemoteStoreOwnedOpenRequest {
     readonly target: Readonly<StoreOwnedTarget>;
     readonly turnKey: string;
     /**
-     * The worker's model broker for this turn. Create this turn's Copilot client with it unchanged; no model key is ever sent to the host. It serves
-     * the binding whose model grant it first uses, which is this turn's: the session holds no grant until the worker binds the lease's client and
-     * opens the native session on it. A handler that served an earlier turn refuses a later turn's grant, so a client kept from an earlier turn
-     * cannot serve this one.
+     * The worker's model broker for this turn. Create this turn's Copilot client with it unchanged; no model key is ever sent to the host. It serves only the
+     * binding this turn makes: the worker pins it to that binding when it binds the lease's client, so a client kept from an earlier turn (whether or not it
+     * ever made a request) cannot serve this one. It refuses every request before that bind and after the turn ends, so the client of an open that failed,
+     * was abandoned or never bound serves nothing.
      */
     readonly requestHandler: RemoteRuntimeRequestHandler;
     /** The stored head, or null when the session has none yet. A sandbox that already holds exactly this `(version, contentHash)` needs no download. */
     readonly expectedHead: RemoteStoreOwnedHead | null;
     /**
-     * Lazily reads the stored archive (size and hash checked, never unpacked by the worker). Call it only to hydrate. At most one read per turn; it refuses when the stored head is
-     * not `expectedHead` any more.
+     * Lazily reads the stored archive (size and hash checked, never unpacked by the worker). Call it only to hydrate, while the open runs: it is bounded by the
+     * `read` deadline and aborted with the open, and refuses a call once the open has settled. At most one read per turn; it refuses when the stored head is not
+     * `expectedHead` any more.
      */
     readonly readArchive: () => Promise<SnapshotArchiveRead | null>;
-    /** Aborted when the turn's deadline for opening passes or the turn is cancelled. */
+    /** Aborted when the open's deadline passes or the turn is cancelled (a lost activity lock, a cancel, a delete, or a worker drain). */
     readonly signal?: AbortSignal;
 }
 
@@ -232,6 +244,10 @@ export interface RemoteStoreOwnedArchive {
  * warm sandbox is reused across turns, never the client: an earlier turn's client holds that turn's request handler. `hydratedHead` is the stored head the sandbox's state
  * corresponds to when the turn starts: equal to the request's `expectedHead` after a cache hit or a hydrate, null only for a fresh sandbox when the store has no head.
  * `close` ends the worker's connection for this turn; it does not destroy the sandbox.
+ *
+ * A sandbox serves at most one open lease: an open for a session whose sandbox is leased gets a fresh sandbox or fails (the worker retries). The sandbox's head label
+ * is cleared when a lease opens and set again only by `acknowledgeCommit`, so a sandbox a discarded or still-running attempt changed is never reported warm. A lease
+ * that reports `reusedWarm` must implement `invalidateWarmCache`, or it is refused (STORE_OWNED_LEASE_INVALID).
  */
 export interface RemoteStoreOwnedLease {
     readonly client: CopilotClient;
@@ -264,6 +280,10 @@ export function assertStoreOwnedLease(value: unknown): RemoteStoreOwnedLease {
         || !optionalFunction(lease.invalidateWarmCache) || !optionalFunction(lease.acknowledgeCommit)) {
         throw new StoreOwnedError("STORE_OWNED_LEASE_INVALID", "the store-owned executor did not return a usable runtime lease");
     }
+    // A warm sandbox whose cache cannot be dropped may still hold a discarded turn's state under the stored head's label.
+    if (lease.reusedWarm && typeof lease.invalidateWarmCache !== "function") {
+        throw new StoreOwnedError("STORE_OWNED_LEASE_INVALID", "the store-owned executor reused a warm sandbox it cannot invalidate (no invalidateWarmCache); the lease was refused");
+    }
     return lease as RemoteStoreOwnedLease;
 }
 
@@ -280,7 +300,7 @@ function sameHead(a: RemoteStoreOwnedHead | null, b: RemoteStoreOwnedHead | null
  * the phase was abandoned, so a lease opened too late can still be closed.
  */
 async function runPhase<T>(
-    phase: "open" | "read" | "dehydrate" | "commit",
+    phase: "open" | "read" | "dehydrate" | "commit" | "invalidate" | "acknowledge" | "close",
     ms: number,
     parent: AbortSignal | undefined,
     fn: (signal: AbortSignal) => Promise<T>,
@@ -367,25 +387,27 @@ export type StoreOwnedStartCheck =
 
 /**
  * The read-only start of a store-owned turn: the stored head, and the result of a turn key it already carries. Touches the store only: no sandbox, no local directory. Refuses a
- * session that also has a local tar chain (it was not created as a store-owned session).
+ * session that also has a local tar chain (it was not created as a store-owned session). The store reads run under the `read` deadline (`readMs`, default 60 s) and `signal`.
  */
-export async function checkStoreOwnedTurn(input: { store: unknown; sessionId: string; epoch: number; turnKey: string }): Promise<StoreOwnedStartCheck> {
+export async function checkStoreOwnedTurn(input: { store: unknown; sessionId: string; epoch: number; turnKey: string; readMs?: number; signal?: AbortSignal }): Promise<StoreOwnedStartCheck> {
     const sessionId = requireStoreOwnedSessionId(input.sessionId);
     const turnKey = requireText(input.turnKey, "the turn key");
     const epoch = requireEpoch(input.epoch);
     const store = requireOpaqueStore(input.store);
-    const local = await store.probeSnapshot(sessionId, epoch);
-    if (local.exists) {
-        throw new StoreOwnedError("STORE_OWNED_CHAIN_CONFLICT", "this session also has a local snapshot chain, so it was not created as a store-owned session; it is never replaced");
-    }
-    const probe = await store.probeSnapshotArchive(sessionId, epoch);
-    headOf(probe);
-    if (probe.exists && probe.turnKey === turnKey) {
-        const stored = await store.readTrustedTurnCommit(sessionId, epoch);
-        if (stored && stored.turnKey === turnKey) return Object.freeze({ kind: "stored" as const, version: probe.version, result: stored.result });
-        throw new StoreOwnedError("STORE_OWNED_RESULT_UNAVAILABLE", "this turn was already committed but its result record is missing; the turn is not run again");
-    }
-    return Object.freeze({ kind: "open" as const, baseVersion: probe.exists ? probe.version : 0 });
+    return await runPhase("read", input.readMs ?? STORE_OWNED_DEFAULT_DEADLINES_MS.read, input.signal, async () => {
+        const local = await store.probeSnapshot(sessionId, epoch);
+        if (local.exists) {
+            throw new StoreOwnedError("STORE_OWNED_CHAIN_CONFLICT", "this session also has a local snapshot chain, so it was not created as a store-owned session; it is never replaced");
+        }
+        const probe = await store.probeSnapshotArchive(sessionId, epoch);
+        headOf(probe);
+        if (probe.exists && probe.turnKey === turnKey) {
+            const stored = await store.readTrustedTurnCommit(sessionId, epoch);
+            if (stored && stored.turnKey === turnKey) return Object.freeze({ kind: "stored" as const, version: probe.version, result: stored.result });
+            throw new StoreOwnedError("STORE_OWNED_RESULT_UNAVAILABLE", "this turn was already committed but its result record is missing; the turn is not run again");
+        }
+        return Object.freeze({ kind: "open" as const, baseVersion: probe.exists ? probe.version : 0 });
+    });
 }
 
 // ─── The turn ──────────────────────────────────────────────────────────────
@@ -407,7 +429,15 @@ export interface StoreOwnedTurnRequest {
      * the store holds a head in this epoch (the sandbox was checked to hold it).
      */
     readonly runBody: (lease: RemoteStoreOwnedLease, context: { baseVersion: number; resume: boolean }) => Promise<unknown>;
+    /** The turn's cancellation: a lost activity lock, a cancel, a delete or a worker drain. Every phase and the provider's open and dehydrate see it. */
     readonly signal?: AbortSignal;
+    /**
+     * The same cancellation, read live: called synchronously just before the conditional write, so a cut that `signal` has not seen yet (its poll had not run)
+     * commits nothing. The turn is then unpublished, reason "cancelled".
+     */
+    readonly isCancelled?: () => boolean;
+    /** Where a lease call past its bound, or one that failed, is reported. */
+    readonly trace?: (message: string) => void;
 }
 
 export type StoreOwnedTurnOutcome =
@@ -465,6 +495,19 @@ export async function runStoreOwnedRemoteTurn(request: StoreOwnedTurnRequest): P
     }
     const cap = request.target.maxArchiveBytes;
     const deadlines = request.target.deadlinesMs;
+    const trace = request.trace ?? (() => undefined);
+    // The lease's own calls are bounded and never fail the turn: their outcome is "ok", or what is traced.
+    const leaseCallMs = Math.min(STORE_OWNED_LEASE_CALL_MAX_MS, deadlines.open);
+    const leaseCall = async (phase: "invalidate" | "acknowledge" | "close", fn: () => unknown): Promise<"ok" | "failed" | "timeout"> => {
+        try {
+            await runPhase(phase, leaseCallMs, undefined, async () => { await fn(); });
+            return "ok";
+        } catch (error) {
+            const timeout = isStoreOwnedError(error) && error.code === "STORE_OWNED_DEADLINE";
+            trace(`session=${sessionId} store-owned lease ${phase} ${timeout ? `did not answer within ${leaseCallMs} ms` : "failed"}; the turn's outcome stands`);
+            return timeout ? "timeout" : "failed";
+        }
+    };
 
     // 1. The store's head, metadata only. Its ETag (or content hash) pins the commit to this exact head.
     const probe = await runPhase("read", deadlines.read, request.signal, () => store.probeSnapshotArchive(sessionId, epoch));
@@ -473,7 +516,7 @@ export async function runStoreOwnedRemoteTurn(request: StoreOwnedTurnRequest): P
 
     // 2. A turn key the head already carries: its result comes from the worker-owned record. No sandbox is contacted.
     if (probe.exists && probe.turnKey === turnKey) {
-        const stored = await store.readTrustedTurnCommit(sessionId, epoch);
+        const stored = await runPhase("read", deadlines.read, request.signal, () => store.readTrustedTurnCommit(sessionId, epoch));
         if (stored && stored.turnKey === turnKey) return Object.freeze({ status: "stored" as const, version: probe.version, result: stored.result, sandboxContacted: false });
         throw new StoreOwnedError("STORE_OWNED_RESULT_UNAVAILABLE", "this turn was already committed but its result record is missing; the turn is not run again");
     }
@@ -481,11 +524,18 @@ export async function runStoreOwnedRemoteTurn(request: StoreOwnedTurnRequest): P
         throw new StoreOwnedError("STORE_OWNED_STATE_MISSING", "a later turn of this session found no stored state; the turn is held instead of starting an empty conversation");
     }
 
-    // 3. The lease. The archive is read at most once, only if the executor asks, and only while the stored head is still the one this turn started from.
+    // 3. The lease. The archive is read at most once, only if the executor asks while the open runs (under the open's signal), and only while the stored head is
+    // still the one this turn started from.
+    let openSignal: AbortSignal | undefined;
+    let openSettled = false;
     let pendingRead: Promise<SnapshotArchiveRead | null> | null = null;
     const readArchive = (): Promise<SnapshotArchiveRead | null> => {
+        if (openSettled || !openSignal) {
+            return Promise.reject(new StoreOwnedError("STORE_OWNED_INVALID", "the stored archive is read only while the lease opens; this read was refused"));
+        }
+        const signal = openSignal;
         pendingRead ??= (async () => {
-            const archive = await runPhase("read", deadlines.read, request.signal, () => store.readSnapshotArchive(sessionId, epoch, { maxBytes: cap }));
+            const archive = await runPhase("read", deadlines.read, signal, () => store.readSnapshotArchive(sessionId, epoch, { maxBytes: cap }));
             const got = archive === null ? null : { version: archive.version, contentHash: archive.contentHash };
             if (!sameHead(got, expectedHead)) {
                 throw new StoreOwnedError("STORE_OWNED_HYDRATE_MISMATCH", "the stored head changed while this turn was opening; the turn may be retried from the stored head", { terminal: false });
@@ -494,53 +544,50 @@ export async function runStoreOwnedRemoteTurn(request: StoreOwnedTurnRequest): P
         })();
         return pendingRead;
     };
-    const closeQuietly = (value: unknown) => {
-        const close = (value as { close?: unknown } | null)?.close;
-        if (typeof close === "function") void Promise.resolve().then(() => Reflect.apply(close, value, [])).then(() => undefined, () => undefined);
+    // A lease returned after the open was abandoned is closed in the background, under the lease calls' bound and traced as they are; the open's outcome stands.
+    const closeLate = (value: unknown) => {
+        const lateClose = (value as { close?: unknown } | null)?.close;
+        if (typeof lateClose !== "function") return;
+        trace(`session=${sessionId} store-owned lease returned after its open was abandoned; closing it`);
+        void leaseCall("close", () => Reflect.apply(lateClose, value, []));
     };
     let opened: unknown;
     try {
-        opened = await runPhase("open", deadlines.open, request.signal, (signal) => openStoreOwned.call(request.provider, {
-            sessionId,
-            epoch,
-            target: request.target,
-            turnKey,
-            requestHandler: handler,
-            expectedHead,
-            readArchive,
-            signal,
-        }), closeQuietly);
+        opened = await runPhase("open", deadlines.open, request.signal, (signal) => {
+            openSignal = signal;
+            return openStoreOwned.call(request.provider, {
+                sessionId,
+                epoch,
+                target: request.target,
+                turnKey,
+                requestHandler: handler,
+                expectedHead,
+                readArchive,
+                signal,
+            });
+        }, closeLate);
     } catch (cause) {
         if (isStoreOwnedError(cause) || isOpaqueArchiveError(cause)) throw cause;
         throw new StoreOwnedError("STORE_OWNED_OPEN_FAILED", "the executor could not open a runtime for this turn; nothing was committed and the turn may be retried", { terminal: false, cause });
+    } finally {
+        openSettled = true;
     }
     let lease: RemoteStoreOwnedLease;
     try {
         lease = assertStoreOwnedLease(opened);
     } catch (error) {
-        closeQuietly(opened);
+        const refusedClose = (opened as { close?: unknown } | null)?.close;
+        if (typeof refusedClose === "function") await leaseCall("close", () => Reflect.apply(refusedClose, opened, []));
         throw error;
     }
 
-    let closed: { readonly failed: boolean } | null = null;
-    const close = async (): Promise<{ readonly failed: boolean }> => {
-        if (closed) return closed;
-        try {
-            await lease.close();
-            closed = { failed: false };
-        } catch {
-            closed = { failed: true };
-        }
-        return closed;
-    };
-    // An invalidation that itself fails cannot be repaired here: the next open compares `(version, contentHash)`, and the cache is still only a cache.
+    let closing: Promise<{ readonly failed: boolean }> | null = null;
+    const close = (): Promise<{ readonly failed: boolean }> => (closing ??= leaseCall("close", () => lease.close()).then((outcome) => ({ failed: outcome !== "ok" })));
+    // An invalidation that fails or does not answer cannot be repaired here: the next open compares `(version, contentHash)`, the provider cleared the sandbox's
+    // label when this lease opened, and the cache is still only a cache.
     const invalidate = async (reason: string): Promise<void> => {
         if (typeof lease.invalidateWarmCache !== "function") return;
-        try {
-            await lease.invalidateWarmCache(reason);
-        } catch {
-            // The turn is already ending without a commit.
-        }
+        await leaseCall("invalidate", () => lease.invalidateWarmCache!(reason));
     };
 
     try {
@@ -619,19 +666,36 @@ export async function runStoreOwnedRemoteTurn(request: StoreOwnedTurnRequest): P
             await invalidate("result-too-large");
             throw error;
         }
+        // The turn's cancellation, read live: a cut (a lost lock, a cancel, a drain) since the signal last saw it commits nothing, as a cancelled attempt.
+        const cut = () => request.signal?.aborted === true || request.isCancelled?.() === true;
+        const cancelledBeforeWrite = async () => {
+            await invalidate("turn-cancelled");
+            const end = await close();
+            return Object.freeze({ status: "unpublished" as const, unpublishedReason: "cancelled" as const, version: baseVersion, result, leaseCloseFailed: end.failed });
+        };
+        if (cut()) return await cancelledBeforeWrite();
+        let cutAtWrite = false;
         let committed: SnapshotCommitResult;
         try {
-            committed = await runPhase("commit", deadlines.commit, request.signal, () => store.commitSnapshotArchive(sessionId, {
-                baseVersion,
-                turnKey,
-                archiveBytes: archive.archiveBytes,
-                codec: archive.codec,
-                ...(archive.rawSizeBytes !== undefined ? { rawSizeBytes: archive.rawSizeBytes } : {}),
-                ...(probe.etag ? { expectedEtag: probe.etag } : {}),
-                maxArchiveBytes: cap,
-                turnCommit: fit.turnCommit,
-            }, epoch));
+            committed = await runPhase("commit", deadlines.commit, request.signal, () => {
+                // Read synchronously, with nothing awaited between it and the write.
+                if (cut()) {
+                    cutAtWrite = true;
+                    throw new StoreOwnedError("STORE_OWNED_ABORTED", "the turn was cancelled before its commit", { terminal: false });
+                }
+                return store.commitSnapshotArchive(sessionId, {
+                    baseVersion,
+                    turnKey,
+                    archiveBytes: archive.archiveBytes,
+                    codec: archive.codec,
+                    ...(archive.rawSizeBytes !== undefined ? { rawSizeBytes: archive.rawSizeBytes } : {}),
+                    ...(probe.etag ? { expectedEtag: probe.etag } : {}),
+                    maxArchiveBytes: cap,
+                    turnCommit: fit.turnCommit,
+                }, epoch);
+            });
         } catch (error) {
+            if (cutAtWrite) return await cancelledBeforeWrite();
             await invalidate(error instanceof SnapshotConflictError ? "snapshot-conflict" : "commit-failed");
             if (error instanceof SnapshotConflictError) {
                 // store-wins: another writer advanced the head. The session is not bricked; the next turn rehydrates what won.
@@ -651,19 +715,16 @@ export async function runStoreOwnedRemoteTurn(request: StoreOwnedTurnRequest): P
         if (committed.alreadyCommitted) {
             // A racing attempt of this same turn won; this sandbox's state is not its bytes. Its result is the one that counts.
             await invalidate("already-committed");
-            const winner: TrustedTurnCommit | null = await store.readTrustedTurnCommit(sessionId, epoch);
+            const winner: TrustedTurnCommit | null = await runPhase("read", deadlines.read, request.signal, () => store.readTrustedTurnCommit(sessionId, epoch));
             if (winner && winner.turnKey === turnKey) {
                 await close();
                 return Object.freeze({ status: "stored" as const, version: committed.version, result: winner.result, sandboxContacted: true });
             }
             throw new StoreOwnedError("STORE_OWNED_RESULT_UNAVAILABLE", "a racing attempt of this turn committed first and its result record is missing; the turn is not run again");
         }
-        if (typeof lease.acknowledgeCommit === "function") {
-            try {
-                await lease.acknowledgeCommit({ version: committed.version, contentHash: committed.contentHash });
-            } catch {
-                await invalidate("acknowledge-failed");
-            }
+        if (typeof lease.acknowledgeCommit === "function"
+            && await leaseCall("acknowledge", () => lease.acknowledgeCommit!({ version: committed.version, contentHash: committed.contentHash })) !== "ok") {
+            await invalidate("acknowledge-failed");
         }
         const end = await close();
         return Object.freeze({
@@ -728,7 +789,10 @@ export interface StoreOwnedTurnStartInput {
     /** Drops the worker's native session and releases the turn's binding; idempotent. It does not close the lease: the turn does. */
     readonly releaseRuntime: () => Promise<void>;
     readonly trace: (message: string) => void;
+    /** The turn's cancellation (a lost activity lock, a cancel, a delete or a worker drain), for every phase and the provider. */
     readonly signal?: AbortSignal;
+    /** The same cancellation, read live just before the conditional write (StoreOwnedTurnRequest.isCancelled). */
+    readonly isCancelled?: () => boolean;
 }
 
 /**
@@ -767,6 +831,8 @@ export async function beginStoreOwnedTurn(input: StoreOwnedTurnStartInput): Prom
         requestHandler: input.requestHandler,
         ...(input.requireHead ? { requireHead: true } : {}),
         ...(input.signal ? { signal: input.signal } : {}),
+        ...(input.isCancelled ? { isCancelled: input.isCancelled } : {}),
+        trace: input.trace,
         runBody: async (lease, context) => {
             baseVersion = context.baseVersion;
             resume = context.resume;
@@ -822,14 +888,23 @@ export async function beginStoreOwnedTurn(input: StoreOwnedTurnStartInput): Prom
 // ─── Failures of the native session on the remote runtime ──────────────────
 
 const PERMANENT_BROKER_REFUSAL = /refusing a model (?:request|WebSocket)/i;
+// The broker's refusals of a binding or grant that ended or belongs to an earlier turn (compute-runtime.ts RemoteRuntimeRequestHandler): a later attempt binds again, so
+// they are retried, never settled. A request that names another session stays permanent.
+const TRANSIENT_BROKER_REFUSAL = /refusing a model request: (?:this session holds no model grant|this runtime was bound for an earlier turn|this session's model grant ended|this runtime's turn has not bound it|this runtime's turn ended)/i;
 const PERMANENT_TOOL_REFUSAL = /duplicate\s+(?:tool|custom\s+tool)|tool\s+\S+\s+(?:is\s+)?already\s+(?:registered|defined|exists)/i;
 
 function messageOf(value: unknown): string {
     return value instanceof Error ? value.message : typeof value === "string" ? value : "";
 }
 
-/** The permanent refusal `message` reports, if any: one the worker's own broker made, or tool declarations the runtime refused as a duplicate. */
-function permanentRefusal(message: string, cause: unknown): StoreOwnedError | undefined {
+/**
+ * The refusal `message` reports, if any: one the worker's own broker made (permanent, or retryable when the turn's binding or grant ended), or tool declarations the runtime
+ * refused as a duplicate (permanent). The text may come from the remote runtime, which can echo it: a runtime that does so only ends or retries its own turn.
+ */
+function refusalOf(message: string, cause: unknown): StoreOwnedError | undefined {
+    if (PERMANENT_BROKER_REFUSAL.test(message) && TRANSIENT_BROKER_REFUSAL.test(message)) {
+        return new StoreOwnedError("STORE_OWNED_BROKER_REFUSED", "the worker's model broker refused a request of the remote runtime because the turn's binding or model grant ended; the turn may be retried from the stored head", { terminal: false, cause });
+    }
     if (PERMANENT_BROKER_REFUSAL.test(message)) {
         return new StoreOwnedError("STORE_OWNED_BROKER_REFUSED", "the worker's model broker refused a request of the remote runtime; the session's model provider configuration cannot be served remotely", { cause });
     }
@@ -842,15 +917,17 @@ function permanentRefusal(message: string, cause: unknown): StoreOwnedError | un
 /**
  * What a failure to create or resume the native session on the remote runtime, or a session error the model run reported, means for the turn. A typed error is kept. A refusal the
  * worker's own broker made, or a tool declaration the runtime refuses as a duplicate, is permanent (the configuration is what is wrong, so repeating the turn cannot help), also when
- * it is the cause of the retryable RemoteRuntimeError a failed remote create or resume becomes (SessionManager.getOrCreate). Anything else is a cache problem: the sandbox is
- * invalidated, and the turn may be retried from the stored head.
+ * it is the cause of the retryable RemoteRuntimeError a failed remote create or resume becomes (SessionManager.getOrCreate); a broker refusal because the turn's binding or grant
+ * ended is a retryable STORE_OWNED_BROKER_REFUSED. Anything else is a cache problem: the sandbox is invalidated, and the turn may be retried from the stored head. The text is
+ * the error's, which a remote runtime can echo (see refusalOf).
  */
 export function classifyStoreOwnedSessionFailure(error: unknown, text?: string): unknown {
     if (isStoreOwnedError(error) || isOpaqueArchiveError(error)) return error;
     const typed = error as { name?: unknown; terminal?: unknown; cause?: unknown } | null;
     if (typed?.name === "RemoteRuntimeError" || typed?.name === "ComputeTargetError") {
-        return (typed.name === "RemoteRuntimeError" && typed.terminal === false && permanentRefusal(messageOf(typed.cause), typed.cause)) || error;
+        const refusal = typed.name === "RemoteRuntimeError" && typed.terminal === false ? refusalOf(messageOf(typed.cause), typed.cause) : undefined;
+        return refusal?.terminal ? refusal : error;
     }
-    return permanentRefusal(text ?? messageOf(error), error)
+    return refusalOf(text ?? messageOf(error), error)
         ?? new StoreOwnedError("STORE_OWNED_SESSION_UNAVAILABLE", "the native session could not be created or resumed on the remote sandbox; the turn may be retried from the stored head", { terminal: false, cause: error });
 }

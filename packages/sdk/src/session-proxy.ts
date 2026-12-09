@@ -77,6 +77,7 @@ import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { ComputeTargetError, inheritedPlacementOptions, parseSessionComputeTargetRef } from "./compute-target.js";
 import { RemoteRuntimeError, isRemoteRuntimeError, type RemoteRuntimeBindingToken } from "./remote-runtime.js";
+import type { RemoteRuntimeRequestHandler } from "./compute-runtime.js";
 import { REMOTE_CAPTURE_REFUSAL, REMOTE_NAMED_AGENT_REFUSAL, REMOTE_WORKFLOW_REFUSAL } from "./remote-tool-policy.js";
 import { StoreOwnedError, beginStoreOwnedTurn, classifyStoreOwnedSessionFailure, isStoreOwnedError, checkStoreOwnedTurn, parseStoreOwnedTarget, requireStoreOwnedSessionId, type StoreOwnedTurnPolicy } from "./remote-store-owned.js";
 import { REMOTE_NO_STORE, attemptStoreRecovery, runTurnCommit, runTurnPreamble, savedControlCursor, savedTurnVisitFence, type TurnLifecycleContext } from "./session-lifecycle.js";
@@ -923,6 +924,9 @@ function isLiveSessionLostErrorMessage(message?: string): boolean {
 /** Issue 329: how long a turn that lost its runtime waits for its warm session's disconnect before forgetting it. */
 const TRANSPORT_LOSS_DESTROY_DEADLINE_MS = 5_000;
 
+/** How often a store-owned turn reads its activity's cancellation, so a cancel during the provider's open or dehydrate aborts it promptly. */
+const STORE_OWNED_CANCEL_POLL_MS = 500;
+
 /**
  * Issue I1 (reviews R3-3, R4-3): how long a turn that drops its warm session (a run a Stop settled by force, or a decided
  * visit's turn that lost its Copilot session) waits for the disconnect before forgetting the handle, so the session lock is
@@ -1056,6 +1060,44 @@ async function unsavedFreshPredecessorRecorded(
         traceFailure(`reading the unpublished-turn records failed: ${errorMessage(error)}`);
         return false;
     }
+    return unsavedFreshPredecessorIn(events, turnIndex, turnKey, transcriptEpoch, false);
+}
+
+/**
+ * The same witness for a store-owned session (remote-store-owned.ts), whose turns may also end without a stored head on a returned error or a settled refusal:
+ * a store-owned record of any of its reasons, with `storeOwned` and `freshChain`, names a predecessor that never saved. Without it a later turn is refused for
+ * good (STORE_OWNED_STATE_MISSING), so a read that fails is retried as the CMS retries, and then fails the turn for a retry: it is never taken for no record.
+ * The latest record also skips one of an earlier attempt at this same index, in this epoch, that is itself such a proof (`storeOwned`, `freshChain`,
+ * `modelMemoryCommitted` false, `baseVersion` 0): an attempt whose proof committed while every write reported failure, so the orchestration gave up on its
+ * key after its retries and runs the next prompt at the same index under a new one. Any other record at this index (an attempt that committed and then
+ * lost its head, a record that is not fresh) still counts as the latest, so a lost head is still refused.
+ */
+async function storeOwnedUnsavedPredecessorRecorded(
+    catalog: SessionCatalog,
+    sessionId: string,
+    turnIndex: number,
+    turnKey: string | undefined,
+    transcriptEpoch: number,
+    log: (message: string) => void,
+): Promise<boolean> {
+    let events: Array<{ seq?: unknown; eventType?: string; data?: any }>;
+    try {
+        events = await cmsRetryCritical(`runTurn.storeOwnedChainRecord session=${sessionId}`,
+            () => catalog.getSessionEventsBefore(sessionId, Number.MAX_SAFE_INTEGER, 20, ["session.snapshot_unpublished"]) as any, log);
+    } catch (cause: unknown) {
+        throw new StoreOwnedError("STORE_OWNED_CATALOG_UNAVAILABLE",
+            "the session catalog could not be read for the previous turn's record of a session store with no state yet; the turn is retried", { terminal: false, cause });
+    }
+    return unsavedFreshPredecessorIn(events, turnIndex, turnKey, transcriptEpoch, true);
+}
+
+function unsavedFreshPredecessorIn(
+    events: Array<{ seq?: unknown; eventType?: string; data?: any }>,
+    turnIndex: number,
+    turnKey: string | undefined,
+    transcriptEpoch: number,
+    storeOwned: boolean,
+): boolean {
     // A dehydrate's record names its dehydrateReason; only the turns' own records count. Review TH-2 (#382): a cancelled
     // attempt's record (it may land after its retry's) and an earlier attempt of this same turn say nothing about the
     // preceding turn, so neither can shadow its record.
@@ -1065,11 +1107,19 @@ async function unsavedFreshPredecessorRecorded(
             && event.data.dehydrateReason === undefined
             && typeof event.data.turnIndex === "number"
             && event.data.reason !== "cancelled"
-            && !(turnKey && event.data.turnKey === turnKey))
+            && !(turnKey && event.data.turnKey === turnKey)
+            // A store-owned turn only: an attempt at this same index whose own record proves it stored nothing (storeOwnedUnsavedPredecessorRecorded).
+            && !(storeOwned
+                && event.data.turnIndex === turnIndex
+                && (event.data.transcriptEpoch ?? 0) === transcriptEpoch
+                && event.data.storeOwned === true
+                && event.data.freshChain === true
+                && event.data.modelMemoryCommitted === false
+                && event.data.baseVersion === 0))
         .reduce<{ seq?: unknown; data?: any } | null>((best, event) => (!best || Number(event.seq) > Number(best.seq) ? event : best), null);
     const data = latest?.data;
     return Boolean(data)
-        && (data.reason === "transport_loss" || data.reason === "stopped")
+        && (storeOwned ? data.storeOwned === true : (data.reason === "transport_loss" || data.reason === "stopped"))
         && data.freshChain === true
         && data.modelMemoryCommitted === false
         && data.baseVersion === 0
@@ -2252,9 +2302,12 @@ export function registerActivities(
         // (destroySession) or with that sweep. One latch serves the whole activity, including its fatal exits and the
         // body's catch.
         let cancelled = false;
+        // A store-owned turn's cancellation (remote-store-owned.ts): aborted with the latch, so its phases and its provider see a lost lock, a cancel, a delete or a drain cut.
+        let storeOwnedCancel: AbortController | null = null;
         const latchCancelled = () => {
             if (cancelled) return;
             cancelled = true;
+            storeOwnedCancel?.abort();
             if (!turnSaved) sessionManager.markTurnCut?.(input.sessionId, turnGeneration);
         };
         // Review SF-3 (#382): the activity's cancellation, read now rather than the poll's last sample. The poll aborts a
@@ -2269,6 +2322,82 @@ export function registerActivities(
             return cancelled;
         };
         let finalTurnResult: TurnResult | null = null;
+        // A store-owned turn's chain start (remote-store-owned.ts); null for every other turn. `fresh`: "unknown" until the turn's start reads the store, then
+        // whether its epoch has no stored head, it may start the conversation (turn 0, an epoch start, or a predecessor whose record says it never saved) and it
+        // has neither stored a head nor recorded its end yet. Every result the activity returns goes through settleStoreOwnedChain: one of such a turn (not a
+        // gate's wait, not a cancelled attempt) records that it saved nothing, so the next turn creates the conversation (storeOwnedUnsavedPredecessorRecorded)
+        // instead of refusing a lost head, as a local fresh chain does.
+        let storeOwnedChain = null as { readMs: number; fresh: boolean | "unknown" } | null;
+        // That record is the next turn's only proof, and the result advances the turn index: it is written before the result is returned. A write that still fails
+        // after the CMS retries fails the turn for a retry of the same turn (design 8.5). A local session's record stays best effort (P7).
+        const recordStoreOwnedFreshProof = async (label: string, write: () => Promise<unknown>, log: (msg: string) => void): Promise<void> => {
+            try {
+                await cmsRetryCritical(label, write, log);
+            } catch (cause: unknown) {
+                throw new StoreOwnedError("STORE_OWNED_CATALOG_UNAVAILABLE",
+                    "the session catalog could not record that a turn of a session store with no state yet stored nothing; the turn is retried", { terminal: false, cause });
+            }
+        };
+        const recordStoreOwnedUnsavedFresh = async (result: TurnResult): Promise<void> => {
+            await recordStoreOwnedFreshProof(
+                `runTurn.recordEvent snapshot-unpublished session=${input.sessionId}`,
+                () => catalog!.recordEvents(input.sessionId, [{
+                    eventType: "session.snapshot_unpublished",
+                    data: {
+                        reason: "not_committed",
+                        modelMemoryCommitted: false,
+                        baseVersion: 0,
+                        turnKey: input.snapshot?.turnKey,
+                        ...(input.turnIndex != null ? { turnIndex: input.turnIndex } : {}),
+                        freshChain: true,
+                        transcriptEpoch: input.transcriptEpoch ?? 0,
+                        storeOwned: true,
+                        resultType: result.type,
+                        message: "A store-owned turn ended before anything was stored, and the session store holds no state in this epoch yet: the next turn starts the conversation.",
+                    },
+                }], workerNodeId),
+                (msg) => activityCtx.traceInfo(msg),
+            );
+        };
+        // A turn that ended before its start read the store (a refusal before it): whether the store holds no head in this epoch and the turn may start the
+        // conversation. A read that fails fails the turn for a retry; a refusal the store's state or the turn's input makes (a local chain, a damaged head, an id
+        // or key the store cannot carry) is no fresh chain.
+        const storeOwnedChainMayStart = async (readMs: number): Promise<boolean> => {
+            let start: Awaited<ReturnType<typeof checkStoreOwnedTurn>>;
+            try {
+                start = await checkStoreOwnedTurn({
+                    store: sessionStore, sessionId: input.sessionId, epoch: input.transcriptEpoch ?? 0, turnKey: input.snapshot?.turnKey ?? "", readMs,
+                    ...(storeOwnedCancel ? { signal: storeOwnedCancel.signal } : {}),
+                });
+            } catch (error: unknown) {
+                if ((isStoreOwnedError(error) && error.terminal) || isOpaqueArchiveError(error)) return false;
+                throw error;
+            }
+            if (start.kind === "stored" || start.baseVersion > 0) return false;
+            return (input.turnIndex ?? 0) === 0 || input.epochStart === true
+                || await storeOwnedUnsavedPredecessorRecorded(catalog!, input.sessionId, input.turnIndex ?? 0, input.snapshot?.turnKey,
+                    input.transcriptEpoch ?? 0, (msg) => activityCtx.traceInfo(msg));
+        };
+        // Whether the session's placement names a store-owned target of this worker, read without the lock; a placement that cannot be read names none.
+        const placedOnStoreOwnedTarget = (): boolean => {
+            try {
+                const ref = parseSessionComputeTargetRef(input.config?.computeTarget);
+                return ref !== undefined && sessionManager.getComputeRegistry()?.resolveTarget(ref.targetId)?.target.statePolicy === "store-owned";
+            } catch {
+                return false;
+            }
+        };
+        // Runs on every result the activity returns, before it is returned; it may fail the turn for a retry instead (a read above that fails).
+        const settleStoreOwnedChain = async (result: TurnResult): Promise<void> => {
+            const chain = storeOwnedChain;
+            if (!chain || chain.fresh === false) return;
+            const fresh = chain.fresh;
+            chain.fresh = false;
+            const gateWait = result.type === "wait" && ((result as any).gate === "budget" || (result as any).gate === "workspace" || (result as any).budget === true);
+            if (!catalog || result.type === "cancelled" || gateWait) return;
+            if (fresh === "unknown" && !(await storeOwnedChainMayStart(chain.readMs))) return;
+            await recordStoreOwnedUnsavedFresh(result);
+        };
         // Stage 2.1 (E2-4, F3): a person's save of one of this session's Workflow Definitions left a note; the session reads the notes
         // at the start of its next turn's prompt (read once per attempt; a save never starts a turn), and they are consumed only
         // when that turn succeeds, so a turn that fails leaves them for its retry.
@@ -2525,6 +2654,9 @@ export function registerActivities(
         let storeOwnedPolicy = null as StoreOwnedTurnPolicy | null;
         let storeOwnedBindingToken: RemoteRuntimeBindingToken | undefined;
         let storeOwnedBodyError: unknown;
+        let storeOwnedCancelPoll: ReturnType<typeof setInterval> | null = null;
+        // The turn's model handler: it refuses every request until the turn binds its lease's client, and is revoked when the turn ends, however it ends.
+        let storeOwnedHandler = null as RemoteRuntimeRequestHandler | null;
         // The turn's binding is released with the token its bind returned; before a bind there is nothing to release.
         const releaseStoreOwnedRuntime = async (): Promise<void> => {
             if (storeOwnedBindingToken) await sessionManager.releaseRemoteRuntime(input.sessionId, storeOwnedBindingToken);
@@ -2540,6 +2672,7 @@ export function registerActivities(
         // The worker validated this target's settings at start; this resolves its bounds for the turn.
         const storeOwnedTarget = resolvedCompute?.target.statePolicy === "store-owned" ? parseStoreOwnedTarget(resolvedCompute.target) : undefined;
         const storeOwnedProvider = storeOwnedTarget ? resolvedCompute?.provider : undefined;
+        if (storeOwnedTarget) storeOwnedChain = { readMs: storeOwnedTarget.deadlinesMs.read, fresh: "unknown" };
         if (computeTargetRef && !storeOwnedTarget) sessionManager.requireRemoteRuntime(input.sessionId, computeTargetRef);
         // On a compute target: bound for this turn or naming a target. Its conversation is the remote runtime's, so none of this worker's local
         // state (the snapshot lifecycle, folders, the lossy replay and reset below) is ever used for it.
@@ -2553,6 +2686,12 @@ export function registerActivities(
             }
             if (!sessionStore || !supportsOpaqueArchives(sessionStore)) throw new StoreOwnedError("STORE_OWNED_STORE_UNSUPPORTED", "this worker's session store cannot keep opaque archives");
             if (runConfig.workspace) throw new StoreOwnedError("STORE_OWNED_UNSUPPORTED", "session workspaces are not served on a store-owned remote sandbox");
+            // The attempt's cancellation reaches every store-owned phase and the provider from the first store read on: read now, and polled until the turn ends
+            // (the body's own poll starts only once the turn runs).
+            storeOwnedCancel = new AbortController();
+            if (lockCut()) storeOwnedCancel.abort();
+            storeOwnedCancelPoll = setInterval(() => { lockCut(); }, STORE_OWNED_CANCEL_POLL_MS);
+            (storeOwnedCancelPoll as any).unref?.();
         }
         // ── Session lifecycle protocol preamble (proposal §3.3) ─────────
         // Only active when the orchestration (1.0.57+) supplied snapshot
@@ -2569,7 +2708,10 @@ export function registerActivities(
                 dropWarmSession: () => sessionManager.dropWarmSession(input.sessionId),
                 trace,
                 storeOwned: {
-                    check: () => checkStoreOwnedTurn({ store: sessionStore, sessionId: input.sessionId, epoch: input.transcriptEpoch ?? 0, turnKey: input.snapshot!.turnKey }),
+                    check: () => checkStoreOwnedTurn({
+                        store: sessionStore, sessionId: input.sessionId, epoch: input.transcriptEpoch ?? 0, turnKey: input.snapshot!.turnKey,
+                        readMs: storeOwnedTarget.deadlinesMs.read, ...(storeOwnedCancel ? { signal: storeOwnedCancel.signal } : {}),
+                    }),
                     policy: null,
                 },
             }
@@ -2630,6 +2772,8 @@ export function registerActivities(
             const pre = await runTurnPreamble(lifecycle);
             sessionManager.clearTurnCut?.(input.sessionId);
             if (pre.kind === "already-committed") {
+                // The store holds this turn: the chain has a head.
+                if (storeOwnedChain) storeOwnedChain.fresh = false;
                 activityCtx.traceInfo(
                     `[runTurn] session=${input.sessionId} already-committed recovery at v${pre.version}; ` +
                     `returning stored result without re-running the turn`,
@@ -2670,6 +2814,18 @@ export function registerActivities(
                     input.snapshot?.turnKey, input.transcriptEpoch ?? 0, (msg) => activityCtx.traceInfo(`[runTurn] ${msg}`))) {
                 lifecycleUncommittedDiscard = true;
                 trace(`session=${input.sessionId} turn ${input.turnIndex}: the previous turn's record shows it never saved a turn`);
+            }
+            if (lifecycle.storeOwned && storeOwnedChain) {
+                // A store-owned chain with no head past turn 0: as for a local fresh chain, only the previous turn's own record that it started the
+                // conversation and saved nothing lets this turn create it (emptyByDesign, below). Without that record the head was lost, and the turn is
+                // refused (STORE_OWNED_STATE_MISSING) rather than start an empty conversation. A read that fails fails the turn for a retry.
+                if (pre.baseVersion === 0 && !input.epochStart && (input.turnIndex ?? 0) > 0 && catalog
+                    && await storeOwnedUnsavedPredecessorRecorded(catalog, input.sessionId, input.turnIndex ?? 0,
+                        input.snapshot?.turnKey, input.transcriptEpoch ?? 0, (msg) => activityCtx.traceInfo(msg))) {
+                    lifecycleUncommittedDiscard = true;
+                    trace(`session=${input.sessionId} turn ${input.turnIndex}: the previous turn's record shows the store-owned chain never saved a turn`);
+                }
+                storeOwnedChain.fresh = pre.baseVersion === 0 && ((input.turnIndex ?? 0) === 0 || input.epochStart === true || lifecycleUncommittedDiscard);
             }
             if (lifecycleRehydrated) {
                 await recordLifecycleHydration(pre.baseVersion);
@@ -3182,34 +3338,6 @@ export function registerActivities(
                 () => workflowFenceStore.readNodeStateAfterWriters(visit, WORKFLOW_VISIT_READ_LOCK_MS), (msg) => activityCtx.traceInfo(msg));
             return state !== null && state !== "pending";
         };
-        // Store-owned remote state: the turn begins here, after the deleted-session, budget and workspace gates (a turn they end opens no sandbox) and before the native
-        // session is created or resumed. The lease's client is bound for getOrCreate; the sandbox holds exactly the stored head, or nothing when the store has none.
-        if (storeOwnedTarget && storeOwnedProvider && lifecycle?.storeOwned) {
-            // A binding this turn did not make is never taken over, and none is current while this turn's handler is made and its lease opened (each
-            // turn releases its own before the run-turn lock is let go): refused for a retry before any sandbox is contacted.
-            if (sessionManager.hasRemoteRuntime(input.sessionId)) {
-                throw new RemoteRuntimeError("REMOTE_RUNTIME_BOUND", "a remote runtime is already bound for this session", { terminal: false });
-            }
-            const begun = await beginStoreOwnedTurn({
-                sessionId: input.sessionId,
-                transcriptEpoch: input.transcriptEpoch ?? 0,
-                turnKey: input.snapshot!.turnKey,
-                target: storeOwnedTarget,
-                provider: storeOwnedProvider,
-                store: sessionStore,
-                // This turn's own handler. It serves the binding whose grant it first uses; the session has no binding, so no grant, until this turn binds,
-                // and getOrCreate makes the grant on this turn's binding: the handler serves this turn only, and a client of another turn never uses its grant.
-                requestHandler: sessionManager.createRemoteModelRequestHandler(input.sessionId),
-                requireHead: (input.turnIndex ?? 0) > 0 && input.epochStart !== true,
-                // Bound for the session's store-owned target (options.targetId), so getOrCreate runs the native session there only (RemoteRuntimeHost.requireBinding).
-                bindRuntime: (binding, options) => { storeOwnedBindingToken = sessionManager.bindRemoteRuntime(input.sessionId, binding, options); },
-                releaseRuntime: releaseStoreOwnedRuntime,
-                trace,
-            });
-            storeOwnedPolicy = begun;
-            lifecycle.storeOwned.policy = begun;
-            lifecycleBaseVersion = begun.baseVersion;
-        }
         // Conditional epoch init (runTurn2): create a brand-new SDK session
         // ONLY when the epoch's chain is empty (preamble "fresh"). A committed
         // grounding turn recovers via already-committed above; a non-empty
@@ -3222,13 +3350,55 @@ export function registerActivities(
         // starts a fresh conversation the same way, quietly. Without that
         // local evidence (a store that lost saved turns, an attempt of this
         // same turn, or another worker) the lossy replay below still runs.
+        // A store-owned turn decides it before it begins (its previous turn's record): it then needs no stored head.
         const emptyByDesign = lifecycleUncommittedDiscard && !input.epochStart && (input.turnIndex ?? 0) > 0;
         if (emptyByDesign) {
             trace(`session=${input.sessionId} turn ${input.turnIndex}: the discarded conversation never saved a turn; starting a fresh conversation`);
         }
+        // Store-owned remote state: the turn begins here, after the deleted-session, budget and workspace gates (a turn they end opens no sandbox) and before the native
+        // session is created or resumed. The lease's client is bound for getOrCreate; the sandbox holds exactly the stored head, or nothing when the store has none.
+        if (storeOwnedTarget && storeOwnedProvider && lifecycle?.storeOwned) {
+            // A binding this turn did not make is never taken over, and none is current while this turn's handler is made and its lease opened (each
+            // turn releases its own before the run-turn lock is let go): refused for a retry before any sandbox is contacted.
+            if (sessionManager.hasRemoteRuntime(input.sessionId)) {
+                throw new RemoteRuntimeError("REMOTE_RUNTIME_BOUND", "a remote runtime is already bound for this session", { terminal: false });
+            }
+            // This turn's own handler, pinned to the binding this turn makes when it binds: it serves this turn only, whether or not its client makes a request,
+            // and a client of another turn never uses this turn's grant. Until the bind it refuses every request, so a client of an open that fails, is
+            // abandoned or never binds serves no grant; it is revoked when the turn ends (the finally).
+            const handler = sessionManager.createRemoteModelRequestHandler(input.sessionId, { requirePin: true });
+            storeOwnedHandler = handler;
+            const begun = await beginStoreOwnedTurn({
+                sessionId: input.sessionId,
+                transcriptEpoch: input.transcriptEpoch ?? 0,
+                turnKey: input.snapshot!.turnKey,
+                target: storeOwnedTarget,
+                provider: storeOwnedProvider,
+                store: sessionStore,
+                requestHandler: handler,
+                // A later turn needs a stored head, unless its previous turn recorded that the chain never saved one (emptyByDesign).
+                requireHead: (input.turnIndex ?? 0) > 0 && input.epochStart !== true && !emptyByDesign,
+                // Bound for the session's store-owned target (options.targetId), so getOrCreate runs the native session there only (RemoteRuntimeHost.requireBinding).
+                bindRuntime: (binding, options) => {
+                    storeOwnedBindingToken = sessionManager.bindRemoteRuntime(input.sessionId, binding, options);
+                    handler.pinBinding(storeOwnedBindingToken);
+                },
+                releaseRuntime: releaseStoreOwnedRuntime,
+                trace,
+                ...(storeOwnedCancel ? { signal: storeOwnedCancel.signal } : {}),
+                // Read at the commit, just before the conditional write: a cut since the last poll stores nothing.
+                isCancelled: lockCut,
+            });
+            storeOwnedPolicy = begun;
+            lifecycle.storeOwned.policy = begun;
+            lifecycleBaseVersion = begun.baseVersion;
+            // A head that appeared since the preamble: the turn resumes it, so its chain is not a fresh one.
+            if (begun.resume && storeOwnedChain) storeOwnedChain.fresh = false;
+        }
         // A store-owned epoch start whose new epoch has no stored head creates the conversation on a fresh sandbox (its binding says resume: false); one with
-        // a head resumes it, as a non-empty chain does.
-        const epochCreate = (input.epochStart === true && (!lifecycle || lifecyclePreambleFresh || storeOwnedPolicy?.resume === false)) || emptyByDesign;
+        // a head resumes it, as a non-empty chain does. So does a store-owned turn after one that never saved, unless a head appeared meanwhile.
+        const epochCreate = (input.epochStart === true && (!lifecycle || lifecyclePreambleFresh || storeOwnedPolicy?.resume === false))
+            || (emptyByDesign && storeOwnedPolicy?.resume !== true);
         try {
             session = await sessionManager.getOrCreate(input.sessionId, runConfig, {
                 turnIndex: input.turnIndex,
@@ -5440,7 +5610,9 @@ export function registerActivities(
                 tc.visitFence = workflowTurnVisit ? { visit: workflowTurnVisit.nodeExecutionId } : null;
                 const decided = await decidedAtAdmission();
                 let start = 0;
-                if (lifecycle && (started.stopped || started.controls.length > 0)) {
+                // A store-owned turn starts at cursor 0: a stored record's cursor is its own turn's, and a retry of a turn that did not commit starts from
+                // state that holds none of its controls. Its cursor is used only when its stored result is adopted.
+                if (lifecycle && !lifecycle.storeOwned && (started.stopped || started.controls.length > 0)) {
                     // The saved cursor is read only when needed. A session
                     // without a store saves nothing (D4): cursor 0.
                     start = savedControlCursor(readTurnCommitFile(sessionDirOf())?.result, tc.turn);
@@ -5856,7 +6028,8 @@ export function registerActivities(
             // and its commit stores nothing.
             if (lifecycle?.storeOwned && !lockCut() && result.type === "error") {
                 const refusal = classifyStoreOwnedSessionFailure(undefined, (result as any).message);
-                if (isStoreOwnedError(refusal) && refusal.terminal) throw refusal;
+                // A broker refusal because the turn's binding or grant ended is retried from the stored head, never committed.
+                if (isStoreOwnedError(refusal) && (refusal.terminal || refusal.code === "STORE_OWNED_BROKER_REFUSED")) throw refusal;
             }
             // A session on a compute target takes none of the recoveries below (a resume or fresh replay here, a reset of local state, the
             // connection-closed retry of a lost transport): its conversation is on the remote runtime. The turn fails for a retry, which binds a
@@ -6319,7 +6492,8 @@ export function registerActivities(
             : null;
         // Turn control: the cursor the conversation provably holds.
         const liveCursor = tc ? Math.max(tc.startCursor, tc.live?.cursor ?? 0) : 0;
-        if (lifecycle && (lifecycle.storeOwned || (lifecycleSessionDir && fs.existsSync(path.join(lifecycleSessionDir, "workspace.yaml"))))) {
+        // A store-owned turn that ended before it began (the deleted-session gate) has nothing to commit: its result is returned as it is.
+        if (lifecycle && (lifecycle.storeOwned ? storeOwnedPolicy !== null : (lifecycleSessionDir && fs.existsSync(path.join(lifecycleSessionDir, "workspace.yaml"))))) {
             // T7: the save carries the cursor only when it is not 0.
             let toSave: TurnResult = tc && liveCursor > 0 && bodyResult.type !== "stopped"
                 ? { ...bodyResult, controlCursor: { turn: tc.turn, cursor: liveCursor } } as TurnResult
@@ -6329,6 +6503,9 @@ export function registerActivities(
             if (tc?.visitFence) toSave = { ...toSave, turnVisitFence: { turn: tc.turn, visit: tc.visitFence.visit } } as TurnResult;
             throwIfDrainCut("before the snapshot commit");
             const committed = await runTurnCommit(lifecycle, lifecycleBaseVersion, toSave);
+            // A store-owned turn that stored a head, or one whose end the record below names, has nothing left to record.
+            const unsavedFreshEnd = storeOwnedChain?.fresh === true && !committed.published && !committed.alreadyCommitted && committed.unpublishedReason !== "conflict";
+            if (storeOwnedChain) storeOwnedChain.fresh = false;
             if (committed.published || committed.alreadyCommitted) {
                 // Review SF-1 (#382): the local dir now holds a committed snapshot (this attempt's, or a racing winner's it
                 // restored), so a cancellation latched during or after the commit leaves nothing unsaved: it marks nothing,
@@ -6342,9 +6519,11 @@ export function registerActivities(
                 // cancelled attempt, a lost Copilot runtime (transport_loss),
                 // or a discarded/foreign turn superseded this one at the store.
                 // The turn's result still returns; record the memory loss so it
-                // is operator-visible (never a bare heartbeat). Best-effort (P7).
+                // is operator-visible (never a bare heartbeat). Best-effort (P7),
+                // except a store-owned chain's proof that it never saved (not a
+                // cancelled attempt's: its retry runs the turn again).
                 const reason = committed.unpublishedReason ?? "superseded";
-                await cmsRetryBestEffort(
+                await (unsavedFreshEnd && reason !== "cancelled" ? recordStoreOwnedFreshProof : cmsRetryBestEffort)(
                     `runTurn.recordEvent snapshot-unpublished session=${input.sessionId}`,
                     () => catalog!.recordEvents(input.sessionId, [{
                         eventType: "session.snapshot_unpublished",
@@ -6360,9 +6539,11 @@ export function registerActivities(
                             turnKey: input.snapshot?.turnKey,
                             ...(input.turnIndex != null ? { turnIndex: input.turnIndex } : {}),
                             // Review S11 (#376): whether this turn's conversation was created fresh with nothing saved
-                            // (the sentinel's freshChain), and its epoch: the next turn's witness on any worker.
-                            freshChain: lifecyclePreambleFresh && !lifecyclePreambleLossy && !lossyReplayed,
+                            // (the sentinel's freshChain), and its epoch: the next turn's witness on any worker. A store-owned
+                            // turn's: its epoch had no stored head and it may start the conversation.
+                            freshChain: lifecycle.storeOwned ? unsavedFreshEnd : lifecyclePreambleFresh && !lifecyclePreambleLossy && !lossyReplayed,
                             transcriptEpoch: input.transcriptEpoch ?? 0,
+                            ...(lifecycle.storeOwned ? { storeOwned: true } : {}),
                             ...(committed.observedStoreVersion != null ? { observedStoreVersion: committed.observedStoreVersion } : {}),
                             ...(committed.observedStoreTurnKey ? { observedStoreTurnKey: committed.observedStoreTurnKey } : {}),
                             ...(bodyResult?.type ? { resultType: bodyResult.type } : {}),
@@ -6441,6 +6622,8 @@ export function registerActivities(
                 }
                 return tc ? await finishTurnControl(adopted, savedControlCursor(committed.storedResult, tc.turn), { alwaysEnd: true }) : adopted;
             }
+            // A store-owned attempt cut just before its conditional write (remote-store-owned.ts) stored nothing: a cancelled attempt, as one the poll saw.
+            if (lifecycle.storeOwned && committed.unpublishedReason === "cancelled" && bodyResult.type !== "cancelled") return { type: "cancelled" } as TurnResult;
             const saved: TurnResult = { ...toSave, snapshotVersion: committed.version } as TurnResult;
             // Not published (stopped, cancelled, a lost runtime, superseded or replaced by an older build's cancelled
             // commit): nothing of this turn's model memory survives, so its cursor is not credited, and for the replaced
@@ -6454,6 +6637,8 @@ export function registerActivities(
             storeOwnedBodyError = error;
             throw error;
         } finally {
+            if (storeOwnedCancelPoll) clearInterval(storeOwnedCancelPoll);
+            storeOwnedHandler?.revoke();
             // A store-owned turn that did not reach its commit drops its sandbox cache and closes its lease, and its binding is released. This never replaces the error that
             // ended the turn (a body failure, a refusal, or the cut a worker drain makes).
             if (storeOwnedPolicy || storeOwnedBindingToken) {
@@ -6469,6 +6654,7 @@ export function registerActivities(
                 throw new Error("runTurn completed without a turn result");
             }
             finalTurnResult = withIntakeWitness(finalTurnResult);
+            await settleStoreOwnedChain(finalTurnResult);
             // Stage 2.1 (F3): the notes this turn read are consumed with its success.
             const readNotes = sessionNotes.read?.ids ?? [];
             if (readNotes.length && !["error", "cancelled", "stopped"].includes(finalTurnResult.type) && catalog?.workflowStore) {
@@ -6481,6 +6667,7 @@ export function registerActivities(
                 const message = err.message || String(err);
                 activityCtx.traceInfo(`[runTurn] deterministic package-tool binding failure: ${message}`);
                 finalTurnResult = withIntakeWitness({ type: "error", message, retryable: false } as TurnResult);
+                await settleStoreOwnedChain(finalTurnResult);
                 return finalTurnResult;
             }
             if (isSessionLockAcquireTimeoutError(err)) {
@@ -6506,15 +6693,27 @@ export function registerActivities(
                         (msg) => activityCtx.traceInfo(msg),
                     );
                 }
+                // A store-owned session's turn that never got the lock read and stored nothing, and says nothing about the store: it fails for a retry of the
+                // same turn, which the orchestration does not count (a turn whose activity threw keeps its index and turn key, orchestration/turn.ts). Its text
+                // is fixed: the orchestration classifies a thrown error by its text, and a session id (s-401, say) could read as an auth failure.
+                if (placedOnStoreOwnedTarget()) {
+                    const retry = new StoreOwnedError("STORE_OWNED_LOCK_TIMEOUT", "the session lock was not acquired in time; the turn is retried", { terminal: false, cause: err });
+                    turnSpan.recordException(retry);
+                    turnSpan.setStatus({ code: SpanStatusCode.ERROR, message: retry.message });
+                    throw retry;
+                }
                 finalTurnResult = withIntakeWitness({ type: "error", message } as TurnResult);
                 return finalTurnResult;
             }
             // Remote-runtime, compute-target and store-owned refusals that repeating cannot fix settle non-retryable; retryable ones rethrow.
             if (isStoreOwnedError(err) || isRemoteRuntimeError(err) || isOpaqueArchiveError(err) || err instanceof ComputeTargetError) {
                 const terminal = (isOpaqueArchiveError(err) || err instanceof ComputeTargetError) ? true : err.terminal;
+                // A racing attempt stored a head under this turn's key: the chain is not a fresh one.
+                if (isStoreOwnedError(err) && err.code === "STORE_OWNED_RESULT_UNAVAILABLE" && storeOwnedChain) storeOwnedChain.fresh = false;
                 activityCtx.traceInfo(`[runTurn] remote runtime ${terminal ? "refusal" : "retryable failure"}: ${err.message}`);
                 if (terminal) {
                     finalTurnResult = withIntakeWitness({ type: "error", message: err.message, retryable: false } as TurnResult);
+                    await settleStoreOwnedChain(finalTurnResult);
                     return finalTurnResult;
                 }
             }

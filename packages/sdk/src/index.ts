@@ -142,6 +142,7 @@ export type { SnapshotCodec } from "./session-store.js";
 // Store-owned remote state (opt-in `statePolicy: "store-owned"` compute targets): lease and turn execution helpers.
 export {
     STORE_OWNED_DEFAULT_DEADLINES_MS,
+    STORE_OWNED_LEASE_CALL_MAX_MS,
     StoreOwnedError,
     isStoreOwnedError,
     parseStoreOwnedTarget,

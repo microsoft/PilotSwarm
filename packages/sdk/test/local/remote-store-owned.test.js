@@ -12,7 +12,10 @@
  *   - every commit above base 0 is pinned to the ETag of the head the turn started from; a head without one is refused before any sandbox opens;
  *   - phase deadlines, and an `abort` that only invalidates and closes (it never replaces the error that ended the turn);
  *   - a turn binds `resume: true` whenever the store holds a head (warm or hydrated), and a bind the session manager refuses closes the lease;
- *   - a large result's record keeps every field but its cut display text, so the retry answers the same action; a result too large for its record commits nothing.
+ *   - a large result's record keeps every field but its cut display text, so the retry answers the same action; a result too large for its record commits nothing;
+ *   - the provider rules: a sandbox serves one open lease, so a racing attempt never resumes another's sandbox, and a warm lease without invalidateWarmCache is refused;
+ *   - the lease's own calls, the start's store reads and the turn's cancellation are bounded: a hung call or a cancel never holds the turn; a late readArchive is refused;
+ *   - a racing attempt's commit is adopted, or settled without its record; a commit that lands after its deadline answers the retry; the broker's transient refusals retry.
  * Fakes only. These prove nothing about a real sandbox, a real provider, or Blob Storage.
  */
 import fs from "node:fs";
@@ -76,7 +79,12 @@ function makeTarget(storeOwned) {
     return parseStoreOwnedTarget(targetConfig(storeOwned ? { storeOwned } : {}));
 }
 
-/** A ComputeProvider over in-memory sandboxes. `use(id)` picks the sandbox the next open lands on; `destroy(id)` removes it. */
+/**
+ * A ComputeProvider over in-memory sandboxes, under the provider rules: a sandbox serves one open lease (an open for a leased sandbox gets a fresh one), its
+ * head label is cleared when a lease opens and set again only by acknowledgeCommit, and each lease is a new generation of its sandbox, so a call of an earlier
+ * lease that settles late changes nothing. A sandbox is kept across leases: a cold open empties it and hydrates it in place. `use(id)` picks the sandbox the
+ * next open lands on; `destroy(id)` removes it.
+ */
 function makeProvider(kind = "fake-kind") {
     const sandboxes = new Map();
     const calls = { opens: 0, reads: 0, closes: 0, invalidations: [], resumes: 0, creates: 0, requests: [], releases: [], disposes: 0 };
@@ -91,13 +99,20 @@ function makeProvider(kind = "fake-kind") {
         async openStoreOwned(request) {
             calls.opens++;
             calls.requests.push({ expectedHead: request.expectedHead, hasSignal: request.signal instanceof AbortSignal });
-            let sandbox = sandboxes.get(current);
+            const hostId = sandboxes.get(current)?.leased ? `${current}-${calls.opens}` : current;
+            let sandbox = sandboxes.get(hostId);
+            if (!sandbox) {
+                sandbox = { state: "", head: null, leased: false, generation: 0 };
+                sandboxes.set(hostId, sandbox);
+            }
+            const generation = ++sandbox.generation;
+            const live = () => sandbox.generation === generation;
             let reusedWarm = false;
-            if (sandbox?.head && request.expectedHead && sandbox.head.version === request.expectedHead.version && sandbox.head.contentHash === request.expectedHead.contentHash) {
+            if (sandbox.head && request.expectedHead && sandbox.head.version === request.expectedHead.version && sandbox.head.contentHash === request.expectedHead.contentHash) {
                 reusedWarm = true;
             } else {
-                sandbox = { state: "", head: null };
-                sandboxes.set(current, sandbox);
+                sandbox.state = "";
+                sandbox.head = null;
                 if (request.expectedHead) {
                     const archive = await request.readArchive();
                     calls.reads++;
@@ -105,7 +120,9 @@ function makeProvider(kind = "fake-kind") {
                     sandbox.head = { version: archive.version, contentHash: archive.contentHash };
                 }
             }
-            const hostId = current;
+            const hydratedHead = sandbox.head;
+            sandbox.head = null;
+            sandbox.leased = true;
             return {
                 client: {
                     createSession: async () => { calls.creates++; return {}; },
@@ -113,11 +130,11 @@ function makeProvider(kind = "fake-kind") {
                 },
                 hostId,
                 reusedWarm,
-                hydratedHead: sandbox.head,
+                hydratedHead,
                 dehydrateArchive: async () => ({ archiveBytes: bytes(sandbox.state), codec: "gzip", rawSizeBytes: sandbox.state.length }),
-                invalidateWarmCache: (reason) => { calls.invalidations.push(reason); sandbox.head = null; },
-                acknowledgeCommit: (head) => { sandbox.head = head; },
-                close: async () => { calls.closes++; },
+                invalidateWarmCache: (reason) => { calls.invalidations.push(reason); if (live()) sandbox.head = null; },
+                acknowledgeCommit: (head) => { if (live()) sandbox.head = head; },
+                close: async () => { calls.closes++; if (live()) sandbox.leased = false; },
             };
         },
         async releaseSession(req) {
@@ -141,6 +158,7 @@ function turn(env, label, options = {}) {
         requestHandler: {},
         ...(options.requireHead ? { requireHead: true } : {}),
         ...(options.signal ? { signal: options.signal } : {}),
+        ...(options.trace ? { trace: options.trace } : {}),
         runBody: async (lease, context) => {
             if (context.resume) await lease.client.resumeSession(SESSION, {}); else await lease.client.createSession({});
             if (options.during) await options.during(lease, context);
@@ -155,6 +173,31 @@ function setup() {
     const { store, sessionStateDir } = makeStore();
     const provider = makeProvider();
     return { store, sessionStateDir, provider, executor: provider };
+}
+
+/** `env` whose provider's leases have the members of `patch` instead of their own. */
+function wrap(env, patch) {
+    const provider = { ...env.provider, async openStoreOwned(request) { return { ...await env.provider.openStoreOwned(request), ...patch }; } };
+    return { ...env, provider };
+}
+
+/** `store` whose `member` answers `ms` later. */
+function slow(store, member, ms) {
+    return new Proxy(store, {
+        get(target, key) {
+            if (key === member) return (...args) => new Promise((resolve, reject) => setTimeout(() => target[member](...args).then(resolve, reject), ms));
+            const value = Reflect.get(target, key);
+            return typeof value === "function" ? value.bind(target) : value;
+        },
+    });
+}
+
+/** Begins a store-owned turn on `env` (the bridge), with nothing bound. */
+function beginOn(env, turnKey, extra = {}) {
+    return beginStoreOwnedTurn({
+        sessionId: SESSION, transcriptEpoch: 0, turnKey, target: makeTarget(), provider: env.provider, store: env.store, requestHandler: {},
+        bindRuntime: () => undefined, releaseRuntime: async () => undefined, trace: () => undefined, ...extra,
+    });
 }
 
 describe("store-owned turn runner", () => {
@@ -757,5 +800,323 @@ describe("store-owned lifecycle seam", () => {
         expect(env.executor.calls.invalidations).toEqual(["transport-loss", "transport-loss", "transport-loss"]);
         expect((await env.store.probeSnapshotArchive(SESSION, 0)).version).toBe(1);
         expect(fs.readdirSync(env.sessionStateDir)).toEqual([]);
+    });
+});
+
+describe("store-owned leases, bounds and cancellation", () => {
+    it("a sandbox serves one open lease: a racing attempt of the same turn gets a fresh sandbox, hydrates the stored head and commits; the first attempt adopts its result and stores nothing of its own", async () => {
+        const env = setup();
+        await turn(env, "t1");
+        // Attempt A (its activity lock was lost) is still running on the warm sandbox A and has written part of the turn there.
+        const first = await beginOn(env, "turn-k");
+        expect(first.baseVersion).toBe(1);
+        env.executor.sandboxes.get("A").state += "|partial-A";
+        // Attempt B of the same turn opens while A's lease is open: it is not served A's sandbox as warm.
+        const second = await turn(env, "B", { turnKey: "turn-k" });
+        expect(second).toMatchObject({ status: "committed", version: 2, reusedWarm: false });
+        expect(second.hostId).not.toBe("A");
+        expect(env.executor.calls.reads).toBe(1);
+        expect(text((await env.store.readSnapshotArchive(SESSION, 0)).archiveBytes)).toBe("t1|B");
+        // A's commit finds its turn key committed: it adopts B's result, drops its cache, and nothing of A is stored.
+        const adopted = await first.commit({ type: "completed", content: "answer A" });
+        expect(adopted).toMatchObject({ status: "stored", version: 2, sandboxContacted: true, result: { content: "answer B" } });
+        expect(env.executor.calls.invalidations).toEqual(["already-committed"]);
+        expect(text((await env.store.readSnapshotArchive(SESSION, 0)).archiveBytes)).toBe("t1|B");
+        expect(env.executor.calls.closes).toBe(3);
+    });
+
+    it("a racing attempt that committed this turn key without a record leaves the first attempt settled (RESULT_UNAVAILABLE), its lease closed", async () => {
+        const env = setup();
+        await turn(env, "t1");
+        const first = await beginOn(env, "turn-k");
+        const probe = await env.store.probeSnapshotArchive(SESSION, 0);
+        await env.store.commitSnapshotArchive(SESSION, { baseVersion: 1, turnKey: "turn-k", archiveBytes: bytes("winner"), codec: "gzip", expectedEtag: probe.etag }, 0);
+        const error = await rejection(first.commit({ type: "completed", content: "answer A" }));
+        expect(error).toBeInstanceOf(StoreOwnedError);
+        expect(error.code).toBe("STORE_OWNED_RESULT_UNAVAILABLE");
+        expect(error.terminal).toBe(true);
+        expect(env.executor.calls.invalidations).toEqual(["already-committed"]);
+        expect(env.executor.calls.closes).toBe(2);
+    });
+
+    it("refuses and closes a warm lease without invalidateWarmCache; a cold lease without it runs", async () => {
+        const env = setup();
+        await turn(env, "t1");
+        const provider = (reusedWarm) => {
+            const made = { kind: "fake-kind", supportedStatePolicies: ["store-owned"], closes: 0 };
+            made.openStoreOwned = async (request) => {
+                if (!reusedWarm) await request.readArchive();
+                return {
+                    client: { createSession: async () => ({}), resumeSession: async () => ({}) },
+                    hostId: "N", reusedWarm, hydratedHead: request.expectedHead,
+                    dehydrateArchive: async () => ({ archiveBytes: bytes("n"), codec: "gzip" }),
+                    close: async () => { made.closes++; },
+                };
+            };
+            return made;
+        };
+        let ran = false;
+        const warm = provider(true);
+        const error = await rejection(runStoreOwnedRemoteTurn({
+            sessionId: SESSION, epoch: 0, turnKey: "turn-w", target: makeTarget(), store: env.store, provider: warm, requestHandler: {},
+            runBody: async () => { ran = true; return { type: "completed" }; },
+        }));
+        expect(error).toBeInstanceOf(StoreOwnedError);
+        expect(error.code).toBe("STORE_OWNED_LEASE_INVALID");
+        expect(error.terminal).toBe(true);
+        expect(error.message).toMatch(/no invalidateWarmCache/);
+        expect(ran).toBe(false);
+        expect(warm.closes).toBe(1);
+        const cold = provider(false);
+        const outcome = await runStoreOwnedRemoteTurn({
+            sessionId: SESSION, epoch: 0, turnKey: "turn-c", target: makeTarget(), store: env.store, provider: cold, requestHandler: {},
+            runBody: async () => ({ type: "completed" }),
+        });
+        expect(outcome).toMatchObject({ status: "committed", version: 2, reusedWarm: false, leaseCloseFailed: false });
+        expect(cold.closes).toBe(1);
+    });
+
+    it("bounds the lease's own calls: a close, acknowledgeCommit or invalidateWarmCache that never answers leaves the turn its outcome, within the bound", async () => {
+        const never = () => new Promise(() => {});
+        // The lease calls get the 5 s bound, or the open deadline when that is lower.
+        const target = makeTarget({ deadlinesMs: { open: 50 } });
+        const within = async (work) => {
+            const started = Date.now();
+            const value = await work;
+            expect(Date.now() - started).toBeLessThan(2_000);
+            return value;
+        };
+
+        const closing = setup();
+        const traces = [];
+        const closed = await within(turn(wrap(closing, { close: never }), "t1", { target, trace: (message) => traces.push(message) }));
+        expect(closed).toMatchObject({ status: "committed", version: 1, leaseCloseFailed: true });
+        expect(traces.some((message) => /store-owned lease close did not answer within 50 ms/.test(message))).toBe(true);
+
+        const acknowledging = setup();
+        const acknowledged = await within(turn(wrap(acknowledging, { acknowledgeCommit: never }), "t1", { target }));
+        expect(acknowledged).toMatchObject({ status: "committed", version: 1, leaseCloseFailed: false });
+        expect(acknowledging.executor.calls.invalidations).toEqual(["acknowledge-failed"]);
+
+        // A hydrate mismatch whose invalidation never answers still ends the start.
+        const mismatched = setup();
+        await turn(mismatched, "t1");
+        const error = await within(rejection(beginOn(wrap(mismatched, { hydratedHead: { version: 7, contentHash: "0".repeat(64) }, invalidateWarmCache: never }), "turn-m",
+            { target })));
+        expect(error.code).toBe("STORE_OWNED_HYDRATE_MISMATCH");
+        expect(error.terminal).toBe(false);
+        expect(mismatched.executor.calls.closes).toBe(2);
+    });
+
+    it("passes the turn's cancellation to the provider: a cancel during the open or the dehydrate abandons it at once; a late readArchive is refused", async () => {
+        const env = setup();
+        const open = new AbortController();
+        let openSaw = null;
+        const hanging = {
+            kind: "fake-kind",
+            supportedStatePolicies: ["store-owned"],
+            openStoreOwned: (request) => new Promise((_, reject) => {
+                request.signal.addEventListener("abort", () => { openSaw = request.signal.aborted; reject(new Error("aborted")); }, { once: true });
+                setTimeout(() => open.abort(), 10);
+            }),
+        };
+        const started = Date.now();
+        const opening = await rejection(runStoreOwnedRemoteTurn({
+            sessionId: SESSION, epoch: 0, turnKey: "turn-o", target: makeTarget(), store: env.store, provider: hanging, requestHandler: {}, signal: open.signal,
+            runBody: async () => ({}),
+        }));
+        expect(opening.code).toBe("STORE_OWNED_ABORTED");
+        expect(opening.terminal).toBe(false);
+        expect(openSaw).toBe(true);
+        expect(Date.now() - started).toBeLessThan(1_000);
+
+        const cut = new AbortController();
+        let dehydrateSaw = null;
+        const dehydrating = wrap(env, {
+            dehydrateArchive: ({ signal }) => new Promise((_, reject) => {
+                signal.addEventListener("abort", () => { dehydrateSaw = signal.aborted; reject(new Error("aborted")); }, { once: true });
+                setTimeout(() => cut.abort(), 10);
+            }),
+        });
+        const dehydrate = await rejection(turn(dehydrating, "t1", { signal: cut.signal }));
+        expect(dehydrate.code).toBe("STORE_OWNED_ABORTED");
+        expect(dehydrateSaw).toBe(true);
+        expect(env.executor.calls.invalidations).toEqual(["dehydrate-failed"]);
+        expect(env.executor.calls.closes).toBe(1);
+        expect((await env.store.probeSnapshotArchive(SESSION, 0)).exists).toBe(false);
+
+        // The archive is read only while the lease opens.
+        await turn(env, "t1");
+        let kept = null;
+        const keeping = { ...env, provider: { ...env.provider, async openStoreOwned(request) { kept = request.readArchive; return env.provider.openStoreOwned(request); } } };
+        expect(await turn(keeping, "t2")).toMatchObject({ status: "committed", version: 2 });
+        const late = await rejection(kept());
+        expect(late).toBeInstanceOf(StoreOwnedError);
+        expect(late.code).toBe("STORE_OWNED_INVALID");
+    });
+
+    it("runs the start's store reads under the read deadline: a slow probe or record read fails for a retry, and a slow read of a racing winner's record still closes the lease", async () => {
+        const env = setup();
+        await turn(env, "t1");
+        const fast = makeTarget({ deadlinesMs: { read: 100 } });
+        for (const member of ["probeSnapshot", "probeSnapshotArchive", "readTrustedTurnCommit"]) {
+            const error = await rejection(checkStoreOwnedTurn({ store: slow(env.store, member, 500), sessionId: SESSION, epoch: 0, turnKey: "turn-t1", readMs: 100 }));
+            expect(error.code, member).toBe("STORE_OWNED_DEADLINE");
+            expect(error.terminal).toBe(false);
+        }
+        const opens = env.executor.calls.opens;
+        const stored = await rejection(turn({ ...env, store: slow(env.store, "readTrustedTurnCommit", 500) }, "t1", { target: fast }));
+        expect(stored.code).toBe("STORE_OWNED_DEADLINE");
+        expect(env.executor.calls.opens).toBe(opens);
+
+        // A racing attempt commits this turn key while the turn opens; reading its record is slow.
+        const racing = { ...env, provider: { ...env.provider, async openStoreOwned(request) {
+            const lease = await env.provider.openStoreOwned(request);
+            const probe = await env.store.probeSnapshotArchive(SESSION, 0);
+            await env.store.commitSnapshotArchive(SESSION, { baseVersion: 1, turnKey: "turn-t2", archiveBytes: bytes("winner"), codec: "gzip", expectedEtag: probe.etag,
+                turnCommit: { turnKey: "turn-t2", result: { type: "completed" } } }, 0);
+            return lease;
+        } } };
+        const closes = env.executor.calls.closes;
+        const winner = await rejection(turn({ ...racing, store: slow(env.store, "readTrustedTurnCommit", 500) }, "t2", { target: fast }));
+        expect(winner.code).toBe("STORE_OWNED_DEADLINE");
+        expect(env.executor.calls.closes).toBe(closes + 1);
+    });
+
+    it("a late acknowledgeCommit of an earlier lease never relabels the sandbox: a later lease that stopped left bytes that are not the head, and the next turn hydrates", async () => {
+        const env = setup();
+        // Turn t1's acknowledgement does not answer within the bound: the worker drops the cache and closes the lease; the call settles much later.
+        let settleLate = null;
+        const slowAck = { ...env.provider, async openStoreOwned(request) {
+            const lease = await env.provider.openStoreOwned(request);
+            if (settleLate) return lease;
+            return { ...lease, acknowledgeCommit: (head) => new Promise((resolve) => { settleLate = () => { lease.acknowledgeCommit(head); resolve(); }; }) };
+        } };
+        const target = makeTarget({ deadlinesMs: { open: 50 } });
+        expect(await turn({ ...env, provider: slowAck }, "t1", { target })).toMatchObject({ status: "committed", version: 1 });
+        expect(env.executor.calls.invalidations).toEqual(["acknowledge-failed"]);
+        // A newer lease of the same sandbox hydrates v1, writes part of a turn and is stopped: its bytes are not the head.
+        expect(await turn(env, "stopped-part", { result: { type: "stopped" } })).toMatchObject({ status: "unpublished", unpublishedReason: "stopped" });
+        expect(env.executor.sandboxes.get("A").state).toBe("t1|stopped-part");
+        // Only now does t1's acknowledgement land, with v1's label.
+        settleLate();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(env.executor.sandboxes.get("A").head).toBeNull();
+        // The next turn is not served the stopped bytes as warm v1: it hydrates v1, and nothing of the stopped turn is committed.
+        const reads = env.executor.calls.reads;
+        expect(await turn(env, "t2")).toMatchObject({ status: "committed", version: 2, reusedWarm: false });
+        expect(env.executor.calls.reads).toBe(reads + 1);
+        expect(text((await env.store.readSnapshotArchive(SESSION, 0)).archiveBytes)).toBe("t1|t2");
+    });
+
+    it("closes a lease returned after its open was abandoned with the bounded close, in the background: a late close that fails or never answers is traced, and the open's outcome stands", async () => {
+        for (const [label, close, words] of [
+            ["rejecting", async () => { throw new Error("close failed"); }, /store-owned lease close failed/],
+            ["hung", () => new Promise(() => {}), /store-owned lease close did not answer within 30 ms/],
+        ]) {
+            const env = setup();
+            const traces = [];
+            let closes = 0;
+            const late = { ...env.provider, async openStoreOwned(request) {
+                const lease = await env.provider.openStoreOwned(request);
+                await new Promise((resolve) => setTimeout(resolve, 60));
+                return { ...lease, close: () => { closes++; return close(); } };
+            } };
+            const started = Date.now();
+            const error = await rejection(turn({ ...env, provider: late }, "t1", { target: makeTarget({ deadlinesMs: { open: 30 } }), trace: (message) => traces.push(message) }));
+            expect(error.code, label).toBe("STORE_OWNED_DEADLINE");
+            expect(error.terminal, label).toBe(false);
+            expect(Date.now() - started, label).toBeLessThan(1_000);
+            await new Promise((resolve) => setTimeout(resolve, 200));
+            expect(closes, label).toBe(1);
+            expect(traces.some((message) => /lease returned after its open was abandoned/.test(message)), label).toBe(true);
+            expect(traces.some((message) => words.test(message)), `${label}: ${traces.join(" / ")}`).toBe(true);
+            expect((await env.store.probeSnapshotArchive(SESSION, 0)).exists, label).toBe(false);
+        }
+    });
+
+    it("reads the turn's cancellation live just before the conditional write: a cut after the dehydrate that its signal has not seen yet stores nothing", async () => {
+        const env = setup();
+        await turn(env, "t1");
+        let cut = false;
+        let writes = 0;
+        const counting = new Proxy(env.store, {
+            get(target, key) {
+                if (key === "commitSnapshotArchive") return (...args) => { writes++; return target.commitSnapshotArchive(...args); };
+                const value = Reflect.get(target, key);
+                return typeof value === "function" ? value.bind(target) : value;
+            },
+        });
+        const signal = new AbortController().signal;
+        const cutting = wrap({ ...env, store: counting }, { dehydrateArchive: async () => { cut = true; return { archiveBytes: bytes("cut"), codec: "gzip" }; } });
+        const outcome = await runStoreOwnedRemoteTurn({
+            sessionId: SESSION, epoch: 0, turnKey: "turn-cut", target: makeTarget(), store: counting, provider: cutting.provider, requestHandler: {}, signal,
+            isCancelled: () => cut, runBody: async () => ({ type: "completed", content: "done" }),
+        });
+        expect(outcome).toMatchObject({ status: "unpublished", unpublishedReason: "cancelled", version: 1, leaseCloseFailed: false });
+        expect(signal.aborted).toBe(false);
+        expect(writes).toBe(0);
+        expect(env.executor.calls.invalidations).toEqual(["turn-cancelled"]);
+        expect(await env.store.probeSnapshotArchive(SESSION, 0)).toMatchObject({ version: 1, turnKey: "turn-t1" });
+    });
+
+    it("a commit that outlives its deadline fails for a retry and may still land: the retry then answers from the record, with no sandbox", async () => {
+        const env = setup();
+        let land = null;
+        const late = new Proxy(env.store, {
+            get(target, key) {
+                if (key === "commitSnapshotArchive") return (...args) => { land = () => target.commitSnapshotArchive(...args); return new Promise(() => {}); };
+                const value = Reflect.get(target, key);
+                return typeof value === "function" ? value.bind(target) : value;
+            },
+        });
+        const error = await rejection(turn({ ...env, store: late }, "t1", { target: makeTarget({ deadlinesMs: { commit: 30 } }) }));
+        expect(error.code).toBe("STORE_OWNED_DEADLINE");
+        expect(error.terminal).toBe(false);
+        expect(env.executor.calls.invalidations).toEqual(["commit-failed"]);
+        expect(env.executor.calls.closes).toBe(1);
+        await land();
+        expect(await env.store.probeSnapshotArchive(SESSION, 0)).toMatchObject({ version: 1, turnKey: "turn-t1" });
+        const opens = env.executor.calls.opens;
+        const retry = await turn(env, "t1");
+        expect(retry).toMatchObject({ status: "stored", version: 1, sandboxContacted: false, result: { content: "answer t1" } });
+        expect(env.executor.calls.opens).toBe(opens);
+    });
+
+    it("a dehydrate that fails or outlives its deadline fails for a retry: the cache is dropped, the lease closed and nothing stored", async () => {
+        for (const [dehydrateArchive, code, target] of [
+            [async () => { throw new Error("pack failed"); }, "STORE_OWNED_DEHYDRATE_FAILED", makeTarget()],
+            [() => new Promise(() => {}), "STORE_OWNED_DEADLINE", makeTarget({ deadlinesMs: { dehydrate: 30 } })],
+        ]) {
+            const env = setup();
+            const error = await rejection(turn(wrap(env, { dehydrateArchive }), "t1", { target }));
+            expect(error.code).toBe(code);
+            expect(error.terminal).toBe(false);
+            expect(env.executor.calls.invalidations).toEqual(["dehydrate-failed"]);
+            expect(env.executor.calls.closes).toBe(1);
+            expect((await env.store.probeSnapshotArchive(SESSION, 0)).exists).toBe(false);
+        }
+    });
+
+    it("classifies the broker's refusals of an ended binding or grant as retryable, from the error's text (which a remote runtime can echo)", () => {
+        for (const message of [
+            "refusing a model request: this session holds no model grant on this worker",
+            "refusing a model request: this runtime was bound for an earlier turn of this session",
+            "refusing a model request: this session's model grant ended before the request was sent",
+            "refusing a model request: this runtime's turn has not bound it",
+            "refusing a model request: this runtime's turn ended",
+        ]) {
+            const refusal = classifyStoreOwnedSessionFailure(undefined, message);
+            expect(refusal.code, message).toBe("STORE_OWNED_BROKER_REFUSED");
+            expect(refusal.terminal, message).toBe(false);
+            const open = new RemoteRuntimeError("REMOTE_RUNTIME_UNAVAILABLE", "the remote runtime could not resume this session's conversation; the turn is retried", { terminal: false, cause: new Error(message) });
+            expect(classifyStoreOwnedSessionFailure(open)).toBe(open);
+        }
+        // A request that names another session, or any other broker refusal, is still permanent.
+        for (const message of ["refusing a model request: session does not match this runtime's bound session", "refusing a model request: its body names no model"]) {
+            const refusal = classifyStoreOwnedSessionFailure(undefined, message);
+            expect(refusal.code, message).toBe("STORE_OWNED_BROKER_REFUSED");
+            expect(refusal.terminal, message).toBe(true);
+        }
     });
 });

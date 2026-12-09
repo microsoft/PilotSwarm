@@ -4396,11 +4396,12 @@ export class SessionManager {
     /**
      * @internal The request handler the remote Copilot client of session `sessionId` must be created with: every model request the remote makes returns
      * through this worker, which checks it against that session's current grant and adds the real credentials. A request that names another session is
-     * refused, so a shared remote host cannot use another bound session's grant. Make one for each binding: a handler serves only the binding whose
-     * grant it first uses, so a client of an earlier turn never uses a later turn's grant.
+     * refused, so a shared remote host cannot use another bound session's grant. Make one for each binding and pin it to the binding's token
+     * (RemoteRuntimeRequestHandler.pinBinding); an unpinned handler serves only the binding whose grant it first uses. Either way a client of an earlier
+     * turn never uses a later turn's grant. `options.requirePin` (a store-owned turn's handler): it serves nothing until it is pinned, and the turn revokes it.
      */
-    createRemoteModelRequestHandler(sessionId: string): RemoteRuntimeRequestHandler {
-        return this.remote.requestHandler(sessionId, (request, context, model) => this._byokToolCatalog(request, context, model));
+    createRemoteModelRequestHandler(sessionId: string, options: { requirePin?: boolean } = {}): RemoteRuntimeRequestHandler {
+        return this.remote.requestHandler(sessionId, (request, context, model) => this._byokToolCatalog(request, context, model), options);
     }
 
     /** Get a session by ID (null if not in memory on this node). */

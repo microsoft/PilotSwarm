@@ -612,6 +612,9 @@ worker.registerComputeProvider(otherProvider);
   `supportedStatePolicies` and implements `openStoreOwned`, valid `storeOwned`
   settings, and a session store that keeps opaque archives (the default blob
   and filesystem stores do). Disabled targets are accepted.
+- For store-owned sessions, the filesystem session store needs a
+  case-sensitive volume: on a case-insensitive one, session ids that differ
+  only by case share files.
 - With `statePolicy: "store-owned"`, the session store owns the session's
   state. Each turn runs on a sandbox that the provider opens. After each turn
   that was not stopped, cancelled or cut off by a lost connection, the sandbox

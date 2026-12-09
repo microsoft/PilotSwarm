@@ -74,12 +74,12 @@ interface RemoteStoreOwnedArchive { archiveBytes: Uint8Array; codec: "gzip" | "b
 | `dispose` | Called once, when the worker stops. The worker waits at most 10 s. |
 | `client` | A started `CopilotClient` for this turn of this session. The worker creates or resumes the session's conversation on it. |
 | `hostId` | A name for the sandbox. Not empty. |
-| `reusedWarm` | `true` when the sandbox already held `expectedHead` and skipped the download. |
+| `reusedWarm` | `true` when the sandbox already held `expectedHead` and skipped the download. A lease that reports it must implement `invalidateWarmCache`. |
 | `hydratedHead` | The stored head that the sandbox's state matches now: `expectedHead` after a cache hit or a restore; `null` only for a fresh sandbox when the store has no head. |
 | `dehydrateArchive` | Packs the sandbox's state into one archive after the turn. |
 | `invalidateWarmCache` | Called when the sandbox's state may differ from the stored head: the next open must restore it. |
-| `acknowledgeCommit` | Called when the archive this lease packed was stored as this head: the sandbox may label its state with it. |
-| `close` | Ends the worker's connection for this turn. It does not destroy the sandbox. |
+| `acknowledgeCommit` | Called when the archive this lease packed was stored as this head: the sandbox may label its state with it. It is the only call that sets the label. |
+| `close` | Ends the worker's connection and the lease for this turn; once it has settled, the sandbox may be leased again. It does not destroy the sandbox. |
 
 Register the provider on the worker before `start()`, with the
 `computeProviders` option or in code:
@@ -114,10 +114,13 @@ interface Sandbox {
     readonly runtimeUrl: string;        // where the sandbox's Copilot runtime listens
     readonly connectionToken: string;
     head: RemoteStoreOwnedHead | null;  // the stored head its state matches, or null
+    generation: number;                 // changed on every lease; a call of an older lease changes nothing
     reset(signal?: AbortSignal): Promise<void>;                                   // empty state
     restore(bytes: Uint8Array, codec: SnapshotCodec, signal?: AbortSignal): Promise<void>;
     pack(maxBytes: number, signal?: AbortSignal): Promise<RemoteStoreOwnedArchive>;
+    release(): void;                    // ends the lease: the sandbox may be leased again
 }
+// A sandbox of the session that no open lease holds: its warm one when that is free, else a new one.
 declare function acquireSandbox(sessionId: string, config: Readonly<Record<string, unknown>>, signal?: AbortSignal): Promise<Sandbox>;
 declare function deleteSandboxes(sessionId: string): Promise<void>;
 declare function closeAllSandboxes(): Promise<void>;
@@ -132,35 +135,49 @@ export const myProvider: ComputeProvider = {
 
     async openStoreOwned(request: RemoteStoreOwnedOpenRequest): Promise<RemoteStoreOwnedLease> {
         const sandbox = await acquireSandbox(request.sessionId, request.target.target.config, request.signal);
+        // This lease's generation: a call the worker stopped waiting for may settle after a later lease opened, and must not touch it.
+        const generation = ++sandbox.generation;
+        const current = () => sandbox.generation === generation;
         const reusedWarm = sandbox.head !== null && sameHead(sandbox.head, request.expectedHead);
-        if (!reusedWarm) {
-            sandbox.head = null;
-            if (request.expectedHead === null) {
-                await sandbox.reset(request.signal);
-            } else {
-                // Errors of readArchive() propagate unchanged. It returns null only when expectedHead is null.
-                const archive = await request.readArchive();
-                if (archive === null) throw new Error("no stored archive");
-                await sandbox.restore(archive.archiveBytes, archive.codec, request.signal);
-                sandbox.head = { version: archive.version, contentHash: archive.contentHash };
+        let hydratedHead = reusedWarm ? sandbox.head : null;
+        // The label is cleared for the whole lease; only acknowledgeCommit sets it again.
+        sandbox.head = null;
+        let client: CopilotClient;
+        try {
+            if (!reusedWarm) {
+                if (request.expectedHead === null) {
+                    await sandbox.reset(request.signal);
+                } else {
+                    // Errors of readArchive() propagate unchanged. It returns null only when expectedHead is null.
+                    const archive = await request.readArchive();
+                    if (archive === null) throw new Error("no stored archive");
+                    await sandbox.restore(archive.archiveBytes, archive.codec, request.signal);
+                    hydratedHead = { version: archive.version, contentHash: archive.contentHash };
+                }
             }
+            // A new client for this turn, created with this turn's handler, unchanged.
+            client = new CopilotClient({
+                connection: RuntimeConnection.forUri(sandbox.runtimeUrl, { connectionToken: sandbox.connectionToken }),
+                requestHandler: request.requestHandler,
+            });
+            await client.start();
+        } catch (error) {
+            sandbox.release();
+            throw error;
         }
-        // A new client for this turn, created with this turn's handler, unchanged.
-        const client = new CopilotClient({
-            connection: RuntimeConnection.forUri(sandbox.runtimeUrl, { connectionToken: sandbox.connectionToken }),
-            requestHandler: request.requestHandler,
-        });
-        await client.start();
         return {
             client,
             hostId: sandbox.id,
             reusedWarm,
-            hydratedHead: sandbox.head,
+            hydratedHead,
             dehydrateArchive: (dehydrate: RemoteStoreOwnedDehydrateRequest) =>
                 sandbox.pack(request.target.maxArchiveBytes, dehydrate.signal),
-            invalidateWarmCache: () => { sandbox.head = null; },
-            acknowledgeCommit: (head: RemoteStoreOwnedHead) => { sandbox.head = head; },
-            close: async () => { await client.stop(); },
+            invalidateWarmCache: () => { if (current()) sandbox.head = null; },
+            acknowledgeCommit: (head: RemoteStoreOwnedHead) => { if (current()) sandbox.head = head; },
+            // The sandbox is free again only once close has settled.
+            close: async () => {
+                try { await client.stop(); } finally { if (current()) sandbox.release(); }
+            },
         };
     },
 
@@ -188,7 +205,7 @@ computeTargets: [{
         maxArchiveBytes: 16 * 1024 * 1024,  // integer from 1 to 16 MiB; may only lower the cap
         deadlinesMs: {                      // each an integer from 1 ms to 1 h
             open: 60_000,                   // openStoreOwned, with any archive read it makes
-            read: 60_000,                   // the head probe, and the archive read
+            read: 60_000,                   // the store reads at the turn's start, and the archive read
             dehydrate: 120_000,             // dehydrateArchive
             commit: 60_000,                 // the conditional write to the session store
         },
@@ -200,9 +217,11 @@ computeTargets: [{
 - `storeOwned` holds only `maxArchiveBytes` and `deadlinesMs`, and
   `deadlinesMs` holds only `open`, `read`, `dehydrate` and `commit`. Any
   other key, or a value that is not an integer in its range, stops `start()`.
-- The default deadlines are `STORE_OWNED_DEFAULT_DEADLINES_MS`. Two deadlines
-  are fixed: the native create or resume on your client (60 s), and the
-  disconnect (5 s).
+- The default deadlines are `STORE_OWNED_DEFAULT_DEADLINES_MS`. Three bounds
+  are fixed: the native create or resume on your client (60 s), the
+  disconnect (5 s), and each of the lease's own calls (`invalidateWarmCache`,
+  `acknowledgeCommit`, `close`): 5 s, or the `open` deadline when that is
+  lower (`STORE_OWNED_LEASE_CALL_MAX_MS`).
 - `start()` also needs a session store that keeps opaque archives. The
   default stores do. A custom `sessionStore` must pass
   `supportsOpaqueArchives(store)`: the versioned snapshot methods, plus
@@ -219,16 +238,18 @@ computeTargets: [{
 2. If the head already carries this turn's key, the worker returns the stored
    result. Your provider is not called.
 3. The worker calls openStoreOwned with expectedHead and readArchive. A sandbox
-   that holds expectedHead skips the download; any other calls readArchive()
-   and restores the archive.
+   that holds expectedHead and no open lease skips the download; any other
+   calls readArchive() and restores the archive. The sandbox's head label is
+   cleared for the lease.
 4. The worker checks hydratedHead against expectedHead, binds lease.client to
    the session, and creates the conversation (no stored head) or resumes it.
 5. The turn runs. Model requests and tool calls come back to the worker.
 6. The worker disconnects the conversation. A turn that was stopped, cancelled
    or lost its runtime connection commits nothing: invalidateWarmCache, close.
 7. Any other result, an error included: dehydrateArchive, then a commit that
-   succeeds only if the head is still the one the worker probed.
-   Committed: acknowledgeCommit(head), close.
+   succeeds only if the head is still the one the worker probed. A turn
+   cancelled by then commits nothing: invalidateWarmCache, close.
+   Committed: acknowledgeCommit(head), which labels the sandbox again; close.
    Conflict: invalidateWarmCache, close. The next turn restores whatever won.
 ```
 
@@ -243,10 +264,32 @@ design shows the whole sequence in
   `request.requestHandler`. Create the turn's `CopilotClient` with it as the
   `requestHandler` option, unchanged, start the client, and return it as
   `lease.client`. Stop it in `close()`. Never reuse a client from an earlier
-  turn: a handler serves only the binding whose model grant it first uses, so
-  it refuses a later turn's model requests. Reuse a warm sandbox, never a
-  client. A client serves one session at a time; if several sessions share a
-  sandbox host, give each lease its own client.
+  turn: the worker pins each handler to the binding its own turn makes, so it
+  refuses a later turn's model requests. The handler also refuses every
+  request before that bind and after the turn ends, so the client of an open
+  that failed or was abandoned serves nothing. Reuse a warm sandbox, never a
+  client. Never share one client between leases of different sessions: a
+  client serves one session at a time. If several sessions share a sandbox
+  host, give each lease its own client.
+- **One open lease per sandbox.** A sandbox serves at most one open lease. An
+  open for a session whose sandbox is still leased (for example a retry while
+  a cancelled attempt still runs there) gets a fresh sandbox, or fails so that
+  the worker retries. The lease ends when its `close()` has settled, not
+  when the worker calls it.
+- **Label the sandbox only on a commit.** Clear the sandbox's head label (the
+  `(version, contentHash)` its state matches) when a lease opens, and set it
+  again only in `acknowledgeCommit`. Then a sandbox that a stopped, failed or
+  still-running attempt changed is never reported warm. The worker pins its
+  commit to the stored head, not to the bytes: a sandbox reported warm by
+  mistake has its changes committed.
+- **Fence the calls of an earlier lease.** A lease call the worker stopped
+  waiting for (`acknowledgeCommit`, `invalidateWarmCache`, `close`) may
+  still settle later, and must never affect a later lease. Fence each call's
+  effect by lease generation: a number you change on every open of the
+  sandbox and check where the call takes effect, as the skeleton does. Or
+  keep the sandbox out of reuse until every call of the old lease has
+  settled. Otherwise a late `acknowledgeCommit` can label bytes that a later,
+  stopped lease left, and the next turn commits them.
 - **Restore exactly `expectedHead`.** Compare `(version, contentHash)` with
   `expectedHead`. Call `readArchive()` only to restore. It reads at most once
   per turn, and it refuses when the stored head is no longer the one the turn
@@ -290,11 +333,21 @@ design shows the whole sequence in
   not stored and the turn ends as an error, so a session whose archive
   outgrows the cap cannot commit further turns. Declare the `codec` you used
   (`gzip` or `brotli`); the worker never guesses it.
-- **Honour each `signal`.** The worker aborts it when the phase's deadline
-  passes or the turn is cancelled. A lease that you return after the deadline
-  is closed at once.
-- **Implement `invalidateWarmCache`.** Without it, a hydrate mismatch ends the
-  turn as an error instead of a retry.
+- **Honour each `signal`.** The worker aborts the open's and the dehydrate's
+  signal when the phase's deadline passes or the turn is cancelled (a lost
+  activity lock, a cancel, a delete or a worker drain). A lease that you
+  return after the deadline is closed in the background, under the lease
+  calls' bound. Call `readArchive()` only
+  while the open runs: it is bounded by the `read` deadline, aborted with the
+  open, and refused once the open has settled.
+- **Implement `invalidateWarmCache`.** A lease that reports `reusedWarm: true`
+  without it is refused (`STORE_OWNED_LEASE_INVALID`) and closed. Without it,
+  a hydrate mismatch also ends the turn as an error instead of a retry.
+- **Answer the lease's calls quickly.** The worker waits at most 5 s, or the
+  `open` deadline when that is lower, for each `invalidateWarmCache`,
+  `acknowledgeCommit` and `close`. A call past that bound is abandoned and
+  traced; the turn keeps its outcome, and a late `close` counts as failed.
+  Do slow cleanup in the background, and fence it (above).
 - **Release is best effort, so clean up on your own.** `releaseSession` is a
   hint, not proof that anything stopped. The worker waits at most 5 s for
   each call, and may send it more than once. Some deletes send nothing: a
@@ -304,11 +357,11 @@ design shows the whole sequence in
 ### Errors
 
 Throw a plain `Error` when something fails. The worker wraps it in an error
-with fixed text and keeps yours only as its cause, so text from the sandbox
-never chooses a recovery. Rethrow errors of `readArchive()` unchanged: they
-carry their own code. Do not throw `StoreOwnedError` or `OpaqueArchiveError`
-yourself: the worker can pass them through unchanged, and they end the turn
-for good (a `StoreOwnedError` unless its `terminal` is `false`).
+with fixed text and keeps yours only as its cause. Rethrow errors of
+`readArchive()` unchanged: they carry their own code. Do not throw
+`StoreOwnedError` or `OpaqueArchiveError` yourself: the worker can pass them
+through unchanged, and they end the turn for good (a `StoreOwnedError` unless
+its `terminal` is `false`).
 
 "Retried" means the turn fails and a later attempt starts again from the
 stored head. "Ends the turn" means the turn settles as an error that is not
@@ -320,20 +373,27 @@ retried.
 | A phase passes its deadline | Retried | `STORE_OWNED_DEADLINE` |
 | The stored head moved while the turn opened (`readArchive()` refuses) | Retried | `STORE_OWNED_HYDRATE_MISMATCH` |
 | The stored archive does not match its SHA-256, or is over the cap | Ends the turn | `ARCHIVE_CORRUPT`, `ARCHIVE_TOO_LARGE` |
-| The lease lacks a member or has a wrong type | Ends the turn | `STORE_OWNED_LEASE_INVALID` |
+| The lease lacks a member or has a wrong type, or reports `reusedWarm` without `invalidateWarmCache` | The lease is closed; ends the turn | `STORE_OWNED_LEASE_INVALID` |
 | `hydratedHead` is not `expectedHead`, or `reusedWarm` is `true` with no stored head | The cache is dropped and the turn does not run. Retried, or ends the turn without `invalidateWarmCache` | `STORE_OWNED_HYDRATE_MISMATCH` |
 | The lease's client is still bound to another session | The lease is closed; retried | `REMOTE_RUNTIME_BOUND` |
 | The conversation cannot be created or resumed on the client | The cache is dropped; retried | `REMOTE_RUNTIME_UNAVAILABLE` |
-| The runtime connection is lost during the turn | Nothing committed; retried | `REMOTE_RUNTIME_UNAVAILABLE`, or unpublished `transport_loss` |
+| The runtime connection is lost during the turn | Nothing committed; the cache is dropped; retried | `REMOTE_RUNTIME_UNAVAILABLE` |
 | `dehydrateArchive` throws | The cache is dropped; retried | `STORE_OWNED_DEHYDRATE_FAILED` |
 | The archive is empty or over the cap, or the turn's result is too large for its record | Nothing stored; ends the turn | `ARCHIVE_INVALID`, `ARCHIVE_TOO_LARGE` |
-| `invalidateWarmCache`, `acknowledgeCommit` or `close` throws | Ignored; a failed `acknowledgeCommit` drops the cache | None |
+| `invalidateWarmCache`, `acknowledgeCommit` or `close` throws, or does not answer within its bound | Traced; the turn keeps its outcome. A failed `acknowledgeCommit` drops the cache | None |
 
 Two failures come from the session's configuration, not from your provider,
 and end the turn: the worker's broker refused a model request
 (`STORE_OWNED_BROKER_REFUSED`), or the runtime refused the tool declarations
-as duplicates (`STORE_OWNED_SESSION_UNAVAILABLE`). The design lists every
-failure in
+as duplicates (`STORE_OWNED_SESSION_UNAVAILABLE`). A broker refusal because
+the turn's binding or model grant ended is retried instead. The worker tells
+these apart by the error's text, which comes back through the runtime: a
+remote runtime can echo it, and then only ends or retries its own turn.
+
+Two failures come from the worker and are retried: the session catalog cannot
+read or write the record that lets the next turn start a chain with no stored
+head yet (`STORE_OWNED_CATALOG_UNAVAILABLE`), or the session lock is not
+acquired in time (`STORE_OWNED_LOCK_TIMEOUT`). The design lists every failure in
 [section 8.6](../../proposals/remote-compute-targets.md#86-failures-and-recovery).
 
 ## Testing your provider
@@ -343,15 +403,21 @@ failure in
   turn with a fake provider over in-memory sandboxes (`makeProvider`) and the
   real `FilesystemSessionStore`. Its cases make a checklist: a cold sandbox, a
   warm one, a replaced one, a head that moved, a conflict, a lost connection,
-  an oversized archive, a lease that reports the wrong head, and an open past
-  its deadline. Run it with
+  an oversized archive, a lease that reports the wrong head, an open past
+  its deadline, a racing attempt that opens while another holds the
+  sandbox, a warm lease without `invalidateWarmCache`, lease calls that never
+  answer, an `acknowledgeCommit` that lands after a later lease ended, a lease
+  returned after its open was abandoned, and a cancel during the open, the
+  dehydrate or just before the write. Run it with
   `npm run test:local:remote-store-owned --workspace=packages/sdk`.
 - **The store contract.** `packages/sdk/test/local/snapshot-opaque-archive.test.js`
   checks the filesystem store and the blob store, on an in-memory container
   (`test/helpers/fake-container-client.js`).
 - **Unit tests of your lease** against a fake of your platform: compare the
   head, read the archive only to restore, report the head truthfully, honour
-  the signal, stay under the cap, and give every lease a new client.
+  the signal, stay under the cap, give every lease a new client, never lease
+  a leased sandbox, label a sandbox only in `acknowledgeCommit`, and let a
+  late call of an earlier lease change nothing.
 - **Fakes do not prove containment.** They prove control flow only. On your
   real platform, show cold, warm and replaced sandboxes, a hydrate mismatch,
   every deadline, a worker killed mid-turn, crafted archives refused, orphan

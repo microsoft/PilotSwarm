@@ -543,10 +543,13 @@ sequenceDiagram
 Details the diagram leaves out: `readArchive()` reads at most once per turn,
 and refuses the bytes if the stored head is no longer the one the turn probed.
 The binding says `resume: true` exactly when the store holds a head in this
-epoch. Each turn gets its own model handler, made while the session holds no
-binding. If a racing attempt of the same turn committed first, the worker drops
-its warm cache and returns the winner's stored result. The lease is always
-closed, and every path that does not commit drops the warm cache.
+epoch. Each turn gets its own model handler, pinned to the binding the turn
+makes, so it never serves another turn's grant. It refuses every request
+before that bind and after the turn ends, so the client of an open that
+failed, was abandoned or never bound serves nothing. If a racing attempt of the
+same turn committed first, the worker drops its warm cache and returns the
+winner's stored result. The lease is always closed, and every path that does
+not commit drops the warm cache.
 
 ### 8.4 Deadlines
 
@@ -557,17 +560,29 @@ archive cap in `storeOwned.maxArchiveBytes` (1 byte to 16 MiB).
 | Phase | Default | Covers |
 |---|---|---|
 | `open` | 60 s | The provider's `openStoreOwned`, with any hydrate read it makes |
-| `read` | 60 s | The head probe before the open, and the archive read |
+| `read` | 60 s | Each store read: the probes and turn-record reads at the turn's start, the archive read, and the record read of a racing winner |
 | `dehydrate` | 120 s | `dehydrateArchive` |
 | `commit` | 60 s | `commitSnapshotArchive` |
 | Native create or resume | 60 s, fixed | The session manager's open on the lease's client (section 7) |
 | Disconnect, or delete before a fresh create | 5 s, fixed | Section 7 |
+| Each lease call | 5 s, or `open` when lower; fixed | `invalidateWarmCache`, `acknowledgeCommit` and `close` (`STORE_OWNED_LEASE_CALL_MAX_MS`) |
 
 The defaults are `STORE_OWNED_DEFAULT_DEADLINES_MS`. A phase past its deadline
-is abandoned (`STORE_OWNED_DEADLINE`, retried); in the open and dehydrate
-phases, the provider's `signal` is aborted. A late lease is closed. A store
-call may still land after its deadline, and the turn key then makes a repeat
-answer from the stored record.
+is abandoned (`STORE_OWNED_DEADLINE`, retried). The turn's cancellation (a lost
+activity lock, a cancel, a delete or a worker drain) reaches every phase; in
+the open and dehydrate phases, the provider's `signal` is aborted on the
+deadline or the cancellation. `readArchive()` runs under the open's signal and
+is refused once the open has settled. A lease returned after the open's
+deadline is closed in the background, under the lease-call bound, and traced.
+Just before the conditional write the turn reads its cancellation again: a cut
+that the signal has not seen yet (its poll had not run) issues no write, and
+the turn is unpublished as `cancelled`. A store call may still land after its
+deadline, and the turn key then makes a repeat answer from the stored record.
+
+A lease call past its bound is abandoned and traced. It never replaces the
+turn's outcome; a late `close` is reported as a failed close. So a provider
+call that hangs cannot hold the session's run-turn lock, during a hydrate
+mismatch either.
 
 ### 8.5 Unpublished turns
 
@@ -578,8 +593,57 @@ turn's result. A `session.snapshot_unpublished` event records the reason.
 |---|---|---|
 | `conflict` | Another writer advanced the head | Hydrates whatever won. The session is not stuck. |
 | `stopped` | A person stopped the turn | Starts from the stored head. |
-| `cancelled` | A lost activity lock, a cancel or a delete, as for a local session | After a lost lock, the retry runs the turn again from the stored head. A cancelled or deleted session does not run it again. |
-| `transport_loss` | The runtime connection was lost, by flag or in the connection-closed words | Starts from the stored head. |
+| `cancelled` | A lost activity lock, a cancel or a delete, as for a local session, also one read just before the conditional write | After a lost lock, the retry runs the turn again from the stored head. A cancelled or deleted session does not run it again. |
+
+A lost runtime connection (by flag or in the connection-closed words) is not
+one of these. The turn fails for a retry (`REMOTE_RUNTIME_UNAVAILABLE`), the
+warm cache is dropped and the lease closed, and the retry starts from the
+stored head (section 8.6).
+
+**A chain with no head yet.** A turn whose epoch has no stored head may end
+without storing one: turn 0 stopped, an error returned before the turn began
+(a provider admission failure, for example), or a settled refusal. The
+orchestration still counts that turn. Its `session.snapshot_unpublished`
+record then says `freshChain: true` and `storeOwned: true`, as a local fresh
+chain's does. The next turn finds no head and that record for the turn before
+it, so it creates the conversation (`resume: false`) instead of refusing. A
+head that existed and is gone leaves no such record, and the turn is still
+refused (`STORE_OWNED_STATE_MISSING`).
+
+- Only a turn that may start the conversation writes the record: turn 0, the
+  first turn of an epoch, or a turn whose previous turn left the record. Every
+  result such a turn returns while its epoch has no head goes through one
+  step that writes it, except a gate's `wait` (the orchestration does not
+  count it) and a cancelled attempt. A turn refused before it read the store
+  (a workspace, for example) first probes the head, under the `read` deadline.
+- A read of the previous turn's record that fails is retried as the CMS
+  retries, and then fails the turn for a retry
+  (`STORE_OWNED_CATALOG_UNAVAILABLE`). So does a head probe that fails. A
+  failed read is never taken for no record.
+- A turn that cannot get the session lock fails for a retry of the same turn
+  (`STORE_OWNED_LOCK_TIMEOUT`, with fixed text). The orchestration does not
+  count a turn whose activity threw: the retry keeps its turn index and turn
+  key. A lock timeout says nothing about the store, so it writes no record
+  that the chain never saved and no snapshot. The ordinary error telemetry (a
+  `session.error` event and the session's error state) is still written.
+- The record is the next turn's only proof, and a returned result advances
+  the turn index, so the record is written before the result is returned. The
+  write is retried as the CMS retries. If it still fails, the turn fails for a
+  retry of the same turn (`STORE_OWNED_CATALOG_UNAVAILABLE`) and nothing
+  advances. The retry runs the turn again from control cursor 0 and either
+  records the proof or fails for a retry again. The orchestration's retry
+  limit bounds this (3 attempts). After the last one the session waits for
+  input at the same turn index, so the next prompt may still start the
+  conversation.
+- Every other `session.snapshot_unpublished` record (a chain that has a head,
+  a conflict, a cancelled attempt) is telemetry and stays best effort, as a
+  local session's does.
+- Without a session catalog no record can be written. The next turn then
+  finds no head and no record and is refused (`STORE_OWNED_STATE_MISSING`),
+  and so is every later turn of that epoch. `PilotSwarmWorker` requires a
+  catalog to start, so only embedded or catalog-less uses of the turn
+  activity carry this risk. The session's state is not lost: the store never
+  held any.
 
 ### 8.6 Failures and recovery
 
@@ -590,17 +654,22 @@ stored head. "Settled" means the turn ends as an error that is not retried.
 |---|---|---|
 | The session id is not 1 to 128 letters, digits, `-` or `_` | Settled before the store is read or a sandbox opened | `STORE_OWNED_SESSION_ID_UNSUPPORTED` |
 | No provider with `openStoreOwned` here, or the open throws | Retried; nothing runs on the worker | `STORE_OWNED_EXECUTOR_UNAVAILABLE`, `STORE_OWNED_OPEN_FAILED` |
-| The provider returns an unusable lease | Settled | `STORE_OWNED_LEASE_INVALID` |
+| The provider returns an unusable lease, or a warm one without `invalidateWarmCache` | Settled; the lease is closed | `STORE_OWNED_LEASE_INVALID` |
 | The sandbox holds another head, or is warm when the store has none | Cache dropped; the turn does not run. Retried, or settled when the lease cannot drop its cache | `STORE_OWNED_HYDRATE_MISMATCH` |
 | The head moved while the turn opened | `readArchive()` refuses; retried | `STORE_OWNED_HYDRATE_MISMATCH` |
-| A later turn finds no stored head | Settled; no empty conversation starts | `STORE_OWNED_STATE_MISSING` |
+| A later turn finds no stored head | Settled; no empty conversation replaces a lost head. Unless the turn before it recorded that the chain never stored one: then it creates the conversation (section 8.5) | `STORE_OWNED_STATE_MISSING` |
+| The previous turn's record cannot be read (a turn with no stored head past turn 0) | Retried after the CMS retries; nothing opened or recorded | `STORE_OWNED_CATALOG_UNAVAILABLE` |
+| A turn that stored nothing in an epoch with no head cannot record that (section 8.5) | Retried after the CMS retries as the same turn; no result returned | `STORE_OWNED_CATALOG_UNAVAILABLE` |
+| The session lock cannot be acquired | Retried as the same turn; no record of an empty chain and no snapshot (the `session.error` telemetry is still written) | `STORE_OWNED_LOCK_TIMEOUT` |
 | The head carries the turn key but its record is missing | Settled; the turn is not run again | `STORE_OWNED_RESULT_UNAVAILABLE` |
 | The lease's client is still bound to another session | Retried; the lease is closed | `REMOTE_RUNTIME_BOUND` |
 | The native create or resume fails | Cache dropped; retried | `REMOTE_RUNTIME_UNAVAILABLE` |
-| The broker refused a request of the runtime | Settled: the model provider configuration cannot be served remotely | `STORE_OWNED_BROKER_REFUSED` |
+| The broker refused a request of the runtime | Settled: the model provider configuration cannot be served remotely. A refusal because the turn's binding or grant ended is retried | `STORE_OWNED_BROKER_REFUSED` |
 | The runtime refused the tool declarations as duplicates | Settled: the tool configuration must change | `STORE_OWNED_SESSION_UNAVAILABLE` |
-| The connection to the runtime is lost | Nothing committed; retried | `REMOTE_RUNTIME_UNAVAILABLE`, or unpublished `transport_loss` |
+| The connection to the runtime is lost | Nothing committed; cache dropped; retried | `REMOTE_RUNTIME_UNAVAILABLE` |
 | Cancel, stop or conflict | Nothing committed (section 8.5) | Unpublished `cancelled`, `stopped` or `conflict` |
+| The session was deleted | The turn returns `stopped`; no sandbox opens | None |
+| A lease call (`invalidateWarmCache`, `acknowledgeCommit`, `close`) fails or passes its bound | Traced; the turn keeps its outcome | None |
 | Crash between the record and the head | An orphan record that no head stamps; the turn's retry writes its own, and the orphan goes when the session is deleted or purged | None |
 | Crash after the head, before the activity finished | The retry finds the turn key on the head and answers from the record, with no sandbox contacted | None |
 | A phase deadline passes | Retried | `STORE_OWNED_DEADLINE` |
@@ -608,6 +677,10 @@ stored head. "Settled" means the turn ends as an error that is not retried.
 | The archive is empty or over the cap, or the turn's result is too large for its record (section 8.2) | Nothing stored; settled | `ARCHIVE_INVALID`, `ARCHIVE_TOO_LARGE` |
 | A stored archive does not match its SHA-256 | Refused on read; never handed to the provider | `ARCHIVE_CORRUPT` |
 | A workspace, or an orchestration older than the lifecycle protocol (1.0.57) | Settled | `STORE_OWNED_UNSUPPORTED`, `STORE_OWNED_PROTOCOL_REQUIRED` |
+
+The worker reads the broker and tool refusals from the error's text. That
+text comes back through the runtime, which can echo it; a runtime that does
+so only ends or retries its own turn.
 
 ## 9. Provider requirements and qualification
 
@@ -625,15 +698,33 @@ transport must authenticate the sandbox and protect the traffic (section 9.1).
 
 - Return a started client created for this turn of this session, with the
   request's `requestHandler` unchanged. Reuse a warm sandbox, never a client:
-  an earlier turn's client holds that turn's handler.
+  an earlier turn's client holds that turn's handler. Never share one client
+  between leases of different sessions.
+- Serve at most one open lease per sandbox. A second `openStoreOwned` for a
+  session whose sandbox is leased gets a fresh sandbox, or fails (the worker
+  retries).
+- Clear the sandbox's head label when a lease opens, and set it again only in
+  `acknowledgeCommit`. Then a sandbox that a stopped, failed, cancelled or
+  still-running attempt changed is never reported warm.
 - Hydrate exactly the given head: compare `(version, contentHash)` with
   `expectedHead`, call `readArchive()` only to hydrate, and fail the open if it
   refuses. Report `hydratedHead` truthfully: `expectedHead` after a cache hit
   or a hydrate, `null` only for a fresh sandbox when the store has no head.
 - Honour each `signal`. Return one archive within the target's cap. Implement
-  `invalidateWarmCache`: without it a hydrate mismatch settles the turn.
-- `close()` ends the worker's connection for the turn. It does not destroy the
-  sandbox.
+  `invalidateWarmCache`: a lease that reports `reusedWarm` without it is
+  refused, and without it a hydrate mismatch settles the turn.
+- Answer `invalidateWarmCache`, `acknowledgeCommit` and `close` within their
+  bound (section 8.4).
+- A lease call the worker stopped waiting for must never affect a later
+  lease. The worker abandons `acknowledgeCommit`, `invalidateWarmCache` or
+  `close` past its bound, and the call may still settle later. Fence each
+  call's effect by lease generation: a number the provider changes on every
+  open of the sandbox and checks where the call takes effect, so a late
+  `acknowledgeCommit` never labels bytes that a later lease left. Or keep the
+  sandbox out of reuse until every call of the old lease has settled. Reuse
+  needs the old lease to be fully finished, not only `close()` called.
+- `close()` ends the worker's connection and the lease for the turn. It does
+  not destroy the sandbox.
 
 **What to archive.** Pack the runtime's session state and the session's work
 folder. Start the runtime in the same work folder path on every turn, and
@@ -799,8 +890,6 @@ runtime; and a fence against older workers through a new orchestration version.
 - Application hooks and permission callbacks run only when the remote runtime
   calls them. The policy does not check application tool arguments.
 - A delayed `releaseSession` can reach a session recreated with the same id.
-- A model handler that never sent a request could accept a later grant if a
-  provider reused its client. Providers must give each lease a fresh client.
 - The artifact tool descriptions still name `fromFile` and `toFile`; the remote
   files note overrides them.
 - A worker with no compute configuration keeps the existing fail-open workspace
@@ -814,7 +903,7 @@ broker? When does the fleet need the orchestration-version fence?
 
 | Approach | Why not, for now |
 |---|---|
-| A durable generation authority with a termination barrier: one admitted executor generation per session, and verified termination before any export | An untrusted host cannot prove termination. Store-wins makes a stale sandbox harmless instead: it cannot publish over a newer head, because only the worker writes, pinned to the head it probed. No new catalog table or migration is needed. |
+| A durable generation authority with a termination barrier: one admitted executor generation per session, and verified termination before any export | An untrusted host cannot prove termination. Store-wins makes a stale sandbox harmless instead: it cannot publish over a newer head, because only the worker writes, pinned to the head it probed. This holds only while the provider keeps one open lease per sandbox, labels a sandbox only on a commit, and fences the late calls of an earlier lease (section 9): the commit is pinned to the head, not to the bytes, so a retry served a sandbox that a stale attempt still changes, or one a late `acknowledgeCommit` labelled, would commit work that is not the head. No new catalog table or migration is needed. |
 | Native-state capture through a host process in the sandbox, with completion receipts in the catalog | It needs trusted code inside the untrusted host, a writer barrier and a migration. The opaque archive keeps the worker out of the bytes. It may return as a later policy. |
 | A per-logical-session executor, with targets kept in a catalog table | Allocation is the provider's business. The placement lives in the creation config, which is already durable and immutable. |
 | A worker-backed remote file system for the runtime's session files | The remote would read and write through the worker, so worker storage would hold files the remote chose, and every file call would cross the boundary. |
