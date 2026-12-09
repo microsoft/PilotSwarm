@@ -320,6 +320,20 @@ test("a text anchor from the comment script carries qhash, the hash of the whole
     assert.deepEqual(r.thread.anchor, anchor);
 });
 
+test("a block anchor carries role, label and classes as supporting evidence; their shapes are checked", async () => {
+    const deps = makeDeps(makeStore());
+    const target = { tag: "div", role: "region", label: "Key metrics", classes: "kpi selected", text: "4.7 / 5 Satisfaction", hash: "c".repeat(64), same: { count: 1, index: 0, prev: "", next: "" } };
+    const anchor = { kind: "part", target };
+    const r = await op(deps, WRITER, { op: "create", slot: 1, tid: tid(), anchor, quote: "4.7 / 5 Satisfaction", rev: 5, text: "Is this the EU number?" });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.deepEqual(r.thread.anchor, anchor);
+    for (const bad of [{ role: 7 }, { role: "r".repeat(65) }, { label: "l".repeat(501) }, { classes: ["kpi"] }, { classes: "c".repeat(513) }, { aria: "x" }]) {
+        const t = { ...target, ...bad };
+        const x = await op(deps, WRITER, { op: "create", slot: 1, tid: tid(), anchor: { kind: "part", target: t }, quote: "q", rev: 5, text: "x" });
+        assert.equal(x.code, "INVALID_REQUEST", JSON.stringify(bad));
+    }
+});
+
 // ─── Thread operations by state ───────────────────────────────
 
 test("edit: author only, saved only, expectRev is a compare-and-set without retry", async () => {
