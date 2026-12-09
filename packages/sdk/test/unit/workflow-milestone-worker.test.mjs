@@ -46,7 +46,7 @@ test("it registers 1.0.83's intake activities, its failed-turn report and no orc
 
 test("a client starts sessions at the latest version unless a test names another registered one, and refuses any other", () => {
     const client = new PilotSwarmClient({ store: "postgres://unused.invalid/pilotswarm" });
-    for (const version of ["1.0.87", ""]) {
+    for (const version of ["1.0.88", ""]) {
         assert.throws(() => client._startSessionsAt(version), /New sessions start at a registered version/, version);
     }
     for (const version of ["1.0.46", "1.0.81"]) {
