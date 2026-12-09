@@ -11,7 +11,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { canvasCommentOp, canvasCommentAutoOn, CANVAS_COMMENTS_MESSAGE_PREFIX } from "../../dist/canvas-comments.js";
+import { canvasCommentOp, canvasCommentAutoOn, describeCanvasCommentAnchor, CANVAS_COMMENTS_MESSAGE_PREFIX } from "../../dist/canvas-comments.js";
 import { extractCanvasAppManifest } from "../../dist/canvas-app-manifest.js";
 
 const SID = "s-comments";
@@ -634,7 +634,7 @@ test("send: a message over 32 KB carries the batch id and item references only",
     const body = JSON.parse(prompt.slice(CANVAS_COMMENTS_MESSAGE_PREFIX.length));
     assert.equal(body.count, 10);
     assert.deepEqual(Object.keys(body.items[0]).sort(), ["key", "rid"]);
-    assert.match(body.note, /canvas_comment/);
+    assert.ok(body.note.includes(`canvas_comment({ op: "list", slot: 1, batch: "${b}" })`), "one list call reads the whole batch");
 });
 
 test("send: the 32 KB measure counts the sender of the queued record", async () => {
@@ -1062,7 +1062,7 @@ test("review: a reference-only message names each thread, and the agent can read
     const b = bid();
     await op(deps, WRITER, { op: "send", slot: 1, batch: b, items });
     const body = JSON.parse(deps.sent[0].prompt.slice(CANVAS_COMMENTS_MESSAGE_PREFIX.length));
-    assert.match(body.note, /get/);
+    assert.match(body.note, /op: "list"/);
     const ev = store.addEvent("user.message", { content: deps.sent[0].prompt, clientMessageIds: [qid(b)] });
     const krev = (await store.canvasKvGet(SID, 1, `cm/t/${items[1].tid}`)).rev;
     await op(deps, WRITER, { op: "delete", slot: 1, tid: items[1].tid, expectRev: krev });
@@ -1391,4 +1391,16 @@ test("IC-6: an item whose text is back to the sent text by the retry after a con
     assert.deepEqual(r.batch.edited, []);
     assert.equal(store.thread(t).sent, 1);
     assert.equal(store.thread(t).replies[0].sent, 1);
+});
+
+test("message: places name diagrams, leaf blocks and data-part parts", () => {
+    const part = (target) => describeCanvasCommentAnchor({ kind: "part", target });
+    assert.equal(part({ tag: "svg", id: "lifecycle" }), "diagram #lifecycle");
+    assert.equal(part({ tag: "text" }), "diagram label");
+    assert.equal(part({ tag: "g", id: "n-orch", part: { svg: "#lifecycle", name: "orchestrator" } }), "diagram box #n-orch (Part: orchestrator)");
+    assert.equal(part({ tag: "div", part: { svg: "html", name: "latency" } }), "box (Part: latency)");
+    assert.equal(part({ tag: "dd" }), "value");
+    assert.equal(part({ tag: "aside", id: "notes" }), "side panel #notes");
+    assert.equal(part({ tag: "marquee" }), "marquee element");
+    assert.equal(describeCanvasCommentAnchor({ kind: "text", start: { target: { tag: "figcaption" } } }), "text in caption");
 });

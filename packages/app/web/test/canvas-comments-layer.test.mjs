@@ -111,6 +111,12 @@ test("where a thread points, and its notes", () => {
     assert.equal(commentWhere({ anchor: { kind: "canvas" } }).label, "Whole canvas");
     assert.equal(commentWhere({ anchor: { kind: "part", target: { tag: "tr", table: { cells: ["Canary", "West US 3", "Jan 6"] } } } }).label, "Row: Canary · West US 3");
     assert.deepEqual(commentWhere({ anchor: { kind: "text" }, quote: "stays behind a flag" }), { label: "Text", quote: "stays behind a flag" });
+    assert.equal(commentWhere({ anchor: { kind: "part", target: { tag: "svg", id: "lifecycle" } } }).label, "Diagram");
+    assert.equal(commentWhere({ anchor: { kind: "part", target: { tag: "text" } } }).label, "Diagram label");
+    assert.equal(commentWhere({ anchor: { kind: "part", target: { tag: "dd" } } }).label, "Value");
+    assert.equal(commentWhere({ anchor: { kind: "part", target: { tag: "section", id: "kpis" } } }).label, "Section");
+    assert.equal(commentWhere({ anchor: { kind: "part", target: { tag: "g", id: "n-orch", part: { svg: "#lifecycle", name: "orchestrator" } } } }).label, "Part: orchestrator");
+    assert.equal(commentWhere({ anchor: { kind: "part", target: { tag: "marquee" } } }).label, "Part");
     assert.equal(commentResolutionNote({ rev: 5 }, { status: "lost" }), "Lost its anchor (rev 5)");
     assert.equal(commentResolutionNote({ rev: 5 }, { status: "approximate", reason: "moved" }), "Moved (rev 5)");
     assert.equal(commentResolutionNote({ rev: 5 }, { status: "approximate", reason: "text-changed" }), "Text changed (rev 5)");

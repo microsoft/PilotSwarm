@@ -292,7 +292,11 @@ export function personName(person) {
 }
 
 const TAG_LABELS = { tr: "Row", td: "Cell", th: "Cell", li: "List item", pre: "Code", blockquote: "Quote", figure: "Figure",
-    p: "Paragraph", h1: "Heading", h2: "Heading", h3: "Heading", h4: "Heading", h5: "Heading", h6: "Heading" };
+    p: "Paragraph", h1: "Heading", h2: "Heading", h3: "Heading", h4: "Heading", h5: "Heading", h6: "Heading",
+    figcaption: "Caption", dt: "Term", dd: "Value", summary: "Summary",
+    svg: "Diagram", text: "Diagram label", g: "Diagram box",
+    div: "Box", section: "Section", article: "Article", aside: "Side panel", header: "Header", footer: "Footer",
+    main: "Main area", nav: "Navigation" };
 
 /** Where a thread points, in a few words: "Row: Canary · West US 3", a quote, or "Whole canvas". */
 export function commentWhere(thread) {
@@ -304,7 +308,8 @@ export function commentWhere(thread) {
         const label = TAG_LABELS[target.tag] || "Part";
         const cells = Array.isArray(target.table?.cells) ? target.table.cells.filter(Boolean) : [];
         if (target.tag === "tr" && cells.length) return { label: `Row: ${cells.slice(0, 2).join(" · ")}`, quote: "" };
-        return { label, quote };
+        const partName = typeof target.part?.name === "string" ? target.part.name : "";
+        return { label: partName ? `Part: ${partName}` : label, quote };
     }
     return { label: "Text", quote };
 }

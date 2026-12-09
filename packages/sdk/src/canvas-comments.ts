@@ -623,17 +623,19 @@ function writeFail(r: CanvasKvWriteResult, what: "thread" | "control"): Fail {
 const TAG_NAMES: Record<string, string> = {
     p: "paragraph", h1: "heading", h2: "heading", h3: "heading", h4: "heading", h5: "heading", h6: "heading",
     li: "list item", tr: "table row", td: "table cell", th: "table header cell", pre: "code block",
-    blockquote: "quote", figure: "figure",
+    blockquote: "quote", figure: "figure", figcaption: "caption", dt: "term", dd: "value", summary: "summary",
+    svg: "diagram", text: "diagram label", g: "diagram box",
+    div: "box", section: "section", article: "article", aside: "side panel", header: "header", footer: "footer",
+    main: "main area", nav: "navigation",
 };
 
 function describeTarget(t: { tag?: unknown; id?: unknown; part?: unknown } | undefined): string {
     if (!t) return "a part";
     const tag = String(t.tag ?? "");
     const name = TAG_NAMES[tag] ?? (tag ? `${tag} element` : "part");
-    if (typeof t.id === "string" && t.id) return `${name} #${t.id}`;
-    const part = isPlainObject(t.part) ? t.part : null;
-    if (part && typeof part.name === "string") return `chart part "${part.name}"`;
-    return name;
+    const part = isPlainObject(t.part) && typeof t.part.name === "string" && t.part.name ? ` (Part: ${t.part.name})` : "";
+    if (typeof t.id === "string" && t.id) return `${name} #${t.id}${part}`;
+    return name + part;
 }
 
 export function describeCanvasCommentAnchor(anchor: Anchor | ShortAnchor | undefined): string {
@@ -664,7 +666,7 @@ function buildMessage(slot: number, batch: string, items: Array<{ tid: string; r
     const refs = {
         slot, batch, count: items.length,
         items: items.map(({ tid, rid }) => ({ key: THREAD_PREFIX + tid, rid })),
-        note: "Too large to include. Read each item with canvas_comment get and its tid (the part after cm/t/).",
+        note: `Too large to include. Read the whole batch with one call: canvas_comment({ op: "list", slot: ${slot}, batch: "${batch}" }).`,
     };
     return CANVAS_COMMENTS_MESSAGE_PREFIX + JSON.stringify(refs);
 }
