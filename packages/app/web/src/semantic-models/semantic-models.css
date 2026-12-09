@@ -30,7 +30,10 @@
 .ps-semantic-model-list span { display: block; overflow-wrap: anywhere; margin-top: 6px; }
 .ps-semantic-models [role="alert"] { color: var(--ps-danger); overflow-wrap: anywhere; }
 .ps-semantic-models button { min-height: 32px; }
+.ps-semantic-model-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.ps-semantic-models .ps-semantic-model-check { display: flex; align-items: center; gap: 8px; }
 @media (max-width: 600px) {
   .ps-semantic-models { padding: 12px; }
   .ps-semantic-models button { min-height: 44px; }
+  .ps-semantic-model-grid { grid-template-columns: minmax(0, 1fr); gap: 0; }
 }

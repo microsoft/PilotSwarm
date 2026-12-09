@@ -56,6 +56,8 @@ export { FEATURE_ALWAYS_ON_NOTICE, FEATURE_FLAGS, FeatureFlagError, FeatureFlagR
 export type { FeatureKey, FeatureDecision, FeatureDefinition, FeatureSetting, ResolveOptions } from "./feature-flags.js";
 export { FeatureFlagCache } from "./feature-flag-cache.js";
 export { FeatureStore } from "./feature-store.js";
+export { McpPresetError } from "./mcp-presets.js";
+export type { McpPreset, McpPresetViewer, McpPresetUpdate, McpPresetCatalog, McpPresetCollection } from "./mcp-presets.js";
 export { MotdStore, MotdError, MOTD_IMAGE_MAX_BYTES, MOTD_BODY_MAX_BYTES, MOTD_IMAGE_TYPES } from "./motd-store.js";
 export type { MotdViewer, MotdCreateInput, MotdMessage, MotdHistoryMessage, MotdImageInput } from "./motd-store.js";
 export { MOTD_OPERATION_SPECS, motdToolParameters, motdCreateInput, runMotdStoreOperation, createMotdTools } from "./motd-tools.js";

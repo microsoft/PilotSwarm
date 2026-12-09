@@ -31,8 +31,28 @@ export function parsePowerBiModelLink(link) {
     };
 }
 
-export function createSemanticModel({ name, url, serverName = "powerbi-modeling-mcp" }) {
-    const parsed = parsePowerBiModelLink(url);
+export function parseSemanticModelInput(input) {
+    const mode = input.mode || "link";
+    if (mode === "link") return parsePowerBiModelLink(input.url);
+    if (!["ids", "names"].includes(mode)) throw new Error("Choose a model link, IDs, or workspace and model names.");
+    const tenantName = String(input.tenantName || "").trim();
+    if (tenantName && !TENANT_ID.test(tenantName)) throw new Error("Enter a tenant GUID, or leave it empty for myorg.");
+    const fields = mode === "ids" ? ["workspaceId", "semanticModelId"] : ["workspaceName", "semanticModelName"];
+    const values = fields.map(key => String(input[key] || "").trim());
+    if (values.some(value => mode === "ids" ? !TENANT_ID.test(value) : !value || value.length > 100 || /[\u0000-\u001f\u007f]/.test(value))) {
+        throw new Error(mode === "ids" ? "Enter workspace and semantic model GUIDs." : "Enter exact workspace and semantic model names (1-100 characters each).");
+    }
+    if (mode === "ids") {
+        return parsePowerBiModelLink(`https://app.powerbi.com/groups/${values[0]}/datasets/${values[1]}/details${tenantName ? `?ctid=${tenantName}` : ""}`);
+    }
+    const request = { operation: "ConnectFabric", workspaceName: values[0], semanticModelName: values[1],
+        ...(tenantName ? { tenantName: tenantName.toLowerCase() } : {}) };
+    return { id: JSON.stringify([tenantName.toLowerCase() || "myorg", ...values]), url: "", request };
+}
+
+export function createSemanticModel(input) {
+    const { name, serverName = "powerbi-modeling-mcp" } = input;
+    const parsed = parseSemanticModelInput(input);
     const label = String(name || "").trim();
     const server = String(serverName).trim();
     if (!label || label.length > 100 || /[\u0000-\u001f\u007f]/.test(label)) {
@@ -41,7 +61,31 @@ export function createSemanticModel({ name, url, serverName = "powerbi-modeling-
     if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}$/.test(server)) {
         throw new Error("Enter the configured MCP server name (letters, numbers, dots, underscores or hyphens).");
     }
-    return { id: parsed.id, name: label, url: parsed.url, serverName: server };
+    const mode = input.mode || "link";
+    return { id: parsed.id, name: label, url: parsed.url, serverName: server,
+        mode, enabledByDefault: input.enabledByDefault !== false,
+        ...(mode !== "link" ? Object.fromEntries(Object.entries(parsed.request).filter(([key]) => key !== "operation")) : {}) };
+}
+
+export function semanticModelPreset(input) {
+    const model = createSemanticModel(input);
+    return { id: `powerbi:${model.id}`, name: model.name, serverName: model.serverName,
+        toolName: "connection_operations", arguments: { request: parseSemanticModelInput(model).request },
+        enabledByDefault: model.enabledByDefault, metadata: { kind: "powerbi-semantic-model", model } };
+}
+
+export function modelFromPreset(preset) {
+    const model = createSemanticModel({ ...preset.metadata.model, name: preset.name,
+        serverName: preset.serverName, enabledByDefault: preset.enabledByDefault });
+    const expected = parseSemanticModelInput(model).request;
+    const actual = preset.arguments?.request;
+    if (preset.id !== `powerbi:${model.id}` || preset.toolName !== "connection_operations"
+        || Object.keys(preset.arguments || {}).length !== 1 || !actual || typeof actual !== "object"
+        || Object.keys(actual).length !== Object.keys(expected).length
+        || Object.entries(expected).some(([key, value]) => actual[key] !== value)) {
+        throw new Error("A saved semantic-model preset is inconsistent. Correct it through the MCP preset API before editing this catalog.");
+    }
+    return model;
 }
 
 export function saveSemanticModel(models, draft, editingId = null) {
@@ -60,7 +104,7 @@ export function saveSemanticModel(models, draft, editingId = null) {
 
 export function semanticModelConnectionPrompt(model) {
     const saved = createSemanticModel(model);
-    const { request } = parsePowerBiModelLink(saved.url);
+    const { request } = parseSemanticModelInput(saved);
     return [
         `Connect to this semantic model using the configured ${saved.serverName} MCP server's connection_operations tool.`,
         "Use these exact arguments:",
@@ -75,4 +119,19 @@ export function semanticModelConnectionPrompt(model) {
 export async function connectSemanticModel(transport, sessionId, model) {
     if (!sessionId) throw new Error("Choose an agent session for the connection request.");
     return transport.sendMessage(sessionId, semanticModelConnectionPrompt(model), { enqueueOnly: true });
+}
+
+export async function discoverSemanticModels(transport, sessionId, { workspaceName, tenantName, serverName }) {
+    if (!sessionId) throw new Error("Choose an agent session for model discovery.");
+    const model = createSemanticModel({ mode: "names", name: "Discovery", workspaceName,
+        semanticModelName: "Discovery", tenantName, serverName });
+    const dataSource = `powerbi://api.powerbi.com/v1.0/${model.tenantName || "myorg"}/${encodeURIComponent(model.workspaceName)}`;
+    return transport.sendMessage(sessionId, [
+        `List accessible semantic models in this workspace using the configured ${model.serverName} MCP server.`,
+        "Call connection_operations with these arguments:",
+        JSON.stringify({ request: { operation: "Connect", connectionString: `Data Source=${dataSource};` } }),
+        'Use the returned explicit connectionName in database_operations with operation "List". Never use an unrelated last-used connection.',
+        "Return model names and IDs in chat so I can add selected models to my catalog. Enumerate only; do not query data, refresh, modify, or delete anything.",
+        "Do not install servers, accept an EULA, or change authentication. Report missing permissions, XMLA support, server setup, or consent requirements.",
+    ].join("\n"), { enqueueOnly: true });
 }

@@ -1065,6 +1065,14 @@ export class PortalRuntime {
                 });
                 return resourceAdmin ? stats : projectUserAccounting(stats);
             }
+            case "listMcpPresets":
+                return this.transport.listMcpPresets({
+                    principal: requireUserPrincipal(authContext, "listMcpPresets"), isAdmin: resourceAdmin,
+                });
+            case "setMcpPresets":
+                return this.transport.setMcpPresets({
+                    principal: requireUserPrincipal(authContext, "setMcpPresets"), isAdmin: resourceAdmin,
+                }, { scope: safeParams.scope, expectedRevision: safeParams.expectedRevision, presets: safeParams.presets });
             case "getCurrentUserProfile": {
                 const profile = await this.transport.getCurrentUserProfile({
                     principal: requireUserPrincipal(authContext, "getCurrentUserProfile"),
