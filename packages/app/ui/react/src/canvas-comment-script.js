@@ -757,7 +757,6 @@ export function canvasCommentKit() {
 
     // DOM boundary point -> normalized offset in the part's text.
     function normOffset(el, container, offset) {
-        const info = textInfo(el);
         const nodes = textNodes(el);
         let k = -1;
         let j = 0;
@@ -786,7 +785,6 @@ export function canvasCommentKit() {
     // Normalized offset -> DOM point. A start point sits before character i;
     // an end point sits right after character i - 1.
     function domPoint(el, i, isEnd) {
-        const info = textInfo(el);
         const map = normMap(el);
         if (!map.node.length) return { node: el, offset: 0 };
         if (isEnd && i > 0) {
@@ -1796,6 +1794,8 @@ export function canvasCommentKit() {
         // through repair() and its budget only.
         function activate() {
             if (active) return;
+            // The page may have changed while no observer watched it.
+            invalidate();
             attachHost();
             active = true;
             const passive = { capture: true, passive: true };
