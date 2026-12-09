@@ -1,51 +1,8 @@
 import type { ServerContext } from "./context.js";
 import { errorResult } from "./util/respond.js";
 import { SESSION_ID_SHAPE } from "./session-id.js";
-import {
-    authenticateIdentityUser,
-    USER_AUTH_NOT_IMPLEMENTED,
-    USER_AUTH_NOT_IMPLEMENTED_MESSAGE,
-    UserAuthNotImplementedError,
-} from "pilotswarm-sdk";
-
-/**
- * Identity sessions over MCP. A session bound to a person
- * is reachable only by that person through their own authenticated path.
- *
- * - stdio + --api-url + the person's cached login: the Web API takes the owner
- *   from the bearer; this guard does not intercept.
- * - Hosted HTTP MCP (shared key): a supported surface for identity sessions,
- *   but every identity-session operation goes through the per-request
- *   user-auth step (pilotswarm-sdk authenticateIdentityUser). In this version that step
- *   always refuses USER_AUTH_NOT_IMPLEMENTED; it never runs under the shared
- *   key or a service identity, and a missing or unreadable session answers the
- *   same, so the answer does not tell whether an identity session exists.
- * - Direct mode (service store) and a static PILOTSWARM_API_TOKEN over stdio
- *   are not a person: identity sessions are refused IDENTITY_SESSION_DENIED with
- *   one constant answer that a missing or unreadable session gets too, so the
- *   answer does not tell whether an identity session exists.
- */
-export function identityCallerFor(input: { webMode: boolean; transport?: string | null; credentialKind?: string | null }): boolean {
-    return input.webMode === true
-        && (input.transport ?? "stdio") === "stdio"
-        && input.credentialKind === "user";
-}
-
-export const IDENTITY_SESSION_CALLER_REQUIRED = "IDENTITY_SESSION_CALLER_REQUIRED";
 export const IDENTITY_SESSION_DENIED = "IDENTITY_SESSION_DENIED";
-/**
- * Non-HTTP callers without a person (direct mode, static token): the one answer for an identity
- * session, a missing session and a session whose identity cannot be read. Constants only — no
- * session id — so it is byte-identical whichever of the three it is (no existence oracle).
- */
-export const SESSION_UNREACHABLE_MESSAGE =
-    `${IDENTITY_SESSION_DENIED}: session not found, or reachable only through its owner's own login (stdio MCP with --api-url)`;
-export { USER_AUTH_NOT_IMPLEMENTED, USER_AUTH_NOT_IMPLEMENTED_MESSAGE };
-
-/** Whether a context serves the hosted HTTP MCP transport (anything but stdio; absent means stdio). */
-export function isHttpTransport(transport: string | null | undefined): boolean {
-    return (transport ?? "stdio") !== "stdio";
-}
+export const SESSION_UNREACHABLE_MESSAGE = `${IDENTITY_SESSION_DENIED}: session not found or unavailable over MCP`;
 
 // Arguments that name a session. `agent_id` / `agent_or_session_id` usually carry an agent name
 // (list_sessions filter, system agents) and only sometimes a session id: they are "loose".
@@ -89,54 +46,15 @@ function requestsIdentity(args: unknown): boolean {
 
 const notFound = (err: any) => err?.status === 404 || err?.statusCode === 404 || err?.code === "NOT_FOUND";
 
-/**
- * The raw Authorization header of the request a handler is serving. The MCP SDK passes
- * `extra.requestInfo.headers` (lower-cased names) as the handler's last argument on the
- * HTTP transport. Read only to hand to the user-auth step; never logged.
- */
-function authorizationOf(handlerArgs: unknown[]): string | null {
-    for (let i = handlerArgs.length - 1; i >= 0; i--) {
-        const headers = (handlerArgs[i] as any)?.requestInfo?.headers;
-        if (!headers || typeof headers !== "object") continue;
-        const value = typeof headers.get === "function" ? headers.get("authorization") : headers.authorization;
-        if (typeof value === "string") return value;
-        if (Array.isArray(value) && typeof value[0] === "string") return value[0];
-        return null;
-    }
-    return null;
-}
-
-/**
- * Wraps server.registerTool / registerResource so that, without a per-user
- * caller, every call that names a session is checked before it runs.
- *
- * HTTP transport: an identity session, a missing session, or one whose
- * identity cannot be read goes to the user-auth step and gets its one answer;
- * so does a request for identity sessions themselves (create identity_mode
- * "user"). Ordinary sessions run as before under the shared key.
- *
- * Other non-person callers (stdio direct mode, static token): an identity
- * session, a missing session and one whose identity cannot be read are all
- * refused with the same constant IDENTITY_SESSION_DENIED answer (no session id
- * in it), so a missing id and a hidden identity session are indistinguishable.
- *
- * Listings leave identity sessions out in both cases, and a listing page's
- * next cursor is taken from the last row the caller is shown, never from a
- * hidden one. Call before any tool is registered.
- */
+/** Apply the same pre-handler refusal on every transport. */
 export function guardIdentityContact(
     server: { registerTool: (...args: any[]) => any; registerResource?: (...args: any[]) => any },
-    ctx: Pick<ServerContext, "identityCaller" | "mgmt"> & { transport?: string | null },
+    ctx: Pick<ServerContext, "mgmt">,
 ): void {
-    const http = isHttpTransport(ctx.transport);
-    // The person's own stdio login is not intercepted: the Web API enforces the owner. Over HTTP
-    // there is no such caller, whatever the context says.
-    if (ctx.identityCaller === true && !http) return;
     const mgmt = ctx.mgmt as any;
     const getSession = mgmt.getSession.bind(mgmt);
 
     // Whether the guard (not the tool) answers for this session: identity, missing or unreadable.
-    // HTTP answers through the user-auth step, other callers with SESSION_UNREACHABLE_MESSAGE.
     // A loose argument (agent_id) that is not session-shaped is an agent name when missing.
     const guardAnswers = async (ref: SessionRef): Promise<boolean> => {
         let view: any;
@@ -148,26 +66,9 @@ export function guardIdentityContact(
         }
         if (!view) return !ref.loose || SESSION_ID_SHAPE.test(ref.id);
         // "user", or any identity mode this server does not know (fail closed).
-        return typeof view.identityMode === "string" && view.identityMode !== "managed";
+        return view.identityMode !== "managed";
     };
 
-    // The user-auth step, once per request with that request's own Authorization header. In this version it
-    // always refuses; should it ever answer ok here, the call still does not run under the shared
-    // key: running as the authenticated person is the next slice's job, so the guard fails closed.
-    const userAuth = async (operation: string, sessionId: string | null, handlerArgs: unknown[]): Promise<void> => {
-        await authenticateIdentityUser({
-            surface: "http-mcp",
-            authorization: authorizationOf(handlerArgs),
-            treeId: null,
-            sessionId,
-            operation,
-        });
-    };
-    // One answer for every refusal, built from constants only: byte-identical whatever the session.
-    const userAuthToolResult = () => errorResult(USER_AUTH_NOT_IMPLEMENTED_MESSAGE, { code: USER_AUTH_NOT_IMPLEMENTED });
-
-    // Non-HTTP: one answer for every refusal, built from constants only: byte-identical for an
-    // identity session, a missing session and one whose identity cannot be read.
     const unreachableToolResult = () => errorResult(SESSION_UNREACHABLE_MESSAGE, { code: IDENTITY_SESSION_DENIED });
     const unreachableError = () => Object.assign(new Error(SESSION_UNREACHABLE_MESSAGE), { code: IDENTITY_SESSION_DENIED });
 
@@ -176,19 +77,7 @@ export function guardIdentityContact(
         const guarded = async (...a: any[]) => {
             // Tools with an input schema get (args, extra); tools without one get (extra) only.
             const args = a.length >= 2 || !(a[0] as any)?.requestInfo ? a[0] : undefined;
-            if (http) {
-                if (requestsIdentity(args)) {
-                    await userAuth(name, null, a);
-                    return userAuthToolResult();
-                }
-                for (const ref of sessionRefsIn(args)) {
-                    if (await guardAnswers(ref)) {
-                        await userAuth(name, ref.id, a);
-                        return userAuthToolResult();
-                    }
-                }
-                return handler(...a);
-            }
+            if (requestsIdentity(args)) return unreachableToolResult();
             for (const ref of sessionRefsIn(args)) {
                 if (await guardAnswers(ref)) return unreachableToolResult();
             }
@@ -201,19 +90,11 @@ export function guardIdentityContact(
     if (typeof server.registerResource === "function") {
         const registerResource = server.registerResource.bind(server);
         server.registerResource = (...args: any[]) => {
-            const resourceName = String(args[0]);
             const handler = args[args.length - 1];
             if (typeof handler === "function") {
                 args[args.length - 1] = async (uri: unknown, variables?: Record<string, unknown>, ...rest: any[]) => {
                     const id = variables?.id;
                     for (const sessionId of Array.isArray(id) ? id : id === undefined ? [] : [id]) {
-                        if (http) {
-                            if (await guardAnswers({ id: String(sessionId), loose: false })) {
-                                await userAuth(`resource:${resourceName}`, String(sessionId), [variables, ...rest]);
-                                throw new UserAuthNotImplementedError();
-                            }
-                            continue;
-                        }
                         if (await guardAnswers({ id: String(sessionId), loose: false })) throw unreachableError();
                     }
                     return handler(uri, variables, ...rest);
@@ -228,7 +109,7 @@ export function guardIdentityContact(
     // one shared context, and the wrappers must not stack.
     if (hiddenListings.has(mgmt)) return;
     hiddenListings.add(mgmt);
-    const hide = (rows: any) => Array.isArray(rows) ? rows.filter((r: any) => r?.identityMode !== "user") : rows;
+    const hide = (rows: any) => Array.isArray(rows) ? rows.filter((r: any) => r?.identityMode === "managed") : rows;
     if (typeof mgmt.listSessions === "function") {
         const listSessions = mgmt.listSessions.bind(mgmt);
         mgmt.listSessions = async (...a: any[]) => hide(await listSessions(...a));
@@ -238,7 +119,7 @@ export function guardIdentityContact(
         mgmt.listSessionsPage = (opts?: any, ...rest: any[]) => visibleSessionsPage(
             (cursor) => listSessionsPage({ ...(opts ?? {}), cursor }, ...rest),
             opts,
-            (row: any) => row?.identityMode !== "user",
+            (row: any) => row?.identityMode === "managed",
         );
     }
 }

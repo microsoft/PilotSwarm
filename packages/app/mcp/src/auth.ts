@@ -74,21 +74,6 @@ async function silentTokenProviderFromCache(apiUrl: string, client: { clientId: 
  * the deployment needs no auth. Throws with actionable guidance when an Entra
  * deployment has no usable credential.
  */
-/**
- * What a token provider stands for: "user" is the person's own cached login,
- * "service" a static bearer shared by whoever runs this process.
- */
-export type CredentialKind = "user" | "service";
-
-function tagCredential<T extends () => Promise<string | null>>(provider: T, kind: CredentialKind): T {
-    return Object.assign(provider, { credentialKind: kind });
-}
-
-export function credentialKindOf(provider: unknown): CredentialKind | null {
-    const kind = (provider as any)?.credentialKind;
-    return kind === "user" || kind === "service" ? kind : null;
-}
-
 export async function createApiTokenProvider(apiUrl: string): Promise<(() => Promise<string | null>) | null> {
     const api = new ApiClient({ apiUrl });
     const authConfig: any = await api.getAuthConfig();
@@ -101,7 +86,7 @@ export async function createApiTokenProvider(apiUrl: string): Promise<(() => Pro
     // gate, or the binary cannot target dev-auth deployments at all.
     const staticToken = String(process.env.PILOTSWARM_API_TOKEN || "").trim();
     if (staticToken) {
-        return tagCredential(async () => staticToken, "service");
+        return async () => staticToken;
     }
 
     if (authConfig.provider !== "entra") {
@@ -114,7 +99,7 @@ export async function createApiTokenProvider(apiUrl: string): Promise<(() => Pro
         if (provider) {
             // Verify the cache actually yields a token; fail fast otherwise.
             const token = await provider();
-            if (token) return tagCredential(provider, "user");
+            if (token) return provider;
         }
     }
 

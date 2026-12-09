@@ -261,7 +261,7 @@ test("(hard rule): no stamp-credential tool runs in an identity root or child; e
         assert.deepEqual(Object.keys(config.mcpServers ?? {}), [], `${id} has no MCP server`);
         const offered = (config.tools ?? []).filter((tool) => config.availableTools.includes(tool.name));
         const guarded = identitySessions.guardIdentitySessionToolHandlers(offered, { durableSessionId: id, treeCanvasEnabled: true,
-            treeFactsEnabled: true, treeWorkflowsEnabled: true }, id === "ida-root" ? "root" : "sub-agent");
+            treeWorkflowsEnabled: true }, id === "ida-root" ? "root" : "sub-agent");
         for (const tool of guarded.filter((tool) => STAMP_TOOLS.includes(tool.name))) {
             const result = await tool.handler({}, { sessionId: id });
             assert.notDeepEqual(result, { ran: tool.name }, `${id}: ${tool.name} never runs`);

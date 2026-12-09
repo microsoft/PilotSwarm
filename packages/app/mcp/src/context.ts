@@ -24,8 +24,7 @@ import {
     type GraphStore,
 } from "pilotswarm-sdk";
 import { ApiClient } from "pilotswarm-sdk/api";
-import { createApiTokenProvider, credentialKindOf, type CredentialKind } from "./auth.js";
-import { identityCallerFor } from "./identity-guard.js";
+import { createApiTokenProvider } from "./auth.js";
 
 type AgentConfig = ReturnType<typeof loadAgentFiles>[number];
 
@@ -122,19 +121,6 @@ interface ServerContextBase {
     authz: { ownershipEnforced: boolean; defaultVisibility: string; systemVisibility: string; adminScope?: string; policyVersion?: number };
     /** True when running over the Web API (`--api-url`); false in direct mode. */
     webMode: boolean;
-    /**
-     * True only when this process calls the Web API as one person (stdio + the
-     * person's cached login). Identity sessions are reachable only then; direct
-     * mode, a static token and the shared-key HTTP transport are never mapped to
-     * a person.
-     */
-    identityCaller?: boolean;
-    /**
-     * The MCP transport this context serves: "stdio" (one process per caller) or "http" (the hosted
-     * transport behind the shared key, many callers). Absent means stdio. Over HTTP every
-     * identity-session operation goes through the per-request user-auth step (identity-guard.ts).
-     */
-    transport?: string;
     models: ModelProviderRegistry | null;
     skills: Array<{ name: string; description: string; prompt: string }>;
     /**
@@ -220,7 +206,6 @@ export async function createContext(opts: CreateContextOptions): Promise<ServerC
     let graph: GraphStore | null = null;
     let admin = false;
     let ctxRole: string | null = null;
-    let credentialKind: CredentialKind | null = null;
     let ctxAuthz = { ownershipEnforced: false, defaultVisibility: "private", systemVisibility: "read", adminScope: "unrestricted", policyVersion: 0 };
     let workflowsAdvert: Record<string, unknown> | null = null;
     let webAgents: AgentConfig[] | null = null;
@@ -228,7 +213,6 @@ export async function createContext(opts: CreateContextOptions): Promise<ServerC
     if (opts.apiUrl) {
         // Web API mode (supported): no database credentials in this process.
         const getAccessToken = await createApiTokenProvider(opts.apiUrl) ?? undefined;
-        credentialKind = credentialKindOf(getAccessToken);
         client = new PilotSwarmClient({ apiUrl: opts.apiUrl, getAccessToken } as any);
         await client.start();
         // ONE connection and token pipeline for the whole process: the
@@ -436,8 +420,6 @@ export async function createContext(opts: CreateContextOptions): Promise<ServerC
         // The session this server acts for, when it was started for one (review SF-2).
         ...(originatingSessionIdFromEnv() ? { originatingSessionId: originatingSessionIdFromEnv()! } : {}),
         webMode: Boolean(opts.apiUrl),
-        identityCaller: identityCallerFor({ webMode: Boolean(opts.apiUrl), transport: opts.transport ?? "stdio", credentialKind }),
-        transport: opts.transport ?? "stdio",
         models,
         skills,
         registeredAgents,

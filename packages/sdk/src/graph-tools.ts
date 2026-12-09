@@ -410,10 +410,7 @@ export function createGraphTools(opts: CreateGraphToolsOptions): Tool<any>[] {
                 if (!Array.isArray(rows)) return result;
                 let facts = rows.filter((f: any) => !isToolOnlyFactKey(String(f?.key || ""), toolOnly));
                 try {
-                    facts = await dropIdentitySessionFacts(opts.catalog, facts, {
-                        // Record unknown sessions as private so SQL leaves them out of the next queue read.
-                        onUnknown: (ids) => factStore.markIdentityPrivateSessions?.(ids),
-                    });
+                    facts = await dropIdentitySessionFacts(opts.catalog, facts);
                 } catch {
                     return { error: "facts_read_uncrawled refused: the session identity check failed; no facts were returned." };
                 }

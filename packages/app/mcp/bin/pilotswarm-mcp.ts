@@ -213,10 +213,7 @@ if (values.transport === "stdio") {
 
     // Bearer token auth middleware — constant-time comparison to avoid leaking
     // the token via timing side-channels. The shared key admits the connection;
-    // it is never a person. Each request's headers reach tool/resource handlers
-    // as extra.requestInfo.headers, where the identity guard hands this
-    // request's Authorization header to the user-auth step (pilotswarm-sdk
-    // authenticateIdentityUser: per-request Entra validation goes there).
+    // it never authorizes an identity session.
     app.use("/mcp", async (c, next) => {
         const auth = c.req.header("authorization") ?? "";
         const authBuf = Buffer.from(auth);

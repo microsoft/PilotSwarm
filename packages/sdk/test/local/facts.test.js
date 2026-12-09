@@ -18,8 +18,7 @@ import {
     createFactTools,
     createSweeperTools,
 } from "../../src/index.ts";
-import { classifyAllManaged, classifyFromCatalog, createRuntimeFactStore, listRuntimeFactRows } from "../helpers/fact-store-helpers.js";
-import { createCatalog } from "../helpers/cms-helpers.js";
+import { createRuntimeFactStore, listRuntimeFactRows } from "../helpers/fact-store-helpers.js";
 
 const TIMEOUT = 180_000;
 const getEnv = useSuiteEnv(import.meta.url);
@@ -189,8 +188,7 @@ async function testDeleteSessionCleansSessionFacts(env) {
         cmsSchema: env.cmsSchema,
         factsSchema: env.factsSchema,
     });
-    const catalog = await createCatalog(env);
-    const factStore = classifyFromCatalog(await createRuntimeFactStore(env), catalog);
+    const factStore = await createRuntimeFactStore(env);
 
     await worker.start();
     await client.start();
@@ -231,7 +229,6 @@ async function testDeleteSessionCleansSessionFacts(env) {
         await client.stop();
         await worker.stop();
         await factStore.close();
-        await catalog.close();
     }
 }
 
@@ -310,7 +307,7 @@ async function testNonPostgresStoreRejected() {
 }
 
 async function testParentReadsChildFactsBySessionId(env) {
-    const factStore = classifyAllManaged(await PgFactStore.create(env.store, env.factsSchema));
+    const factStore = await PgFactStore.create(env.store, env.factsSchema);
     await factStore.initialize();
 
     try {
@@ -398,7 +395,7 @@ async function testParentReadsChildFactsBySessionId(env) {
 }
 
 async function testMultiLevelDescendantFactsBySessionId(env) {
-    const factStore = classifyAllManaged(await PgFactStore.create(env.store, env.factsSchema));
+    const factStore = await PgFactStore.create(env.store, env.factsSchema);
     await factStore.initialize();
 
     try {
@@ -483,7 +480,7 @@ async function testMultiLevelDescendantFactsBySessionId(env) {
 }
 
 async function testParentReadsAllDescendantFacts(env) {
-    const factStore = classifyAllManaged(await PgFactStore.create(env.store, env.factsSchema));
+    const factStore = await PgFactStore.create(env.store, env.factsSchema);
     await factStore.initialize();
 
     try {
@@ -536,7 +533,7 @@ async function testParentReadsAllDescendantFacts(env) {
 }
 
 async function testDescendantsScopeWithNoSubAgents(env) {
-    const factStore = classifyAllManaged(await PgFactStore.create(env.store, env.factsSchema));
+    const factStore = await PgFactStore.create(env.store, env.factsSchema);
     await factStore.initialize();
 
     try {
@@ -572,7 +569,7 @@ async function testDescendantsScopeWithNoSubAgents(env) {
 }
 
 async function testAccessibleScopeIncludesFullLineage(env) {
-    const factStore = classifyAllManaged(await PgFactStore.create(env.store, env.factsSchema));
+    const factStore = await PgFactStore.create(env.store, env.factsSchema);
     await factStore.initialize();
 
     try {
@@ -643,7 +640,7 @@ async function testAccessibleScopeIncludesFullLineage(env) {
  * none were in its own lineage. With the bypass, all of them resolve.
  */
 async function testTunerUnrestrictedReads(env) {
-    const factStore = classifyAllManaged(await PgFactStore.create(env.store, env.factsSchema));
+    const factStore = await PgFactStore.create(env.store, env.factsSchema);
     await factStore.initialize();
     try {
         const tunerSession = `sess-tuner-${Math.random().toString(36).slice(2, 10)}`;

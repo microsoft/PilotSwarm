@@ -39,8 +39,7 @@ import { createDistillerTools } from "./distiller-tools.js";
 import { isEnhancedFactStore, PgFactStore, type FactStore } from "./facts-store.js";
 import type { GraphStore } from "./graph-store.js";
 import { DEFAULT_CMS_SCHEMA, resolveStorageConfig, type StorageConfig } from "./storage-config.js";
-import { createFactSessionClassifier, createIdentityRegistryBackfill, recordIdentityPlatformRefusal } from "./identity-sessions.js";
-import type { IdentityRegistryBackfill } from "./identity-sessions.js";
+import { recordIdentityPlatformRefusal } from "./identity-sessions.js";
 import { attachIdentityToolDelegates, createIdentityUserDelegation } from "./identity-user-fetch.js";
 import type { IdentityUserDelegation } from "./identity-user-fetch.js";
 import { identityToolAuditFromEnv, parseIdentityToolAudit, type IdentityToolAuditMode } from "./identity-tool-audit.js";
@@ -327,7 +326,6 @@ export class PilotSwarmWorker {
     private blobStore: SessionBlobStore | null = null;
     private artifactStore: ArtifactStore | null = null;
     private factStore: FactStore | null = null;
-    private _identityRegistryBackfill: IdentityRegistryBackfill | null = null;
     private graphStore: GraphStore | null = null;
     private runtime: any = null;
     private _evictionTimer: ReturnType<typeof setInterval> | null = null;
@@ -967,15 +965,7 @@ export class PilotSwarmWorker {
         //    provider (enhancedfactstore 07 P3). Shared resolver keeps the
         //    worker/client/management in lockstep.
         this.factStore = await runtimeStorageProvider.createFactStore(storage.runtime);
-        // A session's rows are open only once it is classified managed: classify writers at write time, and run
-        // a periodic pass for rows written before the upgrade or by an older SDK. The classifier is set before
-        // initializing, so a store can check the rows it already holds.
-        if (this._catalog) this.factStore.setSessionClassifier?.(createFactSessionClassifier(this._catalog as any));
         await this.factStore.initialize();
-        if (this._catalog) {
-            this._identityRegistryBackfill = createIdentityRegistryBackfill(this._catalog as any, this.factStore as any, { label: "[worker]" });
-            void this._identityRegistryBackfill.start();
-        }
         const enhancedFactStore = runtimeStorageProvider.getEnhancedFactStore?.(this.factStore)
             ?? (isEnhancedFactStore(this.factStore) ? this.factStore : undefined);
 
@@ -1479,7 +1469,6 @@ export class PilotSwarmWorker {
         // Before the runtime drain: a turn the drain cancels from here on is cut, not saved (session-proxy runTurn).
         this.sessionManager.beginDrain();
         this._stopProviderPolling();
-        this._identityRegistryBackfill?.stop();
         if (this._evictionTimer) {
             clearInterval(this._evictionTimer);
             this._evictionTimer = null;

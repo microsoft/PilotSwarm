@@ -1499,18 +1499,6 @@ export class NodeSdkTransport {
         return this.mgmt.getFactsTombstoneStats(opts);
     }
 
-    async getSharedFactsVisibility() {
-        return this.mgmt.getSharedFactsVisibility();
-    }
-
-    async getIdentityRegistryStatus() {
-        return this.mgmt.getIdentityRegistryStatus();
-    }
-
-    async retryIdentityRegistryBackfill() {
-        return this.mgmt.retryIdentityRegistryBackfill();
-    }
-
     // ─── Facts data-plane ────────────────────────────────────────────
     async factsCapabilities() {
         return this.mgmt.factsCapabilities();

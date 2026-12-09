@@ -691,7 +691,7 @@ async function testSetCrawledGuardrails(env) {
         // E3 null prefix proc is a no-op at the SQL layer (the provider rejects a
         // null/empty selection, so exercise the proc directly).
         const nullProc = await withPgClient(env, async (client) => {
-            const { rows } = await client.query(`SELECT * FROM "${env.factsSchema}".facts_set_crawled_by_prefix_v2($1, $2)`, [null, true]);
+            const { rows } = await client.query(`SELECT * FROM "${env.factsSchema}".facts_set_crawled_by_prefix($1, $2)`, [null, true]);
             return rows[0];
         });
         assertEqual(Number(nullProc.affected), 0, "E3 null prefix proc affects 0");
@@ -755,7 +755,7 @@ async function testPrefixIndexUsage(env) {
 
         const plan = await withPgClient(env, async (client) => {
             const { rows } = await client.query(
-                `EXPLAIN (FORMAT TEXT) SELECT * FROM "${schema}".facts_read_uncrawled_v2($1, $2)`,
+                `EXPLAIN (FORMAT TEXT) SELECT * FROM "${schema}".facts_read_uncrawled($1, $2)`,
                 [`${root}/rare/zone/`, 20]);
             return rows.map((r) => r["QUERY PLAN"]).join("\n");
         });

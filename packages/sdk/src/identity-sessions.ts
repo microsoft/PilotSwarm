@@ -204,14 +204,12 @@ function identityLookupUnavailable(): Error {
 /**
  * Drop the facts of Run-as-me sessions from a cross-session read (crawler queue, operator reads): a Run-as-me tree's
  * facts stay inside the tree, also after the session is deleted. Facts without a session pass. A session the catalog
- * does not know is treated as private and dropped; `onUnknown` receives those ids so the caller can record them as
- * private. With no catalog there is no CMS and no Run-as-me session can exist, so rows pass. A catalog without
+ * does not know is treated as private and dropped. With no catalog there is no CMS and no Run-as-me session can exist, so rows pass. A catalog without
  * identity lookup, or a failed lookup, throws, so the caller refuses instead of returning the rows (fail closed).
  */
 export async function dropIdentitySessionFacts<T>(
     catalog: SessionIdentityCatalog | null | undefined,
     rows: readonly T[],
-    opts?: { onUnknown?: (sessionIds: string[]) => Promise<void> | void },
 ): Promise<T[]> {
     const sessionOf = (row: any): string | null => {
         if (typeof row?.sessionId === "string" && row.sessionId) return row.sessionId;
@@ -223,218 +221,13 @@ export async function dropIdentitySessionFacts<T>(
     if (ids.length === 0 || !catalog) return [...rows];
     if (!catalogHasIdentityLookup(catalog)) throw identityLookupUnavailable();
     const identities = await lookupSessionIdentities(catalog, ids);
-    const unknown = ids.filter((sid) => !identities.has(sid));
-    if (unknown.length > 0 && opts?.onUnknown) await opts.onUnknown(unknown);
     return rows.filter((row) => {
         const sid = sessionOf(row);
         if (!sid) return true;
         const identity = identities.get(sid);
-        return Boolean(identity) && identity!.mode !== "user";
+        return identity?.mode === "managed";
     });
 }
-
-/** Store support for classifying fact sessions as managed or private. */
-export interface FactSessionClassificationStore {
-    listUnclassifiedFactSessionIds?(after: string | null, limit: number): Promise<string[]>;
-    bindIdentitySessions?(sessions: Array<{ sessionId: string; mode: "managed" | "private" | "unknown"; incarnation?: string | null }>): Promise<string[]>;
-    listIdentityManagedSessionIds?(after: string | null, limit: number): Promise<string[]>;
-}
-
-function supportsClassification(store: FactSessionClassificationStore | null | undefined): boolean {
-    return Boolean(store?.listUnclassifiedFactSessionIds && store.bindIdentitySessions && store.listIdentityManagedSessionIds);
-}
-
-/** The catalog's answer as a binding: managed and Run-as-me sessions carry their incarnation; unknown is private. */
-function bindingFor(sessionId: string, identity: SessionIdentity | undefined) {
-    const incarnation = identity?.incarnation || null;
-    if (!identity) return { sessionId, mode: "private" as const, incarnation: null };
-    return { sessionId, mode: identity.mode === "managed" && incarnation ? "managed" as const : "private" as const, incarnation };
-}
-
-/**
- * One classification pass over the sessions with facts that are neither managed nor private (including marks a
- * reset made pending), deleted sessions included. Each is bound to the catalog's answer and incarnation: a
- * managed session opens its rows only when they belong to that incarnation; Run-as-me, unknown and mismatched
- * sessions are recorded private. Until a session is classified the store keeps its rows private, so a pass can
- * run at any time and as often as needed. Each pass then rebinds every managed mark to the catalog's current
- * answer, so a restored catalog or a reused id closes the earlier rows even before the session writes again.
- */
-export async function backfillIdentityPrivateSessions(
-    catalog: SessionIdentityCatalog | null | undefined,
-    store: FactSessionClassificationStore | null | undefined,
-    opts: { batchSize?: number } = {},
-): Promise<{ ready: boolean; marked: string[]; managed: string[] }> {
-    if (!supportsClassification(store) || !catalogHasIdentityLookup(catalog)) return { ready: false, marked: [], managed: [] };
-    const batchSize = Math.max(1, opts.batchSize ?? 200);
-    const marked: string[] = [];
-    const managed: string[] = [];
-    let after: string | null = null;
-    for (;;) {
-        const ids = await store!.listUnclassifiedFactSessionIds!(after, batchSize);
-        if (ids.length === 0) break;
-        const identities = await lookupSessionIdentities(catalog!, ids);
-        const bindings = ids.map((sid) => bindingFor(sid, identities.get(sid)));
-        const mismatched = new Set(await store!.bindIdentitySessions!(bindings));
-        for (const b of bindings) (b.mode === "managed" && !mismatched.has(b.sessionId) ? managed : marked).push(b.sessionId);
-        after = ids[ids.length - 1];
-        if (ids.length < batchSize) break;
-    }
-    // Revalidate every managed mark: a catalog restore or an id reused for a Run-as-me session must not keep a
-    // stale mark open until that session writes again. Run-as-me and unknown sessions become private.
-    after = null;
-    for (;;) {
-        const ids = await store!.listIdentityManagedSessionIds!(after, batchSize);
-        if (ids.length === 0) break;
-        const identities = await lookupSessionIdentities(catalog!, ids);
-        const bindings = ids.map((sid) => bindingFor(sid, identities.get(sid)));
-        const mismatched = new Set(await store!.bindIdentitySessions!(bindings));
-        marked.push(...bindings.filter((b) => b.mode !== "managed" || mismatched.has(b.sessionId)).map((b) => b.sessionId));
-        after = ids[ids.length - 1];
-        if (ids.length < batchSize) break;
-    }
-    return { ready: true, marked, managed };
-}
-
-/**
- * Classifier for the fact store's writes, reads and deletes: each known session is "managed" or "private" with
- * its catalog incarnation, and ids the catalog does not know (or knows without an incarnation) are "unknown",
- * which withdraws a managed mark and leaves the rows private for the periodic pass. Null when the catalog
- * cannot report identities.
- */
-export function createFactSessionClassifier(
-    catalog: SessionIdentityCatalog | null | undefined,
-): ((sessionIds: string[]) => Promise<Map<string, { mode: "managed" | "private" | "unknown"; incarnation: string | null }>>) | null {
-    if (!catalogHasIdentityLookup(catalog)) return null;
-    return async (sessionIds: string[]) => {
-        const identities = await lookupSessionIdentities(catalog!, sessionIds);
-        const out = new Map<string, { mode: "managed" | "private" | "unknown"; incarnation: string | null }>();
-        for (const sid of sessionIds) {
-            const identity = identities.get(sid);
-            const incarnation = identity?.incarnation || null;
-            out.set(sid, !identity || !incarnation
-                ? { mode: "unknown", incarnation: null }
-                : { mode: identity.mode === "managed" ? "managed" : "private", incarnation });
-        }
-        return out;
-    };
-}
-
-/**
- * State of the Run-as-me facts classifier. "ready" means the last pass classified every session it found;
- * rows written later stay private until the next pass. "pending" means the last pass failed and is retried.
- */
-export interface IdentityRegistryStatus {
-    state: "ready" | "pending" | "unsupported";
-    ready: boolean;
-    attempts: number;
-    lastAttemptAt: string | null;
-    lastError: string | null;
-    nextRetryAt: string | null;
-    marked: number;
-    managed: number;
-    unclassified: number | null;
-}
-
-const DEFAULT_BACKFILL_RETRY_DELAYS_MS = [5_000, 30_000, 120_000, 300_000];
-const DEFAULT_CLASSIFY_INTERVAL_MS = 300_000;
-
-/**
- * Runs the Run-as-me facts classification pass on a schedule and keeps its state visible. A failed pass is
- * retried with backoff (the last delay repeats); a good pass schedules the next one after `intervalMs`, so rows
- * written later (an older SDK, say) are classified too. retryNow() runs a pass at once.
- */
-export function createIdentityRegistryBackfill(
-    catalog: SessionIdentityCatalog | null | undefined,
-    store: FactSessionClassificationStore | null | undefined,
-    opts: {
-        retryDelaysMs?: number[];
-        intervalMs?: number;
-        now?: () => number;
-        setTimer?: (fn: () => Promise<void>, ms: number) => unknown;
-        clearTimer?: (handle: unknown) => void;
-        log?: (message: string) => void;
-        label?: string;
-    } = {},
-) {
-    const delays = opts.retryDelaysMs?.length ? opts.retryDelaysMs : DEFAULT_BACKFILL_RETRY_DELAYS_MS;
-    const intervalMs = opts.intervalMs && opts.intervalMs > 0 ? opts.intervalMs : DEFAULT_CLASSIFY_INTERVAL_MS;
-    const now = opts.now ?? (() => Date.now());
-    const setTimer = opts.setTimer ?? ((fn: () => Promise<void>, ms: number) => {
-        const t = setTimeout(() => { void fn(); }, ms);
-        (t as any).unref?.();
-        return t;
-    });
-    const clearTimer = opts.clearTimer ?? ((h: unknown) => clearTimeout(h as any));
-    const log = opts.log ?? ((m: string) => console.error(m));
-    const label = opts.label ?? "[identity]";
-    const supported = supportsClassification(store);
-    const status: IdentityRegistryStatus = {
-        state: supported ? "pending" : "unsupported", ready: false, attempts: 0,
-        lastAttemptAt: null, lastError: null, nextRetryAt: null, marked: 0, managed: 0, unclassified: null,
-    };
-    let timer: unknown = null;
-    let stopped = false;
-    let failures = 0;
-    let running: Promise<void> | null = null;
-
-    const cancel = () => {
-        if (timer !== null) { clearTimer(timer); timer = null; }
-        status.nextRetryAt = null;
-    };
-    const schedule = (ms: number) => {
-        if (stopped) return;
-        status.nextRetryAt = new Date(now() + ms).toISOString();
-        timer = setTimer(async () => { timer = null; await attempt(); }, ms);
-    };
-    const runOnce = async () => {
-        status.attempts += 1;
-        status.lastAttemptAt = new Date(now()).toISOString();
-        status.nextRetryAt = null;
-        try {
-            const result = await backfillIdentityPrivateSessions(catalog, store);
-            status.marked += result.marked.length;
-            status.managed += result.managed.length;
-            if (result.ready) {
-                failures = 0;
-                status.state = "ready";
-                status.ready = true;
-                status.lastError = null;
-                status.unclassified = 0;
-                schedule(intervalMs);
-                return;
-            }
-            status.lastError = "the session catalog cannot report session identities";
-        } catch (err: any) {
-            status.lastError = err?.message ?? String(err);
-        }
-        failures += 1;
-        status.state = "pending";
-        status.ready = false;
-        status.unclassified = null;
-        log(`${label} Run-as-me facts classification failed (attempt ${status.attempts}): ${status.lastError}; unclassified session facts stay private; retrying`);
-        schedule(delays[Math.min(failures - 1, delays.length - 1)]);
-    };
-    const attempt = (): Promise<void> => {
-        if (!supported || stopped) return Promise.resolve();
-        if (!running) running = runOnce().finally(() => { running = null; });
-        return running;
-    };
-    return {
-        start: (): Promise<void> => { cancel(); return attempt(); },
-        status: (): IdentityRegistryStatus => ({ ...status }),
-        async retryNow(): Promise<IdentityRegistryStatus> {
-            cancel();
-            await attempt();
-            return { ...status };
-        },
-        stop(): void {
-            stopped = true;
-            cancel();
-        },
-    };
-}
-
-export type IdentityRegistryBackfill = ReturnType<typeof createIdentityRegistryBackfill>;
 
 /** True when the principal is the identity owner of a user-mode session. */
 export function principalMatchesIdentity(
@@ -667,8 +460,6 @@ const IDENTITY_SESSION_ABSENT_SECTIONS = ["Visuals and the Canvas", "Facts Table
 
 /** Which optional tool families a Run-as-me session is offered. The prompt names only what is really there. */
 export interface IdentitySessionOfferedTools {
-    /** store_fact, read_facts and delete_fact, kept inside the session's own tree. */
-    facts?: boolean;
     /** draw_canvas, update_canvas, read_canvas and show_canvas, display only, on this tree's own canvases. */
     canvas?: boolean;
     /** The Workflow tools, on this tree's own Workflows: scripts run sandboxed with no credentials (declared owner tools run host-side, with the session's Allow prompt), agents run as the user. */
@@ -688,7 +479,7 @@ Workflows are available in this Run-as-me session, with these limits:
 
 /** Stands in for the dropped sections, so the model neither offers nor promises a tool it does not have. */
 export function identitySessionUnavailableNote(offered?: IdentitySessionOfferedTools | null): string {
-    const missing = [...(offered?.canvas ? [] : ["Canvas"]), ...(offered?.workflows ? [] : ["Workflows"]), ...(offered?.facts ? [] : ["facts"])];
+    const missing = [...(offered?.canvas ? [] : ["Canvas"]), ...(offered?.workflows ? [] : ["Workflows"]), "facts"];
     const list = missing.length === 1 ? missing[0] : `${missing.slice(0, -1).join(", ")} and ${missing.at(-1)}`;
     const single: Record<string, string> = { Canvas: "a Canvas", Workflows: "a Workflow", facts: "facts" };
     const plural = missing.length > 1 || missing[0] === "Workflows" || missing[0] === "facts";
@@ -696,16 +487,11 @@ export function identitySessionUnavailableNote(offered?: IdentitySessionOfferedT
     if (missing.length) {
         parts.push(`## Not available in this session
 
-${list} ${plural ? "are" : "is"} not available in this Run-as-me session. Do not offer, promise or plan to use ${plural ? "them" : "it"}. Show results as Markdown tables or text in your reply${offered?.facts ? "" : ", and keep state in the conversation"}. If the user asks for ${missing.length === 1 ? single[missing[0]] : "one of them"}, say plainly that this session cannot use it, and that a regular session can.`);
+${list} ${plural ? "are" : "is"} not available in this Run-as-me session. Do not offer, promise or plan to use ${plural ? "them" : "it"}. Show results as Markdown tables or text in your reply, and keep state in the conversation. If the user asks for ${missing.length === 1 ? single[missing[0]] : "one of them"}, say plainly that this session cannot use it, and that a regular session can.`);
     }
     if (offered?.workflows) {
         const names = identityOwnerTokenToolNames().map((n) => `\`${n}\``);
         parts.push(IDENTITY_SESSION_WORKFLOWS_NOTE.replace("TOOLS_ACTING_AS_USER", names.length ? names.join(", ") : "none on this worker"));
-    }
-    if (offered?.facts) {
-        parts.push(`## Facts in this session
-
-store_fact, read_facts and delete_fact keep facts inside this Run-as-me session tree: this session, its parent and its sub-agents. Shared facts, intake/ keys, fact search, the knowledge graph and skill search are not available. A call that asks for them is refused.`);
     }
     if (offered?.canvas) {
         parts.push(`## Canvas in this session
@@ -804,6 +590,13 @@ export function identitySessionBasePrompt(text: string, principal?: IdentitySess
         if (!skipping) kept.push(line);
     }
     return `${kept.join("\n").trimEnd()}\n\n${identitySessionUnavailableNote(offered)}\n\n${identitySessionActsAsNotice(principal)}`;
+}
+
+/** No identity tool context can grant access to either the fact store or graph. */
+export function isIdentityFactsDisabledTool(name: string): boolean {
+    const tool = name.replace(/^custom:/, "");
+    return tool.startsWith("facts_") || tool.startsWith("graph_") ||
+        ["store_fact", "read_facts", "delete_fact", "bulk_store_facts", "search_skills", "manage_embedder"].includes(tool);
 }
 
 export function identityFactsDisabledError(toolName?: string | null): IdentitySessionError {
@@ -910,17 +703,21 @@ export function openIdentityOwnerTokenTool<T extends { name: string; handler?: (
  */
 export function guardIdentitySessionToolHandlers<T extends { name: string; handler?: (...args: any[]) => any }>(
     tools: readonly T[],
-    opts?: { durableSessionId?: string; treeFactsEnabled?: boolean; treeCanvasEnabled?: boolean; treeWorkflowsEnabled?: boolean },
+    opts?: { durableSessionId?: string; treeCanvasEnabled?: boolean; treeWorkflowsEnabled?: boolean },
     context: Exclude<IdentityToolPolicyContext, "script-step"> = "root",
 ): T[] {
     const flags = {
-        facts: opts?.treeFactsEnabled === true, canvas: opts?.treeCanvasEnabled === true,
+        facts: false, canvas: opts?.treeCanvasEnabled === true,
         workflows: opts?.treeWorkflowsEnabled === true, delegatedApp: true,
     };
     // Every handler runs in the identity-tree scope: a stamp credential source throws there (all-or-nothing identity).
     const inTree = <U extends { handler?: (...args: any[]) => any }>(tool: U): U => typeof tool.handler !== "function" ? tool
         : { ...tool, handler: (...args: any[]) => runInIdentityTree(opts?.durableSessionId, () => tool.handler!(...args)) };
     return tools.map(tool => {
+        if (isIdentityFactsDisabledTool(tool.name)) {
+            const refusal = identityToolRefusal(IDENTITY_FACTS_DISABLED, identityFactsDisabledError(tool.name).message);
+            return { ...tool, handler: async () => ({ ...refusal }) };
+        }
         const route = identityToolRoute(tool?.name, context, flags);
         if (route === "run") return inTree(tool);
         if (route === "delegated") return inTree(openIdentityOwnerTokenTool(tool, opts?.durableSessionId));

@@ -48,18 +48,12 @@ async function withMgmt(fn) {
 
 const keysOf = (result) => result.facts.map((f) => f.key);
 
-// Operator writes refuse a target session the catalog does not know, and the store hides a session's facts until
-// the session is classified as managed, so every session these tests write to is a real managed catalog session.
-async function managedSessions(mgmt, ...ids) {
-    for (const id of ids) await mgmt._catalog.createSession(id, { model: "m" });
-    return ids;
-}
-
 describe("facts access control (management client role scoping)", () => {
     it("non-admin reads see shared facts but not another session's private facts", { timeout: TIMEOUT }, async () => {
         await withMgmt(async (mgmt) => {
             const p = uniq("acl");
-            const [victimSession] = await managedSessions(mgmt, uniq("victim-session"));
+            const victimSession = uniq("victim-session");
+            await mgmt._catalog.createSession(victimSession, { model: "m" });
             const sharedKey = `${p}/public`;
             const privateKey = `${p}/secret`;
 
@@ -96,7 +90,8 @@ describe("facts access control (management client role scoping)", () => {
     it("non-admin cannot smuggle an unrestricted access context", { timeout: TIMEOUT }, async () => {
         await withMgmt(async (mgmt) => {
             const p = uniq("acl-smuggle");
-            const [victimSession] = await managedSessions(mgmt, uniq("victim-session"));
+            const victimSession = uniq("victim-session");
+            await mgmt._catalog.createSession(victimSession, { model: "m" });
             await mgmt.storeFact({ key: `${p}/secret`, value: { v: "private" }, shared: false, sessionId: victimSession });
 
             // A crafted query carrying unrestricted/readerSessionId must be ignored:
@@ -132,29 +127,6 @@ describe("facts access control (management client role scoping)", () => {
             // A scoped shared delete still works.
             const del = await mgmt.deleteFact({ key: `${p}/%`, pattern: true, scope: "shared" });
             assert(del.deleted >= 1, "scoped shared delete removes the fact");
-        });
-    });
-
-    it("excludeShared reads only the granted sessions' own facts, never shared or other sessions' facts", { timeout: TIMEOUT }, async () => {
-        await withMgmt(async (mgmt) => {
-            const store = mgmt._factStore;
-            assertEqual(store.supportsIdentityScoping, true, "the PG store keeps a tree's facts apart");
-            const p = uniq("tree");
-            const [root, child, other] = await managedSessions(mgmt, uniq("root"), uniq("child"), uniq("other"));
-            await mgmt.storeFact({ key: `${p}/shared`, value: 1, shared: true });
-            await mgmt.storeFact({ key: `${p}/root`, value: 1, shared: false, sessionId: root });
-            await mgmt.storeFact({ key: `${p}/child`, value: 1, shared: false, sessionId: child });
-            await mgmt.storeFact({ key: `${p}/other`, value: 1, shared: false, sessionId: other });
-
-            const tree = { readerSessionId: child, grantedSessionIds: [root], excludeShared: true };
-            const all = await store.readFacts({ keyPattern: `${p}/%`, scope: "accessible" }, tree);
-            assertEqual(keysOf(all).sort().join(","), [`${p}/child`, `${p}/root`].sort().join(","), "only the tree's session facts");
-            const own = await store.readFacts({ keyPattern: `${p}/%`, scope: "session" }, tree);
-            assertEqual(keysOf(own).join(","), `${p}/child`, "scope=session reads the reader only");
-            const targeted = await store.readFacts({ keyPattern: `${p}/%`, sessionId: other }, tree);
-            assertEqual(targeted.count, 0, "a session outside the grant is not readable");
-            const widened = await store.readFacts({ keyPattern: `${p}/%` }, { ...tree, unrestricted: true });
-            assertEqual(widened.count, 0, "an unrestricted flag never widens an excludeShared read");
         });
     });
 });
