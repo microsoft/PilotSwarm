@@ -312,7 +312,7 @@ export function registerWorkflowTools(server: McpServer, ctx: ServerContext): vo
                     ...(context_tier !== undefined ? { contextTier: context_tier } : {}),
                     ...(group_id !== undefined ? { groupId: group_id } : {}),
                     ...(originatingSessionId !== undefined ? { originatingSessionId } : {}),
-                    ...(!ctx.webMode ? { client: ctx.client, onSession: (s) => cacheSessionHandle(s) } : {}),
+                    ...(!ctx.webMode ? { client: ctx.client, onSession: (s) => cacheSessionHandle(ctx, s) } : {}),
                 });
                 return jsonResult({
                     session_id: created.sessionId,

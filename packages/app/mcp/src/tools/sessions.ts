@@ -9,13 +9,24 @@ import { IDENTITY_SESSION_DENIED, SESSION_UNREACHABLE_MESSAGE } from "../identit
 // Cache session objects so send_and_wait can reuse them instead of
 // calling resumeSession() which incorrectly assumes the orchestration
 // is already running. Mirrors the host pattern of holding onto sess.
-const sessionCache = new Map<string, PilotSwarmSession>();
+// Handles carry their client's authority. Never reuse them across server contexts.
+const contextCaches = new WeakMap<ServerContext, Map<string, PilotSwarmSession>>();
 
-export function cacheSessionHandle(session: PilotSwarmSession): void {
-    sessionCache.set(session.sessionId, session);
+function cacheFor(ctx: ServerContext): Map<string, PilotSwarmSession> {
+    let cache = contextCaches.get(ctx);
+    if (!cache) {
+        cache = new Map<string, PilotSwarmSession>();
+        contextCaches.set(ctx, cache);
+    }
+    return cache;
+}
+
+export function cacheSessionHandle(ctx: ServerContext, session: PilotSwarmSession): void {
+    cacheFor(ctx).set(session.sessionId, session);
 }
 
 export function registerSessionTools(server: McpServer, ctx: ServerContext) {
+    const sessionCache = cacheFor(ctx);
     // 1. create_session — Create a new PilotSwarm session
     server.registerTool(
         "create_session",
