@@ -80,6 +80,7 @@ export type Person = { kind: "user" | "agent"; id: string; label: string | null 
 export type CommentTarget = {
     tag: string;
     id?: string;
+    /** The nearest ancestor with an id and the path from it; id "" when no ancestor has one (path from the root). */
     scope?: { id: string; path: string };
     part?: { svg: string; name: string };
     /** Supporting evidence for an anonymous part: its role, an aria-label unique in its scope, and its sorted class names. */

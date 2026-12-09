@@ -214,20 +214,34 @@ export function canvasCommentKit() {
         return cellEqual(sh === undefined ? "" : sh, lh === undefined ? "" : lh);
     }
 
-    // Step 2 of the resolution order. Equal parts must number exactly
-    // same.count. Twins (count 2 or more) must keep both neighbours at
-    // same.index, so a single survivor of a former pair is never a match. A
-    // unique part must keep one neighbour, or carry other structural
-    // evidence (full row text, or the same scope id), so a short text that
-    // reappears in another place does not take the thread.
+    // Step 2 of the resolution order, over the candidates in the captured
+    // scope. Equal parts must number exactly same.count. A neighbour counts
+    // as evidence only when it holds text. A unique part must keep one such
+    // neighbour, or carry other structural evidence (full row text, the same
+    // scope id, or the same place in the same parent). Twins (count 2 or
+    // more) must keep both neighbours at same.index, so a single survivor of
+    // a former pair is never a match; two twins that no neighbour tells apart
+    // never match. Candidates nested in each other with the same text (a part
+    // in a wrapper) share a chain and count as one part for these rules.
     function sameIndexMatch(same, live, evidence) {
         if (!same || typeof same.count !== "number" || typeof same.index !== "number") return -1;
         if (!Array.isArray(live) || live.length !== same.count) return -1;
         const c = live[same.index];
         if (!c) return -1;
-        if (same.count === 1) return evidence || c.prev === same.prev || c.next === same.next ? 0 : -1;
+        const has = (h) => typeof h === "string" && h.length > 0;
+        if (same.count === 1) return evidence || (has(c.prev) && c.prev === same.prev) || (has(c.next) && c.next === same.next) ? 0 : -1;
         if (c.prev !== same.prev || c.next !== same.next) return -1;
-        return same.index;
+        const chainOf = (x, i) => (typeof x.chain === "number" ? x.chain : i);
+        const chain = chainOf(c, same.index);
+        let apart = false;
+        for (let i = 0; i < live.length; i++) {
+            const o = live[i];
+            if (chainOf(o, i) === chain) continue;
+            apart = true;
+            if (o.prev === c.prev && o.next === c.next) return -1;
+        }
+        if (!apart && evidence) return same.index;
+        return has(c.prev) || has(c.next) ? same.index : -1;
     }
 
     // The whole result of a text anchor from its two point results.
@@ -579,6 +593,9 @@ export function canvasCommentKit() {
         return !!el.closest("input,textarea,select,[contenteditable]:not([contenteditable=false]),[inert]");
     }
 
+    // Where a part is: its nearest ancestor with an id and the path to it
+    // from there, or, with no such ancestor, its path from the root element
+    // and an empty id. An anonymous part is matched only inside this scope.
     function scopeOf(el) {
         const doc = el.ownerDocument;
         const path = [];
@@ -590,7 +607,23 @@ export function canvasCommentKit() {
             path.unshift(n.localName + ":" + i);
             if (p.id) return { id: p.id, path: path.join("/") };
         }
-        return null;
+        return path.length ? { id: "", path: path.join("/") } : null;
+    }
+
+    function parentPath(path) {
+        const s = String(path || "");
+        const i = s.lastIndexOf("/");
+        return i < 0 ? "" : s.slice(0, i);
+    }
+
+    // Whether a live element lies in a captured scope: under the same unique
+    // id, or, without an id, in the same parent (same path from the root).
+    // An anchor without a scope means no ancestor had an id.
+    function inScope(doc, el, scope) {
+        const sc = scopeOf(el);
+        if (!scope || typeof scope !== "object") return !sc || !sc.id;
+        if (scope.id) return !!sc && sc.id === scope.id && !!scopeElement(doc, scope);
+        return !!sc && !sc.id && parentPath(sc.path) === parentPath(scope.path);
     }
 
     function svgPartKey(el) {
@@ -674,11 +707,14 @@ export function canvasCommentKit() {
         return t;
     }
 
+    // A neighbour without text is no neighbour: "" for both.
     function neighborHash(el, dir) {
         const row = el.localName === "td" || el.localName === "th" ? rowOf(el) : null;
         const base = row || el;
         const sib = dir < 0 ? base.previousElementSibling : base.nextElementSibling;
-        return sib ? textInfo(sib).hash : "";
+        if (!sib) return "";
+        const info = textInfo(sib);
+        return info.text ? info.hash : "";
     }
 
     // A stored text without the head-tail mark is the whole text, so a
@@ -688,9 +724,11 @@ export function canvasCommentKit() {
     }
 
     // Parts with the same tag and text: the data-part parts of one name, or
-    // the anonymous pool (every block, and the other parts without data-part).
-    function candidates(doc, tag, hash, table, part, text) {
+    // the anonymous pool (every block, and the other parts without data-part)
+    // inside the captured scope.
+    function candidates(doc, tag, hash, table, part, text, opts) {
         const idx = index(doc);
+        const o = opts || {};
         const out = [];
         let list;
         if (part) list = idx.dataParts;
@@ -702,9 +740,22 @@ export function canvasCommentKit() {
             if (!mayEqual(text, textBase(el).text)) continue;
             if (textInfo(el).hash !== hash) continue;
             if (!tableEvidenceEqual(table, tableOf(el))) continue;
+            if (!part && o.bound && !inScope(doc, el, o.scope)) continue;
             out.push(el);
         }
         return out;
+    }
+
+    // The chain of each candidate: the index of the outermost candidate that
+    // holds it (candidates come in document order), or its own index.
+    function chains(live) {
+        const at = new Map();
+        live.forEach((el, i) => at.set(el, i));
+        return live.map((el, i) => {
+            let top = i;
+            for (let n = el.parentElement; n; n = n.parentElement) if (at.has(n)) top = at.get(n);
+            return top;
+        });
     }
 
     // The anonymous pool of one tag, by normalized text. Built once per
@@ -756,7 +807,7 @@ export function canvasCommentKit() {
         if (label && labelled(doc, label, scope ? scopeElement(doc, scope) : null).length === 1) t.label = label;
         const classes = classesOf(el);
         if (classes) t.classes = classes;
-        const same = candidates(doc, t.tag, t.hash, table, part);
+        const same = candidates(doc, t.tag, t.hash, table, part, undefined, { bound: true, scope: scope || null });
         t.same = { count: same.length, index: same.indexOf(el), prev: neighborHash(el, -1), next: neighborHash(el, 1) };
         return t;
     }
@@ -974,21 +1025,24 @@ export function canvasCommentKit() {
             }
             return scopeResult(doc, t);
         }
-        const live = candidates(doc, t.tag, t.hash, t.table, null, t.text);
+        // An anonymous part: only candidates in its captured scope.
+        const live = candidates(doc, t.tag, t.hash, t.table, null, t.text, { bound: true, scope: t.scope || null });
+        const chain = live.length > 1 ? chains(live) : [0];
         let evidence = false;
-        if (live.length === 1) {
-            const el = live[0];
-            const sc = scopeOf(el);
-            const sameScope = t.scope ? !!sc && sc.id === t.scope.id : !sc;
-            // Structural evidence for a unique part: its row, its scope id, or
-            // a label that is still unique in the same scope. Role and classes
-            // are recorded for the agent; they never vouch for a part, since
-            // utility classes repeat across the page.
-            evidence = !!t.table || (!!t.scope && sameScope)
-                || (sameScope && typeof t.label === "string" && !!t.label && ariaLabel(el) === t.label
-                    && labelled(doc, t.label, sc ? scopeElement(doc, sc) : null).length === 1);
+        const at0 = t.same && typeof t.same.index === "number" ? live[t.same.index] : undefined;
+        if (at0) {
+            const sc = scopeOf(at0);
+            // Structural evidence for a unique part: its row, its scope id,
+            // its place in the same parent, or a label that is still unique
+            // in the same scope. Role and classes are recorded for the agent;
+            // they never vouch for a part, since utility classes repeat
+            // across the page.
+            evidence = !!t.table || (!!t.scope && !!t.scope.id)
+                || (!!t.scope && !t.scope.id && !!sc && sc.path === t.scope.path)
+                || (typeof t.label === "string" && !!t.label && ariaLabel(at0) === t.label
+                    && labelled(doc, t.label, sc && sc.id ? scopeElement(doc, sc) : null).length === 1);
         }
-        const at = sameIndexMatch(t.same, live.map((el) => ({ prev: neighborHash(el, -1), next: neighborHash(el, 1) })), evidence);
+        const at = sameIndexMatch(t.same, live.map((el, i) => ({ prev: neighborHash(el, -1), next: neighborHash(el, 1), chain: chain[i] })), evidence);
         // A match that is no longer a part (it grew into a container) goes to
         // the scope: a new inner leaf never takes the thread.
         if (at >= 0 && isPart(live[at])) return { status: "exact", el: live[at] };
