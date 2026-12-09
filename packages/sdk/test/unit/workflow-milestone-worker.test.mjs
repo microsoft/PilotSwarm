@@ -40,7 +40,7 @@ test("it registers 1.0.83's intake activities, its failed-turn report and no orc
     }, { store: null });
     assert.deepEqual(orchestrations, []);
     assert.deepEqual(activities, [WORKFLOW_INTAKE_ACTIVITIES.claim, WORKFLOW_INTAKE_ACTIVITIES.settle, WORKFLOW_AGENT_TURN_FAILURE_ACTIVITY]);
-    assert.equal(DURABLE_SESSION_LATEST_VERSION, "1.0.86");
+    assert.equal(DURABLE_SESSION_LATEST_VERSION, "1.0.87");
     assert.equal(DURABLE_SESSION_ORCHESTRATION_REGISTRY.at(-1).version, DURABLE_SESSION_LATEST_VERSION);
 });
 

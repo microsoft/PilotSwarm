@@ -30,11 +30,11 @@ function moduleOf(version) {
     return existsSync(new URL(`${name}/index.js`, DIST)) ? `${name}/index.js` : `${name}.js`;
 }
 
-test("each registered version is its own module's handler, exactly; the latest (1.0.86) is the live tree", async () => {
-    assert.equal(DURABLE_SESSION_LATEST_VERSION, "1.0.86");
+test("each registered version is its own module's handler, exactly; the latest (1.0.87) is the live tree", async () => {
+    assert.equal(DURABLE_SESSION_LATEST_VERSION, "1.0.87");
     assert.equal(DURABLE_SESSION_COMPATIBILITY_FLOOR_VERSION, "1.0.82");
     const versions = DURABLE_SESSION_ORCHESTRATION_REGISTRY.map(entry => entry.version);
-    assert.deepEqual(versions, ["1.0.82", "1.0.83", "1.0.84", "1.0.85", "1.0.86"]);
+    assert.deepEqual(versions, ["1.0.82", "1.0.83", "1.0.84", "1.0.85", "1.0.86", "1.0.87"]);
     assert.equal(new Set(versions).size, versions.length, "no version is registered twice");
     assert.equal(versions.at(-1), DURABLE_SESSION_LATEST_VERSION);
     for (const { version, handler } of DURABLE_SESSION_ORCHESTRATION_REGISTRY) {

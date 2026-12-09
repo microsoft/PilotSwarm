@@ -10,7 +10,7 @@
  *      a durable wait on v with zero Nondeterminism errors.
  *   3. Turn 2 replays cleanly on v with conversation history preserved.
  *   4. A setSessionModel command triggers versionedContinueAsNew from v onto
- *      DURABLE_SESSION_LATEST_VERSION (1.0.86) and Turn 3 runs on 1.0.86 while
+ *      DURABLE_SESSION_LATEST_VERSION (1.0.87) and Turn 3 runs on 1.0.87 while
  *      preserving conversation history, facts, and CMS state.
  *
  * Run: npx vitest run test/local/orchestration-older-versions-compat.test.js
@@ -28,7 +28,7 @@ const TIMEOUT = testTime.ms(300_000);
 const TURN_TIMEOUT = testTime.ms(120_000);
 const SWITCH_TIMEOUT = testTime.ms(90_000);
 const getEnv = useSuiteEnv(import.meta.url);
-const RETAINED_OLDER_VERSIONS = ["1.0.82", "1.0.83", "1.0.84", "1.0.85"];
+const RETAINED_OLDER_VERSIONS = ["1.0.82", "1.0.83", "1.0.84", "1.0.85", "1.0.86"];
 const UPGRADED_MODEL_NAME = "fixture-model-v2";
 const UPGRADED_QUALIFIED_MODEL = `${FIXTURE_PROVIDER}:${UPGRADED_MODEL_NAME}`;
 
@@ -69,8 +69,8 @@ async function readPublishedStatus(duroxideClient, orchId) {
     return { status: customStatus?.status ?? null, responseVersion: Number(customStatus?.responseVersion) || 0 };
 }
 
-describe("retained older orchestration versions (1.0.82..1.0.85 -> 1.0.86)", () => {
-    it("replays tools, waits, and multi-turn history on each older version and upgrades cleanly to 1.0.86", { timeout: TIMEOUT }, async () => {
+describe("retained older orchestration versions (1.0.82..1.0.85 -> 1.0.87)", () => {
+    it("replays tools, waits, and multi-turn history on each older version and upgrades cleanly to 1.0.87", { timeout: TIMEOUT }, async () => {
         const env = await getEnv();
         const markerCalls = [];
         const markerTool = defineTool("record_compat_marker", {
@@ -196,7 +196,7 @@ describe("retained older orchestration versions (1.0.82..1.0.85 -> 1.0.86)", () 
                             `${version} still on ${version} after Turn 2`,
                         ).toBe(version);
 
-                        // Upgrade handoff: setSessionModel triggers versionedContinueAsNew -> 1.0.86.
+                        // Upgrade handoff: setSessionModel triggers versionedContinueAsNew -> 1.0.87.
                         // The new execution first runs a "Continue on <model>." turn. Wait until its
                         // reply is published, or Turn 3's sendAndWait takes that reply as its own.
                         const turn2Response = await readLatestResponse(duroxideClient, orchId);
@@ -226,7 +226,7 @@ describe("retained older orchestration versions (1.0.82..1.0.85 -> 1.0.86)", () 
                         const executions = await duroxideClient.listExecutions(orchId);
                         expect(executions.length, `${version} crossed continue-as-new boundary`).toBeGreaterThanOrEqual(2);
 
-                        // Turn 3: runs on 1.0.86 with history, facts, and CMS state intact
+                        // Turn 3: runs on 1.0.87 with history, facts, and CMS state intact
                         const turn3 = await session.sendAndWait(
                             `TURN3_AFTER_UPGRADE COMPAT_V=${version}`,
                             TURN_TIMEOUT,

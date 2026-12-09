@@ -440,7 +440,7 @@ export function* dropConvertedMessages(runtime: DurableSessionRuntime, raw: unkn
 
 export function bufferChildUpdate(
     runtime: DurableSessionRuntime,
-    update: { sessionId: string; updateType: string; content: string; cycleOrigin?: "cron" | "cron_at"; cycleStatus?: "quiet" | "material" | "blocked"; verdict?: import("../types.js").ChildSessionVerdict },
+    update: import("./agents.js").ChildUpdate,
     observedAtMs: number,
 ): void {
     if (!runtime.state.pendingChildDigest) {
@@ -453,6 +453,9 @@ export function bufferChildUpdate(
     const nextEntry = {
         sessionId: update.sessionId,
         updateType: update.updateType,
+        ...(update.state ? { state: update.state } : {}),
+        ...(update.next ? { next: update.next } : {}),
+        ...(update.summary ? { summary: update.summary } : {}),
         ...(update.content ? { content: update.content.slice(0, 2000) } : {}),
         ...(update.cycleOrigin ? { cycleOrigin: update.cycleOrigin } : {}),
         ...(update.cycleStatus ? { cycleStatus: update.cycleStatus } : {}),
@@ -467,7 +470,7 @@ export function bufferChildUpdate(
         // minutes (childUpdateBatchMs) a child can finish and then start
         // waiting inside one window; the parent must still see the finish.
         const existing = runtime.state.pendingChildDigest.updates[existingIndex];
-        if (childUpdateRank(nextEntry.updateType) >= childUpdateRank(existing.updateType)) {
+        if (childUpdateRank(nextEntry.state ?? nextEntry.updateType) >= childUpdateRank(existing.state ?? existing.updateType)) {
             runtime.state.pendingChildDigest.updates[existingIndex] = nextEntry;
         }
     } else {
@@ -502,7 +505,7 @@ export function restorePendingChildDigest(
             continue;
         }
         const [older, newer] = chronology(entry) >= chronology(held) ? [held, entry] : [entry, held];
-        byChild.set(entry.sessionId, childUpdateRank(newer.updateType) >= childUpdateRank(older.updateType) ? newer : older);
+        byChild.set(entry.sessionId, childUpdateRank(newer.state ?? newer.updateType) >= childUpdateRank(older.state ?? older.updateType) ? newer : older);
     }
     runtime.state.pendingChildDigest = {
         startedAtMs: Math.min(digest.startedAtMs, current.startedAtMs),
@@ -542,13 +545,15 @@ export function buildPendingChildDigestSystemPrompt(runtime: DurableSessionRunti
         const agent = runtime.state.subAgents.find((entry) => entry.sessionId === update.sessionId);
         const label = agent?.orchId ?? update.sessionId;
         const task = agent?.task ? `Task: "${agent.task.slice(0, 120)}"\n` : "";
-        const status = agent?.status ?? update.updateType;
-        const resultText = String(update.content || agent?.result || "").trim();
-        const result = resultText ? resultText.slice(0, 240) : "(no summary)";
+        const status = update.state ?? agent?.status ?? update.updateType;
+        const resultText = update.content ?? (update.state ? "" : agent?.result);
+        const result = resultText?.slice(0, 600) || "(no response)";
         return `  - Agent ${label}\n` +
             `    ${task}` +
             `    Update: ${update.updateType}\n` +
             `    Status: ${status}\n` +
+            (update.next ? `    Next wake: ${update.next}\n` : "") +
+            (update.summary ? `    Cycle summary: ${update.summary}\n` : "") +
             `    Result: ${result}`;
     });
 

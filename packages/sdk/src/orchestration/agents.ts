@@ -4,7 +4,6 @@ import type {
     CommandMessage,
     CommandResponse,
     SerializableSessionConfig,
-    ChildSessionVerdict,
     SubAgentEntry,
 } from "../types.js";
 import {
@@ -19,6 +18,7 @@ import {
     SHUTDOWN_POLL_INTERVAL_MS,
     SHUTDOWN_TIMEOUT_MS,
     type DurableSessionRuntime,
+    type PendingChildDigest,
     type PendingShutdownState,
     type ShutdownMode,
 } from "./state.js";
@@ -53,7 +53,9 @@ export function isAgentWaitSettledStatus(status?: string): boolean {
     return isSubAgentTerminalStatus(status) || status === "idle" || status === "input_required";
 }
 
-export function parseChildUpdate(promptText?: string): { sessionId: string; updateType: string; content: string; cycleOrigin?: "cron" | "cron_at"; cycleStatus?: "quiet" | "material" | "blocked"; verdict?: ChildSessionVerdict } | null {
+export type ChildUpdate = Omit<PendingChildDigest["updates"][number], "observedAtMs"> & { content: string };
+
+export function parseChildUpdate(promptText?: string): ChildUpdate | null {
     if (typeof promptText !== "string") return null;
     const match = promptText.match(/^\[CHILD_UPDATE\s+([^\]]+)\]/);
     if (!match) return null;
@@ -74,10 +76,18 @@ export function parseChildUpdate(promptText?: string): { sessionId: string; upda
     const verdict = verdictField === "success" || verdictField === "partial" || verdictField === "blocked" || verdictField === "failed" || verdictField === "cancelled" || verdictField === "timed_out"
         ? verdictField
         : undefined;
+    const state = fields.get("state");
+    const hasState = state === "running" || state === "idle" || state === "completed" || state === "failed" || state === "cancelled";
+    const next = fields.get("next");
+    const body = promptText.slice(match[0].length).replace(/^\r?\n/, "");
+    const summary = fields.get("summary") === "1" ? /^Summary: ([^\n]*)\n/.exec(body) : null;
     return {
         sessionId,
         updateType,
-        content: promptText.split("\n").slice(1).join("\n").trim(),
+        content: summary ? body.slice(summary[0].length) : hasState ? body : body.trim(),
+        ...(hasState ? { state } : {}),
+        ...(state === "running" && next ? { next } : {}),
+        ...(summary ? { summary: summary[1] } : {}),
         ...(cycleOrigin ? { cycleOrigin } : {}),
         ...(cycleStatus ? { cycleStatus } : {}),
         ...(verdict ? { verdict } : {}),
@@ -120,7 +130,7 @@ export function areTrackedAgentsTerminal(subAgents: SubAgentEntry[], agentIds: s
 export function getStillRunningAgentIds(subAgents: SubAgentEntry[], agentIds: string[]): string[] {
     return agentIds.filter((agentId) => {
         const agent = findTrackedAgentByOrchId(subAgents, agentId);
-        return agent && !isSubAgentTerminalStatus(agent.status);
+        return agent && !isAgentWaitSettledStatus(agent.status);
     });
 }
 
@@ -272,7 +282,7 @@ export function applyChildStatusRead(
  */
 export function* applyChildUpdate(
     runtime: DurableSessionRuntime,
-    update: { sessionId: string; updateType: string; content: string },
+    update: ChildUpdate,
     options: { lookupStatus?: boolean } = {},
 ): Generator<any, boolean, any> {
     runtime.ctx.traceInfo(`[orch] child update from=${update.sessionId} type=${update.updateType}`);
@@ -288,6 +298,11 @@ export function* applyChildUpdate(
     // Any substantive update from the child satisfies the spawn-time
     // report expectation.
     agent.expectsReport = false;
+
+    if (update.state) {
+        agent.status = update.state;
+        return true;
+    }
 
     if (update.updateType === "completed") {
         agent.status = "completed";
@@ -468,7 +483,8 @@ export function* refreshTrackedSubAgents(
                 }
                 const rawStatus = child.status ?? localStatus ?? "running";
                 const normalizedStatus =
-                    rawStatus === "failed" ? "failed"
+                    rawStatus === "idle" || rawStatus === "input_required" ? rawStatus
+                        : rawStatus === "failed" ? "failed"
                         : rawStatus === "cancelled" ? "cancelled"
                             : rawStatus === "waiting" ? "waiting"
                                 : rawStatus === "completed" ? "completed"
@@ -522,7 +538,7 @@ export function* notifyParentOfTerminalState(
         }
         const verdict = updateType === "completed" ? "success" : "cancelled";
         yield runtime.manager.sendToSession(runtime.options.parentSessionId,
-            `[CHILD_UPDATE from=${runtime.input.sessionId} type=${updateType} iter=${runtime.state.iteration} verdict=${verdict}]\n${reason}`);
+            `[CHILD_UPDATE from=${runtime.input.sessionId} type=${updateType} iter=${runtime.state.iteration} verdict=${verdict} state=${updateType}]\n${reason}`);
     } catch (err: any) {
         runtime.ctx.traceInfo(`[orch] parent notification on ${updateType} failed: ${err.message} (non-fatal)`);
     }
@@ -1080,10 +1096,7 @@ export function* handleSubAgentAction(
                 try {
                     const rawStatus: string = yield runtime.manager.getSessionStatus(agent.sessionId);
                     const parsed = JSON.parse(rawStatus);
-                    if (parsed.status === "completed" || parsed.status === "failed" || parsed.status === "idle") {
-                        agent.status = parsed.status === "failed" ? "failed" : "completed";
-                        agent.result = getChildResultFromStatus(parsed, agent.result)?.slice(0, 1000);
-                    }
+                    applyChildStatusRead(agent, parsed, "check_agents");
                     statusLines.push(
                         `  - Agent ${agent.orchId}\n` +
                         `    Task: "${agent.task.slice(0, 120)}"\n` +
@@ -1153,10 +1166,7 @@ export function* handleSubAgentAction(
                 return true;
             }
 
-            const stillRunning = targetIds.filter((id: string) => {
-                const agent = state.subAgents.find(a => a.orchId === id);
-                return agent && !isSubAgentTerminalStatus(agent.status);
-            });
+            const stillRunning = getStillRunningAgentIds(state.subAgents, targetIds);
 
             if (stillRunning.length === 0) {
                 queueFollowup(runtime, buildWaitForAgentsFollowup(state.subAgents, targetIds));

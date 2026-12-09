@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+Child turn-end notices now distinguish an idle child from one with a scheduled
+wake. Parents receive both the cycle summary and the beginning of the child's
+answer. Wake policies and terminal outcomes are unchanged (#476).
+
+Session orchestration 1.0.87 changes the order and inputs of durable calls.
+Stop old workers before starting new ones: old workers do not register 1.0.87.
+Versions 1.0.82–1.0.86 remain registered for replay and upgrade at continue-as-new.
+No CMS migration or Workflow controller change.
+
 ## 0.8.24 — 2026-12-08
 
 **Upgrade: rolling deploy from 0.8.23 works.** No migration and no

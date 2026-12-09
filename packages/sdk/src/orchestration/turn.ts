@@ -309,7 +309,7 @@ function* projectNonRetryableTurnFailure(
         try {
             yield runtime.manager.sendToSession(
                 runtime.options.parentSessionId,
-                `[CHILD_UPDATE from=${runtime.input.sessionId} type=failed iter=${runtime.state.iteration} verdict=failed]\n${errorMessage.slice(0, 2000)}`,
+                `[CHILD_UPDATE from=${runtime.input.sessionId} type=failed iter=${runtime.state.iteration} verdict=failed state=failed]\n${errorMessage.slice(0, 2000)}`,
             );
             runtime.state.reportedFirstCompletionToParent = true;
         } catch (err: any) {
@@ -1383,8 +1383,13 @@ export function* handleTurnResult(
                 return;
             }
 
+            // Read the timer the scheduler actually armed (including resumed
+            // waits and exhausted cron_at schedules), not a second clock.
+            if (!(options.parentSessionId && runtime.input.isSystem && !state.cronSchedule && !state.cronAtSchedule)) {
+                yield* schedulePostTurnContinuation(runtime);
+            }
             if (options.parentSessionId) {
-                const cycleReport = (result as any).cycleReport;
+                const cycleReport = result.cycleReport;
                 const cycleMaterial = cycleReport?.status === "material" || cycleReport?.status === "blocked"
                     ? true
                     : cycleReport?.status === "quiet"
@@ -1409,16 +1414,21 @@ export function* handleTurnResult(
                 if (wakeDecision.wake || firstParentReport) {
                     state.reportedFirstCompletionToParent = true;
                     try {
+                        const timer = state.activeTimer;
+                        const running = timer && (timer.type === "wait" || timer.type === "cron" || timer.type === "cron_at");
+                        const summary = cycleReport?.summary?.slice(0, 600).replace(/[\r\n]+/g, " ");
+                        const prefix = summary ? `Summary: ${summary}\n` : "";
                         const meta = [
                             `from=${runtime.input.sessionId}`,
                             `type=completed`,
                             `iter=${state.iteration}`,
+                            running ? `state=running next=${new Date(timer.deadlineMs).toISOString()}` : "state=idle",
+                            ...(summary ? ["summary=1"] : []),
                             ...(cycleOrigin ? [`cycle=${cycleOrigin}`] : []),
                             ...(cycleReport?.status ? [`status=${cycleReport.status}`] : []),
                         ].join(" ");
-                        const notifyContent = cycleReport?.summary || result.content;
                         yield runtime.manager.sendToSession(options.parentSessionId,
-                            `[CHILD_UPDATE ${meta}]\n${notifyContent.slice(0, 2000)}`);
+                            `[CHILD_UPDATE ${meta}]\n${prefix}${result.content.slice(0, 2000 - prefix.length)}`);
                     } catch (err: any) {
                         ctx.traceInfo(`[orch] sendToSession(parent) failed: ${err.message} (non-fatal)`);
                     }
@@ -1429,13 +1439,7 @@ export function* handleTurnResult(
                     }]);
                 }
 
-                if (runtime.input.isSystem && !state.cronSchedule && !state.cronAtSchedule) {
-                    ctx.traceInfo(`[orch] system sub-agent completed turn, continuing loop`);
-                    return;
-                }
             }
-
-            yield* schedulePostTurnContinuation(runtime);
             return;
         }
 
@@ -1467,38 +1471,6 @@ export function* handleTurnResult(
             // let it ride into every retry until a turn actually runs.
             if (budgetRefusal) {
                 yield* stashBudgetRefusedPrompt(runtime, sourcePrompt, clientMessageIds, isBootstrap, requiredTool, "budget", sender, attachments);
-            }
-
-            if (options.parentSessionId) {
-                const notifyContent = result.content
-                    ? result.content.slice(0, 2000)
-                    : `[wait: ${result.reason} (${result.seconds}s)]`;
-                // ≥1.0.71: a bare wait is a heartbeat (waitIsHeartbeat). The
-                // child interrupts its parent from a wait only with
-                // wait({material: true}); the QUESTION FOR PARENT coercion
-                // stays material inside the classifier.
-                const wakeDecision = shouldWakeParentForChildUpdate({
-                    update: {
-                        kind: "wait",
-                        summary: notifyContent,
-                        waitIsHeartbeat: true,
-                        ...((result as any).material === true ? { material: true } : {}),
-                    },
-                    contract: state.config.childContract,
-                });
-                if (wakeDecision.wake) {
-                    try {
-                        yield runtime.manager.sendToSession(options.parentSessionId,
-                            `[CHILD_UPDATE from=${runtime.input.sessionId} type=wait iter=${state.iteration}]\n${notifyContent}`);
-                    } catch (err: any) {
-                        ctx.traceInfo(`[orch] sendToSession(parent) wait failed: ${err.message} (non-fatal)`);
-                    }
-                } else {
-                    yield runtime.manager.recordSessionEvent(runtime.input.sessionId, [{
-                        eventType: "session.child_update_suppressed",
-                        data: { direction: "child_to_parent", updateType: "wait", ...wakeDecision },
-                    }]);
-                }
             }
 
             ctx.traceInfo(`[orch] durable timer: ${result.seconds}s (${result.reason})`);
@@ -1552,6 +1524,38 @@ export function* handleTurnResult(
                 budget: gate === "budget",
                 ...(gate ? { gate } : {}),
             };
+            if (options.parentSessionId) {
+                const notifyContent = result.content
+                    ? result.content.slice(0, 2000)
+                    : `[wait: ${result.reason} (${result.seconds}s)]`;
+                // ≥1.0.71: a bare wait is a heartbeat (waitIsHeartbeat). The
+                // child interrupts its parent from a wait only with
+                // wait({material: true}); the QUESTION FOR PARENT coercion
+                // stays material inside the classifier.
+                const wakeDecision = shouldWakeParentForChildUpdate({
+                    update: {
+                        kind: "wait",
+                        summary: notifyContent,
+                        waitIsHeartbeat: true,
+                        ...((result as any).material === true ? { material: true } : {}),
+                    },
+                    contract: state.config.childContract,
+                });
+                if (wakeDecision.wake) {
+                    try {
+                        yield runtime.manager.sendToSession(options.parentSessionId,
+                            `[CHILD_UPDATE from=${runtime.input.sessionId} type=wait iter=${state.iteration} state=running next=${new Date(state.activeTimer.deadlineMs).toISOString()}]\n${notifyContent}`);
+                    } catch (err: any) {
+                        ctx.traceInfo(`[orch] sendToSession(parent) wait failed: ${err.message} (non-fatal)`);
+                    }
+                } else {
+                    yield runtime.manager.recordSessionEvent(runtime.input.sessionId, [{
+                        eventType: "session.child_update_suppressed",
+                        data: { direction: "child_to_parent", updateType: "wait", ...wakeDecision },
+                    }]);
+                }
+            }
+
             return;
         }
 

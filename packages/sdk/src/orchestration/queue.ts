@@ -431,7 +431,7 @@ function giveBackCarriedWork(
         if (carried.digest) {
             const laterEntries = laterWork.flatMap((work) => work.digest?.updates ?? []);
             const kept = carried.digest.updates.filter((entry) => !laterEntries.some((next) =>
-                next.sessionId === entry.sessionId && childUpdateRank(next.updateType) >= childUpdateRank(entry.updateType)));
+                next.sessionId === entry.sessionId && childUpdateRank(next.state ?? next.updateType) >= childUpdateRank(entry.state ?? entry.updateType)));
             if (kept.length > 0) restorePendingChildDigest(runtime, { ...carried.digest, updates: kept }, chronology);
             ctx.traceInfo(`[drain] a prompt that was not queued gave back the child digest it carried (${kept.length} update(s); ${carried.digest.updates.length - kept.length} a later prompt carries)`);
         }
@@ -511,7 +511,7 @@ function giveBackDroppedPromptWork(runtime: DurableSessionRuntime, item: any, wh
     const digest = carriedChildDigestOf(item?.carriedChildDigest);
     if (digest) {
         const kept = digest.updates.filter((entry) => !laterEntries.some((next) =>
-            next.sessionId === entry.sessionId && childUpdateRank(next.updateType) >= childUpdateRank(entry.updateType)));
+            next.sessionId === entry.sessionId && childUpdateRank(next.state ?? next.updateType) >= childUpdateRank(entry.state ?? entry.updateType)));
         if (kept.length > 0) restorePendingChildDigest(runtime, { ...digest, updates: kept }, observedChronology);
         ctx.traceInfo(`[${where}] a queued prompt dropped by a cancel gave back the child digest it carried (${kept.length} update(s); ${digest.updates.length - kept.length} a later queued prompt carries)`);
     }
@@ -1072,7 +1072,7 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
 
         const childUpdate = parseChildUpdate(msg.prompt);
         if (childUpdate) {
-            const key = `${childUpdate.sessionId}|${childUpdate.updateType}|${childUpdate.content ?? ""}`;
+            const key = JSON.stringify(childUpdate);
             if (!seenChildUpdates.has(key)) {
                 seenChildUpdates.add(key);
                 const wasExpectingReport = state.subAgents.find(
@@ -1087,7 +1087,7 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
                 const lookupStatus = childStatusNeededNow(runtime)
                     || !(stash.some(isInteractiveFifoItem) || fifoHasInteractiveItems(runtime));
                 const tracked = yield* applyChildUpdate(runtime, childUpdate, { lookupStatus });
-                if (tracked && !lookupStatus) {
+                if (tracked && !childUpdate.state && !lookupStatus) {
                     deferChildStatusLookup(runtime, childUpdate.sessionId, childUpdate.updateType, wasExpectingReport);
                 } else if (tracked) {
                     forgetDeferredChildStatusLookup(runtime, childUpdate.sessionId);
@@ -1434,7 +1434,7 @@ function* sweepMessagesBeforePromptDispatch(runtime: DurableSessionRuntime): Gen
 
         const childUpdate = parseChildUpdate(msg.prompt);
         if (childUpdate) {
-            const key = `${childUpdate.sessionId}|${childUpdate.updateType}|${childUpdate.content ?? ""}`;
+            const key = JSON.stringify(childUpdate);
             if (!seenChildUpdates.has(key)) {
                 seenChildUpdates.add(key);
                 const wasExpectingReport = state.subAgents.find(
@@ -1446,7 +1446,7 @@ function* sweepMessagesBeforePromptDispatch(runtime: DurableSessionRuntime): Gen
                 // a live or queued agent wait, or a shutdown, needs them now.
                 const lookupStatus = childStatusNeededNow(runtime);
                 const tracked = yield* applyChildUpdate(runtime, childUpdate, { lookupStatus });
-                if (tracked && !lookupStatus) {
+                if (tracked && !childUpdate.state && !lookupStatus) {
                     deferChildStatusLookup(runtime, childUpdate.sessionId, childUpdate.updateType, wasExpectingReport);
                 } else if (tracked) {
                     forgetDeferredChildStatusLookup(runtime, childUpdate.sessionId);
@@ -1873,7 +1873,7 @@ function* processPendingChildDigest(runtime: DurableSessionRuntime): Generator<a
                                 : update.updateType === "completed"
                                     ? "completed"
                                     : "progress",
-                    summary: update.content,
+                    summary: update.summary || update.content,
                     ...(update.cycleOrigin ? { cyclic: true } : {}),
                     ...(update.cycleStatus === "material" || update.cycleStatus === "blocked"
                         ? { material: true }
