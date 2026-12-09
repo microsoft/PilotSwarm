@@ -346,6 +346,14 @@ their comments in place:
         </g>
       </svg>
 
+- Cards and panels take comments with no extra markup: a `div`, `section`,
+  `article` or similar block that holds text and no smaller block is a part,
+  for example `<div class="kpi"><strong>4.7 / 5</strong><span>CSAT</span></div>`.
+  A block with an `aria-label` (or `aria-labelledby`) is a group that takes
+  comments too. Buttons, links and form fields never get a comment button.
+- A card without an `id` or `data-part` keeps its comments only while its
+  text stays the same. Give a card that you will update an `id` (or
+  `data-part`), so its comments stay on it as "Text changed".
 - After a redraw that changed a commented part, `reanchor` or `resolve` the
   thread. The `canvas-apps` skill has the details.
 

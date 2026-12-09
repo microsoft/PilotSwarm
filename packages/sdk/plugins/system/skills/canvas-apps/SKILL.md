@@ -366,7 +366,9 @@ again.
 People who can write to the session can comment on any canvas in the portal:
 on a text selection, a paragraph, a heading, a list item, a table row or cell,
 a diagram label (svg `<text>`), a whole diagram (svg), any element with
-`data-part`, or the whole canvas. You do not build this.
+`data-part`, a card (a `div`, `section` or similar block that holds text and no
+smaller block), a group with an `aria-label`, or the whole canvas. Buttons,
+links and form fields never get a comment button. You do not build this.
 The portal adds it to every canvas.
 
 - **How they reach you.** A person saves comments, then sends them. You get one
@@ -379,6 +381,10 @@ The portal adds it to every canvas.
 - **Keep element ids stable across redraws.** Comments find their place by
   element `id` first. Give sections, rows and charts an `id`, and keep it when
   you redraw.
+- **Cards need no markup to take comments**, but an anonymous card keeps
+  its comments only while its text stays the same. Give a card that you will
+  update an `id` or `data-part`; then its comments stay on it as "Text
+  changed". Do not reuse one `id` or `data-part` name for two elements.
 - **Make diagram boxes commentable.** Give every diagram an `id`. Wrap each
   node, its shape and its labels, in `<g id="..." data-part="...">`; for HTML
   boxes, put `data-part` on the box. Then a whole box takes comments and stays

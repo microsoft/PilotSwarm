@@ -82,6 +82,10 @@ export type CommentTarget = {
     id?: string;
     scope?: { id: string; path: string };
     part?: { svg: string; name: string };
+    /** Supporting evidence for an anonymous part: its role, an aria-label unique in its scope, and its sorted class names. */
+    role?: string;
+    label?: string;
+    classes?: string;
     text: string;
     hash: string;
     same?: { count: number; index: number; prev: string; next: string };
@@ -277,12 +281,15 @@ function checkStrings(v: unknown, max: number): boolean {
 
 function checkTarget(t: unknown): string | null {
     if (!isPlainObject(t)) return "target must be an object";
-    const extra = unknownKeys(t, ["tag", "id", "scope", "part", "text", "hash", "same", "table"]);
+    const extra = unknownKeys(t, ["tag", "id", "scope", "part", "role", "label", "classes", "text", "hash", "same", "table"]);
     if (extra) return `target has an unknown field ${extra}`;
     if (typeof t.tag !== "string" || !t.tag || t.tag.length > 32) return "target.tag is required";
     if (t.id !== undefined && (typeof t.id !== "string" || t.id.length > 200)) return "target.id must be a string";
     if (t.scope !== undefined && (!isPlainObject(t.scope) || unknownKeys(t.scope, ["id", "path"]) || typeof t.scope.id !== "string" || typeof t.scope.path !== "string")) return "target.scope must be { id, path }";
     if (t.part !== undefined && (!isPlainObject(t.part) || unknownKeys(t.part, ["svg", "name"]) || typeof t.part.svg !== "string" || typeof t.part.name !== "string")) return "target.part must be { svg, name }";
+    if (t.role !== undefined && (typeof t.role !== "string" || t.role.length > 64)) return "target.role must be a string of at most 64 characters";
+    if (t.label !== undefined && (typeof t.label !== "string" || t.label.length > 500)) return "target.label must be a string of at most 500 characters";
+    if (t.classes !== undefined && (typeof t.classes !== "string" || t.classes.length > 512)) return "target.classes must be a string of at most 512 characters";
     if (typeof t.text !== "string") return "target.text is required";
     if (typeof t.hash !== "string" || !t.hash || t.hash.length > 128) return "target.hash is required";
     if (t.same !== undefined) {
@@ -624,15 +631,18 @@ const TAG_NAMES: Record<string, string> = {
     p: "paragraph", h1: "heading", h2: "heading", h3: "heading", h4: "heading", h5: "heading", h6: "heading",
     li: "list item", tr: "table row", td: "table cell", th: "table header cell", pre: "code block",
     blockquote: "quote", figure: "figure",
+    div: "block", section: "section", article: "article", aside: "aside", header: "header", footer: "footer",
+    main: "main area", nav: "navigation", figcaption: "figure caption", dt: "term", dd: "definition", summary: "summary",
 };
 
-function describeTarget(t: { tag?: unknown; id?: unknown; part?: unknown } | undefined): string {
+function describeTarget(t: { tag?: unknown; id?: unknown; part?: unknown; label?: unknown } | undefined): string {
     if (!t) return "a part";
     const tag = String(t.tag ?? "");
     const name = TAG_NAMES[tag] ?? (tag ? `${tag} element` : "part");
     if (typeof t.id === "string" && t.id) return `${name} #${t.id}`;
     const part = isPlainObject(t.part) ? t.part : null;
     if (part && typeof part.name === "string") return `chart part "${part.name}"`;
+    if (typeof t.label === "string" && t.label) return `${name} ${JSON.stringify(t.label.slice(0, 80))}`;
     return name;
 }
 
