@@ -480,7 +480,7 @@ export function canvasCommentKit() {
         const c = cache();
         if (c.index && c.index.doc === doc) return c.index;
         builds++;
-        const idx = { doc, rec: new WeakMap(), parts: [], pool: new Map(), byText: new Map(), ids: new Map(), labels: new Map(), dataParts: [] };
+        const idx = { doc, rec: new WeakMap(), parts: [], pool: new Map(), byText: new Map(), ids: new Map(), labels: new Map(), dataParts: [], controls: [], under: new WeakMap() };
         c.index = idx;
         const root = doc.documentElement;
         if (!root) return idx;
@@ -503,6 +503,7 @@ export function canvasCommentKit() {
             }
             idx.rec.set(el, rec);
             order.push(rec);
+            if (rec.ctl && !rec.inCtl) idx.controls.push(el);
             const label = ariaLabel(el);
             if (label) push(idx.labels, label, el);
             if (el.hasAttribute("data-part")) idx.dataParts.push(el);
@@ -591,6 +592,18 @@ export function canvasCommentKit() {
             if (isControl(n)) return true;
         }
         return false;
+    }
+
+    // The outermost controls (and editable or inert areas) inside a part,
+    // from the index. Kept until the next page change.
+    function controlsUnder(el) {
+        const idx = index(el.ownerDocument);
+        let list = idx.under.get(el);
+        if (!list) {
+            list = idx.controls.filter((c) => c !== el && el.contains(c));
+            idx.under.set(el, list);
+        }
+        return list;
     }
 
     // A named region (or data-part box) that holds smaller parts. Hover
@@ -1553,9 +1566,18 @@ export function canvasCommentKit() {
             return { x, y: r.top + Math.max(0, (Math.min(r.height, 40) - BTN) / 2), dir };
         }
 
-        // Whether a button at this spot would cover a page control: the
-        // topmost page element at its centre or a corner is in a control.
-        function coversControl(s) {
+        // Whether a button at this spot would cover a page control: its
+        // whole square against every control inside the part, and the
+        // topmost page element at its centre and corners for a control
+        // that lies over the part from elsewhere on the page.
+        function coversControl(s, part) {
+            const hit = (c) => {
+                for (const q of c.getClientRects()) {
+                    if ((q.width > 0 || q.height > 0) && q.left < s.x + BTN && q.right > s.x && q.top < s.y + BTN && q.bottom > s.y) return true;
+                }
+                return false;
+            };
+            for (const c of controlsUnder(part)) if (hit(c)) return true;
             if (typeof doc.elementsFromPoint !== "function") return false;
             const pts = [[BTN / 2, BTN / 2], [3, 3], [BTN - 3, 3], [3, BTN - 3], [BTN - 3, BTN - 3]];
             for (const [dx, dy] of pts) {
@@ -1728,7 +1750,7 @@ export function canvasCommentKit() {
                     for (const s0 of [spotFor(el, k), spotOther(el, k)]) {
                         if (!s0) continue;
                         const s = settle(s0);
-                        if (coversControl(s)) continue;
+                        if (coversControl(s, el)) continue;
                         put(b, s);
                         shown = true;
                         break;
