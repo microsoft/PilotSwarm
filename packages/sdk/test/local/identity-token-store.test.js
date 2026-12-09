@@ -691,7 +691,7 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
         })).toBe(true);
         expect(await count()).toBe(1);
     });
-    it("TS22 MED-1-CANONICAL: a stored requestedScope that is not already canonical reads as unbound on both read paths", async () => {
+    it("TS22 a stored requestedScope that is not already canonical reads as unbound on both read paths", async () => {
         const t = sid("ts22");
         await catalog.createSession(t, { model: "m", owner: ownerInfo(OWNER), identityMode: "user" });
         const make = async (requestedScope) => {

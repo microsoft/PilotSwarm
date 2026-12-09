@@ -322,7 +322,7 @@ test("PT-12 the three RPCs are in the protocol as owner-only session writes", as
 });
 
 // Connected sessions: the owner's own view of the trees that hold their token.
-test("PT-33 WF-SCRIPT-TOOLS: there is no per-step or per-tool grant route; the only approval is the Allow prompt", async () => {
+test("PT-33 there is no per-step or per-tool grant route; the only approval is the Allow prompt", async () => {
     const { getOperation } = await import("pilotswarm-sdk/api");
     assert.equal(getOperation("grantWorkflowScriptTool") ?? null, null);
     const { runtime } = fixture();
@@ -439,7 +439,7 @@ test("PT-18 the owner's approval queue lists pending requests from any of their 
     assert.doesNotMatch(JSON.stringify(res), /Title|promptExcerpt|Nightly digest|Hourly check|Query helper|List my bugs|httpPath|\/acct\/Secret|Secret|resourceProject|resourceOrganization|httpRoute|httpMethod/);
 });
 
-test("PT-UX2 the owner's queue serves a stored base URL and drops one that carries a query string", async () => {
+test("PT-URL the owner's queue serves a stored base URL and drops one that carries a query string", async () => {
     const base = "https://api.example.test/acct/Project%20Space/items/query";
     const rows = [
         { ...PENDING_ROWS[0], requestId: "q-url", context: { ...PENDING_ROWS[0].context, baseUrl: base } },

@@ -595,7 +595,7 @@ export interface WorkflowRuntimeDeps {
      */
     enabled: () => boolean;
     /**
-     * SI-28: the deployment's step-kind policy (PILOTSWARM_WORKFLOW_STEP_KINDS, step-kind-policy.ts). Every state is checked
+     * The deployment's step-kind policy (PILOTSWARM_WORKFLOW_STEP_KINDS, step-kind-policy.ts). Every state is checked
      * before it is admitted: a step kind its Workflow session's mode may not run ends the state with a runtime error
      * (details.code WORKFLOW_STEP_KIND_NOT_ALLOWED) and nothing of it starts. Absent or null: no policy.
      */
@@ -607,7 +607,7 @@ export interface WorkflowRuntimeDeps {
      */
     openToolExecutor: (sessionId: string, binding: WorkflowToolBinding, step: number, options?: { signal?: AbortSignal }) => Promise<WorkflowToolExecutor>;
     /**
-     * WF-SCRIPT-TOOLS: owner-token tools for scripts in a Run-as-me tree (identity-script-tools.ts). Without it such a
+     * Owner-token tools for scripts in a Run-as-me tree (identity-script-tools.ts). Without it such a
      * script's tool calls are refused as before.
      */
     identityScriptTools?: IdentityScriptToolsDeps;
@@ -2340,7 +2340,7 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         // A run with an accepted stop admits nothing (store.enterNode decides it again under the locks; a stop is never
         // withdrawn, so this early answer only saves the evaluation).
         if (ACTIVE_RUN_STATUSES.includes(run.status) && run.stop !== null) return stoppingRefusal(run);
-        // SI-28: a step kind the Workflow session's mode may not run is refused before anything of the state starts, whatever
+        // A step kind the Workflow session's mode may not run is refused before anything of the state starts, whatever
         // the definition was checked against when it was saved (an older definition, a policy or mode changed since).
         const stepKindRefusal = await stepKindRefusalOf(run, node);
         // A branch's states see its manifest item and index.
@@ -3346,7 +3346,7 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         const ir = await irOf(run);
         const node = nodeOf(ir, executed.nodeId);
         if (node.type !== "decision") throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", `${executed.nodeId} is not a Decision state.`);
-        // SEC-SI28-001: the current step-kind policy is checked again at the effect's entry, and on each retry, so a step
+        // The current step-kind policy is checked again at the effect's entry, and on each retry, so a step
         // admitted under an older policy (before a restart, a worker roll or a changed setting) never starts its effect.
         const kindRefusal = await stepKindRefusalOf(run, node);
         if (kindRefusal) return { kind: "result", result: kindRefusal };
@@ -3444,7 +3444,7 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         const node = nodeOf(ir, executed.nodeId);
         if (node.type !== "script") throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", `${executed.nodeId} is not a script state.`);
         if (!deps.enabled()) return { kind: "result", result: runtimeError("unavailable", WORKFLOW_SCRIPTS_DISABLED_MESSAGE) };
-        // SEC-SI28-001: the current step-kind policy is checked again at the effect's entry, and on each retry, so a step
+        // The current step-kind policy is checked again at the effect's entry, and on each retry, so a step
         // admitted under an older policy (before a restart, a worker roll or a changed setting) never starts its effect.
         const kindRefusal = await stepKindRefusalOf(run, node);
         if (kindRefusal) return { kind: "result", result: kindRefusal };
@@ -3560,7 +3560,7 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
                 throw scriptToolError(scrubbed ? IDENTITY_USER_AUTH_UNAVAILABLE_MESSAGE : CREDENTIAL_REQUEST_UNSUPPORTED_MESSAGE);
             }
             if (scrubbed) {
-                // WF-SCRIPT-TOOLS: identityToolRoute decides each call. A delegated tool runs host-side as the owner and a
+                // identityToolRoute decides each call. A delegated tool runs host-side as the owner and a
                 // display-only canvas tool runs host-side through the canvas handlers (never in a test run); the token
                 // stays on the host and only the result reaches the script. Every other tool is refused with coded text.
                 if (testFixtures === null && deps.identityScriptTools) {
@@ -3694,7 +3694,7 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         const ir = await irOf(run);
         const node = nodeOf(ir, executed.nodeId);
         if (node.type !== "spawn") throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", `${executed.nodeId} is not a spawn state.`);
-        // SEC-SI28-001: the current step-kind policy is checked again at the effect's entry, and on each retry, so a step
+        // The current step-kind policy is checked again at the effect's entry, and on each retry, so a step
         // admitted under an older policy (before a restart, a worker roll or a changed setting) never starts its effect.
         const kindRefusal = await stepKindRefusalOf(run, node);
         if (kindRefusal) return { kind: "result", result: kindRefusal };
@@ -3999,7 +3999,7 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
             });
             return { wake: true };
         };
-        // SEC-SI28-001: the current step-kind policy is checked again before an agent session is created or prompted, on
+        // The current step-kind policy is checked again before an agent session is created or prompted, on
         // every attempt; a refusal fails the state (winner controller) and the controller's collection ends a child an
         // earlier attempt created.
         {

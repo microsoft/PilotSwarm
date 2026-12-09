@@ -30,7 +30,7 @@ while IFS='|' read -r n fo wr inv want; do
   [ "$got" = "$want" ] || fails=$((fails+1))
   echo "$n $got expected=$want $st"
 done <<<"$CASES"
-# SEC-WF-001: WorkflowMessaging.tla | CheckOnDelivery | IgnoreRoot | invariants | expected
+# Messaging: WorkflowMessaging.tla | CheckOnDelivery | IgnoreRoot | invariants | expected
 MCASES="
 msg_main|TRUE|FALSE|TypeOK NoCrossTreeDelivery|PASS
 msg_entryonly|FALSE|FALSE|NoCrossTreeDelivery|VIOLATED

@@ -705,7 +705,7 @@ test("TP-38 a request the server lists as expired (no bound scope) never prompts
     assert.equal(calls.acquire.length, 0);
 });
 
-test("TP-38b MED-1-LIVE an approval event is only a hint: no prompt or sign-in unless the server lists the request live and bound", async () => {
+test("TP-38b an approval event is only a hint: no prompt or sign-in unless the server lists the request live and bound", async () => {
     let pending = [];
     const { controller, store, calls } = makeController({ pending: () => pending });
     // The server does not list it: the event alone prompts nothing and renews nothing.
@@ -725,7 +725,7 @@ test("TP-38b MED-1-LIVE an approval event is only a hint: no prompt or sign-in u
     assert.equal(calls.acquire.length, 0);
 });
 
-test("TP-38c MED-1-LIVE an acquisition in flight is rechecked with the server before the token is sent, for approval, renewal and retry", async () => {
+test("TP-38c an acquisition in flight is rechecked with the server before the token is sent, for approval, renewal and retry", async () => {
     let pending = [queued({ requestId: "r-1", sessionId: "idc", rootSessionId: "ida" })];
     let onAcquire = () => {};
     const { controller, store, calls } = makeController({
@@ -788,7 +788,7 @@ test("TP-38c MED-1-LIVE an acquisition in flight is rechecked with the server be
     assert.deepEqual(calls.submit.map((c) => c.requestId), ["r-5"]);
 });
 
-test("TP-38d MED-1-LIVE a failed silent renewal or an automatic retry is offered again only after the server confirms it live", async () => {
+test("TP-38d a failed silent renewal or an automatic retry is offered again only after the server confirms it live", async () => {
     // A silent renewal fails and the server no longer lists the request: no prompt, nothing queued.
     let pending = [queued({ requestId: "s-1", sessionId: "idc", rootSessionId: "ida", kind: "renewal" })];
     let onAcquire = () => CANARY;
@@ -845,7 +845,7 @@ test("TP-38d MED-1-LIVE a failed silent renewal or an automatic retry is offered
     assert.equal(calls.submit.filter((c) => c.requestId !== "s-3").length, 0);
 });
 
-test("TP-38e MED-1-LIVE a newer server list that omits a request wins over an older positive answer, and the first deadline still holds", async () => {
+test("TP-38e a newer server list that omits a request wins over an older positive answer, and the first deadline still holds", async () => {
     // Each list read can be held back, so an older read can answer after a newer one.
     const reads = [];
     const { controller, store, calls } = makeController({ acquire: async () => CANARY });
@@ -962,7 +962,7 @@ test("TP-38e MED-1-LIVE a newer server list that omits a request wins over an ol
     noCanary(store);
 });
 
-test("TP-38f MED-1-LIVE the earliest deadline seen for a request holds while its sign-in is in flight, whatever a later read lists", async () => {
+test("TP-38f the earliest deadline seen for a request holds while its sign-in is in flight, whatever a later read lists", async () => {
     const reads = [];
     let finishSignIn;
     const { controller, store, calls } = makeController({ acquire: () => new Promise((resolve) => { finishSignIn = resolve; }) });
@@ -994,10 +994,10 @@ test("TP-38f MED-1-LIVE the earliest deadline seen for a request holds while its
     noCanary(store);
 });
 
-// UX-2: the card shows the request's base URL (scheme, host and path). Never a query string or body.
+// The card shows the request's base URL (scheme, host and path). Never a query string or body.
 const QUERY_BASE = "https://api.example.test/acct/Project%20Space/items/query";
 
-test("TP-UX2-1 the card shows the base URL of a query POST as its own row; no query string or body reaches UI state", async () => {
+test("TP-URL-1 the card shows the base URL of a query POST as its own row; no query string or body reaches UI state", async () => {
     const { controller, store } = makeController();
     controller.mergeSessionEvent("ida", approvalEvent({
         requestId: "r-url", askingSessionId: "ida", toolName: "example_rest", provider: "Example API", target: "acct",
@@ -1011,7 +1011,7 @@ test("TP-UX2-1 the card shows the base URL of a query POST as its own row; no qu
     noCanary(store);
 });
 
-test("TP-UX2-2 a request URL that carries a query, fragment or userinfo is not shown; the queue keeps a capped URL whole", async () => {
+test("TP-URL-2 a request URL that carries a query, fragment or userinfo is not shown; the queue keeps a capped URL whole", async () => {
     for (const bad of [`${QUERY_BASE}?api-version=7.1&sig=x`, `${QUERY_BASE}#f`, "https://u:p@api.example.test/x", "javascript:alert(1)"]) {
         const { controller, store } = makeController();
         controller.mergeSessionEvent("ida", approvalEvent({ requestId: "r-bad", askingSessionId: "ida", toolName: "example_rest", baseUrl: bad }));

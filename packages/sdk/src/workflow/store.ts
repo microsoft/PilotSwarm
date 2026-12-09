@@ -564,7 +564,7 @@ function authoritySessionFrom(row: Row): AuthoritySession {
         ...identityOfAuthorityRow(row),
     };
 }
-/** SEC-WF-001: the identity columns as stored; a missing, NULL or unknown mode stays unknown (null), so the rule refuses it. */
+/** The identity columns as stored; a missing, NULL or unknown mode stays unknown (null), so the rule refuses it. */
 function identityOfAuthorityRow(row: Row): Pick<AuthoritySession, "identityMode" | "identity" | "rootSessionId"> {
     const mode = row.identity_mode === "user" ? "user" as const : row.identity_mode === "managed" ? "managed" as const : null;
     const provider = strOrNull(row, "identity_provider");
@@ -7078,7 +7078,7 @@ export class WorkflowStore {
         return this.transaction<WorkflowIntakeClaimResult>(async client => {
             const locked = await this.lockIntakeExchange(client, envelope.exchangeId, recipientSessionId);
             if (!locked) return { result: "unverified", reason: "the exchange has no message to this session" };
-            // SEC-WF-001: a message crosses a Run-as-me tree only when the deployment opens interaction (user-session-settings.ts), checked whenever it was written; else nothing is claimed or written.
+            // A message crosses a Run-as-me tree only when the deployment opens interaction (user-session-settings.ts), checked whenever it was written; else nothing is claimed or written.
             if (!locked.sender || !locked.recipient || !sessionInteractionPermits(locked.sender, locked.recipient)) {
                 return { result: "unverified", reason: "the exchange's sender and this session are not in the same identity tree" };
             }

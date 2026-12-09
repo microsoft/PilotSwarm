@@ -12,9 +12,9 @@ const SEED = 0x63_6d_73;
 const ALICE = { provider: "entra", subject: "oid-alice" };
 const BOB = { provider: "entra", subject: "oid-bob" };
 
-// AUDIT-1 on PostgreSQL (HorizonDB runs the same CMS_MIGRATIONS through PgSessionCatalog).
+// The tool-call audit on PostgreSQL (HorizonDB runs the same CMS_MIGRATIONS through PgSessionCatalog).
 describe("migration 0121: identity_tool_calls, one audit table for every tool call made as the user", () => {
-    it("has the AUDIT-1 shape and indexes, and the store writes, settles once and reads per owner", { timeout: 240000 }, async () => {
+    it("has the audit table's shape and indexes, and the store writes, settles once and reads per owner", { timeout: 240000 }, async () => {
         const pool = new pg.Pool({ connectionString: getEnv().store, max: 3 });
         const schema = `it0121_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
         const role = `it0121_rt_${randomUUID().replace(/-/g, "").slice(0, 8)}`;
@@ -146,7 +146,7 @@ describe("migration 0121: identity_tool_calls, one audit table for every tool ca
     });
 });
 
-// UX-2 on PostgreSQL: the audit row keeps the base URL of the call, never a query string, and the URL is fixed once written.
+// On PostgreSQL: the audit row keeps the base URL of the call, never a query string, and the URL is fixed once written.
 describe("migration 0122: identity_tool_calls.base_url", () => {
     it("stores the base URL with the row, refuses a query or fragment, and never lets it change on settle", { timeout: 240000 }, async () => {
         const pool = new pg.Pool({ connectionString: getEnv().store, max: 2 });

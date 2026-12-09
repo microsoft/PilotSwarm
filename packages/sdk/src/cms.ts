@@ -1250,7 +1250,7 @@ export interface SessionCatalog {
     getSessionIdentities?(sessionIds: string[], opts?: { includeDeleted?: boolean }): Promise<Map<string, SessionIdentity>>;
     /** Identity sessions (migration 0108): the token approval/handoff/cache store. Optional for other stores. */
     identityTokenStore?(): IdentityTokenStore;
-    /** AUDIT-1 (migration 0121): the audit of every tool call made as the user. */
+    /** The audit of every tool call made as the user (migration 0121). */
     identityToolCallStore?(): IdentityToolCallStore;
     /** S2RT-F3: the parent's running children as the shared budget counts them (child-budget.ts). */
     countBudgetChildren?(parentSessionId: string, excluding?: string): Promise<number>;
@@ -1801,7 +1801,7 @@ export class PgSessionCatalog implements SessionCatalog {
 
     private _identityToolCallStore: IdentityToolCallStore | null = null;
 
-    /** AUDIT-1: the audit of every tool call made as the user (migration 0121). */
+    /** The audit of every tool call made as the user (migration 0121). */
     identityToolCallStore(): IdentityToolCallStore {
         this._identityToolCallStore ??= createPgIdentityToolCallStore({ pool: this.pool, schema: this.sql.schema });
         return this._identityToolCallStore;

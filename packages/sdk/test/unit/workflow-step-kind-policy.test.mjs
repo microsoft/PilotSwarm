@@ -1,5 +1,5 @@
 /**
- * SI-28: PILOTSWARM_WORKFLOW_STEP_KINDS maps a session mode to the Workflow step kinds it may run. PilotSwarm holds no rule
+ * PILOTSWARM_WORKFLOW_STEP_KINDS maps a session mode to the Workflow step kinds it may run. PilotSwarm holds no rule
  * of its own: unset, every kind runs in every mode. Set, a definition with a kind its session's mode may not run is refused
  * at save, test and Start (WORKFLOW_STEP_KIND_NOT_ALLOWED, naming the kind and the mode), and each step is checked again
  * before it starts, so an older definition cannot bypass it. A malformed value stops startup (WORKFLOW_STEP_KINDS_INVALID).
@@ -312,7 +312,7 @@ const refusalEnvelope = result => {
     return envelope.details?.code === CODE ? { outcome: result.outcome, winner: result.winner, ...envelope } : null;
 };
 
-test("SEC-SI28-001: admitted agent, decision and spawn steps are refused under user=script and never reach their effect handlers", async () => {
+test("admitted agent, decision and spawn steps are refused under user=script and never reach their effect handlers", async () => {
     const policy = parse("user=script");
     for (const [yaml, activity, kind] of [[DECISION_YAML, "runDecision", "decision"], [SPAWN_YAML, "spawnChild", "spawn"]]) {
         const { value, error, reached } = await runAdmittedEffect(yaml, activity, "user", policy);
@@ -338,7 +338,7 @@ test("SEC-SI28-001: admitted agent, decision and spawn steps are refused under u
     }
 });
 
-test("SEC-SI28-001: an admitted step its mode still allows, or with no policy, goes on to its effect", async () => {
+test("an admitted step its mode still allows, or with no policy, goes on to its effect", async () => {
     for (const [mode, policy] of [["managed", parse(POLICY_TEXT)], ["user", undefined], ["user", null]]) {
         const { reached } = await runAdmittedEffect(DECISION_YAML, "runDecision", mode, policy);
         assert.ok(reached.length > 0, `${mode} ${String(policy)}: the decision effect was not reached`);

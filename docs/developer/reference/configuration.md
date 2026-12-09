@@ -1085,7 +1085,7 @@ is not enough.
 | `PILOTSWARM_USER_SESSION_CANVAS` | `true` | `false` removes the canvas tools from Run-as-me sessions. |
 | `PILOTSWARM_USER_SESSION_CANVAS_SCRIPTS` | `true` | `true` lets a Run-as-me tree's canvas pages run their own scripts in the portal. `false` renders them as static pages. |
 | `PILOTSWARM_WORKFLOW_TEST_MODE` | off | Exactly `on` turns test mode on: the `update_workflow` operations `test`, `test_respond` and `test_advance`, test runs in reads, and test controls in the portal. Unset, empty or any other value: off. A session's Workflow Definition tests (`workflow_definition` `test`) run on every deployment without it. See [Durable workflows](../building/workflow-sessions.md). |
-| `PILOTSWARM_IDENTITY_SESSIONS` | off | `1` or `true` lets an authenticated person create identity sessions (`createSession` with `identityMode: "user"`): bound to the creator's identity for good, always private, never shared, reachable only by their owner and from their own session tree. Off: creating one is refused (`IDENTITY_SESSIONS_DISABLED`) and existing identity sessions do not run; their isolation applies either way. Facts, graph tools and skill search refuse with `IDENTITY_FACTS_DISABLED` throughout the tree. MCP cannot create or contact identity sessions on any transport. For a test stamp with the former facts schema, see [Facts schema transition](#facts-schema-transition). |
+| `PILOTSWARM_IDENTITY_SESSIONS` | off | `1` or `true` lets an authenticated person create identity sessions (`createSession` with `identityMode: "user"`): bound to the creator's identity for good, always private, never shared, reachable only by their owner and from their own session tree. Off: creating one is refused (`IDENTITY_SESSIONS_DISABLED`) and existing identity sessions do not run; their isolation applies either way. Facts, graph tools and skill search refuse with `IDENTITY_FACTS_DISABLED` throughout the tree. MCP cannot create or contact identity sessions on any transport. |
 | `PILOTSWARM_IDENTITY_TOKEN_TENANT_ID` | none (required for user tokens) | The Entra tenant whose access tokens an identity session's owner may hand over, as a lowercase GUID (for example `00000000-0000-0000-0000-000000000000`). Read by the portal's token validator. Missing or malformed: every token route answers `503 IDENTITY_TOKEN_PROFILE_UNCONFIGURED` ("User tokens are not configured."). |
 | `PILOTSWARM_IDENTITY_TOKEN_CLIENT_ID` | none (required for user tokens) | The full client ID of the app registration that requests the owner's token, as a lowercase GUID. A token issued to any other client is refused. Missing or malformed: as for the tenant. |
 | `PILOTSWARM_IDENTITY_TOKEN_RESOURCES` | none (required for user tokens) | JSON `{key: {displayName, resource, audiences?}}`: every resource a tool may ask the owner's token for. There are no built-in resources. `key` is lowercase (`[a-z][a-z0-9_-]{0,31}`); `resource` is the Entra resource (for example `api://example-api`); `audiences` lists the token audiences accepted for it (default: the resource itself); `displayName` is what the Allow prompt and Connected sessions show (default: the key). The scope is always `<resource>/.default` and cannot be named. A tool names a resource by its audience; an audience no resource lists refuses with `IDENTITY_TOKEN_RESOURCE_UNKNOWN`. Malformed JSON or an invalid entry refuses with `IDENTITY_TOKEN_RESOURCE_INVALID`. Example: `{"example-api":{"displayName":"Example API","resource":"api://example-api"}}`. Set the same value on the portal and the workers. |
@@ -1236,24 +1236,3 @@ from the tag name or a local build:
 Once the database has the identity migrations, never roll the worker or
 portal back below the floor by another path either: a deploy script from an
 older checkout, a GitOps revert or a manual image edit is not checked.
-
-### Facts schema transition
-
-A test stamp that ran facts migration 0027 cannot run this build against that
-facts schema. Removing migrations from source does not undo applied functions,
-privileges or ledger entries. Do not edit the ledger, clear tables, or run a
-down-migration. Keep the existing facts schema offline and access-restricted.
-
-For a separately authorized test-stamp cutover:
-
-1. Stop all facts clients and writers, including workers, portal, MCP, publishers
-   and background jobs. Preserve the old schema under its existing controls.
-2. Select a **new, empty facts schema with its own empty migration ledger**.
-   Do not copy rows, routines, roles or grants from the old schema. Keep CMS,
-   its migration ledger (through 0122), and all non-facts storage unchanged.
-3. Point only the facts configuration at the new schema. Initialize it once
-   with the ordinary managed facts setup. Verify the facts ledger contains
-   0001 through 0012 only and the new managed runtime role can read and write.
-4. Before restarting traffic, verify all facts clients use the new schema and
-   Run-as-me roots and children refuse facts without store access. If any
-   check fails, keep traffic stopped. Do not point this build at the old data.

@@ -274,7 +274,7 @@ async function runTool(answer, { approvalTimeoutMs = 10_000 } = {}) {
 
 // ── route allowlist and flag-off gate ───────────────────────────────────
 
-test("W21-P01 portal submission is refused while identity sessions are off; nothing is written", async () => {
+test("P01 portal submission is refused while identity sessions are off; nothing is written", async () => {
     state.store = memoryStore();
     await state.store.createRequest({ requestId: "r-off", sessionId: "ida", rootSessionId: "ida", resource: KEY, owner: { ...ALICE },
         requestedScope: RESOURCES[KEY].scope, action: "act", agent: "a", kind: "approval", expiresAt: Date.now() + 60_000 });
@@ -298,7 +298,7 @@ test("W21-P01 portal submission is refused while identity sessions are off; noth
     assert.equal(state.store.handoffs.size, 1);
 });
 
-test("W21-P02 token routes answer only fixed allowlisted bodies on /api/v1 and /api/rpc; anything else is INTERNAL_ERROR", async () => {
+test("P02 token routes answer only fixed allowlisted bodies on /api/v1 and /api/rpc; anything else is INTERNAL_ERROR", async () => {
     state.store = memoryStore();
     await state.store.createRequest({ requestId: "r-1", sessionId: "ida", rootSessionId: "ida", resource: KEY, owner: { ...ALICE },
         requestedScope: RESOURCES[KEY].scope, action: "act", agent: "a", kind: "approval", expiresAt: Date.now() + 60_000 });
@@ -337,7 +337,7 @@ test("W21-P02 token routes answer only fixed allowlisted bodies on /api/v1 and /
 
 // ── end-to-end canary ───────────────────────────────────────────────────
 
-test("W21-P03 end-to-end canary through real HTTP, the broker and the tool: success and every failure path leave no token or data key in any sink", async () => {
+test("P03 end-to-end canary through real HTTP, the broker and the tool: success and every failure path leave no token or data key in any sink", async () => {
     state.store = memoryStore();
     resetFixtureVault();
     fixtureVault.onDek = (dek) => deks.push(Buffer.from(dek));

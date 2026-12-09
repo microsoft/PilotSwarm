@@ -1052,7 +1052,7 @@ export interface PilotSwarmManagementClientOptions {
      */
     workflowScripts?: boolean;
     /**
-     * SI-28: the deployment's step-kind policy (PILOTSWARM_WORKFLOW_STEP_KINDS, step-kind-policy.ts): a person's save, test
+     * The deployment's step-kind policy (PILOTSWARM_WORKFLOW_STEP_KINDS, step-kind-policy.ts): a person's save, test
      * or Start of a definition with a step kind its session's mode may not run is refused (WORKFLOW_STEP_KIND_NOT_ALLOWED).
      * Absent: no refusal here; the workers still check each step. The portal and the MCP server pass what their own
      * process's setting says (workflowStepKindsOptionFromEnv, which throws on a malformed value).

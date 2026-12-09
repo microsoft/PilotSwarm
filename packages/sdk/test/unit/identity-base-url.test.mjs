@@ -1,5 +1,5 @@
 /**
- * UX-2 — the approval card, the approval record and the tool audit row show the base URL of the call made as the
+ * The approval card, the approval record and the tool audit row show the base URL of the call made as the
  * user: scheme, host and path. Never a query string, never a request body. Each path segment is limited to safe
  * characters (the rest percent-encoded) and the URL is capped at 512 characters. The tool's route template stays for
  * matching and grouping. Synthetic values only.
@@ -28,12 +28,12 @@ const OWNER = Object.freeze({ provider: "entra", subject: "oid-alice" });
 const ROOT = "root-1";
 const RESOURCE = Object.freeze({ displayName: "Example API" });
 
-test("UX-2 a POST shows the base URL: real account, project and path, no query", async () => {
+test("a POST shows the base URL: real account, project and path, no query", async () => {
     const { identityBaseUrl } = await loadBroker();
     assert.equal(identityBaseUrl(QUERY_URL), QUERY_BASE);
 });
 
-test("UX-2 a URL with ?api-version=7.1&sig=x stores no '?' and no 'sig'", async () => {
+test("a URL with ?api-version=7.1&sig=x stores no '?' and no 'sig'", async () => {
     const { identityBaseUrl, identityTokenCallContext } = await loadBroker();
     const raw = `${QUERY_BASE}?api-version=7.1&sig=x#frag`;
     const base = identityBaseUrl(raw);
@@ -47,7 +47,7 @@ test("UX-2 a URL with ?api-version=7.1&sig=x stores no '?' and no 'sig'", async 
     assert.equal(stored.includes("api-version"), false, stored);
 });
 
-test("UX-2 each path segment keeps only safe characters; the rest is percent-encoded; userinfo and other schemes are dropped", async () => {
+test("each path segment keeps only safe characters; the rest is percent-encoded; userinfo and other schemes are dropped", async () => {
     const { identityBaseUrl } = await loadBroker();
     assert.equal(identityBaseUrl("https://user:pw@API.Example.test/org/a'b\"c<d>/items"), "https://api.example.test/org/a%27b%22c%3Cd%3E/items");
     assert.equal(identityBaseUrl("https://api.example.test/org/x%E2%80%AEy/items"), "https://api.example.test/org/x%E2%80%AEy/items");
@@ -55,7 +55,7 @@ test("UX-2 each path segment keeps only safe characters; the rest is percent-enc
     for (const bad of ["javascript:alert(1)", "file:///etc/passwd", "not a url", "", null, 42]) assert.equal(identityBaseUrl(bad), "", String(bad));
 });
 
-test("UX-2 an overlong URL is capped at 512 characters and marked with …", async () => {
+test("an overlong URL is capped at 512 characters and marked with …", async () => {
     const { identityBaseUrl, IDENTITY_BASE_URL_MAX } = await loadBroker();
     assert.equal(IDENTITY_BASE_URL_MAX, 512);
     const long = `https://api.example.test/org/${"a".repeat(600)}/items?x=1`;
@@ -72,7 +72,7 @@ test("UX-2 an overlong URL is capped at 512 characters and marked with …", asy
     assert.equal(sanitizeIdentityTokenRequestContext({ baseUrl: base }).baseUrl, base);
 });
 
-test("UX-2 the tool's route template is unchanged and still shown as the masked call", async () => {
+test("the tool's route template is unchanged and still shown as the masked call", async () => {
     const { identityTokenCallContext } = await loadBroker();
     const ctx = identityTokenCallContext(RESOURCE, { toolName: "example_rest", httpMethod: "POST",
         httpPath: "/contoso/Database%20Systems/items/query", url: QUERY_URL, describe: DESCRIBE });
@@ -110,7 +110,7 @@ async function wire() {
     const store = tokenStore();
     const envelope = await sealIdentityToken(createFixtureKeyProvider(), {
         purpose: "cache", rootSessionId: ROOT, resource: FIXTURE_RESOURCE_KEY, ownerProvider: OWNER.provider, ownerSubject: OWNER.subject,
-    }, "eyJ0eXAiOiJKV1QifQ.eyJzY3AiOiJpdGVtcy5yZWFkIn0.CANARY-ux2-sig");
+    }, "eyJ0eXAiOiJKV1QifQ.eyJzY3AiOiJpdGVtcy5yZWFkIn0.CANARY-url-sig");
     store.tokens.set(store.k(ROOT, FIXTURE_RESOURCE_KEY, OWNER), { envelope, expiresAt: Date.now() + 3_600_000 });
     const env = {
         ...fixtureKeyProviderEnv(),
@@ -148,7 +148,7 @@ async function wire() {
 
 const inv = { sessionId: ROOT, durableSessionId: ROOT, agent: "" };
 
-test("UX-2 the audit row of two POSTs holds the base URL, no query and no body; no log holds the body", async () => {
+test("the audit row of two POSTs holds the base URL, no query and no body; no log holds the body", async () => {
     const w = await wire();
     const r1 = await w.rest.handler({ url: QUERY_URL, method: "POST", body: QUERY_BODY }, inv);
     assert.equal(r1.status, 200, JSON.stringify(r1));
@@ -164,7 +164,7 @@ test("UX-2 the audit row of two POSTs holds the base URL, no query and no body; 
     assert.equal(dump.includes("api-version"), false);
 });
 
-test("UX-2 the broker's card input from a POST carries the URL but never the body; the card holds the base URL only", async () => {
+test("the broker's card input from a POST carries the URL but never the body; the card holds the base URL only", async () => {
     const tool = await loadTool();
     const { identityTokenCallContext } = await loadBroker();
     const asked = [];

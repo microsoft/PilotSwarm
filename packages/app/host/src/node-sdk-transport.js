@@ -544,7 +544,7 @@ export class NodeSdkTransport {
             ...(workflowCommands !== undefined ? { workflowCommands } : {}),
             // Stage 2.0: whether the workers run script nodes, when this process says (PILOTSWARM_WORKFLOW_SCRIPTS).
             ...workflowScriptsOptionFromEnv(),
-            // SI-28: the step-kind policy (PILOTSWARM_WORKFLOW_STEP_KINDS); a malformed value stops the portal here.
+            // The step-kind policy (PILOTSWARM_WORKFLOW_STEP_KINDS); a malformed value stops the portal here.
             ...workflowStepKindsOptionFromEnv(),
         });
         this.sessionHandles = new Map();

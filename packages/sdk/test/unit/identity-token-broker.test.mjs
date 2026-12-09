@@ -341,7 +341,7 @@ test("F1 regression: a credential-like string in tool args never reaches the sto
 
 const SCOPE = `${FIXTURE_RESOURCE}/.default`;
 
-test("F1-S one bound scope: the event and the request row carry exactly the scope the sign-in acquires", async () => {
+test("BOUND-SCOPE one bound scope: the event and the request row carry exactly the scope the sign-in acquires", async () => {
     const ctx = await setup({ options: { approvalTimeoutMs: 3_000 } });
     await assert.rejects(() => ctx.broker.getToken({ ...REQ, call: { toolName: "example_rest", httpMethod: "POST", httpPath: "/contoso/items/query", describe: DESCRIBE } }),
         (err) => err?.code === "IDENTITY_TOKEN_APPROVAL_TIMEOUT");
@@ -352,7 +352,7 @@ test("F1-S one bound scope: the event and the request row carry exactly the scop
     assert.equal("requestedScope" in data, false, "the event carries the bound scope once, as scope");
 });
 
-test("F1-S a resource with no canonical scope is refused before anything is asked", async () => {
+test("BOUND-SCOPE a resource with no canonical scope is refused before anything is asked", async () => {
     const { identityTokenRequestScope } = await loadBroker();
     assert.equal(identityTokenRequestScope({ scope: `${FIXTURE_RESOURCE}/code.read` }), `${FIXTURE_RESOURCE}/code.read`);
     for (const scope of [undefined, "", ` ${FIXTURE_RESOURCE}/code.read`, `${FIXTURE_RESOURCE}/code.read\n${FIXTURE_RESOURCE}/items.read`, "a;b"]) {
@@ -365,7 +365,7 @@ test("F1-S a resource with no canonical scope is refused before anything is aske
     assert.equal(unbound.events.length + unbound.store.requests.size, 0, "nothing is asked");
 });
 
-test("F1-S the stored bound scope keeps only a well-formed value", async () => {
+test("BOUND-SCOPE the stored bound scope keeps only a well-formed value", async () => {
     const { sanitizeIdentityTokenRequestContext } = await import("../../dist/identity-token-store.js");
     const ok = `${FIXTURE_RESOURCE}/code.read ${FIXTURE_RESOURCE}/items.read`;
     assert.equal(sanitizeIdentityTokenRequestContext({ requestedScope: ok }).requestedScope, ok);
@@ -625,7 +625,7 @@ test("SCOPE-GRANT-RENEWAL-RACE an eviction invalidates outstanding renewals: a r
 
 // ── Workflow script steps use the same Allow prompt as agent steps: there is no non-interactive (grant-only) mode ──
 
-test("WF-SCRIPT-TOOLS a request flagged interactive:false still asks the owner on a stored-token miss (the one Allow prompt)", async () => {
+test("SCRIPT-TOOLS a request flagged interactive:false still asks the owner on a stored-token miss (the one Allow prompt)", async () => {
     let handed = false;
     const ctx = await setup({
         onSleep: async (c, clock) => {
@@ -640,7 +640,7 @@ test("WF-SCRIPT-TOOLS a request flagged interactive:false still asks the owner o
     assert.equal(ctx.store.requests.size, 1);
 });
 
-test("WF-SCRIPT-TOOLS static: the broker has no grant-only mode and no IDENTITY_GRANT_REQUIRED", () => {
+test("SCRIPT-TOOLS static: the broker has no grant-only mode and no IDENTITY_GRANT_REQUIRED", () => {
     const src = fs.readFileSync(new URL("../../src/identity-token-broker.ts", import.meta.url), "utf8");
     assert.doesNotMatch(src, /IDENTITY_GRANT_REQUIRED|interactive/);
 });

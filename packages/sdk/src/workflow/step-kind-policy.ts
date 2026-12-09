@@ -1,5 +1,5 @@
 /**
- * Step-kind policy (SI-28): which Workflow step kinds a session mode may run, set by the deployment. Regular sessions
+ * Step-kind policy: which Workflow step kinds a session mode may run, set by the deployment. Regular sessions
  * (`managed`) follow PILOTSWARM_WORKFLOW_STEP_KINDS: unset, every kind runs (other gates, such as
  * PILOTSWARM_WORKFLOW_SCRIPTS, still apply). Run-as-me sessions (`user`) follow PILOTSWARM_USER_SESSION_WORKFLOWS and
  * PILOTSWARM_USER_SESSION_STEP_KINDS (user-session-settings.ts): no kind when Workflows are off, else the listed kinds.
@@ -43,7 +43,7 @@ function invalid(detail: string): Error {
 
 /**
  * The policy in `raw`; null (no policy) only when unset. Throws WORKFLOW_STEP_KINDS_INVALID on anything malformed, a blank or
- * whitespace value included (SEC-SI28-002: a value set by mistake to nothing never allows every kind).
+ * whitespace value included (a value set by mistake to nothing never allows every kind).
  */
 export function parseWorkflowStepKindPolicy(raw: string | null | undefined): WorkflowStepKindPolicy | null {
     if (raw === undefined || raw === null) return null;

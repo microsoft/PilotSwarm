@@ -1,5 +1,5 @@
 /**
- * UX-2: the base URL of a call made as the user, for the approval card, the approval record and the tool audit row.
+ * The base URL of a call made as the user, for the approval card, the approval record and the tool audit row.
  *
  * Scheme, host and path only. The query string and fragment are dropped (never masked), userinfo is dropped, and
  * each path segment keeps only unreserved characters; every other character is percent-encoded. The result is capped

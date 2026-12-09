@@ -24,7 +24,7 @@ import { parseWorkflowStepKindPolicy } from "../../src/workflow/step-kind-policy
 const AGENT_SESSION = "agent-continued";
 const NX1 = "nx-1111111111111111111111111111111111111111";
 const NX2 = "nx-2222222222222222222222222222222222222222";
-const promptId = nx => `workflow:wf-1:run-1:agent:${nx}`;
+const promptId = nx => `workflow:workflow-1:run-1:agent:${nx}`;
 const control = (seq, kind, text = `${kind}-${seq}`) => ({ seq, kind, text, createdAt: new Date().toISOString() });
 
 /**
@@ -46,9 +46,9 @@ function fenceStore({ visit, requestIds = new Map(), failIds = false }) {
         nodeState: "pending",
         store: {
             readWorkflowLineage: async sessionId => ({ sessionId, level: 2,
-                agentRoot: { childSessionId: AGENT_SESSION, nodeExecutionId: NX2, workflowSessionId: "wf-1", controllingSessionId: "parent", distance: 0 } }),
+                agentRoot: { childSessionId: AGENT_SESSION, nodeExecutionId: NX2, workflowSessionId: "workflow-1", controllingSessionId: "parent", distance: 0 } }),
             readNodeExecution: async () => ({ nodeType: "agent", runId: "run-1", nodeId: "talk", nodeExecutionId: NX2 }),
-            readRun: async () => ({ runId: "run-1", mode: "live", workflowSessionId: "wf-1" }),
+            readRun: async () => ({ runId: "run-1", mode: "live", workflowSessionId: "workflow-1" }),
             // FU-17 (stage 2.1c): an agent state's session reads its tool limit before the turn; this state limits nothing.
             readAgentToolLimit: async () => null,
             // An agent state's session also reads its required tools before the turn (FB-020); this state requires none.
@@ -457,18 +457,18 @@ describe("the turn-to-visit fence of a session that continues", () => {
         expect(h.catalog.completeTurnWriteback).not.toHaveBeenCalled();
     });
 
-    // SEC-SI28-003: a turn already queued for an agent step's session (or a session it started) when the deployment tightens
+    // A turn already queued for an agent step's session (or a session it started) when the deployment tightens
     // its step-kind policy is checked against the policy of the worker that runs it (after a restart, the new one), before
     // the model starts. It is refused with no model run and no retry; the orchestration then fails the step's visit.
-    describe("SEC-SI28-003: a queued agent-step turn rechecks the step-kind policy before the model starts", () => {
+    describe("a queued agent-step turn rechecks the step-kind policy before the model starts", () => {
         const tightened = parseWorkflowStepKindPolicy("managed=agent,script;user=script");
-        const asMe = (sessionId) => ({ mode: sessionId === "wf-1" ? "user" : "managed", provider: "entra", subject: "fake-sub", rootSessionId: "root" });
+        const asMe = (sessionId) => ({ mode: sessionId === "workflow-1" ? "user" : "managed", provider: "entra", subject: "fake-sub", rootSessionId: "root" });
         function restarted({ policy = tightened, identity = asMe, distance = 0 } = {}) {
             const built = harness({ visit: { nodeExecutionId: NX2, open: true, inherited: false } });
             built.h.sessionManager.workflowStepKinds = policy;
             built.h.catalog.getSessionIdentity = vi.fn(async (sessionId) => identity(sessionId));
             built.fence.store.readWorkflowLineage = async (sessionId) => ({ sessionId, level: 2 + distance,
-                agentRoot: { childSessionId: AGENT_SESSION, nodeExecutionId: NX2, workflowSessionId: "wf-1", controllingSessionId: "parent", distance } });
+                agentRoot: { childSessionId: AGENT_SESSION, nodeExecutionId: NX2, workflowSessionId: "workflow-1", controllingSessionId: "parent", distance } });
             return built;
         }
 

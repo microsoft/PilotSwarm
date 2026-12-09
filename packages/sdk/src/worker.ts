@@ -161,7 +161,7 @@ export function resolveWorkflowScriptSettings(
 }
 
 /**
- * @internal SI-28 step-kind policy: regular sessions follow the explicit option > deployment env (PILOTSWARM_WORKFLOW_STEP_KINDS)
+ * @internal Step-kind policy: regular sessions follow the explicit option > deployment env (PILOTSWARM_WORKFLOW_STEP_KINDS)
  * > every kind; Run-as-me sessions follow the user-session settings. A malformed value throws (WORKFLOW_STEP_KINDS_INVALID),
  * so the worker does not start rather than run without the policy.
  */
@@ -173,7 +173,7 @@ export function resolveWorkflowStepKindPolicy(
 }
 
 /**
- * @internal AUDIT-1 tool-call audit: explicit option > deployment env (PILOTSWARM_IDENTITY_TOOL_AUDIT) > off. A malformed
+ * @internal Tool-call audit: explicit option > deployment env (PILOTSWARM_IDENTITY_TOOL_AUDIT) > off. A malformed
  * value throws (IDENTITY_TOOL_AUDIT_INVALID, naming the setting), so the worker does not start.
  */
 export function resolveIdentityToolAudit(
@@ -1268,8 +1268,8 @@ export class PilotSwarmWorker {
                 stepKinds: () => workflowStepKinds,
                 resolveToolBinding: resolveWorkflowToolBinding,
                 openToolExecutor: (sessionId, binding, step, options) => this.sessionManager.openWorkflowToolExecutor(sessionId, binding, step, options),
-                // WF-SCRIPT-TOOLS: a Run-as-me script's owner-token tool runs here, through the same entry point agent steps use.
-                // Its audit row is written by the delegation's one audit writer (AUDIT-1), only when the setting is on.
+                // A Run-as-me script's owner-token tool runs here, through the same entry point agent steps use.
+                // Its audit row is written by the delegation's one audit writer, only when the setting is on.
                 identityScriptTools: (() => {
                     const worker = this;
                     return {

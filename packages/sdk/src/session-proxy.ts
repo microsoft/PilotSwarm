@@ -3029,7 +3029,7 @@ export function registerActivities(
             activityCtx.traceInfo(`[runTurn] session=${input.sessionId} not run: the session is deleted`);
             return { type: "stopped", reason } as TurnResult;
         }
-        // SEC-SI28-003: a turn queued for an agent step's session, or a session it started, before the deployment tightened its
+        // A turn queued for an agent step's session, or a session it started, before the deployment tightened its
         // step-kind policy (or before a restart onto a worker with the tighter policy) is checked against this worker's policy
         // here, before the session is created or resumed and before turn start: the model never runs. The refusal is not
         // retried; the orchestration fails the step's visit (execution_failed) so the Workflow does not wait on it.
@@ -6333,7 +6333,7 @@ export function registerActivities(
             return finalTurnResult;
         } catch (err: any) {
             // A Run-as-me refusal does not change on retry: the parent gets the message as a failed child update.
-            // SEC-SI28-003: so does a step-kind refusal of a queued agent-step turn.
+            // So does a step-kind refusal of a queued agent-step turn.
             const stepKindRefused = err instanceof WorkflowStoreError && err.code === WORKFLOW_STEP_KIND_NOT_ALLOWED;
             if (err instanceof PackageToolBindingError || err instanceof BoundAgentPackageUnavailableError || err instanceof IdentitySessionError || stepKindRefused) {
                 const message = err.message || String(err);

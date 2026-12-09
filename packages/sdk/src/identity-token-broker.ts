@@ -125,7 +125,7 @@ export interface IdentityTokenCall {
     httpMethod?: string;
     /** Input only: reduced to a route template before anything is stored or posted. */
     httpPath?: string;
-    /** UX-2, input only: reduced to the base URL (scheme, host, path) before anything is stored or posted. */
+    /** Input only: reduced to the base URL (scheme, host, path) before anything is stored or posted. */
     url?: string;
     /**
      * The calling tool's own description of the call: a route template and a short target. Each is checked against a
@@ -210,8 +210,8 @@ function clip(text: unknown, max: number): string {
 
 /**
  * The pop-up context of a call: the tool name, the resource's display name, the tool's own target and route template
- * when they pass the fixed character checks (else every path segment masked), and the base URL (scheme, host and path;
- * UX-2). No query, body, header, session title, prompt text or other tool argument.
+ * when they pass the fixed character checks (else every path segment masked), and the base URL (scheme, host and path).
+ * No query, body, header, session title, prompt text or other tool argument.
  */
 export function identityTokenCallContext(resource: Pick<IdentityTokenResource, "displayName"> | null | undefined, call: IdentityTokenCall | undefined): IdentityTokenRequestContext {
     const out: IdentityTokenRequestContext = {};

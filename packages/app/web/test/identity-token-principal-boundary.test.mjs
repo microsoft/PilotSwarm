@@ -75,38 +75,38 @@ async function refused(promise, reason) {
 
 // ── consent: explicit oid AND tid, no sub fallback ─────────────────────
 
-test("W22-C01 positive control: a real Entra principal with oid and tid that match the token and the binding is accepted", async () => {
+test("C01 positive control: a real Entra principal with oid and tid that match the token and the binding is accepted", async () => {
     const principal = signIn();
     assert.ok(principal, "the normalizer accepts the sign-in");
     assert.deepEqual(Object.keys(await validateIdentityToken(await mint(), vopts(principal))), ["expiresAt"]);
 });
 
-test("W22-C02 a sign-in with only `sub` (no oid claim) is refused even when sub equals the bound oid", async () => {
+test("C02 a sign-in with only `sub` (no oid claim) is refused even when sub equals the bound oid", async () => {
     const principal = signIn({ oid: undefined, sub: ALICE.subject });
     assert.ok(principal, "the normalizer still signs the user in for the rest of the portal");
     await refused(validateIdentityToken(await mint(), vopts(principal)), "owner");
 });
 
-test("W22-C03 a sign-in with no tid claim is refused", async () => {
+test("C03 a sign-in with no tid claim is refused", async () => {
     const principal = signIn({ tid: undefined });
     assert.ok(principal);
     await refused(validateIdentityToken(await mint(), vopts(principal)), "owner");
 });
 
-test("W22-C04 a sign-in whose tid is not the pinned tenant is refused", async () => {
+test("C04 a sign-in whose tid is not the pinned tenant is refused", async () => {
     await refused(validateIdentityToken(await mint(), vopts(signIn({ tid: OTHER_TENANT }))), "owner");
 });
 
-test("W22-C05 a valid token for a different oid than the signed-in session user is refused", async () => {
+test("C05 a valid token for a different oid than the signed-in session user is refused", async () => {
     await refused(validateIdentityToken(await mint({ oid: "oid-mallory" }), vopts(signIn())), "owner");
 });
 
-test("W22-C06 a principal object without the explicit oid/tid fields (subject/tenantId only) is refused", async () => {
+test("C06 a principal object without the explicit oid/tid fields (subject/tenantId only) is refused", async () => {
     const principal = { provider: "entra", subject: ALICE.subject, tenantId: TENANT };
     await refused(validateIdentityToken(await mint(), vopts(principal)), "owner");
 });
 
-test("W22-C07 the normalizer exposes explicit oid and tid, and null when the claim is absent", () => {
+test("C07 the normalizer exposes explicit oid and tid, and null when the claim is absent", () => {
     const full = signIn();
     assert.equal(full.oid, ALICE.subject);
     assert.equal(full.tid, TENANT);
@@ -117,18 +117,18 @@ test("W22-C07 the normalizer exposes explicit oid and tid, and null when the cla
 
 // ── consent: no early tolerance on nbf / iat ───────────────────────────
 
-test("W22-C08 a token whose nbf is in the future is refused (no early tolerance)", async () => {
+test("C08 a token whose nbf is in the future is refused (no early tolerance)", async () => {
     const now = Math.floor(Date.now() / 1000);
     await refused(validateIdentityToken(await mint({ nbf: now + 10 }), vopts(signIn())), "expired");
     await refused(validateIdentityToken(await mint({ nbf: now + 2 }), vopts(signIn())), "expired");
 });
 
-test("W22-C09 a token whose iat is in the future is refused", async () => {
+test("C09 a token whose iat is in the future is refused", async () => {
     const now = Math.floor(Date.now() / 1000);
     await refused(validateIdentityToken(await mint({ iat: now + 10, nbf: now - 5 }), vopts(signIn())), "expired");
 });
 
-test("W22-C10 positive control: nbf at or before now is accepted", async () => {
+test("C10 positive control: nbf at or before now is accepted", async () => {
     const now = Math.floor(Date.now() / 1000);
     assert.ok(await validateIdentityToken(await mint({ nbf: now - 1, iat: now - 1 }), vopts(signIn())));
 });
@@ -253,7 +253,7 @@ function canaryError() {
     return Object.assign(new Error(`upstream ${CANARY}`), { code: `UPSTREAM_${CANARY}`, status: 418, reason: CANARY, detail: CANARY, expose: true });
 }
 
-test("W22-B01 the real submit path refuses a sub-only sign-in and one with no tid; a full sign-in is accepted", async () => {
+test("B01 the real submit path refuses a sub-only sign-in and one with no tid; a full sign-in is accepted", async () => {
     const token = await mint();
     for (const bearer of ["portal-sub-only", "portal-no-tid"]) {
         pending(`r-${bearer}`);
@@ -268,7 +268,7 @@ test("W22-B01 the real submit path refuses a sub-only sign-in and one with no ti
     assert.equal(state.handoffs.get("r-ok")?.status, "approved");
 });
 
-test("W22-B02 a runtime start-up failure on a token route leaves only INTERNAL_ERROR, on v1, RPC and runtime.call", async () => {
+test("B02 a runtime start-up failure on a token route leaves only INTERNAL_ERROR, on v1, RPC and runtime.call", async () => {
     await v1("deny", { requestId: "none", action: "act" });
     assert.ok(state.runtime, "the portal runtime is captured");
     state.startFault = canaryError;
@@ -297,7 +297,7 @@ test("W22-B02 a runtime start-up failure on a token route leaves only INTERNAL_E
     }
 });
 
-test("W22-B03 an authorization failure before the token handler leaves only INTERNAL_ERROR on v1 and RPC", async () => {
+test("B03 an authorization failure before the token handler leaves only INTERNAL_ERROR on v1 and RPC", async () => {
     state.accessFault = canaryError;
     const before = state.accessCalls;
     try {
@@ -315,7 +315,7 @@ test("W22-B03 an authorization failure before the token handler leaves only INTE
     assert.ok(state.accessCalls > before, "the real authorization gate ran");
 });
 
-test("W22-B04 an authorization refusal carrying a known code keeps only that code's fixed message", async () => {
+test("B04 an authorization refusal carrying a known code keeps only that code's fixed message", async () => {
     state.accessFault = () => Object.assign(new Error(`owned by ${CANARY}`), { code: "NOT_FOUND", status: 404, owner: CANARY });
     try {
         for (const [label, call] of [
@@ -329,12 +329,12 @@ test("W22-B04 an authorization refusal carrying a known code keeps only that cod
     }
 });
 
-test("W22-B05 an invalid session id on a v1 token route answers the fixed INVALID_REQUEST message", async () => {
+test("B05 an invalid session id on a v1 token route answers the fixed INVALID_REQUEST message", async () => {
     assertFixed(await v1("submit", { requestId: "r", action: "act", token: "x" }, "portal-session", "a..b"),
         { status: 400, code: "INVALID_REQUEST", message: "Invalid request." }, "v1 bad id");
 });
 
-test("W22-B06 positive control: an allowlisted handler code passes through with its fixed message on both transports", async () => {
+test("B06 positive control: an allowlisted handler code passes through with its fixed message on both transports", async () => {
     for (const [label, call] of [
         ["v1", () => v1("submit", { requestId: "missing", action: "act", token: "x" })],
         ["rpc", () => rpc("submitIdentityToken", { requestId: "missing", action: "act", token: "x" })],

@@ -107,7 +107,7 @@ export {
     WORKFLOW_SCRIPTS_DISABLED, WORKFLOW_SCRIPTS_UNKNOWN_VALUE_WARNING, WORKFLOW_SCRIPTS_VARIABLE, resetWorkflowScriptsWarning,
     workflowScriptsDisabledText, workflowScriptsEnabledFromEnv, workflowScriptsOptionFromEnv, workflowScriptNodes,
 } from "./workflow/scripts-gate.js";
-// SI-28: the deployment's step-kind policy (PILOTSWARM_WORKFLOW_STEP_KINDS).
+// The deployment's step-kind policy (PILOTSWARM_WORKFLOW_STEP_KINDS).
 export {
     WORKFLOW_STEP_KIND_MODES, WORKFLOW_STEP_KIND_NOT_ALLOWED, WORKFLOW_STEP_KINDS, WORKFLOW_STEP_KINDS_INVALID, WORKFLOW_STEP_KINDS_VARIABLE,
     parseWorkflowStepKindPolicy, workflowStepKindAllowed, workflowStepKindPolicyFromEnv, workflowStepKindsOptionFromEnv,

@@ -1,4 +1,4 @@
-// BUG-2 structural lint. Identity code may only swap credentials or apply the deny list; the tool policy module is
+// Structural lint. Identity code may only swap credentials or apply the deny list; the tool policy module is
 // the one place that decides which tools a Run-as-me session gets. This test fails when any other source line filters
 // or lists tools on an identity condition, or when an identity source file carries its own list of tool names.
 import { test } from "node:test";

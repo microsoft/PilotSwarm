@@ -35,7 +35,7 @@ function assertNotRedacted(redact, key, label) {
 
 // ── retired DEK: hash before zeroing ────────────────────────────────────
 
-test("W22-01 seal: the data key is still redactable after sealIdentityToken returns (hashed before zeroing)", async () => {
+test("DEK-01 seal: the data key is still redactable after sealIdentityToken returns (hashed before zeroing)", async () => {
     const { sealIdentityToken } = await load("identity-token-crypto");
     const { redactIdentitySecrets } = await load("identity-secret-redaction");
     assertNotRedacted(redactIdentitySecrets, crypto.randomBytes(32), "positive control: a never-registered key");
@@ -49,7 +49,7 @@ test("W22-01 seal: the data key is still redactable after sealIdentityToken retu
     assertRedacted(redactIdentitySecrets, deks[0], "seal");
 });
 
-test("W22-02 open: an unwrapped data key is still redactable after openIdentityToken returns or fails", async () => {
+test("DEK-02 open: an unwrapped data key is still redactable after openIdentityToken returns or fails", async () => {
     const { openIdentityToken, sealIdentityToken } = await load("identity-token-crypto");
     const { redactIdentitySecrets } = await load("identity-secret-redaction");
     const kp = createFixtureKeyProvider();
@@ -109,7 +109,7 @@ function assertProjection(got, original, label) {
     assert.equal(got.resource.attributes["service.name"], "pilotswarm");
 }
 
-test("W22-03 the span processor forwards a sanitized projection, never the original span", async () => {
+test("DEK-03 the span processor forwards a sanitized projection, never the original span", async () => {
     const { createRedactingSpanProcessor } = await load("identity-secret-redaction");
     const queued = [];
     const p = createRedactingSpanProcessor({ onStart() {}, onEnd(s) { queued.push(s); }, shutdown: async () => {}, forceFlush: async () => {} });
@@ -119,7 +119,7 @@ test("W22-03 the span processor forwards a sanitized projection, never the origi
     assertProjection(queued[0], span, "processor");
 });
 
-test("W22-04 a span the processor cannot project is dropped, not forwarded", async () => {
+test("DEK-04 a span the processor cannot project is dropped, not forwarded", async () => {
     const { createRedactingSpanProcessor } = await load("identity-secret-redaction");
     const queued = [];
     const p = createRedactingSpanProcessor({ onStart() {}, onEnd(s) { queued.push(s); }, shutdown: async () => {}, forceFlush: async () => {} });
@@ -130,7 +130,7 @@ test("W22-04 a span the processor cannot project is dropped, not forwarded", asy
     assert.equal(queued.length, 1, "positive control");
 });
 
-test("W22-05 the span exporter exports projections with no link to the original span", async () => {
+test("DEK-05 the span exporter exports projections with no link to the original span", async () => {
     const { createRedactingSpanExporter } = await load("identity-secret-redaction");
     let exported = null;
     const e = createRedactingSpanExporter({ export(spans, cb) { exported = spans; cb({ code: 0 }); } });
@@ -140,7 +140,7 @@ test("W22-05 the span exporter exports projections with no link to the original 
     assertProjection(exported[0], span, "exporter");
 });
 
-test("W22-06 the projection works through real OTel span processors (positive control)", async () => {
+test("DEK-06 the projection works through real OTel span processors (positive control)", async () => {
     const { createRedactingSpanProcessor, createRedactingSpanExporter } = await load("identity-secret-redaction");
     const { BasicTracerProvider, SimpleSpanProcessor, InMemorySpanExporter } = await import("@opentelemetry/sdk-trace-base");
     const memory = new InMemorySpanExporter();

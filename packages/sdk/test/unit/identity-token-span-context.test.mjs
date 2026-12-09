@@ -73,7 +73,7 @@ function assertClean(got, label) {
     assert.equal(got.attributes.ok, "t23-visible", `${label}: positive control (attribute)`);
 }
 
-test("W23-01 the batch path receives no traceState and only an allowlisted resource and scope", async () => {
+test("SPAN-01 the batch path receives no traceState and only an allowlisted resource and scope", async () => {
     const { createRedactingSpanProcessor } = await load("identity-secret-redaction");
     const queued = [];
     const p = createRedactingSpanProcessor({ onStart() {}, onEnd(s) { queued.push(s); }, shutdown: async () => {}, forceFlush: async () => {} });
@@ -86,7 +86,7 @@ test("W23-01 the batch path receives no traceState and only an allowlisted resou
     assert.notEqual(queued[0].resource, span.resource, "processor: the original resource object was forwarded");
 });
 
-test("W23-02 the exporter receives no traceState and only an allowlisted resource and scope", async () => {
+test("SPAN-02 the exporter receives no traceState and only an allowlisted resource and scope", async () => {
     const { createRedactingSpanExporter } = await load("identity-secret-redaction");
     let exported = null;
     const e = createRedactingSpanExporter({ export(spans, cb) { exported = spans; cb({ code: 0 }); } });
@@ -95,7 +95,7 @@ test("W23-02 the exporter receives no traceState and only an allowlisted resourc
     assertClean(exported[0], "exporter");
 });
 
-test("W23-03 spans that share a resource share one sanitized resource (OTLP groups by resource)", async () => {
+test("SPAN-03 spans that share a resource share one sanitized resource (OTLP groups by resource)", async () => {
     const { createRedactingSpanExporter } = await load("identity-secret-redaction");
     let exported = null;
     const e = createRedactingSpanExporter({ export(spans, cb) { exported = spans; cb({ code: 0 }); } });
@@ -106,7 +106,7 @@ test("W23-03 spans that share a resource share one sanitized resource (OTLP grou
     assert.equal(exported[0].resource, exported[1].resource, "one sanitized resource per original resource");
 });
 
-test("W23-04 an allowlisted tracer name and semver version survive (positive control)", async () => {
+test("SPAN-04 an allowlisted tracer name and semver version survive (positive control)", async () => {
     const { createRedactingSpanExporter } = await load("identity-secret-redaction");
     let exported = null;
     const e = createRedactingSpanExporter({ export(spans, cb) { exported = spans; cb({ code: 0 }); } });
@@ -115,7 +115,7 @@ test("W23-04 an allowlisted tracer name and semver version survive (positive con
     assert.equal(exported[0].instrumentationScope.version, "1.2.3");
 });
 
-test("W23-05 real OTel: traceState, resource and scope canaries never reach the exporter", async () => {
+test("SPAN-05 real OTel: traceState, resource and scope canaries never reach the exporter", async () => {
     const { createRedactingSpanProcessor, createRedactingSpanExporter } = await load("identity-secret-redaction");
     const { BasicTracerProvider, SimpleSpanProcessor, InMemorySpanExporter } = await import("@opentelemetry/sdk-trace-base");
     const { resourceFromAttributes } = await import("@opentelemetry/resources");

@@ -20,7 +20,7 @@ import { configureUserSessionSettings, parseUserSessionSettings, resetUserSessio
 import { FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, fixtureKeyProviderEnv } from "../support/identity-token-fixture.mjs";
 
 const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";
-const CANARY = "CANARY-eyJ0eXAiOiJKV1Qi.wf1-user-canary.sig";
+const CANARY = "CANARY-eyJ0eXAiOiJKV1Qi.workflow-user-canary.sig";
 const USER_TOOL = "example_rest";
 const ALICE = { provider: "test", subject: "alice" };
 const ALICE_USER = { id: "example-alice", providerDisplayName: "Alice Owner" };
@@ -192,7 +192,7 @@ test("E2E-WF-01 a Run-as-me session starts a Workflow; its agent step's user-cre
     // 2. The Workflow runtime opens the agent step (the createChild path) inside the Run-as-me tree.
     const step = await manager.getOrCreate(AGENT_STEP, {
         toolNames: [USER_TOOL], workflowAgentChild: true, workflowToolLimit: [USER_TOOL],
-    }, { turnIndex: 0, workflowAgentTools: { workflowSessionId: WORKFLOW, nodeExecutionId: "wf1-node-1" } });
+    }, { turnIndex: 0, workflowAgentTools: { workflowSessionId: WORKFLOW, nodeExecutionId: "workflow-node-1" } });
     const stepOffered = configs.get(AGENT_STEP).availableTools ?? [];
     assert.ok(stepOffered.includes(USER_TOOL), "the agent step is offered the user-credential tool");
     assert.ok(stepOffered.includes("complete_workflow_node"), "the agent step can finish its node");
@@ -215,7 +215,7 @@ test("E2E-WF-01 a Run-as-me session starts a Workflow; its agent step's user-cre
 });
 
 const OTHER_ROOT = "idb-root";
-const stepOptions = (workflowSessionId = WORKFLOW) => ({ turnIndex: 0, workflowAgentTools: { workflowSessionId, nodeExecutionId: "wf1-node-1" } });
+const stepOptions = (workflowSessionId = WORKFLOW) => ({ turnIndex: 0, workflowAgentTools: { workflowSessionId, nodeExecutionId: "workflow-node-1" } });
 const stepConfig = { toolNames: [USER_TOOL], workflowAgentChild: true, workflowToolLimit: [USER_TOOL] };
 
 test("E2E-WF-02 an agent step whose identity lookup fails or is unknown never runs (fail closed, never regular)", async (t) => {
@@ -244,7 +244,7 @@ test("E2E-WF-03 a Run-as-me tree's script tool session is still refused (scripts
     withUserWorkflows(t);
     const { manager, configs } = managerFixture(t, { mi: [], broker: [], fetch: [] });
     await assert.rejects(manager.getOrCreate(AGENT_STEP, { toolNames: [USER_TOOL] },
-        { turnIndex: 0, workflowTools: { workflowSessionId: WORKFLOW, nodeExecutionId: "wf1-node-2", tools: [USER_TOOL] } }),
+        { turnIndex: 0, workflowTools: { workflowSessionId: WORKFLOW, nodeExecutionId: "workflow-node-2", tools: [USER_TOOL] } }),
     (error) => /a Workflow script cannot open a tool session in a Run-as-me session\. Scripts run only in the sandbox/.test(error?.message ?? ""));
     assert.equal(configs.has(AGENT_STEP), false);
 });

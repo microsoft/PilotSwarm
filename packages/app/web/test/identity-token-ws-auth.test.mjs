@@ -115,7 +115,7 @@ const leaked = () => logged.filter((line) => line.join(" ").includes(MARK));
 
 // --- 1. authErrorClass: closed literal set, one fixed fallback ---------------------------------------------------
 
-test("W24-01 a regex-shaped upstream code or name is never returned; the fixed fallback is", () => {
+test("WS-01 a regex-shaped upstream code or name is never returned; the fixed fallback is", () => {
     for (const error of [
         Object.assign(new Error("x"), { code: MARK }),
         Object.assign(new Error("x"), { name: MARK }),
@@ -130,7 +130,7 @@ test("W24-01 a regex-shaped upstream code or name is never returned; the fixed f
     }
 });
 
-test("W24-02 recognized upstream (jose) classes map to literal labels from the closed set", () => {
+test("WS-02 recognized upstream (jose) classes map to literal labels from the closed set", () => {
     const cases = [
         [new jose.errors.JWTExpired("x", {}), "token-expired"],
         [new jose.errors.JWTClaimValidationFailed("x", {}, "nbf", "check_failed"), "token-claim-invalid"],
@@ -151,7 +151,7 @@ test("W24-02 recognized upstream (jose) classes map to literal labels from the c
     }
 });
 
-test("W24-03 the Entra provider logs only the literal label, through real jose validation", async () => {
+test("WS-03 the Entra provider logs only the literal label, through real jose validation", async () => {
     const saved = { t: process.env.PORTAL_AUTH_ENTRA_TENANT_ID, c: process.env.PORTAL_AUTH_ENTRA_CLIENT_ID };
     process.env.PORTAL_AUTH_ENTRA_TENANT_ID = "24242424-2424-2424-2424-242424242424";
     process.env.PORTAL_AUTH_ENTRA_CLIENT_ID = "12121212-1212-1212-1212-121212121212";
@@ -170,7 +170,7 @@ test("W24-03 the Entra provider logs only the literal label, through real jose v
     }
 });
 
-test("W24-04 the proxy provider logs only the literal label, through real jose validation", async () => {
+test("WS-04 the proxy provider logs only the literal label, through real jose validation", async () => {
     const { createProxyAuthProvider } = await import(new URL("auth/providers/proxy.js", web));
     const provider = createProxyAuthProvider({
         env: {
@@ -188,7 +188,7 @@ test("W24-04 the proxy provider logs only the literal label, through real jose v
 // --- 2. WebSocket auth at the connection boundary ----------------------------------------------------------------
 
 for (const path of ["/api/v1/ws", "/portal-ws"]) {
-    test(`W24-05 ${path}: positive control — a valid sign-in gets ready`, async () => {
+    test(`WS-05 ${path}: positive control — a valid sign-in gets ready`, async () => {
         assert.deepEqual(await connect(path, "dev:alice"), { ready: true });
     });
 
@@ -197,7 +197,7 @@ for (const path of ["/api/v1/ws", "/portal-ws"]) {
         ["a rejected auth step", "test-rejects", () => {}],
         ["a throwing sign-in role capture", "dev:alice", () => { roleThrows = true; }],
     ]) {
-        test(`W24-06 ${path}: ${label} closes with the fixed code and reason, no raw log, no unhandled rejection`, async () => {
+        test(`WS-06 ${path}: ${label} closes with the fixed code and reason, no raw log, no unhandled rejection`, async () => {
             const startLog = logged.length;
             const startRejections = rejections.length;
             setup();

@@ -1,5 +1,5 @@
 /**
- * Migration 0120 — the audit of owner-tool calls by Workflow script steps in a Run-as-me tree (WF-SCRIPT-TOOLS).
+ * Migration 0120 — the audit of owner-tool calls by Workflow script steps in a Run-as-me tree.
  *
  * workflow_identity_tool_calls: one row per call, written before the call is sent (outcome 'attempt') and settled
  * after it, and one per refusal (outcome = its code). Consent is the session's one Allow prompt, so no approval is

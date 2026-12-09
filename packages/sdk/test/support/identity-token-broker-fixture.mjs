@@ -1,6 +1,6 @@
 /**
  * The worker token broker's test fixture: an in-memory store with the PG store's contract and a broker set up over it
- * with a fake clock. Shared by the broker tests and the Workflow script-tool tests (WF-SCRIPT-TOOLS), which drive the
+ * with a fake clock. Shared by the broker tests and the Workflow script-tool tests, which drive the
  * same Allow prompt through it.
  */
 import { createFixtureKeyProvider, fixtureKeyProviderEnv, resetFixtureVault, FIXTURE_RESOURCES_JSON, FIXTURE_RESOURCE_KEY } from "./identity-token-fixture.mjs";

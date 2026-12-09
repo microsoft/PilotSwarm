@@ -4,7 +4,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { createMcpServer } from "../../dist/src/server.js";
 
 const IDS = "11111111-1111-4111-8111-111111111111";      // identity session (alice)
-const IDS_OWNER = "15151515-1515-4515-8515-151515151515"; // identity session, used only by its owner (M11)
+const IDS_OWNER = "15151515-1515-4515-8515-151515151515"; // identity session, used only by its owner
 const MANAGED = "22222222-2222-4222-8222-222222222222";  // ordinary session
 const MISSING = "33333333-3333-4333-8333-333333333333";  // no such session
 const BOOM = "44444444-4444-4444-8444-444444444444";     // its lookup fails

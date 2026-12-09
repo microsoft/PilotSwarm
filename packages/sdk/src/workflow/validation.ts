@@ -48,7 +48,7 @@ export async function validateWorkflowYaml(
     options?: {
         scripts?: boolean;
         /**
-         * SI-28: the deployment's step-kind policy and the mode of the session the definition is for. A known mode makes a
+         * The deployment's step-kind policy and the mode of the session the definition is for. A known mode makes a
          * refused kind an error; an unknown mode (null) a warning naming the kind a mode refuses (save and start decide).
          */
         stepKinds?: { policy: WorkflowStepKindPolicy; mode: SessionIdentityMode | null };

@@ -1,5 +1,5 @@
 /**
- * ENG-WF-001, on the production path with no worker, model or cluster credential: the Workflow agent
+ * On the production path with no worker, model or cluster credential: the Workflow agent
  * host's client creator -> the SDK client -> PostgreSQL. An agent step of a Run-as-me Workflow is created without an
  * identityAccess grant (the host has none), inherits the Workflow's identity and root, and is verified as stored before it
  * is used. A pre-existing row with the step's id that is not that step is refused (IDENTITY_STEP_MISMATCH) and nothing is
@@ -53,7 +53,7 @@ function stepSpec(parentSessionId, owner, sessionId = randomUUID()) {
     };
 }
 
-describe("ENG-WF-001: a Run-as-me Workflow's agent step on the real client", () => {
+describe("a Run-as-me Workflow's agent step on the real client", () => {
     it("is created under the Workflow, verified as stored, and a mismatched row is refused", { timeout: TIMEOUT }, async () => {
         const env = getEnv();
         const f = await fixture(env);

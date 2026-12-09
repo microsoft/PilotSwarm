@@ -608,7 +608,7 @@ test("E1-R2, E1-R3: a script opens its executor once, checks its stop before eac
     assert.match(runtime, /tools\.opening \?\?= deps\.openToolExecutor\(run\.workflowSessionId, binding, executed\.ordinal, \{ signal: tools\.stop\.signal \}\)\s*\.catch/);
     // Successful setup stays shared; only a temporary package check permits another opening in this script.
     assert.match(runtime, /if \(error instanceof WorkflowPackageCheckError\) tools\.opening = null;/);
-    assert.equal(runtime.match(/if \(scriptDone \|\| tools\.stop\.signal\.aborted\) throw new Error\("The script ended before its tool call ran\."\);/g)?.length, 3); // + the WF-SCRIPT-TOOLS owner-tool path
+    assert.equal(runtime.match(/if \(scriptDone \|\| tools\.stop\.signal\.aborted\) throw new Error\("The script ended before its tool call ran\."\);/g)?.length, 3); // + the script owner-tool path
     assert.match(runtime, /tools\.stop\.abort\(\);\s*const opened = tools\.executor \?\? \(tools\.opening \? await settledWithin\(tools\.opening, WORKFLOW_OPENING_WAIT_MS\) : null\);\s*if \(opened\) await opened\.close\(\);/);
     assert.match(runtime, /cancelTools: async \(\) => \{ tools\.stop\.abort\(\); if \(tools\.executor\) await tools\.executor\.close\(\); \}/);
 });

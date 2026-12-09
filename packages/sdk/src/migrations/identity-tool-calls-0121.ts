@@ -1,5 +1,5 @@
 /**
- * Migration 0121 — the audit of every tool call made as the user (AUDIT-1).
+ * Migration 0121 — the audit of every tool call made as the user.
  *
  * identity_tool_calls: one row per delegated call, keyed by the session whose tool ran (a chat session, an agent-step
  * child or a Workflow session). It is written before the call is sent (outcome 'attempt') and settled after it, and

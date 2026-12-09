@@ -1,5 +1,5 @@
 /**
- * AUDIT-1: the audit of every tool call made as the user (migration 0121, table identity_tool_calls).
+ * The audit of every tool call made as the user (migration 0121, table identity_tool_calls).
  *
  * One row per delegated call, keyed by the session whose tool ran: a chat session, an agent-step child or a Workflow
  * session. A Workflow script step adds its run, node execution and step. The row is written before the call is sent
@@ -58,7 +58,7 @@ export interface IdentityToolCallRecord {
     step?: number | null;
     tool: string;
     resource: string;
-    /** UX-2: scheme, host and path of the call; never a query string or body. */
+    /** Scheme, host and path of the call; never a query string or body. */
     baseUrl?: string | null;
     /** "attempt" before dispatch (settled later), or the refusal's code. */
     outcome: string;

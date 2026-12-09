@@ -108,39 +108,39 @@ function assertNoLogLeak(label) {
 }
 
 for (const route of ROUTES) {
-    test(`W23-W01 ${route.label}: malformed JSON answers a fixed 400 with no echo and no log`, async () => {
+    test(`PRE-01 ${route.label}: malformed JSON answers a fixed 400 with no echo and no log`, async () => {
         const res = await send({ method: route.method, path: route.path, token: "dev:alice", body: `{"${MARK}": ${MARK}}` });
         assertFixed(res, 400, `${route.label} malformed`);
         assertNoLogLeak(`${route.label} malformed`);
     });
 
-    test(`W23-W02 ${route.label}: an oversized body answers a fixed 413`, async () => {
+    test(`PRE-02 ${route.label}: an oversized body answers a fixed 413`, async () => {
         const body = JSON.stringify({ prompt: `${MARK}${"x".repeat(2 * 1024 * 1024)}` });
         const res = await send({ method: route.method, path: route.path, token: "dev:alice", body });
         assertFixed(res, 413, `${route.label} oversized`);
         assertNoLogLeak(`${route.label} oversized`);
     });
 
-    test(`W23-W03 ${route.label}: missing and invalid authentication answer a fixed 401`, async () => {
+    test(`PRE-03 ${route.label}: missing and invalid authentication answer a fixed 401`, async () => {
         assertFixed(await send({ method: route.method, path: route.path, body: route.body() }), 401, `${route.label} missing`);
         assertFixed(await send({ method: route.method, path: route.path, token: `bad-${MARK}`, body: route.body() }), 401, `${route.label} invalid`);
         assertNoLogLeak(`${route.label} 401`);
     });
 
-    test(`W23-W04 ${route.label}: a policy denial answers a fixed 403 with no policy reason`, async () => {
+    test(`PRE-04 ${route.label}: a policy denial answers a fixed 403 with no policy reason`, async () => {
         const res = await send({ method: route.method, path: route.path, token: "test-no-role", body: route.body() });
         assertFixed(res, 403, `${route.label} denied`);
         assert.equal(/role|allowlist|PORTAL_/i.test(res.text), false, `${route.label}: the policy reason was forwarded`);
     });
 
-    test(`W23-W05 ${route.label}: an authentication exception answers a fixed 500 with no stack and no log`, async () => {
+    test(`PRE-05 ${route.label}: an authentication exception answers a fixed 500 with no stack and no log`, async () => {
         const res = await send({ method: route.method, path: route.path, token: "test-throws", body: route.body() });
         assertFixed(res, 500, `${route.label} auth exception`);
         assertNoLogLeak(`${route.label} auth exception`);
     });
 }
 
-test("W23-W06 the other authenticated routes answer the same fixed 401/403/500", async () => {
+test("PRE-06 the other authenticated routes answer the same fixed 401/403/500", async () => {
     for (const path of ["/api/auth/me", "/api/bootstrap", "/api/sessions/s1/artifacts/a.txt/meta"]) {
         assertFixed(await send({ method: "GET", path }), 401, `${path} missing`);
         assertFixed(await send({ method: "GET", path, token: "test-no-role" }), 403, `${path} denied`);
@@ -149,7 +149,7 @@ test("W23-W06 the other authenticated routes answer the same fixed 401/403/500",
     assertNoLogLeak("other routes");
 });
 
-test("W23-W07 positive controls: a valid caller still parses and authenticates on both transports", async () => {
+test("PRE-07 positive controls: a valid caller still parses and authenticates on both transports", async () => {
     const me = await send({ method: "GET", path: "/api/v1/auth/me", token: "dev:alice" });
     assert.equal(me.status, 200);
     assert.equal(JSON.parse(me.text).ok, true);

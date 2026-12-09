@@ -498,7 +498,7 @@ export interface WorkflowIRSpawn extends WorkflowIRCarrying {
 
 export type WorkflowIRNode = WorkflowIRScript | WorkflowIRWait | WorkflowIRApproval | WorkflowIRMessaging | WorkflowIRDecision | WorkflowIRSpawn | WorkflowIRAgent | WorkflowIRParallel | WorkflowIRTerminal;
 
-/** A declared script tool name (WF-SCRIPT-TOOLS). */
+/** A declared script tool name. */
 const WORKFLOW_SCRIPT_TOOL_NAME = /^[a-z][a-z0-9_]{0,63}$/;
 
 export interface WorkflowIR extends WorkflowIRAnnotations {
@@ -528,7 +528,7 @@ export interface WorkflowIR extends WorkflowIRAnnotations {
     contracts: Record<string, WorkflowIRContract>;
     nodes: Record<string, WorkflowIRNode>;
     /**
-     * WF-SCRIPT-TOOLS: the owner-token tools this Workflow's scripts may call in a Run-as-me tree (default none). Absent
+     * The owner-token tools this Workflow's scripts may call in a Run-as-me tree (default none). Absent
      * when empty, so a definition without it keeps its IR hash.
      */
     scriptTools?: string[];

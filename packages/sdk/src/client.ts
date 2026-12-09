@@ -236,7 +236,7 @@ export class PilotSwarmClient {
          * session of its own tree. Without it, creating under an identity session is refused.
          */
         identityAccess?: IdentityAccess;
-        /** ENG-WF-001: set only by the worker's Workflow agent host for an agent step (identity-sessions.ts). */
+        /** Set only by the worker's Workflow agent host for an agent step (identity-sessions.ts). */
         [WORKFLOW_STEP_PARENT]?: true;
     }): Promise<PilotSwarmSession> {
         // ── Policy enforcement (client-side) ─────────────────

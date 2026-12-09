@@ -308,7 +308,7 @@ function pendingIdentityTokenRequest(row, resources, iso) {
     for (const field of PENDING_REQUEST_CONTEXT_FIELDS) {
         const value = context[field];
         if (typeof value !== "string" || !value.trim()) continue;
-        // UX-2: a request URL is served only as a base URL (no query, fragment or userinfo).
+        // A request URL is served only as a base URL (no query, fragment or userinfo).
         if (field === "baseUrl" && (value.length > 512 || /[?#@\s]/.test(value))) continue;
         item[field] = value.slice(0, 512);
     }

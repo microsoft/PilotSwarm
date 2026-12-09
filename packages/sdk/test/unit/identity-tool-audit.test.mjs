@@ -1,5 +1,5 @@
 /**
- * AUDIT-1 — one audit row for every tool call made as the user, written by the worker's single delegation.
+ * One audit row for every tool call made as the user, written by the worker's single delegation.
  *
  * With PILOTSWARM_IDENTITY_TOOL_AUDIT=on the trusted delegate writes one identity_tool_calls row per call, keyed
  * by the session whose tool ran: a chat call of a user-credential tool, a chat call of a second tool on a second
@@ -208,7 +208,7 @@ test("AUD-05 on: a refused call writes one refusal row and sends nothing", async
     assert.equal(row.outcome, "IDENTITY_TOOL_NOT_SUPPORTED");
     assert.notEqual(row.outcome, "attempt");
     assert.equal(row.sessionId, ROOT);
-    // UX-2: the row names the refused call by its base URL only (no query, no body).
+    // The row names the refused call by its base URL only (no query, no body).
     assert.equal(row.baseUrl, `https://${FIXTURE_RESOURCE_HOST}/fabrikam/me`);
     const { baseUrl: _base, ...rest } = row;
     assert.ok(!JSON.stringify(rest).includes("fabrikam"), "no other argument in the row");

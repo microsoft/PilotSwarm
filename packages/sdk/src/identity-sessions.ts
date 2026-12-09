@@ -646,7 +646,7 @@ export function identityToolRefusal(code: string, message: string): IdentityTool
 }
 
 /**
- * The host's check at the send boundary of a Workflow script step's owner-token call (SEC-WFST-005). The trusted fetch
+ * The host's check at the send boundary of a Workflow script step's owner-token call. The trusted fetch
  * runs it after the token's dispatch check and immediately before it sends: a stopped caller (signal) sends nothing.
  * `state` is set by the fetch: "dispatched" once the request may have reached the service, "answered" once it answered.
  * Consent is the session's Allow prompt, asked by the token broker exactly as for an agent step.
@@ -661,7 +661,7 @@ export interface IdentitySendGate {
 export const IDENTITY_UNDELEGATED_TOOL = Symbol.for("pilotswarm.identity.undelegatedTool");
 
 /**
- * The one entry point to an owner-token tool (WF-SCRIPT-TOOLS design rev 3, SEC-WFST-002). Agent steps reach it through
+ * The one entry point to an owner-token tool. Agent steps reach it through
  * guardIdentitySessionToolHandlers; Workflow script steps reach it through workflow/identity-script-tools.ts. Nothing else
  * calls a trusted delegate. The tool acts as the owner only through the worker's trusted delegate, never with its own
  * (stamp) credential; without one it answers IDENTITY_SESSION_DENIED. Every caller gets the same token request, so a
@@ -732,11 +732,11 @@ export interface IdentityAccess {
     sessionId?: string | null;
 }
 
-/** ENG-WF-001: the error code when a Workflow agent step's persisted row is not the step its Run-as-me Workflow expects. */
+/** The error code when a Workflow agent step's persisted row is not the step its Run-as-me Workflow expects. */
 export const IDENTITY_STEP_MISMATCH = "IDENTITY_STEP_MISMATCH";
 
 /**
- * ENG-WF-001: the worker's Workflow agent host sets this key on a createSession config for an agent step's session. It is
+ * The worker's Workflow agent host sets this key on a createSession config for an agent step's session. It is
  * a symbol, so no JSON request body (portal, web API) can carry it. It only replaces the identityAccess check when the
  * parent is a live Run-as-me Workflow session bound to the config's owner; the created row is then verified (parent, mode,
  * identity, root) before the session is used. Every other parent is checked as before.
@@ -747,7 +747,7 @@ export const WORKFLOW_STEP_PARENT: unique symbol = Symbol("pilotswarm.workflowSt
 export interface WorkflowStepParent { provider: string; subject: string; rootSessionId: string }
 
 /**
- * ENG-WF-001: whether `parentSessionId` may take an agent step for `owner` without identityAccess. Null for a managed
+ * Whether `parentSessionId` may take an agent step for `owner` without identityAccess. Null for a managed
  * parent (the ordinary check then applies, unchanged). For a Run-as-me parent: it must be a live Workflow session bound to
  * exactly `owner`, else refused. A failed or unknown lookup is refused (fail closed).
  */
@@ -777,7 +777,7 @@ export async function authorizeWorkflowStepParent(
 }
 
 /**
- * ENG-WF-001: the created agent step, as stored, must be the step its Workflow expects: a child of that Workflow, Run-as-me,
+ * The created agent step, as stored, must be the step its Workflow expects: a child of that Workflow, Run-as-me,
  * bound to the same identity, in the same tree. Otherwise IDENTITY_STEP_MISMATCH, before the session is used or enqueued.
  */
 export async function assertWorkflowStepRow(

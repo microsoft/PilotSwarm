@@ -1621,7 +1621,7 @@ export interface PilotSwarmWorkerOptions {
         enabled?: boolean;
     };
     /**
-     * SI-28: which Workflow step kinds regular sessions may run, in the
+     * Which Workflow step kinds regular sessions may run, in the
      * PILOTSWARM_WORKFLOW_STEP_KINDS format (`managed=agent,script`;
      * step-kind-policy.ts). Overrides that variable; null is no limit for
      * regular sessions. Run-as-me sessions follow userSessionSettings (it may
@@ -1629,7 +1629,7 @@ export interface PilotSwarmWorkerOptions {
      */
     workflowStepKinds?: string | null;
     /**
-     * AUDIT-1: whether every tool call made as a Run-as-me session's owner is recorded in identity_tool_calls, in the
+     * Whether every tool call made as a Run-as-me session's owner is recorded in identity_tool_calls, in the
      * PILOTSWARM_IDENTITY_TOOL_AUDIT format (`off` or `on`). Overrides that variable; unset is off. A malformed value
      * stops the worker at start. Off writes no rows; the `[identity] ...` log line is written either way.
      */

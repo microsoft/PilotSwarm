@@ -1,5 +1,5 @@
 /**
- * WF-SCRIPT-TOOLS (design rev 3, Security PASS): a Workflow script step in a Run-as-me tree calls a user-credential tool
+ * A Workflow script step in a Run-as-me tree calls a user-credential tool
  * (one that declares `identityCredential: "user"`) as the owner.
  *
  * - One entry point: agent steps (guardIdentitySessionToolHandlers) and script steps (identity-script-tools.ts) both open
@@ -10,7 +10,7 @@
  *   a stored-token hit is used, a miss asks the owner (identity.token_approval_requested) per session tree and service. There is
  *   no stored per-step or per-tool grant and no grant-only mode.
  * - Allowlist: only brokered tools the definition declares in scriptTools (IDENTITY_TOOL_NOT_DECLARED otherwise).
- * - Audit (AUDIT-1, setting on): the delegate's one writer records an attempt row (with resource, run and step) before
+ * - Audit (setting on): the delegate's one writer records an attempt row (with resource, run and step) before
  *   dispatch; if it fails nothing is sent. Refusals after the allowlist check are recorded too. The script sees fixed coded text, never tool or broker text.
  * - Canary: the fake token never reaches the sandbox env, the script's output or errors, the audit or events.
  *
@@ -124,7 +124,7 @@ async function codeOf(promise) {
 
 // ── One entry point ──
 
-test("WFST-ENTRY agent and script callers both run the tool through the trusted delegate, both interactive (the same Allow prompt)", async () => {
+test("SCRIPT-TOOL-ENTRY agent and script callers both run the tool through the trusted delegate, both interactive (the same Allow prompt)", async () => {
     // Script caller.
     const { call, calls } = callerFixture();
     const out = await call(USER_TOOL, { path: ME_PATH });
@@ -146,7 +146,7 @@ test("WFST-ENTRY agent and script callers both run the tool through the trusted 
     }
 });
 
-test("WFST-ENTRY static: only openIdentityOwnerTokenTool reads a tool's trusted delegate", () => {
+test("SCRIPT-TOOL-ENTRY static: only openIdentityOwnerTokenTool reads a tool's trusted delegate", () => {
     const src = path.resolve(HERE, "../../src");
     const readers = [];
     const walk = (dir) => {
@@ -190,7 +190,7 @@ test("WFST-ENTRY static: only openIdentityOwnerTokenTool reads a tool's trusted 
     for (const m of userFetchSrc.matchAll(/storage\.run\(/g)) assert.ok(m.index > factory, "storage.run only inside createIdentityUserDelegation");
 });
 
-test("WFST-ENTRY an untrusted delegate is refused (IDENTITY_SESSION_DENIED) and the handler never runs", async () => {
+test("SCRIPT-TOOL-ENTRY an untrusted delegate is refused (IDENTITY_SESSION_DENIED) and the handler never runs", async () => {
     const ran = [];
     const tool = { name: USER_TOOL, identityCredential: "user", handler: async () => { ran.push(1); return "ran"; } };
     tool.identityDelegate = (handler) => handler;
@@ -204,7 +204,7 @@ test("WFST-ENTRY an untrusted delegate is refused (IDENTITY_SESSION_DENIED) and 
 
 // ── Identity ──
 
-test("WFST-ID same tree: the call runs as the owner with the token on the host, and is audited", async () => {
+test("SCRIPT-TOOL-ID same tree: the call runs as the owner with the token on the host, and is audited", async () => {
     const { call, calls, store } = callerFixture();
     const out = await call(USER_TOOL, { path: ME_PATH });
     assert.equal(out.body.authenticatedUser.id, ALICE_ID);
@@ -215,13 +215,13 @@ test("WFST-ID same tree: the call runs as the owner with the token on the host, 
         c.resource, c.outcome]), [["alice", ROOT, WF, "run-1", "nx-1", 1, USER_TOOL, FIXTURE_RESOURCE_KEY, "ok"]]);
     assert.equal("origin" in store.calls[0], false, "no grant reference in the audit");
     assert.equal(JSON.stringify(store.calls).includes(CANARY), false);
-    // UX-2: the base URL is the one argument the audit keeps; no query and no body.
+    // The base URL is the one argument the audit keeps; no query and no body.
     assert.equal(store.calls[0].baseUrl, `https://${FIXTURE_RESOURCE_HOST}/${ME_PATH}`);
     const withoutBase = store.calls.map(({ baseUrl: _b, ...c }) => c);
     assert.equal(JSON.stringify(withoutBase).includes("profile"), false, "no other argument in the audit");
 });
 
-test("WFST-ID cross-tree, other user, managed parent or managed Workflow (mixed mode) fail closed before any send", async () => {
+test("SCRIPT-TOOL-ID cross-tree, other user, managed parent or managed Workflow (mixed mode) fail closed before any send", async () => {
     const cases = {
         "cross-tree parent": { [WF]: USER(), [ROOT]: USER("other-root") },
         "other user's parent": { [WF]: USER(), [ROOT]: USER(ROOT, { provider: "test", subject: "mallory" }) },
@@ -238,7 +238,7 @@ test("WFST-ID cross-tree, other user, managed parent or managed Workflow (mixed 
     }
 });
 
-test("WFST-ID an identity change between calls of one script run fails closed", async () => {
+test("SCRIPT-TOOL-ID an identity change between calls of one script run fails closed", async () => {
     const identities = { [WF]: USER(), [ROOT]: USER() };
     const { call, calls } = callerFixture({ identities });
     await call(USER_TOOL, { path: "a" });
@@ -249,7 +249,7 @@ test("WFST-ID an identity change between calls of one script run fails closed", 
     assert.equal(calls.fetch.length, 1);
 });
 
-test("WFST-ID forged session, run or step ids in the arguments are ignored", async () => {
+test("SCRIPT-TOOL-ID forged session, run or step ids in the arguments are ignored", async () => {
     const { call, calls, store } = callerFixture();
     await call(USER_TOOL, { path: ME_PATH, sessionId: "victim", workflowSessionId: "victim", runId: "r-x", step: 99,
         durableSessionId: "victim" });
@@ -260,7 +260,7 @@ test("WFST-ID forged session, run or step ids in the arguments are ignored", asy
 
 // ── Consent: the one Allow prompt ──
 
-test("WFST-CONSENT no grant row and no consent source: the call reaches the broker as an agent call does and sends the delegated token", async () => {
+test("SCRIPT-TOOL-CONSENT no grant row and no consent source: the call reaches the broker as an agent call does and sends the delegated token", async () => {
     const { call, calls, store } = callerFixture();
     const out = await call(USER_TOOL, { path: ME_PATH });
     assert.equal(out.status, 200);
@@ -291,7 +291,7 @@ async function brokerCaller({ onSleep, approvalTimeoutMs } = {}) {
     return { b, call, fetched, store };
 }
 
-test("WFST-CONSENT a stored-token miss raises the normal Allow prompt; after the owner allows it the delegated token is sent", async () => {
+test("SCRIPT-TOOL-CONSENT a stored-token miss raises the normal Allow prompt; after the owner allows it the delegated token is sent", async () => {
     const BEARER = "eyJ0eXAiOiJKV1QiLCJhbGciOiJub25lIn0.eyJzY3AiOiJ2c28uY29kZSJ9.CANARY-wfst-allow";
     let handed = false;
     const { b, call, fetched, store } = await brokerCaller({ onSleep: async (c, clock) => {
@@ -313,7 +313,7 @@ test("WFST-CONSENT a stored-token miss raises the normal Allow prompt; after the
     assert.equal(fetched.length, 2);
 });
 
-test("WFST-CONSENT the owner's deny ends the call with IDENTITY_TOKEN_APPROVAL_DENIED; nothing is sent", async () => {
+test("SCRIPT-TOOL-CONSENT the owner's deny ends the call with IDENTITY_TOKEN_APPROVAL_DENIED; nothing is sent", async () => {
     let answered = false;
     const { call, fetched, store } = await brokerCaller({ onSleep: async (c) => {
         if (answered || c.store.requests.size === 0) return;
@@ -326,7 +326,7 @@ test("WFST-CONSENT the owner's deny ends the call with IDENTITY_TOKEN_APPROVAL_D
     assert.deepEqual(store.calls.map(c => c.outcome), ["IDENTITY_TOKEN_APPROVAL_DENIED"]);
 });
 
-test("WFST-CONSENT static: no per-step or per-tool grant remains in the SDK, API, portal or host", () => {
+test("SCRIPT-TOOL-CONSENT static: no per-step or per-tool grant remains in the SDK, API, portal or host", () => {
     const roots = ["../../src", "../../api/src", "../../../app/web", "../../../app/host/src", "../../../app/ui"].map(r => path.resolve(HERE, r));
     const hits = [];
     const walk = (dir) => { if (!fs.existsSync(dir)) return; for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -341,7 +341,7 @@ test("WFST-CONSENT static: no per-step or per-tool grant remains in the SDK, API
     assert.deepEqual(hits, []);
 });
 
-test("WFST-ALLOW an undeclared brokered tool answers IDENTITY_TOOL_NOT_DECLARED; a non-brokered tool IDENTITY_TOOL_DENIED", async () => {
+test("SCRIPT-TOOL-ALLOW an undeclared brokered tool answers IDENTITY_TOOL_NOT_DECLARED; a non-brokered tool IDENTITY_TOOL_DENIED", async () => {
     const { call, calls, store } = callerFixture({ declared: [] });
     assert.equal((await codeOf(call(USER_TOOL, { path: "x" })))?.code, "IDENTITY_TOOL_NOT_DECLARED");
     assert.equal(store.calls.length, 0, "an undeclared tool is refused before identity is read");
@@ -350,7 +350,7 @@ test("WFST-ALLOW an undeclared brokered tool answers IDENTITY_TOOL_NOT_DECLARED;
     assert.equal(calls.broker.length + other.calls.broker.length, 0);
 });
 
-test("WFST-ALLOW the compiler keeps scriptTools in the IR; without it the IR hash is unchanged", () => {
+test("SCRIPT-TOOL-ALLOW the compiler keeps scriptTools in the IR; without it the IR hash is unchanged", () => {
     const base = `apiVersion: pilotswarm.dev/v1
 kind: Workflow
 metadata: { name: poller, version: "1.0.0" }
@@ -376,7 +376,7 @@ states:
 
 // ── Audit ──
 
-test("WFST-AUDIT an audit write that fails sends nothing (IDENTITY_AUDIT_UNAVAILABLE)", async () => {
+test("SCRIPT-TOOL-AUDIT an audit write that fails sends nothing (IDENTITY_AUDIT_UNAVAILABLE)", async () => {
     const store = createMemoryIdentityToolCallStore();
     store.recordAttempt = async () => { throw new Error("db down"); };
     const { call, calls } = callerFixture({ store });
@@ -384,7 +384,7 @@ test("WFST-AUDIT an audit write that fails sends nothing (IDENTITY_AUDIT_UNAVAIL
     assert.equal(calls.broker.length + calls.fetch.length, 0);
 });
 
-test("WFST-AUDIT a failing tool reaches the script as fixed coded text; its text (even a token) does not", async () => {
+test("SCRIPT-TOOL-AUDIT a failing tool reaches the script as fixed coded text; its text (even a token) does not", async () => {
     const leaky = { name: USER_TOOL, identityCredential: "user",
         handler: async () => ({ resultType: "failure", code: "EXAMPLE_HTTP_401", textResultForLlm: `denied for Bearer ${CANARY}` }) };
     const { userTool } = ownerSetup({ [WF]: USER(), [ROOT]: USER() });
@@ -403,7 +403,7 @@ test("WFST-AUDIT a failing tool reaches the script as fixed coded text; its text
 
 // ── The send boundary (Security review of f05e053e5) ──
 
-test("SEC-WFST-003 a tree revoke while the token is read is checked again at the send boundary: nothing is sent", async () => {
+test("a tree revoke while the token is read is checked again at the send boundary: nothing is sent", async () => {
     const revoked = () => { throw Object.assign(new Error("revoked"), { code: "IDENTITY_TOKEN_REVOKED" }); };
     const { call, calls, store } = callerFixture({ ownerHooks: { assertCurrent: revoked } });
     assert.equal((await codeOf(call(USER_TOOL, { path: ME_PATH })))?.code, "IDENTITY_TOKEN_REVOKED");
@@ -412,7 +412,7 @@ test("SEC-WFST-003 a tree revoke while the token is read is checked again at the
     assert.deepEqual(store.calls.map(c => c.outcome), ["IDENTITY_TOKEN_REVOKED"]);
 });
 
-test("SEC-WFST-003 an interactive:false option is not a mode: the owner-token call is the ordinary interactive one", async () => {
+test("an interactive:false option is not a mode: the owner-token call is the ordinary interactive one", async () => {
     const { userTool, calls } = ownerSetup({ [WF]: USER(), [ROOT]: USER() });
     const opened = identitySessions.openIdentityOwnerTokenTool(userTool, WF, { interactive: false });
     const out = await opened.handler({ path: "x" }, { sessionId: WF, interactive: false });
@@ -421,7 +421,7 @@ test("SEC-WFST-003 an interactive:false option is not a mode: the owner-token ca
     assert.equal(calls.fetch.length, 1);
 });
 
-test("SEC-WFST-004 a transport failure after dispatch is audited as unknown; a pre-send refusal is not", async () => {
+test("a transport failure after dispatch is audited as unknown; a pre-send refusal is not", async () => {
     const { call, calls, store } = callerFixture({ ownerHooks: { fetch: async () => { throw new TypeError("socket hang up"); } } });
     assert.equal((await codeOf(call(USER_TOOL, { path: "x" })))?.code, "IDENTITY_OUTCOME_UNKNOWN");
     assert.equal(calls.fetch.length, 1);
@@ -432,7 +432,7 @@ test("SEC-WFST-004 a transport failure after dispatch is audited as unknown; a p
     assert.notEqual(pre.store.calls[0].outcome, "IDENTITY_OUTCOME_UNKNOWN");
 });
 
-test("SEC-WFST-005 a stopped script run cannot start an owner request, before or during the token read", async () => {
+test("a stopped script run cannot start an owner request, before or during the token read", async () => {
     const stopped = new AbortController();
     stopped.abort();
     const before = callerFixture({ signal: stopped.signal });
@@ -445,7 +445,7 @@ test("SEC-WFST-005 a stopped script run cannot start an owner request, before or
     assert.deepEqual(during.store.calls.map(c => c.outcome), ["IDENTITY_SCRIPT_STOPPED"]);
 });
 
-test("SEC-WFST-005 the stop signal holds from the gate to the end of the request: a stop before send sends nothing, a stop during send aborts it", async () => {
+test("the stop signal holds from the gate to the end of the request: a stop before send sends nothing, a stop during send aborts it", async () => {
     const identities = { [WF]: USER(), [ROOT]: USER() };
     let scheduleStop = () => {};
     const broker = { async getToken() { return { token: CANARY, expiresAt: Date.now() + 3_600_000, lease: { id: "l" } }; },
@@ -480,7 +480,7 @@ test("SEC-WFST-005 the stop signal holds from the gate to the end of the request
     }
 });
 
-test("SEC-WFST-005 a stop during an owner request aborts it and is audited as unknown", async () => {
+test("a stop during an owner request aborts it and is audited as unknown", async () => {
     const stop = new AbortController();
     let fetchSignal;
     const inFlight = callerFixture({ signal: stop.signal, ownerHooks: { fetch: (url, init) => {
@@ -497,7 +497,7 @@ test("SEC-WFST-005 a stop during an owner request aborts it and is audited as un
     assert.deepEqual(inFlight.store.calls.map(c => c.outcome), ["IDENTITY_OUTCOME_UNKNOWN"]);
 });
 
-test("SEC-WFST-005 static: the runtime hands the run's stop signal to the script caller", () => {
+test("static: the runtime hands the run's stop signal to the script caller", () => {
     const src = fs.readFileSync(path.join(HERE, "../../src/workflow/runtime.ts"), "utf8");
     assert.ok(/createIdentityScriptToolCaller\([\s\S]{0,800}signal: tools\.stop\.signal/.test(src), "runtime.ts passes tools.stop.signal");
 });
@@ -514,7 +514,7 @@ states:
   finish: { type: terminal, outcome: succeeded }
 `;
 
-/** The runScript activity over a fake store (as identity-workflows-isolation.test.mjs), with the WF-SCRIPT-TOOLS deps. */
+/** The runScript activity over a fake store (as identity-workflows-isolation.test.mjs), with the script-tool deps. */
 function scriptActivity({ source, identities, scriptTools = [USER_TOOL], store, testRun = false, canvas }) {
     const compiled = compileWorkflow(`${SCRIPT_BASE}${scriptTools.length ? `scriptTools: [${scriptTools.join(", ")}]\n` : ""}`);
     assert.equal(compiled.valid, true, JSON.stringify(compiled.diagnostics));
@@ -565,7 +565,7 @@ try { out.user = await callTool("${USER_TOOL}", { path: "${ME_PATH}" }); } catch
 try { out.fd = require("fs").readdirSync("/proc/self/fd").join(","); } catch { out.fd = null; }
 await setResult("done", out);`;
 
-test("WFST-RUN same tree and declared, no grant row: the sandboxed script gets the result; the token stays on the host (canary)", async () => {
+test("SCRIPT-TOOL-RUN same tree and declared, no grant row: the sandboxed script gets the result; the token stays on the host (canary)", async () => {
     const store = createMemoryIdentityToolCallStore();
     const forged = PROBE.replace(`{ path: "${ME_PATH}" }`, `{ path: "${ME_PATH}", runId: "forged", step: 99, workflowSessionId: "victim" }`);
     const { runScript, reached, calls, events } = scriptActivity({ source: forged, identities: { [WF]: USER(), [ROOT]: USER() }, store });
@@ -585,7 +585,7 @@ test("WFST-RUN same tree and declared, no grant row: the sandboxed script gets t
     assert.equal(calls.mi.length, 0);
 });
 
-test("WFST-RUN refusals reach the script as coded errors; nothing is sent and no as-cluster executor opens", async () => {
+test("SCRIPT-TOOL-RUN refusals reach the script as coded errors; nothing is sent and no as-cluster executor opens", async () => {
     const cases = [
         { label: "cross-tree", identities: { [WF]: USER(), [ROOT]: USER("other") }, code: "IDENTITY_TREE_MISMATCH" },
         { label: "mixed mode", identities: { [WF]: USER(), [ROOT]: MANAGED }, code: "IDENTITY_TREE_MISMATCH" },
@@ -609,7 +609,7 @@ test("WFST-RUN refusals reach the script as coded errors; nothing is sent and no
     }
 });
 
-// ── BUG-2: display-only tree canvas from a Run-as-me script step ──
+// ── Display-only tree canvas from a Run-as-me script step ──
 
 /** A host canvas hook that records each call and answers like SessionManager.runIdentityScriptCanvasTool. */
 function canvasHook() {
@@ -617,7 +617,7 @@ function canvasHook() {
     return { seen, canvas: async (name, args, opts) => { seen.push({ name, args, workflowSessionId: opts.workflowSessionId }); return { updated: true }; } };
 }
 
-test("BUG2-SCRIPT-CANVAS a script's update_canvas on its parent runs host-side as the Workflow; no broker, no audit row", async () => {
+test("SCRIPT-CANVAS a script's update_canvas on its parent runs host-side as the Workflow; no broker, no audit row", async () => {
     const hook = canvasHook();
     const { call, calls, store } = callerFixture({ canvas: hook.canvas });
     assert.deepEqual(await call("update_canvas", { session_id: "parent", patch: { n: 1 } }), { updated: true });
@@ -628,7 +628,7 @@ test("BUG2-SCRIPT-CANVAS a script's update_canvas on its parent runs host-side a
     assert.equal(store.calls.length, 0, "no audit row: the call uses no credential");
 });
 
-test("BUG2-SCRIPT-CANVAS a Workflow outside its parent's Run-as-me tree, or under a regular parent, never reaches the canvas", async () => {
+test("SCRIPT-CANVAS a Workflow outside its parent's Run-as-me tree, or under a regular parent, never reaches the canvas", async () => {
     for (const identities of [{ [WF]: USER(), [ROOT]: USER("other-root") }, { [WF]: USER(), [ROOT]: USER(ROOT, { provider: "test", subject: "mallory" }) },
         { [WF]: USER(), [ROOT]: MANAGED }]) {
         const hook = canvasHook();
@@ -638,7 +638,7 @@ test("BUG2-SCRIPT-CANVAS a Workflow outside its parent's Run-as-me tree, or unde
     }
 });
 
-test("BUG2-SCRIPT-CANVAS canvas_kv and the canvas app tools stay refused; other tree-local tools stay refused in scripts", async () => {
+test("SCRIPT-CANVAS canvas_kv and the canvas app tools stay refused; other tree-local tools stay refused in scripts", async () => {
     const hook = canvasHook();
     const { call } = callerFixture({ canvas: hook.canvas, declared: [USER_TOOL, "canvas_kv", "store_fact"] });
     for (const name of ["canvas_kv", "publish_canvas_app", "find_canvas_app"]) {
@@ -652,7 +652,7 @@ test("BUG2-SCRIPT-CANVAS canvas_kv and the canvas app tools stay refused; other 
     assert.equal((await codeOf(bare.call("update_canvas", { session_id: "parent", patch: {} })))?.code, "IDENTITY_TOOL_DENIED");
 });
 
-test("BUG2-SCRIPT-CANVAS runtime: a sandboxed script's update_canvas reaches the host canvas hook; canvas_kv is a coded error", async () => {
+test("SCRIPT-CANVAS runtime: a sandboxed script's update_canvas reaches the host canvas hook; canvas_kv is a coded error", async () => {
     const hook = canvasHook();
     const source = `const out = {};
 try { out.canvas = await callTool("update_canvas", { session_id: "parent", patch: { status: "ok" } }); } catch (e) { out.canvasErr = { code: e.code ?? null, message: e.message }; }
@@ -696,7 +696,7 @@ function hostCanvasFixture(identities, parents) {
     return { manager, live: (sid, slot = 1) => live.get(at(sid, slot))?.payload, files };
 }
 
-test("BUG2-SCRIPT-CANVAS host: the Workflow draws and updates its parent's canvas; a session outside the tree is refused and unchanged", async () => {
+test("SCRIPT-CANVAS host: the Workflow draws and updates its parent's canvas; a session outside the tree is refused and unchanged", async () => {
     const OUTSIDE = "st-outside";
     const identities = { [ROOT]: USER(), [WF]: USER(), [OUTSIDE]: USER(OUTSIDE, { provider: "test", subject: "mallory" }) };
     const { manager, live, files } = hostCanvasFixture(identities, { [ROOT]: null, [WF]: ROOT, [OUTSIDE]: null });

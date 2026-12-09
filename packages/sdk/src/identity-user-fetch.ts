@@ -160,7 +160,7 @@ export interface IdentityUserFetchOptions {
     fetch?: typeof fetch;
     timeoutMs?: number;
     log?: (message: string) => void;
-    /** AUDIT-1: the one writer of identity_tool_calls; null or absent when PILOTSWARM_IDENTITY_TOOL_AUDIT is off. */
+    /** The one writer of identity_tool_calls; null or absent when PILOTSWARM_IDENTITY_TOOL_AUDIT is off. */
     audit?: IdentityToolAudit | null;
 }
 
@@ -198,7 +198,7 @@ function workflowContextOf(invocation: any): IdentityToolCallWorkflowContext | n
 }
 
 /**
- * AUDIT-1: one delegated call under the audit. The attempt row is written inside the call, after the identity check and
+ * One delegated call under the audit. The attempt row is written inside the call, after the identity check and
  * before the token is read (a failed write sends nothing); the row is settled here once the call ends: "ok" for a 2xx
  * answer, HTTP_<status> for another answer, or the error's code. A refusal writes one row with its code.
  */
@@ -462,7 +462,7 @@ export interface IdentityTokenToolsCatalog {
     identityTokenStore?(): IdentityTokenStore;
     recordEvents(sessionId: string, events: { eventType: string; data: unknown }[]): Promise<void>;
     getSessionIdentity(sessionId: string): Promise<IdentityTreeInfo | null>;
-    /** AUDIT-1 (migration 0121): required when PILOTSWARM_IDENTITY_TOOL_AUDIT is on. */
+    /** Required when PILOTSWARM_IDENTITY_TOOL_AUDIT is on (migration 0121). */
     identityToolCallStore?(): IdentityToolCallStore;
 }
 
@@ -479,7 +479,7 @@ export type IdentityToolDelegate = (
 
 export interface IdentityUserDelegation {
     delegate: IdentityToolDelegate;
-    /** AUDIT-1: the one writer of identity_tool_calls, or null when the setting is off. */
+    /** The one writer of identity_tool_calls, or null when the setting is off. */
     audit?: IdentityToolAudit | null;
 }
 
@@ -531,7 +531,7 @@ export function createIdentityUserDelegation(options: {
         recordEvent: (sessionId, event) => catalog.recordEvents(sessionId, [event]),
         env,
     });
-    // AUDIT-1: one writer for every delegated call; none when the setting is off.
+    // One writer for every delegated call; none when the setting is off.
     let audit: IdentityToolAudit | null = null;
     if (auditMode === "on") {
         const store = (catalog as IdentityTokenToolsCatalog).identityToolCallStore?.();

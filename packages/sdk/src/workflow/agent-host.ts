@@ -303,7 +303,7 @@ export interface WorkflowAgentSessionClient {
         toolNames?: string[];
         /** Review DRR-1: a deleted session with this id is refused (SESSION_DELETED), never brought back. */
         refuseDeleted?: boolean;
-        /** ENG-WF-001: this is an agent step of `parentSessionId` (a Workflow); see identity-sessions.ts. */
+        /** This is an agent step of `parentSessionId` (a Workflow); see identity-sessions.ts. */
         [WORKFLOW_STEP_PARENT]?: true;
     }): Promise<{ send(prompt: string, opts: {
         clientMessageIds: string[]; sender: MessageSender; requiredTool?: string;

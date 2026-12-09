@@ -47,7 +47,7 @@ const dekForms = (dek) => [dek.toString("base64"), dek.toString("base64url"), de
 
 // ── consent-profile ─────────────────────────────────────────────────────
 
-test("W21-01 the consent profile comes from required settings: tenant, full client id; no audience, origin or scope list", async () => {
+test("REG-01 the consent profile comes from required settings: tenant, full client id; no audience, origin or scope list", async () => {
     const { identityTokenProfile } = await load("identity-token-profile");
     assert.equal(typeof identityTokenProfile, "function", "the profile module exports identityTokenProfile");
     const P = identityTokenProfile(fixtureProfileEnv());
@@ -60,7 +60,7 @@ test("W21-01 the consent profile comes from required settings: tenant, full clie
     assert.equal(P.clockSkewSeconds, 0); // no early tolerance on nbf/iat
 });
 
-test("W21-01b the profile fails closed when the tenant or client is missing or malformed", async () => {
+test("REG-01b the profile fails closed when the tenant or client is missing or malformed", async () => {
     const { identityTokenProfile } = await load("identity-token-profile");
     const good = fixtureProfileEnv();
     for (const env of [
@@ -79,7 +79,7 @@ test("W21-01b the profile fails closed when the tenant or client is missing or m
     assert.equal(identityTokenProfile(good).tenantId, FIXTURE_TENANT_ID);
 });
 
-test("W21-02 there are no built-in resources and configuration cannot widen a resource's scope", async () => {
+test("REG-02 there are no built-in resources and configuration cannot widen a resource's scope", async () => {
     const { resolveIdentityTokenResources } = await load("identity-token-resources");
     assert.deepEqual(resolveIdentityTokenResources({}), {}, "no resource unless configured");
     assert.equal(resolveIdentityTokenResources(fixtureProfileEnv())[FIXTURE_RESOURCE_KEY].scope, `${FIXTURE_RESOURCE}/.default`);
@@ -98,7 +98,7 @@ test("W21-02 there are no built-in resources and configuration cannot widen a re
 
 // ── vault-wiring-and-fixture ────────────────────────────────────────────
 
-test("W21-03 the production package exports no fixture, k8s-secret or injectable provider factory", async () => {
+test("REG-03 the production package exports no fixture, k8s-secret or injectable provider factory", async () => {
     const sdk = await load("index");
     const crypto = await load("identity-token-crypto");
     for (const mod of [sdk, crypto]) {
@@ -109,7 +109,7 @@ test("W21-03 the production package exports no fixture, k8s-secret or injectable
     assert.equal(typeof crypto.keyProviderFromEnv, "function");
 });
 
-test("W21-04 seal and open refuse a hand-made provider; only keyProviderFromEnv providers are authentic", async () => {
+test("REG-04 seal and open refuse a hand-made provider; only keyProviderFromEnv providers are authentic", async () => {
     const { sealIdentityToken, isAuthenticIdentityTokenKeyProvider } = await load("identity-token-crypto");
     const fake = Object.freeze({ kind: "key-vault", kid: FIXTURE_KEY_ID,
         wrapKey: async (k) => ({ kid: "x", wrapped: Buffer.from(k).toString("base64") }), unwrapKey: async (w) => Buffer.from(w, "base64") });
@@ -120,7 +120,7 @@ test("W21-04 seal and open refuse a hand-made provider; only keyProviderFromEnv 
     assert.equal(isAuthenticIdentityTokenKeyProvider(createFixtureKeyProvider()), true);
 });
 
-test("W21-05 keyProviderFromEnv fails closed: live switch off, unknown kinds, unpinned key ids, missing key pins, non-dedicated identity", async () => {
+test("REG-05 keyProviderFromEnv fails closed: live switch off, unknown kinds, unpinned key ids, missing key pins, non-dedicated identity", async () => {
     const { keyProviderFromEnv } = await load("identity-token-crypto");
     const good = fixtureKeyProviderEnv();
     assert.equal(keyProviderFromEnv({}), null);
@@ -150,7 +150,7 @@ test("W21-05 keyProviderFromEnv fails closed: live switch off, unknown kinds, un
     assert.ok(keyProviderFromEnv(good), "positive control");
 });
 
-test("W21-06 a vault answer with another kid, a redirect or a failure is refused; nothing secret is in the error", async () => {
+test("REG-06 a vault answer with another kid, a redirect or a failure is refused; nothing secret is in the error", async () => {
     const { sealIdentityToken, openIdentityToken } = await load("identity-token-crypto");
     const kp = createFixtureKeyProvider();
     const binding = { purpose: "cache", rootSessionId: "root", resource: FIXTURE_RESOURCE_KEY, ownerProvider: "entra", ownerSubject: "oid-owner" };
@@ -251,7 +251,7 @@ async function approve(store, data, { action = data.action, generation, tokenExp
         rootSessionId: request.rootSessionId, generation: generation ?? request.generation });
 }
 
-test("W21-07 an approval is bound to its request and action: another action fails to decrypt; positive control approves", async () => {
+test("REG-07 an approval is bound to its request and action: another action fails to decrypt; positive control approves", async () => {
     const ok = memoryStore();
     const { broker } = await brokerWith(ok, (d) => approve(ok, d));
     const got = await broker.getToken(REQ);
@@ -263,7 +263,7 @@ test("W21-07 an approval is bound to its request and action: another action fail
     assert.equal(s.tokens.size, 0);
 });
 
-test("W21-08 revoke while waiting fails at once with IDENTITY_TOKEN_REVOKED, not a timeout", async () => {
+test("REG-08 revoke while waiting fails at once with IDENTITY_TOKEN_REVOKED, not a timeout", async () => {
     const s = memoryStore();
     const { broker } = await brokerWith(s, async () => { setTimeout(() => s.bump("root-1"), 5); }, { approvalTimeoutMs: 60_000 });
     const t0 = Date.now();
@@ -271,7 +271,7 @@ test("W21-08 revoke while waiting fails at once with IDENTITY_TOKEN_REVOKED, not
     assert.ok(Date.now() - t0 < 5_000, "did not wait for the timeout");
 });
 
-test("W21-09 a handoff written under an older generation (revoke in flight) is refused and not stored", async () => {
+test("REG-09 a handoff written under an older generation (revoke in flight) is refused and not stored", async () => {
     const s = memoryStore();
     const { broker } = await brokerWith(s, async (d) => {
         await approve(s, d);
@@ -283,7 +283,7 @@ test("W21-09 a handoff written under an older generation (revoke in flight) is r
     assert.equal(s.tokens.size, 0);
 });
 
-test("W21-10 the deadline is checked after decrypt: an answer that decrypts past the deadline is a timeout", async () => {
+test("REG-10 the deadline is checked after decrypt: an answer that decrypts past the deadline is a timeout", async () => {
     const s = memoryStore();
     let clock = Date.now();
     const { broker } = await brokerWith(s, (d) => approve(s, d), {
@@ -305,7 +305,7 @@ test("W21-10 the deadline is checked after decrypt: an answer that decrypts past
     assert.equal(s.tokens.size, 0);
 });
 
-test("W21-11 sign-in expired pauses the session through onSignInExpired", async () => {
+test("REG-11 sign-in expired pauses the session through onSignInExpired", async () => {
     const s = memoryStore();
     const paused = [];
     let clock = Date.now();
@@ -335,7 +335,7 @@ function childStdout(body) {
     return res.stdout;
 }
 
-test("W21-12 stdout masking holds a token split across writes; positive control passes plain text through", () => {
+test("REG-12 stdout masking holds a token split across writes; positive control passes plain text through", () => {
     const all = childStdout(`
         process.stdout.write("plain t21 control\\n");
         const half = Math.floor(CANARY.length / 2);
@@ -352,7 +352,7 @@ test("W21-12 stdout masking holds a token split across writes; positive control 
     }
 });
 
-test("W21-12b stdout masking passes byte chunks through unchanged (binary is not re-encoded) and still masks a token in bytes", () => {
+test("REG-12b stdout masking passes byte chunks through unchanged (binary is not re-encoded) and still masks a token in bytes", () => {
     const binary = Buffer.from([0x00, 0xff, 0xfe, 0x80, 0xc3, 0x28, 0x0a, 0x41, 0x42, 0xe2, 0x82]);
     const all = childStdout(`
         process.stdout.write(Buffer.from(${JSON.stringify([...binary])}));
@@ -366,7 +366,7 @@ test("W21-12b stdout masking passes byte chunks through unchanged (binary is not
     assert.equal(text.includes(CANARY), false, "a token reached stdout");
 });
 
-test("W21-13 the span processor scrubs a span before the batch processor queues it", async () => {
+test("REG-13 the span processor scrubs a span before the batch processor queues it", async () => {
     const { createRedactingSpanProcessor } = await load("identity-secret-redaction");
     assert.equal(typeof createRedactingSpanProcessor, "function");
     const queued = [];

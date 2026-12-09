@@ -1,5 +1,5 @@
 /**
- * WF-SCRIPT-TOOLS (design rev 3): a Workflow script step in a Run-as-me tree calls an owner-token tool (a tool that
+ * A Workflow script step in a Run-as-me tree calls an owner-token tool (a tool that
  * declares `identityCredential: "user"`).
  *
  * The call runs on the host, through openIdentityOwnerTokenTool, the one entry point agent steps use too; the script
@@ -14,7 +14,7 @@
  *   3. consent: the same one approval agent tools use. The token broker serves this tree's cached token for the
  *      service, or asks the owner with the normal Allow prompt (per session tree and service). There is no stored
  *      per-step or per-tool grant;
- *   4. audit (AUDIT-1, only when PILOTSWARM_IDENTITY_TOOL_AUDIT is on): the delegate's one audit writer records the call
+ *   4. audit (only when PILOTSWARM_IDENTITY_TOOL_AUDIT is on): the delegate's one audit writer records the call
  *      in identity_tool_calls with this run, node execution and step; if the attempt row cannot be written nothing is
  *      sent. A refusal here, after the allowlist check, is recorded by the same writer (best effort);
  *   5. dispatch through the entry point with a send gate: after the token's checks (a tree or owner revoke sends
@@ -48,7 +48,7 @@ export function identityScriptToolResource(name: string): string {
 export interface IdentityScriptToolsDeps {
     /** The worker's registered tool of this name (it carries the trusted identity delegate), or null. */
     ownerTool(name: string): { name: string; handler?: (...args: any[]) => any } | null;
-    /** The delegation's one audit writer (AUDIT-1), or null when PILOTSWARM_IDENTITY_TOOL_AUDIT is off. */
+    /** The delegation's one audit writer, or null when PILOTSWARM_IDENTITY_TOOL_AUDIT is off. */
     audit?: IdentityToolAudit | null;
     /**
      * Runs a display-only canvas tool (draw/update/read/show_canvas) host-side with the Workflow session as the writer,
@@ -178,7 +178,7 @@ export function createIdentityScriptToolCaller(deps: IdentityScriptToolsDeps, ct
         }
         calls += 1;
         let outcome = "IDENTITY_TOOL_FAILED";
-        // The send boundary (SEC-WFST-003/005): after the token's own checks (tree and owner revokes included), the
+        // The send boundary: after the token's own checks (tree and owner revokes included), the
         // trusted fetch checks the stop signal immediately before it sends.
         const gate: IdentitySendGate = { signal: ctx.signal };
         try {
@@ -213,7 +213,7 @@ export function createIdentityScriptToolCaller(deps: IdentityScriptToolsDeps, ct
             const code = identityToolOutcome((error as any)?.code);
             outcome = code === "ok" || code === "attempt" ? "IDENTITY_TOOL_FAILED" : code;
         } finally {
-            // SEC-WFST-004: sent but never answered is not a definite failure.
+            // Sent but never answered is not a definite failure.
             if (gate.state === "dispatched" && outcome !== "ok") outcome = IDENTITY_OUTCOME_UNKNOWN;
         }
         // Fixed coded text only: no tool or broker text reaches the script.

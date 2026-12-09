@@ -110,7 +110,7 @@ export interface WorkflowHost {
      */
     scripts?: boolean;
     /**
-     * SI-28: the deployment's step-kind policy (PILOTSWARM_WORKFLOW_STEP_KINDS, step-kind-policy.ts). A definition with a step
+     * The deployment's step-kind policy (PILOTSWARM_WORKFLOW_STEP_KINDS, step-kind-policy.ts). A definition with a step
      * kind its session's mode may not run is refused when it is saved, tested or started (WORKFLOW_STEP_KIND_NOT_ALLOWED).
      * Absent or null: no policy, no refusal (the worker still checks each step before it starts).
      */

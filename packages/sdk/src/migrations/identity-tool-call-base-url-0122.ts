@@ -1,5 +1,5 @@
 /**
- * Migration 0122 — UX-2: the base URL of each call made as the user, on its audit row.
+ * Migration 0122 — the base URL of each call made as the user, on its audit row.
  *
  * identity_tool_calls.base_url: scheme, host and path of the call (no query string, no fragment, no body), at most
  * 512 characters; NULL for rows written before this migration and for a refusal that had no valid URL. It is written

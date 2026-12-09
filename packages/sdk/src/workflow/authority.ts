@@ -37,7 +37,7 @@ export interface AuthoritySession {
     parentSessionId: string | null;
     owner: { provider?: string | null; subject?: string | null } | null;
     /**
-     * SEC-WF-001 (identity sessions): the session's identity mode as stored. "managed" is a regular session, "user" a
+     * Identity sessions: the session's identity mode as stored. "managed" is a regular session, "user" a
      * Run-as-me session; null or absent is unknown and permits nothing.
      */
     identityMode?: "managed" | "user" | null;
