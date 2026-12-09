@@ -817,9 +817,10 @@ describe("orchestration child update batching", () => {
 
         expect(harness.state.sentToSessions[0]).toEqual(expect.objectContaining({
             sessionId: "parent-session",
-            prompt: expect.stringContaining("[CHILD_UPDATE from=child-session-1 type=completed iter=6 cycle=cron status=material]"),
+            prompt: expect.stringMatching(/^\[CHILD_UPDATE from=child-session-1 type=completed iter=6 .*cycle=cron status=material\]/),
         }));
         expect(harness.state.sentToSessions[0].prompt).toContain("New blocker found.");
+        expect(harness.state.sentToSessions[0].prompt).toContain("Verbose prose that should not be parsed.");
     });
 
     it("preserves cycle metadata when batching child updates", async () => {

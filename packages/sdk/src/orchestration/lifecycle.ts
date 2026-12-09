@@ -470,7 +470,7 @@ export function bufferChildUpdate(
         // minutes (childUpdateBatchMs) a child can finish and then start
         // waiting inside one window; the parent must still see the finish.
         const existing = runtime.state.pendingChildDigest.updates[existingIndex];
-        if (childUpdateRank(nextEntry.state ?? nextEntry.updateType) >= childUpdateRank(existing.state ?? existing.updateType)) {
+        if (childUpdateRank(nextEntry.updateType) >= childUpdateRank(existing.updateType)) {
             runtime.state.pendingChildDigest.updates[existingIndex] = nextEntry;
         }
     } else {
@@ -505,7 +505,7 @@ export function restorePendingChildDigest(
             continue;
         }
         const [older, newer] = chronology(entry) >= chronology(held) ? [held, entry] : [entry, held];
-        byChild.set(entry.sessionId, childUpdateRank(newer.state ?? newer.updateType) >= childUpdateRank(older.state ?? older.updateType) ? newer : older);
+        byChild.set(entry.sessionId, childUpdateRank(newer.updateType) >= childUpdateRank(older.updateType) ? newer : older);
     }
     runtime.state.pendingChildDigest = {
         startedAtMs: Math.min(digest.startedAtMs, current.startedAtMs),
@@ -516,7 +516,6 @@ export function restorePendingChildDigest(
 
 export function childUpdateRank(updateType: string): number {
     switch (updateType) {
-        case "idle":
         case "failed":
         case "cancelled":
         case "deleted":

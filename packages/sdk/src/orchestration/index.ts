@@ -1,7 +1,7 @@
 /**
  * Durable session orchestration v1.0.87: arm the continuation before reporting
  * the child's lifecycle and answer to its parent. The prior activity order
- * and message payloads replay in orchestration_1_0_87/.
+ * and message payloads replay in orchestration_1_0_86/.
  *
  * Flat event loop backed by a KV FIFO work buffer:
  *   1. `createRuntime` builds the mutable runtime and runs startup gates.
