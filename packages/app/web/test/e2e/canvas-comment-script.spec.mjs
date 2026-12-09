@@ -1161,6 +1161,105 @@ body{margin:0;padding:16px 60px 16px 16px;font:15px system-ui}
         expect(await messages(page, "canvas-comment-target")).toEqual([]);
     });
 
+    test("F-2: a small icon button in the part is never covered, wherever it sits under the comment button", async ({ page }) => {
+        await page.setViewportSize({ width: 1280, height: 800 });
+        const html = `<!doctype html><html><body style="margin:0;padding:16px 80px;font:15px system-ui">
+<div class="kpi" data-k="card" style="width:300px;padding:8px;border:1px solid #999">Revenue 12</div>
+<script>window.log = []; addEventListener("click", (e) => { if (e.target.dataset && e.target.dataset.k === "icon") log.push("icon"); });</script>
+</body></html>`;
+        const frame = await openCanvas(page, html);
+        await sendState(page, state());
+        const card = await rectOf(frame, `[data-k="card"]`);
+        await page.mouse.move(card.x + 5, card.y + card.h / 2);
+        const [b] = await waitButtons(frame, (x) => x.kind === "part");
+        // A 6x6 icon in the card, under the comment button but between its
+        // centre and its corners.
+        const icon = { x: Math.round(b.x + b.w / 2 + 2), y: Math.round(b.y + 5), w: 6, h: 6 };
+        await frame.evaluate((q) => {
+            const i = document.createElement("button");
+            i.type = "button";
+            i.dataset.k = "icon";
+            i.setAttribute("aria-label", "Pin");
+            i.style.cssText = `position:fixed;left:${q.x}px;top:${q.y}px;width:${q.w}px;height:${q.h}px;padding:0;border:0;min-width:0;min-height:0;background:#c00`;
+            document.querySelector("[data-k=card]").appendChild(i);
+        }, icon);
+        const real = await rectOf(frame, `[data-k="icon"]`);
+        const covers = (x) => x.x < real.right && x.x + x.w > real.x && x.y < real.bottom && x.y + x.h > real.y;
+        await page.waitForTimeout(400);
+        const after = (await shadowButtons(frame)).filter((x) => x.kind === "part");
+        expect(after.filter(covers), JSON.stringify({ after, real })).toEqual([]);
+        // The other side is free, so the button moves there.
+        expect(after.length).toBe(1);
+        await page.mouse.click(real.x + real.w / 2, real.y + real.h / 2);
+        expect(await frame.evaluate(() => window.log.slice())).toEqual(["icon"]);
+        expect(await messages(page, "canvas-comment-target")).toEqual([]);
+    });
+
+    test("F-3: an inline style or a finished transition updates markers and highlights within one frame, with no resize", async ({ page }) => {
+        await page.setViewportSize({ width: 1280, height: 800 });
+        const html = `<!doctype html><html><head><style>
+body{margin:0;padding:16px 60px 16px 16px;font:15px system-ui}
+.kpi{padding:8px;border:1px solid #999;margin:8px 0}
+.fade{transition:visibility 0s linear 0.6s}.fade.gone{visibility:hidden}
+</style></head><body><div class="kpi" data-k="a">Revenue 12 this quarter</div><div class="kpi fade" data-k="b">Costs 7 this quarter</div></body></html>`;
+        const frame = await openCanvas(page, html);
+        const a = await capturePart(frame, "a");
+        const sel = await captureText(frame, "Revenue", "12");
+        const bPart = await capturePart(frame, "b");
+        await sendState(page, state([thread("a", a), thread("s", sel), thread("b", bPart)]));
+        const counts = () => frame.evaluate(() => {
+            const root = window.__psCommentsTest.root();
+            const tids = Array.from(root.querySelectorAll("button[data-kind=marker]")).map((m) => m.dataset.tids).join(" ").split(" ").filter(Boolean).sort();
+            const hl = window.CSS && CSS.highlights ? (CSS.highlights.get("ps-comments")?.size || 0) : root.querySelectorAll(".tint").length;
+            return { tids, hl, parts: root.querySelectorAll(".part").length };
+        });
+        await expect.poll(async () => (await counts()).tids.join(",")).toBe("a,b,s");
+        const before = await counts();
+        expect(before.hl).toBeGreaterThan(0);
+        expect(before.parts).toBe(2);
+        // An inline style hides card a: no resize, no class or tree change.
+        const inFrame = await frame.evaluate(async () => {
+            const sizeBefore = document.documentElement.getBoundingClientRect().height;
+            document.querySelector("[data-k=a]").style.visibility = "hidden";
+            await Promise.resolve();
+            await Promise.resolve();
+            await new Promise((r) => requestAnimationFrame(r));
+            const root = window.__psCommentsTest.root();
+            const tids = Array.from(root.querySelectorAll("button[data-kind=marker]")).map((m) => m.dataset.tids).join(" ").split(" ").filter(Boolean).sort();
+            const hl = window.CSS && CSS.highlights ? (CSS.highlights.get("ps-comments")?.size || 0) : root.querySelectorAll(".tint").length;
+            return { tids, hl, parts: root.querySelectorAll(".part").length, resized: document.documentElement.getBoundingClientRect().height !== sizeBefore };
+        });
+        expect(inFrame).toEqual({ tids: ["b"], hl: 0, parts: 1, resized: false });
+        // A class starts a delayed transition; when it ends, card b is hidden.
+        const ended = await frame.evaluate(async () => {
+            const b = document.querySelector("[data-k=b]");
+            const done = new Promise((r) => b.addEventListener("transitionend", r, { once: true }));
+            b.classList.add("gone");
+            await done;
+            await new Promise((r) => requestAnimationFrame(r));
+            const root = window.__psCommentsTest.root();
+            return { markers: root.querySelectorAll("button[data-kind=marker]").length, parts: root.querySelectorAll(".part").length };
+        });
+        expect(ended).toEqual({ markers: 0, parts: 0 });
+        // A script animation that writes styles every frame gets at most one layout per frame.
+        const bound = await frame.evaluate(async () => {
+            const els = Array.from(document.querySelectorAll(".kpi"));
+            const start = window.__psCommentsTest.layouts();
+            let frames = 0;
+            await new Promise((r) => {
+                const step = () => {
+                    for (let i = 0; i < 20; i++) for (const el of els) el.style.opacity = String(0.5 + Math.random() / 2);
+                    if (++frames < 20) requestAnimationFrame(step); else r();
+                };
+                requestAnimationFrame(step);
+            });
+            await new Promise((r) => requestAnimationFrame(r));
+            return { frames, layouts: window.__psCommentsTest.layouts() - start };
+        });
+        expect(bound.layouts).toBeGreaterThan(0);
+        expect(bound.layouts).toBeLessThanOrEqual(bound.frames + 2);
+    });
+
     test("F-4: a hover comment reuses the index; capture on a deep page stays within budget", async ({ page }) => {
         await page.setViewportSize({ width: 1280, height: 800 });
         const wrap = (s, n) => (n ? `<div class="w">${wrap(s, n - 1)}</div>` : s);
