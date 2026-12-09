@@ -121,6 +121,7 @@
     "test/local/set-model-effort-contract.test.js",
     "test/local/skill-usage.test.js",
     "test/local/snapshot-lineage-jump.test.js",
+    "test/local/snapshot-opaque-archive.test.js",
     "test/local/snapshot-protocol-blob.test.js",
     "test/local/snapshot-protocol-fs.test.js",
     "test/local/spawn-owner-resolution.test.js",

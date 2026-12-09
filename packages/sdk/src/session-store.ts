@@ -16,12 +16,30 @@ import {
 } from "../api/src/artifact-content-types.js";
 import { artifactUri } from "../api/src/artifact-uri.js";
 import {
+    OPAQUE_NUMBER_MAX,
+    OpaqueArchiveError,
+    REMOTE_TURN_COMMIT_MAX_BYTES,
     SnapshotConflictError,
+    effectiveArchiveCap,
+    encodeTurnCommitRecord,
     isLegacyEpoch,
+    isOpaqueTarget,
+    isSha256Hex,
+    parseOpaqueObjectName,
+    parseTurnCommitRecord,
+    turnCommitObjectName,
+    turnCommitSuffix,
+    validateArchiveCommit,
+    validateOpaqueTarget,
+    type OpaqueArchiveProbe,
+    type SnapshotArchiveCommitInput,
+    type SnapshotArchiveRead,
+    type SnapshotArchiveReadOptions,
     type SnapshotCommitInput,
     type SnapshotCommitResult,
     type SnapshotHydrateResult,
     type SnapshotProbe,
+    type TrustedTurnCommit,
     type VersionedSnapshotStore,
 } from "./snapshot-protocol.js";
 
@@ -418,6 +436,19 @@ export function parseEpochSnapshotName(
     return null;
 }
 
+/**
+ * The local tar path acts only on tars. An object that carries the opaque-archive marker holds bytes the worker never unpacks (opaque archives live under their own
+ * names, so this only trips on an object put in the wrong place): the local commit and hydrate refuse it before anything is extracted or replaced.
+ */
+export function assertLocalArchiveHead(sessionId: string, probe: { exists: boolean; opaque?: boolean }): void {
+    if (probe.exists && probe.opaque) {
+        throw new OpaqueArchiveError(
+            "ARCHIVE_REPRESENTATION_CONFLICT",
+            `the stored tar of ${sessionId} is marked as an opaque sandbox archive; the worker never unpacks it and a local snapshot never replaces it`,
+        );
+    }
+}
+
 function buildMetadata(tarPath: string, sessionId: string, meta?: Record<string, unknown>): SessionMetadata {
     return {
         sessionId,
@@ -591,6 +622,25 @@ async function waitForSessionSnapshot(
     return checkSessionSnapshot(sessionStateDir, sessionId);
 }
 
+/** The meta of an opaque-chain head (filesystem store). */
+interface OpaqueMeta {
+    sessionId?: string;
+    dehydratedAt?: string;
+    worker?: string;
+    sizeBytes?: number;
+    rawSizeBytes?: number;
+    reason?: string;
+    version?: number;
+    turnKey?: string;
+    contentHash?: string;
+    codec?: string;
+    binFile?: string;
+    opaque?: boolean;
+    recSuffix?: string;
+    recSha?: string;
+    epoch?: number;
+}
+
 export class FilesystemSessionStore implements SessionStateStore, VersionedSnapshotStore {
     private storeDir: string;
     private sessionStateDir: string;
@@ -603,6 +653,15 @@ export class FilesystemSessionStore implements SessionStateStore, VersionedSnaps
 
     private tarPath(sessionId: string): string {
         return path.join(this.storeDir, tarFileName(sessionId));
+    }
+
+    /** `.head.json`, never `.meta.json`: every legacy meta (of any session id, dotted or not) ends `.meta.json`, so no legacy name is ever an opaque head. */
+    private opaqueMetaPath(sessionId: string, epoch?: number): string {
+        return path.join(this.storeDir, isLegacyEpoch(epoch) ? `${sessionId}.sandbox.head.json` : `${sessionId}.e${epoch}.sandbox.head.json`);
+    }
+
+    private opaqueBinName(sessionId: string, epoch: number | undefined, version: number): string {
+        return isLegacyEpoch(epoch) ? `${sessionId}.sandbox.v${version}.bin` : `${sessionId}.e${epoch}.sandbox.v${version}.bin`;
     }
 
     private metaPath(sessionId: string, epoch?: number): string {
@@ -670,7 +729,7 @@ export class FilesystemSessionStore implements SessionStateStore, VersionedSnaps
         }
     }
 
-    private readStoredMeta(sessionId: string, epoch?: number): (SessionMetadata & { version?: number; turnKey?: string; contentHash?: string; tarFile?: string }) | null {
+    private readStoredMeta(sessionId: string, epoch?: number): (SessionMetadata & { version?: number; turnKey?: string; contentHash?: string; tarFile?: string; opaque?: boolean }) | null {
         try {
             return JSON.parse(fs.readFileSync(this.metaPath(sessionId, epoch), "utf8"));
         } catch {
@@ -695,16 +754,19 @@ export class FilesystemSessionStore implements SessionStateStore, VersionedSnaps
         const meta = this.readStoredMeta(sessionId, epoch);
         // Epoch chains (>= 1) are always versioned and always tarFile-named;
         // there is no fixed-name fallback inside an epoch, so any other meta
-        // shape reads as an absent chain.
+        // shape reads as an absent chain. A marked meta is checked first: the
+        // local tar commit and hydrate refuse it at every epoch.
         if (!isLegacyEpoch(epoch)
             && (!meta?.tarFile || !Number.isFinite(Number(meta.version)) || Number(meta.version) < 1)) {
+            if (meta?.opaque === true) return { exists: true, version: 0, legacy: true, opaque: true, meta };
             return { exists: false, version: 0, meta: null };
         }
         const tarExists = fs.existsSync(this.currentTarPath(sessionId, meta));
         if (!tarExists) return { exists: false, version: 0, meta: null };
         const version = Number(meta?.version);
+        // The opaque marker is kept on a versionless head too, so the local tar commit and hydrate refuse it.
         if (!Number.isFinite(version) || version < 1) {
-            return { exists: true, version: 0, legacy: true, meta };
+            return { exists: true, version: 0, legacy: true, ...(meta?.opaque === true ? { opaque: true as const } : {}), meta };
         }
         return {
             exists: true,
@@ -713,6 +775,7 @@ export class FilesystemSessionStore implements SessionStateStore, VersionedSnaps
             ...(meta?.contentHash ? { contentHash: String(meta.contentHash) } : {}),
             ...(Number.isFinite(Number(meta?.sizeBytes)) ? { sizeBytes: Number(meta?.sizeBytes) } : {}),
             ...(Number.isFinite(Number(meta?.rawSizeBytes)) ? { rawSizeBytes: Number(meta?.rawSizeBytes) } : {}),
+            ...(meta?.opaque === true ? { opaque: true as const } : {}),
             meta,
         };
     }
@@ -753,6 +816,7 @@ export class FilesystemSessionStore implements SessionStateStore, VersionedSnaps
 
             return await this.withCasLock(sessionId, () => {
                 const probe = this.probeUnlocked(sessionId, epoch);
+                assertLocalArchiveHead(sessionId, probe);
                 const storedTurnKey = probe.turnKey;
 
                 if (probe.exists && !probe.legacy) {
@@ -817,6 +881,292 @@ export class FilesystemSessionStore implements SessionStateStore, VersionedSnaps
         }
     }
 
+    // ─── Opaque archives (state policy "store-owned") ───
+    //
+    // A separate chain from the local tar chain: its own versioned files (`<id>[.e<epoch>].sandbox.v<N>.bin`) and its own meta (`<id>[.e<epoch>].sandbox.head.json`),
+    // under the same CAS lock. The meta rename is the commit point, exactly as for tars. The turn's record is written FIRST, create-only and content-addressed (its
+    // name carries the SHA-256 of its bytes), and the head stamps that digest; the worker never unpacks the bytes. The "ETag" of a head in this store is its content
+    // hash. Every read and delete of the chain also takes the lock (an mkdir lock, so it holds across processes sharing the folder): a reader never sees a head whose
+    // archive or record a concurrent commit or delete is removing.
+    // The names carry the session id as given, so the store needs a case-sensitive volume: on a case-insensitive one, ids that differ only by case share names (as
+    // the tar chain's do).
+
+    /** The meta of the chain's head. Missing = no head; unreadable as a JSON object = `ARCHIVE_CORRUPT`; any other read error propagates. */
+    private readOpaqueMeta(sessionId: string, epoch?: number): OpaqueMeta | null {
+        let raw: string;
+        try {
+            raw = fs.readFileSync(this.opaqueMetaPath(sessionId, epoch), "utf8");
+        } catch (error: any) {
+            if (error?.code === "ENOENT") return null;
+            throw error;
+        }
+        let meta: unknown = null;
+        try { meta = JSON.parse(raw); } catch {}
+        if (!meta || typeof meta !== "object" || Array.isArray(meta)) throw new OpaqueArchiveError("ARCHIVE_CORRUPT", `the sandbox archive meta of ${sessionId} is not valid`);
+        return meta as OpaqueMeta;
+    }
+
+    private opaqueHeadUnlocked(sessionId: string, epoch?: number): { exists: false; version: 0 } | (OpaqueArchiveProbe & { exists: true; meta: OpaqueMeta; binPath: string }) {
+        const meta = this.readOpaqueMeta(sessionId, epoch);
+        if (!meta) return { exists: false, version: 0 };
+        const version = meta.version;
+        // The archive is exactly the one this store names for the version (never a file the meta points elsewhere), with a real digest and a declared codec.
+        if (meta.opaque !== true || !Number.isSafeInteger(version) || version! < 1 || version! > OPAQUE_NUMBER_MAX || meta.binFile !== this.opaqueBinName(sessionId, epoch, version!)
+            || !isSha256Hex(meta.contentHash) || (meta.codec !== "gzip" && meta.codec !== "brotli")) {
+            throw new OpaqueArchiveError("ARCHIVE_CORRUPT", `the sandbox archive meta of ${sessionId} is not valid`);
+        }
+        const binPath = path.join(this.storeDir, meta.binFile);
+        if (!fs.existsSync(binPath)) throw new OpaqueArchiveError("ARCHIVE_CORRUPT", `the sandbox archive of ${sessionId} is missing`);
+        return {
+            exists: true,
+            version: version!,
+            ...(typeof meta.turnKey === "string" && meta.turnKey ? { turnKey: meta.turnKey } : {}),
+            contentHash: meta.contentHash,
+            etag: meta.contentHash,
+            ...(Number.isFinite(Number(meta.sizeBytes)) ? { sizeBytes: Number(meta.sizeBytes) } : {}),
+            ...(Number.isFinite(Number(meta.rawSizeBytes)) ? { rawSizeBytes: Number(meta.rawSizeBytes) } : {}),
+            codec: meta.codec,
+            meta,
+            binPath,
+        };
+    }
+
+    /** The exact record file a head stamps, or null when it stamps none (or a malformed one). */
+    private stampedRecordName(sessionId: string, epoch: number | undefined, meta: OpaqueMeta): string | null {
+        if (typeof meta.turnKey !== "string" || !meta.turnKey || !isSha256Hex(meta.recSha) || meta.recSuffix !== turnCommitSuffix(meta.turnKey)) return null;
+        return turnCommitObjectName(sessionId, epoch, meta.turnKey, meta.recSha);
+    }
+
+    async probeSnapshotArchive(sessionId: string, epoch?: number): Promise<OpaqueArchiveProbe> {
+        validateOpaqueTarget(sessionId, epoch);
+        const head = await this.withCasLock(sessionId, () => this.opaqueHeadUnlocked(sessionId, epoch));
+        if (!head.exists) return { exists: false, version: 0 };
+        const { meta: _meta, binPath: _binPath, ...probe } = head;
+        return probe;
+    }
+
+    /**
+     * Create-only write of a turn record (exclusive link). The name carries the SHA-256 of the bytes, so an existing file under it is this same record (an orphan of
+     * an earlier attempt of this same turn): it counts as stored and is never replaced.
+     */
+    private putTurnCommitRecord(sessionId: string, target: string, text: string): void {
+        // A short temporary name (not derived from the long record name), so it stays within file-name limits.
+        const tmp = path.join(this.storeDir, `${sessionId}.record-tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+        fs.writeFileSync(tmp, text, { flag: "wx" });
+        try {
+            fs.linkSync(tmp, target);
+        } catch (error: any) {
+            if (error?.code !== "EEXIST") throw error;
+        } finally {
+            try { fs.unlinkSync(tmp); } catch {}
+        }
+    }
+
+    async commitSnapshotArchive(sessionId: string, input: SnapshotArchiveCommitInput, epoch?: number): Promise<SnapshotCommitResult> {
+        // Every input check runs before any storage access.
+        const valid = validateArchiveCommit(sessionId, input, epoch);
+        // A head is only ever written at base + 1, so this call's record (and its content-addressed name) is fixed before any I/O.
+        const version = valid.baseVersion + 1;
+        const record = valid.turnCommit
+            ? encodeTurnCommitRecord({ sessionId, epoch, version, contentHash: valid.contentHash, turnKey: valid.turnKey }, valid.turnCommit.result)
+            : null;
+        const recordName = record ? turnCommitObjectName(sessionId, epoch, valid.turnKey, record.sha256) : null;
+        const staged = path.join(this.storeDir, `${sessionId}.staging-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.bin`);
+        try {
+            faultPoint("store.opaque.commit.before-write");
+            fs.writeFileSync(staged, valid.body);
+            // Known window, as in the blob store: a FIRST commit (base 0) that has not written its head when a concurrent delete runs (the delete takes the lock only
+            // when it finds an opaque object) finds no head once it holds the lock, so it recreates the head after the delete. Nothing purges a filesystem store (the
+            // next delete collects it), and the session manager never deletes the store chain of a session on a compute target, whose turns use this contract.
+            return await this.withCasLock(sessionId, () => {
+                const head = this.opaqueHeadUnlocked(sessionId, epoch);
+                if (head.exists && head.version === version && head.turnKey === valid.turnKey) {
+                    return {
+                        version: head.version,
+                        contentHash: head.contentHash ?? "",
+                        ...(head.rawSizeBytes !== undefined ? { rawSizeBytes: head.rawSizeBytes } : {}),
+                        alreadyCommitted: true,
+                    };
+                }
+                const storedVersion = head.exists ? head.version : 0;
+                const storedTurnKey = head.exists ? head.turnKey : undefined;
+                // A chain with no head only starts at 0: a deleted or lost head is never recreated at a later version.
+                if (storedVersion !== valid.baseVersion || (valid.expectedEtag !== undefined && (!head.exists || head.etag !== valid.expectedEtag))) {
+                    throw new SnapshotConflictError(sessionId, valid.baseVersion, storedVersion, storedTurnKey);
+                }
+                const binName = this.opaqueBinName(sessionId, epoch, version);
+                const binPath = path.join(this.storeDir, binName);
+                const recordPath = recordName ? path.join(this.storeDir, recordName) : null;
+                let archived = false;
+                let tmpMeta: string | null = null;
+                try {
+                    // 1. The turn record, BEFORE the head: a crash after it leaves an orphan no head stamps, never a head without its record.
+                    if (record && recordPath) this.putTurnCommitRecord(sessionId, recordPath, record.text);
+                    faultPoint("store.opaque.commit.record-written");
+                    // 2. The archive, then the meta rename: the single commit point.
+                    fs.renameSync(staged, binPath);
+                    archived = true;
+                    faultPoint("store.opaque.commit.archive-renamed");
+                    const metadata: OpaqueMeta = {
+                        sessionId,
+                        dehydratedAt: new Date().toISOString(),
+                        worker: os.hostname(),
+                        sizeBytes: valid.body.length,
+                        reason: "turn-commit",
+                        version,
+                        turnKey: valid.turnKey,
+                        contentHash: valid.contentHash,
+                        codec: valid.codec,
+                        ...(valid.rawSizeBytes !== undefined ? { rawSizeBytes: valid.rawSizeBytes } : {}),
+                        binFile: binName,
+                        opaque: true,
+                        ...(record ? { recSuffix: record.suffix, recSha: record.sha256 } : {}),
+                        ...(isLegacyEpoch(epoch) ? {} : { epoch }),
+                    };
+                    tmpMeta = `${this.opaqueMetaPath(sessionId, epoch)}.tmp-${process.pid}-${Date.now()}`;
+                    fs.writeFileSync(tmpMeta, JSON.stringify(metadata));
+                    fs.renameSync(tmpMeta, this.opaqueMetaPath(sessionId, epoch));
+                } catch (error) {
+                    // The head is still at base and, under the lock, nothing else writes here: this call's record, archive (base + 1, which no head names) and
+                    // temporary meta go (best-effort). Nothing else collects a `.tmp-` meta.
+                    if (recordPath) { try { fs.unlinkSync(recordPath); } catch {} }
+                    if (tmpMeta) { try { fs.unlinkSync(tmpMeta); } catch {} }
+                    if (archived) { try { fs.unlinkSync(binPath); } catch {} }
+                    throw error;
+                }
+                faultPoint("store.opaque.commit.after-write");
+                // 3. Superseded objects, by their exact names (best-effort; never the ones just written).
+                if (head.exists) {
+                    if (head.binPath !== binPath) { try { fs.unlinkSync(head.binPath); } catch {} }
+                    const superseded = this.stampedRecordName(sessionId, epoch, head.meta);
+                    if (superseded && superseded !== recordName) { try { fs.unlinkSync(path.join(this.storeDir, superseded)); } catch {} }
+                }
+                return {
+                    version,
+                    contentHash: valid.contentHash,
+                    sizeBytes: valid.body.length,
+                    ...(valid.rawSizeBytes !== undefined ? { rawSizeBytes: valid.rawSizeBytes } : {}),
+                    alreadyCommitted: false,
+                };
+            });
+        } finally {
+            try { fs.unlinkSync(staged); } catch {}
+        }
+    }
+
+    async readSnapshotArchive(sessionId: string, epoch?: number, options?: SnapshotArchiveReadOptions): Promise<SnapshotArchiveRead | null> {
+        validateOpaqueTarget(sessionId, epoch);
+        const cap = effectiveArchiveCap(options?.maxBytes);
+        // Bytes and meta are read as one consistent unit against concurrent commits.
+        const found = await this.withCasLock(sessionId, () => {
+            const head = this.opaqueHeadUnlocked(sessionId, epoch);
+            if (!head.exists) return null;
+            if (fs.statSync(head.binPath).size > cap) throw new OpaqueArchiveError("ARCHIVE_TOO_LARGE", `the stored archive is over the ${cap}-byte cap; it was not read`);
+            return { head, bytes: fs.readFileSync(head.binPath) };
+        });
+        if (!found) return null;
+        const { head, bytes } = found;
+        const contentHash = crypto.createHash("sha256").update(bytes).digest("hex");
+        if (bytes.length === 0 || !head.contentHash || head.contentHash !== contentHash) {
+            throw new OpaqueArchiveError("ARCHIVE_CORRUPT", "the stored archive does not match its recorded SHA-256");
+        }
+        return {
+            version: head.version,
+            ...(head.turnKey ? { turnKey: head.turnKey } : {}),
+            contentHash,
+            codec: head.codec!,
+            sizeBytes: bytes.length,
+            ...(head.rawSizeBytes !== undefined ? { rawSizeBytes: head.rawSizeBytes } : {}),
+            etag: contentHash,
+            archiveBytes: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.length),
+        };
+    }
+
+    async readTrustedTurnCommit(sessionId: string, epoch?: number): Promise<TrustedTurnCommit | null> {
+        validateOpaqueTarget(sessionId, epoch);
+        // The head and the record it stamps are read as one unit against concurrent commits and deletes.
+        return this.withCasLock(sessionId, () => {
+            const head = this.opaqueHeadUnlocked(sessionId, epoch);
+            if (!head.exists || !head.turnKey || !head.contentHash) return null;
+            // Exactly the record the head stamps (turn key + record digest); nothing else is ever read.
+            const name = this.stampedRecordName(sessionId, epoch, head.meta);
+            if (!name) return null;
+            let text: string | null = null;
+            try {
+                const file = path.join(this.storeDir, name);
+                // A record over its bound is not a record this protocol wrote.
+                if (fs.statSync(file).size > REMOTE_TURN_COMMIT_MAX_BYTES + 4096) return null;
+                text = fs.readFileSync(file, "utf8");
+            } catch (error: any) {
+                if (error?.code !== "ENOENT") throw error;
+            }
+            return parseTurnCommitRecord(text, { sessionId, epoch, version: head.version, contentHash: head.contentHash, turnKey: head.turnKey }, head.meta.recSha!);
+        });
+    }
+
+    /** This session's opaque-chain names in the store folder (only the filesystem kinds the fail-closed parser accepts), optionally narrowed to one epoch. */
+    private opaqueObjectNames(sessionId: string, onlyEpoch?: number): { metas: string[]; rest: string[] } {
+        const metas: string[] = [];
+        const rest: string[] = [];
+        let names: string[];
+        try {
+            names = fs.readdirSync(this.storeDir);
+        } catch {
+            return { metas, rest };
+        }
+        for (const name of names) {
+            if (!name.startsWith(`${sessionId}.`)) continue;
+            const parsed = parseOpaqueObjectName(sessionId, name);
+            if (!parsed || (onlyEpoch !== undefined && parsed.epoch !== onlyEpoch)) continue;
+            if (parsed.kind === "fs-meta") metas.push(name);
+            else if (parsed.kind === "fs-archive" || parsed.kind === "turn-commit") rest.push(name);
+        }
+        return { metas, rest };
+    }
+
+    /**
+     * Unlink the opaque chain's objects, optionally narrowed to one epoch. Call under the CAS lock. The metas (the commit points) go first, so a crash part-way leaves
+     * only orphans that read as absent, never a head without its archive. A meta is unlinked only when it is this store's (`opaque: true`) or is not JSON at all (a
+     * damaged one); any other JSON is not an opaque head and is left alone.
+     */
+    private deleteOpaqueObjects(sessionId: string, onlyEpoch?: number): void {
+        const { metas, rest } = this.opaqueObjectNames(sessionId, onlyEpoch);
+        for (const name of metas) {
+            const file = path.join(this.storeDir, name);
+            let own: boolean;
+            try {
+                const raw = fs.readFileSync(file, "utf8");
+                try {
+                    own = (JSON.parse(raw) as { opaque?: unknown } | null)?.opaque === true;
+                } catch {
+                    own = true;
+                }
+            } catch (error: any) {
+                if (error?.code === "ENOENT") continue;
+                own = false;
+            }
+            if (!own) {
+                console.warn(`[FilesystemSessionStore] delete(${sessionId}) leaving a head meta that is not an opaque head alone: ${name}`);
+                continue;
+            }
+            try { fs.unlinkSync(file); } catch {}
+        }
+        for (const name of rest) {
+            try { fs.unlinkSync(path.join(this.storeDir, name)); } catch {}
+        }
+    }
+
+    /**
+     * The opaque part of a delete. A session id that is not an opaque id (or an invalid epoch) has no opaque chain: nothing is touched. The folder is scanned without
+     * the lock first, so a session with no opaque object in scope (every tar-only session) never waits for, or fails on, the lock; otherwise the delete runs under it.
+     */
+    private async deleteOpaqueChain(sessionId: string, onlyEpoch?: number): Promise<void> {
+        if (!isOpaqueTarget(sessionId, onlyEpoch)) return;
+        const { metas, rest } = this.opaqueObjectNames(sessionId, onlyEpoch);
+        if (metas.length === 0 && rest.length === 0) return;
+        await this.withCasLock(sessionId, () => this.deleteOpaqueObjects(sessionId, onlyEpoch));
+    }
+
     async hydrateSnapshot(sessionId: string, epoch?: number): Promise<SnapshotHydrateResult> {
         // Read tar + meta as one consistent unit vs. concurrent commits.
         const { stagedTar, meta } = await this.withCasLock(sessionId, () => {
@@ -826,6 +1176,7 @@ export class FilesystemSessionStore implements SessionStateStore, VersionedSnaps
                     `Session archive not found: ${sessionId}${isLegacyEpoch(epoch) ? "" : ` (epoch ${epoch})`}`,
                 );
             }
+            assertLocalArchiveHead(sessionId, probe);
             const staged = path.join(os.tmpdir(), `ps-hydrate-${sessionId}-${process.pid}-${Date.now()}.tar`);
             fs.copyFileSync(this.currentTarPath(sessionId, probe.meta), staged);
             return { stagedTar: staged, meta: probe.meta };
@@ -952,6 +1303,7 @@ export class FilesystemSessionStore implements SessionStateStore, VersionedSnaps
         if (!fs.existsSync(tarPath)) {
             throw new Error(`Session archive not found: ${sessionId}`);
         }
+        assertLocalArchiveHead(sessionId, { exists: true, ...(meta?.opaque === true ? { opaque: true } : {}) });
         if (fs.existsSync(sessionDir)) {
             fs.rmSync(sessionDir, { recursive: true, force: true });
         }
@@ -1018,17 +1370,20 @@ export class FilesystemSessionStore implements SessionStateStore, VersionedSnaps
     async delete(sessionId: string, epoch?: number): Promise<void> {
         if (!isLegacyEpoch(epoch)) {
             this.deleteEpochObjects(sessionId, epoch);
+            await this.deleteOpaqueChain(sessionId, epoch);
             return;
         }
         const meta = this.readStoredMeta(sessionId);
         try { fs.unlinkSync(this.currentTarPath(sessionId, meta)); } catch {}
         try { fs.unlinkSync(this.tarPath(sessionId)); } catch {}
         try { fs.unlinkSync(this.metaPath(sessionId)); } catch {}
+        await this.deleteOpaqueChain(sessionId, 0);
     }
 
     async deleteAllEpochs(sessionId: string): Promise<void> {
         await this.delete(sessionId);
         this.deleteEpochObjects(sessionId);
+        await this.deleteOpaqueChain(sessionId);
     }
 
     /**
@@ -1048,6 +1403,8 @@ export class FilesystemSessionStore implements SessionStateStore, VersionedSnaps
         }
         for (const name of names) {
             if (!name.startsWith(prefix)) continue;
+            // The opaque chain's objects are removed by deleteOpaqueObjects.
+            if (parseOpaqueObjectName(sessionId, name)) continue;
             const parsed = parseEpochSnapshotName(sessionId, name);
             if (!parsed) {
                 console.warn(
