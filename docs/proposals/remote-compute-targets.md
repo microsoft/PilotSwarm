@@ -673,7 +673,8 @@ stored head. "Settled" means the turn ends as an error that is not retried.
 | Crash between the record and the head | An orphan record that no head stamps; the turn's retry writes its own, and the orphan goes when the session is deleted or purged | None |
 | Crash after the head, before the activity finished | The retry finds the turn key on the head and answers from the record, with no sandbox contacted | None |
 | A phase deadline passes | Retried | `STORE_OWNED_DEADLINE` |
-| The sandbox cannot produce its archive | Cache dropped; retried | `STORE_OWNED_DEHYDRATE_FAILED` |
+| The sandbox will not pack more than the cap: `dehydrateArchive` throws an error with code `ARCHIVE_TOO_LARGE` | Nothing stored; cache dropped; settled, as for a returned archive over the cap | `ARCHIVE_TOO_LARGE` |
+| The sandbox cannot produce its archive (any other error) | Cache dropped; retried | `STORE_OWNED_DEHYDRATE_FAILED` |
 | The archive is empty or over the cap, or the turn's result is too large for its record (section 8.2) | Nothing stored; settled | `ARCHIVE_INVALID`, `ARCHIVE_TOO_LARGE` |
 | A stored archive does not match its SHA-256 | Refused on read; never handed to the provider | `ARCHIVE_CORRUPT` |
 | A workspace, or an orchestration older than the lifecycle protocol (1.0.57) | Settled | `STORE_OWNED_UNSUPPORTED`, `STORE_OWNED_PROTOCOL_REQUIRED` |
@@ -710,9 +711,12 @@ transport must authenticate the sandbox and protect the traffic (section 9.1).
   `expectedHead`, call `readArchive()` only to hydrate, and fail the open if it
   refuses. Report `hydratedHead` truthfully: `expectedHead` after a cache hit
   or a hydrate, `null` only for a fresh sandbox when the store has no head.
-- Honour each `signal`. Return one archive within the target's cap. Implement
-  `invalidateWarmCache`: a lease that reports `reusedWarm` without it is
-  refused, and without it a hydrate mismatch settles the turn.
+- Honour each `signal`. Return one archive within the target's cap; a lease
+  that will not pack more than `maxArchiveBytes` throws an error with code
+  `ARCHIVE_TOO_LARGE` from `dehydrateArchive`, and the turn settles without a
+  retry (section 8.6). Implement `invalidateWarmCache`: a lease that reports
+  `reusedWarm` without it is refused, and without it a hydrate mismatch
+  settles the turn.
 - Answer `invalidateWarmCache`, `acknowledgeCommit` and `close` within their
   bound (section 8.4).
 - A lease call the worker stopped waiting for must never affect a later
@@ -723,6 +727,12 @@ transport must authenticate the sandbox and protect the traffic (section 9.1).
   `acknowledgeCommit` never labels bytes that a later lease left. Or keep the
   sandbox out of reuse until every call of the old lease has settled. Reuse
   needs the old lease to be fully finished, not only `close()` called.
+- A lease's `invalidateWarmCache` also fences that lease's own later
+  `acknowledgeCommit`. When the acknowledgement does not answer within its
+  bound, the worker invalidates and closes the same lease, and the abandoned
+  call may still settle in that lease's generation. Once a lease has
+  invalidated, a late acknowledgement of that lease must not label the
+  sandbox, so the next lease hydrates from the store.
 - `close()` ends the worker's connection and the lease for the turn. It does
   not destroy the sandbox.
 
@@ -903,7 +913,7 @@ broker? When does the fleet need the orchestration-version fence?
 
 | Approach | Why not, for now |
 |---|---|
-| A durable generation authority with a termination barrier: one admitted executor generation per session, and verified termination before any export | An untrusted host cannot prove termination. Store-wins makes a stale sandbox harmless instead: it cannot publish over a newer head, because only the worker writes, pinned to the head it probed. This holds only while the provider keeps one open lease per sandbox, labels a sandbox only on a commit, and fences the late calls of an earlier lease (section 9): the commit is pinned to the head, not to the bytes, so a retry served a sandbox that a stale attempt still changes, or one a late `acknowledgeCommit` labelled, would commit work that is not the head. No new catalog table or migration is needed. |
+| A durable generation authority with a termination barrier: one admitted executor generation per session, and verified termination before any export | An untrusted host cannot prove termination. Store-wins makes a stale sandbox harmless instead: it cannot publish over a newer head, because only the worker writes, pinned to the head it probed. This holds only while the provider keeps one open lease per sandbox, labels a sandbox only on a commit, and fences the late calls of an earlier lease and the late acknowledgement of a lease that invalidated (section 9): the commit is pinned to the head, not to the bytes, so a retry served a sandbox that a stale attempt still changes, or one a late `acknowledgeCommit` labelled, would commit work that is not the head. No new catalog table or migration is needed. |
 | Native-state capture through a host process in the sandbox, with completion receipts in the catalog | It needs trusted code inside the untrusted host, a writer barrier and a migration. The opaque archive keeps the worker out of the bytes. It may return as a later policy. |
 | A per-logical-session executor, with targets kept in a catalog table | Allocation is the provider's business. The placement lives in the creation config, which is already durable and immutable. |
 | A worker-backed remote file system for the runtime's session files | The remote would read and write through the worker, so worker storage would hold files the remote chose, and every file call would cross the boundary. |

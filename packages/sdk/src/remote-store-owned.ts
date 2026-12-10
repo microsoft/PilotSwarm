@@ -246,7 +246,8 @@ export interface RemoteStoreOwnedArchive {
  * `close` ends the worker's connection for this turn; it does not destroy the sandbox.
  *
  * A sandbox serves at most one open lease: an open for a session whose sandbox is leased gets a fresh sandbox or fails (the worker retries). The sandbox's head label
- * is cleared when a lease opens and set again only by `acknowledgeCommit`, so a sandbox a discarded or still-running attempt changed is never reported warm. A lease
+ * is cleared when a lease opens and set again only by `acknowledgeCommit`, so a sandbox a discarded or still-running attempt changed is never reported warm. A call of
+ * an earlier lease that settles late changes nothing, and an `acknowledgeCommit` that settles after its own lease's `invalidateWarmCache` labels nothing. A lease
  * that reports `reusedWarm` must implement `invalidateWarmCache`, or it is refused (STORE_OWNED_LEASE_INVALID).
  */
 export interface RemoteStoreOwnedLease {
@@ -254,10 +255,18 @@ export interface RemoteStoreOwnedLease {
     readonly hostId: string;
     readonly reusedWarm: boolean;
     readonly hydratedHead: RemoteStoreOwnedHead | null;
+    /**
+     * Packs the sandbox's state into one archive of at most the target's `maxArchiveBytes`. A sandbox that will not pack more than that throws an error with code
+     * `ARCHIVE_TOO_LARGE` (an `OpaqueArchiveError`, or any error carrying that code): the turn then ends without a retry, nothing stored, as for a returned archive
+     * over the cap. Any other failure is retried (STORE_OWNED_DEHYDRATE_FAILED).
+     */
     dehydrateArchive(request: RemoteStoreOwnedDehydrateRequest): Promise<RemoteStoreOwnedArchive>;
-    /** Drop the sandbox's warm cache: its state may differ from the stored head, so the next open must hydrate. */
+    /**
+     * Drop the sandbox's warm cache: its state may differ from the stored head, so the next open must hydrate. It also fences this lease's own `acknowledgeCommit`:
+     * one that settles after this call (the worker stopped waiting for it) must not label the sandbox.
+     */
     invalidateWarmCache?(reason: string): Promise<void> | void;
-    /** The archive this lease dehydrated was accepted as this head, so the sandbox may label its warm cache with it. */
+    /** The archive this lease dehydrated was accepted as this head, so the sandbox may label its warm cache with it, unless this lease has invalidated its cache. */
     acknowledgeCommit?(head: RemoteStoreOwnedHead): Promise<void> | void;
     close(): Promise<void>;
 }
@@ -285,6 +294,11 @@ export function assertStoreOwnedLease(value: unknown): RemoteStoreOwnedLease {
         throw new StoreOwnedError("STORE_OWNED_LEASE_INVALID", "the store-owned executor reused a warm sandbox it cannot invalidate (no invalidateWarmCache); the lease was refused");
     }
     return lease as RemoteStoreOwnedLease;
+}
+
+/** A provider's refusal to pack an archive over the cap: an `OpaqueArchiveError("ARCHIVE_TOO_LARGE")`, or any error object carrying that code. */
+function isArchiveTooLarge(error: unknown): boolean {
+    return typeof error === "object" && error !== null && (error as { code?: unknown }).code === "ARCHIVE_TOO_LARGE";
 }
 
 function sameHead(a: RemoteStoreOwnedHead | null, b: RemoteStoreOwnedHead | null): boolean {
@@ -647,6 +661,14 @@ export async function runStoreOwnedRemoteTurn(request: StoreOwnedTurnRequest): P
         try {
             archive = await runPhase("dehydrate", deadlines.dehydrate, request.signal, (signal) => lease.dehydrateArchive({ sessionId, epoch, signal }));
         } catch (cause) {
+            // A cancel or a phase deadline (a StoreOwnedError of runPhase) stays what it was, and is checked first.
+            if (!isStoreOwnedError(cause) && isArchiveTooLarge(cause)) {
+                // The sandbox will not pack an archive within the cap: settled as a returned archive over the cap is, since a retry cannot make it fit.
+                await invalidate("archive-rejected");
+                const tooLarge = new OpaqueArchiveError("ARCHIVE_TOO_LARGE", `the sandbox reported its archive is over the ${cap}-byte cap; nothing was stored`);
+                (tooLarge as { cause?: unknown }).cause = cause;
+                throw tooLarge;
+            }
             await invalidate("dehydrate-failed");
             if (isStoreOwnedError(cause)) throw cause;
             throw new StoreOwnedError("STORE_OWNED_DEHYDRATE_FAILED", "the sandbox could not produce its archive; the turn was not committed and may be retried from the stored head", { terminal: false, cause });
@@ -724,6 +746,7 @@ export async function runStoreOwnedRemoteTurn(request: StoreOwnedTurnRequest): P
         }
         if (typeof lease.acknowledgeCommit === "function"
             && await leaseCall("acknowledge", () => lease.acknowledgeCommit!({ version: committed.version, contentHash: committed.contentHash })) !== "ok") {
+            // The acknowledgement may still land later, on this same lease: the provider fences it with this invalidation, so it labels nothing.
             await invalidate("acknowledge-failed");
         }
         const end = await close();

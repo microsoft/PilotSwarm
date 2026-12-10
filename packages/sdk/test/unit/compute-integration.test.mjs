@@ -37,7 +37,8 @@
  *     whenever the store holds a head (on a warm sandbox, or a cold one that hydrates it) and creates only without one; the handler it gives
  *     its provider serves its own binding only, and a binding it did not make is refused before any sandbox opens; a lease's client
  *     serves one session at a time; a native resume past the remote open deadline (the provider open's default too) fails for a retry; and
- *     a cancelled attempt (#382) returns cancelled, commits nothing and drops the sandbox cache, so its retry runs the turn from the stored head;
+ *     a cancelled attempt (#382) returns cancelled, commits nothing and drops the sandbox cache, so its retry runs the turn from the stored head; a
+ *     provider that will not pack its archive within the cap (ARCHIVE_TOO_LARGE from dehydrateArchive) settles the turn as an archive over the cap does;
  *   - a child spawned by a session on a compute target is created on that target, through spawnChildSession and through the turn's spawn_agent:
  *     a custom child in every lineage, with the parent's ceiling and no capture of its tools, and a named agent only in an ownerless lineage (an
  *     owned lineage's is refused up front); spawn_agent is declared to it without grant, tools or workspace, which its handler refuses;
@@ -60,8 +61,10 @@ import {
     ComputeTargetError,
     FilesystemSessionStore,
     ManagedSession,
+    OpaqueArchiveError,
     PilotSwarmClient,
     PilotSwarmWorker,
+    REMOTE_SNAPSHOT_ARCHIVE_MAX_BYTES,
     RemoteRuntimeError,
     STORE_OWNED_DEFAULT_DEADLINES_MS,
     SessionManager,
@@ -610,7 +613,8 @@ function remoteManager(tmpDir, { factStore = true, sessionStore = null, provider
 /**
  * A store-owned compute provider that keeps a warm sandbox per session and epoch, under the provider rules: a sandbox serves one open lease (an open while
  * it is leased gets a fresh sandbox), and its head label is cleared when a lease opens and set again only by acknowledgeCommit. Each lease is a new
- * generation of its sandbox: a call of an earlier lease that settles late changes nothing. A sandbox is warm only for
+ * generation of its sandbox: a call of an earlier lease that settles late changes nothing, and a lease's invalidateWarmCache fences its own later
+ * acknowledgeCommit. A sandbox is warm only for
  * the head its last lease committed (never when `cold`); any other open hydrates from the stored archive. Every lease gets `provider.client`. Options that
  * break the rules for the worker's checks: `wrongHead` (reports a head the store does not hold), `invalidLease` (no dehydrateArchive), `noInvalidate` (no
  * invalidateWarmCache). Opens, hydrates, invalidations and closes are logged; each open's request handler and signal are kept in `provider.handlers` and
@@ -640,6 +644,8 @@ function storeOwnedProvider(log, { cold = false, wrongHead = false, invalidLease
             }
             const generation = ++sandbox.generation;
             const current = () => sandbox.generation === generation;
+            // Set by this lease's invalidateWarmCache: a later acknowledgeCommit of this lease labels nothing.
+            let invalidated = false;
             const reusedWarm = !cold && sameHead(sandbox.head, request.expectedHead);
             if (!reusedWarm && request.expectedHead) {
                 const archive = await request.readArchive();
@@ -653,8 +659,8 @@ function storeOwnedProvider(log, { cold = false, wrongHead = false, invalidLease
                 reusedWarm,
                 hydratedHead: wrongHead ? { version: 99, contentHash: "f".repeat(64) } : request.expectedHead,
                 dehydrateArchive: (dehydrate) => provider.dehydrate(dehydrate, sandbox),
-                invalidateWarmCache(reason) { log.push(`invalidate:${reason}`); if (current()) sandbox.head = null; },
-                acknowledgeCommit(head) { if (current()) sandbox.head = head; },
+                invalidateWarmCache(reason) { log.push(`invalidate:${reason}`); invalidated = true; if (current()) sandbox.head = null; },
+                acknowledgeCommit(head) { if (current() && !invalidated) sandbox.head = head; },
                 async close() { log.push("close"); if (current()) sandbox.leased = false; },
             };
             if (noInvalidate) delete lease.invalidateWarmCache;
@@ -2974,6 +2980,40 @@ test("runTurn: a store-owned turn passes the activity's cancellation to its prov
         assert.deepEqual(log.splice(0), ["open", "invalidate:dehydrate-failed", "close"]);
         assert.equal((await sessionStore.probeSnapshotArchive("s-cancel-dehydrate", 0)).exists, false, "nothing was committed");
         assert.equal(manager.hasRemoteRuntime("s-cancel-dehydrate"), false);
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test("runTurn: a store-owned turn whose provider will not pack its archive within the cap (ARCHIVE_TOO_LARGE from dehydrateArchive) settles, as an archive over the cap does; any other dehydrate failure is retried", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-store-owned-too-large-"));
+    try {
+        const log = [];
+        const provider = storeOwnedProvider(log);
+        const { manager, sessionStore, run } = storeOwnedTurns(tmpDir, provider);
+        manager.getOrCreate = async () => ({ async runTurn() { return { type: "completed", content: "done" }; } });
+        const endings = [
+            ["returned", async () => ({ archiveBytes: new Uint8Array(REMOTE_SNAPSHOT_ARCHIVE_MAX_BYTES + 1), codec: "gzip" })],
+            ["opaque", async () => { throw new OpaqueArchiveError("ARCHIVE_TOO_LARGE", "the guest will not pack more than the cap"); }],
+            ["coded", async () => { throw Object.assign(new Error("guest: over the cap"), { code: "ARCHIVE_TOO_LARGE" }); }],
+        ];
+        for (const [name, dehydrate] of endings) {
+            const sid = `s-too-large-${name}`;
+            provider.dehydrate = dehydrate;
+            // The activity returns its result: it does not throw, so the orchestration does not retry it.
+            const result = await run(sid, 0);
+            assert.equal(result.type, "error", `${name}: ${JSON.stringify(result)}`);
+            assert.equal(result.retryable, false, name);
+            assert.match(result.message, /^ARCHIVE_TOO_LARGE: .*nothing was stored$/, name);
+            assert.deepEqual(log.splice(0), ["open", "invalidate:archive-rejected", "close"], name);
+            assert.equal((await sessionStore.probeSnapshotArchive(sid, 0)).exists, false, `${name}: nothing was committed`);
+            assert.equal(manager.hasRemoteRuntime(sid), false, name);
+        }
+
+        provider.dehydrate = async () => { throw Object.assign(new Error("guest: no space"), { code: "ENOSPC" }); };
+        await assert.rejects(run("s-dehydrate-failed", 0), (err) => err?.name === "StoreOwnedError" && err.code === "STORE_OWNED_DEHYDRATE_FAILED" && err.terminal === false);
+        assert.deepEqual(log.splice(0), ["open", "invalidate:dehydrate-failed", "close"]);
+        assert.equal((await sessionStore.probeSnapshotArchive("s-dehydrate-failed", 0)).exists, false);
     } finally {
         fs.rmSync(tmpDir, { recursive: true, force: true });
     }

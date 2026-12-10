@@ -8,12 +8,14 @@
  *   - a turn key the head already carries answers from the worker-owned record without contacting a sandbox;
  *   - a `store-wins` conflict does not brick the session: the warm cache is invalidated, the turn is reported unpublished, and the next turn rehydrates the winner;
  *   - a turn that lost its runtime connection (the transport-loss flag, or the connection-closed words without it) commits nothing: unpublished, reason "transport_loss";
- *   - an oversized archive is refused before the store is touched; a sandbox whose head is not the stored head never runs the turn; a later turn with no stored state is held;
+ *   - an oversized archive is refused before the store is touched, and so is a dehydrate that throws ARCHIVE_TOO_LARGE (settled, not retried); a sandbox whose head is
+ *     not the stored head never runs the turn; a later turn with no stored state is held;
  *   - every commit above base 0 is pinned to the ETag of the head the turn started from; a head without one is refused before any sandbox opens;
  *   - phase deadlines, and an `abort` that only invalidates and closes (it never replaces the error that ended the turn);
  *   - a turn binds `resume: true` whenever the store holds a head (warm or hydrated), and a bind the session manager refuses closes the lease;
  *   - a large result's record keeps every field but its cut display text, so the retry answers the same action; a result too large for its record commits nothing;
- *   - the provider rules: a sandbox serves one open lease, so a racing attempt never resumes another's sandbox, and a warm lease without invalidateWarmCache is refused;
+ *   - the provider rules: a sandbox serves one open lease, so a racing attempt never resumes another's sandbox, a warm lease without invalidateWarmCache is refused, and
+ *     a late acknowledgeCommit labels nothing, of an earlier lease or of a lease that has invalidated its cache;
  *   - the lease's own calls, the start's store reads and the turn's cancellation are bounded: a hung call or a cancel never holds the turn; a late readArchive is refused;
  *   - a racing attempt's commit is adopted, or settled without its record; a commit that lands after its deadline answers the retry; the broker's transient refusals retry.
  * Fakes only. These prove nothing about a real sandbox, a real provider, or Blob Storage.
@@ -82,8 +84,8 @@ function makeTarget(storeOwned) {
 /**
  * A ComputeProvider over in-memory sandboxes, under the provider rules: a sandbox serves one open lease (an open for a leased sandbox gets a fresh one), its
  * head label is cleared when a lease opens and set again only by acknowledgeCommit, and each lease is a new generation of its sandbox, so a call of an earlier
- * lease that settles late changes nothing. A sandbox is kept across leases: a cold open empties it and hydrates it in place. `use(id)` picks the sandbox the
- * next open lands on; `destroy(id)` removes it.
+ * lease that settles late changes nothing. A lease's invalidateWarmCache also fences its own acknowledgeCommit: one that settles after it labels nothing. A
+ * sandbox is kept across leases: a cold open empties it and hydrates it in place. `use(id)` picks the sandbox the next open lands on; `destroy(id)` removes it.
  */
 function makeProvider(kind = "fake-kind") {
     const sandboxes = new Map();
@@ -107,6 +109,8 @@ function makeProvider(kind = "fake-kind") {
             }
             const generation = ++sandbox.generation;
             const live = () => sandbox.generation === generation;
+            // Set by this lease's invalidateWarmCache: a later acknowledgeCommit of this lease labels nothing.
+            let invalidated = false;
             let reusedWarm = false;
             if (sandbox.head && request.expectedHead && sandbox.head.version === request.expectedHead.version && sandbox.head.contentHash === request.expectedHead.contentHash) {
                 reusedWarm = true;
@@ -132,8 +136,8 @@ function makeProvider(kind = "fake-kind") {
                 reusedWarm,
                 hydratedHead,
                 dehydrateArchive: async () => ({ archiveBytes: bytes(sandbox.state), codec: "gzip", rawSizeBytes: sandbox.state.length }),
-                invalidateWarmCache: (reason) => { calls.invalidations.push(reason); if (live()) sandbox.head = null; },
-                acknowledgeCommit: (head) => { if (live()) sandbox.head = head; },
+                invalidateWarmCache: (reason) => { calls.invalidations.push(reason); invalidated = true; if (live()) sandbox.head = null; },
+                acknowledgeCommit: (head) => { if (live() && !invalidated) sandbox.head = head; },
                 close: async () => { calls.closes++; if (live()) sandbox.leased = false; },
             };
         },
@@ -365,6 +369,58 @@ describe("store-owned turn runner", () => {
         expect((await env.store.probeSnapshotArchive(SESSION, 0)).version).toBe(1);
         expect(env.executor.calls.invalidations).toContain("archive-rejected");
         expect(() => makeTarget({ maxArchiveBytes: REMOTE_SNAPSHOT_ARCHIVE_MAX_BYTES + 1 })).toThrow(/STORE_OWNED_INVALID/);
+    });
+
+    it("a dehydrate that throws ARCHIVE_TOO_LARGE ends as an archive over the cap does: nothing stored, the cache invalidated and the lease closed; any other error is retried", async () => {
+        const settled = [
+            ["an OpaqueArchiveError", new OpaqueArchiveError("ARCHIVE_TOO_LARGE", "the guest will not pack more than the cap")],
+            ["an Error with the code", Object.assign(new Error("guest: over the cap"), { code: "ARCHIVE_TOO_LARGE" })],
+            ["an object with the code", { code: "ARCHIVE_TOO_LARGE" }],
+        ];
+        for (const [label, thrown] of settled) {
+            const env = setup();
+            await turn(env, "t1");
+            const closes = env.executor.calls.closes;
+            const error = await rejection(turn(wrap(env, { dehydrateArchive: async () => { throw thrown; } }), "t2"));
+            expect(error, label).toBeInstanceOf(OpaqueArchiveError);
+            expect(error.code, label).toBe("ARCHIVE_TOO_LARGE");
+            expect(error.message, label).toMatch(/^ARCHIVE_TOO_LARGE: .*nothing was stored$/);
+            expect(error.cause, label).toBe(thrown);
+            expect(env.executor.calls.invalidations, label).toEqual(["archive-rejected"]);
+            expect(env.executor.calls.closes, label).toBe(closes + 1);
+            expect(env.executor.sandboxes.get("A").head, label).toBeNull();
+            expect(await env.store.probeSnapshotArchive(SESSION, 0), label).toMatchObject({ version: 1, turnKey: "turn-t1" });
+            // The next turn hydrates the stored head: nothing of t2 is in it.
+            const next = await turn(env, "t3");
+            expect(next, label).toMatchObject({ status: "committed", version: 2, reusedWarm: false });
+            expect(text((await env.store.readSnapshotArchive(SESSION, 0)).archiveBytes), label).toBe("t1|t3");
+        }
+
+        // Any other error, an OpaqueArchiveError with another code included, is retried.
+        for (const thrown of [new OpaqueArchiveError("ARCHIVE_CORRUPT", "the guest's archive is damaged"), Object.assign(new Error("guest: no space"), { code: "ENOSPC" })]) {
+            const env = setup();
+            const error = await rejection(turn(wrap(env, { dehydrateArchive: async () => { throw thrown; } }), "t1"));
+            expect(error).toBeInstanceOf(StoreOwnedError);
+            expect(error.code).toBe("STORE_OWNED_DEHYDRATE_FAILED");
+            expect(error.terminal).toBe(false);
+            expect(error.cause).toBe(thrown);
+            expect(env.executor.calls.invalidations).toEqual(["dehydrate-failed"]);
+            expect((await env.store.probeSnapshotArchive(SESSION, 0)).exists).toBe(false);
+        }
+
+        // A cancel or a deadline stays what it was, even when the provider answers its signal with ARCHIVE_TOO_LARGE.
+        const tooLargeOnAbort = ({ signal }) => new Promise((_, reject) => {
+            signal.addEventListener("abort", () => reject(new OpaqueArchiveError("ARCHIVE_TOO_LARGE", "aborted")), { once: true });
+        });
+        const cut = new AbortController();
+        const cancelling = setup();
+        const cancelled = rejection(turn(wrap(cancelling, { dehydrateArchive: tooLargeOnAbort }), "t1", { signal: cut.signal, during: () => { setTimeout(() => cut.abort(), 20); } }));
+        expect((await cancelled).code).toBe("STORE_OWNED_ABORTED");
+        expect(cancelling.executor.calls.invalidations).toEqual(["dehydrate-failed"]);
+        const late = setup();
+        const deadline = await rejection(turn(wrap(late, { dehydrateArchive: tooLargeOnAbort }), "t1", { target: makeTarget({ deadlinesMs: { dehydrate: 30 } }) }));
+        expect(deadline.code).toBe("STORE_OWNED_DEADLINE");
+        expect(late.executor.calls.invalidations).toEqual(["dehydrate-failed"]);
     });
 
     it("a large reply is cut in its record; a retry after the head write answers from it with the control cursor, queued actions and the wait's seconds", async () => {
@@ -1005,6 +1061,30 @@ describe("store-owned leases, bounds and cancellation", () => {
         // The next turn is not served the stopped bytes as warm v1: it hydrates v1, and nothing of the stopped turn is committed.
         const reads = env.executor.calls.reads;
         expect(await turn(env, "t2")).toMatchObject({ status: "committed", version: 2, reusedWarm: false });
+        expect(env.executor.calls.reads).toBe(reads + 1);
+        expect(text((await env.store.readSnapshotArchive(SESSION, 0)).archiveBytes)).toBe("t1|t2");
+    });
+
+    it("an acknowledgeCommit that settles after its own lease invalidated never labels the sandbox: with no later lease in between, the next lease still hydrates from the store", async () => {
+        const env = setup();
+        // Turn t1's acknowledgement does not answer within the bound: the worker invalidates and closes this same lease; the call settles afterwards.
+        let settleLate = null;
+        const slowAck = { ...env.provider, async openStoreOwned(request) {
+            const lease = await env.provider.openStoreOwned(request);
+            if (settleLate) return lease;
+            return { ...lease, acknowledgeCommit: (head) => new Promise((resolve) => { settleLate = () => { lease.acknowledgeCommit(head); resolve(); }; }) };
+        } };
+        const target = makeTarget({ deadlinesMs: { open: 50 } });
+        expect(await turn({ ...env, provider: slowAck }, "t1", { target })).toMatchObject({ status: "committed", version: 1 });
+        expect(env.executor.calls.invalidations).toEqual(["acknowledge-failed"]);
+        expect(env.executor.sandboxes.get("A")).toMatchObject({ head: null, leased: false, generation: 1 });
+        // The acknowledgement lands now, in the same lease generation, with v1's label: the lease's invalidation fences it.
+        settleLate();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(env.executor.sandboxes.get("A").head).toBeNull();
+        // The next lease is not served the sandbox as warm v1: it hydrates from the store.
+        const reads = env.executor.calls.reads;
+        expect(await turn(env, "t2")).toMatchObject({ status: "committed", version: 2, reusedWarm: false, hydratedHead: { version: 1 } });
         expect(env.executor.calls.reads).toBe(reads + 1);
         expect(text((await env.store.readSnapshotArchive(SESSION, 0)).archiveBytes)).toBe("t1|t2");
     });

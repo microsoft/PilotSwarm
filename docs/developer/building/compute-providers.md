@@ -76,9 +76,9 @@ interface RemoteStoreOwnedArchive { archiveBytes: Uint8Array; codec: "gzip" | "b
 | `hostId` | A name for the sandbox. Not empty. |
 | `reusedWarm` | `true` when the sandbox already held `expectedHead` and skipped the download. A lease that reports it must implement `invalidateWarmCache`. |
 | `hydratedHead` | The stored head that the sandbox's state matches now: `expectedHead` after a cache hit or a restore; `null` only for a fresh sandbox when the store has no head. |
-| `dehydrateArchive` | Packs the sandbox's state into one archive after the turn. |
-| `invalidateWarmCache` | Called when the sandbox's state may differ from the stored head: the next open must restore it. |
-| `acknowledgeCommit` | Called when the archive this lease packed was stored as this head: the sandbox may label its state with it. It is the only call that sets the label. |
+| `dehydrateArchive` | Packs the sandbox's state into one archive after the turn. Throws an error with code `ARCHIVE_TOO_LARGE` when it will not pack more than `maxArchiveBytes`. |
+| `invalidateWarmCache` | Called when the sandbox's state may differ from the stored head: the next open must restore it. It also fences this lease's own later `acknowledgeCommit`. |
+| `acknowledgeCommit` | Called when the archive this lease packed was stored as this head: the sandbox may label its state with it, unless this lease has invalidated its cache. It is the only call that sets the label. |
 | `close` | Ends the worker's connection and the lease for this turn; once it has settled, the sandbox may be leased again. It does not destroy the sandbox. |
 
 Register the provider on the worker before `start()`, with the
@@ -117,6 +117,7 @@ interface Sandbox {
     generation: number;                 // changed on every lease; a call of an older lease changes nothing
     reset(signal?: AbortSignal): Promise<void>;                                   // empty state
     restore(bytes: Uint8Array, codec: SnapshotCodec, signal?: AbortSignal): Promise<void>;
+    // Throws an error with code "ARCHIVE_TOO_LARGE" (an OpaqueArchiveError, say) when the state will not fit in maxBytes.
     pack(maxBytes: number, signal?: AbortSignal): Promise<RemoteStoreOwnedArchive>;
     release(): void;                    // ends the lease: the sandbox may be leased again
 }
@@ -138,6 +139,8 @@ export const myProvider: ComputeProvider = {
         // This lease's generation: a call the worker stopped waiting for may settle after a later lease opened, and must not touch it.
         const generation = ++sandbox.generation;
         const current = () => sandbox.generation === generation;
+        // Set by this lease's invalidateWarmCache: an acknowledgeCommit of this lease that settles after it must not label the sandbox.
+        let invalidated = false;
         const reusedWarm = sandbox.head !== null && sameHead(sandbox.head, request.expectedHead);
         let hydratedHead = reusedWarm ? sandbox.head : null;
         // The label is cleared for the whole lease; only acknowledgeCommit sets it again.
@@ -172,8 +175,8 @@ export const myProvider: ComputeProvider = {
             hydratedHead,
             dehydrateArchive: (dehydrate: RemoteStoreOwnedDehydrateRequest) =>
                 sandbox.pack(request.target.maxArchiveBytes, dehydrate.signal),
-            invalidateWarmCache: () => { if (current()) sandbox.head = null; },
-            acknowledgeCommit: (head: RemoteStoreOwnedHead) => { if (current()) sandbox.head = head; },
+            invalidateWarmCache: () => { invalidated = true; if (current()) sandbox.head = null; },
+            acknowledgeCommit: (head: RemoteStoreOwnedHead) => { if (current() && !invalidated) sandbox.head = head; },
             // The sandbox is free again only once close has settled.
             close: async () => {
                 try { await client.stop(); } finally { if (current()) sandbox.release(); }
@@ -248,8 +251,12 @@ computeTargets: [{
    or lost its runtime connection commits nothing: invalidateWarmCache, close.
 7. Any other result, an error included: dehydrateArchive, then a commit that
    succeeds only if the head is still the one the worker probed. A turn
-   cancelled by then commits nothing: invalidateWarmCache, close.
+   cancelled by then commits nothing: invalidateWarmCache, close. An archive
+   over the cap, or ARCHIVE_TOO_LARGE thrown, stores nothing and ends the
+   turn: invalidateWarmCache, close.
    Committed: acknowledgeCommit(head), which labels the sandbox again; close.
+   One that does not answer in time: invalidateWarmCache, close, on the same
+   lease; the acknowledgement may still land later and must label nothing.
    Conflict: invalidateWarmCache, close. The next turn restores whatever won.
 ```
 
@@ -290,6 +297,15 @@ design shows the whole sequence in
   keep the sandbox out of reuse until every call of the old lease has
   settled. Otherwise a late `acknowledgeCommit` can label bytes that a later,
   stopped lease left, and the next turn commits them.
+- **An invalidation fences the lease's own acknowledgement.** When
+  `acknowledgeCommit` does not answer within its bound, the worker calls
+  `invalidateWarmCache("acknowledge-failed")` and then `close` on the same
+  lease. The abandoned acknowledgement may still settle afterwards, in the
+  same lease generation, so the generation fence does not stop it. Once a
+  lease has invalidated its cache, a later `acknowledgeCommit` of that lease
+  must not label the sandbox: record the invalidation on the lease and check
+  it where the acknowledgement takes effect, as the skeleton's `invalidated`
+  flag does. Then the next lease restores from the store.
 - **Restore exactly `expectedHead`.** Compare `(version, contentHash)` with
   `expectedHead`. Call `readArchive()` only to restore. It reads at most once
   per turn, and it refuses when the stored head is no longer the one the turn
@@ -331,8 +347,17 @@ design shows the whole sequence in
   (`REMOTE_SNAPSHOT_ARCHIVE_MAX_BYTES`), or the target's lower
   `request.target.maxArchiveBytes`. An empty archive, or one over the cap, is
   not stored and the turn ends as an error, so a session whose archive
-  outgrows the cap cannot commit further turns. Declare the `codec` you used
-  (`gzip` or `brotli`); the worker never guesses it.
+  outgrows the cap cannot commit further turns. A lease that will not pack
+  more than `maxArchiveBytes` throws an error with code `ARCHIVE_TOO_LARGE`
+  from `dehydrateArchive`: an `OpaqueArchiveError("ARCHIVE_TOO_LARGE", …)`,
+  which `pilotswarm-sdk` exports, or any error whose `code` is
+  `"ARCHIVE_TOO_LARGE"`. The turn then ends without a retry, as for a
+  returned archive over the cap: nothing is stored, the cache is dropped and
+  the lease closed. Any other error is retried, so a plain error for an
+  archive that cannot fit only repeats the turn until its retries run out. A
+  cancel or a deadline is still reported as one, whatever the dehydrate
+  throws once its signal is aborted. Declare the `codec` you used (`gzip` or
+  `brotli`); the worker never guesses it.
 - **Honour each `signal`.** The worker aborts the open's and the dehydrate's
   signal when the phase's deadline passes or the turn is cancelled (a lost
   activity lock, a cancel, a delete or a worker drain). A lease that you
@@ -361,7 +386,9 @@ with fixed text and keeps yours only as its cause. Rethrow errors of
 `readArchive()` unchanged: they carry their own code. Do not throw
 `StoreOwnedError` or `OpaqueArchiveError` yourself: the worker can pass them
 through unchanged, and they end the turn for good (a `StoreOwnedError` unless
-its `terminal` is `false`).
+its `terminal` is `false`). The one exception is `ARCHIVE_TOO_LARGE` from
+`dehydrateArchive`, for an archive the lease will not pack within the cap
+(see "Stay under the cap").
 
 "Retried" means the turn fails and a later attempt starts again from the
 stored head. "Ends the turn" means the turn settles as an error that is not
@@ -378,9 +405,10 @@ retried.
 | The lease's client is still bound to another session | The lease is closed; retried | `REMOTE_RUNTIME_BOUND` |
 | The conversation cannot be created or resumed on the client | The cache is dropped; retried | `REMOTE_RUNTIME_UNAVAILABLE` |
 | The runtime connection is lost during the turn | Nothing committed; the cache is dropped; retried | `REMOTE_RUNTIME_UNAVAILABLE` |
-| `dehydrateArchive` throws | The cache is dropped; retried | `STORE_OWNED_DEHYDRATE_FAILED` |
+| `dehydrateArchive` throws an error with code `ARCHIVE_TOO_LARGE` (it will not pack more than `maxArchiveBytes`) | Nothing stored; the cache is dropped and the lease closed; ends the turn | `ARCHIVE_TOO_LARGE` |
+| `dehydrateArchive` throws any other error | The cache is dropped; retried | `STORE_OWNED_DEHYDRATE_FAILED` |
 | The archive is empty or over the cap, or the turn's result is too large for its record | Nothing stored; ends the turn | `ARCHIVE_INVALID`, `ARCHIVE_TOO_LARGE` |
-| `invalidateWarmCache`, `acknowledgeCommit` or `close` throws, or does not answer within its bound | Traced; the turn keeps its outcome. A failed `acknowledgeCommit` drops the cache | None |
+| `invalidateWarmCache`, `acknowledgeCommit` or `close` throws, or does not answer within its bound | Traced; the turn keeps its outcome. A failed `acknowledgeCommit` drops the cache, and its late settlement must label nothing | None |
 
 Two failures come from the session's configuration, not from your provider,
 and end the turn: the worker's broker refused a model request
@@ -403,10 +431,11 @@ acquired in time (`STORE_OWNED_LOCK_TIMEOUT`). The design lists every failure in
   turn with a fake provider over in-memory sandboxes (`makeProvider`) and the
   real `FilesystemSessionStore`. Its cases make a checklist: a cold sandbox, a
   warm one, a replaced one, a head that moved, a conflict, a lost connection,
-  an oversized archive, a lease that reports the wrong head, an open past
-  its deadline, a racing attempt that opens while another holds the
-  sandbox, a warm lease without `invalidateWarmCache`, lease calls that never
-  answer, an `acknowledgeCommit` that lands after a later lease ended, a lease
+  an oversized archive, a dehydrate that throws `ARCHIVE_TOO_LARGE`, a lease
+  that reports the wrong head, an open past its deadline, a racing attempt
+  that opens while another holds the sandbox, a warm lease without
+  `invalidateWarmCache`, lease calls that never answer, an `acknowledgeCommit`
+  that lands after a later lease ended or after its own lease invalidated, a lease
   returned after its open was abandoned, and a cancel during the open, the
   dehydrate or just before the write. Run it with
   `npm run test:local:remote-store-owned --workspace=packages/sdk`.
@@ -416,8 +445,9 @@ acquired in time (`STORE_OWNED_LOCK_TIMEOUT`). The design lists every failure in
 - **Unit tests of your lease** against a fake of your platform: compare the
   head, read the archive only to restore, report the head truthfully, honour
   the signal, stay under the cap, give every lease a new client, never lease
-  a leased sandbox, label a sandbox only in `acknowledgeCommit`, and let a
-  late call of an earlier lease change nothing.
+  a leased sandbox, label a sandbox only in `acknowledgeCommit`, let a late
+  call of an earlier lease change nothing, and let a late `acknowledgeCommit`
+  of a lease that invalidated label nothing.
 - **Fakes do not prove containment.** They prove control flow only. On your
   real platform, show cold, warm and replaced sandboxes, a hydrate mismatch,
   every deadline, a worker killed mid-turn, crafted archives refused, orphan
