@@ -16,6 +16,14 @@
  * not-a-jwt, signature, profile, owner, tenant, audience, client, app-only,
  * expired. Refusals carry code IDENTITY_TOKEN_INVALID, status 400, a fixed
  * message and a reason; they never echo the token or its claims.
+ *
+ * The token is an access token for a downstream resource, so its signature is
+ * the resource's to verify, not the portal's: Microsoft first-party resources
+ * (Work IQ, Graph) sign with keys a client cannot verify against the tenant's
+ * JWKS. The portal decodes the claims without verifying the signature and
+ * still applies every claim check. A forged token can only name the
+ * signed-in owner (the owner check above) and is refused by the resource.
+ * The "signature" reason now covers only a header that is not RS256.
  */
 import * as jose from "jose";
 import { identityTokenProfile, checkDelegatedTokenClaims } from "pilotswarm-sdk";
@@ -66,7 +74,7 @@ function isConfiguredResource(resource) {
  * @param {{ resource: { key?: string, resource: string, audiences: string[], scope: string },
  *           owner: { provider: string, subject: string },
  *           principal: { provider?: string, subject?: string, tenantId?: string } | null,
- *           keyResolver?: Function, now?: () => number,
+ *           keyResolver?: Function (unused: the resource verifies the signature), now?: () => number,
  *           env?: Record<string, string | undefined> }} options
  * @returns {Promise<{ expiresAt: number }>}
  */
@@ -106,11 +114,9 @@ export async function validateIdentityToken(token, options = {}) {
 
     let claims;
     try {
-        const keyResolver = options.keyResolver ?? entraKeyResolver(P.tenantId);
-        const { payload } = await jose.compactVerify(token, keyResolver, { algorithms: ["RS256"] });
-        claims = JSON.parse(new TextDecoder().decode(payload));
+        claims = jose.decodeJwt(token);
     } catch {
-        throw identityTokenInvalid("signature");
+        throw identityTokenInvalid("not-a-jwt");
     }
     if (!claims || typeof claims !== "object" || Array.isArray(claims)) throw identityTokenInvalid("not-a-jwt");
 

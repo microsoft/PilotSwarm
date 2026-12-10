@@ -227,7 +227,7 @@ test("PH-03 error bodies redact tokens, Bearer values and DEK hex in messages an
 test("PH-04 every submit failure path leaves no canary token in errors, responses, audits, logs or rows", async () => {
     const good = await mint();
     const paths = {
-        badSignature: { token: await mint({}, { key: OTHER.privateKey }) },
+        badAlgorithm: { token: await new jose.SignJWT({ aud: API, tid: TENANT, oid: ALICE.subject, canary: "x" }).setProtectedHeader({ alg: "HS256" }).sign(new Uint8Array(32)) },
         wrongAudience: { token: await mint({ aud: "api://other" }) },
         wrongClient: { token: await mint({ appid: "11111111-1111-1111-1111-111111111111" }) },
         otherPrincipalToken: { token: await mint({ oid: CAROL.subject }) },
@@ -235,7 +235,6 @@ test("PH-04 every submit failure path leaves no canary token in errors, response
         keyProviderMissing: { token: good, settings: { keyProvider: null } },
         wrapCrash: { token: good, settings: { keyProvider: Object.freeze({ kind: "key-vault", kid: "k", wrapKey: async (dek) => { throw new Error(`vault down ${dek.toString("hex")} Bearer ${good}`); }, unwrapKey: async () => { throw new Error("x"); } }) } },
         storeCrash: { token: good, writeFails: (row) => new Error(`pg: insert failed for ${JSON.stringify(row)} ${good}`) },
-        resolverCrash: { token: good, settings: { keyResolver: async () => { throw new Error(`jwks fetch failed for ${good}`); } } },
     };
     for (const [name, { token, settings, writeFails }] of Object.entries(paths)) {
         const { runtime, handoffs, audits } = fixture({ settings, writeFails });

@@ -208,13 +208,28 @@ test("PT-02 the validator refuses wrong audience, tenant, owner, expiry, signatu
         ["tenant", await mint({ tid: "00000000-0000-0000-0000-000000000000" })],
         ["owner", await mint({ oid: BOB.subject })],
         ["expired", await mint({}, { expSeconds: -60 })],
-        ["signature", await mint({}, { key: OTHER.privateKey })],
+        ["signature", await new jose.SignJWT({ aud: API, tid: TENANT, oid: ALICE.subject }).setProtectedHeader({ alg: "HS256" }).sign(new Uint8Array(32))],
         ["not-a-jwt", "not.a.jwt-at-all"],
     ];
     for (const [reason, token] of cases) {
         const err = await rejectsWith(validateIdentityToken(token, vopts()), { code: "IDENTITY_TOKEN_INVALID", reason });
         assert.ok(!String(err.message).includes(token), `${reason}: the message must not echo the token`);
     }
+});
+
+test("PT-02b a first-party resource token signed with keys outside the tenant JWKS is accepted on its claims; the resource verifies the signature", async () => {
+    let resolved = 0;
+    const firstParty = await new jose.SignJWT({
+        aud: API, tid: TENANT, oid: ALICE.subject, scp: "WorkIQAgent.Ask", ver: "1.0", appid: CLIENT,
+        iss: `https://sts.windows.net/${TENANT}/`, iat: Math.floor(NOW / 1000), nbf: Math.floor(NOW / 1000), exp: Math.floor(NOW / 1000) + 3600,
+    }).setProtectedHeader({ alg: "RS256", kid: "resource-specific", nonce: "header-nonce" }).sign(OTHER.privateKey);
+    const v = await validateIdentityToken(firstParty, vopts({ keyResolver: async () => { resolved++; return publicKey; } }));
+    assert.equal(v.expiresAt, NOW + 3600 * 1000);
+    assert.equal(resolved, 0, "the portal never fetches signing keys for a downstream token");
+    // Every claim check still applies to such a token.
+    await rejectsWith(validateIdentityToken(await mint({ oid: BOB.subject }, { key: OTHER.privateKey }), vopts()), { code: "IDENTITY_TOKEN_INVALID", reason: "owner" });
+    await rejectsWith(validateIdentityToken(await mint({ aud: "api://other" }, { key: OTHER.privateKey }), vopts()), { code: "IDENTITY_TOKEN_INVALID", reason: "audience" });
+    await rejectsWith(validateIdentityToken(await mint({ roles: ["x"] }, { key: OTHER.privateKey }), vopts()), { code: "IDENTITY_TOKEN_INVALID", reason: "app-only" });
 });
 
 test("PT-03 the validator refuses a non-Entra owner", async () => {
