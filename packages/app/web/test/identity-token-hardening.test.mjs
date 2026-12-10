@@ -146,7 +146,7 @@ function fixture({ settings = {}, writeFails = null } = {}) {
     const runtime = new PortalRuntime({ store: "sqlite::memory:", mode: "local" });
     runtime.start = async () => {};
     runtime.authz = { ...runtime.authz, enforce: false, adminScope: "unrestricted", systemVisibility: "read", defaultVisibility: "private" };
-    runtime.identityTokens = { keyResolver, tenantId: TENANT, now: () => NOW, resources: RESOURCES, keyProvider: createFixtureKeyProvider(),
+    runtime.identityTokens = { diagnosticsFetchJwks: async () => ({ keys: [] }), keyResolver, tenantId: TENANT, now: () => NOW, resources: RESOURCES, keyProvider: createFixtureKeyProvider(),
         authProviderId: "entra", env: fixturePortalEnv(), ...settings };
     const origAudit = runtime._recordAudit?.bind(runtime);
     runtime._recordAudit = (entry) => { audits.push(entry); return origAudit?.(entry); };

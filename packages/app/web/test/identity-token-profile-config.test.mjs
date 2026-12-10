@@ -55,7 +55,7 @@ function fixture(env) {
     const runtime = new PortalRuntime({ store: "sqlite::memory:", mode: "local" });
     runtime.start = async () => {};
     runtime.authz = { ...runtime.authz, enforce: false, adminScope: "unrestricted", systemVisibility: "read", defaultVisibility: "private" };
-    runtime.identityTokens = { keyResolver: async () => publicKey, now: () => NOW, resources: RESOURCES, keyProvider: kp,
+    runtime.identityTokens = { diagnosticsFetchJwks: async () => ({ keys: [] }), keyResolver: async () => publicKey, now: () => NOW, resources: RESOURCES, keyProvider: kp,
         authProviderId: "entra", env };
     runtime.transport = {
         getSessionAccess: async (id) => (id === "ida" ? {

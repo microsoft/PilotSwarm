@@ -4,6 +4,7 @@ import { resolveAuthProviderId } from "./auth/config.js";
 import { sealIdentityToken, keyProviderFromEnv, identityTokenConfigFromEnv, isAuthenticIdentityTokenKeyProvider, identityTokenHandoffBinding, resolveIdentityTokenResources, getIdentityTokenResource, credentialTargetOf, IDENTITY_TOKEN_NOT_IDENTITY_TREE, IDENTITY_TOKEN_REQUEST_NOT_FOUND, IDENTITY_TOKEN_HANDOFF_MAX_TTL_MS, sanitizeIdentityTokenRequestedScope } from "pilotswarm-sdk";
 import { createPortalDelegatedCredentialProviders, assertPortalCredentialSettings } from "./identity-credential-providers.js";
 import { identityTokenRouteError, IDENTITY_TOKEN_ROUTE_METHODS } from "./identity-token-route-errors.js";
+import { identityTokenDiagnostics } from "./identity-token-validate.js";
 import { adminCanAccessResource, adminCapabilities, ADMIN_SCOPE_POLICY_VERSION, getOperation, isOwnerOnlyArtifact, normalizeCanvasSlot, CANVAS_SLOT_ERROR } from "pilotswarm-sdk/api";
 import { projectFleetAccounting, projectUserAccounting, projectAgentWorkerState, projectWorker } from "pilotswarm-sdk/api";
 import {
@@ -706,14 +707,40 @@ export class PortalRuntime {
 
     async _identityTokenCall(method, params, owner, authContext = null) {
         const verified = { sessionId: null, requestId: null };
+        let result;
         try {
-            return await this._identityTokenCallInner(method, params, owner, authContext, verified);
+            result = await this._identityTokenCallInner(method, params, owner, authContext, verified);
         } catch (error) {
             const clean = this._identityTokenFailure(error);
             if (method === "submitIdentityToken" || method === "denyIdentityToken") {
-                await this._identityTokenHandoffFailed(method, verified, clean, error, authContext);
+                const diagnostics = method === "submitIdentityToken" ? await this._identityTokenDiagnostics(params) : undefined;
+                await this._identityTokenHandoffFailed(method, verified, clean, error, authContext, diagnostics);
             }
             throw clean;
+        }
+        if (method === "submitIdentityToken") {
+            const diagnostics = await this._identityTokenDiagnostics(params);
+            if (diagnostics) {
+                const { verifyError: _omit, ...token } = diagnostics;
+                try {
+                    console.info(JSON.stringify({ event: "identity_token_handoff_ok", method,
+                        requestId: verified.requestId ?? null, sessionId: verified.sessionId ?? null, token }));
+                } catch { /* logging never fails the request */ }
+            }
+        }
+        return result;
+    }
+
+    /** Log-only token diagnostics (identityTokenDiagnostics); null when they cannot be read. Never throws. */
+    async _identityTokenDiagnostics(params) {
+        try {
+            const fetchJwks = this.identityTokens?.diagnosticsFetchJwks;
+            return await identityTokenDiagnostics(params?.token, {
+                env: this.identityTokens?.env ?? process.env,
+                ...(fetchJwks ? { fetchJwks } : {}),
+            });
+        } catch {
+            return null;
         }
     }
 
@@ -722,14 +749,16 @@ export class PortalRuntime {
      * did not land is visible. Only ids the server verified are written (the session once it is the caller's
      * identity session, the request once it is that tree's pending request); an id the caller sent but the
      * server did not verify is left out. Besides those: the method, the allowlisted code and the fixed
-     * validation reason. Never the token, its claims or an upstream message.
+     * validation reason, and (for a submit) the log-only diagnostics of identityTokenDiagnostics. Never the token,
+     * its signature, other claims or an upstream message; the audit row carries no diagnostics.
      */
-    async _identityTokenHandoffFailed(method, verified, clean, error, authContext) {
+    async _identityTokenHandoffFailed(method, verified, clean, error, authContext, diagnostics) {
         const requestId = verified?.requestId ?? null;
         const sessionId = verified?.sessionId ?? null;
         const reason = clean.code === "IDENTITY_TOKEN_INVALID" && typeof error?.reason === "string" ? error.reason : null;
         try {
-            console.warn(JSON.stringify({ event: "identity_token_handoff_failed", method, code: clean.code, reason, requestId, sessionId }));
+            console.warn(JSON.stringify({ event: "identity_token_handoff_failed", method, code: clean.code, reason, requestId, sessionId,
+                ...(diagnostics ? { token: diagnostics } : {}) }));
         } catch { /* logging never fails the request */ }
         await this._recordAudit({
             actor: this._auditActor(authContext),

@@ -191,7 +191,7 @@ before(async () => {
     mock.method(PortalRuntime.prototype, "start", async function () {
         this.started = true;
         this.transport = transport();
-        this.identityTokens = { keyResolver: async () => publicKey, now: () => Date.now(), resources: RESOURCES,
+        this.identityTokens = { diagnosticsFetchJwks: async () => ({ keys: [] }), keyResolver: async () => publicKey, now: () => Date.now(), resources: RESOURCES,
             keyProvider: createFixtureKeyProvider(), authProviderId: "entra", env: fixturePortalEnv() };
     });
     mock.method(PortalRuntime.prototype, "stop", async () => {});

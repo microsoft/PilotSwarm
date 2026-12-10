@@ -201,7 +201,7 @@ before(async () => {
         if (!this.__w22) {
             this.__w22 = true;
             this.transport = transport();
-            this.identityTokens = { keyResolver, now: () => Date.now(), resources: RESOURCES,
+            this.identityTokens = { diagnosticsFetchJwks: async () => ({ keys: [] }), keyResolver, now: () => Date.now(), resources: RESOURCES,
                 keyProvider: createFixtureKeyProvider(), authProviderId: "entra", env: fixturePortalEnv() };
         }
         return realStart.call(this);

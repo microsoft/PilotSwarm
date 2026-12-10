@@ -148,3 +148,76 @@ export async function validateIdentityToken(token, options = {}) {
 
     return { expiresAt: claims.exp * 1000 };
 }
+
+const JWKS_CACHE_MS = 10 * 60_000;
+const jwksJsonByUrl = new Map();
+
+/** The tenant's JWKS document, cached 10 minutes and fetched with a time limit. */
+async function fetchTenantJwks(url, timeoutMs) {
+    const cached = jwksJsonByUrl.get(url);
+    if (cached && Date.now() - cached.at < JWKS_CACHE_MS) return cached.jwks;
+    const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+    if (!response.ok) throw new Error(`JWKS fetch returned HTTP ${response.status}`);
+    const jwks = await response.json();
+    jwksJsonByUrl.set(url, { at: Date.now(), jwks });
+    return jwks;
+}
+
+const DIAG_HEADER = ["alg", "kid", "typ"];
+const DIAG_CLAIMS = ["aud", "iss", "tid", "scp", "roles", "appid", "azp", "ver", "iat", "nbf", "exp"];
+
+/**
+ * Diagnostics for a token handoff, for the portal log only: selected header fields, whether a nonce header
+ * is present, selected claims, the tenant JWKS URL, whether the header kid is in it, and the error a
+ * signature check against it gives. Never the token, its signature or any other claim. It never throws and
+ * does not decide anything: validateIdentityToken alone accepts or refuses.
+ */
+export async function identityTokenDiagnostics(token, options = {}) {
+    const out = { header: null, nonce: null, claims: null, jwksUrl: null, kidFound: null, verifyError: null };
+    try {
+        if (typeof token !== "string" || token.length > 16_384 || token.split(".").length !== 3) {
+            out.verifyError = "not a compact JWT";
+            return out;
+        }
+        let header;
+        try {
+            header = jose.decodeProtectedHeader(token);
+            out.header = Object.fromEntries(DIAG_HEADER.map((k) => [k, typeof header[k] === "string" ? header[k] : null]));
+            out.nonce = Object.prototype.hasOwnProperty.call(header, "nonce");
+        } catch (error) {
+            out.verifyError = `header: ${error?.message ?? "unreadable"}`;
+            return out;
+        }
+        try {
+            const claims = jose.decodeJwt(token);
+            out.claims = Object.fromEntries(DIAG_CLAIMS.map((k) => [k, claims[k] ?? null]));
+        } catch (error) {
+            out.verifyError = `claims: ${error?.message ?? "unreadable"}`;
+        }
+        let tenantId = null;
+        try { tenantId = identityTokenProfile(options.env ?? process.env).tenantId; } catch { /* unconfigured */ }
+        if (!tenantId) {
+            out.verifyError ??= "no tenant configured";
+            return out;
+        }
+        out.jwksUrl = `https://login.microsoftonline.com/${tenantId}/discovery/v2.0/keys`;
+        const fetchJwks = options.fetchJwks ?? fetchTenantJwks;
+        let jwks;
+        try {
+            jwks = await fetchJwks(out.jwksUrl, options.timeoutMs ?? 3_000);
+        } catch (error) {
+            out.verifyError = `jwks: ${error?.message ?? "fetch failed"}`;
+            return out;
+        }
+        const keys = Array.isArray(jwks?.keys) ? jwks.keys : [];
+        out.kidFound = typeof header.kid === "string" && keys.some((k) => k?.kid === header.kid);
+        try {
+            await jose.compactVerify(token, jose.createLocalJWKSet({ keys }), { algorithms: ["RS256"] });
+        } catch (error) {
+            out.verifyError = `${error?.code ?? "ERR"}: ${error?.message ?? "verify failed"}`;
+        }
+    } catch (error) {
+        out.verifyError = `diagnostics: ${error?.message ?? "failed"}`;
+    }
+    return out;
+}

@@ -37,7 +37,7 @@ import { identityTokenQueueRequest, sanitizeIdentityTokenApprovalEvent } from ".
 Object.assign(process.env, fixtureProfileEnv());
 
 process.env.PILOTSWARM_IDENTITY_SESSIONS = "1";
-import { validateIdentityToken } from "../identity-token-validate.js";
+import { validateIdentityToken, identityTokenDiagnostics } from "../identity-token-validate.js";
 
 const TENANT = FIXTURE_TENANT_ID;
 const KEY = FIXTURE_RESOURCE_KEY;
@@ -54,6 +54,8 @@ const NOW = Date.UTC(2026, 11, 3, 17, 0, 0);
 const { publicKey, privateKey } = await jose.generateKeyPair("RS256");
 const OTHER = await jose.generateKeyPair("RS256");
 const keyResolver = async () => publicKey;
+const FIXTURE_JWKS = { keys: [{ ...(await jose.exportJWK(publicKey)), kid: "k1", alg: "RS256", use: "sig" }] };
+const diagnosticsFetchJwks = async () => FIXTURE_JWKS;
 const kp = createFixtureKeyProvider();
 const CLIENT = FIXTURE_CLIENT_ID;
 
@@ -100,7 +102,7 @@ function fixture({ requests = {}, cacheRows = [], pendingRows = [], waitingRows 
     const runtime = new PortalRuntime({ store: "sqlite::memory:", mode: "local" });
     runtime.start = async () => {};
     runtime.authz = { ...runtime.authz, enforce: false, adminScope: "unrestricted", systemVisibility: "read", defaultVisibility: "private" };
-    runtime.identityTokens = { keyResolver, now: () => NOW, resources, keyProvider: kp, authProviderId: "entra", env: fixturePortalEnv() };
+    runtime.identityTokens = { diagnosticsFetchJwks, keyResolver, now: () => NOW, resources, keyProvider: kp, authProviderId: "entra", env: fixturePortalEnv() };
     const origAudit = runtime._recordAudit?.bind(runtime);
     runtime._recordAudit = (entry) => { audits.push(entry); return origAudit?.(entry); };
     runtime.transport = {
@@ -705,7 +707,7 @@ test("PT-28 a failed submit or deny writes one warn line and one audit row with 
     } finally { con.restore(); }
     assert.equal(handoffs.length, 0);
     const warns = con.lines.filter((line) => line.includes("identity_token_handoff_failed")).map((line) => JSON.parse(line));
-    assert.deepEqual(warns.map(({ code, ...rest }) => rest), [
+    assert.deepEqual(warns.map(({ code, token: _diag, ...rest }) => rest), [
         { event: "identity_token_handoff_failed", method: "submitIdentityToken", reason: "audience", requestId: "r-1", sessionId: "idc" },
         { event: "identity_token_handoff_failed", method: "denyIdentityToken", reason: null, requestId: null, sessionId: "idc" },
         { event: "identity_token_handoff_failed", method: "denyIdentityToken", reason: null, requestId: null, sessionId: null },
@@ -723,3 +725,61 @@ test("PT-28 a failed submit or deny writes one warn line and one audit row with 
     // The failure logger's own sinks never carry an id the server did not verify.
     for (const sink of [JSON.stringify(rows), JSON.stringify(warns)]) assert.ok(!sink.includes("forged-id"), "an unverified id reached the failure log or audit");
 });
+
+const assertNoTokenBytes = (sink, token) => {
+    for (const part of token.split(".")) assert.ok(!sink.includes(part), "a token segment reached the log");
+    for (const k of ["upn", "oid", "\"sub\""]) assert.ok(!sink.includes(k), `claim ${k} reached the log`);
+};
+
+test("PT-29 a failed submit logs header, claims and JWKS diagnostics; a successful one logs the same without an error; never the token", async () => {
+    const { runtime } = fixture({ requests: REQ });
+    const bad = await mint({ aud: "api://someone-else" });
+    const good = await mint();
+    const con = captureConsole();
+    try {
+        await rejectsWith(runtime.call("submitIdentityToken", { sessionId: "idc", requestId: "r-1", action: "read repos", token: bad }, as(ALICE)), { code: "IDENTITY_TOKEN_INVALID", reason: "audience" });
+        await runtime.call("submitIdentityToken", { sessionId: "idc", requestId: "r-1", action: "read repos", token: good }, as(ALICE));
+    } finally { con.restore(); }
+    const failed = con.lines.filter((l) => l.includes("identity_token_handoff_failed")).map((l) => JSON.parse(l));
+    assert.equal(failed.length, 1);
+    const iat = Math.floor(NOW / 1000);
+    assert.deepEqual(failed[0].token, {
+        header: { alg: "RS256", kid: "k1", typ: null }, nonce: false,
+        claims: { aud: "api://someone-else", iss: `https://sts.windows.net/${TENANT}/`, tid: TENANT, scp: "items.read items.write", roles: null,
+            appid: CLIENT, azp: null, ver: "1.0", iat, nbf: iat, exp: iat + 3600 },
+        jwksUrl: `https://login.microsoftonline.com/${TENANT}/discovery/v2.0/keys`, kidFound: true, verifyError: null,
+    });
+    const ok = con.lines.filter((l) => l.includes("identity_token_handoff_ok")).map((l) => JSON.parse(l));
+    assert.equal(ok.length, 1);
+    assert.equal(ok[0].requestId, "r-1");
+    assert.equal(ok[0].token.claims.aud, API);
+    assert.equal(ok[0].token.kidFound, true);
+    assert.ok(!("verifyError" in ok[0].token), "no error field on success");
+    const logged = con.lines.filter((l) => l.includes("identity_token_handoff")).join("\n");
+    assertNoTokenBytes(logged, bad);
+    assertNoTokenBytes(logged, good);
+});
+
+test("PT-31 diagnostics name the cause of a signature failure: kid missing from the JWKS, a nonce header, or a key mismatch; they never throw", async () => {
+    const env = fixturePortalEnv();
+    const iat = Math.floor(NOW / 1000);
+    const claims = { aud: API, tid: TENANT, oid: ALICE.subject, scp: "WorkIQAgent.Ask", ver: "1.0", appid: CLIENT, iss: `https://sts.windows.net/${TENANT}/`, iat, nbf: iat, exp: iat + 3600 };
+    const foreign = await new jose.SignJWT(claims).setProtectedHeader({ alg: "RS256", kid: "resource-specific", typ: "JWT", nonce: "n" }).sign(OTHER.privateKey);
+    const d1 = await identityTokenDiagnostics(foreign, { env, fetchJwks: diagnosticsFetchJwks });
+    assert.deepEqual([d1.header, d1.nonce, d1.kidFound], [{ alg: "RS256", kid: "resource-specific", typ: "JWT" }, true, false]);
+    assert.match(d1.verifyError, /^ERR_JWKS_NO_MATCHING_KEY: /);
+    assert.equal(d1.claims.scp, "WorkIQAgent.Ask");
+    // The kid is in the JWKS but the bytes do not verify (as with a hashed header nonce).
+    const sameKid = await new jose.SignJWT(claims).setProtectedHeader({ alg: "RS256", kid: "k1" }).sign(OTHER.privateKey);
+    const d2 = await identityTokenDiagnostics(sameKid, { env, fetchJwks: diagnosticsFetchJwks });
+    assert.equal(d2.kidFound, true);
+    assert.match(d2.verifyError, /^ERR_JWS_SIGNATURE_VERIFICATION_FAILED: /);
+    const d3 = await identityTokenDiagnostics(foreign, { env, fetchJwks: async () => { throw new Error("timeout"); } });
+    assert.deepEqual([d3.kidFound, d3.verifyError, d3.claims.aud], [null, "jwks: timeout", API]);
+    for (const junk of [undefined, "", "a.b", "x.y.z", 42]) {
+        const d = await identityTokenDiagnostics(junk, { env, fetchJwks: diagnosticsFetchJwks });
+        assert.equal(typeof d.verifyError, "string");
+    }
+    for (const d of [d1, d2, d3]) assertNoTokenBytes(JSON.stringify(d), foreign);
+});
+
