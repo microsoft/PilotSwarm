@@ -1046,7 +1046,8 @@ export async function validateAgentPackageDir(
     // Two deployment-catalog fields are refused outright, because the worker
     // ignores them in packages and an author must not discover that at
     // runtime: "default": true (would join the every-inheriting-agent set)
-    // and "allowedAgents" (only a deployment may restrict a server).
+    // and "allowedAgents" (only a deployment may restrict a server). The
+    // worker drops a package server with "identityContexts", so that is refused too.
     const mcpJsonPath = path.join(rootDir, ".mcp.json");
     const reservedMcp = new Set(opts.reservedMcpServerNames ?? []);
     let mcpServerNames: string[] = [];
@@ -1071,6 +1072,10 @@ export async function validateAgentPackageDir(
                     if ("allowedAgents" in cfg) {
                         err(errors, "mcp_allowed_agents_forbidden",
                             `.mcp.json server "${serverName}": "allowedAgents" is a deployment-catalog field — a package cannot restrict who uses a server (the worker ignores it)`, ".mcp.json");
+                    }
+                    if ("identityContexts" in cfg) {
+                        err(errors, "mcp_identity_contexts_forbidden",
+                            `.mcp.json server "${serverName}": "identityContexts" is a deployment-catalog field — only a deployment decides which identity contexts may use a server (the worker drops the definition)`, ".mcp.json");
                     }
                     if (reservedMcp.has(serverName)) {
                         err(errors, "reserved_mcp_server_name",

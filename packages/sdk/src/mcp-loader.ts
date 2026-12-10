@@ -69,6 +69,14 @@ export interface MCPLocalServerConfig {
      * worker before configs reach the Copilot CLI. Ignored in package dirs.
      */
     allowedAgents?: string[];
+    /**
+     * PilotSwarm-only deployment tag (not a Copilot SDK field): the identity
+     * contexts this server serves, "cluster" (a session that runs as the
+     * deployment) and "me" (a session that runs as its owner). Missing means
+     * ["cluster"]; any other value refuses the catalog. Stripped by the
+     * worker before configs reach the Copilot CLI. Refused in package dirs.
+     */
+    identityContexts?: McpIdentityContext[];
 }
 
 export interface MCPRemoteServerConfig {
@@ -93,6 +101,47 @@ export interface MCPRemoteServerConfig {
      * worker before configs reach the Copilot CLI. Ignored in package dirs.
      */
     allowedAgents?: string[];
+    /**
+     * PilotSwarm-only deployment tag (not a Copilot SDK field): the identity
+     * contexts this server serves, "cluster" (a session that runs as the
+     * deployment) and "me" (a session that runs as its owner). Missing means
+     * ["cluster"]; any other value refuses the catalog. Stripped by the
+     * worker before configs reach the Copilot CLI. Refused in package dirs.
+     */
+    identityContexts?: McpIdentityContext[];
+}
+
+// ─── Identity contexts ──────────────────────────────────────────
+
+/** "cluster": a session that runs as the deployment. "me": a session that runs as its owner. */
+export type McpIdentityContext = "cluster" | "me";
+const MCP_IDENTITY_CONTEXTS: readonly McpIdentityContext[] = ["cluster", "me"];
+
+/**
+ * The identity contexts a deployment server serves. A missing field is
+ * ["cluster"]. An empty list, a non-list or an unknown value throws: the
+ * catalog fails closed rather than guessing who may use the server.
+ */
+export function mcpIdentityContexts(name: string, cfg: unknown): Set<McpIdentityContext> {
+    const value = cfg && typeof cfg === "object" ? (cfg as { identityContexts?: unknown }).identityContexts : undefined;
+    if (value === undefined) return new Set(["cluster"]);
+    if (!Array.isArray(value) || value.length === 0
+        || !value.every(item => MCP_IDENTITY_CONTEXTS.includes(item as McpIdentityContext))) {
+        throw new Error(`MCP server "${name}": identityContexts must be a non-empty list of ${MCP_IDENTITY_CONTEXTS.map(v => `"${v}"`).join(" or ")}; got ${JSON.stringify(value)}.`);
+    }
+    return new Set(value as McpIdentityContext[]);
+}
+
+/** Does the server serve the context? A server without an entry serves "cluster" only. */
+export function mcpIdentityContextAdmits(contexts: ReadonlyMap<string, ReadonlySet<string>> | undefined, server: string,
+    context: McpIdentityContext): boolean {
+    return (contexts?.get(server) ?? new Set(["cluster"])).has(context);
+}
+
+/** The servers of a map that serve the context. */
+export function mcpServersForIdentityContext<T>(servers: Record<string, T>,
+    contexts: ReadonlyMap<string, ReadonlySet<string>> | undefined, context: McpIdentityContext): Record<string, T> {
+    return Object.fromEntries(Object.entries(servers).filter(([name]) => mcpIdentityContextAdmits(contexts, name, context)));
 }
 
 // ─── Allowlist ──────────────────────────────────────────────────

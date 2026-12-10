@@ -1,7 +1,7 @@
 import { CapabilityCatalog, capabilityHash, ownedAndStaticCapabilityInventory, withWorkflowsOn, capabilityOwnership, visibleCapabilitySource, parseCapabilityRef, resolveCapabilitySource, workspaceCapabilityHits, type CapabilitySource, type CapabilityState } from "./capability-catalog.js";
 import { systemSender } from "./message-sender.js";
 import { bindCapabilities, nextCapabilityState, validatePackageRequest } from "./capability-runtime.js";
-import { mcpAllowlistAdmits, type McpAllowlistAgent } from "./mcp-loader.js";
+import { mcpAllowlistAdmits, mcpIdentityContextAdmits, type McpAllowlistAgent, type McpIdentityContext } from "./mcp-loader.js";
 import { baseAgentInstructions, resolveBaseAgentPolicy } from "./base-agent-policy.js";
 import { NativeTaskAccess, NATIVE_SYNCHRONOUS_TOOLS, NATIVE_TASK_NAMES, type NativeTaskTools } from "./native-task-policy.js";
 import { linkSkillFolders, resolveWorkspaceAdoption, RepoAgentAccess, type AdoptionSource } from "./workspace-repo-agents.js";
@@ -497,6 +497,11 @@ export interface WorkerDefaults {
      * refills it in place on every plugin reload.
      */
     mcpAllowedAgents?: Map<string, Set<string>>;
+    /**
+     * Deployment servers' `identityContexts` (server name → "cluster" and/or "me"). A server without an entry serves
+     * "cluster" only. Held BY REFERENCE from the worker.
+     */
+    mcpIdentityContexts?: Map<string, Set<string>>;
     /** Every server name the deployment defines — a package may not redefine one. Held BY REFERENCE. */
     deploymentMcpNames?: Set<string>;
     /**
@@ -597,6 +602,33 @@ export interface WorkspaceFingerprintPart {
 export function workflowAgentToolAllowlist(config: { workflowToolLimit?: string[]; workflowAgentChild?: boolean }): string[] | null {
     if (!Array.isArray(config.workflowToolLimit)) return null;
     return [...new Set([...config.workflowToolLimit, ...(config.workflowAgentChild === true ? [WORKFLOW_AGENT_COMPLETION_TOOL] : [])])].sort();
+}
+
+/** Names of an MCP tool that a Workflow tool limit may use: `server-tool`, `server/tool` and `mcp:server-tool`. */
+function mcpToolLimitNames(server: string, tool: string): string[] {
+    return [`${server}-${tool}`, `${server}/${tool}`, `mcp:${server}-${tool}`, `custom:${server}-${tool}`];
+}
+
+/**
+ * The MCP part of an identity session's CLI tool list. The session holds only the servers that serve "me", so without
+ * a Workflow limit every tool of those servers is offered (`mcp:*`); under a limit, only the limit's MCP entries.
+ */
+export function identityMcpToolAllowlist(servers: readonly string[], workflowAllowlist: readonly string[] | null): string[] {
+    if (!servers.length) return [];
+    if (!workflowAllowlist) return ["mcp:*"];
+    return workflowAllowlist.filter(name => servers.some(server => {
+        const bare = name.startsWith("mcp:") ? name.slice("mcp:".length) : name;
+        return bare.startsWith(`${server}-`) || bare.startsWith(`${server}/`);
+    }));
+}
+
+/** May an identity session call this MCP tool? Its server is kept, the server lists it, and a Workflow limit names it. */
+export function identityMcpToolPermitted(servers: Record<string, { tools?: unknown }>, server: unknown, tool: unknown,
+    workflowAllowlist: readonly string[] | null): boolean {
+    if (typeof server !== "string" || typeof tool !== "string" || !Object.hasOwn(servers, server)) return false;
+    const listed = servers[server]?.tools;
+    if (!Array.isArray(listed) || !(listed.includes("*") || listed.includes(tool))) return false;
+    return !workflowAllowlist || mcpToolLimitNames(server, tool).some(name => workflowAllowlist.includes(name));
 }
 
 /**
@@ -3559,10 +3591,15 @@ export class SessionManager {
             }
             effectiveMcpServers[server] = { ...serverConfig };
         }
-        // An identity session gets no MCP server and no capability attachment.
-        if (identityRestricted) {
-            for (const server of Object.keys(effectiveMcpServers)) delete effectiveMcpServers[server];
-        }
+        // A session keeps only the servers that serve its identity context ("me" runs as its owner, "cluster" as the
+        // deployment). An identity session gets no capability attachment.
+        const mcpContext: McpIdentityContext = identityRestricted ? "me" : "cluster";
+        const keepContextMcpServers = () => {
+            for (const server of Object.keys(effectiveMcpServers)) {
+                if (!mcpIdentityContextAdmits(this.workerDefaults.mcpIdentityContexts, server, mcpContext)) delete effectiveMcpServers[server];
+            }
+        };
+        keepContextMcpServers();
         const originalMcp = { ...effectiveMcpServers };
         const originalTools = [...userTools, ...systemTools, ...subAgentTools, ...factTools, ...inspectTools, ...graphTools, ...providerTools, ...featureTools, ...motdTools,
             ...decideTools];
@@ -3654,6 +3691,7 @@ export class SessionManager {
             } };
         });
         Object.assign(effectiveMcpServers, attached.mcpServers);
+        keepContextMcpServers();
         config.capabilityFingerprint = attached.fingerprint;
         config.capabilityServices = {
             search: async args => {
@@ -3861,8 +3899,9 @@ export class SessionManager {
         const identityFlags = { canvas: config.identityTreeCanvas === true, facts: false,
             workflows: config.identityTreeWorkflows === true, delegatedApp: true };
         const agentToolAllowlist = identityRestricted
-            ? identityToolPolicy((workflowToolAllowlist ?? [...pilotswarmDeclaredNames]).filter(name =>
-                pilotswarmDeclaredNames.has(name.startsWith("custom:") ? name.slice("custom:".length) : name)), identityContext, identityFlags)
+            ? [...identityToolPolicy((workflowToolAllowlist ?? [...pilotswarmDeclaredNames]).filter(name =>
+                pilotswarmDeclaredNames.has(name.startsWith("custom:") ? name.slice("custom:".length) : name)), identityContext, identityFlags),
+            ...identityMcpToolAllowlist(Object.keys(effectiveMcpServers), workflowToolAllowlist)]
             : workflowToolAllowlist;
         const nativeLimit = nativeWorkflowToolLimit(config.workflowToolLimit);
         const bindingFingerprint = bindingFingerprintDigest(buildBindingFingerprintInput({
@@ -3974,6 +4013,9 @@ export class SessionManager {
                     if (request?.kind !== "mcp" || typeof request.serverName !== "string") return base(request, invocation);
                     const tools = permissionBinding.tools.filter(tool => tool.mcpServerName === request.serverName);
                     const declaredSource = permissionBinding.mcpSources?.[request.serverName];
+                    if (!mcpIdentityContextAdmits(this.workerDefaults.mcpIdentityContexts, request.serverName, mcpContext)) {
+                        return { kind: "reject", feedback: "The MCP server is not available in this identity context." };
+                    }
                     if (!tools.length && !declaredSource) return base(request, invocation);
                     if (typeof request.toolName !== "string") return { kind: "reject", feedback: "The MCP method has no name." };
                     const tool = tools.find(candidate => candidate.mcpToolName === request.toolName);
@@ -4074,9 +4116,9 @@ export class SessionManager {
             } : {}),
         };
         if (identityRestricted) {
-            // An identity session gets no MCP server, no custom agent, no file hook, and its
-            // permission requests are refused unless they name an allowlisted PilotSwarm tool. Anything else is denied.
-            delete sessionConfig.mcpServers;
+            // An identity session gets only the MCP servers that serve "me" (kept above), no custom agent, no file
+            // hook, and its permission requests are refused unless they name an allowlisted PilotSwarm tool or a
+            // listed tool of a kept MCP server. Anything else is denied.
             sessionConfig.customAgents = [];
             sessionConfig.enableFileHooks = false;
             const identityInner = typeof sessionConfig.onPermissionRequest === "function"
@@ -4084,6 +4126,10 @@ export class SessionManager {
             sessionConfig.onPermissionRequest = async (request: any, invocation: any) => {
                 // An offered PilotSwarm tool goes to its handler, where the guard routes it (identityToolRoute).
                 if (request?.kind === "custom-tool" && agentToolAllowlist?.includes(request.toolName) && !isIdentityDeniedTool(request.toolName)) {
+                    return identityInner(request, invocation);
+                }
+                if (request?.kind === "mcp" && identityMcpToolPermitted(effectiveMcpServers, request.serverName, request.toolName,
+                    workflowToolAllowlist)) {
                     return identityInner(request, invocation);
                 }
                 // An MCP tool is named as its CLI filter is (mcp:<server>-<tool>); it is never classified, so it is stamp.
@@ -5517,6 +5563,8 @@ export class SessionManager {
         agent: WorkflowAgentDefinition | null, capturedOwner?: WorkflowToolBinding["owner"] | null): Promise<WorkflowAgentToolOffer> {
         const owner = capturedOwner !== undefined ? capturedOwner
             : this.sessionCatalog ? await resolveEffectiveSpawnOwner(id => this.sessionCatalog!.getSession(id), callerSessionId) : null;
+        const mcpContext: McpIdentityContext = (await this._identityModeOf(callerSessionId)) === "user" ? "me" : "cluster";
+        const contextAdmits = (server: string) => mcpIdentityContextAdmits(this.workerDefaults.mcpIdentityContexts, server, mcpContext);
         const config: SerializableSessionConfig = agent ? {
             boundAgentName: agent.name, ...(agent.packageId ? { boundAgentPackageId: agent.packageId } : {}),
             toolNames: agent.tools ?? [],
@@ -5555,6 +5603,7 @@ export class SessionManager {
                 const ownedMcp = this.workerDefaults.agentMcpServers?.[agent.packageId
                     ? packageAgentKey(agent.packageId, agent.name) : agent.name] ?? {};
                 for (const server of Object.keys(ownedMcp)) {
+                    if (!contextAdmits(server)) continue;
                     const matches = sources.filter(source => visibleCapabilitySource(source, binding.owner)
                         && Object.hasOwn(source.mcpServers, server));
                     const provider = matches.find(source => source.id === (copy?.packageId ?? agent.packageId))
@@ -5590,8 +5639,9 @@ export class SessionManager {
             reservedMcpServerNames: [...new Set([...(this.workerDefaults.deploymentMcpNames ?? []),
                 ...(this.workerDefaults.mcpAllowedAgents?.keys() ?? [])])],
         }) : [])];
-        const mcp = { ...this.workerDefaults.baseMcpServers,
-            ...(agent ? this.workerDefaults.agentMcpServers?.[agent.packageId ? packageAgentKey(agent.packageId, agent.name) : agent.name] : {}) };
+        const mcp = Object.fromEntries(Object.entries({ ...this.workerDefaults.baseMcpServers,
+            ...(agent ? this.workerDefaults.agentMcpServers?.[agent.packageId ? packageAgentKey(agent.packageId, agent.name) : agent.name] : {}) })
+            .filter(([server]) => contextAdmits(server)));
         const native = COPILOT_NATIVE_TOOL_NAMES.filter(name => !NATIVE_EXCLUDED_TOOLS.includes(name)
             && (name !== "task" || this.workerDefaults.nativeSubagents === "sync"));
         const offer = workflowAgentToolOffer(node, scoped ?? binding, sources, [...own, ...defaults], mcp, agent, native);

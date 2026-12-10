@@ -31,7 +31,7 @@ import { composeDeclaredSkillsPrompt, loadSkillsSync, type Skill } from "./skill
 import { resolveSystemAgentSessionPlans, startSystemAgents } from "./system-agents.js";
 import { firstRuntimeModel } from "./provider-catalog.js";
 import { createDecisionProvider } from "./decision-provider.js";
-import { loadMcpConfig, mcpAllowlistAdmits, type McpAllowlistAgent } from "./mcp-loader.js";
+import { loadMcpConfig, mcpAllowlistAdmits, mcpIdentityContexts, type McpAllowlistAgent, type McpIdentityContext } from "./mcp-loader.js";
 
 import { createModelProvidersReloader, type ModelProviderRegistry } from "./model-providers.js";
 import { createArtifactTools } from "./artifact-tools.js";
@@ -377,6 +377,8 @@ export class PilotSwarmWorker {
      * which also strips the field from the catalog configs.
      */
     private _mcpAllowedAgents = new Map<string, Set<string>>();
+    /** Deployment servers' `identityContexts` (server name → contexts). Held by reference by the SessionManager. */
+    private _mcpIdentityContexts = new Map<string, Set<McpIdentityContext>>();
     /**
      * Server names defined by the DEPLOYMENT (plugin dirs + direct config),
      * as opposed to installed packages. A package may not redefine one: the
@@ -576,6 +578,7 @@ export class PilotSwarmWorker {
                 agentMcpServers: this._agentMcpServers,
                 baseMcpServers: this._baseMcpServers,
                 mcpAllowedAgents: this._mcpAllowedAgents,
+                mcpIdentityContexts: this._mcpIdentityContexts,
                 deploymentMcpNames: this._deploymentMcpNames,
                 provider: options.provider,
                 modelProviders: this._modelProviders ?? undefined,
@@ -1734,6 +1737,7 @@ export class PilotSwarmWorker {
         for (const key of Object.keys(this._agentPromptLookup)) delete this._agentPromptLookup[key];
         this._defaultMcpServerNames.length = 0;
         this._mcpAllowedAgents.clear();
+        this._mcpIdentityContexts.clear();
         this._deploymentMcpNames.clear();
         this._baseAgentMcpDecl = { refs: [], inherit: false };
         this._directConfigMcpNames = [];
@@ -2341,9 +2345,13 @@ export class PilotSwarmWorker {
     private _resolveAgentMcpServers(): void {
         const defaults: Record<string, any> = {};
         this._mcpAllowedAgents.clear();
+        this._mcpIdentityContexts.clear();
         for (const [name, cfg] of Object.entries(this._loadedMcpServers)) {
             if (!this._deploymentMcpNames.has(name)) continue;
             if (!cfg || typeof cfg !== "object") continue;
+            // `identityContexts` — who may use the server. An unknown value throws: the catalog is refused.
+            this._mcpIdentityContexts.set(name, mcpIdentityContexts(name, cfg));
+            if ("identityContexts" in cfg) delete cfg.identityContexts;
             // `allowedAgents` — a restricted server. Remember who may use it,
             // then strip the field: it must never reach the Copilot CLI.
             if (Array.isArray(cfg.allowedAgents)) {
@@ -2876,10 +2884,15 @@ export class PilotSwarmWorker {
                     console.warn(`[PilotSwarmWorker] Package MCP server "${name}": "default" is a deployment-catalog field; ignored.`);
                     delete (cfg as any).default;
                 }
+                if (cfg && typeof cfg === "object" && "identityContexts" in cfg) {
+                    console.warn(`[PilotSwarmWorker] Package MCP server "${name}": "identityContexts" is a deployment-catalog field; definition dropped.`);
+                    continue;
+                }
             } else {
                 this._deploymentMcpNames.add(name);
             }
             source.mcpServers[name] = structuredClone(cfg);
+            delete source.mcpServers[name].identityContexts;
             source.artifacts.push({ kind: "mcp", name, description: `MCP server exported by ${namespace}` });
             if (!pinnedRevision) this._loadedMcpServers[name] = cfg;
         }
