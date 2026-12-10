@@ -401,6 +401,16 @@ test("RemoteRuntimeRequestHandler: a request whose grant ends while its token is
     fetches[2]("real-token-3");
     assert.equal((await sent).status, 200);
     assert.deepEqual(hits, ["/v1/chat/completions"]);
+
+    // Revoked (its turn ended) while the token is fetched, its grant still current: nothing is sent.
+    host.detach("s1", third.token);
+    const fourth = open();
+    const revoked = send(fourth);
+    await fetchStarted(4);
+    fourth.handler.revoke();
+    fetches[3]("real-token-4");
+    await assert.rejects(revoked, /model grant ended before the request was sent/);
+    assert.deepEqual(hits, ["/v1/chat/completions"]);
 });
 
 test("RemoteRuntimeRequestHandler: a handler serves the binding whose grant it first used; a later turn's grant is refused, credentials or not", async (t) => {

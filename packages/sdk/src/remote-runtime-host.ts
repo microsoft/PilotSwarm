@@ -168,10 +168,12 @@ export class RemoteRuntimeHost {
 
     /**
      * The handler a remote client of the session `sessionId` must be created with: each model request is checked against that session's current grant
-     * and gets the real credentials here. A handler serves the binding whose grant it first uses, so each binding needs one of its own.
+     * and gets the real credentials here. A handler serves one binding (the one it is pinned to, or else the one whose grant it first uses), so each binding needs
+     * one of its own. With `options.requirePin` it serves nothing until it is pinned.
      */
-    requestHandler(sessionId: string, toolCatalog: ConstructorParameters<typeof RemoteRuntimeRequestHandler>[2]): RemoteRuntimeRequestHandler {
-        return new RemoteRuntimeRequestHandler(sessionId, (requested) => this.currentGrant(requested), toolCatalog);
+    requestHandler(sessionId: string, toolCatalog: ConstructorParameters<typeof RemoteRuntimeRequestHandler>[2],
+        options: ConstructorParameters<typeof RemoteRuntimeRequestHandler>[3] = {}): RemoteRuntimeRequestHandler {
+        return new RemoteRuntimeRequestHandler(sessionId, (requested) => this.currentGrant(requested), toolCatalog, options);
     }
 
     /**

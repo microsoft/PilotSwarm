@@ -31,10 +31,19 @@
  *     answer in time fails the turn for a retry and sends no create), and only resumed later (a remote that lost it refuses the turn for a retry), a remote open that fails is a retryable REMOTE_RUNTIME_UNAVAILABLE, and
  *     neither runTurn's lossy replay, its connection-closed retry of a lost transport and its failure for missing state nor a state reset
  *     touches anything local for a session on a compute target;
+ *   - a store-owned turn passes the runTurn gate before its runtime is bound, binds it for its own target and commits the sandbox's archive; a session
+ *     whose id the store cannot carry is refused for good before the store is read or a sandbox opened; a
+ *     turn that ends without a commit drops the sandbox cache and settles for good only on a refusal that repeating cannot fix; it resumes
+ *     whenever the store holds a head (on a warm sandbox, or a cold one that hydrates it) and creates only without one; the handler it gives
+ *     its provider serves its own binding only, and a binding it did not make is refused before any sandbox opens; a lease's client
+ *     serves one session at a time; a native resume past the remote open deadline (the provider open's default too) fails for a retry; and
+ *     a cancelled attempt (#382) returns cancelled, commits nothing and drops the sandbox cache, so its retry runs the turn from the stored head; a
+ *     provider that will not pack its archive within the cap (ARCHIVE_TOO_LARGE from dehydrateArchive) settles the turn as an archive over the cap does;
  *   - a child spawned by a session on a compute target is created on that target, through spawnChildSession and through the turn's spawn_agent:
  *     a custom child in every lineage, with the parent's ceiling and no capture of its tools, and a named agent only in an ownerless lineage (an
  *     owned lineage's is refused up front); spawn_agent is declared to it without grant, tools or workspace, which its handler refuses;
- *   - PilotSwarmWorker fails closed at start() on missing provider or an unimplemented state policy and refuses late registerComputeProvider();
+ *   - PilotSwarmWorker fails closed at start() on a missing provider or a store-owned target it cannot serve (no openStoreOwned, bad storeOwned
+ *     settings, a session store without opaque archives) and refuses late registerComputeProvider();
  *     a start that fails after validation can be retried, and concurrent starts share one outcome; a start whose runtime fails to start
  *     keeps its compute providers and can be retried; a worker whose compute providers stop() disposed does not start again.
  *
@@ -50,20 +59,27 @@ import os from "node:os";
 import path from "node:path";
 import {
     ComputeTargetError,
+    FilesystemSessionStore,
     ManagedSession,
+    OpaqueArchiveError,
     PilotSwarmClient,
     PilotSwarmWorker,
+    REMOTE_SNAPSHOT_ARCHIVE_MAX_BYTES,
     RemoteRuntimeError,
+    STORE_OWNED_DEFAULT_DEADLINES_MS,
     SessionManager,
     WebPilotSwarmClient,
     isRemoteRuntimeError,
 } from "../../dist/index.js";
 import { ComputeRegistry } from "../../dist/compute-target.js";
+import { parseStoreOwnedTarget, runStoreOwnedRemoteTurn } from "../../dist/remote-store-owned.js";
 import { registerActivities } from "../../dist/session-proxy.js";
 import { createArtifactTools } from "../../dist/artifact-tools.js";
 import { REMOTE_FILES_NOTE, REMOTE_NAMED_AGENT_REFUSAL, REMOTE_SPAWN_FORM, REMOTE_TOOL_POLICY, REMOTE_WORKFLOW_REFUSAL, REMOTE_WORKFLOW_TOOLS,
     remoteSessionTools } from "../../dist/remote-tool-policy.js";
-import { withRemoteFilesNote } from "../../dist/session-manager.js";
+import { SessionLockAcquireTimeoutError, withRemoteFilesNote } from "../../dist/session-manager.js";
+import { isAuthFailureError, isCopilotConnectionClosedError } from "../../dist/orchestration/utils.js";
+import { SESSION_STATE_MISSING_PREFIX } from "../../dist/types.js";
 import { PgSessionCatalog, createChangesComputePlacement } from "../../dist/cms.js";
 import { ModelProviderRegistry } from "../../dist/model-providers.js";
 import { PilotSwarmManagementClient } from "../../dist/management-client.js";
@@ -583,18 +599,98 @@ test("SessionManager: remote binding strips worker paths/MCP/skills, enforces AB
 /** A session on the enabled compute target, with the model its remote runtime's requests are held to. */
 const REMOTE_TARGET = { computeTarget: { targetId: "target-remote-1" }, model: "remote-model" };
 
-/** A SessionManager with one enabled compute target, whose model provider the worker can broker. */
-function remoteManager(tmpDir, { factStore = true, sessionStore = null } = {}) {
+/** A SessionManager with one enabled compute target, served by `provider`, whose model provider the worker can broker. */
+function remoteManager(tmpDir, { factStore = true, sessionStore = null, provider = { kind: "provider-alpha", supportedStatePolicies: ["store-owned"] } } = {}) {
     const manager = new SessionManager(undefined, sessionStore,
         { provider: { type: "openai", baseUrl: "https://models.example.test/v1", apiKey: "sk-secret-value" } }, tmpDir);
     if (factStore) {
         manager.setFactStore({ storeFact: async () => ({ stored: true }), readFacts: async () => [], deleteFact: async () => ({ deleted: true }) });
     }
-    manager.setComputeRegistry(new ComputeRegistry({
-        targets: [sampleTarget()],
-        providers: [{ kind: "provider-alpha", supportedStatePolicies: ["store-owned"] }],
-    }));
+    manager.setComputeRegistry(new ComputeRegistry({ targets: [sampleTarget()], providers: [provider] }));
     return manager;
+}
+
+/**
+ * A store-owned compute provider that keeps a warm sandbox per session and epoch, under the provider rules: a sandbox serves one open lease (an open while
+ * it is leased gets a fresh sandbox), and its head label is cleared when a lease opens and set again only by acknowledgeCommit. Each lease is a new
+ * generation of its sandbox: a call of an earlier lease that settles late changes nothing, and a lease's invalidateWarmCache fences its own later
+ * acknowledgeCommit. A sandbox is warm only for
+ * the head its last lease committed (never when `cold`); any other open hydrates from the stored archive. Every lease gets `provider.client`. Options that
+ * break the rules for the worker's checks: `wrongHead` (reports a head the store does not hold), `invalidLease` (no dehydrateArchive), `noInvalidate` (no
+ * invalidateWarmCache). Opens, hydrates, invalidations and closes are logged; each open's request handler and signal are kept in `provider.handlers` and
+ * `provider.signals`, and `provider.dehydrate(request, sandbox)` packs the archive.
+ */
+function storeOwnedProvider(log, { cold = false, wrongHead = false, invalidLease = false, noInvalidate = false } = {}) {
+    const sandboxes = new Map();
+    let made = 0;
+    const sameHead = (a, b) => Boolean(a && b && a.version === b.version && a.contentHash === b.contentHash);
+    const provider = {
+        kind: "provider-alpha",
+        supportedStatePolicies: ["store-owned"],
+        client: { async createSession(cfg) { return remoteHandle(cfg.sessionId); }, async resumeSession(id) { return remoteHandle(id); } },
+        handlers: [],
+        signals: [],
+        dehydrate: async () => ({ archiveBytes: new Uint8Array([1, 2, 3]), codec: "gzip" }),
+        async openStoreOwned(request) {
+            log.push("open");
+            provider.handlers.push(request.requestHandler);
+            provider.signals.push(request.signal);
+            const key = `${request.sessionId}:${request.epoch}`;
+            let sandbox = sandboxes.get(key);
+            if (!sandbox || sandbox.leased) {
+                const fresh = { id: `host-${++made}`, head: null, leased: false, generation: 0 };
+                if (!sandbox) sandboxes.set(key, fresh);
+                sandbox = fresh;
+            }
+            const generation = ++sandbox.generation;
+            const current = () => sandbox.generation === generation;
+            // Set by this lease's invalidateWarmCache: a later acknowledgeCommit of this lease labels nothing.
+            let invalidated = false;
+            const reusedWarm = !cold && sameHead(sandbox.head, request.expectedHead);
+            if (!reusedWarm && request.expectedHead) {
+                const archive = await request.readArchive();
+                log.push(`hydrate:v${archive.version}`);
+            }
+            sandbox.head = null;
+            sandbox.leased = true;
+            const lease = {
+                client: provider.client,
+                hostId: sandbox.id,
+                reusedWarm,
+                hydratedHead: wrongHead ? { version: 99, contentHash: "f".repeat(64) } : request.expectedHead,
+                dehydrateArchive: (dehydrate) => provider.dehydrate(dehydrate, sandbox),
+                invalidateWarmCache(reason) { log.push(`invalidate:${reason}`); invalidated = true; if (current()) sandbox.head = null; },
+                acknowledgeCommit(head) { if (current() && !invalidated) sandbox.head = head; },
+                async close() { log.push("close"); if (current()) sandbox.leased = false; },
+            };
+            if (noInvalidate) delete lease.invalidateWarmCache;
+            if (invalidLease) delete lease.dehydrateArchive;
+            return lease;
+        },
+    };
+    return provider;
+}
+
+/**
+ * runTurn (or `activity`) on a SessionManager whose one enabled target is store-owned and served by `provider`, with a session store that keeps
+ * opaque archives. `run(sessionId, turnIndex, input)`: the session's turn `turnIndex`, under a turn key of its own; `input` adds to the activity's input.
+ */
+function storeOwnedTurns(tmpDir, provider, { catalog = null, storeUrl, activity = "runTurn", userAgents } = {}) {
+    const sessionStore = new FilesystemSessionStore(path.join(tmpDir, "store"), tmpDir);
+    const manager = remoteManager(tmpDir, { sessionStore, provider });
+    const handlers = new Map();
+    registerActivities({ registerActivity: (name, fn) => handlers.set(name, fn) }, manager, sessionStore, undefined, catalog, undefined, storeUrl,
+        undefined, undefined, undefined, undefined, undefined, userAgents);
+    const ctx = { traceInfo() {}, traceWarn() {}, isCancelled: () => false };
+    return {
+        manager,
+        sessionStore,
+        handlers,
+        ctx,
+        run: (sessionId, turnIndex, input = {}) => handlers.get(activity)(ctx, {
+            sessionId, prompt: "hello", config: { ...REMOTE_TARGET }, turnIndex, snapshot: { turnKey: `${sessionId}-turn-${turnIndex}` }, ...input,
+        }),
+    };
 }
 
 /** A started remote Copilot client of its own; each native session's disconnect is logged and waits for `disconnect` when given. */
@@ -1007,7 +1103,7 @@ test("SessionManager: a worker shutdown does not wait for the shell list of a re
     }
 });
 
-test("PilotSwarmWorker: start() fails closed before duroxide starts on a missing compute provider or a state policy it does not implement", async () => {
+test("PilotSwarmWorker: start() fails closed before duroxide starts on a missing compute provider or one without openStoreOwned", async () => {
     const worker = new PilotSwarmWorker({
         store: "sqlite::memory:",
         computeTargets: [sampleTarget()],
@@ -1026,13 +1122,48 @@ test("PilotSwarmWorker: start() fails closed before duroxide starts on a missing
         () => worker.registerComputeProvider({ kind: "provider-alpha", supportedStatePolicies: ["store-owned"] }),
         ComputeTargetError,
     );
-    // This worker implements no state policy: an enabled target is refused, its settings never left unchecked.
+    // A store-owned target is served only by a provider that implements openStoreOwned.
     await assert.rejects(
         () => worker.start(),
         (err) => err instanceof ComputeTargetError
-            && /compute target target-remote-1 uses statePolicy store-owned, which this worker does not implement/.test(err.message),
+            && /compute provider provider-alpha declares statePolicy store-owned but does not implement openStoreOwned\(request\)/.test(err.message),
     );
     assert.equal(calls, 0, "nothing starts after either refusal");
+});
+
+test("PilotSwarmWorker: a store-owned target starts only with valid storeOwned settings and a session store that keeps opaque archives", async () => {
+    const startWith = async (options) => {
+        const worker = new PilotSwarmWorker({
+            store: "sqlite::memory:",
+            computeProviders: [{ kind: "provider-alpha", supportedStatePolicies: ["store-owned"], async openStoreOwned() { throw new Error("not opened here"); } }],
+            ...options,
+        });
+        let calls = 0;
+        worker._createProvider = async () => { calls += 1; throw new Error("store unavailable"); };
+        try {
+            await worker.start();
+            return { error: null, calls };
+        } catch (error) {
+            return { error, calls };
+        }
+    };
+    const badSettings = await startWith({ computeTargets: [sampleTarget({ storeOwned: { maxArchiveBytes: 0 } })] });
+    assert.match(badSettings.error?.message ?? "", /^STORE_OWNED_INVALID: storeOwned\.maxArchiveBytes must be an integer/);
+    assert.equal(badSettings.calls, 0);
+    const noArchives = await startWith({
+        computeTargets: [sampleTarget()],
+        sessionStore: {
+            async dehydrate() {}, async hydrate() {}, async checkpoint() {}, async getSnapshotSizeBytes() { return undefined; },
+            async exists() { return false; }, async delete() {}, async deleteAllEpochs() {},
+        },
+    });
+    assert.ok(noArchives.error instanceof ComputeTargetError, String(noArchives.error));
+    assert.match(noArchives.error.message, /compute target target-remote-1 uses statePolicy store-owned, which needs a session store that keeps opaque archives/);
+    assert.equal(noArchives.calls, 0);
+    // With all three, the start goes on past the compute check.
+    const served = await startWith({ computeTargets: [sampleTarget({ storeOwned: { maxArchiveBytes: 4096 } })] });
+    assert.match(served.error?.message ?? "", /store unavailable/);
+    assert.equal(served.calls, 1);
 });
 
 test("PilotSwarmWorker: a disabled compute target passes the start check and the registry is sealed", async () => {
@@ -1305,12 +1436,10 @@ test("fast-path deletes: delete_agent, manage_agent_session and a retired sessio
     });
     try {
         const releases = [];
-        const manager = remoteManager(tmpDir);
-        manager.setComputeRegistry(new ComputeRegistry({
-            targets: [sampleTarget()],
-            providers: [{ kind: "provider-alpha", supportedStatePolicies: ["store-owned"], async releaseSession(req) { releases.push(req); } }],
-        }));
-        manager.bindRemoteRuntime("s-parent", { client: { async createSession() {}, async resumeSession() {} } }, { targetId: "target-remote-1", resume: true });
+        const log = [];
+        const provider = storeOwnedProvider(log);
+        provider.releaseSession = async (req) => { releases.push(req); };
+        const { manager, handlers, ctx, run } = storeOwnedTurns(tmpDir, provider, { catalog, storeUrl: "sqlite::memory:" });
         const answers = [];
         manager.getOrCreate = async () => ({
             async runTurn(_prompt, opts) {
@@ -1320,11 +1449,7 @@ test("fast-path deletes: delete_agent, manage_agent_session and a retired sessio
                 throw new Error("the test ends the turn here");
             },
         });
-        const handlers = new Map();
-        registerActivities({ registerActivity: (name, fn) => handlers.set(name, fn) }, manager, null, undefined, catalog, undefined, "sqlite::memory:");
-        const ctx = { traceInfo() {}, traceWarn() {}, isCancelled: () => false };
-        await assert.rejects(handlers.get("runTurn")(ctx, { sessionId: "s-parent", prompt: "hello", config: { ...remote }, turnIndex: 1 }),
-            /the test ends the turn here/);
+        await assert.rejects(run("s-parent", 0, { config: { ...remote } }), /the test ends the turn here/);
         assert.match(answers[0], /Sub-agent session-child-done has been deleted/);
         assert.match(answers[1], /was already completed and has been deleted/);
         assert.match(answers[2], /Sub-agent session-child-local has been deleted/);
@@ -1650,11 +1775,11 @@ test("SessionManager: a session on a compute target delegates no tools, to a Wor
 test("runTurn: a session on a compute target starts and changes no Workflow through its turn's bridge", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-wf-turn-"));
     try {
-        const manager = remoteManager(tmpDir);
+        const log = [];
+        const { manager, run } = storeOwnedTurns(tmpDir, storeOwnedProvider(log));
         const captures = [];
         manager.captureWorkflowToolBinding = async () => { captures.push("binding"); return {}; };
         manager.captureWorkflowWorkspace = async () => { captures.push("workspace"); return {}; };
-        manager.bindRemoteRuntime("s-wf-turn", { client: { async createSession() {}, async resumeSession() {} } }, { targetId: "target-remote-1", resume: true });
         const answers = [];
         manager.getOrCreate = async () => ({
             async runTurn(_prompt, opts) {
@@ -1664,12 +1789,10 @@ test("runTurn: a session on a compute target starts and changes no Workflow thro
                 throw new Error("the test ends the turn here");
             },
         });
-        const handlers = new Map();
-        registerActivities({ registerActivity: (name, fn) => handlers.set(name, fn) }, manager, null, undefined, null);
-        await assert.rejects(handlers.get("runTurn")({ traceInfo() {}, traceWarn() {}, isCancelled: () => false },
-            { sessionId: "s-wf-turn", prompt: "hello", config: { ...REMOTE_TARGET }, turnIndex: 1 }), /the test ends the turn here/);
+        await assert.rejects(run("s-wf-turn", 0), /the test ends the turn here/);
         assert.deepEqual(answers, Array(3).fill(`Error: ${REMOTE_WORKFLOW_REFUSAL}`));
         assert.deepEqual(captures, []);
+        assert.deepEqual(log, ["open", "invalidate:turn-failed", "close"], "the turn ended without a commit: its sandbox cache is dropped");
     } finally {
         fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -1724,7 +1847,9 @@ test("runTurn: spawn_agent of a session on a compute target creates a custom chi
         return { sessionId: `child-${created.length}`, async send() {} };
     };
     try {
-        const manager = remoteManager(tmpDir);
+        // The current orchestration's turn: its spawn_agent composes the child's tools (tool composition).
+        const userAgents = [{ name: "researcher", prompt: "You research.", tools: ["read_facts"] }];
+        const { manager, run } = storeOwnedTurns(tmpDir, storeOwnedProvider([]), { storeUrl: "sqlite::memory:", activity: "runTurnV6", userAgents });
         let owner = null;
         // The parent's ceiling, which the owner's session holds.
         const ceiling = ["read_facts", "write_artifact"];
@@ -1735,7 +1860,6 @@ test("runTurn: spawn_agent of a session on a compute target creates a custom chi
         const captures = [];
         const captureBinding = manager.captureWorkflowToolBinding.bind(manager);
         manager.captureWorkflowToolBinding = async (...args) => { captures.push(args[0]); return captureBinding(...args); };
-        manager.bindRemoteRuntime("s-spawn", { client: { async createSession() {}, async resumeSession() {} } }, { targetId: "target-remote-1", resume: true });
         const answers = [];
         let spawn = [];
         manager.getOrCreate = async () => ({
@@ -1744,13 +1868,7 @@ test("runTurn: spawn_agent of a session on a compute target creates a custom chi
                 throw new Error("the test ends the turn here");
             },
         });
-        const handlers = new Map();
-        const userAgents = [{ name: "researcher", prompt: "You research.", tools: ["read_facts"] }];
-        registerActivities({ registerActivity: (name, fn) => handlers.set(name, fn) }, manager, null, undefined, null, undefined, "sqlite::memory:",
-            undefined, undefined, undefined, undefined, undefined, userAgents);
-        // The current orchestration's turn: its spawn_agent composes the child's tools (tool composition).
-        const turn = () => assert.rejects(handlers.get("runTurnV6")({ traceInfo() {}, traceWarn() {}, isCancelled: () => false },
-            { sessionId: "s-spawn", prompt: "hello", config: { computeTarget: REMOTE_TARGET.computeTarget }, turnIndex: 1 }), /the test ends the turn here/);
+        const turn = () => assert.rejects(run("s-spawn", 0, { config: { computeTarget: REMOTE_TARGET.computeTarget } }), /the test ends the turn here/);
         const namedRefusal = `[SYSTEM: spawn_agent failed — ${REMOTE_NAMED_AGENT_REFUSAL}]`;
 
         // An owned lineage: every custom form spawns on the parent's compute target, within the parent's ceiling, with nothing captured.
@@ -1835,10 +1953,9 @@ test("remote tool policy: spawn_agent is declared to a remote session without gr
 test("runTurn: an image turn of a session on a compute target starts or leases no local client; its images follow the model's declared vision", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-image-"));
     try {
-        const manager = remoteManager(tmpDir);
+        const { manager, run } = storeOwnedTurns(tmpDir, storeOwnedProvider([]));
         let localClients = 0;
         manager.ensureClient = async () => { localClients += 1; throw new Error("no local client in this test"); };
-        manager.bindRemoteRuntime("s-img", { client: { async createSession() {}, async resumeSession() {} } }, { targetId: "target-remote-1", resume: true });
         const sent = [];
         manager.getOrCreate = async () => ({
             async runTurn(prompt, opts) {
@@ -1846,10 +1963,8 @@ test("runTurn: an image turn of a session on a compute target starts or leases n
                 throw new Error("the test ends the turn here");
             },
         });
-        const handlers = new Map();
-        registerActivities({ registerActivity: (name, fn) => handlers.set(name, fn) }, manager, null, undefined, null);
-        await assert.rejects(handlers.get("runTurn")({ traceInfo() {}, traceWarn() {}, isCancelled: () => false }, {
-            sessionId: "s-img", prompt: "what is in the picture?", config: { ...REMOTE_TARGET, model: "remote-model" }, turnIndex: 1,
+        await assert.rejects(run("s-img", 0, {
+            prompt: "what is in the picture?", config: { ...REMOTE_TARGET, model: "remote-model" },
             attachments: [{ filename: "pic.png", contentType: "image/png", sizeBytes: 10 }],
         }), /the test ends the turn here/);
         assert.equal(localClients, 0, "no local client is started or leased to look up the model's vision");
@@ -1857,15 +1972,17 @@ test("runTurn: an image turn of a session on a compute target starts or leases n
         assert.equal(sent[0].attachments, undefined);
         assert.ok(sent[0].prompt.includes("[image attachment 'pic.png' omitted — model 'remote-model' does not support image input]"), sent[0].prompt);
 
-        // A model whose catalog entry declares vision is answered from the declaration, with no client either.
+        // A model whose catalog entry declares vision is answered from the declaration, with no client either (while the session's runtime is bound).
         manager.setModelProviders({
             defaultModel: undefined,
             allProviders: [],
             normalize: (ref) => ref,
             getDescriptor: (ref) => (ref === "seeing-model" ? { modelName: "seeing-model", vision: { maxImages: 2 } } : undefined),
         });
+        const token = manager.bindRemoteRuntime("s-img", { client: { async createSession() {}, async resumeSession() {} } }, { targetId: "target-remote-1", resume: true });
         assert.deepEqual(await manager.getModelVisionInfo("seeing-model", { sessionId: "s-img" }), { modelId: "seeing-model", known: true, vision: true, maxImages: 2 });
         assert.deepEqual(await manager.getModelVisionInfo("remote-model", { sessionId: "s-img" }), { modelId: "remote-model", known: false, vision: false });
+        await manager.releaseRemoteRuntime("s-img", token);
         assert.equal(localClients, 0);
     } finally {
         fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -1959,10 +2076,230 @@ test("SessionManager: a fresh remote conversation is created after the delete of
     }
 });
 
-test("runTurn: a session on a compute target is never replayed, reset or failed for a lost conversation or transport", async () => {
+test("runTurn: a store-owned turn passes the gate before its runtime is bound, binds it for its own target, and commits the sandbox's archive", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-store-owned-"));
+    try {
+        const log = [];
+        const { manager, sessionStore, run } = storeOwnedTurns(tmpDir, storeOwnedProvider(log));
+        const binds = [];
+        const bind = manager.bindRemoteRuntime.bind(manager);
+        manager.bindRemoteRuntime = (sessionId, binding, options) => { binds.push({ ...options }); return bind(sessionId, binding, options); };
+        manager.getOrCreate = async (sessionId, config) => {
+            // The native session runs on the runtime bound for the session's own target only (RemoteRuntimeHost.requireBinding).
+            manager.requireRemoteRuntime(sessionId, config.computeTarget);
+            return { async runTurn() { return { type: "completed", content: "done" }; } };
+        };
+        const result = await run("s-own", 0);
+        assert.equal(result.type, "completed", JSON.stringify(result));
+        assert.equal(result.snapshotVersion, 1);
+        assert.deepEqual(binds, [{ targetId: "target-remote-1", resume: false }]);
+        assert.deepEqual(log, ["open", "close"]);
+        assert.equal(manager.hasRemoteRuntime("s-own"), false, "the binding is released");
+        const head = await sessionStore.probeSnapshotArchive("s-own", 0);
+        assert.equal(head.version, 1);
+        assert.equal(head.turnKey, "s-own-turn-0");
+        assert.equal(fs.existsSync(path.join(tmpDir, "s-own")), false, "nothing local was made for the session");
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test("runTurn: a store-owned session whose id the store cannot carry (a dot) is refused for good before the store is read, a sandbox opened or anything written", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-store-owned-id-"));
+    try {
+        const log = [];
+        const provider = storeOwnedProvider(log);
+        const { manager, sessionStore, run } = storeOwnedTurns(tmpDir, provider);
+        // Every call on the worker's session store is recorded.
+        const storeCalls = [];
+        const proto = Object.getPrototypeOf(sessionStore);
+        for (const name of Object.getOwnPropertyNames(proto)) {
+            const method = Object.getOwnPropertyDescriptor(proto, name)?.value;
+            if (name === "constructor" || typeof method !== "function") continue;
+            sessionStore[name] = (...args) => { storeCalls.push(name); return method.apply(sessionStore, args); };
+        }
+        const binds = [];
+        const bind = manager.bindRemoteRuntime.bind(manager);
+        manager.bindRemoteRuntime = (sessionId, binding, options) => { binds.push(sessionId); return bind(sessionId, binding, options); };
+        manager.getOrCreate = async () => { throw new Error("unexpected native session open"); };
+        const refused = /^STORE_OWNED_SESSION_ID_UNSUPPORTED: a store-owned session's id must be 1 to 128 letters, digits, '-' or '_'/;
+        for (const turnIndex of [0, 1]) {
+            const result = await run("s.dotted", turnIndex);
+            assert.equal(result.type, "error", JSON.stringify(result));
+            assert.equal(result.retryable, false, "settled, not retried");
+            assert.match(result.message, refused);
+        }
+        // The turn runner refuses it as well, before its probe.
+        await assert.rejects(runStoreOwnedRemoteTurn({
+            sessionId: "s.dotted", epoch: 0, turnKey: "s.dotted-turn-0", target: parseStoreOwnedTarget(sampleTarget()), store: sessionStore, provider,
+            requestHandler: {}, runBody: async () => { throw new Error("unexpected body"); },
+        }), (err) => err?.name === "StoreOwnedError" && err.code === "STORE_OWNED_SESSION_ID_UNSUPPORTED" && err.terminal === true && refused.test(err.message));
+        assert.deepEqual(storeCalls, [], "the store is neither read nor written");
+        assert.deepEqual(log, [], "no sandbox is opened");
+        assert.deepEqual(binds, [], "no runtime is bound");
+        assert.equal(manager.hasRemoteRuntime("s.dotted"), false);
+        assert.deepEqual(fs.readdirSync(tmpDir, { recursive: true }).filter((name) => String(name).includes("dotted")), [], "nothing was written for the session");
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test("runTurn: a store-owned turn resumes whenever the store holds a head, on a warm or a cold sandbox; it creates only without one and holds a later turn without one", async () => {
+    for (const cold of [false, true]) {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-store-owned-resume-"));
+        try {
+            const log = [];
+            const provider = storeOwnedProvider(log, { cold });
+            const opened = [];
+            provider.client = {
+                async createSession(cfg) { opened.push("create"); return remoteHandle(cfg.sessionId); },
+                async resumeSession(id) { opened.push("resume"); return remoteHandle(id); },
+                async deleteSession() { opened.push("delete"); },
+            };
+            const { manager, sessionStore, run } = storeOwnedTurns(tmpDir, provider);
+            const binds = [];
+            const bind = manager.bindRemoteRuntime.bind(manager);
+            manager.bindRemoteRuntime = (sessionId, binding, options) => { binds.push(options.resume); return bind(sessionId, binding, options); };
+            // The native session opens on the bound client as every turn opens it (a later turn bound with resume: false is refused there as lost
+            // state); only the model run is faked.
+            const getOrCreate = manager.getOrCreate.bind(manager);
+            manager.getOrCreate = async (...args) => {
+                await getOrCreate(...args);
+                return { async runTurn() { return { type: "completed", content: "done" }; } };
+            };
+            const committed = async (turnIndex, input) => {
+                const result = await run("s-resume", turnIndex, input);
+                assert.equal(result.type, "completed", JSON.stringify(result));
+                return result.snapshotVersion;
+            };
+
+            assert.equal(await committed(0), 1);
+            // A later turn lands on a sandbox that holds the stored head, kept warm or hydrated from its archive: the native session is there, so it
+            // is resumed.
+            assert.equal(await committed(1), 2);
+            // The first turn of a new epoch: the epoch has no head yet, so its conversation is created on a fresh sandbox.
+            assert.equal(await committed(2, { epochStart: true, transcriptEpoch: 1 }), 1);
+            assert.equal(await committed(3, { transcriptEpoch: 1 }), 2);
+            assert.deepEqual(binds, [false, true, false, true], cold ? "cold" : "warm");
+            assert.deepEqual(opened, ["create", "resume", "create", "resume"], "no native session is deleted or created over a stored head");
+            const hydrate = cold ? ["hydrate:v1"] : [];
+            assert.deepEqual(log, ["open", "close", "open", ...hydrate, "close", "open", "close", "open", ...hydrate, "close"]);
+            assert.equal((await sessionStore.probeSnapshotArchive("s-resume", 0)).version, 2);
+            assert.equal((await sessionStore.probeSnapshotArchive("s-resume", 1)).version, 2);
+
+            // A later turn of a session whose store holds no head is held before any sandbox is opened or runtime bound: no empty conversation starts.
+            const opens = log.length;
+            const held = await run("s-none", 1);
+            assert.equal(held.type, "error");
+            assert.match(held.message, /^STORE_OWNED_STATE_MISSING: /);
+            assert.equal(log.length, opens);
+            assert.equal(binds.length, 4);
+        } finally {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+    }
+});
+
+test("runTurn: the model handler a store-owned turn gives its provider serves that turn's binding; an earlier turn's handler is refused", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-store-owned-pin-"));
+    try {
+        const provider = storeOwnedProvider([]);
+        const { manager, run } = storeOwnedTurns(tmpDir, provider);
+        // A request to another origin: refused by the grant's destination check when the handler serves the grant, before it when not.
+        const elsewhere = (handler) => handler.sendRequest(
+            new Request("https://elsewhere.example.test/v1/chat/completions", { method: "POST", body: "{}" }),
+            { requestId: "r1", sessionId: "s-pin", transport: "http", url: "", headers: {}, signal: new AbortController().signal },
+        ).then(() => "sent", (err) => err.message);
+        // Until the turn binds its lease's client its handler is pinned to nothing and refuses every request.
+        const beforeBind = [];
+        const bind = manager.bindRemoteRuntime.bind(manager);
+        manager.bindRemoteRuntime = (sessionId, binding, options) => {
+            beforeBind.push(elsewhere(provider.handlers.at(-1)));
+            return bind(sessionId, binding, options);
+        };
+        const probes = [];
+        const getOrCreate = manager.getOrCreate.bind(manager);
+        manager.getOrCreate = async (...args) => {
+            // The open grants the session's model to this turn's binding.
+            await getOrCreate(...args);
+            probes.push(await Promise.all(provider.handlers.map(elsewhere)));
+            return { async runTurn() { return { type: "completed", content: "done" }; } };
+        };
+        assert.equal((await run("s-pin", 0)).type, "completed");
+        assert.equal((await run("s-pin", 1)).type, "completed");
+        assert.equal(provider.handlers.length, 2);
+        assert.notEqual(provider.handlers[0], provider.handlers[1], "each turn gives its provider a handler of its own");
+        assert.deepEqual((await Promise.all(beforeBind)).map((message) => /this runtime's turn has not bound it/.test(message)), [true, true]);
+        // The handler made before the turn's bind serves that turn's grant.
+        assert.match(probes[0][0], /refusing a model request to/);
+        assert.match(probes[1][1], /refusing a model request to/);
+        // A client kept from turn 0 holds turn 0's handler: turn 1's grant is refused to it.
+        assert.match(probes[1][0], /this runtime's turn ended/);
+        // Once the turn ended, its handler serves nothing.
+        assert.match(await elsewhere(provider.handlers[1]), /this runtime's turn ended/);
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test("runTurn: a store-owned lease's client serves one session at a time: one another session's turn holds is refused for a retry, its lease closed", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-store-owned-client-"));
+    try {
+        const log = [];
+        // Every lease gets the same client, as a provider that shares one client across the sessions of a sandbox host would.
+        const { manager, run } = storeOwnedTurns(tmpDir, storeOwnedProvider(log));
+        let nested;
+        manager.getOrCreate = async (sessionId) => {
+            if (sessionId === "s-a") nested = await run("s-b", 0).then((result) => result, (err) => err);
+            return { async runTurn() { return { type: "completed", content: "done" }; } };
+        };
+        assert.equal((await run("s-a", 0)).type, "completed");
+        assert.ok(isRemoteRuntimeError(nested) && nested.code === "REMOTE_RUNTIME_BOUND" && nested.terminal === false, String(nested?.message ?? nested));
+        assert.match(nested.message, /already bound to another session/);
+        assert.deepEqual(log.splice(0), ["open", "open", "invalidate:turn-failed", "close", "close"]);
+        // Once that turn released it, the client may serve the other session.
+        assert.equal((await run("s-b", 0)).type, "completed");
+        assert.deepEqual(log, ["open", "close"]);
+        assert.equal(manager.hasRemoteRuntime("s-a") || manager.hasRemoteRuntime("s-b"), false);
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test("runTurn: a store-owned turn whose native resume outlives the remote open deadline fails for a retry and drops its sandbox cache; the late handle is never published", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-store-owned-open-deadline-"));
+    try {
+        const log = [];
+        const provider = storeOwnedProvider(log);
+        const { manager, sessionStore, run } = storeOwnedTurns(tmpDir, provider);
+        // The provider's open and the native create or resume that follows it have the same default deadline: the turn holds the session lock through
+        // both, and neither hung open holds it longer than the other.
+        assert.equal(STORE_OWNED_DEFAULT_DEADLINES_MS.open, manager.remoteOpenDeadlineMs);
+        manager.remoteOpenDeadlineMs = 50;
+        manager.remoteReleaseDeadlineMs = 50;
+        await sessionStore.commitSnapshotArchive("s-slow", { baseVersion: 0, turnKey: "s-slow-turn-0", archiveBytes: new Uint8Array([1]), codec: "gzip" }, 0);
+        let answer;
+        const late = [];
+        provider.client = {
+            async createSession() { throw new Error("unexpected create"); },
+            resumeSession: (id) => new Promise((resolve) => { answer = () => resolve(remoteHandle(id, late, "late")); }),
+        };
+        await assert.rejects(run("s-slow", 1), (err) => isRemoteRuntimeError(err) && err.code === "REMOTE_RUNTIME_UNAVAILABLE" && err.terminal === false);
+        assert.deepEqual(log.splice(0), ["open", "hydrate:v1", "invalidate:turn-failed", "close"], "the sandbox cache is dropped and the lease closed");
+        assert.equal(manager.hasRemoteRuntime("s-slow"), false, "the binding is released");
+        answer();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        assert.equal(manager.get("s-slow"), null, "the late handle is never published");
+        assert.deepEqual(late, ["disconnect:late"], "the late handle is disconnected");
+        assert.equal((await sessionStore.probeSnapshotArchive("s-slow", 0)).version, 1, "the stored head stands");
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test("runTurn: a store-owned turn is never replayed, reset or failed for a lost conversation or transport, and drops its sandbox cache", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-recovery-"));
     try {
-        const manager = remoteManager(tmpDir);
         const calls = [];
         const catalog = {
             async getSession(id) { return { sessionId: id, owner: null, isSystem: false }; },
@@ -1970,34 +2307,42 @@ test("runTurn: a session on a compute target is never replayed, reset or failed 
             async updateSession(_id, patch) { calls.push(`update:${patch.state ?? "fields"}`); },
             async upsertSessionMetricSummary() { calls.push("metric-summary"); },
         };
+        const log = [];
+        const provider = storeOwnedProvider(log);
+        const { manager, sessionStore, run: runAt } = storeOwnedTurns(tmpDir, provider, { catalog });
         manager.resetSessionState = async () => { calls.push("resetSessionState"); };
         manager.invalidateWarmSession = async () => { calls.push("invalidateWarmSession"); };
-        const handlers = new Map();
-        registerActivities({ registerActivity: (name, fn) => handlers.set(name, fn) }, manager, null, undefined, catalog);
-        const ctx = { traceInfo() {}, traceWarn() {}, isCancelled: () => false };
-        const run = () => handlers.get("runTurn")(ctx, { sessionId: "s-rec", prompt: "hello", config: { ...REMOTE_TARGET }, turnIndex: 1 });
+        // The store holds the session's turn 0: each attempt of turn 1 resumes it, on a sandbox that holds that head.
+        await sessionStore.commitSnapshotArchive("s-rec", { baseVersion: 0, turnKey: "s-rec-turn-0", archiveBytes: new Uint8Array([1]), codec: "gzip" }, 0);
+        const run = () => runAt("s-rec", 1);
         const unavailable = (err) => isRemoteRuntimeError(err) && err.code === "REMOTE_RUNTIME_UNAVAILABLE" && err.terminal === false;
         const noLocalRecovery = () => {
             for (const call of ["update:failed", "event:session.lossy_handoff", "event:system.message", "metric-summary", "resetSessionState", "invalidateWarmSession"]) {
                 assert.equal(calls.includes(call), false, `${call} for a session on a compute target`);
             }
         };
+        // Every attempt below ends before its commit: its sandbox cache is dropped, its lease closed and its binding released.
+        const cacheDropped = () => {
+            assert.deepEqual(log.splice(0), ["open", "hydrate:v1", "invalidate:turn-failed", "close"]);
+            assert.equal(manager.hasRemoteRuntime("s-rec"), false, "the binding is released");
+        };
 
         // The open itself: the remote no longer holds the conversation. No fresh conversation is created to replay the turn.
         const opens = [];
-        const token = manager.bindRemoteRuntime("s-rec", { client: {
+        provider.client = {
             async createSession(cfg) { opens.push("create"); return remoteHandle(cfg.sessionId); },
             async resumeSession(id) { opens.push("resume"); throw new Error(`Session not found: ${id}`); },
-        } }, { targetId: "target-remote-1", resume: true });
+        };
         await assert.rejects(run(), unavailable);
         assert.deepEqual(opens, ["resume"]);
-        noLocalRecovery();
+        cacheDropped();
 
         // An open that fails in the words local recovery reads.
         const getOrCreate = manager.getOrCreate;
         for (const message of ["Session not found: s-rec", "SESSION_STATE_MISSING: turn 1 expected resumable Copilot session state for s-rec"]) {
             manager.getOrCreate = async () => { opens.push("open"); throw new Error(message); };
-            await assert.rejects(run(), unavailable);
+            await assert.rejects(run(), (err) => err?.name === "StoreOwnedError" && err.code === "STORE_OWNED_SESSION_UNAVAILABLE" && err.terminal === false);
+            cacheDropped();
         }
         // A run that loses its conversation or reports a broken transcript.
         for (const message of ["Session not found: s-rec", "assistant message with 'tool_calls' must be followed by tool messages responding to each 'tool_call_id'"]) {
@@ -2006,6 +2351,7 @@ test("runTurn: a session on a compute target is never replayed, reset or failed 
                 return { async runTurn() { return { type: "error", message }; } };
             };
             await assert.rejects(run(), unavailable);
+            cacheDropped();
         }
         // A run whose remote runtime connection is lost, returned or thrown: never the connection-closed wording, whose orchestration retry
         // recovers a local runtime (and after its retries records a lossy handoff).
@@ -2019,60 +2365,784 @@ test("runTurn: a session on a compute target is never replayed, reset or failed 
         ]) {
             manager.getOrCreate = async () => { opens.push("open"); return { runTurn }; };
             await assert.rejects(run(), (err) => unavailable(err) && !/Connection is closed/i.test(err.message));
+            cacheDropped();
         }
         assert.deepEqual(opens, ["resume", ...Array(9).fill("open")], "one open per attempt: no recovery opens again");
         noLocalRecovery();
 
-        // A binding opened for another target settles the turn for good.
+        // Refusals that repeating cannot fix settle the turn for good, its cache dropped all the same: the worker's broker refused a model request of
+        // the run, or the remote refused the session's tools as duplicates when it opened (the retryable open failure carries that cause).
+        manager.getOrCreate = async () => ({ async runTurn() { return { type: "error", message: "refusing a model request to https://elsewhere.example.test/v1/files" }; } });
+        const brokerRefused = await run();
+        assert.equal(brokerRefused.type, "error");
+        assert.equal(brokerRefused.retryable, false);
+        assert.match(brokerRefused.message, /^STORE_OWNED_BROKER_REFUSED: /);
+        cacheDropped();
         manager.getOrCreate = getOrCreate;
-        await manager.releaseRemoteRuntime("s-rec", token);
-        manager.bindRemoteRuntime("s-rec", { client: { async createSession() {}, async resumeSession() {} } }, { targetId: "target-other", resume: true });
-        const refused = await run();
-        assert.equal(refused.type, "error");
-        assert.equal(refused.retryable, false);
-        assert.match(refused.message, /^REMOTE_RUNTIME_REFUSED: the remote runtime bound for this session was opened for another compute target/);
+        provider.client = {
+            async createSession() { throw new Error("unexpected create"); },
+            async resumeSession() { throw new Error("Duplicate tool name: wait"); },
+        };
+        const toolsRefused = await run();
+        assert.equal(toolsRefused.type, "error");
+        assert.equal(toolsRefused.retryable, false);
+        assert.match(toolsRefused.message, /^STORE_OWNED_SESSION_UNAVAILABLE: the remote runtime refused the session's tool declarations as a duplicate/);
+        cacheDropped();
+
+        // A binding the turn did not make is never taken over: the turn is refused for a retry before any sandbox is opened, so its handler can never
+        // use that binding's grant.
+        const stale = manager.bindRemoteRuntime("s-rec", { client: provider.client }, { targetId: "target-remote-1", resume: true });
+        await assert.rejects(run(), (err) => isRemoteRuntimeError(err) && err.code === "REMOTE_RUNTIME_BOUND" && err.terminal === false);
+        assert.deepEqual(log.splice(0), [], "no sandbox was opened");
+        assert.equal(manager.hasRemoteRuntime("s-rec"), true, "the binding stands");
+        await manager.releaseRemoteRuntime("s-rec", stale);
+
+        noLocalRecovery();
+        assert.equal((await sessionStore.probeSnapshotArchive("s-rec", 0)).version, 1, "the stored head stands");
         assert.equal(fs.existsSync(path.join(tmpDir, "s-rec")), false, "nothing local was made for the session");
     } finally {
         fs.rmSync(tmpDir, { recursive: true, force: true });
     }
 });
 
-test("runTurn: a cancelled attempt of a session on a compute target returns cancelled, not a retryable remote failure (#382)", async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-cancelled-"));
+test("runTurn: a cancelled store-owned attempt returns cancelled, commits no snapshot and drops its sandbox cache; its retry runs the turn from the stored head (#382)", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-store-owned-cancelled-"));
     try {
-        const manager = remoteManager(tmpDir);
+        const events = [];
         const calls = [];
         const catalog = {
             async getSession(id) { return { sessionId: id, owner: null, isSystem: false }; },
-            async recordEvents(_id, events) { calls.push(...events.map((event) => `event:${event.eventType}`)); },
+            async recordEvents(_id, list) { events.push(...list); calls.push(...list.map((event) => `event:${event.eventType}`)); },
             async updateSession(_id, patch) { calls.push(`update:${patch.state ?? "fields"}`); },
             async upsertSessionMetricSummary() { calls.push("metric-summary"); },
         };
+        const log = [];
+        const { manager, sessionStore, handlers } = storeOwnedTurns(tmpDir, storeOwnedProvider(log), { catalog });
         manager.resetSessionState = async () => { calls.push("resetSessionState"); };
-        manager.invalidateWarmSession = async () => { calls.push("invalidateWarmSession"); };
-        const handlers = new Map();
-        registerActivities({ registerActivity: (name, fn) => handlers.set(name, fn) }, manager, null, undefined, catalog);
+        // The store holds the session's turn 0; every attempt of turn 1 runs under the same turn key.
+        await sessionStore.commitSnapshotArchive("s-cut", { baseVersion: 0, turnKey: "s-cut-turn-0", archiveBytes: new Uint8Array([1]), codec: "gzip" }, 0);
         let cancelled = false;
         const ctx = { traceInfo() {}, traceWarn() {}, isCancelled: () => cancelled };
-        manager.bindRemoteRuntime("s-cut", { client: { async createSession() {}, async resumeSession() {} } }, { targetId: "target-remote-1", resume: true });
-        // The activity's lock is lost during the run, and the aborted run reports a lost remote conversation or transport.
-        for (const lost of [
+        const attempt = () => handlers.get("runTurn")(ctx, {
+            sessionId: "s-cut", prompt: "hello", config: { ...REMOTE_TARGET }, turnIndex: 1, snapshot: { turnKey: "s-cut-turn-1" },
+        });
+        // The activity's lock is lost during the run. The aborted run may still report a completion, a lost remote conversation or transport (not
+        // failed for a retry), or a refusal that would otherwise settle the turn for good (the worker's model broker refused a request).
+        const aborted = [
+            { type: "completed", content: "aborted" },
             { type: "error", message: "Connection is closed", transportLoss: true },
             { type: "error", message: "Execution failed: Connection is closed" },
             { type: "error", message: "Session not found: s-cut" },
             { type: "error", message: "assistant message with 'tool_calls' must be followed by tool messages responding to each 'tool_call_id'" },
-        ]) {
+            { type: "error", message: "refusing a model request to https://elsewhere.example.test/v1/files" },
+        ];
+        for (const ran of aborted) {
             cancelled = false;
             let runs = 0;
-            manager.getOrCreate = async () => ({ async runTurn() { runs += 1; cancelled = true; return lost; } });
-            const result = await handlers.get("runTurn")(ctx, { sessionId: "s-cut", prompt: "hello", config: { ...REMOTE_TARGET }, turnIndex: 1 });
-            assert.equal(result.type, "cancelled", lost.message);
+            manager.getOrCreate = async () => ({ async runTurn() { runs += 1; cancelled = true; return ran; } });
+            const result = await attempt();
+            assert.equal(result.type, "cancelled", JSON.stringify(ran));
             assert.equal(runs, 1, "no recovery runs the turn again");
+            assert.deepEqual(log.splice(0), ["open", "hydrate:v1", "invalidate:turn-cancelled", "close"]);
+            assert.equal(manager.hasRemoteRuntime("s-cut"), false, "the binding is released");
+            const head = await sessionStore.probeSnapshotArchive("s-cut", 0);
+            assert.equal(head.version, 1, "nothing was committed");
+            assert.equal(head.turnKey, "s-cut-turn-0");
         }
+        assert.deepEqual(events.filter((event) => event.eventType === "session.snapshot_unpublished").map((event) => event.data.reason),
+            aborted.map(() => "cancelled"));
         for (const call of ["update:failed", "event:session.lossy_handoff", "event:system.message", "resetSessionState"]) {
             assert.equal(calls.includes(call), false, `${call} for a cancelled attempt on a compute target`);
         }
+
+        // The retry is not answered from a stored cancelled result: it runs the turn on the stored head and commits it.
+        cancelled = false;
+        manager.getOrCreate = async () => ({ async runTurn() { return { type: "completed", content: "done" }; } });
+        const retried = await attempt();
+        assert.equal(retried.type, "completed", JSON.stringify(retried));
+        assert.equal(retried.snapshotVersion, 2);
+        assert.deepEqual(log.splice(0), ["open", "hydrate:v1", "close"]);
+        const head = await sessionStore.probeSnapshotArchive("s-cut", 0);
+        assert.equal(head.version, 2);
+        assert.equal(head.turnKey, "s-cut-turn-1");
         assert.equal(fs.existsSync(path.join(tmpDir, "s-cut")), false, "nothing local was made for the session");
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+/** A CMS for store-owned turns that every worker shares: the events they record, read back by type as the catalog does. */
+function storeOwnedCatalog() {
+    let seq = 0;
+    const catalog = {
+        events: [],
+        async getSession(id) { return { sessionId: id, owner: null, isSystem: false }; },
+        async recordEvents(_id, list) { for (const event of list) catalog.events.push({ seq: ++seq, ...event }); },
+        async getSessionEventsBefore(_id, before, limit, types) {
+            return catalog.events.filter((event) => event.seq < before && (!types || types.includes(event.eventType))).slice(-limit).reverse();
+        },
+        async updateSession() {},
+        async upsertSessionMetricSummary() {},
+        unpublished: () => catalog.events.filter((event) => event.eventType === "session.snapshot_unpublished").map((event) => event.data),
+    };
+    return catalog;
+}
+
+/** A worker of `storeOwnedTurns` whose native sessions open on the bound client (creates and resumes logged) and whose model run returns `worker.body`. */
+function storeOwnedWorker(tmpDir, catalog, providerOptions = {}) {
+    const log = [];
+    const opened = [];
+    const provider = storeOwnedProvider(log, providerOptions);
+    provider.client = {
+        async createSession(cfg) { opened.push("create"); return remoteHandle(cfg.sessionId); },
+        async resumeSession(id) { opened.push("resume"); return remoteHandle(id); },
+        async deleteSession() { opened.push("delete"); },
+    };
+    const turns = storeOwnedTurns(tmpDir, provider, { catalog });
+    const binds = [];
+    const bind = turns.manager.bindRemoteRuntime.bind(turns.manager);
+    turns.manager.bindRemoteRuntime = (sessionId, binding, options) => { binds.push(options.resume); return bind(sessionId, binding, options); };
+    const getOrCreate = turns.manager.getOrCreate.bind(turns.manager);
+    const worker = { ...turns, provider, log, opened, binds, body: async () => ({ type: "completed", content: "done" }) };
+    turns.manager.getOrCreate = async (...args) => {
+        await getOrCreate(...args);
+        return { runTurn: () => worker.body() };
+    };
+    return worker;
+}
+
+test("runTurn: a store-owned turn 0 that stores nothing (stopped, an admission error, a settled refusal) lets turn 1 on another worker create the conversation and commit v1; a lost v1 is still refused", async () => {
+    const endings = [
+        { name: "stopped", body: { type: "stopped", reason: "Stopped by user" }, reason: "stopped", check: (result) => result.type === "stopped" },
+        { name: "admission", admission: true, reason: "not_committed", check: (result) => result.type === "error" && /^Provider admission could not verify this turn/.test(result.message) },
+        { name: "refused", body: { type: "error", message: "refusing a model request to https://elsewhere.example.test/v1/files" }, reason: "not_committed",
+            check: (result) => result.type === "error" && result.retryable === false && /^STORE_OWNED_BROKER_REFUSED: /.test(result.message) },
+    ];
+    for (const ending of endings) {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-store-owned-fresh-"));
+        try {
+            const catalog = storeOwnedCatalog();
+            const first = storeOwnedWorker(tmpDir, catalog);
+            const second = storeOwnedWorker(tmpDir, catalog);
+            const sid = `s-fresh-${ending.name}`;
+            if (ending.admission) catalog.providers = { async checkTurn() { throw new Error("the provider registry is unavailable"); } };
+            if (ending.body) first.body = async () => ending.body;
+            const turn0 = await first.run(sid, 0);
+            assert.ok(ending.check(turn0), `${ending.name}: ${JSON.stringify(turn0)}`);
+            delete catalog.providers;
+            assert.equal((await first.sessionStore.probeSnapshotArchive(sid, 0)).exists, false, "turn 0 stored nothing");
+            assert.deepEqual(catalog.unpublished().map((data) => [data.reason, data.turnIndex, data.baseVersion, data.freshChain, data.storeOwned]),
+                [[ending.reason, 0, 0, true, true]], ending.name);
+            assert.equal(first.manager.hasRemoteRuntime(sid), false);
+
+            // Turn 1 runs on another worker: the store holds no head, and turn 0's record says the chain never saved one. It creates the conversation.
+            const turn1 = await second.run(sid, 1);
+            assert.equal(turn1.type, "completed", `${ending.name}: ${JSON.stringify(turn1)}`);
+            assert.equal(turn1.snapshotVersion, 1);
+            assert.deepEqual(second.binds, [false]);
+            assert.deepEqual(second.opened, ["create"]);
+            assert.deepEqual(second.log, ["open", "close"]);
+            const head = await second.sessionStore.probeSnapshotArchive(sid, 0);
+            assert.equal(head.version, 1);
+            assert.equal(head.turnKey, `${sid}-turn-1`);
+
+            // A head that existed and is gone is still refused, before any sandbox opens; that refusal records no witness.
+            await second.sessionStore.delete(sid, 0);
+            const turn2 = await second.run(sid, 2);
+            assert.equal(turn2.type, "error");
+            assert.equal(turn2.retryable, false);
+            assert.match(turn2.message, /^STORE_OWNED_STATE_MISSING: /);
+            assert.deepEqual(second.log, ["open", "close"], "no sandbox opened for the lost head");
+            assert.equal(catalog.unpublished().length, 1);
+            assert.equal((await second.run(sid, 3)).type, "error", "and the turn after it as well");
+        } finally {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+    }
+});
+
+test("runTurn: a store-owned turn that cannot read the previous turn's record fails for a retry of the same turn, opens nothing and records nothing; a read the CMS retries goes on", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-store-owned-record-read-"));
+    try {
+        const catalog = storeOwnedCatalog();
+        const worker = storeOwnedWorker(tmpDir, catalog);
+        const sid = "s-record-read";
+        worker.body = async () => ({ type: "stopped", reason: "Stopped by user" });
+        assert.equal((await worker.run(sid, 0)).type, "stopped");
+        assert.equal(catalog.unpublished().length, 1);
+        worker.body = async () => ({ type: "completed", content: "done" });
+        const read = catalog.getSessionEventsBefore.bind(catalog);
+        const failing = (error, times) => {
+            let left = times;
+            catalog.getSessionEventsBefore = async (...args) => {
+                if (left > 0 && args[3]?.includes("session.snapshot_unpublished")) { left -= 1; throw error; }
+                return read(...args);
+            };
+        };
+        // A failure the CMS does not retry: the turn fails for a retry (the orchestration keeps its index), before any sandbox opens.
+        failing(new Error("relation does not exist"), 1);
+        await assert.rejects(worker.run(sid, 1), (err) => err?.name === "StoreOwnedError" && err.code === "STORE_OWNED_CATALOG_UNAVAILABLE" && err.terminal === false);
+        assert.deepEqual(worker.log, ["open", "invalidate:turn-stopped", "close"], "no sandbox opened for turn 1");
+        assert.equal(catalog.unpublished().length, 1, "nothing recorded");
+        // A transient failure is retried in place, as the CMS retries: the same turn then creates the conversation and commits v1.
+        failing(Object.assign(new Error("Connection terminated unexpectedly"), { code: "ECONNRESET" }), 1);
+        const created = await worker.run(sid, 1);
+        assert.equal(created.type, "completed", JSON.stringify(created));
+        assert.equal(created.snapshotVersion, 1);
+        assert.deepEqual(worker.binds, [false, false]);
+        assert.deepEqual(worker.opened, ["create", "create"]);
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+/** Whether a thrown turn takes the orchestration's generic retry of the same turn: none of its auth, missing-state or connection-closed text branches (orchestration/turn.ts). */
+const genericRetry = (message) => !isAuthFailureError(message) && !isCopilotConnectionClosedError(message) && !message.includes(SESSION_STATE_MISSING_PREFIX);
+
+test("runTurn: a store-owned turn that stores nothing and cannot record it fails for a retry of the same turn; the retry records it once the catalog recovers, the next turn creates the conversation, and a lost archive is still refused", async () => {
+    // Both writes of the record: the commit's (a stopped turn) and the one every other result goes through (an admission error before the turn began).
+    const endings = [
+        { name: "stopped", body: { type: "stopped", reason: "Stopped by user" }, reason: "stopped", check: (result) => result.type === "stopped" },
+        { name: "admission", admission: true, reason: "not_committed", check: (result) => result.type === "error" && /^Provider admission could not verify this turn/.test(result.message) },
+    ];
+    for (const ending of endings) {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-store-owned-proof-"));
+        try {
+            const catalog = storeOwnedCatalog();
+            const worker = storeOwnedWorker(tmpDir, catalog);
+            const sid = `s-proof-${ending.name}`;
+            if (ending.admission) catalog.providers = { async checkTurn() { throw new Error("the provider registry is unavailable"); } };
+            if (ending.body) worker.body = async () => ending.body;
+            const record = catalog.recordEvents.bind(catalog);
+            let refused = 0;
+            // A failure the CMS retries do not cure (a non-transient one ends them at once).
+            catalog.recordEvents = async (id, list) => {
+                if (list.some((event) => event.eventType === "session.snapshot_unpublished")) { refused += 1; throw new Error("permission denied for table session_events"); }
+                return record(id, list);
+            };
+            // No result returns, so nothing advances the turn: the turn fails for a retry of the same turn.
+            await assert.rejects(worker.run(sid, 0), (err) => err?.name === "StoreOwnedError" && err.code === "STORE_OWNED_CATALOG_UNAVAILABLE" && err.terminal === false
+                && /permission denied/.test(err.cause?.message) && !err.message.includes(sid) && genericRetry(err.message));
+            assert.equal(refused, 1, ending.name);
+            assert.deepEqual(catalog.unpublished(), []);
+            assert.equal((await worker.sessionStore.probeSnapshotArchive(sid, 0)).exists, false, "nothing stored");
+            assert.equal(worker.manager.hasRemoteRuntime(sid), false);
+
+            // The catalog recovers: the retry (same index, same turn key) runs the turn again and records the proof.
+            catalog.recordEvents = record;
+            const retried = await worker.run(sid, 0);
+            assert.ok(ending.check(retried), `${ending.name}: ${JSON.stringify(retried)}`);
+            assert.deepEqual(catalog.unpublished().map((data) => [data.reason, data.turnIndex, data.turnKey, data.freshChain, data.storeOwned]),
+                [[ending.reason, 0, `${sid}-turn-0`, true, true]], ending.name);
+            delete catalog.providers;
+
+            // The next turn creates the conversation and commits v1.
+            worker.body = async () => ({ type: "completed", content: "done" });
+            const turn1 = await worker.run(sid, 1);
+            assert.equal(turn1.type, "completed", `${ending.name}: ${JSON.stringify(turn1)}`);
+            assert.equal(turn1.snapshotVersion, 1);
+            assert.equal(worker.opened.at(-1), "create");
+            assert.equal(worker.binds.at(-1), false);
+            // A head that existed and is gone, with no proof after it, is still refused.
+            await worker.sessionStore.delete(sid, 0);
+            const turn2 = await worker.run(sid, 2);
+            assert.equal(turn2.type, "error");
+            assert.equal(turn2.retryable, false);
+            assert.match(turn2.message, /^STORE_OWNED_STATE_MISSING: /);
+            assert.equal(catalog.unpublished().length, 1);
+        } finally {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+    }
+});
+
+test("runTurn: a store-owned turn whose proof committed while every write reported failure, its retries spent, does not shadow the previous turn's proof: the next prompt at the same index under a new key creates the conversation", async () => {
+    // Both writes of the proof at turn 1: the commit's (a stopped turn) and the one every other result goes through (an admission error before the turn began).
+    const endings = [
+        { name: "stopped", body: { type: "stopped", reason: "Stopped by user" }, reason: "stopped" },
+        { name: "admission", admission: true, reason: "not_committed" },
+    ];
+    for (const ending of endings) {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-store-owned-spent-"));
+        try {
+            const catalog = storeOwnedCatalog();
+            const worker = storeOwnedWorker(tmpDir, catalog);
+            const sid = `s-spent-${ending.name}`;
+            // Turn 0 stores nothing and records its proof.
+            worker.body = async () => ({ type: "stopped", reason: "Stopped by user" });
+            assert.equal((await worker.run(sid, 0)).type, "stopped");
+            assert.deepEqual(catalog.unpublished().map((data) => [data.turnIndex, data.freshChain, data.storeOwned]), [[0, true, true]]);
+
+            // Turn 1 under key K1 stores nothing too: its proof commits, yet every write reports failure, so each attempt fails for a retry of the same turn.
+            if (ending.admission) catalog.providers = { async checkTurn() { throw new Error("the provider registry is unavailable"); } };
+            if (ending.body) worker.body = async () => ending.body;
+            const record = catalog.recordEvents.bind(catalog);
+            catalog.recordEvents = async (id, list) => {
+                await record(id, list);
+                if (list.some((event) => event.eventType === "session.snapshot_unpublished")) throw new Error("permission denied for table session_events");
+            };
+            const attempts = 4; // the first attempt and the orchestration's MAX_RETRIES (3) retries of K1
+            for (let attempt = 0; attempt < attempts; attempt += 1) {
+                await assert.rejects(worker.run(sid, 1), (err) => err?.name === "StoreOwnedError" && err.code === "STORE_OWNED_CATALOG_UNAVAILABLE" && err.terminal === false,
+                    `${ending.name}: attempt ${attempt}`);
+            }
+            catalog.recordEvents = record;
+            delete catalog.providers;
+            assert.deepEqual(catalog.unpublished().map((data) => [data.reason, data.turnIndex, data.turnKey, data.freshChain, data.storeOwned]), [
+                ["stopped", 0, `${sid}-turn-0`, true, true],
+                ...Array.from({ length: attempts }, () => [ending.reason, 1, `${sid}-turn-1`, true, true]),
+            ], ending.name);
+            assert.equal((await worker.sessionStore.probeSnapshotArchive(sid, 0)).exists, false, "nothing stored");
+
+            // The orchestration gave up on K1: the next prompt runs at the same index under K2. K1's proofs say only that K1 stored nothing; turn 0's
+            // proof still names the preceding turn, so K2 creates the conversation and commits v1.
+            worker.body = async () => ({ type: "completed", content: "done" });
+            const k2 = `${sid}-turn-1-k2`;
+            const created = await worker.run(sid, 1, { snapshot: { turnKey: k2 } });
+            assert.equal(created.type, "completed", `${ending.name}: ${JSON.stringify(created)}`);
+            assert.equal(created.snapshotVersion, 1);
+            assert.equal(worker.opened.at(-1), "create");
+            assert.equal(worker.binds.at(-1), false);
+            const head = await worker.sessionStore.probeSnapshotArchive(sid, 0);
+            assert.equal(head.version, 1);
+            assert.equal(head.turnKey, k2);
+        } finally {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+    }
+});
+
+test("runTurn: a store-owned record at the turn's own index that is not a proof that it stored nothing still shadows the previous turn's proof: a turn under a new key with no head is refused for good", async () => {
+    // Each record breaks one part of the proof: not fresh, not store-owned, its model memory committed, or a base that had a head.
+    const records = [
+        { name: "not fresh", data: { reason: "not_committed", freshChain: false, storeOwned: true, modelMemoryCommitted: false, baseVersion: 0 } },
+        { name: "not store-owned", data: { reason: "stopped", freshChain: true, modelMemoryCommitted: false, baseVersion: 0 } },
+        { name: "memory committed", data: { reason: "superseded", freshChain: true, storeOwned: true, modelMemoryCommitted: true, baseVersion: 0 } },
+        { name: "had a head", data: { reason: "superseded", freshChain: true, storeOwned: true, modelMemoryCommitted: false, baseVersion: 1 } },
+    ];
+    for (const { name, data } of records) {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-store-owned-shadow-"));
+        try {
+            const catalog = storeOwnedCatalog();
+            const worker = storeOwnedWorker(tmpDir, catalog);
+            const sid = `s-shadow-${name.replace(/ /g, "-")}`;
+            // Turn 0 stores nothing and records its proof.
+            worker.body = async () => ({ type: "stopped", reason: "Stopped by user" });
+            assert.equal((await worker.run(sid, 0)).type, "stopped");
+            worker.body = async () => ({ type: "completed", content: "done" });
+            // An attempt of turn 1 under key K1 left a record that is not such a proof (one that committed and then lost its head, for one).
+            await catalog.recordEvents(sid, [{ eventType: "session.snapshot_unpublished",
+                data: { ...data, turnKey: `${sid}-turn-1`, turnIndex: 1, transcriptEpoch: 0 } }]);
+            const before = worker.log.length;
+
+            // Turn 1 under a new key, with no head in the store: refused for good, before any sandbox opens, and it records nothing.
+            const refused = await worker.run(sid, 1, { snapshot: { turnKey: `${sid}-turn-1-k2` } });
+            assert.equal(refused.type, "error", `${name}: ${JSON.stringify(refused)}`);
+            assert.equal(refused.retryable, false, name);
+            assert.match(refused.message, /^STORE_OWNED_STATE_MISSING: /, name);
+            assert.deepEqual(worker.log.slice(before), [], `${name}: no sandbox opened`);
+            assert.equal(catalog.unpublished().length, 2, name);
+        } finally {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+    }
+});
+
+test("runTurn: a store-owned turn refused before its start read the store (a workspace) records that it stored nothing when its epoch has no head and it may start the conversation; with a head it records nothing", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-store-owned-early-"));
+    try {
+        const catalog = storeOwnedCatalog();
+        const worker = storeOwnedWorker(tmpDir, catalog);
+        const sid = "s-early";
+        const withWorkspace = { config: { ...REMOTE_TARGET, workspace: { root: "repo", folder: "work" } } };
+        const refused = async (turnIndex) => {
+            const result = await worker.run(sid, turnIndex, withWorkspace);
+            assert.equal(result.type, "error", JSON.stringify(result));
+            assert.equal(result.retryable, false);
+            assert.match(result.message, /^STORE_OWNED_UNSUPPORTED: /);
+        };
+        await refused(0);
+        // Turn 1, refused the same way: turn 0's record lets it record its own.
+        await refused(1);
+        assert.deepEqual(catalog.unpublished().map((data) => [data.reason, data.turnIndex, data.baseVersion, data.freshChain, data.storeOwned, data.resultType]),
+            [["not_committed", 0, 0, true, true, "error"], ["not_committed", 1, 0, true, true, "error"]]);
+        assert.deepEqual(worker.log, [], "no sandbox opened");
+        // Turn 2, without the workspace, creates the conversation and commits v1.
+        const created = await worker.run(sid, 2);
+        assert.equal(created.type, "completed", JSON.stringify(created));
+        assert.equal(created.snapshotVersion, 1);
+        assert.deepEqual(worker.binds, [false]);
+        // With a head in the epoch, a turn refused before its start records nothing.
+        await refused(3);
+        assert.equal(catalog.unpublished().length, 2);
+        // A store that cannot be read fails the turn for a retry instead of returning the refusal without its record.
+        const fresh = "s-early-unread";
+        const probe = worker.sessionStore.probeSnapshotArchive.bind(worker.sessionStore);
+        worker.sessionStore.probeSnapshotArchive = async () => { throw new Error("the store is unreachable"); };
+        await assert.rejects(worker.run(fresh, 0, withWorkspace), /the store is unreachable/);
+        worker.sessionStore.probeSnapshotArchive = probe;
+        assert.equal(catalog.unpublished().length, 2);
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test("runTurn: a store-owned turn that cannot get the session lock fails for a retry of the same turn and certifies nothing; a local session's is still returned as an error", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-store-owned-lock-"));
+    try {
+        const catalog = storeOwnedCatalog();
+        const worker = storeOwnedWorker(tmpDir, catalog);
+        const withLock = worker.manager.withRunTurnLock.bind(worker.manager);
+        worker.manager.withRunTurnLock = async (sessionId, operation) => { throw new SessionLockAcquireTimeoutError(sessionId, operation, 10); };
+        // A session id that reads as an auth failure in the timeout's own text (401): the error thrown has fixed text, so it still takes the generic retry.
+        assert.equal(isAuthFailureError(new SessionLockAcquireTimeoutError("s-401", "runTurn", 10).message), true);
+        for (const input of [{}, { epochStart: true, transcriptEpoch: 1 }]) {
+            await assert.rejects(worker.run("s-401", 0, input), (err) => err?.name === "StoreOwnedError" && err.code === "STORE_OWNED_LOCK_TIMEOUT" && err.terminal === false
+                && err.cause?.name === "SessionLockAcquireTimeoutError" && !err.message.includes("s-401") && genericRetry(err.message));
+        }
+        assert.deepEqual(catalog.unpublished(), [], "a lock timeout records no witness");
+        assert.deepEqual(worker.log, []);
+        // A local session (no compute target) on the same worker: the timeout is returned as an error result, as before.
+        const local = await worker.run("s-lock-local", 0, { config: { model: "remote-model" } });
+        assert.equal(local.type, "error");
+        assert.match(local.message, /can't acquire session lock for session s-lock-local/);
+        worker.manager.withRunTurnLock = withLock;
+        // The retry of the same turn runs it.
+        const retried = await worker.run("s-401", 0);
+        assert.equal(retried.snapshotVersion, 1, JSON.stringify(retried));
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test("runTurn: a store-owned turn starts at control cursor 0: a stale cursor in a local turn file or in the stored head's record never hides a pending steer", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-store-owned-cursor-"));
+    try {
+        const catalog = storeOwnedCatalog();
+        const ends = [];
+        catalog.turnStart = async () => ({ stopped: false, controls: [{ seq: 2, kind: "steer", text: "steer: also check the tests" }] });
+        catalog.turnEnd = async (_id, turn, cursor, kind) => { ends.push({ turn, cursor, kind }); return { stopped: false, late: [] }; };
+        const log = [];
+        const { manager, sessionStore, run } = storeOwnedTurns(tmpDir, storeOwnedProvider(log), { catalog, activity: "runTurnV4" });
+        const stale = { type: "completed", content: "earlier", controlCursor: { turn: 1, cursor: 5 } };
+        await sessionStore.commitSnapshotArchive("s-steer", { baseVersion: 0, turnKey: "s-steer-turn-0", archiveBytes: new Uint8Array([1]), codec: "gzip",
+            turnCommit: { turnKey: "s-steer-turn-0", result: stale } }, 0);
+        fs.mkdirSync(path.join(tmpDir, "s-steer"), { recursive: true });
+        fs.writeFileSync(path.join(tmpDir, "s-steer", ".ps-turn-commit.json"), JSON.stringify({ turnKey: "s-steer-turn-1", result: stale }));
+        const prompts = [];
+        manager.getOrCreate = async () => ({ async runTurn(prompt) { prompts.push(prompt); return { type: "completed", content: "done" }; } });
+        const result = await run("s-steer", 1);
+        assert.equal(result.type, "completed", JSON.stringify(result));
+        assert.equal(result.snapshotVersion, 2);
+        assert.equal(prompts.length, 1);
+        assert.match(prompts[0], /steer: also check the tests/, "the pending steer reaches the model");
+        assert.deepEqual(ends, [{ turn: 1, cursor: 2, kind: "other" }], "the turn ends at the steer's cursor");
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test("runTurn: a store-owned turn's model handler is pinned to the binding the turn makes: turn 0's, which made no request, is refused under turn 1's grant", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-store-owned-pin0-"));
+    try {
+        const provider = storeOwnedProvider([]);
+        const { manager, run } = storeOwnedTurns(tmpDir, provider);
+        const elsewhere = (handler) => handler.sendRequest(
+            new Request("https://elsewhere.example.test/v1/chat/completions", { method: "POST", body: "{}" }),
+            { requestId: "r1", sessionId: "s-pin0", transport: "http", url: "", headers: {}, signal: new AbortController().signal },
+        ).then(() => "sent", (err) => err.message);
+        let probes = null;
+        const getOrCreate = manager.getOrCreate.bind(manager);
+        manager.getOrCreate = async (...args) => {
+            await getOrCreate(...args);
+            // Turn 0 makes no model request; turn 1 tries both handlers under its own grant.
+            if (args[2]?.turnIndex === 1) probes = await Promise.all(provider.handlers.map(elsewhere));
+            return { async runTurn() { return { type: "completed", content: "done" }; } };
+        };
+        assert.equal((await run("s-pin0", 0)).type, "completed");
+        assert.equal((await run("s-pin0", 1)).type, "completed");
+        assert.match(probes[0], /this runtime's turn ended/);
+        assert.match(probes[1], /refusing a model request to/, "the turn's own handler reaches the grant check");
+        assert.throws(() => provider.handlers[1].pinBinding(Symbol("another")), (err) => isRemoteRuntimeError(err) && err.code === "REMOTE_RUNTIME_INVALID");
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test("runTurn: a store-owned turn's model handler refuses every request until its turn binds and after it ends: an open that failed or a lease that never bound leaves a handler refused under a later grant", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-store-owned-unbound-"));
+    try {
+        const log = [];
+        const provider = storeOwnedProvider(log);
+        const { manager, sessionStore, run } = storeOwnedTurns(tmpDir, provider);
+        const elsewhere = (handler) => handler.sendRequest(
+            new Request("https://elsewhere.example.test/v1/chat/completions", { method: "POST", body: "{}" }),
+            { requestId: "r1", sessionId: "s-unbound", transport: "http", url: "", headers: {}, signal: new AbortController().signal },
+        ).then(() => "sent", (err) => err.message);
+        await sessionStore.commitSnapshotArchive("s-unbound", { baseVersion: 0, turnKey: "s-unbound-turn-0", archiveBytes: new Uint8Array([1]), codec: "gzip" }, 0);
+        // An open that fails after the provider made its client with the turn's handler.
+        const open = provider.openStoreOwned;
+        provider.openStoreOwned = async (request) => { provider.handlers.push(request.requestHandler); throw new Error("the sandbox could not start"); };
+        await assert.rejects(run("s-unbound", 1), (err) => err?.name === "StoreOwnedError" && err.code === "STORE_OWNED_OPEN_FAILED" && err.terminal === false);
+        provider.openStoreOwned = open;
+        // A lease the worker refuses before it binds (the sandbox holds another head).
+        const wrong = storeOwnedProvider(log, { wrongHead: true });
+        provider.openStoreOwned = async (request) => { const lease = await wrong.openStoreOwned(request); provider.handlers.push(request.requestHandler); return lease; };
+        await assert.rejects(run("s-unbound", 1), (err) => err?.name === "StoreOwnedError" && err.code === "STORE_OWNED_HYDRATE_MISMATCH");
+        provider.openStoreOwned = open;
+        assert.equal(manager.hasRemoteRuntime("s-unbound"), false);
+        // The retry binds and its open grants the session's model to its binding; the earlier handlers are tried under that grant.
+        let probes = null;
+        let unpinned = null;
+        let firstUse = null;
+        const getOrCreate = manager.getOrCreate.bind(manager);
+        manager.getOrCreate = async (...args) => {
+            await getOrCreate(...args);
+            probes = await Promise.all(provider.handlers.map(elsewhere));
+            // A store-owned handler made now and never pinned is refused too, though the session holds a grant.
+            unpinned = await elsewhere(manager.createRemoteModelRequestHandler("s-unbound", { requirePin: true }));
+            // A handler made without requirePin (a remote runtime its caller binds) still serves the binding whose grant it first uses.
+            firstUse = await grantState(manager, "s-unbound");
+            return { async runTurn() { return { type: "completed", content: "done" }; } };
+        };
+        assert.equal((await run("s-unbound", 1)).snapshotVersion, 2);
+        assert.equal(provider.handlers.length, 3);
+        assert.match(probes[0], /refusing a model request: this runtime's turn ended/, "the failed open's handler");
+        assert.match(probes[1], /refusing a model request: this runtime's turn ended/, "the handler of a lease that never bound");
+        assert.match(probes[2], /refusing a model request to/, "the turn's own handler reaches the grant check");
+        assert.match(unpinned, /refusing a model request: this runtime's turn has not bound it/);
+        assert.equal(firstUse, "granted");
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test("runTurn: a store-owned turn reads its cancellation live just before the conditional write: a cut after the dehydrate that the poll has not seen issues no write and the attempt is cancelled", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-store-owned-cut-"));
+    try {
+        const log = [];
+        const provider = storeOwnedProvider(log);
+        const catalog = storeOwnedCatalog();
+        const { manager, sessionStore, handlers } = storeOwnedTurns(tmpDir, provider, { catalog });
+        let writes = 0;
+        const commit = sessionStore.commitSnapshotArchive.bind(sessionStore);
+        sessionStore.commitSnapshotArchive = async (...args) => { writes += 1; return commit(...args); };
+        let cancelled = false;
+        const ctx = { traceInfo() {}, traceWarn() {}, isCancelled: () => cancelled };
+        manager.getOrCreate = async () => ({ async runTurn() { return { type: "completed", content: "done" }; } });
+        // The lock is lost while the sandbox packs its archive; the dehydrate returns before the activity's next poll.
+        provider.dehydrate = async () => { cancelled = true; return { archiveBytes: new Uint8Array([1, 2, 3]), codec: "gzip" }; };
+        const result = await handlers.get("runTurn")(ctx, { sessionId: "s-cut-write", prompt: "hello", config: { ...REMOTE_TARGET }, turnIndex: 0, snapshot: { turnKey: "s-cut-write-turn-0" } });
+        assert.equal(result.type, "cancelled", JSON.stringify(result));
+        assert.equal(writes, 0, "no conditional write was issued");
+        assert.deepEqual(log, ["open", "invalidate:turn-cancelled", "close"]);
+        assert.equal((await sessionStore.probeSnapshotArchive("s-cut-write", 0)).exists, false);
+        assert.deepEqual(catalog.unpublished().map((data) => [data.reason, data.freshChain]), [["cancelled", true]], "a cancelled attempt is no witness");
+        assert.equal(manager.hasRemoteRuntime("s-cut-write"), false);
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test("runTurn: a store-owned turn passes the activity's cancellation to its provider: a cancel during the open or the dehydrate abandons it promptly and commits nothing", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-store-owned-signal-"));
+    try {
+        const log = [];
+        const provider = storeOwnedProvider(log);
+        const { manager, sessionStore, handlers } = storeOwnedTurns(tmpDir, provider);
+        let cancelled = false;
+        const ctx = { traceInfo() {}, traceWarn() {}, isCancelled: () => cancelled };
+        const attempt = (sid) => handlers.get("runTurn")(ctx, { sessionId: sid, prompt: "hello", config: { ...REMOTE_TARGET }, turnIndex: 0, snapshot: { turnKey: `${sid}-turn-0` } });
+        const aborted = (err) => err?.name === "StoreOwnedError" && err.code === "STORE_OWNED_ABORTED" && err.terminal === false;
+        const waitForAbort = (signal, seen) => new Promise((_, reject) => {
+            cancelled = true;
+            signal.addEventListener("abort", () => { seen.push(signal.aborted); reject(new Error("aborted")); }, { once: true });
+        });
+
+        const open = provider.openStoreOwned;
+        const openSeen = [];
+        provider.openStoreOwned = (request) => waitForAbort(request.signal, openSeen);
+        let started = Date.now();
+        await assert.rejects(attempt("s-cancel-open"), aborted);
+        assert.ok(Date.now() - started < 3_000, "abandoned promptly");
+        assert.deepEqual(openSeen, [true], "the provider saw its signal aborted");
+        assert.equal(manager.hasRemoteRuntime("s-cancel-open"), false);
+
+        provider.openStoreOwned = open;
+        cancelled = false;
+        manager.getOrCreate = async () => ({ async runTurn() { return { type: "completed", content: "done" }; } });
+        const dehydrateSeen = [];
+        provider.dehydrate = (request) => waitForAbort(request.signal, dehydrateSeen);
+        started = Date.now();
+        await assert.rejects(attempt("s-cancel-dehydrate"), aborted);
+        assert.ok(Date.now() - started < 3_000, "abandoned promptly");
+        assert.deepEqual(dehydrateSeen, [true]);
+        assert.deepEqual(log.splice(0), ["open", "invalidate:dehydrate-failed", "close"]);
+        assert.equal((await sessionStore.probeSnapshotArchive("s-cancel-dehydrate", 0)).exists, false, "nothing was committed");
+        assert.equal(manager.hasRemoteRuntime("s-cancel-dehydrate"), false);
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test("runTurn: a store-owned turn whose provider will not pack its archive within the cap (ARCHIVE_TOO_LARGE from dehydrateArchive) settles, as an archive over the cap does; any other dehydrate failure is retried", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-store-owned-too-large-"));
+    try {
+        const log = [];
+        const provider = storeOwnedProvider(log);
+        const { manager, sessionStore, run } = storeOwnedTurns(tmpDir, provider);
+        manager.getOrCreate = async () => ({ async runTurn() { return { type: "completed", content: "done" }; } });
+        const endings = [
+            ["returned", async () => ({ archiveBytes: new Uint8Array(REMOTE_SNAPSHOT_ARCHIVE_MAX_BYTES + 1), codec: "gzip" })],
+            ["opaque", async () => { throw new OpaqueArchiveError("ARCHIVE_TOO_LARGE", "the guest will not pack more than the cap"); }],
+            ["coded", async () => { throw Object.assign(new Error("guest: over the cap"), { code: "ARCHIVE_TOO_LARGE" }); }],
+        ];
+        for (const [name, dehydrate] of endings) {
+            const sid = `s-too-large-${name}`;
+            provider.dehydrate = dehydrate;
+            // The activity returns its result: it does not throw, so the orchestration does not retry it.
+            const result = await run(sid, 0);
+            assert.equal(result.type, "error", `${name}: ${JSON.stringify(result)}`);
+            assert.equal(result.retryable, false, name);
+            assert.match(result.message, /^ARCHIVE_TOO_LARGE: .*nothing was stored$/, name);
+            assert.deepEqual(log.splice(0), ["open", "invalidate:archive-rejected", "close"], name);
+            assert.equal((await sessionStore.probeSnapshotArchive(sid, 0)).exists, false, `${name}: nothing was committed`);
+            assert.equal(manager.hasRemoteRuntime(sid), false, name);
+        }
+
+        provider.dehydrate = async () => { throw Object.assign(new Error("guest: no space"), { code: "ENOSPC" }); };
+        await assert.rejects(run("s-dehydrate-failed", 0), (err) => err?.name === "StoreOwnedError" && err.code === "STORE_OWNED_DEHYDRATE_FAILED" && err.terminal === false);
+        assert.deepEqual(log.splice(0), ["open", "invalidate:dehydrate-failed", "close"]);
+        assert.equal((await sessionStore.probeSnapshotArchive("s-dehydrate-failed", 0)).exists, false);
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test("runTurn: a deleted store-owned session's turn returns stopped: no sandbox opens, nothing is committed and no error is settled", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-store-owned-deleted-"));
+    try {
+        const catalog = storeOwnedCatalog();
+        catalog.workflowStore = () => ({ async readWorkflowLineage() { return { deleted: true }; } });
+        const log = [];
+        const { manager, sessionStore, run } = storeOwnedTurns(tmpDir, storeOwnedProvider(log), { catalog });
+        manager.getOrCreate = async () => { throw new Error("unexpected native session open"); };
+        const result = await run("s-gone", 0);
+        assert.equal(result.type, "stopped", JSON.stringify(result));
+        assert.match(result.reason, /deleted/);
+        assert.deepEqual(log, [], "no sandbox is opened");
+        assert.equal(manager.hasRemoteRuntime("s-gone"), false);
+        assert.equal((await sessionStore.probeSnapshotArchive("s-gone", 0)).exists, false);
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test("runTurn: a racing attempt of the same store-owned turn that commits first is adopted; without its record the turn settles RESULT_UNAVAILABLE; a foreign commit makes the turn an unpublished conflict", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-store-owned-race-"));
+    try {
+        const catalog = storeOwnedCatalog();
+        const log = [];
+        const { manager, sessionStore, run } = storeOwnedTurns(tmpDir, storeOwnedProvider(log), { catalog });
+        const commitDuringBody = (turnKey, record) => {
+            manager.getOrCreate = async (sid) => ({
+                async runTurn() {
+                    await sessionStore.commitSnapshotArchive(sid, { baseVersion: 0, turnKey: turnKey(sid), archiveBytes: new Uint8Array([9]), codec: "gzip",
+                        ...(record ? { turnCommit: { turnKey: turnKey(sid), result: { type: "completed", content: "the winner" } } } : {}) }, 0);
+                    return { type: "completed", content: "the loser" };
+                },
+            });
+        };
+        commitDuringBody((sid) => `${sid}-turn-0`, true);
+        const adopted = await run("s-race", 0);
+        assert.equal(adopted.type, "completed", JSON.stringify(adopted));
+        assert.equal(adopted.content, "the winner");
+        assert.equal(adopted.snapshotVersion, 1);
+        assert.deepEqual(log.splice(0), ["open", "invalidate:already-committed", "close"]);
+        assert.deepEqual([...(await sessionStore.readSnapshotArchive("s-race", 0)).archiveBytes], [9], "the winner's archive stands");
+
+        commitDuringBody((sid) => `${sid}-turn-0`, false);
+        const missing = await run("s-race-lost", 0);
+        assert.equal(missing.type, "error");
+        assert.equal(missing.retryable, false);
+        assert.match(missing.message, /^STORE_OWNED_RESULT_UNAVAILABLE: /);
+        assert.deepEqual(log.splice(0), ["open", "invalidate:already-committed", "close"]);
+        assert.equal(manager.hasRemoteRuntime("s-race-lost"), false);
+
+        commitDuringBody(() => "foreign", true);
+        const conflicted = await run("s-conflict", 0);
+        assert.equal(conflicted.type, "completed", JSON.stringify(conflicted));
+        assert.equal(conflicted.content, "the loser");
+        assert.deepEqual(log.splice(0), ["open", "invalidate:snapshot-conflict", "close"]);
+        const head = await sessionStore.probeSnapshotArchive("s-conflict", 0);
+        assert.equal(head.version, 1);
+        assert.equal(head.turnKey, "foreign", "nothing of the turn was committed");
+        const conflict = catalog.unpublished().find((data) => data.reason === "conflict");
+        assert.ok(conflict, JSON.stringify(catalog.unpublished()));
+        assert.equal(conflict.observedStoreTurnKey, "foreign");
+        assert.equal(conflict.freshChain, false);
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test("runTurn: providers that break the rules: a wrong hydrated head is retried, an unusable lease and a warm lease without invalidateWarmCache settle, a cold one without it runs; overlapping attempts never share a sandbox", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-store-owned-rules-"));
+    try {
+        const seed = (store, sid) => store.commitSnapshotArchive(sid, { baseVersion: 0, turnKey: `${sid}-turn-0`, archiveBytes: new Uint8Array([1]), codec: "gzip" }, 0);
+
+        const wrong = storeOwnedWorker(tmpDir, null, { wrongHead: true });
+        await seed(wrong.sessionStore, "s-wrong");
+        await assert.rejects(wrong.run("s-wrong", 1), (err) => err?.name === "StoreOwnedError" && err.code === "STORE_OWNED_HYDRATE_MISMATCH" && err.terminal === false);
+        assert.deepEqual(wrong.log, ["open", "hydrate:v1", "invalidate:hydrate-mismatch", "close"]);
+        assert.deepEqual(wrong.binds, [], "the turn never binds");
+
+        const invalid = storeOwnedWorker(tmpDir, null, { invalidLease: true });
+        const unusable = await invalid.run("s-invalid", 0);
+        assert.equal(unusable.type, "error");
+        assert.equal(unusable.retryable, false);
+        assert.match(unusable.message, /^STORE_OWNED_LEASE_INVALID: /);
+        assert.deepEqual(invalid.log, ["open", "close"]);
+
+        // Without invalidateWarmCache: a cold lease runs and commits; the next turn's lease reports the warm sandbox and is refused.
+        const noInvalidate = storeOwnedWorker(tmpDir, null, { noInvalidate: true });
+        assert.equal((await noInvalidate.run("s-noinv", 0)).snapshotVersion, 1);
+        const warm = await noInvalidate.run("s-noinv", 1);
+        assert.equal(warm.type, "error");
+        assert.equal(warm.retryable, false);
+        assert.match(warm.message, /^STORE_OWNED_LEASE_INVALID: .*no invalidateWarmCache/);
+        assert.deepEqual(noInvalidate.log, ["open", "close", "open", "close"]);
+        assert.deepEqual(noInvalidate.binds, [false]);
+
+        // Overlapping attempts of one turn on two workers (the first's activity lock was lost) and one provider: the second is not served the
+        // first's sandbox as warm, and the committed archive holds nothing of the first.
+        const log = [];
+        const shared = storeOwnedProvider(log);
+        shared.dehydrate = async (_request, sandbox) => ({ archiveBytes: new TextEncoder().encode(`packed-by-${sandbox.id}`), codec: "gzip" });
+        const workerA = storeOwnedTurns(tmpDir, shared);
+        const workerB = storeOwnedTurns(tmpDir, shared);
+        const stored = async () => new TextDecoder().decode((await workerA.sessionStore.readSnapshotArchive("s-overlap", 0)).archiveBytes);
+        workerA.manager.getOrCreate = async () => ({ async runTurn() { return { type: "completed", content: "answer 0" }; } });
+        assert.equal((await workerA.run("s-overlap", 0)).snapshotVersion, 1);
+        assert.equal(await stored(), "packed-by-host-1");
+        let releaseA;
+        const bodyA = new Promise((resolve) => { releaseA = resolve; });
+        workerA.manager.getOrCreate = async () => ({ runTurn: () => bodyA });
+        workerB.manager.getOrCreate = async () => ({ async runTurn() { return { type: "completed", content: "answer B" }; } });
+        // A resumes the warm sandbox that holds v1, and its body is still running when B opens.
+        const attemptA = workerA.run("s-overlap", 1);
+        while (shared.handlers.length < 2) await new Promise((resolve) => setTimeout(resolve, 5));
+        const attemptB = await workerB.run("s-overlap", 1);
+        assert.equal(attemptB.type, "completed", JSON.stringify(attemptB));
+        assert.equal(attemptB.snapshotVersion, 2);
+        assert.deepEqual(log.splice(0), ["open", "close", "open", "open", "hydrate:v1", "close"], "A's open is warm; B opens a fresh sandbox and hydrates it");
+        assert.equal(await stored(), "packed-by-host-2");
+        releaseA({ type: "completed", content: "answer A" });
+        const adopted = await attemptA;
+        assert.equal(adopted.content, "answer B", "A adopts the committed result");
+        assert.equal(adopted.snapshotVersion, 2);
+        assert.deepEqual(log.splice(0), ["invalidate:already-committed", "close"]);
+        assert.equal(await stored(), "packed-by-host-2", "nothing of A was stored");
     } finally {
         fs.rmSync(tmpDir, { recursive: true, force: true });
     }

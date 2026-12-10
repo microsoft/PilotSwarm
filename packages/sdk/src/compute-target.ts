@@ -14,7 +14,10 @@ export const COMPUTE_KIND_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
 /** A target id is opaque: letters, digits and `._:-`, starting with a letter or digit. Never reused. */
 export const COMPUTE_TARGET_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 
-/** The state policies a compute target may declare. This build implements none of them, so a worker refuses to start with an enabled target. */
+/**
+ * The state policies a compute target may declare. This build implements "store-owned" (remote-store-owned.ts); a worker refuses to start with an enabled target
+ * it cannot serve (PilotSwarmWorker's start check).
+ */
 export const COMPUTE_STATE_POLICIES = Object.freeze(["store-owned"] as const);
 export type ComputeStatePolicy = (typeof COMPUTE_STATE_POLICIES)[number];
 
@@ -65,6 +68,11 @@ export interface ComputeSessionReleaseRequest {
 export interface ComputeProvider {
     readonly kind: string;
     readonly supportedStatePolicies: readonly ComputeStatePolicy[];
+    /**
+     * `statePolicy: "store-owned"`: open one turn's lease to a remote runtime (remote-store-owned.ts). Its client is created for that turn of that session, with the
+     * request's handler; a client is never shared by two sessions' leases at once.
+     */
+    openStoreOwned?(request: import("./remote-store-owned.js").RemoteStoreOwnedOpenRequest): Promise<import("./remote-store-owned.js").RemoteStoreOwnedLease>;
     /**
      * A session on one of this provider's targets was deleted. Best effort: sent when a worker that has this provider sees the deletion, never for a
      * session that only completed, was cancelled or failed. Some deletions run no worker activity at all (a delete through PilotSwarmClient.deleteSession,
@@ -285,6 +293,9 @@ function validateAndSnapshotComputeProvider(provider: ComputeProvider): Register
     const policies = Array.isArray(declared) ? denseArrayElements(declared) : undefined;
     if (!policies || policies.length === 0 || !policies.every(isComputeStatePolicy)) {
         throw new ComputeTargetError(`compute provider ${kind} must declare at least one valid supportedStatePolicies entry, as a dense array`);
+    }
+    if (provider.openStoreOwned !== undefined && typeof provider.openStoreOwned !== "function") {
+        throw new ComputeTargetError(`compute provider ${kind} openStoreOwned must be a function when set`);
     }
     if (provider.releaseSession !== undefined && typeof provider.releaseSession !== "function") {
         throw new ComputeTargetError(`compute provider ${kind} releaseSession must be a function when set`);
