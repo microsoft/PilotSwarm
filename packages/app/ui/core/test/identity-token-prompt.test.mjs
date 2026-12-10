@@ -76,7 +76,7 @@ const approvalEvent = (over = {}) => ({
     eventType: "identity.token_approval_requested",
     seq: 10,
     createdAt: new Date(NOW).toISOString(),
-    data: { requestId: "r-1", resource: "example-api", scope: SCOPE, action: "Use Example API as you (example_rest GET)", agent: "generic", kind: "approval", ...over },
+    data: { requestId: "r-1", resource: "example-api", credentialProvider: "test-provider", scope: SCOPE, action: "Use Example API as you (example_rest GET)", agent: "generic", kind: "approval", ...over },
 });
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -104,7 +104,7 @@ test("TP-02 Allow acquires a token for the scope (popup allowed) and submits it;
     await settle();
     await controller.confirmModal();
     await settle();
-    assert.deepEqual(calls.acquire, [{ scope: SCOPE, interactive: true }]);
+    assert.deepEqual(calls.acquire, [{ provider: "test-provider", scope: SCOPE, interactive: true }]);
     assert.deepEqual(calls.submit, [{ sessionId: "idc", requestId: "r-1", token: CANARY, action: "Use Example API as you (example_rest GET)" }]);
     assert.equal(modalOf(store), null);
     noCanary(store);
@@ -129,7 +129,7 @@ test("TP-04 a renewal near expiry is answered silently, without a prompt", async
     await settle();
     await settle();
     assert.equal(modalOf(store), null);
-    assert.deepEqual(calls.acquire, [{ scope: SCOPE, interactive: false }]);
+    assert.deepEqual(calls.acquire, [{ provider: "test-provider", scope: SCOPE, interactive: false }]);
     assert.deepEqual(calls.submit, [{ sessionId: "idc", requestId: "r-2", token: CANARY, action: "Use Example API as you (example_rest GET)" }]);
     noCanary(store);
 });
@@ -270,7 +270,7 @@ test("TP-12 the title is read live when the pop-up renders: a rename shows at on
 // prompt appears whichever session is selected, or none. Sessions "cron1" and "cron2" are not in the list.
 const queued = (over = {}) => ({
     requestId: "q-1", sessionId: "cron1", sessionShortId: "cron1", rootSessionId: "cron1",
-    resource: "example-api", scope: SCOPE, action: "Use Example API as you (example_rest GET)", agent: "generic", kind: "approval",
+    resource: "example-api", credentialProvider: "test-provider", scope: SCOPE, action: "Use Example API as you (example_rest GET)", agent: "generic", kind: "approval",
     expiresAt: NOW + 90_000, expiresAtUtc: new Date(NOW + 90_000).toISOString(),
     toolName: "example_rest", provider: "Example API", target: "acct", maskedCall: "GET /{account}/me/profile",
     ...over,
@@ -297,7 +297,7 @@ test("TP-13 a request from an unselected root that is not in the session list op
     assert.ok(!JSON.stringify(store.getState()).includes("Summarize my work items"), "no prompt text in UI state");
     await controller.confirmModal();
     await settle();
-    assert.deepEqual(calls.acquire, [{ scope: SCOPE, interactive: true }]);
+    assert.deepEqual(calls.acquire, [{ provider: "test-provider", scope: SCOPE, interactive: true }]);
     assert.deepEqual(calls.submit.map((c) => [c.sessionId, c.requestId]), [["cron1", "q-1"]]);
     noCanary(store);
 });
@@ -478,7 +478,7 @@ test("TP-26 a request that expires during sign-in is not submitted; a stale rene
     noCanary(store);
 
     const renew = makeController();
-    await renew.controller._renewIdentityTokenSilently({ sessionId: "idc", requestId: "r-old", scope: SCOPE, resource: "example-api", kind: "renewal", expiresAt: Date.now() - 1 });
+    await renew.controller._renewIdentityTokenSilently({ sessionId: "idc", requestId: "r-old", scope: SCOPE, credentialProvider: "test-provider", resource: "example-api", kind: "renewal", expiresAt: Date.now() - 1 });
     await settle();
     assert.deepEqual(renew.calls.acquire, [], "a stale renewal does not sign in");
     assert.deepEqual(renew.calls.submit, []);
@@ -610,7 +610,7 @@ test("TP-30 Allow whose silent token the portal rejects retries once in a pop-up
     await settle();
     await controller.confirmModal();
     await settle();
-    assert.deepEqual(calls.acquire, [{ scope: SCOPE, interactive: true }, { scope: SCOPE, interactive: true, forceRefresh: true }],
+    assert.deepEqual(calls.acquire, [{ provider: "test-provider", scope: SCOPE, interactive: true }, { provider: "test-provider", scope: SCOPE, interactive: true, forceRefresh: true }],
         "one forced pop-up after the rejected silent token");
     assert.equal(submits, 2);
     const modal = modalOf(store);
@@ -624,7 +624,7 @@ test("TP-30 Allow whose silent token the portal rejects retries once in a pop-up
     controller.transport.submitIdentityToken = async (sessionId, requestId, token, action) => { calls.submit.push({ sessionId, requestId, token, action }); return { ok: true }; };
     await controller.confirmModal();
     await settle();
-    assert.deepEqual(calls.acquire.at(-1), { scope: SCOPE, interactive: true, forceRefresh: true });
+    assert.deepEqual(calls.acquire.at(-1), { provider: "test-provider", scope: SCOPE, interactive: true, forceRefresh: true });
     assert.equal(modalOf(store), null);
     assert.equal(selectConfirmModal(store.getState()), null);
 });

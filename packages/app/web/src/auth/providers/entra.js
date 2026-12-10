@@ -136,6 +136,9 @@ export function createEntraBrowserAuthProvider() {
          * refused a cached token) skips the cache and signs in in a popup.
          * Only the access token leaves MSAL.
          */
+        async getDelegatedValue(target, options) {
+            return this.getScopedToken(target?.request?.scope, options);
+        },
         async getScopedToken(scope, { interactive = false, forceRefresh = false } = {}) {
             if (!msal || !account) throw Object.assign(new Error("not signed in"), { errorCode: "no_account" });
             const scopes = String(scope || "").split(/\s+/).filter(Boolean);

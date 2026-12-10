@@ -38,8 +38,8 @@ const baseEnv = () => ({
     ...fixtureKeyProviderEnv(),
     PILOTSWARM_IDENTITY_SESSIONS: "1",
     PILOTSWARM_IDENTITY_TOKEN_RESOURCES: JSON.stringify({
-        [FIXTURE_RESOURCE_KEY]: { displayName: "Example API", resource: FIXTURE_RESOURCE },
-        [OTHER_KEY]: { displayName: "Other API", resource: OTHER_RESOURCE },
+        [FIXTURE_RESOURCE_KEY]: { provider: "entra", displayName: "Example API", resource: FIXTURE_RESOURCE },
+        [OTHER_KEY]: { provider: "entra", displayName: "Other API", resource: OTHER_RESOURCE },
     }),
 });
 

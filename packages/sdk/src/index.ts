@@ -212,6 +212,31 @@ export {
     IDENTITY_TOKEN_REVOKED,
 } from "./identity-token-broker.js";
 export { checkDelegatedTokenClaims, identityTokenClaimsOf, IDENTITY_TOKEN_CLAIMS_REFUSED } from "./identity-token-claims.js";
+export {
+    createDelegatedCredentialRegistry,
+    delegatedCredentialProviders,
+    bearerCredential,
+    IDENTITY_TOKEN_PROVIDER_UNKNOWN,
+    IDENTITY_TOKEN_CREDENTIAL_UNSUPPORTED,
+} from "./identity-credential-provider.js";
+export type {
+    DelegatedCredential,
+    DelegatedCredentialProvider,
+    DelegatedCredentialRegistry,
+    CredentialTarget,
+    CredentialOwner,
+    ValidatedCredential,
+    ResolvedCredentialTarget,
+} from "./identity-credential-provider.js";
+export {
+    registerBuiltinDelegatedCredentialProviders,
+    createEntraDelegatedCredentialProvider,
+    resolveEntraTarget,
+    entraSubjectOf,
+    ENTRA_PROVIDER_ID,
+} from "./identity-providers/index.js";
+export type { EntraProviderOptions } from "./identity-providers/index.js";
+export { credentialTargetOf } from "./identity-token-resources.js";
 export { resolveIdentityTokenResources, getIdentityTokenResource, identityTokenResourceForAudience, IDENTITY_TOKEN_RESOURCES_ENV, IDENTITY_TOKEN_RESOURCE_INVALID, IDENTITY_TOKEN_RESOURCE_UNKNOWN } from "./identity-token-resources.js";
 export { createPgIdentityTokenStore, checkIdentityTokenLogin, IDENTITY_TOKEN_LOGIN_BYPASSES_RLS, sanitizeIdentityTokenRequestedScope, IDENTITY_TOKEN_REQUEST_NOT_FOUND, IDENTITY_TOKEN_HANDOFF_MAX_TTL_MS } from "./identity-token-store.js";
 export {

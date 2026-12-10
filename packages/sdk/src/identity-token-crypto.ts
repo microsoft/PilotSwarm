@@ -20,7 +20,7 @@
 import crypto from "node:crypto";
 import { IdentitySessionError } from "./identity-sessions.js";
 import { registerSensitiveKey } from "./identity-secret-redaction.js";
-import { identityTokenProfile, type IdentityTokenProfile } from "./identity-token-profile.js";
+import { delegatedCredentialProviders, type DelegatedCredentialRegistry } from "./identity-credential-provider.js";
 
 export const IDENTITY_TOKEN_DECRYPT_FAILED = "IDENTITY_TOKEN_DECRYPT_FAILED";
 export const IDENTITY_TOKEN_KEY_PROVIDER_REFUSED = "IDENTITY_TOKEN_KEY_PROVIDER_REFUSED";
@@ -369,7 +369,8 @@ function vaultIdentityFromEnv(env: Record<string, string | undefined>): { client
 
 /** The complete token configuration: every setting a seal, an open or a call with a user token depends on. */
 export interface IdentityTokenConfig {
-    readonly profile: IdentityTokenProfile;
+    /** Each registered delegated credential provider's checked settings, by provider id. */
+    readonly providers: Readonly<Record<string, unknown>>;
     readonly keyId: string;
     readonly pins: KeyPins;
 }
@@ -378,10 +379,14 @@ export interface IdentityTokenConfig {
  * Validate the complete token configuration. The portal checks it before it seals, the worker before it
  * registers the tool and again before every token use (also a warm-cache hit). Checks, in order: a key
  * provider is configured (IDENTITY_TOKEN_KEY_PROVIDER_MISSING) and is key-vault, the live switch is exactly "1"
- * (IDENTITY_TOKEN_LIVE_DISABLED), the tenant and client (IDENTITY_TOKEN_PROFILE_UNCONFIGURED), then the key pins, the active key id and the dedicated vault
+ * (IDENTITY_TOKEN_LIVE_DISABLED), every registered delegated credential provider's settings (none registered
+ * refuses with IDENTITY_TOKEN_PROVIDER_UNKNOWN), then the key pins, the active key id and the dedicated vault
  * identity (IDENTITY_TOKEN_KEY_PROVIDER_REFUSED). Nothing is defaulted and nothing is called.
  */
-export function identityTokenConfigFromEnv(env: Record<string, string | undefined> = process.env): IdentityTokenConfig {
+export function identityTokenConfigFromEnv(
+    env: Record<string, string | undefined> = process.env,
+    options: { providers?: DelegatedCredentialRegistry } = {},
+): IdentityTokenConfig {
     const kind = String(env?.[IDENTITY_TOKEN_KEY_PROVIDER_ENV] ?? "").trim();
     if (!kind) {
         throw own(new IdentitySessionError("No identity token key provider is configured.", IDENTITY_TOKEN_KEY_PROVIDER_MISSING, 503));
@@ -390,12 +395,12 @@ export function identityTokenConfigFromEnv(env: Record<string, string | undefine
     if (String(env?.[IDENTITY_TOKEN_LIVE_ENV] ?? "").trim() !== "1") {
         throw own(new IdentitySessionError(`${IDENTITY_TOKEN_LIVE_DISABLED}: live user tokens are switched off.`, IDENTITY_TOKEN_LIVE_DISABLED, 503));
     }
-    const profile = identityTokenProfile(env);
+    const providers = (options.providers ?? delegatedCredentialProviders).checkConfig(env);
     const pins = keyPinsFromEnv(env);
     const keyId = String(env?.[IDENTITY_TOKEN_KEY_ID_ENV] ?? "").trim();
     if (!pinnedKeyId(keyId, pins)) throw refused(`${IDENTITY_TOKEN_KEY_ID_ENV} must be the approved Key Vault key and version.`);
     vaultIdentityFromEnv(env);
-    return Object.freeze({ profile, keyId, pins });
+    return Object.freeze({ providers, keyId, pins });
 }
 
 /**
@@ -442,12 +447,15 @@ function federatedVaultTokenSource(env: Record<string, string | undefined>): () 
 /**
  * Build the key provider from settings; this is the only way to get an authentic provider. No provider configured
  * answers null (callers refuse with IDENTITY_TOKEN_KEY_PROVIDER_MISSING). key-vault needs the complete token
- * configuration (identityTokenConfigFromEnv): the live switch, the tenant and client, the key pins, an active key id inside them, and the dedicated vault identity; anything missing
+ * configuration (identityTokenConfigFromEnv): the live switch, the provider settings, the key pins, an active key id inside them, and the dedicated vault identity; anything missing
  * or else is refused.
  * There is no injection point: no provider, token source or fetch can be passed in.
  */
-export function keyProviderFromEnv(env: Record<string, string | undefined> = process.env): IdentityTokenKeyProvider | null {
+export function keyProviderFromEnv(
+    env: Record<string, string | undefined> = process.env,
+    options: { providers?: DelegatedCredentialRegistry } = {},
+): IdentityTokenKeyProvider | null {
     if (!String(env?.[IDENTITY_TOKEN_KEY_PROVIDER_ENV] ?? "").trim()) return null;
-    const { keyId, pins } = identityTokenConfigFromEnv(env);
+    const { keyId, pins } = identityTokenConfigFromEnv(env, options);
     return createKeyVaultKeyProvider({ keyId, pins, getAccessToken: federatedVaultTokenSource(env) });
 }

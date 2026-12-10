@@ -52,18 +52,18 @@ test("every resource is requested as <resource>/.default from configuration; the
     assert.equal(fixture.displayName, "Example API");
     // A made-up resource from configuration: its scope is derived, its audience defaults to the resource.
     const env = (cfg) => ({ PILOTSWARM_IDENTITY_TOKEN_RESOURCES: JSON.stringify(cfg) });
-    const widgets = resolveIdentityTokenResources(env({ widgets: { resource: "api://contoso-widgets/" } })).widgets;
+    const widgets = resolveIdentityTokenResources(env({ widgets: { provider: "entra", resource: "api://contoso-widgets/" } })).widgets;
     assert.deepEqual({ resource: widgets.resource, scope: widgets.scope, audiences: widgets.audiences },
         { resource: "api://contoso-widgets", scope: "api://contoso-widgets/.default", audiences: ["api://contoso-widgets"] });
-    assert.equal(resolveIdentityTokenResources(env({ widgets: { resource: "api://contoso-widgets", scope: "api://contoso-widgets/.default" } })).widgets.scope,
+    assert.equal(resolveIdentityTokenResources(env({ widgets: { provider: "entra", resource: "api://contoso-widgets", scope: "api://contoso-widgets/.default" } })).widgets.scope,
         "api://contoso-widgets/.default", "the same derived scope may be spelled out");
     const refused = [
         [{ widgets: { scope: "offline_access" } }, "a resource is required"],
-        [{ widgets: { resource: "api://contoso-widgets", scope: "api://contoso-widgets/Widgets.Read" } }, "a resource cannot name its scopes"],
-        [{ widgets: { resource: "api://contoso-widgets", scope: "api://contoso-widgets/.default offline_access" } }, "no refresh-token scope"],
-        [{ widgets: { resource: "api://contoso-widgets/.default" } }, "the resource is not a scope"],
-        [{ widgets: { resource: "api://contoso widgets" } }, "a malformed resource"],
-        [{ "Bad Key": { resource: "api://contoso-widgets" } }, "a malformed key"],
+        [{ widgets: { provider: "entra", resource: "api://contoso-widgets", scope: "api://contoso-widgets/Widgets.Read" } }, "a resource cannot name its scopes"],
+        [{ widgets: { provider: "entra", resource: "api://contoso-widgets", scope: "api://contoso-widgets/.default offline_access" } }, "no refresh-token scope"],
+        [{ widgets: { provider: "entra", resource: "api://contoso-widgets/.default" } }, "the resource is not a scope"],
+        [{ widgets: { provider: "entra", resource: "api://contoso widgets" } }, "a malformed resource"],
+        [{ "Bad Key": { provider: "entra", resource: "api://contoso-widgets" } }, "a malformed key"],
     ];
     for (const [cfg, why] of refused) {
         assert.throws(() => resolveIdentityTokenResources(env(cfg)), (err) => err?.code === "IDENTITY_TOKEN_RESOURCE_INVALID", why);

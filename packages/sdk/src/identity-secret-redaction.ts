@@ -22,6 +22,19 @@ const JWT_RE = /eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/g;
 const BEARER_RE = /\bBearer\s+[^\s"',;]+/gi;
 const AUTHORIZATION_RE = /(authorization["']?\s*[:=]\s*["']?)(?:(Basic|Bearer)\s+)?[^\s"',;]+/gi;
 
+/** Patterns registered by delegated credential providers, applied after the generic ones. */
+const providerPatterns: RegExp[] = [];
+
+/** Add a provider's credential patterns to every redaction. Global flags are forced; a pattern is added once. */
+export function registerIdentityRedactionPatterns(patterns: readonly RegExp[]): void {
+    for (const pattern of patterns ?? []) {
+        if (!(pattern instanceof RegExp)) continue;
+        const flags = pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`;
+        if (providerPatterns.some((p) => p.source === pattern.source && p.flags === flags)) continue;
+        providerPatterns.push(new RegExp(pattern.source, flags));
+    }
+}
+
 /** Data keys that are live right now, by reference (their encodings are never kept). */
 const liveKeys = new Set<{ key: Buffer }>();
 
@@ -77,6 +90,7 @@ export function redactIdentitySecrets(text: unknown): string {
     out = out.replace(JWT_RE, REDACTED);
     out = out.replace(AUTHORIZATION_RE, (_m, prefix: string, scheme: string | undefined) => `${prefix}${scheme ? `${scheme} ` : ""}${REDACTED}`);
     out = out.replace(BEARER_RE, `Bearer ${REDACTED}`);
+    for (const pattern of providerPatterns) out = out.replace(pattern, REDACTED);
     return out;
 }
 

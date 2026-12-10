@@ -1,0 +1,193 @@
+/**
+ * Identity sessions: the provider-neutral credential core, exercised with a fake provider only.
+ *
+ * Core (registry, resources, userFetch, redaction) must work for any registered delegated credential provider and
+ * must refuse a target whose provider is missing or unregistered. The one built-in provider is checked separately at
+ * the end: its subject is the token's `oid`, and it never attaches a credential it does not support.
+ */
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { fixtureKeyProviderEnv } from "../support/identity-token-fixture.mjs";
+
+const core = () => import("../../dist/identity-credential-provider.js");
+const resourcesMod = () => import("../../dist/identity-token-resources.js");
+const userFetchMod = () => import("../../dist/identity-user-fetch.js");
+const redaction = () => import("../../dist/identity-secret-redaction.js");
+const builtins = () => import("../../dist/identity-providers/index.js");
+
+const CANARY = "FAKECRED-5be1c0ffee";
+const HOST = "svc.fake.test";
+const OWNER = Object.freeze({ provider: "fake", subject: "user-1" });
+
+/** A provider that knows nothing of any real issuer: it names targets by `service` and sends `X-Fake-Credential`. */
+function fakeProvider(overrides = {}) {
+    const calls = { apply: [], recheck: [] };
+    const provider = {
+        id: "fake",
+        delegated: true,
+        resolveTarget(key, value) {
+            const service = typeof value.service === "string" ? value.service : "";
+            if (!service) throw Object.assign(new Error("no service"), { code: "IDENTITY_TOKEN_RESOURCE_INVALID" });
+            return { resource: service, scope: `fake:${service}`, audiences: [service], request: { service } };
+        },
+        checkConfig() { return { ok: true }; },
+        async acceptHandoff(target, value, owner) {
+            return { issuer: "fake", subject: owner.subject, expiresAt: Date.now() + 60_000, credential: { kind: "bearer", token: value } };
+        },
+        recheck(stored) { calls.recheck.push(stored); },
+        async apply(req, cred, target) {
+            calls.apply.push({ cred, target });
+            const headers = new Headers(req.headers);
+            headers.set("x-fake-credential", cred.token);
+            return new Request(req, { headers });
+        },
+        redactionPatterns: [/FAKECRED-[a-z0-9]+/g],
+        renewWindowSeconds: 30,
+        ...overrides,
+    };
+    return { provider, calls };
+}
+
+const envWith = (resources) => ({ ...fixtureKeyProviderEnv(), PILOTSWARM_IDENTITY_TOKEN_RESOURCES: JSON.stringify(resources) });
+
+test("CORE-01 the registry: an empty registry refuses, a duplicate id refuses, an unknown id refuses, a malformed provider refuses", async () => {
+    const { createDelegatedCredentialRegistry, IDENTITY_TOKEN_PROVIDER_UNKNOWN } = await core();
+    const registry = createDelegatedCredentialRegistry();
+    assert.throws(() => registry.checkConfig({}), { code: IDENTITY_TOKEN_PROVIDER_UNKNOWN }, "no provider registered");
+    const { provider } = fakeProvider();
+    registry.register(provider);
+    assert.equal(registry.register(provider), provider, "registering the same provider again is a no-op");
+    assert.throws(() => registry.register(fakeProvider().provider), { code: IDENTITY_TOKEN_PROVIDER_UNKNOWN }, "another provider with the same id");
+    assert.throws(() => registry.get("other"), { code: IDENTITY_TOKEN_PROVIDER_UNKNOWN });
+    assert.throws(() => registry.get(undefined), { code: IDENTITY_TOKEN_PROVIDER_UNKNOWN });
+    assert.throws(() => registry.register({ ...fakeProvider().provider, id: "Bad Id" }), { code: IDENTITY_TOKEN_PROVIDER_UNKNOWN });
+    assert.throws(() => registry.register({ ...fakeProvider().provider, id: "nodeleg", delegated: false }), { code: IDENTITY_TOKEN_PROVIDER_UNKNOWN });
+    assert.deepEqual(registry.ids(), ["fake"]);
+    assert.deepEqual({ ...registry.checkConfig({}) }, { fake: { ok: true } });
+});
+
+test("CORE-02 every target names a registered provider: missing or unregistered refuses at startup; the provider resolves the rest", async () => {
+    const { createDelegatedCredentialRegistry, IDENTITY_TOKEN_PROVIDER_UNKNOWN } = await core();
+    const { resolveIdentityTokenResources, credentialTargetOf } = await resourcesMod();
+    const registry = createDelegatedCredentialRegistry();
+    registry.register(fakeProvider().provider);
+    const resolve = (r) => resolveIdentityTokenResources(envWith(r), { providers: registry });
+    assert.throws(() => resolve({ svc: { service: "svc" } }), { code: "IDENTITY_TOKEN_RESOURCE_INVALID" }, "no provider named");
+    assert.throws(() => resolve({ svc: { provider: "", service: "svc" } }), { code: "IDENTITY_TOKEN_RESOURCE_INVALID" }, "empty provider");
+    assert.throws(() => resolve({ svc: { provider: "entra", service: "svc" } }), { code: IDENTITY_TOKEN_PROVIDER_UNKNOWN }, "a provider this registry lacks");
+    assert.throws(() => resolve({ svc: { provider: "fake" } }), /no service/, "the provider validates its own fields");
+    const svc = resolve({ svc: { provider: "fake", displayName: "Fake Service", service: "svc" } }).svc;
+    assert.equal(svc.provider, "fake");
+    assert.equal(svc.scope, "fake:svc");
+    assert.deepEqual(credentialTargetOf(svc, [HOST]), { provider: "fake", key: "svc", request: { service: "svc" }, hosts: [HOST] });
+});
+
+test("CORE-03 userFetch attaches the credential only through the owning provider: core adds no Authorization header of its own", async () => {
+    const { createDelegatedCredentialRegistry } = await core();
+    const { createIdentityUserFetch } = await userFetchMod();
+    const registry = createDelegatedCredentialRegistry();
+    const { provider, calls } = fakeProvider();
+    registry.register(provider);
+    const sent = [];
+    const userFetch = createIdentityUserFetch({
+        providers: registry,
+        broker: { getToken: async () => ({ token: CANARY, expiresAt: Date.now() + 60_000, lease: { id: "l" } }), assertCurrent: async () => {} },
+        resolveIdentity: async () => ({ mode: "user", rootSessionId: "root-1", ...OWNER }),
+        env: envWith({ svc: { provider: "fake", displayName: "Fake Service", service: "svc" } }),
+        fetch: async (url, init) => { sent.push({ url: String(url), headers: new Headers(init?.headers) }); return new Response("{}", { status: 200 }); },
+        log: () => {},
+    })({ durableSessionId: "root-1", toolName: "fake_rest" });
+    const res = await userFetch({ audience: "svc", describe: { routeTemplate: "/x", target: "x", readOnly: true } }, `https://${HOST}/x`);
+    assert.equal(res.status, 200);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].headers.get("x-fake-credential"), CANARY, "the provider attached its credential");
+    assert.equal(sent[0].headers.get("authorization"), null, "core adds no Authorization header");
+    assert.equal(calls.apply.length, 1);
+    assert.deepEqual(calls.apply[0].cred, { kind: "bearer", token: CANARY });
+    assert.deepEqual(calls.apply[0].target, { provider: "fake", key: "svc", request: { service: "svc" }, hosts: [HOST] });
+});
+
+test("CORE-04 a provider that refuses to apply sends nothing; the refusal carries no credential", async () => {
+    const { createDelegatedCredentialRegistry, credentialUnsupported } = await core();
+    const { createIdentityUserFetch } = await userFetchMod();
+    const registry = createDelegatedCredentialRegistry();
+    registry.register(fakeProvider({ async apply() { throw credentialUnsupported(); } }).provider);
+    const sent = [];
+    const userFetch = createIdentityUserFetch({
+        providers: registry,
+        broker: { getToken: async () => ({ token: CANARY, expiresAt: Date.now() + 60_000, lease: { id: "l" } }), assertCurrent: async () => {} },
+        resolveIdentity: async () => ({ mode: "user", rootSessionId: "root-1", ...OWNER }),
+        env: envWith({ svc: { provider: "fake", service: "svc" } }),
+        fetch: async (url) => { sent.push(String(url)); return new Response("{}"); },
+        log: () => {},
+    })({ durableSessionId: "root-1", toolName: "fake_rest" });
+    let err;
+    try { await userFetch({ audience: "svc", describe: { routeTemplate: "/x", target: "x", readOnly: true } }, `https://${HOST}/x`); } catch (e) { err = e; }
+    assert.ok(err, "refused");
+    assert.equal(err.code, "IDENTITY_TOKEN_CREDENTIAL_UNSUPPORTED");
+    assert.ok(!String(err.message).includes(CANARY));
+    assert.equal(sent.length, 0, "nothing sent");
+});
+
+test("CORE-05 a registered provider's redaction patterns apply to every redacted sink", async () => {
+    const { createDelegatedCredentialRegistry } = await core();
+    const { redactIdentitySecrets, REDACTED } = await redaction();
+    const registry = createDelegatedCredentialRegistry();
+    registry.register(fakeProvider().provider);
+    const out = redactIdentitySecrets(`value=${CANARY} done`);
+    assert.ok(!out.includes(CANARY), out);
+    assert.ok(out.includes(REDACTED));
+});
+
+test("ENTRA-01 the built-in Entra provider: the subject is the token oid, and a non-bearer credential is never attached", async () => {
+    const { createDelegatedCredentialRegistry, IDENTITY_TOKEN_CREDENTIAL_UNSUPPORTED } = await core();
+    const { registerBuiltinDelegatedCredentialProviders, entraSubjectOf, ENTRA_PROVIDER_ID } = await builtins();
+    assert.equal(entraSubjectOf({ oid: "oid-alice", sub: "sub-alice", tid: "t" }), "oid-alice");
+    assert.equal(entraSubjectOf({ sub: "sub-alice" }), "", "never falls back to sub");
+    const registry = createDelegatedCredentialRegistry();
+    registerBuiltinDelegatedCredentialProviders(registry);
+    registerBuiltinDelegatedCredentialProviders(registry);
+    assert.deepEqual(registry.ids(), [ENTRA_PROVIDER_ID]);
+    const entra = registry.get(ENTRA_PROVIDER_ID);
+    const target = { provider: ENTRA_PROVIDER_ID, key: "k", request: {}, hosts: [HOST] };
+    const applied = await entra.apply(new Request(`https://${HOST}/`), { kind: "bearer", token: CANARY }, target);
+    assert.equal(applied.headers.get("authorization"), `Bearer ${CANARY}`);
+    for (const cred of [{ kind: "cookie", token: CANARY }, { kind: "bearer", token: "" }, null]) {
+        await assert.rejects(entra.apply(new Request(`https://${HOST}/`), cred, target), { code: IDENTITY_TOKEN_CREDENTIAL_UNSUPPORTED });
+    }
+});
+
+// ── Neutrality gate: core names no provider ─────────────────────────────────
+
+const SRC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../src");
+const CORE_FILES = [
+    "identity-credential-provider.ts",
+    "identity-token-resources.ts",
+    "identity-token-broker.ts",
+    "identity-token-store.ts",
+    "identity-user-fetch.ts",
+    "identity-secret-redaction.ts",
+];
+const FORBIDDEN = [
+    [/\bentra\b/i, "a provider name"],
+    [/\bmsal\b/i, "a provider library"],
+    [/login\.microsoftonline|sts\.windows\.net/i, "a provider endpoint"],
+    [/\b(tid|oid|idtyp|azp|appid|roles)\b/, "a provider claim"],
+    [/TENANT_ID|CLIENT_ID/, "a provider setting"],
+    [/\/\.default\b/, "a provider scope"],
+    [/from\s+["']\.\/(identity-providers\/|identity-token-profile|identity-token-claims)/, "a provider import"],
+];
+
+test("NEUTRAL-01 core files name no provider, provider claim, endpoint, setting or scope", () => {
+    const hits = [];
+    for (const file of CORE_FILES) {
+        const lines = fs.readFileSync(path.join(SRC, file), "utf8").split("\n");
+        lines.forEach((line, i) => {
+            for (const [re, what] of FORBIDDEN) if (re.test(line)) hits.push(`${file}:${i + 1} ${what}: ${line.trim()}`);
+        });
+    }
+    assert.deepEqual(hits, []);
+});

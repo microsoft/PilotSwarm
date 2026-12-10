@@ -41,6 +41,7 @@ import type { GraphStore } from "./graph-store.js";
 import { DEFAULT_CMS_SCHEMA, resolveStorageConfig, type StorageConfig } from "./storage-config.js";
 import { recordIdentityPlatformRefusal } from "./identity-sessions.js";
 import { attachIdentityToolDelegates, createIdentityUserDelegation } from "./identity-user-fetch.js";
+import { registerBuiltinDelegatedCredentialProviders } from "./identity-providers/index.js";
 import type { IdentityUserDelegation } from "./identity-user-fetch.js";
 import { identityToolAuditFromEnv, parseIdentityToolAudit, type IdentityToolAuditMode } from "./identity-tool-audit.js";
 import { maybeInstallIdentityRedaction } from "./identity-secret-redaction.js";
@@ -1404,6 +1405,7 @@ export class PilotSwarmWorker {
         // The owner-token path for tools that act as the user, only when the flag, token store, token resources and key
         // provider all admit it. Without it a Run-as-me session refuses those tools (never the cluster identity).
         // An expired sign-in with no open tab pauses the session's turn rather than only failing the tool.
+        registerBuiltinDelegatedCredentialProviders();
         this._identityUserDelegation = createIdentityUserDelegation({
             catalog: this._catalog as any,
             toolAudit: identityToolAudit,

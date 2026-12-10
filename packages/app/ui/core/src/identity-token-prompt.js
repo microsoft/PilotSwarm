@@ -14,6 +14,8 @@ const APPROVAL_FIELDS = [
     "toolName", "provider", "target", "maskedCall",
     // Scheme, host and path of the call. Never a query string or body.
     "baseUrl",
+    // The credential provider that serves the resource; the browser passes it through to sign-in.
+    "credentialProvider",
 ];
 
 /** The request fields the prompt shows about the tool call; copied from the sanitized event. */

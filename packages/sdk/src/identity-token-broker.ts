@@ -37,7 +37,11 @@ import {
 import { getIdentityTokenResource, type IdentityTokenResource, type IdentityTokenResources } from "./identity-token-resources.js";
 import { identitySecret, type IdentitySecret } from "./identity-secret-redaction.js";
 import { sanitizeIdentityTokenRequestedScope, type IdentityTokenRequestContext } from "./identity-token-store.js";
-import { checkDelegatedTokenClaims, identityTokenClaimsOf } from "./identity-token-claims.js";
+import {
+    bearerCredential,
+    delegatedCredentialProviders,
+    type DelegatedCredentialRegistry,
+} from "./identity-credential-provider.js";
 import { identityBaseUrl } from "./identity-base-url.js";
 export { IDENTITY_BASE_URL_MAX, identityBaseUrl } from "./identity-base-url.js";
 
@@ -54,7 +58,10 @@ export const IDENTITY_TOKEN_WRITER_OUTDATED = "IDENTITY_TOKEN_WRITER_OUTDATED";
 export const IDENTITY_TOKEN_APPROVAL_TIMEOUT_MS = 120_000;
 /** A stored token expires this long before the token does; a token closer to expiry than this is never served. */
 export const IDENTITY_TOKEN_EXPIRY_SKEW_MS = 5 * 60_000;
-/** Inside this window before the stored token expires, a silent renewal is requested. */
+/**
+ * The default renewal window. The broker uses the owning provider's renewWindowSeconds: inside that window before
+ * the stored token expires, a silent renewal is requested.
+ */
 export const IDENTITY_TOKEN_RENEW_WINDOW_MS = 10 * 60_000;
 
 export interface IdentityTokenOwner { provider: string; subject: string }
@@ -178,6 +185,8 @@ export interface IdentityTokenBrokerOptions {
     store: IdentityTokenStore;
     keyProvider: IdentityTokenKeyProvider | null | undefined;
     resources: IdentityTokenResources;
+    /** The delegated credential providers the resources name. Defaults to the process registry. */
+    providers?: DelegatedCredentialRegistry;
     recordEvent: (sessionId: string, event: { eventType: string; data: Record<string, unknown> }) => Promise<void>;
     /** Pause the session's turn when sign-in has expired and no tab renewed it. */
     onSignInExpired?: (sessionId: string) => unknown;
@@ -265,6 +274,7 @@ function revoked(): IdentitySessionError {
 
 export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): IdentityTokenBroker {
     const { resources } = options;
+    const providers = options.providers ?? delegatedCredentialProviders;
     const keyProvider = options.keyProvider;
     const env = options.env ?? process.env;
     const rawStore = options.store;
@@ -415,7 +425,9 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
             }
             const resource = getIdentityTokenResource(resources, request.resourceKey);
             // The complete token configuration is required on every call, before any handoff, stored token or vault use.
-            identityTokenConfigFromEnv(env);
+            identityTokenConfigFromEnv(env, { providers });
+            const provider = providers.get(resource.provider);
+            const renewWindowMs = provider.renewWindowSeconds * 1000;
             if (!keyProvider) {
                 throw new IdentitySessionError("No identity token key provider is configured.", IDENTITY_TOKEN_KEY_PROVIDER_MISSING, 503);
             }
@@ -424,9 +436,9 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
             const req = { ...request, owner: { provider: owner.provider, subject: owner.subject } };
             const renewalKey = JSON.stringify([req.rootSessionId, req.resourceKey, owner.provider, owner.subject]);
             const expired = () => signInExpired(req.sessionId, resource.displayName);
-            // Every token returned, from a handoff or the token store, must pass the portal's delegated-claim check.
+            // Every token returned, from a handoff or the token store, must pass its provider's recheck.
             const checkGrant = (token: string) => {
-                checkDelegatedTokenClaims(identityTokenClaimsOf(token));
+                provider.recheck({ issuer: "", subject: req.owner.subject, expiresAt: 0, credential: bearerCredential(token) });
             };
 
             // A silent renewal this broker asked for may have been answered: take that request's handoff only.
@@ -471,7 +483,7 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
                 }
                 // "Last served" is bookkeeping: a failed stamp never blocks a live token.
                 await store.markStoredTokenServed?.(req.rootSessionId, req.resourceKey, req.owner).catch(() => {});
-                if (cached.expiresAt - now() <= IDENTITY_TOKEN_RENEW_WINDOW_MS && !pendingRenewals.has(renewalKey)) {
+                if (cached.expiresAt - now() <= renewWindowMs && !pendingRenewals.has(renewalKey)) {
                     pendingRenewals.set(renewalKey, await requestToken(req, resource, "renewal"));
                 }
                 return {

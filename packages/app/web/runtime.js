@@ -1,8 +1,8 @@
 import { NodeSdkTransport } from "pilotswarm/host";
 import { systemSessionSharingError, workflowApprovalAnswers, workflowReaderView, IdentitySessionError, IDENTITY_TRANSPORT_INCOMPATIBLE, IDENTITY_FACTS_DISABLED, IDENTITY_TOOL_NOT_SUPPORTED, identitySessionsEnabled, configureUserSessionSettings, parseUserSessionSettings } from "pilotswarm-sdk";
 import { resolveAuthProviderId } from "./auth/config.js";
-import { sealIdentityToken, keyProviderFromEnv, identityTokenConfigFromEnv, isAuthenticIdentityTokenKeyProvider, identityTokenHandoffBinding, resolveIdentityTokenResources, getIdentityTokenResource, IDENTITY_TOKEN_NOT_IDENTITY_TREE, IDENTITY_TOKEN_REQUEST_NOT_FOUND, IDENTITY_TOKEN_HANDOFF_MAX_TTL_MS, sanitizeIdentityTokenRequestedScope } from "pilotswarm-sdk";
-import { validateIdentityToken } from "./identity-token-validate.js";
+import { sealIdentityToken, keyProviderFromEnv, identityTokenConfigFromEnv, isAuthenticIdentityTokenKeyProvider, identityTokenHandoffBinding, resolveIdentityTokenResources, getIdentityTokenResource, credentialTargetOf, IDENTITY_TOKEN_NOT_IDENTITY_TREE, IDENTITY_TOKEN_REQUEST_NOT_FOUND, IDENTITY_TOKEN_HANDOFF_MAX_TTL_MS, sanitizeIdentityTokenRequestedScope } from "pilotswarm-sdk";
+import { createPortalDelegatedCredentialProviders, assertPortalCredentialSettings } from "./identity-credential-providers.js";
 import { identityTokenRouteError, IDENTITY_TOKEN_ROUTE_METHODS } from "./identity-token-route-errors.js";
 import { adminCanAccessResource, adminCapabilities, ADMIN_SCOPE_POLICY_VERSION, getOperation, isOwnerOnlyArtifact, normalizeCanvasSlot, CANVAS_SLOT_ERROR } from "pilotswarm-sdk/api";
 import { projectFleetAccounting, projectUserAccounting, projectAgentWorkerState, projectWorker } from "pilotswarm-sdk/api";
@@ -321,6 +321,8 @@ function pendingIdentityTokenRequest(row, resources, iso) {
         return item;
     }
     item.scope = bound;
+    // The credential provider that owns the target: the page asks that provider's sign-in for the value.
+    item.credentialProvider = resources[row.resource].provider;
     return item;
 }
 
@@ -674,19 +676,22 @@ export class PortalRuntime {
 
     /**
      * Identity sessions: the token settings (tests override runtime.identityTokens with keyResolver/now and
-     * a test key provider, which is still refused unless it is authentic): the auth provider (only Entra may
-     * hand over tokens), the resources and the Key Vault key provider. The tenant and client are required
-     * settings read by the validator (no default); each audience and scope comes from the resource settings.
+     * a test key provider, which is still refused unless it is authentic): the portal sign-in provider, the
+     * delegated credential providers, the resources (each names its provider) and the key provider. A provider's
+     * own settings are read by that provider; each target's request comes from the resource settings.
      */
     _identityTokenSettings() {
         if (!this.identityTokens) {
             const env = process.env;
+            const providers = createPortalDelegatedCredentialProviders();
             this.identityTokens = {
                 authProviderId: resolveAuthProviderId({ env }),
-                resources: resolveIdentityTokenResources(env),
-                keyProvider: keyProviderFromEnv(env),
+                providers,
+                resources: resolveIdentityTokenResources(env, { providers }),
+                keyProvider: keyProviderFromEnv(env, { providers }),
             };
         }
+        if (!this.identityTokens.providers) this.identityTokens.providers = createPortalDelegatedCredentialProviders();
         return this.identityTokens;
     }
 
@@ -746,17 +751,15 @@ export class PortalRuntime {
      */
     /**
      * Where the portal seals, the complete token configuration must hold (live switch, key provider, tenant and
-     * client, token resources, key pins, the portal's vault identity), and the portal's Entra sign-in
-     * tenant must be the token profile's tenant. Checked on every submit, before the request lookup, any vault
-     * call or a handoff write, also when the key provider was built earlier with good settings.
+     * client, token resources, key pins, the portal's vault identity), and every provider's settings must agree
+     * with the portal's sign-in. Checked on every submit, before the request lookup, any vault call or a handoff
+     * write, also when the key provider was built earlier with good settings.
      */
     _assertIdentityTokenPortalConfig() {
         const env = this.identityTokens?.env ?? process.env;
-        const config = identityTokenConfigFromEnv(env);
-        const portalTenant = String(env?.PORTAL_AUTH_ENTRA_TENANT_ID ?? "").trim().toLowerCase();
-        if (!portalTenant || portalTenant !== config.profile.tenantId) {
-            throw new IdentitySessionError("tenant", "IDENTITY_TOKEN_PORTAL_TENANT_MISMATCH", 503);
-        }
+        const providers = this.identityTokens?.providers ?? createPortalDelegatedCredentialProviders();
+        const config = identityTokenConfigFromEnv(env, { providers });
+        assertPortalCredentialSettings(config, env);
         return config;
     }
 
@@ -956,21 +959,23 @@ export class PortalRuntime {
         }
 
         const settings = this._identityTokenSettings();
-        // With the token path on, only an Entra sign-in may hand over a token. No dev-auth or proxy fallback.
-        if (String(settings.authProviderId ?? "").toLowerCase() !== "entra") {
-            throw new IdentitySessionError("entra", "IDENTITY_TOKEN_ENTRA_REQUIRED", 403);
-        }
         const resource = getIdentityTokenResource(settings.resources, String(request.resource));
+        // Only a sign-in through the target's own provider may hand over its credential. No dev-auth or proxy
+        // fallback. (The code name is kept for existing clients.)
+        if (String(settings.authProviderId ?? "").toLowerCase() !== resource.provider) {
+            throw new IdentitySessionError("provider", "IDENTITY_TOKEN_ENTRA_REQUIRED", 403);
+        }
         // The token is checked against the scope set bound to the request. A request with no valid bound scope, or one
         // bound to a scope that is no longer configured, does not match a prompt the owner saw; refuse it (deny stays
         // available above) rather than check a different set.
         if (!identityTokenBoundScope(request.requestedScope, resource.scope)) {
             throw notFound();
         }
-        const { expiresAt } = await validateIdentityToken(params.token, {
-            resource, owner: ownerRef, principal: authContext?.principal ?? null,
-            keyResolver: settings.keyResolver, now: settings.now, env: settings.env,
-        });
+        const { expiresAt } = await settings.providers.get(resource.provider).acceptHandoff(
+            credentialTargetOf(resource), params.token, ownerRef, {
+                resource, principal: authContext?.principal ?? null,
+                keyResolver: settings.keyResolver, now: settings.now, env: settings.env,
+            });
         if (!settings.keyProvider) {
             throw new IdentitySessionError("missing", "IDENTITY_TOKEN_KEY_PROVIDER_MISSING", 503);
         }

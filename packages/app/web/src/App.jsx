@@ -679,10 +679,10 @@ function PortalWorkspace({ auth, portal, shellStyle }) {
     const transport = React.useMemo(() => new BrowserPortalTransport({
         getAccessToken: auth.getAccessToken,
         getResourceToken: auth.getResourceToken,
-        getScopedToken: auth.getScopedToken,
+        getDelegatedValue: auth.getDelegatedValue,
         onUnauthorized: auth.handleUnauthorized,
         onForbidden: auth.handleForbidden,
-    }), [auth.getAccessToken, auth.getResourceToken, auth.getScopedToken, auth.handleForbidden, auth.handleUnauthorized]);
+    }), [auth.getAccessToken, auth.getResourceToken, auth.getDelegatedValue, auth.handleForbidden, auth.handleUnauthorized]);
     const controller = React.useMemo(() => createWebPilotSwarmController({
         transport,
         mode: "remote",

@@ -322,7 +322,7 @@ test("UF-AUD only a configured resource or one of its audiences gets a token; an
     nothing(s, "no resources");
     // A listed audience and a trailing slash name the same resource.
     const AUD = "55555555-5555-5555-5555-555555555555";
-    const env = { ...ENV, PILOTSWARM_IDENTITY_TOKEN_RESOURCES: JSON.stringify({ [FIXTURE_RESOURCE_KEY]: { displayName: LABEL, resource: FIXTURE_RESOURCE, audiences: [FIXTURE_RESOURCE, AUD] } }) };
+    const env = { ...ENV, PILOTSWARM_IDENTITY_TOKEN_RESOURCES: JSON.stringify({ [FIXTURE_RESOURCE_KEY]: { provider: "entra", displayName: LABEL, resource: FIXTURE_RESOURCE, audiences: [FIXTURE_RESOURCE, AUD] } }) };
     const ok = setup();
     const userFetch = await userFetchFor(ok, { env });
     await userFetch({ audience: AUD, describe: DESCRIBE }, ITEM_URL);

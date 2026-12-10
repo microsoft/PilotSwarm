@@ -22,11 +22,13 @@ import {
     IDENTITY_TOKEN_KEY_PROVIDER_MISSING, IDENTITY_TOKEN_KEY_PROVIDER_REFUSED, IDENTITY_TOKEN_LIVE_DISABLED, identityTokenConfigFromEnv,
     keyProviderFromEnv,
 } from "./identity-token-crypto.js";
-import { IDENTITY_TOKEN_PROFILE_MISMATCH, IDENTITY_TOKEN_PROFILE_UNCONFIGURED } from "./identity-token-profile.js";
 import {
-    IDENTITY_TOKEN_RESOURCE_UNKNOWN, identityTokenResourceForAudience, resolveIdentityTokenResources, type IdentityTokenResource,
+    IDENTITY_TOKEN_CLAIMS_REFUSED, IDENTITY_TOKEN_CREDENTIAL_UNSUPPORTED, IDENTITY_TOKEN_PROFILE_MISMATCH, IDENTITY_TOKEN_PROFILE_UNCONFIGURED,
+    IDENTITY_TOKEN_PROVIDER_UNKNOWN, bearerCredential, delegatedCredentialProviders, type DelegatedCredentialRegistry,
+} from "./identity-credential-provider.js";
+import {
+    IDENTITY_TOKEN_RESOURCE_UNKNOWN, credentialTargetOf, identityTokenResourceForAudience, resolveIdentityTokenResources, type IdentityTokenResource,
 } from "./identity-token-resources.js";
-import { IDENTITY_TOKEN_CLAIMS_REFUSED } from "./identity-token-claims.js";
 import { identitySessionsEnabled, registerIdentityOwnerTokenTool, trustIdentityToolDelegate, trustedIdentityDelegateBinding } from "./identity-sessions.js";
 import { registerStampTool } from "./identity-tool-policy.js";
 import type { IdentitySecret } from "./identity-secret-redaction.js";
@@ -59,6 +61,7 @@ const BROKER_CODES: ReadonlySet<string> = new Set([
     IDENTITY_TOKEN_REVOKED, IDENTITY_TOKEN_STORE_UNAVAILABLE, IDENTITY_TOKEN_LIVE_DISABLED, IDENTITY_TOKEN_PROFILE_MISMATCH,
     IDENTITY_TOKEN_PROFILE_UNCONFIGURED, IDENTITY_TOKEN_KEY_PROVIDER_MISSING, IDENTITY_TOKEN_KEY_PROVIDER_REFUSED,
     IDENTITY_TOKEN_CLAIMS_REFUSED, IDENTITY_TOKEN_LOGIN_BYPASSES_RLS, IDENTITY_TOKEN_RESOURCE_UNKNOWN,
+    IDENTITY_TOKEN_PROVIDER_UNKNOWN, IDENTITY_TOKEN_CREDENTIAL_UNSUPPORTED,
 ]);
 
 const NEXT_REISSUE = "nothing was sent and the request was cancelled. Ask again, then click Allow when the prompt appears on any portal page.";
@@ -83,6 +86,8 @@ export function identityTokenNextStep(code: string): string {
         case IDENTITY_TOKEN_KEY_PROVIDER_REFUSED:
         case IDENTITY_TOKEN_LOGIN_BYPASSES_RLS:
         case IDENTITY_TOKEN_RESOURCE_UNKNOWN:
+        case IDENTITY_TOKEN_PROVIDER_UNKNOWN:
+        case IDENTITY_TOKEN_CREDENTIAL_UNSUPPORTED:
             return IDENTITY_NEXT_ENABLE_TOKENS;
         default: return `Next: ${NEXT_RETRY}`;
     }
@@ -157,6 +162,8 @@ export interface IdentityUserFetchOptions {
     resolveIdentity: (sessionId: string) => Promise<IdentityTreeInfo | null>;
     /** The token resources (PILOTSWARM_IDENTITY_TOKEN_RESOURCES) and the token configuration. */
     env?: Record<string, string | undefined>;
+    /** The delegated credential providers the resources name. Defaults to the process registry. */
+    providers?: DelegatedCredentialRegistry;
     fetch?: typeof fetch;
     timeoutMs?: number;
     log?: (message: string) => void;
@@ -296,6 +303,7 @@ export function createIdentityUserFetch(options: IdentityUserFetchOptions)
     : (invocation: any) => IdentityToolContext["userFetch"] {
     const fetchImpl = options.fetch ?? globalThis.fetch;
     const env = options.env ?? process.env;
+    const providers = options.providers ?? delegatedCredentialProviders;
     const log = options.log ?? ((m: string) => console.warn(m));
     const toolNameOf = (invocation: any) => typeof invocation?.toolName === "string" && TOOL_NAME.test(invocation.toolName)
         ? invocation.toolName as string : "unknown";
@@ -318,7 +326,7 @@ export function createIdentityUserFetch(options: IdentityUserFetchOptions)
         `Your ${label} token has expired; nothing was sent. ${identityTokenNextStep(IDENTITY_SIGNIN_EXPIRED)}`);
     const resourceFor = (audience: unknown): IdentityTokenResource => {
         try {
-            return identityTokenResourceForAudience(resolveIdentityTokenResources(env), audience);
+            return identityTokenResourceForAudience(resolveIdentityTokenResources(env, { providers }), audience);
         } catch (err: any) {
             const code = err?.code === IDENTITY_TOKEN_RESOURCE_UNKNOWN ? IDENTITY_TOKEN_RESOURCE_UNKNOWN : IDENTITY_TOKEN_PROFILE_UNCONFIGURED;
             throw new Err(code, `This deployment has no user-token resource for that audience; nothing was sent. ${IDENTITY_NEXT_ENABLE_TOKENS}`);
@@ -363,7 +371,7 @@ export function createIdentityUserFetch(options: IdentityUserFetchOptions)
         }
         await auditAttempt(track, identity, () => new Err(IDENTITY_AUDIT_UNAVAILABLE, "The call's audit record could not be written; nothing was sent."));
         // The complete token configuration is checked again at every call, before the broker opens anything.
-        try { identityTokenConfigFromEnv(env); } catch (err: any) {
+        try { identityTokenConfigFromEnv(env, { providers }); } catch (err: any) {
             const code = typeof err?.code === "string" && BROKER_CODES.has(err.code) ? err.code : IDENTITY_TOKEN_KEY_PROVIDER_REFUSED;
             throw new Err(code, `User tokens are not configured on this worker; nothing was sent. ${IDENTITY_NEXT_ENABLE_TOKENS}`);
         }
@@ -385,7 +393,15 @@ export function createIdentityUserFetch(options: IdentityUserFetchOptions)
             throw unavailable(label, typeof err?.code === "string" && BROKER_CODES.has(err.code) ? err.code : IDENTITY_TOKEN_UNAVAILABLE);
         }
         if (typeof expiresAt !== "number" || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) throw expired(label);
-        headers.set("authorization", `Bearer ${typeof token === "string" ? token : token.reveal()}`);
+        // The owning provider attaches the credential; the caller never sees it.
+        try {
+            const provider = providers.get(resource.provider);
+            const credential = bearerCredential(typeof token === "string" ? token : token.reveal());
+            const applied = await provider.apply(new Request(url.href, { headers }), credential, credentialTargetOf(resource, [url.host]));
+            headers = new Headers(applied.headers);
+        } catch (err: any) {
+            throw unavailable(label, typeof err?.code === "string" && BROKER_CODES.has(err.code) ? err.code : IDENTITY_TOKEN_UNAVAILABLE);
+        }
         const timeoutMs = typeof init.timeoutMs === "number" && init.timeoutMs > 0 ? init.timeoutMs : (options.timeoutMs ?? IDENTITY_USER_FETCH_DEFAULT_TIMEOUT_MS);
         // The caller may have aborted while the owner's token was being fetched.
         if (init.signal?.aborted) throw cancelled();
@@ -491,6 +507,8 @@ export interface IdentityUserDelegation {
 export function createIdentityUserDelegation(options: {
     catalog: IdentityTokenToolsCatalog | null | undefined;
     env?: Record<string, string | undefined>;
+    /** The delegated credential providers the resources name. Defaults to the process registry. */
+    providers?: DelegatedCredentialRegistry;
     log?: (message: string) => void;
     fetch?: typeof fetch;
     brokerOptions?: Partial<Pick<IdentityTokenBrokerOptions, "now" | "sleep" | "pollMs" | "approvalTimeoutMs" | "onSignInExpired" | "onApprovalWaiting">>;
@@ -500,6 +518,7 @@ export function createIdentityUserDelegation(options: {
     broker?: IdentityUserFetchOptions["broker"];
 }): IdentityUserDelegation | null {
     const env = options.env ?? process.env;
+    const providers = options.providers ?? delegatedCredentialProviders;
     const auditMode = options.toolAudit ?? identityToolAuditFromEnv(env);
     const catalog = options.catalog;
     if (!identitySessionsEnabled(env) || !catalog || typeof catalog.identityTokenStore !== "function") return null;
@@ -507,8 +526,8 @@ export function createIdentityUserDelegation(options: {
     let keyProvider;
     let resources;
     try {
-        keyProvider = keyProviderFromEnv(env);
-        resources = resolveIdentityTokenResources(env);
+        keyProvider = keyProviderFromEnv(env, { providers });
+        resources = resolveIdentityTokenResources(env, { providers });
     } catch (err: any) {
         // A fixed code only; no upstream message reaches the log.
         const code = typeof err?.code === "string" && /^IDENTITY_[A-Z_]{1,64}$/.test(err.code) ? err.code : IDENTITY_TOKEN_KEY_PROVIDER_REFUSED;
@@ -528,6 +547,7 @@ export function createIdentityUserDelegation(options: {
         store: catalog.identityTokenStore(),
         keyProvider,
         resources,
+        providers,
         recordEvent: (sessionId, event) => catalog.recordEvents(sessionId, [event]),
         env,
     });
@@ -546,6 +566,7 @@ export function createIdentityUserDelegation(options: {
         audit,
         resolveIdentity: (sessionId) => catalog.getSessionIdentity(sessionId),
         env,
+        providers,
         log,
         ...(options.fetch ? { fetch: options.fetch } : {}),
     });

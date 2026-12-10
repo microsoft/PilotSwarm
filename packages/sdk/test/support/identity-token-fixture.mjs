@@ -19,6 +19,10 @@ import os from "node:os";
 import path from "node:path";
 import assert from "node:assert/strict";
 import * as cryptoModule from "../../dist/identity-token-crypto.js";
+import { registerBuiltinDelegatedCredentialProviders } from "../../dist/identity-providers/index.js";
+
+// What a worker does at startup: the built-in providers are registered in the default registry.
+registerBuiltinDelegatedCredentialProviders();
 
 // Namespace import, so a build without these exports makes the tests fail by
 // assertion (failing-first evidence) rather than at module link time.
@@ -35,7 +39,7 @@ export const FIXTURE_WORKER_VAULT_CLIENT_ID = "44444444-4444-4444-4444-444444444
 export const FIXTURE_RESOURCE_KEY = "example-api";
 export const FIXTURE_RESOURCE = "api://example-api";
 export const FIXTURE_RESOURCE_HOST = "api.example.test";
-export const FIXTURE_RESOURCES_JSON = JSON.stringify({ [FIXTURE_RESOURCE_KEY]: { displayName: "Example API", resource: FIXTURE_RESOURCE } });
+export const FIXTURE_RESOURCES_JSON = JSON.stringify({ [FIXTURE_RESOURCE_KEY]: { provider: "entra", displayName: "Example API", resource: FIXTURE_RESOURCE } });
 export const FIXTURE_VAULT_HOST = "test-vault.vault.azure.net";
 export const FIXTURE_KEY_NAME = "test-token-kek";
 export const FIXTURE_KEY_VERSION = "0123456789abcdef0123456789abcdef";

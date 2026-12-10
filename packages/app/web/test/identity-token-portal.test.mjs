@@ -43,7 +43,7 @@ const TENANT = FIXTURE_TENANT_ID;
 const KEY = FIXTURE_RESOURCE_KEY;
 const API = FIXTURE_RESOURCE;
 const API_SCOPE = `${API}/.default`;
-const RESOURCES = { [KEY]: { displayName: "Example API", resource: API, audiences: [API, "https://api.example.test"], scope: API_SCOPE } };
+const RESOURCES = { [KEY]: { provider: "entra", key: KEY, displayName: "Example API", resource: API, audiences: [API, "https://api.example.test"], scope: API_SCOPE } };
 const ALICE = { provider: "entra", subject: "oid-alice" };
 const BOB = { provider: "entra", subject: "oid-bob" };
 const ADA = { provider: "entra", subject: "oid-ada" };
@@ -433,6 +433,7 @@ test("PT-18 the owner's approval queue lists pending requests from any of their 
         resource: KEY, scope: API_SCOPE, action: "Read Example API as you (example_rest POST)", agent: "helper", kind: "approval",
         expiresAtUtc: new Date(NOW + 60_000).toISOString(), expiresAt: NOW + 60_000,
         toolName: "example_rest", provider: "Example API", target: "acct", maskedCall: "POST /{account}/{project}/items/query",
+        credentialProvider: "entra",
     });
     assert.doesNotMatch(JSON.stringify(res), /envelope|bearer|"token"/i);
     // Titles are read live by the page; prompt text and raw paths are never served.

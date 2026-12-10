@@ -30,7 +30,7 @@ process.env.PILOTSWARM_IDENTITY_SESSIONS = "1";
 const TENANT = FIXTURE_TENANT_ID;
 const KEY = FIXTURE_RESOURCE_KEY;
 const API = FIXTURE_RESOURCE;
-const RESOURCES = { [KEY]: { resource: API, audiences: [API, "https://api.example.test"], scope: `${API}/.default` } };
+const RESOURCES = { [KEY]: { provider: "entra", key: KEY, resource: API, audiences: [API, "https://api.example.test"], scope: `${API}/.default` } };
 const ALICE = { provider: "entra", subject: "oid-alice" };
 const as = (p) => ({ principal: { ...p, tenantId: TENANT, oid: p.subject, tid: TENANT }, authorization: { role: "user" } });
 const NOW = Date.UTC(2026, 11, 3, 17, 0, 0);

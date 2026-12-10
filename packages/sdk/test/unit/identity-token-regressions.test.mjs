@@ -84,7 +84,7 @@ test("REG-02 there are no built-in resources and configuration cannot widen a re
     assert.deepEqual(resolveIdentityTokenResources({}), {}, "no resource unless configured");
     assert.equal(resolveIdentityTokenResources(fixtureProfileEnv())[FIXTURE_RESOURCE_KEY].scope, `${FIXTURE_RESOURCE}/.default`);
     for (const override of [
-        { [FIXTURE_RESOURCE_KEY]: { resource: FIXTURE_RESOURCE, scope: `${FIXTURE_RESOURCE}/user_impersonation` } },
+        { [FIXTURE_RESOURCE_KEY]: { provider: "entra", resource: FIXTURE_RESOURCE, scope: `${FIXTURE_RESOURCE}/user_impersonation` } },
         { [FIXTURE_RESOURCE_KEY]: { resource: FIXTURE_RESOURCE, scope: `${FIXTURE_RESOURCE}/code.read ${FIXTURE_RESOURCE}/items.read` } },
         { [FIXTURE_RESOURCE_KEY]: { resource: FIXTURE_RESOURCE, scope: `${FIXTURE_RESOURCE}/.default offline_access` } },
         { [FIXTURE_RESOURCE_KEY]: { resource: `${FIXTURE_RESOURCE}/.default` } },

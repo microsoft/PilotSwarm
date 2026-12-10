@@ -454,13 +454,18 @@ export function usePortalAuth(authConfig) {
         return providerRef.current.getResourceToken(resource);
     }, [state.authEnabled]);
 
-    /** Identity sessions: an access token for one delegated scope, for an identity session's tool call. */
-    const getScopedToken = React.useCallback(async (scope, options) => {
-        if (!state.authEnabled || !providerRef.current?.getScopedToken) {
-            throw Object.assign(new Error("Entra sign-in is not enabled on this portal"), { errorCode: "sign_in_unavailable" });
+    /**
+     * Identity sessions: the delegated value for one target, for an identity session's tool call. Only the signed-in
+     * provider can produce it: a target owned by another provider refuses.
+     */
+    const getDelegatedValue = React.useCallback(async (target, options) => {
+        const current = providerRef.current;
+        if (!state.authEnabled || typeof current?.getDelegatedValue !== "function"
+            || (target?.provider && target.provider !== authConfig?.provider)) {
+            throw Object.assign(new Error("Sign-in is not enabled on this portal"), { errorCode: "sign_in_unavailable" });
         }
-        return providerRef.current.getScopedToken(scope, options);
-    }, [state.authEnabled]);
+        return current.getDelegatedValue(target, options);
+    }, [state.authEnabled, authConfig?.provider]);
 
     return {
         ...state,
@@ -468,7 +473,7 @@ export function usePortalAuth(authConfig) {
         signOut,
         getAccessToken,
         getResourceToken,
-        getScopedToken,
+        getDelegatedValue,
         handleUnauthorized,
         handleForbidden,
     };

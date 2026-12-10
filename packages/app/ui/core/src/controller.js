@@ -9084,7 +9084,7 @@ export class PilotSwarmUiController {
         if (!this._identityTokenStillOffered(request, Number(request.expiresAt))) return;
         let token;
         try {
-            token = await this.transport.acquireIdentityToken({ scope: request.scope, interactive: false });
+            token = await this.transport.acquireIdentityToken({ provider: request.credentialProvider ?? null, scope: request.scope, interactive: false });
         } catch {
             // Silent sign-in failed: ask the owner, but only for a request the server still lists live.
             await this._reofferIdentityTokenRequest(request, "", { quiet: true });
@@ -9106,8 +9106,8 @@ export class PilotSwarmUiController {
         let token;
         try {
             token = await this.transport.acquireIdentityToken(forceRefresh
-                ? { scope: clean.scope, interactive: true, forceRefresh: true }
-                : { scope: clean.scope, interactive: true });
+                ? { provider: clean.credentialProvider ?? null, scope: clean.scope, interactive: true, forceRefresh: true }
+                : { provider: clean.credentialProvider ?? null, scope: clean.scope, interactive: true });
         } catch (error) {
             const code = typeof error?.errorCode === "string" ? error.errorCode : (typeof error?.code === "string" ? error.code : "");
             if (IDENTITY_TOKEN_POPUP_CODES.has(code)) {

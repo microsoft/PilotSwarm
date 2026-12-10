@@ -161,8 +161,8 @@ const resultText = (result) => String(result?.textResultForLlm ?? JSON.stringify
 test("PC-01 the complete profile is one validated, frozen configuration", () => {
     const config = identityTokenConfigFromEnv(fullEnv());
     assert.ok(Object.isFrozen(config), "frozen");
-    assert.equal(config.profile.tenantId, FIXTURE_TENANT_ID);
-    assert.deepEqual(Object.keys(config).sort(), ["keyId", "pins", "profile"], "the token configuration holds only the profile and the key");
+    assert.equal(config.providers.entra.tenantId, FIXTURE_TENANT_ID);
+    assert.deepEqual(Object.keys(config).sort(), ["keyId", "pins", "providers"], "the token configuration holds only the provider settings and the key");
     assert.deepEqual([...config.pins.versions], [FIXTURE_KEY_VERSION]);
     for (const [name, change, code] of PARTIAL) {
         assert.equal(codeOf(() => identityTokenConfigFromEnv(apply(fullEnv(), change))), code, name);
