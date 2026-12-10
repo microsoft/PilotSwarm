@@ -299,7 +299,10 @@ test("PT-10 deny writes a denied handoff with no envelope", async () => {
     assert.equal(handoffs.length, 1);
     assert.equal(handoffs[0].status, "denied");
     assert.equal(handoffs[0].envelope ?? null, null);
-    assert.ok(handoffs[0].ttlMs <= 120000);
+    // A non-blocking caller reads the answer on its next call, possibly hours later: the handoff lives as long as
+    // its request, never longer.
+    assert.ok(handoffs[0].ttlMs > 120000, `ttl ${handoffs[0].ttlMs}`);
+    assert.ok(handoffs[0].ttlMs <= REQ["r-1"].expiresAt - Date.now() + 1000, `ttl ${handoffs[0].ttlMs}`);
 });
 
 test("PT-11 a one-resource revoke marks the whole tree revoked (requests and handoffs too), and says it is still revoking", async () => {
