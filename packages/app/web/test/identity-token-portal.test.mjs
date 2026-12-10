@@ -732,16 +732,19 @@ const assertNoTokenBytes = (sink, token) => {
 };
 
 test("PT-29 a failed submit logs header, claims and JWKS diagnostics; a successful one logs the same without an error; never the token", async () => {
-    const { runtime } = fixture({ requests: REQ });
+    const failing = fixture({ requests: REQ }).runtime;
+    const passing = fixture({ requests: REQ }).runtime;
     const bad = await mint({ aud: "api://someone-else" });
     const good = await mint();
     const con = captureConsole();
     try {
-        await rejectsWith(runtime.call("submitIdentityToken", { sessionId: "idc", requestId: "r-1", action: "read repos", token: bad }, as(ALICE)), { code: "IDENTITY_TOKEN_INVALID", reason: "audience" });
-        await runtime.call("submitIdentityToken", { sessionId: "idc", requestId: "r-1", action: "read repos", token: good }, as(ALICE));
+        // The returned error carries only the allowlisted code; the reason is in the log line.
+        await rejectsWith(failing.call("submitIdentityToken", { sessionId: "idc", requestId: "r-1", action: "read repos", token: bad }, as(ALICE)), { code: "IDENTITY_TOKEN_INVALID" });
+        await passing.call("submitIdentityToken", { sessionId: "idc", requestId: "r-1", action: "read repos", token: good }, as(ALICE));
     } finally { con.restore(); }
     const failed = con.lines.filter((l) => l.includes("identity_token_handoff_failed")).map((l) => JSON.parse(l));
     assert.equal(failed.length, 1);
+    assert.equal(failed[0].reason, "audience");
     const iat = Math.floor(NOW / 1000);
     assert.deepEqual(failed[0].token, {
         header: { alg: "RS256", kid: "k1", typ: null }, nonce: false,
