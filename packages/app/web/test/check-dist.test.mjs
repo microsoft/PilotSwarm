@@ -15,6 +15,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import { findMissingDistAssets } from "../scripts/check-dist.mjs";
@@ -51,6 +52,48 @@ test("a missing index.html, or one that loads no script, is an error", () => {
         () => findMissingDistAssets(makeDist("<html><body></body></html>")),
         /no \/assets\/ script/,
     );
+});
+
+test("a missing preload or stylesheet is caught", () => {
+    const dir = makeDist(page("index-B0tkvDPl.js", "index-x.css"), ["index-B0tkvDPl.js"]);
+    assert.deepEqual(findMissingDistAssets(dir).sort(), ["/assets/index-x.css", "/assets/react-Bq1.js"]);
+});
+
+test("tag and attribute names match in any case", () => {
+    const dir = makeDist('<SCRIPT type="module" SRC="/assets/index-A.js"></SCRIPT>', []);
+    assert.deepEqual(findMissingDistAssets(dir), ["/assets/index-A.js"]);
+});
+
+test("a directory at an asset path is not the asset", () => {
+    const dir = makeDist(page("index-B0tkvDPl.js", "index-x.css"), ["react-Bq1.js", "index-x.css"]);
+    fs.mkdirSync(path.join(dir, "assets", "index-B0tkvDPl.js"));
+    assert.deepEqual(findMissingDistAssets(dir), ["/assets/index-B0tkvDPl.js"]);
+});
+
+test("a script src of bare /assets/ is not an entry script", () => {
+    assert.throws(
+        () => findMissingDistAssets(makeDist('<script type="module" src="/assets/"></script>')),
+        /no \/assets\/ script/,
+    );
+});
+
+const script = path.join(webDir, "scripts/check-dist.mjs");
+const run = (file, dir) => spawnSync(process.execPath, [file, dir], { encoding: "utf8" });
+
+test("the CLI exits 1 and names the missing file, 0 for a good dist", () => {
+    const bad = run(script, makeDist(page("index-YHK-Pyfn.js", "index-x.css"), ["react-Bq1.js", "index-x.css"]));
+    assert.equal(bad.status, 1);
+    assert.match(bad.stderr, /\/assets\/index-YHK-Pyfn\.js/);
+    const good = run(script, makeDist(page("index-A.js", "index-x.css"), ["index-A.js", "react-Bq1.js", "index-x.css"]));
+    assert.equal(good.status, 0, good.stderr);
+});
+
+test("the CLI runs when invoked through a symlinked directory", () => {
+    const link = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "ps-web-link-")), "scripts");
+    fs.symlinkSync(path.dirname(script), link);
+    const bad = run(path.join(link, "check-dist.mjs"), makeDist(page("index-Z.js", "index-x.css"), []));
+    assert.equal(bad.status, 1);
+    assert.match(bad.stderr, /\/assets\/index-Z\.js/);
 });
 
 test("the web build runs the check", () => {

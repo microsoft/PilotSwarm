@@ -10,23 +10,25 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const ASSET_REF = /\b(?:src|href)\s*=\s*["'](\/assets\/[^"'?#]+)/gi;
-const ASSET_SCRIPT = /<script\b[^>]*\bsrc\s*=\s*["']\/assets\//i;
+const ASSET_REF = /<(script|link)\b[^>]*?\b(?:src|href)\s*=\s*["'](\/assets\/[^"'?#]+)/gi;
+
+const isFile = (file) => fs.statSync(file, { throwIfNoEntry: false })?.isFile() ?? false;
 
 export function findMissingDistAssets(distDir) {
     const indexPath = path.join(distDir, "index.html");
-    if (!fs.existsSync(indexPath)) {
+    if (!isFile(indexPath)) {
         throw new Error(`${indexPath} is missing; run the web build first.`);
     }
     const html = fs.readFileSync(indexPath, "utf8");
-    if (!ASSET_SCRIPT.test(html)) {
+    const matches = [...html.matchAll(ASSET_REF)];
+    if (!matches.some((m) => m[1].toLowerCase() === "script")) {
         throw new Error(`${indexPath} loads no /assets/ script.`);
     }
-    const refs = new Set([...html.matchAll(ASSET_REF)].map((m) => m[1]));
-    return [...refs].filter((ref) => !fs.existsSync(path.join(distDir, ref)));
+    const refs = new Set(matches.map((m) => m[2]));
+    return [...refs].filter((ref) => !isFile(path.join(distDir, ref)));
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
     const distDir = path.resolve(process.argv[2] ?? fileURLToPath(new URL("../dist", import.meta.url)));
     try {
         const missing = findMissingDistAssets(distDir);
