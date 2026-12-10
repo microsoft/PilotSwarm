@@ -221,6 +221,8 @@ export interface IdentityTokenBrokerOptions {
     approvalTimeoutMs?: number;
     /** The settings the complete token configuration is checked against on every call (default: process.env). */
     env?: Record<string, string | undefined>;
+    /** One line per prompt the broker raises: names only, never a token (default: console.info). */
+    log?: (line: string) => void;
 }
 
 interface PendingRequest {
@@ -300,6 +302,7 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
     const providers = options.providers ?? delegatedCredentialProviders;
     const keyProvider = options.keyProvider;
     const env = options.env ?? process.env;
+    const log = options.log ?? ((line: string) => console.info(line));
     const rawStore = options.store;
     const store: IdentityTokenStore = {
         getStoredToken: (r, res, o) => guarded(() => rawStore.getStoredToken(r, res, o)),
@@ -422,6 +425,10 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
                 rootSessionId: req.rootSessionId, ...callContext,
             },
         };
+        log(JSON.stringify({
+            event: "identity_token_prompt", requestId, kind, sessionId: req.sessionId, rootSessionId: req.rootSessionId,
+            resource: req.resourceKey, agent,
+        }));
         await recordEvent(req.sessionId, event);
         // The owner watches the tree root; a sub-agent's request would otherwise never be shown there.
         if (req.rootSessionId !== req.sessionId) await recordEvent(req.rootSessionId, event);

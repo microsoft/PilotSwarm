@@ -106,6 +106,31 @@ test("stored-token miss: posts an approval event with no token, takes the handof
     assert.equal(ctx.now(), before);
 });
 
+test("each prompt logs one line naming its session and resource, never a token; no request means no prompt", async () => {
+    const lines = [];
+    let handed = false;
+    const ctx = await setup({
+        options: { log: (line) => lines.push(line) },
+        onSleep: async (c, clock) => {
+            if (handed || c.store.requests.size === 0) return;
+            handed = true;
+            await c.handOff(CANARY, clock + 60 * 60_000);
+        },
+    });
+    assert.deepEqual(lines, [], "creating the broker prompts nothing");
+    await ctx.broker.getToken(REQ);
+    assert.equal(lines.length, 1);
+    const line = JSON.parse(lines[0]);
+    assert.equal(line.event, "identity_token_prompt");
+    assert.equal(line.sessionId, "child-1");
+    assert.equal(line.rootSessionId, REQ.rootSessionId);
+    assert.equal(line.resource, FIXTURE_RESOURCE_KEY);
+    assert.equal(line.kind, "approval");
+    assert.equal(lines[0].includes(CANARY), false);
+    await ctx.broker.getToken(REQ);
+    assert.equal(lines.length, 1, "a stored token raises no second prompt");
+});
+
 test("a sub-agent's request is also posted to the tree root, where the owner's portal view is", async () => {
     const ctx = await setup({ options: { approvalTimeoutMs: 3_000 } });
     await assert.rejects(() => ctx.broker.getToken(REQ), (err) => err?.code === "IDENTITY_TOKEN_APPROVAL_TIMEOUT");

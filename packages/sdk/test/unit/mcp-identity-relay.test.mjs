@@ -281,6 +281,17 @@ test("a Run-as-me session's credential server runs through the relay; its sessio
     assert.ok(opened.some((o) => o.closed === "id-root"), "the relay closes with the session");
 });
 
+test("a session asks only for its own servers' tokens: a user-only server the worker loaded but the session lacks opens no relay", async (t) => {
+    const { manager, configs, opened } = managerFixture(t);
+    // The worker loaded workiq (user-only), but this session's map does not attach it.
+    manager.workerDefaults.mcpIdentityContexts.set("workiq", new Set(["me"]));
+    manager.workerDefaults.mcpCredentialTargets.set("workiq", "workiq");
+    await manager.getOrCreate("id-root", { toolNames: [] }, { turnIndex: 0 });
+    assert.equal(Object.hasOwn(configs.at(-1).mcpServers ?? {}, "workiq"), false);
+    const servers = opened.filter((o) => o.sessionId).map((o) => o.server);
+    assert.deepEqual(servers, ["cred"], "no relay, so no Work IQ token request and no prompt");
+});
+
 test("a cluster session's servers are unchanged: no relay, no ticket", async (t) => {
     const { manager, configs, opened } = managerFixture(t);
     await manager.getOrCreate("m-root", { toolNames: [] }, { turnIndex: 0 });
