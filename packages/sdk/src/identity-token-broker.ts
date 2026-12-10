@@ -4,7 +4,10 @@
  * getToken(request) answers from the encrypted token store when it can. On a miss it
  * records an approval request and posts an "approval requested" event (never a
  * token) to the session, then waits up to two minutes for the portal's
- * single-use encrypted handoff. Deny and timeout fail clearly. Near expiry the
+ * single-use encrypted handoff. Deny and timeout fail clearly. With
+ * deferApproval the call does not wait: it answers IDENTITY_SIGNIN_PENDING with
+ * the approval link at once, the request stays open for 12 hours, and a later
+ * call after the owner approves takes the handoff and caches it. Near expiry the
  * stored token is still served and one silent renewal is requested; once it has
  * expired with no tab to renew it, the call answers IDENTITY_SIGNIN_EXPIRED.
  *
@@ -53,11 +56,18 @@ export const IDENTITY_TOKEN_NOT_IDENTITY_TREE = "IDENTITY_TOKEN_NOT_IDENTITY_TRE
 export const IDENTITY_TOKEN_STORE_UNAVAILABLE = "IDENTITY_TOKEN_STORE_UNAVAILABLE";
 export const IDENTITY_TOKEN_REVOKED = "IDENTITY_TOKEN_REVOKED";
 export const IDENTITY_TOKEN_WRITER_OUTDATED = "IDENTITY_TOKEN_WRITER_OUTDATED";
+/** A deferred call needs the owner's sign-in: it returned at once, and the request stays open for the owner. */
+export const IDENTITY_SIGNIN_PENDING = "IDENTITY_SIGNIN_PENDING";
 
 /** The longest the broker waits for the owner to answer; also the handoff TTL ceiling. */
 export const IDENTITY_TOKEN_APPROVAL_TIMEOUT_MS = 120_000;
 /** A stored token expires this long before the token does; a token closer to expiry than this is never served. */
 export const IDENTITY_TOKEN_EXPIRY_SKEW_MS = 5 * 60_000;
+/**
+ * How long a deferred sign-in request stays open for the owner. It is our own request row: nothing is pending at
+ * the token endpoint, so the owner may answer at any time inside this window.
+ */
+export const IDENTITY_TOKEN_PENDING_TTL_MS = 12 * 60 * 60_000;
 /**
  * The default renewal window. The broker uses the owning provider's renewWindowSeconds: inside that window before
  * the stored token expires, a silent renewal is requested.
@@ -105,6 +115,14 @@ export interface IdentityTokenStore {
     }): Promise<{ generation: number; ownerGeneration?: number } | void>;
     /** Single use: the handoff of this request only, deleted by the read. */
     takeHandoff(requestId: string, nowMs: number): Promise<IdentityTokenHandoff | null>;
+    /**
+     * The newest unexpired approval request of (tree, resource, owner) under the current generations, pending or
+     * answered; null when there is none. Used by deferred calls to reuse one open request.
+     */
+    findOpenRequest?(rootSessionId: string, resource: string, owner: IdentityTokenOwner, nowMs: number): Promise<{
+        requestId: string; rootSessionId: string; resource: string; owner: IdentityTokenOwner; action: string;
+        expiresAt: number; generation: number; ownerGeneration?: number; status: string;
+    } | null>;
     /** The request, while it is still pending or answered; null once revoke, cancel or delete dropped it. */
     getRequest?(requestId: string): Promise<unknown | null>;
     /** The dispatch check: true only while the tree and owner generations equal the lease's. One indexed read. */
@@ -125,6 +143,11 @@ export interface IdentityTokenRequest {
     agent?: string;
     /** The tool call the token is for. Only its route template and names are kept, never the raw path. */
     call?: IdentityTokenCall;
+    /**
+     * Do not wait for the owner. Without a usable token the call fails at once with IDENTITY_SIGNIN_PENDING and the
+     * request stays open for IDENTITY_TOKEN_PENDING_TTL_MS; a later call takes the owner's answer.
+     */
+    deferApproval?: boolean;
 }
 
 export interface IdentityTokenCall {
@@ -290,6 +313,9 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
         ...(typeof rawStore.getRequest === "function"
             ? { getRequest: (id: string) => guarded(() => rawStore.getRequest!(id)) }
             : {}),
+        ...(typeof rawStore.findOpenRequest === "function"
+            ? { findOpenRequest: (r: string, res: string, o: IdentityTokenOwner, n: number) => guarded(() => rawStore.findOpenRequest!(r, res, o, n)) }
+            : {}),
         ...(typeof rawStore.markStoredTokenServed === "function"
             ? { markStoredTokenServed: (r: string, res: string, o: IdentityTokenOwner) => guarded(() => rawStore.markStoredTokenServed!(r, res, o)) }
             : {}),
@@ -373,11 +399,12 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
         return { token: identitySecret(token), expiresAt: tokenExpiresAt, lease: leaseOf(pending.rootSessionId, pending.owner, pending.generation, ownerGeneration) };
     }
 
-    async function requestToken(req: IdentityTokenRequest & { owner: IdentityTokenOwner }, resource: IdentityTokenResource, kind: "approval" | "renewal"): Promise<PendingRequest> {
+    async function requestToken(req: IdentityTokenRequest & { owner: IdentityTokenOwner }, resource: IdentityTokenResource,
+        kind: "approval" | "renewal", ttlMs: number = approvalTimeoutMs): Promise<PendingRequest> {
         const requestId = crypto.randomUUID();
         const action = clip(req.action, 200) || "use this resource";
         const agent = clip(req.agent, 100) || "agent";
-        const expiresAt = Math.trunc(now()) + approvalTimeoutMs;
+        const expiresAt = Math.trunc(now()) + ttlMs;
         // One bound scope: what the prompt shows is what the sign-in acquires and what the portal checks.
         const scope = identityTokenRequestScope(resource);
         const callContext = identityTokenCallContext(resource, req.call);
@@ -415,6 +442,46 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
             }
             return acceptHandoff(pending, handoff, late, checkGrant);
         }
+    }
+
+    function signInPending(req: IdentityTokenRequest, displayName: string, pending: PendingRequest): IdentitySessionError {
+        const base = String(env.PILOTSWARM_PORTAL_URL ?? "").trim().replace(/\/+$/, "");
+        const approvalUrl = /^https:\/\/[^\s?#]+$/.test(base) ? `${base}/?session=${encodeURIComponent(req.rootSessionId)}` : undefined;
+        const until = new Date(pending.expiresAt).toISOString();
+        const where = approvalUrl ? `Approve it here: ${approvalUrl}` : "Open this session in the portal to approve it.";
+        const error = new IdentitySessionError(
+            `Sign-in to ${displayName} is pending: the call did not run. ${where} The request stays open until ${until}. `
+            + "After you approve, the next call runs with your sign-in.",
+            IDENTITY_SIGNIN_PENDING, 401) as IdentitySessionError & { requestId: string; expiresAt: number; approvalUrl?: string };
+        error.requestId = pending.requestId;
+        error.expiresAt = pending.expiresAt;
+        if (approvalUrl) error.approvalUrl = approvalUrl;
+        return error;
+    }
+
+    /**
+     * Deferred sign-in: never wait. Take the owner's answer to the open request when there is one; otherwise answer
+     * pending with the open request, or with a new one when none is open.
+     */
+    async function deferredToken(req: IdentityTokenRequest & { owner: IdentityTokenOwner }, resource: IdentityTokenResource,
+        checkGrant: (token: string) => void) {
+        const open = store.findOpenRequest ? await store.findOpenRequest(req.rootSessionId, req.resourceKey, req.owner, now()) : null;
+        if (open && Number.isSafeInteger(open.generation) && open.expiresAt > now()) {
+            const pending: PendingRequest = {
+                requestId: open.requestId, rootSessionId: req.rootSessionId, resource: req.resourceKey, owner: req.owner,
+                action: String(open.action ?? ""), expiresAt: open.expiresAt, generation: open.generation,
+                ...(Number.isSafeInteger(open.ownerGeneration) ? { ownerGeneration: open.ownerGeneration } : {}),
+                kind: "approval",
+            };
+            const handoff = await store.takeHandoff(pending.requestId, now());
+            if (handoff) {
+                return acceptHandoff(pending, handoff, () => signInPending(req, resource.displayName, pending), checkGrant);
+            }
+            // Still unanswered: the same request. An answered request whose handoff is gone is used up: ask again.
+            if (open.status === "pending") throw signInPending(req, resource.displayName, pending);
+        }
+        const fresh = await requestToken(req, resource, "approval", IDENTITY_TOKEN_PENDING_TTL_MS);
+        throw signInPending(req, resource.displayName, fresh);
     }
 
     return {
@@ -496,11 +563,16 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
             if (cached) {
                 // Expired: drop it, try one silent renewal, then pause with sign-in expired.
                 await store.revokeStoredToken!(req.rootSessionId, req.resourceKey, req.owner);
+                if (req.deferApproval === true) {
+                    pendingRenewals.delete(renewalKey);
+                    return deferredToken(req, resource, checkGrant);
+                }
                 pendingRenewals.delete(renewalKey);
                 const pending = await requestToken(req, resource, "renewal");
                 return waitForHandoff(pending, expired, checkGrant);
             }
 
+            if (req.deferApproval === true) return deferredToken(req, resource, checkGrant);
             const pending = await requestToken(req, resource, "approval");
             try {
                 return await waitForHandoff(pending, () => new IdentitySessionError(

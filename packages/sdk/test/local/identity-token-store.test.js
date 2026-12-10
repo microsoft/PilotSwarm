@@ -176,11 +176,11 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0106)", () => {
         expect(rows[0].n).toBe(0);
     });
 
-    it("TS04 handoff TTL is at most 2 minutes; an expired handoff is never served and is purged", async () => {
+    it("TS04 handoff TTL is at most 24 hours; an expired handoff is never served and is purged", async () => {
         const request = await newRequest();
         const requestId = request.requestId;
         const envelope = await sealFor(request, Date.now() + 3_600_000);
-        const tooLong = await caught(store.writeHandoff({ requestId, status: "approved", envelope, tokenExpiresAt: Date.now() + 3_600_000, ttlMs: 10 * 60_000 }));
+        const tooLong = await caught(store.writeHandoff({ requestId, status: "approved", envelope, tokenExpiresAt: Date.now() + 3_600_000, ttlMs: 25 * 3_600_000 }));
         expect(tooLong?.code).toBe("IDENTITY_TOKEN_HANDOFF_TTL");
         await store.writeHandoff({ requestId, status: "approved", envelope, tokenExpiresAt: Date.now() + 3_600_000, ttlMs: 120_000 });
         expect(await store.takeHandoff(requestId, Date.now() + 121_000)).toBeNull();
@@ -191,6 +191,38 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0106)", () => {
         expect(purged.requests).toBeGreaterThan(0);
         const { rows } = await q(`SELECT count(*)::int AS n FROM ${S}.identity_token_handoffs WHERE expires_at <= now()`);
         expect(rows[0].n).toBe(0);
+    });
+
+    it("TS04b a deferred sign-in: a 12-hour request is found open, and its answer outlives 2 minutes", async () => {
+        const root = sid("ts04b");
+        await catalog.createSession(root, { model: "m", owner: ownerInfo(OWNER), identityMode: "user" });
+        const requestId = crypto.randomUUID();
+        await store.createRequest({
+            requestId, sessionId: root, rootSessionId: root, resource: "example-api", owner: OWNER,
+            action: "deferred", agent: "generic", kind: "approval", expiresAt: Date.now() + 12 * 3_600_000,
+        });
+        const open = await store.findOpenRequest(root, "example-api", OWNER, Date.now());
+        expect(open).toMatchObject({ requestId, status: "pending", action: "deferred" });
+        expect(open.expiresAt).toBeGreaterThan(Date.now() + 11 * 3_600_000);
+        expect(await store.findOpenRequest(root, "example-api", OTHER, Date.now())).toBeNull();
+        expect(await store.findOpenRequest(root, "other-api", OWNER, Date.now())).toBeNull();
+
+        const request = await store.getRequest(requestId);
+        const tokenExpiresAt = Date.now() + 3_600_000;
+        await store.writeHandoff({ requestId, status: "approved", envelope: await sealFor(request, tokenExpiresAt), tokenExpiresAt, ttlMs: 3 * 3_600_000 });
+        expect((await store.findOpenRequest(root, "example-api", OWNER, Date.now())).status).toBe("answered");
+        // Served 2 hours after the answer: the old 2-minute bound no longer applies.
+        const taken = await store.takeHandoff(requestId, Date.now() + 2 * 3_600_000);
+        expect(taken?.status).toBe("approved");
+
+        // A revoke ends the open request.
+        const again = crypto.randomUUID();
+        await store.createRequest({
+            requestId: again, sessionId: root, rootSessionId: root, resource: "example-api", owner: OWNER,
+            action: "deferred", agent: "generic", kind: "approval", expiresAt: Date.now() + 12 * 3_600_000,
+        });
+        await store.bumpGeneration(root);
+        expect(await store.findOpenRequest(root, "example-api", OWNER, Date.now())).toBeNull();
     });
 
     it("TS05 stored tokens: upsert, read, revoke; bound by key (tree, resource, owner)", async () => {
@@ -1097,7 +1129,7 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0106)", () => {
             appPool = new pg.Pool({ connectionString: asApp(), max: 2 });
             await runMigrations(appPool, schema, CMS_MIGRATIONS(schema), 0x5135);
             const { rows: applied } = await admin.query(`SELECT max(version) AS v FROM ${F}.schema_migrations`);
-            expect(applied[0].v).toBe("0106");
+            expect(applied[0].v).toBe("0107");
             const { rows: fn } = await admin.query(
                 `SELECT p.proconfig FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = $1 AND p.proname = 'cms_identity_token_rows_on_delete'`, [schema]);
             expect(fn).toHaveLength(1);

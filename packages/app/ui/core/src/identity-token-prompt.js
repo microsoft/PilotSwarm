@@ -42,7 +42,7 @@ export function sanitizeIdentityTokenApprovalEvent(event) {
     return { ...event, data: clean };
 }
 
-/** True when the request is still inside its 2-minute answer window. */
+/** True when the request is still inside its answer window (the request's own expiresAt). */
 export function identityTokenApprovalFresh(event, now = Date.now()) {
     const expiresAt = Number(event?.data?.expiresAt);
     if (Number.isFinite(expiresAt) && expiresAt > 0) return expiresAt > now;

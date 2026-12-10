@@ -13,7 +13,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Tool } from "@github/copilot-sdk";
 import {
-    IDENTITY_SIGNIN_EXPIRED, IDENTITY_TOKEN_APPROVAL_DENIED, IDENTITY_TOKEN_APPROVAL_TIMEOUT, IDENTITY_TOKEN_NOT_IDENTITY_TREE,
+    IDENTITY_SIGNIN_EXPIRED, IDENTITY_SIGNIN_PENDING, IDENTITY_TOKEN_APPROVAL_DENIED, IDENTITY_TOKEN_APPROVAL_TIMEOUT, IDENTITY_TOKEN_NOT_IDENTITY_TREE,
     IDENTITY_TOKEN_REVOKED, IDENTITY_TOKEN_STORE_UNAVAILABLE, createIdentityTokenBroker,
 } from "./identity-token-broker.js";
 import type { IdentityTokenBrokerOptions, IdentityTokenCallDescription, IdentityTokenStore } from "./identity-token-broker.js";
@@ -57,7 +57,7 @@ export const IDENTITY_USER_FETCH_DEFAULT_TIMEOUT_MS = 60_000;
 
 /** The only broker codes passed on; anything else is IDENTITY_TOKEN_UNAVAILABLE. */
 const BROKER_CODES: ReadonlySet<string> = new Set([
-    IDENTITY_TOKEN_APPROVAL_TIMEOUT, IDENTITY_TOKEN_APPROVAL_DENIED, IDENTITY_SIGNIN_EXPIRED, IDENTITY_TOKEN_NOT_IDENTITY_TREE,
+    IDENTITY_TOKEN_APPROVAL_TIMEOUT, IDENTITY_TOKEN_APPROVAL_DENIED, IDENTITY_SIGNIN_EXPIRED, IDENTITY_SIGNIN_PENDING, IDENTITY_TOKEN_NOT_IDENTITY_TREE,
     IDENTITY_TOKEN_REVOKED, IDENTITY_TOKEN_STORE_UNAVAILABLE, IDENTITY_TOKEN_LIVE_DISABLED, IDENTITY_TOKEN_PROFILE_MISMATCH,
     IDENTITY_TOKEN_PROFILE_UNCONFIGURED, IDENTITY_TOKEN_KEY_PROVIDER_MISSING, IDENTITY_TOKEN_KEY_PROVIDER_REFUSED,
     IDENTITY_TOKEN_CLAIMS_REFUSED, IDENTITY_TOKEN_LOGIN_BYPASSES_RLS, IDENTITY_TOKEN_RESOURCE_UNKNOWN,
@@ -75,6 +75,7 @@ export function identityTokenNextStep(code: string): string {
         case IDENTITY_TOKEN_APPROVAL_TIMEOUT: return `Next: ${NEXT_REISSUE}`;
         case IDENTITY_TOKEN_APPROVAL_DENIED: return "Next: ask again and click Allow if you want to continue.";
         case IDENTITY_SIGNIN_EXPIRED: return "Next: sign in to the portal again, then ask again.";
+        case IDENTITY_SIGNIN_PENDING: return "Next: approve the sign-in in the portal when you can, then ask again; the request stays open for hours.";
         case IDENTITY_TOKEN_REVOKED: return "Next: ask again and click Allow to give this session access again.";
         case IDENTITY_TOKEN_CLAIMS_REFUSED:
             return "Next: the sign-in returned an application token, not your user token. "
@@ -116,6 +117,11 @@ export interface IdentityUserFetchInit {
     maxResponseBytes?: number;
     /** A per-session rate limit for this kind of call, chosen by the tool. */
     rateLimit?: { key?: string; calls: number; windowMs: number };
+    /**
+     * Do not wait for the owner's approval. Without a usable token the call fails at once with IDENTITY_SIGNIN_PENDING,
+     * carrying the approval link, request id and expiry; a later call after approval uses the cached token.
+     */
+    deferApproval?: boolean;
 }
 
 /**
@@ -131,6 +137,10 @@ export interface IdentityToolContext {
 /** A coded refusal. The message is fixed wording: no token, URL argument or upstream text. */
 export class IdentityUserFetchError extends Error {
     readonly code: string;
+    /** IDENTITY_SIGNIN_PENDING only: the open approval request. */
+    approvalUrl?: string;
+    requestId?: string;
+    expiresAt?: number;
     constructor(code: string, message: string) {
         super(`${code}: ${message}`);
         this.name = "IdentityUserFetchError";
@@ -329,6 +339,18 @@ export function createIdentityUserFetch(options: IdentityUserFetchOptions)
         `Your ${label} token is not available, and a Run-as-me session never uses the cluster identity; nothing was sent. ${identityTokenNextStep(code)}`);
     const expired = (label: string) => new Err(IDENTITY_SIGNIN_EXPIRED,
         `Your ${label} token has expired; nothing was sent. ${identityTokenNextStep(IDENTITY_SIGNIN_EXPIRED)}`);
+    const signInPending = (label: string, err: any) => {
+        const expiresAt = Number.isFinite(err?.expiresAt) ? Number(err.expiresAt) : undefined;
+        const approvalUrl = typeof err?.approvalUrl === "string" && /^https:\/\/[^\s]+$/.test(err.approvalUrl) ? err.approvalUrl : undefined;
+        const where = approvalUrl ? `Approve it here: ${approvalUrl}` : "Open this session in the portal to approve it.";
+        const until = expiresAt ? ` The request stays open until ${new Date(expiresAt).toISOString()}.` : "";
+        const e = new Err(IDENTITY_SIGNIN_PENDING,
+            `Sign-in to ${label} is pending; nothing was sent. ${where}${until} After you approve, the next call runs with your sign-in.`);
+        if (approvalUrl) e.approvalUrl = approvalUrl;
+        if (typeof err?.requestId === "string") e.requestId = err.requestId;
+        if (expiresAt) e.expiresAt = expiresAt;
+        return e;
+    };
     const resourceFor = (audience: unknown): IdentityTokenResource => {
         try {
             return identityTokenResourceForAudience(resolveIdentityTokenResources(env, { providers }), audience);
@@ -393,8 +415,10 @@ export function createIdentityUserFetch(options: IdentityUserFetchOptions)
                 action: cleanAction(action, `Use ${label} as you (${toolName} ${method})`),
                 agent: typeof invocation?.agent === "string" ? invocation.agent : "",
                 call: { toolName, httpMethod: method, httpPath: url.pathname, url: url.href, describe },
+                ...(init.deferApproval === true ? { deferApproval: true } : {}),
             }));
         } catch (err: any) {
+            if (err?.code === IDENTITY_SIGNIN_PENDING) throw signInPending(label, err);
             throw unavailable(label, typeof err?.code === "string" && BROKER_CODES.has(err.code) ? err.code : IDENTITY_TOKEN_UNAVAILABLE);
         }
         if (typeof expiresAt !== "number" || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) throw expired(label);

@@ -76,7 +76,7 @@ export function identityMcpRelaySendFor(delegation: IdentityUserDelegation): Ide
         const run = delegation.delegate(async () => currentIdentityUserFetch()!({
             audience: resource.resource,
             describe: { routeTemplate: identityTokenMaskedPath(url.pathname), target: server },
-        }, url.href, { method, headers, ...(body !== undefined ? { body } : {}) }), sessionId, { toolName });
+        }, url.href, { method, headers, deferApproval: true, ...(body !== undefined ? { body } : {}) }), sessionId, { toolName });
         return await run({}, { toolName }) as Response;
     };
 }
@@ -151,6 +151,9 @@ export function createIdentityMcpRelayHost(options: {
         error: {
             code: typeof err?.code === "string" && /^[A-Z][A-Z0-9_]{0,63}$/.test(err.code) ? err.code : "IDENTITY_RELAY_FAILED",
             message: typeof err?.message === "string" ? err.message.slice(0, 1000) : "The request failed.",
+            ...(typeof err?.approvalUrl === "string" && /^https:\/\/[^\s]{1,500}$/.test(err.approvalUrl) ? { approvalUrl: err.approvalUrl } : {}),
+            ...(typeof err?.requestId === "string" && err.requestId.length <= 128 ? { requestId: err.requestId } : {}),
+            ...(Number.isFinite(err?.expiresAt) ? { expiresAt: Number(err.expiresAt) } : {}),
         },
     });
 

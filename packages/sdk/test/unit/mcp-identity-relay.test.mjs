@@ -60,19 +60,19 @@ async function warmTokens() {
 }
 
 /** The real delegation with fakes: the service answers like an MCP server and records what it got. */
-async function wire(t) {
+async function wire(t, { tokensOverride = null, envExtra = {} } = {}) {
     const relayModule = await loadRelay();
     const audit = await loadAudit();
     const tool = await loadTool();
     const auditStore = audit.createMemoryIdentityToolCallStore();
-    const tokens = await warmTokens();
+    const tokens = tokensOverride ?? await warmTokens();
     const catalog = {
         identityTokenStore: () => tokens,
         recordEvents: async () => {},
         getSessionIdentity: async (sessionId) => ({ mode: "user", rootSessionId: ROOT, provider: OWNER.provider, subject: OWNER.subject, sessionId }),
         identityToolCallStore: () => auditStore,
     };
-    const env = baseEnv();
+    const env = { ...baseEnv(), ...envExtra };
     const sent = [];
     const fetch = async (input, init) => {
         const url = String(typeof input === "string" ? input : input?.url ?? input);
@@ -296,4 +296,31 @@ test("without a relay, a Run-as-me session drops the credential server (fail clo
     manager.workerDefaults.identityMcpRelay = () => null;
     await manager.getOrCreate("id-root", { toolNames: [] }, { turnIndex: 0 });
     assert.equal(Object.hasOwn(configs.at(-1).mcpServers ?? {}, "cred"), false);
+});
+
+test("without a token, a relay request answers sign-in pending at once, with the approval link", async (t) => {
+    const cold = await warmTokens();
+    const requests = [];
+    const tokens = {
+        ...cold,
+        async getStoredToken() { return null; },
+        async findOpenRequest() { return null; },
+        async createRequest(input) { requests.push(input); return { generation: 0, ownerGeneration: 0 }; },
+    };
+    const { relay, sent } = await wire(t, { tokensOverride: tokens, envExtra: { PILOTSWARM_PORTAL_URL: "https://portal.example.test" } });
+    const { socketPath, ticket } = await relay.open({ sessionId: "s1", server: "icm-ro", credentialTarget: FIXTURE_RESOURCE_KEY });
+    const c = await connect(socketPath);
+    assert.deepEqual(await c.send({ ticket }), { ok: true });
+    const started = Date.now();
+    const answer = await c.send(request(9));
+    assert.ok(Date.now() - started < 5_000, "the relay does not wait for the owner");
+    assert.equal(answer.id, 9);
+    assert.equal(answer.error?.code, "IDENTITY_SIGNIN_PENDING", JSON.stringify(answer));
+    assert.equal(answer.error.approvalUrl, `https://portal.example.test/?session=${ROOT}`);
+    assert.ok(typeof answer.error.requestId === "string" && answer.error.requestId.length > 0);
+    assert.ok(answer.error.expiresAt - Date.now() > 11 * 3_600_000, "the request stays open for hours");
+    assert.match(answer.error.message, /pending; nothing was sent/);
+    assert.equal(requests.length, 1);
+    assert.equal(sent.length, 0, "nothing reached the service");
+    c.close();
 });

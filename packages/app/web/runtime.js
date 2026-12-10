@@ -945,8 +945,11 @@ export class PortalRuntime {
 
         const store = async (input) => {
             try {
+                // A sign-in can wait hours for its owner; the handoff never outlives the request or the token.
+                const nowMs = Date.now();
+                const tokenLeft = Number.isFinite(input.tokenExpiresAt) ? input.tokenExpiresAt - nowMs : Infinity;
                 await this.transport.writeIdentityTokenHandoff({ ...input, requestId, generation: request.generation,
-                    ttlMs: Math.min(IDENTITY_TOKEN_HANDOFF_MAX_TTL_MS, Math.max(1, request.expiresAt - Date.now())) });
+                    ttlMs: Math.min(IDENTITY_TOKEN_HANDOFF_MAX_TTL_MS, Math.max(1, Math.min(request.expiresAt - nowMs, tokenLeft))) });
             } catch (error) {
                 if (error?.code === IDENTITY_TOKEN_REQUEST_NOT_FOUND) throw notFound();
                 throw new IdentitySessionError("store", "IDENTITY_TOKEN_STORE_UNAVAILABLE", 503);

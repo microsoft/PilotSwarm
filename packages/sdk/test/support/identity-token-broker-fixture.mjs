@@ -63,6 +63,18 @@ export function memoryStore() {
             requests.set(row.requestId, { ...row, status: "pending", generation, ownerGeneration });
             return { generation, ownerGeneration };
         },
+        /** As the PG store: the newest unexpired approval request of (tree, resource, owner) under the current generations. */
+        async findOpenRequest(root, resource, owner, nowMs) {
+            let best = null;
+            for (const r of requests.values()) {
+                if (r.rootSessionId !== root || r.resource !== resource || r.kind !== "approval") continue;
+                if (r.owner.provider !== owner.provider || r.owner.subject !== owner.subject) continue;
+                if (r.generation !== gen(root) || r.ownerGeneration !== ownerGeneration || r.expiresAt <= nowMs) continue;
+                if (!["pending", "answered"].includes(r.status)) continue;
+                if (!best || r.expiresAt > best.expiresAt) best = r;
+            }
+            return best ? { ...best, owner: { ...best.owner } } : null;
+        },
         async takeHandoff(requestId, nowMs) {
             const h = handoffs.get(requestId);
             if (!h) return null;
@@ -73,6 +85,8 @@ export function memoryStore() {
         /** What the portal does at step 10 (test helper): the handoff for one request. */
         putHandoff(requestId, h) {
             handoffs.set(requestId, h);
+            const request = requests.get(requestId);
+            if (request) request.status = "answered";
         },
         bump(root) { generations.set(root, gen(root) + 1); },
         /** The owner's revoke marker (no rows are deleted until the sweep). */

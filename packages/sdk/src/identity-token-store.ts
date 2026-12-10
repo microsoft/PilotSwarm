@@ -19,7 +19,8 @@ import { isIdentityBaseUrl } from "./identity-base-url.js";
 
 export const IDENTITY_TOKEN_HANDOFF_TTL = "IDENTITY_TOKEN_HANDOFF_TTL";
 export const IDENTITY_TOKEN_REQUEST_NOT_FOUND = "IDENTITY_TOKEN_REQUEST_NOT_FOUND";
-export const IDENTITY_TOKEN_HANDOFF_MAX_TTL_MS = 120_000;
+/** A handoff ends with its request, and never later than this after the answer (migration 0107). */
+export const IDENTITY_TOKEN_HANDOFF_MAX_TTL_MS = 24 * 60 * 60_000;
 
 export interface IdentityTokenOwner { provider: string; subject: string }
 
@@ -151,6 +152,11 @@ export interface IdentityTokenConnectedRow {
 export interface IdentityTokenStore {
     createRequest(row: IdentityTokenRequestRow): Promise<{ generation: number; ownerGeneration: number }>;
     getRequest(requestId: string): Promise<IdentityTokenRequestRecord | null>;
+    /** The newest unexpired approval request of (tree, resource, owner), pending or answered, under the current generations. */
+    findOpenRequest(rootSessionId: string, resource: string, owner: IdentityTokenOwner, nowMs?: number): Promise<{
+        requestId: string; rootSessionId: string; resource: string; owner: IdentityTokenOwner; action: string;
+        status: string; expiresAt: number; generation: number; ownerGeneration: number;
+    } | null>;
     writeHandoff(input: {
         requestId: string;
         status: "approved" | "denied";
@@ -350,10 +356,37 @@ function createStore(options: { pool: any; schema: string }): IdentityTokenStore
             };
         },
 
+        async findOpenRequest(rootSessionId, resource, owner, nowMs = Date.now()) {
+            const o = requireOwner(owner);
+            const { rows } = await query(
+                `SELECT request_id, root_session_id, resource, owner_provider, owner_subject, action, status,
+                        r.generation, r.owner_generation, ${MS("r.expires_at")} AS expires_ms
+                   FROM ${s}.identity_token_requests r
+                  WHERE r.root_session_id = $1 AND r.resource = $2 AND r.owner_provider = $3 AND r.owner_subject = $4
+                    AND r.kind = 'approval' AND r.status IN ('pending', 'answered')
+                    AND r.expires_at > GREATEST(now(), ${TS("$5")}) AND ${CURRENT(s, "r")}
+                  ORDER BY r.expires_at DESC LIMIT 1`,
+                [rootSessionId, resource, o.provider, o.subject, nowMs],
+            );
+            const r = rows[0];
+            if (!r) return null;
+            return {
+                requestId: r.request_id,
+                rootSessionId: r.root_session_id,
+                resource: r.resource,
+                owner: { provider: r.owner_provider, subject: r.owner_subject },
+                action: r.action,
+                status: r.status,
+                expiresAt: Math.round(Number(r.expires_ms)),
+                generation: Number(r.generation ?? 0),
+                ownerGeneration: Number(r.owner_generation ?? 0),
+            };
+        },
+
         async writeHandoff(input) {
             const ttlMs = input.ttlMs ?? IDENTITY_TOKEN_HANDOFF_MAX_TTL_MS;
             if (!Number.isFinite(ttlMs) || ttlMs <= 0 || ttlMs > IDENTITY_TOKEN_HANDOFF_MAX_TTL_MS) {
-                throw new IdentitySessionError("A token handoff lives at most 2 minutes.", IDENTITY_TOKEN_HANDOFF_TTL, 400);
+                throw new IdentitySessionError("A token handoff lives at most 24 hours.", IDENTITY_TOKEN_HANDOFF_TTL, 400);
             }
             const approved = input.status === "approved";
             if (input.status !== "approved" && input.status !== "denied") {
