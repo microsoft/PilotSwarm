@@ -51,7 +51,6 @@ const signedIn = (o, tenantId = TENANT) => ({ ...o, tenantId, oid: o.subject, ti
 const as = (principal, role = "user") => ({ principal: signedIn(principal), authorization: { role } });
 
 const { publicKey, privateKey } = await jose.generateKeyPair("RS256");
-const OTHER = await jose.generateKeyPair("RS256");
 const keyResolver = async () => publicKey;
 
 async function mint(claims = {}, { key = privateKey, expSeconds = 3600 } = {}) {

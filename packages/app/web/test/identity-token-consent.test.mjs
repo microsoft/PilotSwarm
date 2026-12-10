@@ -51,7 +51,6 @@ const ALICE = Object.freeze({ provider: "entra", subject: "oid-alice" });
 const PRINCIPAL = { ...ALICE, tenantId: TENANT, oid: ALICE.subject, tid: TENANT, email: "alice@contoso.test", displayName: "Alice", roles: ["user"], groups: [] };
 
 const { publicKey, privateKey } = await jose.generateKeyPair("RS256");
-const OTHER = await jose.generateKeyPair("RS256");
 
 async function mint(claims = {}, key = privateKey) {
     const iat = Math.floor(Date.now() / 1000);
@@ -365,7 +364,7 @@ test("P03 end-to-end canary through real HTTP, the broker and the tool: success 
 
     // Failure paths, each ended by the owner's deny so the tool returns.
     const failures = {
-        badSignature: async () => mint({}, OTHER.privateKey),
+        badAlgorithm: async () => new jose.SignJWT({ aud: API, tid: TENANT, oid: ALICE.subject }).setProtectedHeader({ alg: "HS256" }).sign(new Uint8Array(32)),
         wrongAudience: async () => mint({ aud: "https://management.azure.com" }),
         vaultFailure: async () => { fixtureVault.fail = true; return mint(); },
         internalError: async () => mint(),
