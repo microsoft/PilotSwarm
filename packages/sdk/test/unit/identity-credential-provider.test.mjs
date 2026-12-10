@@ -191,3 +191,38 @@ test("NEUTRAL-01 core files name no provider, provider claim, endpoint, setting 
     }
     assert.deepEqual(hits, []);
 });
+
+test("SELECT-01 PILOTSWARM_IDENTITY_CREDENTIAL_PROVIDERS selects which built-in providers load; an unknown name refuses", async () => {
+    const { createDelegatedCredentialRegistry, IDENTITY_TOKEN_PROVIDER_UNKNOWN } = await core();
+    const { registerBuiltinDelegatedCredentialProviders, ENTRA_PROVIDER_ID, IDENTITY_CREDENTIAL_PROVIDERS_ENV } = await builtins();
+    assert.equal(IDENTITY_CREDENTIAL_PROVIDERS_ENV, "PILOTSWARM_IDENTITY_CREDENTIAL_PROVIDERS");
+    const selected = createDelegatedCredentialRegistry();
+    registerBuiltinDelegatedCredentialProviders(selected, { [IDENTITY_CREDENTIAL_PROVIDERS_ENV]: ` ${ENTRA_PROVIDER_ID} ` });
+    assert.deepEqual(selected.ids(), [ENTRA_PROVIDER_ID]);
+    for (const value of ["nope", "entra,nope", ",", "fake"]) {
+        assert.throws(() => registerBuiltinDelegatedCredentialProviders(createDelegatedCredentialRegistry(), { [IDENTITY_CREDENTIAL_PROVIDERS_ENV]: value }),
+            { code: IDENTITY_TOKEN_PROVIDER_UNKNOWN }, value);
+    }
+    // A name the host registered first is accepted; the built-in is not added beside it.
+    const host = createDelegatedCredentialRegistry();
+    host.register(fakeProvider().provider);
+    registerBuiltinDelegatedCredentialProviders(host, { [IDENTITY_CREDENTIAL_PROVIDERS_ENV]: "fake" });
+    assert.deepEqual(host.ids(), ["fake"]);
+    // Unset: every built-in loads (a resource must still name its provider).
+    const all = createDelegatedCredentialRegistry();
+    registerBuiltinDelegatedCredentialProviders(all, {});
+    assert.deepEqual(all.ids(), [ENTRA_PROVIDER_ID]);
+});
+
+test("SELECT-02 a resource naming a provider that the selection did not load refuses delegation at startup", async () => {
+    const { createDelegatedCredentialRegistry, IDENTITY_TOKEN_PROVIDER_UNKNOWN } = await core();
+    const { resolveIdentityTokenResources } = await resourcesMod();
+    const { registerBuiltinDelegatedCredentialProviders, IDENTITY_CREDENTIAL_PROVIDERS_ENV } = await builtins();
+    const host = createDelegatedCredentialRegistry();
+    host.register(fakeProvider().provider);
+    registerBuiltinDelegatedCredentialProviders(host, { [IDENTITY_CREDENTIAL_PROVIDERS_ENV]: "fake" });
+    const env = { PILOTSWARM_IDENTITY_TOKEN_RESOURCES: JSON.stringify({ ado: { provider: "entra", resource: "r" } }) };
+    assert.throws(() => resolveIdentityTokenResources(env, { providers: host }), { code: IDENTITY_TOKEN_PROVIDER_UNKNOWN });
+    const missing = { PILOTSWARM_IDENTITY_TOKEN_RESOURCES: JSON.stringify({ ado: { resource: "r" } }) };
+    assert.throws(() => resolveIdentityTokenResources(missing, { providers: host }), (err) => typeof err?.code === "string" && /^IDENTITY_/.test(err.code));
+});

@@ -230,6 +230,7 @@ export type {
 } from "./identity-credential-provider.js";
 export {
     registerBuiltinDelegatedCredentialProviders,
+    IDENTITY_CREDENTIAL_PROVIDERS_ENV,
     createEntraDelegatedCredentialProvider,
     resolveEntraTarget,
     entraSubjectOf,

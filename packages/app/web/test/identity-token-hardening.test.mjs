@@ -310,3 +310,13 @@ test("PH-30 no scope list: any delegated scp passes for the configured resource;
         assertClean(reason, `${err.message}\n${err.stack}`, [token]);
     }
 });
+
+test("PROVIDER-SELECT the portal loads only the providers PILOTSWARM_IDENTITY_CREDENTIAL_PROVIDERS names; an unknown one refuses", async () => {
+    const { createPortalDelegatedCredentialProviders } = await import("../identity-credential-providers.js");
+    assert.deepEqual(createPortalDelegatedCredentialProviders({ PILOTSWARM_IDENTITY_CREDENTIAL_PROVIDERS: "entra" }).ids(), ["entra"]);
+    assert.deepEqual(createPortalDelegatedCredentialProviders({}).ids(), ["entra"]);
+    for (const value of ["nope", "entra,nope", ""]) {
+        assert.throws(() => createPortalDelegatedCredentialProviders({ PILOTSWARM_IDENTITY_CREDENTIAL_PROVIDERS: value }),
+            { code: "IDENTITY_TOKEN_PROVIDER_UNKNOWN" }, value);
+    }
+});

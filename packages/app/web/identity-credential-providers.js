@@ -9,6 +9,8 @@ import {
     createDelegatedCredentialRegistry,
     createEntraDelegatedCredentialProvider,
     registerBuiltinDelegatedCredentialProviders,
+    IDENTITY_CREDENTIAL_PROVIDERS_ENV,
+    ENTRA_PROVIDER_ID,
     bearerCredential,
     IdentitySessionError,
 } from "pilotswarm-sdk";
@@ -52,9 +54,14 @@ export function assertPortalCredentialSettings(config, env) {
     }
 }
 
-/** A registry with the portal's providers. The portal's own Entra provider replaces the worker's built-in one. */
-export function createPortalDelegatedCredentialProviders() {
+/**
+ * A registry with the portal's selected providers (PILOTSWARM_IDENTITY_CREDENTIAL_PROVIDERS, as on the worker).
+ * When Entra is selected, the portal's own Entra provider replaces the worker's built-in one.
+ */
+export function createPortalDelegatedCredentialProviders(env = process.env) {
     const registry = createDelegatedCredentialRegistry();
-    registry.register(createPortalEntraProvider());
-    return registerBuiltinDelegatedCredentialProviders(registry);
+    const raw = env[IDENTITY_CREDENTIAL_PROVIDERS_ENV];
+    const entraSelected = raw === undefined || raw.split(",").some((id) => id.trim() === ENTRA_PROVIDER_ID);
+    if (entraSelected) registry.register(createPortalEntraProvider());
+    return registerBuiltinDelegatedCredentialProviders(registry, env);
 }
