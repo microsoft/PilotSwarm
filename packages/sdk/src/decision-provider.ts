@@ -2,11 +2,11 @@
  * The Workflow Decision provider boundary (design v11, docs/proposals/workflow-decision-node.md): the provider-neutral
  * DecisionProvider contract, the confidence policy that turns a normalized answer into the semantic node output, and
  * the adapters for the System One protocol: Microsoft Foundry (Microsoft-Decision-1.1) and TypeSafe (Jev, provider type
- * `typesafe`).
+ * `typesafe`), plus GitHub Copilot decision models (provider type `github`), asked through the worker's Copilot runtime.
  *
  * Workflow core never sees a provider type, endpoint or credential mode. The adapter owns the endpoint derivation, the
- * credential (the instance's key, foundry-wif workload identity, or a TypeSafe bearer key; never a fallback from one to
- * another), the provider's question limits, exactly
+ * credential (the instance's key, foundry-wif workload identity, a TypeSafe bearer key, or the GitHub provider's token;
+ * never a fallback from one to another), the provider's question limits, exactly
  * one HTTP call with no retry, the mapping onto existing Workflow runtime error codes, and strict normalization of the
  * answer. Usage is returned beside the answer, never inside it, and no transport evidence enters the result.
  */
@@ -55,13 +55,36 @@ export interface DecisionProvider {
 
 export type DecisionFetch = (input: string, init: RequestInit) => Promise<Response>;
 
+/**
+ * One `decisions.ask` call on a Copilot runtime started with the `DECISIONS_API` feature flag, asked as `gitHubToken`.
+ * The worker supplies it from its pooled Copilot clients. It resolves with the runtime's raw result, which the adapter
+ * normalizes strictly, and rejects with the SDK's error (`decisionErrorKind` reads its kind).
+ */
+export type CopilotDecisionsAsk = (gitHubToken: string, request: CopilotDecisionsRequest, signal: AbortSignal) => Promise<unknown>;
+
+/** The Copilot runtime's `decisions.ask` request (@github/copilot-sdk `DecisionsAskRequest`) as this adapter sends it. */
+export type CopilotDecisionsRequest = {
+    model: string;
+    context: { kind: "json"; value: JsonValue } | { kind: "text"; text: string };
+    questions: [CopilotDecisionQuestion];
+    timeoutMs: number;
+    purpose: string;
+};
+
+export type CopilotDecisionQuestion =
+    | { kind: "boolean"; name: string; instructions: string; whenTrue?: string; whenFalse?: string }
+    | { kind: "choice"; name: string; instructions: string; options: Array<{ value: string; description: string }> }
+    | { kind: "score"; name: string; instructions: string; levels: Array<{ label: string; description: string }> };
+
 export type DecisionProviderDeps = {
     fetch?: DecisionFetch;
     /** The workload-identity bearer token source. Defaults to the Foundry credential helper. */
     getAccessToken?: () => Promise<string>;
+    /** The Copilot runtime for a `github` provider. Without it a `github` provider is `unavailable` at creation. */
+    copilotDecisions?: CopilotDecisionsAsk;
 };
 
-export type DecisionAuth = "api-key" | "workload-identity" | "bearer-key";
+export type DecisionAuth = "api-key" | "workload-identity" | "bearer-key" | "github-token";
 export type DecisionQualificationFailure = "unsupported_base_url" | "unsupported_auth";
 export type DecisionQualification =
     | { qualified: true; endpoint: string; auth: DecisionAuth }
@@ -271,7 +294,14 @@ function foundryRoot(baseUrl: string): string | null {
     return url.protocol === "https:" && !url.username && !url.password ? root : null;
 }
 
-function qualify(resolved: ResolvedProvider): SystemOneTarget | DecisionQualificationFailure {
+function qualify(resolved: ResolvedProvider): SystemOneTarget | CopilotTarget | DecisionQualificationFailure {
+    if (resolved.type === "github") {
+        // A GitHub provider asks Copilot decision models as its own token, through the worker's Copilot runtime.
+        const token = resolved.githubToken;
+        return typeof token === "string" && token.trim() !== ""
+            ? { adapter: "copilot", endpoint: COPILOT_DECISIONS_ENDPOINT, auth: "github-token", gitHubToken: token }
+            : "unsupported_auth";
+    }
     if (resolved.type === "typesafe") {
         // TypeSafe takes only its own key, as a bearer token; never workload identity.
         if (resolved.usesWorkloadIdentity === true) return "unsupported_auth";
@@ -296,8 +326,8 @@ function qualify(resolved: ResolvedProvider): SystemOneTarget | DecisionQualific
 /**
  * Whether this resolved provider can serve Workflow decisions, and how. Foundry: an HTTPS base ending in `/openai/v1`
  * (one trailing slash allowed), with an instance key or foundry-wif workload identity. TypeSafe (`typesafe`): an HTTPS
- * base ending in `/v1`, with an instance key sent as a bearer token. A provider with no SDK config (GitHub) is
- * unqualified, not an error. The credential itself is never reported.
+ * base ending in `/v1`, with an instance key sent as a bearer token. GitHub (`github`): a non-empty token; the worker's
+ * Copilot runtime answers. The credential itself is never reported.
  */
 export function qualifyDecisionProvider(resolved: ResolvedProvider): DecisionQualification {
     const target = qualify(resolved);
@@ -312,6 +342,17 @@ export function createDecisionProvider(resolved: ResolvedProvider, deps: Decisio
     if (typeof target === "string") {
         throw new DecisionProviderError("unavailable",
             `Provider ${JSON.stringify(resolved.providerId)} cannot serve Workflow decisions: ${target}.`, { reason: target });
+    }
+    if (target.adapter === "copilot") {
+        const ask = deps.copilotDecisions;
+        if (!ask) {
+            throw new DecisionProviderError("unavailable",
+                `Provider ${JSON.stringify(resolved.providerId)} cannot serve Workflow decisions: no Copilot runtime is available.`);
+        }
+        return {
+            validate: validateForCopilot,
+            decide: request => copilotDecide(ask, target.gitHubToken, request),
+        };
     }
     const credential: SystemOneCredential = target.auth === "workload-identity"
         ? { auth: "workload-identity", getAccessToken: deps.getAccessToken ?? foundryBearerTokenProvider() }
@@ -494,6 +535,205 @@ function statusError(status: number, adapter: SystemOneAdapter = "foundry"): Dec
         return new DecisionProviderError("unavailable", "The Decision provider failed to answer.", { telemetry });
     }
     return new DecisionProviderError("execution_failed", "The Decision provider rejected the request.", { telemetry });
+}
+
+// ─── GitHub Copilot decisions adapter ───────────────────────────
+
+/** Names the adapter in a qualification; there is no URL: the worker's own Copilot runtime answers. */
+const COPILOT_DECISIONS_ENDPOINT = "copilot-runtime:decisions.ask";
+
+type CopilotTarget = { adapter: "copilot"; endpoint: string; auth: "github-token"; gitHubToken: string };
+
+/**
+ * The limits every Copilot decision model reported in `models.list` (runtime 1.0.112, 2026-12-10): at most 10 choice
+ * options and 10 score levels. An option value is 1 to 64 letters, digits or `._:/@-`. The runtime's own deadline is
+ * 250 to 30,000 ms; the adapter still enforces the node's full timeout around it.
+ */
+export const COPILOT_MAX_CHOICE_OPTIONS = 10;
+export const COPILOT_MAX_SCORE_LEVELS = 10;
+const COPILOT_OPTION_VALUE = /^[A-Za-z0-9._:/@-]{1,64}$/;
+const COPILOT_MIN_TIMEOUT_MS = 250;
+const COPILOT_MAX_TIMEOUT_MS = 30_000;
+const COPILOT_QUESTION_NAME = "decision";
+
+function validateForCopilot(question: DecisionQuestion): void {
+    if (question.type === "choice") {
+        const labels = Object.keys(question.criteria);
+        if (labels.length > COPILOT_MAX_CHOICE_OPTIONS) {
+            throw new DecisionProviderError("invalid_input",
+                `Copilot decision models take at most ${COPILOT_MAX_CHOICE_OPTIONS} choice options; this question has ${labels.length}.`);
+        }
+        const bad = labels.find(label => !COPILOT_OPTION_VALUE.test(label));
+        if (bad !== undefined) {
+            throw new DecisionProviderError("invalid_input",
+                `Copilot decision models take choice labels of 1 to 64 letters, digits or ._:/@- only; ${JSON.stringify(bad)} is not one.`);
+        }
+    }
+    if (question.type === "score" && question.criteria.length > COPILOT_MAX_SCORE_LEVELS) {
+        throw new DecisionProviderError("invalid_input",
+            `Copilot decision models take at most ${COPILOT_MAX_SCORE_LEVELS} score levels; this question has ${question.criteria.length}.`);
+    }
+}
+
+/** The `decisions.ask` request for one Workflow decision question. */
+export function copilotDecisionsRequest(model: string, state: JsonValue, question: DecisionQuestion, timeoutMs: number): CopilotDecisionsRequest {
+    const name = COPILOT_QUESTION_NAME;
+    const { instructions } = question;
+    let asked: CopilotDecisionQuestion;
+    if (question.type === "choice") {
+        asked = { kind: "choice", name, instructions,
+            options: Object.entries(question.criteria).map(([value, description]) => ({ value, description })) };
+    } else if (question.type === "noul") {
+        asked = { kind: "boolean", name, instructions,
+            ...(question.criteria ? { whenTrue: question.criteria.true, whenFalse: question.criteria.false } : {}) };
+    } else {
+        // A Workflow score level is only its label; the label is also its description.
+        asked = { kind: "score", name, instructions, levels: question.criteria.map(label => ({ label, description: label })) };
+    }
+    return {
+        model,
+        context: copilotContext(state),
+        questions: [asked],
+        timeoutMs: Math.min(COPILOT_MAX_TIMEOUT_MS, Math.max(COPILOT_MIN_TIMEOUT_MS, Math.floor(timeoutMs))),
+        purpose: "pilotswarm.workflow.decision",
+    };
+}
+
+/** The runtime takes a JSON object or an array of objects as JSON context; any other value is sent as text. */
+function copilotContext(state: JsonValue): CopilotDecisionsRequest["context"] {
+    if (isRecord(state) || (Array.isArray(state) && state.length > 0 && state.every(isRecord))) {
+        return { kind: "json", value: state };
+    }
+    return { kind: "text", text: typeof state === "string" ? state : JSON.stringify(state) };
+}
+
+async function copilotDecide(ask: CopilotDecisionsAsk, gitHubToken: string, request: DecisionRequest): Promise<DecisionResponse> {
+    const { model, state, question, timeoutMs, signal } = request;
+    if (typeof timeoutMs !== "number" || !Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > MAX_TIMEOUT_MS) {
+        throw new DecisionProviderError("execution_failed", "The Decision provider call needs a positive timeout.");
+    }
+    validateForCopilot(question);
+    const body = copilotDecisionsRequest(model, state, question, timeoutMs);
+    if (signal.aborted) throw stopped(false, signal.reason);
+
+    const controller = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+        if (controller.signal.aborted) return;
+        timedOut = true;
+        controller.abort(new DOMException("The Decision provider call timed out.", "TimeoutError"));
+    }, timeoutMs);
+    const forward = () => controller.abort(signal.reason);
+    signal.addEventListener("abort", forward, { once: true });
+    try {
+        const result = await untilAborted(Promise.resolve().then(() => ask(gitHubToken, body, controller.signal)), controller.signal);
+        return normalizeCopilotDecisionResult(question, result);
+    } catch (error) {
+        if (error instanceof DecisionProviderError) throw error;
+        if (controller.signal.aborted) throw stopped(timedOut, signal.reason);
+        throw copilotError(error);
+    } finally {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", forward);
+    }
+}
+
+/** A failed `decisions.ask`, by the runtime's error kind. Neither the message nor the cause carries the token. */
+function copilotError(error: unknown): DecisionProviderError {
+    const data = isRecord(error) ? error.data : undefined;
+    const kind = isRecord(data) && typeof data.kind === "string" ? data.kind : undefined;
+    switch (kind) {
+        case "notEnabled":
+            return new DecisionProviderError("unavailable", "The Copilot runtime has decisions turned off (the DECISIONS_API feature flag).");
+        case "noModel":
+            return new DecisionProviderError("unavailable", "Copilot does not offer this decision model to the account.");
+        case "unauthenticated":
+            return new DecisionProviderError("forbidden", "Copilot refused the provider's GitHub token for decisions.");
+        case "invalidRequest":
+        case "tooLarge":
+            return new DecisionProviderError("invalid_input", `Copilot refused the decision request (${kind}).`);
+        case "upstreamProtocol":
+            return invalid("the Copilot decision service sent a malformed answer.");
+        case "timeout":
+            return new DecisionProviderError("timed_out", "The Copilot decision model did not answer within the timeout.");
+        case "rateLimited":
+        case "unavailable":
+        case "overloaded":
+            return new DecisionProviderError("unavailable", `The Copilot decision service is unavailable (${kind}).`);
+        default:
+            return new DecisionProviderError("unavailable", "The Copilot runtime could not answer the decision request.");
+    }
+}
+
+/** Normalize one raw `decisions.ask` result strictly; usage travels beside the answer, never inside it. */
+export function normalizeCopilotDecisionResult(question: DecisionQuestion, result: unknown): DecisionResponse {
+    const usage = isRecord(result) ? normalizeCopilotUsage(result.usage) : null;
+    try {
+        if (!isRecord(result) || !Array.isArray(result.answers) || result.answers.length !== 1) {
+            throw invalid("the result must hold exactly one answer.");
+        }
+        const answer: unknown = result.answers[0];
+        if (!isRecord(answer) || answer.name !== COPILOT_QUESTION_NAME) throw invalid("the answer is not the decision question's.");
+        if (answer.kind === "refused") throw invalid("the Copilot decision model refused to answer.");
+        return { answer: normalizeCopilotAnswer(question, answer), usage };
+    } catch (error) {
+        if (error instanceof DecisionProviderError && error.code === "invalid_output") {
+            throw new DecisionProviderError(error.code, error.message, { usage });
+        }
+        throw error;
+    }
+}
+
+function normalizeCopilotAnswer(question: DecisionQuestion, answer: Record<string, unknown>): DecisionAnswer {
+    const expected = question.type === "noul" ? "boolean" : question.type;
+    if (answer.kind !== expected) throw invalid(`the decision answer must be of kind ${expected}.`);
+    if (question.type === "noul") {
+        const probability = answer.probability;
+        if (!isProbability(probability)) throw invalid("a boolean answer needs a probability from 0 to 1.");
+        return { questionType: "noul", probability, probabilities: { yes: probability, no: 1 - probability } };
+    }
+    if (question.type === "choice") {
+        const labels = Object.keys(question.criteria);
+        const selection = answer.value;
+        if (typeof selection !== "string" || !Object.hasOwn(question.criteria, selection)) {
+            throw invalid("choice must name a declared option.");
+        }
+        const values = keyedProbabilities(answer.probabilities, "value", labels);
+        if (!values) throw invalid("choice probabilities must give each declared option, and no other, a probability from 0 to 1.");
+        return {
+            questionType: "choice",
+            selection,
+            probabilities: Object.fromEntries(labels.map((label, index): [string, number] => [label, values[index]])),
+        };
+    }
+    const levels = question.criteria;
+    const last = levels.length - 1;
+    const score = answer.score;
+    if (typeof score !== "number" || !Number.isFinite(score) || score < 0 || score > last) {
+        throw invalid(`score must be a number from 0 to ${last}.`);
+    }
+    const values = keyedProbabilities(answer.probabilities, "label", levels);
+    if (!values) throw invalid("score probabilities must give each declared level, and no other, a probability from 0 to 1.");
+    return { questionType: "score", score, levels: levels.map((label, index) => ({ label, probability: values[index] })) };
+}
+
+/** An array of `{ [key]: name, probability }` naming exactly `names` once each, as probabilities in `names` order; else null. */
+function keyedProbabilities(value: unknown, key: "value" | "label", names: readonly string[]): number[] | null {
+    if (!Array.isArray(value) || value.length !== names.length) return null;
+    const byName = new Map<string, number>();
+    for (const entry of value) {
+        if (!isRecord(entry) || typeof entry[key] !== "string" || !isProbability(entry.probability)) return null;
+        const name = entry[key] as string;
+        if (byName.has(name) || !names.includes(name)) return null;
+        byName.set(name, entry.probability);
+    }
+    return names.map(name => byName.get(name) as number);
+}
+
+function normalizeCopilotUsage(usage: unknown): DecisionUsage | null {
+    if (!isRecord(usage)) return null;
+    const { inputTokens, outputTokens } = usage;
+    return isTokenCount(inputTokens) && isTokenCount(outputTokens) ? { inputTokens, outputTokens } : null;
 }
 
 // ─── Response normalization ──────────────────────────────────────

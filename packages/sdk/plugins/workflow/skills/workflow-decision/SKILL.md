@@ -77,7 +77,8 @@ The output reaches the next state: `${input.outcome}`,
   reserved. `score` levels are distinct static names, not routes.
 - Describe every `choice` label. Ask one question per state. Keep lists short:
   a provider may refuse a long one (`invalid_input`; TypeSafe takes at most
-  255 labels and 10 levels).
+  255 labels and 10 levels; Copilot decision models 10 labels and 10 levels,
+  and labels of letters, digits or `._:/@-` only).
 - A decision never acts or approves. Route its answer to the state that
   acts, and through `approval` when a person must consent.
 

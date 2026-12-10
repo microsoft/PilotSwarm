@@ -113,6 +113,20 @@
                     ],
                     "defaultContextTier": "default"
                 }
+            ],
+            "decisionModels": [
+                {
+                    "name": "microsoft-decision-1-1",
+                    "description": "Microsoft-Decision-1.1 (Copilot decision model)"
+                },
+                {
+                    "name": "gpt-6-luna-decisions",
+                    "description": "GPT-6 Luna Decisions (Copilot decision model)"
+                },
+                {
+                    "name": "microsoft-decision-1",
+                    "description": "Microsoft-Decision-1 (Copilot decision model)"
+                }
             ]
         }
     ],

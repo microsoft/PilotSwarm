@@ -253,6 +253,19 @@ export function createCopilotClient(
 // NUL cannot occur in a GitHub token; this namespace cannot collide with one.
 export const BYOK_CLIENT_PREFIX = "byok-openai\0";
 
+/** The Copilot runtime feature flag that turns on `decisions.*` (Copilot decision models, used by Workflow decisions). */
+export const COPILOT_DECISIONS_FEATURE_FLAG = "DECISIONS_API";
+
+/**
+ * `env` with the decisions feature flag added to `COPILOT_CLI_ENABLED_FEATURE_FLAGS`, a comma-separated list; flags
+ * already set are kept. The runtime reads the list at start, so it must be set on the env the client starts with.
+ */
+export function withDecisionsFeatureFlag(env: Record<string, string | undefined>): Record<string, string | undefined> {
+    const flags = (env.COPILOT_CLI_ENABLED_FEATURE_FLAGS ?? "").split(",").map(flag => flag.trim()).filter(Boolean);
+    if (!flags.includes(COPILOT_DECISIONS_FEATURE_FLAG)) flags.push(COPILOT_DECISIONS_FEATURE_FLAG);
+    return { ...env, COPILOT_CLI_ENABLED_FEATURE_FLAGS: flags.join(",") };
+}
+
 /** How long `CopilotClient.stop()` may take before the client's local process is forced to stop. */
 export const COPILOT_CLIENT_STOP_TIMEOUT_MS = 10_000;
 
