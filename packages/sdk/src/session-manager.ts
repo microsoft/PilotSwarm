@@ -4080,9 +4080,19 @@ export class SessionManager {
                     // Keep the per-call pin check even when inherited policy approves the whole session.
                     return decision.kind === "approve-for-session" ? { kind: "approve-once" } : decision;
                 } : base;
+                // Every MCP call, with or without a pinned grant, must name a server of the session's identity context: a
+                // session that runs as the deployment never reaches a user-only server, even by naming it.
+                const contextGated = async (request: Parameters<typeof approvePermissionForSession>[0],
+                    invocation: Parameters<NonNullable<SessionConfig["onPermissionRequest"]>>[1]) => {
+                    if (request?.kind === "mcp" && (typeof request.serverName !== "string"
+                        || !mcpIdentityContextAdmits(this.workerDefaults.mcpIdentityContexts, request.serverName, mcpContext))) {
+                        return { kind: "reject" as const, feedback: "The MCP server is not available in this identity context." };
+                    }
+                    return pinned(request, invocation);
+                };
                 return config.workflowMilestoneTurn === true
-                    ? workflowTestPermission(pinned, () => this.sessions.get(sessionId)?.workflowTestSessionActive() === true)
-                    : pinned;
+                    ? workflowTestPermission(contextGated, () => this.sessions.get(sessionId)?.workflowTestSessionActive() === true)
+                    : contextGated;
             })(),
             infiniteSessions: { enabled: true },
             // Enable token-level streaming so the catch-all event handler in
