@@ -3963,6 +3963,22 @@ function baseReducer(state, action) {
          * succeeded. The sheet that raised it owns it; when that sheet goes,
          * so does this.
          */
+        /** What a finished change did, said once under the pane's heading (a provider delete: sessions moved). */
+        case "admin/modelProviders/notice": {
+            return {
+                ...state,
+                admin: {
+                    ...state.admin,
+                    modelProviders: {
+                        ...state.admin.modelProviders,
+                        mutation: {
+                            ...(state.admin.modelProviders?.mutation || { pending: null, error: null }),
+                            notice: action.notice ? String(action.notice) : null,
+                        },
+                    },
+                },
+            };
+        }
         case "admin/modelProviders/mutationDismissed": {
             if (!state.admin?.modelProviders?.mutation?.error) return state;
             return {

@@ -2,6 +2,52 @@
 
 ## Unreleased
 
+**Upgrade:** CMS migration 0111 runs when the first new worker starts. It keeps
+the earlier `cms_provider_delete` signature callable; keep it in place on
+rollback.
+
+### Deleting a provider moves its sessions to their default model
+
+Deleting a provider used to leave every session that named it waiting on a
+name that no longer existed. Now the delete moves each of those sessions, in
+the same transaction, to its first usable default:
+
+| Session | Candidates, in order |
+|---|---|
+| Ordinary session | The owner's personal default, then the cluster default |
+| System session | Its agent's override, the system-session default, then the cluster default |
+
+A default is usable when its model names the provider stored beside it, that
+provider exists, the session may run it, and the worker's model catalog lists
+the model. Its reasoning effort and context tier go with it. Each moved
+session shows "provider X deleted" next to the model change in its
+transcript. Sessions paused on the provider's limit or hold wake and run on
+the new model. A session with no usable default waits on the name as before.
+The management API, MCP and agent tool answer `movedSessions` next to
+`waitingSessions`. The portal confirmation says that sessions move, and the
+status line reports the counts.
+
+The delete acts on the provider instance it authorized. If that instance is
+deleted and its name reused while the delete waits, the delete changes
+nothing. It waits only for the provider's row and takes every other lock
+without waiting, retrying the whole attempt when one is busy. So it cannot
+deadlock with a session create, an admission or a limit change. After about
+8.5 seconds of retries it answers `PROVIDER_CONFLICT`, names what stayed
+busy, and changes nothing.
+
+CMS migration 0111 adds `cms_provider_delete_moving_sessions` and
+`ProviderStore.deleteProviderMovingSessions`, which take the model catalog
+(`runnableModelsByType`). `cms_provider_delete` and
+`ProviderStore.deleteProvider` keep their signatures and do the same work
+without the catalog check. There is no orchestration version: a moved
+session's next turn adopts the catalog model, and a later model switch
+keeps the moved session's effort and tier. A child that a moved session
+spawns without a model inherits the model it moved to, unless the parent
+is a system session on a provider that only system sessions may use: then
+the child takes its own default. Sessions that an earlier delete left
+waiting stay as they are: switch them, or create a provider with the old
+name.
+
 ### Sub-agents can call their MCP servers again
 
 PilotSwarm 0.8.12 introduced a permission check that rejected authorized MCP

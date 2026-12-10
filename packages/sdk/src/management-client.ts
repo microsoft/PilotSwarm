@@ -101,6 +101,7 @@ import type {
 } from "./provider-store.js";
 import { ProviderError } from "./provider-store.js";
 import type { BudgetPeriod } from "./provider-budgets.js";
+import { PROVIDER_REMOVED_MODEL_SOURCE } from "./provider-budgets.js";
 import { wakeProviderPausedSessions } from "./provider-wake.js";
 import { LOCAL_DEFAULT_USER_PRINCIPAL } from "./session-owner-utils.js";
 import { FeatureFlagError, isAlwaysOn, resolveFeatureDefinition } from "./feature-flags.js";
@@ -166,7 +167,7 @@ import { computeSessionFootprint, FootprintCache, type SessionFootprint } from "
 import { catalogModelNames, loadModelProviders, loadModelProviderTypes, providerTypeUsesWorkloadIdentity, type ModelProviderRegistry, type ModelDescriptor, type ReasoningEffort, type ContextTier } from "./model-providers.js";
 import { bootstrapProviders, resolveClusterDecisionCapability, resolveProviderCredential,
     resolveQualifiedDecisionProviderCredential, resolveRuntimeDecisionProviderBinding, resolveRuntimeModelSelection, runtimeDecisionModels,
-    type ClusterDecisionCapability, type RuntimeDecisionProviderBinding } from "./provider-catalog.js";
+    runnableModelsByType, type ClusterDecisionCapability, type RuntimeDecisionProviderBinding } from "./provider-catalog.js";
 import {
     resolvePendingQuestion, deriveStatusFromCmsAndRuntime, shouldRecordWorkflowControllerFailed, shouldSyncCompletedStatus, shouldSyncFailedStatus,
     resolveStaleRunningRowRecovery,
@@ -788,6 +789,19 @@ export interface ProviderCreateInput {
 export interface ProviderCredentialUpdateInput {
     name: string;
     credentials?: Record<string, unknown> | null;
+}
+
+/** What a provider delete did to the sessions that named it. */
+export interface ProviderDeleteResult {
+    name: string;
+    /**
+     * Sessions moved to their first usable default: an ordinary session's owner
+     * default, then the cluster default; a system session's agent override, the
+     * system default, then the cluster default.
+     */
+    movedSessions: number;
+    /** Live sessions with no usable default; they wait until the name exists again. */
+    waitingSessions: number;
 }
 
 export interface ModelDefaultInput {
@@ -2098,18 +2112,28 @@ export class PilotSwarmManagementClient {
             .find((candidate) => candidate.modelName === modelName);
         if (!match) throw new Error(`Unknown model: ${selection.model}`);
         const resolvedModel = selection.model;
+        // One catalog read supplies the source, effort and tier together. A
+        // provider delete moved this session's catalog row only (CMS 0111): the
+        // orchestration still holds the deleted model's effort and tier and
+        // keeps them for an omitted value, so a moved session sends this row's.
+        const catalogRow = await this._catalog!.getSession(sessionId);
+        if (!catalogRow) throw new Error(`Session ${sessionId.slice(0, 8)} was not found`);
+        const sendsCatalogSettings = catalogRow.modelResolutionSource === PROVIDER_REMOVED_MODEL_SOURCE;
+        const currentEffort = (catalogRow.reasoningEffort ?? null) as ReasoningEffort | null;
+        const currentTier = (catalogRow.contextTier ?? null) as ContextTier | null;
         // Preserve a compatible current effort when the caller omits it.
         // Runtime 1.0.112 rejects an inherited value the target model does not
         // support, so clear or retarget only that incompatible case. Never inject
         // a descriptor default into an otherwise compatible session.
         const hasExplicitEffort = !!opts && "reasoningEffort" in opts;
         const supportedEfforts = match.supportedReasoningEfforts ?? [];
-        const currentEffortIsUnsupported = !hasExplicitEffort && session.reasoningEffort != null
-            && !supportedEfforts.includes(session.reasoningEffort as ReasoningEffort);
-        const writesReasoningEffort = hasExplicitEffort || currentEffortIsUnsupported;
+        const currentEffortIsUnsupported = !hasExplicitEffort && currentEffort != null
+            && !supportedEfforts.includes(currentEffort);
+        const writesReasoningEffort = hasExplicitEffort || currentEffortIsUnsupported || sendsCatalogSettings;
         const nextReasoningEffort: ReasoningEffort | null | undefined = hasExplicitEffort
             ? (opts!.reasoningEffort ?? null)
-            : (currentEffortIsUnsupported ? selection.reasoning as ReasoningEffort | null : undefined);
+            : currentEffortIsUnsupported ? selection.reasoning as ReasoningEffort | null
+                : sendsCatalogSettings ? currentEffort : undefined;
         if (nextReasoningEffort && !supportedEfforts.includes(nextReasoningEffort)) {
             throw new Error(`Model ${resolvedModel} does not support reasoning effort '${nextReasoningEffort}'`);
         }
@@ -2118,12 +2142,13 @@ export class PilotSwarmManagementClient {
         // incompatible inherited value; an omitted compatible value stays absent.
         const hasExplicitContextTier = !!opts && "contextTier" in opts;
         const supportedTiers = match.supportedContextTiers ?? [];
-        const currentTierIsUnsupported = !hasExplicitContextTier && session.contextTier != null
-            && !supportedTiers.includes(session.contextTier as ContextTier);
-        const writesContextTier = hasExplicitContextTier || currentTierIsUnsupported;
+        const currentTierIsUnsupported = !hasExplicitContextTier && currentTier != null
+            && !supportedTiers.includes(currentTier);
+        const writesContextTier = hasExplicitContextTier || currentTierIsUnsupported || sendsCatalogSettings;
         const nextContextTier: ContextTier | null | undefined = hasExplicitContextTier
             ? (opts!.contextTier ?? null)
-            : (currentTierIsUnsupported ? selection.context as ContextTier | null : undefined);
+            : currentTierIsUnsupported ? selection.context as ContextTier | null
+                : sendsCatalogSettings ? currentTier : undefined;
         if (nextContextTier && !supportedTiers.includes(nextContextTier)) {
             throw new Error(`Model ${resolvedModel} does not support context tier '${nextContextTier}'`);
         }
@@ -6020,23 +6045,25 @@ export class PilotSwarmManagementClient {
     }
 
     /**
-     * Remove a shared provider. Its sessions are not moved anywhere: they
-     * wait on a name that no longer resolves, and the count says how many.
+     * Remove a shared provider. Every session that names it moves to its
+     * first usable default in the same transaction (`movedSessions`): a
+     * default whose model this client's type catalog does not list is
+     * skipped. A session with no usable default keeps the name and waits
+     * (`waitingSessions`).
      */
-    async deleteProvider(viewer: ProviderViewer, input: string | { name: string }): Promise<{ name: string; waitingSessions: number }> {
+    async deleteProvider(viewer: ProviderViewer, input: string | { name: string }): Promise<ProviderDeleteResult> {
         const name = typeof input === "string" ? input : input.name;
         const { store, actor, isAdmin } = await this._providerActor(viewer);
-        const result = { name, waitingSessions: await store.deleteProvider(name, actor, isAdmin) };
-        await this._auditProviderMutation(viewer, "deleteProvider", name, { waitingSessions: result.waitingSessions });
-        return result;
+        return this._finishProviderDelete(viewer, "deleteProvider", name,
+            await store.deleteProviderMovingSessions(name, actor, isAdmin, runnableModelsByType(this._modelProviders)));
     }
 
     /**
      * Remove one of the caller's own providers. The same call as
-     * `deleteProvider`: `cms_provider_delete` refuses a name the caller may
+     * `deleteProvider`: `cms_provider_delete_moving_sessions` refuses a name the caller may
      * not touch, so the two differ only in which door offers them.
      */
-    async deleteMyProvider(viewer: ProviderViewer, name: string): Promise<{ name: string; waitingSessions: number }> {
+    async deleteMyProvider(viewer: ProviderViewer, name: string): Promise<ProviderDeleteResult> {
         // The /me namespace holds ONLY the caller's own personal providers.
         // Delegating straight to deleteProvider let an admin delete a SHARED
         // provider through this route, and answered "forbidden" for shared
@@ -6048,8 +6075,27 @@ export class PilotSwarmManagementClient {
         if (!mine) {
             throw new ProviderError("PROVIDER_NOT_FOUND", `there is no provider named "${name}"`);
         }
-        const result = { name, waitingSessions: await store.deleteProvider(name, actor, false) };
-        await this._auditProviderMutation(viewer, "deleteMyProvider", name, { waitingSessions: result.waitingSessions });
+        return this._finishProviderDelete(viewer, "deleteMyProvider", name,
+            await store.deleteProviderMovingSessions(name, actor, false, runnableModelsByType(this._modelProviders)));
+    }
+
+    /**
+     * Audit a committed delete, then wake the sessions that were paused on
+     * the deleted provider's limit or hold: they moved, and their next
+     * admission runs against the model they moved to.
+     */
+    private async _finishProviderDelete(
+        viewer: ProviderViewer,
+        action: "deleteProvider" | "deleteMyProvider",
+        name: string,
+        counts: { moved: number; waiting: number },
+    ): Promise<ProviderDeleteResult> {
+        const result = { name, movedSessions: counts.moved, waitingSessions: counts.waiting };
+        await this._auditProviderMutation(viewer, action, name, {
+            movedSessions: result.movedSessions,
+            waitingSessions: result.waitingSessions,
+        });
+        await this._wakeProvidersPaused(name);
         return result;
     }
 

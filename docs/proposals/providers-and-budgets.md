@@ -71,11 +71,11 @@ github-copilot type.
 - Unique across the cluster — shared and personal together.
 - Immutable. There is nothing to rename, because
   sessions refer to it.
-- Re-creating a deleted name is allowed, and it is the intended
-  rescue: sessions waiting on that name start resolving again (with
-  the new provider's fresh budget). That is the name coming back,
-  not magic. A provider is otherwise simply there or not there — no
-  in-between state.
+- Re-creating a deleted name is allowed. Sessions still waiting on
+  that name (those that had no usable default to move to, below) start
+  resolving again, with the new provider's fresh budget. That is the
+  name coming back, not magic. A provider is otherwise simply there
+  or not there — no in-between state.
 
 ### Who sees what
 
@@ -115,23 +115,88 @@ concept, no binding step, and nothing to rebind later.
 
 ### When the provider is gone
 
-If a session's provider no longer resolves — the admin removed a
-shared provider, or you deleted your personal one — the session
-**waits**, labeled honestly: "no provider named carol-ghcp". It waits
-indefinitely. It is never moved to another provider automatically.
+Deleting a provider moves every session that names it, in the same
+transaction, to its first usable candidate. The candidates are the
+defaults a new session gets, in this order:
 
-Two ways out, both explicit:
+| Session | Candidates, in order |
+|---|---|
+| Ordinary session | The owner's personal default, then the cluster default |
+| System session | Its agent's override, the system default, then the cluster default |
 
-1. The name comes back (the credential is re-created under the same
-   name) — waiting sessions resume on their own.
-2. You switch the session to a different provider + model.
+A candidate is usable when all of these are true:
 
-**Known gap**: switching currently accepts only providers named in
-the deployment's model-providers file. A provider created at runtime
-— shared or personal — can be chosen when a session is created, but a
-running session cannot yet be switched to it; the switch is refused
-with "Unknown model". Until this is closed, the rescue for a stranded
-session is option 1, or a switch to a file-defined provider.
+| Check | Passes when |
+|---|---|
+| Model reference | The model is `<provider>:<model>` with a model name, and `<provider>` is the provider stored beside it. |
+| Provider | The provider exists, and the session may run it. That is a shared provider, the owner's own provider, or, for a system session, a provider enabled for system sessions. |
+| Model catalog | The worker catalog that the caller passes lists the model for the provider's type. |
+
+The candidate's reasoning effort and context tier go with it.
+
+Each moved session shows the change in its transcript ("provider
+carol-ghcp deleted"). A session that was paused on the deleted
+provider's limit or hold wakes, and its next turn runs on the model it
+moved to. A child that a moved session spawns without a model inherits
+the model its parent moved to when the child may run it. A system
+session's child is an ordinary session of the System user. It takes its
+own default when its parent moved to a provider that only system
+sessions may use. A later model switch keeps the effort and tier that
+the moved session runs with. The delete confirmation says that sessions
+move, and the delete answers how many moved (`movedSessions`).
+
+A delete is still refused while any default names the provider, so a
+session never moves to the provider that is being deleted.
+
+A session with no usable candidate keeps the name and **waits**,
+labeled honestly: "no provider named carol-ghcp". The delete answers
+how many live sessions wait (`waitingSessions`). Two ways out:
+
+1. The name comes back (a provider is created under the same name) —
+   waiting sessions resume on their own.
+2. You switch the session to another provider and model.
+
+The delete acts on one provider instance. If another request deletes
+that instance and reuses its name while this delete waits, this delete
+changes nothing and answers PROVIDER_NOT_FOUND.
+
+The delete waits for one lock only: the provider's row, while it holds
+no other lock. It takes every other row and advisory lock without
+waiting. It chooses each session's first usable candidate from one read
+of the defaults, locks only the chosen providers, and reads the defaults
+again. If the second read chooses differently, the attempt starts again:
+
+| Step | Lock | If the lock is busy |
+|---|---|---|
+| 1 | Provider row, `FOR UPDATE` | Wait |
+| 2 | Rows that the delete removes or changes through foreign keys: budget rules, meters and the legacy key record; `FOR UPDATE NOWAIT` | Roll back the attempt and retry |
+| 3 | Session rows, `FOR NO KEY UPDATE NOWAIT` | Roll back the attempt and retry |
+| 4 | Each session's chosen provider, `FOR SHARE NOWAIT`, then a second read of the defaults | Roll back the attempt and retry, also when the second read differs |
+| 5 | Event locks (migration 0105) of the sessions that move, try-lock | Roll back the attempt and retry |
+
+So the delete cannot deadlock with a session create, an admission, a
+limit change or another delete. A chosen provider cannot change or go
+before the delete commits, and a busy fallback that no session needs
+does not hold the delete up. A delete of a chosen provider waits for
+this delete to commit, and then moves the sessions again. After 30 busy
+attempts, about 8.5 seconds of pauses, the delete answers
+PROVIDER_CONFLICT. The answer names what stayed busy, and nothing
+changes. The SQL function runs as a statement of its own, at READ
+COMMITTED. Table locks are outside this guarantee: concurrent DDL on a
+table that the delete touches can still make it wait.
+
+Known limits:
+
+| Case | Effect |
+|---|---|
+| A routing change names the provider while the delete runs | The default names a deleted provider. This race is older than the move. |
+| A model switch that was queued before the delete runs after it | The session names the deleted provider again and waits. This race is older than the move. |
+| A session is created without a provider check while the delete runs | The session keeps the deleted name and waits. |
+| An older portal process deletes during a rolling deploy | Sessions move. Paused sessions wake at their 6-hour backstop. |
+| An admission writes a pause just after the delete's wake | That session wakes at its 6-hour backstop. |
+| A moved session's orchestration keeps the deleted model until its next model switch | `get_info` and `list_models` report the deleted model. The next switch's transcript line shows the deleted model, effort and tier as the old values. After a failed switch, the notice to the model can name the deleted model. Turns, children and settings use the moved model. |
+| The portal and the workers load different model catalogs | The delete checks the portal's catalog. Until both reload, it can choose a model that the workers no longer offer, or skip one that they do. |
+| A session was left waiting by a delete before this change | It stays as it is. Switch it, or create a provider with the old name. |
 
 ---
 

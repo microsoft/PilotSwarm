@@ -102,7 +102,7 @@ test("Admin Console controller uses canonical provider/default APIs without reta
         setSystemModelDefault: async (input) => { calls.push(["setSystemModelDefault", input]); return { configured: input }; },
         setSystemSessionModel: async (input) => { calls.push(["setSystemSessionModel", input]); return input; },
         clearSystemSessionModel: async (agentId) => { calls.push(["clearSystemSessionModel", agentId]); return { agentId, cleared: true }; },
-        deleteProvider: async (name) => { calls.push(["deleteProvider", name]); return { name }; },
+        deleteProvider: async (name) => { calls.push(["deleteProvider", name]); return { name, movedSessions: 3, waitingSessions: 1 }; },
         deleteMyProvider: async (name) => { calls.push(["deleteMyProvider", name]); return { name }; },
     };
     const store = createStore(appReducer, loadedAdminState());
@@ -140,8 +140,15 @@ test("Admin Console controller uses canonical provider/default APIs without reta
     controller.setAdminModelProviderSelection({ focus: "providers", providerName: "shared-a" });
     controller.requestDeleteSelectedAdminProvider();
     assert.equal(store.getState().ui.modal.action, "deleteAdminProvider");
+    assert.equal(store.getState().ui.modal.message,
+        "Delete shared-a? Sessions that use it will move to their default model. "
+        + "A session without a usable default will wait until you switch its model.");
     await controller.confirmModal();
     assert.deepEqual(calls[7], ["deleteProvider", "shared-a"]);
+    const deletedText = "Deleted shared-a. 3 sessions moved to the default model. "
+        + "1 session has no usable default model and waits for a provider named shared-a.";
+    assert.equal(store.getState().ui.statusText, deletedText);
+    assert.equal(selectAdminConsole(store.getState()).modelProviders.mutation.notice, deletedText);
     assert.equal(JSON.stringify(store.getState()).includes("secret-token"), false);
 });
 

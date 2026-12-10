@@ -21,7 +21,7 @@ import { createCanvasOperations } from "./canvas-operations.js";
 import type { SessionStateStore } from "./session-store.js";
 import { resolveEffectiveSpawnOwner, type SessionCatalog } from "./cms.js";
 import { recordSessionEndRequested } from "./session-end-mark.js";
-import { admissionToWait, PROVIDER_BUDGET_WAKE_PROMPT } from "./provider-budgets.js";
+import { admissionToWait, PROVIDER_BUDGET_WAKE_PROMPT, PROVIDER_REMOVED_MODEL_SOURCE } from "./provider-budgets.js";
 import { applySessionWorkspaceSelection, applyWorkspaceDefaults, capturedWorkspaceDefaultsRecord, checkWorkspaceForSpawn, defaultsRecordOf, orchestrationSupportsWorkspaces, prepareWorkspace, prepareWorkspaceExtras, readDefaultsRecord, resolveWorkspaceDefaults, sameDefaultsRecord, workflowWorkspaceDefaults, workflowWorkspaceDefaultsSnapshot, WORKSPACE_PARTIAL_CHANGES_NOTE, workspaceOpenedKey } from "./workspace.js";
 import { workingFolderOf } from "./workspace-check.js";
 import { changedExtraNames, sameWorkingFolder } from "./workspace-check.js";
@@ -2177,7 +2177,10 @@ export function registerActivities(
         }
         if (catalogSessionRow?.model) {
             const staleConfiguredModel = String(input.config.model || "").trim();
-            if (staleConfiguredModel && staleConfiguredModel !== catalogSessionRow.model) {
+            // A provider delete moves only the catalog row, so this difference
+            // is expected on every turn of a moved session and is not recorded.
+            const movedByProviderDelete = catalogSessionRow.modelResolutionSource === PROVIDER_REMOVED_MODEL_SOURCE;
+            if (staleConfiguredModel && staleConfiguredModel !== catalogSessionRow.model && !movedByProviderDelete) {
                 await cmsRetryBestEffort(
                     `runTurn.recordEvent model-mismatch session=${input.sessionId}`,
                     () => catalog!.recordEvents(input.sessionId, [{
@@ -2195,6 +2198,15 @@ export function registerActivities(
             runConfig.model = catalogSessionRow.model;
             runConfig.reasoningEffort = catalogSessionRow.reasoningEffort ?? undefined;
             runConfig.contextTier = catalogSessionRow.contextTier ?? undefined;
+            // The turn span opened with the orchestration's copy, which still names a
+            // deleted provider for a moved session. Label it with what this turn runs
+            // on; a span attribute cannot be removed, so "" records a cleared effort.
+            turnSpan.setAttributes({
+                "pilotswarm.model": runConfig.model,
+                ...(runConfig.reasoningEffort || input.config.reasoningEffort
+                    ? { "pilotswarm.reasoning_effort": runConfig.reasoningEffort ?? "" }
+                    : {}),
+            });
         }
         // Self-heal the bound agent the same way the model is self-healed
         // above: the catalog row is authoritative, the orchestration input is
@@ -4273,8 +4285,33 @@ export function registerActivities(
                         toolGrant: _parentToolGrant,
                         ...parentConfig
                     } = input.config;
+                    // A session moved off a deleted provider (CMS 0111) runs on the model in
+                    // its catalog row; the orchestration's copy still names the deleted one.
+                    // Its child inherits that model, as any child inherits its parent's, when
+                    // the child's owner may run the provider: a shared one, or one of its own.
+                    // A system parent's child is an ordinary session of the System user, so it
+                    // may not run an administrator's provider enabled for system sessions; such
+                    // a child takes its own default. A failed lookup also takes the default.
+                    let movedParentModel: Partial<SerializableSessionConfig> = {};
+                    if (catalogSessionRow?.modelResolutionSource === PROVIDER_REMOVED_MODEL_SOURCE) {
+                        const movedProvider = String(catalogSessionRow.model ?? "").split(":")[0];
+                        const store = catalog?.providers;
+                        const childOwnerId = store && inheritedOwner
+                            ? await store.lookupUserId(inheritedOwner).catch(() => null)
+                            : null;
+                        const childMayRun = !!store
+                            && (await store.getCredential(movedProvider, childOwnerId).catch(() => null)) !== null;
+                        movedParentModel = childMayRun
+                            ? {
+                                model: catalogSessionRow.model ?? undefined,
+                                reasoningEffort: catalogSessionRow.reasoningEffort ?? undefined,
+                                contextTier: catalogSessionRow.contextTier ?? undefined,
+                            }
+                            : { model: undefined, reasoningEffort: undefined, contextTier: undefined };
+                    }
                     let childConfig: SerializableSessionConfig = {
                         ...parentConfig,
+                        ...movedParentModel,
                         ...(boundAgentName ? { systemMessage: undefined } : {}),
                         ...(agentModel ? { model: agentModel } : {}),
                         ...(agentReasoningEffort ? { reasoningEffort: agentReasoningEffort } : {}),
@@ -5622,7 +5659,8 @@ export function registerActivities(
                         ? (runConfig as ManagedSessionConfig).workspaceAttach
                         : undefined;
                     const visionWorkspaceRoot = runWorkspaceAttach?.root;
-                    visionInfo = await sessionManager.getModelVisionInfo(input.config.model, {
+                    // The model this turn runs on (catalog-adopted), not the orchestration's copy.
+                    visionInfo = await sessionManager.getModelVisionInfo(runConfig.model, {
                         sessionId: input.sessionId,
                         ...(visionWorkspaceRoot ? { workspaceRoot: visionWorkspaceRoot } : {}),
                     });
@@ -5633,7 +5671,7 @@ export function registerActivities(
                     visionLookupError = err?.message ?? String(err);
                 }
                 if (visionLookupError) {
-                    const failedModel = visionInfo?.modelId || input.config.model || "current model";
+                    const failedModel = visionInfo?.modelId || runConfig.model || "current model";
                     traceWarn(`[runTurn] vision-capability lookup failed for ${failedModel}: ${visionLookupError}`);
                     for (const ref of requestedAttachments) {
                         droppedAttachments.push({ filename: ref.filename, contentType: ref.contentType, reason: "vision_check_failed" });
@@ -5681,7 +5719,7 @@ export function registerActivities(
                     }
                 }
                 if (droppedAttachments.length > 0) {
-                    const modelLabel = visionInfo?.modelId || input.config.model || "current model";
+                    const modelLabel = visionInfo?.modelId || runConfig.model || "current model";
                     const noteLines = droppedAttachments.map((d) => {
                         if (d.reason === "no_vision_support") {
                             return `[image attachment '${d.filename}' omitted — model '${modelLabel}' does not support image input]`;
@@ -6238,8 +6276,8 @@ export function registerActivities(
                         // identity (including the catalog self-heal for older
                         // sessions created before agentIdentity existed).
                         agentId: runConfig.agentIdentity ?? fallbackAgentIdentity ?? null,
-                        model: turnTelemetry.observedModel ?? input.config.model ?? null,
-                        reasoningEffort: input.config.reasoningEffort ?? null,
+                        model: turnTelemetry.observedModel ?? runConfig.model ?? null,
+                        reasoningEffort: runConfig.reasoningEffort ?? null,
                         turnIndex: input.turnIndex ?? 0,
                         startedAt: turnStartedAt,
                         endedAt: turnEndedAt,
