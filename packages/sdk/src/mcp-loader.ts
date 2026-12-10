@@ -77,6 +77,14 @@ export interface MCPLocalServerConfig {
      * worker before configs reach the Copilot CLI. Refused in package dirs.
      */
     identityContexts?: McpIdentityContext[];
+    /**
+     * PilotSwarm-only deployment tag: the identity token target
+     * (PILOTSWARM_IDENTITY_TOKEN_RESOURCES key) a "me" session's server
+     * process uses through the worker's identity relay. It never receives a
+     * token. Valid only with "me" in identityContexts. Stripped by the worker;
+     * refused in package dirs.
+     */
+    credentialTarget?: string;
 }
 
 export interface MCPRemoteServerConfig {
@@ -142,6 +150,25 @@ export function mcpIdentityContextAdmits(contexts: ReadonlyMap<string, ReadonlyS
 export function mcpServersForIdentityContext<T>(servers: Record<string, T>,
     contexts: ReadonlyMap<string, ReadonlySet<string>> | undefined, context: McpIdentityContext): Record<string, T> {
     return Object.fromEntries(Object.entries(servers).filter(([name]) => mcpIdentityContextAdmits(contexts, name, context)));
+}
+
+const CREDENTIAL_TARGET = /^[a-z][a-z0-9_-]{0,31}$/;
+
+/**
+ * The server's credential target, or undefined. A value that is not a valid
+ * target key, or a target on a server that does not serve "me", throws: the
+ * catalog is refused.
+ */
+export function mcpCredentialTarget(name: string, cfg: unknown, contexts: ReadonlySet<string>): string | undefined {
+    const value = cfg && typeof cfg === "object" ? (cfg as { credentialTarget?: unknown }).credentialTarget : undefined;
+    if (value === undefined) return undefined;
+    if (typeof value !== "string" || !CREDENTIAL_TARGET.test(value)) {
+        throw new Error(`MCP server "${name}": credentialTarget must be an identity token target key; got ${JSON.stringify(value)}.`);
+    }
+    if (!contexts.has("me")) {
+        throw new Error(`MCP server "${name}": credentialTarget is only valid when identityContexts includes "me".`);
+    }
+    return value;
 }
 
 // ─── Allowlist ──────────────────────────────────────────────────

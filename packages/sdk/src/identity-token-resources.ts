@@ -30,6 +30,8 @@ export interface IdentityTokenResource {
     audiences: string[];
     /** Provider-defined request fields. Opaque to core. */
     request: Record<string, string>;
+    /** Exact hostnames a relayed call may reach with this target's credential. Empty: no relay call is sent. */
+    hosts: string[];
 }
 
 export type IdentityTokenResources = Record<string, IdentityTokenResource>;
@@ -43,6 +45,15 @@ function invalid(message: string): IdentitySessionError {
 }
 
 const KEY_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
+const HOST_PATTERN = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+
+function hostsOf(key: string, value: unknown): string[] {
+    if (value == null) return [];
+    if (!Array.isArray(value) || value.some((h) => typeof h !== "string" || !HOST_PATTERN.test(h))) {
+        throw invalid(`Identity token resource "${key}" has hosts that are not valid: each must be an exact lowercase hostname.`);
+    }
+    return [...new Set(value as string[])];
+}
 
 function validate(key: string, value: Record<string, unknown>, providers: DelegatedCredentialRegistry): IdentityTokenResource {
     if (!KEY_PATTERN.test(key)) throw invalid(`Identity token resource "${key}" is not valid.`);
@@ -51,7 +62,9 @@ function validate(key: string, value: Record<string, unknown>, providers: Delega
     if (!providers.has(providerId)) {
         throw new IdentitySessionError(`Identity token resource "${key}" names a provider that is not registered.`, IDENTITY_TOKEN_PROVIDER_UNKNOWN, 500);
     }
-    const resolved = providers.get(providerId).resolveTarget(key, value);
+    const hosts = hostsOf(key, value.hosts);
+    const { hosts: _hosts, ...targetValue } = value;
+    const resolved = providers.get(providerId).resolveTarget(key, targetValue);
     return {
         key,
         displayName: String(value.displayName ?? "").trim() || key,
@@ -60,6 +73,7 @@ function validate(key: string, value: Record<string, unknown>, providers: Delega
         scope: resolved.scope,
         audiences: [...resolved.audiences],
         request: Object.freeze({ ...resolved.request }) as Record<string, string>,
+        hosts: Object.freeze(hosts) as string[],
     };
 }
 

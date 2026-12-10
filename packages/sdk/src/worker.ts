@@ -31,7 +31,7 @@ import { composeDeclaredSkillsPrompt, loadSkillsSync, type Skill } from "./skill
 import { resolveSystemAgentSessionPlans, startSystemAgents } from "./system-agents.js";
 import { firstRuntimeModel } from "./provider-catalog.js";
 import { createDecisionProvider } from "./decision-provider.js";
-import { loadMcpConfig, mcpAllowlistAdmits, mcpIdentityContexts, type McpAllowlistAgent, type McpIdentityContext } from "./mcp-loader.js";
+import { loadMcpConfig, mcpAllowlistAdmits, mcpCredentialTarget, mcpIdentityContexts, type McpAllowlistAgent, type McpIdentityContext } from "./mcp-loader.js";
 
 import { createModelProvidersReloader, type ModelProviderRegistry } from "./model-providers.js";
 import { createArtifactTools } from "./artifact-tools.js";
@@ -43,6 +43,7 @@ import { recordIdentityPlatformRefusal } from "./identity-sessions.js";
 import { attachIdentityToolDelegates, createIdentityUserDelegation } from "./identity-user-fetch.js";
 import { registerBuiltinDelegatedCredentialProviders } from "./identity-providers/index.js";
 import type { IdentityUserDelegation } from "./identity-user-fetch.js";
+import { createIdentityMcpRelayHost, type IdentityMcpRelayHost } from "./identity-mcp-relay.js";
 import { identityToolAuditFromEnv, parseIdentityToolAudit, type IdentityToolAuditMode } from "./identity-tool-audit.js";
 import { maybeInstallIdentityRedaction } from "./identity-secret-redaction.js";
 import { getDuroxideStorageProvider, getRuntimeStorageProvider } from "./storage-providers.js";
@@ -379,6 +380,10 @@ export class PilotSwarmWorker {
     private _mcpAllowedAgents = new Map<string, Set<string>>();
     /** Deployment servers' `identityContexts` (server name → contexts). Held by reference by the SessionManager. */
     private _mcpIdentityContexts = new Map<string, Set<McpIdentityContext>>();
+    /** Deployment servers' `credentialTarget` (server name → identity token target). Held by reference by the SessionManager. */
+    private _mcpCredentialTargets = new Map<string, string>();
+    /** The relay that lets a "me" session's MCP server process act as the owner. Null without user-token delegation. */
+    private _identityMcpRelay: IdentityMcpRelayHost | null = null;
     /**
      * Server names defined by the DEPLOYMENT (plugin dirs + direct config),
      * as opposed to installed packages. A package may not redefine one: the
@@ -579,6 +584,8 @@ export class PilotSwarmWorker {
                 baseMcpServers: this._baseMcpServers,
                 mcpAllowedAgents: this._mcpAllowedAgents,
                 mcpIdentityContexts: this._mcpIdentityContexts,
+                mcpCredentialTargets: this._mcpCredentialTargets,
+                identityMcpRelay: () => this._identityMcpRelay,
                 deploymentMcpNames: this._deploymentMcpNames,
                 provider: options.provider,
                 modelProviders: this._modelProviders ?? undefined,
@@ -1420,6 +1427,9 @@ export class PilotSwarmWorker {
         if (this._identityUserDelegation && attachIdentityToolDelegates(this.toolRegistry.values(), this._identityUserDelegation)) {
             this._pushMergedToolRegistry();
         }
+        if (this._identityUserDelegation && this._mcpCredentialTargets.size > 0) {
+            this._identityMcpRelay = createIdentityMcpRelayHost({ delegation: this._identityUserDelegation });
+        }
 
         // Runtime.start resolves after native initialization; dispatch continues
         // in the background. Await it so stop cannot close the catalog while a
@@ -1512,6 +1522,8 @@ export class PilotSwarmWorker {
         // while the catalog/provider it uses are still open.
         await this._providerReconciliation;
         await this.sessionManager.shutdown();
+        this._identityMcpRelay?.closeAll();
+        this._identityMcpRelay = null;
         // After the runtime drained its activities, so a Stop that arrives
         // during a graceful drain still reaches running turns.
         if (this._turnControlHub) {
@@ -1738,6 +1750,7 @@ export class PilotSwarmWorker {
         this._defaultMcpServerNames.length = 0;
         this._mcpAllowedAgents.clear();
         this._mcpIdentityContexts.clear();
+        this._mcpCredentialTargets.clear();
         this._deploymentMcpNames.clear();
         this._baseAgentMcpDecl = { refs: [], inherit: false };
         this._directConfigMcpNames = [];
@@ -2346,12 +2359,18 @@ export class PilotSwarmWorker {
         const defaults: Record<string, any> = {};
         this._mcpAllowedAgents.clear();
         this._mcpIdentityContexts.clear();
+        this._mcpCredentialTargets.clear();
         for (const [name, cfg] of Object.entries(this._loadedMcpServers)) {
             if (!this._deploymentMcpNames.has(name)) continue;
             if (!cfg || typeof cfg !== "object") continue;
             // `identityContexts` — who may use the server. An unknown value throws: the catalog is refused.
-            this._mcpIdentityContexts.set(name, mcpIdentityContexts(name, cfg));
+            const contexts = mcpIdentityContexts(name, cfg);
+            this._mcpIdentityContexts.set(name, contexts);
             if ("identityContexts" in cfg) delete cfg.identityContexts;
+            // `credentialTarget` — the owner's token target the server reaches through the identity relay.
+            const target = mcpCredentialTarget(name, cfg, contexts);
+            if (target) this._mcpCredentialTargets.set(name, target);
+            if ("credentialTarget" in cfg) delete cfg.credentialTarget;
             // `allowedAgents` — a restricted server. Remember who may use it,
             // then strip the field: it must never reach the Copilot CLI.
             if (Array.isArray(cfg.allowedAgents)) {
@@ -2884,8 +2903,9 @@ export class PilotSwarmWorker {
                     console.warn(`[PilotSwarmWorker] Package MCP server "${name}": "default" is a deployment-catalog field; ignored.`);
                     delete (cfg as any).default;
                 }
-                if (cfg && typeof cfg === "object" && "identityContexts" in cfg) {
-                    console.warn(`[PilotSwarmWorker] Package MCP server "${name}": "identityContexts" is a deployment-catalog field; definition dropped.`);
+                if (cfg && typeof cfg === "object" && ("identityContexts" in cfg || "credentialTarget" in cfg)) {
+                    const field = "identityContexts" in cfg ? "identityContexts" : "credentialTarget";
+                    console.warn(`[PilotSwarmWorker] Package MCP server "${name}": "${field}" is a deployment-catalog field; definition dropped.`);
                     continue;
                 }
             } else {
@@ -2893,6 +2913,7 @@ export class PilotSwarmWorker {
             }
             source.mcpServers[name] = structuredClone(cfg);
             delete source.mcpServers[name].identityContexts;
+            delete source.mcpServers[name].credentialTarget;
             source.artifacts.push({ kind: "mcp", name, description: `MCP server exported by ${namespace}` });
             if (!pinnedRevision) this._loadedMcpServers[name] = cfg;
         }

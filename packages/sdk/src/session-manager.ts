@@ -89,6 +89,7 @@ import { identityRouteRefusal, identityToolPolicy, identityToolRoute, isIdentity
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
+import { identityMcpRelayServers, type IdentityMcpRelayHost } from "./identity-mcp-relay.js";
 
 const DEFAULT_SESSION_STATE_DIR = path.join(os.homedir(), ".copilot", "session-state");
 const DEHYDRATE_STORE_MAX_RETRIES = 1;
@@ -502,6 +503,10 @@ export interface WorkerDefaults {
      * "cluster" only. Held BY REFERENCE from the worker.
      */
     mcpIdentityContexts?: Map<string, Set<string>>;
+    /** Deployment servers' `credentialTarget` (server name → identity token target). Held BY REFERENCE. */
+    mcpCredentialTargets?: Map<string, string>;
+    /** The worker's identity MCP relay, or null when user-token delegation is off. */
+    identityMcpRelay?: () => IdentityMcpRelayHost | null;
     /** Every server name the deployment defines — a package may not redefine one. Held BY REFERENCE. */
     deploymentMcpNames?: Set<string>;
     /**
@@ -3594,9 +3599,15 @@ export class SessionManager {
         // A session keeps only the servers that serve its identity context ("me" runs as its owner, "cluster" as the
         // deployment). An identity session gets no capability attachment.
         const mcpContext: McpIdentityContext = identityRestricted ? "me" : "cluster";
+        const mcpRelay = this.workerDefaults.identityMcpRelay?.() ?? null;
         const keepContextMcpServers = () => {
             for (const server of Object.keys(effectiveMcpServers)) {
                 if (!mcpIdentityContextAdmits(this.workerDefaults.mcpIdentityContexts, server, mcpContext)) delete effectiveMcpServers[server];
+                // A "me" server that needs the owner's credential runs only through the relay: without it, none.
+                else if (mcpContext === "me" && this.workerDefaults.mcpCredentialTargets?.has(server) && !mcpRelay) {
+                    console.warn(`[SessionManager] MCP server "${server}" needs the identity relay, which is not available on this worker; dropped.`);
+                    delete effectiveMcpServers[server];
+                }
             }
         };
         keepContextMcpServers();
@@ -3925,6 +3936,11 @@ export class SessionManager {
         }));
         const bindingChanged = this.sessionBindingFingerprints.has(sessionId)
             && this.sessionBindingFingerprints.get(sessionId) !== bindingFingerprint;
+        // The CLI's copy: a "me" server with a credential target gets the relay's socket and a single-use ticket, never a
+        // token. Built after the fingerprint, because every call issues a new ticket.
+        const cliMcpServers = mcpContext === "me" && mcpRelay
+            ? await identityMcpRelayServers(effectiveMcpServers, sessionId, this.workerDefaults.mcpCredentialTargets, mcpRelay)
+            : effectiveMcpServers;
 
         const sessionConfig: any = {
             sessionId,
@@ -4102,7 +4118,7 @@ export class SessionManager {
             // The worker's list must not be passed: it holds every copy of a name (a deployment agent, a shared
             // package, each user's private package), and the runtime refuses a list that repeats a name.
             ...(!nativeEnabled && { customAgents: [] }),
-            ...(Object.keys(effectiveMcpServers).length > 0 && { mcpServers: effectiveMcpServers }),
+            ...(Object.keys(cliMcpServers).length > 0 && { mcpServers: cliMcpServers }),
             ...(options?.workflowTools ? {
                 availableTools: options.workflowTools.tools.map(tool => tool.namespacedName ?? tool.name),
                 excludedTools: [...new Set([...excludedTools, ...options.workflowTools.excludedTools, "task", "wait"])],
@@ -4399,6 +4415,7 @@ export class SessionManager {
 
     /** Release snapshots with their SDK handle; application tools survive ordinary hydration. */
     private _forgetWarmSession(sessionId: string): void {
+        this.workerDefaults.identityMcpRelay?.()?.closeSession(sessionId);
         this.sessions.get(sessionId)?.closeWorkflowTools();
         this.sessions.delete(sessionId);
         // Releases the session's client: when it was the client's last user

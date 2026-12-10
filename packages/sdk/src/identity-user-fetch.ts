@@ -146,6 +146,11 @@ export function identityToolContextStorage(): AsyncLocalStorage<IdentityToolCont
     return g[IDENTITY_TOOL_CONTEXT_SYMBOL];
 }
 
+/** The user fetch of the identity tool call that runs now (inside a delegate), or null outside one. */
+export function currentIdentityUserFetch(): IdentityToolContext["userFetch"] | null {
+    return identityToolContextStorage().getStore()?.userFetch ?? null;
+}
+
 export interface IdentityTreeInfo {
     mode: string;
     rootSessionId: string | null;
