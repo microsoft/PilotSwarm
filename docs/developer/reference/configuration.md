@@ -115,6 +115,39 @@ release does not change a running Workflow's behavior. TypeSafe accepts at most
 Decision state's input goes to TypeSafe: adding this type to the catalog is the
 operator's decision to allow that.
 
+GitHub Copilot decision models (for example Microsoft-Decision-1.1) are served
+by the `github` provider type: add `decisionModels` beside its chat `models`.
+The checked-in GitHub catalogs list the three that Copilot offered in December
+2026:
+
+```json
+{
+  "id": "github-copilot",
+  "type": "github",
+  "githubToken": "env:GITHUB_TOKEN",
+  "models": ["claude-sonnet-5"],
+  "decisionModels": [
+    { "name": "microsoft-decision-1-1", "description": "Microsoft-Decision-1.1 (Copilot decision model)" },
+    { "name": "gpt-6-luna-decisions", "description": "GPT-6 Luna Decisions (Copilot decision model)" },
+    { "name": "microsoft-decision-1", "description": "Microsoft-Decision-1 (Copilot decision model)" }
+  ]
+}
+```
+
+The worker asks them through its own Copilot runtime (`decisions.ask`), as the
+shared provider instance's GitHub token, so a decision spends that account's
+Copilot entitlement. Workers start their pooled runtimes with the
+`DECISIONS_API` feature flag (added to `COPILOT_CLI_ENABLED_FEATURE_FLAGS`; it
+adds no session tools). Copilot offers decision models per account: a model the
+account does not get fails with `unavailable`, as does a runtime without the
+flag. Copilot accepts at most 10 `choice` options and 10 `score` levels, and a
+`choice` label of 1 to 64 letters, digits or `._:/@-`; a larger or other
+question fails with `invalid_input` before any call. The runtime's own deadline
+is 250 ms to 30 s, so a `timeoutSeconds` above 30 does not give the model more
+time; a shorter one still bounds the call.
+`npm run test:live:decide:copilot --workspace=packages/sdk` qualifies an
+account with `GITHUB_TOKEN`.
+
 After deploying the catalog, open **Admin Console → Model Providers** and choose
 an eligible model as the **Cluster Decision Default**. That default is the
 capability gate: without it (or if it becomes stale), save and Start fail closed

@@ -739,7 +739,8 @@ test("an unsupported base or credential fails qualification and creation with no
         ["a foundry-wif type with API-key shape", { ...key, type: "foundry-wif" }, "unsupported_auth"],
         ["an Azure deployments base", azureDeploymentsProvider(), "unsupported_base_url"],
         ["a non-Foundry workload identity", anthropicWifProvider(), "unsupported_auth"],
-        ["a GitHub provider", { providerId: "github-copilot", type: "github", modelName: DEPLOYMENT, githubToken: "gho-test" }, "unsupported_base_url"],
+        ["a GitHub provider with no token", { providerId: "github-copilot", type: "github", modelName: DEPLOYMENT }, "unsupported_auth"],
+        ["a GitHub provider with an empty token", { providerId: "github-copilot", type: "github", modelName: DEPLOYMENT, githubToken: " " }, "unsupported_auth"],
     ];
     for (const [label, resolved, reason] of cases) {
         assert.ok(resolved, `${label}: fixture must resolve`);
@@ -1043,4 +1044,182 @@ test("TypeSafe types: Decision-only, at least one decisionModels entry, and an H
     ]) {
         assert.throws(() => load(provider), pattern, label);
     }
+});
+
+// ─── GitHub Copilot decision models (provider type github) ──────
+//
+// The worker asks the Copilot runtime's decisions.ask (DECISIONS_API) as the provider's token. These tests inject that
+// call; no runtime starts. Result shapes follow @github/copilot-sdk DecisionsAskResult (runtime 1.0.112, live probe
+// 2026-12-10: microsoft-decision-1-1 answered choice, boolean and score with one output token each).
+
+const GITHUB_TOKEN = "gho-copilot-decision-test-token";
+const COPILOT_MODEL = "microsoft-decision-1-1";
+
+function githubProvider(over = {}) {
+    return { providerId: "github-copilot", type: "github", modelName: COPILOT_MODEL, githubToken: GITHUB_TOKEN, ...over };
+}
+
+function copilotFixture(answer, extra = {}) {
+    const calls = [];
+    const ask = async (token, request, signal) => {
+        calls.push({ token, request: structuredClone(request), signal });
+        if (answer instanceof Error) throw answer;
+        return typeof answer === "function" ? answer(request, signal) : { model: request.model, answers: [answer], latencyMs: 5, ...extra };
+    };
+    return { ask, calls };
+}
+
+function copilotError(kind) {
+    const error = new Error(`Decision request failed: ${kind}`);
+    error.code = -32602;
+    error.data = { kind };
+    return error;
+}
+
+test("a GitHub provider with a token qualifies for Copilot decisions; creation needs the worker's runtime", async () => {
+    const { qualifyDecisionProvider, createDecisionProvider, DecisionProviderError } = await decisionApi();
+    assert.deepEqual(qualifyDecisionProvider(githubProvider()), {
+        qualified: true, endpoint: "copilot-runtime:decisions.ask", auth: "github-token",
+    });
+    assert.throws(() => createDecisionProvider(githubProvider()), error => {
+        assert.ok(error instanceof DecisionProviderError);
+        assert.equal(error.code, "unavailable");
+        assert.equal(String(error.message).includes(GITHUB_TOKEN), false);
+        return true;
+    });
+});
+
+test("Copilot decisions: each question type maps to decisions.ask and its answer normalizes strictly", async () => {
+    const { createDecisionProvider } = await decisionApi();
+    const choice = copilotFixture({
+        kind: "choice", name: "decision", value: "billing", tied: false, confidence: 0.25,
+        probabilities: [{ value: "support", probability: 0.45 }, { value: "engineering", probability: 0.3 }, { value: "billing", probability: 0.25 }],
+    }, { usage: { inputTokens: 80, outputTokens: 1, cachedInputTokens: 0 } });
+    const result = await decideWith(createDecisionProvider(githubProvider(), { copilotDecisions: choice.ask }), CHOICE);
+    assert.deepEqual(result, {
+        answer: { questionType: "choice", selection: "billing", probabilities: { engineering: 0.3, billing: 0.25, support: 0.45 } },
+        usage: { inputTokens: 80, outputTokens: 1 },
+    });
+    assert.equal(choice.calls.length, 1);
+    assert.equal(choice.calls[0].token, GITHUB_TOKEN);
+    assert.deepEqual(choice.calls[0].request, {
+        model: DEPLOYMENT,
+        context: { kind: "json", value: { message: "Checkout is down again. This is my third request.", customer_contact_count: 3 } },
+        questions: [{ kind: "choice", name: "decision", instructions: CHOICE.instructions, options: [
+            { value: "engineering", description: "Bugs, errors, and outages" },
+            { value: "billing", description: "Charges, invoices, and refunds" },
+            { value: "support", description: "How-to and account questions" },
+        ] }],
+        timeoutMs: 30_000,
+        purpose: "pilotswarm.workflow.decision",
+    });
+
+    const noul = copilotFixture({ kind: "boolean", name: "decision", probability: 0.83 });
+    assert.deepEqual((await decideWith(createDecisionProvider(githubProvider(), { copilotDecisions: noul.ask }), NOUL, { state: "a refund is promised" })).answer,
+        { questionType: "noul", probability: 0.83, probabilities: { yes: 0.83, no: 1 - 0.83 } });
+    assert.deepEqual(noul.calls[0].request.questions, [{ kind: "boolean", name: "decision", instructions: NOUL.instructions,
+        whenTrue: NOUL.criteria.true, whenFalse: NOUL.criteria.false }]);
+    assert.deepEqual(noul.calls[0].request.context, { kind: "text", text: "a refund is promised" });
+
+    const plain = copilotFixture({ kind: "boolean", name: "decision", probability: 0.1 });
+    await decideWith(createDecisionProvider(githubProvider(), { copilotDecisions: plain.ask }), NOUL_PLAIN, { state: [1, 2], timeoutMs: 120_000 });
+    assert.deepEqual(plain.calls[0].request.questions, [{ kind: "boolean", name: "decision", instructions: NOUL_PLAIN.instructions }]);
+    assert.deepEqual(plain.calls[0].request.context, { kind: "text", text: "[1,2]" }, "an array of non-objects is text");
+    assert.equal(plain.calls[0].request.timeoutMs, 30_000, "the runtime deadline is capped at 30 s");
+
+    const score = copilotFixture({
+        kind: "score", name: "decision", score: 2.4, level: "Major", confidence: 0.6,
+        probabilities: [{ label: "Cosmetic", probability: 0.05 }, { label: "Minor", probability: 0.1 }, { label: "Major", probability: 0.6 }, { label: "Critical", probability: 0.25 }],
+    });
+    assert.deepEqual((await decideWith(createDecisionProvider(githubProvider(), { copilotDecisions: score.ask }), SCORE, { timeoutMs: 100 })).answer, {
+        questionType: "score", score: 2.4,
+        levels: [{ label: "Cosmetic", probability: 0.05 }, { label: "Minor", probability: 0.1 }, { label: "Major", probability: 0.6 }, { label: "Critical", probability: 0.25 }],
+    });
+    assert.deepEqual(score.calls[0].request.questions[0].levels, SCORE.criteria.map(label => ({ label, description: label })));
+    assert.equal(score.calls[0].request.timeoutMs, 250, "the runtime deadline is at least 250 ms");
+});
+
+test("Copilot decisions: refusals and malformed answers are invalid_output and keep usage", async () => {
+    const { createDecisionProvider } = await decisionApi();
+    const usage = { inputTokens: 9, outputTokens: 1 };
+    const cases = [
+        ["a refusal", CHOICE, { kind: "refused", name: "decision" }],
+        ["the wrong kind", CHOICE, { kind: "boolean", name: "decision", probability: 0.5 }],
+        ["an undeclared selection", CHOICE, { kind: "choice", name: "decision", value: "sales", probabilities: [] }],
+        ["a missing option probability", CHOICE, { kind: "choice", name: "decision", value: "billing",
+            probabilities: [{ value: "billing", probability: 0.9 }, { value: "support", probability: 0.1 }] }],
+        ["a duplicated option", CHOICE, { kind: "choice", name: "decision", value: "billing",
+            probabilities: [{ value: "billing", probability: 0.5 }, { value: "billing", probability: 0.4 }, { value: "support", probability: 0.1 }] }],
+        ["a boolean probability above 1", NOUL, { kind: "boolean", name: "decision", probability: 1.2 }],
+        ["a score past the last level", SCORE, { kind: "score", name: "decision", score: 4, probabilities: [] }],
+        ["another question's answer", NOUL, { kind: "boolean", name: "other", probability: 0.5 }],
+    ];
+    for (const [label, question, answer] of cases) {
+        const fixture = copilotFixture(answer, { usage });
+        const provider = createDecisionProvider(githubProvider(), { copilotDecisions: fixture.ask });
+        await assert.rejects(() => decideWith(provider, question), error => {
+            assert.equal(error.code, "invalid_output", `${label}: ${error.message}`);
+            assert.deepEqual(error.usage, usage, `${label}: usage survives`);
+            return true;
+        });
+    }
+});
+
+test("Copilot decisions: runtime error kinds map onto Workflow runtime codes without the token", async () => {
+    const { createDecisionProvider } = await decisionApi();
+    const cases = [
+        ["notEnabled", "unavailable"], ["noModel", "unavailable"], ["unauthenticated", "forbidden"],
+        ["invalidRequest", "invalid_input"], ["tooLarge", "invalid_input"], ["upstreamProtocol", "invalid_output"],
+        ["timeout", "timed_out"], ["rateLimited", "unavailable"], ["unavailable", "unavailable"], ["overloaded", "unavailable"],
+    ];
+    for (const [kind, code] of cases) {
+        const provider = createDecisionProvider(githubProvider(), { copilotDecisions: copilotFixture(copilotError(kind)).ask });
+        await assert.rejects(() => decideWith(provider, CHOICE), error => {
+            assert.equal(error.code, code, `${kind}: ${error.message}`);
+            assert.equal(String(error.message).includes(GITHUB_TOKEN), false, `${kind}: no token in the message`);
+            return true;
+        });
+    }
+    const lost = createDecisionProvider(githubProvider(), { copilotDecisions: copilotFixture(new Error("Connection is closed.")).ask });
+    await rejectsWithCode(() => decideWith(lost, CHOICE), "unavailable", "a lost runtime");
+});
+
+test("Copilot decisions: the node timeout and the caller's signal stop a call the runtime has not answered", async () => {
+    const { createDecisionProvider } = await decisionApi();
+    const hang = copilotFixture((_request, signal) => new Promise(() => { void signal; }));
+    const provider = createDecisionProvider(githubProvider(), { copilotDecisions: hang.ask });
+    await rejectsWithCode(() => decideWith(provider, CHOICE, { timeoutMs: 20 }), "timed_out", "the node timeout");
+    assert.equal(hang.calls[0].signal.aborted, true, "the runtime call is aborted at the timeout");
+
+    const controller = new AbortController();
+    const pending = decideWith(provider, CHOICE, { signal: controller.signal });
+    controller.abort();
+    await rejectsWithCode(() => pending, "cancelled", "the caller's stop");
+});
+
+test("Copilot decisions: questions over the runtime's limits are refused before any call", async () => {
+    const { createDecisionProvider } = await decisionApi();
+    const fixture = copilotFixture({ kind: "boolean", name: "decision", probability: 0.5 });
+    const provider = createDecisionProvider(githubProvider(), { copilotDecisions: fixture.ask });
+    const options = Object.fromEntries(Array.from({ length: 11 }, (_, index) => [`option${index}`, `Option ${index}`]));
+    const levels = Array.from({ length: 11 }, (_, index) => `level${index}`);
+    for (const [label, question] of [
+        ["11 choice options", { type: "choice", instructions: "Pick one.", criteria: options }],
+        ["a label the runtime refuses", { type: "choice", instructions: "Pick one.", criteria: { "needs reply": "a", other: "b" } }],
+        ["11 score levels", { type: "score", instructions: "Rate it.", criteria: levels }],
+    ]) {
+        assert.throws(() => provider.validate(question), error => error.code === "invalid_input", label);
+        await rejectsWithCode(() => decideWith(provider, question), "invalid_input", label);
+    }
+    assert.equal(fixture.calls.length, 0);
+});
+
+test("withDecisionsFeatureFlag adds DECISIONS_API to the runtime's comma-separated flags once", async () => {
+    const { withDecisionsFeatureFlag } = await import(new URL("../../dist/copilot-client.js", import.meta.url).href);
+    assert.equal(withDecisionsFeatureFlag({}).COPILOT_CLI_ENABLED_FEATURE_FLAGS, "DECISIONS_API");
+    assert.equal(withDecisionsFeatureFlag({ COPILOT_CLI_ENABLED_FEATURE_FLAGS: "A, B" }).COPILOT_CLI_ENABLED_FEATURE_FLAGS, "A,B,DECISIONS_API");
+    assert.equal(withDecisionsFeatureFlag({ COPILOT_CLI_ENABLED_FEATURE_FLAGS: "DECISIONS_API,A" }).COPILOT_CLI_ENABLED_FEATURE_FLAGS, "DECISIONS_API,A");
+    const env = { PATH: "/bin" };
+    withDecisionsFeatureFlag(env);
+    assert.deepEqual(env, { PATH: "/bin" }, "the input env is not changed");
 });

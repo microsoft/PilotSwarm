@@ -655,7 +655,11 @@ export class PilotSwarmWorker {
         const { resolveRuntimeDecisionProvider } = await import("./provider-catalog.js");
         const resolved = resolveRuntimeDecisionProvider(this._modelProviderTypes, credential,
             qualifiedModel, providerInstanceId, providerUpdatedAt);
-        return resolved ? createDecisionProvider(resolved) : null;
+        return resolved
+            ? createDecisionProvider(resolved, {
+                copilotDecisions: (token, request, signal) => this.sessionManager.askCopilotDecisions(token, request, signal),
+            })
+            : null;
     }
 
     // ─── Public API ──────────────────────────────────────────

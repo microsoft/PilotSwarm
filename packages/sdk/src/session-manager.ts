@@ -16,7 +16,7 @@ import { FeatureFlagError, isAlwaysOn, type FeatureOwner } from "./feature-flags
 import { createDecideTool, createDecisionCatalogReader, DECIDE_TOOL_NAME, type DecideToolHost, type DecisionCatalogSnapshot } from "./decision-tools.js";
 import type { FeatureViewer } from "./feature-store.js";
 import { CopilotClient, type CopilotSession, type SectionOverride, type SessionConfig, type SystemMessageConfig, type Tool } from "@github/copilot-sdk";
-import { BYOK_CLIENT_PREFIX, createCopilotClient, needsByokRequestCompatibility, stopCopilotClient } from "./copilot-client.js";
+import { BYOK_CLIENT_PREFIX, createCopilotClient, needsByokRequestCompatibility, stopCopilotClient, withDecisionsFeatureFlag } from "./copilot-client.js";
 import { CopilotRuntimeMonitor, COPILOT_RUNTIME_EXIT_MARKER, describeCopilotRuntimeExit, transportLossMessage, type CopilotRuntimeExit } from "./copilot-runtime-monitor.js";
 import { runtimeMetrics } from "./runtime-metrics.js";
 import { ManagedSession, TASK_CANCEL_WAIT_MS, type LostRuntimeShells } from "./managed-session.js";
@@ -1984,10 +1984,13 @@ export class SessionManager {
             // moment (sessionClientKeys maps session_id -> token), and the
             // SessionManager destroys the warm handle on a token-change before
             // the new client touches the same session id.
-            env: {
+            //
+            // DECISIONS_API lets Workflow decision nodes ask Copilot decision
+            // models through this runtime (askCopilotDecisions).
+            env: withDecisionsFeatureFlag({
                 ...process.env,
                 COPILOT_HOME: path.dirname(this.sessionStateDir),
-            },
+            }),
         }, byokOpenAi ? { type: "openai" } : undefined, byokOpenAi ? (request, context, model) => {
             const config = context.sessionId ? this.sessionConfigs.get(context.sessionId) : undefined;
             if (!config) return undefined;
@@ -2310,6 +2313,23 @@ export class SessionManager {
         let client = await this._ensureClientForSession(sessionId);
         while (this.retiringClients.has(client)) client = await this._ensureClientForSession(sessionId);
         return { client, release: this._leaseClient(client) };
+    }
+
+    /**
+     * @internal One `decisions.ask` call (a Copilot decision model) as `gitHubToken`, on the pooled client for that
+     * token. The client is leased for the call, so the idle stop cannot stop its runtime meanwhile, and started on
+     * first use. Pooled runtimes start with the DECISIONS_API feature flag.
+     */
+    async askCopilotDecisions(gitHubToken: string, request: unknown, signal: AbortSignal): Promise<unknown> {
+        let client = await this.ensureClient(gitHubToken);
+        while (this.retiringClients.has(client)) client = await this.ensureClient(gitHubToken);
+        const release = this._leaseClient(client);
+        try {
+            await this._startClient(client);
+            return await client.decisions.ask({ ...(request as Parameters<CopilotClient["decisions"]["ask"]>[0]), gitHubToken }, { signal });
+        } finally {
+            release();
+        }
     }
 
     /**
