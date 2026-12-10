@@ -1389,6 +1389,8 @@ export function* handleTurnResult(
                 yield* schedulePostTurnContinuation(runtime);
             }
             if (options.parentSessionId) {
+                const timer = state.activeTimer;
+                const running = timer && (timer.type === "wait" || timer.type === "cron" || timer.type === "cron_at");
                 const cycleReport = result.cycleReport;
                 const cycleMaterial = cycleReport?.status === "material" || cycleReport?.status === "blocked"
                     ? true
@@ -1399,7 +1401,7 @@ export function* handleTurnResult(
                     update: {
                         kind: "completed",
                         summary: cycleReport?.summary || result.content,
-                        ...(cycleOrigin ? { cyclic: true } : {}),
+                        ...(cycleOrigin ? { cyclic: true, childIdle: !running } : {}),
                         ...(cycleMaterial !== undefined ? { material: cycleMaterial } : {}),
                         ...(cycleReport?.status === "blocked" ? { result: { verdict: "blocked" as const } } : {}),
                     },
@@ -1414,8 +1416,6 @@ export function* handleTurnResult(
                 if (wakeDecision.wake || firstParentReport) {
                     state.reportedFirstCompletionToParent = true;
                     try {
-                        const timer = state.activeTimer;
-                        const running = timer && (timer.type === "wait" || timer.type === "cron" || timer.type === "cron_at");
                         const summary = cycleReport?.summary?.slice(0, 600).replace(/[\r\n]+/g, " ");
                         const prefix = summary ? `Summary: ${summary}\n` : "";
                         const meta = [

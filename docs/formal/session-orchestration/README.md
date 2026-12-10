@@ -10,7 +10,10 @@ a bounded check, not a proof. A FAIL is a model counterexample.
 
 The turn-end notification reads the continuation timer after scheduling, so
 its deadline matches the timer that will resume the child. A parked child is
-idle, not terminal. In `ChildDelivery`, idle answers correspond to `final`,
+idle, not terminal. Both the child notice and the parent digest treat a
+cron-origin completion as material when the child is idle, even without a cycle
+report. A routine cycle with an armed continuation remains a heartbeat.
+In `ChildDelivery`, idle answers correspond to `final`,
 explicit closure to `terminal`, and scheduled work to nonterminal updates.
 The model abstracts the timer deadline and the summary/answer payload; the
 generator and queue tests check those fields. A 1.0.86 pending digest has no

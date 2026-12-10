@@ -293,6 +293,9 @@ function createHarness({ messages = [], inputOverrides = {} } = {}) {
                 }
 
                 state.continueAsNew = null;
+                if (next.value?.effect === "dequeueEvent" && scheduledMessages.length === 0) {
+                    return { blocked: true, state };
+                }
                 const resolved = resolve(next.value);
                 if (resolved === STOP) {
                     input = turnResult;
@@ -798,6 +801,31 @@ describe("orchestration child update batching", () => {
                 && event.data?.cycleOrigin === "cron",
             ),
         )).toBe(true);
+    });
+
+    it("wakes the parent with the final answer when a cron child cancels its schedule without report_cycle", async () => {
+        const contract = { wakeOn: "material_change" };
+        const child = createHarness({ inputOverrides: {
+            sessionId: "child-session-1", parentSessionId: "parent-session", isSystem: false,
+            config: { childContract: contract }, reportedFirstCompletionToParent: true,
+        } });
+        const answer = "DONE abc123\n136 tests passed.";
+        await child.runThroughTurn({
+            type: "completed", content: answer, queuedActions: [{ type: "cron", action: "cancel" }],
+        });
+        expect(child.state.sentToSessions).toHaveLength(1);
+        const [{ sessionId, prompt }] = child.state.sentToSessions;
+        expect(sessionId).toBe("parent-session");
+        expect(parseChildUpdate(prompt)).toMatchObject({ state: "idle", cycleOrigin: "cron", content: answer });
+
+        const parent = createHarness({
+            messages: [{ atMs: 0, payload: { prompt } }],
+            inputOverrides: { subAgents: [
+                { orchId: "agent-1", sessionId: "child-session-1", task: "Run tests", status: "running", contract },
+            ] },
+        });
+        const result = await parent.runUntilRunTurn();
+        expect(result.runTurnCall.systemPrompt).toContain("Result: " + answer);
     });
 
     it("forwards material report_cycle cron completions with cycle metadata", async () => {

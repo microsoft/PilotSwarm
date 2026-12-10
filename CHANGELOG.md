@@ -4,7 +4,9 @@
 
 Child turn-end notices now distinguish an idle child from one with a scheduled
 wake. Parents receive both the cycle summary and the beginning of the child's
-answer. Wake policies and terminal outcomes are unchanged (#476).
+answer. With `wakeOn: "material_change"`, a cron cycle that leaves the child
+idle now wakes its parent even without `report_cycle`. A routine cycle with
+another wake scheduled remains a heartbeat (#476).
 
 Session orchestration 1.0.87 changes the order and inputs of durable calls.
 Stop old workers before starting new ones: old workers do not register 1.0.87.

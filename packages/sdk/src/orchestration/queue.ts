@@ -1874,7 +1874,7 @@ function* processPendingChildDigest(runtime: DurableSessionRuntime): Generator<a
                                     ? "completed"
                                     : "progress",
                     summary: update.summary || update.content,
-                    ...(update.cycleOrigin ? { cyclic: true } : {}),
+                    ...(update.cycleOrigin ? { cyclic: true, childIdle: update.state === "idle" } : {}),
                     ...(update.cycleStatus === "material" || update.cycleStatus === "blocked"
                         ? { material: true }
                         : update.cycleStatus === "quiet"

@@ -196,6 +196,17 @@ describe("child-notifications: cron-origin (cyclic) completions", () => {
     // completions are unchanged so genuine finished answers still reach the parent.
 
     // ── classifier contract (direct, one assertion per intended rule) ──
+    it.each([
+        [true, true, "material", true],
+        [true, false, "heartbeat", false],
+        [false, true, "material", true],
+        [false, false, "material", true],
+    ])("classifies a completion with cyclic=%s and childIdle=%s", (cyclic, childIdle, classification, wake) => {
+        expect(shouldWakeParentForChildUpdate({
+            update: { kind: "completed", summary: "Result ID abc123", cyclic, childIdle },
+            contract: { wakeOn: "material_change" },
+        })).toMatchObject({ classification, wake });
+    });
     it("classifyChildUpdate: cyclic completion w/o verdict is heartbeat", () => {
         expect(classifyChildUpdate({ kind: "completed", summary: "Quiet.", cyclic: true })).toBe("heartbeat");
         expect(classifyChildUpdate({ kind: "completed", cyclic: true })).toBe("heartbeat"); // no summary
