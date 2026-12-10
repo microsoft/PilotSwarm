@@ -347,15 +347,25 @@ async function __psPost(route, body) {
     if (!payload.ok) {
         const error = new Error(payload.error);
         if (typeof payload.code === "string") error.code = payload.code;
+        if (__psHasOwn(payload, "status")) error.status = payload.status;
+        if (__psHasOwn(payload, "result")) error.result = payload.result;
         if (typeof payload.failureId === "string") __psApply(__psFailureSet, __psFailures, [error, payload.failureId]);
         throw error;
     }
     return payload.result;
 }
-async function callTool(name, args = {}) {
+async function callTool(name, args = {}, options = undefined) {
     if (typeof name !== "string") throw new TypeError("callTool needs a tool name string");
     if (args === null || typeof args !== "object" || __psIsArray(args)) throw new TypeError("arguments must be a JSON object");
-    return __psPost("/tool", '{"name":' + __psStringify(name) + ',"arguments":' + __psEncode(args, "arguments", 0) + "}");
+    let allowFailure = false;
+    if (options !== undefined) {
+        if (options === null || typeof options !== "object" || __psIsArray(options)) throw new TypeError("callTool options must be an object");
+        const value = options.allowFailure;
+        if (value !== undefined && typeof value !== "boolean") throw new TypeError("callTool options.allowFailure must be true or false");
+        allowFailure = value === true;
+    }
+    return __psPost("/tool", '{"name":' + __psStringify(name) + ',"arguments":' + __psEncode(args, "arguments", 0)
+        + (allowFailure ? ',"allowFailure":true' : "") + "}");
 }
 // A global property, not a declaration, so a script that declares its own requestCredential still parses.
 globalThis.requestCredential = async function requestCredential(scope) {
@@ -474,6 +484,27 @@ function readBody(request: http.IncomingMessage): Promise<unknown> {
         });
         request.on("error", reject);
     });
+}
+
+/**
+ * A tool result that reports its own failure: a JSON object (not an array) whose own `ok` is `false`.
+ * A script's callTool throws it unless the call passes `{ allowFailure: true }`.
+ */
+export function failedToolResult(name: string, result: unknown): { message: string; code?: string; status: unknown } | null {
+    if (result === null || typeof result !== "object" || Array.isArray(result)) return null;
+    const record = result as Record<string, unknown>;
+    if (!Object.prototype.hasOwnProperty.call(record, "ok") || record.ok !== false) return null;
+    const error = record.error;
+    const errorRecord = error !== null && typeof error === "object" && !Array.isArray(error) ? error as Record<string, unknown> : null;
+    const code = typeof errorRecord?.code === "string" && errorRecord.code ? errorRecord.code
+        : typeof record.error_class === "string" && record.error_class ? record.error_class : undefined;
+    const status = record.status === undefined ? null : record.status;
+    const message = typeof errorRecord?.message === "string" && errorRecord.message ? errorRecord.message
+        : typeof error === "string" && error ? error
+            : code ? code
+                : typeof status === "number" ? `${name} failed with status ${status}`
+                    : `${name} failed: ${JSON.stringify(result)}`;
+    return { message, ...(code ? { code } : {}), status };
 }
 
 function errorText(error: unknown): string {
@@ -730,6 +761,12 @@ export async function runScriptNode(request: RunScriptNodeRequest): Promise<RunS
                 const normalized = toJsonSafe(result);
                 const oversized = oversizedToolResult(name, JSON.stringify(normalized));
                 if (oversized) throw new Error(oversized);
+                const failure = body?.allowFailure === true ? null : failedToolResult(name, normalized);
+                if (failure) {
+                    toolCalls.push({ name, ok: false, durationMs: Date.now() - callStarted, error: failure.message });
+                    reply(200, { ok: false, error: failure.message, ...(failure.code ? { code: failure.code } : {}), status: failure.status, result: normalized });
+                    return;
+                }
                 toolCalls.push({ name, ok: true, durationMs: Date.now() - callStarted });
                 reply(200, { ok: true, result: normalized });
             } catch (error) {

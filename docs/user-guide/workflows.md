@@ -1103,7 +1103,9 @@ more of them) the run's output with no mapping in between. The
 ### What a script may call
 
 A script step calls tools with `await callTool(name, args)` and finishes with
-`await setResult(outcome, output)`. It may call the tools its session could
+`await setResult(outcome, output)`. When a tool answers `ok: false`, `callTool`
+throws with the tool's message, so the step fails instead of reading an empty
+answer; pass `{ allowFailure: true }` as a third argument to check `.ok` yourself. It may call the tools its session could
 use when the Workflow started, except the controls: scheduling, sub-agents,
 sessions, messages to other sessions, and every Workflow tool but
 `child_workflows`, which reaches only its own child Workflows. A script never

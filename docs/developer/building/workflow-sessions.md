@@ -1062,7 +1062,10 @@ parsed object named `context`:
 | `node` (the state id), `step`, `nodeExecutionId`, `workflow`, `version`, `runId`, `sessionId`, `workflowSessionId` | Where the script runs. `sessionId` and `workflowSessionId` are both the Workflow's id. |
 
 It calls a tool with `await callTool(name, args)` and reports its result with
-`await setResult(outcome, output)`. The last `setResult` counts. Without one,
+`await setResult(outcome, output)`. A tool result that is an object with
+`ok: false` makes `callTool` throw an error with the tool's message and its
+`code`, `status` and `result`; `callTool(name, args, { allowFailure: true })`
+returns that result instead. The last `setResult` counts. Without one,
 a final stdout line that is a JSON object with a string `outcome` counts;
 otherwise exit code 0 is outcome `success` (output: stdout). In every case
 the outcome must be one the state declares, and the output must be plain
