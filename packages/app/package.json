@@ -43,6 +43,7 @@
         "web/bin/**/*",
         "web/compression.js",
         "web/config.js",
+    "web/identity-credential-providers.js",
         "web/dist/**/*",
         "web/identity-token-route-errors.js",
         "web/identity-token-validate.js",
