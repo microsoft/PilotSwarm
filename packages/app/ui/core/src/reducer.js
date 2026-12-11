@@ -59,6 +59,11 @@ function packageResponseIsStale(packages, action) {
     return false;
 }
 
+function positiveEventSeq(value) {
+    const seq = Number(value);
+    return Number.isFinite(seq) && seq > 0 ? seq : 0;
+}
+
 function clearFeatureIdentity(features) {
     return { mode: "mine", userId: null, data: null, users: [], drafts: {}, loading: false, saving: false,
         error: null, generation: (features?.generation || 0) + 1, fetchedAt: null, userQuery: "" };
@@ -5297,6 +5302,14 @@ function baseReducer(state, action) {
             // Monotonic: replays and out-of-order merges must never regress
             // the known revision (freshness gates the FLIP, never the data).
             if ((existing.latestRev || 0) >= rev) return state;
+            const eventSeq = positiveEventSeq(action.eventSeq);
+            const nextDrawEventSeq = eventSeq > 0
+                ? Math.max(existing.drawEventSeq || 0, eventSeq)
+                : (existing.drawEventSeq || 0);
+            const clearStaleData = existing.dataPayload != null && (
+                (eventSeq > 0 && (existing.dataEventSeq || 0) > 0 && existing.dataEventSeq <= eventSeq)
+                || (!(existing.planeSeq > 0) && (!(existing.dataEventSeq > 0) || eventSeq === 0))
+            );
             return {
                 ...state,
                 canvas: {
@@ -5308,6 +5321,8 @@ function baseReducer(state, action) {
                             slot,
                             ...(typeof action.name === "string" ? { name: action.name } : {}),
                             latestRev: rev,
+                            ...(nextDrawEventSeq > 0 ? { drawEventSeq: nextDrawEventSeq } : {}),
+                            ...(clearStaleData ? { dataPayload: null, dataPatch: null, dataEventSeq: 0 } : {}),
                             note: typeof action.note === "string" ? action.note : "",
                             sizeBytes: Number.isFinite(Number(action.sizeBytes)) ? Number(action.sizeBytes) : null,
                             // The contract belongs to the revision: a draw
@@ -5336,15 +5351,28 @@ function baseReducer(state, action) {
             const planeSeq = Number(action.planeSeq);
             const isPlane = Number.isFinite(planeSeq) && planeSeq > 0;
             const durable = action.durable === true || !isPlane;
+            const eventSeq = durable ? positiveEventSeq(action.eventSeq) : 0;
+            if (durable && eventSeq > 0 && (existing.drawEventSeq || 0) > 0 && eventSeq <= existing.drawEventSeq) {
+                return state;
+            }
             const durableDataRev = durable ? Math.max(dataRev, existing.durableDataRev || 0) : (existing.durableDataRev || 0);
             // Shared sequences order both delivery paths. Older servers lack
             // that key: keep their durable counter separate from the plane's
             // doc+data counter, and prefer delivery over silently losing state.
             if (isPlane) {
                 if (Math.max(existing.planeSeq || 0, existing.planeDocSeq || 0) >= planeSeq) {
-                    if (durableDataRev === (existing.durableDataRev || 0)) return state;
+                    const nextDataEventSeq = durable && eventSeq > 0 && existing.planeSeq === planeSeq
+                        ? Math.max(existing.dataEventSeq || 0, eventSeq)
+                        : (existing.dataEventSeq || 0);
+                    if (durableDataRev === (existing.durableDataRev || 0)
+                        && nextDataEventSeq === (existing.dataEventSeq || 0)) return state;
                     return { ...state, canvas: { ...state.canvas, bySessionId: {
-                        ...state.canvas.bySessionId, [key]: { ...existing, durableDataRev },
+                        ...state.canvas.bySessionId,
+                        [key]: {
+                            ...existing,
+                            durableDataRev,
+                            ...(nextDataEventSeq > 0 ? { dataEventSeq: nextDataEventSeq } : {}),
+                        },
                     } } };
                 }
             } else if ((existing.durableDataRev || 0) >= dataRev) {
@@ -5365,6 +5393,7 @@ function baseReducer(state, action) {
                             latestDataRev: Math.max(dataRev, existing.latestDataRev || 0),
                             ...(isPlane ? { planeSeq } : {}),
                             ...(durable ? { durableDataRev } : {}),
+                            dataEventSeq: durable && eventSeq > 0 ? eventSeq : 0,
                             dataPayload: action.payload && typeof action.payload === "object" ? action.payload : null,
                             // The patch that produced this state, for pages
                             // that opt into targeted updates. Whole-state
@@ -5389,7 +5418,7 @@ function baseReducer(state, action) {
             return { ...state, canvas: { ...state.canvas, bySessionId: {
                 ...state.canvas.bySessionId,
                 [key]: { ...existing, planeSeq: 0, planeDocSeq: seq,
-                    ...(seq > 0 ? { dataPayload: null, dataPatch: null } : {}) },
+                    ...(seq > 0 ? { dataPayload: null, dataPatch: null, dataEventSeq: 0 } : {}) },
             } } };
         }
 
@@ -5422,6 +5451,20 @@ function baseReducer(state, action) {
             const key = canvasKey(sessionId, slot);
             const existing = state.canvas.bySessionId[key] || {};
             const rev = Number(action.rev) || 0;
+            const existingRev = existing.latestRev || 0;
+            const eventSeq = positiveEventSeq(action.eventSeq);
+            const nextDrawEventSeq = existingRev > rev
+                ? (existing.drawEventSeq || 0)
+                : (eventSeq > 0 ? Math.max(existing.drawEventSeq || 0, eventSeq) : (existing.drawEventSeq || 0));
+            const hasMetadata = action.clearData !== true
+                || action.note !== undefined
+                || action.sizeBytes !== undefined
+                || action.responseContract !== undefined;
+            const clearStaleData = existing.dataPayload != null && existingRev <= rev && (
+                action.clearData === true
+                || (eventSeq > 0 && (existing.dataEventSeq || 0) > 0 && existing.dataEventSeq <= eventSeq)
+                || (rev > existingRev && !(existing.planeSeq > 0) && (!(existing.dataEventSeq > 0) || eventSeq === 0))
+            );
             return {
                 ...state,
                 canvas: {
@@ -5431,12 +5474,14 @@ function baseReducer(state, action) {
                         [key]: {
                             ...existing,
                             slot,
-                            ...(typeof action.name === "string" && ((existing.latestRev || 0) <= rev) ? { name: action.name } : {}),
+                            ...(typeof action.name === "string" && (existingRev <= rev) ? { name: action.name } : {}),
                             // Events may have beaten the snapshot; never regress.
-                            latestRev: Math.max(existing.latestRev || 0, rev),
-                            note: (existing.latestRev || 0) > rev ? existing.note : (typeof action.note === "string" ? action.note : existing.note || ""),
-                            sizeBytes: (existing.latestRev || 0) > rev ? existing.sizeBytes : (Number.isFinite(Number(action.sizeBytes)) ? Number(action.sizeBytes) : existing.sizeBytes ?? null),
-                            responseContract: (existing.latestRev || 0) > rev
+                            latestRev: Math.max(existingRev, rev),
+                            ...(nextDrawEventSeq > 0 ? { drawEventSeq: nextDrawEventSeq } : {}),
+                            ...(clearStaleData ? { dataPayload: null, dataPatch: null, dataEventSeq: 0 } : {}),
+                            note: existingRev > rev || !hasMetadata ? existing.note : (typeof action.note === "string" ? action.note : existing.note || ""),
+                            sizeBytes: existingRev > rev || !hasMetadata ? existing.sizeBytes : (Number.isFinite(Number(action.sizeBytes)) ? Number(action.sizeBytes) : existing.sizeBytes ?? null),
+                            responseContract: existingRev > rev || !hasMetadata
                                 ? (existing.responseContract ?? null)
                                 : (action.responseContract && typeof action.responseContract === "object" ? action.responseContract : null),
                             snapshotLoaded: true,
