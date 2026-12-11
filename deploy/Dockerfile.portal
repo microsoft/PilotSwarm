@@ -57,8 +57,9 @@ FROM node:24.22.1-trixie-slim
 
 # git: canvas apps run the git commands their manifest declares through the
 # portal when PORTAL_CANVAS_COMMANDS_RUNNER=local (packages/sdk/src/canvas-workspace.ts).
+# tini: PID 1 init to reap orphaned child processes and forward signals to node.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates python3 make g++ git \
+    ca-certificates python3 make g++ git tini \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -121,4 +122,4 @@ EXPOSE 3001
 # Run as non-root
 USER node
 
-ENTRYPOINT ["node", "packages/app/web/server.js"]
+ENTRYPOINT ["tini", "--", "node", "packages/app/web/server.js"]
