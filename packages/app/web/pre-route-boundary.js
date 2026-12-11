@@ -40,6 +40,25 @@ export function installPreRouteErrorBoundary(app) {
 }
 
 /**
+ * Credential values enter through two JSON transports. Their parser failures must never reach Express's
+ * default error handler, even when the deployment keeps the ordinary legacy wire errors.
+ */
+export function installCredentialIngressErrorBoundary(app) {
+    // eslint-disable-next-line no-unused-vars
+    app.use((error, req, res, next) => {
+        const requestPath = String(req.path || "");
+        const versionedSubmit = req.method === "POST"
+            && /^\/api\/v1\/sessions\/[^/]+\/identity-token\/submit\/?$/.test(requestPath);
+        const legacyRpc = req.method === "POST" && requestPath === "/api/rpc";
+        if (!versionedSubmit && !legacyRpc) {
+            next(error);
+            return;
+        }
+        sendPreRouteError(res, classifyPreRouteError(error));
+    });
+}
+
+/**
  * The HTTP authentication middleware. A denial answers only the fixed 401 or 403; any exception, or a status
  * outside those two, answers the fixed 500.
  */

@@ -12,7 +12,7 @@ import { getPublicAuthContext } from "./auth/authz/engine.js";
 import { PortalRuntime, portalRuntimeOptions } from "./runtime.js";
 import { identityTokenRouteError, IDENTITY_TOKEN_ROUTE_METHODS } from "./identity-token-route-errors.js";
 import { createApiRouter } from "./api/router.js";
-import { createRequireAuth, installPreRouteErrorBoundary } from "./pre-route-boundary.js";
+import { createRequireAuth, installCredentialIngressErrorBoundary, installPreRouteErrorBoundary } from "./pre-route-boundary.js";
 import { installApiCors, parseApiCorsAllowedOrigins } from "./api/cors.js";
 import { errorDetail } from "./api/error-detail.js";
 import { attachWebSockets } from "./api/ws.js";
@@ -394,6 +394,9 @@ export async function startServer(opts = {}) {
             sendSpaIndex(res);
         });
     }
+
+    // Credential parser failures stay contained regardless of the deployment's ordinary wire-error format.
+    installCredentialIngressErrorBoundary(app);
 
     // JSON parsing and authentication errors that reach no route's own handler (the parsers run at app
     // level, before every route) answer only a fixed, closed set. Installed after every route and static handler.
