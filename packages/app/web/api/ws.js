@@ -36,6 +36,11 @@ function failConnection(ws) {
     }
 }
 
+function strictIdentityWireEnabled() {
+    return identitySessionsEnabled(process.env)
+        && ["1", "true"].includes(String(process.env.PILOTSWARM_IDENTITY_STRICT_WIRE ?? "").trim().toLowerCase());
+}
+
 export function createConnectionHandler(runtime, options = {}) {
     const handleConnection = createConnectionSetup(runtime, options);
     if (!identitySessionsEnabled(process.env)) return handleConnection;
@@ -106,7 +111,7 @@ function createConnectionSetup(runtime, { allowThemeMessages = false } = {}) {
             } else {
                 auth = await authenticateToken(extractToken(req), req);
                 if (!auth.ok) {
-                    const reason = identitySessionsEnabled(process.env)
+                    const reason = strictIdentityWireEnabled()
                         ? (auth.status === 403 ? "Forbidden" : "Unauthorized")
                         : (auth.error || (auth.status === 403 ? "Forbidden" : "Unauthorized"));
                     ws.close(auth.status === 403 ? 4403 : 4401, reason);
