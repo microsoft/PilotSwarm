@@ -151,7 +151,10 @@ export function configureUserSessionSettings(settings: UserSessionSettings): Use
 
 /** This process's settings: what startup configured, else parsed from process.env (throws when malformed). */
 export function userSessionSettings(): UserSessionSettings {
-    configured ??= parseUserSessionSettings(process.env);
+    const identityFlag = String(process.env.PILOTSWARM_IDENTITY_SESSIONS ?? "").trim().toLowerCase();
+    configured ??= identityFlag === "1" || identityFlag === "true"
+        ? parseUserSessionSettings(process.env)
+        : DEFAULT_USER_SESSION_SETTINGS;
     return configured;
 }
 
