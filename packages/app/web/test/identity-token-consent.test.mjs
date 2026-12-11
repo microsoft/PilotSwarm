@@ -39,6 +39,7 @@ import * as sdk from "pilotswarm-sdk";
 const need = (name) => sdk[name] ?? (() => assert.fail(`pilotswarm-sdk does not export ${name}`));
 const createIdentityTokenBroker = need("createIdentityTokenBroker");
 const resolveIdentityTokenResources = need("resolveIdentityTokenResources");
+const identityTokenTargetBinding = need("identityTokenTargetBinding");
 const createRedactingSpanProcessor = need("createRedactingSpanProcessor");
 const createIdentityUserFetch = need("createIdentityUserFetch");
 
@@ -119,7 +120,8 @@ function transport() {
             const row = state.store.requests.get(requestId);
             // As the management client: the bound scope is read from the stored request context.
             const requestedScope = row?.requestedScope ?? row?.context?.requestedScope;
-            return row ? { ...row, ...(requestedScope ? { requestedScope } : {}), requestId } : null;
+            const targetBinding = row?.targetBinding ?? row?.context?.targetBinding;
+            return row ? { ...row, ...(requestedScope ? { requestedScope } : {}), ...(targetBinding ? { targetBinding } : {}), requestId } : null;
         },
         writeIdentityTokenHandoff: async (row) => {
             const request = state.store.requests.get(row.requestId);
@@ -276,7 +278,7 @@ async function runTool(answer, { approvalTimeoutMs = 10_000 } = {}) {
 test("P01 portal submission is refused while identity sessions are off; nothing is written", async () => {
     state.store = memoryStore();
     await state.store.createRequest({ requestId: "r-off", sessionId: "ida", rootSessionId: "ida", resource: KEY, owner: { ...ALICE },
-        requestedScope: RESOURCES[KEY].scope, action: "act", agent: "a", kind: "approval", expiresAt: Date.now() + 60_000 });
+        requestedScope: RESOURCES[KEY].scope, targetBinding: identityTokenTargetBinding(RESOURCES[KEY]), action: "act", agent: "a", kind: "approval", expiresAt: Date.now() + 60_000 });
     const token = await mint();
     delete process.env.PILOTSWARM_IDENTITY_SESSIONS;
     try {
@@ -300,7 +302,7 @@ test("P01 portal submission is refused while identity sessions are off; nothing 
 test("P02 token routes answer only fixed allowlisted bodies on /api/v1 and /api/rpc; anything else is INTERNAL_ERROR", async () => {
     state.store = memoryStore();
     await state.store.createRequest({ requestId: "r-1", sessionId: "ida", rootSessionId: "ida", resource: KEY, owner: { ...ALICE },
-        requestedScope: RESOURCES[KEY].scope, action: "act", agent: "a", kind: "approval", expiresAt: Date.now() + 60_000 });
+        requestedScope: RESOURCES[KEY].scope, targetBinding: identityTokenTargetBinding(RESOURCES[KEY]), action: "act", agent: "a", kind: "approval", expiresAt: Date.now() + 60_000 });
     const good = await mint();
     const wrongAud = await mint({ aud: "https://management.azure.com" });
     const cases = [

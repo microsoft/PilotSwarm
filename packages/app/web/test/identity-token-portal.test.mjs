@@ -29,7 +29,7 @@ import {
     fixturePortalEnv,
     fixtureKeyProviderEnv,
 } from "../../../sdk/test/support/identity-token-fixture.mjs";
-import { createIdentityTokenBroker, resolveIdentityTokenResources } from "pilotswarm-sdk";
+import { createIdentityTokenBroker, resolveIdentityTokenResources, identityTokenTargetBinding } from "pilotswarm-sdk";
 import { sanitizeIdentityTokenRequestContext } from "../../../sdk/dist/identity-token-store.js";
 import { identityTokenQueueRequest, sanitizeIdentityTokenApprovalEvent } from "../../ui/core/src/identity-token-prompt.js";
 
@@ -99,6 +99,7 @@ function fixture({ requests = {}, cacheRows = [], pendingRows = [], waitingRows 
     const sweeps = [];
     const marked = new Set();
     let swept = true;
+    const bindingOf = (key) => (resources?.[key] ? identityTokenTargetBinding(resources[key]) : undefined);
     const runtime = new PortalRuntime({ store: "sqlite::memory:", mode: "local" });
     runtime.start = async () => {};
     runtime.authz = { ...runtime.authz, enforce: false, adminScope: "unrestricted", systemVisibility: "read", defaultVisibility: "private" };
@@ -121,13 +122,17 @@ function fixture({ requests = {}, cacheRows = [], pendingRows = [], waitingRows 
         getSessionIdentity: async (id) => identityOf(id),
         getSessionIdentities: async (ids) => new Map((ids || []).filter((id) => SESSIONS[id]).map((id) => [id, identityOf(id)])),
         recordAuthzAudit: async () => { if (auditFails) throw new Error("audit store unavailable"); },
-        getIdentityTokenRequest: async (requestId) => (requests[requestId] ? { ...requests[requestId], requestId } : null),
+        // As the broker would: a request is bound to the target configured when it was asked, unless a test says otherwise.
+        getIdentityTokenRequest: async (requestId) => (requests[requestId] ? {
+            targetBinding: bindingOf(requests[requestId].resource), ...requests[requestId], requestId,
+        } : null),
         writeIdentityTokenHandoff: async (row) => { handoffs.push(row); return { ok: true }; },
         revokeIdentityTokenCache: async (row) => { revokes.push(row); return true; },
         listOwnerIdentityTokens: async ({ owner }) => { lists.push(owner); return cacheRows.filter((r) => same(r.owner, owner)).map(({ owner: _o, ...r }) => ({ ...r })); },
         listOwnerIdentityTokenRequests: async ({ owner }) => {
             pendingLists.push(owner);
-            return pendingRows.filter((r) => same(r.owner, owner)).map(({ owner: _o, ...r }) => ({ ...r, context: { ...(r.context || {}) } }));
+            return pendingRows.filter((r) => same(r.owner, owner))
+                .map(({ owner: _o, ...r }) => ({ ...r, context: { targetBinding: bindingOf(r.resource), ...(r.context || {}) } }));
         },
         revokeIdentityTokens: async (input) => {
             ownerRevokes.push(input);
@@ -457,6 +462,7 @@ test("PT-18 the owner's approval queue lists pending requests from any of their 
         resource: KEY, scope: API_SCOPE, action: "Read Example API as you (example_rest POST)", agent: "helper", kind: "approval",
         expiresAtUtc: new Date(NOW + 60_000).toISOString(), expiresAt: NOW + 60_000,
         toolName: "example_rest", provider: "Example API", target: "acct", maskedCall: "POST /{account}/{project}/items/query",
+        targetBinding: identityTokenTargetBinding(RESOURCES[KEY]),
         credentialProvider: "entra",
         credentialBrowser: {
             displayName: "Microsoft",
@@ -493,8 +499,9 @@ test("PT-30 one bound scope end to end: the broker's event, the stored request, 
         takeHandoff: async () => null,
         markWaiting: async () => true,
     };
+    const brokerResources = resolveIdentityTokenResources({ PILOTSWARM_IDENTITY_TOKEN_RESOURCES: FIXTURE_RESOURCES_JSON });
     const broker = createIdentityTokenBroker({
-        store, keyProvider: kp, resources: resolveIdentityTokenResources({ PILOTSWARM_IDENTITY_TOKEN_RESOURCES: FIXTURE_RESOURCES_JSON }),
+        store, keyProvider: kp, resources: brokerResources,
         recordEvent: async (sessionId, event) => { events.push({ sessionId, ...event }); },
         now: () => clock, sleep: async (ms) => { clock += ms; }, pollMs: 1_000, approvalTimeoutMs: 3_000,
         env: fixtureKeyProviderEnv(),
@@ -508,9 +515,14 @@ test("PT-30 one bound scope end to end: the broker's event, the stored request, 
 
     // The pop-up from the live event and from the owner's queue.
     const fromEvent = sanitizeIdentityTokenApprovalEvent(event).data;
+    assert.match(row.context.targetBinding, /^[A-Za-z0-9_-]{43}$/, "the broker bound the request to its target");
     const { runtime, handoffs } = fixture({
+        resources: brokerResources,
         pendingRows: [{ ...row, owner: ALICE, expiresAt: NOW + 60_000 }],
-        requests: { [row.requestId]: { ...row, owner: ALICE, expiresAt: Date.now() + 600_000, requestedScope: row.context.requestedScope } },
+        requests: { [row.requestId]: {
+            ...row, owner: ALICE, expiresAt: Date.now() + 600_000,
+            requestedScope: row.context.requestedScope, targetBinding: row.context.targetBinding,
+        } },
     });
     const [item] = (await runtime.call("listIdentityTokenRequests", {}, as(ALICE))).requests;
     const queued = identityTokenQueueRequest(item);

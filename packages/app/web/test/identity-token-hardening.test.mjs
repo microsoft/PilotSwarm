@@ -20,6 +20,7 @@ import util from "node:util";
 import fs from "node:fs";
 import * as jose from "jose";
 import { PortalRuntime } from "../runtime.js";
+import { identityTokenTargetBinding } from "pilotswarm-sdk";
 import {
     createFixtureKeyProvider,
     FIXTURE_TENANT_ID,
@@ -159,7 +160,11 @@ function fixture({ settings = {}, writeFails = null } = {}) {
         getSessionIdentity: async (id) => (id === "ida" ? { mode: "user", provider: "entra", subject: ALICE.subject, rootSessionId: "ida" } : null),
         getSessionIdentities: async (ids) => new Map(ids.filter((i) => i === "ida").map((i) => [i, { mode: "user", provider: "entra", subject: ALICE.subject, rootSessionId: "ida" }])),
         recordAuthzAudit: async () => {},
-        getIdentityTokenRequest: async (requestId) => (REQ[requestId] ? { ...REQ[requestId], requestId } : null),
+        // As the broker would: the request is bound to the target configured when it was asked.
+        getIdentityTokenRequest: async (requestId) => (REQ[requestId] ? {
+            targetBinding: identityTokenTargetBinding((settings.resources ?? RESOURCES)[REQ[requestId].resource]),
+            ...REQ[requestId], requestId,
+        } : null),
         writeIdentityTokenHandoff: async (row) => {
             if (writeFails) throw writeFails(row);
             handoffs.push(row);
@@ -431,4 +436,55 @@ test("PROVIDER-PORTAL a registered portal provider must own an explicit portal h
     assert.doesNotThrow(() => assertPortalCredentialSettings(
         { providers: { custom: { configured: true } } }, {}, explicitNoop,
     ));
+});
+
+test("PRV-05 an async portal settings check is refused before use: a delayed denial cannot follow a handoff", async () => {
+    const { createDelegatedCredentialRegistry } = await import("pilotswarm-sdk");
+    const { assertPortalCredentialSettings } = await import("../identity-credential-providers.js");
+    let denied = 0;
+    const registry = createDelegatedCredentialRegistry();
+    registry.register({
+        id: "custom",
+        delegated: true,
+        resolveTarget() { return { resource: "custom", scope: "custom", audiences: ["custom"], request: { opaque: 1 } }; },
+        checkConfig() { return { configured: true }; },
+        credentialKinds: ["custom-header"],
+        recheck() {},
+        async apply(req) { return req; },
+        redactionPatterns: [],
+        renewWindowSeconds: 30,
+        portal: {
+            async checkSettings() {
+                await new Promise((resolve) => setTimeout(resolve, 20));
+                denied += 1;
+                throw new Error("settings denied");
+            },
+            async acceptHandoff(_target, value) {
+                return { issuer: "custom", subject: "owner", expiresAt: Date.now() + 1000, credential: { kind: "custom-header", value } };
+            },
+        },
+    });
+    assert.throws(
+        () => assertPortalCredentialSettings({ providers: { custom: { configured: true } } }, {}, registry),
+        { code: "IDENTITY_TOKEN_POLICY_ASYNC" },
+    );
+    const { runtime, handoffs } = fixture({
+        settings: {
+            providers: registry,
+            resources: {
+                ...RESOURCES,
+                [KEY]: { ...RESOURCES[KEY], provider: "custom", resource: "custom", scope: "custom:svc", request: { service: "svc" } },
+            },
+            env: { ...fixturePortalEnv(), PILOTSWARM_IDENTITY_TOKEN_RESOURCES: JSON.stringify({
+                [KEY]: { provider: "custom", resource: "custom", scope: "custom:svc", service: "svc" },
+            }) },
+        },
+    });
+    await assert.rejects(
+        runtime.call("submitIdentityToken", { sessionId: "ida", requestId: "r-1", action: "read repos", token: "opaque-value" }, as(ALICE)),
+        (err) => err?.code === "IDENTITY_TOKEN_POLICY_ASYNC" && err?.status === 503,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.equal(handoffs.length, 0);
+    assert.ok(denied >= 1, "the delayed denial settled after the refusal, unobserved");
 });

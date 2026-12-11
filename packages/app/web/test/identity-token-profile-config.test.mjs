@@ -12,6 +12,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import * as jose from "jose";
 import { PortalRuntime } from "../runtime.js";
+import { identityTokenTargetBinding } from "pilotswarm-sdk";
 import {
     createFixtureKeyProvider,
     fixtureVault,
@@ -48,7 +49,7 @@ async function mint() {
 }
 
 const REQUEST = { sessionId: "ida", rootSessionId: "ida", resource: KEY, owner: ALICE, status: "pending", requestedScope: RESOURCES[KEY].scope,
-    action: "read repos", expiresAt: Date.now() + 600_000, generation: 0 };
+    targetBinding: identityTokenTargetBinding(RESOURCES[KEY]), action: "read repos", expiresAt: Date.now() + 600_000, generation: 0 };
 
 function fixture(env) {
     const handoffs = [];

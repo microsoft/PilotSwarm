@@ -51,6 +51,13 @@ function fakeProvider(overrides = {}) {
     return { provider, calls };
 }
 
+/** A broker grant as the broker returns it: the sealed payload plus its provider-bound metadata. */
+const boundGrant = async () => {
+    const { encodeDelegatedCredential } = await core();
+    const encoded = encodeDelegatedCredential("fake", { kind: "bearer", token: CANARY });
+    return { token: encoded.payload, credential: encoded.metadata, expiresAt: Date.now() + 60_000, lease: { id: "l" } };
+};
+
 const envWith = (resources) => ({ ...fixtureKeyProviderEnv(), PILOTSWARM_IDENTITY_TOKEN_RESOURCES: JSON.stringify(resources) });
 
 test("CORE-01 the registry: an empty registry refuses, a duplicate id refuses, an unknown id refuses, a malformed provider refuses", async () => {
@@ -124,7 +131,7 @@ test("CORE-03 userFetch attaches the credential only through the owning provider
     const sent = [];
     const userFetch = createIdentityUserFetch({
         providers: registry,
-        broker: { getToken: async () => ({ token: CANARY, expiresAt: Date.now() + 60_000, lease: { id: "l" } }), assertCurrent: async () => {} },
+        broker: { getToken: async () => boundGrant(), assertCurrent: async () => {} },
         resolveIdentity: async () => ({ mode: "user", rootSessionId: "root-1", ...OWNER }),
         env: envWith({ svc: { provider: "fake", displayName: "Fake Service", service: "svc" } }),
         fetch: async (url, init) => { sent.push({ url: String(url), headers: new Headers(init?.headers) }); return new Response("{}", { status: 200 }); },
@@ -148,7 +155,7 @@ test("CORE-04 a provider that refuses to apply sends nothing; the refusal carrie
     const sent = [];
     const userFetch = createIdentityUserFetch({
         providers: registry,
-        broker: { getToken: async () => ({ token: CANARY, expiresAt: Date.now() + 60_000, lease: { id: "l" } }), assertCurrent: async () => {} },
+        broker: { getToken: async () => boundGrant(), assertCurrent: async () => {} },
         resolveIdentity: async () => ({ mode: "user", rootSessionId: "root-1", ...OWNER }),
         env: envWith({ svc: { provider: "fake", service: "svc" } }),
         fetch: async (url) => { sent.push(String(url)); return new Response("{}"); },
@@ -160,6 +167,20 @@ test("CORE-04 a provider that refuses to apply sends nothing; the refusal carrie
     assert.equal(err.code, "IDENTITY_TOKEN_CREDENTIAL_UNSUPPORTED");
     assert.ok(!String(err.message).includes(CANARY));
     assert.equal(sent.length, 0, "nothing sent");
+});
+
+test("CORE-04b PRV-05 an async provider config check is refused at startup; its delayed denial is never observed later", async () => {
+    const { createDelegatedCredentialRegistry, requireSynchronousPolicyResult } = await core();
+    const registry = createDelegatedCredentialRegistry();
+    let settled = 0;
+    registry.register(fakeProvider({
+        async checkConfig() { await new Promise((r) => setTimeout(r, 10)); settled += 1; throw new Error("config denied"); },
+    }).provider);
+    assert.throws(() => registry.checkConfig({}), { code: "IDENTITY_TOKEN_POLICY_ASYNC" });
+    assert.equal(requireSynchronousPolicyResult(undefined), undefined);
+    assert.deepEqual(requireSynchronousPolicyResult({ ok: true }), { ok: true });
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(settled, 1);
 });
 
 test("CORE-05 a registered provider's redaction patterns apply to every redacted sink", async () => {

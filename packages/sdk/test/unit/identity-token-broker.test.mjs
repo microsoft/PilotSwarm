@@ -278,7 +278,7 @@ test("F1 the approval event and request row carry no prompt text and no session 
     const [event] = ctx.events;
     assert.deepEqual(Object.keys(event.data).sort(), [
         "action", "agent", "askingSessionId", "expiresAt", "kind", "maskedCall", "provider", "requestId", "resource",
-        "rootSessionId", "scope", "target", "toolName",
+        "rootSessionId", "scope", "target", "targetBinding", "toolName",
     ]);
     const expected = { toolName: "example_rest", provider: "Example API", target: "contoso", maskedCall: "GET /{project}/items/{id}" };
     for (const [key, value] of Object.entries(expected)) assert.equal(event.data[key], value, key);
@@ -570,6 +570,29 @@ test("TOKEN-CLAIMS the broker refuses app tokens and any roles claim on handoff 
     const ctx = await handingOff("CANARY-not-a-jwt");
     await assert.rejects(() => ctx.broker.getToken(REQ), CLAIMS_REFUSED);
     assert.equal(ctx.store.tokens.size, 0);
+});
+
+test("PRV-05 an async provider recheck is refused before use: a stored grant whose denial settles later is never served", async () => {
+    const { createDelegatedCredentialRegistry } = await import("../../dist/identity-credential-provider.js");
+    const { createEntraDelegatedCredentialProvider } = await import("../../dist/identity-providers/index.js");
+    let denied = 0;
+    const providers = createDelegatedCredentialRegistry();
+    providers.register({
+        ...createEntraDelegatedCredentialProvider(),
+        async recheck() {
+            await new Promise((resolve) => setTimeout(resolve, 20));
+            denied += 1;
+            throw new Error("grant denied");
+        },
+    });
+    const ctx = await setup({ options: { providers, approvalTimeoutMs: 3_000 } });
+    await ctx.store.putStoredToken({ rootSessionId: TREE, resource: FIXTURE_RESOURCE_KEY, owner: OWNER, envelope: await ctx.seal("cache", CANARY), expiresAt: ctx.now() + 3_600_000 });
+    let served;
+    await assert.rejects(async () => { served = await ctx.broker.getToken(REQ); });
+    assert.equal(served, undefined, "nothing served");
+    assert.equal(ctx.store.tokens.size, 0, "the stored grant is dropped");
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.ok(denied >= 1, "the delayed denial settled after the refusal, unobserved");
 });
 
 test("TOKEN-CLAIMS the broker does not filter scopes: write-capable, extra, missing or no scp grants are served", async () => {
