@@ -6,6 +6,7 @@ import {
     TURN_INACTIVITY_ERROR_MARKER,
 } from "../../src/managed-session.ts";
 import { isCopilotConnectionClosedError } from "../../src/orchestration/utils.ts";
+import { fakeProcessHost } from "../helpers/fake-process-host.mjs";
 
 // Regression shape for the 2026-07-12 waldemort-chk facts-manager zombie turn:
 // the Copilot CLI subprocess acked send() and then OOM-crashed. No event —
@@ -359,5 +360,50 @@ describe("issue 478: a genuine loss ends the turn's background shells", () => {
         // Nothing stays armed: guard timers, probe timer, and the teardown's
         // deadline waits are all cleared once the turn settles.
         expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("a hung CLI RPC falls back to killing the listed shells by pid, within the reserve", async () => {
+        vi.useFakeTimers();
+        const host = fakeProcessHost({ now: () => Date.now() });
+        const startedAt = Date.now();
+        host.add({ pid: 7478, ppid: 1, pgid: 7478, start: startedAt });
+        const fake = new FakeCopilotSession();
+        const shellRow = { id: "s1", type: "shell", status: "running", pid: 7478, startedAt };
+        // The first list feeds the shell listing (knownShells); every later
+        // list — the watchdog probe and the teardown's cancel — hangs: the
+        // wedged-but-alive CLI the watchdog's error message names.
+        let listedOnce = false;
+        fake.rpc = {
+            tasks: {
+                list: vi.fn(() => {
+                    if (listedOnce) return new Promise(() => {});
+                    listedOnce = true;
+                    return Promise.resolve({ tasks: [shellRow] });
+                }),
+                cancel: vi.fn(),
+            },
+        };
+        const managed = new ManagedSession("hung-rpc-pid-kill", fake, {
+            turnInactivityTimeoutMs: 3_000,
+        });
+        managed.processHost = host;
+        managed.bindRuntimeWatch({ bound: true, exit: () => null, onExit: () => () => {} });
+        fake.emit("session.background_tasks_changed", { data: {} });
+        await vi.advanceTimersByTimeAsync(10);
+        expect(managed.listedShells()).toHaveLength(1);
+
+        const turn = managed.runTurn("prompt");
+        // Threshold, probe bound, then the teardown: the hung cancel consumes
+        // its share of the deadline and the pid kill runs in the reserve.
+        await vi.advanceTimersByTimeAsync(3_000 + PROBE_BOUND_MS + LOSS_CANCEL_BOUND_MS + 500);
+        const result = await turn;
+
+        expect(result.type).toBe("error");
+        expect(result.message).toContain(TURN_INACTIVITY_ERROR_MARKER);
+        // The CLI could not cancel, so the shell died by pid on this worker
+        // (its own pid or its group), and the confirmed kill pruned the list.
+        expect(host.kills.some((target) => Math.abs(target) === 7478)).toBe(true);
+        expect(host.table.has(7478)).toBe(false);
+        expect(managed.listedShells()).toHaveLength(0);
     });
 });

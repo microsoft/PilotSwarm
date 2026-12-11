@@ -7,7 +7,7 @@
 | Step | File | Change |
 | --- | --- | --- |
 | 1 | `test/local/turn-inactivity-watchdog.test.js` | Add the issue-478 regression tests (see test-spec.md); run them; confirm the expected failures on base |
-| 2 | `src/managed-session.ts` | Add constants `WATCHDOG_PROBE_TIMEOUT_MS = 5_000` and `TURN_LOSS_SHELL_CANCEL_MS = 15_000` next to the other exported turn constants |
+| 2 | `src/managed-session.ts` | Add constants `WATCHDOG_PROBE_TIMEOUT_MS = 5_000`, `TURN_LOSS_SHELL_CANCEL_MS = 15_000` and `TURN_LOSS_KILL_RESERVE_MS = 3_000` next to the other exported turn constants |
 | 3 | `src/managed-session.ts` | Add private `probeLiveBackgroundWork()` near `activeBackgroundTasks()` |
 | 4 | `src/managed-session.ts` | Rework the watchdog arm callback in `runTurn()` to probe before rejecting |
 | 5 | `src/managed-session.ts` | Extract the pid-kill pruning from `killShellsOfLostRuntime()` into private `killListedKnownShells()` |
@@ -61,10 +61,10 @@ Conditions, in order: events arrived before the threshold re-arm for the remaind
 
 ## Step 5 — `killListedKnownShells()`
 
-Extract these lines of `killShellsOfLostRuntime()` so the loss path reuses them without the `runtimeLost` gate:
+Extract these lines of `killShellsOfLostRuntime()` so the loss path reuses them without the `runtimeLost` gate. The helper returns the shells it targeted and their kill results, so `killShellsOfLostRuntime()` keeps its stats:
 
 ```ts
-private killListedKnownShells(opts: Pick<ListedShellsKillOptions, "deadline" | "retryLater">): ListedShellKill[] {
+private killListedKnownShells(opts: Pick<ListedShellsKillOptions, "deadline" | "retryLater">): { shells: ListedShell[]; results: ListedShellKill[] } {
     const shells = this.knownShells;
     const results = killListedShellsEach(shells, { host: this.processHost, ...opts });
     this.knownShells = shells.flatMap((shell, i) => {
@@ -72,7 +72,7 @@ private killListedKnownShells(opts: Pick<ListedShellsKillOptions, "deadline" | "
         const { pending: _, ...kept } = shell;
         return [results[i].pending ? { ...kept, pending: results[i].pending } : kept];
     });
-    return results;
+    return { shells, results };
 }
 ```
 
@@ -85,13 +85,15 @@ private async endTurnShellsAfterLoss(): Promise<void> {
     const host = this.processHost ?? defaultProcessHost();
     const deadline = host.now() + TURN_LOSS_SHELL_CANCEL_MS;
     try {
-        await this.cancelBackgroundTasks({ rounds: 3, deadline });
+        await this.cancelBackgroundTasks({ rounds: 3, deadline: deadline - TURN_LOSS_KILL_RESERVE_MS });
         this.shellsCancelled();
         return;
     } catch { /* the CLI could not confirm the cancel: kill by pid below */ }
     try { this.killListedKnownShells({ deadline, retryLater: this.stopListingShells !== null }); } catch {}
 }
 ```
+
+The cancel never gets the kill's reserve (review r1 blocker). A hung RPC holds the cancel's list until the cancel's deadline; a kill that starts past the full deadline reads no table and signals nothing.
 
 Call sites in the `runTurn()` catch block:
 

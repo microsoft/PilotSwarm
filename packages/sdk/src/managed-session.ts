@@ -810,6 +810,13 @@ export const WATCHDOG_PROBE_TIMEOUT_MS = 5_000;
  * teardown, so the bound caps what the loss adds to the retry's delay.
  */
 export const TURN_LOSS_SHELL_CANCEL_MS = 15_000;
+/**
+ * Issue 478 (review r1): the part of TURN_LOSS_SHELL_CANCEL_MS reserved for the pid-kill fallback. A hung RPC — the
+ * wedged-CLI case the watchdog's error names — makes the cancel consume its whole budget before it throws; without the
+ * reserve the fallback would start past the deadline, read no process table, and signal nothing. Kills are synchronous
+ * signals, so a few seconds suffice.
+ */
+export const TURN_LOSS_KILL_RESERVE_MS = 3_000;
 /** Issue 385 (review C-1): how many later listings may bind the scope of a shell first bound without one. */
 const SCOPE_REBIND_TRIES = 2;
 
@@ -5723,7 +5730,9 @@ export class ManagedSession {
         const host = this.processHost ?? defaultProcessHost();
         const deadline = host.now() + TURN_LOSS_SHELL_CANCEL_MS;
         try {
-            await this.cancelBackgroundTasks({ rounds: 3, deadline });
+            // The cancel never gets the kill's reserve: a hung RPC holds the cancel's list until its deadline, and a
+            // fallback that starts past the full deadline reads no table and signals nothing (review r1).
+            await this.cancelBackgroundTasks({ rounds: 3, deadline: deadline - TURN_LOSS_KILL_RESERVE_MS });
             this.shellsCancelled();
             return;
         } catch { /* the CLI could not confirm the cancel: kill by pid below */ }

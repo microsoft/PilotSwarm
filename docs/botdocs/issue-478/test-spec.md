@@ -26,8 +26,9 @@ The suite covers both the five pre-existing zombie-turn tests and the new issue-
 | N5 | timeout loss cancels shells without a workspace | No `workspaceAttach`; `turnTimeoutMs` 3 s; watchdog off; one running task; `tasks.cancel` confirms | Error `taking too long`; `tasks.cancel` called; list drained | **Fails** (cancel is workspace-gated on base) |
 | N6 | timeout loss still cancels shells with a workspace | As N5 plus `workspaceAttach` set | Same as N5 | Guards the fix (base already cancels here) |
 | N7 | inactivity loss with a hung CLI settles within its bounds | `tasks.list` hangs for probe and cancel; threshold 3 s | Marker error after probe bound plus cancel deadline; no unsettled hang | Guards the fix (new teardown must not hang the settle) |
+| N8 | hung CLI RPC falls back to the pid kill, within the reserve | Bound runtime-watch fake; one listed shell (fake `ProcessHost` row, pid 7478) fed via `session.background_tasks_changed`; later `tasks.list` calls hang | Marker error; fake host saw the kill for the shell's pid or group; shell row gone; `listedShells()` pruned to empty | **Fails** on round-1 head `50ed104e` (cancel consumed the whole deadline; nothing signalled) |
 
-Tests N1, N2, N3, and N5 are the red-first regressions: each fails on the base commit for the reason given, and passes with the fix. N4, N6, and N7 pin behavior the fix must not break; the base passes their observable outcome by a different path or timing.
+Tests N1, N2, N3, and N5 are the red-first regressions: each fails on the base commit for the reason given, and passes with the fix. N8 is the round-1 review's red-first regression for the pid-kill reserve. N4, N6, and N7 pin behavior the fix must not break; the base passes their observable outcome by a different path or timing.
 
 ## Fake Details
 
@@ -36,7 +37,8 @@ Tests N1, N2, N3, and N5 are the red-first regressions: each fails on the base c
 | Live task row | `{ id: "t1", type: "agent", status: "running" }` — counts as live without a process-table read |
 | `rpc.tasks` fake | `{ list: vi.fn(async () => ({ tasks })), cancel: vi.fn(async () => ({ cancelled: true })) }`; `cancel` empties the list the next `list` returns |
 | Hung list | `list: () => new Promise(() => {})` |
-| Runtime watch fake (N4) | `{ bound: false, exit: () => ({ code: 1 }), onExit: () => () => {} }` passed to `attachRuntimeWatch` |
+| Runtime watch fake (N4, N8) | `{ bound, exit, onExit: () => () => {} }` passed to `bindRuntimeWatch`; N4 uses an inert exited watch, N8 a bound live one |
+| Fake process host (N8) | `fakeProcessHost({ now: () => Date.now() })` from `test/helpers/fake-process-host.mjs`, with the shell's pid row added |
 | Timers | `vi.useFakeTimers()` with `advanceTimersByTimeAsync`, as in the existing tests |
 
 ## Existing Tests Covering the Touched Code

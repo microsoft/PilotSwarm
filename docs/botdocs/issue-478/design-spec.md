@@ -69,10 +69,14 @@ Both genuine-loss paths (`TURN_INACTIVITY_ERROR_MARKER` and `timed out`) call on
 ```text
 endTurnShellsAfterLoss:
   deadline = now + TURN_LOSS_SHELL_CANCEL_MS (15 s)
-  cancelBackgroundTasks({ rounds: 3, deadline })  -> confirmed: shellsCancelled(); done
-  on any failure (hung RPC, deadline, runtime exit mid-cancel):
-    kill knownShells by pid (killListedShellsEach), pruning confirmed kills
+  cancelBackgroundTasks({ rounds: 3, deadline: deadline - TURN_LOSS_KILL_RESERVE_MS })
+    -> confirmed: shellsCancelled(); done
+  on any failure (hung RPC, cancel deadline, runtime exit mid-cancel):
+    kill knownShells by pid (killListedShellsEach), pruning confirmed kills,
+    inside the TURN_LOSS_KILL_RESERVE_MS (3 s) the cancel never gets
 ```
+
+The kill keeps its own reserve because a hung RPC holds the cancel's list until the cancel's deadline. A fallback that starts past the full deadline reads no process table and signals nothing.
 
 This mirrors the lost-runtime pid-kill path, so a shell the CLI cannot cancel still dies on the worker that owns it. The retry may land on another node; nothing of the lost turn survives to race it. The `workspaceAttach` gate on the timeout path is removed: shells of workspace-less sessions were the leak the owner's review named. The workspace release path in the orchestration is unchanged and stays a second line of defense for workspace sessions.
 
@@ -103,7 +107,7 @@ This mirrors the lost-runtime pid-kill path, so a shell the CLI cannot cancel st
 | Id | Question | Default taken |
 | --- | --- | --- |
 | OD-1 | Probe bound value | 5 s constant (`WATCHDOG_PROBE_TIMEOUT_MS`), per the review comment; not configurable, no new knob |
-| OD-2 | Shell-cancel deadline on loss | 15 s (`TURN_LOSS_SHELL_CANCEL_MS`), under the orchestration's 10 s workspace-release race plus retry delay margin |
+| OD-2 | Shell-cancel deadline on loss | 15 s (`TURN_LOSS_SHELL_CANCEL_MS`), with 3 s (`TURN_LOSS_KILL_RESERVE_MS`) reserved for the pid-kill fallback |
 | OD-3 | Also gate `quiesceAfterControlFailure` cancel | No: out of scope; that path is not named by the issue or the review |
 
 ## Source References
