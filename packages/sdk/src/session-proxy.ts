@@ -36,7 +36,7 @@ import { decideSessionControl } from "./agent-manager-tools.js";
 import type { StorageConfig } from "./storage-config.js";
 import { SESSION_STATE_MISSING_PREFIX, INTAKE_ENDED_BEFORE_SEND_MESSAGE, sanitizePromptAttachmentRefs, IMAGE_ATTACHMENT_CONTENT_TYPES, ATTACHMENT_MAX_BYTES, ATTACHMENTS_MAX_TOTAL_BYTES, type AbortTurnResult, type PromptAttachmentRef, type ManagedSessionConfig, type SerializableSessionConfig, type TurnResult, type TurnOptions, type OrchestrationInput, type LateSteer, type TurnEndKind, type TurnStartRecord, type TurnControl } from "./types.js";
 import type { ArtifactStore } from "./session-store.js";
-import { TURN_LOSS_KILL_RESERVE_MS, type ManagedSession } from "./managed-session.js";
+import type { ManagedSession } from "./managed-session.js";
 import type { AgentConfig } from "./agent-loader.js";
 import { systemChildAgentUUID } from "./agent-loader.js";
 import { PilotSwarmClient } from "./client.js";
@@ -2202,56 +2202,39 @@ export function registerActivities(
             Boolean(sessionManager.isDraining?.(turnGeneration))
             || (sessionManager.shutdownCount?.() ?? 0) !== shutdownsAtStart;
         const cancelCutSessionTasks = async (target: any): Promise<void> => {
-            if (!target) return;
-            const deadlineMs = WORKSPACE_RELEASE_DEADLINE_MS;
-            const reserveMs = Math.min(TURN_LOSS_KILL_RESERVE_MS, Math.floor(deadlineMs / 4));
-            const deadline = Date.now() + deadlineMs;
-            const fallbackKill = (why: string): void => {
-                try {
-                    if (target.runtimeLost === true && typeof target.killShellsOfLostRuntime === "function") {
-                        const killed = target.killShellsOfLostRuntime({ deadline });
-                        if (killed && killed.ended > 0) {
-                            activityCtx.traceInfo(`[runTurn] session=${input.sessionId}: killed ${killed.ended} background shell(s) of lost runtime after ${why}`);
-                        }
-                        return;
-                    }
-                    if (typeof target.killListedShells === "function") {
-                        const killed = target.killListedShells({ deadline });
-                        if (killed && killed.ended > 0) {
-                            activityCtx.traceInfo(`[runTurn] session=${input.sessionId}: killed ${killed.ended} listed background shell(s) by pid after ${why}`);
-                        }
-                    }
-                } catch (killErr: any) {
-                    traceWarn(`[runTurn] session=${input.sessionId}: fallback shell kill after ${why} failed: ${killErr?.message ?? killErr}`);
-                }
-            };
-            if (target.runtimeLost === true) {
-                fallbackKill("a cut turn (runtime lost)");
-                return;
-            }
-            if (typeof target.cancelBackgroundTasks !== "function") return;
             try {
-                const cancelledCount = await cancelBackgroundTasksWithin(target, "cut-turn task cancel", Math.max(0, deadlineMs - reserveMs));
-                if (typeof target.shellsCancelled === "function") target.shellsCancelled();
-                if (cancelledCount > 0) {
-                    activityCtx.traceInfo(`[runTurn] session=${input.sessionId}: cancelled ${cancelledCount} background task(s) after a cut turn`);
+                if (typeof target.endTurnShellsAfterLoss === "function") {
+                    await target.endTurnShellsAfterLoss({ deadlineMs: WORKSPACE_RELEASE_DEADLINE_MS, rounds: 5 });
+                    return;
+                }
+                if (typeof target.cancelBackgroundTasks === "function") {
+                    const cancelledCount = await cancelBackgroundTasksWithin(target, "cut-turn task cancel");
+                    if (typeof target.shellsCancelled === "function") target.shellsCancelled();
+                    if (cancelledCount > 0) {
+                        activityCtx.traceInfo(`[runTurn] session=${input.sessionId}: cancelled ${cancelledCount} background task(s) after a cut turn`);
+                    }
                 }
             } catch (err: any) {
                 traceWarn(`[runTurn] session=${input.sessionId}: background tasks not cancelled after a cut turn: ${err?.message ?? err}`);
-                fallbackKill("a cut turn");
             }
         };
-        const latchCancelled = () => {
+        const latchCancelled = (alreadyAborted = false) => {
             if (cancelled) return;
             cancelled = true;
             if (turnSaved) return;
             sessionManager.markTurnCut?.(input.sessionId, turnGeneration);
-            // Issue 431: on a lost lock or terminal cancel (not a drain), cancel background tasks at once so shells do
-            // not outlive the cut until the eviction sweep (or forever without a session store). Drain cuts keep
-            // shutdown's list-stop-kill sequence.
+            // Issue 431: on a lost lock or terminal cancel (not a drain), abort the run first (when not already aborted
+            // by cancelPoll, e.g. latched mid-run via lockCut/mayStillSend) and cancel background tasks at once so
+            // shells do not outlive the cut until the eviction sweep (or forever without a session store). Drain cuts
+            // keep shutdown's list-stop-kill sequence.
             if (!isDrainOrShutdown() && !cutTaskCancel) {
                 const target = activeSession ?? sessionManager.get?.(input.sessionId) ?? null;
-                if (target) cutTaskCancel = cancelCutSessionTasks(target);
+                if (target) {
+                    if (!alreadyAborted) {
+                        try { target.abort?.(); } catch {}
+                    }
+                    cutTaskCancel = cancelCutSessionTasks(target);
+                }
             }
         };
         // Review SF-3 (#382): the activity's cancellation, read now rather than the poll's last sample. The poll aborts a
@@ -4913,7 +4896,7 @@ export function registerActivities(
                 traceWarn(`[runTurn] activity cancelled for ${input.sessionId} turn ${input.turnIndex ?? 0} (its lock was lost, or the session was cancelled or deleted); aborting the turn`);
                 faultPoint("turn.control.cancel-observed");
                 try { session?.abort?.(); } catch {}
-                latchCancelled();
+                latchCancelled(true);
                 if (cancelPoll) { clearInterval(cancelPoll); cancelPoll = null; }
             }
         }, 2_000);

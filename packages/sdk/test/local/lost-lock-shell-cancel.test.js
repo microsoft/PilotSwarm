@@ -513,4 +513,81 @@ describe("issue 431: lost-lock and terminal-cancel cuts end background shells at
         expect(host.table.has(7431)).toBe(false);
         expect(host.table.has(7432)).toBe(false);
     });
+
+    it("T8: cut latched mid-run through mayStillSend/lockCut aborts the run before tasks.list or tasks.cancel runs (review r1)", async () => {
+        const { sessionStateDir, store } = lifecycleDirs();
+        const sessionId = `ll-steer-${randomUUID()}`;
+        const startedAt = Date.now();
+        let lockLost = false;
+        let releaseAbort;
+        const abortedOnce = new Promise((resolve) => { releaseAbort = resolve; });
+        const order = [];
+        const host = makeShellHost(startedAt);
+        const tasks = [{ id: "shell-1", type: "shell", status: "running", pid: 7431, startedAt }];
+        const taskFake = fakeTaskSession(host, tasks);
+        const listeners = new Map();
+        const copilotSession = {
+            rpc: {
+                tasks: {
+                    list: async () => {
+                        order.push("tasks.list");
+                        return taskFake.copilotSession.rpc.tasks.list();
+                    },
+                    cancel: async (args) => {
+                        order.push("tasks.cancel");
+                        return taskFake.copilotSession.rpc.tasks.cancel(args);
+                    },
+                },
+            },
+            on(event, fn) {
+                if (!listeners.has(event)) listeners.set(event, new Set());
+                listeners.get(event).add(fn);
+                return () => listeners.get(event)?.delete(fn);
+            },
+            abort: vi.fn(async () => {
+                order.push("abort");
+                releaseAbort();
+            }),
+            destroy: vi.fn(async () => {}),
+        };
+        const managed = new ManagedSession(sessionId, copilotSession, {});
+        managed.processHost = host;
+        managed.runTurn = vi.fn(async (_prompt, opts) => {
+            appendEvent(sessionStateDir, sessionId, "steer-cut-partial");
+            // Simulate a steer arriving mid-run right when the lost lock becomes visible,
+            // before the 2 s cancelPoll fires: sendable() calls opts.mayStillSend() -> !lockCut().
+            lockLost = true;
+            expect(opts.mayStillSend()).toBe(false);
+            // The model run stays live until abort() unwinds it.
+            await abortedOnce;
+            return { type: "completed", content: "aborted after steer check" };
+        });
+
+        const h = makeRunTurnHarness({
+            catalogExtras: turnControlCatalog(),
+            sessionStore: store,
+            sessionStateDir,
+            cancelled: () => lockLost,
+            managerExtras: {
+                getOrCreate: vi.fn(async () => managed),
+                get: vi.fn(() => managed),
+                currentGeneration: () => 8,
+                isDraining: () => false,
+                shutdownCount: () => 0,
+                markTurnCut: vi.fn(),
+                clearTurnCut: vi.fn(),
+            },
+        });
+
+        const result = await h.runTurn(sessionId, { turnIndex: 1, snapshot: { turnKey: "k1" } }, "runTurnV4");
+
+        expect(result.type).toBe("cancelled");
+        expect(order[0]).toBe("abort");
+        expect(order.indexOf("abort")).toBeLessThan(order.indexOf("tasks.list"));
+        expect(order.indexOf("abort")).toBeLessThan(order.indexOf("tasks.cancel"));
+        expect(host.table.has(7431)).toBe(false);
+        expect(host.table.has(7432)).toBe(false);
+        expect(host.kills).toContain(-7431);
+        expect((await store.probeSnapshot(sessionId)).exists).toBe(false);
+    });
 });
