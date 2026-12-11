@@ -41,10 +41,31 @@ function allSourceFiles(dir = "") {
     return out;
 }
 
+/** Every module specifier: static, side-effect and type imports, `export ... from`, and `import()` with a string literal, in either quote. */
 function importsOf(text) {
-    return [...text.matchAll(/^(?:import|export)\b[^\n]*?\sfrom\s+"([^"]+)"|^\}\s+from\s+"([^"]+)"|\bimport\("([^"]+)"\)/gm)]
-        .map(match => match[1] ?? match[2] ?? match[3]);
+    return ts.preProcessFile(text, true, true).importedFiles.map(file => file.fileName);
 }
+
+test("importsOf finds every import form in either quote", () => {
+    const sample = [
+        `import { a } from "./double.js";`,
+        `import b from './single.js';`,
+        `import './side-effect.js';`,
+        `import "./side-effect-double.js";`,
+        `import type { C } from "./type-only.js";`,
+        `export { d } from './re-export.js';`,
+        `export * from "./star.js";`,
+        `import {`,
+        `    e,`,
+        `} from "./multi-line.js";`,
+        `const f = await import('./dynamic.js');`,
+        `type G = import("./type-position.js").G;`,
+    ].join("\n");
+    assert.deepEqual(importsOf(sample).sort(), [
+        "./double.js", "./dynamic.js", "./multi-line.js", "./re-export.js", "./side-effect-double.js", "./side-effect.js",
+        "./single.js", "./star.js", "./type-only.js", "./type-position.js",
+    ]);
+});
 
 test("the registry keeps 1.0.86 frozen and registers 1.0.87 from the live tree", () => {
     assert.equal(DURABLE_SESSION_LATEST_VERSION, "1.0.87");

@@ -3,12 +3,14 @@
  *
  * Each case drives the real child turn end (handleTurnResult) and feeds the notice it
  * sends to a parent (parseChildUpdate, applyChildUpdate, bufferChildUpdate,
- * handleSubAgentAction). Every case fails on orchestration 1.0.86 and passes on 1.0.87.
- * No live model or database.
+ * handleSubAgentAction, and the parent's queue dispatch, decide). Every case fails on
+ * orchestration 1.0.86 and passes on 1.0.87, except the spawn-cap boundary pin, which
+ * holds on both. No live model or database.
  */
 import { describe, it, expect } from 'vitest';
 import { applyChildUpdate, handleSubAgentAction, parseChildUpdate } from '../../src/orchestration/agents.ts';
 import { bufferChildUpdate, buildPendingChildDigestSystemPrompt } from '../../src/orchestration/lifecycle.ts';
+import { decide } from '../../src/orchestration/queue.ts';
 import { createInitialState, deriveOptions, MAX_SUB_AGENTS } from '../../src/orchestration/state.ts';
 import { handleTurnResult } from '../../src/orchestration/turn.ts';
 
@@ -49,7 +51,7 @@ function fixture(overrides = {}, effects = {}) {
                 case 'status': answer = JSON.stringify(effects.status ?? {}); break;
                 case 'send': sent.push(e); break;
                 case 'ignored': break;
-                case 'spawn': throw new Error('spawn_agent went past the sub-agent cap');
+                case 'spawn': throw new Error('spawn_agent passed the sub-agent cap check');
                 default: throw new Error(`Unimplemented fixture effect: ${JSON.stringify(e)}`);
             }
             next = generator.next(answer);
@@ -69,11 +71,42 @@ function turnEndNotice({ schedule = {}, result, cycleOrigin, contract, reported 
 }
 
 /** A parent tracking one child 'kid', after it received a notice. */
-function parentAfter(prompt, { status = 'running', others = [], childStatus = {} } = {}) {
+function parentAfter(prompt, { status = 'running', others = [], childStatus = {}, contract } = {}) {
     const parent = fixture({ sessionId: 'parent', parentSessionId: undefined,
-        subAgents: [...others, { sessionId: 'child', orchId: 'session-child', task: 'watch', status }] }, { status: childStatus });
+        subAgents: [...others, { sessionId: 'child', orchId: 'session-child', task: 'watch', status, ...(contract ? { contract } : {}) }] },
+        { status: childStatus });
     if (prompt) parent.drive(applyChildUpdate(parent.runtime, parseChildUpdate(prompt), { lookupStatus: true }));
     return parent;
+}
+
+/**
+ * The parent's next dispatch (queue.ts decide) after the drain buffered the notice from a
+ * `material_change` child and its batch window passed. Stops once a parent turn starts.
+ */
+function parentDispatch(prompt, childStatus) {
+    const parent = parentAfter(prompt, { contract: { wakeOn: 'material_change' }, childStatus });
+    bufferChildUpdate(parent.runtime, parseChildUpdate(prompt), NOW);
+    parent.runtime.state.pendingChildDigest.ready = true;
+    const events = [];
+    parent.runtime.manager.recordSessionEvent = (_id, list) => { events.push(...list); return { kind: 'ignored' }; };
+    const turnStarted = () => (parent.runtime.turnsStarted ?? 0) > 0;
+    const generator = decide(parent.runtime);
+    let next = { done: false };
+    for (let n = 0; !next.done && !turnStarted() && n < 100; n++) {
+        try {
+            next = generator.next(next.value?.kind === 'now' ? NOW : undefined);
+        } catch (error) {
+            // Past the turn start the fixture has no model; the turn is what counts here.
+            if (!turnStarted()) throw error;
+        }
+    }
+    if (!next.done) generator.return();
+    expect(next.done || turnStarted(), 'decide must settle or start a turn').toBe(true);
+    return {
+        turnStarted: turnStarted(),
+        suppressed: events.filter(event => event.eventType === 'session.child_update_suppressed'),
+        digestLeft: parent.runtime.state.pendingChildDigest?.updates.length ?? 0,
+    };
 }
 
 describe('a parent sees a child lifecycle as the child left it', () => {
@@ -121,11 +154,42 @@ describe('a parent sees a child lifecycle as the child left it', () => {
         expect(sent[0]).toContain('Final: 136 tests passed.');
     });
 
+    it('a material_change parent sleeps through a quiet cycle with the timer armed and wakes for the final idle quiet cycle', () => {
+        const quietResult = { type: 'completed', content: 'nothing new', cycleReport: { status: 'quiet', summary: 'quiet' } };
+        // A child that itself sends every cycle (wakeOn any), so the parent's queue alone decides for its material_change record.
+        const [armed] = turnEndNotice({ schedule: CRON, contract: { wakeOn: 'any' }, reported: true, cycleOrigin: 'cron', result: quietResult });
+        expect(armed).toMatch(/^\[CHILD_UPDATE [^\]]*state=running next=[^\]]*cycle=cron status=quiet/);
+        const sleeping = parentDispatch(armed, { status: 'waiting' });
+        expect(sleeping.turnStarted, 'a quiet cycle with the timer armed is a heartbeat').toBe(false);
+        expect(sleeping.suppressed).toHaveLength(1);
+        expect(sleeping.digestLeft).toBe(0);
+
+        const [last] = turnEndNotice({ contract: { wakeOn: 'material_change' }, reported: true, cycleOrigin: 'cron',
+            result: { type: 'completed', content: 'Final: 136 tests passed.', cycleReport: { status: 'quiet', summary: 'all green' } } });
+        expect(last).toMatch(/^\[CHILD_UPDATE [^\]]*state=idle[^\]]*cycle=cron status=quiet/);
+        const woken = parentDispatch(last, { status: 'idle' });
+        expect(woken.turnStarted, 'the final idle cycle starts a parent turn').toBe(true);
+        expect(woken.suppressed).toHaveLength(0);
+    });
+
     it.each(['idle', 'input_required', 'running', 'waiting'])('a %s child counts toward the sub-agent cap', status => {
         const others = Array.from({ length: MAX_SUB_AGENTS - 1 }, (_, i) => ({ sessionId: `k${i}`, orchId: `session-k${i}`, task: 't', status: 'running' }));
         const parent = parentAfter(null, { status, others });
         parent.drive(handleSubAgentAction(parent.runtime, { type: 'spawn_agent', task: 'one more' }));
         expect(parent.runtime.state.pendingPrompt).toMatch(/spawn_agent failed/);
+    });
+
+    it.each([[49, 'allowed'], [50, 'refused']])('with %i live children the next spawn is %s', (live, outcome) => {
+        expect(MAX_SUB_AGENTS).toBe(50);
+        const others = Array.from({ length: live - 1 }, (_, i) => ({ sessionId: `k${i}`, orchId: `session-k${i}`, task: 't', status: 'running' }));
+        const parent = parentAfter(null, { others });
+        const spawn = () => parent.drive(handleSubAgentAction(parent.runtime, { type: 'spawn_agent', task: 'one more' }));
+        if (outcome === 'allowed') {
+            expect(spawn).toThrow('spawn_agent passed the sub-agent cap check');
+        } else {
+            spawn();
+            expect(parent.runtime.state.pendingPrompt).toMatch(/spawn_agent failed — you already have 50 /);
+        }
     });
 
     it('an idle child counts toward the sub-agent cap after its turn-end notice', () => {
