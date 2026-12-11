@@ -102,6 +102,22 @@ export function unknownProvider(): IdentitySessionError {
     return new IdentitySessionError("No registered delegated credential provider matches.", IDENTITY_TOKEN_PROVIDER_UNKNOWN, 500);
 }
 
+export const IDENTITY_TOKEN_POLICY_ASYNC = "IDENTITY_TOKEN_POLICY_ASYNC";
+
+/**
+ * Provider policy checks (checkConfig, recheck, portal.checkSettings) are synchronous: they return or throw. A
+ * thenable result is refused before it is used, and its later rejection is swallowed, so a delayed denial can never
+ * arrive after the platform has continued.
+ */
+export function requireSynchronousPolicyResult<T>(result: T): T {
+    if (result && (typeof result === "object" || typeof result === "function")
+        && typeof (result as { then?: unknown }).then === "function") {
+        Promise.resolve(result as unknown as PromiseLike<unknown>).then(undefined, () => {});
+        throw new IdentitySessionError("A delegated credential policy check must be synchronous.", IDENTITY_TOKEN_POLICY_ASYNC, 503);
+    }
+    return result;
+}
+
 function assertProviderShape(provider: DelegatedCredentialProvider): void {
     const p = provider as any;
     const kinds = p?.credentialKinds ?? ["bearer"];
@@ -147,7 +163,7 @@ export function createDelegatedCredentialRegistry(): DelegatedCredentialRegistry
         checkConfig(env: Env) {
             if (providers.size === 0) throw unknownProvider();
             const out: Record<string, unknown> = {};
-            for (const [id, provider] of providers) out[id] = provider.checkConfig(env);
+            for (const [id, provider] of providers) out[id] = requireSynchronousPolicyResult(provider.checkConfig(env));
             return Object.freeze(out);
         },
     });

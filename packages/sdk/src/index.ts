@@ -218,6 +218,7 @@ export {
     createDelegatedCredentialRegistry,
     delegatedCredentialProviders,
     bearerCredential, encodeDelegatedCredential, decodeDelegatedCredential, DELEGATED_CREDENTIAL_ENVELOPE_VERSION,
+    requireSynchronousPolicyResult, IDENTITY_TOKEN_POLICY_ASYNC,
     IDENTITY_TOKEN_PROVIDER_UNKNOWN,
     IDENTITY_TOKEN_CREDENTIAL_UNSUPPORTED,
 } from "./identity-credential-provider.js";

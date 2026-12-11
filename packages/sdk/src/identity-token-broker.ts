@@ -42,6 +42,7 @@ import { identitySecret, type IdentitySecret } from "./identity-secret-redaction
 import { sanitizeIdentityTokenRequestedScope, type IdentityTokenRequestContext } from "./identity-token-store.js";
 import {
     decodeDelegatedCredential,
+    requireSynchronousPolicyResult,
     delegatedCredentialProviders,
     type DelegatedCredentialRegistry,
 } from "./identity-credential-provider.js";
@@ -542,7 +543,9 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
                     payload, resource.provider, provider.credentialKinds, credential,
                     provider.acceptsLegacyBearer === true,
                 );
-                provider.recheck({ issuer: "", subject: req.owner.subject, expiresAt: 0, credential: decoded.credential });
+                requireSynchronousPolicyResult(
+                    provider.recheck({ issuer: "", subject: req.owner.subject, expiresAt: 0, credential: decoded.credential }),
+                );
             };
 
             // A silent renewal this broker asked for may have been answered: take that request's handoff only.

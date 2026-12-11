@@ -11,6 +11,7 @@ import {
     IDENTITY_CREDENTIAL_PROVIDERS_ENV,
     ENTRA_PROVIDER_ID,
     IdentitySessionError,
+    requireSynchronousPolicyResult,
 } from "pilotswarm-sdk";
 import { createPortalEntraProvider } from "./identity-providers/entra-portal.js";
 
@@ -31,7 +32,7 @@ export function assertPortalCredentialSettings(config, env, registry) {
                 503,
             );
         }
-        portal.checkSettings(settings, env);
+        requireSynchronousPolicyResult(portal.checkSettings(settings, env));
     }
 }
 
