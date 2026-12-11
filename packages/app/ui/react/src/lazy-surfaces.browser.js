@@ -62,6 +62,7 @@ const RemoteMotdSplash = React.lazy(() => import("./motd.js").then((m) => ({ def
 const RemoteMotdAdminPanel = React.lazy(() => import("./motd.js").then((m) => ({ default: m.MotdAdminPanel })));
 const RemoteFeatureFlagsPanel = React.lazy(() => import("./feature-flags-panel.js").then((m) => ({ default: m.FeatureFlagsPanel })));
 const RemoteConnectedSessionsPane = React.lazy(() => import("./connected-sessions-pane.js").then((m) => ({ default: m.ConnectedSessionsPane })));
+const RemoteHtmlArtifactSourcePanel = React.lazy(() => import("./html-artifact-source-panel.js").then((m) => ({ default: m.HtmlArtifactSourcePanel })));
 
 export function WorkflowTab(props) {
     return React.createElement(
@@ -109,5 +110,14 @@ export function ConnectedSessionsPane(props) {
         LazySurfaceErrorBoundary,
         { label: "Connected sessions" },
         React.createElement(React.Suspense, { fallback: null }, React.createElement(RemoteConnectedSessionsPane, props)),
+    );
+}
+
+// The source view of an HTML artifact: only when the owner switches to Source (or the file must be shown as text).
+export function HtmlArtifactSourcePanel(props) {
+    return React.createElement(
+        LazySurfaceErrorBoundary,
+        { label: "Source view" },
+        React.createElement(React.Suspense, { fallback: null }, React.createElement(RemoteHtmlArtifactSourcePanel, props)),
     );
 }

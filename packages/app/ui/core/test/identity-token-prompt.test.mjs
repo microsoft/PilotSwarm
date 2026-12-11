@@ -872,21 +872,24 @@ test("TP-38e a newer server list that omits a request wins over an older positiv
     const listing = (over = {}) => ({ requests: [queued({ requestId: "o-1", sessionId: "idc", rootSessionId: "ida", ...over })] });
     const answer = async (index, response) => { reads[index](response); await settle(); await settle(); };
 
-    // The request is listed and shown; the owner allows it; the confirmation read before the token is sent starts.
+    // The request is listed and shown; the owner allows it. The server confirms it before any sign-in starts, and
+    // again before the token is sent.
     const first = controller.refreshIdentityTokenRequests();
     await answer(0, listing());
     await first;
     assert.equal(modalOf(store)?.requestId, "o-1");
     const allowed = controller.confirmModal();
     await settle(); await settle();
+    assert.equal(calls.acquire.length, 0, "no sign-in before the server confirms the request");
+    await answer(1, listing());
     assert.equal(calls.acquire.length, 1);
-    assert.equal(reads.length, 2, "the token is held until the server confirms the request");
+    assert.equal(reads.length, 3, "the token is held until the server confirms the request");
     // A newer read sees the request answered elsewhere (omitted) and is applied first.
     const newer = controller.refreshIdentityTokenRequests();
-    await answer(2, { requests: [] });
+    await answer(3, { requests: [] });
     await newer;
     // The older read answers yes: it must not send the token, reopen the prompt or start another sign-in.
-    await answer(1, listing());
+    await answer(2, listing());
     await allowed;
     await settle();
     assert.equal(calls.submit.length, 0, "an older positive answer does not send a token after a newer omission");
@@ -894,21 +897,23 @@ test("TP-38e a newer server list that omits a request wins over an older positiv
     assert.deepEqual(store.getState().identityApprovals.queue, []);
     // A late hint, or a stale read that still lists it, never offers it again.
     const late = controller.refreshIdentityTokenRequests();
-    await answer(3, listing());
+    await answer(4, listing());
     await late;
     assert.notEqual(modalOf(store)?.requestId, "o-1");
     assert.equal(calls.acquire.length, 1);
 
     // A silent renewal: an older positive read after a newer omission sends nothing.
     const renew = controller.refreshIdentityTokenRequests();
-    await answer(4, listing({ requestId: "o-2", kind: "renewal" }));
-    await renew;
-    assert.equal(calls.acquire.length, 2);
-    assert.equal(reads.length, 6, "the renewal waits for the server to confirm it");
-    const omit = controller.refreshIdentityTokenRequests();
-    await answer(6, { requests: [] });
-    await omit;
     await answer(5, listing({ requestId: "o-2", kind: "renewal" }));
+    await renew;
+    assert.equal(calls.acquire.length, 1, "no silent sign-in before the server confirms the renewal");
+    await answer(6, listing({ requestId: "o-2", kind: "renewal" }));
+    assert.equal(calls.acquire.length, 2);
+    assert.equal(reads.length, 8, "the renewal waits for the server to confirm it");
+    const omit = controller.refreshIdentityTokenRequests();
+    await answer(8, { requests: [] });
+    await omit;
+    await answer(7, listing({ requestId: "o-2", kind: "renewal" }));
     await settle();
     assert.equal(calls.submit.length, 0, "a renewal confirmed by an older read is not sent after a newer omission");
 
@@ -916,37 +921,40 @@ test("TP-38e a newer server list that omits a request wins over an older positiv
     store.dispatch({ type: "ui/modal", modal: null });
     const soon = Date.now() + 40;
     const third = controller.refreshIdentityTokenRequests();
-    await answer(7, listing({ requestId: "o-3", expiresAt: soon, expiresAtUtc: new Date(soon).toISOString() }));
+    await answer(9, listing({ requestId: "o-3", expiresAt: soon, expiresAtUtc: new Date(soon).toISOString() }));
     await third;
     assert.equal(modalOf(store)?.requestId, "o-3");
     const allowThird = controller.confirmModal();
     await settle(); await settle();
     await new Promise((resolve) => setTimeout(resolve, 60));
-    await answer(8, listing({ requestId: "o-3" }));
+    const acquiredThird = calls.acquire.length;
+    await answer(10, listing({ requestId: "o-3" }));
     await allowThird;
+    assert.equal(calls.acquire.length, acquiredThird, "no sign-in after the deadline first shown, whatever a later read says");
     assert.equal(calls.submit.length, 0, "a token is not sent after the deadline first shown, whatever a later read says");
 
     // A newer confirmation wins over an older queue read: a request the older read lists and the newer
     // confirmation omits is never shown or renewed.
     store.dispatch({ type: "ui/modal", modal: null });
     const fourth = controller.refreshIdentityTokenRequests();
-    await answer(9, listing({ requestId: "o-4" }));
+    await answer(11, listing({ requestId: "o-4" }));
     await fourth;
     assert.equal(modalOf(store)?.requestId, "o-4");
     const older = controller.refreshIdentityTokenRequests();
     await settle();
-    assert.equal(reads.length, 11, "the older queue read is in flight");
+    assert.equal(reads.length, 13, "the older queue read is in flight");
     const allowFourth = controller.confirmModal();
     await settle(); await settle();
-    assert.equal(reads.length, 12, "the confirmation read starts after the queue read");
-    await answer(11, listing({ requestId: "o-4" }));
+    assert.equal(reads.length, 14, "the confirmation read starts after the queue read");
+    await answer(13, listing({ requestId: "o-4" }));
+    await answer(14, listing({ requestId: "o-4" }));
     await allowFourth;
     assert.deepEqual(calls.submit.map((c) => c.requestId), ["o-4"]);
     const acquiredBefore = calls.acquire.length;
-    await answer(10, { requests: [queued({ requestId: "o-y", sessionId: "idc", rootSessionId: "ida" }),
+    await answer(12, { requests: [queued({ requestId: "o-y", sessionId: "idc", rootSessionId: "ida" }),
         queued({ requestId: "o-z", sessionId: "idc", rootSessionId: "ida", kind: "renewal" })] });
     // The dropped read is read again; the newest list no longer has them.
-    if (reads.length > 12) await answer(12, { requests: [] });
+    if (reads.length > 15) await answer(15, { requests: [] });
     await older;
     await settle();
     assert.notEqual(modalOf(store)?.requestId, "o-y", "an older read never shows a request a newer confirmation omitted");
@@ -967,8 +975,9 @@ test("TP-38e a newer server list that omits a request wins over an older positiv
     };
     const allowFifth = controller.confirmModal();
     await settle(); await settle();
+    await answer(base + 1, listing({ requestId: "o-5" }));
     const shorter = Date.now() + 40;
-    await answer(base + 1, listing({ requestId: "o-5", expiresAt: shorter, expiresAtUtc: new Date(shorter).toISOString() }));
+    await answer(base + 2, listing({ requestId: "o-5", expiresAt: shorter, expiresAtUtc: new Date(shorter).toISOString() }));
     await allowFifth;
     assert.equal(modalOf(store)?.requestId, "o-5", "offered again after the blocked pop-up");
     assert.equal(modalOf(store).identityTokenRequest.expiresAt, shorter, "with the shorter listed deadline");
@@ -995,17 +1004,18 @@ test("TP-38f the earliest deadline seen for a request holds while its sign-in is
     assert.equal(modalOf(store)?.requestId, "d-1");
     const allowed = controller.confirmModal();
     await settle(); await settle();
+    await answer(1, listing());
     assert.equal(calls.acquire.length, 1, "sign-in in flight; the request has left the queue");
     // During sign-in a queue read lists a shorter deadline.
     const shorter = Date.now() + 40;
     const refresh = controller.refreshIdentityTokenRequests();
-    await answer(1, listing({ expiresAt: shorter, expiresAtUtc: new Date(shorter).toISOString() }));
+    await answer(2, listing({ expiresAt: shorter, expiresAtUtc: new Date(shorter).toISOString() }));
     await refresh;
     await new Promise((resolve) => setTimeout(resolve, 60));
     // Sign-in completes after the shorter deadline; the confirmation lists the original, longer one.
     finishSignIn(CANARY);
     await settle(); await settle();
-    if (reads.length > 2) await answer(2, listing());
+    if (reads.length > 3) await answer(3, listing());
     await allowed;
     await settle();
     assert.equal(calls.submit.length, 0, "no token is sent after the earliest deadline seen for the request");

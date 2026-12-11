@@ -7,7 +7,7 @@ import { ChatCallLine } from "./chat-call-line.js";
 import { chatActivityRunHeader } from "../../core/src/chat-activity.js";
 import React from "react";
 import { MotdOverlay } from "./motd-overlay.js";
-import { ConnectedSessionsPane, FeatureFlagsPanel, MotdAdminPanel, WorkflowTab, WorkspacePane } from "./lazy-surfaces.js";
+import { ConnectedSessionsPane, FeatureFlagsPanel, HtmlArtifactSourcePanel, MotdAdminPanel, WorkflowTab, WorkspacePane } from "./lazy-surfaces.js";
 import { useMobileAdminNavigation, useMobileAdminOverlay } from "./mobile-admin-navigation.js";
 import { handleComposerFileDrop, handleImagePaste, hasFileDrag, partitionPromptFiles } from "./image-transfer.js";
 import { NativeTaskCard } from "./native-task-card.js";
@@ -4129,7 +4129,7 @@ function HtmlArtifactPreviewPanel({
 
     const body = viewMode === "source"
         ? React.createElement(HtmlArtifactSourcePanel, {
-            controller, sessionId, filename, theme, notice: restricted ? IDENTITY_HTML_SOURCE_NOTICE : null,
+            controller, sessionId, filename, theme, notice: restricted ? IDENTITY_HTML_SOURCE_NOTICE : null, SourceText: HtmlSourceText,
         })
         : error
             ? React.createElement("div", { className: "ps-html-preview-status" },
@@ -4205,44 +4205,6 @@ function HtmlArtifactPreviewPanel({
         : body;
 
     return React.createElement(Panel, { title, color, focused, theme, actions, className: "ps-html-preview" }, hosted);
-}
-
-/**
- * Source view for an HTML artifact — highlighted, and fetched in full rather
- * than reusing the 200k-truncated preview text, so toggling Rendered→Source
- * does not silently lose two thirds of a large document.
- */
-function HtmlArtifactSourcePanel({ controller, sessionId, filename, theme, notice = null }) {
-    const [text, setText] = React.useState(null);
-    const [error, setError] = React.useState(null);
-    React.useEffect(() => {
-        setText(null);
-        setError(null);
-        const downloadResponse = controller?.transport?.api?.downloadArtifactResponse;
-        if (typeof downloadResponse !== "function" || !sessionId || !filename) {
-            setError("artifact download unavailable");
-            return undefined;
-        }
-        let cancelled = false;
-        downloadResponse.call(controller.transport.api, sessionId, filename)
-            .then(async (response) => {
-                if (!response?.ok) throw new Error(`download failed (${response?.status})`);
-                return response.text();
-            })
-            .then((value) => { if (!cancelled) setText(value); })
-            .catch((err) => { if (!cancelled) setError(err?.message || String(err)); });
-        return () => { cancelled = true; };
-    }, [controller, sessionId, filename]);
-
-    if (error) {
-        return React.createElement("div", { className: "ps-html-preview-status" },
-            React.createElement("p", null, `Could not load source: ${error}`));
-    }
-    if (text == null) {
-        return React.createElement("div", { className: "ps-html-preview-status" },
-            React.createElement("p", null, "Loading source…"));
-    }
-    return React.createElement(HtmlSourceText, { text, theme, notice });
 }
 
 /**
