@@ -25,6 +25,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { compileWorkflow } from "../../dist/workflow/compiler.js";
+import { realSandboxSkip } from "../support/real-sandbox.mjs";
 import { registerWorkflow, ROOT_SCOPE, WORKFLOW_ACTIVITIES, WORKFLOW_CONTROLLER_VERSION } from "../../dist/workflow/runtime.js";
 import * as identitySessions from "../../dist/identity-sessions.js";
 import * as userFetchModule from "../../dist/identity-user-fetch.js";
@@ -497,6 +498,9 @@ states:
   finish: { type: terminal, outcome: succeeded }
 `;
 
+/** These tests run a real sandboxed script; on a machine that cannot sandbox, the product refuses the run, so they skip. */
+const REAL_SKIP = realSandboxSkip();
+
 /** The runScript activity over a fake store (as identity-workflows-isolation.test.mjs), with the script-tool deps. */
 function scriptActivity({ source, identities, store, testRun = false, canvas }) {
     const compiled = compileWorkflow(SCRIPT_BASE);
@@ -548,7 +552,7 @@ try { out.user = await callTool("${USER_TOOL}", { path: "${ME_PATH}" }); } catch
 try { out.fd = require("fs").readdirSync("/proc/self/fd").join(","); } catch { out.fd = null; }
 await setResult("done", out);`;
 
-test("SCRIPT-TOOL-RUN same tree, no declaration and no grant row: the sandboxed script gets the result; the token stays on the host (canary)", async () => {
+test("SCRIPT-TOOL-RUN same tree, no declaration and no grant row: the sandboxed script gets the result; the token stays on the host (canary)", { skip: REAL_SKIP }, async () => {
     const store = createMemoryIdentityToolCallStore();
     const forged = PROBE.replace(`{ path: "${ME_PATH}" }`, `{ path: "${ME_PATH}", runId: "forged", step: 99, workflowSessionId: "victim" }`);
     const { runScript, reached, calls, events } = scriptActivity({ source: forged, identities: { [WF]: USER(), [ROOT]: USER() }, store });
@@ -568,7 +572,7 @@ test("SCRIPT-TOOL-RUN same tree, no declaration and no grant row: the sandboxed 
     assert.equal(calls.mi.length, 0);
 });
 
-test("SCRIPT-TOOL-RUN refusals reach the script as coded errors; nothing is sent and no as-cluster executor opens", async () => {
+test("SCRIPT-TOOL-RUN refusals reach the script as coded errors; nothing is sent and no as-cluster executor opens", { skip: REAL_SKIP }, async () => {
     const cases = [
         { label: "cross-tree", identities: { [WF]: USER(), [ROOT]: USER("other") }, code: "IDENTITY_TREE_MISMATCH" },
         { label: "mixed mode", identities: { [WF]: USER(), [ROOT]: MANAGED }, code: "IDENTITY_TREE_MISMATCH" },
@@ -633,7 +637,7 @@ test("SCRIPT-CANVAS canvas_kv and the canvas app tools stay refused; other tree-
     assert.equal((await codeOf(bare.call("update_canvas", { session_id: "parent", patch: {} })))?.code, "IDENTITY_TOOL_DENIED");
 });
 
-test("SCRIPT-CANVAS runtime: a sandboxed script's update_canvas reaches the host canvas hook; canvas_kv is a coded error", async () => {
+test("SCRIPT-CANVAS runtime: a sandboxed script's update_canvas reaches the host canvas hook; canvas_kv is a coded error", { skip: REAL_SKIP }, async () => {
     const hook = canvasHook();
     const source = `const out = {};
 try { out.canvas = await callTool("update_canvas", { session_id: "parent", patch: { status: "ok" } }); } catch (e) { out.canvasErr = { code: e.code ?? null, message: e.message }; }

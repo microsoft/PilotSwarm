@@ -270,6 +270,9 @@ const rejectionFor = (service, steps) => ROLLBACK_FLOOR_REJECTIONS[
   (FLOOR_SERVICES.indexOf(service) * REFUSAL_PATHS.length + REFUSAL_PATHS.indexOf(steps)) % ROLLBACK_FLOOR_REJECTIONS.length
 ];
 
+const BUILD_SKIP = existsSync(join(REPO_ROOT, "node_modules", "typescript", "package.json"))
+  ? false : "needs the TypeScript devDependency (npm ci); the refusal is covered by rollback-floor.test.mjs";
+
 for (const service of FLOOR_SERVICES) {
   const { label, ambient, error } = rejectionFor(service, "manifests");
   test(`${service} manifests-only refuses ${label} before publishing`, (t) => {
@@ -280,7 +283,10 @@ for (const service of FLOOR_SERVICES) {
     assert.ok(!f.calls().some(({ args }) => args.includes("upload-batch")));
   });
 
-  test(`${service} manifests after a local build with no push are refused`, (t) => {
+  // The build step checks the real TypeScript devDependency before it calls the faked npm and docker. The
+  // deploy-scripts CI job installs no dependencies, so there this end-to-end case skips; rollback-floor.test.mjs
+  // covers the same refusal ("built in this run but not pushed") without a build.
+  test(`${service} manifests after a local build with no push are refused`, { skip: BUILD_SKIP }, (t) => {
     const f = preseededFixture(t);
     const result = f.run(service, "build,manifests", identityOn({ FIXTURE_DOCKER_OK: "1" }));
     assert.equal(result.status, 1);

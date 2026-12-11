@@ -21,8 +21,8 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
 import { compileWorkflow } from "../../dist/workflow/compiler.js";
+import { realSandboxSkip } from "../support/real-sandbox.mjs";
 import { applyWorkflowUpdate, controlWorkflowRun, recoverWorkflowRun } from "../../dist/workflow/service.js";
 import { registerWorkflow, ROOT_SCOPE, WORKFLOW_ACTIVITIES, WORKFLOW_CONTROLLER_VERSION } from "../../dist/workflow/runtime.js";
 
@@ -232,17 +232,6 @@ test("the preflight input names sensitive targets by path only (never a token's 
 
 // ── S7: the real sandbox ──
 
-function realSandboxSkip() {
-    if (process.platform !== "linux") return "Linux only";
-    if (!["x64", "arm64"].includes(process.arch)) return `no seccomp filter for ${process.arch}`;
-    const unshare = ["/usr/bin/unshare", "/bin/unshare"].find(file => fs.existsSync(file));
-    const setpriv = ["/usr/bin/setpriv", "/bin/setpriv"].find(file => fs.existsSync(file));
-    if (!unshare || !setpriv) return "unshare or setpriv is not installed";
-    const ran = spawnSync(unshare, ["--net", "--map-root-user", setpriv, "--no-new-privs", "--landlock-access", "fs",
-        "--landlock-rule", "path-beneath:execute,read-file,read-dir:/usr", "/usr/bin/true"], { timeout: 10000 });
-    if (ran.status !== 0) return "unprivileged user namespaces or Landlock are unavailable";
-    return false;
-}
 const REAL_SKIP = realSandboxSkip();
 
 const SCRIPT_YAML = `
