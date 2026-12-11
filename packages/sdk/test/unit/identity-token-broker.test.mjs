@@ -283,7 +283,8 @@ test("F1 the approval event and request row carry no prompt text and no session 
     const expected = { toolName: "example_rest", provider: "Example API", target: "contoso", maskedCall: "GET /{project}/items/{id}" };
     for (const [key, value] of Object.entries(expected)) assert.equal(event.data[key], value, key);
     const [row] = [...ctx.store.requests.values()];
-    assert.deepEqual(row.context, { ...expected, requestedScope: event.data.scope });
+    assert.deepEqual(row.context, { ...expected, requestedScope: event.data.scope, targetBinding: event.data.targetBinding });
+    assert.match(event.data.targetBinding, /^[A-Za-z0-9_-]{43}$/, "the binding is a fixed-length hash, never target data");
     const dump = JSON.stringify([ctx.allEvents, [...ctx.store.requests.values()]]);
     for (const needle of [CANARY, "leak", "authorization", "Please list", "Work item helper", "Owner root", "promptExcerpt", "Title", "httpRoute", "httpPath", "readOnly"]) {
         assert.equal(dump.includes(needle), false, `persisted ${needle}`);
