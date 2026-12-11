@@ -31,6 +31,25 @@
  */
 
 export { PilotSwarmClient, PilotSwarmSession } from "./client.js";
+export {
+    COMPUTE_KIND_PATTERN,
+    COMPUTE_POLICY_SETTINGS_KEYS,
+    COMPUTE_STATE_POLICIES,
+    COMPUTE_TARGET_ID_PATTERN,
+    ComputeTargetError,
+    parseComputeTarget,
+    parseSessionComputeTargetRef,
+} from "./compute-target.js";
+export type {
+    ComputeProvider,
+    ComputeSessionReleaseReason,
+    ComputeSessionReleaseRequest,
+    ComputeStatePolicy,
+    ComputeTarget,
+    SessionComputeTargetRef,
+} from "./compute-target.js";
+export { REMOTE_RUNTIME_ERROR_CODES, RemoteRuntimeError, isRemoteRuntimeError } from "./remote-runtime.js";
+export type { RemoteRuntimeErrorCode } from "./remote-runtime.js";
 export type { SessionEventHandler } from "./client.js";
 export { PilotSwarmWorker } from "./worker.js";
 export {

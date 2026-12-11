@@ -197,8 +197,8 @@ import {
 } from "./workflow/human-commands.js";
 import {
     attachSessionPackageWorkflow, copySessionPackageWorkflow, deleteSessionWorkflowDefinition, findPackageWorkflow, listSessionWorkflowDefinitions,
-    packageWorkflowFacts, readPackageWorkflowCard, readSessionWorkflowDefinition, refuseSessionDefinitionFromInsideWorkflow, requirePackageRef,
-    requireSessionDefinitionsWritable, saveSessionWorkflowDefinition, startSessionWorkflowDefinition, withPackageUpdates,
+    packageWorkflowFacts, readPackageWorkflowCard, readSessionWorkflowDefinition, refuseSessionDefinitionFromInsideWorkflow, refuseWorkflowStartOnComputeTarget,
+    requirePackageRef, requireSessionDefinitionsWritable, saveSessionWorkflowDefinition, startSessionWorkflowDefinition, withPackageUpdates,
 } from "./workflow/session-definitions.js";
 import type { SessionAttachReceipt } from "./workflow/session-definition-store.js";
 import { WORKFLOW_SKILLS_DIR, WORKFLOW_TEST_MODE_SKILLS_DIR } from "./workflow/guidance.js";
@@ -2711,6 +2711,8 @@ export class PilotSwarmManagementClient {
                 this._catalog!.getSessionEventsBefore(ownerSessionId, Number.MAX_SAFE_INTEGER, 1, ["session.workspace_defaults"]),
                 this._catalog!.getSessionEventsBefore(ownerSessionId, Number.MAX_SAFE_INTEGER, 1, ["session.workspace_changed"]),
             ]);
+            // Before its folders are looked at: a session on a compute target starts no Workflow (startSessionWorkflowDefinition refuses it too).
+            refuseWorkflowStartOnComputeTarget(creationConfig);
             const inheritedWorkspace = !Object.hasOwn(request, "workspace");
             const creation = creationConfig && typeof creationConfig === "object" ? creationConfig as Record<string, unknown> : null;
             const latestWorkspaceEvent = latestWorkspaceEvents.find(event => event.eventType === "session.workspace_changed") as any;

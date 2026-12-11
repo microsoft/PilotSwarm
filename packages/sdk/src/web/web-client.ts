@@ -27,6 +27,13 @@ function throwIfAborted(signal: AbortSignal | undefined, message: string): void 
     if (signal?.aborted) throw createAbortError(message, signal.reason);
 }
 
+/** The Web API places no session on a compute target: a non-null one is refused, never dropped. null or absent names none. */
+function refuseComputeTarget(method: string, options: unknown): void {
+    if ((options as { computeTarget?: unknown } | undefined)?.computeTarget != null) {
+        throw webModeUnsupported(`${method}({ computeTarget })`, "compute targets are direct-mode only");
+    }
+}
+
 /**
  * PilotSwarmClient in web mode: the same session-handle programming model as
  * the direct client, implemented entirely over the Web API. Constructed via
@@ -67,6 +74,7 @@ export class WebPilotSwarmClient {
                 throw webModeUnsupported(`createSession({ ${key} })`, "agent-bound sessions use createSessionForAgent; worker-side options are direct-mode only");
             }
         }
+        refuseComputeTarget("createSession", config);
         const view = await this._api.call("createSession", {
             model: config?.model,
             reasoningEffort: config?.reasoningEffort,
@@ -90,6 +98,7 @@ export class WebPilotSwarmClient {
         workspace?: { root: string; folder?: string } | null;
         onUserInputRequest?: UserInputHandler;
     }): Promise<WebPilotSwarmSession> {
+        refuseComputeTarget("createSessionForAgent", opts);
         const view = await this._api.call("createSessionForAgent", {
             agentName,
             model: opts?.model,
@@ -106,6 +115,7 @@ export class WebPilotSwarmClient {
     }
 
     async resumeSession(sessionId: string, config?: { onUserInputRequest?: UserInputHandler }): Promise<WebPilotSwarmSession> {
+        refuseComputeTarget("resumeSession", config);
         const view = await this._api.call("getSession", { sessionId });
         if (!view) throw new Error(`Session not found: ${sessionId}`);
         return new WebPilotSwarmSession(sessionId, this._api, config?.onUserInputRequest);

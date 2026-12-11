@@ -16,11 +16,16 @@ import { FeatureFlagError, isAlwaysOn, type FeatureOwner } from "./feature-flags
 import { createDecideTool, createDecisionCatalogReader, DECIDE_TOOL_NAME, type DecideToolHost, type DecisionCatalogSnapshot } from "./decision-tools.js";
 import type { FeatureViewer } from "./feature-store.js";
 import { CopilotClient, type CopilotSession, type SectionOverride, type SessionConfig, type SystemMessageConfig, type Tool } from "@github/copilot-sdk";
-import { BYOK_CLIENT_PREFIX, createCopilotClient, needsByokRequestCompatibility, stopCopilotClient } from "./copilot-client.js";
+import { BYOK_CLIENT_PREFIX, createCopilotClient, needsByokRequestCompatibility, stopCopilotClient, type ToolCatalogPolicyResolver } from "./copilot-client.js";
 import { CopilotRuntimeMonitor, COPILOT_RUNTIME_EXIT_MARKER, describeCopilotRuntimeExit, transportLossMessage, type CopilotRuntimeExit } from "./copilot-runtime-monitor.js";
 import { runtimeMetrics } from "./runtime-metrics.js";
+import type { RemoteRuntimeRequestHandler } from "./compute-runtime.js";
+import { ComputeTargetError, parseSessionComputeTargetRef, type ComputeRegistry, type SessionComputeTargetRef } from "./compute-target.js";
+import { RemoteRuntimeError, type RemoteRuntimeBindOptions, type RemoteRuntimeBinding, type RemoteRuntimeBindingToken } from "./remote-runtime.js";
+import { RemoteRuntimeHost, remoteBindingEnded } from "./remote-runtime-host.js";
+import { REMOTE_CAPTURE_REFUSAL, REMOTE_FILES_NOTE, REMOTE_NAMED_AGENT_REFUSAL, REMOTE_WORKFLOW_REFUSAL, remoteSessionTools } from "./remote-tool-policy.js";
 import { ManagedSession, TASK_CANCEL_WAIT_MS, type LostRuntimeShells } from "./managed-session.js";
-import { killListedShells, listedShellTask, type ListedShell, type ProcessIdentity } from "./process-tree.js";
+import { killListedShells, listedShellTask, REMOTE_PROCESS_HOST, type ListedShell, type ProcessIdentity } from "./process-tree.js";
 import { isPinnedAgentPackageId, pinnedAgentPackageId } from "./agent-package-pins.js";
 import { readWorkflowPackagePins, refuseLostWorkflowTool, retryWorkflowPackageCheck, withoutWorkflowPackageCheck, workflowUnavailableToolMessages, WorkflowPackageCheckError, type WorkflowCapabilitySnapshot, type WorkflowToolLabels } from "./workflow/package-pins.js";
 import type { SessionStateStore } from "./session-store.js";
@@ -95,6 +100,18 @@ const SESSION_LOCK_MAX_WAIT_MS = 120_000;
 const COPILOT_CLIENT_SHUTDOWN_TIMEOUT_MS = 10_000;
 // The wait for a dropped handle's disconnect when its local files are not published (its runtime may be gone).
 const UNPUBLISHED_DESTROY_DEADLINE_MS = 5_000;
+/**
+ * How long the worker waits for a remote runtime's disconnect (a release, a destroy, an invalidation, a stale handle), past which the disconnect
+ * settles in the background, and for the delete of the native session the remote held before a fresh one, past which the turn fails for a retry.
+ */
+const REMOTE_RELEASE_DISCONNECT_DEADLINE_MS = 5_000;
+/**
+ * How long a remote runtime's native create or resume may take while the turn holds the session lock. Past it the turn fails for a retry and a
+ * handle that opens later is disconnected, never published. The same as a workflow tool session's setup (WORKFLOW_TOOL_SETUP_DEADLINE_MS): enough
+ * for a remote resume to replay a long conversation, and half of what a caller waits for the session lock (SESSION_LOCK_MAX_WAIT_MS), so a retry
+ * queued behind a hung open still gets the lock.
+ */
+const REMOTE_OPEN_DEADLINE_MS = 60_000;
 /** The once-per-process warning that a stdio client started with no runtime bound to it (review S7). */
 let runtimeUnclaimedWarned = false;
 /**
@@ -755,6 +772,31 @@ export function withDurableFoldersNote(message: SystemMessageConfig | undefined,
     return message;
 }
 
+/**
+ * A session on a remote runtime is never declared `fromFile` or `toFile` (the remote tool policy): it gets REMOTE_FILES_NOTE after PilotSwarm's
+ * base instructions, which tell it to use them. Every other session's message is unchanged.
+ */
+export function withRemoteFilesNote(message: SystemMessageConfig | undefined, onRemoteRuntime: boolean): SystemMessageConfig | undefined {
+    if (!onRemoteRuntime) return message;
+    if (!message) return { content: REMOTE_FILES_NOTE };
+    if (typeof message !== "object") return message;
+    if ((message as any).mode === "customize") {
+        const sections = (message as any).sections ?? {};
+        const custom = sections.custom_instructions;
+        return {
+            ...(message as any),
+            sections: {
+                ...sections,
+                custom_instructions: custom
+                    ? { ...custom, content: `${custom.content ?? ""}\n\n${REMOTE_FILES_NOTE}` }
+                    : { action: "append", content: REMOTE_FILES_NOTE },
+            },
+        } as SystemMessageConfig;
+    }
+    if (typeof (message as any).content === "string") return { ...(message as any), content: `${(message as any).content}\n\n${REMOTE_FILES_NOTE}` } as SystemMessageConfig;
+    return { ...(message as any), content: REMOTE_FILES_NOTE } as SystemMessageConfig;
+}
+
 export function withPersonalInstructions(
     message: SystemMessageConfig | undefined,
     texts: Array<{ file: string; content: string }>,
@@ -1326,6 +1368,8 @@ export class SessionManager {
      * created/resumed in `_getOrCreateUnlocked`.
      */
     private sessionClientKeys = new Map<string, string>();
+    /** Remote runtimes bound for the turn in progress, their model grants and the compute registry (remote-runtime-host.ts). */
+    private readonly remote = new RemoteRuntimeHost();
     private sessionStore: SessionStateStore | null = null;
     /** In-memory configs with non-serializable fields (tools, hooks). */
     private sessionConfigs = new Map<string, ManagedSessionConfig>();
@@ -1353,6 +1397,10 @@ export class SessionManager {
     private workflowToolsClosing = false;
     private workflowToolGeneration = 0;
     private workflowToolSetupDeadlineMs = WORKFLOW_TOOL_SETUP_DEADLINE_MS;
+    /** The wait for a remote runtime's disconnect or delete (REMOTE_RELEASE_DISCONNECT_DEADLINE_MS). Tests shorten it. */
+    private remoteReleaseDeadlineMs = REMOTE_RELEASE_DISCONNECT_DEADLINE_MS;
+    /** The wait for a remote runtime's native create or resume (REMOTE_OPEN_DEADLINE_MS). Tests shorten it. */
+    private remoteOpenDeadlineMs = REMOTE_OPEN_DEADLINE_MS;
     /** Per workflow session, the lease that holds its native tool session from its setup until its teardown succeeded (E1b-R1). */
     private workflowToolHolders = new Map<string, WorkflowToolLease>();
     /** Per workflow session, a failure that may have left native work or folders behind: its tools wait for recovery. */
@@ -1629,6 +1677,9 @@ export class SessionManager {
      * `known: false` means the catalog had no entry (BYOK model, catalog
      * fetch failure, no usable client, …) — callers must treat that as "no
      * vision" and degrade gracefully rather than guessing.
+     *
+     * A session on a compute target is answered from the declaration alone:
+     * no client of this worker is started or leased for it.
      */
     async getModelVisionInfo(modelRef?: string, opts?: { sessionId?: string }): Promise<{
         modelId: string;
@@ -1673,6 +1724,15 @@ export class SessionManager {
                 ...(Number.isFinite(declared.maxImages) ? { maxImages: Number(declared.maxImages) } : {}),
                 ...(Number.isFinite(declared.maxImageBytes) ? { maxImageBytes: Number(declared.maxImageBytes) } : {}),
             };
+        }
+
+        // A session on a compute target runs its model on the remote runtime,
+        // always through a model provider this worker brokers (a model of the
+        // Copilot catalog is refused there). That catalog belongs to a local
+        // runtime and credential, so it is not asked: the session's images go
+        // only to a model whose entry declares vision, as for any BYOK model.
+        if (opts?.sessionId && this._onComputeTarget(opts.sessionId)) {
+            return { modelId: sdkModelName, known: false, vision: false };
         }
 
         // Consult the catalog on the client that serves this session's turns:
@@ -1988,34 +2048,37 @@ export class SessionManager {
                 ...process.env,
                 COPILOT_HOME: path.dirname(this.sessionStateDir),
             },
-        }, byokOpenAi ? { type: "openai" } : undefined, byokOpenAi ? (request, context, model) => {
-            const config = context.sessionId ? this.sessionConfigs.get(context.sessionId) : undefined;
-            if (!config) return undefined;
-            // Policy lookup must never fail the model request itself: a model
-            // removed by a catalog reload (or an unparsable URL) keeps the
-            // catalog unchanged and lets the provider answer.
-            try {
-                const registry = this.workerDefaults.modelProviders;
-                const descriptor = registry?.getDescriptor(this.normalizeModelRef(config.model));
-                if (!descriptor?.toolCatalog || descriptor.modelName !== model) return undefined;
-                const resolved = registry?.resolve(descriptor.qualifiedName);
-                if (!resolved?.sdkProvider || !needsByokRequestCompatibility(resolved.sdkProvider)) return undefined;
-                const provider = applyReasoningEffortToProviderConfig(resolved.sdkProvider, descriptor, config.reasoningEffort);
-                const endpoint = new URL(provider.baseUrl);
-                const target = new URL(request.url);
-                if (target.origin !== endpoint.origin
-                    || !target.pathname.startsWith(endpoint.pathname.replace(/\/+$/, "") + "/")) return undefined;
-                return descriptor.toolCatalog;
-            } catch {
-                return undefined;
-            }
-        } : undefined);
+        }, byokOpenAi ? { type: "openai" } : undefined, byokOpenAi ? (request, context, model) => this._byokToolCatalog(request, context, model) : undefined);
         this.clients.set(clientKey, created);
         this.stdioClients.add(created);
         // Its first user leases it before the next turn of the event loop; a
         // client nobody takes is stopped once idle like any other.
         this._noteClientMaybeIdle(created);
         return created;
+    }
+
+    /** The tool-catalog policy of a BYOK model's requests: only requests to the session's own provider endpoint, and only when its catalog declares one. */
+    private _byokToolCatalog(...[request, context, model]: Parameters<ToolCatalogPolicyResolver>): ReturnType<ToolCatalogPolicyResolver> {
+        const config = context.sessionId ? this.sessionConfigs.get(context.sessionId) : undefined;
+        if (!config) return undefined;
+        // Policy lookup must never fail the model request itself: a model
+        // removed by a catalog reload (or an unparsable URL) keeps the
+        // catalog unchanged and lets the provider answer.
+        try {
+            const registry = this.workerDefaults.modelProviders;
+            const descriptor = registry?.getDescriptor(this.normalizeModelRef(config.model));
+            if (!descriptor?.toolCatalog || descriptor.modelName !== model) return undefined;
+            const resolved = registry?.resolve(descriptor.qualifiedName);
+            if (!resolved?.sdkProvider || !needsByokRequestCompatibility(resolved.sdkProvider)) return undefined;
+            const provider = applyReasoningEffortToProviderConfig(resolved.sdkProvider, descriptor, config.reasoningEffort);
+            const endpoint = new URL(provider.baseUrl);
+            const target = new URL(request.url);
+            if (target.origin !== endpoint.origin
+                || !target.pathname.startsWith(endpoint.pathname.replace(/\/+$/, "") + "/")) return undefined;
+            return descriptor.toolCatalog;
+        } catch {
+            return undefined;
+        }
     }
 
     /**
@@ -2415,7 +2478,47 @@ export class SessionManager {
         );
     }
 
+    /**
+     * A session on a compute target, bound for this turn or naming a target in its config. Its conversation is on the remote runtime: no local
+     * client, session directory or stored state is its own, so a reset only forgets its warm handle (_forgetRemoteWarmSession).
+     */
+    private _onComputeTarget(sessionId: string): boolean {
+        return this.remote.has(sessionId) || this.sessionConfigs.get(sessionId)?.computeTarget != null;
+    }
+
+    /**
+     * Delete the native session a remote runtime holds for `sessionId`, before a fresh one is created on it. A client without the call is skipped,
+     * and a delete that fails (the remote answered) goes on to the create. A delete that does not answer within the release deadline may still run
+     * after a create and remove the fresh session, so it fails the turn with a retryable REMOTE_RUNTIME_UNAVAILABLE and no create is sent.
+     */
+    private async _deleteRemoteNativeSession(sessionId: string, client: CopilotClient, trace?: SessionTraceWriter): Promise<void> {
+        if (typeof client.deleteSession !== "function") return;
+        const deleting = Promise.resolve().then(() => client.deleteSession(sessionId));
+        let unanswered = false;
+        try {
+            await withinDeadline(deleting, "remote delete", this.remoteReleaseDeadlineMs, () => { unanswered = true; });
+            emitSessionManagerTrace(sessionId, "remote runtime: deleted the native session the remote held, before a fresh one", { trace });
+        } catch (error: unknown) {
+            deleting.catch(() => {});
+            emitSessionManagerTrace(sessionId, `remote runtime: the native session the remote held was not deleted: ${normalizeError(error).message.slice(0, 200)}`,
+                { trace, level: "warn" });
+            if (unanswered) {
+                throw new RemoteRuntimeError("REMOTE_RUNTIME_UNAVAILABLE",
+                    "the remote runtime did not answer the delete of this session's earlier conversation; the turn is retried", { terminal: false, cause: error });
+            }
+        }
+    }
+
+    /** Forget a remote session's warm handle before anything is awaited, then wait for its disconnect no longer than the release deadline. */
+    private async _forgetRemoteWarmSession(sessionId: string, reason: string): Promise<void> {
+        const warm = this.sessions.get(sessionId);
+        if (!warm) return;
+        this._forgetWarmSession(sessionId);
+        await this._disconnectWithin(sessionId, warm, reason, this.remoteReleaseDeadlineMs);
+    }
+
     private async _resetSessionState(sessionId: string): Promise<void> {
+        if (this._onComputeTarget(sessionId)) return this._forgetRemoteWarmSession(sessionId, "a state reset");
         const existing = this.sessions.get(sessionId);
         if (existing) {
             await this._cancelSessionShells(sessionId, existing, "a state reset");
@@ -2459,6 +2562,7 @@ export class SessionManager {
      * record.
      */
     private async _resetSessionStateForEpoch(sessionId: string, epoch: number): Promise<void> {
+        if (this._onComputeTarget(sessionId)) return this._forgetRemoteWarmSession(sessionId, "an epoch reset");
         const existing = this.sessions.get(sessionId);
         if (existing) {
             await this._cancelSessionShells(sessionId, existing, "an epoch reset");
@@ -2793,10 +2897,13 @@ export class SessionManager {
         const open = async () => {
             // Leases on the client being opened, released once it is warm (or the open failed).
             const leases: Array<() => void> = [];
+            // What a failed open undoes: a remote runtime's model grant, when no warm session on that runtime holds it.
+            const undo: Array<() => void> = [];
             try {
-                return await this._getOrCreateUnlocked(sessionId, serializableConfig, options, leases);
+                return await this._getOrCreateUnlocked(sessionId, serializableConfig, options, leases, undo);
             } catch (error) {
                 if (!this.sessions.has(sessionId)) this._forgetWarmSession(sessionId);
+                for (const step of undo) step();
                 throw error;
             } finally {
                 for (const release of leases) release();
@@ -2819,6 +2926,7 @@ export class SessionManager {
         options?: { turnIndex?: number; trace?: SessionTraceWriter; lockHeld?: boolean; transcriptEpoch?: number; epochStart?: boolean; workflowTools?: WorkflowToolBinding;
             workflowAgentTools?: WorkflowAgentToolContext },
         leases?: Array<() => void>,
+        undo?: Array<() => void>,
     ): Promise<ManagedSession> {
         this.sessionLastTouchedAt.set(sessionId, Date.now());
         let agentBinding: WorkflowToolBinding | null = null;
@@ -2887,6 +2995,16 @@ export class SessionManager {
         let effectiveSerializableConfig: SerializableSessionConfig = inheritedToolNames.length > 0
             ? { ...serializableConfig, toolNames: inheritedToolNames }
             : serializableConfig;
+        // A session that names a compute target runs only on a remote runtime this turn bound for it; a worker that cannot serve the target refuses
+        // before any local effect (no reset, no hydrate, no client). A session with no target is never offered one.
+        const remoteRuntime = this.remote.admit(sessionId, parseSessionComputeTargetRef(serializableConfig.computeTarget), Boolean(serializableConfig.workspace));
+        // Past turn 0 and outside an epoch start the conversation is resumed. A remote that does not hold it (`resume: false`) lost it, and a new
+        // one would drop the session's history without a word: refused for a retry, so the state policy restores the remote and binds again.
+        if (remoteRuntime?.resume === false && !epochStart && turnIndex != null && turnIndex > 0) {
+            emitSessionManagerTrace(sessionId, `remote runtime: the bound remote does not hold the conversation at turn ${turnIndex}`, { trace, level: "warn" });
+            throw new RemoteRuntimeError("REMOTE_RUNTIME_UNAVAILABLE",
+                "the remote runtime bound for this turn does not hold this session's conversation; the turn is retried", { terminal: false });
+        }
         // Which copy of the bound agent does this session get? Owner-aware:
         // the session owner's own user-scope package copy shadows the shared
         // one, the same rule the registry resolver applies at create time.
@@ -3001,8 +3119,10 @@ export class SessionManager {
         const workflowContextOwnsCheck = config.workflowContextOwnsCheck;
         delete config.workflowContextOwnsCheck;
         // Section 4.11: with no record, a turn still attaches the deployment's
-        // default home folder as its working folder.
-        const workspaceAttach = config.workspace || config.workspaceAttach?.homeIsWorkingFolder ? config.workspaceAttach : undefined;
+        // default home folder as its working folder. Remote runtimes never receive
+        // worker-local workspace attachments or worker filesystem paths.
+        if (remoteRuntime) RemoteRuntimeHost.stripWorkerFolders(config);
+        const workspaceAttach = !remoteRuntime && (config.workspace || config.workspaceAttach?.homeIsWorkingFolder) ? config.workspaceAttach : undefined;
         if (config.workspace && !workspaceAttach) {
             throw new Error(
                 `Session ${sessionId} has a workspace but reached getOrCreate without an attach result; `
@@ -3164,10 +3284,19 @@ export class SessionManager {
         // is wired in. Skipping the await on the no-catalog path matters
         // for the SessionManager unit tests that exercise lock ordering
         // by counting microtasks before the first `resumeSession()` call.
-        const userGithubToken = this.sessionCatalog
+        // A remote runtime never holds a GitHub Copilot credential: only a model provider the worker can broker, for the model the native session is
+        // created with (sessionConfig.model). The grant lasts no longer than the binding, and an open that fails before a warm session on the bound
+        // client is stored drops it (getOrCreate).
+        const remoteProviderConfig = remoteRuntime ? this.remote.grantModel(sessionId, remoteRuntime.token, resolvedProviderConfig, sdkModelName) : undefined;
+        if (remoteRuntime) {
+            undo?.push(() => {
+                if (this.warmSessionClients.get(sessionId) !== remoteRuntime.binding.client) this.remote.dropGrant(sessionId, remoteRuntime.token);
+            });
+        }
+        const userGithubToken = this.sessionCatalog && !remoteRuntime
             ? await this._resolveSessionGitHubToken(sessionId, config, effectiveModel, catalogRow)
             : undefined;
-        if (resolvedProvider?.type === "github" && !userGithubToken && !this.githubToken && !resolvedProvider.githubToken) {
+        if (!remoteRuntime && resolvedProvider?.type === "github" && !userGithubToken && !this.githubToken && !resolvedProvider.githubToken) {
             throw Object.assign(
                 new Error(
                     "GitHub Copilot key missing or invalid. Set GITHUB_TOKEN on the worker, set your per-user GitHub Copilot key in Admin, or (for system sessions) have an admin store a System key in the Admin Console before using GitHub Copilot models.",
@@ -3179,7 +3308,7 @@ export class SessionManager {
         const desiredClientKey = (byokOpenAi ? BYOK_CLIENT_PREFIX : "") + (userGithubToken || "")
             + (workspaceAttach ? WORKSPACE_ROOT_CLIENT_SEPARATOR + workspaceAttach.root : "");
         const previousClientKey = this.sessionClientKeys.get(sessionId);
-        if (previousClientKey !== undefined && previousClientKey !== desiredClientKey) {
+        if (!remoteRuntime && previousClientKey !== undefined && previousClientKey !== desiredClientKey) {
             // The credential or native/BYOK transport changed since we last
             // warmed this session. Tear down the
             // warm handle so the resume path below binds to the right
@@ -3197,12 +3326,17 @@ export class SessionManager {
                 this._forgetWarmSession(sessionId);
             }
         }
-        let client = await this.ensureClient(userGithubToken, byokOpenAi, workspaceAttach?.root);
-        // A client taken from the pool cannot be retiring, but one stopped
-        // between that and this point must not be used: take a fresh one.
-        while (this.retiringClients.has(client)) client = await this.ensureClient(userGithubToken, byokOpenAi, workspaceAttach?.root);
-        leases?.push(this._leaseClient(client));
-        this.sessionClientKeys.set(sessionId, desiredClientKey);
+        let client: CopilotClient;
+        if (remoteRuntime) {
+            client = remoteRuntime.binding.client;
+        } else {
+            client = await this.ensureClient(userGithubToken, byokOpenAi, workspaceAttach?.root);
+            // A client taken from the pool cannot be retiring, but one stopped
+            // between that and this point must not be used: take a fresh one.
+            while (this.retiringClients.has(client)) client = await this.ensureClient(userGithubToken, byokOpenAi, workspaceAttach?.root);
+            leases?.push(this._leaseClient(client));
+            this.sessionClientKeys.set(sessionId, desiredClientKey);
+        }
         const sessionDir = path.join(this.sessionStateDir, sessionId);
 
         // Merge user tools with system tool definitions (wait, ask_user, sub-agent tools)
@@ -3231,7 +3365,8 @@ export class SessionManager {
             : { revision: 0, selections: [] });
         const desiredCapabilities = agentBinding ? { ...ownCapabilities, selections: agentBinding.capabilities.selections } : ownCapabilities;
         const workflowFlags = {
-            restricted: isTunerSession || effectiveSerializableConfig.agentIdentity === "regen-distiller",
+            // A session on a remote runtime has no Workflows yet (REMOTE_WORKFLOW_REFUSAL): no Workflow tools or guidance.
+            restricted: isTunerSession || effectiveSerializableConfig.agentIdentity === "regen-distiller" || Boolean(remoteRuntime),
             manager: holdsManagerBundle(effectiveSerializableConfig.agentIdentity),
             workflowTools: Boolean(options?.workflowTools),
             ownsCheck: workflowContextOwnsCheck,
@@ -3523,6 +3658,10 @@ export class SessionManager {
             } };
         });
         Object.assign(effectiveMcpServers, attached.mcpServers);
+        if (remoteRuntime) {
+            const excluded = RemoteRuntimeHost.excludeMcpServers(effectiveMcpServers);
+            if (excluded.length > 0) emitSessionManagerTrace(sessionId, `remote runtime: ${excluded.length} MCP server(s) are not offered to a remote runtime`, { trace });
+        }
         config.capabilityFingerprint = attached.fingerprint;
         config.capabilityServices = {
             search: async args => {
@@ -3617,7 +3756,7 @@ export class SessionManager {
         // whose handlers are registered per turn. Replace those stubs with the
         // catalog-backed tools, while retaining every other system tool group.
         const systemDeclarations = replaceRuntimeToolDeclarations(systemTools, providerTools);
-        const allTools = assertUniqueRuntimeTools([
+        const declaredTools = assertUniqueRuntimeTools([
             ...persistentSessionTools.filter((t: any) => !SYSTEM_TOOL_NAMES.has(t.name)),
             ...unlessService(systemDeclarations),
             ...unlessService(subAgentTools),
@@ -3628,6 +3767,9 @@ export class SessionManager {
             ...unlessService(motdTools),
             ...unlessService(decideTools),
         ].filter(tool => !options?.workflowTools || !isWorkflowControlTool(tool.name)));
+        // The remote tool policy (remote-tool-policy.ts): a remote runtime is never declared a tool it excludes, and the handlers the native
+        // session is created with already refuse a call that names a worker path.
+        const allTools = remoteRuntime ? remoteSessionTools(declaredTools) : declaredTools;
         config.tools = persistentSessionTools;
         const nativeTaskAccess = nativeEnabled && boundAgentCopy?.nativeTaskTools
             ? new NativeTaskAccess(boundAgentCopy.nativeTaskTools, allTools,
@@ -3652,11 +3794,13 @@ export class SessionManager {
         // a session with folders is told they are durable; the person's own
         // instructions, when their folder is an extra folder (the CLI reads
         // instruction files only from its working folder), follow PilotSwarm's
-        // base and come before the repo's.
-        const systemMessage = withPersonalInstructions(withDurableFoldersNote(keepAdoptedRepoInstructions(
+        // base and come before the repo's. A session on a remote runtime is
+        // told it passes files to artifacts inline (it has no folders).
+        const systemMessage = withRemoteFilesNote(withPersonalInstructions(withDurableFoldersNote(keepAdoptedRepoInstructions(
             this._buildSystemMessage(sessionId, config, sessionOwnerKey, boundAgentCopy ?? null),
             workspaceAttach?.adopt?.instructions === true,
-        ), Boolean(workspaceAttach)), workspaceAttach?.home?.adopt?.instructions ? workspaceAttach.home.repo?.instructionText ?? [] : [], workspaceAttach?.home?.path);
+        ), Boolean(workspaceAttach)), workspaceAttach?.home?.adopt?.instructions ? workspaceAttach.home.repo?.instructionText ?? [] : [], workspaceAttach?.home?.path),
+        Boolean(remoteRuntime));
 
         // Handler changes use updateConfig; declaration, MCP and authored prompt
         // changes need a fresh CLI handle at this turn boundary. Do not include
@@ -3905,7 +4049,7 @@ export class SessionManager {
                 excludedBuiltinAgents: NATIVE_BUILTIN_AGENTS,
             } : {}),
             // Custom LLM provider — resolve from registry or legacy single provider
-            ...resolvedProviderConfig,
+            ...(remoteProviderConfig ?? resolvedProviderConfig),
             // Pass loaded skills from worker defaults; MCP servers
             // are the bound agent's own resolved map (see above).
             ...(sessionSkillDirectories.length && { skillDirectories: sessionSkillDirectories }),
@@ -3927,6 +4071,8 @@ export class SessionManager {
                 onPermissionRequest: workflowToolPermission,
             } : {}),
         };
+        // A remote runtime gets none of the worker's directories, skills or MCP servers; its skills reach the model through load_skill.
+        if (remoteRuntime) RemoteRuntimeHost.isolateSessionConfig(sessionConfig);
         // What a workflow this session starts inherits (captureWorkflowToolBinding). Recorded here for the warm path and
         // again once a new ManagedSession is stored below: the turn-0 reset, the epoch start and a rebind (a model or
         // effort switch, a capability selection such as use_package) forget the warm session and this record with it.
@@ -3954,6 +4100,11 @@ export class SessionManager {
 
         let copilotSession: CopilotSession;
 
+        if (remoteRuntime) {
+            // The remote runtime owns the native session; this worker has no copy of it. A handle left from an earlier open is forgotten, and its
+            // disconnect is bounded: its runtime may be gone or hung.
+            await this._forgetRemoteWarmSession(sessionId, "a new remote open");
+        }
         // 1. Check if already in memory (warm) — update config in case
         //    tools were registered after the session was first created.
         const existing = this.sessions.get(sessionId);
@@ -4013,9 +4164,9 @@ export class SessionManager {
             }
         }
 
-        const localExists = fs.existsSync(sessionDir);
+        const localExists = remoteRuntime ? false : fs.existsSync(sessionDir);
         let storedExists = false;
-        if (this.sessionStore) {
+        if (this.sessionStore && !remoteRuntime) {
             try {
                 storedExists = await this.sessionStore.exists(sessionId, transcriptEpoch || undefined);
             } catch (error: unknown) {
@@ -4033,7 +4184,33 @@ export class SessionManager {
             { trace },
         );
 
-        if (turnIndex === 0) {
+        if (remoteRuntime) {
+            // Create or resume on the bound client, which is already started. Nothing here touches this worker's session directory or the session store.
+            // Turn 0 and the first turn of an epoch always start a fresh conversation, whatever the binding says the remote holds. A later turn
+            // resumes (a binding that says the remote lost the conversation was refused above).
+            const freshStart = turnIndex === 0 || epochStart;
+            const resumeRemote = freshStart ? false : remoteRuntime.resume;
+            // A remote that still holds the session's native session has it deleted first, as a local reset does, so the fresh one replaces it.
+            if (freshStart && remoteRuntime.resume === true) await this._deleteRemoteNativeSession(sessionId, remoteRuntime.binding.client, trace);
+            emitSessionManagerTrace(sessionId, `remote runtime: ${resumeRemote ? "native resume" : "native create"} turnIndex=${turnIndex ?? "unknown"} epoch=${transcriptEpoch}`, { trace });
+            try {
+                const opening = Promise.resolve(resumeRemote
+                    ? remoteRuntime.binding.client.resumeSession(sessionId, sessionConfig)
+                    : remoteRuntime.binding.client.createSession(sessionConfig));
+                // Bounded: the session lock is held. A handle that opens past the deadline belongs to no turn: it is disconnected, never published.
+                copilotSession = await withinDeadline(opening, `remote ${resumeRemote ? "resume" : "create"}`, this.remoteOpenDeadlineMs, late => {
+                    void late.then(session => this._disconnectWithin(sessionId, { destroy: () => session.disconnect() }, "a remote open past its deadline",
+                        this.remoteReleaseDeadlineMs), () => undefined);
+                });
+            } catch (error: unknown) {
+                // The remote's own words stay out of the error: a "Session not found" there would start this worker's local recovery. A new
+                // binding may serve the turn, so it is retried.
+                emitSessionManagerTrace(sessionId, `remote runtime: native ${resumeRemote ? "resume" : "create"} failed: ${normalizeError(error).message.slice(0, 200)}`,
+                    { trace, level: "warn" });
+                throw new RemoteRuntimeError("REMOTE_RUNTIME_UNAVAILABLE",
+                    `the remote runtime could not ${resumeRemote ? "resume" : "create"} this session's conversation; the turn is retried`, { terminal: false, cause: error });
+            }
+        } else if (turnIndex === 0) {
             if (localExists || storedExists) {
                 console.warn(
                     `[SessionManager] stale persisted Copilot session found for turn 0 (${sessionId}); ` +
@@ -4122,6 +4299,12 @@ export class SessionManager {
         if (nativeTaskAccess) copilotSession.on(event => nativeTaskAccess.observe(event));
         if (repoAgentAccess) copilotSession.on(event => repoAgentAccess.observe(event));
         const managed = new ManagedSession(sessionId, copilotSession, config);
+        if (remoteRuntime) {
+            // A remote runtime's task pids name processes on its own machine: its shell cancels and kills never touch this worker.
+            managed.processHost = REMOTE_PROCESS_HOST;
+            // Every handler the session registers for a turn is guarded by the remote tool policy.
+            managed.remoteRuntime = true;
+        }
         this._bindRuntimeWatch(managed, client);
         managed.setWorkflowDelegationRefusal(agentBindingRefusal);
         if (agentBindingRefusal) managed.closeWorkflowTools();
@@ -4141,6 +4324,12 @@ export class SessionManager {
             rootSessionId: catalogRow?.rootSessionId ?? null,
             agentId: effectiveSerializableConfig.agentIdentity ?? null,
         }));
+        if (remoteRuntime && !this.remote.isBound(sessionId, remoteRuntime.token)) {
+            // The binding this open started with was released, or cleared by a shutdown, while the native session opened: no turn owns the new
+            // handle, so it is never published. It is disconnected, bounded, and the turn is retried.
+            await this._disconnectWithin(sessionId, managed, "an open whose binding ended", this.remoteReleaseDeadlineMs);
+            throw remoteBindingEnded();
+        }
         this._setWarmSession(sessionId, managed, client);
         if (bindingRecord) this.workflowBindingRecords.set(sessionId, bindingRecord);
         if (snapshotRecord) this.workflowSnapshots.set(sessionId, snapshotRecord);
@@ -4157,6 +4346,62 @@ export class SessionManager {
             }]).catch(() => {});
         }
         return managed;
+    }
+
+    /**
+     * @internal Bind a started remote Copilot client to a session for the turn in progress (the caller holds the session's run-turn lock). `targetId`: the
+     * compute target the client was opened for; a session that names another target is refused on it. `resume`: whether the remote holds the native
+     * session (RemoteRuntimeBindOptions has the contract: past turn 0 and outside an epoch start, `false` refuses the turn for a retry). Returns an
+     * opaque token; pass it to `releaseRemoteRuntime` before closing the client so a late release cannot detach a newer turn.
+     */
+    bindRemoteRuntime(sessionId: string, binding: RemoteRuntimeBinding, options: RemoteRuntimeBindOptions): RemoteRuntimeBindingToken {
+        return this.remote.bind(sessionId, binding, options);
+    }
+
+    /**
+     * @internal End the binding and the session's model grant, then its warm session on the remote client: forgotten before anything is awaited, then
+     * disconnected within a deadline, past which the disconnect settles in the background (the remote may be gone or hung). When `token` is not the
+     * active binding's, this call is a no-op. Called under the session's run-turn lock, as bindRemoteRuntime is. Without the lock, an open of this
+     * binding still in flight publishes no warm session: it disconnects what it opened and fails for a retry. Nothing on this worker's disk or in
+     * the session store changes.
+     */
+    async releaseRemoteRuntime(sessionId: string, token: RemoteRuntimeBindingToken): Promise<void> {
+        if (!this.remote.detach(sessionId, token)) return;
+        await this._forgetRemoteWarmSession(sessionId, "a remote runtime release");
+    }
+
+    /** @internal */
+    hasRemoteRuntime(sessionId: string): boolean {
+        return this.remote.has(sessionId);
+    }
+
+    /**
+     * @internal Throws unless a turn of a session that names `computeTarget` can run on this worker now (RemoteRuntimeHost.requireBinding): a
+     * ComputeTargetError when this worker has compute targets and the session's is not one of its enabled ones, a retryable RemoteRuntimeError when
+     * this worker has no targets or no remote runtime is bound.
+     */
+    requireRemoteRuntime(sessionId: string, computeTarget: SessionComputeTargetRef): void {
+        this.remote.requireBinding(sessionId, computeTarget);
+    }
+
+    /** @internal The worker's compute registry (set by PilotSwarmWorker at start). */
+    setComputeRegistry(registry: ComputeRegistry | null): void {
+        this.remote.registry = registry;
+    }
+
+    /** @internal */
+    getComputeRegistry(): ComputeRegistry | null {
+        return this.remote.registry;
+    }
+
+    /**
+     * @internal The request handler the remote Copilot client of session `sessionId` must be created with: every model request the remote makes returns
+     * through this worker, which checks it against that session's current grant and adds the real credentials. A request that names another session is
+     * refused, so a shared remote host cannot use another bound session's grant. Make one for each binding: a handler serves only the binding whose
+     * grant it first uses, so a client of an earlier turn never uses a later turn's grant.
+     */
+    createRemoteModelRequestHandler(sessionId: string): RemoteRuntimeRequestHandler {
+        return this.remote.requestHandler(sessionId, (request, context, model) => this._byokToolCatalog(request, context, model));
     }
 
     /** Get a session by ID (null if not in memory on this node). */
@@ -4203,10 +4448,12 @@ export class SessionManager {
      * Destroy the in-memory ManagedSession only — disk state untouched.
      * Used by the lifecycle preamble before overwriting local files with a
      * hydrated snapshot (a warm session bound to the old files must not
-     * survive the swap). Caller holds the per-session run-turn lock.
+     * survive the swap). Caller holds the per-session run-turn lock. A remote
+     * runtime's handle is forgotten and its disconnect bounded, as a release does.
      */
     async dropWarmSession(sessionId: string): Promise<void> {
         const existing = this.sessions.get(sessionId);
+        if (existing?.remoteRuntime) return this._forgetRemoteWarmSession(sessionId, "a drop");
         if (existing) {
             await this._cancelSessionShells(sessionId, existing, "a hydrate");
             try { await existing.destroy(); } catch {}
@@ -4308,9 +4555,15 @@ export class SessionManager {
     ): Promise<void> {
         const deadline = Date.now() + deadlineMs;
         await this._cancelSessionShells(sessionId, managed, reason, deadlineMs);
+        await this._disconnectWithin(sessionId, managed, reason, Math.max(0, deadline - Date.now()));
+    }
+
+    /** The handle's disconnect, waited for at most `ms`: past it the disconnect settles in the background. Never throws. */
+    private async _disconnectWithin(sessionId: string, managed: Pick<ManagedSession, "destroy">, reason: string, ms: number): Promise<void> {
+        const deadline = Date.now() + ms;
         const disconnecting = Promise.resolve().then(() => managed.destroy({ deadline }));
         try {
-            await withWorkspaceDeadline(disconnecting, "disconnect", Math.max(0, deadline - Date.now()));
+            await withWorkspaceDeadline(disconnecting, "disconnect", ms);
         } catch (error: unknown) {
             disconnecting.catch(() => {});
             emitSessionManagerTrace(sessionId, `disconnect before ${reason} not confirmed: ${normalizeError(error).message}`, { level: "warn" });
@@ -4321,10 +4574,11 @@ export class SessionManager {
      * A worker shutdown's half of _cancelSessionShells: list a warm session's running shells without stopping them, so
      * that CopilotClient.stop stays the first thing to end a running model turn (shutdown). The caller kills them once
      * the runtime has stopped (killListedShells). Never throws: on an error or at the deadline it returns the shells
-     * the session last listed while its runtime ran (issue 385).
+     * the session last listed while its runtime ran (issue 385). A remote runtime's shells run on its own host, which
+     * this worker never signals (REMOTE_PROCESS_HOST): they are not listed.
      */
     private async _listSessionShells(sessionId: string, managed: ManagedSession, reason: string, deadlineMs: number): Promise<ListedShell[]> {
-        if (typeof managed.listBackgroundShells !== "function") return [];
+        if (managed.remoteRuntime || typeof managed.listBackgroundShells !== "function") return [];
         const listedEarlier = () => (typeof managed.listedShells === "function" ? managed.listedShells() : []);
         // Issue 385: no CLI is left to ask; its exit usually ended these already.
         if (managed.runtimeLost) return listedEarlier();
@@ -4872,10 +5126,17 @@ export class SessionManager {
         }
         try {
             const existing = this.sessions.get(sessionId);
-            // Tool shells outlive disconnect() and the runtime (#331).
-            await this._cancelSessionShells(sessionId, existing, "a destroy");
-            await existing?.destroy();
+            if (existing?.remoteRuntime) {
+                // A remote runtime may be gone or hung: its binding and model grant end first, and its cancel and disconnect are bounded.
+                this.remote.end(sessionId);
+                await this._cancelAndDisconnect(sessionId, existing, "a destroy", this.remoteReleaseDeadlineMs);
+            } else {
+                // Tool shells outlive disconnect() and the runtime (#331).
+                await this._cancelSessionShells(sessionId, existing, "a destroy");
+                await existing?.destroy();
+            }
         } finally {
+            this.remote.end(sessionId);
             this._forgetWarmSession(sessionId);
             this.sessionApplicationTools.delete(sessionId);
             this.clientSessionConfigs.delete(sessionId);
@@ -4884,6 +5145,14 @@ export class SessionManager {
             // last attempt has nothing left to protect. Cleared after the cleanup above.
             this.clearTurnCut(sessionId);
         }
+    }
+
+    /**
+     * @internal A deleted session's compute provider is told, bounded (RemoteRuntimeHost.releaseDeleted). The caller has seen the deletion in the catalog
+     * and read `targetId` from the session's durable creation config; a destroy alone (completion, cancellation, failure) never comes here.
+     */
+    async releaseDeletedSession(sessionId: string, targetId: string): Promise<void> {
+        await this.remote.releaseDeleted(sessionId, targetId);
     }
 
     /**
@@ -4924,8 +5193,8 @@ export class SessionManager {
         // Review RT-F1-L1: an invalidated handle is forgotten whatever fails on the way, so it is never reused.
         try {
             // A runtime that is gone answers the cancel at once ("Session is disconnected"); the deadline bounds the rest.
-            // One deadline covers the cancel and the disconnect together (review 377 C-4).
-            const deadlineMs = options?.destroyDeadlineMs;
+            // One deadline covers the cancel and the disconnect together (review 377 C-4). A remote runtime's always has one.
+            const deadlineMs = options?.destroyDeadlineMs ?? (session.remoteRuntime ? this.remoteReleaseDeadlineMs : undefined);
             if (deadlineMs && deadlineMs > 0) {
                 await this._cancelAndDisconnect(sessionId, session, "an invalidation", deadlineMs);
             } else {
@@ -4940,7 +5209,9 @@ export class SessionManager {
     /**
      * Fully reset a session's live and persisted Copilot state.
      * Used when the stored transcript/session state becomes unusable and the
-     * runtime must recreate a fresh Copilot session for lossy replay.
+     * runtime must recreate a fresh Copilot session for lossy replay. A session
+     * on a compute target only has its warm handle forgotten: its state is the
+     * remote runtime's, never this worker's.
      */
     async resetSessionState(sessionId: string, options?: { lockHeld?: boolean }): Promise<void> {
         if (!options?.lockHeld) {
@@ -5065,6 +5336,9 @@ export class SessionManager {
         // First, before anything below can end a running model turn: CopilotClient.stop aborts each session before it
         // detaches (SDK 1.0.34), and the aborted run then returns as if the turn had finished. runTurn saves no such run.
         this.shutdownsBegun += 1;
+        // Drop any active remote runtime bindings and credential grants so a subsequent start() never inherits stale bindings or secrets. An open
+        // still in flight then gets no grant (grantModel refuses a session with no binding) and publishes no warm session (_getOrCreateUnlocked).
+        this.remote.clear();
         // An opening, waiting or setting up, takes nothing after this (M-08, E1-R4). The open executors are closed as this
         // generation's, so their teardowns still release their folders; then a new generation begins (E1b-R1), and any
         // work of this one that ends later touches only its own handles.
@@ -5164,6 +5438,7 @@ export class SessionManager {
      * nodes use only these tools, rechecked against the parent before every call (authorizeWorkflowTools).
      */
     async captureWorkflowWorkspace(parentSessionId: string): Promise<import("./types.js").WorkflowWorkspace> {
+        this._refuseRemoteDelegation(parentSessionId, false);
         const config = this.workflowParentConfigs.get(parentSessionId);
         if (!config) throw workflowParentContextUnavailable();
         return workflowWorkspaceSnapshot(config.workspace ?? null,
@@ -5173,6 +5448,7 @@ export class SessionManager {
 
     async captureWorkflowToolBinding(parentSessionId: string, forSpawn = false,
         captured?: SpawnToolAuthority): Promise<WorkflowToolBinding> {
+        this._refuseRemoteDelegation(parentSessionId, forSpawn);
         const managed = this.usableWarmSession(parentSessionId);
         const config = this.workflowParentConfigs.get(parentSessionId);
         const fullConfig = this.sessionConfigs.get(parentSessionId);
@@ -5248,11 +5524,26 @@ export class SessionManager {
         return binding;
     }
 
+    /**
+     * A grant is never built from the tool list a remote runtime reports, and a Workflow's steps would run on this worker: a session on a compute
+     * target (bound for this turn, or naming one in its config) delegates no tools, to a Workflow or to a child.
+     */
+    private _refuseRemoteDelegation(sessionId: string, forSpawn: boolean): void {
+        if (!this._onComputeTarget(sessionId)) return;
+        throw new ComputeTargetError(forSpawn ? REMOTE_CAPTURE_REFUSAL : REMOTE_WORKFLOW_REFUSAL);
+    }
+
     private async readSpawnToolAuthority(parentSessionId: string): Promise<SpawnToolAuthority> {
         const parent = await this.sessionCatalog?.getSession(parentSessionId);
         const owner = this.sessionCatalog ? await resolveEffectiveSpawnOwner(id =>
             id === parentSessionId ? Promise.resolve(parent) : this.sessionCatalog!.getSession(id), parentSessionId) : null;
         return { parent, owner };
+    }
+
+    /** Whether a spawn by this session captures its tools for the child (captureSpawnTools): its lineage has an owner and it is no system session. */
+    async spawnCapturesTools(parentSessionId: string): Promise<boolean> {
+        const { parent, owner } = await this.readSpawnToolAuthority(parentSessionId);
+        return !(parent && (parent.isSystem || !owner));
     }
 
     async captureSpawnTools(parentSessionId: string, childConfig: SerializableSessionConfig,
@@ -5289,6 +5580,14 @@ export class SessionManager {
                 && !effectiveCeiling.includes(agent.initialRequiredTool) && !effectiveCeiling.includes(`custom:${agent.initialRequiredTool}`)) {
                 throw new WorkflowToolAuthorityError(`tools leaves out required tool '${agent.initialRequiredTool}'. No child was created.`);
             }
+            return effectiveCeiling ? { toolCeiling: [...effectiveCeiling] } : {};
+        }
+        // A session on a compute target never has its tools captured (_refuseRemoteDelegation). Its child takes the ceiling only, as the
+        // tool_names form does, and is owned by the lineage's owner, under whom its own turns resolve its tools. A grant or a named agent needs
+        // the capture.
+        if (this._onComputeTarget(parentSessionId) || childConfig.computeTarget != null) {
+            if (agent) throw new ComputeTargetError(REMOTE_NAMED_AGENT_REFUSAL);
+            if (grant !== undefined) throw new ComputeTargetError(REMOTE_CAPTURE_REFUSAL);
             return effectiveCeiling ? { toolCeiling: [...effectiveCeiling] } : {};
         }
         const binding = await this.captureWorkflowToolBinding(parentSessionId, true, authority);

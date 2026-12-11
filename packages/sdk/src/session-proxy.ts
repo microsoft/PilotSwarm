@@ -3,7 +3,7 @@ import { agentSender, sessionIdOfInstance } from "./message-sender.js";
 import { spawnAgentAdmission, spawnAgentCreationBudget, WORKFLOW_CHILD_BUDGET_MAX } from "./child-budget.js";
 import { sessionSummaryTitlePrompt, sessionTitleChangedForRecord } from "./session-title.js";
 import { createCopilotClient, sendCopilotPrompt, stopCopilotClient, textOnlyCopilotSessionOptions } from "./copilot-client.js";
-import { isCopilotTransportLossMessage, transportLossMessage } from "./copilot-runtime-monitor.js";
+import { isConnectionClosedMessage, isCopilotTransportLossMessage, transportLossMessage } from "./copilot-runtime-monitor.js";
 import { assertControlBridgeOpen } from "./control-bridge-fence.js";
 import {
     BoundAgentPackageUnavailableError,
@@ -75,6 +75,9 @@ import os from "node:os";
 import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
+import { ComputeTargetError, inheritedPlacementOptions, parseSessionComputeTargetRef } from "./compute-target.js";
+import { RemoteRuntimeError, isRemoteRuntimeError } from "./remote-runtime.js";
+import { REMOTE_CAPTURE_REFUSAL, REMOTE_NAMED_AGENT_REFUSAL, REMOTE_WORKFLOW_REFUSAL } from "./remote-tool-policy.js";
 import { attemptStoreRecovery, runTurnCommit, runTurnPreamble, savedControlCursor, savedTurnVisitFence, type TurnLifecycleContext } from "./session-lifecycle.js";
 import { readTurnCommitFile, supportsVersionedSnapshots, writeTurnSentinel } from "./snapshot-protocol.js";
 import { LiveTurnControl } from "./turn-control.js";
@@ -1688,6 +1691,59 @@ export function createSessionManagerProxy(
     };
 }
 
+/** Capturing a child's tools runs the parent's session on this worker, which a session on a compute target never does. */
+function computeTargetCaptureRefusal(): ComputeTargetError {
+    return new ComputeTargetError(REMOTE_CAPTURE_REFUSAL);
+}
+
+/**
+ * A lost or missing conversation of a session on a compute target: retryable, in fixed words, so no local recovery or failure check matches the
+ * remote's own text (kept as the cause).
+ */
+function remoteConversationUnavailable(cause: unknown): RemoteRuntimeError {
+    return new RemoteRuntimeError("REMOTE_RUNTIME_UNAVAILABLE",
+        "the remote runtime lost or could not open this session's conversation; the turn is retried", { terminal: false, cause });
+}
+
+/** How long the catalog reads that decide a deleted session's compute release may take. */
+const COMPUTE_RELEASE_READ_DEADLINE_MS = 5_000;
+
+/**
+ * @internal After a session's local destroy or delete on this worker: when this worker has compute providers and the catalog shows the session
+ * deleted (its row soft-deleted, which getSession reports with its deletion time or as no row), the provider of the target its durable creation
+ * config names is told, so a session this worker does not hold in memory is released too. A row removed outright has no creation config left,
+ * so it is never released. A session that is only completed, cancelled or failed is not. Best effort and bounded: never throws.
+ */
+export async function releaseComputeSessionIfDeleted(
+    sessionManager: Pick<SessionManager, "getComputeRegistry" | "releaseDeletedSession">,
+    catalog: Pick<SessionCatalog, "getSession" | "getSessionCreationConfig"> | null | undefined,
+    sessionId: string,
+    log: (message: string) => void = () => {},
+): Promise<void> {
+    if (!catalog?.getSessionCreationConfig || !sessionManager.getComputeRegistry?.()?.hasProviders()) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+        const read = Promise.all([catalog.getSession(sessionId), catalog.getSessionCreationConfig(sessionId)]);
+        const outcome = await Promise.race([read, new Promise<null>((resolve) => {
+            timer = setTimeout(() => resolve(null), COMPUTE_RELEASE_READ_DEADLINE_MS);
+            timer.unref?.();
+        })]);
+        if (!outcome) {
+            log(`[compute] session=${sessionId}: the deletion check did not finish in ${COMPUTE_RELEASE_READ_DEADLINE_MS}ms; its compute provider is not told`);
+            return;
+        }
+        const [row, creationConfig] = outcome;
+        if (row && !row.deletedAt) return;
+        const targetId = parseSessionComputeTargetRef(creationConfig?.computeTarget)?.targetId;
+        if (!targetId) return;
+        await sessionManager.releaseDeletedSession(sessionId, targetId);
+    } catch (err: any) {
+        log(`[compute] session=${sessionId}: the release of a deleted session failed: ${err?.message ?? err}`);
+    } finally {
+        if (timer) clearTimeout(timer);
+    }
+}
+
 // ─── Activity Registration ───────────────────────────────────────
 // Thin dispatchers — each is a one-liner that calls the corresponding
 // SessionManager or ManagedSession method.
@@ -2464,12 +2520,19 @@ export function registerActivities(
 
         try {
             finalTurnResult = await sessionManager.withRunTurnLock(input.sessionId, "runTurn", async () => {
+        // A session on a compute target runs only on a remote runtime bound for this turn. A worker that cannot run it refuses here, before the
+        // lifecycle preamble can hydrate or discard anything in its own session directory: for good when the target is not one of its enabled ones.
+        const computeTargetRef = parseSessionComputeTargetRef(input.config?.computeTarget);
+        if (computeTargetRef) sessionManager.requireRemoteRuntime(input.sessionId, computeTargetRef);
+        // On a compute target: bound for this turn or naming a target. Its conversation is the remote runtime's, so none of this worker's local
+        // state (the snapshot lifecycle, folders, the lossy replay and reset below) is ever used for it.
+        const onComputeTarget = Boolean(computeTargetRef) || sessionManager.hasRemoteRuntime?.(input.sessionId) === true;
         // ── Session lifecycle protocol preamble (proposal §3.3) ─────────
         // Only active when the orchestration (1.0.57+) supplied snapshot
         // coordinates AND the store implements the versioned CAS contract.
-        // Absent either, this activity behaves exactly as before.
+        // Remote runtimes never enter the worker-local snapshot lifecycle.
         const lifecycle: TurnLifecycleContext | null =
-            input.snapshot && sessionStore && supportsVersionedSnapshots(sessionStore)
+            !onComputeTarget && input.snapshot && sessionStore && supportsVersionedSnapshots(sessionStore)
                 ? {
                     store: sessionStore,
                     sessionStateDir: sessionManager.getSessionStateDir(),
@@ -2720,7 +2783,7 @@ export function registerActivities(
         // turn only, never saved. Not for an orchestration older than 1.0.80,
         // which cannot hold a turn for a folder.
         const workspaceConfig = runConfig as ManagedSessionConfig;
-        const workspaceDefaults = workspaceConfig.workspaceToolsBlocked ? null
+        const workspaceDefaults = onComputeTarget || workspaceConfig.workspaceToolsBlocked ? null
             : workspaceConfig.workspaceDefaults !== undefined ? workflowWorkspaceDefaults(workspaceConfig.workspaceDefaults)
             : await resolveWorkspaceDefaults(sessionManager.getWorkspaceProvider(), {
                 sessionId: input.sessionId,
@@ -2728,7 +2791,9 @@ export function registerActivities(
                 owner: catalogSessionRow?.owner ?? null,
                 isSystem: Boolean(catalogSessionRow?.isSystem),
             }, { onError: (message) => activityCtx.traceInfo(`[runTurn] workspace defaults for ${input.sessionId}: ${message}`) });
-        const withDefaults = applyWorkspaceDefaults(runConfig.workspace ?? null, workspaceDefaults);
+        const withDefaults = onComputeTarget
+            ? { workspace: null, skipped: [] as Array<{ name: string; reason: string }> }
+            : applyWorkspaceDefaults(runConfig.workspace ?? null, workspaceDefaults);
         for (const skip of withDefaults.skipped) {
             activityCtx.traceInfo(`[runTurn] default folder "${skip.name}" left out for ${input.sessionId}: ${skip.reason}`);
         }
@@ -3104,6 +3169,10 @@ export function registerActivities(
             });
         } catch (err: any) {
             const message = err?.message || String(err);
+            // A session on a compute target is never replayed into a fresh local conversation or failed for missing local state.
+            if (onComputeTarget && (isMissingSessionStateErrorMessage(message) || isLiveSessionLostErrorMessage(message))) {
+                throw remoteConversationUnavailable(err);
+            }
             if (isMissingSessionStateErrorMessage(message) || isLiveSessionLostErrorMessage(message)) {
                 const detail = isMissingSessionStateErrorMessage(message)
                     ? stripMissingSessionStatePrefix(message)
@@ -3602,6 +3671,8 @@ export function registerActivities(
                         if (targetRetired || (target && ["completed", "failed", "cancelled", "terminated"].includes(String(target.state)))) {
                             bridgeStep("manage_agent_session", "deleting the session");
                             await sdkClient.deleteSession(targetId);
+                            // No delete command runs for it, so its compute provider is told here (best effort, bounded, never throws).
+                            await releaseComputeSessionIfDeleted(sessionManager, catalog, targetId, (msg) => activityCtx.traceInfo(msg));
                             return `[SYSTEM: session ${targetId.slice(0, 8)} was already ${targetRetired ? `retired (${targetVersion})` : target!.state} and has been deleted. Reason: ${reason}]`;
                         }
                         const deleteCommand = { type: "cmd", cmd: "delete", id: `delete-mgr-${Date.now()}`, args: { reason } };
@@ -3641,9 +3712,12 @@ export function registerActivities(
             /**
              * spawn_workflow: save (and, with start, start) a Workflow as a
              * CHILD of this session. Runs inline in the runTurn activity and
-             * does not end the turn. See workflow/spawn.ts.
+             * does not end the turn. See workflow/spawn.ts. A Workflow's steps
+             * run on this worker, so a session on a compute target starts and
+             * changes none (here, update_workflow and workflow_definition).
              */
-            spawnWorkflow: async (args: SpawnWorkflowToolArgs, call?: { toolCallId?: string }) => spawnWorkflowFromTool(args, call, {
+            spawnWorkflow: async (args: SpawnWorkflowToolArgs, call?: { toolCallId?: string }) => onComputeTarget
+                ? `Error: ${REMOTE_WORKFLOW_REFUSAL}` : spawnWorkflowFromTool(args, call, {
                 parentSessionId: input.sessionId,
                 nestingLevel: input.nestingLevel ?? 0,
                 enabled: () => sessionManager.workflowScriptsEnabled,
@@ -3662,6 +3736,7 @@ export function registerActivities(
              * never as a failed tool call.
              */
             updateWorkflow: async (args: Record<string, unknown>) => {
+                if (onComputeTarget) return `Error: ${REMOTE_WORKFLOW_REFUSAL}`;
                 // A1: refused inside a Workflow, before anything else is read.
                 try { if (await definitionToolsRefused()) return workflowDefinitionToolsRefusal(); } catch (error) { return workflowToolErrorPayload(error); }
                 let host: WorkflowToolHost;
@@ -3673,6 +3748,7 @@ export function registerActivities(
              * refused inside a Workflow (A1, by the stored lineage).
              */
             workflowDefinition: async (args: Record<string, unknown>, call?: { toolCallId?: string; workspaceInherited?: boolean }) => {
+                if (onComputeTarget) return `Error: ${REMOTE_WORKFLOW_REFUSAL}`;
                 try { if (await definitionToolsRefused()) return workflowDefinitionToolsRefusal(); } catch (error) { return workflowToolErrorPayload(error); }
                 // A save's scripts gate from its YAML alone, before the host is made (e02ec6f8 run); a start's is decided on the
                 // stored revision it starts, before its binding is captured (session-definitions.ts).
@@ -3866,6 +3942,7 @@ export function registerActivities(
                         namedAgentToolAdditions: [],
                         promptLayering: { kind: "app-agent" as const },
                         ...(agentDef.tools ? { toolNames: agentDef.tools } : {}),
+                        ...inheritedPlacementOptions({ computeTarget: input.config?.computeTarget }),
                         agentId: agentDef.id ?? agentDef.name,
                         ...(owner ? { owner } : {}),
                     });
@@ -3949,6 +4026,12 @@ export function registerActivities(
                     }
                     if (args.lock_title === true && !catalog) {
                         return "[SYSTEM: spawn_agent failed: session title storage is unavailable.]";
+                    }
+                    // A named child of a session on a compute target whose tools a spawn would capture has no form that works
+                    // (captureSpawnTools): refused before the agent is read, in words that name the form that does.
+                    if (toolCompositionTurn && args.agent_name && input.config?.computeTarget != null
+                        && await sessionManager.spawnCapturesTools(input.sessionId)) {
+                        return `[SYSTEM: spawn_agent failed — ${REMOTE_NAMED_AGENT_REFUSAL}]`;
                     }
                     // I9 depth rule: nothing goes past level 2; first Workflow is free; an agent step is at its Workflow's level.
                     const { childNestingLevel, maxNestingLevel } = spawnNesting(input.nestingLevel ?? 0, MAX_NESTING_LEVEL, workflowLineage);
@@ -4063,6 +4146,9 @@ export function registerActivities(
                     // on the child's first turn. The child id is assigned
                     // first because the provider attaches per session.
                     let childSessionIdForWorkspace: string | undefined;
+                    if (args.workspace && args.workspace !== "none" && input.config?.computeTarget != null) {
+                        return `[SYSTEM: spawn_agent failed — this session runs on a compute target; its sub-agents run there too and cannot take a local workspace.]`;
+                    }
                     if (args.workspace && args.workspace !== "none") {
                         childSessionIdForWorkspace = randomUUID();
                         const checked = await checkWorkspaceForSpawn(sessionManager.getWorkspaceProvider(), {
@@ -4175,9 +4261,7 @@ export function registerActivities(
                         // S2RT-F3: the budget is counted again, atomically with the creation (child-budget.ts).
                         ...spawnAgentCreationBudget(agentIsSystem, MAX_SUB_AGENTS),
                         ...childModelCreationOptions(childConfig),
-                        ...(childConfig.workspace ? { workspace: childConfig.workspace } : {}),
-                        ...(childConfig.workspaceDefaults !== undefined ? { workspaceDefaults: childConfig.workspaceDefaults } : {}),
-                        ...(childConfig.workingDirectory ? { workingDirectory: childConfig.workingDirectory } : {}),
+                        ...inheritedPlacementOptions(childConfig),
                         systemMessage: childConfig.systemMessage,
                         boundAgentName: childConfig.boundAgentName,
                         boundAgentPackageId: childConfig.boundAgentPackageId,
@@ -4810,6 +4894,8 @@ export function registerActivities(
                     if (isRetiredSessionOrchestrationVersion(childVersion) || child.status === "completed" || child.status === "failed" || child.status === "cancelled") {
                         bridgeStep("delete_agent", "deleting the child");
                         await sdkClient.deleteSession(child.sessionId);
+                        // No delete command runs for it, so its compute provider is told here (best effort, bounded, never throws).
+                        await releaseComputeSessionIfDeleted(sessionManager, catalog, child.sessionId, (msg) => activityCtx.traceInfo(msg));
                         return `[SYSTEM: Sub-agent ${child.orchId} has been deleted.${args.reason ? ` Reason: ${args.reason}` : ""}]`;
                     }
                     const cmdId = `delete-inline-${Date.now()}`;
@@ -5050,6 +5136,7 @@ export function registerActivities(
                         }
                     }
                     if (event.eventType === "assistant.usage") {
+                        // Reported by the runtime (for a session on a compute target, the remote runtime's own report; not metered on the worker).
                         const usageUpsert = buildUsageSummaryUpsert(event.data);
                         if (usageUpsert) {
                             turnTelemetry.tokensInput += usageUpsert.tokensInputIncrement ?? 0;
@@ -5684,6 +5771,17 @@ export function registerActivities(
 
             if (tc) await faultPointAsync("turn.control.before-send", { sessionId: input.sessionId });
             let result = await runTurnWithPrompt(session, effectivePrompt);
+            // A session on a compute target takes none of the recoveries below (a resume or fresh replay here, a reset of local state, the
+            // connection-closed retry of a lost transport): its conversation is on the remote runtime. The turn fails for a retry, which binds a
+            // runtime again from the state its target holds. A result in the connection-closed words without the transport-loss flag (the
+            // inactivity watchdog, a session error) too: the orchestration would retry those as a local runtime's. A cancelled attempt (a lost
+            // lock, a cancel or a delete; read now, #382) is not failed here: as for a local session, the recoveries below skip it and its tail
+            // returns cancelled.
+            if (onComputeTarget && !lockCut() && result.type === "error" && ((result as any).transportLoss === true
+                || isConnectionClosedMessage((result as any).message)
+                || isLiveSessionLostErrorMessage((result as any).message) || isToolCallTranscriptCorruptionErrorMessage((result as any).message))) {
+                throw remoteConversationUnavailable((result as any).message);
+            }
 
             // Issue I1 (reviews R1-3, R2-1): a turn whose Workflow visit is decided (its result was recorded in this turn, in
             // any of its runs, or its visit closed meanwhile) is not replayed after a lost live session or a corrupted
@@ -6078,6 +6176,13 @@ export function registerActivities(
                 const lost = sessionManager.get?.(input.sessionId)?.runtimeLost === true
                     || isCopilotTransportLossMessage(message);
                 if (!lost) throw error;
+                // A remote runtime's lost transport fails for a retry like its other losses (a refusal keeps its own kind), never with the
+                // connection-closed wording, whose retry recovers a local runtime.
+                if (onComputeTarget) {
+                    if (isRemoteRuntimeError(error) || error instanceof ComputeTargetError) throw error;
+                    traceWarn(`[runTurn] session=${input.sessionId}: the turn threw after its remote runtime connection was lost; the turn is retried`);
+                    throw remoteConversationUnavailable(error);
+                }
                 traceWarn(`[runTurn] session=${input.sessionId}: the turn threw after its Copilot runtime connection was lost; dropping the warm session (${message})`);
                 await sessionManager.invalidateWarmSession(input.sessionId, {
                     lockHeld: true,
@@ -6302,6 +6407,15 @@ export function registerActivities(
                 finalTurnResult = withIntakeWitness({ type: "error", message } as TurnResult);
                 return finalTurnResult;
             }
+            // Remote-runtime and compute-target refusals that repeating cannot fix settle non-retryable; retryable ones rethrow.
+            if (isRemoteRuntimeError(err) || err instanceof ComputeTargetError) {
+                const terminal = err instanceof ComputeTargetError ? true : err.terminal;
+                activityCtx.traceInfo(`[runTurn] remote runtime ${terminal ? "refusal" : "retryable failure"}: ${err.message}`);
+                if (terminal) {
+                    finalTurnResult = withIntakeWitness({ type: "error", message: err.message, retryable: false } as TurnResult);
+                    return finalTurnResult;
+                }
+            }
             turnSpan.recordException(err);
             turnSpan.setStatus({ code: SpanStatusCode.ERROR, message: err?.message || String(err) });
             throw err;
@@ -6387,6 +6501,9 @@ export function registerActivities(
         grant?: import("./tool-grant.js").CapabilityToolGrant; tools?: import("./tool-grant.js").ToolCeiling;
         agent: ResolvedAgentDefinition | null; legacyToolNames?: boolean;
     }) => {
+        // A session on a compute target runs on a remote runtime: this worker never attaches its folders or reconciles its stored
+        // state to capture its tools. Refused before any folder, store or snapshot work (again below for a config read from the catalog).
+        if (input.parentConfig?.computeTarget != null) throw computeTargetCaptureRefusal();
         // I9 Check 4: enforce stored-chain effectiveLevel at the top of the capture activity (covering warm and cold
         // parents alike) so orchestration/agents.ts stays byte-identical with no orchestration version bump.
         const store = catalog?.workflowStore?.();
@@ -6409,6 +6526,7 @@ export function registerActivities(
                 // Older scheduled captures lack parentConfig; never substitute the child's config or an unrestricted default.
                 const config = input.parentConfig ?? await catalog?.getSessionCreationConfig?.(input.parentSessionId);
                 if (!config) throw new CapabilityGrantError("The parent's configuration is unavailable. No child was created.");
+                if ((config as { computeTarget?: unknown }).computeTarget != null) throw computeTargetCaptureRefusal();
                 const turnIndex = input.parentContext?.turnIndex ?? parent.currentIteration ?? 0;
                 const transcriptEpoch = input.parentContext?.transcriptEpoch ?? parent.transcriptEpoch ?? 0;
                 if (turnIndex <= 0 && (fs.existsSync(path.join(sessionManager.getSessionStateDir(), input.parentSessionId))
@@ -6622,6 +6740,8 @@ export function registerActivities(
             }
         }
         await sessionManager.destroySession(input.sessionId);
+        // Completion, cancellation and failure end here too: the compute provider is told only when the session is deleted.
+        await releaseComputeSessionIfDeleted(sessionManager, catalog, input.sessionId, (msg) => activityCtx.traceInfo?.(msg));
     });
 
     // ── checkWorkspace (session workspaces, orchestration 1.0.80) ──
@@ -6631,9 +6751,26 @@ export function registerActivities(
         activityCtx: any,
         input: { sessionId: string; workspace: import("./types.js").SessionWorkspace; revision: number; turnIndex: number; previous?: import("./types.js").SessionWorkspace | null },
     ): Promise<{ ok: true; path: string | null; extras: Array<{ name: string; path: string; readOnly?: boolean }> } | { ok: false; code: string; message: string }> => {
-        const row = catalog
-            ? await cmsRetryBestEffort(`checkWorkspace.getSession session=${input.sessionId}`, () => catalog!.getSession(input.sessionId), (msg) => activityCtx.traceInfo?.(msg))
-            : null;
+        const [row, creationConfig] = await Promise.all([
+            catalog
+                ? cmsRetryBestEffort(`checkWorkspace.getSession session=${input.sessionId}`, () => catalog!.getSession(input.sessionId), (msg) => activityCtx.traceInfo?.(msg))
+                : null,
+            catalog?.getSessionCreationConfig
+                ? cmsRetryBestEffort(`checkWorkspace.getSessionCreationConfig session=${input.sessionId}`,
+                    async () => (await catalog!.getSessionCreationConfig!(input.sessionId)) ?? null, (msg) => activityCtx.traceInfo?.(msg))
+                : null,
+        ]);
+        // A session on a compute target takes no folder of this worker: refused before the workspace provider is called.
+        if (creationConfig?.computeTarget != null) {
+            activityCtx.traceInfo?.(`[checkWorkspace] session=${input.sessionId} refused: it runs on a compute target`);
+            return { ok: false, code: "COMPUTE_TARGET_INVALID", message: "this session runs on a compute target and cannot take a local session workspace" };
+        }
+        // Undefined: the read failed, so the placement is unknown. A worker with compute targets or providers refuses then, for a retry. A worker
+        // without them goes on, as this check always did when its catalog reads failed.
+        if (creationConfig === undefined && sessionManager.getComputeRegistry?.()) {
+            activityCtx.traceInfo?.(`[checkWorkspace] session=${input.sessionId} refused: its placement could not be read`);
+            return { ok: false, code: "WORKSPACE_ATTACH_FAILED", message: "the session's placement could not be read, so no workspace was attached; try again" };
+        }
         // Only what the change adds or moves: a kept folder is attached by
         // every turn, and one that is down must not block an unrelated change
         // (section 4.10).
@@ -7061,6 +7198,9 @@ export function registerActivities(
                 trace(`owner inheritance lookup done (${Date.now() - ownerLookupAt}ms; ${inheritedOwner ? "found" : "none"})`);
             }
 
+            // A child of a session on a compute target runs there: a workspace is refused before any folder is checked or attached.
+            const placement = inheritedPlacementOptions(input.config);
+
             // Session workspaces: a record the parent chose is checked here,
             // so a bad folder fails at spawn. An inherited one is not: the
             // parent is already using it.
@@ -7089,9 +7229,7 @@ export function registerActivities(
                 // S2RT-F3: a sub-agent counts toward its parent's budget, checked atomically with its creation (child-budget.ts).
                 ...spawnAgentCreationBudget(input.isSystem === true, WORKFLOW_CHILD_BUDGET_MAX),
                 ...childModelCreationOptions(childConfig),
-                ...(input.config.workspace ? { workspace: input.config.workspace } : {}),
-                ...(input.config.workspaceDefaults !== undefined ? { workspaceDefaults: input.config.workspaceDefaults } : {}),
-                ...(input.config.workingDirectory ? { workingDirectory: input.config.workingDirectory } : {}),
+                ...placement,
                 systemMessage: input.config.systemMessage,
                 boundAgentName: input.config.boundAgentName,
                 boundAgentPackageId: input.config.boundAgentPackageId,
@@ -7303,6 +7441,8 @@ export function registerActivities(
             if (isRetiredSessionOrchestrationVersion(targetVersion)) {
                 if (input.command?.cmd === "delete") {
                     await sdkClient.deleteSession(input.sessionId);
+                    // No delete command runs for it, so its compute provider is told here (best effort, bounded, never throws).
+                    await releaseComputeSessionIfDeleted(sessionManager, catalog, input.sessionId, (msg) => activityCtx.traceInfo(msg));
                     activityCtx.traceInfo(
                         `[sendCommandToSession] deleted retired session ${input.sessionId} (${targetVersion})`,
                     );
@@ -7554,6 +7694,8 @@ export function registerActivities(
         } finally {
             await sdkClient.stop();
         }
+        // A delete command destroys the session before this soft-delete, so its compute provider is told here.
+        await releaseComputeSessionIfDeleted(sessionManager, catalog, input.sessionId, (msg) => activityCtx.traceInfo(msg));
     });
 
     // ── updateCmsState ─────────────────────────────────────

@@ -13,7 +13,8 @@ import { oomScorePreferenceWarning, parseOomScoreAdj, readOwnOomScoreAdj } from 
 import { loadAdminScope, ADMIN_SCOPE_POLICY_VERSION } from "../api/src/admin-scope.js";
 import { SessionBlobStore, createSessionBlobStore } from "./blob-store.js";
 import { FilesystemArtifactStore, FilesystemSessionStore, type ArtifactStore, type SessionStateStore } from "./session-store.js";
-import { registerActivities } from "./session-proxy.js";
+import { ComputeRegistry, ComputeTargetError, type ComputeProvider, type ResolvedComputeTarget } from "./compute-target.js";
+import { registerActivities, releaseComputeSessionIfDeleted } from "./session-proxy.js";
 import {
     DURABLE_SESSION_ORCHESTRATION_NAME,
     DURABLE_SESSION_ORCHESTRATION_REGISTRY,
@@ -69,6 +70,14 @@ const DEFAULT_SESSION_STATE_DIR = path.join(os.homedir(), ".copilot", "session-s
 const DEFAULT_ORCHESTRATION_CONCURRENCY = 2;
 const DEFAULT_WORKER_CONCURRENCY = 2;
 const DEFAULT_DUROXIDE_PG_POOL_MAX = 10;
+
+/**
+ * The start check of each enabled compute target's state policy. This worker implements no state policy, so it refuses every enabled target: none
+ * starts with its policy settings unchecked.
+ */
+function refuseUnimplementedStatePolicy({ target }: ResolvedComputeTarget): void {
+    throw new ComputeTargetError(`compute target ${target.id} uses statePolicy ${target.statePolicy}, which this worker does not implement`);
+}
 
 function normalizeAgentIdentity(value: unknown): string {
     return String(value ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "");
@@ -304,11 +313,18 @@ export class PilotSwarmWorker {
     /** Session turn control: the worker's LISTEN hub (design 4.4). */
     private _turnControlHub: TurnControlHub | null = null;
     private _started = false;
+    private _starting = false;
+    /** The start in progress: concurrent start() calls share it. Cleared when it settles, so a failed start can be retried. */
+    private _startPromise: Promise<void> | null = null;
     private _runtimeStartup: Promise<void> | null = null;
     private _stopRequested = false;
     private _spawnSdkClient: Promise<{ stop(): Promise<void>; _workflowAgentModelCheck(): any; _workflowDecisionCapability(): any; _workflowDecisionProviderBindings(): any }> | null = null;
     /** Worker-level tool registry — name → Tool. */
     private toolRegistry = new Map<string, Tool<any>>();
+    /** Worker-level remote compute targets and providers (opt-in, compute-target.ts). */
+    private _computeRegistry: ComputeRegistry | null = null;
+    /** The one disposal of the compute providers that stop() started; later and overlapping stops await it. Set: this worker cannot start again. */
+    private _computeProvidersDisposal: Promise<void> | null = null;
     /** Loaded skill directories from plugins + direct config. */
     private _loadedSkillDirs: string[] = [];
     /** Loaded skills by name for agent-declared eager prompt injection. */
@@ -549,6 +565,13 @@ export class PilotSwarmWorker {
             },
             effectiveSessionStateDir,
         );
+        if (options.computeTargets !== undefined || options.computeProviders !== undefined) {
+            this._computeRegistry = new ComputeRegistry({
+                targets: options.computeTargets,
+                providers: options.computeProviders,
+            });
+            this.sessionManager.setComputeRegistry(this._computeRegistry);
+        }
         this.sessionManager.setModelProvidersRefresher(() => this._refreshProviderRegistry());
         this.sessionManager.setModelProviderTypes(this._modelProviderTypes);
         this.sessionManager.setWorkspaceProvider(options.workspaceProvider
@@ -703,6 +726,21 @@ export class PilotSwarmWorker {
         this.sessionManager.setWorkspaceProvider(provider, this.config.workerNodeId ?? undefined);
     }
 
+    /**
+     * Remote compute: register a compute provider before `start()`.
+     * Throws `ComputeTargetError` if the worker is starting or started, or a provider with the same `kind` is already registered.
+     */
+    registerComputeProvider(provider: ComputeProvider): void {
+        if (this._started || this._starting) {
+            throw new ComputeTargetError("registerComputeProvider() must be called before start()");
+        }
+        if (!this._computeRegistry) {
+            this._computeRegistry = new ComputeRegistry();
+            this.sessionManager.setComputeRegistry(this._computeRegistry);
+        }
+        this._computeRegistry.registerProvider(provider);
+    }
+
     /** Store full config (with tools/hooks) for a session. */
     setSessionConfig(sessionId: string, config: ManagedSessionConfig): void {
         this.sessionManager.setConfig(sessionId, config);
@@ -797,13 +835,36 @@ export class PilotSwarmWorker {
 
     // ─── Lifecycle ───────────────────────────────────────────
 
-    async start(): Promise<void> {
-        if (this._started) return;
+    start(): Promise<void> {
+        if (this._started) return Promise.resolve();
+        if (this._startPromise) return this._startPromise;
+        this._starting = true;
+        const startup = this._start().finally(() => {
+            this._starting = false;
+            this._startPromise = null;
+        });
+        this._startPromise = startup;
+        return startup;
+    }
+
+    private async _start(): Promise<void> {
+        if (this._computeProvidersDisposal) {
+            throw new ComputeTargetError("compute providers were disposed by stop(); create a new worker to start again");
+        }
         this._stopRequested = false;
+        // Remote compute: fail closed synchronously, at the call and before starting duroxide, if any enabled target lacks a compatible provider
+        // or uses a state policy this worker does not implement.
+        this._computeRegistry?.validateForStart(refuseUnimplementedStatePolicy);
+        this._computeRegistry?.seal();
         // Workflow tools are available again after a stop of this worker (E1-R4).
         this.sessionManager.startWorkflowTools();
         this.sessionManager.startGeneration();
+        await this._buildRuntime();
+        await this._startRuntime();
+    }
 
+    /** Opens the stores and builds the runtime with its activities, orchestrations and tools; _startRuntime starts it. */
+    private async _buildRuntime(): Promise<void> {
         const trace = this.config.traceWriter ?? (() => {});
         const store = this.config.store;
         const storage = resolveStorageConfig({ options: this.config });
@@ -1340,7 +1401,10 @@ export class PilotSwarmWorker {
             },
         });
         this.registerTools([listAgentsTool]);
+    }
 
+    /** Starts the built runtime, then the worker's timers and system agents. */
+    private async _startRuntime(): Promise<void> {
         // Runtime.start resolves after native initialization; dispatch continues
         // in the background. Await it so stop cannot close the catalog while a
         // delayed native start is still creating dispatchers against that store.
@@ -1348,7 +1412,8 @@ export class PilotSwarmWorker {
         try {
             await this._runtimeStartup;
         } catch (err) {
-            if (!this._stopRequested) await this.stop();
+            // A failed start closes what it opened but keeps its compute providers, so start() can be retried; only a caller's stop() disposes them.
+            if (!this._stopRequested) await this._teardown(false);
             throw err;
         }
         if (this._stopRequested) return;
@@ -1390,6 +1455,32 @@ export class PilotSwarmWorker {
     }
 
     async stop(): Promise<void> {
+        await this._teardown(true);
+    }
+
+    /** Disposes the compute providers within a deadline; never rejects. */
+    private async _disposeComputeProviders(registry: ComputeRegistry): Promise<void> {
+        let disposeTimer: ReturnType<typeof setTimeout> | undefined;
+        try {
+            await Promise.race([
+                registry.disposeAll(),
+                new Promise<void>((_, reject) => {
+                    disposeTimer = setTimeout(() => reject(new Error("compute provider dispose timed out after 10000ms")), 10_000);
+                    disposeTimer.unref?.();
+                }),
+            ]);
+        } catch (err: any) {
+            console.warn(`[PilotSwarmWorker] compute provider dispose failed: ${err?.message ?? err}`);
+        } finally {
+            if (disposeTimer) clearTimeout(disposeTimer);
+        }
+    }
+
+    /**
+     * Stops the runtime and closes what start() opened. `disposeComputeProviders` is false only for the cleanup of a start that failed: a stop()
+     * disposes the providers, and the worker cannot start again.
+     */
+    private async _teardown(disposeComputeProviders: boolean): Promise<void> {
         this._stopRequested = true;
         // Before the runtime drain: a turn the drain cancels from here on is cut, not saved (session-proxy runTurn).
         this.sessionManager.beginDrain();
@@ -1432,6 +1523,11 @@ export class PilotSwarmWorker {
         // while the catalog/provider it uses are still open.
         await this._providerReconciliation;
         await this.sessionManager.shutdown();
+        if (disposeComputeProviders && this._computeRegistry?.hasProviders()) {
+            // A disposed provider is never used again: a later start() of this worker is refused.
+            this._computeProvidersDisposal ??= this._disposeComputeProviders(this._computeRegistry);
+            await this._computeProvidersDisposal;
+        }
         // After the runtime drained its activities, so a Stop that arrives
         // during a graceful drain still reaches running turns.
         if (this._turnControlHub) {
@@ -1586,9 +1682,10 @@ export class PilotSwarmWorker {
         await bounded("closing the worker", () => this.stop());
     }
 
-    /** Destroy a session on this worker. */
+    /** Destroy a session on this worker. Its compute provider, if any, is told only when the session is deleted. */
     async destroySession(sessionId: string): Promise<void> {
         await this.sessionManager.destroySession(sessionId);
+        await releaseComputeSessionIfDeleted(this.sessionManager, this._catalog, sessionId);
     }
 
     // ─── Internal ────────────────────────────────────────────
