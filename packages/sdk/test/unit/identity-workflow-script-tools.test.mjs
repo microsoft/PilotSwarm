@@ -503,7 +503,7 @@ states:
 const REAL_SKIP = realSandboxSkip();
 
 /** The runScript activity over a fake store (as identity-workflows-isolation.test.mjs), with the script-tool deps. */
-function scriptActivity({ source, identities, store, testRun = false, canvas }) {
+function scriptActivity({ source, identities, store, testRun = false, canvas, catalog: catalogOverride }) {
     const compiled = compileWorkflow(SCRIPT_BASE);
     assert.equal(compiled.valid, true, JSON.stringify(compiled.diagnostics));
     const reached = [];
@@ -531,7 +531,7 @@ function scriptActivity({ source, identities, store, testRun = false, canvas }) 
     const { calls, userTool, audit } = ownerSetup(identities, {}, store ?? null);
     const activities = new Map();
     registerWorkflow({ registerActivity: (name, fn) => activities.set(name, fn), registerOrchestrationVersioned: () => {} }, {
-        store: proxy, catalog: { getSession: async () => null, getSessionEvents: async () => [], ...catalogOf(identities) }, enabled: () => true,
+        store: proxy, catalog: catalogOverride ?? { getSession: async () => null, getSessionEvents: async () => [], ...catalogOf(identities) }, enabled: () => true,
         resolveToolBinding: async () => { reached.push("resolveToolBinding"); return null; },
         openToolExecutor: async () => { reached.push("openToolExecutor"); throw new Error("openToolExecutor reached"); },
         identityScriptTools: { ownerTool: (n) => (n === USER_TOOL ? userTool : null), audit, ...(canvas ? { canvas } : {}) },
@@ -592,6 +592,45 @@ test("SCRIPT-TOOL-RUN refusals reach the script as coded errors; nothing is sent
         assert.equal(calls.fetch.length + calls.mi.length, 0, `${c.label}: nothing sent`);
         assert.equal(reached.includes("openToolExecutor"), false, c.label);
         assert.equal(JSON.stringify(answer).includes(CANARY), false, c.label);
+    }
+});
+
+test("SCRIPT-01 a script runs only on a trusted identity answer for its session, whatever this process's identity setting", async () => {
+    const { classifyScriptIdentity } = await import("../../dist/workflow/script-sandbox.js");
+    const saved = process.env.PILOTSWARM_IDENTITY_SESSIONS;
+    const noLookup = { getSession: async () => null, getSessionEvents: async () => [] };
+    // A store without the identity columns still answers through its lookup (the real catalog then reports managed);
+    // the schema flag alone proves nothing about a session.
+    const schemaOnly = { ...noLookup, identitySchemaAvailable: () => false };
+    const unreadable = Object.defineProperty({ ...noLookup }, "getSessionIdentity", { get() { throw new Error("skewed"); } });
+    try {
+        for (const flag of [undefined, "0", "1"]) {
+            if (flag === undefined) delete process.env.PILOTSWARM_IDENTITY_SESSIONS; else process.env.PILOTSWARM_IDENTITY_SESSIONS = flag;
+            const label = `flag ${flag ?? "unset"}`;
+            for (const catalog of [null, {}, noLookup, schemaOnly, unreadable, { getSessionIdentity: async () => null },
+                { ...schemaOnly, getSessionIdentity: async () => null }, { getSessionIdentity: async () => ({ mode: "service" }) }]) {
+                const result = await classifyScriptIdentity(catalog, WF);
+                assert.equal(result.kind, "refused", `${label}: ${JSON.stringify(Object.keys(catalog ?? {}))}`);
+                assert.match(result.message, /IDENTITY_SCRIPT_SANDBOX_UNAVAILABLE: IDENTITY_LOOKUP_FAILED/);
+            }
+            // Controls: a proven-managed session runs as always (also on a store without the identity columns); a
+            // user-bound one runs isolated.
+            assert.equal((await classifyScriptIdentity({ getSessionIdentity: async () => MANAGED }, WF)).kind, "managed", label);
+            assert.equal((await classifyScriptIdentity({ ...schemaOnly, getSessionIdentity: async () => MANAGED }, WF)).kind, "managed", label);
+            assert.equal((await classifyScriptIdentity({ getSessionIdentity: async () => USER() }, WF)).kind, "user", label);
+
+            // The run: refused before its tool grant is read, its entry is stored or any process starts.
+            for (const catalog of [noLookup, schemaOnly]) {
+                const { runScript, reached, calls } = scriptActivity({ source: "await setResult('done', {});", identities: {}, catalog });
+                const answer = await runScript();
+                assert.equal(answer?.result?.resultKind, "runtime_error", `${label}: ${JSON.stringify(answer)}`);
+                assert.match(answer.result.valueText ?? JSON.stringify(answer), /IDENTITY_LOOKUP_FAILED/, label);
+                assert.deepEqual(reached, [], `${label}: no tool binding, no entry, no process`);
+                assert.equal(calls.fetch.length + calls.mi.length, 0, label);
+            }
+        }
+    } finally {
+        if (saved === undefined) delete process.env.PILOTSWARM_IDENTITY_SESSIONS; else process.env.PILOTSWARM_IDENTITY_SESSIONS = saved;
     }
 });
 
