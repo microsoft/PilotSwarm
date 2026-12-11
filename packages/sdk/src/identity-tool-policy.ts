@@ -79,9 +79,9 @@ const TREE_LOCAL_TOOLS: ReadonlySet<string> = new Set([
     "context_health", "list_available_models", "set_session_model",
     // Capability discovery: reads this session's selections and the owner-visible catalog. No writes, no credential.
     "list_session_capabilities", "search_capabilities",
-    // Session clones: the repo service keys every call by the calling tree's root session. push_branch pushes as the
-    // repo service's identity, not as the user, under each repo's branch rule.
-    "create_session_clone", "list_session_clones", "remove_session_clone", "push_branch",
+    // Session clones: local clone lifecycle stays inside the calling tree. Remote publication needs a separately
+    // authorized repo-service capability; a tool name is not that authority.
+    "create_session_clone", "list_session_clones", "remove_session_clone",
     // Regeneration: regenerate_context acts on this session, regenerate_agent on a direct child only. An identity
     // tree always distills deterministically (no distiller session, no model call); see runRegenSpawnDistiller.
     "regenerate_context", "regenerate_agent",
@@ -106,7 +106,7 @@ const STAMP_TOOLS: ReadonlySet<string> = new Set([
     "read_transcript_page",
     // capability, workspace and decision services (stamp credentials)
     "decide", "use_package", "load_agent_guidelines", "load_agent",
-    "set_session_workspace", "get_session_workspace",
+    "set_session_workspace", "get_session_workspace", "push_branch",
     // fleet, admin and management
     "ps_list_agents", "message_agent_session", "manage_agent_session", "create_agent_session", "list_all_sessions",
     "read_session_info", "read_user_stats",

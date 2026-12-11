@@ -328,7 +328,11 @@ test("CRED-DECL a name with another class never becomes a user tool; a user tool
     assert.equal(toolCredentialClass("update_canvas"), "tree-local");
     assert.equal(toolCredentialClass("list_session_capabilities"), "tree-local");
     assert.equal(toolCredentialClass("search_capabilities"), "tree-local");
-    for (const t of ["create_session_clone", "list_session_clones", "remove_session_clone", "push_branch"]) assert.equal(toolCredentialClass(t), "tree-local", t);
+    for (const t of ["create_session_clone", "list_session_clones", "remove_session_clone"]) assert.equal(toolCredentialClass(t), "tree-local", t);
+    assert.equal(toolCredentialClass("push_branch"), "stamp");
+    for (const context of IDENTITY_TOOL_CONTEXTS) {
+        assert.equal(identityToolRoute("push_branch", context, flags), "refuse-stamp", context);
+    }
     // Regeneration acts on the caller's own session or its own direct child; the distiller pager stays stamp.
     for (const t of ["regenerate_context", "regenerate_agent"]) assert.equal(toolCredentialClass(t), "tree-local", t);
     assert.equal(toolCredentialClass("read_transcript_page"), "stamp");
