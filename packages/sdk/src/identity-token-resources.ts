@@ -12,6 +12,7 @@ import {
     delegatedCredentialProviders,
     IDENTITY_TOKEN_PROVIDER_UNKNOWN,
     type CredentialTarget,
+    type LegacyCredentialTarget,
     type DelegatedCredentialProvider,
     type DelegatedCredentialRegistry,
 } from "./identity-credential-provider.js";
@@ -86,6 +87,15 @@ export function credentialTargetOf(resource: IdentityTokenResource, hosts: strin
     return { provider: resource.provider, key: resource.key, request: { ...resource.request }, hosts: [...hosts] };
 }
 
+/** The target a metadata-free legacy value is checked against: the configured resource, audiences and hosts. */
+export function legacyCredentialTargetOf(resource: IdentityTokenResource): LegacyCredentialTarget {
+    return {
+        ...credentialTargetOf(resource, resource.hosts ?? []),
+        resource: resource.resource,
+        audiences: [...(resource.audiences ?? [])],
+    };
+}
+
 function canonicalProviderValue(value: unknown): unknown {
     if (Array.isArray(value)) return value.map(canonicalProviderValue);
     if (value && typeof value === "object") {
@@ -96,14 +106,20 @@ function canonicalProviderValue(value: unknown): unknown {
     return value;
 }
 
-/** Stable, non-secret approval binding for a provider-owned target. */
+/**
+ * Stable, non-secret approval binding for a provider-owned target, including where its credential may be sent: the
+ * audiences a tool may name and the hosts a relayed call may reach.
+ */
 export function identityTokenTargetBinding(resource: IdentityTokenResource): string {
+    const sorted = (values: unknown) => [...new Set(Array.isArray(values) ? values.map(String) : [])].sort();
     const value = canonicalProviderValue([
         resource.provider,
         resource.key,
         resource.resource,
         resource.scope,
         resource.request,
+        sorted(resource.audiences),
+        sorted(resource.hosts),
     ]);
     return crypto.createHash("sha256").update(JSON.stringify(value)).digest("base64url");
 }

@@ -42,6 +42,12 @@ export interface CredentialOwner {
     subject: string;
 }
 
+/** The configured target a metadata-free legacy value is checked against before it is used. */
+export interface LegacyCredentialTarget extends CredentialTarget {
+    resource: string;
+    audiences: string[];
+}
+
 /** What a provider derives from one configured target entry. */
 export interface ResolvedCredentialTarget {
     /** The provider's canonical name for what the credential is for. Opaque to core. */
@@ -65,8 +71,12 @@ export interface DelegatedCredentialProvider {
     checkConfig(env: Env): unknown;
     /** Credential kinds this provider accepts. Absent means bearer only. */
     readonly credentialKinds?: readonly string[];
-    /** Whether metadata-free legacy rows historically belonged to this provider as bearer credentials. */
-    readonly acceptsLegacyBearer?: boolean;
+    /**
+     * Metadata-free rows from before providers existed are bearer values with no recorded provider or target. A
+     * provider that may own such rows supplies this synchronous check: it throws unless the value was issued for this
+     * exact target. Without it, legacy rows are refused.
+     */
+    admitLegacyBearer?(credential: DelegatedCredential, target: LegacyCredentialTarget): void;
     /** The portal-owned half. A registered portal provider must supply this, including an explicit no-op settings check. */
     readonly portal?: {
         checkSettings(profile: unknown, env: Env): void;
@@ -128,7 +138,7 @@ function assertProviderShape(provider: DelegatedCredentialProvider): void {
         || (p.browser != null && (typeof p.browser !== "object" || typeof p.browser.displayName !== "string"
             || (p.browser.revokeUrl != null && typeof p.browser.revokeUrl !== "string")
             || (p.browser.passRequest != null && typeof p.browser.passRequest !== "boolean")))
-        || (p.acceptsLegacyBearer != null && typeof p.acceptsLegacyBearer !== "boolean")
+        || (p.admitLegacyBearer != null && typeof p.admitLegacyBearer !== "function")
         || !Array.isArray(kinds) || kinds.length === 0 || kinds.some((kind: unknown) => typeof kind !== "string" || !kind)
         || typeof p.recheck !== "function" || typeof p.apply !== "function"
         || !Array.isArray(p.redactionPatterns) || !Number.isFinite(p.renewWindowSeconds) || p.renewWindowSeconds < 0) {
@@ -211,27 +221,27 @@ export function encodeDelegatedCredential(provider: string, credential: Delegate
 
 /**
  * Portal host only: decode the credential-envelope storage format. Not a browser-adapter or tool-author API.
- * A legacy raw value is bearer; a versioned object with no kind also maps to
- * bearer for cache/handoff compatibility. The expected provider and declared kind must agree.
+ * A metadata-free legacy value is bearer only when the provider accepts bearer and `admitLegacy` admits it for the
+ * target. With metadata, the expected provider and declared kind must agree.
  */
 export function decodeDelegatedCredential(
     payload: string,
     expectedProvider: string,
     allowedKinds?: readonly string[],
     metadata?: Pick<IdentityCredentialEnvelopeMetadata, "version" | "provider" | "kind">,
-    acceptsLegacyBearer = false,
+    admitLegacy?: (credential: DelegatedCredential) => void,
 ): {
     version: number;
     provider: string;
     credential: DelegatedCredential;
 } {
     if (!metadata) {
-        if (!acceptsLegacyBearer) throw credentialUnsupported();
-        return {
-            version: 0,
-            provider: expectedProvider,
-            credential: bearerCredential(payload),
-        };
+        // A legacy value is a bearer value with no recorded owner: only a provider that accepts bearer values and
+        // admits this value for this target may use it.
+        if (typeof admitLegacy !== "function" || !(allowedKinds ?? ["bearer"]).includes("bearer")) throw credentialUnsupported();
+        const credential = bearerCredential(payload);
+        requireSynchronousPolicyResult(admitLegacy(credential));
+        return { version: 0, provider: expectedProvider, credential };
     }
     if (metadata.version !== DELEGATED_CREDENTIAL_ENVELOPE_VERSION || metadata.provider !== expectedProvider) {
         throw credentialUnsupported();

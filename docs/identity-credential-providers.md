@@ -56,8 +56,14 @@ sign-in for that provider's targets. Ordinary portal sign-in and other providers
 
 `credentialKinds` names the provider's supported opaque credential kinds; omission means `["bearer"]`. The portal seals
 the provider-returned credential, not the raw browser value. Envelope version, provider and kind are authenticated in
-the encryption associated data. Legacy envelopes with no metadata decode as bearer only for a provider that declares
-`acceptsLegacyBearer: true` (the built-in Entra provider does); every other provider refuses them. Portal and worker providers must
+the encryption associated data. Legacy envelopes with no metadata decode as bearer only for a provider that accepts the
+`bearer` kind and supplies `admitLegacyBearer(credential, target)`, a synchronous check that throws unless the value
+was issued for that exact target. The built-in Entra provider admits a legacy token only when its `aud` claim names
+the target's resource or one of its audiences; every other provider refuses legacy values. An admitted value is served
+and stored again with its provider and kind.
+
+An approval is bound to its target: provider, key, resource, scope, provider request, audiences and relay hosts. A
+change to any of them, including a new destination host, needs a fresh approval. Portal and worker providers must
 keep `provider.recheck` and `provider.apply` compatible with the credential shape they issue.
 
 The `encodeDelegatedCredential`, `decodeDelegatedCredential` and `DELEGATED_CREDENTIAL_ENVELOPE_VERSION` root exports

@@ -37,15 +37,19 @@ import {
     type IdentityTokenEnvelope,
     type IdentityTokenKeyProvider,
 } from "./identity-token-crypto.js";
-import { getIdentityTokenResource, identityTokenTargetBinding, type IdentityTokenResource, type IdentityTokenResources } from "./identity-token-resources.js";
+import { getIdentityTokenResource, identityTokenTargetBinding, legacyCredentialTargetOf, type IdentityTokenResource, type IdentityTokenResources } from "./identity-token-resources.js";
 import { identitySecret, type IdentitySecret } from "./identity-secret-redaction.js";
 import { sanitizeIdentityTokenRequestedScope, type IdentityTokenRequestContext } from "./identity-token-store.js";
 import {
     decodeDelegatedCredential,
     requireSynchronousPolicyResult,
     delegatedCredentialProviders,
+    DELEGATED_CREDENTIAL_ENVELOPE_VERSION,
+    type DelegatedCredential,
     type DelegatedCredentialRegistry,
 } from "./identity-credential-provider.js";
+
+type CredentialMetadata = { version: number; provider: string; kind: string };
 import { identityBaseUrl } from "./identity-base-url.js";
 export { IDENTITY_BASE_URL_MAX, identityBaseUrl } from "./identity-base-url.js";
 
@@ -381,7 +385,7 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
     }
 
     async function acceptHandoff(pending: PendingRequest, handoff: IdentityTokenHandoff, late: () => IdentitySessionError,
-        checkGrant: (token: string, credential?: { version: number; provider: string; kind: string }) => void) {
+        checkGrant: (token: string, credential?: CredentialMetadata) => CredentialMetadata) {
         if (handoff.status === "denied") {
             throw new IdentitySessionError("The owner denied access to this resource.", IDENTITY_TOKEN_APPROVAL_DENIED, 403);
         }
@@ -400,9 +404,8 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
         }
         const tokenExpiresAt = handoff.tokenExpiresAt as number;
         const token = await openIdentityToken(keyProvider!, identityTokenHandoffBinding(pending, tokenExpiresAt), handoff.envelope);
-        const credential = credentialMetadata(handoff.envelope);
         // An application token is never stored or returned.
-        checkGrant(token, credential);
+        const credential = checkGrant(token, credentialMetadata(handoff.envelope));
         // The deadline and the token lifetime are checked again after decryption.
         if (now() >= pending.expiresAt) throw late();
         const cacheUntil = tokenExpiresAt - IDENTITY_TOKEN_EXPIRY_SKEW_MS;
@@ -457,7 +460,7 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
         return { requestId, rootSessionId: req.rootSessionId, resource: req.resourceKey, owner: req.owner, action, expiresAt, generation, ownerGeneration, kind, targetBinding };
     }
 
-    async function waitForHandoff(pending: PendingRequest, late: () => IdentitySessionError, checkGrant: (token: string, credential?: { version: number; provider: string; kind: string }) => void) {
+    async function waitForHandoff(pending: PendingRequest, late: () => IdentitySessionError, checkGrant: (token: string, credential?: CredentialMetadata) => CredentialMetadata) {
         for (;;) {
             const remaining = pending.expiresAt - now();
             if (remaining <= 0) throw late();
@@ -493,7 +496,7 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
      * pending with the open request, or with a new one when none is open.
      */
     async function deferredToken(req: IdentityTokenRequest & { owner: IdentityTokenOwner }, resource: IdentityTokenResource,
-        checkGrant: (token: string, credential?: { version: number; provider: string; kind: string }) => void) {
+        checkGrant: (token: string, credential?: CredentialMetadata) => CredentialMetadata) {
         const open = store.findOpenRequest ? await store.findOpenRequest(req.rootSessionId, req.resourceKey, req.owner, now()) : null;
         if (open && Number.isSafeInteger(open.generation) && open.expiresAt > now()) {
             const pending: PendingRequest = {
@@ -537,15 +540,19 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
             const req = { ...request, owner: { provider: owner.provider, subject: owner.subject } };
             const renewalKey = JSON.stringify([req.rootSessionId, req.resourceKey, owner.provider, owner.subject]);
             const expired = () => signInExpired(req.sessionId, resource.displayName);
-            // Every token returned, from a handoff or the token store, must pass its provider's recheck.
-            const checkGrant = (payload: string, credential?: { version: number; provider: string; kind: string }) => {
-                const decoded = decodeDelegatedCredential(
-                    payload, resource.provider, provider.credentialKinds, credential,
-                    provider.acceptsLegacyBearer === true,
-                );
+            // Every token returned, from a handoff or the token store, must pass its provider's recheck. A legacy value
+            // (no credential metadata) must also be admitted by its provider for this exact target; it is then served
+            // and stored again with the metadata it now has.
+            const legacyTarget = legacyCredentialTargetOf(resource);
+            const admitLegacy = typeof provider.admitLegacyBearer === "function"
+                ? (legacy: DelegatedCredential) => provider.admitLegacyBearer!(legacy, legacyTarget)
+                : undefined;
+            const checkGrant = (payload: string, credential?: CredentialMetadata): CredentialMetadata => {
+                const decoded = decodeDelegatedCredential(payload, resource.provider, provider.credentialKinds, credential, admitLegacy);
                 requireSynchronousPolicyResult(
                     provider.recheck({ issuer: "", subject: req.owner.subject, expiresAt: 0, credential: decoded.credential }),
                 );
+                return credential ?? { version: DELEGATED_CREDENTIAL_ENVELOPE_VERSION, provider: resource.provider, kind: decoded.credential.kind };
             };
 
             // A silent renewal this broker asked for may have been answered: take that request's handoff only.
@@ -573,9 +580,9 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
             const cached = await store.getStoredToken(req.rootSessionId, req.resourceKey, req.owner);
             if (cached && cached.expiresAt > now()) {
                 const token = await openIdentityToken(keyProvider, tokenBinding(req.rootSessionId, req.resourceKey, req.owner), cached.envelope);
-                const credential = credentialMetadata(cached.envelope);
+                let credential: CredentialMetadata;
                 try {
-                    checkGrant(token, credential);
+                    credential = checkGrant(token, credentialMetadata(cached.envelope));
                 } catch (err) {
                     // A stored grant the current policy refuses is evicted, but only the version read here: a newer
                     // row survives, and outstanding renewals and handoffs of the tree are invalidated with it. A store
