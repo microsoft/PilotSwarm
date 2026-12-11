@@ -20,6 +20,7 @@ import {
     IDENTITY_TOKEN_PROFILE_MISMATCH,
     IDENTITY_TOKEN_PROFILE_UNCONFIGURED,
     credentialUnsupported,
+    type CredentialOwner,
     type CredentialTarget,
     type DelegatedCredential,
     type DelegatedCredentialProvider,
@@ -172,7 +173,12 @@ export function createEntraDelegatedCredentialProvider(options: EntraProviderOpt
                 if (!accept) throw unconfigured();
                 checkPortalSettings?.(env, profile);
             },
-            acceptHandoff: async (target, browserValue, owner, opts) => {
+            acceptHandoff: async (
+                target: CredentialTarget,
+                browserValue: string,
+                owner: CredentialOwner,
+                opts?: Record<string, unknown>,
+            ): Promise<ValidatedCredential> => {
                 if (!accept) throw unconfigured();
                 return accept(target, browserValue, owner, opts);
             },
@@ -182,8 +188,9 @@ export function createEntraDelegatedCredentialProvider(options: EntraProviderOpt
             return accept(target, browserValue, owner, opts);
         },
         recheck(stored: ValidatedCredential) {
-            if (stored?.credential?.kind !== "bearer") throw credentialUnsupported();
-            checkDelegatedTokenClaims(identityTokenClaimsOf(stored.credential.token));
+            const token = stored?.credential?.token;
+            if (stored?.credential?.kind !== "bearer" || typeof token !== "string" || !token) throw credentialUnsupported();
+            checkDelegatedTokenClaims(identityTokenClaimsOf(token));
         },
         async apply(req: Request, cred: DelegatedCredential, _target: CredentialTarget): Promise<Request> {
             if (cred?.kind !== "bearer" || typeof cred.token !== "string" || !cred.token) throw credentialUnsupported();
