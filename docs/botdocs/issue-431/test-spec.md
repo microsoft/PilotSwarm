@@ -35,8 +35,8 @@ Each test wires `makeRunTurnHarness` (`runTurnV4`) with a real `ManagedSession` 
 | `packages/sdk/test/local/turn-inactivity-watchdog.test.js` | Covers `#478` `killListedKnownShells`, `TURN_LOSS_KILL_RESERVE_MS`, and shell teardown | `npm exec --workspace=pilotswarm-sdk -- vitest run test/local/turn-inactivity-watchdog.test.js` |
 | `packages/sdk/test/local/stop-turn.test.js` | Covers `cancelBackgroundTasks`, `cancelBackgroundTasksWithin`, and abort paths | `npm exec --workspace=pilotswarm-sdk -- vitest run test/local/stop-turn.test.js` |
 | `packages/sdk/test/local/turn-lifecycle.test.js` | Covers snapshot commit, `session.snapshot_unpublished`, and drain/cut markers | `npm exec --workspace=pilotswarm-sdk -- vitest run test/local/turn-lifecycle.test.js` |
-| `packages/sdk/test/unit/session-workspace-release.test.mjs` | Covers `SessionManager` shell cancel, lost-runtime kill, and drain sweep | `npm exec --workspace=pilotswarm-sdk -- vitest run --config vitest.unit.config.js test/unit/session-workspace-release.test.mjs` |
-| `packages/sdk/test/unit/process-tree.test.mjs` | Covers `killProcessTree`, `killShellProcessScopes`, and `killListedShellsEach` | `npm exec --workspace=pilotswarm-sdk -- vitest run --config vitest.unit.config.js test/unit/process-tree.test.mjs` |
+| `packages/sdk/test/unit/session-workspace-release.test.mjs` | Covers `SessionManager` shell cancel, lost-runtime kill, and drain sweep | `node --test packages/sdk/test/unit/session-workspace-release.test.mjs` |
+| `packages/sdk/test/unit/process-tree.test.mjs` | Covers `killProcessTree`, `killShellProcessScopes`, and `killListedShellsEach` | `node --test packages/sdk/test/unit/process-tree.test.mjs` |
 | Build, lint, and privacy check | Verifies TypeScript types, ESLint, and public-repo privacy | `npm run build && npm run lint && node scripts/check-repository-privacy.mjs` |
 
 ## Out of Scope

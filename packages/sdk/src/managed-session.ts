@@ -2074,6 +2074,21 @@ export class ManagedSession {
     }
 
     /**
+     * Issue 431: SIGKILL the shells last listed while the runtime ran when a cancel could not confirm them
+     * (for example, a hung CLI RPC on a lost-lock cut), pruning confirmed kills. Nothing is read or signalled
+     * after `deadline`.
+     * @internal
+     */
+    killListedShells({ deadline }: { deadline?: number } = {}): { tracked: number; ended: number; unconfirmed: number } {
+        const { shells, results } = this.killListedKnownShells({ deadline, retryLater: this.stopListingShells !== null });
+        return {
+            tracked: shells.length,
+            ended: results.filter((result) => result.killed).length,
+            unconfirmed: this.knownShells.length,
+        };
+    }
+
+    /**
      * Issue 478: SIGKILL the shells last listed while the runtime ran, pruning the confirmed kills from the list. The
      * lost-runtime kill above and the turn-loss teardown share this path, so a shell the CLI cannot or did not cancel
      * dies the same way on the worker that owns it.
