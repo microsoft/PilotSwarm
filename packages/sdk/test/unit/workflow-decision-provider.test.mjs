@@ -1044,3 +1044,78 @@ test("TypeSafe types: Decision-only, at least one decisionModels entry, and an H
         assert.throws(() => load(provider), pattern, label);
     }
 });
+
+// ─── Probability distribution coherence (issue #339) ───────────────────────────────────────────
+
+test("incoherent probability distributions for choice, score, and noul are invalid_output after one call", async () => {
+    const { createDecisionProvider } = await decisionApi();
+    const choice = over => providerBody({ ...CHOICE_ANSWER, ...over });
+    const noul = over => providerBody({ ...NOUL_ANSWER, ...over });
+    const score = over => providerBody({ ...SCORE_ANSWER, ...over });
+    const cases = [
+        ["choice probabilities all 1 (sum 3)", CHOICE, choice({ probabilities: { engineering: 1, billing: 1, support: 1 } })],
+        ["choice probabilities all 0 (sum 0)", CHOICE, choice({ probabilities: { engineering: 0, billing: 0, support: 0 } })],
+        ["choice probabilities sum below tolerance (0.98)", CHOICE, choice({ probabilities: { engineering: 0.4, billing: 0.3, support: 0.28 } })],
+        ["choice probabilities sum above tolerance (1.02)", CHOICE, choice({ probabilities: { engineering: 0.4, billing: 0.3, support: 0.32 } })],
+        ["score probabilities all 1 (sum 4)", SCORE, score({ probabilities: { 0: 1, 1: 1, 2: 1, 3: 1 } })],
+        ["score probabilities all 0 (sum 0)", SCORE, score({ probabilities: { 0: 0, 1: 0, 2: 0, 3: 0 } })],
+        ["score probabilities sum below tolerance (0.8)", SCORE, score({ probabilities: { 0: 0.1, 1: 0.2, 2: 0.3, 3: 0.2 } })],
+        ["score probabilities sum above tolerance (1.1)", SCORE, score({ probabilities: { 0: 0.2, 1: 0.3, 2: 0.3, 3: 0.3 } })],
+        ["noul contradicts probabilities.true (0.9 vs 0.1)", NOUL, noul({ noul: 0.9, probabilities: { true: 0.1, false: 0.9 } })],
+        ["noul drifts beyond tolerance from probabilities.true (0.83 vs 0.85)", NOUL, noul({ noul: 0.83, probabilities: { true: 0.85, false: 0.15 } })],
+        ["noul probabilities sum above tolerance (1.8)", NOUL, noul({ noul: 0.9, probabilities: { true: 0.9, false: 0.9 } })],
+        ["noul probabilities sum below tolerance (0.9)", NOUL, noul({ noul: 0.9, probabilities: { true: 0.9, false: 0 } })],
+        ["noul probabilities all 0 (sum 0)", NOUL, noul({ noul: 0.5, probabilities: { true: 0, false: 0 } })],
+        ["noul probabilities.false drifts beyond tolerance from 1 - noul", NOUL, noul({ noul: 0.9, probabilities: { true: 0.909, false: 0.082 } })],
+    ];
+    for (const [label, question, body] of cases) {
+        const fixture = fetchFixture(ok(body));
+        const provider = createDecisionProvider(keyProvider(), { fetch: fixture.fetch });
+        await rejectsWithCode(() => decideWith(provider, question), "invalid_output", label);
+        assert.equal(fixture.calls.length, 1, `${label}: no retry`);
+    }
+});
+
+test("incoherent probability distributions retain independently valid usage and leak no body bytes", async () => {
+    const { createDecisionProvider, DecisionProviderError } = await decisionApi();
+    const fixture = fetchFixture(ok({
+        model: SERVED_MODEL,
+        answers: { decision: { type: "noul", noul: 0.9, probabilities: { true: 0.1, false: 0.9 } } },
+        usage: { input_tokens: 55, output_tokens: 3 },
+        secret: "PRIVATE_COHERENCE_BODY",
+    }));
+    const provider = createDecisionProvider(keyProvider(), { fetch: fixture.fetch });
+    await assert.rejects(() => decideWith(provider, NOUL), error => {
+        assert.ok(error instanceof DecisionProviderError);
+        assert.equal(error.code, "invalid_output");
+        assert.deepEqual(error.usage, { inputTokens: 55, outputTokens: 3 });
+        assert.equal(error.message.includes("PRIVATE_COHERENCE_BODY"), false);
+        return true;
+    });
+});
+
+test("probability distributions rounded within tolerance remain valid for choice, noul, and score", async () => {
+    for (const probabilities of [
+        { engineering: 0.335, billing: 0.33, support: 0.33 },
+        { engineering: 0.335, billing: 0.335, support: 0.335 },
+    ]) {
+        const result = await answerFor(CHOICE, providerBody({ type: "choice", choice: "engineering", probabilities }));
+        assert.deepEqual(result.answer, { questionType: "choice", selection: "engineering", probabilities });
+    }
+    const noulRounded = await answerFor(NOUL, providerBody({ type: "noul", noul: 0.834, probabilities: { true: 0.83, false: 0.17 } }));
+    assert.deepEqual(noulRounded.answer, { questionType: "noul", probability: 0.834, probabilities: { yes: 0.83, no: 0.17 } });
+
+    const scoreRounded = await answerFor(SCORE, providerBody({
+        type: "score", score: 1.5, probabilities: { 0: 0.251, 1: 0.251, 2: 0.251, 3: 0.251 },
+    }));
+    assert.deepEqual(scoreRounded.answer, {
+        questionType: "score",
+        score: 1.5,
+        levels: [
+            { label: "Cosmetic", probability: 0.251 },
+            { label: "Minor", probability: 0.251 },
+            { label: "Major", probability: 0.251 },
+            { label: "Critical", probability: 0.251 },
+        ],
+    });
+});
