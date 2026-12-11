@@ -63,12 +63,11 @@ node --test \
 ### 4. Existing Covering Vitest Local Tests (No Live Model Calls)
 
 ```bash
-GITHUB_TOKEN=placeholder node node_modules/vitest/vitest.mjs run \
-  --config packages/sdk/vitest.config.js \
-  packages/sdk/test/local/tool-binding-reads.test.js \
-  packages/sdk/test/local/session-manager-dehydrate.test.js \
-  packages/sdk/test/local/prompt-attachments.test.js \
-  packages/sdk/test/local/stop-turn.test.js
+(cd packages/sdk && GITHUB_TOKEN=placeholder node ../../node_modules/vitest/vitest.mjs run \
+  test/local/tool-binding-reads.test.js \
+  test/local/session-manager-dehydrate.test.js \
+  test/local/prompt-attachments.test.js \
+  test/local/stop-turn.test.js)
 ```
 
 ---
