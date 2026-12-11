@@ -6260,14 +6260,21 @@ export function registerActivities(
             // not run at admission and records it; a retry admitted before the report runs and may save the conversation. An
             // inherited prompt's retry cannot record it, so the cancelled attempt does (as session_lost). The user chose this
             // trade-off: a false notice if that retry saves the conversation, rather than no notice if it does not.
+            // Issue #433 (review P-5b of #382): a foreign_cancelled_winner commit is alreadyCommitted: true and published: false.
+            // Because this attempt returns its own non-cancelled result with no further retry, it records session_lost here for
+            // both direct and inherited prompts whenever this attempt decided the visit (the store holds the older build's
+            // cancelled attempt, not this attempt's conversation).
             const lossFence = memoryLossFence as { store: WorkflowStore; visit: () => WorkflowTurnVisit | null } | null;
             const lossVisit = lossFence?.visit() ?? null;
             const cancelledAttempt = committed.unpublishedReason === "cancelled";
-            if (!committed.published && !committed.alreadyCommitted && lossFence && lossVisit?.nodeExecutionId
+            const foreignCancelledWinner = committed.unpublishedReason === "foreign_cancelled_winner";
+            if (!committed.published && (!committed.alreadyCommitted || foreignCancelledWinner)
+                && lossFence && lossVisit?.nodeExecutionId
                 && !(cancelledAttempt && !lossVisit.inherited)
                 && (visitDecidedThisTurn || notRunAgainRan || (notRunAtAdmission && !lossVisit.inherited))) {
                 const reason: WorkflowAgentMemoryLossReason = replyLimitHit ? (runForcedSettled ? "forced_stop" : "reply_limit")
-                    : notRunAgainRan || notRunAtAdmission || cancelledAttempt || committed.unpublishedReason === "transport_loss" ? "session_lost"
+                    : notRunAgainRan || notRunAtAdmission || cancelledAttempt || foreignCancelledWinner
+                        || committed.unpublishedReason === "transport_loss" ? "session_lost"
                         : committed.unpublishedReason === "stopped" ? "stopped" : "not_committed";
                 const visit = lossVisit.nodeExecutionId;
                 await cmsRetryBestEffort(`runTurn.memoryLost session=${input.sessionId}`,
