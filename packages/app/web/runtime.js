@@ -1,6 +1,6 @@
 import { NodeSdkTransport } from "pilotswarm/host";
 import { systemSessionSharingError, workflowApprovalAnswers, workflowReaderView } from "pilotswarm-sdk";
-import { adminCanAccessResource, adminCapabilities, ADMIN_SCOPE_POLICY_VERSION, getOperation, isOwnerOnlyArtifact, normalizeCanvasSlot, CANVAS_SLOT_ERROR } from "pilotswarm-sdk/api";
+import { adminCanAccessResource, adminCapabilities, ADMIN_SCOPE_POLICY_VERSION, getOperation, isOwnerOnlyArtifact, normalizeCanvasSlot, CANVAS_SLOT_ERROR, CANVAS_COMMENT_KEY_PREFIX, reservedClientMessageId, reservedClientMessageIdError } from "pilotswarm-sdk/api";
 import { projectFleetAccounting, projectUserAccounting, projectAgentWorkerState, projectWorker } from "pilotswarm-sdk/api";
 import {
     loadAuthzConfig,
@@ -171,6 +171,12 @@ const ENFORCED_NEW_METHODS = new Set(["updateWorkflow", "sendWorkflowInput", "re
     "saveSessionWorkflowDefinition", "startSessionWorkflowDefinition", "deleteSessionWorkflowDefinition",
     // Stage 2.3: a person's Make a copy and newer package version.
     "copySessionWorkflowDefinition", "updateSessionWorkflowPackage"]);
+
+// Canvas comment operations people may call (design "Comment Operations"). `reanchor` is the agent's only.
+// Every operation except the reads changes comment rows: those need a comment writer, a session that takes
+// human input, and a place under the rate limit.
+const CANVAS_COMMENT_READ_OPS = new Set(["list", "get"]);
+const CANVAS_COMMENT_PERSON_OPS = new Set(["list", "get", "create", "reply", "edit", "delete", "resolve", "mode", "send", "reconcile"]);
 
 // The artifact operations on one session's file. When the file is owner-only (a Workflow agent's base instructions,
 // isOwnerOnlyArtifact; review SF-3), each of them needs session:manage on that session, enforced whatever the ownership
@@ -807,6 +813,10 @@ export class PortalRuntime {
             workflows: typeof this.transport.getWorkflowCapabilities === "function"
                 ? await this.transport.getWorkflowCapabilities()
                 : null,
+            // Canvas comments (design "Security", mixed versions): the portal shows comment controls only when this
+            // is true, and fails closed without it. True only when the transport can serve the comment operations.
+            canvasComments: typeof this.transport.canvasCommentsAvailable === "function"
+                && this.transport.canvasCommentsAvailable() === true,
         };
     }
 
@@ -1411,6 +1421,10 @@ export class PortalRuntime {
                 return this._callProvider(method, safeParams, { principal: owner, isAdmin, adminScope: this.authz.adminScope });
 
             case "sendMessage": {
+                // Canvas comment sends own every "cm:" queue id: the server settles a send from the queue event that
+                // carries its id, so an ordinary message may not use one.
+                const reservedId = reservedClientMessageId(safeParams.options?.clientMessageIds);
+                if (reservedId !== null) throw reservedClientMessageIdError(reservedId);
                 // Canvas actions are CREATOR-only — not shared writers, not
                 // admins. The canvas mutates: two viewers can be looking at
                 // different revisions of the same surface, so only the one
@@ -2059,6 +2073,103 @@ export class PortalRuntime {
         }
     }
 
+    /**
+     * Canvas comments: one comment operation for a signed-in person. Only the
+     * comment route calls this, after its exact-Origin check; the generic
+     * dispatcher (`call`, which also serves the legacy /api/rpc) has no case
+     * for it. The comment operations in the SDK decide the per-item rules
+     * (author, owner, sent); this adds what the door owns:
+     *   - session read, enforced whatever the ownership switch says (a new capability);
+     *   - for changes, a comment writer: effective session write (owner,
+     *     resource admin, write share, shared_write), never app-row access;
+     *   - for changes, the Workflow human-input refusal canvas actions have;
+     *   - for changes, the canvas KV write rate limit, in its own buckets.
+     * Refusals throw coded errors; the route answers them as CommentResult.
+     */
+    async canvasComments(sessionId, request, authContext = null) {
+        await this.start();
+        const invalid = (message) => Object.assign(new Error(message), { code: "INVALID_REQUEST", status: 400 });
+        if (!request || typeof request !== "object" || Array.isArray(request)) throw invalid("The body must be a comment request object.");
+        const op = typeof request.op === "string" ? request.op : "";
+        if (op === "reanchor") throw forbiddenError("Only the agent re-anchors comments.");
+        if (!CANVAS_COMMENT_PERSON_OPS.has(op)) throw invalid(`Unknown comment operation: ${op || "(none)"}`);
+        const slot = typeof request.slot === "number" ? normalizeCanvasSlot(request.slot) : null;
+        if (slot === null) throw invalid(CANVAS_SLOT_ERROR);
+
+        const { owner, isAdmin, snapshot } = await this._canvasCommentReader(sessionId, authContext);
+        const resourceAdmin = this._resourceAdmin(isAdmin, snapshot);
+
+        if (!CANVAS_COMMENT_READ_OPS.has(op)) {
+            // Effective session access, as the canvas KV store decides it: a
+            // targeted share first, else what the session's visibility grants.
+            const share = snapshot.viewerShareAccess
+                ?? (snapshot.visibility === "shared_write" ? "write" : snapshot.visibility === "shared_read" ? "read" : null);
+            const writer = snapshot.viewerIsOwner || resourceAdmin || share === "write";
+            if (!writer || (snapshot.isSystem && !isAdmin)) {
+                throw forbiddenError("Only people who can write this session can comment. Ask the owner for write access.");
+            }
+            if (typeof this.transport.getWorkflowInputPolicy === "function") {
+                let policy;
+                try {
+                    policy = await this.transport.getWorkflowInputPolicy(sessionId);
+                } catch {
+                    throw forbiddenError("This session's Workflow input rules could not be read, so comments cannot change now. Try again.");
+                }
+                if (policy && policy.canSendPrompt === false) {
+                    throw forbiddenError(policy.reason || "This session takes no input from people while a Workflow agent step runs it.");
+                }
+            }
+            const who = `${owner?.provider ?? ""}/${owner?.subject ?? ""}`;
+            if (!this._canvasKvRateOk(`cm:${sessionId}:${who}`, 10) || !this._canvasKvRateOk(`cm:${sessionId}:${slot}`, 50)) {
+                throw Object.assign(new Error("Canvas comment rate exceeded (10 changes/s per person, 50/s per canvas). Try again."),
+                    { code: "RATE_LIMITED", status: 429 });
+            }
+        }
+        if (typeof this.transport.canvasComments !== "function") {
+            throw Object.assign(new Error("Canvas comments are not available on this deployment."), { code: "NOT_FOUND", status: 404 });
+        }
+        const sender = op === "send" || request.send
+            ? this._buildSender(authContext, snapshot, { isAdmin: resourceAdmin, origin: "portal" })
+            : undefined;
+        return this.transport.canvasComments(String(sessionId), request,
+            this._canvasKvPrincipal(authContext, owner, resourceAdmin), sender ? { sender } : undefined);
+    }
+
+    /**
+     * Canvas comments: whether this caller may read a session's comments.
+     * Session read, enforced whatever the ownership switch says, on a
+     * resolved access snapshot: a session the deployment cannot resolve
+     * shows no comments. Throws NOT_FOUND or FORBIDDEN otherwise.
+     */
+    async _canvasCommentReader(sessionId, authContext) {
+        const owner = normalizeSessionOwner(authContext);
+        const role = authContext?.authorization?.role;
+        const isAdmin = role === "admin" || role === "anonymous";
+        if (this.authz.adminScope === "cluster" && (!owner || role === "anonymous")) {
+            throw forbiddenError("Cluster-scoped administration requires an authenticated user.");
+        }
+        if (!this._accessSnapshotSupported()) throw notFoundError();
+        const gate = await this._gateSession("canvasComments", "session:read", sessionId, authContext, { owner, isAdmin, enforce: true });
+        const snapshot = gate.snapshot ?? await this._getAccessSnapshot(sessionId, owner);
+        if (!snapshot) throw notFoundError();
+        return { owner, isAdmin, snapshot };
+    }
+
+    /**
+     * Canvas comments on a socket: true when this caller may get comment
+     * invalidations for the session (the comment route's read rule), else
+     * false. Never throws.
+     */
+    async mayReadCanvasComments(sessionId, authContext) {
+        try {
+            await this.start();
+            await this._canvasCommentReader(sessionId, authContext);
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
     /** The KV chokepoint's user principal for a signed-in caller. */
     _canvasKvPrincipal(authContext, owner, isAdmin) {
         // `label` is what other people SEE on a row: the display name, then
@@ -2114,8 +2225,18 @@ export class PortalRuntime {
         if (!scope) return null;
         if (typeof this.transport.readCanvasKvForLink !== "function") return null;
         try {
+            // Phase 1 hides canvas comments from links (design "Share-Link Viewers"). The SDK hides cm/ for the
+            // link principal in its query; this door hides it again, so a link never names or sees a cm/ row.
+            if (typeof query?.key === "string" && query.key.startsWith(CANVAS_COMMENT_KEY_PREFIX)) {
+                return { slot: scope.slot, entries: [], nextAfter: null };
+            }
             const read = await this.transport.readCanvasKvForLink(scope.sessionId, scope.slot, query);
-            return { slot: scope.slot, ...read };
+            const entries = Array.isArray(read?.entries)
+                ? read.entries.filter((entry) => !String(entry?.key ?? "").startsWith(CANVAS_COMMENT_KEY_PREFIX))
+                : read?.entries;
+            // A cursor never names a cm/ key. A transport that pages before it hides cm/ ends the listing here.
+            const nextAfter = String(read?.nextAfter ?? "").startsWith(CANVAS_COMMENT_KEY_PREFIX) ? null : read?.nextAfter;
+            return { slot: scope.slot, ...read, entries, nextAfter };
         } catch {
             return null;
         }

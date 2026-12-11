@@ -1,5 +1,40 @@
 # Changelog
 
+## Unreleased
+
+**Upgrade: migrations 0106 and 0107.** The portal shows comment controls only
+when the server advertises the feature. During a rolling deploy, older servers
+on the same store see no comment rows and cannot write them: migration 0106
+hides `cm/` rows from the store calls they make, refuses their `cm/` writes,
+and sends a `cm/` change (key and revision only) on a new channel,
+`pilotswarm_canvas_comments`, that older servers do not listen to. A rollback
+below this release shows stored comment rows to canvas pages again.
+
+### Comments on a canvas
+
+People with write access to a session can comment on any canvas in the web
+portal: on a text selection, a paragraph, heading, list item, table row or
+cell, an svg part, or the whole canvas. A toggle in the canvas header turns
+comments on for everyone. Comments are saved with the canvas slot and survive
+redraws, reloads and moves to another worker. **Send now** and **Send N saved**
+deliver comments to the agent as one `[canvas-comments]` message, and the
+agent answers with the new `canvas_comment` tool. Read-only viewers see the
+comments; share-link viewers do not, yet.
+
+- Comment rows live under the reserved canvas store prefix `cm/`. Pages, share
+  links and `canvas_kv` writes cannot use it. An app that stored its own rows
+  under `cm/` loses access to them.
+- Message ids that start with `cm:` are reserved for comment sends. A
+  `sendMessage` call (API, host or MCP `send_message`) with such a
+  `clientMessageIds` entry is refused with `INVALID_REQUEST`.
+- Comments have their own budget (500 threads, 2 MB per slot), so they cannot
+  block an app's rows.
+- A comment edited after its send stays saved and is not sent. The send's
+  answer lists it in the new `edited` field of the batch.
+- An app opts out with `"comments": false` in its manifest.
+- The comment route requires the portal's own origin. A proxy that forwards
+  neither the host nor the forwarded host and protocol gets 403 answers.
+
 ## 0.8.24 — 2026-12-08
 
 **Upgrade: rolling deploy from 0.8.23 works.** No migration and no

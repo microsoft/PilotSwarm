@@ -3242,7 +3242,7 @@ export class SessionManager {
             ?? await this._workflowContextMode(sessionId, config, desiredCapabilities, workflowFlags);
         const workflowContext = workflowDecision.mode;
         config.workflowContext = workflowContext;
-        const mutatingSystemToolNames = new Set(["send_session_message", "reply_session_message", "draw_canvas", "show_canvas", "canvas_kv", "publish_canvas_app", "use_package", "load_agent",
+        const mutatingSystemToolNames = new Set(["send_session_message", "reply_session_message", "draw_canvas", "show_canvas", "canvas_kv", "canvas_comment", "publish_canvas_app", "use_package", "load_agent",
     "update_canvas"]);
         const userTools = config.tools ?? [];
         // Canvas tools are declared for EVERY session — sub-agents draw

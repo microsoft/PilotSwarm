@@ -6,6 +6,16 @@ export declare const WS_PATH: string;
 export declare const WS_CLIENT_MESSAGES: string[];
 export declare const WS_SERVER_MESSAGES: string[];
 export declare const WEB_MODE_UNSUPPORTED: string;
+/** Socket feature "canvas-comments": the client takes cm/ key changes as invalidations and never forwards them to a page. */
+export declare const WS_FEATURE_CANVAS_COMMENTS: "canvas-comments";
+/** The canvas KV key prefix reserved for canvas comments. */
+export declare const CANVAS_COMMENT_KEY_PREFIX: "cm/";
+/** The client message id prefix reserved for canvas comment sends ("cm:<slot>:<batch>"). */
+export declare const CANVAS_COMMENT_QUEUE_ID_PREFIX: "cm:";
+/** The first reserved canvas comment queue id in `ids`, or null. */
+export declare function reservedClientMessageId(ids: unknown): string | null;
+/** The INVALID_REQUEST (400) refusal for a message that names a reserved queue id. */
+export declare function reservedClientMessageIdError(id: string): Error & { code: "INVALID_REQUEST"; status: 400 };
 export declare const TEXT_ARTIFACT_MAX_BYTES: number;
 export declare function artifactUri(sessionId: string, filename: string): string;
 export declare function normalizeArtifactContentType(contentType?: string | null): string;
@@ -38,6 +48,8 @@ export declare function buildOperationRequest(name: string, params?: Record<stri
 };
 export declare function coerceQueryValue(value: unknown, type?: string, options?: { strict?: boolean }): unknown;
 export declare function artifactDownloadPath(sessionId: string, filename: string): string;
+/** Path of the canvas comment route: POST, body CommentRequest, answer CommentResult. */
+export declare function canvasCommentsPath(sessionId: string): string;
 
 export declare class ApiError extends Error {
     code: string;
@@ -71,6 +83,8 @@ export interface ApiClientOptions {
     onForbidden?: (message: string) => void;
     fetchImpl?: typeof fetch;
     WebSocketImpl?: unknown;
+    /** Socket features to declare in a hello on every connection, e.g. ["canvas-comments"]. */
+    socketFeatures?: string[];
 }
 
 /** Generic ephemeral topic delivery; never a durable replay event. */
@@ -99,6 +113,13 @@ export declare class ApiClient {
     getAuthConfig(): Promise<any>;
     getAuthContext(): Promise<any>;
     getBootstrap(): Promise<any>;
+    /** Socket features this client declares in its hello (empty: no hello). */
+    socketFeatures: string[];
+    /**
+     * One canvas comment operation. Answers the server's CommentResult, a structured refusal
+     * included; throws ApiError for 401 and for an answer that is not a CommentResult.
+     */
+    canvasComments(sessionId: string, request: Record<string, unknown>): Promise<{ ok: boolean; code?: string; error?: string; [key: string]: unknown }>;
     downloadArtifactResponse(sessionId: string, filename: string): Promise<Response>;
     downloadAgentPackageResponse(name: string, options?: {
         semver?: string;
@@ -151,6 +172,9 @@ export declare class HttpApiTransport {
      * (no field, or null); a `workflows` that is not an object rejects WORKFLOW_CAPABILITIES_MALFORMED.
      */
     getWorkflowCapabilities(): Promise<Record<string, unknown> | null>;
+    /** The server's canvas comment advert (bootstrap field `canvasComments`); false without it. */
+    getCanvasCommentsFeature(): Promise<{ available: boolean }>;
+    canvasComments(sessionId: string, request: Record<string, unknown>): Promise<{ ok: boolean; code?: string; error?: string; [key: string]: unknown }>;
     [method: string]: any;
 }
 

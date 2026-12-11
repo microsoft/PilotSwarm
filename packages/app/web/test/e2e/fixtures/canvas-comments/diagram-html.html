@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Request lifecycle, HTML boxes</title>
+<style>
+html, body { margin: 0; background: #0d1117; color: #e6edf3; font: 15px/1.45 system-ui, sans-serif; }
+body { padding: 16px 56px 16px 16px; }
+svg { display: block; width: 620px; max-width: 100%; height: auto; }
+.node { fill: #161b22; stroke: #30363d; stroke-width: 1.5; }
+.node2 { fill: #1c2d41; stroke: #79c0ff; stroke-width: 1.5; }
+.label { fill: #e6edf3; font: 600 15px system-ui, sans-serif; text-anchor: middle; }
+.sub { fill: #8b949e; font: 12px system-ui, sans-serif; text-anchor: middle; }
+.edge { stroke: #56d364; stroke-width: 2; fill: none; }
+.back { stroke: #ffa657; stroke-dasharray: 5 4; }
+.flow { display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px; max-width: 620px; }
+.box { background: #161b22; border: 1.5px solid #30363d; border-radius: 13px; padding: 12px; text-align: center; }
+.box b { display: block; font-size: 15px; }
+.box span { display: block; color: #8b949e; font-size: 12px; }
+</style>
+</head>
+<body>
+<p data-k="intro">How a request moves through the system.</p>
+<div id="flow" class="flow">
+  <div class="box" data-part="operator" data-k="operator"><b data-k="operator-label">Operator</b><span data-k="operator-sub">submits request</span></div>
+  <div class="box" data-part="orch" data-k="orch"><b data-k="orch-label">Orchestrator</b><span data-k="orch-sub">routes durable work</span></div>
+  <div class="box" data-part="worker" data-k="worker"><b data-k="worker-label">Worker</b><span data-k="worker-sub">executes the turn</span></div>
+  <div class="box" data-part="checkpoint" data-k="checkpoint"><b data-k="checkpoint-label">Checkpoint</b><span data-k="checkpoint-sub">persist or schedule</span></div>
+</div>
+</body>
+</html>

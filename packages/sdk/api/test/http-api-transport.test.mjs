@@ -271,3 +271,53 @@ test("refreshWorkflowCapabilities reads a new bootstrap and keeps its workflows 
     assert.equal(transport.getWorkerCount(), 3, "only the workflows field is replaced");
     assert.equal(await transport.refreshWorkflowCapabilities(), null);
 });
+
+// ── Canvas comments ─────────────────────────────────────────────────────
+
+test("getCanvasCommentsFeature reads the bootstrap advert and fails closed without it", async () => {
+    const { transport } = createTransport();
+    for (const [bootstrap, available] of [
+        [{ canvasComments: true }, true],
+        [{ canvasComments: false }, false],
+        [{ canvasComments: "true" }, false],
+        [{}, false],
+        [null, false],
+    ]) {
+        transport.bootstrap = bootstrap;
+        assert.deepEqual(await transport.getCanvasCommentsFeature(), { available }, JSON.stringify(bootstrap));
+    }
+});
+
+test("canvasComments sends the request through the API client", async () => {
+    const answer = { ok: true, thread: { tid: "t1" } };
+    const { transport, calls } = createTransport({ responses: [jsonResponse(answer)] });
+    assert.deepEqual(await transport.canvasComments("s1", { op: "get", slot: 1, tid: "t1" }), answer);
+    assert.equal(calls[0].url, `https://portal.example.com${API_PREFIX}/sessions/s1/canvas-comments`);
+});
+
+test("the portal transport declares canvas-comments on its socket", () => {
+    const { transport } = createTransport();
+    assert.deepEqual(transport.api.socketFeatures, ["canvas-comments"]);
+});
+
+test("cm/ socket events reach consumers as invalidations without a value", () => {
+    const { handlers, events, off } = canvasTransport();
+    const kv = [];
+    events.length = 0;
+    handlers.ping({ kind: "kv", slot: 2, key: "cm/t/t1", rev: 9, op: "put", value: { v: "should not be here" } });
+    handlers.ping({ kind: "kv", slot: 2, key: "app/a", rev: 3, op: "put", value: { v: 1 } });
+    for (const event of events) if (event.eventType === "session.canvas_kv") kv.push(event.data);
+    assert.deepEqual(kv, [
+        { slot: 2, key: "cm/t/t1", rev: 9, op: "put" },
+        { slot: 2, key: "app/a", rev: 3, op: "put", value: { v: 1 } },
+    ]);
+    off();
+});
+
+test("a canvas subscription ack becomes a transient comment resync event, not a canvas tick", () => {
+    const { handlers, events, off } = canvasTransport();
+    events.length = 0;
+    handlers.ping({ kind: "subscribed", sessionId: "s1" });
+    assert.deepEqual(events, [{ eventType: "session.canvas_comments_resync", sessionId: "s1", transient: true }]);
+    off();
+});

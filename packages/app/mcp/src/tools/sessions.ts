@@ -2,6 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { sessionIdShape } from "../session-id.js";
 import type { PilotSwarmSession } from "pilotswarm-sdk";
+import { reservedClientMessageId, reservedClientMessageIdError } from "pilotswarm-sdk/api";
 import type { ServerContext } from "../context.js";
 import { jsonResult, errorResult, withToolErrors } from "../util/respond.js";
 
@@ -178,6 +179,14 @@ export function registerSessionTools(server: McpServer, ctx: ServerContext) {
         },
         async ({ session_id, message, client_message_ids, enqueue_only, attachments }) => {
             try {
+                // Canvas comment sends own every "cm:" queue id; the portal server refuses them too.
+                const reservedId = reservedClientMessageId(client_message_ids);
+                if (reservedId !== null) {
+                    return {
+                        content: [{ type: "text" as const, text: JSON.stringify({ error: reservedClientMessageIdError(reservedId).message, code: "INVALID_REQUEST" }) }],
+                        isError: true,
+                    };
+                }
                 const existing = await ctx.mgmt.getSession(session_id);
                 if (!existing) {
                     return {

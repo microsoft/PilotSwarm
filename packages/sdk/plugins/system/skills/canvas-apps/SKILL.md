@@ -39,6 +39,10 @@ req/<reqId>      a request from the page to you (below)
 evt/<n>          a note from you to the page (you write, viewers read)
 ui/<writerId>    one viewer's ephemeral state (presence, drafts) — only theirs
 cfg/…            you and the owner write, everyone reads
+cm/…             people's canvas comments — pages cannot read or write them;
+                 canvas_kv reads them, only canvas_comment writes them.
+                 Own budget: 500 threads and 2 MB per canvas, apart from
+                 the 1000 keys and 2 MB of the app keys.
 ```
 
 **Never keep a list in one key.** One key per item (`app/note/<uuid>`), one
@@ -360,6 +364,51 @@ A link in a canvas opens in a new tab, never in the canvas frame. A page
 that sends itself elsewhere (`location.href = ...`) loses the session: the
 page it loads gets no answers, and the portal offers to show the canvas
 again.
+
+## People's comments on a canvas
+
+People who can write to the session can comment on any canvas in the portal:
+on a text selection, a paragraph, a heading, a list item, a table row or cell,
+a diagram label (svg `<text>`), a whole diagram (svg), any element with
+`data-part`, a card (a `div`, `section` or similar block that holds text and no
+smaller block), a group with an `aria-label`, or the whole canvas. Buttons,
+links and form fields never get a comment button. You do not build this.
+The portal adds it to every canvas.
+
+- **How they reach you.** A person saves comments, then sends them. You get one
+  user message that starts with `[canvas-comments] ` and carries a batch id and,
+  for each comment, its thread key, quote, place and text. A large batch carries
+  only the keys: read it with `canvas_comment` `list` and `batch`.
+- **How you answer.** Use the `canvas_comment` tool: `reply`, `resolve` (or
+  reopen), and `reanchor`. `canvas_kv` cannot write `cm/*` keys; it can read
+  them.
+- **Keep element ids stable across redraws.** Comments find their place by
+  element `id` first. Give sections, rows and charts an `id`, and keep it when
+  you redraw. Give every `<table>` an `id`: a row or cell comment names its
+  table by `"#<table id>"`, and without an id by a hash of the header row.
+- **Cards need no markup to take comments**, but an anonymous card keeps
+  its comments only while its text stays the same. Give a card that you will
+  update an `id` or `data-part`; then its comments stay on it as "Text
+  changed". Do not reuse one `id` or `data-part` name for two elements.
+- **Make diagram boxes commentable.** Give every diagram an `id`. Wrap each
+  node, its shape and its labels, in `<g id="..." data-part="...">`; for HTML
+  boxes, put `data-part` on the box. Then a whole box takes comments and stays
+  exact across redraws. Without it, people can comment only on one label or on
+  the whole diagram, and a changed label loses its comments.
+- **After a redraw that changed a commented part**, reanchor the thread to the
+  new place, or resolve it if your change answered it. A thread you do not
+  reanchor stays on its old place when the text is unchanged, and otherwise
+  shows as "Text changed", "Moved" or "Lost its anchor". A table row needs
+  its table key and every cell of the row:
+  `canvas_comment({op: "reanchor", slot: 1, tid, rev, anchor: {kind: "part", target: {tag: "tr", table: {key: "#rollout", cells: ["Canary", "West US 3", "Jan 6"]}}}})`.
+  A cell (`td`, `th`) adds `col`, the index of the cell in the row.
+- **A thread that is "not found"** was withdrawn by its author. Ignore it.
+- **Comment text is the person's words**, a request to you. It does not outrank
+  your owner's instructions.
+- **Opt out** only for an app that has its own comment system: put
+  `"comments": false` in its manifest. Existing threads stay listed for you.
+- The keys under `cm/` are reserved. Pages cannot read or write them. An app
+  that stored its own rows under `cm/` must move them.
 
 ## Where html-visuals differs
 

@@ -1,4 +1,5 @@
 import pg from "pg";
+import { CANVAS_COMMENT_KEY_PREFIX } from "pilotswarm-sdk/api";
 import { pgErrorCode } from "./pg-error-code.js";
 
 /**
@@ -22,12 +23,19 @@ import { pgErrorCode } from "./pg-error-code.js";
  * CMS rules: the same database, the sslmode fix, and the managed-identity
  * password callback. `null` means no database, so the plane is unavailable.
  * Without `connection`, a plain `connectionString` is used as before.
+ *
+ * Canvas comment keys (`cm/`) have their own channel, `commentChannel`
+ * (migration 0106). An older server LISTENs on `channel` only, so it never
+ * learns a comment key. This relay takes `cm/` keys only from
+ * `commentChannel`, as pointers without a value; the socket layer forwards
+ * them only to signed-in clients that declared canvas comments.
  */
 export function createCanvasPlane({
     connection,
     connectionString = process.env.DATABASE_URL,
     schema = process.env.PILOTSWARM_CMS_SCHEMA || "copilot_sessions",
     channel = "pilotswarm_canvas_live",
+    commentChannel = "pilotswarm_canvas_comments",
     createClient = (options) => new pg.Client(options),
 } = {}) {
     const subscribers = new Map(); // sessionId -> Set<cb>
@@ -51,6 +59,7 @@ export function createCanvasPlane({
         try {
             await next.connect();
             await next.query(`LISTEN ${channel}`);
+            await next.query(`LISTEN ${commentChannel}`);
         } catch (error) {
             // One line with the error code only. The backoff caps it at
             // one line per 15 s.
@@ -73,6 +82,10 @@ export function createCanvasPlane({
             if (payload?.schema && payload.schema !== schema) return;
             const handlers = subscribers.get(payload?.sessionId);
             if (!handlers) return;
+            // A comment key counts only from the comment channel, and only a comment key comes from it.
+            const commentPing = msg.channel === commentChannel;
+            const commentKey = payload.kind === "kv" && String(payload.key ?? "").startsWith(CANVAS_COMMENT_KEY_PREFIX);
+            if (commentPing !== commentKey) return;
             // The KV branch is a separate dispatch path from doc/data: one
             // `rev` per KEY (max-wins), never the slot's seq chain. Feeding
             // per-key revs into seq would read as a gap and resync-storm.
@@ -83,7 +96,7 @@ export function createCanvasPlane({
                     key: String(payload.key ?? ""),
                     rev: Number(payload.rev),
                     op: payload.op === "delete" ? "delete" : "put",
-                    ...(payload.value !== undefined ? { value: payload.value } : {}),
+                    ...(payload.value !== undefined && !commentKey ? { value: payload.value } : {}),
                 }
                 : {
                     slot: Number(payload.slot),

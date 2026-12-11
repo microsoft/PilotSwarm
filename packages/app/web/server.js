@@ -10,7 +10,7 @@ import { getPortalAssetFile, getPortalConfig, parsePortalLinkOrigins } from "./c
 import { authenticateRequest, getAuthConfig } from "./auth.js";
 import { getPublicAuthContext } from "./auth/authz/engine.js";
 import { PortalRuntime, portalRuntimeOptions } from "./runtime.js";
-import { createApiRouter } from "./api/router.js";
+import { canvasCommentBodyParsers, canvasCommentRequestGuard, createApiRouter } from "./api/router.js";
 import { installApiCors, parseApiCorsAllowedOrigins } from "./api/cors.js";
 import { errorDetail } from "./api/error-detail.js";
 import { attachWebSockets } from "./api/ws.js";
@@ -168,6 +168,10 @@ export async function startServer(opts = {}) {
         staticAssetRoot: fs.existsSync(DIST_ASSETS_DIR) ? DIST_ASSETS_DIR : null,
     }));
     installApiCors(app, apiCorsAllowedOrigins);
+    // Canvas comments: the exact Origin is checked before any body is parsed,
+    // and the route parses its own bounded body (the global parser skips a
+    // parsed body).
+    app.post("/api/v1/sessions/:sessionId/canvas-comments", canvasCommentRequestGuard, ...canvasCommentBodyParsers());
     installJsonBodyLimits(app, { workspaceFileMb: Number(process.env.PORTAL_WORKSPACE_MAX_FILE_MB) });
 
     const { server, protocol } = createPortalServer({ app });

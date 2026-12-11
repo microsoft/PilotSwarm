@@ -132,6 +132,11 @@ import {
     selectPromptUploadInFlight,
 } from "pilotswarm/ui-core";
 import { useControllerSelector } from "./use-controller-state.js";
+import { canvasKvBridgeLocalAnswer, isCanvasCommentKey } from "./canvas-comment-bridge.js";
+import {
+    CanvasCommentsHeaderControl, CanvasCommentsSendChip, CanvasCommentsSurface,
+    loadCanvasCommentScript, useCanvasCommentFrameBridge, useCanvasCommentsUi,
+} from "./canvas-comments-layer.js";
 import { PHONE_MEDIA_QUERY, useMediaQuery } from "./use-media-query.js";
 
 // Phones, in either orientation (PHONE_MEDIA_QUERY, use-media-query.js): the one-line composer (no "you" label, the
@@ -3974,11 +3979,13 @@ function useArtifactTouchSwipe(enabled, frameHostRef) {
     }, [enabled, frameHostRef]);
 }
 
-function fetchArtifactHtmlObjectUrl(controller, sessionId, filename, panelKeys = false, linkGuard = false, touchBridge = false) {
+function fetchArtifactHtmlObjectUrl(controller, sessionId, filename, panelKeys = false, linkGuard = false, touchBridge = false, commentScript = false) {
     const downloadResponse = controller?.transport?.api?.downloadArtifactResponse;
     if (typeof downloadResponse !== "function") {
         return Promise.reject(new Error("artifact download unavailable"));
     }
+    // The comment script goes only into the session canvas (the link guard's path), never a Files preview.
+    const commentScriptText = linkGuard && commentScript ? loadCanvasCommentScript() : Promise.resolve("");
     return downloadResponse.call(controller.transport.api, sessionId, filename)
         .then(async (response) => {
             if (!response?.ok) throw new Error(`download failed (${response?.status})`);
@@ -3992,7 +3999,7 @@ function fetchArtifactHtmlObjectUrl(controller, sessionId, filename, panelKeys =
             // artifact preview keeps its exact document bytes, except that a
             // phone's preview reports two fingers for Back and Forward.
             const bridge = (panelKeys ? `<script>window.addEventListener('keydown',function(e){if(e.isTrusted&&!e.altKey&&!e.metaKey&&!e.ctrlKey&&(e.key==='Tab'||e.key==='Escape')){e.preventDefault();e.stopImmediatePropagation();parent.postMessage({type:'moa-panel-key',key:e.key,backwards:e.shiftKey},'*')}},true);</script>` : "")
-                + (linkGuard ? CANVAS_ANSWER_PORT + CANVAS_LINK_GUARD + CANVAS_PINCH_BRIDGE : "")
+                + (linkGuard ? CANVAS_ANSWER_PORT + CANVAS_LINK_GUARD + CANVAS_PINCH_BRIDGE + (await commentScriptText) : "")
                 + (touchBridge ? ARTIFACT_TOUCH_BRIDGE : "");
             let parts = [bytes];
             if (bridge) {
@@ -9585,7 +9592,7 @@ const CANVAS_WS_READS = new Set(["info", "list", "stat", "read"]);
 const CANVAS_WS_CHANGES = new Set(["write", "mkdir", "move", "delete", "run"]);
 const CANVAS_WS_FIELDS = ["path", "toPath", "contentBase64", "ifMatch", "recursive", "createParents", "command", "params"];
 
-function CanvasFrame({ controller, sessionId, slot = 1, latestRev, zoom, visible = true, focusOnPromote = false, dataRev = 0, dataPayload = null, dataPatch = null, onPanelKey = null }) {
+function CanvasFrame({ controller, sessionId, slot = 1, latestRev, zoom, visible = true, focusOnPromote = false, dataRev = 0, dataPayload = null, dataPatch = null, onPanelKey = null, comments = null }) {
     const panelKeyRef = React.useRef(onPanelKey); panelKeyRef.current = onPanelKey;
     const panelKeys = Boolean(onPanelKey);
     const [live, setLive] = React.useState(null);       // { url, rev }
@@ -9621,6 +9628,8 @@ function CanvasFrame({ controller, sessionId, slot = 1, latestRev, zoom, visible
         try { frameWindow.postMessage(message, "*"); } catch { /* frame mid-teardown */ }
     }, []);
     const canvasDownloadRef = React.useRef(false);
+    const commentInject = Boolean(comments?.inject);
+    useCanvasCommentFrameBridge({ comments, live, liveIframeElRef, postToCanvas, sessionId, slot, visible });
     // canvas-ws: why the server refused this app's manifest, shown until a redraw.
     // A page shows only its own guess; the owner needs the real reason.
     const [brokenManifest, setBrokenManifest] = React.useState(null);
@@ -9827,6 +9836,12 @@ function CanvasFrame({ controller, sessionId, slot = 1, latestRev, zoom, visible
                 const fail = (error, code = "ERROR") => post({ type: "canvas-kv-result", id, ok: false, error: String(error?.message || error || "failed"), code: error?.code || code });
                 if (typeof transport?.readCanvasKv !== "function") { fail("the canvas KV store is not available on this deployment", "UNAVAILABLE"); return; }
                 const op = String(payload.op || "");
+                // Canvas comment rows (cm/) never reach or leave the page.
+                const localAnswer = canvasKvBridgeLocalAnswer(op, payload.key);
+                if (localAnswer) {
+                    post({ type: "canvas-kv-result", id, ...localAnswer });
+                    return;
+                }
                 if (!fromLive && (op === "put" || op === "delete")) {
                     fail("the canvas is still loading; retry the write in a moment", "NOT_READY");
                     return;
@@ -9967,6 +9982,8 @@ function CanvasFrame({ controller, sessionId, slot = 1, latestRev, zoom, visible
         if (!controller || !sessionId || typeof controller.subscribeCanvasKv !== "function") return undefined;
         return controller.subscribeCanvasKv(sessionId, (change) => {
             if (!change || Number(change.slot) !== Number(slot)) return;
+            // Canvas comment rows are the portal's, never the page's.
+            if (isCanvasCommentKey(change.key)) return;
             // A page the canvas navigated to is not the canvas: no values.
             if (liveIframeElRef.current?.dataset.leftPage) return;
             const frameWindow = liveIframeElRef.current?.contentWindow;
@@ -9984,7 +10001,7 @@ function CanvasFrame({ controller, sessionId, slot = 1, latestRev, zoom, visible
         if (!controller || !sessionId || !latestRev) return undefined;
         let cancelled = false;
         let retryTimer = null;
-        fetchArtifactHtmlObjectUrl(controller, sessionId, slot <= 1 ? "canvas.html" : `canvas${slot}.html`, panelKeys, true)
+        fetchArtifactHtmlObjectUrl(controller, sessionId, slot <= 1 ? "canvas.html" : `canvas${slot}.html`, panelKeys, true, false, commentInject)
             .then((url) => {
                 if (cancelled) { URL.revokeObjectURL(url); return; }
                 // A staging revision that never loaded is superseded here —
@@ -10012,7 +10029,7 @@ function CanvasFrame({ controller, sessionId, slot = 1, latestRev, zoom, visible
             cancelled = true;
             if (retryTimer) clearTimeout(retryTimer);
         };
-    }, [controller, sessionId, slot, latestRev, retryTick, panelKeys]);
+    }, [controller, sessionId, slot, latestRev, retryTick, panelKeys, commentInject]);
 
     // Session switch / unmount: drop both frames — a different session is a
     // different document, and showing the old canvas under a new session is a
@@ -10319,6 +10336,10 @@ function CanvasPane({ controller, mobile = false, visible = true, focusOnPromote
     }, [controller, view.sessionId, visible]);
 
     const zenOn = useControllerSelector(controller, (s) => s?.ui?.canvasZen === true);
+    // Canvas comments: the header toggle, the box, the list (canvas-comments-layer.js).
+    const commentsUi = useCanvasCommentsUi({ controller, view, mobile, visible: visible && onCanvas });
+    // A cleared canvas keeps its threads reachable through the list.
+    const showComments = onCanvas && (view.exists || commentsUi.comments.threads.length > 0);
     const [shareOpen, setShareOpen] = React.useState(false);
     const [toolbarSlot, setToolbarSlot] = React.useState(null);
     React.useEffect(() => {
@@ -10355,6 +10376,8 @@ function CanvasPane({ controller, mobile = false, visible = true, focusOnPromote
     const foldable = mobile && maximized && landscape;
     const [pillOpen, setPillOpen] = React.useState(false);
     const pillTouch = React.useRef(0);
+    // A dialog opened from the controls keeps them open: the share dialog, the comment box or the thread list.
+    const holdPill = shareOpen || Boolean(commentsUi.listOpen || commentsUi.draft);
     React.useEffect(() => { if (!foldable) setPillOpen(false); }, [foldable]);
     React.useEffect(() => {
         if (!foldable || !pillOpen) return undefined;
@@ -10362,15 +10385,14 @@ function CanvasPane({ controller, mobile = false, visible = true, focusOnPromote
         const arm = () => {
             clearTimeout(timer);
             timer = setTimeout(() => {
-                // A dialog opened from the controls keeps them open.
-                if (shareOpen) { arm(); return; }
+                if (holdPill) { arm(); return; }
                 setPillOpen(false);
             }, CANVAS_PILL_FOLD_MS);
         };
         arm();
         pillTouch.current = arm;
         return () => { clearTimeout(timer); pillTouch.current = 0; };
-    }, [foldable, pillOpen, shareOpen]);
+    }, [foldable, pillOpen, holdPill]);
     const folded = foldable && !pillOpen;
     // Zen and full screen, one set for the canvas and the Workflow tab (owner, 2026-11-06T06:28Z: "exact same behavior as
     // the canvas"). Both use the same stored flags, so switching between the canvas and the Workflow tab keeps the mode.
@@ -10427,6 +10449,7 @@ function CanvasPane({ controller, mobile = false, visible = true, focusOnPromote
                 React.createElement("span", { className: "ps-artifact-pane-type", title: onCanvas ? (view.note || undefined) : undefined },
                     onCanvas ? (isWorkflow ? "Details" : view.exists ? `${view.name ? `${view.name} \u00b7 ` : ""}rev ${view.latestRev}` : "") : "Workspace"),
                 onCanvas && !isWorkflow ? React.createElement(CanvasSlotControls, { controller, view, compact: true }) : null,
+                showComments ? React.createElement(CanvasCommentsHeaderControl, { ui: commentsUi, variant: "strip" }) : null,
                 onCanvas && view.exists && !isWorkflow
                     ? React.createElement("button", {
                         type: "button",
@@ -10445,6 +10468,8 @@ function CanvasPane({ controller, mobile = false, visible = true, focusOnPromote
                 : null,
             onCanvas && !isWorkflow ? React.createElement(CanvasSlotControls, { controller, view, compact: true }) : null,
             onCanvas && view.exists && !isWorkflow ? React.createElement(HtmlZoomControl, { zoom, setZoom }) : null,
+            showComments ? React.createElement(CanvasCommentsSendChip, { ui: commentsUi }) : null,
+            showComments ? React.createElement(CanvasCommentsHeaderControl, { ui: commentsUi, variant: "toolbar" }) : null,
             React.createElement("button", {
                 type: "button",
                 className: `ps-artifact-pane-btn${zenOn ? " is-active" : ""}`,
@@ -10476,6 +10501,8 @@ function CanvasPane({ controller, mobile = false, visible = true, focusOnPromote
                 onCanvas && !isWorkflow ? React.createElement(CanvasSlotControls, { controller, view }) : null),
             React.createElement("span", { className: "ps-artifact-pane-actions" },
                 onCanvas && view.exists && !isWorkflow ? React.createElement(HtmlZoomControl, { zoom, setZoom }) : null,
+                showComments ? React.createElement(CanvasCommentsSendChip, { ui: commentsUi }) : null,
+                showComments ? React.createElement(CanvasCommentsHeaderControl, { ui: commentsUi, variant: "bar" }) : null,
                 onCanvas && view.exists && !isWorkflow
                     ? React.createElement("button", {
                         type: "button",
@@ -10508,7 +10535,7 @@ function CanvasPane({ controller, mobile = false, visible = true, focusOnPromote
             ...(onCanvas ? {} : { "aria-hidden": "true" }) },
             activeWorkflow
                 ? React.createElement("div", { className: "ps-canvas-blank" }, React.createElement("p", null, "This Workflow is shown in the middle."))
-                : view.exists
+                : React.createElement(CanvasCommentsSurface, { ui: commentsUi }, view.exists
                 ? React.createElement(CanvasFrame, {
                     key: `slot:${view.slot}`,
                     controller,
@@ -10521,11 +10548,12 @@ function CanvasPane({ controller, mobile = false, visible = true, focusOnPromote
                     dataRev: view.latestDataRev,
                     dataPayload: view.dataPayload,
                     dataPatch: view.dataPatch,
+                    comments: commentsUi.frame,
                 })
                 : React.createElement("div", { className: "ps-canvas-blank" },
                     React.createElement("p", { className: "ps-canvas-blank-title" }, "Nothing on the canvas yet."),
                     React.createElement("p", null,
-                        "Ask the agent to draw — a dashboard, a chart, a diagram — or it will draw when it has something worth showing."))),
+                        "Ask the agent to draw — a dashboard, a chart, a diagram — or it will draw when it has something worth showing.")))),
         workspaceTab && hasOpenedWorkspaceRef.current
             ? React.createElement("div", { className: `ps-side-pane-layer${onCanvas || onWorkflow ? " is-parked" : ""}`, inert: onCanvas || onWorkflow,
                 ...(onCanvas || onWorkflow ? { "aria-hidden": "true" } : {}) },

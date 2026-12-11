@@ -45,7 +45,7 @@ import { WORKFLOW_CONTROLLER_VERSION, workflowLiveControllerInstanceId } from ".
 import { nodeExecutionIdFor } from "../../src/workflow/store.ts";
 import { NodeSdkTransport } from "../../../app/host/src/node-sdk-transport.js";
 import { canvasArtifactFilename } from "../../api/src/canvas-slots.js";
-import { writeCanvasKv } from "../../dist/canvas-kv.js";
+import { writeCanvasKv, writeCanvasCommentRow } from "../../dist/canvas-kv.js";
 import { createCanvasOperations } from "../../dist/canvas-operations.js";
 
 const TIMEOUT = 120_000;
@@ -86,6 +86,9 @@ describe("canvas KV: agent steps do not read rows a person typed", () => {
             await catalog.setCanvasKvAccess(P, 1, "owner");
             const kinds = (await catalog.canvasKvList(P, 1, null, 10, null)).map((r) => `${r.key}:${r.value.by.kind}`).join(",");
             assertEqual(kinds, "app/b:agent,app/c:link,ui/a:user");
+            // A comment row an agent wrote: still hidden from an agent step.
+            const cm = await writeCanvasCommentRow(catalog, P, 1, "cm/t/agentrow01", { text: "agent reply" }, 0, { kind: "agent", id: `agent:${P}`, label: "agent" });
+            assertEqual(cm.ok, true, JSON.stringify(cm));
 
             let lineage = "agent-step";
             const fakeStore = {
@@ -117,13 +120,16 @@ describe("canvas KV: agent steps do not read rows a person typed", () => {
             assertEqual(JSON.stringify(await kv({ op: "get", key: "ui/a", session_id: P })), JSON.stringify({ found: false, key: "ui/a" }));
             assertEqual(JSON.stringify(await kv({ op: "get", key: "app/c", session_id: P })), JSON.stringify({ found: false, key: "app/c" }));
             assertEqual((await kv({ op: "get", key: "app/b", session_id: P })).found, true);
+            assertEqual(JSON.stringify(await kv({ op: "get", key: "cm/t/agentrow01", session_id: P })), JSON.stringify({ found: false, key: "cm/t/agentrow01" }));
+            assertEqual(keys(await kv({ op: "list", prefix: "cm/", session_id: P })), "");
             // "parent" from the step reaches P, with the same filter.
             assertEqual(keys(await kv({ op: "list", session_id: "parent" })), "app/b");
 
             // Outside every agent step (agentRoot null): all three.
             lineage = "outside";
-            assertEqual(keys(await kv({ op: "list", session_id: P })), "app/b,app/c,ui/a");
+            assertEqual(keys(await kv({ op: "list", session_id: P })), "app/b,app/c,cm/t/agentrow01,ui/a");
             assertEqual((await kv({ op: "get", key: "ui/a", session_id: P })).v.typed, "by a person");
+            assertEqual((await kv({ op: "get", key: "cm/t/agentrow01", session_id: P })).src, "cm", "the agent reads comment rows raw");
 
             // A lineage read that throws: an explicit error, no row, and never an empty result.
             lineage = "throws";
@@ -133,7 +139,7 @@ describe("canvas KV: agent steps do not read rows a person typed", () => {
 
             // The real workflow store: S has no agent invocation recorded, so it is outside every agent step.
             const real = createCanvasOperations(deps(catalog)).canvasKv;
-            assertEqual(keys(await real({ op: "list", session_id: P })), "app/b,app/c,ui/a");
+            assertEqual(keys(await real({ op: "list", session_id: P })), "app/b,app/c,cm/t/agentrow01,ui/a");
         } finally {
             await catalog.close?.();
         }

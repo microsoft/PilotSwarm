@@ -20,8 +20,11 @@ import type { SessionCatalog } from "./cms.js";
 import type { ArtifactStore } from "./session-store.js";
 import type { FactStore } from "./facts-store.js";
 import { extractCanvasAppManifest, canvasAppCard, normalizeCanvasResponseContract } from "./canvas-app-manifest.js";
-import { CANVAS_KV_LIST_PAGE, CANVAS_KV_MAX_KEYS, readCanvasKv, writeCanvasKv, type CanvasKvEntry } from "./canvas-kv.js";
+import {
+    CANVAS_COMMENT_THREAD_MAX_KEYS, CANVAS_KV_LIST_PAGE, CANVAS_KV_MAX_KEYS, readCanvasKv, writeCanvasKv, type CanvasKvEntry,
+} from "./canvas-kv.js";
 import { publishCanvasApp } from "./canvas-app-catalog.js";
+import { canvasCommentAutoOn, canvasCommentClearedRevFromEvents, canvasCommentOp, type CanvasCommentStore } from "./canvas-comments.js";
 import { CANVAS_SLOT_ERROR, WORKFLOW_SCRIPT_MUST_NAME_CANVAS, canvasArtifactFilename, normalizeCanvasSlot, eventSlot, latestCanvasEventData, latestCanvasRev } from "./canvas-support.js";
 import { CANVAS_EVENT_WINDOW } from "../api/src/canvas-slots.js";
 import { isOwnerOnlyArtifact } from "../api/src/session-authz.js";
@@ -293,16 +296,20 @@ async function agentStepReadMode(deps: CanvasOperationDeps): Promise<{ mode: "sh
 
 /**
  * D9: the most store pages one canvas_kv list in an agent step's subtree
- * reads. A canvas holds at most CANVAS_KV_MAX_KEYS live keys, so a store that
- * does not change during the list is read to its end in
- * CANVAS_KV_MAX_KEYS / CANVAS_KV_LIST_PAGE + 1 pages (the last one short or
- * empty). One more page leaves room for writes during the read.
+ * reads. A canvas holds at most CANVAS_KV_MAX_KEYS app keys and
+ * CANVAS_COMMENT_THREAD_MAX_KEYS comment threads, so a store that does not
+ * change during the list is read to its end in
+ * (CANVAS_KV_MAX_KEYS + CANVAS_COMMENT_THREAD_MAX_KEYS) / CANVAS_KV_LIST_PAGE + 1
+ * pages (the last one short or empty). One more page leaves room for writes
+ * during the read. The store query already leaves out cm/ rows, so the
+ * comment threads are headroom.
  */
-export const AGENT_STEP_LIST_MAX_PAGES = Math.floor(CANVAS_KV_MAX_KEYS / CANVAS_KV_LIST_PAGE) + 2;
+export const AGENT_STEP_LIST_MAX_PAGES = Math.floor((CANVAS_KV_MAX_KEYS + CANVAS_COMMENT_THREAD_MAX_KEYS) / CANVAS_KV_LIST_PAGE) + 2;
 
 /**
  * D9: canvas_kv list for a reader in an agent step's subtree. Only agent
- * rows, and a cursor that never names a hidden row: nextAfter is the key of
+ * rows, never a cm/ row (the store query leaves them out, before paging),
+ * and a cursor that never names a hidden row: nextAfter is the key of
  * the last row returned, and it is set only when another agent row follows.
  * The store is read in whole pages, past hidden rows, until limit + 1 agent
  * rows are found or the rows run out, so neither the cursor nor its
@@ -320,7 +327,7 @@ async function listForAgentStep(
     let after = query.after;
     let policy: Awaited<ReturnType<typeof readCanvasKv>>["policy"] | undefined;
     for (let pages = 1; ; pages++) {
-        const read = await readCanvasKv(store, target, slot, principal, { prefix: query.prefix, limit: CANVAS_KV_LIST_PAGE, after });
+        const read = await readCanvasKv(store, target, slot, principal, { prefix: query.prefix, limit: CANVAS_KV_LIST_PAGE, after }, { hideComments: true });
         policy ??= read.policy;
         visible.push(...read.entries.filter(visibleToAgentStep));
         if (visible.length > limit || !read.nextAfter) break;
@@ -370,7 +377,20 @@ async function readAgentStepDocument(
 }
 
 export type CanvasOperations = Pick<ReturnType<typeof createCanvasOperations>,
-    "drawCanvas" | "updateCanvas" | "showCanvas" | "readCanvas" | "canvasKv" | "publishCanvasApp">;
+    "drawCanvas" | "updateCanvas" | "showCanvas" | "readCanvas" | "canvasKv" | "canvasComment" | "publishCanvasApp">;
+
+/**
+ * Canvas comments: the clear revision a draw carries. A clear draw (no html) is its own; any other draw carries the
+ * latest one, from the canvas record or, without one, from the latest draw event.
+ */
+async function carriedClearedRev(catalog: any, target: string, slot: number): Promise<number> {
+    let fromRecord = 0;
+    try {
+        fromRecord = Number((await catalog.getCanvasCommentSettings?.(target, slot))?.clearedRev) || 0;
+    } catch { /* the event decides */ }
+    // The recent draw events too: a record write can fail after its draw event, and the record would miss that clear.
+    return Math.max(fromRecord, await canvasCommentClearedRevFromEvents(catalog, target, slot));
+}
 
 export function createCanvasOperations(deps: CanvasOperationDeps) {
     const { catalog, artifactStore, factStore, workerNodeId } = deps;
@@ -468,6 +488,9 @@ export function createCanvasOperations(deps: CanvasOperationDeps) {
                 }
                 const app = canvasAppCard(extraction.manifest);
                 const note = args.note ? String(args.note) : undefined;
+                // Canvas comments: the page's opt-out, and the latest clear (this draw, when it clears the canvas).
+                const comments = extraction.manifest?.comments !== false;
+                const priorClearedRev = html ? await carriedClearedRev(catalog, target, slot) : 0;
                 // Atomic rev mint (multi-writer safe), AFTER every
                 // validation refusal above: the mint writes latest_rev
                 // into the 0045 cache, and a rev minted for a draw
@@ -518,6 +541,8 @@ export function createCanvasOperations(deps: CanvasOperationDeps) {
                         // event so the portal reads it with the rev it
                         // belongs to, never an older page's.
                         workspace: extraction.manifest?.workspace ?? null,
+                        comments,
+                        clearedRev: html ? priorClearedRev : rev,
                         ...(extraction.error ? { manifestError: String(extraction.error).slice(0, 300) } : {}),
                         ...(source ? { source } : {}),
                         // Attribution: who actually drew this revision.
@@ -557,6 +582,17 @@ export function createCanvasOperations(deps: CanvasOperationDeps) {
                     }
                 }
                 if (kvManifestWarning) manifestWarning = manifestWarning ? `${manifestWarning} ${kvManifestWarning}` : kvManifestWarning;
+                // Canvas comments (migration 0107): the record the comment operations read. Non-fatal: they fall
+                // back to the draw event. Then, after a non-empty draw, comment mode turns on when open threads
+                // exist. A crash between the event and these writes leaves the mode as it was (accepted).
+                try {
+                    await (catalog as any).setCanvasCommentSettings?.(target, slot, { rev, comments, clearedRev: html ? priorClearedRev : rev });
+                } catch { /* comment operations read the draw event */ }
+                if (html && comments && typeof (catalog as any).canvasKvWrite === "function") {
+                    try {
+                        await canvasCommentAutoOn(catalog as any, target, slot, rev, { kind: "agent", id: `agent:${deps.writerSessionId}`, label: "agent" });
+                    } catch { /* the mode stays as it was */ }
+                }
                 // The data plane (migration 0047): doc pointer for
                 // live viewers + RESET of the data mirror — the new
                 // page starts from its own initial state, never the
@@ -726,7 +762,8 @@ export function createCanvasOperations(deps: CanvasOperationDeps) {
                         if (!args.key) return { error: "key is required for get (use list with a prefix to browse)" };
                         const visibility = await agentStepReadMode(deps);
                         if (visibility.mode === "fail") return { error: visibility.error };
-                        const read = await readCanvasKv(store, target, slot, principal, { key: args.key });
+                        // An agent step never sees a cm/ row, whoever wrote it.
+                        const read = await readCanvasKv(store, target, slot, principal, { key: args.key }, { hideComments: visibility.mode === "hide" });
                         const hit = read.entries[0];
                         return hit && (visibility.mode === "show" || visibleToAgentStep(hit)) ? { found: true, ...hit } : { found: false, key: args.key };
                     }
@@ -758,6 +795,27 @@ export function createCanvasOperations(deps: CanvasOperationDeps) {
                     default:
                         return { error: `op must be get, put, list or delete (got ${String((args as any).op)})` };
                 }
+            } catch (err: any) {
+                return { error: err?.message || String(err) };
+            }
+        },
+        // Canvas comments: the agent's comment interface (canvas_comment). Same operations as the people's route;
+        // the principal is the session itself, on its own canvas only. A Workflow agent step's subtree is refused,
+        // and a Workflow script has no comment tool.
+        canvasComment: async (args: Record<string, unknown>) => {
+            if (!catalog) return { error: "canvas comments require the CMS catalog" };
+            if (typeof (catalog as any).canvasKvWrite !== "function") return { error: "this deployment's catalog predates the canvas KV store (migration 0064)" };
+            if (deps.mode === "script") return { error: "a Workflow script cannot use canvas comments" };
+            const visibility = await agentStepReadMode(deps);
+            if (visibility.mode === "fail") return { error: visibility.error };
+            const request = { ...args, slot: args.slot ?? 1 };
+            try {
+                return await canvasCommentOp({
+                    store: catalog as unknown as CanvasCommentStore,
+                    sessionId: deps.writerSessionId,
+                    agentStep: visibility.mode === "hide",
+                    beforeWrite: deps.fence ? (step) => deps.fence!("canvas_comment", step) : undefined,
+                }, { kind: "agent", sessionId: deps.writerSessionId }, request);
             } catch (err: any) {
                 return { error: err?.message || String(err) };
             }

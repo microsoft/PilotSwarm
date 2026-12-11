@@ -1,5 +1,6 @@
 import { formatHumanDurationSeconds, formatTimestamp, shortModelName, shortSessionId, stripTerminalMarkupTags, summarizeJson } from "./formatting.js";
 import { CANVAS_ACTION_PREFIX, isCanvasActionContent, parseCanvasActionContent } from "./canvas-actions.js";
+import { CANVAS_COMMENTS_PREFIX, parseCanvasCommentsContent } from "./canvas-comments.js";
 import { formatCompactionActivityRuns } from "./context-usage.js";
 import { canonicalSystemTitle } from "./system-titles.js";
 import { matchesSessionError } from "./session-warning.js";
@@ -661,8 +662,38 @@ function sameSplitSourceEvent(left, right) {
     return Boolean(leftBase && leftBase === splitEventBaseId(right.id));
 }
 
+/**
+ * One line as a canvas card: a canvas action, or a canvas comment send
+ * (`[canvas-comments] {json}`, always one line). Null for anything else.
+ */
+function parseCanvasCardLine(line) {
+    const action = parseCanvasActionContent(line);
+    if (action) return { kind: "canvas-action", ...action };
+    const comments = parseCanvasCommentsContent(line);
+    if (comments) return { kind: "canvas-comments", ...comments };
+    return null;
+}
+
+/** The chat item of a canvas comment send. */
+function buildCanvasCommentsItem(event, parsed, text, id, clientMessageIds) {
+    return {
+        id,
+        kind: "canvas-comments",
+        role: "user",
+        count: parsed.count,
+        items: parsed.items,
+        batch: parsed.batch,
+        slot: parsed.slot,
+        text,
+        time: formatTimestamp(event.createdAt),
+        createdAt: event.createdAt instanceof Date ? event.createdAt.getTime() : new Date(event.createdAt).getTime(),
+        ...(Array.isArray(clientMessageIds) && clientMessageIds.length > 0 ? { clientMessageIds } : {}),
+    };
+}
+
 function splitMergedCanvasActionSegments(visibleText, leadingFrom = null) {
-    if (typeof visibleText !== "string" || !visibleText.includes(CANVAS_ACTION_PREFIX)) return null;
+    if (typeof visibleText !== "string"
+        || (!visibleText.includes(CANVAS_ACTION_PREFIX) && !visibleText.includes(CANVAS_COMMENTS_PREFIX))) return null;
     const lines = visibleText.split("\n");
 
     // First pass: mark lines that parse as canonical canvas actions outside
@@ -688,7 +719,7 @@ function splitMergedCanvasActionSegments(visibleText, leadingFrom = null) {
             continue;
         }
         if (activeFenceChar) continue;
-        parsedByLine[index] = parseCanvasActionContent(line);
+        parsedByLine[index] = parseCanvasCardLine(line);
     }
 
     const isActionLine = new Array(lines.length).fill(false);
@@ -745,12 +776,14 @@ function splitMergedCanvasActionSegments(visibleText, leadingFrom = null) {
         if (isActionLine[index]) {
             const parsed = parsedByLine[index];
             flushText();
-            segments.push({
-                kind: "canvas-action",
-                action: parsed.action,
-                data: parsed.data,
-                text: line,
-            });
+            segments.push(parsed.kind === "canvas-comments"
+                ? { kind: "canvas-comments", comments: parsed, text: line }
+                : {
+                    kind: "canvas-action",
+                    action: parsed.action,
+                    data: parsed.data,
+                    text: line,
+                });
         } else {
             textLines.push(line);
         }
@@ -820,8 +853,9 @@ function buildUserMessageItems(event) {
         const leadingFrom = stampedUserSender && leadingFromMatch ? leadingFromMatch[1] : null;
         const visibleText = stripLeadingSenderMarker(extracted);
 
-        // Single-action turns stay on the exact existing builder path.
-        if (!(isCanvasActionContent(visibleText) && parseCanvasActionContent(visibleText))) {
+        // Single-card turns stay on the exact existing builder path.
+        if (!(isCanvasActionContent(visibleText) && parseCanvasActionContent(visibleText))
+            && !parseCanvasCommentsContent(visibleText)) {
             const segments = splitMergedCanvasActionSegments(visibleText, leadingFrom);
             const attachments = Array.isArray(data.attachments)
                 ? data.attachments.filter((a) => a && typeof a.filename === "string" && a.filename)
@@ -848,6 +882,12 @@ function buildUserMessageItems(event) {
                         ? `${event.sessionId}:${event.seq}`
                         : `${event.sessionId}:${event.seq}${SPLIT_ITEM_MARKER}${index}`;
                     const ids = assignedIds[index] || [];
+                    if (segment.kind === "canvas-comments") {
+                        // Its batch id is its own client message id.
+                        const batchIds = segment.comments.batch && clientMessageIds.includes(segment.comments.batch)
+                            ? [segment.comments.batch] : ids;
+                        return buildCanvasCommentsItem(event, segment.comments, segment.text, id, batchIds);
+                    }
                     if (segment.kind === "canvas-action") {
                         return {
                             id,
@@ -1002,6 +1042,9 @@ function areMessagesEquivalent(left, right) {
         return left.kind === right.kind && left.id === right.id;
     }
     if ((left.kind === "canvas-action") !== (right.kind === "canvas-action")) {
+        return false;
+    }
+    if ((left.kind === "canvas-comments") !== (right.kind === "canvas-comments")) {
         return false;
     }
     // Distinct items split from the same durable event (e.g. two identical
@@ -1229,6 +1272,16 @@ function buildChatMessage(event, role, { neutral = false } = {}) {
     // ordinary chat line with its raw JSON payload showing.
     const visibleText = stripLeadingSenderMarker(extractVisibleChatText(rawText, role));
 
+    // A canvas comment send: `[canvas-comments] {json}` on one line, sent by
+    // the server for the person who sent saved comments. Recognized by its
+    // prefix, as canvas actions are. One collapsed line in every host.
+    if (role === "user" && !neutral) {
+        const comments = parseCanvasCommentsContent(visibleText);
+        if (comments) {
+            return buildCanvasCommentsItem(event, comments, visibleText, `${event.sessionId}:${event.seq}`,
+                Array.isArray(event?.data?.clientMessageIds) ? event.data.clientMessageIds.filter((id) => typeof id === "string" && id) : []);
+        }
+    }
     // A structured canvas response — the browser sent it on the viewer's
     // behalf after validating it against the drawn contract. One item shape
     // from ONE builder, so bulk load and live append cannot disagree. The
@@ -2190,7 +2243,7 @@ export function appendEventToHistory(history, event) {
                 && item.clientMessageIds.some((id) => next.stoppedMessageIds.includes(id))) {
                 item.stopped = true;
             }
-            if (item.role === "user" && item.kind !== "canvas-action") {
+            if (item.role === "user" && item.kind !== "canvas-action" && item.kind !== "canvas-comments") {
                 next.chat = reconcileOptimisticMessage(next.chat, item);
             }
         }

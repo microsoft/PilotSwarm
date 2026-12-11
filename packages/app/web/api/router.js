@@ -4,6 +4,7 @@ import { API_VERSION, OPERATIONS, coerceQueryValue } from "pilotswarm-sdk/api";
 import { getAuthConfig } from "../auth.js";
 import { getPublicAuthContext } from "../auth/authz/engine.js";
 import { errorDetail } from "./error-detail.js";
+import { isPortalOrigin } from "./portal-origin.js";
 
 /**
  * The versioned Web API router (`/api/v1`).
@@ -125,6 +126,59 @@ function collectParams(op, req) {
     return params;
 }
 
+// Canvas comment answers are the CommentResult itself; a refusal keeps its
+// body and gets the status of its code.
+const COMMENT_STATUS_BY_CODE = {
+    INVALID_REQUEST: 400,
+    FORBIDDEN: 403,
+    NOT_FOUND: 404,
+    CONFLICT: 409,
+    QUOTA: 409,
+    OPTED_OUT: 409,
+    TOO_LARGE: 413,
+    RATE_LIMITED: 429,
+};
+
+function sendCommentRefusal(res, status, code, message) {
+    res.status(status).json({ ok: false, code, error: message });
+}
+
+/** The canvas comment route's body limit: one comment row is at most 32 KB. */
+export const CANVAS_COMMENT_BODY_LIMIT = "128kb";
+
+/**
+ * The checks that come before anything reads the body: the exact portal
+ * Origin, then JSON only. The server mounts these, with the route's own
+ * bounded JSON parser, ahead of its global body parser, so a request from
+ * another origin is refused before its body is parsed.
+ */
+export function canvasCommentRequestGuard(req, res, next) {
+    if (!isPortalOrigin(req)) {
+        sendCommentRefusal(res, 403, "FORBIDDEN", "Canvas comments are accepted only from the portal itself.");
+        return;
+    }
+    if (!req.is("application/json")) {
+        sendCommentRefusal(res, 415, "INVALID_REQUEST", "Canvas comment requests must be JSON (content-type: application/json).");
+        return;
+    }
+    next();
+}
+
+/** The route's own JSON parser and its error answers, in CommentResult shape. */
+export function canvasCommentBodyParsers() {
+    return [
+        express.json({ limit: CANVAS_COMMENT_BODY_LIMIT }),
+        (error, _req, res, next) => {
+            if (!error) return next();
+            if (error?.type === "entity.too.large") {
+                sendCommentRefusal(res, 413, "TOO_LARGE", "The comment request is too large.");
+                return;
+            }
+            sendCommentRefusal(res, 400, "INVALID_REQUEST", "The comment request is not valid JSON.");
+        },
+    ];
+}
+
 export function createApiRouter({ runtime, requireAuth }) {
     const router = express.Router();
 
@@ -138,6 +192,32 @@ export function createApiRouter({ runtime, requireAuth }) {
             res.json(await getAuthConfig(req));
         } catch (error) {
             sendError(res, error);
+        }
+    });
+
+    // ── Canvas comments (design "Comment Operations") ───────────────────
+    // A person's comment operation. The Origin must be exactly the portal's:
+    // the canvas frame (Origin "null") and other sites never comment in the
+    // viewer's name, even where the browser attaches the identity itself (a
+    // proxy deployment). Checked before authentication. JSON only. The answer
+    // is the CommentResult itself, refusals included, not the API envelope.
+    router.post("/sessions/:sessionId/canvas-comments", canvasCommentRequestGuard, ...canvasCommentBodyParsers(), requireAuth, async (req, res) => {
+        const sessionId = String(req.params.sessionId);
+        if (!SAFE_ID.test(sessionId) || sessionId.includes("..")) {
+            sendCommentRefusal(res, 400, "INVALID_REQUEST", "Invalid sessionId");
+            return;
+        }
+        try {
+            const result = await runtime.canvasComments(sessionId, req.body, req.auth);
+            if (result && typeof result === "object" && result.ok === false) {
+                res.status(COMMENT_STATUS_BY_CODE[result.code] || 400).json(result);
+                return;
+            }
+            res.json(result);
+        } catch (error) {
+            const status = COMMENT_STATUS_BY_CODE[error?.code] || statusForError(error);
+            const code = error?.code || (status === 404 ? "NOT_FOUND" : status === 400 ? "INVALID_REQUEST" : "INTERNAL_ERROR");
+            sendCommentRefusal(res, status, code, errorDetail(error, status, code).message);
         }
     });
 
