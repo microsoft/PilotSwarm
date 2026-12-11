@@ -23,7 +23,6 @@
  */
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { identityFlagOn } from "../identity-sessions.js";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -82,7 +81,6 @@ export class ScriptSandboxUnavailableError extends Error {
 
 /** The catalog read classification needs (optional: a catalog without it cannot classify, so the run is refused). */
 export interface ScriptIdentityCatalog {
-    identitySchemaAvailable?(): boolean;
     getSessionIdentity?(sessionId: string): Promise<{ mode: string } | null>;
 }
 
@@ -104,11 +102,9 @@ export async function classifyScriptIdentity(catalog: ScriptIdentityCatalog | nu
         + "run was refused; it never runs with the worker's credentials." });
     let lookup: ScriptIdentityCatalog["getSessionIdentity"];
     try { lookup = catalog?.getSessionIdentity; } catch { return refused("the catalog could not be read"); }
-    const identitySchemaMissing = typeof catalog?.identitySchemaAvailable === "function"
-        && !catalog.identitySchemaAvailable();
-    if (identitySchemaMissing || (typeof lookup !== "function" && !identityFlagOn(process.env))) {
-        return { kind: "managed" };
-    }
+    // Neither this process's identity setting nor a store's schema proves what a persisted session is: only the lookup's
+    // answer for this session does. The real catalog answers { mode: "managed" } for every live session on a store
+    // without the identity columns, so identity-off deployments run scripts as before.
     if (typeof lookup !== "function") return refused("this server cannot look up session identities");
     let identity: unknown;
     try { identity = await lookup.call(catalog, workflowSessionId); } catch { return refused("the identity lookup failed"); }
