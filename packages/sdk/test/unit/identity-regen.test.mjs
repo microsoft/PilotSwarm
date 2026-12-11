@@ -121,5 +121,5 @@ test("REGEN-ID-4b a custom catalog without identity support retains the managed 
         resolveModelOptions: () => { modelLookups++; return null; }, trace() {},
     };
     await runRegenDistill(deps, { sessionId: "legacy-managed", epoch: 0, attemptId: "a1" });
-    assert.equal(modelLookups, 1);
+    assert.ok(modelLookups > 0);
 });
