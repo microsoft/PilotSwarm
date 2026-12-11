@@ -256,18 +256,51 @@ async function setResult(outcome, output = null) {
 /** The SDK's `engines.node` range; a script runs only on a worker Node inside it. */
 export const WORKFLOW_NODE_ENGINES = "^24.22.1 || >=26.12.1";
 
+function parseNodeVersion(version: string): [number, number, number] | null {
+    const match = /^v?(\d+)\.(\d+)\.(\d+)/.exec(String(version ?? "").trim());
+    if (!match) return null;
+    return [Number(match[1]), Number(match[2]), Number(match[3])];
+}
+
 /**
  * Whether `version` (a `process.versions.node` string such as "24.22.1") is in
  * {@link WORKFLOW_NODE_ENGINES}. Stage 2.5 (PR 235 1c5b1530): the permission
  * flags a script runs with behave as documented only in that range.
  */
 export function workflowNodeVersionSupported(version: string): boolean {
-    const match = /^v?(\d+)\.(\d+)\.(\d+)/.exec(String(version ?? "").trim());
-    if (!match) return false;
-    const [major, minor, patch] = match.slice(1).map(Number);
+    const parsed = parseNodeVersion(version);
+    if (!parsed) return false;
+    const [major, minor, patch] = parsed;
     if (major === 24) return minor > 22 || (minor === 22 && patch >= 1);
     if (major === 26) return minor > 12 || (minor === 12 && patch >= 1);
     return major > 26;
+}
+
+/**
+ * Why this worker's Node runtime cannot run script state `nodeId`, or `null` when it can.
+ *
+ * Refuses outside {@link WORKFLOW_NODE_ENGINES}, and refuses Node 26+ when `--allow-net` is absent
+ * from Node's allowed flags (otherwise `--permission` blocks the script's loopback broker with
+ * an opaque `ERR_ACCESS_DENIED`).
+ */
+export function workflowScriptRuntimeRefusal(
+    nodeId: string,
+    version: string,
+    allowedFlags: Pick<ReadonlySet<string>, "has"> | null | undefined,
+): string | null {
+    const parsed = parseNodeVersion(version);
+    if (!parsed || !workflowNodeVersionSupported(version)) {
+        return `Script state '${nodeId}' did not run: this worker runs Node ${version}, `
+            + `and a Workflow script runs only on Node ${WORKFLOW_NODE_ENGINES} (the SDK's engines range), `
+            + "whose permission model guards its files. Run the worker on a Node in that range.";
+    }
+    const [major] = parsed;
+    if (major >= 26 && !allowedFlags?.has("--allow-net")) {
+        return `Script state '${nodeId}' did not run: this worker runs Node ${version}, `
+            + "and Node 26+ requires --allow-net under --permission to reach the script broker, "
+            + "but --allow-net is absent from this Node build. Run the worker on a supported Node with --allow-net or on Node 24.";
+    }
+    return null;
 }
 
 class StreamTail {
@@ -382,10 +415,9 @@ function plainJsonProblem(value: unknown, path: string): string | null {
 export async function runScriptNode(request: RunScriptNodeRequest): Promise<RunScriptNodeResult> {
     const { node } = request;
     const executable = process.execPath;
-    if (!workflowNodeVersionSupported(process.versions.node)) {
-        throw new WorkflowExecutionError(`Script state '${node.id}' did not run: this worker runs Node ${process.versions.node}, `
-            + `and a Workflow script runs only on Node ${WORKFLOW_NODE_ENGINES} (the SDK's engines range), `
-            + "whose permission model guards its files. Run the worker on a Node in that range.");
+    const refusal = workflowScriptRuntimeRefusal(node.id, process.versions.node, process.allowedNodeEnvironmentFlags);
+    if (refusal !== null) {
+        throw new WorkflowExecutionError(refusal);
     }
     const startedAt = Date.now();
     const token = randomBytes(32).toString("hex");
