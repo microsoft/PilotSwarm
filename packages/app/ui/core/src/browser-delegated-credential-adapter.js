@@ -1,4 +1,5 @@
 const ADAPTERS = new Map();
+const UNAVAILABLE = new Set();
 const PROVIDER = /^[a-z][a-z0-9-]{0,31}$/;
 
 /**
@@ -15,6 +16,21 @@ export function registerBrowserDelegatedCredentialAdapter(providerId, adapter) {
     return adapter;
 }
 
+/**
+ * A provider whose configured adapter could not be loaded. Its targets are refused rather than handed to the
+ * portal's own sign-in, which belongs to another provider's flow.
+ */
+export function markBrowserDelegatedCredentialAdapterUnavailable(providerId) {
+    const id = String(providerId ?? "");
+    if (PROVIDER.test(id)) UNAVAILABLE.add(id);
+}
+
+async function unavailableAdapter() {
+    throw Object.assign(new Error("Sign-in for this service is not available on this portal"), { errorCode: "sign_in_unavailable" });
+}
+
 export function browserDelegatedCredentialAdapter(providerId) {
-    return ADAPTERS.get(String(providerId ?? "")) ?? null;
+    const id = String(providerId ?? "");
+    if (UNAVAILABLE.has(id)) return unavailableAdapter;
+    return ADAPTERS.get(id) ?? null;
 }

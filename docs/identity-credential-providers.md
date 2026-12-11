@@ -16,6 +16,9 @@ kinds remain the closed `managed` / `user` pair.
 The provider owns target resolution, settings checks, browser text, handoff validation, credential recheck and applying
 the credential to an outgoing request.
 
+`checkConfig`, `recheck` and `portal.checkSettings` are synchronous policy checks: they return or throw. A check that
+returns a promise or other thenable is refused with `IDENTITY_TOKEN_POLICY_ASYNC` before its result is used.
+
 ## Browser adapter modules
 
 A deployment can keep the stock portal and supply trusted, single-file browser ESM bundles:
@@ -45,11 +48,16 @@ validates the provider IDs and readable regular files at startup, serves only th
 URLs, and publishes IDs and URLs instead of server paths. The stock SPA imports and registers the module before it
 initializes provider-specific sign-in. Omitted or empty options perform no bundle fetch and preserve existing behavior.
 
+If a configured module fails to import, has no default export function, or collides with an adapter already registered
+for its provider, that provider's delegated sign-in fails closed in the browser. The portal never falls back to its own
+sign-in for that provider's targets. Ordinary portal sign-in and other providers are unaffected.
+
 ## Credential kinds and envelopes
 
 `credentialKinds` names the provider's supported opaque credential kinds; omission means `["bearer"]`. The portal seals
 the provider-returned credential, not the raw browser value. Envelope version, provider and kind are authenticated in
-the encryption associated data. Legacy envelopes with no metadata decode as bearer. Portal and worker providers must
+the encryption associated data. Legacy envelopes with no metadata decode as bearer only for a provider that declares
+`acceptsLegacyBearer: true` (the built-in Entra provider does); every other provider refuses them. Portal and worker providers must
 keep `provider.recheck` and `provider.apply` compatible with the credential shape they issue.
 
 The `encodeDelegatedCredential`, `decodeDelegatedCredential` and `DELEGATED_CREDENTIAL_ENVELOPE_VERSION` root exports

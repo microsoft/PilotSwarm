@@ -12,7 +12,7 @@ import { getTheme, matchesMobileViewport } from "pilotswarm/ui-core";
 import { selectSessionFilterExceptionNotice, selectStatusBar } from "pilotswarm/ui-core";
 import { BrowserPortalTransport } from "./browser-transport.js";
 import { usePortalAuth } from "./auth-client.js";
-import { registerBrowserDelegatedCredentialAdapter } from "pilotswarm/ui-core";
+import { loadBrowserDelegatedCredentialAdapters } from "./browser-credential-adapter-loader.js";
 import { PILOTSWARM_PORTAL_VERSION_LABEL } from "./version.js";
 import { createHeaderAccent } from "./header-accent.js";
 import {
@@ -143,17 +143,7 @@ async function loadPortalConfig() {
     if (payload?.ok === false) {
         throw new Error(payload.error || "Failed to load portal config");
     }
-    const adapters = payload?.portal?.browserDelegatedCredentialAdapters || {};
-    for (const [provider, url] of Object.entries(adapters)) {
-        try {
-            const module = await import(/* @vite-ignore */ url);
-            if (typeof module?.default !== "function") continue;
-            registerBrowserDelegatedCredentialAdapter(provider, module.default);
-        } catch {
-            // A broken or colliding deployment adapter disables only that provider's delegated flow. Ordinary
-            // portal sign-in remains available and no raw module error crosses the UI boundary.
-        }
-    }
+    await loadBrowserDelegatedCredentialAdapters(payload?.portal?.browserDelegatedCredentialAdapters);
     return {
         portal: payload?.portal || DEFAULT_PORTAL_CONFIG.portal,
         auth: payload?.auth || DEFAULT_PORTAL_CONFIG.auth,
