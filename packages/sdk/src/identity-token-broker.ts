@@ -41,7 +41,7 @@ import { getIdentityTokenResource, type IdentityTokenResource, type IdentityToke
 import { identitySecret, type IdentitySecret } from "./identity-secret-redaction.js";
 import { sanitizeIdentityTokenRequestedScope, type IdentityTokenRequestContext } from "./identity-token-store.js";
 import {
-    bearerCredential,
+    decodeDelegatedCredential,
     delegatedCredentialProviders,
     type DelegatedCredentialRegistry,
 } from "./identity-credential-provider.js";
@@ -194,7 +194,12 @@ export interface IdentityTokenLease {
 }
 
 export interface IdentityTokenBroker {
-    getToken(request: IdentityTokenRequest): Promise<{ token: IdentitySecret; expiresAt: number; lease: IdentityTokenLease }>;
+    getToken(request: IdentityTokenRequest): Promise<{
+        token: IdentitySecret;
+        expiresAt: number;
+        lease: IdentityTokenLease;
+        credential?: { version: number; provider: string; kind: string };
+    }>;
     /**
      * The dispatch boundary: one indexed read of the tree and owner revoke generations. Refuses (IDENTITY_TOKEN_REVOKED)
      * a missing lease or one a revoke has passed; a store error refuses too, without its cause.
@@ -323,6 +328,14 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
             ? { markStoredTokenServed: (r: string, res: string, o: IdentityTokenOwner) => guarded(() => rawStore.markStoredTokenServed!(r, res, o)) }
             : {}),
     };
+    const credentialMetadata = (envelope: IdentityTokenEnvelope) =>
+        envelope.credentialVersion == null && envelope.credentialProvider == null && envelope.credentialKind == null
+            ? undefined
+            : {
+                version: Number(envelope.credentialVersion),
+                provider: String(envelope.credentialProvider ?? ""),
+                kind: String(envelope.credentialKind ?? "bearer"),
+            };
     const recordEvent: IdentityTokenBrokerOptions["recordEvent"] = (sessionId, event) => guarded(() => options.recordEvent(sessionId, event));
     const now = options.now ?? (() => Date.now());
     const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
@@ -366,7 +379,7 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
     }
 
     async function acceptHandoff(pending: PendingRequest, handoff: IdentityTokenHandoff, late: () => IdentitySessionError,
-        checkGrant: (token: string) => void) {
+        checkGrant: (token: string, credential?: { version: number; provider: string; kind: string }) => void) {
         if (handoff.status === "denied") {
             throw new IdentitySessionError("The owner denied access to this resource.", IDENTITY_TOKEN_APPROVAL_DENIED, 403);
         }
@@ -385,13 +398,14 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
         }
         const tokenExpiresAt = handoff.tokenExpiresAt as number;
         const token = await openIdentityToken(keyProvider!, identityTokenHandoffBinding(pending, tokenExpiresAt), handoff.envelope);
+        const credential = credentialMetadata(handoff.envelope);
         // An application token is never stored or returned.
-        checkGrant(token);
+        checkGrant(token, credential);
         // The deadline and the token lifetime are checked again after decryption.
         if (now() >= pending.expiresAt) throw late();
         const cacheUntil = tokenExpiresAt - IDENTITY_TOKEN_EXPIRY_SKEW_MS;
         if (cacheUntil <= now()) throw late();
-        const envelope = await sealIdentityToken(keyProvider!, tokenBinding(pending.rootSessionId, pending.resource, pending.owner), token);
+        const envelope = await sealIdentityToken(keyProvider!, tokenBinding(pending.rootSessionId, pending.resource, pending.owner), token, credential);
         const written = await store.putStoredToken({
             rootSessionId: pending.rootSessionId, resource: pending.resource, owner: pending.owner,
             envelope, expiresAt: cacheUntil, generation: pending.generation,
@@ -399,7 +413,12 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
         });
         if (written === false) throw revoked();
         const ownerGeneration = pending.ownerGeneration ?? handoff.ownerGeneration ?? handoff.currentOwnerGeneration;
-        return { token: identitySecret(token), expiresAt: tokenExpiresAt, lease: leaseOf(pending.rootSessionId, pending.owner, pending.generation, ownerGeneration) };
+        return {
+            token: identitySecret(token),
+            expiresAt: tokenExpiresAt,
+            lease: leaseOf(pending.rootSessionId, pending.owner, pending.generation, ownerGeneration),
+            ...(credential ? { credential } : {}),
+        };
     }
 
     async function requestToken(req: IdentityTokenRequest & { owner: IdentityTokenOwner }, resource: IdentityTokenResource,
@@ -435,7 +454,7 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
         return { requestId, rootSessionId: req.rootSessionId, resource: req.resourceKey, owner: req.owner, action, expiresAt, generation, ownerGeneration, kind };
     }
 
-    async function waitForHandoff(pending: PendingRequest, late: () => IdentitySessionError, checkGrant: (token: string) => void) {
+    async function waitForHandoff(pending: PendingRequest, late: () => IdentitySessionError, checkGrant: (token: string, credential?: { version: number; provider: string; kind: string }) => void) {
         for (;;) {
             const remaining = pending.expiresAt - now();
             if (remaining <= 0) throw late();
@@ -471,7 +490,7 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
      * pending with the open request, or with a new one when none is open.
      */
     async function deferredToken(req: IdentityTokenRequest & { owner: IdentityTokenOwner }, resource: IdentityTokenResource,
-        checkGrant: (token: string) => void) {
+        checkGrant: (token: string, credential?: { version: number; provider: string; kind: string }) => void) {
         const open = store.findOpenRequest ? await store.findOpenRequest(req.rootSessionId, req.resourceKey, req.owner, now()) : null;
         if (open && Number.isSafeInteger(open.generation) && open.expiresAt > now()) {
             const pending: PendingRequest = {
@@ -511,8 +530,9 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
             const renewalKey = JSON.stringify([req.rootSessionId, req.resourceKey, owner.provider, owner.subject]);
             const expired = () => signInExpired(req.sessionId, resource.displayName);
             // Every token returned, from a handoff or the token store, must pass its provider's recheck.
-            const checkGrant = (token: string) => {
-                provider.recheck({ issuer: "", subject: req.owner.subject, expiresAt: 0, credential: bearerCredential(token) });
+            const checkGrant = (payload: string, credential?: { version: number; provider: string; kind: string }) => {
+                const decoded = decodeDelegatedCredential(payload, resource.provider, provider.credentialKinds, credential);
+                provider.recheck({ issuer: "", subject: req.owner.subject, expiresAt: 0, credential: decoded.credential });
             };
 
             // A silent renewal this broker asked for may have been answered: take that request's handoff only.
@@ -540,8 +560,9 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
             const cached = await store.getStoredToken(req.rootSessionId, req.resourceKey, req.owner);
             if (cached && cached.expiresAt > now()) {
                 const token = await openIdentityToken(keyProvider, tokenBinding(req.rootSessionId, req.resourceKey, req.owner), cached.envelope);
+                const credential = credentialMetadata(cached.envelope);
                 try {
-                    checkGrant(token);
+                    checkGrant(token, credential);
                 } catch (err) {
                     // A stored grant the current policy refuses is evicted, but only the version read here: a newer
                     // row survives, and outstanding renewals and handoffs of the tree are invalidated with it. A store
@@ -564,6 +585,7 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
                     token: identitySecret(token),
                     expiresAt: cached.expiresAt + IDENTITY_TOKEN_EXPIRY_SKEW_MS,
                     lease: leaseOf(req.rootSessionId, req.owner, cached.generation, cached.ownerGeneration),
+                    ...(credential ? { credential } : {}),
                 };
             }
 

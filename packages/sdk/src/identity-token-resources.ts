@@ -29,7 +29,7 @@ export interface IdentityTokenResource {
     scope: string;
     audiences: string[];
     /** Provider-defined request fields. Opaque to core. */
-    request: Record<string, string>;
+    request: Record<string, unknown>;
     /** Exact hostnames a relayed call may reach with this target's credential. Empty: no relay call is sent. */
     hosts: string[];
 }
@@ -72,7 +72,7 @@ function validate(key: string, value: Record<string, unknown>, providers: Delega
         resource: resolved.resource,
         scope: resolved.scope,
         audiences: [...resolved.audiences],
-        request: Object.freeze({ ...resolved.request }) as Record<string, string>,
+        request: Object.freeze({ ...resolved.request }) as Record<string, unknown>,
         hosts: Object.freeze(hosts) as string[],
     };
 }

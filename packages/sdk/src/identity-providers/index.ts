@@ -10,7 +10,7 @@ import {
 import { identityFlagOn } from "../identity-sessions.js";
 import { createEntraDelegatedCredentialProvider, ENTRA_PROVIDER_ID } from "./entra.js";
 
-/** Comma-separated provider ids this process loads. Unset: every built-in provider loads. */
+/** Comma-separated provider ids this process loads. Unset: no delegated provider loads. */
 export const IDENTITY_CREDENTIAL_PROVIDERS_ENV = "PILOTSWARM_IDENTITY_CREDENTIAL_PROVIDERS";
 
 const BUILTIN_PROVIDERS: Readonly<Record<string, () => DelegatedCredentialProvider>> = Object.freeze({
@@ -27,10 +27,8 @@ export function registerBuiltinDelegatedCredentialProviders(
     env: Record<string, string | undefined> = process.env,
 ): DelegatedCredentialRegistry {
     const raw = env[IDENTITY_CREDENTIAL_PROVIDERS_ENV];
-    const selected = raw === undefined
-        ? Object.keys(BUILTIN_PROVIDERS)
-        : raw.split(",").map((id) => id.trim()).filter(Boolean);
-    if (selected.length === 0) throw unknownProvider();
+    const selected = raw === undefined ? [] : raw.split(",").map((id) => id.trim()).filter(Boolean);
+    if (raw !== undefined && selected.length === 0) throw unknownProvider();
     for (const id of selected) {
         if (registry.has(id)) continue;
         const create = Object.hasOwn(BUILTIN_PROVIDERS, id) ? BUILTIN_PROVIDERS[id] : undefined;

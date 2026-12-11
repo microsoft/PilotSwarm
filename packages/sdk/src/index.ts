@@ -217,7 +217,7 @@ export { checkDelegatedTokenClaims, identityTokenClaimsOf, IDENTITY_TOKEN_CLAIMS
 export {
     createDelegatedCredentialRegistry,
     delegatedCredentialProviders,
-    bearerCredential,
+    bearerCredential, encodeDelegatedCredential, decodeDelegatedCredential, DELEGATED_CREDENTIAL_ENVELOPE_VERSION,
     IDENTITY_TOKEN_PROVIDER_UNKNOWN,
     IDENTITY_TOKEN_CREDENTIAL_UNSUPPORTED,
 } from "./identity-credential-provider.js";

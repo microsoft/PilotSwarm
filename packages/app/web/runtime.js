@@ -1,7 +1,7 @@
 import { NodeSdkTransport } from "pilotswarm/host";
 import { systemSessionSharingError, workflowApprovalAnswers, workflowReaderView, IdentitySessionError, IDENTITY_TRANSPORT_INCOMPATIBLE, IDENTITY_FACTS_DISABLED, IDENTITY_TOOL_NOT_SUPPORTED, identitySessionsEnabled, configureUserSessionSettings, parseUserSessionSettings } from "pilotswarm-sdk";
 import { resolveAuthProviderId } from "./auth/config.js";
-import { sealIdentityToken, keyProviderFromEnv, identityTokenConfigFromEnv, isAuthenticIdentityTokenKeyProvider, identityTokenHandoffBinding, resolveIdentityTokenResources, getIdentityTokenResource, credentialTargetOf, IDENTITY_TOKEN_NOT_IDENTITY_TREE, IDENTITY_TOKEN_REQUEST_NOT_FOUND, IDENTITY_TOKEN_HANDOFF_MAX_TTL_MS, sanitizeIdentityTokenRequestedScope } from "pilotswarm-sdk";
+import { sealIdentityToken, keyProviderFromEnv, identityTokenConfigFromEnv, isAuthenticIdentityTokenKeyProvider, identityTokenHandoffBinding, resolveIdentityTokenResources, getIdentityTokenResource, credentialTargetOf, encodeDelegatedCredential, IDENTITY_TOKEN_NOT_IDENTITY_TREE, IDENTITY_TOKEN_REQUEST_NOT_FOUND, IDENTITY_TOKEN_HANDOFF_MAX_TTL_MS, sanitizeIdentityTokenRequestedScope } from "pilotswarm-sdk";
 import { createPortalDelegatedCredentialProviders, assertPortalCredentialSettings } from "./identity-credential-providers.js";
 import { identityTokenRouteError, IDENTITY_TOKEN_ROUTE_METHODS } from "./identity-token-route-errors.js";
 import { identityTokenDiagnostics } from "./identity-token-validate.js";
@@ -280,8 +280,8 @@ function providerNames(raw) {
  * The PortalRuntime options the portal server builds (server.js): its storage options and mode, exactly. Every deployment
  * runs the full Workflow engine and takes a person's workflow commands. Pure.
  */
-export function portalRuntimeOptions(storageOptions, mode) {
-    return { ...storageOptions, mode };
+export function portalRuntimeOptions(storageOptions, mode, { identityCredentialProviders } = {}) {
+    return { ...storageOptions, mode, ...(identityCredentialProviders ? { identityCredentialProviders } : {}) };
 }
 
 // The tool call and its bound scope only. Titles are read live by the page; prompt text and raw paths are never served.
@@ -324,6 +324,7 @@ function pendingIdentityTokenRequest(row, resources, iso) {
     item.scope = bound;
     // The credential provider that owns the target: the page asks that provider's sign-in for the value.
     item.credentialProvider = resources[row.resource].provider;
+    item.credentialRequest = resources[row.resource].request;
     return item;
 }
 
@@ -335,7 +336,8 @@ function identityTokenBoundScope(requestedScope, configuredScope) {
 }
 
 export class PortalRuntime {
-    constructor({ store, mode, useManagedIdentity, cmsFactsDatabaseUrl, aadDbUser, workflowCommands } = {}) {
+    constructor({ store, mode, useManagedIdentity, cmsFactsDatabaseUrl, aadDbUser, workflowCommands, identityCredentialProviders } = {}) {
+        this.identityCredentialProviders = identityCredentialProviders ?? null;
         // What Run-as-me sessions may use (PILOTSWARM_USER_SESSION_*). A bad value or an unknown setting stops the portal here.
         const identityEnabled = identitySessionsEnabled(process.env);
         this.userSessions = configureUserSessionSettings(parseUserSessionSettings(identityEnabled ? process.env : {}));
@@ -685,7 +687,7 @@ export class PortalRuntime {
     _identityTokenSettings() {
         if (!this.identityTokens) {
             const env = process.env;
-            const providers = createPortalDelegatedCredentialProviders();
+            const providers = createPortalDelegatedCredentialProviders(process.env, this.identityCredentialProviders);
             this.identityTokens = {
                 authProviderId: resolveAuthProviderId({ env }),
                 providers,
@@ -693,7 +695,7 @@ export class PortalRuntime {
                 keyProvider: keyProviderFromEnv(env, { providers }),
             };
         }
-        if (!this.identityTokens.providers) this.identityTokens.providers = createPortalDelegatedCredentialProviders();
+        if (!this.identityTokens.providers) this.identityTokens.providers = createPortalDelegatedCredentialProviders(process.env, this.identityCredentialProviders);
         return this.identityTokens;
     }
 
@@ -787,9 +789,9 @@ export class PortalRuntime {
      */
     _assertIdentityTokenPortalConfig() {
         const env = this.identityTokens?.env ?? process.env;
-        const providers = this.identityTokens?.providers ?? createPortalDelegatedCredentialProviders();
+        const providers = this.identityTokens?.providers ?? createPortalDelegatedCredentialProviders(process.env, this.identityCredentialProviders);
         const config = identityTokenConfigFromEnv(env, { providers });
-        assertPortalCredentialSettings(config, env);
+        assertPortalCredentialSettings(config, env, providers);
         return config;
     }
 
@@ -993,18 +995,17 @@ export class PortalRuntime {
 
         const settings = this._identityTokenSettings();
         const resource = getIdentityTokenResource(settings.resources, String(request.resource));
-        // Only a sign-in through the target's own provider may hand over its credential. No dev-auth or proxy
-        // fallback. (The code name is kept for existing clients.)
-        if (String(settings.authProviderId ?? "").toLowerCase() !== resource.provider) {
-            throw new IdentitySessionError("provider", "IDENTITY_TOKEN_ENTRA_REQUIRED", 403);
-        }
         // The token is checked against the scope set bound to the request. A request with no valid bound scope, or one
         // bound to a scope that is no longer configured, does not match a prompt the owner saw; refuse it (deny stays
         // available above) rather than check a different set.
         if (!identityTokenBoundScope(request.requestedScope, resource.scope)) {
             throw notFound();
         }
-        const { expiresAt } = await settings.providers.get(resource.provider).acceptHandoff(
+        const provider = settings.providers.get(resource.provider);
+        if (!provider.portal?.acceptHandoff) {
+            throw new IdentitySessionError("provider", "IDENTITY_TOKEN_PROVIDER_UNKNOWN", 500);
+        }
+        const { expiresAt, credential } = await provider.portal.acceptHandoff(
             credentialTargetOf(resource), params.token, ownerRef, {
                 resource, principal: authContext?.principal ?? null,
                 keyResolver: settings.keyResolver, now: settings.now, env: settings.env,
@@ -1015,8 +1016,10 @@ export class PortalRuntime {
         if (!isAuthenticIdentityTokenKeyProvider(settings.keyProvider)) {
             throw new IdentitySessionError("refused", "IDENTITY_TOKEN_KEY_PROVIDER_REFUSED", 500);
         }
+        const encoded = encodeDelegatedCredential(resource.provider, credential);
         const envelope = await sealIdentityToken(settings.keyProvider,
-            identityTokenHandoffBinding({ ...request, rootSessionId: tree, owner: ownerRef }, expiresAt), params.token);
+            identityTokenHandoffBinding({ ...request, rootSessionId: tree, owner: ownerRef }, expiresAt),
+            encoded.payload, encoded.metadata);
         await store({ status: "approved", envelope, tokenExpiresAt: expiresAt });
         return { ok: true, status: "approved", expiresAt };
     }

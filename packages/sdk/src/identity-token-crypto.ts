@@ -61,6 +61,10 @@ export interface IdentityTokenEnvelope {
     iv: string;
     ct: string;
     tag: string;
+    /** Optional versioned provider metadata. Absent on legacy bearer envelopes. */
+    credentialVersion?: number;
+    credentialProvider?: string;
+    credentialKind?: string;
 }
 
 export interface IdentityTokenKeyProvider {
@@ -92,13 +96,18 @@ function decryptFailed(): IdentitySessionError {
     );
 }
 
-function associatedData(binding: IdentityTokenBinding, kid: string): Buffer {
+function associatedData(
+    binding: IdentityTokenBinding,
+    kid: string,
+    credential?: { version: number; provider: string; kind: string },
+): Buffer {
     const fields = [binding?.purpose, binding?.rootSessionId, binding?.resource, binding?.ownerProvider, binding?.ownerSubject];
     if (!fields.every((value) => typeof value === "string" && value.length > 0)) {
         throw new IdentitySessionError("A user token binding needs purpose, tree, resource and owner.", IDENTITY_TOKEN_BINDING_INVALID, 400);
     }
     if (binding.purpose !== "handoff") {
-        return Buffer.from(JSON.stringify([AAD_VERSION, ENVELOPE_ALG, kid, ...fields]), "utf8");
+        return Buffer.from(JSON.stringify([AAD_VERSION, ENVELOPE_ALG, kid, ...fields,
+            ...(credential ? [credential.version, credential.provider, credential.kind] : [])]), "utf8");
     }
     // A handoff is bound to one request: its id, action, deadline, the token expiry and the tree generation.
     const request = [binding.requestId, binding.actionHash];
@@ -107,7 +116,8 @@ function associatedData(binding: IdentityTokenBinding, kid: string): Buffer {
         || !numbers.every((value) => Number.isSafeInteger(value) && (value as number) >= 0)) {
         throw new IdentitySessionError("A user token handoff binding needs the request, action, deadline, token expiry and generation.", IDENTITY_TOKEN_BINDING_INVALID, 400);
     }
-    return Buffer.from(JSON.stringify([HANDOFF_AAD_VERSION, ENVELOPE_ALG, kid, ...fields, ...request, ...numbers]), "utf8");
+    return Buffer.from(JSON.stringify([HANDOFF_AAD_VERSION, ENVELOPE_ALG, kid, ...fields, ...request, ...numbers,
+        ...(credential ? [credential.version, credential.provider, credential.kind] : [])]), "utf8");
 }
 
 /** The handoff binding for one request: tree, resource, owner, request id, action, deadline, token expiry, generation. */
@@ -140,6 +150,7 @@ export async function sealIdentityToken(
     keyProvider: IdentityTokenKeyProvider,
     binding: IdentityTokenBinding,
     token: string,
+    credential?: { version: number; provider: string; kind: string },
 ): Promise<IdentityTokenEnvelope> {
     requireAuthentic(keyProvider);
     if (typeof token !== "string" || !token) throw new IdentitySessionError("A user token is required.", IDENTITY_TOKEN_BINDING_INVALID, 400);
@@ -158,7 +169,7 @@ export async function sealIdentityToken(
             throw unavailable();
         }
         if (typeof kid !== "string" || !kid || typeof wrapped !== "string" || !wrapped) throw unavailable();
-        const aad = associatedData(binding, kid);
+        const aad = associatedData(binding, kid, credential);
         const iv = crypto.randomBytes(12);
         const cipher = crypto.createCipheriv("aes-256-gcm", dataKey, iv);
         cipher.setAAD(aad);
@@ -170,6 +181,11 @@ export async function sealIdentityToken(
             iv: iv.toString("base64"),
             ct: ct.toString("base64"),
             tag: cipher.getAuthTag().toString("base64"),
+            ...(credential ? {
+                credentialVersion: credential.version,
+                credentialProvider: credential.provider,
+                credentialKind: credential.kind,
+            } : {}),
         };
     } finally {
         // Hash the retired key forms while the bytes are still present, then zero them whatever happens.
@@ -187,7 +203,15 @@ export async function openIdentityToken(
     let forget = () => {};
     try {
         if (!envelope || envelope.alg !== ENVELOPE_ALG) throw decryptFailed();
-        const aad = associatedData(binding, envelope.kid);
+        const credential = envelope.credentialVersion != null || envelope.credentialProvider != null || envelope.credentialKind != null
+            ? {
+                version: Number(envelope.credentialVersion),
+                provider: String(envelope.credentialProvider ?? ""),
+                kind: String(envelope.credentialKind ?? "bearer"),
+            }
+            : undefined;
+        if (credential && (!Number.isSafeInteger(credential.version) || !credential.provider || !credential.kind)) throw decryptFailed();
+        const aad = associatedData(binding, envelope.kid, credential);
         const unwrapped = await keyProvider.unwrapKey(envelope.wk, envelope.kid);
         if (!Buffer.isBuffer(unwrapped)) throw decryptFailed();
         dataKey = unwrapped;

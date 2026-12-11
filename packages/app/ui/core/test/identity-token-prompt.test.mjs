@@ -13,7 +13,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { PilotSwarmUiController, appReducer, createInitialState, createStore, selectConfirmModal, selectSessionRows, selectIdentityWaitingBar, IDENTITY_WAKE_PROMPT } from "../src/index.js";
+import { PilotSwarmUiController, appReducer, createInitialState, createStore, selectConfirmModal, selectSessionRows, selectIdentityWaitingBar, IDENTITY_WAKE_PROMPT, registerBrowserDelegatedCredentialAdapter, browserDelegatedCredentialAdapter } from "../src/index.js";
 
 const CANARY = "CANARY-eyJ0eXAiOiJKV1Qi.ui-canary.sig";
 const SCOPE = "api://example-api/.default";
@@ -83,6 +83,17 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 const modalOf = (store) => store.getState().ui.modal;
 const noCanary = (store) => assert.ok(!JSON.stringify(store.getState(), (k, v) => (v instanceof Map ? [...v.entries()] : v)).includes(CANARY), "the token must not be kept in UI state");
 
+test("TP-00 a deployment registers a provider-keyed browser adapter and its opaque request is unchanged", async () => {
+    const request = { service: "payments", options: { tenant: "alpha" } };
+    const adapter = async (target, options) => ({ target, options });
+    registerBrowserDelegatedCredentialAdapter("custom", adapter);
+    assert.equal(browserDelegatedCredentialAdapter("custom"), adapter);
+    const result = await browserDelegatedCredentialAdapter("custom")({ provider: "custom", request }, { interactive: true });
+    assert.equal(result.target.request, request);
+    assert.deepEqual(result.options, { interactive: true });
+    assert.throws(() => registerBrowserDelegatedCredentialAdapter("custom", adapter), /already registered/);
+});
+
 test("TP-01 an approval request in the owner's identity tree opens a confirm prompt naming service, action and agent", async () => {
     const { controller, store, calls } = makeController();
     controller.mergeSessionEvent("idc", approvalEvent());
@@ -109,6 +120,24 @@ test("TP-02 Allow acquires a token for the scope (popup allowed) and submits it;
     assert.equal(modalOf(store), null);
     noCanary(store);
     assert.ok(!String(store.getState().ui.statusText ?? "").includes(CANARY));
+});
+
+test("TP-02b an API request keeps the provider's opaque browser request and passes the same object", async () => {
+    const request = { service: "payments", options: { tenant: "alpha" } };
+    const { controller, calls } = makeController({
+        pending: [{
+            requestId: "r-opaque", sessionId: "idc", rootSessionId: "ida",
+            resource: "payments", scope: "provider-defined", credentialProvider: "custom",
+            credentialRequest: request, action: "Read payment", agent: "generic",
+            kind: "approval", expiresAt: Date.now() + 60_000,
+        }],
+    });
+    controller.mergeSessionEvent("idc", approvalEvent({ requestId: "r-opaque", credentialProvider: "custom" }));
+    await settle();
+    const queued = controller._identityApprovalQueue();
+    assert.equal(queued[0].credentialRequest, request);
+    await controller._allowIdentityToken(queued[0]);
+    assert.equal(calls.acquire[0].request, request);
 });
 
 test("TP-03 Deny (closing the prompt) tells the portal; no token is acquired", async () => {

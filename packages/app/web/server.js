@@ -166,7 +166,9 @@ export async function startServer(opts = {}) {
         cmsFactsDatabaseUrl: process.env.PILOTSWARM_CMS_FACTS_DATABASE_URL || undefined,
         aadDbUser: process.env.PILOTSWARM_DB_AAD_USER || undefined,
     };
-    const runtime = new PortalRuntime(portalRuntimeOptions(storageOptions, mode));
+    const runtime = new PortalRuntime(portalRuntimeOptions(storageOptions, mode, {
+        identityCredentialProviders: opts.identityCredentialProviders,
+    }));
 
     const app = express();
     app.set("trust proxy", true);

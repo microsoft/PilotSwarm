@@ -312,9 +312,43 @@ test("PH-30 no scope list: any delegated scp passes for the configured resource;
 test("PROVIDER-SELECT the portal loads only the providers PILOTSWARM_IDENTITY_CREDENTIAL_PROVIDERS names; an unknown one refuses", async () => {
     const { createPortalDelegatedCredentialProviders } = await import("../identity-credential-providers.js");
     assert.deepEqual(createPortalDelegatedCredentialProviders({ PILOTSWARM_IDENTITY_CREDENTIAL_PROVIDERS: "entra" }).ids(), ["entra"]);
-    assert.deepEqual(createPortalDelegatedCredentialProviders({}).ids(), ["entra"]);
+    assert.deepEqual(createPortalDelegatedCredentialProviders({}).ids(), [], "unset selection registers no provider");
     for (const value of ["nope", "entra,nope", ""]) {
         assert.throws(() => createPortalDelegatedCredentialProviders({ PILOTSWARM_IDENTITY_CREDENTIAL_PROVIDERS: value }),
             { code: "IDENTITY_TOKEN_PROVIDER_UNKNOWN" }, value);
     }
+});
+
+test("PROVIDER-PORTAL a registered portal provider must own an explicit portal half and settings check", async () => {
+    const { createDelegatedCredentialRegistry } = await import("pilotswarm-sdk");
+    const { assertPortalCredentialSettings } = await import("../identity-credential-providers.js");
+    const registry = createDelegatedCredentialRegistry();
+    registry.register({
+        id: "custom",
+        delegated: true,
+        resolveTarget() { return { resource: "custom", scope: "custom", audiences: ["custom"], request: { opaque: 1 } }; },
+        checkConfig() { return { configured: true }; },
+        credentialKinds: ["custom-header"],
+        recheck() {},
+        async apply(req) { return req; },
+        redactionPatterns: [],
+        renewWindowSeconds: 30,
+    });
+    assert.throws(
+        () => assertPortalCredentialSettings({ providers: { custom: { configured: true } } }, {}, registry),
+        { code: "IDENTITY_TOKEN_PORTAL_TENANT_MISMATCH" },
+    );
+    const explicitNoop = createDelegatedCredentialRegistry();
+    explicitNoop.register({
+        ...registry.get("custom"),
+        portal: {
+            checkSettings() {},
+            async acceptHandoff(_target, value) {
+                return { issuer: "custom", subject: "owner", expiresAt: Date.now() + 1000, credential: { kind: "custom-header", value } };
+            },
+        },
+    });
+    assert.doesNotThrow(() => assertPortalCredentialSettings(
+        { providers: { custom: { configured: true } } }, {}, explicitNoop,
+    ));
 });

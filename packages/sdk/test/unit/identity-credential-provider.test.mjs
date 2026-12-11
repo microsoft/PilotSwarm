@@ -148,8 +148,9 @@ test("ENTRA-01 the built-in Entra provider: the subject is the token oid, and a 
     assert.equal(entraSubjectOf({ oid: "oid-alice", sub: "sub-alice", tid: "t" }), "oid-alice");
     assert.equal(entraSubjectOf({ sub: "sub-alice" }), "", "never falls back to sub");
     const registry = createDelegatedCredentialRegistry();
-    registerBuiltinDelegatedCredentialProviders(registry);
-    registerBuiltinDelegatedCredentialProviders(registry);
+    const env = { PILOTSWARM_IDENTITY_CREDENTIAL_PROVIDERS: "entra" };
+    registerBuiltinDelegatedCredentialProviders(registry, env);
+    registerBuiltinDelegatedCredentialProviders(registry, env);
     assert.deepEqual(registry.ids(), [ENTRA_PROVIDER_ID]);
     const entra = registry.get(ENTRA_PROVIDER_ID);
     const target = { provider: ENTRA_PROVIDER_ID, key: "k", request: {}, hosts: [HOST] };
@@ -158,6 +159,66 @@ test("ENTRA-01 the built-in Entra provider: the subject is the token oid, and a 
     for (const cred of [{ kind: "cookie", token: CANARY }, { kind: "bearer", token: "" }, null]) {
         await assert.rejects(entra.apply(new Request(`https://${HOST}/`), cred, target), { code: IDENTITY_TOKEN_CREDENTIAL_UNSUPPORTED });
     }
+});
+
+test("CORE-06 unset provider selection registers none; an explicit fake custom-header credential stays opaque", async () => {
+    const { createDelegatedCredentialRegistry, encodeDelegatedCredential, decodeDelegatedCredential } = await core();
+    const { registerBuiltinDelegatedCredentialProviders } = await builtins();
+    const { createIdentityUserFetch } = await userFetchMod();
+    const empty = createDelegatedCredentialRegistry();
+    registerBuiltinDelegatedCredentialProviders(empty, {});
+    assert.deepEqual(empty.ids(), []);
+
+    const { provider, calls } = fakeProvider({
+        credentialKinds: ["custom-header"],
+        async acceptHandoff(target, value, owner) {
+            return {
+                issuer: "fake", subject: owner.subject, expiresAt: Date.now() + 60_000,
+                credential: { kind: "custom-header", header: "X-Fake-Credential", value, nested: { providerOwned: true } },
+            };
+        },
+        async apply(req, credential, target) {
+            calls.apply.push({ cred: credential, target });
+            const headers = new Headers(req.headers);
+            headers.set(credential.header, credential.value);
+            return new Request(req, { headers });
+        },
+    });
+    const registry = createDelegatedCredentialRegistry();
+    registry.register(provider);
+    const credential = {
+        kind: "custom-header",
+        header: "X-Fake-Credential",
+        value: CANARY,
+        nested: { providerOwned: true },
+    };
+    const encoded = encodeDelegatedCredential("fake", credential);
+    assert.deepEqual(decodeDelegatedCredential(encoded.payload, "fake", ["custom-header"], encoded.metadata).credential, credential);
+    assert.throws(() => decodeDelegatedCredential(encoded.payload, "entra", ["custom-header"], encoded.metadata));
+    assert.throws(() => decodeDelegatedCredential(encoded.payload, "fake", ["custom-header"], { ...encoded.metadata, kind: "bearer" }));
+
+    const sent = [];
+    const userFetch = createIdentityUserFetch({
+        providers: registry,
+        broker: {
+            getToken: async () => ({
+                token: encoded.payload, expiresAt: Date.now() + 60_000, lease: { id: "l" },
+                credential: encoded.metadata,
+            }),
+            assertCurrent: async () => {},
+        },
+        resolveIdentity: async () => ({ mode: "user", rootSessionId: "root-1", ...OWNER }),
+        env: envWith({ svc: { provider: "fake", displayName: "Fake Service", service: "svc" } }),
+        fetch: async (url, init) => {
+            sent.push(new Headers(init?.headers));
+            return new Response("{}", { status: 200 });
+        },
+        log: () => {},
+    })({ durableSessionId: "root-1", toolName: "fake_rest" });
+    await userFetch({ audience: "svc" }, `https://${HOST}/x`);
+    assert.equal(sent[0].get("x-fake-credential"), CANARY);
+    assert.equal(sent[0].get("authorization"), null);
+    assert.deepEqual(calls.apply[0].cred, credential, "provider-defined fields pass unchanged");
 });
 
 // ── Neutrality gate: core names no provider ─────────────────────────────────

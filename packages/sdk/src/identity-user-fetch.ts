@@ -24,7 +24,8 @@ import {
 } from "./identity-token-crypto.js";
 import {
     IDENTITY_TOKEN_CLAIMS_REFUSED, IDENTITY_TOKEN_CREDENTIAL_UNSUPPORTED, IDENTITY_TOKEN_PROFILE_MISMATCH, IDENTITY_TOKEN_PROFILE_UNCONFIGURED,
-    IDENTITY_TOKEN_PROVIDER_UNKNOWN, bearerCredential, delegatedCredentialProviders, type DelegatedCredentialRegistry,
+    IDENTITY_TOKEN_PROVIDER_UNKNOWN, delegatedCredentialProviders, type DelegatedCredentialRegistry,
+    decodeDelegatedCredential,
 } from "./identity-credential-provider.js";
 import {
     IDENTITY_TOKEN_RESOURCE_UNKNOWN, credentialTargetOf, identityTokenResourceForAudience, resolveIdentityTokenResources, type IdentityTokenResource,
@@ -179,7 +180,12 @@ export interface IdentityTreeInfo {
 
 export interface IdentityUserFetchOptions {
     broker: {
-        getToken(req: any): Promise<{ token: string | IdentitySecret; expiresAt?: number; lease?: unknown }>;
+        getToken(req: any): Promise<{
+            token: string | IdentitySecret;
+            expiresAt?: number;
+            lease?: unknown;
+            credential?: { version: number; provider: string; kind: string };
+        }>;
         /** The dispatch check: refuses when a revoke has passed the lease since the token was read. */
         assertCurrent?(lease: unknown): Promise<void>;
     };
@@ -415,8 +421,9 @@ export function createIdentityUserFetch(options: IdentityUserFetchOptions)
         let token: string | IdentitySecret;
         let expiresAt: number | undefined;
         let lease: unknown;
+        let credentialMetadata: { version: number; provider: string; kind: string } | undefined;
         try {
-            ({ token, expiresAt, lease } = await options.broker.getToken({
+            ({ token, expiresAt, lease, credential: credentialMetadata } = await options.broker.getToken({
                 sessionId,
                 rootSessionId: identity.rootSessionId,
                 owner: { provider: identity.provider, subject: identity.subject },
@@ -434,7 +441,13 @@ export function createIdentityUserFetch(options: IdentityUserFetchOptions)
         // The owning provider attaches the credential; the caller never sees it.
         try {
             const provider = providers.get(resource.provider);
-            const credential = bearerCredential(typeof token === "string" ? token : token.reveal());
+            const decoded = decodeDelegatedCredential(
+                typeof token === "string" ? token : token.reveal(),
+                resource.provider,
+                provider.credentialKinds,
+                credentialMetadata,
+            );
+            const credential = decoded.credential;
             const applied = await provider.apply(new Request(url.href, { headers }), credential, credentialTargetOf(resource, [url.host]));
             headers = new Headers(applied.headers);
         } catch (err: any) {

@@ -83,6 +83,31 @@ test("a tampered ciphertext or wrapped key fails to decrypt", async () => {
     }
 });
 
+test("versioned credential metadata is authenticated and legacy envelopes still open as before", async () => {
+    const { sealIdentityToken, openIdentityToken } = await load();
+    const kp = await testProvider();
+    const legacy = await sealIdentityToken(kp, BINDING, CANARY);
+    assert.equal(await openIdentityToken(kp, BINDING, legacy), CANARY);
+    const versioned = await sealIdentityToken(
+        kp, BINDING, JSON.stringify({ kind: "custom-header", value: CANARY }),
+        { version: 1, provider: "fake", kind: "custom-header" },
+    );
+    assert.equal(versioned.credentialVersion, 1);
+    assert.equal(versioned.credentialProvider, "fake");
+    assert.equal(versioned.credentialKind, "custom-header");
+    for (const changed of [
+        { credentialVersion: 2 },
+        { credentialProvider: "other" },
+        { credentialKind: "bearer" },
+        { credentialKind: undefined },
+    ]) {
+        await assert.rejects(
+            () => openIdentityToken(kp, BINDING, { ...versioned, ...changed }),
+            (err) => err?.code === "IDENTITY_TOKEN_DECRYPT_FAILED",
+        );
+    }
+});
+
 test("each seal uses a fresh data key and IV", async () => {
     const { sealIdentityToken } = await load();
     const kp = await testProvider();

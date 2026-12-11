@@ -118,6 +118,10 @@ export function identityTokenQueueRequest(item) {
     for (const field of IDENTITY_TOKEN_CONTEXT_FIELDS) {
         if (typeof item[field] === "string" && item[field]) request[field] = item[field].slice(0, 512);
     }
+    if (item.credentialRequest && typeof item.credentialRequest === "object"
+        && !Array.isArray(item.credentialRequest)) {
+        request.credentialRequest = item.credentialRequest;
+    }
     return request;
 }
 

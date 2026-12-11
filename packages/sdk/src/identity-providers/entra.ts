@@ -145,11 +145,14 @@ export interface EntraProviderOptions {
     acceptHandoff?: DelegatedCredentialProvider["acceptHandoff"];
     /** Extra settings checks on top of the profile (the portal adds its sign-in tenant). */
     checkConfig?: (env: Env, profile: IdentityTokenProfile) => void;
+    /** Portal-only settings check, separate from the worker's deployment profile. */
+    checkPortalSettings?: (env: Env, profile: IdentityTokenProfile) => void;
 }
 
 export function createEntraDelegatedCredentialProvider(options: EntraProviderOptions = {}): DelegatedCredentialProvider {
     const accept = options.acceptHandoff;
     const extraConfig = options.checkConfig;
+    const checkPortalSettings = options.checkPortalSettings;
     return Object.freeze({
         id: ENTRA_PROVIDER_ID,
         delegated: true as const,
@@ -159,6 +162,21 @@ export function createEntraDelegatedCredentialProvider(options: EntraProviderOpt
             if (extraConfig) extraConfig(env, profile);
             return profile;
         },
+        credentialKinds: Object.freeze(["bearer"]),
+        browser: Object.freeze({
+            displayName: "Microsoft",
+            revokeUrl: "https://github.com/microsoft/PilotSwarm/blob/main/docs/identity-sessions-emergency-revocation.md",
+        }),
+        portal: Object.freeze({
+            checkSettings(profile: IdentityTokenProfile, env: Env) {
+                if (!accept) throw unconfigured();
+                checkPortalSettings?.(env, profile);
+            },
+            acceptHandoff: async (target, browserValue, owner, opts) => {
+                if (!accept) throw unconfigured();
+                return accept(target, browserValue, owner, opts);
+            },
+        }),
         async acceptHandoff(target: CredentialTarget, browserValue: string, owner: { provider: string; subject: string }, opts?: Record<string, unknown>): Promise<ValidatedCredential> {
             if (!accept) throw unconfigured();
             return accept(target, browserValue, owner, opts);

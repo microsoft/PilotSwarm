@@ -19,14 +19,14 @@ export const IDENTITY_TOKEN_PROFILE_MISMATCH = "IDENTITY_TOKEN_PROFILE_MISMATCH"
 /** A credential the provider's recheck refuses (it is not a delegated user credential). */
 export const IDENTITY_TOKEN_CLAIMS_REFUSED = "IDENTITY_TOKEN_CLAIMS_REFUSED";
 
-/** A delegated credential. Phase 1 has one kind; the union grows per provider. */
-export type DelegatedCredential = { kind: "bearer"; token: string };
+/** A delegated credential. The core treats every provider-defined field as opaque. */
+export type DelegatedCredential = { kind: string; [field: string]: unknown };
 
 /** A configured target as core sees it. `request` is opaque to core: the provider defines its fields. */
 export interface CredentialTarget {
     provider: string;
     key: string;
-    request: Record<string, string>;
+    request: Record<string, unknown>;
     hosts: string[];
 }
 
@@ -51,7 +51,7 @@ export interface ResolvedCredentialTarget {
     /** The names a tool may use to address this target. Opaque to core. */
     audiences: string[];
     /** Provider-defined request fields, passed back to the provider and the browser unchanged. */
-    request: Record<string, string>;
+    request: Record<string, unknown>;
 }
 
 type Env = Record<string, string | undefined>;
@@ -63,8 +63,17 @@ export interface DelegatedCredentialProvider {
     resolveTarget(key: string, value: Record<string, unknown>): ResolvedCredentialTarget;
     /** Check the provider's own deployment settings; refuse when they are missing or malformed. */
     checkConfig(env: Env): unknown;
-    /** A browser value to a validated credential. */
-    acceptHandoff(target: CredentialTarget, browserValue: string, owner: CredentialOwner, options?: Record<string, unknown>): Promise<ValidatedCredential>;
+    /** A browser value to a validated credential. Portal-capable providers expose this through `portal`. */
+    acceptHandoff?(target: CredentialTarget, browserValue: string, owner: CredentialOwner, options?: Record<string, unknown>): Promise<ValidatedCredential>;
+    /** Credential kinds this provider accepts. Absent means bearer only. */
+    readonly credentialKinds?: readonly string[];
+    /** The portal-owned half. A registered portal provider must supply this, including an explicit no-op settings check. */
+    readonly portal?: {
+        checkSettings(profile: unknown, env: Env): void;
+        acceptHandoff: DelegatedCredentialProvider["acceptHandoff"];
+    };
+    /** Provider-owned browser labels and optional recovery link. */
+    readonly browser?: Readonly<{ displayName: string; revokeUrl?: string }>;
     /** Re-check a credential read back from the store or the cache; throws to refuse. */
     recheck(stored: ValidatedCredential): void;
     /** Attach the credential to one outgoing request. */
@@ -90,9 +99,16 @@ export function unknownProvider(): IdentitySessionError {
 
 function assertProviderShape(provider: DelegatedCredentialProvider): void {
     const p = provider as any;
+    const kinds = p?.credentialKinds ?? ["bearer"];
     if (!p || typeof p !== "object" || !ID_PATTERN.test(String(p.id ?? "")) || p.delegated !== true
         || typeof p.resolveTarget !== "function" || typeof p.checkConfig !== "function"
-        || typeof p.acceptHandoff !== "function" || typeof p.recheck !== "function" || typeof p.apply !== "function"
+        || (p.acceptHandoff != null && typeof p.acceptHandoff !== "function")
+        || (p.portal != null && (typeof p.portal !== "object"
+            || typeof p.portal.checkSettings !== "function" || typeof p.portal.acceptHandoff !== "function"))
+        || (p.browser != null && (typeof p.browser !== "object" || typeof p.browser.displayName !== "string"
+            || (p.browser.revokeUrl != null && typeof p.browser.revokeUrl !== "string")))
+        || !Array.isArray(kinds) || kinds.length === 0 || kinds.some((kind: unknown) => typeof kind !== "string" || !kind)
+        || typeof p.recheck !== "function" || typeof p.apply !== "function"
         || !Array.isArray(p.redactionPatterns) || !Number.isFinite(p.renewWindowSeconds) || p.renewWindowSeconds < 0) {
         throw new IdentitySessionError("A delegated credential provider is not valid.", IDENTITY_TOKEN_PROVIDER_UNKNOWN, 500);
     }
@@ -138,6 +154,83 @@ export const delegatedCredentialProviders: DelegatedCredentialRegistry = createD
 export function bearerCredential(token: string): DelegatedCredential {
     return { kind: "bearer", token: String(token ?? "") };
 }
+
+export const DELEGATED_CREDENTIAL_ENVELOPE_VERSION = 1;
+
+export interface DelegatedCredentialEnvelopeValue {
+    version: number;
+    provider: string;
+    credentialKind?: string;
+    credential: DelegatedCredential;
+}
+
+/** Encode one provider-returned credential. The crypto envelope authenticates the returned metadata. */
+export function encodeDelegatedCredential(provider: string, credential: DelegatedCredential): {
+    payload: string;
+    metadata: { version: number; provider: string; kind: string };
+} {
+    if (!provider || !credential || typeof credential.kind !== "string" || !credential.kind) {
+        throw credentialUnsupported();
+    }
+    return {
+        payload: credential.kind === "bearer" && typeof credential.token === "string"
+            ? credential.token
+            : JSON.stringify(credential),
+        metadata: {
+            version: DELEGATED_CREDENTIAL_ENVELOPE_VERSION,
+            provider,
+            kind: credential.kind,
+        },
+    };
+}
+
+/**
+ * Decode a sealed provider credential. A legacy raw value is bearer; a versioned object with no kind also maps to
+ * bearer for cache/handoff compatibility. The expected provider and declared kind must agree.
+ */
+export function decodeDelegatedCredential(
+    payload: string,
+    expectedProvider: string,
+    allowedKinds?: readonly string[],
+    metadata?: Pick<IdentityCredentialEnvelopeMetadata, "version" | "provider" | "kind">,
+): {
+    version: number;
+    provider: string;
+    credential: DelegatedCredential;
+} {
+    if (!metadata) {
+        return {
+            version: 0,
+            provider: expectedProvider,
+            credential: bearerCredential(payload),
+        };
+    }
+    if (metadata.version !== DELEGATED_CREDENTIAL_ENVELOPE_VERSION || metadata.provider !== expectedProvider) {
+        throw credentialUnsupported();
+    }
+    const supported = allowedKinds ?? ["bearer"];
+    if (!supported.includes(metadata.kind)) throw credentialUnsupported();
+    let providerCredential: Record<string, unknown>;
+    if (metadata.kind === "bearer") {
+        providerCredential = { kind: "bearer", token: payload };
+    } else {
+        try {
+            const decoded = JSON.parse(payload);
+            if (!decoded || typeof decoded !== "object" || Array.isArray(decoded)) throw credentialUnsupported();
+            providerCredential = decoded as Record<string, unknown>;
+        } catch {
+            throw credentialUnsupported();
+        }
+        if (providerCredential.kind !== metadata.kind) throw credentialUnsupported();
+    }
+    return {
+        version: metadata.version,
+        provider: expectedProvider,
+        credential: providerCredential as DelegatedCredential,
+    };
+}
+
+type IdentityCredentialEnvelopeMetadata = { version: number; provider: string; kind: string };
 
 /** Refuse a credential kind a provider does not apply. */
 export function credentialUnsupported(): IdentitySessionError {

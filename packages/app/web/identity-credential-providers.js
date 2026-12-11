@@ -28,29 +28,25 @@ function createPortalEntraProvider() {
             });
             return { issuer: "", subject: owner.subject, expiresAt, credential: bearerCredential(browserValue) };
         },
+        checkPortalSettings(env, profile) {
+            const portalTenant = String(env?.PORTAL_AUTH_ENTRA_TENANT_ID ?? "").trim().toLowerCase();
+            if (!portalTenant || portalTenant !== profile?.tenantId) {
+                throw new IdentitySessionError("tenant", IDENTITY_TOKEN_PORTAL_TENANT_MISMATCH, 503);
+            }
+        },
     });
 }
-
-/** Per provider: the portal's sign-in settings must agree with the provider's settings. */
-const PORTAL_SETTINGS_CHECKS = Object.freeze({
-    // The portal's Entra sign-in tenant must be the token tenant.
-    entra(profile, env) {
-        const portalTenant = String(env?.PORTAL_AUTH_ENTRA_TENANT_ID ?? "").trim().toLowerCase();
-        if (!portalTenant || portalTenant !== profile?.tenantId) {
-            throw new IdentitySessionError("tenant", IDENTITY_TOKEN_PORTAL_TENANT_MISMATCH, 503);
-        }
-    },
-});
 
 /**
  * After the complete token configuration holds: every configured provider's settings agree with the portal's
  * sign-in. A provider the portal has no check for refuses: the portal cannot accept its handoffs.
  */
-export function assertPortalCredentialSettings(config, env) {
+export function assertPortalCredentialSettings(config, env, registry) {
+    const providers = registry ?? createPortalDelegatedCredentialProviders(env);
     for (const [id, settings] of Object.entries(config?.providers ?? {})) {
-        const check = Object.prototype.hasOwnProperty.call(PORTAL_SETTINGS_CHECKS, id) ? PORTAL_SETTINGS_CHECKS[id] : null;
-        if (!check) throw new IdentitySessionError("provider", IDENTITY_TOKEN_PORTAL_TENANT_MISMATCH, 503);
-        check(settings, env);
+        const portal = providers.get(id)?.portal;
+        if (!portal) throw new IdentitySessionError("provider", IDENTITY_TOKEN_PORTAL_TENANT_MISMATCH, 503);
+        portal.checkSettings(settings, env);
     }
 }
 
@@ -58,10 +54,10 @@ export function assertPortalCredentialSettings(config, env) {
  * A registry with the portal's selected providers (PILOTSWARM_IDENTITY_CREDENTIAL_PROVIDERS, as on the worker).
  * When Entra is selected, the portal's own Entra provider replaces the worker's built-in one.
  */
-export function createPortalDelegatedCredentialProviders(env = process.env) {
-    const registry = createDelegatedCredentialRegistry();
+export function createPortalDelegatedCredentialProviders(env = process.env, suppliedRegistry = null) {
+    const registry = suppliedRegistry ?? createDelegatedCredentialRegistry();
     const raw = env[IDENTITY_CREDENTIAL_PROVIDERS_ENV];
-    const entraSelected = raw === undefined || raw.split(",").some((id) => id.trim() === ENTRA_PROVIDER_ID);
-    if (entraSelected) registry.register(createPortalEntraProvider());
+    const entraSelected = raw !== undefined && raw.split(",").some((id) => id.trim() === ENTRA_PROVIDER_ID);
+    if (entraSelected && !registry.has(ENTRA_PROVIDER_ID)) registry.register(createPortalEntraProvider());
     return registerBuiltinDelegatedCredentialProviders(registry, env);
 }

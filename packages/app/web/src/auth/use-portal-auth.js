@@ -1,4 +1,5 @@
 import React from "react";
+import { browserDelegatedCredentialAdapter } from "pilotswarm/ui-core";
 import { createNoBrowserAuthProvider } from "./providers/none.js";
 import { createDevBrowserAuthProvider } from "./providers/dev.js";
 
@@ -460,8 +461,10 @@ export function usePortalAuth(authConfig) {
      */
     const getDelegatedValue = React.useCallback(async (target, options) => {
         const current = providerRef.current;
+        const adapter = browserDelegatedCredentialAdapter(target?.provider);
+        if (adapter) return adapter(target, options);
         if (!state.authEnabled || typeof current?.getDelegatedValue !== "function"
-            || (target?.provider && target.provider !== authConfig?.provider)) {
+            || !target?.provider || target.provider !== authConfig?.provider) {
             throw Object.assign(new Error("Sign-in is not enabled on this portal"), { errorCode: "sign_in_unavailable" });
         }
         return current.getDelegatedValue(target, options);
