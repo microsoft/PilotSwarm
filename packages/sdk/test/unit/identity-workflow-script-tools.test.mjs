@@ -22,6 +22,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { compileWorkflow } from "../../dist/workflow/compiler.js";
@@ -656,7 +657,7 @@ await setResult("done", out);`;
 function hostCanvasFixture(identities, parents) {
     const events = []; const revs = new Map(); const live = new Map(); const files = new Map();
     const at = (sid, slot) => `${sid}:${slot}`;
-    const manager = new SessionManager(undefined, null, {}, fs.mkdtempSync(path.join(process.env.TMPDIR || "/tmp", "ps-script-canvas-")));
+    const manager = new SessionManager(undefined, null, {}, fs.mkdtempSync(path.join(os.tmpdir(), "ps-script-canvas-")));
     manager.setSessionCatalog({
         getSessionIdentity: async (id) => identities[id] ?? null,
         getSession: async (id) => (id in parents ? { sessionId: id, parentSessionId: parents[id], sessionKind: id === WF ? "workflow" : "agent" } : null),

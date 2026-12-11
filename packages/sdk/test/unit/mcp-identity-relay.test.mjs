@@ -140,7 +140,19 @@ test("credentialTarget needs a valid name and the me context", () => {
     assert.throws(() => mcpLoader.mcpCredentialTarget("s", { credentialTarget: "Bad Name" }, new Set(["me"])), /credentialTarget/);
 });
 
-test("the socket directory is 0700 and the socket 0600", async (t) => {
+// The relay serves an owner-only (0600) Unix socket in a 0700 folder. Windows cannot give a socket those
+// permissions, so the relay never opens there and a Run-as-me credential server is dropped (tested below).
+const SOCKET_SKIP = process.platform === "win32" ? "the relay serves owner-only Unix sockets, which Windows does not provide" : false;
+
+test("on Windows the relay does not open, and a Run-as-me credential server is dropped (fail closed)", { skip: process.platform !== "win32" && "Windows only" }, async (t) => {
+    const { relayModule, relay } = await wire(t);
+    await assert.rejects(relay.open({ sessionId: "s1", server: "icm-ro", credentialTarget: FIXTURE_RESOURCE_KEY }));
+    const servers = { icm: { type: "stdio", command: "node", args: ["./proxy.mjs"], tools: ["get_incident"] } };
+    const out = await relayModule.identityMcpRelayServers(servers, "s1", new Map([["icm", FIXTURE_RESOURCE_KEY]]), relay, () => {});
+    assert.deepEqual(Object.keys(out), [], "the credential server is not started without its relay");
+});
+
+test("the socket directory is 0700 and the socket 0600", { skip: SOCKET_SKIP }, async (t) => {
     const { relay } = await wire(t);
     assert.equal(fs.statSync(relay.dir).mode & 0o777, 0o700);
     const { socketPath, ticket } = await relay.open({ sessionId: "s1", server: "icm-ro", credentialTarget: FIXTURE_RESOURCE_KEY });
@@ -149,7 +161,7 @@ test("the socket directory is 0700 and the socket 0600", async (t) => {
     assert.match(ticket, /^[A-Za-z0-9_-]{40,}$/);
 });
 
-test("a ticket admits one connection; a wrong or missing ticket is refused", async (t) => {
+test("a ticket admits one connection; a wrong or missing ticket is refused", { skip: SOCKET_SKIP }, async (t) => {
     const { relay, sent, logs } = await wire(t);
     const { socketPath, ticket } = await relay.open({ sessionId: "s1", server: "icm-ro", credentialTarget: FIXTURE_RESOURCE_KEY });
 
@@ -168,7 +180,7 @@ test("a ticket admits one connection; a wrong or missing ticket is refused", asy
     assert.ok(logs.every((m) => !m.includes(ticket)), "no log holds the ticket");
 });
 
-test("a request goes out as the owner, with an audit row, and only to a listed host", async (t) => {
+test("a request goes out as the owner, with an audit row, and only to a listed host", { skip: SOCKET_SKIP }, async (t) => {
     const { relay, sent, auditStore } = await wire(t);
     const { socketPath, ticket } = await relay.open({ sessionId: "s1", server: "icm-ro", credentialTarget: FIXTURE_RESOURCE_KEY });
     const c = await connect(socketPath);
@@ -198,7 +210,7 @@ test("a request goes out as the owner, with an audit row, and only to a listed h
     c.close();
 });
 
-test("a target without hosts does not open; closeSession removes the socket", async (t) => {
+test("a target without hosts does not open; closeSession removes the socket", { skip: SOCKET_SKIP }, async (t) => {
     const { relay } = await wire(t);
     await assert.rejects(relay.open({ sessionId: "s1", server: "x", credentialTarget: "nohosts" }), (e) => e.code === "IDENTITY_RELAY_TARGET_INVALID");
     const { socketPath } = await relay.open({ sessionId: "s2", server: "icm-ro", credentialTarget: FIXTURE_RESOURCE_KEY });
@@ -206,7 +218,7 @@ test("a target without hosts does not open; closeSession removes the socket", as
     assert.equal(fs.existsSync(socketPath), false);
 });
 
-test("a me session's credential server gets the socket and a ticket; a plain server and a cluster copy are unchanged", async (t) => {
+test("a me session's credential server gets the socket and a ticket; a plain server and a cluster copy are unchanged", { skip: SOCKET_SKIP }, async (t) => {
     const { relayModule, relay } = await wire(t);
     const servers = {
         icm: { type: "stdio", command: "node", args: ["./proxy.mjs"], env: { KEEP: "1" }, tools: ["get_incident"] },
@@ -309,7 +321,7 @@ test("without a relay, a Run-as-me session drops the credential server (fail clo
     assert.equal(Object.hasOwn(configs.at(-1).mcpServers ?? {}, "cred"), false);
 });
 
-test("without a token, a relay request answers sign-in pending at once, with the approval link", async (t) => {
+test("without a token, a relay request answers sign-in pending at once, with the approval link", { skip: SOCKET_SKIP }, async (t) => {
     const cold = await warmTokens();
     const requests = [];
     const tokens = {
