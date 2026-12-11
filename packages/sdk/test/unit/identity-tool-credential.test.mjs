@@ -329,6 +329,7 @@ test("CRED-DECL a name with another class never becomes a user tool; a user tool
     assert.equal(toolCredentialClass("list_session_capabilities"), "tree-local");
     assert.equal(toolCredentialClass("search_capabilities"), "tree-local");
     for (const t of ["create_session_clone", "list_session_clones", "remove_session_clone"]) assert.equal(toolCredentialClass(t), "tree-local", t);
+    assert.equal(explicitToolCredentialClass("push_branch"), null);
     assert.equal(toolCredentialClass("push_branch"), "stamp");
     for (const context of IDENTITY_TOOL_CONTEXTS) {
         assert.equal(identityToolRoute("push_branch", context, {
