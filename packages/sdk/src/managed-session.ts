@@ -5068,9 +5068,7 @@ export class ManagedSession {
         // send; review E2). `hooks.afterSend` runs once the SDK accepted the prompt, before the send gate opens: a Stop
         // its observer asks for keeps the gate closed.
         // Review RT-F1: a model run was sent and has not settled (set at each send, cleared when its run ends normally).
-        let runLive = false;
-        const runCorrection = async (message: Record<string, unknown>,
-            hooks: { beforeSend?: () => void; afterSend?: () => void } = {}): Promise<boolean> => {
+        const canSendCorrection = (): boolean => {
             const heldStop = this.steer ? opts?.turnControl?.heldStop() ?? null : null;
             if (heldStop !== null && !this.stopRequest) this.stopRequest = { reason: heldStop, requestedAt: Date.now() };
             if (this.stopRequest) return false;
@@ -5083,6 +5081,13 @@ export class ManagedSession {
             if (intake && (this.runInterrupt?.reason != null || intake.eligible?.() === false)) return false;
             // Review SF-3 (#382): a cancelled activity (a lost lock or a terminal cancel) sends no corrective or reminder prompt.
             if (opts?.mayStillSend?.() === false) return false;
+            return true;
+        };
+
+        let runLive = false;
+        const runCorrection = async (message: Record<string, unknown>,
+            hooks: { beforeSend?: () => void; afterSend?: () => void } = {}): Promise<boolean> => {
+            if (!canSendCorrection()) return false;
             hooks.beforeSend?.();
             stepProducedOutput = false;
             lastStepFailedEmpty = false;
@@ -5107,7 +5112,9 @@ export class ManagedSession {
         const hasUnrecoveredModelStepError = (): boolean => (
             lastStepFailedEmpty
             && turnState.pendingActions.length === 0
+            && !this.stopRequest
             && this.runInterrupt?.reason == null
+            && opts?.mayStillSend?.() !== false
             && deferredSessionError === null
             && quietedEmptyAnswer === null
             && !collectedEvents.some((e) => e.eventType === "session.error")
@@ -5237,8 +5244,7 @@ export class ManagedSession {
                 modelErrorContinuations < MAX_MODEL_ERROR_CONTINUATIONS
                 && hasUnrecoveredModelStepError()
             ) {
-                lastStepFailedEmpty = false;
-                stepProducedOutput = false;
+                if (!canSendCorrection()) break;
                 modelErrorContinuations++;
                 const diagnostic: CapturedEvent = {
                     eventType: "runtime.model_step_error",
@@ -5720,25 +5726,40 @@ export class ManagedSession {
     }
 
     /**
-     * Issue 478: a genuine turn loss (the inactivity watchdog fired, or the wall-clock cap) must not leak the turn's
-     * background shells: the connection-closed retry may land on another worker while the old shell keeps writing, and
-     * a session without a workspace has no release path that would cancel them. Cancel them through the CLI under a
-     * deadline; when the CLI cannot confirm (hung RPC, deadline passed, or the runtime exited mid-cancel), kill the
-     * shells last listed while the runtime ran by pid, the path a lost runtime uses. Never throws.
+     * Issue 478 / 431: end the session's background tasks after a turn loss (watchdog, wall-clock cap, lost activity
+     * lock, or terminal cancel) so no shell survives into a retry on another worker or on a warm session without a
+     * session store. Cancels through the CLI under `deadlineMs` (reserving `TURN_LOSS_KILL_RESERVE_MS` for the
+     * fallback); when the runtime already exited or the CLI cannot confirm (hung RPC, deadline passed, or runtime exit
+     * mid-cancel), kills the shells last listed while the runtime ran by pid and process scope. Never throws.
+     * @internal
      */
-    private async endTurnShellsAfterLoss(): Promise<void> {
+    async endTurnShellsAfterLoss({ deadlineMs = TURN_LOSS_SHELL_CANCEL_MS, rounds = 3 }: { deadlineMs?: number; rounds?: number } = {}): Promise<void> {
         const host = this.processHost ?? defaultProcessHost();
-        const deadline = host.now() + TURN_LOSS_SHELL_CANCEL_MS;
+        const deadline = host.now() + deadlineMs;
+        const reserveMs = Math.min(TURN_LOSS_KILL_RESERVE_MS, Math.floor(deadlineMs / 4));
+        const fallbackKill = (): void => {
+            try {
+                if (this.runtimeLost) {
+                    this.killShellsOfLostRuntime({ deadline, retryLater: this.stopListingShells !== null });
+                } else {
+                    this.killListedKnownShells({ deadline, retryLater: this.stopListingShells !== null });
+                }
+            } catch { /* the retryable/cancelled error still returns; a later teardown kills again */ }
+        };
+        if (this.runtimeLost) {
+            fallbackKill();
+            return;
+        }
         try {
             // The cancel never gets the kill's reserve: a hung RPC holds the cancel's list until its deadline, and a
             // fallback that starts past the full deadline reads no table and signals nothing (review r1).
-            await this.cancelBackgroundTasks({ rounds: 3, deadline: deadline - TURN_LOSS_KILL_RESERVE_MS });
+            const cancelMs = Math.max(0, deadlineMs - reserveMs);
+            const cancelWaitMs = Math.min(TASK_CANCEL_WAIT_MS, Math.floor(cancelMs / 2));
+            await this.cancelBackgroundTasks({ rounds, cancelWaitMs, deadline: deadline - reserveMs });
             this.shellsCancelled();
             return;
         } catch { /* the CLI could not confirm the cancel: kill by pid below */ }
-        try {
-            this.killListedKnownShells({ deadline, retryLater: this.stopListingShells !== null });
-        } catch { /* the retryable error still returns; a later teardown kills again */ }
+        fallbackKill();
     }
 
     /** Session workspaces: this session's workspace and its last attach on this worker. */

@@ -4322,6 +4322,9 @@ button.ps-session-detail-value.ps-session-detail-link:focus-visible { outline: 2
 .ps-queued-item-lines { flex: 1 1 16ch; min-width: 0; }
 .ps-queued-item-phase { color: var(--ps-muted); }
 .ps-queued-item-notice { flex: 1 0 100%; color: var(--ps-warning, #e5a50a); }
+.ps-queued-item.is-undelivered .ps-queued-item-phase,
+.ps-queued-item.is-undelivered .ps-queued-item-notice { color: var(--ps-danger, #f85149); }
+.ps-queued-dismiss { font-size: 0.8em; padding: 2px 8px; min-height: 24px; }
 .ps-queued-item.is-selectable { cursor: pointer; }
 .ps-queued-item.is-selectable:hover { background: color-mix(in srgb, var(--ps-accent, #4ea1ff) 8%, transparent); }
 .ps-queued-item.is-selectable:focus-visible { outline: 2px solid var(--ps-modal-selected-border); outline-offset: -2px; }
