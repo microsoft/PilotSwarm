@@ -29,7 +29,7 @@ import {
     parseAskedAndAnsweredExchange,
 } from "./history.js";
 import { applySessionUsageEvent, cloneContextUsageSnapshot } from "./context-usage.js";
-import { validateCanvasAction, formatCanvasActionPrompt, createCanvasActionLimiter } from "./canvas-actions.js";
+import { validateCanvasAction, formatCanvasActionPrompt, createCanvasActionLimiter, positiveEventSeq } from "./canvas-actions.js";
 import { shouldKeepSessionWarning } from "./session-errors.js";
 import {
     computeLegacyLayout,
@@ -7061,12 +7061,14 @@ export class PilotSwarmUiController {
         if (!this.canvasDrawEventRevisions) this.canvasDrawEventRevisions = new Map();
         const previousEventRev = this.canvasDrawEventRevisions.get(key) || 0;
         this.canvasDrawEventRevisions.set(key, Math.max(rev, previousEventRev));
+        const eventSeq = positiveEventSeq(event?.seq);
         this.dispatch({
             type: "canvas/updated",
             sessionId,
             slot,
             ...(typeof event?.data?.name === "string" ? { name: event.data.name } : {}),
             rev,
+            ...(eventSeq > 0 ? { eventSeq } : {}),
             note: typeof event?.data?.note === "string" ? event.data.note : "",
             sizeBytes: event?.data?.sizeBytes,
             responseContract: event?.data?.responseContract,
@@ -8125,6 +8127,20 @@ export class PilotSwarmUiController {
             return;
         }
         try {
+            const beforeBySlot = new Map();
+            const initialBySession = this.getState().canvas.bySessionId;
+            for (let slot = 1; slot <= CANVAS_SLOT_MAX; slot += 1) {
+                const entry = initialBySession[canvasPrefKey(sessionId, slot)];
+                if (!entry) continue;
+                beforeBySlot.set(slot, {
+                    rev: entry.latestRev || 0,
+                    drawEventSeq: entry.drawEventSeq || 0,
+                    dataEventSeq: entry.dataEventSeq || 0,
+                    planeSeq: entry.planeSeq || 0,
+                    latestDataRev: entry.latestDataRev || 0,
+                    dataPayload: entry.dataPayload ?? null,
+                });
+            }
             // A 60-event window, not 1: ten interleaved slots mean the top
             // event only describes the most recently drawn slot. Latest per
             // slot wins; every drawn slot gets its snapshot.
@@ -8144,12 +8160,14 @@ export class PilotSwarmUiController {
             let anyDrawn = false;
             for (const [slot, top] of bySlot) {
                 const rev = Number(top?.data?.rev) || 0;
+                const drawSeq = positiveEventSeq(top?.seq);
                 if (rev > 0) anyDrawn = true;
                 this.dispatch({
                     type: "canvas/snapshot",
                     sessionId,
                     slot,
                     rev,
+                    ...(drawSeq > 0 ? { eventSeq: drawSeq } : {}),
                     ...(typeof top?.data?.name === "string" ? { name: top.data.name } : {}),
                     note: typeof top?.data?.note === "string" ? top.data.note : "",
                     sizeBytes: top?.data?.sizeBytes,
@@ -8157,8 +8175,8 @@ export class PilotSwarmUiController {
                 });
             }
             // The latest data tick per slot is that page's cold-load state —
-            // replay it so a freshly loaded shell reconstructs without the
-            // agent.
+            // replay only ticks recorded after the slot's latest draw so a
+            // redraw resets live state here just as canvas_live does.
             if (anyDrawn) {
                 const dataRows = await this.transport.getSessionEventsBefore(
                     sessionId, Number.MAX_SAFE_INTEGER, 6 * CANVAS_SLOT_MAX, ["session.canvas_data"],
@@ -8167,20 +8185,50 @@ export class PilotSwarmUiController {
                 for (const row of Array.isArray(dataRows) ? dataRows : []) {
                     const slot = canvasSlotOf(row?.data?.slot);
                     if (slot === null) continue;
+                    const drawSeq = positiveEventSeq(bySlot.get(slot)?.seq);
+                    const tickSeq = positiveEventSeq(row?.seq);
+                    if (drawSeq > 0 && tickSeq > 0 && tickSeq <= drawSeq) continue;
                     const dr = Number(row?.data?.dataRev) || 0;
                     if (!tickBySlot.has(slot) || dr > (Number(tickBySlot.get(slot)?.data?.dataRev) || 0)) tickBySlot.set(slot, row);
                 }
                 for (const [slot, tick] of tickBySlot) {
                     if (!tick?.data?.dataRev) continue;
+                    const tickSeq = positiveEventSeq(tick?.seq);
                     this.dispatch({
                         type: "canvas/data",
                         sessionId,
                         slot,
                         dataRev: Number(tick.data.dataRev),
                         ...(Number(tick.data.planeSeq) > 0 ? { planeSeq: Number(tick.data.planeSeq) } : {}),
+                        ...(tickSeq > 0 ? { eventSeq: tickSeq } : {}),
                         durable: true,
                         payload: tick.data.payload,
                         note: typeof tick.data.note === "string" ? tick.data.note : "",
+                    });
+                }
+                for (const [slot, top] of bySlot) {
+                    const rev = Number(top?.data?.rev) || 0;
+                    if (rev <= 0 || tickBySlot.has(slot)) continue;
+                    const before = beforeBySlot.get(slot);
+                    if (!before || before.dataPayload === null) continue;
+                    const current = this.getState().canvas.bySessionId[canvasPrefKey(sessionId, slot)];
+                    if (!current || current.dataPayload == null) continue;
+                    if ((current.latestRev || 0) > rev) continue;
+                    if (current.dataPayload !== before.dataPayload
+                        || (current.planeSeq || 0) !== before.planeSeq
+                        || (current.latestDataRev || 0) !== before.latestDataRev) continue;
+                    const drawSeq = positiveEventSeq(top?.seq);
+                    const advancedDraw = rev > before.rev
+                        || (drawSeq > 0 && before.drawEventSeq > 0 && drawSeq > before.drawEventSeq)
+                        || (drawSeq > 0 && before.dataEventSeq > 0 && before.dataEventSeq <= drawSeq);
+                    if (!advancedDraw) continue;
+                    this.dispatch({
+                        type: "canvas/snapshot",
+                        sessionId,
+                        slot,
+                        rev,
+                        ...(drawSeq > 0 ? { eventSeq: drawSeq } : {}),
+                        clearData: true,
                     });
                 }
             }
@@ -8227,6 +8275,7 @@ export class PilotSwarmUiController {
     }
 
     applyCanvasDataEvent(sessionId, event) {
+        const eventSeq = event?.transient !== true ? positiveEventSeq(event?.seq) : 0;
         this.dispatch({
             type: "canvas/data",
             sessionId,
@@ -8234,6 +8283,7 @@ export class PilotSwarmUiController {
             dataRev: Number(event?.data?.dataRev),
             payload: event?.data?.payload,
             durable: event?.transient !== true,
+            ...(eventSeq > 0 ? { eventSeq } : {}),
             // Both paths share the plane sequence when available. Legacy
             // events still have their independent durable dataRev counter.
             ...(Number.isFinite(Number(event?.data?.planeSeq)) ? { planeSeq: Number(event.data.planeSeq) } : {}),
