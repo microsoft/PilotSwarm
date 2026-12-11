@@ -239,7 +239,7 @@ export {
     ENTRA_PROVIDER_ID,
 } from "./identity-providers/index.js";
 export type { EntraProviderOptions } from "./identity-providers/index.js";
-export { credentialTargetOf } from "./identity-token-resources.js";
+export { credentialTargetOf, identityTokenTargetBinding } from "./identity-token-resources.js";
 export { resolveIdentityTokenResources, getIdentityTokenResource, identityTokenResourceForAudience, IDENTITY_TOKEN_RESOURCES_ENV, IDENTITY_TOKEN_RESOURCE_INVALID, IDENTITY_TOKEN_RESOURCE_UNKNOWN } from "./identity-token-resources.js";
 export { createPgIdentityTokenStore, checkIdentityTokenLogin, IDENTITY_TOKEN_LOGIN_BYPASSES_RLS, sanitizeIdentityTokenRequestedScope, IDENTITY_TOKEN_REQUEST_NOT_FOUND, IDENTITY_TOKEN_HANDOFF_MAX_TTL_MS } from "./identity-token-store.js";
 export {

@@ -7,6 +7,7 @@
  * provider's opaque output.
  */
 import { IdentitySessionError } from "./identity-sessions.js";
+import crypto from "node:crypto";
 import {
     delegatedCredentialProviders,
     IDENTITY_TOKEN_PROVIDER_UNKNOWN,
@@ -83,6 +84,28 @@ function validate(key: string, value: Record<string, unknown>, providers: Delega
 /** The target a provider sees for a configured resource. */
 export function credentialTargetOf(resource: IdentityTokenResource, hosts: string[] = []): CredentialTarget {
     return { provider: resource.provider, key: resource.key, request: { ...resource.request }, hosts: [...hosts] };
+}
+
+function canonicalProviderValue(value: unknown): unknown {
+    if (Array.isArray(value)) return value.map(canonicalProviderValue);
+    if (value && typeof value === "object") {
+        return Object.fromEntries(Object.entries(value as Record<string, unknown>)
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([key, entry]) => [key, canonicalProviderValue(entry)]));
+    }
+    return value;
+}
+
+/** Stable, non-secret approval binding for a provider-owned target. */
+export function identityTokenTargetBinding(resource: IdentityTokenResource): string {
+    const value = canonicalProviderValue([
+        resource.provider,
+        resource.key,
+        resource.resource,
+        resource.scope,
+        resource.request,
+    ]);
+    return crypto.createHash("sha256").update(JSON.stringify(value)).digest("base64url");
 }
 
 export function resolveIdentityTokenResources(

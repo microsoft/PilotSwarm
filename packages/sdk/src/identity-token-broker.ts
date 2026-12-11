@@ -37,7 +37,7 @@ import {
     type IdentityTokenEnvelope,
     type IdentityTokenKeyProvider,
 } from "./identity-token-crypto.js";
-import { getIdentityTokenResource, type IdentityTokenResource, type IdentityTokenResources } from "./identity-token-resources.js";
+import { getIdentityTokenResource, identityTokenTargetBinding, type IdentityTokenResource, type IdentityTokenResources } from "./identity-token-resources.js";
 import { identitySecret, type IdentitySecret } from "./identity-secret-redaction.js";
 import { sanitizeIdentityTokenRequestedScope, type IdentityTokenRequestContext } from "./identity-token-store.js";
 import {
@@ -121,7 +121,7 @@ export interface IdentityTokenStore {
      */
     findOpenRequest?(rootSessionId: string, resource: string, owner: IdentityTokenOwner, nowMs: number): Promise<{
         requestId: string; rootSessionId: string; resource: string; owner: IdentityTokenOwner; action: string;
-        expiresAt: number; generation: number; ownerGeneration?: number; status: string;
+        expiresAt: number; generation: number; ownerGeneration?: number; status: string; targetBinding?: string;
     } | null>;
     /** The request, while it is still pending or answered; null once revoke, cancel or delete dropped it. */
     getRequest?(requestId: string): Promise<unknown | null>;
@@ -240,6 +240,7 @@ interface PendingRequest {
     generation: number;
     ownerGeneration?: number;
     kind: "approval" | "renewal";
+    targetBinding: string;
 }
 
 function clip(text: unknown, max: number): string {
@@ -429,8 +430,9 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
         const expiresAt = Math.trunc(now()) + ttlMs;
         // One bound scope: what the prompt shows is what the sign-in acquires and what the portal checks.
         const scope = identityTokenRequestScope(resource);
+        const targetBinding = identityTokenTargetBinding(resource);
         const callContext = identityTokenCallContext(resource, req.call);
-        const context: IdentityTokenRequestContext = { ...callContext, requestedScope: scope };
+        const context: IdentityTokenRequestContext = { ...callContext, requestedScope: scope, targetBinding };
         const created = await store.createRequest({
             requestId, sessionId: req.sessionId, rootSessionId: req.rootSessionId, resource: req.resourceKey, owner: req.owner,
             action, agent, kind, expiresAt, context,
@@ -440,7 +442,7 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
         const event = {
             eventType: IDENTITY_TOKEN_APPROVAL_EVENT,
             data: {
-                requestId, resource: req.resourceKey, scope, action, agent, kind, expiresAt, askingSessionId: req.sessionId,
+                requestId, resource: req.resourceKey, scope, targetBinding, action, agent, kind, expiresAt, askingSessionId: req.sessionId,
                 rootSessionId: req.rootSessionId, ...callContext,
             },
         };
@@ -451,7 +453,7 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
         await recordEvent(req.sessionId, event);
         // The owner watches the tree root; a sub-agent's request would otherwise never be shown there.
         if (req.rootSessionId !== req.sessionId) await recordEvent(req.rootSessionId, event);
-        return { requestId, rootSessionId: req.rootSessionId, resource: req.resourceKey, owner: req.owner, action, expiresAt, generation, ownerGeneration, kind };
+        return { requestId, rootSessionId: req.rootSessionId, resource: req.resourceKey, owner: req.owner, action, expiresAt, generation, ownerGeneration, kind, targetBinding };
     }
 
     async function waitForHandoff(pending: PendingRequest, late: () => IdentitySessionError, checkGrant: (token: string, credential?: { version: number; provider: string; kind: string }) => void) {
@@ -498,7 +500,12 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
                 action: String(open.action ?? ""), expiresAt: open.expiresAt, generation: open.generation,
                 ...(Number.isSafeInteger(open.ownerGeneration) ? { ownerGeneration: open.ownerGeneration } : {}),
                 kind: "approval",
+                targetBinding: String(open.targetBinding ?? (open as any).context?.targetBinding ?? ""),
             };
+            if (pending.targetBinding !== identityTokenTargetBinding(resource)) {
+                const fresh = await requestToken(req, resource, "approval", IDENTITY_TOKEN_PENDING_TTL_MS);
+                throw signInPending(req, resource.displayName, fresh);
+            }
             const handoff = await store.takeHandoff(pending.requestId, now());
             if (handoff) {
                 return acceptHandoff(pending, handoff, () => signInPending(req, resource.displayName, pending), checkGrant);

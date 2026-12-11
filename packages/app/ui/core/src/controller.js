@@ -8940,7 +8940,8 @@ export class PilotSwarmUiController {
         // A queue read still in flight is now older than this one and will be dropped: read again after it.
         if (this._identityQueueInFlight) this._identityQueueRerun = true;
         const listed = observed.live.get(request.requestId);
-        if (!listed || listed.scope !== request.scope || listed.sessionId !== request.sessionId) return null;
+        if (!listed || listed.scope !== request.scope || listed.sessionId !== request.sessionId
+            || listed.targetBinding !== request.targetBinding) return null;
         this._noteIdentityTokenDeadline(request.requestId, first);
         const deadline = this._identityTokenEarliestDeadline(request.requestId, Number(listed.expiresAt));
         const live = deadline

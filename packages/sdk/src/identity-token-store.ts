@@ -52,6 +52,7 @@ export type IdentityTokenRequestContext = Partial<Record<(typeof IDENTITY_TOKEN_
      * The prompt, the owner's queue, the browser acquisition and the portal check all use this one value.
      */
     requestedScope?: string;
+    targetBinding?: string;
 };
 // 512 keeps a capped base URL (identity-base-url.ts) whole.
 const CONTEXT_VALUE_LIMIT = 512;
@@ -81,6 +82,10 @@ export function sanitizeIdentityTokenRequestContext(input: unknown): IdentityTok
     const rawScope = (input as Record<string, unknown>).requestedScope;
     const requestedScope = sanitizeIdentityTokenRequestedScope(rawScope);
     if (requestedScope && requestedScope === rawScope) clean.requestedScope = requestedScope;
+    const rawTargetBinding = (input as Record<string, unknown>).targetBinding;
+    if (typeof rawTargetBinding === "string" && /^[A-Za-z0-9_-]{43}$/.test(rawTargetBinding)) {
+        clean.targetBinding = rawTargetBinding;
+    }
     return clean;
 }
 
@@ -112,6 +117,7 @@ export interface IdentityTokenRequestRecord {
     ownerGeneration: number;
     /** The scope string bound when the request was created; absent on rows written before binding. */
     requestedScope?: string;
+    targetBinding?: string;
 }
 
 export interface IdentityTokenHandoff {
@@ -252,9 +258,12 @@ function mapDbError(err: any): never {
     throw err;
 }
 
-function requestedScopeOf(context: unknown): { requestedScope?: string } {
-    const requestedScope = sanitizeIdentityTokenRequestContext(context).requestedScope;
-    return requestedScope ? { requestedScope } : {};
+function requestBindingOf(context: unknown): { requestedScope?: string; targetBinding?: string } {
+    const clean = sanitizeIdentityTokenRequestContext(context);
+    return {
+        ...(clean.requestedScope ? { requestedScope: clean.requestedScope } : {}),
+        ...(clean.targetBinding ? { targetBinding: clean.targetBinding } : {}),
+    };
 }
 
 function contextJson(context: unknown): string | null {
@@ -352,14 +361,14 @@ function createStore(options: { pool: any; schema: string }): IdentityTokenStore
                 expiresAt: Math.round(Number(r.expires_ms)),
                 generation: Number(r.generation ?? 0),
                 ownerGeneration: Number(r.owner_generation ?? 0),
-                ...requestedScopeOf(r.context),
+                ...requestBindingOf(r.context),
             };
         },
 
         async findOpenRequest(rootSessionId, resource, owner, nowMs = Date.now()) {
             const o = requireOwner(owner);
             const { rows } = await query(
-                `SELECT request_id, root_session_id, resource, owner_provider, owner_subject, action, status,
+                `SELECT request_id, root_session_id, resource, owner_provider, owner_subject, action, status, r.context,
                         r.generation, r.owner_generation, ${MS("r.expires_at")} AS expires_ms
                    FROM ${s}.identity_token_requests r
                   WHERE r.root_session_id = $1 AND r.resource = $2 AND r.owner_provider = $3 AND r.owner_subject = $4
@@ -380,6 +389,7 @@ function createStore(options: { pool: any; schema: string }): IdentityTokenStore
                 expiresAt: Math.round(Number(r.expires_ms)),
                 generation: Number(r.generation ?? 0),
                 ownerGeneration: Number(r.owner_generation ?? 0),
+                ...requestBindingOf(r.context),
             };
         },
 

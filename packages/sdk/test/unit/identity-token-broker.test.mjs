@@ -357,7 +357,23 @@ test("BOUND-SCOPE one bound scope: the event and the request row carry exactly t
     const [row] = [...ctx.store.requests.values()];
     assert.equal(data.scope, SCOPE, "the event names the scope the browser acquires");
     assert.equal(row.context.requestedScope, SCOPE, "the request row is bound to the same scope");
+    assert.match(row.context.targetBinding, /^[A-Za-z0-9_-]{43}$/);
     assert.equal("requestedScope" in data, false, "the event carries the bound scope once, as scope");
+});
+
+test("BOUND-TARGET a live approval is refused when the current provider target changes", async () => {
+    const ctx = await setup();
+    await assert.rejects(
+        () => ctx.broker.getToken({ ...REQ, deferApproval: true }),
+        (err) => err?.code === "IDENTITY_SIGNIN_PENDING",
+    );
+    const [open] = [...ctx.store.requests.values()];
+    open.context.targetBinding = "A".repeat(43);
+    await assert.rejects(
+        () => ctx.broker.getToken({ ...REQ, deferApproval: true }),
+        (err) => err?.code === "IDENTITY_SIGNIN_PENDING",
+    );
+    assert.equal(ctx.store.requests.size, 2, "changed target requires a fresh approval");
 });
 
 test("BOUND-SCOPE a resource with no canonical scope is refused before anything is asked", async () => {

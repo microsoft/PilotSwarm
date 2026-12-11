@@ -1,7 +1,7 @@
 import { NodeSdkTransport } from "pilotswarm/host";
 import { systemSessionSharingError, workflowApprovalAnswers, workflowReaderView, IdentitySessionError, IDENTITY_TRANSPORT_INCOMPATIBLE, IDENTITY_FACTS_DISABLED, IDENTITY_TOOL_NOT_SUPPORTED, identitySessionsEnabled, configureUserSessionSettings, parseUserSessionSettings } from "pilotswarm-sdk";
 import { resolveAuthProviderId } from "./auth/config.js";
-import { sealIdentityToken, keyProviderFromEnv, identityTokenConfigFromEnv, isAuthenticIdentityTokenKeyProvider, identityTokenHandoffBinding, resolveIdentityTokenResources, getIdentityTokenResource, credentialTargetOf, encodeDelegatedCredential, IDENTITY_TOKEN_NOT_IDENTITY_TREE, IDENTITY_TOKEN_REQUEST_NOT_FOUND, IDENTITY_TOKEN_HANDOFF_MAX_TTL_MS, sanitizeIdentityTokenRequestedScope } from "pilotswarm-sdk";
+import { sealIdentityToken, keyProviderFromEnv, identityTokenConfigFromEnv, isAuthenticIdentityTokenKeyProvider, identityTokenHandoffBinding, resolveIdentityTokenResources, getIdentityTokenResource, credentialTargetOf, identityTokenTargetBinding, encodeDelegatedCredential, IDENTITY_TOKEN_NOT_IDENTITY_TREE, IDENTITY_TOKEN_REQUEST_NOT_FOUND, IDENTITY_TOKEN_HANDOFF_MAX_TTL_MS, sanitizeIdentityTokenRequestedScope } from "pilotswarm-sdk";
 import { createPortalDelegatedCredentialProviders, assertPortalCredentialSettings } from "./identity-credential-providers.js";
 import { identityTokenRouteError, IDENTITY_TOKEN_ROUTE_METHODS } from "./identity-token-route-errors.js";
 import { identityTokenDiagnostics } from "./identity-providers/entra-portal.js";
@@ -328,6 +328,11 @@ function pendingIdentityTokenRequest(row, resources, providers, iso) {
         item.expired = true;
         return item;
     }
+    if (!identityTokenTargetMatches(context.targetBinding, resources?.[row.resource])) {
+        item.expired = true;
+        return item;
+    }
+    item.targetBinding = context.targetBinding;
     item.scope = bound;
     // The credential provider that owns the target: the page asks that provider's sign-in for the value.
     item.credentialProvider = resources[row.resource].provider;
@@ -350,6 +355,14 @@ function identityTokenBoundScope(requestedScope, configuredScope) {
     if (typeof requestedScope !== "string" || !requestedScope) return "";
     if (sanitizeIdentityTokenRequestedScope(requestedScope) !== requestedScope) return "";
     return typeof configuredScope === "string" && requestedScope === configuredScope ? requestedScope : "";
+}
+
+function identityTokenTargetMatches(binding, resource) {
+    return typeof binding === "string" && binding === resourceTargetBinding(resource);
+}
+
+function resourceTargetBinding(resource) {
+    return resource ? identityTokenTargetBinding(resource) : "";
 }
 
 export class PortalRuntime {
@@ -1024,7 +1037,8 @@ export class PortalRuntime {
         // The token is checked against the scope set bound to the request. A request with no valid bound scope, or one
         // bound to a scope that is no longer configured, does not match a prompt the owner saw; refuse it (deny stays
         // available above) rather than check a different set.
-        if (!identityTokenBoundScope(request.requestedScope, resource.scope)) {
+        if (!identityTokenBoundScope(request.requestedScope, resource.scope)
+            || !identityTokenTargetMatches(request.targetBinding, resource)) {
             throw notFound();
         }
         const provider = settings.providers.get(resource.provider);

@@ -16,6 +16,7 @@ const APPROVAL_FIELDS = [
     "baseUrl",
     // The credential provider that serves the resource; the browser passes it through to sign-in.
     "credentialProvider",
+    "targetBinding",
 ];
 
 /** The request fields the prompt shows about the tool call; copied from the sanitized event. */
@@ -118,6 +119,7 @@ export function identityTokenQueueRequest(item) {
     for (const field of IDENTITY_TOKEN_CONTEXT_FIELDS) {
         if (typeof item[field] === "string" && item[field]) request[field] = item[field].slice(0, 512);
     }
+    if (typeof item.targetBinding === "string") request.targetBinding = item.targetBinding;
     if (item.credentialRequest && typeof item.credentialRequest === "object"
         && !Array.isArray(item.credentialRequest)) {
         request.credentialRequest = item.credentialRequest;
