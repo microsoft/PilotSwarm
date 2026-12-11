@@ -11,6 +11,8 @@ const loadResources = () => import("../../dist/identity-token-resources.js");
 
 export const BROKER_OWNER = Object.freeze({ provider: "entra", subject: "oid-alice" });
 export const BROKER_TREE = "root-1";
+/** Credential metadata the portal writes with every handoff of an Entra bearer value. */
+export const BEARER_METADATA = Object.freeze({ version: 1, provider: "entra", kind: "bearer" });
 
 /** In-memory store with the same contract as the PG store (request-bound handoffs, tree generations). */
 export function memoryStore() {
@@ -121,13 +123,14 @@ export async function setup(overrides = {}) {
         env: fixtureKeyProviderEnv(),
         ...overrides.options,
     });
-    const seal = (purpose, token) => sealIdentityToken(keyProvider, {
+    // Rows written by this release carry credential metadata; `legacy` writes a metadata-free row from before providers.
+    const seal = (purpose, token, { legacy = false } = {}) => sealIdentityToken(keyProvider, {
         purpose, rootSessionId: overrides.tree ?? BROKER_TREE, resource: FIXTURE_RESOURCE_KEY, ownerProvider: (overrides.owner ?? BROKER_OWNER).provider, ownerSubject: (overrides.owner ?? BROKER_OWNER).subject,
-    }, token);
+    }, token, legacy ? undefined : BEARER_METADATA);
     /** Seal and post the portal's handoff for the newest request, bound to it exactly. */
-    const handOff = async (token, tokenExpiresAt, extra = {}) => {
+    const handOff = async (token, tokenExpiresAt, extra = {}, { legacy = false } = {}) => {
         const request = [...store.requests.values()].at(-1);
-        const envelope = await sealIdentityToken(keyProvider, identityTokenHandoffBinding(request, tokenExpiresAt), token);
+        const envelope = await sealIdentityToken(keyProvider, identityTokenHandoffBinding(request, tokenExpiresAt), token, legacy ? undefined : BEARER_METADATA);
         store.putHandoff(request.requestId, {
             status: "approved", envelope, tokenExpiresAt, expiresAt: request.expiresAt, generation: request.generation, ownerGeneration: request.ownerGeneration, ...extra,
         });

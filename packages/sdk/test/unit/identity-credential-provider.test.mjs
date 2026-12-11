@@ -183,6 +183,67 @@ test("CORE-04b PRV-05 an async provider config check is refused at startup; its 
     assert.equal(settled, 1);
 });
 
+test("PRV-03 legacy admission: a metadata-free value is bearer only for a provider that accepts bearer and admits it for this target", async () => {
+    const { decodeDelegatedCredential } = await core();
+    const admitted = [];
+    const admit = (credential) => { admitted.push(credential); };
+    assert.throws(() => decodeDelegatedCredential(CANARY, "fake", ["bearer"]), { code: "IDENTITY_TOKEN_CREDENTIAL_UNSUPPORTED" }, "no admission hook");
+    assert.throws(() => decodeDelegatedCredential(CANARY, "fake", ["custom-header"], undefined, admit),
+        { code: "IDENTITY_TOKEN_CREDENTIAL_UNSUPPORTED" }, "a provider that does not accept bearer never gets a legacy bearer");
+    assert.equal(admitted.length, 0, "the hook is not asked when the kind is refused");
+    assert.throws(() => decodeDelegatedCredential(CANARY, "fake", ["bearer"], undefined, () => { throw new Error("not this target"); }));
+    assert.throws(() => decodeDelegatedCredential(CANARY, "fake", ["bearer"], undefined, async () => {}), { code: "IDENTITY_TOKEN_POLICY_ASYNC" });
+    assert.deepEqual(decodeDelegatedCredential(CANARY, "fake", ["bearer"], undefined, admit).credential, { kind: "bearer", token: CANARY });
+    assert.deepEqual(admitted, [{ kind: "bearer", token: CANARY }]);
+});
+
+test("PRV-03 the Entra provider admits a legacy bearer only when its token audience is this target's", async () => {
+    const { createEntraDelegatedCredentialProvider } = await builtins();
+    const entra = createEntraDelegatedCredentialProvider();
+    const jwt = (claims) => [
+        Buffer.from(JSON.stringify({ typ: "JWT", alg: "none" })).toString("base64url"),
+        Buffer.from(JSON.stringify(claims)).toString("base64url"),
+        "sig",
+    ].join(".");
+    const target = { provider: "entra", key: "svc", resource: "api://svc", audiences: ["api://svc", "11111111-1111-1111-1111-111111111111"], request: {}, hosts: [HOST] };
+    assert.equal(typeof entra.admitLegacyBearer, "function");
+    for (const aud of ["api://svc", "api://svc/", "11111111-1111-1111-1111-111111111111", ["api://other", "api://svc"]]) {
+        assert.doesNotThrow(() => entra.admitLegacyBearer({ kind: "bearer", token: jwt({ aud, scp: "x" }) }, target), JSON.stringify(aud));
+    }
+    for (const token of [jwt({ aud: "api://other", scp: "x" }), jwt({ scp: "x" }), CANARY]) {
+        assert.throws(() => entra.admitLegacyBearer({ kind: "bearer", token }, target), token);
+    }
+    assert.throws(() => entra.admitLegacyBearer({ kind: "custom-header", value: "x" }, target));
+});
+
+test("PRV-04 the approval binding covers the authorized destinations: hosts and audiences, in any order", async () => {
+    const { identityTokenTargetBinding } = await resourcesMod();
+    const base = { provider: "fake", key: "svc", displayName: "S", resource: "svc", scope: "fake:svc", audiences: ["svc", "alt"], request: { service: "svc" }, hosts: ["a.fake.test", "b.fake.test"] };
+    const bound = identityTokenTargetBinding(base);
+    assert.equal(identityTokenTargetBinding({ ...base, hosts: ["b.fake.test", "a.fake.test"], audiences: ["alt", "svc"] }), bound, "order does not matter");
+    assert.notEqual(identityTokenTargetBinding({ ...base, hosts: ["a.fake.test", "evil.fake.test"] }), bound, "a new destination host");
+    assert.notEqual(identityTokenTargetBinding({ ...base, hosts: ["a.fake.test"] }), bound, "a removed destination host");
+    assert.notEqual(identityTokenTargetBinding({ ...base, audiences: ["svc", "other"] }), bound, "a changed audience");
+});
+
+test("PRV-05 the Entra provider refuses an asynchronous or false result from its config and portal settings checks", async () => {
+    const { createEntraDelegatedCredentialProvider } = await builtins();
+    const { fixtureProfileEnv } = await import("../support/identity-token-fixture.mjs");
+    const env = fixtureProfileEnv();
+    const accept = async () => { throw new Error("unused"); };
+    let late = 0;
+    const delayed = async () => { await new Promise((r) => setTimeout(r, 5)); late += 1; throw new Error("denied later"); };
+    assert.throws(() => createEntraDelegatedCredentialProvider({ checkConfig: delayed }).checkConfig(env), { code: "IDENTITY_TOKEN_POLICY_ASYNC" });
+    assert.throws(() => createEntraDelegatedCredentialProvider({ acceptHandoff: accept, checkPortalSettings: delayed }).portal.checkSettings({}, env),
+        { code: "IDENTITY_TOKEN_POLICY_ASYNC" });
+    assert.throws(() => createEntraDelegatedCredentialProvider({ checkConfig: () => false }).checkConfig(env));
+    assert.throws(() => createEntraDelegatedCredentialProvider({ acceptHandoff: accept, checkPortalSettings: () => false }).portal.checkSettings({}, env));
+    assert.doesNotThrow(() => createEntraDelegatedCredentialProvider({ checkConfig: () => {} }).checkConfig(env));
+    assert.doesNotThrow(() => createEntraDelegatedCredentialProvider({ acceptHandoff: accept, checkPortalSettings: () => {} }).portal.checkSettings({}, env));
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(late, 2, "the delayed denials settled after the refusals, unobserved");
+});
+
 test("CORE-05 a registered provider's redaction patterns apply to every redacted sink", async () => {
     const { createDelegatedCredentialRegistry } = await core();
     const { redactIdentitySecrets, REDACTED } = await redaction();
@@ -250,7 +311,7 @@ test("CORE-06 unset provider selection registers none; an explicit fake custom-h
     assert.throws(() => decodeDelegatedCredential(encoded.payload, "fake", ["custom-header"], { ...encoded.metadata, kind: "bearer" }));
     assert.throws(() => decodeDelegatedCredential(CANARY, "fake", ["bearer"]), "legacy metadata requires an explicit historical provider declaration");
     assert.deepEqual(
-        decodeDelegatedCredential(CANARY, "fake", ["bearer"], undefined, true).credential,
+        decodeDelegatedCredential(CANARY, "fake", ["bearer"], undefined, () => {}).credential,
         { kind: "bearer", token: CANARY },
     );
 

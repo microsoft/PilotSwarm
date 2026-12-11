@@ -377,6 +377,29 @@ test("BOUND-TARGET a live approval is refused when the current provider target c
     assert.equal(ctx.store.requests.size, 2, "changed target requires a fresh approval");
 });
 
+test("PRV-03 a legacy row (no credential metadata) is served only when its token names this target", async () => {
+    const { FIXTURE_RESOURCE } = await import("../support/identity-token-fixture.mjs");
+    const storeLegacy = async (ctx, aud, marker) => ctx.store.putStoredToken({
+        rootSessionId: TREE, resource: FIXTURE_RESOURCE_KEY, owner: OWNER,
+        envelope: await ctx.seal("cache", claimsJwt({ aud, scp: "items.read" }, marker), { legacy: true }),
+        expiresAt: ctx.now() + 3_600_000,
+    });
+    // The key was reassigned: the legacy row's token was minted for another service.
+    const moved = await setup({ options: { approvalTimeoutMs: 3_000 } });
+    await storeLegacy(moved, "api://other-service", "CANARY-legacy-moved");
+    let served;
+    await assert.rejects(async () => { served = await moved.broker.getToken(REQ); });
+    assert.equal(served, undefined, "nothing served for another target");
+    assert.equal(moved.store.tokens.size, 0, "the legacy row is dropped");
+    // The unchanged mapping keeps working, and the served grant now names its provider and kind.
+    const kept = await setup({ options: { approvalTimeoutMs: 3_000 } });
+    const token = claimsJwt({ aud: FIXTURE_RESOURCE, scp: "items.read" }, "CANARY-legacy-kept");
+    await storeLegacy(kept, FIXTURE_RESOURCE, "CANARY-legacy-kept");
+    const grant = await kept.broker.getToken(REQ);
+    assert.equal(typeof grant.token === "string" ? grant.token : grant.token.reveal(), token);
+    assert.deepEqual(grant.credential, { version: 1, provider: "entra", kind: "bearer" });
+});
+
 test("BOUND-SCOPE a resource with no canonical scope is refused before anything is asked", async () => {
     const { identityTokenRequestScope } = await loadBroker();
     assert.equal(identityTokenRequestScope({ scope: `${FIXTURE_RESOURCE}/code.read` }), `${FIXTURE_RESOURCE}/code.read`);
