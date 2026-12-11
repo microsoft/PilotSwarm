@@ -94,7 +94,7 @@ Every reader of `lastSeenStatusVersion`, `lastSeenIteration`, and `lastSeenRespo
 | Public Method | Precondition Before `_waitForTurnResult` | Can `resumeSession` Catch Cause a Stale Reply? |
 |---|---|---|
 | `session.sendAndWait()` | Calls `_syncTurnCursors` strictly before enqueue and wait. | No. Cursors are overwritten strictly or the call throws. |
-| `session.send()` then `session.wait()` | `_startTurn` calls `_syncTurnCursors` strictly before enqueue and before setting `lastOrchestrationId`. | No. Failed sync throws and leaves `lastOrchestrationId` unset. |
+| `session.send()` then `session.wait()` | `_startTurn` calls `_syncTurnCursors` strictly before enqueue and before setting `lastOrchestrationId`. | No. Failed sync throws and leaves `lastOrchestrationId` unchanged (unset on a fresh handle). |
 | `session.wait()` alone | Throws `No pending turn. Call send() first.` when `lastOrchestrationId` is undefined. | No. Fresh handles from `resumeSession` start with `lastOrchestrationId = undefined`. |
 | `session.on()` / `getMessages()` | Reads CMS `session_events` via `lastSeenSeq`. | No. Does not use turn cursors. |
 
@@ -126,7 +126,7 @@ Every reader of `lastSeenStatusVersion`, `lastSeenIteration`, and `lastSeenRespo
 | Throw from `resumeSession` on `getStatus` / `getInstanceInfo` error | `getInstanceInfo` throws not-found for pending sessions. Throwing would break valid `resumeSession` calls before the first send. |
 | Remove `typeof duroxideClient.getStatus !== "function"` guard | Three existing SDK tests stub `duroxideClient` with only `startOrchestrationVersioned` and `enqueueEvent` to test non-status behavior. Compatibility rules prohibit editing existing tests. |
 | Add configurable retry-count or delay options to `PilotSwarmClientOptions` | Unasked configuration surface. Fixed `[50, 150] ms` delays keep the fix minimal and predictable. |
-| Change `WebPilotSwarmSession._seedTurnCursors` in the same PR | Issue #435 targets `PilotSwarmClient._syncTurnCursors` and `resumeSession`. Web HTTP status semantics differ and belong in a separate follow-up if needed. |
+| Change `WebPilotSwarmSession._seedTurnCursors` in the same PR | Issue #435 names only `client.ts`. `getSessionStatus` wraps the same `NotFound`-returning `getStatus`, so the web client carries the same defect and is tracked as a follow-up. |
 
 ## Compatibility and Risks
 

@@ -101,6 +101,7 @@ private async _syncTurnCursors(orchestrationId: string, signal?: AbortSignal): P
         }
     }
 
+    throwIfAborted(signal, abortMessage);
     const customStatus = orchStatus.customStatus
         ? (typeof orchStatus.customStatus === "string" ? JSON.parse(orchStatus.customStatus) : orchStatus.customStatus)
         : null;
