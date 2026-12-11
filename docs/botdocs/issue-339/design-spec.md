@@ -1,4 +1,3 @@
-# Design Spec: Reject Incoherent Decision Probability Distributions (Issue #339)
 
 Status: Proposed · Base: `microsoft/PilotSwarm@f7e250c36` · Issue: `#339`
 
@@ -81,8 +80,9 @@ Raw provider body
 
 ### Why `PROBABILITY_TOLERANCE = 0.01`
 
-Existing unit tests explicitly require rounded distributions such as `{ engineering: 0.333, billing: 0.333, support: 0.333 }` to pass.
-In IEEE-754 arithmetic, `Math.abs(0.333 + 0.333 + 0.333 - 1)` equals `0.0010000000000000009`, which exceeds `0.001`.
+Existing unit tests require rounded distributions such as `{ engineering: 0.333, billing: 0.333, support: 0.333 }` to pass.
+In IEEE-754 arithmetic, `0.333 + 0.333 + 0.333` equals `0.9990000000000001`, leaving `0.0009999999999998899` below `1`.
+A tight `0.001` limit leaves no headroom for multi-option 3-decimal rounding or 2-decimal `noul` rounding such as `0.834` versus `0.83`.
 A tolerance of `0.01` accepts 3-decimal rounding across up to 20 options and 2-decimal rounding for `noul` pairs.
 It rejects sums off by more than one percentage point, such as `0.98`, `1.02`, `0`, or `3`.
 
@@ -97,7 +97,7 @@ A new UI unit test in `packages/app/ui/core/test/workflow-decision-ui.test.mjs` 
 | Alternative | Reason Rejected |
 |---|---|
 | Round `no: 1 - probability` inside `normalizeAnswer` | Breaks three existing tests asserting exact `no: 1 - 0.83`, `no: 1 - 0.98`, and `no: 1 - 1.774475133117886e-6`. |
-| Set `PROBABILITY_TOLERANCE = 0.001` | Rejects the existing rounded-choice fixture `{ 0.333, 0.333, 0.333 }` because float drift gives `0.0010000000000000009 > 0.001`. |
+| Set `PROBABILITY_TOLERANCE = 0.001` | Leaves no margin for 2-decimal `noul` rounding (up to `0.005` error) or 10-level 3-decimal `score` rounding (up to `0.005` error). |
 | Require `choice` selection to be the argmax label | Existing design and tests explicitly treat the provider's selected label as authoritative even when another label is larger. |
 | Re-derive `score` as expected value of `levels` | Existing design and tests explicitly preserve the provider's returned score without re-derivation. |
 | Export a configurable epsilon knob | Adds an unasked public knob and expands the SDK export surface unnecessarily. |
