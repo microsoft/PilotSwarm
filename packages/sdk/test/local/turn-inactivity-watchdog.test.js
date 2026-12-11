@@ -160,3 +160,204 @@ describe("turn inactivity watchdog (zombie-turn regression)", () => {
         expect(vi.getTimerCount()).toBe(0);
     });
 });
+
+// ─── Issue 478 — quiet attached background shells ──────────────────────────
+//
+// A background shell running quietly (no stdout, no SDK events) past
+// turnInactivityTimeoutMs must not be mistaken for a dead CLI subprocess.
+// At the threshold the watchdog now probes rpc.tasks.list() (bounded) and
+// re-arms while live work exists; a hung RPC, an exited runtime, or zero
+// live tasks still fail the turn. And when a turn IS genuinely lost
+// (watchdog or wall-clock cap), its background shells are cancelled for
+// EVERY session — not only workspace sessions — so nothing survives into
+// the retry, which may land on a different worker.
+
+const RUNNING_AGENT_TASK = { id: "t1", type: "agent", status: "running" };
+const PROBE_BOUND_MS = 5_000; // WATCHDOG_PROBE_TIMEOUT_MS
+const LOSS_CANCEL_BOUND_MS = 15_000; // TURN_LOSS_SHELL_CANCEL_MS
+
+/** An rpc.tasks fake: list() serves the current rows; a confirmed cancel removes its row. */
+function taskRpcFake(tasks) {
+    const state = { tasks: [...tasks] };
+    const list = vi.fn(async () => ({ tasks: [...state.tasks] }));
+    const cancel = vi.fn(async ({ id }) => {
+        state.tasks = state.tasks.filter((task) => String(task.id) !== String(id));
+        return { cancelled: true };
+    });
+    return { rpc: { tasks: { list, cancel } }, list, cancel };
+}
+
+describe("issue 478: the inactivity watchdog probes live background work", () => {
+    afterEach(() => {
+        vi.useRealTimers();
+    });
+
+    it("re-arms while a live background task runs; the turn completes when it ends", async () => {
+        vi.useFakeTimers();
+        const fake = new FakeCopilotSession();
+        const { rpc, list, cancel } = taskRpcFake([RUNNING_AGENT_TASK]);
+        fake.rpc = rpc;
+        // The quiet shell finishes at 13s (4× the 3s threshold): the CLI
+        // delivers its notification and the model completes the turn.
+        fake.onSend = () => {
+            setTimeout(() => {
+                fake.emit("assistant.message", { data: { content: "Shell done." } });
+                fake.emit("session.idle", { data: {} });
+            }, 13_000);
+        };
+        const managed = new ManagedSession("quiet-shell-alive", fake, {
+            turnInactivityTimeoutMs: 3_000,
+        });
+
+        const turn = managed.runTurn("start a quiet attached shell and wait");
+        await vi.advanceTimersByTimeAsync(14_000);
+        const result = await turn;
+
+        expect(result.type).toBe("completed");
+        expect(fake.aborted).toBe(false);
+        // The threshold was reached several times (3s, 6s, 9s, 12s) and each
+        // time the probe found the live task instead of firing.
+        expect(list.mock.calls.length).toBeGreaterThanOrEqual(2);
+        expect(cancel).not.toHaveBeenCalled();
+    });
+
+    it("a hung tasks.list still fires, bounded by the probe and the teardown deadline", async () => {
+        vi.useFakeTimers();
+        const fake = new FakeCopilotSession();
+        fake.rpc = { tasks: { list: vi.fn(() => new Promise(() => {})), cancel: vi.fn() } };
+        const managed = new ManagedSession("hung-rpc", fake, {
+            turnInactivityTimeoutMs: 3_000,
+        });
+
+        let settled = false;
+        const turn = managed.runTurn("prompt");
+        void turn.then(() => { settled = true; }, () => { settled = true; });
+
+        // On main the watchdog fires right at the 3s threshold. With the
+        // probe, the turn must still be in flight just past it.
+        await vi.advanceTimersByTimeAsync(3_100);
+        expect(settled).toBe(false);
+
+        // Probe bound, then the loss teardown's own bounded cancel attempt.
+        await vi.advanceTimersByTimeAsync(PROBE_BOUND_MS + LOSS_CANCEL_BOUND_MS + 500);
+        expect(settled).toBe(true);
+        const result = await turn;
+        expect(result.type).toBe("error");
+        expect(result.message).toContain(TURN_INACTIVITY_ERROR_MARKER);
+        expect(isCopilotConnectionClosedError(result.message)).toBe(true);
+        expect(fake.aborted).toBe(true);
+    });
+
+    it("fires at the threshold when the CLI answers with no live tasks", async () => {
+        vi.useFakeTimers();
+        const fake = new FakeCopilotSession();
+        const { rpc, list } = taskRpcFake([]);
+        fake.rpc = rpc;
+        const managed = new ManagedSession("no-live-work", fake, {
+            turnInactivityTimeoutMs: 3_000,
+        });
+
+        const turn = managed.runTurn("prompt");
+        await vi.advanceTimersByTimeAsync(3_500);
+        const result = await turn;
+
+        expect(result.type).toBe("error");
+        expect(result.message).toContain(TURN_INACTIVITY_ERROR_MARKER);
+        expect(isCopilotConnectionClosedError(result.message)).toBe(true);
+        // The probe consulted the CLI before firing (never on main).
+        expect(list).toHaveBeenCalled();
+    });
+
+    it("an exited runtime fires even when the task list looks alive", async () => {
+        vi.useFakeTimers();
+        const fake = new FakeCopilotSession();
+        const { rpc, list } = taskRpcFake([RUNNING_AGENT_TASK]);
+        fake.rpc = rpc;
+        const managed = new ManagedSession("dead-runtime", fake, {
+            turnInactivityTimeoutMs: 3_000,
+        });
+        const exit = { pid: 4242, code: 1, signal: null, requested: false, duringStartup: false };
+        // An inert watch (listeners never called) isolates the probe's own
+        // exit check from the runtime guard, which would settle the turn by
+        // itself through onExit.
+        managed.bindRuntimeWatch({ bound: false, exit: () => exit, onExit: () => () => {} });
+
+        const turn = managed.runTurn("prompt");
+        await vi.advanceTimersByTimeAsync(3_500);
+        const result = await turn;
+
+        expect(result.type).toBe("error");
+        expect(isCopilotConnectionClosedError(result.message)).toBe(true);
+        // The probe never trusts the RPC once the runtime is gone.
+        expect(list).not.toHaveBeenCalled();
+    });
+});
+
+describe("issue 478: a genuine loss ends the turn's background shells", () => {
+    afterEach(() => {
+        vi.useRealTimers();
+    });
+
+    it("a turn-timeout loss cancels background tasks for a session WITHOUT a workspace", async () => {
+        vi.useFakeTimers();
+        const fake = new FakeCopilotSession(); // silence after ack
+        const { rpc, cancel } = taskRpcFake([RUNNING_AGENT_TASK]);
+        fake.rpc = rpc;
+        const managed = new ManagedSession("timeout-no-workspace", fake, {
+            turnInactivityTimeoutMs: 0,
+            turnTimeoutMs: 3_000,
+        });
+
+        const turn = managed.runTurn("prompt");
+        await vi.advanceTimersByTimeAsync(4_000);
+        const result = await turn;
+
+        expect(result.type).toBe("error");
+        expect(result.message).toContain("taking too long");
+        expect(fake.aborted).toBe(true);
+        // On main the cancel is gated on config.workspaceAttach and never runs here.
+        expect(cancel).toHaveBeenCalledTimes(1);
+        expect(cancel).toHaveBeenCalledWith(expect.objectContaining({ id: "t1" }));
+    });
+
+    it("a turn-timeout loss still cancels background tasks for a workspace session", async () => {
+        vi.useFakeTimers();
+        const fake = new FakeCopilotSession(); // silence after ack
+        const { rpc, cancel } = taskRpcFake([RUNNING_AGENT_TASK]);
+        fake.rpc = rpc;
+        const managed = new ManagedSession("timeout-workspace", fake, {
+            turnInactivityTimeoutMs: 0,
+            turnTimeoutMs: 3_000,
+            workspaceAttach: { path: "/tmp/i478-workspace" },
+        });
+
+        const turn = managed.runTurn("prompt");
+        await vi.advanceTimersByTimeAsync(4_000);
+        const result = await turn;
+
+        expect(result.type).toBe("error");
+        expect(result.message).toContain("taking too long");
+        expect(cancel).toHaveBeenCalledTimes(1);
+    });
+
+    it("an inactivity loss with a hung CLI settles within its bounds and leaves no timer armed", async () => {
+        vi.useFakeTimers();
+        const fake = new FakeCopilotSession();
+        fake.rpc = { tasks: { list: vi.fn(() => new Promise(() => {})), cancel: vi.fn() } };
+        const managed = new ManagedSession("hung-rpc-workspace", fake, {
+            turnInactivityTimeoutMs: 3_000,
+            workspaceAttach: { path: "/tmp/i478-workspace" },
+        });
+
+        const turn = managed.runTurn("prompt");
+        // Threshold, probe bound, then the teardown's bounded cancel attempt.
+        await vi.advanceTimersByTimeAsync(3_000 + PROBE_BOUND_MS + LOSS_CANCEL_BOUND_MS + 500);
+        const result = await turn;
+
+        expect(result.type).toBe("error");
+        expect(result.message).toContain(TURN_INACTIVITY_ERROR_MARKER);
+        // Nothing stays armed: guard timers, probe timer, and the teardown's
+        // deadline waits are all cleared once the turn settles.
+        expect(vi.getTimerCount()).toBe(0);
+    });
+});

@@ -20,7 +20,7 @@ The suite covers both the five pre-existing zombie-turn tests and the new issue-
 | Id | Name | Setup | Assertions | On base `c0770356` |
 | --- | --- | --- | --- | --- |
 | N1 | re-arms while a live background task runs | Silence after send; `tasks.list` answers one `agent`/`running` task; events settle the turn at 7 s; threshold 3 s | Turn `completed`; not aborted; `tasks.list` consulted | **Fails** (watchdog kills the turn at 3 s) |
-| N2 | hung tasks.list still fires, after the probe bound | `tasks.list` never resolves; threshold 3 s | Turn unsettled at 3.1 s; settles with the marker error after 5 s more; classifier matches | **Fails** (settles at 3 s, before the probe bound) |
+| N2 | hung tasks.list still fires, after the probe bound | `tasks.list` never resolves; threshold 3 s | Turn unsettled at 3.1 s; settles with the marker error after the probe bound plus the teardown's cancel deadline; classifier matches | **Fails** (settles at 3 s, before the probe bound) |
 | N3 | zero live tasks fire at the threshold | `tasks.list` answers `[]`; threshold 3 s | Marker error; `tasks.list` was consulted | **Fails** (`tasks.list` never consulted) |
 | N4 | an exited runtime fires despite a live-looking list | `tasks.list` answers one running task; a fake runtime watch reports an exit | Turn settles as an error; never re-arms past the threshold | Guards the fix (base fires the same way) |
 | N5 | timeout loss cancels shells without a workspace | No `workspaceAttach`; `turnTimeoutMs` 3 s; watchdog off; one running task; `tasks.cancel` confirms | Error `taking too long`; `tasks.cancel` called; list drained | **Fails** (cancel is workspace-gated on base) |
