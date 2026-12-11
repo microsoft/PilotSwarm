@@ -326,6 +326,8 @@ test("CRED-DECL a name with another class never becomes a user tool; a user tool
     assert.equal(userFetchModule.attachIdentityToolDelegates([canvas, platform, stampLater], delegation), 0);
     for (const t of [canvas, platform, stampLater]) assert.equal(t.identityDelegate, undefined, t.name);
     assert.equal(toolCredentialClass("update_canvas"), "tree-local");
+    assert.equal(toolCredentialClass("list_session_capabilities"), "tree-local");
+    assert.equal(toolCredentialClass("search_capabilities"), "stamp");
     assert.equal(toolCredentialClass("list_sessions"), "stamp");
     assert.equal(toolCredentialClass(STAMP_TOOL), "stamp");
     assert.equal(registerStampTool(USER_TOOL), false, "a user tool is not turned into a stamp tool");

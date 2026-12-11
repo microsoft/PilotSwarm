@@ -77,6 +77,8 @@ const TREE_LOCAL_TOOLS: ReadonlySet<string> = new Set([
     "spawn_agent", "message_agent", "check_agents", "wait_for_agents", "complete_agent", "cancel_agent", "delete_agent",
     "stop_agent_turn", "read_agent_events",
     "context_health", "list_available_models", "set_session_model",
+    // Reads only this session's own saved package selections.
+    "list_session_capabilities",
     ...FACT_TOOLS, ...CANVAS_TOOLS, ...WORKFLOW_TOOLS,
 ]);
 
@@ -97,7 +99,7 @@ const STAMP_TOOLS: ReadonlySet<string> = new Set([
     "search_skills", "manage_embedder", "write_artifact", "read_artifact", "show_artifact", "list_artifacts", "export_artifact",
     "regenerate_context", "regenerate_agent", "read_transcript_page",
     // capability, workspace and decision services (stamp credentials)
-    "decide", "use_package", "search_capabilities", "load_agent_guidelines", "list_session_capabilities", "load_agent",
+    "decide", "use_package", "search_capabilities", "load_agent_guidelines", "load_agent",
     "set_session_workspace", "get_session_workspace", "create_session_clone", "push_branch",
     // fleet, admin and management
     "ps_list_agents", "message_agent_session", "manage_agent_session", "create_agent_session", "list_all_sessions",
