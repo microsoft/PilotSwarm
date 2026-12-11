@@ -2259,7 +2259,7 @@ export class PilotSwarmUiController {
             this.exitPendingPromptEdit({ restoreDraft: true });
         }
 
-        if (item.phase === "undelivered" || item.phase === "rejected") {
+        if (item.phase === "undelivered") {
             this.setSessionOutboxItems(sessionId, items.filter((candidate) => candidate.id !== itemId));
             this.dispatch({ type: "ui/status", text: "Dismissed undelivered prompt" });
             return true;
@@ -2616,7 +2616,7 @@ export class PilotSwarmUiController {
         if (promptEdit && changedIds.has(promptEdit.itemId)) {
             this.exitPendingPromptEdit({ restoreDraft: true });
         }
-        if (!exact) {
+        if (!exact && sessionId === this.getState().sessions.activeSessionId) {
             this.dispatch({ type: "ui/status", text: `Not delivered: ${formatFifoOverflowItemNotice(overflowNotice)}` });
         }
         return true;
@@ -2729,7 +2729,7 @@ export class PilotSwarmUiController {
                 // cancelled send) and drop it shortly after instead of leaving
                 // a forever-pending item.
                 const rejected = items.map((item) => (
-                    item.id === mergedItem.id ? { ...item, phase: "rejected" } : item
+                    item.id === mergedItem.id && item.phase === "pending" ? { ...item, phase: "rejected" } : item
                 ));
                 this.setSessionOutboxItems(sessionId, rejected);
                 setTimeout(() => {
@@ -2744,7 +2744,7 @@ export class PilotSwarmUiController {
                 // Re-merging it with fresh messages could make server-side
                 // duplicate suppression drop the fresh content too.
                 const reverted = items.map((item) => (
-                    item.id === mergedItem.id ? { ...mergedItem, phase: "pending", attempted: true } : item
+                    item.id === mergedItem.id && item.phase === "pending" ? { ...mergedItem, phase: "pending", attempted: true } : item
                 ));
                 this.setSessionOutboxItems(sessionId, reverted);
             }

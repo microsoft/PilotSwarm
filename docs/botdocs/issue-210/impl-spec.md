@@ -16,10 +16,10 @@ No SDK, orchestration, or database files change.
 |---|---|---|---|
 | 1 | `packages/app/ui/core/src/fifo-overflow.js` | New file | Normalize overflow payloads and format notice titles, summaries, Markdown bodies, activity details, and per-item outbox notices. |
 | 2 | `packages/app/ui/core/src/index.js` | Edit | Re-export `fifo-overflow.js` helpers additively. |
-| 3 | `packages/app/ui/core/src/history.js` | Edit | Add `session.fifo_overflow` to paging filter, history builders, activity formatter, dedup guard, and optimistic live-chat reconciliation. |
+| 3 | `packages/app/ui/core/src/history.js` | Edit | Add `session.fifo_overflow` to paging filter, history builders, activity formatter, and dedup guard. |
 | 4 | `packages/app/ui/core/src/selectors.js` | Edit | Render `fifo-overflow` system notices in both line and block transcript selectors and add the `undelivered` outbox phase across overlay blocks and flattened lines. |
 | 5 | `packages/app/ui/core/src/controller.js` | Edit | Reconcile `session.fifo_overflow` against local outbox items by exact ID, guard `pending -> queued` promotion, allow local dismiss, and handle fallback failure. |
-| 6 | `packages/app/ui/react/src/web-app.js` | Edit | Display `not delivered` counts in mobile status, add a Dismiss button to undelivered `OutboxStrip` items, and exclude terminal outbox items from the pending-batch placeholder. |
+| 6 | `packages/app/ui/react/src/web-app.js` | Edit | Display `not delivered` counts in `SessionHeaderStatus`, add a Dismiss button to undelivered `OutboxStrip` items, and exclude undelivered items from the pending-batch placeholder. |
 | 7 | `packages/app/web/src/index.css` | Edit | Style `.ps-queued-item.is-undelivered` phase/notice text in danger red and style `.ps-queued-dismiss`. |
 
 ## Ordered Implementation Steps
@@ -45,14 +45,13 @@ Append `export * from "./fifo-overflow.js";` to `packages/app/ui/core/src/index.
 
 ### Step 3: Update `packages/app/ui/core/src/history.js`
 
-1. Import `buildFifoOverflowItem`, `formatFifoOverflowActivityDetail`, and `normalizeFifoOverflowData` from `./fifo-overflow.js`.
+1. Import `buildFifoOverflowItem` and `formatFifoOverflowActivityDetail` from `./fifo-overflow.js`.
 2. Add `"session.fifo_overflow"` to `CHAT_HISTORY_EVENT_TYPES`.
 3. In `areMessagesEquivalent(left, right)`, add `left.kind === "fifo-overflow" || right.kind === "fifo-overflow"` to the identity-only guard.
 4. In `formatActivity(event)`, add `case "session.fifo_overflow":` producing `buildLabeledActivityRuns(time, "[queue]", "red", formatFifoOverflowActivityDetail(event?.data), "white")`.
 5. In `buildHistoryModel(events, options)`, push `buildFifoOverflowItem(event, formatTimestamp(event.createdAt), eventTimeMs(event))` into `chat` and `formatActivity(event)` into `activity`.
 6. In `appendEventToHistory(history, event)`, handle `event.eventType === "session.fifo_overflow"`:
    - Append `buildFifoOverflowItem` if its `id` is not already in `next.chat`, then clamp.
-   - If `overflow.clientMessageIds.length > 0`, update any `optimistic: true` user message in `next.chat` with an intersecting `clientMessageIds` entry to set `pendingPhase: "undelivered"` and `overflowNotice`.
    - Append `formatActivity(event)` to `next.activity` if its `id` is not already present, then clamp.
 
 ### Step 4: Update `packages/app/ui/core/src/selectors.js`
@@ -76,18 +75,18 @@ Append `export * from "./fifo-overflow.js";` to `packages/app/ui/core/src/index.
    - Transition matched items to `phase: "undelivered"`, clearing `convert` and `convertNotice` and storing `overflowNotice: { reasons, maxItemBytes, seq }`.
    - Skip state dispatch when every matched item already carries the same `undelivered` state and `overflowNotice`.
    - Exit `promptEdit` if a transitioned item was selected for editing.
-   - Dispatch `ui/status` with `Not delivered: ${formatFifoOverflowItemNotice(overflowNotice)}` when `!exact`.
+   - Dispatch `ui/status` with `Not delivered: ${formatFifoOverflowItemNotice(overflowNotice)}` when `!exact` and `sessionId` is the active session.
 4. Call `this.markUndeliveredOutboxPrompt(sessionId, event, { exact })` inside `reconcileOutboxAgainstEvent` when `event.eventType === "session.fifo_overflow"`.
-5. In `dispatchPendingOutbox`, promote only when `item.id === mergedItem.id && item.phase === "pending"`.
+5. In `dispatchPendingOutbox`, guard both success promotion and catch-path updates on `item.id === mergedItem.id && item.phase === "pending"`.
 6. In `acknowledgeOutboxPrompt`, include `item?.phase === "undelivered"` in the exact-ID match branch only (never in the text-fallback branch).
-7. In `cancelOutboxItem`, drop `item.phase === "undelivered" || item.phase === "rejected"` items locally with no server `cancelPendingMessage` call.
+7. In `cancelOutboxItem`, drop `item.phase === "undelivered"` items locally with no server `cancelPendingMessage` call.
 8. In `_sendFallbackMessage`, treat `current.phase === "undelivered"` as a failed send and return `{ ok: false, clientMessageId, error }`.
 
 ### Step 6: Update `packages/app/ui/react/src/web-app.js`
 
-1. In `MobileSessionStatus`, include `"undelivered"` in the queue counts and label it `${count} not delivered`.
+1. In `SessionHeaderStatus`, include `"undelivered"` in the queue counts and label it `${count} not delivered`.
 2. In `OutboxStrip`, render a `Dismiss` button (`data-testid="dismiss-undelivered"`) when `block.phase === "undelivered"` wired to `controller.cancelOutboxItem(sessionId, block.itemId)`.
-3. In `PromptComposer`, compute `hasOutbox` from non-terminal items (`phase !== "undelivered" && phase !== "rejected"`) so the placeholder stays accurate after an overflow.
+3. In `PromptComposer`, compute `hasOutbox` from non-undelivered items (`phase !== "undelivered"`) so the placeholder stays accurate after an overflow.
 
 ### Step 7: Update `packages/app/web/src/index.css`
 

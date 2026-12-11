@@ -242,10 +242,11 @@ test("5. live session.fifo_overflow marks matching sender outbox item undelivere
     assert.match(flat, /Not delivered · .*60 KiB.*too-large/);
 });
 
-test("6. bulk history load and replay reconcile session.fifo_overflow idempotently", async () => {
+test("6. bulk history load, reconnect catch-up, and replay reconcile session.fifo_overflow idempotently", async () => {
     const loaded = [];
+    const catchUpEvents = [];
     const { controller, outbox } = makeControllerHarness(() => ({
-        getSessionEvents: async () => loaded,
+        getSessionEvents: async (_sessionId, afterSeq) => (afterSeq ? catchUpEvents : loaded),
     }));
     const item = controller.buildOutboxItem("queued during full fifo", "queued");
     controller.setSessionOutboxItems(SID, [item]);
@@ -265,9 +266,22 @@ test("6. bulk history load and replay reconcile session.fifo_overflow idempotent
     controller.mergeSessionEvent(SID, loaded[0]);
     assert.equal(outbox()[0]?.phase, "undelivered");
     assert.deepEqual(outbox()[0]?.overflowNotice, firstNotice);
+
+    // Incremental catch-up via syncSessionEvents also reconciles overflow events.
+    const item2 = controller.buildOutboxItem("missed during disconnect", "queued");
+    controller.setSessionOutboxItems(SID, [item2]);
+    catchUpEvents.push(evt(12, "session.fifo_overflow", {
+        lostCount: 1,
+        clientMessageIds: item2.clientMessageIds,
+        kinds: ["prompt"],
+        reasons: ["full"],
+        maxItemBytes: 61440,
+    }));
+    await controller.syncSessionEvents(SID);
+    assert.equal(outbox()[0]?.phase, "undelivered");
 });
 
-test("7. fast session.fifo_overflow arriving before sendMessage resolves is not overwritten back to queued", async () => {
+test("7. fast session.fifo_overflow arriving before sendMessage settles stays undelivered on both resolve and reject", async () => {
     let releaseSend;
     const sendPromise = new Promise((resolve) => { releaseSend = resolve; });
     const { controller, outbox } = makeControllerHarness(() => ({
@@ -281,7 +295,6 @@ test("7. fast session.fifo_overflow arriving before sendMessage resolves is not 
     const dispatchPromise = controller.dispatchPendingOutbox(SID);
     for (let i = 0; i < 10; i++) await Promise.resolve();
 
-    // Overflow arrives via WebSocket before sendMessage HTTP resolves.
     controller.mergeSessionEvent(SID, evt(12, "session.fifo_overflow", {
         lostCount: 1,
         clientMessageIds: item.clientMessageIds,
@@ -294,6 +307,30 @@ test("7. fast session.fifo_overflow arriving before sendMessage resolves is not 
     releaseSend();
     await dispatchPromise;
     assert.equal(outbox()[0]?.phase, "undelivered", "late sendMessage resolution must not revert undelivered to queued");
+
+    // Transient transport failure after fast overflow must not revert to pending or auto-resend.
+    let rejectSend;
+    let sendCount = 0;
+    const { controller: c2, outbox: outbox2 } = makeControllerHarness(() => ({
+        sendMessage: async () => {
+            sendCount += 1;
+            await new Promise((_resolve, reject) => { rejectSend = reject; });
+        },
+    }));
+    const item2 = c2.queuePromptInOutbox(SID, "too big transient");
+    const dispatch2 = c2.dispatchPendingOutbox(SID).catch(() => {});
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    c2.mergeSessionEvent(SID, evt(13, "session.fifo_overflow", {
+        lostCount: 1,
+        clientMessageIds: item2.clientMessageIds,
+        kinds: ["prompt"],
+        reasons: ["too-large"],
+        maxItemBytes: 61440,
+    }));
+    rejectSend(new Error("ECONNRESET"));
+    await dispatch2;
+    assert.equal(outbox2()[0]?.phase, "undelivered", "late sendMessage failure must not revert undelivered to pending");
+    assert.equal(sendCount, 1, "must not auto-resend after overflow");
 });
 
 test("8. dismissing an undelivered outbox item removes it locally without calling cancelPendingMessage", async () => {
@@ -341,33 +378,40 @@ test("9. exact-ID resend acknowledgement clears undelivered item, while text-onl
     assert.deepEqual(outbox(), []);
 });
 
-test("10. optimistic chat item with matching ID is marked undelivered; durable user.message is never marked undelivered", () => {
-    let history = {
-        chat: [
-            { id: "durable-1", role: "user", text: "already delivered", createdAt: 1000, clientMessageIds: ["cid-dur"] },
-            { id: "opt-1", role: "user", text: "optimistic prompt", createdAt: 2000, optimistic: true, clientMessageIds: ["cid-opt"] },
-        ],
-        activity: [],
-        events: [],
-        lastSeq: 1,
-    };
-
+test("10. durable user.message is never marked undelivered and steer fallback reports failure on overflow", async () => {
+    let history = buildHistoryModel([
+        evt(1, "user.message", { content: "already delivered", clientMessageIds: ["cid-dur"] }),
+    ], {});
     history = appendEventToHistory(history, evt(2, "session.fifo_overflow", {
-        lostCount: 2,
-        clientMessageIds: ["cid-dur", "cid-opt"],
-        kinds: ["prompt", "prompt"],
-        reasons: ["full", "full"],
+        lostCount: 1,
+        clientMessageIds: ["cid-dur"],
+        kinds: ["prompt"],
+        reasons: ["full"],
         maxItemBytes: 61440,
     }));
 
-    const durable = history.chat.find((m) => m.id === "durable-1");
-    const optimistic = history.chat.find((m) => m.id === "opt-1");
+    const durable = history.chat.find((m) => m.role === "user");
     assert.equal(durable.pendingPhase, undefined, "durable user.message must never be marked undelivered");
-    assert.equal(optimistic.pendingPhase, "undelivered", "optimistic user message with matching id is marked undelivered");
+    assert.match(flattenChatLines(history), /✓✓.*already delivered/);
 
-    const rendered = flattenChatLines(history);
-    assert.match(rendered, /✓✓.*already delivered/);
-    assert.match(rendered, /✕.*optimistic prompt/);
+    // Steer fallback returns ok:false with the overflow reason if the message overflows during dispatch.
+    let controllerRef;
+    const { controller } = makeControllerHarness(() => ({
+        sendMessage: async (_sid, _text, opts) => {
+            controllerRef.mergeSessionEvent(SID, evt(30, "session.fifo_overflow", {
+                lostCount: 1,
+                clientMessageIds: opts.clientMessageIds,
+                kinds: ["prompt"],
+                reasons: ["too-large"],
+                maxItemBytes: 61440,
+            }));
+            return { queued: true };
+        },
+    }));
+    controllerRef = controller;
+    const fallback = await controller._sendFallbackMessage(SID, "oversized steer fallback");
+    assert.equal(fallback.ok, false);
+    assert.match(String(fallback.error?.message || ""), /60 KiB.*too-large/);
 });
 
 test("11. portal SSR renders the fifo-overflow system notice and undelivered outbox strip with Dismiss", async () => {
@@ -418,7 +462,12 @@ test("11. portal SSR renders the fifo-overflow system notice and undelivered out
     const html = renderToStaticMarkup(React.createElement(PilotSwarmWebApp, { controller }));
     assert.match(html, /Message not delivered/);
     assert.match(html, /too-large/);
-    assert.ok(html.includes(item.clientMessageIds[0]), "portal transcript shows the affected client message id");
+    const escapedId = item.clientMessageIds[0].replace(/[.*+?^$()|[\]\\]/g, "\\$&");
+    assert.match(
+        html,
+        new RegExp(`ps-system-notice-summary-text[^>]*>[^<]*ID: ${escapedId}`),
+        "portal transcript system notice shows the affected client message id",
+    );
     assert.match(html, /data-phase="undelivered"/);
     assert.match(html, /data-testid="dismiss-undelivered"/);
     assert.match(html, /Not delivered/);

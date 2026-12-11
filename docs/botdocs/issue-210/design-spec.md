@@ -96,12 +96,11 @@ Expanding the `<details>` notice in the portal displays a Markdown breakdown lis
 | Current Outbox Phase | Trigger | Next Phase | Side Effect |
 |---|---|---|---|
 | `pending`, `queued`, `steering`, or `cancelling` | `session.fifo_overflow` matches `clientMessageIds` | `undelivered` | Stores `overflowNotice`, exits edit mode if selected, sets status on live events. |
-| `pending` (already transitioned to `undelivered`) | In-flight `transport.sendMessage` resolves late | `undelivered` | Promotion guard (`item.phase === "pending"`) prevents reverting to `queued`. |
+| `pending` (already transitioned to `undelivered`) | In-flight `transport.sendMessage` resolves or fails late | `undelivered` | Phase guards (`item.phase === "pending"`) prevent reverting to `queued`, `pending`, or `rejected`. |
 | `undelivered` | Durable `user.message` arrives with exact same `clientMessageId` | Removed | Exact-ID acknowledgement clears the entry when a same-ID resend succeeds. |
 | `undelivered` | User invokes Dismiss (`cancelOutboxItem`) | Removed | Drops locally with no server cancel tombstone. |
 | Unmatched or another sender's session | `session.fifo_overflow` arrives | Unchanged | Shared transcript notice still appears for all viewers. |
 
-If `appendEventToHistory` encounters an `optimistic: true` user message in `history.chat` whose `clientMessageIds` match, it marks that optimistic item `pendingPhase: "undelivered"`.
 Durable `user.message` rows in `history.chat` are never marked undelivered because a durable `user.message` proves delivery.
 
 ## Rejected Alternatives
@@ -118,7 +117,7 @@ Durable `user.message` rows in `history.chat` are never marked undelivered becau
 - **Zero breaking changes:** No SDK export, Web API route, MCP tool, CLI flag, event payload, SQL schema, or orchestration version changes.
 - **Zero existing test edits:** `OUTBOX_RECEIPT_EVENT_TYPES` stays unchanged; all new helpers and outbox states are additive.
 - **Zero removed-client token traces:** Every tracked file (including these documents) passes the web zero-trace gate (`npm run test:web --workspace=pilotswarm`).
-- **Race risk:** A fast `session.fifo_overflow` can arrive before `transport.sendMessage` resolves; guarding `pending -> queued` promotion eliminates that race.
+- **Race risk:** A fast `session.fifo_overflow` can arrive before `transport.sendMessage` settles; guarding both success and catch transitions on `item.phase === "pending"` eliminates that race.
 
 ## Source References
 
@@ -129,6 +128,6 @@ Durable `user.message` rows in `history.chat` are never marked undelivered becau
 | Message dedup identity check | `pilotswarm` | `packages/app/ui/core/src/history.js:997-1003` | `f7e250c36` |
 | System notice and outbox selectors | `pilotswarm` | `packages/app/ui/core/src/selectors.js:2160-2177,2583-2635,2887-2898,3695-3765,4238-4309` | `f7e250c36` |
 | Outbox dispatch, cancel, and reconciliation | `pilotswarm` | `packages/app/ui/core/src/controller.js:131,2249-2298,2479-2518,2655-2690,6961-7012,14140-14152` | `f7e250c36` |
-| Portal outbox strip and mobile status | `pilotswarm` | `packages/app/ui/react/src/web-app.js:2245-2262,8228-8235,8280-8320,11644-11678` | `f7e250c36` |
+| Portal outbox strip and header status | `pilotswarm` | `packages/app/ui/react/src/web-app.js:2245-2262,8194-8235,8280-8320,11644-11678` | `f7e250c36` |
 | Outbox CSS styles | `pilotswarm` | `packages/app/web/src/index.css:4315-4330` | `f7e250c36` |
 | Removed-client zero-trace gate | `pilotswarm` | `packages/app/package.json` (`test:web`) | `f7e250c36` |

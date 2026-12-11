@@ -11651,7 +11651,7 @@ function PromptComposer({ controller, mobile, compact = false, active = true, on
             steerNotice: turnControl.steerNotice,
             stopNotice: turnControl.stopNotice,
             keptSteers: turnControl.kept,
-            hasOutbox: outbox.some((item) => item?.phase !== "undelivered" && item?.phase !== "rejected"),
+            hasOutbox: outbox.some((item) => item?.phase !== "undelivered"),
             uploading: selectPromptUploadInFlight(state, activeSessionId || null),
             hasPendingOutbox: outbox.some((item) => item?.phase === "pending"),
             pendingCount: outbox.filter((item) => item?.phase === "pending").length,

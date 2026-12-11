@@ -8,7 +8,7 @@ import { buildSessionWarning } from "./session-errors.js";
 import { appendChatCall, CHAT_CALL_EVENT_TYPES } from "./chat-activity.js";
 import { describeWorkflowEvent, isWorkflowEvent, WORKFLOW_EVENT_TYPES } from "./workflow-sessions.js";
 import { appendWorkflowProgress } from "./workflow-progress.js";
-import { buildFifoOverflowItem, formatFifoOverflowActivityDetail, normalizeFifoOverflowData } from "./fifo-overflow.js";
+import { buildFifoOverflowItem, formatFifoOverflowActivityDetail } from "./fifo-overflow.js";
 
 export const DEFAULT_HISTORY_EVENT_LIMIT = 300;
 export const HISTORY_EVENT_LIMIT_STEPS = [
@@ -2291,23 +2291,6 @@ export function appendEventToHistory(history, event) {
         return next;
     }
     if (event.eventType === "session.fifo_overflow") {
-        const overflow = normalizeFifoOverflowData(event?.data);
-        if (overflow.clientMessageIds.length > 0) {
-            const affectedIds = new Set(overflow.clientMessageIds);
-            const overflowNotice = {
-                reasons: overflow.reasons,
-                maxItemBytes: overflow.maxItemBytes,
-                seq: Number.isFinite(Number(event.seq)) ? Number(event.seq) : null,
-            };
-            next.chat = next.chat.map((message) => (
-                message?.optimistic === true
-                && message?.role === "user"
-                && Array.isArray(message.clientMessageIds)
-                && message.clientMessageIds.some((id) => affectedIds.has(id))
-                    ? { ...message, pendingPhase: "undelivered", overflowNotice }
-                    : message
-            ));
-        }
         const item = buildFifoOverflowItem(event, formatTimestamp(event.createdAt), eventTimeMs(event));
         if (!next.chat.some((existing) => existing.id === item.id)) {
             next.chat.push(item);
