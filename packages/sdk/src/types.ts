@@ -219,6 +219,14 @@ export interface PilotSwarmToolInvocationContext {
     /** The calling PilotSwarm session (the SDK's `sessionId` is its internal session id). */
     durableSessionId: string;
     /**
+     * Host-bound user identity for a delegated Run-as-me tool call. The SDK overwrites any caller value.
+     * Credential and target declarations stay on their separate tool surfaces.
+     */
+    readonly identity?: Readonly<{
+        mode: "user";
+        userFetch: import("./identity-user-fetch.js").IdentityUserFetch;
+    }>;
+    /**
      * Host-bound identity of this exact Workflow script call, never tool arguments.
      * Absent in agent steps, native tasks and test interceptions. Consumers must
      * still verify current run/node/owner/definition authority in the catalog.

@@ -246,9 +246,9 @@ export {
     IDENTITY_TOOL_NOT_SUPPORTED, IDENTITY_RATE_LIMITED, IDENTITY_TOOL_CONTEXT_SYMBOL,
     IDENTITY_DELEGATED_URL_INVALID, IDENTITY_DELEGATED_REQUEST_FAILED, IDENTITY_DELEGATED_RESPONSE_TOO_LARGE,
     IDENTITY_USER_FETCH_DEFAULT_MAX_RESPONSE_BYTES, IDENTITY_USER_FETCH_DEFAULT_TIMEOUT_MS,
-    IdentityUserFetchError, createIdentityUserFetch,
+    IdentityUserFetchError, createIdentityUserFetch, currentIdentityUserFetch,
 } from "./identity-user-fetch.js";
-export type { IdentityToolContext, IdentityUserFetchRequest, IdentityUserFetchInit } from "./identity-user-fetch.js";
+export type { IdentityToolContext, IdentityUserFetch, IdentityUserFetchRequest, IdentityUserFetchInit } from "./identity-user-fetch.js";
 export {
     IDENTITY_STAMP_CREDENTIAL_REFUSED, IdentityStampCredentialError, assertNoStampCredentialInIdentityTree, isInIdentityTree, runInIdentityTree,
 } from "./identity-stamp-guard.js";

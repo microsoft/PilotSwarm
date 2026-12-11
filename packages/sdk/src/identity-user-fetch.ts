@@ -124,6 +124,12 @@ export interface IdentityUserFetchInit {
     deferApproval?: boolean;
 }
 
+export type IdentityUserFetch = (
+    request: IdentityUserFetchRequest,
+    url: string,
+    init?: IdentityUserFetchInit,
+) => Promise<Response>;
+
 /**
  * What a tool handler sees while it runs in a Run-as-me session. Shared through a process-wide symbol so an
  * application can read it without importing the SDK.
@@ -131,7 +137,7 @@ export interface IdentityUserFetchInit {
 export interface IdentityToolContext {
     mode: "user";
     /** The only way the tool acts as the signed-in user. Throws a coded error; never falls back. */
-    userFetch: (request: IdentityUserFetchRequest, url: string, init?: IdentityUserFetchInit) => Promise<Response>;
+    userFetch: IdentityUserFetch;
 }
 
 /** A coded refusal. The message is fixed wording: no token, URL argument or upstream text. */
@@ -156,9 +162,12 @@ export function identityToolContextStorage(): AsyncLocalStorage<IdentityToolCont
     return g[IDENTITY_TOOL_CONTEXT_SYMBOL];
 }
 
+const trustedIdentityToolContexts = new WeakSet<IdentityToolContext>();
+
 /** The user fetch of the identity tool call that runs now (inside a delegate), or null outside one. */
-export function currentIdentityUserFetch(): IdentityToolContext["userFetch"] | null {
-    return identityToolContextStorage().getStore()?.userFetch ?? null;
+export function currentIdentityUserFetch(): IdentityUserFetch | null {
+    const context = identityToolContextStorage().getStore();
+    return context && trustedIdentityToolContexts.has(context) ? context.userFetch : null;
 }
 
 export interface IdentityTreeInfo {
@@ -605,8 +614,10 @@ export function createIdentityUserDelegation(options: {
         const bound: any = { ...(invocation ?? {}), sendGate: opts?.sendGate, identityWorkflow: opts?.workflow };
         if (typeof opts?.toolName === "string") bound.toolName = opts.toolName;
         if (durableSessionId) bound.durableSessionId = durableSessionId;
-        const context = Object.freeze({ mode: "user" as const, userFetch: userFetchFor(bound) }) as IdentityToolContext;
-        return storage.run(context, () => handler(args, invocation));
+        const identity = Object.freeze({ mode: "user" as const, userFetch: userFetchFor(bound) });
+        const context = identity as IdentityToolContext;
+        trustedIdentityToolContexts.add(context);
+        return storage.run(context, () => handler(args, { ...(invocation ?? {}), identity }));
     };
     trustIdentityToolDelegate(delegate, IDENTITY_USER_FETCH_BINDING);
     return { delegate, audit };

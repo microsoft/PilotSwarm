@@ -133,6 +133,13 @@ test("UF-01 exports, binding and registration: a user-credential tool is delegat
     assert.equal(mod.IDENTITY_USER_FETCH_DEFAULT_MAX_RESPONSE_BYTES, 16 * 1_048_576);
     assert.equal(mod.IDENTITY_USER_FETCH_DEFAULT_TIMEOUT_MS, 60_000);
     assert.equal(mod.identityToolContextStorage(), globalThis[Symbol.for("pilotswarm.identityToolContext")]);
+    assert.equal(mod.currentIdentityUserFetch(), null, "no user fetch outside a delegated tool call");
+    await mod.identityToolContextStorage().run(
+        { mode: "user", userFetch: async () => new Response() },
+        async () => assert.equal(mod.currentIdentityUserFetch(), null, "a self-supplied context is not trusted"),
+    );
+    const root = await import("../../dist/index.js");
+    assert.equal(root.currentIdentityUserFetch, mod.currentIdentityUserFetch, "the nullable accessor is a root SDK export");
     const user = { name: "example_reg_user", identityCredential: "user", handler: async () => "u" };
     const stamp = { name: "example_stamp_tool", identityCredential: "stamp", handler: async () => "s" };
     const unmarked = { name: "example_unmarked_tool", handler: async () => "n" };
@@ -518,6 +525,11 @@ test("MODE-01 regular session: the tool runs unchanged with its own credential; 
     const s = setup();
     const calls = { mi: [] };
     const tool = stubExampleRest(calls);
+    const inner = tool.handler;
+    tool.handler = async (args, invocation) => {
+        assert.equal(mod.currentIdentityUserFetch(), null, "managed sessions expose no user fetch");
+        return inner(args, invocation);
+    };
     assert.equal(mod.attachIdentityToolDelegates([tool], await delegationFrom(s)), 1);
     const r = await tool.handler({ path: "items/42" }, { sessionId: "managed-1" });
     assert.equal(calls.mi.length, 1);
@@ -536,14 +548,25 @@ test("MODE-02 Run-as-me session with a token: the tool sends the owner's delegat
     const inner = tool.handler;
     tool.handler = async (args, i) => {
         const ctx = globalThis[Symbol.for("pilotswarm.identityToolContext")]?.getStore?.();
-        if (ctx) ctxKeys = { keys: Object.keys(ctx).sort(), frozen: Object.isFrozen(ctx) };
+        if (ctx) {
+            ctxKeys = { keys: Object.keys(ctx).sort(), frozen: Object.isFrozen(ctx) };
+            assert.equal(mod.currentIdentityUserFetch(), ctx.userFetch);
+            await Promise.resolve().then(() => assert.equal(
+                mod.currentIdentityUserFetch(), ctx.userFetch, "nested async helpers retain the trusted accessor",
+            ));
+            assert.equal(i.identity.mode, "user");
+            assert.equal(i.identity.userFetch, ctx.userFetch);
+            assert.equal(Object.isFrozen(i.identity), true);
+        }
         return inner(args, i);
     };
     mod.attachIdentityToolDelegates([tool], await delegationFrom(s, logs));
     const regular = await tool.handler({ path: "items/42" }, { sessionId: "managed-1" });
     assert.equal(ctxKeys, null, "no context in a regular session");
     const [guarded] = sessions.guardIdentitySessionToolHandlers([tool], { durableSessionId: "child-1" });
-    const r = await guarded.handler({ path: "items/42" }, { sessionId: "sdk-internal", toolName: "spoofed_name" });
+    const r = await guarded.handler({ path: "items/42" }, {
+        sessionId: "sdk-internal", toolName: "spoofed_name", identity: { mode: "user", userFetch: "spoofed" },
+    });
     assert.deepEqual(ctxKeys, { keys: ["mode", "userFetch"], frozen: true });
     assert.equal(calls.mi.length, 1, "only the regular call used the stamp credential");
     assert.equal(s.calls.broker.length, 1);
