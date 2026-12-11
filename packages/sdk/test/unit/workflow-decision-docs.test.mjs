@@ -48,3 +48,13 @@ test("unrun qualification stays NOT_RUN, TLC is a bounded check, and fixtures ar
     assert.match(runtimeTest, /synthetic/i);
     assert.doesNotMatch(`${proposal}\n${review}`, /live Microsoft[^\n]*PASS/i);
 });
+
+test("proposal and user guide distinguish cluster Decision test admission from call-time fixture execution", () => {
+    const proposal = read("docs/proposals/workflow-decision-node.md");
+    const guide = read("docs/user-guide/workflows.md").replace(/\s+/g, " ");
+    assert.doesNotMatch(proposal, /A test run needs no provider credential\b/);
+    assert.match(proposal, /Test execution makes no live provider call[\s\S]*Cluster Decision Default/);
+    assert.match(proposal, /## Test mode[\s\S]*WORKFLOW_DECISION_MODEL_UNAVAILABLE[\s\S]*never calls the Decision provider/);
+    assert.match(guide, /Saving a valid Decision revision and admitting a fresh test[\s\S]*Cluster Decision Default[\s\S]*WORKFLOW_DECISION_MODEL_UNAVAILABLE/);
+    assert.match(guide, /no live provider call, call-time credential lookup, or provider usage charge/i);
+});

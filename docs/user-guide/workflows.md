@@ -636,7 +636,14 @@ on the SDK/HTTP Start request and through the portal the camel-case field is
 reasoning effort or context tier, and can name only an eligible model from the
 current Decision catalog. Every Decision node still requires an eligible
 Cluster Decision Default; an explicit override never falls back to chat or the
-first model. With no override, the default is pinned into the run.
+first model. With no override, the default is pinned into the run. Saving a
+valid Decision revision and admitting a fresh test (`workflow_definition`
+`test` or `update_workflow` `test`) enforce the same cluster requirement: the
+cluster must have an eligible, shared, credentialed Cluster Decision Default,
+or save marks the revision invalid and fresh test admission refuses with
+`WORKFLOW_DECISION_MODEL_UNAVAILABLE`. During test execution, however, Decision
+states are always intercepted and answered by fixtures or `test_respond`, so no
+live provider call, call-time credential lookup, or provider usage charge occurs.
 
 An agent can also ask a Decision model one question during its turn, without a
 Workflow, with the `decide` tool. It takes the same `choice`, `noul` and `score`
