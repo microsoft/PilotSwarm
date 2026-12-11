@@ -269,10 +269,10 @@ test("SELECT-01 PILOTSWARM_IDENTITY_CREDENTIAL_PROVIDERS selects which built-in 
     host.register(fakeProvider().provider);
     registerBuiltinDelegatedCredentialProviders(host, { [IDENTITY_CREDENTIAL_PROVIDERS_ENV]: "fake" });
     assert.deepEqual(host.ids(), ["fake"]);
-    // Unset: every built-in loads (a resource must still name its provider).
+    // Unset: no provider is assumed (a deployment must select it explicitly).
     const all = createDelegatedCredentialRegistry();
     registerBuiltinDelegatedCredentialProviders(all, {});
-    assert.deepEqual(all.ids(), [ENTRA_PROVIDER_ID]);
+    assert.deepEqual(all.ids(), []);
 });
 
 test("SELECT-01a provider selection is dormant while identity sessions are off", async () => {
@@ -289,7 +289,7 @@ test("SELECT-01a provider selection is dormant while identity sessions are off",
     }), { code: IDENTITY_TOKEN_PROVIDER_UNKNOWN });
     const enabled = createDelegatedCredentialRegistry();
     registerBuiltinDelegatedCredentialProvidersForStartup(enabled, { PILOTSWARM_IDENTITY_SESSIONS: "1" });
-    assert.deepEqual(enabled.ids(), [ENTRA_PROVIDER_ID]);
+    assert.deepEqual(enabled.ids(), []);
     assert.throws(() => registerBuiltinDelegatedCredentialProviders(createDelegatedCredentialRegistry(), {
         [IDENTITY_CREDENTIAL_PROVIDERS_ENV]: "not-a-provider",
     }), { code: IDENTITY_TOKEN_PROVIDER_UNKNOWN }, "the explicit registration API remains strict");

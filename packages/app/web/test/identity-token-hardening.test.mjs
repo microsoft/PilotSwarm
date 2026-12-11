@@ -171,17 +171,19 @@ function fixture({ settings = {}, writeFails = null } = {}) {
     return { runtime, handoffs, audits };
 }
 
-// ── PH-02 Entra gate ────────────────────────────────────────────────────
+// ── PH-02 provider-owned portal gate ─────────────────────────────────────
 
-test("PH-02 with the token path on, a portal not on Entra sign-in refuses 403 IDENTITY_TOKEN_ENTRA_REQUIRED; nothing is written", async () => {
+test("PH-02 token admission comes from the target provider, not the portal auth provider name", async () => {
     const token = await mint();
     for (const authProviderId of ["none", "proxy", "dev", "", undefined]) {
         const { runtime, handoffs } = fixture({ settings: { authProviderId } });
-        const err = await refusal(runtime.call("submitIdentityToken", { sessionId: "ida", requestId: "r-1", action: "read repos", token }, as(ALICE)));
-        assert.equal(err?.code, "IDENTITY_TOKEN_ENTRA_REQUIRED", `${authProviderId}: ${err?.code} ${err?.message}`);
-        assert.equal(err?.status, 403);
-        assertClean(String(authProviderId), `${err.message}\n${err.stack}`, [token]);
-        assert.equal(handoffs.length, 0);
+        const result = await runtime.call(
+            "submitIdentityToken",
+            { sessionId: "ida", requestId: "r-1", action: "read repos", token },
+            as(ALICE),
+        );
+        assert.equal(result.ok, true, `${String(authProviderId)}: provider accepted the handoff`);
+        assert.equal(handoffs.length, 1);
     }
     const { runtime } = fixture();
     assert.equal(runtime._identityTokenSettings().authProviderId, "entra");
