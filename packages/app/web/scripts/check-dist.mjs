@@ -1,16 +1,20 @@
 #!/usr/bin/env node
 // Fails when the built portal is not self-consistent: dist/index.html must
-// exist, load at least one /assets/ script, and every /assets/ file it names
-// must exist in dist/assets/. A dist that mixes files from two builds passes
-// Vite but serves a blank page.
+// exist, load at least one assets/ script, and every assets/ file it names
+// must exist in dist/assets/. References may be written /assets/, ./assets/
+// or assets/. A dist that mixes files from two builds passes Vite but serves
+// a blank page.
 //
 // Usage: node scripts/check-dist.mjs [distDir]   (default: ../dist)
+// Installed package: pilotswarm-check-web-dist [distDir] checks the package's
+// own web/dist by default; import { findMissingDistAssets } from
+// "pilotswarm/web/check-dist" for a programmatic check.
 
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const ASSET_REF = /<(script|link)\b[^>]*?\b(?:src|href)\s*=\s*["'](\/assets\/[^"'?#]+)/gi;
+const ASSET_REF = /<(script|link)\b[^>]*?\b(?:src|href)\s*=\s*["'](?:\/|\.\/)?(assets\/[^"'?#]+)/gi;
 
 const isFile = (file) => fs.statSync(file, { throwIfNoEntry: false })?.isFile() ?? false;
 
@@ -24,7 +28,7 @@ export function findMissingDistAssets(distDir) {
     if (!matches.some((m) => m[1].toLowerCase() === "script")) {
         throw new Error(`${indexPath} loads no /assets/ script.`);
     }
-    const refs = new Set(matches.map((m) => m[2]));
+    const refs = new Set(matches.map((m) => `/${m[2]}`));
     return [...refs].filter((ref) => !isFile(path.join(distDir, ref)));
 }
 
