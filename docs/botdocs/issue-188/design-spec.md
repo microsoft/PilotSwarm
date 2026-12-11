@@ -108,14 +108,14 @@ Package availability on the base image (`node:24.22.1-trixie-slim`, Debian 13 `t
 | Alternative | Why rejected |
 |---|---|
 | Document `--init` or `shareProcessNamespace: true` only | Shifts zombie protection onto every deployer and leaves default `docker run` and AKS manifests vulnerable. |
-| Use `dumb-init` instead of `tini` | Issue `#188` and the owner brief select `tini`, which matches Debian `trixie` packaging and existing builder pods. |
+| Use `dumb-init` instead of `tini` | Issue `#188` proposed either `tini` or `dumb-init`. The `#377` review (`T-1` option A) and the owner brief chose `tini`. |
 | Install `tini` in the `AS build` stage too | Unneeded bloat; only the final runtime stage executes `ENTRYPOINT`. |
 
 ## Compatibility and risks
 
 - **Public surface:** No SDK, API, CLI, MCP, event, config, or stored-state surface changes.
 - **Argument forwarding:** Both `ENTRYPOINT` directives stay in JSON exec form, so any container `args` still append after `worker.js` or `server.js`.
-- **Signal and exit-code behavior:** `tini` forwards `SIGTERM` and `SIGINT` to `node` and propagates `node`'s exit status without altering shutdown timing.
+- **Signal and exit-code behavior:** `tini` forwards every catchable signal to `node` and returns `node`'s exit status. Because `node` is no longer PID 1, the kernel applies default signal actions before handlers register. A `SIGTERM` during startup or migrations now ends `node` immediately with status `143` instead of waiting for `SIGKILL`. Unhandled `SIGHUP` and `SIGUSR2` now terminate `node` too.
 - **Image footprint:** Installing `tini` with `--no-install-recommends` adds about 765 KB installed on `amd64` (728 KB on `arm64`) and requires only `libc6`, already present in `node:24.22.1-trixie-slim`.
 - **Verification caveat:** The dev builder pod (`pse-devws6-builder-0`) has no container image builder. Local image builds and runtime PID-1 checks are listed in `test-spec.md` as manual follow-up commands.
 

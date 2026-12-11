@@ -42,6 +42,8 @@ Observed results:
 
 The dev builder pod `pse-devws6-builder-0` has no container image builder (`docker`, `podman`, `buildah`, `kaniko`, `nerdctl`, `ctr`, and `skopeo` are not installed). No Azure resources were created and no images were pushed. Therefore, **the image build and live container PID-1, zombie-reaping, and clean-stop runs were not done**.
 
+In issue `#188` comment `7149921437`, `@ChrisKrawczyk` asked for an automated container test. That test would run the worker `ENTRYPOINT` under `tini`, leave a shell daemon behind, tear down the session, and assert zero zombies. It would also run once without the init to show the leak. That test is not automated in this PR. GitHub CI (`pr-checks.yml` and `deploy-scripts-tests.yml`) does not build or run Docker images, and the dev pod has no container builder. It is tracked as a follow-up for a container-enabled CI lane.
+
 Run the following commands on a host with Docker to complete end-to-end image verification:
 
 ### 1. Build Both Images Locally
@@ -51,25 +53,43 @@ docker build -f deploy/Dockerfile.worker -t pilotswarm-worker:issue-188 .
 docker build -f deploy/Dockerfile.portal -t pilotswarm-portal:issue-188 .
 ```
 
-### 2. Verify Configured `ENTRYPOINT` and PID 1 Is `tini`
+### 2. Verify Configured `ENTRYPOINT` and Live PID 1 Is `tini`
+
+First inspect the baked `ENTRYPOINT` metadata on both images:
 
 ```bash
 docker image inspect -f '{{json .Config.Entrypoint}}' pilotswarm-worker:issue-188
 docker image inspect -f '{{json .Config.Entrypoint}}' pilotswarm-portal:issue-188
-
-docker run --rm --entrypoint tini pilotswarm-worker:issue-188 -- \
-  node -e 'console.log(require("fs").readFileSync("/proc/1/comm","utf8").trim())'
-docker run --rm --entrypoint tini pilotswarm-portal:issue-188 -- \
-  node -e 'console.log(require("fs").readFileSync("/proc/1/comm","utf8").trim())'
 ```
 
 Expected output:
 
 - Worker entrypoint: `["tini","--","node","--import","pilotswarm-sdk/telemetry","packages/sdk/examples/worker.js"]`
 - Portal entrypoint: `["tini","--","node","packages/app/web/server.js"]`
-- Both `/proc/1/comm` checks print `tini`.
+
+Next start each container with its unmodified default `ENTRYPOINT` (no `--entrypoint` override) and confirm PID 1 is `tini` with `node` as its child. Supply a reachable `DATABASE_URL` so `worker.js` and `server.js` stay running during the `docker exec` check:
+
+```bash
+# Portal default ENTRYPOINT check (replace DATABASE_URL with a reachable PostgreSQL URL)
+docker run -d --name test-portal-pid1 -e DATABASE_URL="$DATABASE_URL" pilotswarm-portal:issue-188
+sleep 2
+docker exec test-portal-pid1 cat /proc/1/comm
+docker exec test-portal-pid1 ps -eo pid,ppid,stat,comm
+docker rm -f test-portal-pid1
+
+# Worker default ENTRYPOINT check (requires a reachable PostgreSQL DATABASE_URL)
+docker run -d --name test-worker-pid1 -e DATABASE_URL="$DATABASE_URL" pilotswarm-worker:issue-188
+sleep 2
+docker exec test-worker-pid1 cat /proc/1/comm
+docker exec test-worker-pid1 ps -eo pid,ppid,stat,comm
+docker rm -f test-worker-pid1
+```
+
+Expected output for both containers: `/proc/1/comm` prints `tini`, and `ps` lists PID 1 as `tini` and `node` with `PPID 1`.
 
 ### 3. Verify Killed Orphan Leaves No Zombie Under `tini`
+
+The scripts below use `--entrypoint tini` (and `--entrypoint node` for the negative control) so they run without a live database. Redirecting `sleep 30`'s standard descriptors (`</dev/null >/dev/null 2>&1`) lets `sh` exit and close stdout immediately while `sleep 30` is still alive and reparented to PID 1. The script asserts `PPid == 1` and a non-zombie state before sending `SIGKILL`, then checks `/proc/<pid>/status` after `200 ms`.
 
 ```bash
 for img in pilotswarm-worker:issue-188 pilotswarm-portal:issue-188; do
@@ -77,15 +97,26 @@ for img in pilotswarm-worker:issue-188 pilotswarm-portal:issue-188; do
   docker run --rm --entrypoint tini "$img" -- node -e '
     const { spawn } = require("child_process");
     const fs = require("fs");
-    const c = spawn("sh", ["-c", "sleep 30 & echo $!"], { stdio: ["ignore", "pipe", "inherit"] });
+    const c = spawn("sh", ["-c", "sleep 30 </dev/null >/dev/null 2>&1 & echo $!"], {
+      stdio: ["ignore", "pipe", "inherit"],
+    });
     let out = "";
-    c.stdout.on("data", d => out += d);
+    c.stdout.on("data", (d) => { out += d; });
     c.on("close", () => {
       const pid = Number(out.trim());
+      const before = fs.readFileSync(`/proc/${pid}/status`, "utf8");
+      const stateBefore = before.match(/^State:\s*(.*)$/m)?.[1];
+      const ppidBefore = Number(before.match(/^PPid:\s*(\d+)$/m)?.[1]);
+      if (stateBefore?.startsWith("Z") || ppidBefore !== 1) {
+        throw new Error(`expected live orphan under PID 1, got state=${stateBefore} ppid=${ppidBefore}`);
+      }
       process.kill(pid, "SIGKILL");
       setTimeout(() => {
         const exists = fs.existsSync(`/proc/${pid}/status`);
-        console.log({ pid, exists, state: exists ? fs.readFileSync(`/proc/${pid}/status`, "utf8").match(/^State:.*/m)?.[0] : "reaped" });
+        const stateAfter = exists
+          ? fs.readFileSync(`/proc/${pid}/status`, "utf8").match(/^State:\s*(.*)$/m)?.[1]
+          : "reaped";
+        console.log({ pid, ppidBefore, stateBefore, exists, stateAfter });
         if (exists) process.exit(1);
       }, 200);
     });
@@ -93,28 +124,40 @@ for img in pilotswarm-worker:issue-188 pilotswarm-portal:issue-188; do
 done
 ```
 
-Expected output: `{ pid: <n>, exists: false, state: 'reaped' }` with exit code `0` for both images.
+Expected output: `{ pid: <n>, ppidBefore: 1, stateBefore: 'S (sleeping)', exists: false, stateAfter: 'reaped' }` with exit code `0` in under one second for both images. This script was validated live under `tini` (PID 1) on `pse-devws6-builder-0` (`elapsedMs: 203`, `stateAfter: 'reaped'`, exit `0`).
 
-Optional negative control without `tini` (`--entrypoint node`) confirms the leak reproduces before reaping:
+Negative control without `tini` (`--entrypoint node`) confirms a killed orphan stays a zombie when `node` is PID 1:
 
 ```bash
 docker run --rm --entrypoint node pilotswarm-worker:issue-188 -e '
   const { spawn } = require("child_process");
   const fs = require("fs");
-  const c = spawn("sh", ["-c", "sleep 30 & echo $!"], { stdio: ["ignore", "pipe", "inherit"] });
+  const c = spawn("sh", ["-c", "sleep 30 </dev/null >/dev/null 2>&1 & echo $!"], {
+    stdio: ["ignore", "pipe", "inherit"],
+  });
   let out = "";
-  c.stdout.on("data", d => out += d);
+  c.stdout.on("data", (d) => { out += d; });
   c.on("close", () => {
     const pid = Number(out.trim());
+    const before = fs.readFileSync(`/proc/${pid}/status`, "utf8");
+    const stateBefore = before.match(/^State:\s*(.*)$/m)?.[1];
+    const ppidBefore = Number(before.match(/^PPid:\s*(\d+)$/m)?.[1]);
+    if (stateBefore?.startsWith("Z") || ppidBefore !== 1) {
+      throw new Error(`expected live orphan under PID 1, got state=${stateBefore} ppid=${ppidBefore}`);
+    }
     process.kill(pid, "SIGKILL");
     setTimeout(() => {
-      console.log(fs.readFileSync(`/proc/${pid}/status`, "utf8").match(/^(State|PPid):.*/gm));
+      const after = fs.readFileSync(`/proc/${pid}/status`, "utf8");
+      const stateAfter = after.match(/^State:\s*(.*)$/m)?.[1];
+      const ppidAfter = Number(after.match(/^PPid:\s*(\d+)$/m)?.[1]);
+      console.log({ pid, ppidBefore, stateBefore, ppidAfter, stateAfter });
+      if (!stateAfter?.startsWith("Z")) process.exit(1);
     }, 200);
   });
 '
 ```
 
-Expected negative-control output: `[ 'State:\tZ (zombie)', 'PPid:\t1' ]`.
+Expected negative-control output: `{ pid: <n>, ppidBefore: 1, stateBefore: 'S (sleeping)', ppidAfter: 1, stateAfter: 'Z (zombie)' }` with exit code `0`.
 
 ### 4. Verify Clean `SIGTERM` Stop
 
