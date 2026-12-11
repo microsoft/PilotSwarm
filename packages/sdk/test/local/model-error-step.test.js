@@ -442,4 +442,160 @@ describe("ManagedSession recovery on failed-empty model steps (issue #383)", () 
         expect(result.content).toBe("(no response)");
         expect((result.events ?? []).some((event) => event.eventType === "runtime.model_step_error")).toBe(false);
     });
+
+    it("T6a (issue #432): a cut turn whose initial step failed empty emits no runtime.model_step_error and sends no continuation", async () => {
+        const live = [];
+        let mayStillSend = true;
+        const fake = new FakeCopilotSession([
+            (session) => {
+                session.emit("assistant.turn_start", { turnId: "0" });
+                session.emit("assistant.usage", { finishReason: "error", inputTokens: 50000, outputTokens: 900 });
+                session.emit("assistant.message", { messageId: "m1", content: "", toolRequests: [] });
+                session.emit("assistant.turn_end", { turnId: "0" });
+                mayStillSend = false;
+                session.emit("session.idle", {});
+            },
+        ]);
+
+        const result = await new ManagedSession("i432-t6a", fake, {}).runTurn("summarize", {
+            onEvent: (event) => live.push(event),
+            mayStillSend: () => mayStillSend,
+        });
+
+        expect(fake.sentPrompts).toHaveLength(1);
+        expect(live.filter((event) => event.eventType === "runtime.model_step_error")).toEqual([]);
+        expect((result.events ?? []).filter((event) => event.eventType === "runtime.model_step_error")).toEqual([]);
+    });
+
+    it("T6b (issue #432): a turn cut during a failed-empty continuation emits attempt only and no final diagnostic", async () => {
+        const live = [];
+        let mayStillSend = true;
+        const fake = new FakeCopilotSession([
+            (session) => {
+                session.emit("assistant.turn_start", { turnId: "0" });
+                session.emit("assistant.usage", { finishReason: "error", inputTokens: 50000, outputTokens: 900 });
+                session.emit("assistant.message", { messageId: "m1", content: "", toolRequests: [] });
+                session.emit("assistant.turn_end", { turnId: "0" });
+                session.emit("session.idle", {});
+            },
+            (session) => {
+                session.emit("assistant.turn_start", { turnId: "1" });
+                session.emit("assistant.usage", { finishReason: "error", inputTokens: 51000, outputTokens: 700 });
+                session.emit("assistant.turn_end", { turnId: "1" });
+                mayStillSend = false;
+                session.emit("session.idle", {});
+            },
+        ]);
+
+        const result = await new ManagedSession("i432-t6b", fake, {}).runTurn("summarize", {
+            onEvent: (event) => live.push(event),
+            mayStillSend: () => mayStillSend,
+        });
+
+        expect(fake.sentPrompts).toHaveLength(2);
+        expect(live.filter((event) => event.eventType === "runtime.model_step_error")).toEqual([
+            { eventType: "runtime.model_step_error", data: { attempt: 1, sessionId: "i432-t6b" } },
+        ]);
+        expect((result.events ?? []).filter((event) => event.eventType === "runtime.model_step_error")).toEqual([
+            { eventType: "runtime.model_step_error", data: { attempt: 1, sessionId: "i432-t6b" } },
+        ]);
+    });
+
+    it("T6c (issue #432 control): an uncut turn with mayStillSend true still emits both attempt and final diagnostics", async () => {
+        const live = [];
+        const fake = new FakeCopilotSession([
+            (session) => {
+                session.emit("assistant.turn_start", { turnId: "0" });
+                session.emit("assistant.usage", { finishReason: "error", inputTokens: 50000, outputTokens: 900 });
+                session.emit("assistant.message", { messageId: "m1", content: "", toolRequests: [] });
+                session.emit("assistant.turn_end", { turnId: "0" });
+                session.emit("session.idle", {});
+            },
+            (session) => {
+                session.emit("assistant.turn_start", { turnId: "1" });
+                session.emit("assistant.usage", { finishReason: "error", inputTokens: 51000, outputTokens: 700 });
+                session.emit("assistant.turn_end", { turnId: "1" });
+                session.emit("session.idle", {});
+            },
+        ]);
+
+        const result = await new ManagedSession("i432-t6c", fake, {}).runTurn("summarize", {
+            onEvent: (event) => live.push(event),
+            mayStillSend: () => true,
+        });
+
+        expect(fake.sentPrompts).toHaveLength(2);
+        expect(result.type).toBe("error");
+        expect(result.retryable).not.toBe(false);
+        expect(live.filter((event) => event.eventType === "runtime.model_step_error")).toEqual([
+            { eventType: "runtime.model_step_error", data: { attempt: 1, sessionId: "i432-t6c" } },
+            { eventType: "runtime.model_step_error", data: { final: true, sessionId: "i432-t6c" } },
+        ]);
+    });
+
+    it("T6d (issue #432): a turn cut during a text-tool-call correction that fails empty emits no runtime.model_step_error", async () => {
+        const live = [];
+        let mayStillSend = true;
+        const fake = new FakeCopilotSession([
+            (session) => {
+                session.emit("assistant.turn_start", { turnId: "0" });
+                session.emit("assistant.usage", { finishReason: "stop", inputTokens: 2000, outputTokens: 40 });
+                session.emit("assistant.message", {
+                    messageId: "m1",
+                    content: "<invoke name=\"read_file\"><parameter name=\"path\">a.txt</parameter></invoke>",
+                    toolRequests: [],
+                });
+                session.emit("assistant.turn_end", { turnId: "0" });
+                session.emit("session.idle", {});
+            },
+            (session) => {
+                session.emit("assistant.turn_start", { turnId: "1" });
+                session.emit("assistant.usage", { finishReason: "error", inputTokens: 2500, outputTokens: 500 });
+                session.emit("assistant.turn_end", { turnId: "1" });
+                mayStillSend = false;
+                session.emit("session.idle", {});
+            },
+        ]);
+
+        const result = await new ManagedSession("i432-t6d", fake, {}).runTurn("read a.txt", {
+            onEvent: (event) => live.push(event),
+            mayStillSend: () => mayStillSend,
+        });
+
+        expect(fake.sentPrompts).toHaveLength(2);
+        expect(live.filter((event) => event.eventType === "runtime.model_step_error")).toEqual([]);
+        expect((result.events ?? []).filter((event) => event.eventType === "runtime.model_step_error")).toEqual([]);
+    });
+
+    it("T6e (issue #432): a held stop arriving before continuation emits no runtime.model_step_error and sends no continuation", async () => {
+        const live = [];
+        let stopReason = null;
+        const turnControl = {
+            attach() {},
+            heldStop: () => stopReason,
+            gateOpened() {},
+            detach() {},
+        };
+        const fake = new FakeCopilotSession([
+            (session) => {
+                session.emit("assistant.turn_start", { turnId: "0" });
+                session.emit("assistant.usage", { finishReason: "error", inputTokens: 50000, outputTokens: 900 });
+                session.emit("assistant.message", { messageId: "m1", content: "", toolRequests: [] });
+                session.emit("assistant.turn_end", { turnId: "0" });
+                stopReason = "user stop";
+                session.emit("session.idle", {});
+            },
+        ]);
+
+        const result = await new ManagedSession("i432-t6e", fake, {}).runTurn("summarize", {
+            onEvent: (event) => live.push(event),
+            turnControl,
+        });
+
+        expect(fake.sentPrompts).toHaveLength(1);
+        expect(result.type).toBe("stopped");
+        expect(result.reason).toBe("user stop");
+        expect(live.filter((event) => event.eventType === "runtime.model_step_error")).toEqual([]);
+        expect((result.events ?? []).filter((event) => event.eventType === "runtime.model_step_error")).toEqual([]);
+    });
 });

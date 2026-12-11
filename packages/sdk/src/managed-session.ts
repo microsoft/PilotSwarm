@@ -5107,7 +5107,10 @@ export class ManagedSession {
         const hasUnrecoveredModelStepError = (): boolean => (
             lastStepFailedEmpty
             && turnState.pendingActions.length === 0
+            && !this.stopRequest
             && this.runInterrupt?.reason == null
+            && opts?.mayStillSend?.() !== false
+            && opts?.intakeAdmission?.eligible?.() !== false
             && deferredSessionError === null
             && quietedEmptyAnswer === null
             && !collectedEvents.some((e) => e.eventType === "session.error")
@@ -5237,16 +5240,18 @@ export class ManagedSession {
                 modelErrorContinuations < MAX_MODEL_ERROR_CONTINUATIONS
                 && hasUnrecoveredModelStepError()
             ) {
-                lastStepFailedEmpty = false;
-                stepProducedOutput = false;
-                modelErrorContinuations++;
-                const diagnostic: CapturedEvent = {
-                    eventType: "runtime.model_step_error",
-                    data: { attempt: modelErrorContinuations, sessionId: this.sessionId },
-                };
-                collectedEvents.push(diagnostic);
-                if (opts?.onEvent) { try { opts.onEvent(diagnostic); } catch {} }
-                if (!(await runCorrection({ prompt: buildModelStepErrorContinuation() }))) break;
+                const sent = await runCorrection({ prompt: buildModelStepErrorContinuation() }, {
+                    beforeSend: () => {
+                        modelErrorContinuations++;
+                        const diagnostic: CapturedEvent = {
+                            eventType: "runtime.model_step_error",
+                            data: { attempt: modelErrorContinuations, sessionId: this.sessionId },
+                        };
+                        collectedEvents.push(diagnostic);
+                        if (opts?.onEvent) { try { opts.onEvent(diagnostic); } catch {} }
+                    },
+                });
+                if (!sent) break;
             }
             if (hasUnrecoveredModelStepError()) return failModelStepError();
 
