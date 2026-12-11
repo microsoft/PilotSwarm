@@ -28,7 +28,7 @@ const ROUTES = [
 ];
 
 const web = new URL("../", import.meta.url);
-let server, base;
+let server, compatibleServer, base, compatibleBase;
 const logged = [];
 const savedEnv = { ...process.env };
 const originals = {};
@@ -65,26 +65,31 @@ before(async () => {
     }
     originals.stderr = process.stderr.write.bind(process.stderr);
     process.stderr.write = (chunk, ...rest) => { logged.push(String(chunk)); return originals.stderr(chunk, ...rest); };
+    delete process.env.PORTAL_STRICT_WIRE_ERRORS;
+    compatibleServer = await startServer({ port: 0, host: "127.0.0.1" });
+    compatibleBase = { host: "127.0.0.1", port: compatibleServer.address().port };
+    process.env.PORTAL_STRICT_WIRE_ERRORS = "1";
 });
 
 after(async () => {
     for (const name of ["error", "warn", "log", "info", "debug"]) if (originals[name]) console[name] = originals[name];
     if (originals.stderr) process.stderr.write = originals.stderr;
-    if (server) {
-        await server.stopPortal();
-        process.removeListener("SIGINT", server.stopPortal);
-        process.removeListener("SIGTERM", server.stopPortal);
+    for (const instance of [compatibleServer, server]) {
+        if (!instance) continue;
+        await instance.stopPortal();
+        process.removeListener("SIGINT", instance.stopPortal);
+        process.removeListener("SIGTERM", instance.stopPortal);
     }
     mock.restoreAll();
     for (const key of Object.keys(process.env)) if (!(key in savedEnv)) delete process.env[key];
     Object.assign(process.env, savedEnv);
 });
 
-function send({ method, path, token, body, contentType = "application/json" }) {
+function send({ method, path, token, body, contentType = "application/json", endpoint = base }) {
     return new Promise((resolve, reject) => {
         const headers = { ...(token ? { authorization: `Bearer ${token}` } : {}) };
         if (body !== undefined) { headers["content-type"] = contentType; headers["content-length"] = Buffer.byteLength(body); }
-        const req = http.request({ ...base, method, path, headers }, (res) => {
+        const req = http.request({ ...endpoint, method, path, headers }, (res) => {
             const chunks = [];
             res.on("data", (c) => chunks.push(c));
             res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, text: Buffer.concat(chunks).toString("utf8") }));
@@ -160,4 +165,33 @@ test("PRE-07 positive controls: a valid caller still parses and authenticates on
     assert.deepEqual(JSON.parse(rpc.text), { ok: false, error: "RPC method is required" });
     // The marker detector itself works.
     assert.ok(`{"${MARK}"}`.includes(MARK));
+});
+
+test("PRE-08 credential submit parser failures stay fixed with strict wire mode unset; legacy auth keeps its shape", async () => {
+    for (const route of [
+        { label: "v1 submit", path: "/api/v1/sessions/s1/identity-token/submit", body: `{"requestId":"r","action":"a","token":"${MARK}` },
+        { label: "rpc submit", path: "/api/rpc", body: `{"method":"submitIdentityToken","params":{"token":"${MARK}` },
+    ]) {
+        const res = await send({
+            method: "POST", path: route.path, token: "dev:alice", body: route.body, endpoint: compatibleBase,
+        });
+        assertFixed(res, 400, `${route.label} malformed`);
+    }
+    assertNoLogLeak("credential submit parsers with strict wire mode unset");
+
+    for (const [label, token, status, error] of [
+        ["missing", undefined, 401, "Unauthorized"],
+        ["invalid", `bad-${MARK}`, 401, "Unauthorized"],
+        ["denied", "test-no-role", 403, "Forbidden"],
+    ]) {
+        const res = await send({
+            method: "POST",
+            path: "/api/rpc",
+            token,
+            body: JSON.stringify({ method: "listSessions", params: {} }),
+            endpoint: compatibleBase,
+        });
+        assert.equal(res.status, status, `${label}: status`);
+        assert.deepEqual(JSON.parse(res.text), { ok: false, error }, `${label}: legacy auth shape`);
+    }
 });
