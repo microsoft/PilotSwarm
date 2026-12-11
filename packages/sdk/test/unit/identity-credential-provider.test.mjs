@@ -214,6 +214,26 @@ test("SELECT-01 PILOTSWARM_IDENTITY_CREDENTIAL_PROVIDERS selects which built-in 
     assert.deepEqual(all.ids(), [ENTRA_PROVIDER_ID]);
 });
 
+test("SELECT-01a provider selection is dormant while identity sessions are off", async () => {
+    const { createDelegatedCredentialRegistry, IDENTITY_TOKEN_PROVIDER_UNKNOWN } = await core();
+    const { registerBuiltinDelegatedCredentialProviders, registerBuiltinDelegatedCredentialProvidersForStartup,
+        ENTRA_PROVIDER_ID, IDENTITY_CREDENTIAL_PROVIDERS_ENV } = await builtins();
+    const off = createDelegatedCredentialRegistry();
+    registerBuiltinDelegatedCredentialProvidersForStartup(off, { [IDENTITY_CREDENTIAL_PROVIDERS_ENV]: "not-a-provider" });
+    assert.deepEqual(off.ids(), [], "off startup did not parse or register the dormant selection");
+    const on = createDelegatedCredentialRegistry();
+    assert.throws(() => registerBuiltinDelegatedCredentialProvidersForStartup(on, {
+        PILOTSWARM_IDENTITY_SESSIONS: "1",
+        [IDENTITY_CREDENTIAL_PROVIDERS_ENV]: "not-a-provider",
+    }), { code: IDENTITY_TOKEN_PROVIDER_UNKNOWN });
+    const enabled = createDelegatedCredentialRegistry();
+    registerBuiltinDelegatedCredentialProvidersForStartup(enabled, { PILOTSWARM_IDENTITY_SESSIONS: "1" });
+    assert.deepEqual(enabled.ids(), [ENTRA_PROVIDER_ID]);
+    assert.throws(() => registerBuiltinDelegatedCredentialProviders(createDelegatedCredentialRegistry(), {
+        [IDENTITY_CREDENTIAL_PROVIDERS_ENV]: "not-a-provider",
+    }), { code: IDENTITY_TOKEN_PROVIDER_UNKNOWN }, "the explicit registration API remains strict");
+});
+
 test("SELECT-02 a resource naming a provider that the selection did not load refuses delegation at startup", async () => {
     const { createDelegatedCredentialRegistry, IDENTITY_TOKEN_PROVIDER_UNKNOWN } = await core();
     const { resolveIdentityTokenResources } = await resourcesMod();

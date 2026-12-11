@@ -7,6 +7,7 @@ import {
     type DelegatedCredentialProvider,
     type DelegatedCredentialRegistry,
 } from "../identity-credential-provider.js";
+import { identityFlagOn } from "../identity-sessions.js";
 import { createEntraDelegatedCredentialProvider, ENTRA_PROVIDER_ID } from "./entra.js";
 
 /** Comma-separated provider ids this process loads. Unset: every built-in provider loads. */
@@ -37,6 +38,14 @@ export function registerBuiltinDelegatedCredentialProviders(
         registry.register(create());
     }
     return registry;
+}
+
+/** Startup parses provider selection only after the deployment enables identity sessions. */
+export function registerBuiltinDelegatedCredentialProvidersForStartup(
+    registry: DelegatedCredentialRegistry = delegatedCredentialProviders,
+    env: Record<string, string | undefined> = process.env,
+): DelegatedCredentialRegistry {
+    return identityFlagOn(env) ? registerBuiltinDelegatedCredentialProviders(registry, env) : registry;
 }
 
 export * from "./entra.js";
