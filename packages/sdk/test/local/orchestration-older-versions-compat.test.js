@@ -1,8 +1,8 @@
 /**
  * End-to-end multi-version compatibility and upgrade tests for every retained
- * older session orchestration version: 1.0.82, 1.0.83, 1.0.84, and 1.0.85.
+ * older session orchestration version: 1.0.82, 1.0.83, 1.0.84, 1.0.85 and 1.0.86.
  *
- * For each version v in [1.0.82, 1.0.83, 1.0.84, 1.0.85], this suite runs a
+ * For each version v in [1.0.82, 1.0.83, 1.0.84, 1.0.85, 1.0.86], this suite runs a
  * real PilotSwarmWorker + PilotSwarmClient + PilotSwarmManagementClient against
  * real PostgreSQL / HorizonDB + Duroxide + a scripted model and proves:
  *   1. Session starts pinned at v (orchestrationVersion === v).
@@ -69,7 +69,7 @@ async function readPublishedStatus(duroxideClient, orchId) {
     return { status: customStatus?.status ?? null, responseVersion: Number(customStatus?.responseVersion) || 0 };
 }
 
-describe("retained older orchestration versions (1.0.82..1.0.85 -> 1.0.87)", () => {
+describe("retained older orchestration versions (1.0.82..1.0.86 -> 1.0.87)", () => {
     it("replays tools, waits, and multi-turn history on each older version and upgrades cleanly to 1.0.87", { timeout: TIMEOUT }, async () => {
         const env = await getEnv();
         const markerCalls = [];
