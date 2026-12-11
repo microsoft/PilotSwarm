@@ -252,6 +252,67 @@ test("PH-04 every submit failure path leaves no canary token in errors, response
     }
 });
 
+test("PH-04b custom provider rejection and diagnostic values never reach response, log or audit telemetry", async () => {
+    const marker = "SYNTHETIC-PROVIDER-CREDENTIAL-MARKER";
+    const { createDelegatedCredentialRegistry } = await import("pilotswarm-sdk");
+    const registry = createDelegatedCredentialRegistry();
+    registry.register({
+        id: "custom",
+        delegated: true,
+        resolveTarget() { return { resource: "custom", scope: API_SCOPE, audiences: [API], request: { opaque: "custom" } }; },
+        checkConfig() { return { ok: true }; },
+        portal: {
+            checkSettings() {},
+            async acceptHandoff() {
+                throw Object.assign(new Error(`provider rejected ${marker}`), {
+                    code: "IDENTITY_TOKEN_INVALID", status: 400, reason: marker,
+                });
+            },
+        },
+        recheck() {},
+        async apply(req) { return req; },
+        redactionPatterns: [],
+        renewWindowSeconds: 30,
+    });
+    const token = await mint({ diagnosticMarker: marker });
+    const resource = { ...RESOURCES[KEY], provider: "custom", request: { opaque: "custom" } };
+    for (const accept of [false, true]) {
+        if (accept) {
+            registry.get("custom").portal.acceptHandoff = async () => ({
+                issuer: "custom", subject: ALICE.subject, expiresAt: NOW + 60_000,
+                credential: { kind: "custom-header", value: marker },
+            });
+            registry.get("custom").credentialKinds = ["custom-header"];
+        }
+        const { runtime, handoffs, audits } = fixture({
+            settings: { providers: registry, resources: { [KEY]: resource } },
+        });
+        runtime._assertIdentityTokenPortalConfig = () => {};
+        const con = captureConsole();
+        let result;
+        try {
+            result = await runtime.call(
+                "submitIdentityToken",
+                { sessionId: "ida", requestId: "r-1", action: "read repos", token },
+                as(ALICE),
+            );
+        } catch (error) {
+            result = error;
+        } finally {
+            con.restore();
+        }
+        const sinks = [
+            result?.message, result?.stack, JSON.stringify(audits), con.lines.join("\n"), JSON.stringify(handoffs),
+        ].join("\n");
+        assert.equal(sinks.includes(marker), false, `${accept ? "accepted" : "refused"}: credential-derived marker leaked`);
+        assert.equal(
+            accept ? result.ok : result.code === "IDENTITY_TOKEN_INVALID",
+            true,
+            `${accept ? "accepted" : "refused"} control`,
+        );
+    }
+});
+
 // ── PH-05 key provider selection ────────────────────────────────────────
 
 test("PH-05 the portal refuses any key provider but key-vault, even on a test stamp", async () => {
