@@ -2104,6 +2104,9 @@ Isolation, in this version:
   when that Node is in the SDK's engines range, `^24.22.1 || >=26.12.1`.
   Outside it, the state fails with `execution_failed` before its script
   starts, and the error names the worker's Node version and the range.
+  On Node 26 or later, if `--allow-net` is absent from Node's allowed
+  flags, the state also fails with `execution_failed` before its script
+  starts and names the missing flag.
 - Native shell/file tools execute outside that script guardrail under their
   own captured permission and workspace policies. Granting a shell tool still
   grants its authorized effects. The script's Node flags do not restrict a

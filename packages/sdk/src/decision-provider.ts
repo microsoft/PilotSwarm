@@ -577,6 +577,14 @@ export function normalizeDecisionResponse(question: DecisionQuestion, body: unkn
     }
 }
 
+const PROBABILITY_TOLERANCE = 0.01;
+
+function sumsToOne(values: readonly number[]): boolean {
+    let sum = 0;
+    for (const value of values) sum += value;
+    return Math.abs(sum - 1) <= PROBABILITY_TOLERANCE;
+}
+
 function normalizeAnswer(question: DecisionQuestion, answer: Record<string, unknown>): DecisionAnswer {
     if (question.type === "choice") {
         const labels = Object.keys(question.criteria);
@@ -586,6 +594,7 @@ function normalizeAnswer(question: DecisionQuestion, answer: Record<string, unkn
         }
         const values = exactProbabilities(answer.probabilities, labels);
         if (!values) throw invalid("choice probabilities must give each declared option, and no other, a probability from 0 to 1.");
+        if (!sumsToOne(values)) throw invalid("choice probabilities must sum to 1.");
         return {
             questionType: "choice",
             selection,
@@ -601,6 +610,11 @@ function normalizeAnswer(question: DecisionQuestion, answer: Record<string, unkn
         }
         const values = exactProbabilities(answer.probabilities, ["true", "false"]);
         if (!values) throw invalid("noul probabilities, when given, must have exactly true and false, each from 0 to 1.");
+        if (!sumsToOne(values)) throw invalid("noul probabilities must sum to 1.");
+        if (!(Math.abs(values[0] - probability) <= PROBABILITY_TOLERANCE)
+            || !(Math.abs(values[1] - (1 - probability)) <= PROBABILITY_TOLERANCE)) {
+            throw invalid("noul probabilities must agree with noul.");
+        }
         return { questionType: "noul", probability, probabilities: { yes: values[0], no: values[1] } };
     }
     const levels = question.criteria;
@@ -612,6 +626,7 @@ function normalizeAnswer(question: DecisionQuestion, answer: Record<string, unkn
     }
     const values = exactProbabilities(answer.probabilities, indexes);
     if (!values) throw invalid(`score probabilities must have exactly the level indexes 0 to ${last}, each from 0 to 1.`);
+    if (!sumsToOne(values)) throw invalid("score probabilities must sum to 1.");
     if (!legendMatches(answer.legend, levels, indexes)) throw invalid("the score legend must name the declared levels in order.");
     return { questionType: "score", score, levels: levels.map((label, index) => ({ label, probability: values[index] })) };
 }

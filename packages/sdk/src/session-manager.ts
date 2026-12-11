@@ -955,7 +955,7 @@ const WORKSPACE_ROOT_CLIENT_SEPARATOR = "\0workspace-root:";
  * after 10 s; the worker keeps trying a little longer, since a slow cancel
  * that finishes still stops the shells.
  */
-const WORKSPACE_RELEASE_DEADLINE_MS = 20_000;
+export const WORKSPACE_RELEASE_DEADLINE_MS = 20_000;
 
 /** Bound on the task cancel a V4 Stop runs before it waits for the turn to unwind (and the one a Workflow report runs). */
 export const STOP_TASK_CANCEL_DEADLINE_MS = 1_500;
@@ -1675,7 +1675,7 @@ export class SessionManager {
      * fetch failure, no usable client, …) — callers must treat that as "no
      * vision" and degrade gracefully rather than guessing.
      */
-    async getModelVisionInfo(modelRef?: string, opts?: { sessionId?: string }): Promise<{
+    async getModelVisionInfo(modelRef?: string, opts?: { sessionId?: string; workspaceRoot?: string }): Promise<{
         modelId: string;
         known: boolean;
         vision: boolean;
@@ -1720,11 +1720,16 @@ export class SessionManager {
             };
         }
 
-        // Consult the catalog on the client that serves this session's turns:
-        // its warm client, else the client of its recorded key, else the key
-        // getOrCreate itself resolves (on a cold worker the gate runs before
-        // getOrCreate records one). The catalog cache is keyed by that pool
-        // key. A session never falls back to the worker-default client: its
+        // Consult the catalog using the session's own credential:
+        // 1. its warm client;
+        // 2. the pooled client of its recorded key (or, on a cold worker, the
+        //    credential + workspace-root key that getOrCreate will resolve);
+        // 3. if no client is pooled at that key yet, any already-started pooled
+        //    client with the exact same credential and transport, avoiding an
+        //    unnecessary runtime start when another workspace root is already up;
+        // 4. otherwise create and start the client at the resolved key so
+        //    getOrCreate reuses it.
+        // A session never falls back to a different credential's client: its
         // token is the one the image blobs ride out on.
         let client: CopilotClient | undefined;
         let cacheKey = "";
@@ -1738,21 +1743,49 @@ export class SessionManager {
                 client = warm;
                 key = warmKey;
             }
-            if (key == null) {
+            if (key == null || (!client && opts.workspaceRoot && !this._lookupPooledClient(key))) {
+                let normalizedRef = String(modelRef || "").trim();
                 try {
-                    const normalizedRef = this.normalizeModelRef(modelRef || undefined);
-                    key = (await this._resolveSessionGitHubToken(opts.sessionId, {} as ManagedSessionConfig, normalizedRef || "")) || "";
+                    normalizedRef = this.normalizeModelRef(modelRef || undefined) || normalizedRef;
                 } catch {
-                    key = "";
+                    // Keep the raw ref so legacy github-copilot:* refs still resolve the per-user key.
                 }
+                let token = "";
+                try {
+                    token = (await this._resolveSessionGitHubToken(opts.sessionId, {} as ManagedSessionConfig, normalizedRef)) || "";
+                } catch {
+                    token = "";
+                }
+                let byokOpenAi = false;
+                try {
+                    byokOpenAi = needsByokRequestCompatibility(this._resolveProviderConfig(normalizedRef).provider);
+                } catch {
+                    byokOpenAi = false;
+                }
+                const workspaceRoot = opts.workspaceRoot || this._workspaceRootForSession(opts.sessionId);
+                key = (byokOpenAi ? BYOK_CLIENT_PREFIX : "") + token
+                    + (workspaceRoot ? WORKSPACE_ROOT_CLIENT_SEPARATOR + workspaceRoot : "");
             }
             cacheKey = key;
             if (!client) {
-                try {
-                    client = await this.ensureClientForKey(key);
-                    while (this.retiringClients.has(client)) client = await this.ensureClientForKey(key);
-                } catch {
-                    client = undefined;
+                const pooled = this._lookupPooledClient(key);
+                if (pooled) {
+                    client = pooled;
+                    cacheKey = this._poolKeyOf(client, key) ?? key;
+                } else {
+                    const sameCred = this._findStartedClientForCredential(key, Date.now());
+                    if (sameCred) {
+                        client = sameCred.client;
+                        cacheKey = sameCred.key;
+                    } else {
+                        try {
+                            client = await this.ensureClientForKey(key);
+                            while (this.retiringClients.has(client)) client = await this.ensureClientForKey(key);
+                            cacheKey = this._poolKeyOf(client, key) ?? key;
+                        } catch {
+                            client = undefined;
+                        }
+                    }
                 }
             }
         } else {
@@ -1989,23 +2022,89 @@ export class SessionManager {
      * It may not be started yet: create and resume sessions on it through
      * `_createCopilotSession` / `_resumeCopilotSession`.
      */
+    private _resolveDefaultGitHubToken(): string | undefined {
+        if (this.githubToken) return this.githubToken;
+        if (this.workerDefaults.modelProviders) {
+            for (const p of this.workerDefaults.modelProviders.allProviders) {
+                if (p.type === "github" && p.models.length > 0) {
+                    const firstModel = typeof p.models[0] === "string" ? p.models[0] : p.models[0].name;
+                    const resolved = this.workerDefaults.modelProviders.resolve(`${p.id}:${firstModel}`);
+                    return resolved?.githubToken;
+                }
+            }
+        }
+        return undefined;
+    }
+
+    private _parsePoolKey(key: string): { byokOpenAi: boolean; token: string | undefined; workspaceRoot: string | undefined } {
+        const rootAt = key.indexOf(WORKSPACE_ROOT_CLIENT_SEPARATOR);
+        const workspaceRoot = rootAt >= 0 ? key.slice(rootAt + WORKSPACE_ROOT_CLIENT_SEPARATOR.length) || undefined : undefined;
+        const base = rootAt >= 0 ? key.slice(0, rootAt) : key;
+        const byokOpenAi = base.startsWith(BYOK_CLIENT_PREFIX);
+        const token = (byokOpenAi ? base.slice(BYOK_CLIENT_PREFIX.length) : base) || undefined;
+        return { byokOpenAi, token, workspaceRoot };
+    }
+
+    private _lookupPooledClient(key: string): CopilotClient | undefined {
+        const direct = this.clients.get(key);
+        if (direct && !this.runtimeMonitor.isLost(direct) && !this.retiringClients.has(direct)) return direct;
+        const { byokOpenAi, token, workspaceRoot } = this._parsePoolKey(key);
+        const effectiveToken = token ?? this._resolveDefaultGitHubToken();
+        const canonicalKey = (byokOpenAi ? BYOK_CLIENT_PREFIX : "") + (effectiveToken || "")
+            + (workspaceRoot ? WORKSPACE_ROOT_CLIENT_SEPARATOR + workspaceRoot : "");
+        if (canonicalKey === key) return undefined;
+        const canonical = this.clients.get(canonicalKey);
+        if (canonical && !this.runtimeMonitor.isLost(canonical) && !this.retiringClients.has(canonical)) return canonical;
+        return undefined;
+    }
+
+    private _leasedPooledClientForSession(
+        sessionId: string,
+        preferredClient?: CopilotClient,
+    ): { client: CopilotClient; release: () => void } | null {
+        if (preferredClient && !this.runtimeMonitor.isLost(preferredClient) && !this.retiringClients.has(preferredClient) && this._isPooled(preferredClient)) {
+            return { client: preferredClient, release: this._leaseClient(preferredClient) };
+        }
+        const key = this.sessionClientKeys.get(sessionId);
+        const client = this._lookupPooledClient(key ?? "");
+        return client ? { client, release: this._leaseClient(client) } : null;
+    }
+
+    private _workspaceRootForSession(sessionId: string): string | undefined {
+        const cfg = this.sessionConfigs.get(sessionId) ?? this.clientSessionConfigs.get(sessionId);
+        const cfgAttach = cfg?.workspace || cfg?.workspaceAttach?.homeIsWorkingFolder ? cfg.workspaceAttach : undefined;
+        if (cfgAttach?.root) return cfgAttach.root;
+        if (cfg?.workspace?.root) return cfg.workspace.root;
+        return this.heldWorkspaceFolders(sessionId).find((folder) => !folder.attachment)?.root;
+    }
+
+    private _findStartedClientForCredential(key: string, now: number): { key: string; client: CopilotClient } | undefined {
+        const target = this._parsePoolKey(key);
+        const defaultToken = this._resolveDefaultGitHubToken() || "";
+        const targetToken = target.token ?? defaultToken;
+        let fallback: { key: string; client: CopilotClient } | undefined;
+        for (const [pooledKey, pooled] of this.clients) {
+            if (this.runtimeMonitor.isLost(pooled) || this.retiringClients.has(pooled)) continue;
+            const started = typeof pooled.start !== "function" || this.pinnedClients.has(pooled) || this.startedClients.has(pooled);
+            if (!started) continue;
+            const parsed = this._parsePoolKey(pooledKey);
+            if (parsed.byokOpenAi !== target.byokOpenAi) continue;
+            if ((parsed.token ?? defaultToken) !== targetToken) continue;
+            const cached = this.modelCatalogCaches.get(pooledKey);
+            if (cached && now - cached.fetchedAt <= 5 * 60 * 1000) {
+                return { key: pooledKey, client: pooled };
+            }
+            if (!fallback) fallback = { key: pooledKey, client: pooled };
+        }
+        return fallback;
+    }
+
     private async ensureClient(tokenOverride?: string, byokOpenAi = false, workspaceRoot?: string): Promise<CopilotClient> {
         // Resolve the effective token: explicit override > worker default >
         // first registry github provider's resolved token. The override is
         // how per-user GitHub Copilot keys (cms.users.github_copilot_key)
         // get plumbed through to a dedicated CopilotClient.
-        let token = tokenOverride;
-        if (!token) token = this.githubToken;
-        if (!token && this.workerDefaults.modelProviders) {
-            for (const p of this.workerDefaults.modelProviders.allProviders) {
-                if (p.type === "github" && p.models.length > 0) {
-                    const firstModel = typeof p.models[0] === "string" ? p.models[0] : p.models[0].name;
-                    const resolved = this.workerDefaults.modelProviders.resolve(`${p.id}:${firstModel}`);
-                    token = resolved?.githubToken;
-                    break;
-                }
-            }
-        }
+        const token = tokenOverride || this._resolveDefaultGitHubToken();
 
         const clientKey = (byokOpenAi ? BYOK_CLIENT_PREFIX : "") + (token || "")
             + (workspaceRoot ? WORKSPACE_ROOT_CLIENT_SEPARATOR + workspaceRoot : "");
@@ -2460,24 +2559,46 @@ export class SessionManager {
         );
     }
 
-    private async _resetSessionState(sessionId: string): Promise<void> {
-        const existing = this.sessions.get(sessionId);
-        if (existing) {
-            await this._cancelSessionShells(sessionId, existing, "a state reset");
+    private async _deleteSessionFromPooledClient(
+        sessionId: string,
+        warmClient: CopilotClient | undefined,
+        reason: string,
+        deadline: number,
+    ): Promise<void> {
+        const leased = this._leasedPooledClientForSession(sessionId, warmClient);
+        if (!leased) return;
+        try {
+            const remaining = deadline - Date.now();
+            if (remaining <= 0) {
+                emitSessionManagerTrace(sessionId, `deleteSession before ${reason} skipped: teardown deadline already expired`, { level: "warn" });
+                return;
+            }
+            const deleting = (async () => {
+                if (await this._clientStarted(leased.client)) {
+                    await leased.client.deleteSession(sessionId);
+                }
+            })();
             try {
-                await existing.destroy();
-            } catch {}
+                await withWorkspaceDeadline(deleting, "deleteSession", remaining);
+            } catch (error: unknown) {
+                deleting.catch(() => {});
+                emitSessionManagerTrace(sessionId, `deleteSession before ${reason} not confirmed: ${normalizeError(error).message}`, { level: "warn" });
+            }
+        } finally {
+            leased.release();
+        }
+    }
+
+    private async _resetSessionState(sessionId: string): Promise<void> {
+        const deadline = Date.now() + WORKSPACE_RELEASE_DEADLINE_MS;
+        const existing = this.sessions.get(sessionId);
+        const warmClient = this.warmSessionClients.get(sessionId);
+        if (existing) {
+            await this._cancelAndDisconnect(sessionId, existing, "a state reset", WORKSPACE_RELEASE_DEADLINE_MS);
             this._forgetWarmSession(sessionId);
         }
 
-        try {
-            const { client, release } = await this._leasedClientForSession(sessionId);
-            try {
-                if (await this._clientStarted(client)) await client.deleteSession(sessionId);
-            } finally {
-                release();
-            }
-        } catch {}
+        await this._deleteSessionFromPooledClient(sessionId, warmClient, "a state reset", deadline);
 
         // After we drop the session state we no longer remember which
         // CopilotClient (= which token) it was bound to; the next
@@ -2504,23 +2625,15 @@ export class SessionManager {
      * record.
      */
     private async _resetSessionStateForEpoch(sessionId: string, epoch: number): Promise<void> {
+        const deadline = Date.now() + WORKSPACE_RELEASE_DEADLINE_MS;
         const existing = this.sessions.get(sessionId);
+        const warmClient = this.warmSessionClients.get(sessionId);
         if (existing) {
-            await this._cancelSessionShells(sessionId, existing, "an epoch reset");
-            try {
-                await existing.destroy();
-            } catch {}
+            await this._cancelAndDisconnect(sessionId, existing, "an epoch reset", WORKSPACE_RELEASE_DEADLINE_MS);
             this._forgetWarmSession(sessionId);
         }
 
-        try {
-            const { client, release } = await this._leasedClientForSession(sessionId);
-            try {
-                if (await this._clientStarted(client)) await client.deleteSession(sessionId);
-            } finally {
-                release();
-            }
-        } catch {}
+        await this._deleteSessionFromPooledClient(sessionId, warmClient, "an epoch reset", deadline);
 
         this.sessionClientKeys.delete(sessionId);
 
@@ -3348,8 +3461,7 @@ export class SessionManager {
                     `copilot credential or provider transport changed; recycling warm session onto new client`,
                     { trace },
                 );
-                await this._cancelSessionShells(sessionId, existingWarm, "a client change");
-                try { await existingWarm.destroy(); } catch {}
+                await this._cancelAndDisconnect(sessionId, existingWarm, "a client change");
                 this._forgetWarmSession(sessionId);
             }
         }
@@ -4219,8 +4331,7 @@ export class SessionManager {
                 `[SessionManager] the Copilot runtime of warm session ${sessionId} exited; ` +
                 `dropping the warm session and resuming it on a fresh runtime.`,
             );
-            await this._cancelSessionShells(sessionId, existing, "a runtime loss");
-            try { await existing.destroy(); } catch {}
+            await this._cancelAndDisconnect(sessionId, existing, "a runtime loss");
             this._forgetWarmSession(sessionId);
         } else if (existing) {
             const inheritedPolicyChanged = spawnBinding?.inMemory?.policy === true
@@ -4238,16 +4349,14 @@ export class SessionManager {
                     `[SessionManager] epoch-start for ${sessionId} (epoch ${transcriptEpoch}); ` +
                     `discarding the warm Copilot session of the previous epoch.`,
                 );
-                await this._cancelSessionShells(sessionId, existing, "an epoch start");
-                await existing.destroy();
+                await this._cancelAndDisconnect(sessionId, existing, "an epoch start");
                 this._forgetWarmSession(sessionId);
             } else if (bindingChanged || inheritedPolicyChanged || existing.requiresModelRebind(config)) {
                 console.warn(
                     `[SessionManager] model or agent configuration changed for ${sessionId}; ` +
                     `disconnecting warm Copilot session so it can resume with the updated configuration.`,
                 );
-                await this._cancelSessionShells(sessionId, existing, "a rebind");
-                await existing.destroy();
+                await this._cancelAndDisconnect(sessionId, existing, "a rebind");
                 this._forgetWarmSession(sessionId);
             } else {
                 this.sessionAgentCopies.set(sessionId, boundAgentCopy);
@@ -4463,8 +4572,7 @@ export class SessionManager {
     async dropWarmSession(sessionId: string): Promise<void> {
         const existing = this.sessions.get(sessionId);
         if (existing) {
-            await this._cancelSessionShells(sessionId, existing, "a hydrate");
-            try { await existing.destroy(); } catch {}
+            await this._cancelAndDisconnect(sessionId, existing, "a hydrate");
         }
         this._forgetWarmSession(sessionId);
     }
@@ -4551,24 +4659,34 @@ export class SessionManager {
     }
 
     /**
-     * _cancelSessionShells, then the handle's disconnect, under one deadline (review 377 SF-6): a CLI that is live but
-     * hung costs the caller that deadline once, not once for the cancel and again for the disconnect. Past it, the
-     * disconnect settles in the background and the caller drops the handle anyway. Never throws.
+     * _cancelSessionShells, then the handle's disconnect, under one deadline (review 377 SF-6, #396): a CLI that is
+     * live but hung costs the caller that deadline once, not once for the cancel and again for the disconnect. Past
+     * it, the disconnect settles in the background and the caller drops the handle anyway. Propagates an error thrown
+     * by _cancelSessionShells, and when `rethrowDisconnectError` is set, rethrows a pre-deadline disconnect error;
+     * deadline timeouts and all other disconnect errors are traced and swallowed.
      */
     private async _cancelAndDisconnect(
         sessionId: string,
         managed: ManagedSession,
         reason: string,
         deadlineMs = WORKSPACE_RELEASE_DEADLINE_MS,
+        options?: { rethrowDisconnectError?: boolean },
     ): Promise<void> {
         const deadline = Date.now() + deadlineMs;
         await this._cancelSessionShells(sessionId, managed, reason, deadlineMs);
-        const disconnecting = Promise.resolve().then(() => managed.destroy({ deadline }));
+        let disconnectFailed = false;
+        const disconnecting = Promise.resolve()
+            .then(() => managed.destroy({ deadline }))
+            .catch((error: unknown) => {
+                disconnectFailed = true;
+                throw error;
+            });
         try {
             await withWorkspaceDeadline(disconnecting, "disconnect", Math.max(0, deadline - Date.now()));
         } catch (error: unknown) {
             disconnecting.catch(() => {});
             emitSessionManagerTrace(sessionId, `disconnect before ${reason} not confirmed: ${normalizeError(error).message}`, { level: "warn" });
+            if (options?.rethrowDisconnectError && disconnectFailed) throw error;
         }
     }
 
@@ -4693,20 +4811,25 @@ export class SessionManager {
             }
         }
 
-        // Phase 1: Destroy the in-memory session (with retries). Its background
-        // shells outlive disconnect() and the runtime, so stop them first (#331).
-        await this._cancelSessionShells(sessionId, this.sessions.get(sessionId), "a dehydrate");
+        // Phase 1: Destroy the in-memory session (with retries), sharing one
+        // deadline across background-shell cancellation and disconnect attempts
+        // (#331, #396). Past the deadline, forget the handle and let any hung
+        // disconnect settle in the background so Phase 2 persistence still runs.
+        const teardownDeadline = Date.now() + WORKSPACE_RELEASE_DEADLINE_MS;
+        await this._cancelSessionShells(sessionId, this.sessions.get(sessionId), "a dehydrate", WORKSPACE_RELEASE_DEADLINE_MS);
         for (let attempt = 1; attempt <= DESTROY_MAX_RETRIES; attempt++) {
             const session = this.sessions.get(sessionId);
             if (!session) break; // No in-memory session — nothing to destroy
 
+            emitSessionManagerTrace(sessionId, `destroy attempt ${attempt}/${DESTROY_MAX_RETRIES}`, { trace });
+            const disconnecting = Promise.resolve().then(() => session.destroy({ deadline: teardownDeadline }));
             try {
-                emitSessionManagerTrace(sessionId, `destroy attempt ${attempt}/${DESTROY_MAX_RETRIES}`, { trace });
-                await session.destroy();
+                await withWorkspaceDeadline(disconnecting, "disconnect", Math.max(0, teardownDeadline - Date.now()));
                 this._forgetWarmSession(sessionId);
                 emitSessionManagerTrace(sessionId, `destroy complete on attempt ${attempt}/${DESTROY_MAX_RETRIES}`, { trace });
                 break; // Success
             } catch (err: any) {
+                disconnecting.catch(() => {});
                 lastDestroyError = normalizeError(err);
                 this._forgetWarmSession(sessionId); // Remove broken session from map
                 emitSessionManagerTrace(
@@ -4715,12 +4838,17 @@ export class SessionManager {
                     { trace, level: "warn" },
                 );
 
-                if (attempt < DESTROY_MAX_RETRIES) {
+                if (attempt < DESTROY_MAX_RETRIES && Date.now() < teardownDeadline) {
                     // Re-create the session from local files so we can try destroy again.
                     if (fs.existsSync(sessionDir)) {
                         let releaseClient: (() => void) | undefined;
-                        try {
+                        let resumeTimedOut = false;
+                        const resumeWork = (async () => {
                             const leased = await this._leasedClientForSession(sessionId);
+                            if (resumeTimedOut) {
+                                leased.release();
+                                return null;
+                            }
                             releaseClient = leased.release;
                             const client = leased.client;
                             const config = this.sessionConfigs.get(sessionId) ?? {};
@@ -4728,12 +4856,16 @@ export class SessionManager {
                                 tools: [...ManagedSession.systemToolDefs(), ...ManagedSession.subAgentToolDefs()],
                                 onPermissionRequest: approvePermissionForSession,
                             });
+                            if (resumeTimedOut) {
+                                void Promise.resolve().then(() => copilotSession.disconnect()).catch(() => {});
+                                return null;
+                            }
                             const managed = new ManagedSession(sessionId, copilotSession, config);
                             this._bindRuntimeWatch(managed, client);
-        // The `load_skill` catalog (progressive discovery) — held on the
-        // managed session, NEVER in the CLI's session config. Shared skills
-        // plus this session owner's own private ones.
-        managed.setSkillCatalog(await this._skillCatalogForSession(sessionId));
+                            // The `load_skill` catalog (progressive discovery) — held on the
+                            // managed session, NEVER in the CLI's session config. Shared skills
+                            // plus this session owner's own private ones.
+                            managed.setSkillCatalog(await this._skillCatalogForSession(sessionId));
                             if (this.factStore) {
                                 const resumedRow = await this.sessionCatalog?.getSession(sessionId).catch(() => null);
                                 managed.setFactsAccessor(createToolFactsAccessor({
@@ -4746,11 +4878,29 @@ export class SessionManager {
                                         .then(mode => mode === null ? !!this.sessionCatalog : mode !== "managed", () => true),
                                 }));
                             }
-                            this._setWarmSession(sessionId, managed, client);
-                            // Brief pause before retry
-                            await sleep(500 * attempt);
+                            if (resumeTimedOut) {
+                                void Promise.resolve().then(() => managed.destroy({ deadline: teardownDeadline })).catch(() => {});
+                                return null;
+                            }
+                            return { managed, client };
+                        })();
+                        try {
+                            const remaining = Math.max(0, teardownDeadline - Date.now());
+                            const resumed = await withWorkspaceDeadline(resumeWork, "dehydrate retry resume", remaining);
+                            if (!resumed || Date.now() >= teardownDeadline) {
+                                if (resumed) void Promise.resolve().then(() => resumed.managed.destroy({ deadline: teardownDeadline })).catch(() => {});
+                                break;
+                            }
+                            this._setWarmSession(sessionId, resumed.managed, resumed.client);
+                            // Brief pause before retry, bounded by the shared deadline.
+                            const pauseMs = Math.min(500 * attempt, Math.max(0, teardownDeadline - Date.now()));
+                            if (pauseMs > 0) await sleep(pauseMs);
                         } catch {
-                            // Can't resume — session files may be corrupt. Fall through.
+                            resumeTimedOut = true;
+                            void resumeWork.then((late) => {
+                                if (late) return late.managed.destroy({ deadline: teardownDeadline });
+                            }).catch(() => {});
+                            // Can't resume or budget expired — fall through.
                             break;
                         } finally {
                             releaseClient?.();
@@ -4758,6 +4908,8 @@ export class SessionManager {
                     } else {
                         break; // No local files — can't retry
                     }
+                } else if (Date.now() >= teardownDeadline) {
+                    break;
                 }
             }
         }
@@ -5130,9 +5282,12 @@ export class SessionManager {
         }
         try {
             const existing = this.sessions.get(sessionId);
-            // Tool shells outlive disconnect() and the runtime (#331).
-            await this._cancelSessionShells(sessionId, existing, "a destroy");
-            await existing?.destroy();
+            // Tool shells outlive disconnect() and the runtime (#331); share one deadline across cancel and disconnect (#396).
+            if (existing) {
+                await this._cancelAndDisconnect(sessionId, existing, "a destroy", WORKSPACE_RELEASE_DEADLINE_MS, {
+                    rethrowDisconnectError: true,
+                });
+            }
         } finally {
             this._forgetWarmSession(sessionId);
             this.sessionApplicationTools.delete(sessionId);
@@ -5185,12 +5340,12 @@ export class SessionManager {
             // A runtime that is gone answers the cancel at once ("Session is disconnected"); the deadline bounds the rest.
             // One deadline covers the cancel and the disconnect together (review 377 C-4).
             const deadlineMs = options?.destroyDeadlineMs;
-            if (deadlineMs && deadlineMs > 0) {
-                await this._cancelAndDisconnect(sessionId, session, "an invalidation", deadlineMs);
-            } else {
-                await this._cancelSessionShells(sessionId, session, "an invalidation");
-                await session.destroy().catch(() => {});
-            }
+            await this._cancelAndDisconnect(
+                sessionId,
+                session,
+                "an invalidation",
+                deadlineMs && deadlineMs > 0 ? deadlineMs : WORKSPACE_RELEASE_DEADLINE_MS,
+            );
         } finally {
             this._forgetWarmSession(sessionId);
         }

@@ -8271,9 +8271,10 @@ function SessionHeaderStatus({ controller }) {
     const status = activity[0]?.map(run => run.text || "").join("")
         || (view.session ? String(view.session.status || "idle").replace(/^./, c => c.toUpperCase()) : "");
     const messages = selectActiveOutboxMessages(selectorState);
-    const queue = ["pending", "queued", "steering", "cancelling", "rejected"].map(phase => {
+    const queue = ["pending", "queued", "steering", "cancelling", "rejected", "undelivered"].map(phase => {
         const count = messages.filter(message => message.pendingPhase === phase).length;
-        return count ? `${count} ${phase}` : "";
+        if (!count) return "";
+        return phase === "undelivered" ? `${count} not delivered` : `${count} ${phase}`;
     }).filter(Boolean).join(" · ");
     return React.createElement("div", { className: "ps-mobile-session-status", "aria-label": "Session status" },
         React.createElement("span", { className: "ps-mobile-activity", title: status }, status),
@@ -8356,6 +8357,15 @@ function OutboxStrip({ controller, sessionId, header, blocks, theme }) {
                 normalizeLines(block.lines).map((line, index) => React.createElement(Line, { key: index, line, theme }))),
             block.phaseLabel
                 ? React.createElement("span", { className: "ps-queued-item-phase", role: "status" }, block.phaseLabel)
+                : null,
+            block.phase === "undelivered"
+                ? React.createElement("button", {
+                    type: "button",
+                    className: "ps-mini-button ps-queued-dismiss",
+                    "data-testid": "dismiss-undelivered",
+                    "aria-label": "Dismiss undelivered message",
+                    onClick: () => controller.cancelOutboxItem(sessionId, block.itemId),
+                }, "Dismiss")
                 : null,
             block.notice
                 ? React.createElement("div", { className: "ps-queued-item-notice", role: "status", "data-testid": "queued-notice" }, block.notice)
@@ -11773,7 +11783,7 @@ function PromptComposer({ controller, mobile, compact = false, active = true, on
             steerNotice: turnControl.steerNotice,
             stopNotice: turnControl.stopNotice,
             keptSteers: turnControl.kept,
-            hasOutbox: outbox.length > 0,
+            hasOutbox: outbox.some((item) => item?.phase !== "undelivered"),
             uploading: selectPromptUploadInFlight(state, activeSessionId || null),
             hasPendingOutbox: outbox.some((item) => item?.phase === "pending"),
             pendingCount: outbox.filter((item) => item?.phase === "pending").length,

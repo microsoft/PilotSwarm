@@ -207,6 +207,7 @@ import {
     attachSessionPackageWorkflow, copySessionPackageWorkflow, deleteSessionWorkflowDefinition, findPackageWorkflow, listSessionWorkflowDefinitions,
     packageWorkflowFacts, readPackageWorkflowCard, readSessionWorkflowDefinition, refuseSessionDefinitionFromInsideWorkflow, requirePackageRef,
     requireSessionDefinitionsWritable, saveSessionWorkflowDefinition, startSessionWorkflowDefinition, withPackageUpdates,
+    type ResolvedStartWorkspace,
 } from "./workflow/session-definitions.js";
 import type { SessionAttachReceipt } from "./workflow/session-definition-store.js";
 import { WORKFLOW_SKILLS_DIR, WORKFLOW_TEST_MODE_SKILLS_DIR } from "./workflow/guidance.js";
@@ -2874,47 +2875,57 @@ export class PilotSwarmManagementClient {
             const subject = String(options.principal?.subject ?? "").trim();
             const actor: WorkflowActor = provider && subject ? { kind: "user", provider, subject } : { kind: "system", name: "management-client" };
             const inputs = request.inputs === undefined ? {} : request.inputs;
-            const [workspaceView, creationConfig, latestDefaultsEvents, latestWorkspaceEvents] = await Promise.all([
-                this.getSessionWorkspace(ownerSessionId),
-                this._catalog!.getSessionCreationConfig?.(ownerSessionId) ?? Promise.resolve(null),
-                this._catalog!.getSessionEventsBefore(ownerSessionId, Number.MAX_SAFE_INTEGER, 1, ["session.workspace_defaults"]),
-                this._catalog!.getSessionEventsBefore(ownerSessionId, Number.MAX_SAFE_INTEGER, 1, ["session.workspace_changed"]),
-            ]);
             const inheritedWorkspace = !Object.hasOwn(request, "workspace");
-            const creation = creationConfig && typeof creationConfig === "object" ? creationConfig as Record<string, unknown> : null;
-            const latestWorkspaceEvent = latestWorkspaceEvents.find(event => event.eventType === "session.workspace_changed") as any;
-            const workspaceRevision = Number(latestWorkspaceEvent?.data?.revision ?? workspaceView.revision ?? 0) || 0;
-            const latestWorkspace = latestWorkspaceEvent
-                ? (latestWorkspaceEvent.data?.workspace && typeof latestWorkspaceEvent.data.workspace === "object"
-                    ? latestWorkspaceEvent.data.workspace as SessionWorkspace : null)
-                : workspaceView.workspace;
-            const capturedWorkspace = latestWorkspace
-                ?? (inheritedWorkspace && workspaceRevision === 0 && creation?.workspace && typeof creation.workspace === "object"
-                    ? creation.workspace as SessionWorkspace : null);
-            const defaultsEvent = latestDefaultsEvents.find(event => event.eventType === "session.workspace_defaults") as any;
-            const hasCreationDefaults = creation !== null && Object.hasOwn(creation, "workspaceDefaults");
-            // A re-run keeps its source Workflow's workspace, so a session with no turn yet may start one (S9).
-            if (!rerunFrom && request.workspace !== "none" && !defaultsEvent && !hasCreationDefaults) {
-                throw new WorkflowStoreError("WORKFLOW_COMMAND_INVALID", "The Workflow was not started because this session's effective "
-                    + "default folders have not been captured yet. Send one turn in the session, then start it again. Nothing was started.");
-            }
-            const capturedDefaults = defaultsEvent
-                ? readDefaultsRecord(Object.hasOwn(defaultsEvent.data ?? {}, "capturedDefaults")
-                    ? defaultsEvent.data.capturedDefaults : defaultsEvent.data)
-                : hasCreationDefaults ? readDefaultsRecord(creation.workspaceDefaults) : null;
-            const capturedWorkingDirectory = inheritedWorkspace && workspaceRevision === 0 && capturedWorkspace === null
-                && typeof creation?.workingDirectory === "string" && creation.workingDirectory
-                ? creation.workingDirectory : undefined;
+            const resolveWorkspace = async (): Promise<ResolvedStartWorkspace> => {
+                if (!rerunFrom && request.workspace === "none") {
+                    return { workspace: "none", workspaceDefaults: null, workspaceInherited: false };
+                }
+                const [workspaceView, creationConfig, latestDefaultsEvents, latestWorkspaceEvents] = await Promise.all([
+                    this.getSessionWorkspace(ownerSessionId),
+                    this._catalog!.getSessionCreationConfig?.(ownerSessionId) ?? Promise.resolve(null),
+                    this._catalog!.getSessionEventsBefore(ownerSessionId, Number.MAX_SAFE_INTEGER, 1, ["session.workspace_defaults"]),
+                    this._catalog!.getSessionEventsBefore(ownerSessionId, Number.MAX_SAFE_INTEGER, 1, ["session.workspace_changed"]),
+                ]);
+                const creation = creationConfig && typeof creationConfig === "object" ? creationConfig as Record<string, unknown> : null;
+                const latestWorkspaceEvent = latestWorkspaceEvents.find(event => event.eventType === "session.workspace_changed") as any;
+                const workspaceRevision = Number(latestWorkspaceEvent?.data?.revision ?? workspaceView.revision ?? 0) || 0;
+                const latestWorkspace = latestWorkspaceEvent
+                    ? (latestWorkspaceEvent.data?.workspace && typeof latestWorkspaceEvent.data.workspace === "object"
+                        ? latestWorkspaceEvent.data.workspace as SessionWorkspace : null)
+                    : workspaceView.workspace;
+                const capturedWorkspace = latestWorkspace
+                    ?? (inheritedWorkspace && workspaceRevision === 0 && creation?.workspace && typeof creation.workspace === "object"
+                        ? creation.workspace as SessionWorkspace : null);
+                const defaultsEvent = latestDefaultsEvents.find(event => event.eventType === "session.workspace_defaults") as any;
+                const hasCreationDefaults = creation !== null && Object.hasOwn(creation, "workspaceDefaults");
+                // A re-run keeps its source Workflow's workspace, so a session with no turn yet may start one (S9).
+                if (!rerunFrom && request.workspace !== "none" && !defaultsEvent && !hasCreationDefaults) {
+                    throw new WorkflowStoreError("WORKFLOW_COMMAND_INVALID", "The Workflow was not started because this session's effective "
+                        + "default folders have not been captured yet. Send one turn in the session, then start it again. Nothing was started.");
+                }
+                const capturedDefaults = defaultsEvent
+                    ? readDefaultsRecord(Object.hasOwn(defaultsEvent.data ?? {}, "capturedDefaults")
+                        ? defaultsEvent.data.capturedDefaults : defaultsEvent.data)
+                    : hasCreationDefaults ? readDefaultsRecord(creation.workspaceDefaults) : null;
+                const capturedWorkingDirectory = inheritedWorkspace && workspaceRevision === 0 && capturedWorkspace === null
+                    && typeof creation?.workingDirectory === "string" && creation.workingDirectory
+                    ? creation.workingDirectory : undefined;
+                return {
+                    workspace: inheritedWorkspace ? capturedWorkspace : (request.workspace ?? null),
+                    workspaceDefaults: request.workspace === "none" ? null : capturedDefaults,
+                    ...(capturedWorkingDirectory ? { workspaceWorkingDirectory: capturedWorkingDirectory } : {}),
+                    workspaceInherited: inheritedWorkspace,
+                };
+            };
             return (await startSessionWorkflowDefinition(host, { ownerSessionId: ownerSessionId,
                 definition: { definitionId: request.definitionId ?? null, name: request.name ?? null },
                 revision: request.revision ?? null, runAgainOf: request.runAgainOf ?? null, inputs: inputs as JsonValue,
                 vars: (request.vars ?? null) as { [key: string]: JsonValue } | null, notifyParent: request.notifyParent !== false, actor,
                 operationId: request.operationId,
                 ...(request.key !== undefined ? { key: request.key } : {}),
-                workspace: inheritedWorkspace ? capturedWorkspace : (request.workspace ?? null),
-                workspaceDefaults: request.workspace === "none" ? null : capturedDefaults,
-                ...(capturedWorkingDirectory ? { workspaceWorkingDirectory: capturedWorkingDirectory } : {}),
+                ...(inheritedWorkspace ? {} : { workspace: request.workspace ?? null }),
                 workspaceInherited: inheritedWorkspace,
+                resolveWorkspace,
                 // OF7-R4: kept as given, an explicit {} included (it clears Run again's choices); the start parses and checks it.
                 ...(request.agentModels !== undefined && request.agentModels !== null ? { agentModels: request.agentModels } : {}),
                 ...(request.decisionModels !== undefined && request.decisionModels !== null ? { decisionModels: request.decisionModels } : {}),

@@ -11,6 +11,7 @@ import {
     isSessionLockAcquireTimeoutError,
     PackageToolBindingError,
     STOP_TASK_CANCEL_DEADLINE_MS,
+    WORKSPACE_RELEASE_DEADLINE_MS,
     type SessionManager,
 } from "./session-manager.js";
 import { findCanvasApp } from "./canvas-app-catalog.js";
@@ -2199,10 +2200,46 @@ export function registerActivities(
         // (destroySession) or with that sweep. One latch serves the whole activity, including its fatal exits and the
         // body's catch.
         let cancelled = false;
-        const latchCancelled = () => {
+        let activeSession: any = null;
+        let cutTaskCancel: Promise<void> | null = null;
+        const isDrainOrShutdown = (): boolean =>
+            Boolean(sessionManager.isDraining?.(turnGeneration))
+            || (sessionManager.shutdownCount?.() ?? 0) !== shutdownsAtStart;
+        const cancelCutSessionTasks = async (target: any): Promise<void> => {
+            try {
+                if (typeof target.endTurnShellsAfterLoss === "function") {
+                    await target.endTurnShellsAfterLoss({ deadlineMs: WORKSPACE_RELEASE_DEADLINE_MS, rounds: 5 });
+                    return;
+                }
+                if (typeof target.cancelBackgroundTasks === "function") {
+                    const cancelledCount = await cancelBackgroundTasksWithin(target, "cut-turn task cancel");
+                    if (typeof target.shellsCancelled === "function") target.shellsCancelled();
+                    if (cancelledCount > 0) {
+                        activityCtx.traceInfo(`[runTurn] session=${input.sessionId}: cancelled ${cancelledCount} background task(s) after a cut turn`);
+                    }
+                }
+            } catch (err: any) {
+                traceWarn(`[runTurn] session=${input.sessionId}: background tasks not cancelled after a cut turn: ${err?.message ?? err}`);
+            }
+        };
+        const latchCancelled = (alreadyAborted = false) => {
             if (cancelled) return;
             cancelled = true;
-            if (!turnSaved) sessionManager.markTurnCut?.(input.sessionId, turnGeneration);
+            if (turnSaved) return;
+            sessionManager.markTurnCut?.(input.sessionId, turnGeneration);
+            // Issue 431: on a lost lock or terminal cancel (not a drain), abort the run first (when not already aborted
+            // by cancelPoll, e.g. latched mid-run via lockCut/mayStillSend) and cancel background tasks at once so
+            // shells do not outlive the cut until the eviction sweep (or forever without a session store). Drain cuts
+            // keep shutdown's list-stop-kill sequence.
+            if (!isDrainOrShutdown() && !cutTaskCancel) {
+                const target = activeSession ?? sessionManager.get?.(input.sessionId) ?? null;
+                if (target) {
+                    if (!alreadyAborted) {
+                        try { target.abort?.(); } catch {}
+                    }
+                    cutTaskCancel = cancelCutSessionTasks(target);
+                }
+            }
         };
         // Review SF-3 (#382): the activity's cancellation, read now rather than the poll's last sample. The poll aborts a
         // run once and then stops, so a cancellation latched before a run exists aborts nothing: every send, recovery and
@@ -2468,6 +2505,7 @@ export function registerActivities(
 
         try {
             finalTurnResult = await sessionManager.withRunTurnLock(input.sessionId, "runTurn", async () => {
+            try {
         // ── Session lifecycle protocol preamble (proposal §3.3) ─────────
         // Only active when the orchestration (1.0.57+) supplied snapshot
         // coordinates AND the store implements the versioned CAS contract.
@@ -3121,6 +3159,7 @@ export function registerActivities(
                 lockHeld: true,
                 ...(workflowAgentTools ? { workflowAgentTools } : {}),
             });
+            activeSession = session;
         } catch (err: any) {
             const message = err?.message || String(err);
             if (isMissingSessionStateErrorMessage(message) || isLiveSessionLostErrorMessage(message)) {
@@ -3148,6 +3187,7 @@ export function registerActivities(
                                 lockHeld: true,
                                 ...(workflowAgentTools ? { workflowAgentTools } : {}),
                             });
+                            activeSession = session;
                             lifecycleBaseVersion = recoveredVersion;
                             lifecycleRehydrated = true;
                         }
@@ -3157,6 +3197,7 @@ export function registerActivities(
                             `${storeRecoveryErr?.message ?? storeRecoveryErr}; falling back to lossy replay`,
                         );
                         session = null;
+                        activeSession = null;
                     }
                 }
                 if (session) {
@@ -3203,6 +3244,7 @@ export function registerActivities(
                         lockHeld: true,
                         ...(workflowAgentTools ? { workflowAgentTools } : {}),
                     }), () => "lossy_handoff");
+                    activeSession = session;
                 } catch (recoveryErr: any) {
                     const recoveryMessage = recoveryErr?.message || String(recoveryErr);
                     const fatalMessage = isMissingSessionStateErrorMessage(recoveryMessage)
@@ -4906,11 +4948,11 @@ export function registerActivities(
         // Cooperative cancellation: poll for lock steal (the latch and fresh reader are activity-scoped, above).
         cancelPoll = setInterval(() => {
             if (activityCtx.isCancelled()) {
-                latchCancelled();
                 traceWarn(`[runTurn] activity cancelled for ${input.sessionId} turn ${input.turnIndex ?? 0} (its lock was lost, or the session was cancelled or deleted); aborting the turn`);
                 faultPoint("turn.control.cancel-observed");
-                session?.abort?.();
-                if (cancelPoll) clearInterval(cancelPoll);
+                try { session?.abort?.(); } catch {}
+                latchCancelled(true);
+                if (cancelPoll) { clearInterval(cancelPoll); cancelPoll = null; }
             }
         }, 2_000);
 
@@ -5454,7 +5496,15 @@ export function registerActivities(
                     // same token the blobs will ride out on. Deployments that
                     // run sessions on per-user/system Copilot keys have no
                     // meaningful default token (it may be a seed sentinel).
-                    visionInfo = await sessionManager.getModelVisionInfo(input.config.model, { sessionId: input.sessionId });
+                    const runWorkspaceAttach = (runConfig as ManagedSessionConfig).workspace
+                        || (runConfig as ManagedSessionConfig).workspaceAttach?.homeIsWorkingFolder
+                        ? (runConfig as ManagedSessionConfig).workspaceAttach
+                        : undefined;
+                    const visionWorkspaceRoot = runWorkspaceAttach?.root;
+                    visionInfo = await sessionManager.getModelVisionInfo(input.config.model, {
+                        sessionId: input.sessionId,
+                        ...(visionWorkspaceRoot ? { workspaceRoot: visionWorkspaceRoot } : {}),
+                    });
                 } catch (err: any) {
                     activityCtx.traceInfo(`[runTurn] vision-capability lookup failed: ${err?.message ?? err}`);
                 }
@@ -5726,6 +5776,7 @@ export function registerActivities(
                     traceWarn(`[runTurn] session=${input.sessionId}: the model run did not settle after its abort; dropping its warm session`);
                     try {
                         // Review R3-3: bounded, so the session lock is released even when the CLI does not answer the disconnect.
+                        activeSession = null;
                         await sessionManager.invalidateWarmSession(input.sessionId, { lockHeld: true, destroyDeadlineMs: DROPPED_TURN_DESTROY_DEADLINE_MS });
                     } catch (err: any) {
                         // Review RT-F1-L1: the unsettled session is never committed or reused. invalidateWarmSession forgets
@@ -5753,6 +5804,7 @@ export function registerActivities(
                 if (lockCut()) return { type: "cancelled" } as TurnResult;
                 notRunAgainRan = true;
                 traceWarn(`[runTurn] session=${input.sessionId}: the turn's workflow visit is decided; it is not run again after: ${why}`);
+                activeSession = null;
                 await sessionManager.invalidateWarmSession(input.sessionId, { lockHeld: true, destroyDeadlineMs: DROPPED_TURN_DESTROY_DEADLINE_MS }).catch((err: any) =>
                     traceWarn(`[runTurn] warm-session invalidation failed (non-fatal): ${err?.message ?? err}`));
                 return { type: "stopped", reason: "The workflow step's result is recorded; the rest of its turn was lost with its "
@@ -5768,6 +5820,7 @@ export function registerActivities(
                     `[runTurn] live Copilot session lost for ${input.sessionId}; invalidating warm session and attempting recovery`,
                 );
 
+                activeSession = null;
                 await sessionManager.invalidateWarmSession(input.sessionId, { lockHeld: true }).catch((err: any) => {
                     activityCtx.traceInfo(`[runTurn] warm-session invalidation failed (non-fatal): ${err?.message ?? err}`);
                 });
@@ -5795,6 +5848,7 @@ export function registerActivities(
                         lockHeld: true,
                         ...(workflowAgentTools ? { workflowAgentTools } : {}),
                     });
+                    activeSession = session;
                 } catch (err: any) {
                     const recoveryMessage = err?.message || String(err);
                     const fatalMessage = isMissingSessionStateErrorMessage(recoveryMessage)
@@ -5834,6 +5888,7 @@ export function registerActivities(
             if (result.type === "error" && (result as any).transportLoss === true) {
                 const lostMessage = transportLossMessage(String((result as any).message));
                 traceWarn(`[runTurn] session=${input.sessionId}: the Copilot runtime connection was lost; dropping the warm session (${lostMessage})`);
+                activeSession = null;
                 await sessionManager.invalidateWarmSession(input.sessionId, {
                     lockHeld: true,
                     destroyDeadlineMs: TRANSPORT_LOSS_DESTROY_DEADLINE_MS,
@@ -5857,6 +5912,7 @@ export function registerActivities(
                     `[runTurn] corrupted live Copilot transcript for ${input.sessionId}; resetting stored session state and attempting fresh-session replay`,
                 );
 
+                activeSession = null;
                 await sessionManager.resetSessionState(input.sessionId, { lockHeld: true }).catch((err: any) => {
                     activityCtx.traceInfo(`[runTurn] stored-session reset failed (non-fatal): ${err?.message ?? err}`);
                 });
@@ -5901,6 +5957,7 @@ export function registerActivities(
                         lockHeld: true,
                         ...(workflowAgentTools ? { workflowAgentTools } : {}),
                     }), () => "lossy_handoff");
+                    activeSession = session;
                 } catch (err: any) {
                     const recoveryMessage = err?.message || String(err);
                     const fatalMessage =
@@ -6142,6 +6199,7 @@ export function registerActivities(
                     || isCopilotTransportLossMessage(message);
                 if (!lost) throw error;
                 traceWarn(`[runTurn] session=${input.sessionId}: the turn threw after its Copilot runtime connection was lost; dropping the warm session (${message})`);
+                activeSession = null;
                 await sessionManager.invalidateWarmSession(input.sessionId, {
                     lockHeld: true,
                     destroyDeadlineMs: TRANSPORT_LOSS_DESTROY_DEADLINE_MS,
@@ -6265,14 +6323,21 @@ export function registerActivities(
             // not run at admission and records it; a retry admitted before the report runs and may save the conversation. An
             // inherited prompt's retry cannot record it, so the cancelled attempt does (as session_lost). The user chose this
             // trade-off: a false notice if that retry saves the conversation, rather than no notice if it does not.
+            // Issue #433 (review P-5b of #382): a foreign_cancelled_winner commit is alreadyCommitted: true and published: false.
+            // Because this attempt returns its own non-cancelled result with no further retry, it records session_lost here for
+            // both direct and inherited prompts whenever this attempt decided the visit (the store holds the older build's
+            // cancelled attempt, not this attempt's conversation).
             const lossFence = memoryLossFence as { store: WorkflowStore; visit: () => WorkflowTurnVisit | null } | null;
             const lossVisit = lossFence?.visit() ?? null;
             const cancelledAttempt = committed.unpublishedReason === "cancelled";
-            if (!committed.published && !committed.alreadyCommitted && lossFence && lossVisit?.nodeExecutionId
+            const foreignCancelledWinner = committed.unpublishedReason === "foreign_cancelled_winner";
+            if (!committed.published && (!committed.alreadyCommitted || foreignCancelledWinner)
+                && lossFence && lossVisit?.nodeExecutionId
                 && !(cancelledAttempt && !lossVisit.inherited)
                 && (visitDecidedThisTurn || notRunAgainRan || (notRunAtAdmission && !lossVisit.inherited))) {
                 const reason: WorkflowAgentMemoryLossReason = replyLimitHit ? (runForcedSettled ? "forced_stop" : "reply_limit")
-                    : notRunAgainRan || notRunAtAdmission || cancelledAttempt || committed.unpublishedReason === "transport_loss" ? "session_lost"
+                    : notRunAgainRan || notRunAtAdmission || cancelledAttempt || foreignCancelledWinner
+                        || committed.unpublishedReason === "transport_loss" ? "session_lost"
                         : committed.unpublishedReason === "stopped" ? "stopped" : "not_committed";
                 const visit = lossVisit.nodeExecutionId;
                 await cmsRetryBestEffort(`runTurn.memoryLost session=${input.sessionId}`,
@@ -6320,6 +6385,10 @@ export function registerActivities(
                 { noCarriedCredit: committed.unpublishedReason === "foreign_cancelled_winner" }) : saved;
         }
         return tc ? await finishTurnControl(bodyResult, liveCursor) : bodyResult;
+            } finally {
+                if (cancelPoll) { clearInterval(cancelPoll); cancelPoll = null; }
+                if (cutTaskCancel) await cutTaskCancel;
+            }
             }, { trace });
             if (!finalTurnResult) {
                 throw new Error("runTurn completed without a turn result");
