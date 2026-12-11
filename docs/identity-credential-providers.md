@@ -63,8 +63,12 @@ stored row and asks the owner to approve again; a legacy handoff is refused. A p
 
 An approval is bound to its target: provider, key, resource, scope, provider request, audiences and relay hosts. A
 change to any of them, including a new destination host, needs a fresh approval. The portal confirms the bound target
-with the server before the browser acquires a credential and again before it submits one, and the worker does not use
-an answered renewal whose target changed since it was asked. Portal and worker providers must
+with the server before the browser acquires a credential and again before it submits one. The worker stores each
+grant with the target it was approved for, authenticated in the encryption associated data. It does not use an
+answered renewal whose target changed since it was asked, and it never serves a stored grant whose target differs from
+the current one or is not recorded: it drops that row and asks the owner to approve afresh. A custom token store must
+keep the envelope's `credentialTarget` field; a store that drops it gets a fresh approval on every use. Portal and
+worker providers must
 keep `provider.recheck` and `provider.apply` compatible with the credential shape they issue.
 
 The `encodeDelegatedCredential`, `decodeDelegatedCredential` and `DELEGATED_CREDENTIAL_ENVELOPE_VERSION` root exports

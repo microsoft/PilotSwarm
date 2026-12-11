@@ -20,6 +20,7 @@ import path from "node:path";
 import assert from "node:assert/strict";
 import * as cryptoModule from "../../dist/identity-token-crypto.js";
 import { registerBuiltinDelegatedCredentialProviders } from "../../dist/identity-providers/index.js";
+import { identityTokenTargetBinding, resolveIdentityTokenResources } from "../../dist/identity-token-resources.js";
 
 // What a worker does at startup: the built-in providers are registered in the default registry.
 registerBuiltinDelegatedCredentialProviders(undefined, {
@@ -44,6 +45,12 @@ export const FIXTURE_RESOURCE = "api://example-api";
 export const BEARER_CREDENTIAL = Object.freeze({ version: 1, provider: "entra", kind: "bearer" });
 export const FIXTURE_RESOURCE_HOST = "api.example.test";
 export const FIXTURE_RESOURCES_JSON = JSON.stringify({ [FIXTURE_RESOURCE_KEY]: { provider: "entra", displayName: "Example API", resource: FIXTURE_RESOURCE } });
+/** Credential metadata of a stored Entra bearer grant: it also names the target it was approved for. */
+export function storedBearerCredential(resourceKey = FIXTURE_RESOURCE_KEY, resourcesJson = FIXTURE_RESOURCES_JSON) {
+    registerBuiltinDelegatedCredentialProviders();
+    const resource = resolveIdentityTokenResources({ PILOTSWARM_IDENTITY_TOKEN_RESOURCES: resourcesJson })[resourceKey];
+    return { ...BEARER_CREDENTIAL, target: identityTokenTargetBinding(resource) };
+}
 export const FIXTURE_VAULT_HOST = "test-vault.vault.azure.net";
 export const FIXTURE_KEY_NAME = "test-token-kek";
 export const FIXTURE_KEY_VERSION = "0123456789abcdef0123456789abcdef";

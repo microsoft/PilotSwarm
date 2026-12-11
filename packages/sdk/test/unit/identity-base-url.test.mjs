@@ -10,7 +10,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { sealIdentityToken } from "../../dist/identity-token-crypto.js";
-import { createFixtureKeyProvider, fixtureKeyProviderEnv, FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, FIXTURE_RESOURCE_KEY, BEARER_CREDENTIAL } from "../support/identity-token-fixture.mjs";
+import { createFixtureKeyProvider, fixtureKeyProviderEnv, FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, FIXTURE_RESOURCE_KEY, BEARER_CREDENTIAL, storedBearerCredential } from "../support/identity-token-fixture.mjs";
 
 const loadBroker = () => import("../../dist/identity-token-broker.js");
 const loadStore = () => import("../../dist/identity-token-store.js");
@@ -110,7 +110,7 @@ async function wire() {
     const store = tokenStore();
     const envelope = await sealIdentityToken(createFixtureKeyProvider(), {
         purpose: "cache", rootSessionId: ROOT, resource: FIXTURE_RESOURCE_KEY, ownerProvider: OWNER.provider, ownerSubject: OWNER.subject,
-    }, "eyJ0eXAiOiJKV1QifQ.eyJzY3AiOiJpdGVtcy5yZWFkIn0.CANARY-url-sig", BEARER_CREDENTIAL);
+    }, "eyJ0eXAiOiJKV1QifQ.eyJzY3AiOiJpdGVtcy5yZWFkIn0.CANARY-url-sig", storedBearerCredential());
     store.tokens.set(store.k(ROOT, FIXTURE_RESOURCE_KEY, OWNER), { envelope, expiresAt: Date.now() + 3_600_000 });
     const env = {
         ...fixtureKeyProviderEnv(),

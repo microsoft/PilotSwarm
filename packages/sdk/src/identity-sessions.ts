@@ -294,17 +294,12 @@ export async function checkSessionInteraction(
         throw new IdentitySessionError(message, code);
     };
     let lookup: SessionIdentityCatalog["getSessionIdentity"] | undefined;
-    let lookupBroken = false;
-    try { lookup = catalog?.getSessionIdentity; } catch { lookup = undefined; lookupBroken = true; }
+    try { lookup = catalog?.getSessionIdentity; } catch { lookup = undefined; }
     if (typeof lookup !== "function") {
         if (!failClosed) return;
-        // A missing lookup is not proof that the store holds only managed sessions. The one exception keeps main's
-        // behaviour for a host catalog that has no lookup at all while identity sessions are off in this process (none
-        // can be created or run here), for a caller that claims no identity. A lookup that exists but cannot be read,
-        // or any claimed identity, is refused.
-        const claimed = accessForm ? (source as { access: IdentityAccess | null | undefined }).access : null;
-        if (accessForm && !opts.workflow && opts.failClosed !== true && !lookupBroken && lookup === undefined
-            && !claimed?.owner && !claimed?.sessionId && !identityFlagOn(process.env)) return;
+        // A missing, broken or unusable lookup is not proof that the target is managed, whatever this process's identity
+        // setting: the store may hold user sessions written by another process. Every built-in catalog has the lookup
+        // (one without the identity columns reports every session as managed), so the main behaviour is kept there.
         if (opts.workflow) refuse(`${IDENTITY_SESSION_DENIED}: ${action} refused: the session catalog cannot report session identities. Nothing was read or changed.`);
         refuse(`${action} refused: the session catalog cannot report session identities.`, IDENTITY_TRANSPORT_INCOMPATIBLE);
     }

@@ -65,7 +65,12 @@ export interface IdentityTokenEnvelope {
     credentialVersion?: number;
     credentialProvider?: string;
     credentialKind?: string;
+    /** The target (provider, request, audiences, hosts) a stored grant was approved for. Absent on older rows. */
+    credentialTarget?: string;
 }
+
+/** Credential metadata sealed with a value; `target` is set on stored grants only. */
+export type IdentityTokenCredentialMetadata = { version: number; provider: string; kind: string; target?: string };
 
 export interface IdentityTokenKeyProvider {
     readonly kind: "key-vault" | "fixture";
@@ -99,15 +104,19 @@ function decryptFailed(): IdentitySessionError {
 function associatedData(
     binding: IdentityTokenBinding,
     kid: string,
-    credential?: { version: number; provider: string; kind: string },
+    credential?: IdentityTokenCredentialMetadata,
 ): Buffer {
+    // The target, when present, is authenticated with the value: a row relabelled for another target does not open.
+    const credentialFields = credential
+        ? [credential.version, credential.provider, credential.kind, ...(credential.target !== undefined ? [credential.target] : [])]
+        : [];
     const fields = [binding?.purpose, binding?.rootSessionId, binding?.resource, binding?.ownerProvider, binding?.ownerSubject];
     if (!fields.every((value) => typeof value === "string" && value.length > 0)) {
         throw new IdentitySessionError("A user token binding needs purpose, tree, resource and owner.", IDENTITY_TOKEN_BINDING_INVALID, 400);
     }
     if (binding.purpose !== "handoff") {
         return Buffer.from(JSON.stringify([AAD_VERSION, ENVELOPE_ALG, kid, ...fields,
-            ...(credential ? [credential.version, credential.provider, credential.kind] : [])]), "utf8");
+            ...credentialFields]), "utf8");
     }
     // A handoff is bound to one request: its id, action, deadline, the token expiry and the tree generation.
     const request = [binding.requestId, binding.actionHash];
@@ -117,7 +126,7 @@ function associatedData(
         throw new IdentitySessionError("A user token handoff binding needs the request, action, deadline, token expiry and generation.", IDENTITY_TOKEN_BINDING_INVALID, 400);
     }
     return Buffer.from(JSON.stringify([HANDOFF_AAD_VERSION, ENVELOPE_ALG, kid, ...fields, ...request, ...numbers,
-        ...(credential ? [credential.version, credential.provider, credential.kind] : [])]), "utf8");
+        ...credentialFields]), "utf8");
 }
 
 /** The handoff binding for one request: tree, resource, owner, request id, action, deadline, token expiry, generation. */
@@ -150,10 +159,13 @@ export async function sealIdentityToken(
     keyProvider: IdentityTokenKeyProvider,
     binding: IdentityTokenBinding,
     token: string,
-    credential?: { version: number; provider: string; kind: string },
+    credential?: IdentityTokenCredentialMetadata,
 ): Promise<IdentityTokenEnvelope> {
     requireAuthentic(keyProvider);
     if (typeof token !== "string" || !token) throw new IdentitySessionError("A user token is required.", IDENTITY_TOKEN_BINDING_INVALID, 400);
+    if (credential?.target !== undefined && (typeof credential.target !== "string" || !credential.target || binding?.purpose === "handoff")) {
+        throw new IdentitySessionError("A credential target is a non-empty string, on a stored grant only.", IDENTITY_TOKEN_BINDING_INVALID, 400);
+    }
     const dataKey = crypto.randomBytes(32);
     const forget = registerSensitiveKey(dataKey);
     try {
@@ -185,6 +197,7 @@ export async function sealIdentityToken(
                 credentialVersion: credential.version,
                 credentialProvider: credential.provider,
                 credentialKind: credential.kind,
+                ...(credential.target !== undefined ? { credentialTarget: credential.target } : {}),
             } : {}),
         };
     } finally {
@@ -208,9 +221,12 @@ export async function openIdentityToken(
                 version: Number(envelope.credentialVersion),
                 provider: String(envelope.credentialProvider ?? ""),
                 kind: String(envelope.credentialKind ?? "bearer"),
+                ...(envelope.credentialTarget != null ? { target: envelope.credentialTarget } : {}),
             }
             : undefined;
         if (credential && (!Number.isSafeInteger(credential.version) || !credential.provider || !credential.kind)) throw decryptFailed();
+        if (!credential && envelope.credentialTarget != null) throw decryptFailed();
+        if (credential?.target !== undefined && (typeof credential.target !== "string" || !credential.target)) throw decryptFailed();
         const aad = associatedData(binding, envelope.kid, credential);
         const unwrapped = await keyProvider.unwrapKey(envelope.wk, envelope.kid);
         if (!Buffer.isBuffer(unwrapped)) throw decryptFailed();

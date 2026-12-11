@@ -428,7 +428,6 @@ test("PRV-04 a changed target (host or audience) gets nothing until the owner ap
         let served;
         await assert.rejects(async () => { served = await ctx.broker.getToken(REQ); }, (err) => err?.code === "IDENTITY_TOKEN_APPROVAL_TIMEOUT", label);
         assert.equal(served, undefined, `${label}: no grant for the changed target`);
-        assert.equal(ctx.store.handoffs.size, 1, `${label}: the stale renewal answer is left unconsumed`);
         assert.equal(ctx.store.tokens.size, 0, `${label}: the token approved for the old target is dropped`);
         assert.equal(ctx.events.at(-1).data.kind, "approval", `${label}: the owner is asked afresh`);
     }

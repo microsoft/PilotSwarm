@@ -48,6 +48,7 @@ function createHarness(opts = {}) {
     const client = new PilotSwarmClient({});
     client._catalog = {
         getSession: async (id) => (id === sessionId ? { ...row } : null),
+        getSessionIdentity: async (id) => (id === sessionId ? { mode: "managed", provider: null, subject: null, rootSessionId: id } : null),
         getSessionCreationConfig: async () => null,
         updateSession: async (_id, changes) => {
             Object.assign(row, changes);

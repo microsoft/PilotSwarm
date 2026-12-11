@@ -408,7 +408,9 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
         if (now() >= pending.expiresAt) throw late();
         const cacheUntil = tokenExpiresAt - IDENTITY_TOKEN_EXPIRY_SKEW_MS;
         if (cacheUntil <= now()) throw late();
-        const envelope = await sealIdentityToken(keyProvider!, tokenBinding(pending.rootSessionId, pending.resource, pending.owner), token, credential);
+        // The stored grant names the target it was approved for (checked equal to the current one before it was taken).
+        const envelope = await sealIdentityToken(keyProvider!, tokenBinding(pending.rootSessionId, pending.resource, pending.owner), token,
+            { ...credential, target: pending.targetBinding });
         const written = await store.putStoredToken({
             rootSessionId: pending.rootSessionId, resource: pending.resource, owner: pending.owner,
             envelope, expiresAt: cacheUntil, generation: pending.generation,
@@ -574,9 +576,10 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
             }
 
             let cached = await store.getStoredToken(req.rootSessionId, req.resourceKey, req.owner);
-            if (cached && credentialMetadata(cached.envelope) === undefined) {
-                // A row from before credentials named their provider: which target it was issued for cannot be proven,
-                // so it is never opened or served. Only the version read here is dropped, and the owner is asked again.
+            if (cached && (credentialMetadata(cached.envelope) === undefined || cached.envelope.credentialTarget !== targetBinding)) {
+                // A row from before credentials named their provider, or one approved for another target (the provider,
+                // request, audiences or hosts changed since) or for an unrecorded one: it is never opened or served. Only
+                // the version read here is dropped, any renewal is forgotten, and the owner is asked afresh.
                 pendingRenewals.delete(renewalKey);
                 if (typeof store.evictStoredToken === "function" && Number.isSafeInteger(cached.generation)) {
                     await store.evictStoredToken({

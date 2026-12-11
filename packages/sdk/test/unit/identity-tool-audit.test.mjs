@@ -13,7 +13,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { sealIdentityToken } from "../../dist/identity-token-crypto.js";
-import { createFixtureKeyProvider, fixtureKeyProviderEnv, FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, FIXTURE_RESOURCE_KEY, BEARER_CREDENTIAL } from "../support/identity-token-fixture.mjs";
+import { createFixtureKeyProvider, fixtureKeyProviderEnv, FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, FIXTURE_RESOURCE_KEY, storedBearerCredential } from "../support/identity-token-fixture.mjs";
 
 const loadAudit = () => import("../../dist/identity-tool-audit.js");
 const loadTool = () => import("../../dist/identity-user-fetch.js");
@@ -65,7 +65,7 @@ async function warmTokenStore() {
     for (const resource of [FIXTURE_RESOURCE_KEY, OTHER_KEY]) {
         const envelope = await sealIdentityToken(createFixtureKeyProvider(), {
             purpose: "cache", rootSessionId: ROOT, resource, ownerProvider: OWNER.provider, ownerSubject: OWNER.subject,
-        }, CANARY, BEARER_CREDENTIAL);
+        }, CANARY, storedBearerCredential(resource, baseEnv().PILOTSWARM_IDENTITY_TOKEN_RESOURCES));
         store.tokens.set(store.k(ROOT, resource, OWNER), { envelope, expiresAt: Date.now() + 3_600_000 });
     }
     return store;
