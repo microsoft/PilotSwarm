@@ -6202,19 +6202,31 @@ export function registerActivities(
             // not run at admission and records it; a retry admitted before the report runs and may save the conversation. An
             // inherited prompt's retry cannot record it, so the cancelled attempt does (as session_lost). The user chose this
             // trade-off: a false notice if that retry saves the conversation, rather than no notice if it does not.
+            // Issue #433 (review P-5b of #382): a foreign_cancelled_winner commit is alreadyCommitted: true and published: false.
+            // Because this attempt returns its own non-cancelled result with no further retry, it records session_lost here for
+            // both direct and inherited prompts (and checks the store best-effort if the racing older build decided the visit).
             const lossFence = memoryLossFence as { store: WorkflowStore; visit: () => WorkflowTurnVisit | null } | null;
             const lossVisit = lossFence?.visit() ?? null;
             const cancelledAttempt = committed.unpublishedReason === "cancelled";
-            if (!committed.published && !committed.alreadyCommitted && lossFence && lossVisit?.nodeExecutionId
-                && !(cancelledAttempt && !lossVisit.inherited)
-                && (visitDecidedThisTurn || notRunAgainRan || (notRunAtAdmission && !lossVisit.inherited))) {
-                const reason: WorkflowAgentMemoryLossReason = replyLimitHit ? (runForcedSettled ? "forced_stop" : "reply_limit")
-                    : notRunAgainRan || notRunAtAdmission || cancelledAttempt || committed.unpublishedReason === "transport_loss" ? "session_lost"
-                        : committed.unpublishedReason === "stopped" ? "stopped" : "not_committed";
+            const foreignCancelledWinner = committed.unpublishedReason === "foreign_cancelled_winner";
+            if (!committed.published && (!committed.alreadyCommitted || foreignCancelledWinner)
+                && lossFence && lossVisit?.nodeExecutionId
+                && !(cancelledAttempt && !lossVisit.inherited)) {
+                const decidedThisAttempt = visitDecidedThisTurn || notRunAgainRan || (notRunAtAdmission && !lossVisit.inherited);
                 const visit = lossVisit.nodeExecutionId;
-                await cmsRetryBestEffort(`runTurn.memoryLost session=${input.sessionId}`,
-                    () => lossFence.store.recordAgentCycleMemoryLost({ nodeExecutionId: visit, childSessionId: input.sessionId, reason }),
-                    (msg) => activityCtx.traceInfo(msg));
+                const decidedByRacer = !decidedThisAttempt && foreignCancelledWinner
+                    && await cmsRetryBestEffort(`runTurn.memoryLost.visitDecided session=${input.sessionId}`,
+                        () => lossFence.store.readNodeStateAfterWriters(visit, WORKFLOW_VISIT_READ_LOCK_MS),
+                        (msg) => activityCtx.traceInfo(msg)) === "completed";
+                if (decidedThisAttempt || decidedByRacer) {
+                    const reason: WorkflowAgentMemoryLossReason = replyLimitHit ? (runForcedSettled ? "forced_stop" : "reply_limit")
+                        : notRunAgainRan || notRunAtAdmission || cancelledAttempt || foreignCancelledWinner
+                            || committed.unpublishedReason === "transport_loss" ? "session_lost"
+                            : committed.unpublishedReason === "stopped" ? "stopped" : "not_committed";
+                    await cmsRetryBestEffort(`runTurn.memoryLost session=${input.sessionId}`,
+                        () => lossFence.store.recordAgentCycleMemoryLost({ nodeExecutionId: visit, childSessionId: input.sessionId, reason }),
+                        (msg) => activityCtx.traceInfo(msg));
+                }
             }
             if (catalog && committed.sizeBytes != null) {
                 await cmsRetryBestEffort(
