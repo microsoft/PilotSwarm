@@ -739,7 +739,7 @@ const assertNoTokenBytes = (sink, token) => {
     for (const k of ["upn", "oid", "\"sub\""]) assert.ok(!sink.includes(k), `claim ${k} reached the log`);
 };
 
-test("PT-29 a failed submit logs header, claims and JWKS diagnostics; a successful one logs the same without an error; never the token", async () => {
+test("PT-29 handoff logs retain only fixed, non-credential diagnostics and never the token", async () => {
     const failing = fixture({ requests: REQ }).runtime;
     const passing = fixture({ requests: REQ }).runtime;
     const bad = await mint({ aud: "api://someone-else" });
@@ -753,44 +753,43 @@ test("PT-29 a failed submit logs header, claims and JWKS diagnostics; a successf
     const failed = con.lines.filter((l) => l.includes("identity_token_handoff_failed")).map((l) => JSON.parse(l));
     assert.equal(failed.length, 1);
     assert.equal(failed[0].reason, "audience");
-    const iat = Math.floor(NOW / 1000);
     assert.deepEqual(failed[0].token, {
-        header: { alg: "RS256", kid: "k1", typ: null }, nonce: false,
-        claims: { aud: "api://someone-else", iss: `https://sts.windows.net/${TENANT}/`, tid: TENANT, scp: "items.read items.write", roles: null,
-            appid: CLIENT, azp: null, ver: "1.0", iat, nbf: iat, exp: iat + 3600 },
-        jwksUrl: `https://login.microsoftonline.com/${TENANT}/discovery/v2.0/keys`, kidFound: true, verifyError: null,
+        compact: true, algorithmAllowed: true, noncePresent: false, kidPresent: true,
+        tenantConfigured: true, kidFound: true, signatureValid: true, failure: null,
     });
     const ok = con.lines.filter((l) => l.includes("identity_token_handoff_ok")).map((l) => JSON.parse(l));
     assert.equal(ok.length, 1);
     assert.equal(ok[0].requestId, "r-1");
-    assert.equal(ok[0].token.claims.aud, API);
-    assert.equal(ok[0].token.kidFound, true);
-    assert.ok(!("verifyError" in ok[0].token), "no error field on success");
+    assert.equal(ok[0].token, undefined, "successful handoff needs no credential diagnostics");
     const logged = con.lines.filter((l) => l.includes("identity_token_handoff")).join("\n");
     assertNoTokenBytes(logged, bad);
     assertNoTokenBytes(logged, good);
 });
 
-test("PT-31 diagnostics name the cause of a signature failure: kid missing from the JWKS, a nonce header, or a key mismatch; they never throw", async () => {
+test("PT-31 diagnostics expose only fixed booleans for kid, nonce and signature outcomes; they never throw or echo claims", async () => {
     const env = fixturePortalEnv();
     const iat = Math.floor(NOW / 1000);
     const claims = { aud: API, tid: TENANT, oid: ALICE.subject, scp: "WorkIQAgent.Ask", ver: "1.0", appid: CLIENT, iss: `https://sts.windows.net/${TENANT}/`, iat, nbf: iat, exp: iat + 3600 };
     const foreign = await new jose.SignJWT(claims).setProtectedHeader({ alg: "RS256", kid: "resource-specific", typ: "JWT", nonce: "n" }).sign(OTHER.privateKey);
     const d1 = await identityTokenDiagnostics(foreign, { env, fetchJwks: diagnosticsFetchJwks });
-    assert.deepEqual([d1.header, d1.nonce, d1.kidFound], [{ alg: "RS256", kid: "resource-specific", typ: "JWT" }, true, false]);
-    assert.match(d1.verifyError, /^ERR_JWKS_NO_MATCHING_KEY: /);
-    assert.equal(d1.claims.scp, "WorkIQAgent.Ask");
+    assert.deepEqual(
+        [d1.algorithmAllowed, d1.noncePresent, d1.kidPresent, d1.kidFound, d1.signatureValid],
+        [true, true, true, false, false],
+    );
     // The kid is in the JWKS but the bytes do not verify (as with a hashed header nonce).
     const sameKid = await new jose.SignJWT(claims).setProtectedHeader({ alg: "RS256", kid: "k1" }).sign(OTHER.privateKey);
     const d2 = await identityTokenDiagnostics(sameKid, { env, fetchJwks: diagnosticsFetchJwks });
     assert.equal(d2.kidFound, true);
-    assert.match(d2.verifyError, /^ERR_JWS_SIGNATURE_VERIFICATION_FAILED: /);
+    assert.equal(d2.signatureValid, false);
     const d3 = await identityTokenDiagnostics(foreign, { env, fetchJwks: async () => { throw new Error("timeout"); } });
-    assert.deepEqual([d3.kidFound, d3.verifyError, d3.claims.aud], [null, "jwks: timeout", API]);
+    assert.deepEqual([d3.kidFound, d3.failure], [null, "jwks_unavailable"]);
     for (const junk of [undefined, "", "a.b", "x.y.z", 42]) {
         const d = await identityTokenDiagnostics(junk, { env, fetchJwks: diagnosticsFetchJwks });
-        assert.equal(typeof d.verifyError, "string");
+        assert.equal(typeof d.failure, "string");
     }
-    for (const d of [d1, d2, d3]) assertNoTokenBytes(JSON.stringify(d), foreign);
+    for (const d of [d1, d2, d3]) {
+        assertNoTokenBytes(JSON.stringify(d), foreign);
+        assert.equal(JSON.stringify(d).includes("WorkIQAgent.Ask"), false);
+    }
 });
 

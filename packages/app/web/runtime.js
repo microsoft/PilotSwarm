@@ -739,14 +739,10 @@ export class PortalRuntime {
             throw clean;
         }
         if (method === "submitIdentityToken") {
-            const diagnostics = await this._identityTokenDiagnostics(params);
-            if (diagnostics) {
-                const { verifyError: _omit, ...token } = diagnostics;
-                try {
-                    console.info(JSON.stringify({ event: "identity_token_handoff_ok", method,
-                        requestId: verified.requestId ?? null, sessionId: verified.sessionId ?? null, token }));
-                } catch { /* logging never fails the request */ }
-            }
+            try {
+                console.info(JSON.stringify({ event: "identity_token_handoff_ok", method,
+                    requestId: verified.requestId ?? null, sessionId: verified.sessionId ?? null }));
+            } catch { /* logging never fails the request */ }
         }
         return result;
     }
@@ -775,7 +771,11 @@ export class PortalRuntime {
     async _identityTokenHandoffFailed(method, verified, clean, error, authContext, diagnostics) {
         const requestId = verified?.requestId ?? null;
         const sessionId = verified?.sessionId ?? null;
-        const reason = clean.code === "IDENTITY_TOKEN_INVALID" && typeof error?.reason === "string" ? error.reason : null;
+        const fixedReasons = new Set([
+            "not-a-jwt", "signature", "tenant", "audience", "owner", "expired", "client", "app-only", "profile",
+        ]);
+        const reason = clean.code === "IDENTITY_TOKEN_INVALID"
+            && typeof error?.reason === "string" && fixedReasons.has(error.reason) ? error.reason : null;
         try {
             console.warn(JSON.stringify({ event: "identity_token_handoff_failed", method, code: clean.code, reason, requestId, sessionId,
                 ...(diagnostics ? { token: diagnostics } : {}) }));

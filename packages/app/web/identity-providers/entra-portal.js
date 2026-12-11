@@ -187,61 +187,57 @@ async function fetchTenantJwks(url, timeoutMs) {
     return jwks;
 }
 
-const DIAG_HEADER = ["alg", "kid", "typ"];
-const DIAG_CLAIMS = ["aud", "iss", "tid", "scp", "roles", "appid", "azp", "ver", "iat", "nbf", "exp"];
-
 /**
- * Diagnostics for a token handoff, for the portal log only: selected header fields, whether a nonce header
- * is present, selected claims, the tenant JWKS URL, whether the header kid is in it, and the error a
- * signature check against it gives. Never the token, its signature or any other claim. It never throws and
- * does not decide anything: validateIdentityToken alone accepts or refuses.
+ * Diagnostics for an Entra token handoff. Values from the credential never leave this provider: the result carries
+ * only fixed shape checks and match/mismatch booleans. It never throws and does not decide acceptance.
  */
 export async function identityTokenDiagnostics(token, options = {}) {
-    const out = { header: null, nonce: null, claims: null, jwksUrl: null, kidFound: null, verifyError: null };
+    const out = {
+        compact: false, algorithmAllowed: false, noncePresent: false, kidPresent: false,
+        tenantConfigured: false, kidFound: null, signatureValid: null, failure: null,
+    };
     try {
         if (typeof token !== "string" || token.length > 16_384 || token.split(".").length !== 3) {
-            out.verifyError = "not a compact JWT";
+            out.failure = "compact_jwt_invalid";
             return out;
         }
+        out.compact = true;
         let header;
         try {
             header = jose.decodeProtectedHeader(token);
-            out.header = Object.fromEntries(DIAG_HEADER.map((k) => [k, typeof header[k] === "string" ? header[k] : null]));
-            out.nonce = Object.prototype.hasOwnProperty.call(header, "nonce");
-        } catch (error) {
-            out.verifyError = `header: ${error?.message ?? "unreadable"}`;
+            out.algorithmAllowed = header?.alg === "RS256";
+            out.kidPresent = typeof header?.kid === "string" && header.kid.length > 0;
+            out.noncePresent = Object.prototype.hasOwnProperty.call(header, "nonce");
+        } catch {
+            out.failure = "header_invalid";
             return out;
-        }
-        try {
-            const claims = jose.decodeJwt(token);
-            out.claims = Object.fromEntries(DIAG_CLAIMS.map((k) => [k, claims[k] ?? null]));
-        } catch (error) {
-            out.verifyError = `claims: ${error?.message ?? "unreadable"}`;
         }
         let tenantId = null;
         try { tenantId = identityTokenProfile(options.env ?? process.env).tenantId; } catch { /* unconfigured */ }
         if (!tenantId) {
-            out.verifyError ??= "no tenant configured";
+            out.failure = "tenant_unconfigured";
             return out;
         }
-        out.jwksUrl = `https://login.microsoftonline.com/${tenantId}/discovery/v2.0/keys`;
+        out.tenantConfigured = true;
+        const jwksUrl = `https://login.microsoftonline.com/${tenantId}/discovery/v2.0/keys`;
         const fetchJwks = options.fetchJwks ?? fetchTenantJwks;
         let jwks;
         try {
-            jwks = await fetchJwks(out.jwksUrl, options.timeoutMs ?? 3_000);
-        } catch (error) {
-            out.verifyError = `jwks: ${error?.message ?? "fetch failed"}`;
+            jwks = await fetchJwks(jwksUrl, options.timeoutMs ?? 3_000);
+        } catch {
+            out.failure = "jwks_unavailable";
             return out;
         }
         const keys = Array.isArray(jwks?.keys) ? jwks.keys : [];
         out.kidFound = typeof header.kid === "string" && keys.some((k) => k?.kid === header.kid);
         try {
             await jose.compactVerify(token, jose.createLocalJWKSet({ keys }), { algorithms: ["RS256"] });
-        } catch (error) {
-            out.verifyError = `${error?.code ?? "ERR"}: ${error?.message ?? "verify failed"}`;
+            out.signatureValid = true;
+        } catch {
+            out.signatureValid = false;
         }
-    } catch (error) {
-        out.verifyError = `diagnostics: ${error?.message ?? "failed"}`;
+    } catch {
+        out.failure = "diagnostics_unavailable";
     }
     return out;
 }
