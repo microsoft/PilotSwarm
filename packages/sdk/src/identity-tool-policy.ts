@@ -82,6 +82,9 @@ const TREE_LOCAL_TOOLS: ReadonlySet<string> = new Set([
     // Session clones: the repo service keys every call by the calling tree's root session. push_branch pushes as the
     // repo service's identity, not as the user, under each repo's branch rule.
     "create_session_clone", "list_session_clones", "remove_session_clone", "push_branch",
+    // Regeneration: regenerate_context acts on this session, regenerate_agent on a direct child only. An identity
+    // tree always distills deterministically (no distiller session, no model call); see runRegenSpawnDistiller.
+    "regenerate_context", "regenerate_agent",
     ...FACT_TOOLS, ...CANVAS_TOOLS, ...WORKFLOW_TOOLS,
 ]);
 
@@ -100,7 +103,7 @@ const STAMP_TOOLS: ReadonlySet<string> = new Set([
     // shared or cross-tree data
     "list_sessions", "send_session_message", "reply_session_message", "bulk_store_facts", "facts_search", "facts_similar",
     "search_skills", "manage_embedder", "write_artifact", "read_artifact", "show_artifact", "list_artifacts", "export_artifact",
-    "regenerate_context", "regenerate_agent", "read_transcript_page",
+    "read_transcript_page",
     // capability, workspace and decision services (stamp credentials)
     "decide", "use_package", "load_agent_guidelines", "load_agent",
     "set_session_workspace", "get_session_workspace",

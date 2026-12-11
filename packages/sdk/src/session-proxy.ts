@@ -60,6 +60,7 @@ import {
     buildMapReduceSeedPrompt,
     deterministicPackage,
     DISTILLER_SYSTEM_MESSAGE,
+    isIdentityTreeSession,
     distillInputName,
     distillOutputName,
     packageName,
@@ -7858,6 +7859,12 @@ export function registerActivities(
         input: { sessionId: string; epoch: number; attemptId: string; archiveArtifactId?: string; archiveChunkIds?: string[]; handoff?: string; instructions?: string; distillerModel?: string; distillerReasoningEffort?: string; distillerContextTier?: string },
     ) => {
         if (!catalog) throw new Error("distiller spawn requires the CMS catalog");
+        // A Run-as-me tree gets no distiller session: it would inherit the user identity, keep the tree's "me" MCP
+        // servers and have its pager refused. The orchestration falls back to the deterministic package.
+        if (await isIdentityTreeSession(catalog, input.sessionId)) {
+            activityCtx.traceInfo(`[runRegenSpawnDistiller] session=${input.sessionId} identity session — deterministic`);
+            return { fallback: "identity-session" };
+        }
         if (!artifactStore) throw new Error("distiller spawn requires an artifact store");
         if (!storeUrl) throw new Error("distiller spawn requires a storeUrl");
         // Deployment kill switch: force the deterministic package fleet-wide.
