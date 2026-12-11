@@ -40,7 +40,7 @@ before(async () => {
     Object.assign(process.env, {
         PORTAL_MODE: "local", WORKERS: "0", DATABASE_URL: "sqlite::memory:",
         PORTAL_AUTH_PROVIDER: "dev", PORTAL_AUTH_DEV_ALLOW: "true", PILOTSWARM_IDENTITY_SESSIONS: "1",
-        PILOTSWARM_IDENTITY_STRICT_WIRE: "1",
+        PORTAL_STRICT_WIRE_ERRORS: "1",
     });
     const { PortalRuntime } = await import(new URL("runtime.js", web));
     mock.method(PortalRuntime.prototype, "start", async function () { this.started = true; });
