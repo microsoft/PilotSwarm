@@ -1,7 +1,7 @@
 [
   {
     "path": "src/cms-migrations.ts",
-    "blob": "7074eea8bbcb74f50f5ec34d57a8ae21a8357f58"
+    "blob": "cc13ea5064e2ad26eb3215a67c13962ef9e269be"
   },
   {
     "path": "src/facts-migrations.ts",
@@ -305,7 +305,11 @@
   },
   {
     "path": "src/migrations/identity-sessions-0106.ts",
-    "blob": "7ecdef8b7cf0493db9d790d15f393d741a5709ad"
+    "blob": "9c83995d34bd8c715da9ccc46756ff367a0f4db5"
+  },
+  {
+    "path": "src/migrations/identity-signin-pending-0107.ts",
+    "blob": "5b1e6d809cd1f137c2f94864027df37d18cb328e"
   },
   {
     "path": "src/migrations/model-event-logging-flag-0081.ts",

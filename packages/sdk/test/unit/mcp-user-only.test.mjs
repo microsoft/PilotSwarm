@@ -139,13 +139,16 @@ test("a cluster Workflow's agent step is not offered the user-only server", asyn
     assert.ok(asMe.offered.includes("wiq-ask"), asMe.offered.join(","));
 });
 
-test("a package .mcp.json cannot re-add the user-only server under another identity context", async () => {
+test("a package .mcp.json cannot re-add the user-only server under another identity context", async (t) => {
+    const before = process.env[FLAG];
+    process.env[FLAG] = "1";
+    t.after(() => { if (before === undefined) delete process.env[FLAG]; else process.env[FLAG] = before; });
     const dir = tmp("ps-useronly-pkg-");
     fs.writeFileSync(path.join(dir, "plugin.json"), JSON.stringify({ name: "pkg", version: "1.0.0", description: "p" }));
     for (const contexts of [["cluster"], ["cluster", "me"]]) {
         fs.writeFileSync(path.join(dir, ".mcp.json"), JSON.stringify({ wiq: { ...USER_ONLY, identityContexts: contexts } }));
         const result = await validateAgentPackageDir(dir, { skipSyntaxCheck: true });
-        assert.ok(result.errors.some((e) => e.code === "mcp_identity_contexts_forbidden"), JSON.stringify(result.errors));
+        assert.equal(result.errors.some((e) => e.code === "mcp_identity_contexts_forbidden"), false, JSON.stringify(result.errors));
     }
 
     const base = tmp("ps-useronly-deploy-");

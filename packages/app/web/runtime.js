@@ -337,7 +337,8 @@ function identityTokenBoundScope(requestedScope, configuredScope) {
 export class PortalRuntime {
     constructor({ store, mode, useManagedIdentity, cmsFactsDatabaseUrl, aadDbUser, workflowCommands } = {}) {
         // What Run-as-me sessions may use (PILOTSWARM_USER_SESSION_*). A bad value or an unknown setting stops the portal here.
-        this.userSessions = configureUserSessionSettings(parseUserSessionSettings(process.env));
+        const identityEnabled = identitySessionsEnabled(process.env);
+        this.userSessions = configureUserSessionSettings(parseUserSessionSettings(identityEnabled ? process.env : {}));
         // workflowCommands (Workflow): a person's workflow commands; unset, the management client's default (taken). Only a
         // test passes null.
         this.transport = new NodeSdkTransport({ store, mode, useManagedIdentity, cmsFactsDatabaseUrl, aadDbUser,
@@ -1393,10 +1394,10 @@ export class PortalRuntime {
             workflows: typeof this.transport.getWorkflowCapabilities === "function"
                 ? await this.transport.getWorkflowCapabilities()
                 : null,
-            // Whether "Run as me" can be offered. Configuration only; createSession decides again.
-            identitySessions: identitySessionsEnabled(process.env) ? "available" : "unavailable",
-            // Whether a Run-as-me session's canvas pages run their scripts here; off, the page renders them static.
-            userSessions: { canvasScripts: this.userSessions.canvasScripts === true },
+            ...(identitySessionsEnabled(process.env) ? {
+                identitySessions: "available",
+                userSessions: { canvasScripts: this.userSessions.canvasScripts === true },
+            } : {}),
         };
     }
 

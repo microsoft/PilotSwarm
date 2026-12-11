@@ -46,6 +46,7 @@ import type { WorkflowIRAgent } from "./workflow/compiler.js";
 import type { WorkflowAgentDefinition } from "./workflow/agent-host.js";
 import { COPILOT_NATIVE_TOOL_NAMES } from "./reserved-tool-names.js";
 import { createWorkflowToolExecutor, type WorkflowToolExecutor } from "./workflow/tool-executor.js";
+import type { WorkflowScriptInvocation } from "./types.js";
 import { WORKFLOW_CONTEXT_STUB, WORKFLOW_SKILLS_DIR, WORKFLOW_TEST_MODE_SKILLS_DIR, withWorkflowSkillsListed, workflowAwareSchedulingTool, workflowSessionGuidance, type WorkflowContextMode } from "./workflow/guidance.js";
 import { workflowTestModeFromEnv } from "./workflow/test-mode-switch.js";
 import { WORKFLOW_AGENT_COMPLETION_TOOL } from "./workflow/compiler.js";
@@ -83,7 +84,7 @@ import { approvePermissionForSession } from "./permissions.js";
 import { workflowTestPermission } from "./workflow/test-agent-tools.js";
 import { createHash, randomUUID } from "node:crypto";
 import { readSnapshotMarker, readTurnSentinel, supportsVersionedSnapshots, writeSnapshotMarker } from "./snapshot-protocol.js";
-import { IDENTITY_SESSIONS_DISABLED, identitySessionBasePrompt, identitySessionToolDeclarations, IDENTITY_TRANSPORT_INCOMPATIBLE, IdentitySessionError, identitySessionsDisabledReason, IDENTITY_LOOKUP_UNAVAILABLE } from "./identity-sessions.js";
+import { IDENTITY_SESSIONS_DISABLED, identityFlagOn, identitySessionBasePrompt, identitySessionToolDeclarations, IDENTITY_TRANSPORT_INCOMPATIBLE, IdentitySessionError, identitySessionsDisabledReason, IDENTITY_LOOKUP_UNAVAILABLE } from "./identity-sessions.js";
 import { userSessionSettings } from "./user-session-settings.js";
 import { identityRouteRefusal, identityToolPolicy, identityToolRoute, isIdentityDeniedTool, isIdentityFactsOffTool, type IdentityToolPolicyContext } from "./identity-tool-policy.js";
 import fs from "node:fs";
@@ -2866,7 +2867,16 @@ export class SessionManager {
         const cached = this.sessionIdentityModes.get(sessionId);
         if (cached) return cached;
         if (!this.sessionCatalog) return null;
+        if (typeof this.sessionCatalog.identitySchemaAvailable === "function"
+            && !this.sessionCatalog.identitySchemaAvailable()) {
+            this.sessionIdentityModes.set(sessionId, "managed");
+            return "managed";
+        }
         if (typeof this.sessionCatalog.getSessionIdentity !== "function") {
+            if (!identityFlagOn(process.env)) {
+                this.sessionIdentityModes.set(sessionId, "managed");
+                return "managed";
+            }
             throw new IdentitySessionError(
                 `Session ${sessionId}: the session catalog cannot report identity sessions, so the turn is refused.`,
                 IDENTITY_TRANSPORT_INCOMPATIBLE, 503);
@@ -6048,8 +6058,9 @@ export class SessionManager {
      *   releases the folders or raises the barrier (E1b-R1).
      */
     async openWorkflowToolExecutor(sessionId: string, binding: WorkflowToolBinding, step: number,
-        options: { signal?: AbortSignal } = {})
+        options: { signal?: AbortSignal; invocation?: WorkflowScriptInvocation } = {})
         : Promise<WorkflowToolExecutor> {
+        const invocation = options.invocation;
         const generation = this.workflowToolGeneration;
         const deadline = this.workflowToolSetupDeadlineMs;
         /** What blocks every owner of the workflow's tools: a failure that needs recovery, or a worker shutting down. */
@@ -6177,6 +6188,8 @@ export class SessionManager {
                 authorize: name => authorize("The script ended; its workflow tool call did not run.", name), check: refuseIfShut, dispose, serially,
                 ...(options.signal ? { signal: options.signal } : {}),
                 invocationPrefix: `${sessionId}/${step}/${randomUUID()}`,
+                bindInvocation: (toolCallId: string, toolName: string) =>
+                    ready.managed.bindWorkflowToolInvocation(toolCallId, toolName, invocation, options.signal),
             }), "workflow tool catalog check", deadline, late => this.lateWorkflowWork(sessionId, owned.lease,
                 "A workflow tool catalog check did not finish in time.", late.then(() => undefined, () => undefined)));
             // E1-R3: made after the script ended or the worker began to shut down: it is never handed out.

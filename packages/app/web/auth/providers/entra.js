@@ -1,6 +1,7 @@
 import * as jose from "jose";
 import { normalizeEntraPrincipal } from "../normalize/entra.js";
 import { authErrorClass } from "../error-class.js";
+import { identitySessionsEnabled } from "pilotswarm-sdk";
 
 const JWKS_CACHE = new Map();
 
@@ -49,7 +50,8 @@ export function createEntraAuthProvider({ pluginAuthConfig } = {}) {
                 return await validateToken(token, config);
             } catch (error) {
                 // Only a fixed error class is logged, never the message (it can echo the token).
-                console.error("[portal-auth:entra] Token validation failed:", authErrorClass(error));
+                console.error("[portal-auth:entra] Token validation failed:",
+                    identitySessionsEnabled(process.env) ? authErrorClass(error) : (error?.message || String(error)));
                 return null;
             }
         },

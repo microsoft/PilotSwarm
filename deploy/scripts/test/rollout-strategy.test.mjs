@@ -1,6 +1,5 @@
-// The portal and worker never run an old and a new pod side by side: each
-// Deployment stops its old pods before it starts new ones, so an older build
-// never serves Run-as-me token traffic while a newer one migrates.
+// Identity-specific rollout constraints belong to an opt-in overlay. The
+// reusable PilotSwarm manifests preserve their existing strategy by default.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -18,9 +17,8 @@ const DEPLOYMENTS = [
 ];
 
 for (const file of DEPLOYMENTS) {
-    test(`${file} uses the Recreate strategy`, () => {
+    test(`${file} preserves the default rollout strategy`, () => {
         const yaml = readFileSync(join(REPO_ROOT, file), "utf8");
-        assert.match(yaml, /^kind: Deployment\n(?:.*\n)*?^spec:\n(?:  .*\n)*?  strategy:\n    type: Recreate\n/m);
-        assert.doesNotMatch(yaml, /rollingUpdate/);
+        assert.doesNotMatch(yaml, /type:\s*Recreate/);
     });
 }

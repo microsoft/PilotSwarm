@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { WS_PATH } from "pilotswarm-sdk/api";
-import { buildSessionCatalogPgClientConfig, maybeInstallIdentityRedaction } from "pilotswarm-sdk";
+import { buildSessionCatalogPgClientConfig, identitySessionsEnabled, maybeInstallIdentityRedaction } from "pilotswarm-sdk";
 import { getPortalAssetFile, getPortalConfig, parsePortalLinkOrigins } from "./config.js";
 import { authenticateRequest, getAuthConfig } from "./auth.js";
 import { getPublicAuthContext } from "./auth/authz/engine.js";
@@ -178,8 +178,20 @@ export async function startServer(opts = {}) {
 
     const { server, protocol } = createPortalServer({ app });
 
-    // Authentication answers only the fixed 401, 403 or 500 (pre-route-boundary.js).
-    const requireAuth = createRequireAuth({ runtime, authenticate: authenticateRequest });
+    const identityEnabled = identitySessionsEnabled(process.env);
+    const requireAuth = identityEnabled
+        ? createRequireAuth({ runtime, authenticate: authenticateRequest })
+        : async function requireAuth(req, res, next) {
+            const auth = await authenticateRequest(req);
+            if (!auth.ok) {
+                res.status(auth.status).json({ ok: false, error: auth.error || (auth.status === 403 ? "Forbidden" : "Unauthorized") });
+                return;
+            }
+            req.auth = auth;
+            req.authClaims = auth.principal?.rawClaims || null;
+            runtime.noteSignInRole?.(auth);
+            next();
+        };
 
     app.get("/api/health", async (_req, res) => {
         const started = runtime.started;
@@ -309,7 +321,7 @@ export async function startServer(opts = {}) {
             const result = await runtime.call(method, req.body?.params || {}, req.auth);
             res.json({ ok: true, result });
         } catch (error) {
-            if (IDENTITY_TOKEN_ROUTE_METHODS.has(method)) {
+            if (identityEnabled && IDENTITY_TOKEN_ROUTE_METHODS.has(method)) {
                 // The token routes answer only their fixed allowlisted code and message.
                 const mapped = identityTokenRouteError(error);
                 res.status(mapped.status).json({ ok: false, error: { code: mapped.code, message: mapped.message } });
@@ -382,7 +394,7 @@ export async function startServer(opts = {}) {
 
     // JSON parsing and authentication errors that reach no route's own handler (the parsers run at app
     // level, before every route) answer only a fixed, closed set. Installed after every route and static handler.
-    installPreRouteErrorBoundary(app);
+    if (identityEnabled) installPreRouteErrorBoundary(app);
 
     // The canvas-plane relay: LISTEN → WebSocket fan-out for live canvas
     // ticks (docs/proposals/canvas-data-plane.md). In-process hosting phase;

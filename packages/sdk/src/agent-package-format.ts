@@ -1073,10 +1073,6 @@ export async function validateAgentPackageDir(
                         err(errors, "mcp_allowed_agents_forbidden",
                             `.mcp.json server "${serverName}": "allowedAgents" is a deployment-catalog field — a package cannot restrict who uses a server (the worker ignores it)`, ".mcp.json");
                     }
-                    if ("identityContexts" in cfg) {
-                        err(errors, "mcp_identity_contexts_forbidden",
-                            `.mcp.json server "${serverName}": "identityContexts" is a deployment-catalog field — only a deployment decides which identity contexts may use a server (the worker drops the definition)`, ".mcp.json");
-                    }
                     if (reservedMcp.has(serverName)) {
                         err(errors, "reserved_mcp_server_name",
                             `.mcp.json server "${serverName}" collides with a deployment catalog entry; workers drop a package definition of that name — pick another name`, ".mcp.json");

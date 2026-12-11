@@ -1,5 +1,6 @@
 import { WebSocketServer } from "ws";
 import { authenticateToken, extractToken } from "../auth.js";
+import { identitySessionsEnabled } from "pilotswarm-sdk";
 
 /**
  * The Web API streaming endpoint: session events and the live log tail.
@@ -37,6 +38,7 @@ function failConnection(ws) {
 
 export function createConnectionHandler(runtime, options = {}) {
     const handleConnection = createConnectionSetup(runtime, options);
+    if (!identitySessionsEnabled(process.env)) return handleConnection;
     // The connection boundary: a synchronous throw or a rejection anywhere in
     // setup (auth, role capture, subscriptions) closes the socket with a fixed
     // reason and never escapes as an unhandled rejection.
@@ -104,7 +106,10 @@ function createConnectionSetup(runtime, { allowThemeMessages = false } = {}) {
             } else {
                 auth = await authenticateToken(extractToken(req), req);
                 if (!auth.ok) {
-                    ws.close(auth.status === 403 ? 4403 : 4401, auth.status === 403 ? "Forbidden" : "Unauthorized");
+                    const reason = identitySessionsEnabled(process.env)
+                        ? (auth.status === 403 ? "Forbidden" : "Unauthorized")
+                        : (auth.error || (auth.status === 403 ? "Forbidden" : "Unauthorized"));
+                    ws.close(auth.status === 403 ? 4403 : 4401, reason);
                     return;
                 }
             }
@@ -115,7 +120,8 @@ function createConnectionSetup(runtime, { allowThemeMessages = false } = {}) {
             // stale observations — would quietly drop that user's agent sessions
             // to non-admin while the portal still showed them as admin.
             if (!shareScope && auth) runtime.noteSignInRole?.(auth);
-        } catch {
+        } catch (error) {
+            if (!identitySessionsEnabled(process.env)) throw error;
             // A thrown or rejected auth step: fixed close, no log of the error.
             if (shareRevalidateTimer) clearInterval(shareRevalidateTimer);
             buffering = false;

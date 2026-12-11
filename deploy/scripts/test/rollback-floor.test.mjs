@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import {
   IDENTITY_ROLLBACK_FLOOR_MARKER,
   IMAGE_REVISION_LABEL,
+  identityRollbackFloorEnabled,
   parsePushedDigest,
   verifyDeployImage,
 } from "../lib/rollback-floor.mjs";
@@ -27,6 +28,14 @@ const REPO = "test.azurecr.io/pilotswarm-worker";
 const DIGEST = `sha256:${"a".repeat(64)}`;
 const OTHER = `sha256:${"b".repeat(64)}`;
 const FLOOR_SHA = "1".repeat(40);
+
+test("rollback floor is off by default and opt-in for worker or portal identity deployments", () => {
+  assert.equal(identityRollbackFloorEnabled("worker", {}), false);
+  assert.equal(identityRollbackFloorEnabled("portal", { PILOTSWARM_IDENTITY_SESSIONS: "0" }), false);
+  assert.equal(identityRollbackFloorEnabled("repo-cache", { PILOTSWARM_IDENTITY_SESSIONS: "1" }), false);
+  assert.equal(identityRollbackFloorEnabled("worker", { PILOTSWARM_IDENTITY_SESSIONS: "1" }), true);
+  assert.equal(identityRollbackFloorEnabled("portal", { PILOTSWARM_IDENTITY_SESSIONS: "true" }), true);
+});
 
 const imageBody = (mediaType = IMAGE_TYPE) => ({
   schemaVersion: 2, mediaType,

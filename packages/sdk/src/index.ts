@@ -386,6 +386,7 @@ export type {
     SteerConfirmedEventData,
     CarriedSteersClosedEventData,
     PilotSwarmToolInvocationContext,
+    WorkflowScriptInvocation,
 } from "./types.js";
 export {
     TURN_CONTROL_EVENT_TYPES,

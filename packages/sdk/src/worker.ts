@@ -39,7 +39,7 @@ import { createDistillerTools } from "./distiller-tools.js";
 import { isEnhancedFactStore, PgFactStore, type FactStore } from "./facts-store.js";
 import type { GraphStore } from "./graph-store.js";
 import { DEFAULT_CMS_SCHEMA, resolveStorageConfig, type StorageConfig } from "./storage-config.js";
-import { recordIdentityPlatformRefusal } from "./identity-sessions.js";
+import { identityFlagOn, recordIdentityPlatformRefusal } from "./identity-sessions.js";
 import { attachIdentityToolDelegates, createIdentityUserDelegation } from "./identity-user-fetch.js";
 import { registerBuiltinDelegatedCredentialProviders } from "./identity-providers/index.js";
 import type { IdentityUserDelegation } from "./identity-user-fetch.js";
@@ -182,7 +182,9 @@ export function resolveIdentityToolAudit(
     config: PilotSwarmWorkerOptions["identityToolAudit"],
     env: Record<string, string | undefined> = process.env,
 ): IdentityToolAuditMode {
-    return config !== undefined && config !== null ? parseIdentityToolAudit(config) : identityToolAuditFromEnv(env);
+    if (config !== undefined && config !== null) return parseIdentityToolAudit(config);
+    if (!identityFlagOn(env)) return "off";
+    return identityToolAuditFromEnv(env);
 }
 
 /** @internal Resolve the worker-wide turn cap: explicit option > deployment env > SDK default. */
@@ -484,7 +486,10 @@ export class PilotSwarmWorker {
     constructor(options: PilotSwarmWorkerOptions) {
         // What Run-as-me sessions may use (PILOTSWARM_USER_SESSION_*, the userSessionSettings option wins); a bad value or an
         // unknown setting stops the worker here. The settings are per process.
-        configureUserSessionSettings(parseUserSessionSettings(process.env, options.userSessionSettings));
+        configureUserSessionSettings(parseUserSessionSettings(
+            identityFlagOn(process.env) ? process.env : {},
+            options.userSessionSettings,
+        ));
         this.config = {
             ...options,
             waitThreshold: options.waitThreshold ?? 30,
@@ -2357,6 +2362,7 @@ export class PilotSwarmWorker {
      */
     private _resolveAgentMcpServers(): void {
         const defaults: Record<string, any> = {};
+        const identityEnabled = identityFlagOn(process.env);
         this._mcpAllowedAgents.clear();
         this._mcpIdentityContexts.clear();
         this._mcpCredentialTargets.clear();
@@ -2364,11 +2370,11 @@ export class PilotSwarmWorker {
             if (!this._deploymentMcpNames.has(name)) continue;
             if (!cfg || typeof cfg !== "object") continue;
             // `identityContexts` — who may use the server. An unknown value throws: the catalog is refused.
-            const contexts = mcpIdentityContexts(name, cfg);
+            const contexts = identityEnabled ? mcpIdentityContexts(name, cfg) : new Set<"cluster" | "me">(["cluster"]);
             this._mcpIdentityContexts.set(name, contexts);
             if ("identityContexts" in cfg) delete cfg.identityContexts;
             // `credentialTarget` — the owner's token target the server reaches through the identity relay.
-            const target = mcpCredentialTarget(name, cfg, contexts);
+            const target = identityEnabled ? mcpCredentialTarget(name, cfg, contexts) : undefined;
             if (target) this._mcpCredentialTargets.set(name, target);
             if ("credentialTarget" in cfg) delete cfg.credentialTarget;
             // `allowedAgents` — a restricted server. Remember who may use it,
@@ -2903,7 +2909,7 @@ export class PilotSwarmWorker {
                     console.warn(`[PilotSwarmWorker] Package MCP server "${name}": "default" is a deployment-catalog field; ignored.`);
                     delete (cfg as any).default;
                 }
-                if (cfg && typeof cfg === "object" && ("identityContexts" in cfg || "credentialTarget" in cfg)) {
+                if (identityFlagOn(process.env) && cfg && typeof cfg === "object" && ("identityContexts" in cfg || "credentialTarget" in cfg)) {
                     const field = "identityContexts" in cfg ? "identityContexts" : "credentialTarget";
                     console.warn(`[PilotSwarmWorker] Package MCP server "${name}": "${field}" is a deployment-catalog field; definition dropped.`);
                     continue;

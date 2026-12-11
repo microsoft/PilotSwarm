@@ -35,7 +35,7 @@ import { validateRequiredEnv, applyStubKeys } from "./lib/overlay-contracts.mjs"
 import { resolveDatabaseSecretVersions } from "./lib/database-secrets.mjs";
 import { WORKSPACES_SERVICE, workspacesEnabled } from "./lib/workspaces.mjs";
 import { aksEntraIdAuth } from "./lib/aks-env.mjs";
-import { orasRegistry, verifyDeployImage } from "./lib/rollback-floor.mjs";
+import { identityRollbackFloorEnabled, orasRegistry, verifyDeployImage } from "./lib/rollback-floor.mjs";
 
 // ───────────────────────── Arg parsing ─────────────────────────
 
@@ -179,6 +179,7 @@ async function runStage(name, ctx) {
         imageTag: ctx.imageTag,
         stagingDir: ctx.stagingDir,
         npmRegistry: ctx.env.NPM_REGISTRY,
+        env: ctx.env,
       });
       return;
     case "push":
@@ -232,7 +233,7 @@ async function runStage(name, ctx) {
       // Worker and portal are pinned to the registry digest that passed the
       // Run-as-me rollback floor; the tag alone is never proof.
       const imageInfo = SERVICE_IMAGE_INFO[ctx.service];
-      const floorService = ctx.service === "worker" || ctx.service === "portal";
+      const floorService = identityRollbackFloorEnabled(ctx.service, ctx.env);
       if (floorService && !ctx.env.ACR_LOGIN_SERVER) {
         throw new Error(`ACR_LOGIN_SERVER is required to verify the ${ctx.service} image.`);
       }

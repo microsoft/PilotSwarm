@@ -39,6 +39,11 @@ export function isFloorService(service) {
   return FLOOR_SERVICES.has(service);
 }
 
+export function identityRollbackFloorEnabled(service, env = {}) {
+  const value = String(env.PILOTSWARM_IDENTITY_SESSIONS ?? "").trim().toLowerCase();
+  return isFloorService(service) && (value === "1" || value === "true");
+}
+
 export function gitHasPath(sha, path) {
   return run("git", ["cat-file", "-e", `${sha}:${path}`], { capture: true, allowFail: true }).status === 0;
 }

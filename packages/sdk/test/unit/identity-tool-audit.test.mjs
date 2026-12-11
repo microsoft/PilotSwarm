@@ -210,7 +210,12 @@ test("AUD-08 a malformed value fails startup with a clear error naming the setti
     for (const bad of ["yes", "1", "", "true", "on,off"]) {
         const expect = (err) => err?.code === "IDENTITY_TOOL_AUDIT_INVALID" && err.message.includes(SETTING);
         assert.throws(() => audit.identityToolAuditFromEnv({ [SETTING]: bad }), expect, JSON.stringify(bad));
-        assert.throws(() => worker.resolveIdentityToolAudit(undefined, { [SETTING]: bad }), expect, JSON.stringify(bad));
+        assert.throws(() => worker.resolveIdentityToolAudit(undefined, {
+            PILOTSWARM_IDENTITY_SESSIONS: "1",
+            [SETTING]: bad,
+        }), expect, JSON.stringify(bad));
+        assert.equal(worker.resolveIdentityToolAudit(undefined, { [SETTING]: bad }), "off",
+            "ordinary deployments do not parse identity-only audit settings");
         // Read first, even with identity sessions off: a malformed value never starts quietly.
         assert.throws(() => tool.createIdentityUserDelegation({ catalog: null, env: { [SETTING]: bad } }), expect, JSON.stringify(bad));
     }

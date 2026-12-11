@@ -26,7 +26,7 @@ import { join } from "node:path";
 import { createGunzip } from "node:zlib";
 import { run, resolveCli, log } from "./common.mjs";
 import { SERVICE_IMAGE_INFO } from "./service-info.mjs";
-import { isFloorService, orasRegistry, parsePushedDigest, verifyRegistryImage } from "./rollback-floor.mjs";
+import { identityRollbackFloorEnabled, orasRegistry, parsePushedDigest, verifyRegistryImage } from "./rollback-floor.mjs";
 
 export async function pushImage({ service, envName, imageTag, env, stagingDir: stage }) {
   const info = SERVICE_IMAGE_INFO[service];
@@ -63,7 +63,7 @@ export async function pushImage({ service, envName, imageTag, env, stagingDir: s
 
   const repository = `${acrLoginServer}/${dockerImageRepo}`;
   const dest = `${repository}:${imageTag}`;
-  const floor = isFloorService(service);
+  const floor = identityRollbackFloorEnabled(service, env);
   const stagingTag = `staging-${randomBytes(12).toString("hex")}`;
   const uploadRef = floor ? `${repository}:${stagingTag}` : dest;
   const digest = await withAcrRegistryConfig(env, "registry push", (authFile) => {

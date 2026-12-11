@@ -66,6 +66,7 @@ import { SESSION_END_REQUESTED_EVENT } from "../session-end-mark.js";
 import { admittedWorkflowToolGrant, isWorkflowControlTool, isWorkflowScriptRefusedCanvasTool, validateWorkflowToolArguments,
     workflowScriptCanvasToolMessage, type WorkflowToolBinding } from "./tool-policy.js";
 import type { WorkflowToolExecutor } from "./tool-executor.js";
+import type { WorkflowScriptInvocation } from "../types.js";
 import { WorkflowPackageCheckError } from "./package-pins.js";
 import { WORKFLOW_TOOL_CONCURRENCY_MESSAGE } from "./script-analysis.js";
 import { bindingWithDefaultShown, evaluateBindingTemplate, WorkflowBindingError, type BindingScope } from "./bindings.js";
@@ -605,7 +606,8 @@ export interface WorkflowRuntimeDeps {
      * A script state's tool executor. It may wait for the workflow's tool session (one script state holds it at a time);
      * `signal` aborts that wait when the script ends first (RT-2, VR-1..3).
      */
-    openToolExecutor: (sessionId: string, binding: WorkflowToolBinding, step: number, options?: { signal?: AbortSignal }) => Promise<WorkflowToolExecutor>;
+    openToolExecutor: (sessionId: string, binding: WorkflowToolBinding, step: number,
+        options?: { signal?: AbortSignal; invocation?: WorkflowScriptInvocation }) => Promise<WorkflowToolExecutor>;
     /**
      * Owner-token tools for scripts in a Run-as-me tree (identity-script-tools.ts). Without it such a
      * script's tool calls are refused as before.
@@ -3600,7 +3602,11 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
             if (!binding) throw new Error(NO_TOOL_GRANT_MESSAGE);
             // No tool session is opened for an identity session tree.
             if (!tools.opening) await recheckIdentity(call.name);
-            tools.opening ??= deps.openToolExecutor(run.workflowSessionId, binding, executed.ordinal, { signal: tools.stop.signal })
+            tools.opening ??= deps.openToolExecutor(run.workflowSessionId, binding, executed.ordinal, {
+                signal: tools.stop.signal,
+                invocation: { kind: "script", workflowSessionId: run.workflowSessionId, runId: run.runId,
+                    nodeExecutionId: executed.nodeExecutionId, stateId: executed.nodeId },
+            })
                 .catch(error => {
                     if (error instanceof WorkflowPackageCheckError) tools.opening = null;
                     throw error;

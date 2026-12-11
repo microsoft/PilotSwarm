@@ -55,7 +55,10 @@ test("the filter keeps only the servers that serve the context", () => {
     assert.deepEqual(Object.keys(mcpLoader.mcpServersForIdentityContext(servers, contexts, "cluster")).sort(), ["both", "cluster"]);
 });
 
-test("the worker reads the field, strips it before the CLI, and fails closed on an unknown value", () => {
+test("the worker reads the field, strips it before the CLI, and fails closed on an unknown value", (t) => {
+    const before = process.env[FLAG];
+    process.env[FLAG] = "1";
+    t.after(() => { if (before === undefined) delete process.env[FLAG]; else process.env[FLAG] = before; });
     const worker = buildWorker([writePlugin("deploy", { both: BOTH, cluster: CLUSTER, me: ME })]);
     const map = worker.sessionManager.workerDefaults.mcpIdentityContexts;
     assert.deepEqual([...map.get("both")].sort(), ["cluster", "me"]);
@@ -66,12 +69,12 @@ test("the worker reads the field, strips it before the CLI, and fails closed on 
         /MCP server "bad".*identityContexts/);
 });
 
-test("a package .mcp.json with identityContexts is refused, at validation and at load", async () => {
+test("a package .mcp.json with identityContexts is accepted but cannot alter deployment identity policy", async () => {
     const dir = tmp("ps-idctx-pkg-");
     fs.writeFileSync(path.join(dir, "plugin.json"), JSON.stringify({ name: "pkg", version: "1.0.0", description: "p" }));
     fs.writeFileSync(path.join(dir, ".mcp.json"), JSON.stringify({ "pkg-mcp": { ...ME } }));
     const result = await validateAgentPackageDir(dir, { skipSyntaxCheck: true });
-    assert.ok(result.errors.some((e) => e.code === "mcp_identity_contexts_forbidden"), JSON.stringify(result.errors));
+    assert.equal(result.errors.some((e) => e.code === "mcp_identity_contexts_forbidden"), false, JSON.stringify(result.errors));
 
     const base = writePlugin("deploy", { cluster: CLUSTER });
     const worker = buildWorker([base]);
@@ -79,7 +82,9 @@ test("a package .mcp.json with identityContexts is refused, at validation and at
     worker._resetLoadedPluginState();
     worker.config.pluginDirs = [base, dir];
     worker._loadPlugins();
-    assert.equal(Object.hasOwn(worker._loadedMcpServers, "pkg-mcp"), false, "the package definition is dropped");
+    assert.equal(Object.hasOwn(worker._loadedMcpServers, "pkg-mcp"), true,
+        "ordinary deployments retain a package server and strip identity-only metadata");
+    assert.equal("identityContexts" in worker._loadedMcpServers["pkg-mcp"], false);
 });
 
 // ─── Sessions ────────────────────────────────────────────────────
