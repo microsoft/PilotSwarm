@@ -17,7 +17,7 @@ import { PgSessionCatalog } from "../../dist/cms.js";
 import { createPgIdentityTokenStore } from "../../dist/identity-token-store.js";
 import { createIdentityTokenBroker } from "../../dist/identity-token-broker.js";
 import { sealIdentityToken } from "../../dist/identity-token-crypto.js";
-import { createFixtureKeyProvider, fixtureKeyProviderEnv, fixtureVault, resetFixtureVault, identityTokenHandoffBinding, FIXTURE_RESOURCES_JSON } from "../support/identity-token-fixture.mjs";
+import { createFixtureKeyProvider, fixtureKeyProviderEnv, fixtureVault, resetFixtureVault, identityTokenHandoffBinding, FIXTURE_RESOURCES_JSON, BEARER_CREDENTIAL } from "../support/identity-token-fixture.mjs";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { resolveIdentityTokenResources } from "../../dist/identity-token-resources.js";
@@ -56,9 +56,9 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0106)", () => {
         });
         return store.getRequest(requestId);
     }
-    /** The handoff the portal would seal for exactly this request. */
+    /** The handoff the portal would seal for exactly this request, as a current (versioned bearer) credential. */
     const sealFor = (request, tokenExpiresAt, token = CANARY) =>
-        sealIdentityToken(keyProvider, identityTokenHandoffBinding(request, tokenExpiresAt), token);
+        sealIdentityToken(keyProvider, identityTokenHandoffBinding(request, tokenExpiresAt), token, BEARER_CREDENTIAL);
 
     /** A data-only dump of the CMS schema, scanned in memory (never printed). */
     function schemaDump() {

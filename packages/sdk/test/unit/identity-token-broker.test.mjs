@@ -413,22 +413,45 @@ test("PRV-03 a legacy row or handoff (no credential metadata) is never served: i
     assert.deepEqual(grant.credential, { version: 1, provider: "entra", kind: "bearer" });
 });
 
-test("PRV-04 an answered renewal is not consumed when the target changed since it was asked; the stored token is kept", async () => {
+test("PRV-04 a changed target (host or audience) gets nothing until the owner approves afresh: neither the old renewal nor the stored token", async () => {
     const { resolveIdentityTokenResources } = await loadResources();
     const resolved = resolveIdentityTokenResources({ PILOTSWARM_IDENTITY_TOKEN_RESOURCES: FIXTURE_RESOURCES_JSON });
     for (const change of [{ hosts: ["new.example.test"] }, { audiences: [...resolved[FIXTURE_RESOURCE_KEY].audiences, "api://added"] }]) {
+        const label = JSON.stringify(change);
         const resources = { [FIXTURE_RESOURCE_KEY]: { ...resolved[FIXTURE_RESOURCE_KEY] } };
-        const ctx = await setup({ options: { resources } });
+        const ctx = await setup({ options: { resources, approvalTimeoutMs: 3_000 } });
         await ctx.store.putStoredToken({ rootSessionId: TREE, resource: FIXTURE_RESOURCE_KEY, owner: OWNER, envelope: await ctx.seal("cache", OLD_TOKEN), expiresAt: ctx.now() + 2 * 60_000 });
         await ctx.broker.getToken(REQ);
         assert.equal(ctx.events.at(-1).data.kind, "renewal");
         await ctx.handOff(CANARY, ctx.now() + 3_600_000);
         resources[FIXTURE_RESOURCE_KEY] = { ...resources[FIXTURE_RESOURCE_KEY], ...change };
-        const out = await ctx.broker.getToken(REQ);
-        assert.notEqual(out.token.reveal(), CANARY, `${JSON.stringify(change)}: the stale renewal is not used`);
-        assert.equal(ctx.store.handoffs.size, 1, "the stale answer is left unconsumed");
+        let served;
+        await assert.rejects(async () => { served = await ctx.broker.getToken(REQ); }, (err) => err?.code === "IDENTITY_TOKEN_APPROVAL_TIMEOUT", label);
+        assert.equal(served, undefined, `${label}: no grant for the changed target`);
+        assert.equal(ctx.store.handoffs.size, 1, `${label}: the stale renewal answer is left unconsumed`);
+        assert.equal(ctx.store.tokens.size, 0, `${label}: the token approved for the old target is dropped`);
+        assert.equal(ctx.events.at(-1).data.kind, "approval", `${label}: the owner is asked afresh`);
     }
-    // Control: an unchanged (or merely reordered) target consumes the renewal.
+    // Without any renewal in flight: a stored token approved for another target, or one that names no target, is not served.
+    for (const [label, sealOpts] of [["other target", { target: "B".repeat(43) }], ["no target", { untargeted: true }]]) {
+        const ctx = await setup({ options: { approvalTimeoutMs: 3_000 } });
+        await ctx.store.putStoredToken({ rootSessionId: TREE, resource: FIXTURE_RESOURCE_KEY, owner: OWNER, envelope: await ctx.seal("cache", CANARY, sealOpts), expiresAt: ctx.now() + 3_600_000 });
+        let served;
+        await assert.rejects(async () => { served = await ctx.broker.getToken(REQ); }, (err) => err?.code === "IDENTITY_TOKEN_APPROVAL_TIMEOUT", label);
+        assert.equal(served, undefined, `${label}: nothing served`);
+        assert.equal(ctx.store.tokens.size, 0, `${label}: the row is dropped`);
+        assert.equal(ctx.events.at(-1).data.kind, "approval", `${label}: the owner is asked afresh`);
+    }
+    // The stored target is authenticated: relabelling a row sealed for another target does not open it.
+    {
+        const ctx = await setup({ options: { approvalTimeoutMs: 3_000 } });
+        const envelope = { ...(await ctx.seal("cache", CANARY, { target: "B".repeat(43) })), credentialTarget: ctx.currentTarget() };
+        await ctx.store.putStoredToken({ rootSessionId: TREE, resource: FIXTURE_RESOURCE_KEY, owner: OWNER, envelope, expiresAt: ctx.now() + 3_600_000 });
+        let served;
+        await assert.rejects(async () => { served = await ctx.broker.getToken(REQ); });
+        assert.equal(served, undefined, "a relabelled row is not served");
+    }
+    // Control: an unchanged (or merely reordered) target consumes the renewal, and the token it stores is served.
     const resources = { [FIXTURE_RESOURCE_KEY]: { ...resolved[FIXTURE_RESOURCE_KEY], hosts: ["a.example.test", "b.example.test"] } };
     const ctx = await setup({ options: { resources } });
     await ctx.store.putStoredToken({ rootSessionId: TREE, resource: FIXTURE_RESOURCE_KEY, owner: OWNER, envelope: await ctx.seal("cache", OLD_TOKEN), expiresAt: ctx.now() + 2 * 60_000 });
@@ -436,6 +459,7 @@ test("PRV-04 an answered renewal is not consumed when the target changed since i
     await ctx.handOff(CANARY, ctx.now() + 3_600_000);
     resources[FIXTURE_RESOURCE_KEY] = { ...resources[FIXTURE_RESOURCE_KEY], hosts: ["b.example.test", "a.example.test"] };
     assert.equal((await ctx.broker.getToken(REQ)).token.reveal(), CANARY);
+    assert.equal((await ctx.broker.getToken(REQ)).token.reveal(), CANARY, "the renewed row names the target and is served");
 });
 
 test("BOUND-SCOPE a resource with no canonical scope is refused before anything is asked", async () => {

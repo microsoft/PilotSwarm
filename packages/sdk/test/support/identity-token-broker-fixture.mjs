@@ -106,7 +106,7 @@ export function memoryStore() {
 export async function setup(overrides = {}) {
     const { createIdentityTokenBroker } = await loadBroker();
     const { sealIdentityToken, identityTokenHandoffBinding } = await loadCrypto();
-    const { resolveIdentityTokenResources } = await loadResources();
+    const { resolveIdentityTokenResources, identityTokenTargetBinding } = await loadResources();
     resetFixtureVault();
     const keyProvider = createFixtureKeyProvider();
     const store = memoryStore();
@@ -124,9 +124,14 @@ export async function setup(overrides = {}) {
         ...overrides.options,
     });
     // Rows written by this release carry credential metadata; `legacy` writes a metadata-free row from before providers.
-    const seal = (purpose, token, { legacy = false } = {}) => sealIdentityToken(keyProvider, {
+    // A stored ("cache") row also names the target it was approved for: by default the resource as configured when it is
+    // sealed; `target` names another, and `untargeted` writes a row from before targets were stored.
+    const defaultResources = resolveIdentityTokenResources({ PILOTSWARM_IDENTITY_TOKEN_RESOURCES: FIXTURE_RESOURCES_JSON });
+    const currentTarget = () => identityTokenTargetBinding((overrides.options?.resources ?? defaultResources)[FIXTURE_RESOURCE_KEY]);
+    const seal = (purpose, token, { legacy = false, target, untargeted = false } = {}) => sealIdentityToken(keyProvider, {
         purpose, rootSessionId: overrides.tree ?? BROKER_TREE, resource: FIXTURE_RESOURCE_KEY, ownerProvider: (overrides.owner ?? BROKER_OWNER).provider, ownerSubject: (overrides.owner ?? BROKER_OWNER).subject,
-    }, token, legacy ? undefined : BEARER_METADATA);
+    }, token, legacy ? undefined
+        : purpose === "cache" && !untargeted ? { ...BEARER_METADATA, target: target ?? currentTarget() } : BEARER_METADATA);
     /** Seal and post the portal's handoff for the newest request, bound to it exactly. */
     const handOff = async (token, tokenExpiresAt, extra = {}, { legacy = false } = {}) => {
         const request = [...store.requests.values()].at(-1);
@@ -137,7 +142,7 @@ export async function setup(overrides = {}) {
         return request;
     };
     const ctx = {
-        broker, store, allEvents: events, seal, handOff, keyProvider, now: () => clock, advance: (ms) => { clock += ms; },
+        broker, store, allEvents: events, seal, handOff, keyProvider, currentTarget, now: () => clock, advance: (ms) => { clock += ms; },
         /** Events in the asking session; a sub-agent's request is also copied to the tree root. */
         get events() { return events.filter((e) => e.sessionId === e.data.askingSessionId); },
     };

@@ -131,34 +131,28 @@ test("K00 module surface: gate, error, legacy catalog doubles", async () => {
     await checkSessionInteraction(fakeCatalog(), "m-root", "m-other");
 });
 
-test("C01b RESUME-01 a catalog that cannot report identities serves an unclaimed caller only while identity sessions are off", async () => {
+test("C01b RESUME-01 a catalog that cannot report identities gives no handle, whatever this process's identity setting", async () => {
     const saved = process.env.PILOTSWARM_IDENTITY_SESSIONS;
     const legacy = {};
     const identityBearing = { getSession: async () => ({ sessionId: "s-1", identityMode: "user", identity: { provider: "entra", subject: "oid-a" } }) };
     const failingGetter = Object.defineProperty({}, "getSessionIdentity", { get() { throw new Error("skewed catalog"); } });
     const notCallable = { getSessionIdentity: "yes" };
+    const managedOnly = { getSessionIdentity: async (id) => ({ mode: "managed", provider: null, subject: null, rootSessionId: id }) };
     const resume = (catalog, access = null) => checkSessionInteraction(catalog, { access }, "s-1", { action: "Resume session" });
     try {
-        // Identity sessions off in this process: no Run-as-me session can be created or run here, so a host catalog
-        // that predates them is served as on main.
-        delete process.env.PILOTSWARM_IDENTITY_SESSIONS;
-        await resume(legacy);
-        await resume(legacy, undefined);
-        // Identity sessions on: missing lookup is not proof the store is managed-only.
-        process.env.PILOTSWARM_IDENTITY_SESSIONS = "1";
-        for (const catalog of [legacy, identityBearing]) {
-            await assert.rejects(resume(catalog), { code: "IDENTITY_TRANSPORT_INCOMPATIBLE" });
-        }
-        // A lookup that exists but cannot be read is broken, not absent: refused either way.
-        for (const flag of ["1", undefined]) {
+        for (const flag of [undefined, "0", "1"]) {
             if (flag) process.env.PILOTSWARM_IDENTITY_SESSIONS = flag; else delete process.env.PILOTSWARM_IDENTITY_SESSIONS;
-            for (const catalog of [failingGetter, notCallable]) {
+            // A process flag does not prove what the store holds: a missing, broken or unusable lookup refuses.
+            for (const catalog of [legacy, identityBearing, failingGetter, notCallable]) {
                 await assert.rejects(resume(catalog), { code: "IDENTITY_TRANSPORT_INCOMPATIBLE" }, String(flag));
+                await assert.rejects(resume(catalog, undefined), { code: "IDENTITY_TRANSPORT_INCOMPATIBLE" }, String(flag));
+                for (const access of [{ owner: { provider: "entra", subject: "oid-a" } }, { sessionId: "ida-child" }]) {
+                    await assert.rejects(resume(catalog, access), { code: "IDENTITY_TRANSPORT_INCOMPATIBLE" }, String(flag));
+                }
             }
-            // A caller that claims an identity is never served by such a catalog.
-            for (const access of [{ owner: { provider: "entra", subject: "oid-a" } }, { sessionId: "ida-child" }]) {
-                await assert.rejects(resume(legacy, access), { code: "IDENTITY_TRANSPORT_INCOMPATIBLE" });
-            }
+            // Storage that establishes the target is managed (every built-in catalog, including one without the identity
+            // columns) resumes as on main.
+            await resume(managedOnly);
             // Workflow and explicit fail-closed checks stay strict.
             await assert.rejects(checkSessionInteraction(legacy, { access: null }, "s-1", { workflow: true }), { code: IDENTITY_SESSION_DENIED });
             await assert.rejects(checkSessionInteraction(legacy, { access: null }, "s-1", { failClosed: true }), { code: "IDENTITY_TRANSPORT_INCOMPATIBLE" });
