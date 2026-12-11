@@ -30,7 +30,9 @@ import { workspaceReleaseReason, prepareWorkspace, prepareWorkspaceExtras,
     workflowWorkspaceSnapshot } from "./workspace.js";
 import { SESSION_STATE_MISSING_PREFIX, type AbortTurnResult, type ManagedSessionConfig, type SerializableSessionConfig, type WorkspaceAdopt, type WorkspaceProvider } from "./types.js";
 import type { ModelDescriptor, ModelProviderRegistry, ToolCatalogCapability } from "./model-providers.js";
-import { applyReasoningEffortToProviderConfig, catalogModelNames, providerTypeUsesWorkloadIdentity } from "./model-providers.js";
+import {
+    applyReasoningEffortToProviderConfig, catalogModelNames, copilotSignedInUserEnabled, providerTypeUsesWorkloadIdentity,
+} from "./model-providers.js";
 import { clipDescription } from "./skills.js";
 import { createFactTools } from "./facts-tools.js";
 import { createToolFactsAccessor } from "./tool-facts-accessor.js";
@@ -1968,8 +1970,15 @@ export class SessionManager {
         if (existing && !this.runtimeMonitor.isLost(existing)) return existing;
         if (existing) this._evictClient(existing);
 
+        // With no token and the switch on, the runtime uses the host's Copilot
+        // sign-in. That sign-in lives in the user's own COPILOT_HOME, which a
+        // moved COPILOT_HOME would hide, so this client keeps the user's home;
+        // each session then names PilotSwarm's state home as its
+        // configDirectory instead (see the session config below).
+        const signedInUser = !token && !byokOpenAi && copilotSignedInUserEnabled();
         const created = createCopilotClient({
             ...(token ? { gitHubToken: token } : {}),
+            ...(signedInUser ? { useLoggedInUser: true } : {}),
             logLevel: "error",
             // The Copilot CLI honors COPILOT_HOME (and only COPILOT_HOME) to decide
             // where to write per-session state. Passing `configDir` on SessionConfig
@@ -1984,7 +1993,7 @@ export class SessionManager {
             // moment (sessionClientKeys maps session_id -> token), and the
             // SessionManager destroys the warm handle on a token-change before
             // the new client touches the same session id.
-            env: {
+            env: signedInUser ? { ...process.env } : {
                 ...process.env,
                 COPILOT_HOME: path.dirname(this.sessionStateDir),
             },
@@ -3167,7 +3176,8 @@ export class SessionManager {
         const userGithubToken = this.sessionCatalog
             ? await this._resolveSessionGitHubToken(sessionId, config, effectiveModel, catalogRow)
             : undefined;
-        if (resolvedProvider?.type === "github" && !userGithubToken && !this.githubToken && !resolvedProvider.githubToken) {
+        if (resolvedProvider?.type === "github" && !userGithubToken && !this.githubToken && !resolvedProvider.githubToken
+            && !copilotSignedInUserEnabled()) { // the host's Copilot sign-in stands in for a token
             throw Object.assign(
                 new Error(
                     "GitHub Copilot key missing or invalid. Set GITHUB_TOKEN on the worker, set your per-user GitHub Copilot key in Admin, or (for system sessions) have an admin store a System key in the Admin Console before using GitHub Copilot models.",
@@ -3787,6 +3797,11 @@ export class SessionManager {
             // configDir is intentionally omitted: the Copilot CLI does not honor it for
             // state placement (verified against @github/copilot 1.0.36). State location is
             // controlled exclusively via COPILOT_HOME, set on the spawned CLI in ensureClient().
+            // The exception is the host's Copilot sign-in (copilotSignedInUserEnabled): that client keeps the
+            // user's COPILOT_HOME, where the sign-in is, so the session names PilotSwarm's state home itself
+            // (@github/copilot 1.0.112 honors configDirectory). Its state then lands where PilotSwarm looks for
+            // it, and the user's own Copilot settings and MCP servers are not loaded into the session.
+            ...(copilotSignedInUserEnabled() ? { configDirectory: path.dirname(this.sessionStateDir) } : {}),
             // Session workspaces: after a clear the folder stays explicit, or
             // the resume falls back to the checkout the CLI session was
             // created in (review R1).
