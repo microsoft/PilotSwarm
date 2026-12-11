@@ -131,6 +131,21 @@ test("K00 module surface: gate, error, legacy catalog doubles", async () => {
     await checkSessionInteraction(fakeCatalog(), "m-root", "m-other");
 });
 
+test("C01b a legacy catalog with no identity lookup holds no Run-as-me sessions: a caller with no identity access is not refused", async () => {
+    // Client resume/delete/cancel with a host-supplied catalog that predates identity sessions (identity off).
+    for (const access of [undefined, null]) {
+        await checkSessionInteraction({}, { access }, "s-1", { action: "Resume session" });
+    }
+    // A caller that claims an identity cannot be checked against such a catalog: refused.
+    for (const access of [{ owner: { provider: "entra", subject: "oid-a" } }, { sessionId: "ida-child" }]) {
+        await assert.rejects(checkSessionInteraction({}, { access }, "s-1", { action: "Resume session" }),
+            { code: "IDENTITY_TRANSPORT_INCOMPATIBLE" });
+    }
+    // Workflow and explicit fail-closed checks stay strict.
+    await assert.rejects(checkSessionInteraction({}, { access: null }, "s-1", { workflow: true }), { code: IDENTITY_SESSION_DENIED });
+    await assert.rejects(checkSessionInteraction({}, { access: null }, "s-1", { failClosed: true }), { code: "IDENTITY_TRANSPORT_INCOMPATIBLE" });
+});
+
 test("K01 send_session_message to an identity session from another tree is refused", async () => {
     const enqueued = [];
     const runtime = {
