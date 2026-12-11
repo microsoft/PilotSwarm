@@ -10,7 +10,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { sealIdentityToken } from "../../dist/identity-token-crypto.js";
-import { createFixtureKeyProvider, fixtureKeyProviderEnv, FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, FIXTURE_RESOURCE_KEY } from "../support/identity-token-fixture.mjs";
+import { createFixtureKeyProvider, fixtureKeyProviderEnv, FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, FIXTURE_RESOURCE_KEY, BEARER_CREDENTIAL } from "../support/identity-token-fixture.mjs";
 
 const loadBroker = () => import("../../dist/identity-token-broker.js");
 const loadStore = () => import("../../dist/identity-token-store.js");
@@ -110,7 +110,7 @@ async function wire() {
     const store = tokenStore();
     const envelope = await sealIdentityToken(createFixtureKeyProvider(), {
         purpose: "cache", rootSessionId: ROOT, resource: FIXTURE_RESOURCE_KEY, ownerProvider: OWNER.provider, ownerSubject: OWNER.subject,
-    }, "eyJ0eXAiOiJKV1QifQ.eyJzY3AiOiJpdGVtcy5yZWFkIn0.CANARY-url-sig");
+    }, "eyJ0eXAiOiJKV1QifQ.eyJzY3AiOiJpdGVtcy5yZWFkIn0.CANARY-url-sig", BEARER_CREDENTIAL);
     store.tokens.set(store.k(ROOT, FIXTURE_RESOURCE_KEY, OWNER), { envelope, expiresAt: Date.now() + 3_600_000 });
     const env = {
         ...fixtureKeyProviderEnv(),
@@ -168,7 +168,7 @@ test("the broker's card input from a POST carries the URL but never the body; th
     const tool = await loadTool();
     const { identityTokenCallContext } = await loadBroker();
     const asked = [];
-    const broker = { async getToken(req) { asked.push(req); return { token: "t", expiresAt: Date.now() + 60_000, lease: null }; }, async assertCurrent() {} };
+    const broker = { async getToken(req) { asked.push(req); return { token: "t", credential: BEARER_CREDENTIAL, expiresAt: Date.now() + 60_000, lease: null }; }, async assertCurrent() {} };
     const env = { ...fixtureKeyProviderEnv(), PILOTSWARM_IDENTITY_SESSIONS: "1" };
     const userFetch = tool.createIdentityUserFetch({ broker, env,
         resolveIdentity: async () => ({ mode: "user", rootSessionId: ROOT, provider: OWNER.provider, subject: OWNER.subject }),

@@ -19,7 +19,7 @@ const cryptoMod = () => import("../../dist/identity-token-crypto.js");
 const brokerMod = () => import("../../dist/identity-token-broker.js");
 const userFetchMod = () => import("../../dist/identity-user-fetch.js");
 const resourcesMod = () => import("../../dist/identity-token-resources.js");
-import { createFixtureKeyProvider, fixtureKeyProviderEnv, fixtureVault, resetFixtureVault, FIXTURE_VAULT_ACCESS, FIXTURE_VAULT_HOST, FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, FIXTURE_RESOURCE_KEY, FIXTURE_RESOURCES_JSON, identityTokenHandoffBinding } from "../support/identity-token-fixture.mjs";
+import { createFixtureKeyProvider, fixtureKeyProviderEnv, fixtureVault, resetFixtureVault, FIXTURE_VAULT_ACCESS, FIXTURE_VAULT_HOST, FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, FIXTURE_RESOURCE_KEY, FIXTURE_RESOURCES_JSON, identityTokenHandoffBinding, BEARER_CREDENTIAL } from "../support/identity-token-fixture.mjs";
 
 const TOKEN_ENV = Object.freeze({ ...fixtureKeyProviderEnv() });
 
@@ -305,7 +305,7 @@ test("H-09 the broker returns the token as an IdentitySecret; every failure path
     const exp = () => Date.now() + 3_600_000;
     const handoff = (kp, request, change = {}) => {
         const tokenExpiresAt = exp();
-        return sealIdentityToken(kp, identityTokenHandoffBinding({ ...request, ...change }, tokenExpiresAt), CANARY)
+        return sealIdentityToken(kp, identityTokenHandoffBinding({ ...request, ...change }, tokenExpiresAt), CANARY, BEARER_CREDENTIAL)
             .then((envelope) => ({ status: "approved", envelope, tokenExpiresAt, expiresAt: request.expiresAt }));
     };
     resetFixtureVault();
@@ -358,7 +358,7 @@ test("H-10 userFetch sends the revealed token only in the Authorization header; 
     const { createIdentityUserFetch } = await userFetchMod();
     const { identitySecret } = await redaction();
     const resolveIdentity = async () => ({ mode: "user", rootSessionId: "root-1", provider: OWNER.provider, subject: OWNER.subject });
-    const broker = { getToken: async () => ({ token: identitySecret(CANARY), expiresAt: Date.now() + 3_600_000 }), assertCurrent: async () => {} };
+    const broker = { getToken: async () => ({ token: identitySecret(CANARY), credential: BEARER_CREDENTIAL, expiresAt: Date.now() + 3_600_000 }), assertCurrent: async () => {} };
     const url = `https://${FIXTURE_RESOURCE_HOST}/contoso/items`;
     const request = { audience: FIXTURE_RESOURCE, describe: { routeTemplate: "/{account}/items", target: "contoso", readOnly: true } };
     const auth = (init) => new Headers(init.headers).get("authorization");

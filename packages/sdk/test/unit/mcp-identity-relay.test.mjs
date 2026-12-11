@@ -15,7 +15,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { sealIdentityToken } from "../../dist/identity-token-crypto.js";
-import { createFixtureKeyProvider, fixtureKeyProviderEnv, FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, FIXTURE_RESOURCE_KEY } from "../support/identity-token-fixture.mjs";
+import { createFixtureKeyProvider, fixtureKeyProviderEnv, FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, FIXTURE_RESOURCE_KEY, BEARER_CREDENTIAL } from "../support/identity-token-fixture.mjs";
 import * as resources from "../../dist/identity-token-resources.js";
 import * as mcpLoader from "../../dist/mcp-loader.js";
 
@@ -45,7 +45,7 @@ async function warmTokens() {
     const k = (root, resource, owner) => JSON.stringify([root, resource, owner.provider, owner.subject]);
     const envelope = await sealIdentityToken(createFixtureKeyProvider(), {
         purpose: "cache", rootSessionId: ROOT, resource: FIXTURE_RESOURCE_KEY, ownerProvider: OWNER.provider, ownerSubject: OWNER.subject,
-    }, CANARY);
+    }, CANARY, BEARER_CREDENTIAL);
     tokens.set(k(ROOT, FIXTURE_RESOURCE_KEY, OWNER), { envelope, expiresAt: Date.now() + 3_600_000 });
     return {
         async getStoredToken(root, resource, owner) { const row = tokens.get(k(root, resource, owner)); return row ? { ...row, generation: 0, ownerGeneration: 0 } : null; },

@@ -30,8 +30,7 @@ import {
     FIXTURE_RESOURCE_HOST,
     FIXTURE_RESOURCE_KEY,
     FIXTURE_RESOURCES_JSON,
-    FIXTURE_TENANT_ID,
-} from "../support/identity-token-fixture.mjs";
+    FIXTURE_TENANT_ID, BEARER_CREDENTIAL } from "../support/identity-token-fixture.mjs";
 
 const missing = (name) => () => assert.fail(`the SDK does not export ${name}`);
 const identityTokenConfigFromEnv = cryptoModule.identityTokenConfigFromEnv ?? missing("identityTokenConfigFromEnv");
@@ -141,7 +140,7 @@ async function warmStore() {
     const store = memoryStore();
     const envelope = await sealIdentityToken(createFixtureKeyProvider(), {
         purpose: "cache", rootSessionId: TREE, resource: FIXTURE_RESOURCE_KEY, ownerProvider: OWNER.provider, ownerSubject: OWNER.subject,
-    }, CANARY);
+    }, CANARY, BEARER_CREDENTIAL);
     store.tokens.set(JSON.stringify([TREE, FIXTURE_RESOURCE_KEY, OWNER.provider, OWNER.subject]), { envelope, expiresAt: Date.now() + 3_600_000 });
     return store;
 }

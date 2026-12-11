@@ -31,7 +31,7 @@ import * as userFetchModule from "../../dist/identity-user-fetch.js";
 import { createIdentityScriptToolCaller } from "../../dist/workflow/identity-script-tools.js";
 import { SessionManager } from "../../dist/session-manager.js";
 import { createMemoryIdentityToolCallStore } from "../../dist/identity-tool-audit.js";
-import { FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, FIXTURE_RESOURCE_KEY, fixtureKeyProviderEnv } from "../support/identity-token-fixture.mjs";
+import { FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, FIXTURE_RESOURCE_KEY, fixtureKeyProviderEnv, BEARER_CREDENTIAL } from "../support/identity-token-fixture.mjs";
 import { setup as brokerSetup, BROKER_OWNER, BROKER_TREE } from "../support/identity-token-broker-fixture.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -93,7 +93,7 @@ function ownerSetup(identities, hooks = {}, store = null) {
         async getToken(req) {
             calls.broker.push({ ...req });
             await hooks.onGetToken?.();
-            return { token: CANARY, expiresAt: Date.now() + 3_600_000, lease: { id: "lease-1" } };
+            return { token: CANARY, credential: BEARER_CREDENTIAL, expiresAt: Date.now() + 3_600_000, lease: { id: "lease-1" } };
         },
         async assertCurrent() { await hooks.assertCurrent?.(); },
     };
@@ -431,7 +431,7 @@ test("a stopped script run cannot start an owner request, before or during the t
 test("the stop signal holds from the gate to the end of the request: a stop before send sends nothing, a stop during send aborts it", async () => {
     const identities = { [WF]: USER(), [ROOT]: USER() };
     let scheduleStop = () => {};
-    const broker = { async getToken() { return { token: CANARY, expiresAt: Date.now() + 3_600_000, lease: { id: "l" } }; },
+    const broker = { async getToken() { return { token: CANARY, credential: BEARER_CREDENTIAL, expiresAt: Date.now() + 3_600_000, lease: { id: "l" } }; },
         async assertCurrent() { scheduleStop(); } };
     const opts = { broker, resolveIdentity: async (id) => identities[id] ?? null, env: ENV, log: () => {} };
     // A stop scheduled k microtask turns after the dispatch check, for every k up to well past dispatch.

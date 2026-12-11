@@ -40,6 +40,8 @@ export const FIXTURE_WORKER_VAULT_CLIENT_ID = "44444444-4444-4444-4444-444444444
 /** A fictional user-token resource: what a deployment names in PILOTSWARM_IDENTITY_TOKEN_RESOURCES. */
 export const FIXTURE_RESOURCE_KEY = "example-api";
 export const FIXTURE_RESOURCE = "api://example-api";
+/** Credential metadata of an Entra bearer grant, as the portal seals it and the broker returns it. */
+export const BEARER_CREDENTIAL = Object.freeze({ version: 1, provider: "entra", kind: "bearer" });
 export const FIXTURE_RESOURCE_HOST = "api.example.test";
 export const FIXTURE_RESOURCES_JSON = JSON.stringify({ [FIXTURE_RESOURCE_KEY]: { provider: "entra", displayName: "Example API", resource: FIXTURE_RESOURCE } });
 export const FIXTURE_VAULT_HOST = "test-vault.vault.azure.net";

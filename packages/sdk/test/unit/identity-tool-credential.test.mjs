@@ -32,7 +32,7 @@ import { identityTokenCallContext } from "../../dist/identity-token-broker.js";
 import { foundryBearerTokenProvider } from "../../dist/foundry-credentials.js";
 import { AnthropicWifCredentials } from "../../dist/wif-credentials.js";
 import { runInIdentityTree, IDENTITY_STAMP_CREDENTIAL_REFUSED } from "../../dist/identity-stamp-guard.js";
-import { FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, FIXTURE_RESOURCE_KEY, fixtureKeyProviderEnv } from "../support/identity-token-fixture.mjs";
+import { FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, FIXTURE_RESOURCE_KEY, fixtureKeyProviderEnv, BEARER_CREDENTIAL } from "../support/identity-token-fixture.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CANARY = "CANARY-eyJ0eXAiOiJKV1Qi.credential-canary.sig";
@@ -62,7 +62,7 @@ function fakeBroker(calls, { brokerError = null, expiresIn = 3_600_000 } = {}) {
         async getToken(req) {
             calls.broker.push(req);
             if (brokerError) throw Object.assign(new Error("broker refused"), { code: brokerError });
-            return { token: CANARY, expiresAt: Date.now() + expiresIn, lease: { id: "lease-1" } };
+            return { token: CANARY, credential: BEARER_CREDENTIAL, expiresAt: Date.now() + expiresIn, lease: { id: "lease-1" } };
         },
         async assertCurrent() {},
     };

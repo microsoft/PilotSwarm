@@ -17,7 +17,7 @@ import * as identitySessions from "../../dist/identity-sessions.js";
 import * as userFetch from "../../dist/identity-user-fetch.js";
 import * as toolPolicy from "../../dist/identity-tool-policy.js";
 import { configureUserSessionSettings, parseUserSessionSettings, resetUserSessionSettingsForTests } from "../../dist/user-session-settings.js";
-import { FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, fixtureKeyProviderEnv } from "../support/identity-token-fixture.mjs";
+import { FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, fixtureKeyProviderEnv, BEARER_CREDENTIAL } from "../support/identity-token-fixture.mjs";
 
 const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";
 const CANARY = "CANARY-eyJ0eXAiOiJKV1Qi.workflow-user-canary.sig";
@@ -74,7 +74,7 @@ function stubUserTool(calls) {
 /** The worker's trusted delegation (createIdentityUserDelegation) over a test broker and a fake service. */
 function ownerDelegation(calls) {
     const broker = {
-        async getToken(req) { calls.broker.push(req); return { token: CANARY, expiresAt: Date.now() + 3_600_000, lease: { id: "lease-1" } }; },
+        async getToken(req) { calls.broker.push(req); return { token: CANARY, credential: BEARER_CREDENTIAL, expiresAt: Date.now() + 3_600_000, lease: { id: "lease-1" } }; },
         async assertCurrent() {},
     };
     const fetchImpl = async (url, init) => {

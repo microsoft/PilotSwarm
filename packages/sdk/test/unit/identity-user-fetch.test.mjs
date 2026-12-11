@@ -17,8 +17,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 
 import {
-    fixtureKeyProviderEnv, FIXTURE_RESOURCE, FIXTURE_RESOURCE_KEY, FIXTURE_RESOURCE_HOST, FIXTURE_RESOURCES_JSON,
-} from "../support/identity-token-fixture.mjs";
+    fixtureKeyProviderEnv, FIXTURE_RESOURCE, FIXTURE_RESOURCE_KEY, FIXTURE_RESOURCE_HOST, FIXTURE_RESOURCES_JSON, BEARER_CREDENTIAL } from "../support/identity-token-fixture.mjs";
 
 const loadMod = () => import("../../dist/identity-user-fetch.js");
 const loadSessions = () => import("../../dist/identity-sessions.js");
@@ -51,7 +50,7 @@ function captureConsole() {
 function setup({ broker, response } = {}) {
     const calls = { broker: [], fetch: [], checks: [] };
     const fakeBroker = broker ?? {
-        async getToken(req) { calls.broker.push(req); return { token: CANARY, expiresAt: Date.now() + 3_600_000, lease: { id: "lease-1" } }; },
+        async getToken(req) { calls.broker.push(req); return { token: CANARY, credential: BEARER_CREDENTIAL, expiresAt: Date.now() + 3_600_000, lease: { id: "lease-1" } }; },
         async assertCurrent(lease) { calls.checks.push(lease); },
     };
     const s = { calls, fakeBroker };
@@ -264,7 +263,7 @@ test("UF-03f every refusal tells the user what to do next, in plain words", asyn
     assert.match(err.message, /^IDENTITY_[A-Z_]+: User tokens are not configured on this worker; nothing was sent\. Next: ask an administrator to turn on user tokens, or use a regular session \(it runs as the cluster identity, not as you\)\.$/);
     nothing(s, "unconfigured");
     // An expired token handed back by the broker.
-    const exp = setup({ broker: { async getToken() { return { token: CANARY, expiresAt: Date.now() - 1 }; }, async assertCurrent() {} } });
+    const exp = setup({ broker: { async getToken() { return { token: CANARY, credential: BEARER_CREDENTIAL, expiresAt: Date.now() - 1 }; }, async assertCurrent() {} } });
     err = undefined;
     try { await (await userFetchFor(exp))(REQ, ITEM_URL); } catch (e) { err = e; }
     assert.match(err.message, new RegExp(`^IDENTITY_SIGNIN_EXPIRED: Your ${LABEL} token has expired; nothing was sent\\. Next: sign in to the portal again, then ask again\\.$`));
@@ -287,7 +286,7 @@ test("UF-03c an unknown broker failure becomes IDENTITY_TOKEN_UNAVAILABLE; its m
 
 test("UF-03d a missing or passed token deadline is not dispatched", async () => {
     for (const expiresAt of [Date.now() - 1, Number.NaN, undefined, "9999999999999", Number.POSITIVE_INFINITY]) {
-        const s = setup({ broker: { async getToken() { return { token: CANARY, expiresAt }; }, async assertCurrent() {} } });
+        const s = setup({ broker: { async getToken() { return { token: CANARY, credential: BEARER_CREDENTIAL, expiresAt }; }, async assertCurrent() {} } });
         await rejectsWith((await userFetchFor(s))(REQ, ITEM_URL), "IDENTITY_SIGNIN_EXPIRED");
         assert.equal(s.calls.fetch.length, 0, String(expiresAt));
     }
@@ -586,8 +585,8 @@ test("MODE-03 Run-as-me session with no or a failed token: an error, and no stam
     for (const broker of [
         { async getToken() { throw Object.assign(new Error("no"), { code: "IDENTITY_TOKEN_APPROVAL_DENIED" }); }, async assertCurrent() {} },
         { async getToken() { throw new Error("store down"); }, async assertCurrent() {} },
-        { async getToken() { return { token: CANARY, expiresAt: Date.now() - 1 }; }, async assertCurrent() {} },
-        { async getToken() { return { token: CANARY, expiresAt: Date.now() + 60_000 }; } },
+        { async getToken() { return { token: CANARY, credential: BEARER_CREDENTIAL, expiresAt: Date.now() - 1 }; }, async assertCurrent() {} },
+        { async getToken() { return { token: CANARY, credential: BEARER_CREDENTIAL, expiresAt: Date.now() + 60_000 }; } },
     ]) {
         const s = setup({ broker });
         const calls = { mi: [] };
@@ -706,7 +705,7 @@ test("UF-ABORT the caller's signal reaches the request: aborted before send mean
 
     const mid = setup();
     const ac2 = new AbortController();
-    mid.fakeBroker = { async getToken() { ac2.abort(); return { token: CANARY, expiresAt: Date.now() + 3_600_000 }; }, async assertCurrent() {} };
+    mid.fakeBroker = { async getToken() { ac2.abort(); return { token: CANARY, credential: BEARER_CREDENTIAL, expiresAt: Date.now() + 3_600_000 }; }, async assertCurrent() {} };
     await rejectsWith((await userFetchFor(mid))(REQ, ITEM_URL, { signal: ac2.signal }), "IDENTITY_DELEGATED_REQUEST_FAILED");
     assert.equal(mid.calls.fetch.length, 0, "aborted while the token was fetched: not sent");
 
@@ -727,7 +726,7 @@ test("UF-RACE the generation check is the last step before dispatch: a revoke it
     const order = [];
     const ok = setup();
     ok.fakeBroker = {
-        async getToken() { order.push("getToken"); return { token: CANARY, expiresAt: Date.now() + 3_600_000, lease: { id: "L" } }; },
+        async getToken() { order.push("getToken"); return { token: CANARY, credential: BEARER_CREDENTIAL, expiresAt: Date.now() + 3_600_000, lease: { id: "L" } }; },
         async assertCurrent(lease) { order.push(`check:${lease?.id}`); },
     };
     const okFetch = ok.fakeFetch;
@@ -736,20 +735,20 @@ test("UF-RACE the generation check is the last step before dispatch: a revoke it
     assert.deepEqual(order, ["getToken", "check:L", "fetch"]);
 
     const revoked = setup({ broker: {
-        async getToken() { return { token: CANARY, expiresAt: Date.now() + 3_600_000, lease: { id: "L" } }; },
+        async getToken() { return { token: CANARY, credential: BEARER_CREDENTIAL, expiresAt: Date.now() + 3_600_000, lease: { id: "L" } }; },
         async assertCurrent() { throw Object.assign(new Error(`revoked ${CANARY}`), { code: "IDENTITY_TOKEN_REVOKED" }); },
     } });
     await rejectsWith((await userFetchFor(revoked))(REQ, ITEM_URL), "IDENTITY_TOKEN_REVOKED");
     assert.equal(revoked.calls.fetch.length, 0, "nothing is sent after a revoke");
 
     const odd = setup({ broker: {
-        async getToken() { return { token: CANARY, expiresAt: Date.now() + 3_600_000, lease: { id: "L" } }; },
+        async getToken() { return { token: CANARY, credential: BEARER_CREDENTIAL, expiresAt: Date.now() + 3_600_000, lease: { id: "L" } }; },
         async assertCurrent() { throw new Error(`db ${CANARY}`); },
     } });
     await rejectsWith((await userFetchFor(odd))(REQ, ITEM_URL), "IDENTITY_TOKEN_UNAVAILABLE");
     assert.equal(odd.calls.fetch.length, 0);
 
-    const noCheck = setup({ broker: { async getToken() { return { token: CANARY, expiresAt: Date.now() + 3_600_000 }; } } });
+    const noCheck = setup({ broker: { async getToken() { return { token: CANARY, credential: BEARER_CREDENTIAL, expiresAt: Date.now() + 3_600_000 }; } } });
     await rejectsWith((await userFetchFor(noCheck))(REQ, ITEM_URL), "IDENTITY_TOKEN_UNAVAILABLE");
     assert.equal(noCheck.calls.fetch.length, 0);
 });
@@ -758,7 +757,7 @@ test("UF-ABORT-CHECK an abort while the generation check is awaited sends nothin
     const s = setup();
     const ac = new AbortController();
     s.fakeBroker = {
-        async getToken() { return { token: CANARY, expiresAt: Date.now() + 3_600_000, lease: { id: "L" } }; },
+        async getToken() { return { token: CANARY, credential: BEARER_CREDENTIAL, expiresAt: Date.now() + 3_600_000, lease: { id: "L" } }; },
         // The check still reports the lease current; the caller aborts while it runs.
         async assertCurrent() { await new Promise((r) => setTimeout(r, 5)); ac.abort(); await new Promise((r) => setTimeout(r, 5)); },
     };
@@ -769,7 +768,7 @@ test("UF-ABORT-CHECK an abort while the generation check is awaited sends nothin
 
 test("UF-EXPIRY a token that expires while the dispatch check runs is not sent", async () => {
     const s = setup({ broker: {
-        async getToken() { return { token: CANARY, expiresAt: Date.now() + 40, lease: {} }; },
+        async getToken() { return { token: CANARY, credential: BEARER_CREDENTIAL, expiresAt: Date.now() + 40, lease: {} }; },
         async assertCurrent() { await new Promise((resolve) => setTimeout(resolve, 80)); },
     } });
     await rejectsWith((await userFetchFor(s))(REQ, ITEM_URL), "IDENTITY_SIGNIN_EXPIRED");

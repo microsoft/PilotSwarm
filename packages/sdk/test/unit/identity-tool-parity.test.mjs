@@ -21,7 +21,7 @@ import { SessionManager } from "../../dist/session-manager.js";
 import * as identitySessions from "../../dist/identity-sessions.js";
 import * as policy from "../../dist/identity-tool-policy.js";
 import * as userFetch from "../../dist/identity-user-fetch.js";
-import { FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, fixtureKeyProviderEnv } from "../support/identity-token-fixture.mjs";
+import { FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, fixtureKeyProviderEnv, BEARER_CREDENTIAL } from "../support/identity-token-fixture.mjs";
 import { createIdentityScriptToolCaller } from "../../dist/workflow/identity-script-tools.js";
 import { configureUserSessionSettings, parseUserSessionSettings, resetUserSessionSettingsForTests } from "../../dist/user-session-settings.js";
 
@@ -116,7 +116,7 @@ function stubStampTool(calls) {
 
 function ownerDelegation(calls, identityOf) {
     const broker = {
-        async getToken(req) { calls.broker.push(req); return { token: CANARY, expiresAt: Date.now() + 3_600_000, lease: { id: "lease-1" } }; },
+        async getToken(req) { calls.broker.push(req); return { token: CANARY, credential: BEARER_CREDENTIAL, expiresAt: Date.now() + 3_600_000, lease: { id: "lease-1" } }; },
         async assertCurrent() {},
     };
     const fetchImpl = async (url, init) => {

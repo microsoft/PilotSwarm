@@ -26,8 +26,7 @@ import {
     fixtureProfileEnv,
     FIXTURE_RESOURCE,
     FIXTURE_RESOURCE_KEY,
-    FIXTURE_RESOURCES_JSON,
-} from "../support/identity-token-fixture.mjs";
+    FIXTURE_RESOURCES_JSON, BEARER_CREDENTIAL } from "../support/identity-token-fixture.mjs";
 
 // A module absent from the pre-fix build fails the test by assertion, not at link time.
 const load = async (m) => {
@@ -247,7 +246,7 @@ async function approve(store, data, { action = data.action, generation, tokenExp
     const { sealIdentityToken, identityTokenHandoffBinding } = await load("identity-token-crypto");
     const request = store.requests.get(data.requestId);
     const binding = identityTokenHandoffBinding({ ...request, action }, tokenExpiresAt);
-    const envelope = await sealIdentityToken(createFixtureKeyProvider(), binding, CANARY);
+    const envelope = await sealIdentityToken(createFixtureKeyProvider(), binding, CANARY, BEARER_CREDENTIAL);
     store.handoffs.set(data.requestId, { status: "approved", envelope, tokenExpiresAt, expiresAt: request.expiresAt,
         rootSessionId: request.rootSessionId, generation: generation ?? request.generation });
 }
@@ -316,7 +315,7 @@ test("REG-11 sign-in expired pauses the session through onSignInExpired", async 
     });
     const { sealIdentityToken } = await load("identity-token-crypto");
     const binding = { purpose: "cache", rootSessionId: "root-1", resource: FIXTURE_RESOURCE_KEY, ownerProvider: OWNER.provider, ownerSubject: OWNER.subject };
-    s.tokens.set(`root-1|${FIXTURE_RESOURCE_KEY}|${OWNER.subject}`, { envelope: await sealIdentityToken(createFixtureKeyProvider(), binding, CANARY), expiresAt: clock - 1 });
+    s.tokens.set(`root-1|${FIXTURE_RESOURCE_KEY}|${OWNER.subject}`, { envelope: await sealIdentityToken(createFixtureKeyProvider(), binding, CANARY, BEARER_CREDENTIAL), expiresAt: clock - 1 });
     await assert.rejects(broker.getToken(REQ), CODE("IDENTITY_SIGNIN_EXPIRED"));
     assert.deepEqual(paused, ["s1"]);
 });
