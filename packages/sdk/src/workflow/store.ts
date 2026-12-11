@@ -2136,7 +2136,13 @@ export class WorkflowStore {
         }
         const { rows } = await client.query(
             `SELECT s.session_id, s.deleted_at, s.is_system, s.session_kind, s.parent_session_id,
-                    s.identity_mode, s.identity_provider, s.identity_subject, COALESCE(s.root_session_id, s.session_id) AS root_session_id,
+                    CASE WHEN to_jsonb(s) ? 'identity_mode'
+                         THEN to_jsonb(s) ->> 'identity_mode'
+                         ELSE 'managed'
+                    END AS identity_mode,
+                    to_jsonb(s) ->> 'identity_provider' AS identity_provider,
+                    to_jsonb(s) ->> 'identity_subject' AS identity_subject,
+                    COALESCE(s.root_session_id, s.session_id) AS root_session_id,
                     u.provider AS owner_provider, u.subject AS owner_subject
                FROM ${this.t.sessions} s
                LEFT JOIN ${this.t.sessionOwners} so ON so.session_id = s.session_id
