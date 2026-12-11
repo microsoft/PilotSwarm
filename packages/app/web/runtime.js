@@ -4,7 +4,7 @@ import { resolveAuthProviderId } from "./auth/config.js";
 import { sealIdentityToken, keyProviderFromEnv, identityTokenConfigFromEnv, isAuthenticIdentityTokenKeyProvider, identityTokenHandoffBinding, resolveIdentityTokenResources, getIdentityTokenResource, credentialTargetOf, encodeDelegatedCredential, IDENTITY_TOKEN_NOT_IDENTITY_TREE, IDENTITY_TOKEN_REQUEST_NOT_FOUND, IDENTITY_TOKEN_HANDOFF_MAX_TTL_MS, sanitizeIdentityTokenRequestedScope } from "pilotswarm-sdk";
 import { createPortalDelegatedCredentialProviders, assertPortalCredentialSettings } from "./identity-credential-providers.js";
 import { identityTokenRouteError, IDENTITY_TOKEN_ROUTE_METHODS } from "./identity-token-route-errors.js";
-import { identityTokenDiagnostics } from "./identity-token-validate.js";
+import { identityTokenDiagnostics } from "./identity-providers/entra-portal.js";
 import { adminCanAccessResource, adminCapabilities, ADMIN_SCOPE_POLICY_VERSION, getOperation, isOwnerOnlyArtifact, normalizeCanvasSlot, CANVAS_SLOT_ERROR } from "pilotswarm-sdk/api";
 import { projectFleetAccounting, projectUserAccounting, projectAgentWorkerState, projectWorker } from "pilotswarm-sdk/api";
 import {
@@ -289,8 +289,15 @@ const PENDING_REQUEST_CONTEXT_FIELDS = Object.freeze([
     "toolName", "provider", "target", "maskedCall", "baseUrl",
 ]);
 
+function credentialBrowserOf(resources, providers, resourceKey) {
+    const resource = resources?.[resourceKey];
+    if (!resource) return null;
+    return resource.credentialBrowser
+        ?? (providers?.has?.(resource.provider) ? providers.get(resource.provider)?.browser ?? null : null);
+}
+
 /** One item of the owner's approval queue: display fields only, never token material. */
-function pendingIdentityTokenRequest(row, resources, iso) {
+function pendingIdentityTokenRequest(row, resources, providers, iso) {
     const sessionId = String(row.sessionId);
     const item = {
         requestId: String(row.requestId),
@@ -325,9 +332,15 @@ function pendingIdentityTokenRequest(row, resources, iso) {
     // The credential provider that owns the target: the page asks that provider's sign-in for the value.
     item.credentialProvider = resources[row.resource].provider;
     const credentialRequest = resources[row.resource].request;
-    const provider = resources[row.resource].credentialBrowser;
+    const provider = credentialBrowserOf(resources, providers, row.resource);
     if (provider?.passRequest !== false && credentialRequest && Object.keys(credentialRequest).length > 0) {
         item.credentialRequest = credentialRequest;
+    }
+    if (provider?.displayName) {
+        item.credentialBrowser = {
+            displayName: String(provider.displayName),
+            ...(provider.revokeUrl ? { revokeUrl: String(provider.revokeUrl) } : {}),
+        };
     }
     return item;
 }
@@ -892,7 +905,7 @@ export class PortalRuntime {
                     const requestId = String(row?.requestId ?? "");
                     if (!requestId || seen.has(requestId)) continue;
                     seen.add(requestId);
-                    requests.push(pendingIdentityTokenRequest(row, resources, iso));
+                    requests.push(pendingIdentityTokenRequest(row, resources, settings.providers, iso));
                 }
                 // Sessions whose sign-in request expired unanswered: ids, resource and time only.
                 const waiting = [];
@@ -918,12 +931,20 @@ export class PortalRuntime {
             }
             const rows = await this.transport.listOwnerIdentityTokens({ owner: ownerRef });
             return {
-                rows: (rows ?? []).map((row) => ({
+                rows: (rows ?? []).map((row) => {
+                    const browser = credentialBrowserOf(resources, settings.providers, row.resource);
+                    return ({
                     resource: String(row.resource),
                     sessionId: String(row.rootSessionId),
                     sessionShortId: String(row.rootSessionId).slice(0, 8),
                     sessionTitle: row.title ?? null,
                     resourceDisplayName: resources?.[row.resource]?.displayName ?? null,
+                    ...(browser ? {
+                        credentialBrowser: {
+                            displayName: browser.displayName,
+                            ...(browser.revokeUrl ? { revokeUrl: browser.revokeUrl } : {}),
+                        },
+                    } : {}),
                     lastApprovedAtUtc: iso(row.lastApprovedAt),
                     accessTokenExpiresAtUtc: iso(row.expiresAt),
                     accessTokenRemainingSeconds: Number.isFinite(row.expiresAt) ? Math.max(0, Math.floor((row.expiresAt - now) / 1000)) : null,
@@ -931,7 +952,8 @@ export class PortalRuntime {
                     consentExpiresAtUtc: null,
                     consentRemainingSeconds: null,
                     revocationScope: "session-tree",
-                })),
+                    });
+                }),
             };
         } catch (error) {
             throw this._identityTokenFailure(error);
@@ -1007,7 +1029,11 @@ export class PortalRuntime {
         }
         const provider = settings.providers.get(resource.provider);
         if (!provider.portal?.acceptHandoff) {
-            throw new IdentitySessionError("provider", "IDENTITY_TOKEN_PROVIDER_UNKNOWN", 500);
+            throw new IdentitySessionError(
+                "Delegated credentials are not configured for this provider.",
+                "IDENTITY_TOKEN_PORTAL_PROVIDER_NOT_CONFIGURED",
+                503,
+            );
         }
         const { expiresAt, credential } = await provider.portal.acceptHandoff(
             credentialTargetOf(resource), params.token, ownerRef, {

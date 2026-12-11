@@ -36,11 +36,10 @@ export function sessionAllowsSharing(session) {
 /** Plain text for the Settings "Connected sessions" pane. */
 export const CONNECTED_SESSIONS_TEXT = Object.freeze({
     title: "Connected sessions",
-    intro: "These Run as me sessions hold your sign-in token. Revoke stops a session from acting as you.",
+    intro: "These Run as me sessions hold a provider credential. Revoke stops a session from acting as you.",
     empty: "You have no connected sessions.",
-    note: "Revoke stops this cluster from using your token. For an emergency, use 'Sign out everywhere' in My Account. A token already issued can stay valid at Microsoft until it expires.",
-    emergencyHelp: "Emergency? How to revoke at Entra",
-    emergencyHelpUrl: "https://github.com/microsoft/PilotSwarm/blob/main/docs/identity-sessions-emergency-revocation.md",
+    note: "Revoke stops this cluster from using your credential. A credential already issued can remain valid at its provider until it expires.",
+    emergencyHelp: "Emergency? Open provider account controls",
     revoking: "Revoking…",
     revoked: "Revoked",
     auditFailed: "The revoke took effect, but its audit record could not be written.",
@@ -83,12 +82,15 @@ export function connectedSessionsView(rows, now = Date.now()) {
             lastApprovedAt: easternTime(row?.lastApprovedAtUtc) ?? "Unknown",
             lastServedAt: easternTime(row?.lastServedAtUtc) ?? "Not used yet",
             expires: expiresAt ? `${expiresAt}${remaining ? ` (${remaining})` : ""}` : "Unknown",
+            credentialProviderDisplayName: String(row?.credentialBrowser?.displayName || "credential provider"),
+            credentialProviderRevokeUrl: typeof row?.credentialBrowser?.revokeUrl === "string"
+                ? row.credentialBrowser.revokeUrl : null,
         };
     });
 }
 
 /** Keep only the non-secret fields of a connected-session row in UI state. */
 export function pickConnectedSessionRow(row) {
-    const keep = ["resource", "resourceDisplayName", "sessionId", "sessionShortId", "sessionTitle", "lastApprovedAtUtc", "accessTokenExpiresAtUtc", "lastServedAtUtc"];
+    const keep = ["resource", "resourceDisplayName", "credentialBrowser", "sessionId", "sessionShortId", "sessionTitle", "lastApprovedAtUtc", "accessTokenExpiresAtUtc", "lastServedAtUtc"];
     return Object.fromEntries(keep.map((k) => [k, row?.[k] ?? null]));
 }

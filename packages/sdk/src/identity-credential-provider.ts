@@ -63,14 +63,17 @@ export interface DelegatedCredentialProvider {
     resolveTarget(key: string, value: Record<string, unknown>): ResolvedCredentialTarget;
     /** Check the provider's own deployment settings; refuse when they are missing or malformed. */
     checkConfig(env: Env): unknown;
-    /** A browser value to a validated credential. Portal-capable providers expose this through `portal`. */
-    acceptHandoff?(target: CredentialTarget, browserValue: string, owner: CredentialOwner, options?: Record<string, unknown>): Promise<ValidatedCredential>;
     /** Credential kinds this provider accepts. Absent means bearer only. */
     readonly credentialKinds?: readonly string[];
     /** The portal-owned half. A registered portal provider must supply this, including an explicit no-op settings check. */
     readonly portal?: {
         checkSettings(profile: unknown, env: Env): void;
-        acceptHandoff: DelegatedCredentialProvider["acceptHandoff"];
+        acceptHandoff(
+            target: CredentialTarget,
+            browserValue: string,
+            owner: CredentialOwner,
+            options?: Record<string, unknown>,
+        ): Promise<ValidatedCredential>;
     };
     /** Provider-owned browser labels and optional recovery link. */
     readonly browser?: Readonly<{ displayName: string; revokeUrl?: string; passRequest?: boolean }>;
@@ -102,7 +105,6 @@ function assertProviderShape(provider: DelegatedCredentialProvider): void {
     const kinds = p?.credentialKinds ?? ["bearer"];
     if (!p || typeof p !== "object" || !ID_PATTERN.test(String(p.id ?? "")) || p.delegated !== true
         || typeof p.resolveTarget !== "function" || typeof p.checkConfig !== "function"
-        || (p.acceptHandoff != null && typeof p.acceptHandoff !== "function")
         || (p.portal != null && (typeof p.portal !== "object"
             || typeof p.portal.checkSettings !== "function" || typeof p.portal.acceptHandoff !== "function"))
         || (p.browser != null && (typeof p.browser !== "object" || typeof p.browser.displayName !== "string"
@@ -156,6 +158,7 @@ export function bearerCredential(token: string): DelegatedCredential {
     return { kind: "bearer", token: String(token ?? "") };
 }
 
+/** Portal host only: credential-envelope storage format, not a browser-adapter or tool-author API. */
 export const DELEGATED_CREDENTIAL_ENVELOPE_VERSION = 1;
 
 export interface DelegatedCredentialEnvelopeValue {
@@ -165,7 +168,9 @@ export interface DelegatedCredentialEnvelopeValue {
     credential: DelegatedCredential;
 }
 
-/** Encode one provider-returned credential. The crypto envelope authenticates the returned metadata. */
+/**
+ * Portal host only: encode the credential-envelope storage format. Not a browser-adapter or tool-author API.
+ */
 export function encodeDelegatedCredential(provider: string, credential: DelegatedCredential): {
     payload: string;
     metadata: { version: number; provider: string; kind: string };
@@ -186,7 +191,8 @@ export function encodeDelegatedCredential(provider: string, credential: Delegate
 }
 
 /**
- * Decode a sealed provider credential. A legacy raw value is bearer; a versioned object with no kind also maps to
+ * Portal host only: decode the credential-envelope storage format. Not a browser-adapter or tool-author API.
+ * A legacy raw value is bearer; a versioned object with no kind also maps to
  * bearer for cache/handoff compatibility. The expected provider and declared kind must agree.
  */
 export function decodeDelegatedCredential(

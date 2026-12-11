@@ -32,7 +32,7 @@ import {
 
 // The required profile settings (fake values); the validator reads them from the process environment.
 Object.assign(process.env, fixtureProfileEnv());
-import { validateIdentityToken } from "../identity-token-validate.js";
+import { validateIdentityToken } from "../identity-providers/entra-portal.js";
 import { errorDetail } from "../api/error-detail.js";
 import { createJsonRpcError } from "../server.js";
 
@@ -113,7 +113,7 @@ test("PH-01 the validator pins the client, refuses app-only tokens and requires 
         assertClean(reason, `${err.message}\n${err.stack}`, [token]);
     }
     // Client, tenant and owner are pinned: no setting or option widens them.
-    const mod = await import("../identity-token-validate.js");
+    const mod = await import("../identity-providers/entra-portal.js");
     assert.equal(mod.parseIdentityTokenAllowedOwners, undefined);
     const err = await refusal(validateIdentityToken(await mint({ appid: "11111111-1111-1111-1111-111111111111" }), vopts({ clientId: "11111111-1111-1111-1111-111111111111" })));
     assert.equal(err?.reason, "client");
@@ -338,8 +338,25 @@ test("PROVIDER-PORTAL a registered portal provider must own an explicit portal h
     });
     assert.throws(
         () => assertPortalCredentialSettings({ providers: { custom: { configured: true } } }, {}, registry),
-        { code: "IDENTITY_TOKEN_PORTAL_TENANT_MISMATCH" },
+        { code: "IDENTITY_TOKEN_PORTAL_PROVIDER_NOT_CONFIGURED" },
     );
+    const { runtime, handoffs } = fixture({
+        settings: {
+            providers: registry,
+            resources: {
+                ...RESOURCES,
+                [KEY]: { ...RESOURCES[KEY], provider: "custom", resource: "custom", scope: "custom:svc", request: { service: "svc" } },
+            },
+            env: { ...fixturePortalEnv(), PILOTSWARM_IDENTITY_TOKEN_RESOURCES: JSON.stringify({
+                [KEY]: { provider: "custom", resource: "custom", scope: "custom:svc", service: "svc" },
+            }) },
+        },
+    });
+    await assert.rejects(
+        runtime.call("submitIdentityToken", { sessionId: "ida", requestId: "r-1", action: "read repos", token: await mint() }, as(ALICE)),
+        (err) => err?.code === "IDENTITY_TOKEN_PORTAL_PROVIDER_NOT_CONFIGURED" && err?.status === 503,
+    );
+    assert.equal(handoffs.length, 0);
     const explicitNoop = createDelegatedCredentialRegistry();
     explicitNoop.register({
         ...registry.get("custom"),

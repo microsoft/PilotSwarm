@@ -7,35 +7,14 @@
  */
 import {
     createDelegatedCredentialRegistry,
-    createEntraDelegatedCredentialProvider,
     registerBuiltinDelegatedCredentialProviders,
     IDENTITY_CREDENTIAL_PROVIDERS_ENV,
     ENTRA_PROVIDER_ID,
-    bearerCredential,
     IdentitySessionError,
 } from "pilotswarm-sdk";
-import { validateIdentityToken } from "./identity-token-validate.js";
+import { createPortalEntraProvider } from "./identity-providers/entra-portal.js";
 
-export const IDENTITY_TOKEN_PORTAL_TENANT_MISMATCH = "IDENTITY_TOKEN_PORTAL_TENANT_MISMATCH";
-
-function createPortalEntraProvider() {
-    return createEntraDelegatedCredentialProvider({
-        // options: { resource, principal, keyResolver?, now?, env? } from the submit route.
-        async acceptHandoff(_target, browserValue, owner, options = {}) {
-            const { expiresAt } = await validateIdentityToken(browserValue, {
-                resource: options.resource, owner, principal: options.principal ?? null,
-                keyResolver: options.keyResolver, now: options.now, env: options.env,
-            });
-            return { issuer: "", subject: owner.subject, expiresAt, credential: bearerCredential(browserValue) };
-        },
-        checkPortalSettings(env, profile) {
-            const portalTenant = String(env?.PORTAL_AUTH_ENTRA_TENANT_ID ?? "").trim().toLowerCase();
-            if (!portalTenant || portalTenant !== profile?.tenantId) {
-                throw new IdentitySessionError("tenant", IDENTITY_TOKEN_PORTAL_TENANT_MISMATCH, 503);
-            }
-        },
-    });
-}
+export const IDENTITY_TOKEN_PORTAL_PROVIDER_NOT_CONFIGURED = "IDENTITY_TOKEN_PORTAL_PROVIDER_NOT_CONFIGURED";
 
 /**
  * After the complete token configuration holds: every configured provider's settings agree with the portal's
@@ -45,7 +24,13 @@ export function assertPortalCredentialSettings(config, env, registry) {
     const providers = registry ?? createPortalDelegatedCredentialProviders(env);
     for (const [id, settings] of Object.entries(config?.providers ?? {})) {
         const portal = providers.get(id)?.portal;
-        if (!portal) throw new IdentitySessionError("provider", IDENTITY_TOKEN_PORTAL_TENANT_MISMATCH, 503);
+        if (!portal || typeof portal.acceptHandoff !== "function") {
+            throw new IdentitySessionError(
+                "Delegated credentials are not configured for this provider.",
+                IDENTITY_TOKEN_PORTAL_PROVIDER_NOT_CONFIGURED,
+                503,
+            );
+        }
         portal.checkSettings(settings, env);
     }
 }

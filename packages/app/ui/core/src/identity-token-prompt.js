@@ -122,6 +122,14 @@ export function identityTokenQueueRequest(item) {
         && !Array.isArray(item.credentialRequest)) {
         request.credentialRequest = item.credentialRequest;
     }
+    if (item.credentialBrowser && typeof item.credentialBrowser === "object"
+        && typeof item.credentialBrowser.displayName === "string") {
+        request.credentialBrowser = {
+            displayName: item.credentialBrowser.displayName,
+            ...(typeof item.credentialBrowser.revokeUrl === "string"
+                ? { revokeUrl: item.credentialBrowser.revokeUrl } : {}),
+        };
+    }
     return request;
 }
 

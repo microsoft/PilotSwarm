@@ -37,7 +37,7 @@ import { identityTokenQueueRequest, sanitizeIdentityTokenApprovalEvent } from ".
 Object.assign(process.env, fixtureProfileEnv());
 
 process.env.PILOTSWARM_IDENTITY_SESSIONS = "1";
-import { validateIdentityToken, identityTokenDiagnostics } from "../identity-token-validate.js";
+import { validateIdentityToken, identityTokenDiagnostics } from "../identity-providers/entra-portal.js";
 
 const TENANT = FIXTURE_TENANT_ID;
 const KEY = FIXTURE_RESOURCE_KEY;
@@ -366,6 +366,10 @@ test("PT-13 the owner lists only their connected sessions: times in UTC, no toke
         lastApprovedAtUtc: new Date(NOW - 600_000).toISOString(),
         accessTokenExpiresAtUtc: new Date(NOW + 3_000_000).toISOString(), accessTokenRemainingSeconds: 3000,
         lastServedAtUtc: new Date(NOW - 60_000).toISOString(),
+        credentialBrowser: {
+            displayName: "Microsoft",
+            revokeUrl: "https://github.com/microsoft/PilotSwarm/blob/main/docs/identity-sessions-emergency-revocation.md",
+        },
         consentExpiresAtUtc: null, consentRemainingSeconds: null, revocationScope: "session-tree",
     });
     const bob = await runtime.call("listIdentityTokens", {}, as(BOB));
@@ -454,6 +458,10 @@ test("PT-18 the owner's approval queue lists pending requests from any of their 
         expiresAtUtc: new Date(NOW + 60_000).toISOString(), expiresAt: NOW + 60_000,
         toolName: "example_rest", provider: "Example API", target: "acct", maskedCall: "POST /{account}/{project}/items/query",
         credentialProvider: "entra",
+        credentialBrowser: {
+            displayName: "Microsoft",
+            revokeUrl: "https://github.com/microsoft/PilotSwarm/blob/main/docs/identity-sessions-emergency-revocation.md",
+        },
     });
     assert.doesNotMatch(JSON.stringify(res), /envelope|bearer|"token"/i);
     // Titles are read live by the page; prompt text and raw paths are never served.

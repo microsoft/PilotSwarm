@@ -127,6 +127,26 @@ function sendSpaIndex(res) {
     res.sendFile(path.join(DIST_DIR, "index.html"));
 }
 
+const PROVIDER_ID = /^[a-z][a-z0-9-]{0,31}$/;
+
+function browserDelegatedCredentialAssets(modules) {
+    const out = Object.create(null);
+    for (const [provider, filename] of Object.entries(modules ?? {})) {
+        if (!PROVIDER_ID.test(provider)) throw new Error(`Invalid browser delegated credential provider "${provider}".`);
+        if (typeof filename !== "string" || !path.isAbsolute(filename)) {
+            throw new Error(`Browser delegated credential module for "${provider}" must be an absolute path.`);
+        }
+        if (!/\.(?:m?js)$/i.test(filename)) {
+            throw new Error(`Browser delegated credential module for "${provider}" must be a JavaScript module.`);
+        }
+        const stat = fs.statSync(filename, { throwIfNoEntry: false });
+        if (!stat?.isFile()) throw new Error(`Browser delegated credential module for "${provider}" is not a regular file.`);
+        fs.accessSync(filename, fs.constants.R_OK);
+        out[provider] = Object.freeze({ filename, url: `/api/portal-credential-adapters/${provider}.mjs` });
+    }
+    return Object.freeze(out);
+}
+
 export async function startServer(opts = {}) {
     // Hard rule: with identity sessions on, stdout, stderr and Error stacks are scrubbed of tokens and keys.
     maybeInstallIdentityRedaction(process.env);
@@ -154,6 +174,7 @@ export async function startServer(opts = {}) {
         // The side pane's Workspace tab: only when this portal serves the workspace roots.
         workspaceFiles: Boolean(String(process.env.PORTAL_WORKSPACE_ROOTS || "").trim()),
     };
+    const browserCredentialAssets = browserDelegatedCredentialAssets(opts.browserDelegatedCredentialAdapterModules);
     const mode = getPortalMode();
     const useManagedIdentity = ["1", "true", "yes", "on"].includes(
         String(process.env.PILOTSWARM_USE_MANAGED_IDENTITY || "").toLowerCase(),
@@ -177,6 +198,16 @@ export async function startServer(opts = {}) {
     }));
     installApiCors(app, apiCorsAllowedOrigins);
     installJsonBodyLimits(app, { workspaceFileMb: Number(process.env.PORTAL_WORKSPACE_MAX_FILE_MB) });
+    for (const { filename, url } of Object.values(browserCredentialAssets)) {
+        app.get(url, (_req, res) => {
+            res.set("Cache-Control", "no-store");
+            res.type("text/javascript");
+            res.sendFile(filename);
+        });
+    }
+    portalConfig.browserDelegatedCredentialAdapters = Object.fromEntries(
+        Object.entries(browserCredentialAssets).map(([provider, asset]) => [provider, asset.url]),
+    );
 
     const { server, protocol } = createPortalServer({ app });
 

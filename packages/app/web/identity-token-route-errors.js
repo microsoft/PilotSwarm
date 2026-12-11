@@ -28,6 +28,10 @@ const IDENTITY_TOKEN_ROUTE_ERRORS = Object.freeze({
     IDENTITY_TOKEN_LOGIN_BYPASSES_RLS: { status: 503, message: "User tokens are not configured." },
     IDENTITY_TOKEN_REVOKE_NOT_MARKED: { status: 409, message: "The revoke was not recorded." },
     IDENTITY_TOKEN_PORTAL_TENANT_MISMATCH: { status: 503, message: "User tokens are not configured." },
+    IDENTITY_TOKEN_PORTAL_PROVIDER_NOT_CONFIGURED: {
+        status: 503,
+        message: "Delegated credentials are not configured for this provider. Contact your administrator.",
+    },
 });
 
 /** The token route methods. Every failure on them, start-up and authorization included, is mapped. */

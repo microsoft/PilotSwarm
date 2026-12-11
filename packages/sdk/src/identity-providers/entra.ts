@@ -143,7 +143,7 @@ export function resolveEntraTarget(key: string, value: Record<string, unknown>):
 
 export interface EntraProviderOptions {
     /** The portal's token validator (JWKS, tenant, client, audience, times, owner). Without one, handoffs refuse. */
-    acceptHandoff?: DelegatedCredentialProvider["acceptHandoff"];
+    acceptHandoff?: NonNullable<DelegatedCredentialProvider["portal"]>["acceptHandoff"];
     /** Extra settings checks on top of the profile (the portal adds its sign-in tenant). */
     checkConfig?: (env: Env, profile: IdentityTokenProfile) => void;
     /** Portal-only settings check, separate from the worker's deployment profile. */
@@ -184,10 +184,6 @@ export function createEntraDelegatedCredentialProvider(options: EntraProviderOpt
                 return accept(target, browserValue, owner, opts);
             },
         }),
-        async acceptHandoff(target: CredentialTarget, browserValue: string, owner: { provider: string; subject: string }, opts?: Record<string, unknown>): Promise<ValidatedCredential> {
-            if (!accept) throw unconfigured();
-            return accept(target, browserValue, owner, opts);
-        },
         recheck(stored: ValidatedCredential) {
             const token = stored?.credential?.token;
             if (stored?.credential?.kind !== "bearer" || typeof token !== "string" || !token) throw credentialUnsupported();

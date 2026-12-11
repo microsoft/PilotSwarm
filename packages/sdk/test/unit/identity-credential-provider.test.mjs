@@ -153,6 +153,7 @@ test("ENTRA-01 the built-in Entra provider: the subject is the token oid, and a 
     registerBuiltinDelegatedCredentialProviders(registry, env);
     assert.deepEqual(registry.ids(), [ENTRA_PROVIDER_ID]);
     const entra = registry.get(ENTRA_PROVIDER_ID);
+    assert.equal(Object.hasOwn(entra, "acceptHandoff"), false, "handoff exists only on the portal half");
     const target = { provider: ENTRA_PROVIDER_ID, key: "k", request: {}, hosts: [HOST] };
     const applied = await entra.apply(new Request(`https://${HOST}/`), { kind: "bearer", token: CANARY }, target);
     assert.equal(applied.headers.get("authorization"), `Bearer ${CANARY}`);

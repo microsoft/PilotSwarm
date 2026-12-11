@@ -16908,8 +16908,14 @@ function ConnectedSessionsPane({ controller, mobile = false }) {
                             React.createElement("td", null, row.lastServedAt),
                             React.createElement("td", null, revokeButton(row))))))),
         React.createElement("p", { className: "ps-admin-console__hint" }, text.note),
-        React.createElement("p", { className: "ps-admin-console__hint" },
-            React.createElement("a", { href: text.emergencyHelpUrl, target: "_blank", rel: "noopener noreferrer" }, text.emergencyHelp)));
+        rows.some((row) => row.credentialProviderRevokeUrl)
+            ? React.createElement("p", { className: "ps-admin-console__hint" },
+                rows.filter((row) => row.credentialProviderRevokeUrl).map((row) =>
+                    React.createElement("a", {
+                        key: `${row.sessionId}-provider`, href: row.credentialProviderRevokeUrl,
+                        target: "_blank", rel: "noopener noreferrer",
+                    }, `Emergency? Open ${row.credentialProviderDisplayName} account controls`)))
+            : null);
 }
 
 function AdminConsolePanel({ controller, mobile = false, navigation = null }) {

@@ -32,7 +32,7 @@ import {
 Object.assign(process.env, fixtureProfileEnv());
 import * as sdk from "pilotswarm-sdk";
 import { normalizeEntraPrincipal } from "../auth/normalize/entra.js";
-import { validateIdentityToken } from "../identity-token-validate.js";
+import { validateIdentityToken } from "../identity-providers/entra-portal.js";
 
 const resolveIdentityTokenResources = sdk.resolveIdentityTokenResources ?? (() => assert.fail("pilotswarm-sdk does not export resolveIdentityTokenResources"));
 

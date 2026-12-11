@@ -18,6 +18,7 @@ const ROW = {
     resourceDisplayName: "Example API", lastApprovedAtUtc: new Date(NOW - 600_000).toISOString(),
     accessTokenExpiresAtUtc: new Date(NOW + 3_000_000).toISOString(), accessTokenRemainingSeconds: 3000,
     lastServedAtUtc: new Date(NOW - 60_000).toISOString(), consentExpiresAtUtc: null, consentRemainingSeconds: null,
+    credentialBrowser: { displayName: "Acme Sign-in", revokeUrl: "https://example.invalid/account/security" },
     revocationScope: "session-tree", envelope: "must-not-survive",
 };
 
@@ -78,10 +79,12 @@ test("CS-03 the view shows Eastern times, remaining minutes, and the plain revok
     assert.equal(row.lastApprovedAt, "Dec 3, 11:50 AM EST");
     assert.equal(row.lastServedAt, "Dec 3, 11:59 AM EST");
     assert.equal(row.expires, "Dec 3, 12:50 PM EST (in 50 min)");
+    assert.equal(row.credentialProviderDisplayName, "Acme Sign-in");
+    assert.equal(row.credentialProviderRevokeUrl, "https://example.invalid/account/security");
     assert.equal(connectedSessionsView([{ ...ROW, lastServedAtUtc: null }], NOW)[0].lastServedAt, "Not used yet");
     assert.equal(CONNECTED_SESSIONS_TEXT.title, "Connected sessions");
     assert.equal(CONNECTED_SESSIONS_TEXT.empty, "You have no connected sessions.");
-    assert.equal(CONNECTED_SESSIONS_TEXT.note, "Revoke stops this cluster from using your token. For an emergency, use 'Sign out everywhere' in My Account. A token already issued can stay valid at Microsoft until it expires.");
+    assert.match(CONNECTED_SESSIONS_TEXT.note, /credential provider|provider/i);
 });
 
 test("CS-04 Revoke drops one session tree and removes its row; Revoke all empties the list", async () => {
@@ -112,7 +115,7 @@ test("CS-05 revoke shows Revoking… until the server's sweep finishes, then Rev
     assert.equal(CONNECTED_SESSIONS_TEXT.revoked, "Revoked");
     const all = JSON.stringify(CONNECTED_SESSIONS_TEXT);
     assert.doesNotMatch(all, /\brecall(s|ed)? (the|your|any) token|pulls? back/i);
-    assert.match(CONNECTED_SESSIONS_TEXT.note, /already issued can stay valid at Microsoft until it expires/);
+    assert.doesNotMatch(CONNECTED_SESSIONS_TEXT.note, /Microsoft|Entra/);
 });
 
 test("CS-06 a failed audit write is shown to the owner; no audit id is shown as proof", async () => {
@@ -128,8 +131,7 @@ test("CS-06 a failed audit write is shown to the owner; no audit id is shown as 
 
 test("CS-07 the view links an emergency help page; the page lists the Entra steps and the limit", async () => {
     const { readFile } = await import("node:fs/promises");
-    assert.equal(CONNECTED_SESSIONS_TEXT.emergencyHelp, "Emergency? How to revoke at Entra");
-    assert.match(CONNECTED_SESSIONS_TEXT.emergencyHelpUrl, /^https:\/\/[^\s]+\/docs\/identity-sessions-emergency-revocation\.md$/);
+    assert.equal(CONNECTED_SESSIONS_TEXT.emergencyHelp, "Emergency? Open provider account controls");
     const page = await readFile(new URL("../../../../../docs/identity-sessions-emergency-revocation.md", import.meta.url), "utf8");
     assert.match(page, /Sign out everywhere/);
     assert.match(page, /https:\/\/myaccount\.microsoft\.com/);

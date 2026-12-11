@@ -26,7 +26,31 @@
  * The "signature" reason now covers only a header that is not RS256.
  */
 import * as jose from "jose";
-import { identityTokenProfile, checkDelegatedTokenClaims } from "pilotswarm-sdk";
+import {
+    identityTokenProfile, checkDelegatedTokenClaims, createEntraDelegatedCredentialProvider,
+    bearerCredential, IdentitySessionError,
+} from "pilotswarm-sdk";
+
+export const IDENTITY_TOKEN_PORTAL_TENANT_MISMATCH = "IDENTITY_TOKEN_PORTAL_TENANT_MISMATCH";
+
+/** The Entra-owned portal half: tenant admission plus browser handoff validation. */
+export function createPortalEntraProvider() {
+    return createEntraDelegatedCredentialProvider({
+        async acceptHandoff(_target, browserValue, owner, options = {}) {
+            const { expiresAt } = await validateIdentityToken(browserValue, {
+                resource: options.resource, owner, principal: options.principal ?? null,
+                keyResolver: options.keyResolver, now: options.now, env: options.env,
+            });
+            return { issuer: "", subject: owner.subject, expiresAt, credential: bearerCredential(browserValue) };
+        },
+        checkPortalSettings(env, profile) {
+            const portalTenant = String(env?.PORTAL_AUTH_ENTRA_TENANT_ID ?? "").trim().toLowerCase();
+            if (!portalTenant || portalTenant !== profile?.tenantId) {
+                throw new IdentitySessionError("tenant", IDENTITY_TOKEN_PORTAL_TENANT_MISMATCH, 503);
+            }
+        },
+    });
+}
 
 export const IDENTITY_TOKEN_INVALID = "IDENTITY_TOKEN_INVALID";
 
