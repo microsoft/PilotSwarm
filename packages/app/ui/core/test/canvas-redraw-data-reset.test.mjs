@@ -31,7 +31,7 @@ function createController(transport = {}) {
     });
 }
 
-function drawEvent({ seq, slot = 1, rev, sizeBytes = 120, name, note = "" }) {
+function drawEvent({ seq, slot = 1, rev, sizeBytes = 120, name, note = "", responseContract }) {
     return {
         seq,
         sessionId: "s1",
@@ -43,6 +43,7 @@ function drawEvent({ seq, slot = 1, rev, sizeBytes = 120, name, note = "" }) {
             sizeBytes,
             ...(name !== undefined ? { name } : {}),
             ...(note ? { note } : {}),
+            ...(responseContract !== undefined ? { responseContract } : {}),
         },
     };
 }
@@ -181,25 +182,35 @@ test("re-selection clears stale cached durable dataPayload after a redraw while 
     assert.equal(view.sizeBytes, 420);
 });
 
-test("re-selection clears stale live-plane dataPayload even after canvas/seed bumped latestRev", async () => {
+test("re-selection clears plane-only dataPayload even after canvas/seed bumped latestRev and preserves responseContract", async () => {
+    const rev2Contract = { actions: { approve: { id: "number" } } };
     let phase = 1;
     const c = createController({
         getSessionEventsBefore: async (_sid, _before, _limit, types) => {
             if (types[0] === "session.canvas_updated") {
                 return phase === 1
                     ? [drawEvent({ seq: 10, slot: 1, rev: 1, name: "Old Page", note: "v1", sizeBytes: 100 })]
-                    : [drawEvent({ seq: 12, slot: 1, rev: 2, name: "Seeded Page", note: "v2", sizeBytes: 300 })];
+                    : [drawEvent({
+                        seq: 12, slot: 1, rev: 2, name: "Seeded Page", note: "v2",
+                        sizeBytes: 300, responseContract: rev2Contract,
+                    })];
             }
-            return [dataEvent({ seq: 11, slot: 1, dataRev: 1, planeSeq: 2, payload: { rows: 7 } })];
+            // Phase 1 has no durable tick yet (live plane delivered the tick and
+            // suppressed its durable copy). Phase 2 sees the old pre-redraw tick
+            // at seq 11 in durable history alongside rev 2 at seq 12.
+            return phase === 1
+                ? []
+                : [dataEvent({ seq: 11, slot: 1, dataRev: 1, planeSeq: 2, payload: { rows: 7 } })];
         },
     });
 
     await c.ensureCanvasSnapshot("s1");
-    // Live plane tick arrived while watching rev 1 (transient, no durable eventSeq).
+    // Plane-only transient tick: dataEventSeq stays 0 (matches production mirror covers()).
     c.applyCanvasDataEvent("s1", dataEvent({
         slot: 1, dataRev: 2, planeSeq: 2, transient: true,
         payload: { rows: 7 }, patch: { rows: 7 },
     }));
+    assert.equal(c.getState().canvas.bySessionId.s1?.dataEventSeq, 0);
     assert.deepEqual(selectCanvasView(c.getState()).dataPayload, { rows: 7 });
 
     // Background sessions-list refresh seeds latestRev: 2 before user switches back.
@@ -214,11 +225,12 @@ test("re-selection clears stale live-plane dataPayload even after canvas/seed bu
 
     const view = selectCanvasView(c.getState());
     assert.equal(view.latestRev, 2);
-    assert.equal(view.dataPayload, null, "stale plane payload from rev 1 must be cleared on re-selection");
+    assert.equal(view.dataPayload, null, "plane-only payload from rev 1 must be cleared by the controller pass");
     assert.equal(view.dataPatch, null);
     assert.equal(view.name, "Seeded Page");
     assert.equal(view.note, "v2");
     assert.equal(view.sizeBytes, 300);
+    assert.deepEqual(view.responseContract, rev2Contract, "clearData follow-up must preserve rev 2's responseContract");
 });
 
 test("live fallback redraw clears stale durable payload and rejects late pre-redraw durable ticks", () => {
@@ -238,6 +250,51 @@ test("live fallback redraw clears stale durable payload and rejects late pre-red
     // A fresh durable tick recorded after rev 2 applies normally.
     c.applyCanvasDataEvent("s1", dataEvent({ seq: 13, slot: 1, dataRev: 3, payload: { rows: 9 } }));
     assert.deepEqual(selectCanvasView(c.getState()).dataPayload, { rows: 9 });
+});
+
+test("live fallback redraw clears stale payload even when canvas/seed raised latestRev first", () => {
+    const c = createController({});
+    c.applyCanvasUpdate("s1", drawEvent({ seq: 10, slot: 1, rev: 1, name: "V1", note: "old", sizeBytes: 100 }));
+    c.applyCanvasDataEvent("s1", dataEvent({ seq: 11, slot: 1, dataRev: 1, payload: { rows: 7 } }));
+    assert.deepEqual(selectCanvasView(c.getState()).dataPayload, { rows: 7 });
+
+    // Sessions-list refresh seeds latestRev: 2 before durable canvas_updated arrives.
+    c.dispatch({
+        type: "canvas/seed",
+        entries: [{ sessionId: "s1", slot: 1, latestRev: 2, name: "V2", sizeBytes: 200 }],
+    });
+    assert.equal(selectCanvasView(c.getState()).latestRev, 2);
+
+    // Durable canvas_updated for rev 2 arrives with seq 12 > drawEventSeq 10.
+    c.applyCanvasUpdate("s1", drawEvent({ seq: 12, slot: 1, rev: 2, name: "V2", note: "new", sizeBytes: 200 }));
+    const afterRedraw = selectCanvasView(c.getState());
+    assert.equal(afterRedraw.latestRev, 2);
+    assert.equal(afterRedraw.dataPayload, null, "seeded latestRev must not block clearing stale rev 1 data");
+
+    // Late pre-redraw durable tick is rejected now that drawEventSeq advanced to 12.
+    c.applyCanvasDataEvent("s1", dataEvent({ seq: 11, slot: 1, dataRev: 2, payload: { lateOld: true } }));
+    assert.equal(selectCanvasView(c.getState()).dataPayload, null);
+
+    // Post-redraw durable tick applies normally.
+    c.applyCanvasDataEvent("s1", dataEvent({ seq: 13, slot: 1, dataRev: 3, payload: { rows: 9 } }));
+    assert.deepEqual(selectCanvasView(c.getState()).dataPayload, { rows: 9 });
+});
+
+test("direct canvas/snapshot reducer clears stale durable and seq-less legacy payloads on draw advance", () => {
+    // Clause 1: durable dataEventSeq <= snapshot eventSeq (even when rev matches after canvas/seed).
+    let state = createInitialState();
+    state = appReducer(state, { type: "canvas/updated", sessionId: "s1", slot: 1, rev: 1, eventSeq: 10, sizeBytes: 10 });
+    state = appReducer(state, { type: "canvas/data", sessionId: "s1", slot: 1, dataRev: 1, eventSeq: 11, durable: true, payload: { old: 1 } });
+    state = appReducer(state, { type: "canvas/seed", entries: [{ sessionId: "s1", slot: 1, latestRev: 2, sizeBytes: 20 }] });
+    state = appReducer(state, { type: "canvas/snapshot", sessionId: "s1", slot: 1, rev: 2, eventSeq: 12, sizeBytes: 20 });
+    assert.equal(state.canvas.bySessionId.s1?.dataPayload, null, "snapshot with eventSeq >= dataEventSeq clears durable payload");
+
+    // Clause 2: seq-less legacy draw advance (rev > existingRev, no active live plane).
+    let legacy = createInitialState();
+    legacy = appReducer(legacy, { type: "canvas/updated", sessionId: "s1", slot: 1, rev: 1, sizeBytes: 10 });
+    legacy = appReducer(legacy, { type: "canvas/data", sessionId: "s1", slot: 1, dataRev: 1, durable: true, payload: { legacy: 1 } });
+    legacy = appReducer(legacy, { type: "canvas/snapshot", sessionId: "s1", slot: 1, rev: 2, sizeBytes: 20 });
+    assert.equal(legacy.canvas.bySessionId.s1?.dataPayload, null, "seq-less snapshot advancing rev clears legacy payload");
 });
 
 test("live plane race guard: delayed durable canvas_updated keeps a fresh plane tick delivered after planeDocument", () => {
@@ -280,7 +337,9 @@ test("re-selection mid-fetch race guard: a live plane tick arriving while ensure
                 releaseDataFetch();
                 await dataFetchGate;
             }
-            return [dataEvent({ seq: 11, slot: 1, dataRev: 1, planeSeq: 2, payload: { old: 1 } })];
+            return phase === 1
+                ? []
+                : [dataEvent({ seq: 11, slot: 1, dataRev: 1, planeSeq: 2, payload: { old: 1 } })];
         },
     });
 

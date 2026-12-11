@@ -14,13 +14,16 @@ File: `packages/app/ui/core/test/canvas-redraw-data-reset.test.mjs`
 
 | # | Test Case | Expected Result Before Fix (RED) | Expected Result After Fix (GREEN) |
 |---|---|---|---|
-| 1 | Fresh cold load ignores a tick recorded before the slot's latest redraw (`draw rev 1 seq 10 -> tick {rows:7} seq 11 -> draw rev 2 seq 12`). | **FAIL:** `view.dataPayload` is `{rows:7}` and `view.latestDataRev` is `1`. | **PASS:** `view.latestRev === 2`, `view.dataPayload === null`, `view.latestDataRev === 0`. |
-| 2 | Fresh cold load replays a tick recorded after the redraw and ignores earlier ticks (`draw 1 seq 10 -> tick old seq 11 -> draw 2 seq 12 -> tick new seq 13`). | Passes or checks boundary (paired with stale-tick assertion on `dataEventSeq`). | **PASS:** `view.latestRev === 2`, `view.latestDataRev === 2`, `view.dataPayload` equals `{rows:9}`. |
+| 1 | Fresh cold load ignores a data tick recorded before the slot's latest redraw (`draw rev 1 seq 10 -> tick {rows:7} seq 11 -> draw rev 2 seq 12`). | **FAIL:** `view.dataPayload` is `{rows:7}` and `view.latestDataRev` is `1`. | **PASS:** `view.latestRev === 2`, `view.dataPayload === null`, `view.latestDataRev === 0`. |
+| 2 | Fresh cold load replays a post-redraw tick (`seq 13`), then a live redraw (`rev 3 seq 14`) clears `rev 2`'s durable payload. | **FAIL:** `view.dataPayload` stays `{rows:9}` after the `rev 3` redraw. | **PASS:** `rev 2` replays `{rows:9}`; `rev 3` clears `dataPayload` to `null`. |
 | 3 | Multi-slot cold load resets only the redrawn slot. Slot 1 redraws at `seq 14`; slot 2 draws at `seq 12` and ticks at `seq 13`. | **FAIL:** Slot 1 still replays its `seq 11` tick `{rows:7}`. | **PASS:** Slot 1 has `dataPayload === null`; slot 2 keeps `{chart:"bar"}`. |
-| 4 | Re-selection after switching away clears stale cached `dataPayload` when the slot redrew without a tick. Covers durable ticks, plane ticks, and prior `canvas/seed`. | **FAIL:** Cached `dataPayload` `{rows:7}` remains after `canvas/snapshotInvalidate` + `ensureCanvasSnapshot`. | **PASS:** `dataPayload === null`, `dataPatch === null`, and slot `name`/`note`/`sizeBytes` remain intact. |
-| 5 | Live fallback redraw (`applyCanvasUpdate` without a `canvas/planeDocument` ping) clears stale durable `dataPayload` and rejects a late pre-redraw durable `session.canvas_data` event. | **FAIL:** `dataPayload` stays `{rows:7}` after `rev 2` update; late `seq 11` tick still applies. | **PASS:** `rev 2` clears `dataPayload` to `null`; late `seq 11` tick is ignored; post-redraw `seq 13` tick applies. |
-| 6 | Live plane race guard: when `canvas/planeDocument` and a fresh transient plane tick (`planeSeq: 4`) arrive before the delayed durable `session.canvas_updated` (`rev: 2, seq: 12`), the fresh plane tick survives. | Guard test (must pass after fix without regression). | **PASS:** `dataPayload` stays `{fresh:true}` after delayed `applyCanvasUpdate` for `rev 2`. |
-| 7 | Re-selection mid-fetch race guard. A live plane tick arrives while `ensureCanvasSnapshot` awaits transport calls and must not be erased on completion. | Guard test (must pass after fix without regression). | **PASS:** New live tick `{live:1}` survives snapshot completion. |
+| 4 | Re-selection after switching away clears stale cached durable `dataPayload` when the slot redrew without a tick. | **FAIL:** Cached `dataPayload` `{rows:7}` remains after `canvas/snapshotInvalidate` + `ensureCanvasSnapshot`. | **PASS:** `dataPayload === null`, `dataPatch === null`, and `name`/`note`/`sizeBytes` remain intact. |
+| 5 | Re-selection clears plane-only `dataPayload` (`dataEventSeq === 0`) after `canvas/seed` bumped `latestRev`, with pre-redraw `seq 11` in durable history and a `responseContract` on `rev 2`. | **FAIL:** Cached plane `dataPayload` `{rows:7}` remains after re-selection. | **PASS:** `dataPayload === null`, `dataPatch === null`, metadata and `responseContract` survive. |
+| 6 | Live fallback redraw (`applyCanvasUpdate` without `canvas/planeDocument`) clears stale durable `dataPayload` and rejects a late pre-redraw durable tick. | **FAIL:** `dataPayload` stays `{rows:7}` after `rev 2` update. | **PASS:** `rev 2` clears `dataPayload`; late `seq 11` tick drops; `seq 13` tick applies. |
+| 7 | Live fallback redraw clears stale durable `dataPayload` and rejects late ticks even when `canvas/seed` raised `latestRev` to `2` first. | **FAIL:** `canvas/updated` returns early and `dataPayload` stays `{rows:7}`. | **PASS:** `drawEventSeq` advances to `12`, `dataPayload` clears, late `seq 11` drops, `seq 13` applies. |
+| 8 | Direct `canvas/snapshot` reducer clears stale durable (`dataEventSeq <= eventSeq`) and seq-less legacy (`rev > existingRev`, no plane) payloads on draw advance. | **FAIL:** Both reducer transitions leave old `dataPayload` intact. | **PASS:** Both transitions reset `dataPayload` to `null`. |
+| 9 | Live plane race guard: when `canvas/planeDocument` and a fresh transient plane tick (`planeSeq: 4`) arrive before delayed durable `session.canvas_updated` (`rev 2, seq 12`), the fresh tick survives. | Guard test (passes before fix; must stay green). | **PASS:** `dataPayload` stays `{fresh:true}` after delayed `applyCanvasUpdate`. |
+| 10 | Re-selection mid-fetch race guard. A live plane tick arrives while `ensureCanvasSnapshot` awaits transport calls and must not be erased on completion. | Guard test (passes before fix; must stay green). | **PASS:** New live tick `{live:1}` survives snapshot completion. |
 
 ---
 
@@ -51,7 +54,7 @@ unset PGHOST PGPORT PGUSER PGPASSWORD PGDATABASE PGSSLMODE AZURE_CLIENT_ID AZURE
 node --test packages/app/ui/core/test/canvas-redraw-data-reset.test.mjs
 ```
 
-Expected: failure on Cases 1, 3, 4, and 5 for the exact reasons listed above.
+Expected: 8 of 10 tests fail (Cases 1 through 8) for the exact reasons listed above; race-guard Cases 9 and 10 pass.
 
 ### 2. Targeted Test Suite (After Product Fix)
 

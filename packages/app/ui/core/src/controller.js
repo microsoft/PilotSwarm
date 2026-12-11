@@ -29,7 +29,7 @@ import {
     parseAskedAndAnsweredExchange,
 } from "./history.js";
 import { applySessionUsageEvent, cloneContextUsageSnapshot } from "./context-usage.js";
-import { validateCanvasAction, formatCanvasActionPrompt, createCanvasActionLimiter } from "./canvas-actions.js";
+import { validateCanvasAction, formatCanvasActionPrompt, createCanvasActionLimiter, positiveEventSeq } from "./canvas-actions.js";
 import { shouldKeepSessionWarning } from "./session-errors.js";
 import {
     computeLegacyLayout,
@@ -1903,11 +1903,6 @@ function workflowReadAttemptCurrent(attempt, identity) {
 function boundedWorkflowReadError(error) {
     const text = String(error?.message || error || "The request failed.");
     return text.length > 300 ? `${text.slice(0, 299)}…` : text;
-}
-
-function positiveEventSeq(value) {
-    const seq = Number(value);
-    return Number.isFinite(seq) && seq > 0 ? seq : 0;
 }
 
 export class PilotSwarmUiController {

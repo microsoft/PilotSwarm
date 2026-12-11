@@ -14,6 +14,7 @@ import { getPromptInputRows } from "./layout.js";
 import { SYSTEM_OWNER_KEY, isSessionListed, ownerKeyForOwner, selectSessionRows } from "./selectors.js";
 import { systemSessionSortOrder } from "./system-titles.js";
 import { createMotdState, createMotdAdminState, canReadMotd, motdPrincipal } from "./motd.js";
+import { positiveEventSeq } from "./canvas-actions.js";
 import {
     normalizeWorkflowPanelHeights, normalizeWorkflowPanelWidths, selectWorkflowTabContext, WORKFLOW_SIDE_TAB, workflowAncestorOf, workflowDefinitionName, workflowNodeStateOfSession, workflowOwnerId,
     workflowSelectionTarget,
@@ -57,11 +58,6 @@ function packageResponseIsStale(packages, action) {
     if (packages.selectedName !== action.name) return true;
     if (typeof action.seq === "number") return (packages.selectionSeq ?? 0) !== action.seq;
     return false;
-}
-
-function positiveEventSeq(value) {
-    const seq = Number(value);
-    return Number.isFinite(seq) && seq > 0 ? seq : 0;
 }
 
 function clearFeatureIdentity(features) {
@@ -5301,7 +5297,8 @@ function baseReducer(state, action) {
             const existing = state.canvas.bySessionId[key] || {};
             // Monotonic: replays and out-of-order merges must never regress
             // the known revision (freshness gates the FLIP, never the data).
-            if ((existing.latestRev || 0) >= rev) return state;
+            const existingRev = existing.latestRev || 0;
+            if (existingRev > rev) return state;
             const eventSeq = positiveEventSeq(action.eventSeq);
             const nextDrawEventSeq = eventSeq > 0
                 ? Math.max(existing.drawEventSeq || 0, eventSeq)
@@ -5310,6 +5307,23 @@ function baseReducer(state, action) {
                 (eventSeq > 0 && (existing.dataEventSeq || 0) > 0 && existing.dataEventSeq <= eventSeq)
                 || (!(existing.planeSeq > 0) && (!(existing.dataEventSeq > 0) || eventSeq === 0))
             );
+            if (existingRev === rev) {
+                if (eventSeq <= (existing.drawEventSeq || 0)) return state;
+                return {
+                    ...state,
+                    canvas: {
+                        ...state.canvas,
+                        bySessionId: {
+                            ...state.canvas.bySessionId,
+                            [key]: {
+                                ...existing,
+                                drawEventSeq: nextDrawEventSeq,
+                                ...(clearStaleData ? { dataPayload: null, dataPatch: null, dataEventSeq: 0 } : {}),
+                            },
+                        },
+                    },
+                };
+            }
             return {
                 ...state,
                 canvas: {

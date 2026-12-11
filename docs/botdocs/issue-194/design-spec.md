@@ -90,7 +90,7 @@ Every real `session_events` row carries a positive integer `seq`. Comparing `tic
 
 ## Chosen Design
 
-The fix updates only `packages/app/ui/core/src/controller.js` and `packages/app/ui/core/src/reducer.js`. No SDK, server, or storage code changes.
+The fix updates `packages/app/ui/core/src/canvas-actions.js`, `packages/app/ui/core/src/controller.js`, and `packages/app/ui/core/src/reducer.js`. No SDK, server, or storage code changes.
 
 ### 1. Cold-Load Filtering in `ensureCanvasSnapshot`
 
@@ -108,6 +108,7 @@ Each slot entry in `state.canvas.bySessionId[key]` tracks two optional internal 
 | Reducer Action | Condition | State Update |
 |---|---|---|
 | `canvas/updated` | `rev > existing.latestRev` | Advance `latestRev` and `drawEventSeq`. Clear `dataPayload` and `dataPatch` if `dataEventSeq <= eventSeq` or if no live plane tick (`planeSeq === 0`) and no newer `dataEventSeq` exists. |
+| `canvas/updated` | `rev === existing.latestRev && eventSeq > drawEventSeq` | Advance `drawEventSeq` and apply the same clear rule while keeping existing metadata unchanged. Handles a redraw seeded by `canvas/seed` before the durable event arrived. |
 | `canvas/snapshot` | `existing.latestRev <= rev` | Advance `drawEventSeq`. Clear `dataPayload`, `dataPatch`, and `dataEventSeq` if `clearData === true`, or `dataEventSeq <= eventSeq`, or (`rev > existingRev` with `planeSeq === 0` and no newer `dataEventSeq`). |
 | `canvas/data` | `durable && eventSeq > 0 && drawEventSeq > 0 && eventSeq <= drawEventSeq` | Return `state` unchanged. Ignore pre-redraw ticks and do not light the unseen badge. |
 | `canvas/data` | Tick accepted | Set `dataEventSeq = eventSeq` for durable ticks with `seq`, or `0` for transient plane ticks. |
