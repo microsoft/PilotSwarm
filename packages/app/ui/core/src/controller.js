@@ -9191,11 +9191,14 @@ export class PilotSwarmUiController {
     async _renewIdentityTokenSilently(request) {
         // A stale or closed renewal starts no sign-in: the tool already failed closed.
         if (!this._identityTokenStillOffered(request, Number(request.expiresAt))) return;
+        // The server confirms the request and its bound target before any credential is acquired.
+        const offered = await this._confirmIdentityTokenRequest(request);
+        if (!offered || !this._identityTokenStillOffered(offered, Number(offered.expiresAt))) return;
         let token;
         try {
             token = await this.transport.acquireIdentityToken({
-                provider: request.credentialProvider ?? null,
-                ...(request.credentialRequest ? { request: request.credentialRequest } : { scope: request.scope }),
+                provider: offered.credentialProvider ?? null,
+                ...(offered.credentialRequest ? { request: offered.credentialRequest } : { scope: offered.scope }),
                 interactive: false,
             });
         } catch {
@@ -9214,8 +9217,15 @@ export class PilotSwarmUiController {
             this.dispatch({ type: "ui/status", text: IDENTITY_TOKEN_EXPIRED_STATUS });
             return;
         }
-        const { retryError: _retryError, forceRefresh: forced, ...clean } = request;
+        const { retryError: _retryError, forceRefresh: forced, ...requested } = request;
         const forceRefresh = forced === true;
+        // The server confirms the request and its bound target before any credential is acquired.
+        const clean = await this._confirmIdentityTokenRequest(requested);
+        if (!clean || !this._identityTokenStillOffered(clean, Number(clean.expiresAt))) {
+            this._dequeueIdentityTokenRequest(requested.requestId);
+            this.dispatch({ type: "ui/status", text: IDENTITY_TOKEN_EXPIRED_STATUS });
+            return;
+        }
         let token;
         try {
             token = await this.transport.acquireIdentityToken(forceRefresh

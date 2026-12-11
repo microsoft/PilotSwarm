@@ -294,13 +294,17 @@ export async function checkSessionInteraction(
         throw new IdentitySessionError(message, code);
     };
     let lookup: SessionIdentityCatalog["getSessionIdentity"] | undefined;
-    try { lookup = catalog?.getSessionIdentity; } catch { lookup = undefined; }
+    let lookupBroken = false;
+    try { lookup = catalog?.getSessionIdentity; } catch { lookup = undefined; lookupBroken = true; }
     if (typeof lookup !== "function") {
         if (!failClosed) return;
-        // A catalog with no identity lookup predates identity sessions and holds only managed sessions: a caller that
-        // claims no identity is served as before. A caller that claims one cannot be checked here and is refused.
+        // A missing lookup is not proof that the store holds only managed sessions. The one exception keeps main's
+        // behaviour for a host catalog that has no lookup at all while identity sessions are off in this process (none
+        // can be created or run here), for a caller that claims no identity. A lookup that exists but cannot be read,
+        // or any claimed identity, is refused.
         const claimed = accessForm ? (source as { access: IdentityAccess | null | undefined }).access : null;
-        if (accessForm && !opts.workflow && opts.failClosed !== true && !claimed?.owner && !claimed?.sessionId) return;
+        if (accessForm && !opts.workflow && opts.failClosed !== true && !lookupBroken && lookup === undefined
+            && !claimed?.owner && !claimed?.sessionId && !identityFlagOn(process.env)) return;
         if (opts.workflow) refuse(`${IDENTITY_SESSION_DENIED}: ${action} refused: the session catalog cannot report session identities. Nothing was read or changed.`);
         refuse(`${action} refused: the session catalog cannot report session identities.`, IDENTITY_TRANSPORT_INCOMPATIBLE);
     }

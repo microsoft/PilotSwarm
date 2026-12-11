@@ -28,7 +28,7 @@ import {
     decodeDelegatedCredential,
 } from "./identity-credential-provider.js";
 import {
-    IDENTITY_TOKEN_RESOURCE_UNKNOWN, credentialTargetOf, getIdentityTokenResource, identityTokenResourceForAudience, legacyCredentialTargetOf,
+    IDENTITY_TOKEN_RESOURCE_UNKNOWN, credentialTargetOf, getIdentityTokenResource, identityTokenResourceForAudience,
     resolveIdentityTokenResources, type IdentityTokenResource,
 } from "./identity-token-resources.js";
 import { IdentitySessionError, identitySessionsEnabled, registerIdentityOwnerTokenTool, trustIdentityToolDelegate, trustedIdentityDelegateBinding } from "./identity-sessions.js";
@@ -457,9 +457,6 @@ export function createIdentityUserFetch(options: IdentityUserFetchOptions)
                 resource.provider,
                 provider.credentialKinds,
                 credentialMetadata,
-                typeof provider.admitLegacyBearer === "function"
-                    ? (legacy) => provider.admitLegacyBearer!(legacy, legacyCredentialTargetOf(resource))
-                    : undefined,
             );
             const credential = decoded.credential;
             const applied = await provider.apply(new Request(url.href, { headers }), credential, credentialTargetOf(resource, [url.host]));

@@ -12,7 +12,6 @@ import {
     delegatedCredentialProviders,
     IDENTITY_TOKEN_PROVIDER_UNKNOWN,
     type CredentialTarget,
-    type LegacyCredentialTarget,
     type DelegatedCredentialProvider,
     type DelegatedCredentialRegistry,
 } from "./identity-credential-provider.js";
@@ -85,15 +84,6 @@ function validate(key: string, value: Record<string, unknown>, providers: Delega
 /** The target a provider sees for a configured resource. */
 export function credentialTargetOf(resource: IdentityTokenResource, hosts: string[] = []): CredentialTarget {
     return { provider: resource.provider, key: resource.key, request: { ...resource.request }, hosts: [...hosts] };
-}
-
-/** The target a metadata-free legacy value is checked against: the configured resource, audiences and hosts. */
-export function legacyCredentialTargetOf(resource: IdentityTokenResource): LegacyCredentialTarget {
-    return {
-        ...credentialTargetOf(resource, resource.hosts ?? []),
-        resource: resource.resource,
-        audiences: [...(resource.audiences ?? [])],
-    };
 }
 
 function canonicalProviderValue(value: unknown): unknown {

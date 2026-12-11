@@ -25,7 +25,6 @@ import {
     type CredentialTarget,
     type DelegatedCredential,
     type DelegatedCredentialProvider,
-    type LegacyCredentialTarget,
     type ResolvedCredentialTarget,
     type ValidatedCredential,
 } from "../identity-credential-provider.js";
@@ -152,10 +151,6 @@ export interface EntraProviderOptions {
     checkPortalSettings?: (env: Env, profile: IdentityTokenProfile) => void;
 }
 
-function audienceKey(value: unknown): string {
-    return typeof value === "string" ? value.trim().replace(/\/+$/u, "").toLowerCase() : "";
-}
-
 /** A settings check returns nothing or throws; a promise or an explicit false is a refusal, never ignored. */
 function checkedPolicy(result: unknown): void {
     if (requireSynchronousPolicyResult(result) === false) throw unconfigured();
@@ -175,15 +170,6 @@ export function createEntraDelegatedCredentialProvider(options: EntraProviderOpt
             return profile;
         },
         credentialKinds: Object.freeze(["bearer"]),
-        // Rows from before providers existed were Entra bearer tokens; each is used only for the target its token names.
-        admitLegacyBearer(credential: DelegatedCredential, target: LegacyCredentialTarget) {
-            const token = credential?.token;
-            if (credential?.kind !== "bearer" || typeof token !== "string" || !token) throw credentialUnsupported();
-            const claims = checkDelegatedTokenClaims(identityTokenClaimsOf(token));
-            const named = new Set([target?.resource, ...(target?.audiences ?? [])].map(audienceKey).filter(Boolean));
-            const aud = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
-            if (!aud.some((value) => typeof value === "string" && named.has(audienceKey(value)))) throw credentialUnsupported();
-        },
         browser: Object.freeze({
             displayName: "Microsoft",
             revokeUrl: "https://github.com/microsoft/PilotSwarm/blob/main/docs/identity-sessions-emergency-revocation.md",

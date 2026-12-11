@@ -37,15 +37,13 @@ import {
     type IdentityTokenEnvelope,
     type IdentityTokenKeyProvider,
 } from "./identity-token-crypto.js";
-import { getIdentityTokenResource, identityTokenTargetBinding, legacyCredentialTargetOf, type IdentityTokenResource, type IdentityTokenResources } from "./identity-token-resources.js";
+import { getIdentityTokenResource, identityTokenTargetBinding, type IdentityTokenResource, type IdentityTokenResources } from "./identity-token-resources.js";
 import { identitySecret, type IdentitySecret } from "./identity-secret-redaction.js";
 import { sanitizeIdentityTokenRequestedScope, type IdentityTokenRequestContext } from "./identity-token-store.js";
 import {
     decodeDelegatedCredential,
     requireSynchronousPolicyResult,
     delegatedCredentialProviders,
-    DELEGATED_CREDENTIAL_ENVELOPE_VERSION,
-    type DelegatedCredential,
     type DelegatedCredentialRegistry,
 } from "./identity-credential-provider.js";
 
@@ -540,25 +538,23 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
             const req = { ...request, owner: { provider: owner.provider, subject: owner.subject } };
             const renewalKey = JSON.stringify([req.rootSessionId, req.resourceKey, owner.provider, owner.subject]);
             const expired = () => signInExpired(req.sessionId, resource.displayName);
-            // Every token returned, from a handoff or the token store, must pass its provider's recheck. A legacy value
-            // (no credential metadata) must also be admitted by its provider for this exact target; it is then served
-            // and stored again with the metadata it now has.
-            const legacyTarget = legacyCredentialTargetOf(resource);
-            const admitLegacy = typeof provider.admitLegacyBearer === "function"
-                ? (legacy: DelegatedCredential) => provider.admitLegacyBearer!(legacy, legacyTarget)
-                : undefined;
+            // Every token returned, from a handoff or the token store, must name its provider and kind and pass the
+            // provider's recheck. A legacy value (no credential metadata) is never decoded: no provider sees it.
             const checkGrant = (payload: string, credential?: CredentialMetadata): CredentialMetadata => {
-                const decoded = decodeDelegatedCredential(payload, resource.provider, provider.credentialKinds, credential, admitLegacy);
+                const decoded = decodeDelegatedCredential(payload, resource.provider, provider.credentialKinds, credential);
                 requireSynchronousPolicyResult(
                     provider.recheck({ issuer: "", subject: req.owner.subject, expiresAt: 0, credential: decoded.credential }),
                 );
-                return credential ?? { version: DELEGATED_CREDENTIAL_ENVELOPE_VERSION, provider: resource.provider, kind: decoded.credential.kind };
+                return credential!;
             };
+            const targetBinding = identityTokenTargetBinding(resource);
 
             // A silent renewal this broker asked for may have been answered: take that request's handoff only.
             const renewal = pendingRenewals.get(renewalKey);
             if (renewal) {
-                if (renewal.expiresAt <= now()) {
+                // A renewal asked for another target (its provider, request, audiences or hosts changed since) is never
+                // consumed: its answer stays unused and the stored token is checked as usual.
+                if (renewal.expiresAt <= now() || renewal.targetBinding !== targetBinding) {
                     pendingRenewals.delete(renewalKey);
                 } else {
                     const answered = await store.takeHandoff(renewal.requestId, now());
@@ -577,7 +573,19 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
                 }
             }
 
-            const cached = await store.getStoredToken(req.rootSessionId, req.resourceKey, req.owner);
+            let cached = await store.getStoredToken(req.rootSessionId, req.resourceKey, req.owner);
+            if (cached && credentialMetadata(cached.envelope) === undefined) {
+                // A row from before credentials named their provider: which target it was issued for cannot be proven,
+                // so it is never opened or served. Only the version read here is dropped, and the owner is asked again.
+                pendingRenewals.delete(renewalKey);
+                if (typeof store.evictStoredToken === "function" && Number.isSafeInteger(cached.generation)) {
+                    await store.evictStoredToken({
+                        rootSessionId: req.rootSessionId, resource: req.resourceKey, owner: req.owner,
+                        generation: cached.generation as number, envelope: cached.envelope,
+                    }).catch(() => false);
+                }
+                cached = null;
+            }
             if (cached && cached.expiresAt > now()) {
                 const token = await openIdentityToken(keyProvider, tokenBinding(req.rootSessionId, req.resourceKey, req.owner), cached.envelope);
                 let credential: CredentialMetadata;
