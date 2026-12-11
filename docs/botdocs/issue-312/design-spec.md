@@ -1,10 +1,10 @@
 # Issue 312: Harden Agent Package Staging Against Symlink Escapes
 
-**Status:** Proposed design for `microsoft/PilotSwarm` issue 312.  
+**Status:** Implemented design for `microsoft/PilotSwarm` issue 312.  
 **Base commit:** `f7e250c36d8252d0d0226fe64a4ce9fbd7374378` (`origin/main`).
 
 Manifest-mode staging currently checks listed paths only lexically and copies them with `fs.cpSync`.
-If a parent directory or nested subdirectory is a symlink pointing outside the package, staging follows the link and copies external files into the archive.
+If a parent directory is a symlink pointing outside the package, staging follows the link and copies external files into the archive.
 This design blocks all symlinks along listed paths and inside recursively copied directories before any bytes enter staging.
 
 ## Glossary
@@ -24,16 +24,20 @@ In manifest mode, `stageAgentPackageDir` copies declared entries into a temporar
 Validation then runs `walkPackageDir` on the staged directory rather than the source directory.
 
 Because `place` uses only a lexical `path.resolve` prefix check, a symlinked parent directory passes validation.
-`fs.cpSync` then dereferences the symlink and writes the outside file into staging as a regular file.
+`fs.cpSync` then resolves that parent symlink and writes the outside file into staging as a regular file.
 The later symlink walk sees only regular files, so the external file is packed and uploaded.
+
+For leaf symlinks and symlinks inside copied directories, `fs.cpSync` defaults to `dereference: false`.
+Those links land in staging as symlinks, so `stageAgentPackageDir` succeeds before `walkPackageDir` later rejects them with code `symlink`.
+Acceptance criterion 2 requires staging to reject them upfront with `invalid_layout_path` before anything reaches staging.
 
 | Scenario | Current behavior | Target behavior |
 |---|---|---|
-| `docs -> /outside`, `include: ["docs/secret.txt"]` | Copies `/outside/secret.txt` into staging and packs it. | Rejects with `invalid_layout_path` before copying. |
-| `include: ["docs"]`, `docs/sub -> /outside` | Recursively copies `/outside/*` into staging and packs it. | Rejects with `invalid_layout_path` before copying. |
-| `include: ["docs/link.txt"]` pointing inside or broken | Dereferences in-tree link or reports `layout_file_missing` for broken link. | Rejects with `invalid_layout_path` without following the link. |
+| `docs -> /outside`, `include: ["docs/secret.txt"]` | Follows parent symlink, copies `/outside/secret.txt` as a regular file, and packs it. | Rejects with `invalid_layout_path` before copying. |
+| `include: ["docs"]`, `docs/sub -> /outside` | Stages `docs/sub` as a symlink; `walkPackageDir` later fails with `symlink`. | Rejects with `invalid_layout_path` before copying. |
+| `include: ["docs/link.txt"]` (leaf symlink or dangling link) | Stages leaf link (later `symlink`) or reports `layout_file_missing` for dangling parent. | Rejects with `invalid_layout_path` without following the link. |
 | `plugin.json -> /outside/plugin.json` | Reads external manifest and writes a regular staged `plugin.json`. | Rejects with `symlink` before reading the target. |
-| `CHANGELOG.md -> /outside/secret` (auto-staged) | Copies external file into staging as `CHANGELOG.md`. | Rejects with `invalid_layout_path` before copying. |
+| `CHANGELOG.md -> /outside/secret` (auto-staged) | Stages symlink (later `symlink`), or silently omits dangling `CHANGELOG.md`. | Rejects with `invalid_layout_path` before copying. |
 | Ordinary in-tree manifest layout | Stages, validates, and packs canonically. | Unchanged; produces byte-identical archives. |
 
 <svg viewBox="0 0 820 270" width="100%" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Staging symlink check flow">
