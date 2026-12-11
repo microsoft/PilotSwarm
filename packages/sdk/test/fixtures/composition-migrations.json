@@ -1,7 +1,7 @@
 [
   {
     "path": "src/cms-migrations.ts",
-    "blob": "9bf05b1a7d3970db72d53312826030a4c51374d5"
+    "blob": "cf16049e6da43edffd0921193bdde6bb1ec8d8e8"
   },
   {
     "path": "src/facts-migrations.ts",
@@ -260,6 +260,10 @@
     "blob": "0197943a310647cf8f6d9239f929b4c83cc644d9"
   },
   {
+    "path": "src/migrations/0106_diff.md",
+    "blob": "1a99b365d0c0c88e2b38f2930d996ed4b1c9f261"
+  },
+  {
     "path": "src/migrations/base-agent-v2-0079.ts",
     "blob": "43e8d89bb3bb63bbfd93992f99d3d93f3ccb8c1d"
   },
@@ -350,6 +354,10 @@
   {
     "path": "src/migrations/turn-control-0083.ts",
     "blob": "8b49060c1c97b30984044dc87466a275f21b2ad8"
+  },
+  {
+    "path": "src/migrations/turn-control-soft-delete-0106.ts",
+    "blob": "e31e03c4e3e45d67f68228358aaf3cb01a910fb6"
   },
   {
     "path": "src/migrations/workflow-0088.ts",

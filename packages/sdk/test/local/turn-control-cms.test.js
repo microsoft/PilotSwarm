@@ -580,3 +580,149 @@ describe("turn control procedures (migration 0082)", () => {
         expect(settings.rows).toEqual([{ enabled: false, allow_user_override: false }]);
     }, TIMEOUT);
 });
+
+describe("soft delete closes open turn controls (migration 0106)", () => {
+    async function sessionDeleteState(sessionId) {
+        const { rows } = await pool.query(
+            `SELECT active_turn_index, deleted_at FROM "${env.cmsSchema}".sessions WHERE session_id = $1`,
+            [sessionId],
+        );
+        return rows[0];
+    }
+
+    it("soft-deleting a live session closes open steer, open stop, and unclosed carried steer once with terminal and clears active_turn_index", async () => {
+        const s = await newSession();
+        await catalog.turnStart(s, 1);
+        const late = await steer(s, "late");
+        await catalog.completeTurnWriteback(writebackInput(s, 1));
+        await catalog.turnEnd(s, 1, 0, "other", []);
+        await catalog.turnStart(s, 2);
+        const openSteer = await steer(s, "open steer");
+        const openStop = await stop(s, "open stop");
+
+        expect((await sessionDeleteState(s)).active_turn_index).toBe(2);
+
+        await catalog.softDeleteSession(s);
+
+        const row = await sessionDeleteState(s);
+        expect(row.deleted_at).not.toBe(null);
+        expect(row.active_turn_index).toBe(null);
+        expect(await outcomes(s)).toMatchObject({
+            [late.seq]: "carried",
+            [openSteer.seq]: "not_delivered",
+            [openStop.seq]: "stopped",
+        });
+        expect(await closings(s)).toEqual([
+            { seqs: [late.seq], turnIndex: expect.any(Number), reason: "terminal" },
+        ]);
+
+        // Repeat soft delete is idempotent and writes no duplicate events.
+        await catalog.softDeleteSession(s);
+        expect((await closings(s)).length).toBe(1);
+        expect((await events(s, ["session.control_outcome"])).length).toBe(3);
+    }, TIMEOUT);
+
+    it("soft-deleting a session with nothing open writes no control events and clears active_turn_index", async () => {
+        const idle = await newSession();
+        await catalog.softDeleteSession(idle);
+        expect((await sessionDeleteState(idle)).deleted_at).not.toBe(null);
+        expect((await sessionDeleteState(idle)).active_turn_index).toBe(null);
+        expect(await events(idle, ["session.control_outcome", "session.carried_steers_closed"])).toEqual([]);
+
+        const running = await newSession();
+        await catalog.turnStart(running, 1);
+        await catalog.softDeleteSession(running);
+        const row = await sessionDeleteState(running);
+        expect(row.deleted_at).not.toBe(null);
+        expect(row.active_turn_index).toBe(null);
+        expect(await events(running, ["session.control_outcome", "session.carried_steers_closed"])).toEqual([]);
+    }, TIMEOUT);
+
+    it("soft-deleting a system session still raises without closing controls; deleting a missing session writes nothing", async () => {
+        const sys = await newSession({ isSystem: true });
+        await catalog.turnStart(sys, 1);
+        const open = await steer(sys, "stay open");
+
+        await expect(catalog.softDeleteSession(sys)).rejects.toThrow(/Cannot delete system session/);
+
+        const row = await sessionDeleteState(sys);
+        expect(row.deleted_at).toBe(null);
+        expect(row.active_turn_index).toBe(1);
+        expect((await outcomes(sys))[open.seq]).toBeUndefined();
+        expect(await events(sys, ["session.control_outcome", "session.carried_steers_closed"])).toEqual([]);
+
+        const missing = sid();
+        await catalog.softDeleteSession(missing);
+        expect(await events(missing)).toEqual([]);
+    }, TIMEOUT);
+
+    it("concurrent turnControlAdd during softDeleteSession serializes on the session row lock and refuses not_found", async () => {
+        const s = await newSession();
+        await catalog.turnStart(s, 1);
+        const first = await steer(s, "before delete");
+
+        const deleter = await pool.connect();
+        try {
+            await deleter.query("BEGIN");
+            await deleter.query(`SELECT "${env.cmsSchema}".cms_soft_delete_session($1)`, [s]);
+            let settledBeforeCommit = false;
+            const racing = steer(s, "during delete").then((res) => {
+                settledBeforeCommit = true;
+                return res;
+            });
+            await deleter.query("SELECT pg_sleep(0.25)");
+            expect(settledBeforeCommit).toBe(false);
+            await deleter.query("COMMIT");
+            expect(await racing).toEqual({ refused: "not_found" });
+        } finally {
+            await deleter.query("ROLLBACK").catch(() => {});
+            deleter.release();
+        }
+
+        expect((await sessionDeleteState(s)).active_turn_index).toBe(null);
+        expect(await outcomes(s)).toEqual({ [first.seq]: "not_delivered" });
+        expect((await events(s, ["user.steer"])).map((e) => e.seq)).toEqual([first.seq]);
+    }, TIMEOUT);
+
+    it("upgrades a database from 0105 to 0106 idempotently and escapes quote-bearing schema names", async () => {
+        const quoted = CMS_MIGRATIONS("pilot\"swarm").find((m) => m.version === "0106");
+        expect(quoted).toBeDefined();
+        expect(quoted.name).toBe("turn_control_soft_delete");
+        expect(quoted.sql).toContain("\"pilot\"\"swarm\".");
+        expect(quoted.sql).not.toContain("\"pilot\"swarm\"");
+
+        const schema = `${TEST_SCHEMA_PREFIX}_turn_control_0106_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
+        try {
+            await runMigrations(pool, schema, CMS_MIGRATIONS(schema).filter((m) => m.version <= "0105"), 0x63_6D_73);
+            await runCmsMigrations(pool, schema);
+            await runCmsMigrations(pool, schema);
+
+            const { rows } = await pool.query(
+                `SELECT version, name FROM "${schema}".schema_migrations WHERE version = '0106'`,
+            );
+            expect(rows).toEqual([{ version: "0106", name: "turn_control_soft_delete" }]);
+
+            const upgraded = await PgSessionCatalogProvider.create(env.store, schema);
+            await upgraded.initialize();
+            try {
+                const s = sid();
+                await upgraded.createSession(s, { model: "m" });
+                await upgraded.turnStart(s, 1);
+                const open = await upgraded.turnControlAdd(s, "steer", "pending", rid(), null);
+                await upgraded.softDeleteSession(s);
+                const { rows: sRows } = await pool.query(
+                    `SELECT active_turn_index, deleted_at FROM "${schema}".sessions WHERE session_id = $1`,
+                    [s],
+                );
+                expect(sRows[0].deleted_at).not.toBe(null);
+                expect(sRows[0].active_turn_index).toBe(null);
+                const evs = await upgraded.getSessionEvents(s, 0, 100, ["session.control_outcome"]);
+                expect(evs.map((e) => e.data)).toEqual([{ seq: open.seq, turn: 1, outcome: "not_delivered" }]);
+            } finally {
+                await upgraded.close();
+            }
+        } finally {
+            await pool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+        }
+    }, TIMEOUT);
+});
