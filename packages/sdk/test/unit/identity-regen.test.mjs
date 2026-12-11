@@ -54,6 +54,17 @@ test("REGEN-ID-3 an unreadable identity refuses the spawn (fail closed)", async 
     await assert.rejects(run(ctx, { sessionId: "ida-root", epoch: 0, attemptId: "a1" }), /cms down/);
 });
 
+test("REGEN-ID-3a missing identity methods, rows and modes refuse the spawn", async () => {
+    for (const cat of [
+        catalog({ getSessionIdentity: undefined }),
+        catalog({ getSessionIdentity: async () => null }),
+        catalog({ getSessionIdentity: async () => ({ mode: "unknown", rootSessionId: "missing" }) }),
+    ]) {
+        const run = spawnActivity(cat);
+        await assert.rejects(run(ctx, { sessionId: "missing", epoch: 0, attemptId: "a1" }), /identity lookup unavailable|unknown session|unknown identity mode/i);
+    }
+});
+
 function memoryStore() {
     const files = new Map();
     return {
@@ -76,4 +87,17 @@ test("REGEN-ID-4 the in-activity distill stays deterministic for a Run-as-me ses
     assert.equal(modelLookups, 0, "no model is resolved for a Run-as-me session");
     await runRegenDistill(deps, { sessionId: "m-alice", epoch: 0, attemptId: "a2" });
     assert.ok(modelLookups > 0, "a regular session still tries the LLM distiller");
+});
+
+test("REGEN-ID-4a the in-activity distiller refuses an unknown session before model lookup", async (t) => {
+    const prev = process.env.PILOTSWARM_REGEN_LLM_DISTILLER;
+    process.env.PILOTSWARM_REGEN_LLM_DISTILLER = "1";
+    t.after(() => { if (prev === undefined) delete process.env.PILOTSWARM_REGEN_LLM_DISTILLER; else process.env.PILOTSWARM_REGEN_LLM_DISTILLER = prev; });
+    let modelLookups = 0;
+    const deps = {
+        catalog: catalog({ getSessionIdentity: async () => null }), artifactStore: memoryStore(),
+        resolveModelOptions: () => { modelLookups++; return null; }, trace() {},
+    };
+    await assert.rejects(runRegenDistill(deps, { sessionId: "missing", epoch: 0, attemptId: "a1" }), /unknown session/i);
+    assert.equal(modelLookups, 0);
 });

@@ -580,11 +580,18 @@ export function parseDistillerResponse(text: string): ResumePackage {
     return normalizePackage(extractJson(text));
 }
 
-/** True when the session runs as its user (identity mode "user"). A failed lookup throws (fail closed). */
-export async function isIdentityTreeSession(catalog: SessionCatalog, sessionId: string): Promise<boolean> {
-    if (typeof catalog.getSessionIdentity !== "function") return false;
+/** The trusted identity mode of a session. Unknown bindings are never treated as managed. */
+export async function sessionIdentityMode(catalog: SessionCatalog, sessionId: string): Promise<"managed" | "user"> {
+    if (typeof catalog.getSessionIdentity !== "function") throw new Error("identity lookup unavailable for regeneration");
     const identity = await catalog.getSessionIdentity(sessionId);
-    return identity?.mode === "user";
+    if (!identity) throw new Error(`unknown session ${sessionId} during regeneration identity lookup`);
+    if (identity.mode === "managed" || identity.mode === "user") return identity.mode;
+    throw new Error(`unknown identity mode for session ${sessionId}`);
+}
+
+/** True when the session runs as its user (identity mode "user"). */
+export async function isIdentityTreeSession(catalog: SessionCatalog, sessionId: string): Promise<boolean> {
+    return await sessionIdentityMode(catalog, sessionId) === "user";
 }
 
 export async function runRegenDistill(
