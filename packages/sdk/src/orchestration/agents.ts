@@ -828,12 +828,15 @@ export function* handleSubAgentAction(
                 return true;
             }
 
-            const activeCount = state.subAgents.filter(a => a.status === "running").length;
+            // Every child that has not ended counts, including idle and
+            // input_required ones: an idle child stays alive until the parent
+            // completes, cancels or deletes it (system prompt rule 12).
+            const activeCount = state.subAgents.filter(a => !isSubAgentTerminalStatus(a.status)).length;
             if (activeCount >= MAX_SUB_AGENTS) {
-                ctx.traceInfo(`[orch] spawn_agent denied: ${activeCount}/${MAX_SUB_AGENTS} agents running`);
+                ctx.traceInfo(`[orch] spawn_agent denied: ${activeCount}/${MAX_SUB_AGENTS} agents not ended`);
                 queueFollowup(runtime,
-                    `[SYSTEM: spawn_agent failed — you already have ${activeCount} running sub-agents (max ${MAX_SUB_AGENTS}). ` +
-                    `Wait for some to complete before spawning more.]`);
+                    `[SYSTEM: spawn_agent failed — you already have ${activeCount} sub-agents that have not ended, idle ones included (max ${MAX_SUB_AGENTS}). ` +
+                    `Complete, cancel or delete finished sub-agents before spawning more.]`);
                 return true;
             }
 
