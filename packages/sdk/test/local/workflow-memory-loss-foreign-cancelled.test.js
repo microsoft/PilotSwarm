@@ -274,7 +274,7 @@ describe("Workflow memory-loss fence with foreign_cancelled_winner (issue #433)"
         ]);
     });
 
-    it("records exactly one session_lost when the racing older build decided the visit before its cancelled commit won", async () => {
+    it("records no false memory loss when the racing older build decided the visit and its committed snapshot won", async () => {
         const sessionId = `wf-fcw-racer-${randomUUID()}`;
         let call = 0;
         const h = await makeWorkflowForeignWinnerHarness({
@@ -284,7 +284,8 @@ describe("Workflow memory-loss fence with foreign_cancelled_winner (issue #433)"
                 call += 1;
                 appendEvent(dirA, sessionId, `turn-${call}`);
                 if (call === 2) {
-                    // Older build decided the visit in the workflow store, then lost its lock and committed cancelled.
+                    // Older build decided the visit in the workflow store and committed that conversation at v2.
+                    // The deciding conversation is the one stored, so this attempt must not record a false loss.
                     fence.nodeState = "completed";
                     await commitCompetingAttempt({
                         storeB,
@@ -305,9 +306,11 @@ describe("Workflow memory-loss fence with foreign_cancelled_winner (issue #433)"
 
         expect(result.type).toBe("completed");
         expect(result.snapshotVersion).toBe(2);
-        expect(h.fence.lost).toEqual([
-            { nodeExecutionId: NX2, childSessionId: sessionId, reason: "session_lost" },
-        ]);
+        expect(h.recordedEvents).toContainEqual(expect.objectContaining({
+            eventType: "session.snapshot_unpublished",
+            data: expect.objectContaining({ reason: "foreign_cancelled_winner", modelMemoryCommitted: false }),
+        }));
+        expect(h.fence.lost).toEqual([]);
     });
 
     it("same-turnKey adoption of a real completed result records no memory loss", async () => {

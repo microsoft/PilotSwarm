@@ -5,7 +5,7 @@
 - **Repository:** `microsoft/PilotSwarm` (`pilotswarm`)
 - **Pinned Base SHA:** `f7e250c36d8252d0d0226fe64a4ce9fbd7374378` (`origin/main`)
 
-When a continued Workflow agent visit is decided and its turn ends with `foreign_cancelled_winner`, the memory-loss fence currently skips recording the loss. That skip leaves the next cycle unaware that the visit's conversation did not reach the snapshot store. This design updates the fence to treat `foreign_cancelled_winner` as an unpublished `session_lost` outcome while keeping real same-turnKey adoptions untouched.
+When a continued Workflow agent visit is decided by this turn and its commit ends with `foreign_cancelled_winner`, the memory-loss fence currently skips recording the loss. That skip leaves the next cycle unaware that this attempt's conversation did not reach the snapshot store. This design updates the fence to treat `foreign_cancelled_winner` as an unpublished `session_lost` outcome while keeping real same-turnKey adoptions untouched.
 
 ## Glossary
 
@@ -27,7 +27,7 @@ During a mixed-build rolling upgrade, an older worker build can lose its activit
 | Behavior | Before Fix (`origin/main`) | After Fix |
 |---|---|---|
 | `foreign_cancelled_winner` after this attempt decided visit | Fence skips because `committed.alreadyCommitted` is `true`. Zero loss recorded. | Fence records one `session_lost` event for the visit. |
-| `foreign_cancelled_winner` after racing cancelled attempt decided visit | Fence skips because `alreadyCommitted` is `true` and `visitDecidedThisTurn` is `false`. | Fence checks store state (best-effort) and records one `session_lost` event. |
+| `foreign_cancelled_winner` after racing older attempt decided visit | Fence skips because this attempt did not decide the visit. The store holds the older attempt's conversation with its decision. | Unchanged. Zero loss recorded; avoids a false notice. |
 | Same-turnKey adoption of a real winner | Fence skips (`published: true`). Winner's result is adopted. | Unchanged. Zero loss recorded; winner's result is adopted. |
 | Undecided visit hitting `foreign_cancelled_winner` | Fence skips. `snapshot_unpublished` still emitted. | Unchanged. Zero loss recorded; `snapshot_unpublished` still emitted. |
 | Ordinary `cancelled` attempt on direct prompt | Fence skips so the retry records `session_lost` at admission. | Unchanged. |
@@ -87,7 +87,7 @@ Update the memory-loss fence in `packages/sdk/src/session-proxy.ts` with three f
 
 1. **Allow `foreign_cancelled_winner` through the unpublished check.** Compute `foreignCancelledWinner = committed.unpublishedReason === "foreign_cancelled_winner"` and gate the fence on `!committed.published && (!committed.alreadyCommitted || foreignCancelledWinner)`.
 2. **Do not suppress direct prompts on `foreign_cancelled_winner`.** Keep `cancelledAttempt` equal to `committed.unpublishedReason === "cancelled"`. A cancelled attempt retries, so direct prompts defer recording to the retry. A `foreign_cancelled_winner` turn returns its own completed result and never retries, so it must record immediately for both direct and inherited prompts.
-3. **Catch racer-decided visits and map to `session_lost`.** If `foreignCancelledWinner` is true and this attempt did not locally set `visitDecidedThisTurn`, `notRunAgainRan`, or `notRunAtAdmission`, perform one best-effort `readNodeStateAfterWriters` read. If the visit state is `"completed"`, record `session_lost`. Map `foreignCancelledWinner` to `"session_lost"` alongside `cancelledAttempt` and `transport_loss`.
+3. **Keep the existing decided-by-this-attempt condition and map to `session_lost`.** Keep `(visitDecidedThisTurn || notRunAgainRan || (notRunAtAdmission && !lossVisit.inherited))` unchanged. Only this attempt's conversation is lost, so loss matters only when this attempt decided the visit. Map `foreignCancelledWinner` to `"session_lost"` alongside `cancelledAttempt` and `transport_loss`.
 
 ### Decision Matrix
 
@@ -96,8 +96,8 @@ Update the memory-loss fence in `packages/sdk/src/session-proxy.ts` with three f
 | `true` | `false` | `undefined` | Yes or No | Skip | None |
 | `true` | `true` | `undefined` | Yes or No | Skip (adopt winner) | None |
 | `false` | `true` | `foreign_cancelled_winner` | Yes (this attempt, direct or inherited) | Record once | `session_lost` |
-| `false` | `true` | `foreign_cancelled_winner` | Yes (racing attempt, store `"completed"`) | Record once | `session_lost` |
-| `false` | `true` | `foreign_cancelled_winner` | No (store `"pending"`) | Skip | None |
+| `false` | `true` | `foreign_cancelled_winner` | Yes (older committed attempt; not this attempt) | Skip (deciding conversation is stored) | None |
+| `false` | `true` | `foreign_cancelled_winner` | No (`pending`) | Skip | None |
 | `false` | `false` | `cancelled` | Yes, direct prompt | Skip (retry records) | None |
 | `false` | `false` | `cancelled` | Yes, inherited prompt | Record once | `session_lost` |
 | `false` | `false` | `transport_loss` | Yes | Record once | `session_lost` |
@@ -111,7 +111,7 @@ Update the memory-loss fence in `packages/sdk/src/session-proxy.ts` with three f
 | Remove `!committed.alreadyCommitted` completely without naming `foreign_cancelled_winner` | Relies implicitly on every other `alreadyCommitted` branch setting `published: true`. Explicitly naming `foreign_cancelled_winner` documents and enforces the exact invariant. |
 | Include `foreign_cancelled_winner` in `cancelledAttempt` | Breaks direct prompts because `!(cancelledAttempt && !lossVisit.inherited)` would skip recording, and no retry occurs after `foreign_cancelled_winner`. |
 | Add a new `WorkflowAgentMemoryLossReason` value such as `"foreign_cancelled_winner"` | Changes the existing `WorkflowAgentMemoryLossReason` union surface without need. The issue specifies mapping to `"session_lost"`. |
-| Rely only on `visitDecidedThisTurn` and skip the best-effort store check on `foreign_cancelled_winner` | Misses the mixed-build race where the older build's cancelled attempt called `complete_workflow_node` while this attempt did not. |
+| Query `readNodeStateAfterWriters` on `foreign_cancelled_winner` when this attempt did not decide the visit | Records a false loss when the older committed attempt decided the visit. That conversation is already in the store and hydrated next cycle. Also risks a row-lock wait under the session run lock. |
 
 ## Compatibility and Risks
 
@@ -121,8 +121,8 @@ Update the memory-loss fence in `packages/sdk/src/session-proxy.ts` with three f
 | **Database and Migrations** | No SQL or stored-procedure changes. |
 | **Orchestration Versioning** | No changes to orchestration replay or yielded activities. Change is inside the `runTurn` activity body. |
 | **Existing Tests** | Zero existing test files or helpers modified. |
-| **Transient Store Failure Risk** | Both `readNodeStateAfterWriters` (for the racer fallback) and `recordAgentCycleMemoryLost` run under `cmsRetryBestEffort`, so a transient DB error never fails a committed turn. |
-| **Non-Agent Completion Risk** | If a visit timed out or was cancelled concurrently, `recordAgentCycleMemoryLost` checks `node.winner === "agent"` and returns `{ recorded: false }`. |
+| **Transient Store Failure Risk** | `recordAgentCycleMemoryLost` runs under `cmsRetryBestEffort`, so a transient DB error never fails a committed turn. |
+| **Duplicate Record Risk** | `recordAgentCycleMemoryLost` checks existing loss events for the visit and records at most once. |
 
 ## Source References
 
