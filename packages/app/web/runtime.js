@@ -324,7 +324,11 @@ function pendingIdentityTokenRequest(row, resources, iso) {
     item.scope = bound;
     // The credential provider that owns the target: the page asks that provider's sign-in for the value.
     item.credentialProvider = resources[row.resource].provider;
-    item.credentialRequest = resources[row.resource].request;
+    const credentialRequest = resources[row.resource].request;
+    const provider = resources[row.resource].credentialBrowser;
+    if (provider?.passRequest !== false && credentialRequest && Object.keys(credentialRequest).length > 0) {
+        item.credentialRequest = credentialRequest;
+    }
     return item;
 }
 

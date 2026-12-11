@@ -167,6 +167,7 @@ export function createEntraDelegatedCredentialProvider(options: EntraProviderOpt
         browser: Object.freeze({
             displayName: "Microsoft",
             revokeUrl: "https://github.com/microsoft/PilotSwarm/blob/main/docs/identity-sessions-emergency-revocation.md",
+            passRequest: false,
         }),
         portal: Object.freeze({
             checkSettings(profile: IdentityTokenProfile, env: Env) {

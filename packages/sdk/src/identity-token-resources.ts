@@ -11,6 +11,7 @@ import {
     delegatedCredentialProviders,
     IDENTITY_TOKEN_PROVIDER_UNKNOWN,
     type CredentialTarget,
+    type DelegatedCredentialProvider,
     type DelegatedCredentialRegistry,
 } from "./identity-credential-provider.js";
 
@@ -30,6 +31,7 @@ export interface IdentityTokenResource {
     audiences: string[];
     /** Provider-defined request fields. Opaque to core. */
     request: Record<string, unknown>;
+    credentialBrowser?: NonNullable<DelegatedCredentialProvider["browser"]>;
     /** Exact hostnames a relayed call may reach with this target's credential. Empty: no relay call is sent. */
     hosts: string[];
 }
@@ -73,6 +75,7 @@ function validate(key: string, value: Record<string, unknown>, providers: Delega
         scope: resolved.scope,
         audiences: [...resolved.audiences],
         request: Object.freeze({ ...resolved.request }) as Record<string, unknown>,
+        ...(providers.get(providerId).browser ? { credentialBrowser: providers.get(providerId).browser } : {}),
         hosts: Object.freeze(hosts) as string[],
     };
 }

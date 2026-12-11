@@ -73,7 +73,7 @@ export interface DelegatedCredentialProvider {
         acceptHandoff: DelegatedCredentialProvider["acceptHandoff"];
     };
     /** Provider-owned browser labels and optional recovery link. */
-    readonly browser?: Readonly<{ displayName: string; revokeUrl?: string }>;
+    readonly browser?: Readonly<{ displayName: string; revokeUrl?: string; passRequest?: boolean }>;
     /** Re-check a credential read back from the store or the cache; throws to refuse. */
     recheck(stored: ValidatedCredential): void;
     /** Attach the credential to one outgoing request. */
@@ -106,7 +106,8 @@ function assertProviderShape(provider: DelegatedCredentialProvider): void {
         || (p.portal != null && (typeof p.portal !== "object"
             || typeof p.portal.checkSettings !== "function" || typeof p.portal.acceptHandoff !== "function"))
         || (p.browser != null && (typeof p.browser !== "object" || typeof p.browser.displayName !== "string"
-            || (p.browser.revokeUrl != null && typeof p.browser.revokeUrl !== "string")))
+            || (p.browser.revokeUrl != null && typeof p.browser.revokeUrl !== "string")
+            || (p.browser.passRequest != null && typeof p.browser.passRequest !== "boolean")))
         || !Array.isArray(kinds) || kinds.length === 0 || kinds.some((kind: unknown) => typeof kind !== "string" || !kind)
         || typeof p.recheck !== "function" || typeof p.apply !== "function"
         || !Array.isArray(p.redactionPatterns) || !Number.isFinite(p.renewWindowSeconds) || p.renewWindowSeconds < 0) {
