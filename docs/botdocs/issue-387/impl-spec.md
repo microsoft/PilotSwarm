@@ -53,7 +53,7 @@ async function readCommittedTurn(env, sessionId) {
 | Turn 1 baseline | `lastUserText` contains `L1-T1` | Return `{ content: "answer:L1-T1" }` |
 | Turn 2 attempt A, step 0 | `lastUserText` contains `L1-T2`, `step === 0`, first call | Return a `bash` tool call running `echo a-partial-marker` |
 | Turn 2 attempt A, step 1 | `lastUserText` contains `L1-T2`, `step === 1` | Resolve `aHeld`, await `aNever.promise`, then return `{ content: "answer-from-A:L1-T2" }` |
-| Turn 2 attempt B, step 0 | `lastUserText` contains `L1-T2`, `step === 0`, second call | Set `bEntered = true`, resolve `bStarted`, await `bRelease.promise`, then return `{ content: "answer-from-B:L1-T2" }` |
+| Turn 2 attempt B, step 0 | `lastUserText` contains `L1-T2`, `step === 0`, second call | Set `bEntered = true`, await `bRelease.promise`, then return `{ content: "answer-from-B:L1-T2" }` |
 | Turn 3 history check | `lastUserText` contains `L1-T3` | Return `{ content: "answer:L1-T3" }` |
 
 ### Ordered Test Assertions
@@ -65,11 +65,9 @@ async function readCommittedTurn(env, sessionId) {
 5. Resume worker 1 with `d.resume(a)` while worker 2 remains blocked on `bRelease.promise`.
 6. Wait for worker 1 to log `[fault-injection] hit point=turn.control.cancel-observed` and a new `hit point=turn.control.activity-end` line.
 7. Before resolving `bRelease`, assert:
-   - `bFinished` is still `false` (worker 2 did not finish before worker 1 observed cancellation and exited).
    - `store.probeSnapshot(sessionId)?.version === 1` (attempt A committed nothing).
    - `readTurnSentinel(path.join(a.stateDir, sessionId)) !== null` (attempt A left its local turn sentinel dirty).
    - CMS events include `session.snapshot_unpublished` with `workerNodeId: "kill-l1-a"`, `reason: "cancelled"`, `modelMemoryCommitted: false`, and `baseVersion: 1`.
-   - CMS has no `assistant.message` containing `"answer-from-A:L1-T2"` or `"answer-from-B:L1-T2"`.
 8. Resolve `bRelease.resolve()`, wait for `session.wait(REPLY_TIMEOUT)`, and assert the answer equals `"answer-from-B:L1-T2"`.
 9. Assert `store.probeSnapshot(sessionId)?.version === 2`, `turn2Step0Calls === 2`, and `readCommittedTurn()` shows `version === 2`, `commitFile.result.type === "completed"`, and `commitFile.result.content === "answer-from-B:L1-T2"`.
 10. Send turn 3 via `session.sendAndWait(...)`, assert the committed version is `3`, and assert turn 3's model request contains `"answer-from-B:L1-T2"` and excludes both `"a-partial-marker"` and `"answer-from-A:L1-T2"`.

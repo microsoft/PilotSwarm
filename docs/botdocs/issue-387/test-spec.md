@@ -22,7 +22,7 @@ npm run build
 
 ### Regression Sensitivity Against `#382`
 
-Without `#382`'s cancelled-commit skip in `runTurnCommit()`, attempt A commits `{ type: "cancelled" }` at `v2` as soon as it exits after `SIGCONT`. Both the pre-release store version check (`version === 1`) and the post-release return value check (`answer-from-B`) fail if `#382` regresses.
+Without `#382`'s cancelled-commit skip in `runTurnCommit()`, attempt A commits `{ type: "cancelled" }` at `v2` after `SIGCONT`. Because `#382`'s `foreign_cancelled_winner` check still lets B return its own answer, `session.wait()` still returns `answer-from-B`. The regression fails the pre-release `v1` check, the dirty sentinel check, `session.snapshot_unpublished`, `commitFile.result.type === "completed"`, and turn-3 history.
 
 ## Targeted Test Commands
 
@@ -45,5 +45,5 @@ Without `#382`'s cancelled-commit skip in `runTurnCommit()`, attempt A commits `
 | Item | Reference |
 | --- | --- |
 | Multi-worker test file | `packages/sdk/test/local/turn-control-multi-worker.test.js:1-149` at `f7e250c36` |
-| Activity-level lost-lock tests | `packages/sdk/test/local/turn-control-run-turn.test.js:887-1179` at `f7e250c36` |
-| Cancelled-commit skip under test | `packages/sdk/src/session-lifecycle.ts:442-462` at `f7e250c36` |
+| Activity-level lost-lock tests | `packages/sdk/test/local/turn-control-run-turn.test.js:880-1179` at `f7e250c36` |
+| Cancelled-commit skip under test | `packages/sdk/src/session-lifecycle.ts:433-453` at `f7e250c36` |

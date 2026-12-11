@@ -28,11 +28,11 @@ PR `#382` prevents a turn whose Duroxide activity lock expires from committing i
 | Fact | Anchor (base commit `f7e250c36`) |
 | --- | --- |
 | Existing stale-worker tests let worker B finish before resuming worker A | `packages/sdk/test/local/turn-control-multi-worker.test.js:56-148` |
-| Activity-level lost-lock tests use a fake `cancelled` callback, not real lease expiry | `packages/sdk/test/local/turn-control-run-turn.test.js:887-1020` |
+| Activity-level lost-lock tests use a fake `cancelled` callback, not real lease expiry | `packages/sdk/test/local/turn-control-run-turn.test.js:880-1020` |
 | Workspace-move tests drive `stop()` and `gracefulShutdown()`, not live lease expiry | `packages/sdk/test/local/workspace-moves.test.js:140-310` |
 | Cancel poll checks `activityCtx.isCancelled()`, logs `turn.control.cancel-observed`, and aborts | `packages/sdk/src/session-proxy.ts:4852-4860` |
 | `lockCut()` returns `{ type: "cancelled" }` before CMS writeback | `packages/sdk/src/session-proxy.ts:2206-2214,5925-5928` |
-| `runTurnCommit()` skips committing a cancelled result and leaves the sentinel dirty | `packages/sdk/src/session-lifecycle.ts:442-462` |
+| `runTurnCommit()` skips committing a cancelled result and leaves the sentinel dirty | `packages/sdk/src/session-lifecycle.ts:433-453` |
 | Unpublished cancelled attempt records `session.snapshot_unpublished` with `reason: "cancelled"` | `packages/sdk/src/session-proxy.ts:6155-6195` |
 | Activity `finally` emits `turn.control.activity-end` when turn control is active | `packages/sdk/src/session-proxy.ts:6314-6316` |
 | Forked workers run built `dist/index.js` with `PILOTSWARM_WORKER_LOCK_TIMEOUT_MS=2000` | `packages/sdk/test/helpers/kill-harness.js:35,51-71`, `packages/sdk/test/helpers/worker-process.js:9` |
@@ -84,7 +84,7 @@ The test runs a three-turn sequence against one session with two forked workers 
 4. Worker 2 (`b`) starts, receives attempt B of turn 2 after lease expiry, enters step 0 in the scripted model, and blocks on `bRelease`.
 5. While worker 2 remains blocked on `bRelease`, the test resumes worker 1 with `SIGCONT`.
 6. The test asserts that worker 1 logs `turn.control.cancel-observed` and `turn.control.activity-end` before worker 2 is released.
-7. While worker 2 stays blocked, the test asserts the store remains at version `1` with no turn-2 assistant message. It also asserts CMS holds `session.snapshot_unpublished` with `reason: "cancelled"` and `modelMemoryCommitted: false` from worker 1.
+7. While worker 2 stays blocked, the test asserts the store remains at version `1` and worker 1 keeps a dirty sentinel. It also asserts CMS holds `session.snapshot_unpublished` with `reason: "cancelled"` and `modelMemoryCommitted: false` from worker 1.
 8. The test resolves `bRelease` and asserts `session.wait()` returns worker 2's answer with store version `2`. It also asserts `.ps-turn-commit.json` holds worker 2's completed result, and turn 3 sees worker 2's answer without worker 1's partial marker.
 
 ### Why Turn 1 Baseline and Step-0 Mutation Matter
@@ -118,6 +118,6 @@ Running turn 1 first places a real committed snapshot (`v1`) in the shared store
 | Forked deployment and `SIGSTOP`/`SIGCONT` harness | `packages/sdk/test/helpers/turn-control-harness.mjs:83-178` at `f7e250c36` |
 | Kill worker process and shared snapshot store | `packages/sdk/test/helpers/kill-harness.js:46-139`, `packages/sdk/test/helpers/worker-process.js:1-69` at `f7e250c36` |
 | Activity cancellation poll, `lockCut()`, and `snapshot_unpublished` | `packages/sdk/src/session-proxy.ts:2190-2215,4852-4860,5925-5928,6140-6195,6314-6316` at `f7e250c36` |
-| Cancelled-attempt commit skip | `packages/sdk/src/session-lifecycle.ts:442-462` at `f7e250c36` |
+| Cancelled-attempt commit skip | `packages/sdk/src/session-lifecycle.ts:433-453` at `f7e250c36` |
 | Snapshot hydration and turn-commit file reader | `packages/sdk/src/session-store.ts:720-760,820-865`, `packages/sdk/src/snapshot-protocol.ts:248-256` at `f7e250c36` |
 | Provider test coverage inventory | `scripts/provider-test-coverage.json:1-150` at `f7e250c36` |
