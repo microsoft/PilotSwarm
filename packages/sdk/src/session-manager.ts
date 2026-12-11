@@ -319,6 +319,10 @@ export interface AgentCopyEntry {
     packageId?: string;
     packageScope?: "shared" | "user";
     packageOwner?: { provider: string; subject: string } | null;
+    /** The copy's package name, installed version and SHA256: what a session's row shows it ran (migration 0106). */
+    packageName?: string;
+    packageVersion?: string;
+    packageRevision?: string;
     /**
      * Set on the copy of an exact earlier package revision that a worker
      * installed for sessions pinned to it (workflow package pins, R18;
@@ -2960,6 +2964,7 @@ export class SessionManager {
             this.sessionAgentCopies.delete(sessionId);
             throw error;
         }
+        if (effectiveSerializableConfig.boundAgentName) this._recordSessionAgentPackage(sessionId, boundAgentCopy ?? null);
         // Capture MCP grants with the same registry snapshot, before asynchronous
         // provider/catalog work below can allow a package reload to intervene.
         const boundAgentMcpServers = !effectiveSerializableConfig.boundAgentName || !boundAgentCopy
@@ -6402,6 +6407,24 @@ export class SessionManager {
      * no key means no user-scope copy applies, never the wrong one).
      * Rides the inspect-viewer TTL cache — one CMS read per session per TTL.
      */
+    /**
+     * Record on the session row which package version this turn's bound agent copy came from (migration 0106), so a
+     * person can see whether a re-upload reached the session. No cache: the session can move between workers that hold
+     * different versions while they converge, and the write changes the row only when the value differs. It never
+     * holds up or fails the turn.
+     */
+    private _recordSessionAgentPackage(sessionId: string, copy: AgentCopyEntry | null): void {
+        const record = this.sessionCatalog?.setSessionAgentPackage;
+        if (!record) return;
+        const agentPackage = copy?.packageId && copy.packageName
+            ? { name: copy.packageName, ...(copy.packageVersion ? { version: copy.packageVersion } : {}),
+                ...(copy.packageRevision ? { revision: copy.packageRevision } : {}) }
+            : null;
+        void record.call(this.sessionCatalog, sessionId, agentPackage).catch((error: unknown) => {
+            console.warn(`[SessionManager] could not record the agent package of session=${sessionId}: ${(error as Error)?.message ?? error}`);
+        });
+    }
+
     private async _sessionAgentOwnerKey(sessionId: string): Promise<string | null> {
         try {
             const viewer = await this._resolveInspectViewer(sessionId);

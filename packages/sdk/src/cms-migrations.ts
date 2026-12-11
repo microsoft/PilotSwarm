@@ -35,6 +35,7 @@ import { decisionDefaultProviderRoutingMigration } from "./migrations/decision-d
 import { workflowChildWorkflowsMigration } from "./migrations/workflow-child-workflows-0103.js";
 import { workflowRerunMigration } from "./migrations/workflow-rerun-0104.js";
 import { catalogAndEventWakeMigration } from "./migrations/catalog-and-event-wake-0105.js";
+import { sessionAgentPackageMigration } from "./migrations/session-agent-package-0106.js";
 
 /**
  * Return the ordered list of CMS migrations for a given schema.
@@ -450,6 +451,7 @@ export function CMS_MIGRATIONS(schema: string): MigrationEntry[] {
         { version: "0103", name: "workflow_child_workflows", sql: workflowChildWorkflowsMigration(schema) },
         { version: "0104", name: "workflow_rerun", steps: workflowRerunMigration(schema) },
         { version: "0105", name: "session_catalog_perf_and_event_notify", sql: catalogAndEventWakeMigration(schema) },
+        { version: "0106", name: "session_agent_package", sql: sessionAgentPackageMigration(schema) },
     ];
 }
 

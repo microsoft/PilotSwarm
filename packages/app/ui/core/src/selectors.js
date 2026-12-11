@@ -1,4 +1,5 @@
 import { INSPECTOR_TABS, FOCUS_REGIONS } from "./commands.js";
+import { sessionAgentPackageLabel } from "./session-agent.js";
 import { canReadMotd } from "./motd.js";
 import { chatCallLine, firstCallLine } from "./chat-activity.js";
 import { CANVAS_SLOT_MAX, canvasKey as canvasSlotKey, parseCanvasKey } from "./state.js";
@@ -9338,6 +9339,14 @@ function buildSessionStatsLines(state, session, maxWidth) {
             { text: "Agent    ", color: "cyan", bold: true },
             { text: summary.agentId, color: "white" },
         ], w));
+        // The package version the session's latest turn ran (migration 0106).
+        const agentPackage = sessionAgentPackageLabel(session?.agentPackage);
+        if (agentPackage) {
+            lines.push(fitRuns([
+                { text: "Package  ", color: "cyan", bold: true },
+                { text: agentPackage, color: "white" },
+            ], w));
+        }
     }
     const summaryModelLabel = shortModelReasoningLabel(
         summary.model || session.model,

@@ -249,6 +249,29 @@ describe("agent-package worker install", () => {
                 assertEqual(row.model, "fixture-provider:fixture-model",
                     "CMS row is stamped without an ambient model credential");
 
+                // ── Migration 0106: the row shows the package version a turn ran ──
+                // The worker's copy of the agent carries the installed version.
+                const copy = worker.sessionManager.workerDefaults.agentPromptLookup["fixture-triager"];
+                assertEqual(copy.packageName, "fixture-kit");
+                assertEqual(copy.packageVersion, "1.1.0", "the copy carries the version the refresh installed");
+                assert(/^[0-9a-f]{64}$/.test(copy.packageRevision), "the copy carries the package SHA256");
+                // What a turn's agent resolution records (no LLM turn in this suite).
+                worker.sessionManager._recordSessionAgentPackage(session.sessionId, copy);
+                let recorded = null;
+                for (let i = 0; i < 50 && !recorded; i++) {
+                    recorded = (await catalog.getSession(session.sessionId)).agentPackage;
+                    if (!recorded) await new Promise((resolve) => setTimeout(resolve, 100));
+                }
+                expect(recorded).toEqual({ name: "fixture-kit", version: "1.1.0", revision: copy.packageRevision });
+                const listed = (await catalog.listSessions()).find((s) => s.sessionId === session.sessionId);
+                expect(listed.agentPackage).toEqual(recorded);
+                // The same value is not a change: updated_at stays.
+                const stamped = (await catalog.getSession(session.sessionId)).updatedAt.getTime();
+                await catalog.setSessionAgentPackage(session.sessionId, recorded);
+                assertEqual((await catalog.getSession(session.sessionId)).updatedAt.getTime(), stamped, "an unchanged package is not a write");
+                await catalog.setSessionAgentPackage(session.sessionId, null);
+                assertEqual((await catalog.getSession(session.sessionId)).agentPackage, null, "null clears it");
+
                 // ── Disable converges out ────────────────────────────
                 await catalog.setAgentPackageEnabled("fixture-kit", false, OWNER, false);
                 await worker.refreshAgentPackages();
