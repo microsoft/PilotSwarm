@@ -582,6 +582,10 @@ export function parseDistillerResponse(text: string): ResumePackage {
 
 /** The trusted identity mode of a session. Unknown bindings are never treated as managed. */
 export async function sessionIdentityMode(catalog: SessionCatalog, sessionId: string): Promise<"managed" | "user"> {
+    const supportsIdentity = typeof catalog.identitySchemaAvailable === "function"
+        ? catalog.identitySchemaAvailable()
+        : typeof catalog.getSessionIdentity === "function";
+    if (!supportsIdentity) return "managed";
     if (typeof catalog.getSessionIdentity !== "function") throw new Error("identity lookup unavailable for regeneration");
     const identity = await catalog.getSessionIdentity(sessionId);
     if (!identity) throw new Error(`unknown session ${sessionId} during regeneration identity lookup`);

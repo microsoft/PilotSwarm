@@ -54,9 +54,17 @@ test("REGEN-ID-3 an unreadable identity refuses the spawn (fail closed)", async 
     await assert.rejects(run(ctx, { sessionId: "ida-root", epoch: 0, attemptId: "a1" }), /cms down/);
 });
 
-test("REGEN-ID-3a missing identity methods, rows and modes refuse the spawn", async () => {
+test("REGEN-ID-3a a legacy catalog without identity support is managed; supported unknown rows and modes refuse", async () => {
+    const legacy = catalog({ getSessionIdentity: undefined });
+    const runLegacy = spawnActivity(legacy);
+    await assert.rejects(runLegacy(ctx, { sessionId: "missing", epoch: 0, attemptId: "a1" }), /artifact store/);
+    const schemaOff = catalog({
+        identitySchemaAvailable: () => false,
+        getSessionIdentity: async () => { throw new Error("must not be called without identity schema"); },
+    });
+    const runSchemaOff = spawnActivity(schemaOff);
+    await assert.rejects(runSchemaOff(ctx, { sessionId: "missing", epoch: 0, attemptId: "a1" }), /artifact store/);
     for (const cat of [
-        catalog({ getSessionIdentity: undefined }),
         catalog({ getSessionIdentity: async () => null }),
         catalog({ getSessionIdentity: async () => ({ mode: "unknown", rootSessionId: "missing" }) }),
     ]) {
@@ -100,4 +108,18 @@ test("REGEN-ID-4a the in-activity distiller refuses an unknown session before mo
     };
     await assert.rejects(runRegenDistill(deps, { sessionId: "missing", epoch: 0, attemptId: "a1" }), /unknown session/i);
     assert.equal(modelLookups, 0);
+});
+
+test("REGEN-ID-4b a custom catalog without identity support retains the managed distiller path", async (t) => {
+    const prev = process.env.PILOTSWARM_REGEN_LLM_DISTILLER;
+    process.env.PILOTSWARM_REGEN_LLM_DISTILLER = "1";
+    t.after(() => { if (prev === undefined) delete process.env.PILOTSWARM_REGEN_LLM_DISTILLER; else process.env.PILOTSWARM_REGEN_LLM_DISTILLER = prev; });
+    let modelLookups = 0;
+    const legacy = catalog({ getSessionIdentity: undefined });
+    const deps = {
+        catalog: legacy, artifactStore: memoryStore(),
+        resolveModelOptions: () => { modelLookups++; return null; }, trace() {},
+    };
+    await runRegenDistill(deps, { sessionId: "legacy-managed", epoch: 0, attemptId: "a1" });
+    assert.equal(modelLookups, 1);
 });
