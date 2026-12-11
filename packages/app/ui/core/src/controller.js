@@ -29,8 +29,9 @@ import {
     parseAskedAndAnsweredExchange,
 } from "./history.js";
 import { applySessionUsageEvent, cloneContextUsageSnapshot } from "./context-usage.js";
-import { validateCanvasAction, formatCanvasActionPrompt, createCanvasActionLimiter } from "./canvas-actions.js";
+import { validateCanvasAction, formatCanvasActionPrompt, createCanvasActionLimiter, positiveEventSeq } from "./canvas-actions.js";
 import { shouldKeepSessionWarning } from "./session-errors.js";
+import { formatFifoOverflowItemNotice, normalizeFifoOverflowData } from "./fifo-overflow.js";
 import {
     computeLegacyLayout,
     getBaseSessionPaneHeight,
@@ -2258,6 +2259,12 @@ export class PilotSwarmUiController {
             this.exitPendingPromptEdit({ restoreDraft: true });
         }
 
+        if (item.phase === "undelivered") {
+            this.setSessionOutboxItems(sessionId, items.filter((candidate) => candidate.id !== itemId));
+            this.dispatch({ type: "ui/status", text: "Dismissed undelivered prompt" });
+            return true;
+        }
+
         const ids = Array.isArray(item.clientMessageIds) && item.clientMessageIds.length > 0
             ? item.clientMessageIds
             : [item.id];
@@ -2484,7 +2491,7 @@ export class PilotSwarmUiController {
         // A message being converted (steering) is cleared only by its exact id.
         if (clientMessageId) {
             const idMatchIndex = items.findIndex((item) => (
-                (item?.phase === "pending" || item?.phase === "queued" || item?.phase === "cancelling" || item?.phase === "steering")
+                (item?.phase === "pending" || item?.phase === "queued" || item?.phase === "cancelling" || item?.phase === "steering" || item?.phase === "undelivered")
                 && Array.isArray(item.clientMessageIds)
                 && item.clientMessageIds.includes(clientMessageId)
             ));
@@ -2565,6 +2572,52 @@ export class PilotSwarmUiController {
         const promptEdit = this.getPromptEditSessionMatch(sessionId);
         if (promptEdit && removedIds.has(promptEdit.itemId)) {
             this.exitPendingPromptEdit({ restoreDraft: true });
+        }
+        return true;
+    }
+
+    markUndeliveredOutboxPrompt(sessionId, event, { exact = false } = {}) {
+        if (!sessionId || !event) return false;
+        const overflow = normalizeFifoOverflowData(event.data);
+        if (overflow.clientMessageIds.length === 0) return false;
+        const ids = new Set(overflow.clientMessageIds);
+        const seq = Number.isFinite(Number(event.seq)) ? Number(event.seq) : null;
+        const overflowNotice = {
+            reasons: overflow.reasons,
+            maxItemBytes: overflow.maxItemBytes,
+            seq,
+        };
+        const items = this.getSessionOutbox(sessionId);
+        let changed = false;
+        const changedIds = new Set();
+        const nextItems = items.map((item) => {
+            const itemIds = Array.isArray(item?.clientMessageIds) && item.clientMessageIds.length > 0
+                ? item.clientMessageIds
+                : (item?.id ? [item.id] : []);
+            if (!itemIds.some((id) => ids.has(id))) return item;
+            const sameNotice = item.phase === "undelivered"
+                && item.overflowNotice?.seq === overflowNotice.seq
+                && item.overflowNotice?.maxItemBytes === overflowNotice.maxItemBytes
+                && JSON.stringify(item.overflowNotice?.reasons || []) === JSON.stringify(overflowNotice.reasons);
+            if (sameNotice) return item;
+            changed = true;
+            changedIds.add(item.id);
+            return {
+                ...item,
+                phase: "undelivered",
+                convert: null,
+                convertNotice: null,
+                overflowNotice,
+            };
+        });
+        if (!changed) return false;
+        this.setSessionOutboxItems(sessionId, nextItems);
+        const promptEdit = this.getPromptEditSessionMatch(sessionId);
+        if (promptEdit && changedIds.has(promptEdit.itemId)) {
+            this.exitPendingPromptEdit({ restoreDraft: true });
+        }
+        if (!exact && sessionId === this.getState().sessions.activeSessionId) {
+            this.dispatch({ type: "ui/status", text: `Not delivered: ${formatFifoOverflowItemNotice(overflowNotice)}` });
         }
         return true;
     }
@@ -2654,10 +2707,11 @@ export class PilotSwarmUiController {
                     : {}),
             });
 
-            // Promote pending → queued for the merged item.
+            // Promote pending → queued for the merged item (only if it has not
+            // already been marked undelivered/rejected by a fast overflow event).
             const items = this.getSessionOutbox(sessionId);
             const updated = items.map((item) => (
-                item.id === mergedItem.id ? { ...item, phase: "queued" } : item
+                item.id === mergedItem.id && item.phase === "pending" ? { ...item, phase: "queued" } : item
             ));
             this.setSessionOutboxItems(sessionId, updated);
             this.scheduleOutboxRecheck(sessionId, mergedItem.id);
@@ -2675,7 +2729,7 @@ export class PilotSwarmUiController {
                 // cancelled send) and drop it shortly after instead of leaving
                 // a forever-pending item.
                 const rejected = items.map((item) => (
-                    item.id === mergedItem.id ? { ...item, phase: "rejected" } : item
+                    item.id === mergedItem.id && item.phase === "pending" ? { ...item, phase: "rejected" } : item
                 ));
                 this.setSessionOutboxItems(sessionId, rejected);
                 setTimeout(() => {
@@ -2690,7 +2744,7 @@ export class PilotSwarmUiController {
                 // Re-merging it with fresh messages could make server-side
                 // duplicate suppression drop the fresh content too.
                 const reverted = items.map((item) => (
-                    item.id === mergedItem.id ? { ...mergedItem, phase: "pending", attempted: true } : item
+                    item.id === mergedItem.id && item.phase === "pending" ? { ...mergedItem, phase: "pending", attempted: true } : item
                 ));
                 this.setSessionOutboxItems(sessionId, reverted);
             }
@@ -6998,6 +7052,10 @@ export class PilotSwarmUiController {
             this.acknowledgeCancelledOutboxPrompt(sessionId, clientMessageIds);
             return;
         }
+        if (event.eventType === "session.fifo_overflow") {
+            this.markUndeliveredOutboxPrompt(sessionId, event, { exact });
+            return;
+        }
         // The server dropped a resend whose ids it already holds: the earlier
         // send was accepted. Its receipt, if recorded, may predate what this
         // controller loaded, so re-read the receipts once. An item whose
@@ -7061,12 +7119,14 @@ export class PilotSwarmUiController {
         if (!this.canvasDrawEventRevisions) this.canvasDrawEventRevisions = new Map();
         const previousEventRev = this.canvasDrawEventRevisions.get(key) || 0;
         this.canvasDrawEventRevisions.set(key, Math.max(rev, previousEventRev));
+        const eventSeq = positiveEventSeq(event?.seq);
         this.dispatch({
             type: "canvas/updated",
             sessionId,
             slot,
             ...(typeof event?.data?.name === "string" ? { name: event.data.name } : {}),
             rev,
+            ...(eventSeq > 0 ? { eventSeq } : {}),
             note: typeof event?.data?.note === "string" ? event.data.note : "",
             sizeBytes: event?.data?.sizeBytes,
             responseContract: event?.data?.responseContract,
@@ -8125,6 +8185,20 @@ export class PilotSwarmUiController {
             return;
         }
         try {
+            const beforeBySlot = new Map();
+            const initialBySession = this.getState().canvas.bySessionId;
+            for (let slot = 1; slot <= CANVAS_SLOT_MAX; slot += 1) {
+                const entry = initialBySession[canvasPrefKey(sessionId, slot)];
+                if (!entry) continue;
+                beforeBySlot.set(slot, {
+                    rev: entry.latestRev || 0,
+                    drawEventSeq: entry.drawEventSeq || 0,
+                    dataEventSeq: entry.dataEventSeq || 0,
+                    planeSeq: entry.planeSeq || 0,
+                    latestDataRev: entry.latestDataRev || 0,
+                    dataPayload: entry.dataPayload ?? null,
+                });
+            }
             // A 60-event window, not 1: ten interleaved slots mean the top
             // event only describes the most recently drawn slot. Latest per
             // slot wins; every drawn slot gets its snapshot.
@@ -8144,12 +8218,14 @@ export class PilotSwarmUiController {
             let anyDrawn = false;
             for (const [slot, top] of bySlot) {
                 const rev = Number(top?.data?.rev) || 0;
+                const drawSeq = positiveEventSeq(top?.seq);
                 if (rev > 0) anyDrawn = true;
                 this.dispatch({
                     type: "canvas/snapshot",
                     sessionId,
                     slot,
                     rev,
+                    ...(drawSeq > 0 ? { eventSeq: drawSeq } : {}),
                     ...(typeof top?.data?.name === "string" ? { name: top.data.name } : {}),
                     note: typeof top?.data?.note === "string" ? top.data.note : "",
                     sizeBytes: top?.data?.sizeBytes,
@@ -8157,8 +8233,8 @@ export class PilotSwarmUiController {
                 });
             }
             // The latest data tick per slot is that page's cold-load state —
-            // replay it so a freshly loaded shell reconstructs without the
-            // agent.
+            // replay only ticks recorded after the slot's latest draw so a
+            // redraw resets live state here just as canvas_live does.
             if (anyDrawn) {
                 const dataRows = await this.transport.getSessionEventsBefore(
                     sessionId, Number.MAX_SAFE_INTEGER, 6 * CANVAS_SLOT_MAX, ["session.canvas_data"],
@@ -8167,20 +8243,50 @@ export class PilotSwarmUiController {
                 for (const row of Array.isArray(dataRows) ? dataRows : []) {
                     const slot = canvasSlotOf(row?.data?.slot);
                     if (slot === null) continue;
+                    const drawSeq = positiveEventSeq(bySlot.get(slot)?.seq);
+                    const tickSeq = positiveEventSeq(row?.seq);
+                    if (drawSeq > 0 && tickSeq > 0 && tickSeq <= drawSeq) continue;
                     const dr = Number(row?.data?.dataRev) || 0;
                     if (!tickBySlot.has(slot) || dr > (Number(tickBySlot.get(slot)?.data?.dataRev) || 0)) tickBySlot.set(slot, row);
                 }
                 for (const [slot, tick] of tickBySlot) {
                     if (!tick?.data?.dataRev) continue;
+                    const tickSeq = positiveEventSeq(tick?.seq);
                     this.dispatch({
                         type: "canvas/data",
                         sessionId,
                         slot,
                         dataRev: Number(tick.data.dataRev),
                         ...(Number(tick.data.planeSeq) > 0 ? { planeSeq: Number(tick.data.planeSeq) } : {}),
+                        ...(tickSeq > 0 ? { eventSeq: tickSeq } : {}),
                         durable: true,
                         payload: tick.data.payload,
                         note: typeof tick.data.note === "string" ? tick.data.note : "",
+                    });
+                }
+                for (const [slot, top] of bySlot) {
+                    const rev = Number(top?.data?.rev) || 0;
+                    if (rev <= 0 || tickBySlot.has(slot)) continue;
+                    const before = beforeBySlot.get(slot);
+                    if (!before || before.dataPayload === null) continue;
+                    const current = this.getState().canvas.bySessionId[canvasPrefKey(sessionId, slot)];
+                    if (!current || current.dataPayload == null) continue;
+                    if ((current.latestRev || 0) > rev) continue;
+                    if (current.dataPayload !== before.dataPayload
+                        || (current.planeSeq || 0) !== before.planeSeq
+                        || (current.latestDataRev || 0) !== before.latestDataRev) continue;
+                    const drawSeq = positiveEventSeq(top?.seq);
+                    const advancedDraw = rev > before.rev
+                        || (drawSeq > 0 && before.drawEventSeq > 0 && drawSeq > before.drawEventSeq)
+                        || (drawSeq > 0 && before.dataEventSeq > 0 && before.dataEventSeq <= drawSeq);
+                    if (!advancedDraw) continue;
+                    this.dispatch({
+                        type: "canvas/snapshot",
+                        sessionId,
+                        slot,
+                        rev,
+                        ...(drawSeq > 0 ? { eventSeq: drawSeq } : {}),
+                        clearData: true,
                     });
                 }
             }
@@ -8227,6 +8333,7 @@ export class PilotSwarmUiController {
     }
 
     applyCanvasDataEvent(sessionId, event) {
+        const eventSeq = event?.transient !== true ? positiveEventSeq(event?.seq) : 0;
         this.dispatch({
             type: "canvas/data",
             sessionId,
@@ -8234,6 +8341,7 @@ export class PilotSwarmUiController {
             dataRev: Number(event?.data?.dataRev),
             payload: event?.data?.payload,
             durable: event?.transient !== true,
+            ...(eventSeq > 0 ? { eventSeq } : {}),
             // Both paths share the plane sequence when available. Legacy
             // events still have their independent durable dataRev counter.
             ...(Number.isFinite(Number(event?.data?.planeSeq)) ? { planeSeq: Number(event.data.planeSeq) } : {}),
@@ -14143,7 +14251,13 @@ export class PilotSwarmUiController {
             if (current?.phase === "queued" || acknowledged()) return { ok: true, clientMessageId };
             // Gone without either: removed locally (cancelled) before a send.
             if (!current) return { ok: false, clientMessageId, error: new Error("the message was cancelled before it was sent") };
-            if (current.phase === "rejected" || current.phase === "cancelling") return { ok: false, clientMessageId, error: threw };
+            if (current.phase === "rejected" || current.phase === "undelivered" || current.phase === "cancelling") {
+                return {
+                    ok: false,
+                    clientMessageId,
+                    error: threw || (current.phase === "undelivered" ? new Error(formatFifoOverflowItemNotice(current.overflowNotice)) : null),
+                };
+            }
             // A failed send (its own, or an earlier envelope the outbox must
             // send first) leaves this message unsent for now.
             if (threw) return { ok: false, clientMessageId, error: threw };

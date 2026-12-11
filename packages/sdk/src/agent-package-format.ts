@@ -434,6 +434,10 @@ function normalizeLayoutPath(value: unknown, field: string, issues: AgentPackage
         return null;
     }
     const raw = value.trim().replace(/\\/g, "/");
+    if (raw.includes("\0")) {
+        issues.push({ code: "invalid_layout_path", message: `plugin.json "${field}": ${JSON.stringify(value)} contains a NUL byte`, file: "plugin.json" });
+        return null;
+    }
     const normalized = path.posix.normalize(raw);
     if (path.posix.isAbsolute(normalized) || normalized === ".." || normalized.startsWith("../") || normalized === ".") {
         issues.push({ code: "invalid_layout_path", message: `plugin.json "${field}": ${JSON.stringify(value)} must be a relative path inside the package (no "..", no absolute paths)`, file: "plugin.json" });
@@ -508,6 +512,142 @@ function serializeCanonicalPluginJson(pluginJson: any, layout: {
     return JSON.stringify(out, null, 2) + "\n";
 }
 
+function isPathInsideRoot(rootDir: string, targetPath: string): boolean {
+    const rel = path.relative(rootDir, targetPath);
+    return rel !== "" && rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel);
+}
+
+interface StagedSubtreeEntry {
+    srcAbs: string;
+    subRel: string;
+    isDir: boolean;
+}
+
+/**
+ * Copy a single regular file without following a symlink at the leaf.
+ * Uses O_NOFOLLOW when available and verifies fstatSync(fd).isFile() on the
+ * open descriptor so a concurrent swap cannot leak outside bytes.
+ */
+function copyRegularFileNoFollow(srcAbs: string, destAbs: string): void {
+    const noFollow = typeof fs.constants.O_NOFOLLOW === "number" ? fs.constants.O_NOFOLLOW : 0;
+    const fd = fs.openSync(srcAbs, fs.constants.O_RDONLY | noFollow);
+    try {
+        const st = fs.fstatSync(fd);
+        if (!st.isFile()) {
+            throw Object.assign(new Error(`refusing to stage non-regular file: ${srcAbs}`), { code: "ELOOP" });
+        }
+        fs.mkdirSync(path.dirname(destAbs), { recursive: true });
+        const outFd = fs.openSync(destAbs, "w", 0o644);
+        try {
+            const buf = Buffer.allocUnsafe(64 * 1024);
+            let bytesRead = 0;
+            while ((bytesRead = fs.readSync(fd, buf, 0, buf.length, null)) > 0) {
+                let written = 0;
+                while (written < bytesRead) {
+                    written += fs.writeSync(outFd, buf, written, bytesRead - written);
+                }
+            }
+        } finally {
+            fs.closeSync(outFd);
+        }
+    } finally {
+        fs.closeSync(fd);
+    }
+}
+
+/**
+ * Recursively validate a directory subtree before copying any bytes into
+ * staging. Rejects any symlink, realpath escape outside realRoot, or
+ * non-regular/non-directory entry with invalid_layout_path and never descends
+ * into symlinks.
+ */
+function collectSafeSubtree(
+    dirAbs: string,
+    dirRel: string,
+    subPrefix: string,
+    realRoot: string,
+    field: string,
+    sourceRel: string,
+    issues: AgentPackageIssue[],
+    entries: StagedSubtreeEntry[],
+): boolean {
+    let names: string[];
+    try {
+        names = fs.readdirSync(dirAbs).sort();
+    } catch (e: any) {
+        issues.push({
+            code: "invalid_layout_path",
+            message: `plugin.json "${field}": ${sourceRel} could not read directory "${dirRel}" (${e?.code ?? e?.message ?? e})`,
+            file: "plugin.json",
+        });
+        return false;
+    }
+    let ok = true;
+    for (const name of names) {
+        const childAbs = path.join(dirAbs, name);
+        const childRel = `${dirRel}/${name}`;
+        const subRel = subPrefix ? `${subPrefix}/${name}` : name;
+        let st: fs.Stats;
+        try {
+            st = fs.lstatSync(childAbs);
+        } catch (e: any) {
+            issues.push({
+                code: "invalid_layout_path",
+                message: `plugin.json "${field}": ${sourceRel} contains unreadable entry "${childRel}" (${e?.code ?? e?.message ?? e})`,
+                file: "plugin.json",
+            });
+            ok = false;
+            continue;
+        }
+        if (st.isSymbolicLink()) {
+            issues.push({
+                code: "invalid_layout_path",
+                message: `plugin.json "${field}": ${sourceRel} contains symlink "${childRel}" (symlinks are not allowed in agent packages)`,
+                file: "plugin.json",
+            });
+            ok = false;
+            continue;
+        }
+        let realChild: string;
+        try {
+            realChild = fs.realpathSync(childAbs);
+        } catch (e: any) {
+            issues.push({
+                code: "invalid_layout_path",
+                message: `plugin.json "${field}": ${sourceRel} contains unresolvable entry "${childRel}" (${e?.code ?? e?.message ?? e})`,
+                file: "plugin.json",
+            });
+            ok = false;
+            continue;
+        }
+        if (!isPathInsideRoot(realRoot, realChild)) {
+            issues.push({
+                code: "invalid_layout_path",
+                message: `plugin.json "${field}": ${sourceRel} entry "${childRel}" escapes the package root`,
+                file: "plugin.json",
+            });
+            ok = false;
+            continue;
+        }
+        if (st.isDirectory()) {
+            entries.push({ srcAbs: childAbs, subRel, isDir: true });
+            if (!collectSafeSubtree(childAbs, childRel, subRel, realRoot, field, sourceRel, issues, entries)) {
+                ok = false;
+            }
+        } else if (st.isFile()) {
+            entries.push({ srcAbs: childAbs, subRel, isDir: false });
+        } else {
+            issues.push({
+                code: "invalid_layout_path",
+                message: `plugin.json "${field}": ${sourceRel} contains non-regular entry "${childRel}" (must be a regular file or directory)`,
+                file: "plugin.json",
+            });
+            ok = false;
+        }
+    }
+    return ok;
+}
+
 /**
  * Stage a package directory for validation + packing.
  *
@@ -522,9 +662,32 @@ function serializeCanonicalPluginJson(pluginJson: any, layout: {
 export function stageAgentPackageDir(rootDir: string): StagedAgentPackage {
     const issues: AgentPackageIssue[] = [];
     const noop: StagedAgentPackage = { dir: rootDir, staged: false, issues, cleanup: () => {} };
+    const resolvedRoot = path.resolve(rootDir);
+    const pluginJsonPath = path.join(resolvedRoot, "plugin.json");
+    let pluginStat: fs.Stats;
+    try {
+        pluginStat = fs.lstatSync(pluginJsonPath);
+    } catch {
+        return noop; // validation reports missing/unreadable plugin.json itself
+    }
+    if (pluginStat.isSymbolicLink()) {
+        issues.push({ code: "symlink", message: "symlinks are not allowed in agent packages: plugin.json", file: "plugin.json" });
+        return { ...noop, issues };
+    }
+    let realRoot: string;
+    try {
+        realRoot = fs.realpathSync(resolvedRoot);
+        const realPluginJson = fs.realpathSync(pluginJsonPath);
+        if (!isPathInsideRoot(realRoot, realPluginJson)) {
+            issues.push({ code: "invalid_layout_path", message: "plugin.json escapes the package root", file: "plugin.json" });
+            return { ...noop, issues };
+        }
+    } catch {
+        return noop; // validation reports missing/unreadable rootDir itself
+    }
     let pluginJson: any = null;
     try {
-        pluginJson = JSON.parse(fs.readFileSync(path.join(rootDir, "plugin.json"), "utf8"));
+        pluginJson = JSON.parse(fs.readFileSync(pluginJsonPath, "utf8"));
     } catch {
         return noop; // validation reports missing/invalid plugin.json itself
     }
@@ -534,84 +697,177 @@ export function stageAgentPackageDir(rootDir: string): StagedAgentPackage {
 
     const stagingDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-agent-pkg-stage-"));
     const cleanup = () => { try { fs.rmSync(stagingDir, { recursive: true, force: true }); } catch { /* best-effort */ } };
-    const canonical = { agents: [] as string[], skills: [] as string[], mcpConfig: null as string | null, mcpServers: [] as string[], tools: null as string | null, include: [] as string[], workflows: [] as string[] };
-    const placed = new Set<string>();
-    const place = (sourceRel: string, destRel: string, opts: { dir?: boolean; field: string }): boolean => {
-        const source = path.resolve(rootDir, sourceRel);
-        if (!source.startsWith(path.resolve(rootDir) + path.sep)) {
-            issues.push({ code: "invalid_layout_path", message: `plugin.json "${opts.field}": ${sourceRel} escapes the package root`, file: "plugin.json" });
-            return false;
-        }
-        if (!fs.existsSync(source)) {
-            issues.push({ code: "layout_file_missing", message: `plugin.json "${opts.field}" lists ${sourceRel}, but it does not exist`, file: sourceRel });
-            return false;
-        }
-        const isDir = fs.statSync(source).isDirectory();
-        if (opts.dir === true && !isDir) {
-            issues.push({ code: "layout_not_a_directory", message: `plugin.json "${opts.field}" lists ${sourceRel}, which must be a directory`, file: sourceRel });
-            return false;
-        }
-        if (opts.dir === false && isDir) {
-            issues.push({ code: "layout_not_a_file", message: `plugin.json "${opts.field}" lists ${sourceRel}, which must be a file`, file: sourceRel });
-            return false;
-        }
-        if (placed.has(destRel)) {
-            issues.push({ code: "layout_collision", message: `two manifest entries land on ${destRel} — rename one (canonical paths use basenames)`, file: sourceRel });
-            return false;
-        }
-        placed.add(destRel);
-        const dest = path.join(stagingDir, destRel);
-        fs.mkdirSync(path.dirname(dest), { recursive: true });
-        fs.cpSync(source, dest, { recursive: true });
-        return true;
-    };
+    try {
+        const canonical = { agents: [] as string[], skills: [] as string[], mcpConfig: null as string | null, mcpServers: [] as string[], tools: null as string | null, include: [] as string[], workflows: [] as string[] };
+        const placed = new Set<string>();
+        const place = (sourceRel: string, destRel: string, opts: { dir?: boolean; field: string }): boolean => {
+            const source = path.resolve(resolvedRoot, sourceRel);
+            if (!isPathInsideRoot(resolvedRoot, source)) {
+                issues.push({ code: "invalid_layout_path", message: `plugin.json "${opts.field}": ${sourceRel} escapes the package root`, file: "plugin.json" });
+                return false;
+            }
+            const segments = sourceRel.split("/").filter(Boolean);
+            let current = resolvedRoot;
+            let traversed = "";
+            let leafStat: fs.Stats | null = null;
+            for (let i = 0; i < segments.length; i++) {
+                const segment = segments[i];
+                current = path.join(current, segment);
+                traversed = traversed ? `${traversed}/${segment}` : segment;
+                let st: fs.Stats;
+                try {
+                    st = fs.lstatSync(current);
+                } catch (e: any) {
+                    if (e?.code === "ENOENT" || e?.code === "ENOTDIR") {
+                        issues.push({ code: "layout_file_missing", message: `plugin.json "${opts.field}" lists ${sourceRel}, but it does not exist`, file: sourceRel });
+                        return false;
+                    }
+                    issues.push({ code: "invalid_layout_path", message: `plugin.json "${opts.field}": ${sourceRel} could not be inspected (${e?.code ?? e?.message ?? e})`, file: "plugin.json" });
+                    return false;
+                }
+                if (st.isSymbolicLink()) {
+                    const detail = i < segments.length - 1
+                        ? `traverses symlink "${traversed}"`
+                        : "is a symlink";
+                    issues.push({
+                        code: "invalid_layout_path",
+                        message: `plugin.json "${opts.field}": ${sourceRel} ${detail} (symlinks are not allowed in agent packages)`,
+                        file: "plugin.json",
+                    });
+                    return false;
+                }
+                leafStat = st;
+            }
+            if (!leafStat) {
+                issues.push({ code: "invalid_layout_path", message: `plugin.json "${opts.field}": ${sourceRel} must be a relative path inside the package`, file: "plugin.json" });
+                return false;
+            }
+            let realSource: string;
+            try {
+                realSource = fs.realpathSync(source);
+            } catch (e: any) {
+                issues.push({ code: "invalid_layout_path", message: `plugin.json "${opts.field}": ${sourceRel} could not be resolved (${e?.code ?? e?.message ?? e})`, file: "plugin.json" });
+                return false;
+            }
+            if (!isPathInsideRoot(realRoot, realSource)) {
+                issues.push({ code: "invalid_layout_path", message: `plugin.json "${opts.field}": ${sourceRel} escapes the package root`, file: "plugin.json" });
+                return false;
+            }
+            const isDir = leafStat.isDirectory();
+            if (opts.dir === true && !isDir) {
+                issues.push({ code: "layout_not_a_directory", message: `plugin.json "${opts.field}" lists ${sourceRel}, which must be a directory`, file: sourceRel });
+                return false;
+            }
+            if (opts.dir === false && isDir) {
+                issues.push({ code: "layout_not_a_file", message: `plugin.json "${opts.field}" lists ${sourceRel}, which must be a file`, file: sourceRel });
+                return false;
+            }
+            if (!isDir && !leafStat.isFile()) {
+                issues.push({ code: "invalid_layout_path", message: `plugin.json "${opts.field}": ${sourceRel} must be a regular file or directory`, file: "plugin.json" });
+                return false;
+            }
+            if (placed.has(destRel)) {
+                issues.push({ code: "layout_collision", message: `two manifest entries land on ${destRel} — rename one (canonical paths use basenames)`, file: sourceRel });
+                return false;
+            }
+            const dest = path.join(stagingDir, destRel);
+            if (isDir) {
+                const subtree: StagedSubtreeEntry[] = [];
+                if (!collectSafeSubtree(source, segments.join("/"), "", realRoot, opts.field, sourceRel, issues, subtree)) {
+                    return false;
+                }
+                placed.add(destRel);
+                fs.mkdirSync(dest, { recursive: true });
+                try {
+                    for (const entry of subtree) {
+                        const entryDest = path.join(dest, entry.subRel);
+                        if (entry.isDir) {
+                            fs.mkdirSync(entryDest, { recursive: true });
+                        } else {
+                            copyRegularFileNoFollow(entry.srcAbs, entryDest);
+                        }
+                    }
+                } catch (e: any) {
+                    issues.push({
+                        code: "invalid_layout_path",
+                        message: `plugin.json "${opts.field}": ${sourceRel} could not be staged safely (${e?.code ?? e?.message ?? e})`,
+                        file: "plugin.json",
+                    });
+                    return false;
+                }
+                return true;
+            }
+            placed.add(destRel);
+            try {
+                copyRegularFileNoFollow(source, dest);
+            } catch (e: any) {
+                issues.push({
+                    code: "invalid_layout_path",
+                    message: `plugin.json "${opts.field}": ${sourceRel} could not be staged safely (${e?.code ?? e?.message ?? e})`,
+                    file: "plugin.json",
+                });
+                return false;
+            }
+            return true;
+        };
 
-    for (const rel of layout.agents) {
-        const destRel = path.posix.join("agents", path.posix.basename(rel));
-        if (place(rel, destRel, { dir: false, field: "agents" })) canonical.agents.push(destRel);
-    }
-    for (const rel of layout.skills) {
-        const destRel = path.posix.join("skills", path.posix.basename(rel));
-        if (place(rel, destRel, { dir: true, field: "skills" })) canonical.skills.push(destRel);
-    }
-    if (layout.mcpConfig) {
-        if (place(layout.mcpConfig, ".mcp.json", { dir: false, field: "mcpConfig" })) canonical.mcpConfig = ".mcp.json";
-    }
-    for (const rel of layout.mcpServers) {
-        const destRel = path.posix.join("mcp-servers", path.posix.basename(rel));
-        if (place(rel, destRel, { field: "mcpServers" })) canonical.mcpServers.push(destRel);
-    }
-    if (layout.tools) {
-        if (place(layout.tools, "tools/worker-module.js", { dir: false, field: "tools" })) canonical.tools = "tools/worker-module.js";
-    }
-    for (const rel of layout.workflows) {
-        const destRel = path.posix.join("workflows", path.posix.basename(rel));
-        if (place(rel, destRel, { dir: true, field: "workflows" })) canonical.workflows.push(destRel);
-    }
-    for (const rel of layout.include) {
-        if (place(rel, rel, { field: "include" })) canonical.include.push(rel);
-    }
-
-    // The changelog ships whether or not the manifest remembered to declare
-    // it. Manifest mode is otherwise strict — only declared paths are staged —
-    // which silently dropped every CHANGELOG.md not listed in `include`, the
-    // one file the portal renders per package and the one the Agent
-    // Manager refuses to publish without. Enforcing an entry and then dropping
-    // the file is the worst combination: the check passes and the artifact
-    // ships without it.
-    if (!canonical.include.includes(PACKAGE_CHANGELOG_FILE)
-        && fs.existsSync(path.join(rootDir, PACKAGE_CHANGELOG_FILE))) {
-        if (place(PACKAGE_CHANGELOG_FILE, PACKAGE_CHANGELOG_FILE, { dir: false, field: "include" })) {
-            canonical.include.push(PACKAGE_CHANGELOG_FILE);
+        for (const rel of layout.agents) {
+            const destRel = path.posix.join("agents", path.posix.basename(rel));
+            if (place(rel, destRel, { dir: false, field: "agents" })) canonical.agents.push(destRel);
         }
-    }
+        for (const rel of layout.skills) {
+            const destRel = path.posix.join("skills", path.posix.basename(rel));
+            if (place(rel, destRel, { dir: true, field: "skills" })) canonical.skills.push(destRel);
+        }
+        if (layout.mcpConfig) {
+            if (place(layout.mcpConfig, ".mcp.json", { dir: false, field: "mcpConfig" })) canonical.mcpConfig = ".mcp.json";
+        }
+        for (const rel of layout.mcpServers) {
+            const destRel = path.posix.join("mcp-servers", path.posix.basename(rel));
+            if (place(rel, destRel, { field: "mcpServers" })) canonical.mcpServers.push(destRel);
+        }
+        if (layout.tools) {
+            if (place(layout.tools, "tools/worker-module.js", { dir: false, field: "tools" })) canonical.tools = "tools/worker-module.js";
+        }
+        for (const rel of layout.workflows) {
+            const destRel = path.posix.join("workflows", path.posix.basename(rel));
+            if (place(rel, destRel, { dir: true, field: "workflows" })) canonical.workflows.push(destRel);
+        }
+        for (const rel of layout.include) {
+            if (place(rel, rel, { field: "include" })) canonical.include.push(rel);
+        }
 
-    if (issues.some((issue) => issue.code !== "missing_description")) {
+        // The changelog ships whether or not the manifest remembered to declare
+        // it. Manifest mode is otherwise strict — only declared paths are staged —
+        // which silently dropped every CHANGELOG.md not listed in `include`, the
+        // one file the portal renders per package and the one the Agent
+        // Manager refuses to publish without. Enforcing an entry and then dropping
+        // the file is the worst combination: the check passes and the artifact
+        // ships without it.
+        const changelogPath = path.join(resolvedRoot, PACKAGE_CHANGELOG_FILE);
+        let hasChangelog = false;
+        try {
+            fs.lstatSync(changelogPath);
+            hasChangelog = true;
+        } catch {
+            hasChangelog = false;
+        }
+        if (!canonical.include.includes(PACKAGE_CHANGELOG_FILE) && hasChangelog) {
+            if (place(PACKAGE_CHANGELOG_FILE, PACKAGE_CHANGELOG_FILE, { dir: false, field: "include" })) {
+                canonical.include.push(PACKAGE_CHANGELOG_FILE);
+            }
+        }
+
+        if (issues.some((issue) => issue.code !== "missing_description")) {
+            cleanup();
+            return { dir: rootDir, staged: false, issues, cleanup: () => {} };
+        }
+        fs.writeFileSync(path.join(stagingDir, "plugin.json"), serializeCanonicalPluginJson(pluginJson, canonical));
+        return { dir: stagingDir, staged: true, issues, cleanup };
+    } catch (e) {
         cleanup();
-        return { dir: rootDir, staged: false, issues, cleanup: () => {} };
+        throw e;
     }
-    fs.writeFileSync(path.join(stagingDir, "plugin.json"), serializeCanonicalPluginJson(pluginJson, canonical));
-    return { dir: stagingDir, staged: true, issues, cleanup };
 }
 
 // ─── Validation ──────────────────────────────────────────────────
