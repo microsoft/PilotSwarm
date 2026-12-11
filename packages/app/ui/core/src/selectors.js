@@ -45,6 +45,7 @@ import { selectWorkflowInputNote } from "./workflow-projection.js";
 import { matchesSessionError } from "./session-warning.js";
 import { normalizeQuestionForDisplay } from "./question-display.js";
 import { withSessionWarnings, isActivityOnlySessionError } from "./session-errors.js";
+import { formatFifoOverflowBody, formatFifoOverflowItemNotice, formatFifoOverflowSummary, formatFifoOverflowTitle } from "./fifo-overflow.js";
 import {
     BUDGET_PERIODS,
     BUDGET_SERIES_DAYS,
@@ -2171,7 +2172,7 @@ function buildPendingOutboxMessage(sessionId, item) {
         time: "",
         createdAt: Number(item.createdAt) || Date.now(),
         // A message sent as a steer waits as "steering" (still durably queued).
-        pendingPhase: ["cancelling", "rejected", "queued", "steering"].includes(item.phase) ? item.phase : "pending",
+        pendingPhase: ["cancelling", "rejected", "undelivered", "queued", "steering"].includes(item.phase) ? item.phase : "pending",
     };
 }
 
@@ -2598,6 +2599,9 @@ function describeChatMessageHeader(message, options = {}) {
     } else if (message?.pendingPhase === "steering") {
         glyph = "↪";
         glyphColor = "cyan";
+    } else if (message?.pendingPhase === "undelivered") {
+        glyph = "✕";
+        glyphColor = "red";
     } else if (message?.pendingPhase === "cancelling" || message?.pendingPhase === "rejected") {
         glyph = "x";
         glyphColor = "red";
@@ -2623,7 +2627,7 @@ function describeChatMessageHeader(message, options = {}) {
         ? "yellow"
         : message?.pendingPhase === "queued" || message?.pendingPhase === "steering"
             ? "cyan"
-            : message?.pendingPhase === "cancelling" || message?.pendingPhase === "rejected"
+            : message?.pendingPhase === "cancelling" || message?.pendingPhase === "rejected" || message?.pendingPhase === "undelivered"
                 ? "red"
             : fromOtherPerson
                 ? OTHER_PERSON_CHAT_LABEL_COLOR
@@ -3701,6 +3705,8 @@ export function selectChatLines(state, maxWidth = 80, options = {}) {
             lines.push(buildRegenRefusedLine(message, maxWidth));
         } else if (message?.kind === "regen-failed") {
             lines.push(buildRegenFailedLine(message, maxWidth));
+        } else if (message?.kind === "fifo-overflow") {
+            lines.push(buildFifoOverflowLine(message));
         } else if (message?.kind === "canvas-update") {
             lines.push(buildCanvasUpdateLine(message, message.sessionId || memoSessionId));
         } else if (message?.kind === "canvas-action") {
@@ -3755,6 +3761,8 @@ export function buildTranscriptMessageEntryLines(message, sessionId, maxWidth = 
         lines.push(buildRegenRefusedLine(message, maxWidth));
     } else if (message?.kind === "regen-failed") {
         lines.push(buildRegenFailedLine(message, maxWidth));
+    } else if (message?.kind === "fifo-overflow") {
+        lines.push(buildFifoOverflowLine(message));
     } else if (message?.kind === "canvas-update") {
         lines.push(buildCanvasUpdateLine(message, message.sessionId || sessionId));
     } else if (message?.kind === "canvas-action") {
@@ -4196,6 +4204,16 @@ function buildRegenFailedLine(message, maxWidth) {
     return buildRuleLine(label, "red", maxWidth);
 }
 
+function buildFifoOverflowLine(message) {
+    return buildSystemNoticeLine({
+        title: formatFifoOverflowTitle(message),
+        summary: formatFifoOverflowSummary(message),
+        body: formatFifoOverflowBody(message),
+        timestamp: formatTimestamp(message?.createdAt || message?.time),
+        color: "red",
+    });
+}
+
 export function selectActiveOutboxMessages(state) {
     const sessionId = state.sessions.activeSessionId;
     if (!sessionId) return [];
@@ -4236,7 +4254,7 @@ export function canConvertQueuedItem(state, sessionId, item) {
     return selectTurnControlView(state, sessionId).canSteer && item?.phase === "queued" && !hasImages(item);
 }
 
-const OUTBOX_PHASE_LABELS = { steering: "steering", cancelling: "Cancelling…" };
+const OUTBOX_PHASE_LABELS = { steering: "steering", cancelling: "Cancelling…", undelivered: "Not delivered" };
 
 /**
  * The outbox strip of the active session: its header line and one block per
@@ -4260,12 +4278,14 @@ export function selectOutboxOverlayBlocks(state, maxWidth = 80, options = {}) {
     const steeringCount = messages.filter((message) => message.pendingPhase === "steering").length;
     const cancellingCount = messages.filter((message) => message.pendingPhase === "cancelling").length;
     const rejectedCount = messages.filter((message) => message.pendingPhase === "rejected").length;
+    const undeliveredCount = messages.filter((message) => message.pendingPhase === "undelivered").length;
     const parts = [];
     if (pendingCount > 0) parts.push(`${pendingCount} pending`);
     if (queuedCount > 0) parts.push(`${queuedCount} queued`);
     if (steeringCount > 0) parts.push(`${steeringCount} steering`);
     if (cancellingCount > 0) parts.push(`${cancellingCount} cancelling`);
     if (rejectedCount > 0) parts.push(`${rejectedCount} rejected`);
+    if (undeliveredCount > 0) parts.push(`${undeliveredCount} not delivered`);
     const label = parts.length > 0 ? parts.join(" · ") : "queued prompts";
     // The trailing rule is drawn by CSS, not by repeating "─" to a computed
     // character count. That count is derived from a pane width measured in
@@ -4291,7 +4311,7 @@ export function selectOutboxOverlayBlocks(state, maxWidth = 80, options = {}) {
             // The orchestration reads a cancel when it drains, after the running turn.
             phaseLabel: item.phase === "cancelling" && turnRunning ? "Cancelling · takes effect when the turn ends"
                 : OUTBOX_PHASE_LABELS[item.phase] || null,
-            notice: formatConvertNotice(item.convertNotice),
+            notice: item.phase === "undelivered" ? formatFifoOverflowItemNotice(item.overflowNotice) : formatConvertNotice(item.convertNotice),
             lines: all.slice(start),
         };
     });
@@ -4305,7 +4325,7 @@ export function selectOutboxOverlayLines(state, maxWidth = 80, options = {}) {
     if (!header) return [];
     return [header, ...blocks.flatMap((block) => {
         const status = [block.phaseLabel, block.notice].filter(Boolean).join(" · ");
-        return status ? [...block.lines, [{ text: `  ${status}`, color: block.notice ? "yellow" : "gray" }]] : block.lines;
+        return status ? [...block.lines, [{ text: `  ${status}`, color: block.phase === "undelivered" ? "red" : block.notice ? "yellow" : "gray" }]] : block.lines;
     })];
 }
 

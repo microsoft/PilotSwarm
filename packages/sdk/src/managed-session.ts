@@ -4,7 +4,7 @@ import { isCapabilityToolGrant, isToolCeiling, TOOL_CEILING_PARAMETER, TOOL_GRAN
 import { isNativeChildEvent, settleNativeSubagents, guardNativeExternalTools } from "./native-subagents.js";
 import {
     bindShellProcess, defaultProcessHost, killListedShellsEach, killProcessTree, killShellProcessScopes, listedShellTask, shellProcessScope,
-    taskProcessAlive, type ListedShell, type ListedShellsKillOptions, type ProcessHost, type ProcessIdentity, type ShellProcessScope,
+    taskProcessAlive, type ListedShell, type ListedShellKill, type ListedShellsKillOptions, type ProcessHost, type ProcessIdentity, type ShellProcessScope,
 } from "./process-tree.js";
 import { fenceControlBridge } from "./control-bridge-fence.js";
 import { COPILOT_RUNTIME_EXIT_MARKER, copilotRuntimeExitMessage, isCopilotTransportLossMessage, type CopilotRuntimeExit, type CopilotRuntimeWatch } from "./copilot-runtime-monitor.js";
@@ -798,6 +798,25 @@ export const DEFAULT_TURN_INACTIVITY_TIMEOUT_MS = 5 * 60_000;
 export const CONTROL_FAILURE_QUIESCE_MS = 5_000;
 /** How long one round of cancelBackgroundTasks waits for its cancels to answer before it kills what is left. */
 export const TASK_CANCEL_WAIT_MS = 2_000;
+/**
+ * Issue 478: how long the inactivity watchdog's probe waits for the CLI to list its background tasks before it
+ * declares the subprocess wedged. A genuinely hung RPC must still fail the turn fast; a responsive CLI answers in
+ * milliseconds.
+ */
+export const WATCHDOG_PROBE_TIMEOUT_MS = 5_000;
+/**
+ * Issue 478: how long a genuine turn loss (inactivity watchdog or wall-clock cap) may spend cancelling the turn's
+ * background shells before it falls back to killing the listed shells by pid. The retryable error returns after this
+ * teardown, so the bound caps what the loss adds to the retry's delay.
+ */
+export const TURN_LOSS_SHELL_CANCEL_MS = 15_000;
+/**
+ * Issue 478 (review r1): the part of TURN_LOSS_SHELL_CANCEL_MS reserved for the pid-kill fallback. A hung RPC — the
+ * wedged-CLI case the watchdog's error names — makes the cancel consume its whole budget before it throws; without the
+ * reserve the fallback would start past the deadline, read no process table, and signal nothing. Kills are synchronous
+ * signals, so a few seconds suffice.
+ */
+export const TURN_LOSS_KILL_RESERVE_MS = 3_000;
 /** Issue 385 (review C-1): how many later listings may bind the scope of a shell first bound without one. */
 const SCOPE_REBIND_TRIES = 2;
 
@@ -2040,14 +2059,8 @@ export class ManagedSession {
     killShellsOfLostRuntime({ deadline, retryLater }: Pick<ListedShellsKillOptions, "deadline" | "retryLater"> = {}): LostRuntimeShells | null {
         if (!this.runtimeLost) return null;
         this.lostShellsLeft = false;
-        const shells = this.knownShells;
         const stale = this.shellListFailed || this.shellListing;
-        const results = killListedShellsEach(shells, { host: this.processHost, deadline, retryLater });
-        this.knownShells = shells.flatMap((shell, i) => {
-            if (results[i].confirmed) return [];
-            const { pending: _, ...kept } = shell;
-            return [results[i].pending ? { ...kept, pending: results[i].pending } : kept];
-        });
+        const { shells, results } = this.killListedKnownShells({ deadline, retryLater });
         const deferred = results.filter((result) => result.deferred).length;
         return {
             tracked: shells.length,
@@ -2058,6 +2071,22 @@ export class ManagedSession {
             stale,
             listed: this.shellsListed,
         };
+    }
+
+    /**
+     * Issue 478: SIGKILL the shells last listed while the runtime ran, pruning the confirmed kills from the list. The
+     * lost-runtime kill above and the turn-loss teardown share this path, so a shell the CLI cannot or did not cancel
+     * dies the same way on the worker that owns it.
+     */
+    private killListedKnownShells(opts: Pick<ListedShellsKillOptions, "deadline" | "retryLater">): { shells: ListedShell[]; results: ListedShellKill[] } {
+        const shells = this.knownShells;
+        const results = killListedShellsEach(shells, { host: this.processHost, ...opts });
+        this.knownShells = shells.flatMap((shell, i) => {
+            if (results[i].confirmed) return [];
+            const { pending: _, ...kept } = shell;
+            return [results[i].pending ? { ...kept, pending: results[i].pending } : kept];
+        });
+        return { shells, results };
     }
 
     /**
@@ -4954,22 +4983,45 @@ export class ManagedSession {
         // Re-arms from lastEventAt so any event resets it; fires only on total
         // silence. The threshold must exceed the longest legitimate quiet gap
         // (a non-streaming external tool call), hence minutes, not seconds.
+        // Issue 478: silence alone is not death. A quiet attached background
+        // shell emits no SDK events while the CLI stays healthy, so at the
+        // threshold the watchdog probes the CLI before declaring the turn
+        // lost: a responsive RPC naming at least one live task re-arms it; a
+        // hung RPC, an exited runtime or no live task fires as before. The
+        // wall-clock cap above stays the outer bound on the whole turn.
         const INACTIVITY_TIMEOUT = this.config.turnInactivityTimeoutMs ?? DEFAULT_TURN_INACTIVITY_TIMEOUT_MS;
         let inactivityTimer: ReturnType<typeof setTimeout> | null = null;
+        // Set in the finally block: a probe that settles after the turn must not re-arm a timer.
+        let turnSettled = false;
         const inactivityPromise = INACTIVITY_TIMEOUT > 0
             ? new Promise<void>((_, reject) => {
                 const arm = (delayMs: number) => {
                     inactivityTimer = setTimeout(() => {
                         const idleMs = Date.now() - lastEventAt;
-                        if (idleMs >= INACTIVITY_TIMEOUT) {
-                            this.closeSteerGate();
-                            reject(new Error(
-                                `No events from the Copilot CLI subprocess for ${Math.round(idleMs / 1000)}s — `
-                                + `${TURN_INACTIVITY_ERROR_MARKER}; treating the turn as lost.`,
-                            ));
+                        if (idleMs < INACTIVITY_TIMEOUT) {
+                            arm(INACTIVITY_TIMEOUT - idleMs);
                             return;
                         }
-                        arm(INACTIVITY_TIMEOUT - idleMs);
+                        void this.probeLiveBackgroundWork().then((alive) => {
+                            if (turnSettled) return;
+                            if (alive) {
+                                // The CLI answered and owns live work: the probe is the activity.
+                                lastEventAt = Date.now();
+                                arm(INACTIVITY_TIMEOUT);
+                                return;
+                            }
+                            // An event that arrived during the probe proves the CLI alive too.
+                            const quietMs = Date.now() - lastEventAt;
+                            if (quietMs < INACTIVITY_TIMEOUT) {
+                                arm(INACTIVITY_TIMEOUT - quietMs);
+                                return;
+                            }
+                            this.closeSteerGate();
+                            reject(new Error(
+                                `No events from the Copilot CLI subprocess for ${Math.round(quietMs / 1000)}s — `
+                                + `${TURN_INACTIVITY_ERROR_MARKER}; treating the turn as lost.`,
+                            ));
+                        });
                     }, delayMs);
                     (inactivityTimer as any).unref?.();
                 };
@@ -5016,9 +5068,7 @@ export class ManagedSession {
         // send; review E2). `hooks.afterSend` runs once the SDK accepted the prompt, before the send gate opens: a Stop
         // its observer asks for keeps the gate closed.
         // Review RT-F1: a model run was sent and has not settled (set at each send, cleared when its run ends normally).
-        let runLive = false;
-        const runCorrection = async (message: Record<string, unknown>,
-            hooks: { beforeSend?: () => void; afterSend?: () => void } = {}): Promise<boolean> => {
+        const canSendCorrection = (): boolean => {
             const heldStop = this.steer ? opts?.turnControl?.heldStop() ?? null : null;
             if (heldStop !== null && !this.stopRequest) this.stopRequest = { reason: heldStop, requestedAt: Date.now() };
             if (this.stopRequest) return false;
@@ -5031,6 +5081,13 @@ export class ManagedSession {
             if (intake && (this.runInterrupt?.reason != null || intake.eligible?.() === false)) return false;
             // Review SF-3 (#382): a cancelled activity (a lost lock or a terminal cancel) sends no corrective or reminder prompt.
             if (opts?.mayStillSend?.() === false) return false;
+            return true;
+        };
+
+        let runLive = false;
+        const runCorrection = async (message: Record<string, unknown>,
+            hooks: { beforeSend?: () => void; afterSend?: () => void } = {}): Promise<boolean> => {
+            if (!canSendCorrection()) return false;
             hooks.beforeSend?.();
             stepProducedOutput = false;
             lastStepFailedEmpty = false;
@@ -5055,7 +5112,9 @@ export class ManagedSession {
         const hasUnrecoveredModelStepError = (): boolean => (
             lastStepFailedEmpty
             && turnState.pendingActions.length === 0
+            && !this.stopRequest
             && this.runInterrupt?.reason == null
+            && opts?.mayStillSend?.() !== false
             && deferredSessionError === null
             && quietedEmptyAnswer === null
             && !collectedEvents.some((e) => e.eventType === "session.error")
@@ -5185,8 +5244,7 @@ export class ManagedSession {
                 modelErrorContinuations < MAX_MODEL_ERROR_CONTINUATIONS
                 && hasUnrecoveredModelStepError()
             ) {
-                lastStepFailedEmpty = false;
-                stepProducedOutput = false;
+                if (!canSendCorrection()) break;
                 modelErrorContinuations++;
                 const diagnostic: CapturedEvent = {
                     eventType: "runtime.model_step_error",
@@ -5387,12 +5445,17 @@ export class ManagedSession {
                 return { type: "error", message: errMsg, ...acceptedChange } as any;
             }
             // Inactivity watchdog — the CLI subprocess is presumed dead or
-            // wedged. Settle as a retryable transport-loss error: the message
-            // matches isCopilotConnectionClosedError(), so the orchestration
-            // retries on a fresh subprocess and lossy-hands-off after bounded
+            // wedged (the probe found no live background work). Settle as a
+            // retryable transport-loss error: the message matches
+            // isCopilotConnectionClosedError(), so the orchestration retries
+            // on a fresh subprocess and lossy-hands-off after bounded
             // attempts. This is the zombie-turn fix — the activity must settle.
+            // Issue 478: the retry may land on another worker, so nothing of
+            // this turn may survive it: end the turn's background shells here,
+            // on the worker that owns them, before the error returns.
             if (errMsg.includes(TURN_INACTIVITY_ERROR_MARKER)) {
                 try { await this.copilotSession.abort(); } catch {}
+                await this.endTurnShellsAfterLoss();
                 return {
                     type: "error",
                     message: errMsg,
@@ -5403,12 +5466,12 @@ export class ManagedSession {
             // Timeout — kill it
             if (errMsg.includes("timed out")) {
                 try { await this.copilotSession.abort(); } catch {}
-                // Session workspaces: a shell the turn started keeps writing
-                // into the checkout after the abort. Cancel it before the
-                // turn returns, so a retry does not race it (test F10).
-                if (this.config.workspaceAttach) {
-                    try { await this.cancelBackgroundTasks({ rounds: 3 }); } catch {}
-                }
+                // A shell the turn started keeps writing after the abort.
+                // Cancel it before the turn returns, so a retry does not race
+                // it (test F10). Issue 478: for every session, not only
+                // workspace sessions — a leaked shell outlives the runtime
+                // either way.
+                await this.endTurnShellsAfterLoss();
                 return {
                     type: "error",
                     message: "Copilot was taking too long to process and was killed.",
@@ -5430,6 +5493,9 @@ export class ManagedSession {
             }
         } finally {
             // Clear guard timers so a settled turn leaves nothing armed.
+            // Issue 478: the flag also stops a watchdog probe that settles
+            // after the turn from re-arming a fresh timer.
+            turnSettled = true;
             if (turnTimeoutTimer) clearTimeout(turnTimeoutTimer);
             if (inactivityTimer) clearTimeout(inactivityTimer);
             // Abort/error paths may never emit session.idle. Clear the retained
@@ -5634,6 +5700,66 @@ export class ManagedSession {
         return tasks
             .filter((task) => backgroundTaskRuns(task, this.processHost))
             .map((task: any) => ({ id: String(task.id), type: String(task.type) }));
+    }
+
+    /**
+     * Issue 478: whether the CLI is responsive and owns at least one live background task, read when the inactivity
+     * watchdog reaches its threshold. A responsive rpc.tasks.list() proves the JSON-RPC channel is not wedged, and
+     * backgroundTaskRuns() proves the task is real (shell pids are checked against the process table). Bounded by
+     * WATCHDOG_PROBE_TIMEOUT_MS so a genuinely hung RPC still fails the turn fast. Never throws.
+     */
+    private async probeLiveBackgroundWork(): Promise<boolean> {
+        if (this.runtimeWatch?.exit()) return false;
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        const timedOut = new Promise<null>((resolve) => {
+            timer = setTimeout(() => resolve(null), WATCHDOG_PROBE_TIMEOUT_MS);
+            (timer as any).unref?.();
+        });
+        try {
+            const tasks = await Promise.race([this.activeBackgroundTasks(), timedOut]);
+            return tasks !== null && tasks.length > 0 && !this.runtimeWatch?.exit();
+        } catch {
+            return false;
+        } finally {
+            if (timer) clearTimeout(timer);
+        }
+    }
+
+    /**
+     * Issue 478 / 431: end the session's background tasks after a turn loss (watchdog, wall-clock cap, lost activity
+     * lock, or terminal cancel) so no shell survives into a retry on another worker or on a warm session without a
+     * session store. Cancels through the CLI under `deadlineMs` (reserving `TURN_LOSS_KILL_RESERVE_MS` for the
+     * fallback); when the runtime already exited or the CLI cannot confirm (hung RPC, deadline passed, or runtime exit
+     * mid-cancel), kills the shells last listed while the runtime ran by pid and process scope. Never throws.
+     * @internal
+     */
+    async endTurnShellsAfterLoss({ deadlineMs = TURN_LOSS_SHELL_CANCEL_MS, rounds = 3 }: { deadlineMs?: number; rounds?: number } = {}): Promise<void> {
+        const host = this.processHost ?? defaultProcessHost();
+        const deadline = host.now() + deadlineMs;
+        const reserveMs = Math.min(TURN_LOSS_KILL_RESERVE_MS, Math.floor(deadlineMs / 4));
+        const fallbackKill = (): void => {
+            try {
+                if (this.runtimeLost) {
+                    this.killShellsOfLostRuntime({ deadline, retryLater: this.stopListingShells !== null });
+                } else {
+                    this.killListedKnownShells({ deadline, retryLater: this.stopListingShells !== null });
+                }
+            } catch { /* the retryable/cancelled error still returns; a later teardown kills again */ }
+        };
+        if (this.runtimeLost) {
+            fallbackKill();
+            return;
+        }
+        try {
+            // The cancel never gets the kill's reserve: a hung RPC holds the cancel's list until its deadline, and a
+            // fallback that starts past the full deadline reads no table and signals nothing (review r1).
+            const cancelMs = Math.max(0, deadlineMs - reserveMs);
+            const cancelWaitMs = Math.min(TASK_CANCEL_WAIT_MS, Math.floor(cancelMs / 2));
+            await this.cancelBackgroundTasks({ rounds, cancelWaitMs, deadline: deadline - reserveMs });
+            this.shellsCancelled();
+            return;
+        } catch { /* the CLI could not confirm the cancel: kill by pid below */ }
+        fallbackKill();
     }
 
     /** Session workspaces: this session's workspace and its last attach on this worker. */

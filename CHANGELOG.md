@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+### Child updates report child lifecycle and keep the final answer
+
 Child turn-end notices now distinguish an idle child from one with a scheduled
 wake. Parents receive both the cycle summary and the beginning of the child's
 answer. With `wakeOn: "material_change"`, a cron cycle that leaves the child
@@ -28,6 +30,114 @@ Session orchestration 1.0.87 changes the order and inputs of durable calls.
 Stop old workers before starting new ones: old workers do not register 1.0.87.
 Versions 1.0.82–1.0.86 remain registered for replay and upgrade at continue-as-new.
 No CMS migration or Workflow controller change.
+
+### Canvas redraws ignore pre-redraw data ticks
+
+Session canvas cold loads, re-selections, and fallback redraws now ignore
+`session.canvas_data` ticks recorded before the latest `session.canvas_updated`
+draw (#194). This matches the empty-state reset used by `canvas_live` and share
+links.
+
+### Portal displays `session.fifo_overflow` notices and undelivered outbox prompts
+
+The shared UI and portal now render `session.fifo_overflow` as a red collapsible
+system notice with reason and client message IDs (#210). Matching sender outbox
+prompts are marked `Not delivered` with a local `Dismiss` button across portal
+and line selectors.
+
+### Agent package staging rejects symlinks and path escapes
+
+Manifest-mode agent package staging (`stageAgentPackageDir`) now rejects
+symlinks in declared paths, copied directories, `plugin.json`, and auto-staged
+`CHANGELOG.md`, enforces `realpath` root containment, and copies files with
+`O_NOFOLLOW` (#312).
+
+### Workflow Decision test admission and execution docs clarified
+
+Updated `docs/proposals/workflow-decision-node.md` and
+`docs/user-guide/workflows.md` to distinguish Decision test admission from
+execution (#335). Saving and admitting fresh Decision tests require an eligible,
+shared, credentialed Cluster Decision Default (`WORKFLOW_DECISION_MODEL_UNAVAILABLE`
+/ `DEFINITION_INVALID`), while test execution intercepts Decision states with
+fixtures or `test_respond` and makes no live provider call, credential lookup,
+or budget charge.
+
+### Workflow node panel Decision facts match the shown visit
+
+`WorkflowNodeSummary` now renders Decision facts and `decision-warning` from the
+shown visit instead of always reading the latest execution (#338).
+
+### Decision provider rejects incoherent probability distributions
+
+`normalizeAnswer` in the Decision provider now rejects incoherent `choice`,
+`score`, and explicit `noul` probability distributions with `invalid_output`
+(#339). Probability sums must be within `0.01` of `1`, and explicit `noul` pairs
+must match `noul` within `0.01`.
+
+### Workflow script runner resolves symlinked temp directories
+
+The Workflow script runner now resolves its ephemeral work directory with
+`fs.realpathSync` before building script paths and `--permission` flags (#348).
+This fixes `ERR_ACCESS_DENIED` startup failures on macOS (`/var` ->
+`/private/var`) and hosts whose `os.tmpdir()` traverses a symlink.
+
+### Person Workflow Start checks non-workspace refusals before default folders
+
+`PilotSwarmManagementClient.startSessionWorkflowDefinition` now runs
+non-workspace refusals before the uncaptured default-folders check (`400
+WORKFLOW_COMMAND_INVALID`) (#349). Agent step-session (`403`), nesting-limit
+(`409`), replay, scripts-gate (`422`), and child-limit (`429`) outcomes now take
+precedence on 0-turn sessions.
+
+### Multi-worker lost activity lock regression test
+
+Added a real two-worker, real-lease-expiry lost activity lock test (`L1` in
+`packages/sdk/test/local/turn-control-multi-worker.test.js`) verifying that
+cancelled attempt A exits unpublished while attempt B commits and survives into
+turn 3 (#387).
+
+### Workflow scripts fail fast on Node 26+ without `--allow-net`
+
+Workflow script states now fail fast with `execution_failed` before launch when
+Node 26+ omits `--allow-net` from `process.allowedNodeEnvironmentFlags` (#389).
+The error names the state ID, Node version, and missing flag instead of failing
+broker calls with `ERR_ACCESS_DENIED`.
+
+### Session teardown disconnects and idle-stop residuals bounded
+
+All remaining session teardown `disconnect()` calls and `dehydrate` retries now
+share one 20 s deadline with shell cancellation (#396). Cold state and epoch
+resets no longer create an unused `CopilotClient` after idle stop, and cold
+vision lookups resolve the workspace pool key or reuse a started same-credential
+client instead of starting a throwaway runtime.
+
+### Lost-lock and terminal-cancel cuts end background shells immediately
+
+When a turn loses its activity lock or receives a terminal cancel outside a
+worker drain, the worker aborts the model run and cancels the session's
+background shells and agents immediately under a 20 s deadline with a 3 s
+pid-kill reserve (#431). The activity waits for teardown before releasing the
+session lock and returning `cancelled`. Worker drain cuts keep prior shutdown
+behavior.
+
+### Cut turns suppress `runtime.model_step_error` diagnostics
+
+`ManagedSession.runTurn` no longer emits `runtime.model_step_error` diagnostics
+or sends corrective continuations after a turn is cut (`mayStillSend() === false`)
+or receives a held stop (#432). Direct callers skip the final error diagnostic
+once cut, while activity callers continue returning `cancelled`.
+
+### Workflow memory-loss fence covers `foreign_cancelled_winner` commits
+
+The Workflow memory-loss fence in `session-proxy.ts` now records `session_lost`
+when a decided continued-session visit ends with a `foreign_cancelled_winner`
+commit instead of skipping it (#433).
+
+### `PilotSwarmClient._syncTurnCursors` fails closed on status-read errors
+
+`PilotSwarmClient._syncTurnCursors` now retries `getStatus` briefly (`50 ms`,
+`150 ms`) with `AbortSignal` support and rethrows before enqueueing on
+persistent errors instead of silently keeping stale turn cursors (#435).
 
 ## 0.8.24 — 2026-12-08
 
