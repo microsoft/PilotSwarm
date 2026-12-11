@@ -2888,7 +2888,7 @@ export class PgSessionCatalog implements SessionCatalog {
             viewerIsOwner: row.viewer_is_owner ?? false,
             viewerShareAccess: row.viewer_share_access ?? null,
         };
-        if (Object.hasOwn(row, "identity_mode")) {
+        if (!this._identitySchemaAvailable || Object.hasOwn(row, "identity_mode")) {
             access.identityMode = identityMode;
             access.identityOwner = identityOwner;
             access.viewerIsIdentityOwner = identityOwner !== null
