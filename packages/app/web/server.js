@@ -179,7 +179,10 @@ export async function startServer(opts = {}) {
     const { server, protocol } = createPortalServer({ app });
 
     const identityEnabled = identitySessionsEnabled(process.env);
-    const requireAuth = identityEnabled
+    const strictIdentityWire = identityEnabled && ["1", "true"].includes(String(
+        process.env.PILOTSWARM_IDENTITY_STRICT_WIRE ?? "",
+    ).trim().toLowerCase());
+    const requireAuth = strictIdentityWire
         ? createRequireAuth({ runtime, authenticate: authenticateRequest })
         : async function requireAuth(req, res, next) {
             const auth = await authenticateRequest(req);
@@ -394,7 +397,7 @@ export async function startServer(opts = {}) {
 
     // JSON parsing and authentication errors that reach no route's own handler (the parsers run at app
     // level, before every route) answer only a fixed, closed set. Installed after every route and static handler.
-    if (identityEnabled) installPreRouteErrorBoundary(app);
+    if (strictIdentityWire) installPreRouteErrorBoundary(app);
 
     // The canvas-plane relay: LISTEN → WebSocket fan-out for live canvas
     // ticks (docs/proposals/canvas-data-plane.md). In-process hosting phase;
