@@ -115,9 +115,9 @@ Why this design fits every requirement:
 | Alternative | Why Rejected |
 |---|---|
 | Add `--allow-fs-read=/var` or `--allow-fs-read=<os.tmpdir()>` | Widens the script sandbox to read unrelated files in shared temp directories and breaks the single-folder security guarantee. |
-| Pass `--preserve-symlinks-main` to Node | Still fails because Node's permission model checks real paths, and does not canonicalize `TMPDIR`, `HOME`, or `cwd` inside the script. |
+| Pass `--preserve-symlinks-main` to Node | Lets the main script start, but later `realpathSync` calls on `cwd`, `HOME`, or `TMPDIR` fail. Relative `import()` calls also stat the link and throw `ERR_ACCESS_DENIED`. |
 | Use `fs.realpathSync.native` | On Windows, `GetFinalPathNameByHandleW` can produce extended-length or subst-resolved path forms that differ from `fs.realpathSync` used by Node's loader. |
-| Canonicalize only `os.tmpdir()` before `mkdtempSync` | Works for symlinked temp roots, but misses a symlink at or below the created path; canonicalizing `mkdtempSync`'s result handles both in one step. |
+| Canonicalize only `os.tmpdir()` before `mkdtempSync` | Produces the same path in practice, but canonicalizing `mkdtempSync`'s return value finishes in one step without extra assumptions about `mkdtempSync`. |
 
 ## Compatibility and Risks
 
