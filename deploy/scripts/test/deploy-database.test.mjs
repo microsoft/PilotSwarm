@@ -249,10 +249,13 @@ for (const staleCache of [false, true]) {
 function preseededFixture(t) {
   return fixture(t, {
     DATABASE_URL_SECRET_NAME: "preseeded-runtime", PILOTSWARM_CMS_FACTS_DATABASE_URL_SECRET_NAME: "preseeded-cms",
+    PILOTSWARM_IDENTITY_SESSIONS: "1",
   }, {
     kvValues: { "preseeded-runtime": passwordUrl, "preseeded-cms": passwordUrl },
   });
 }
+
+const identityOn = (extra = {}) => ({ PILOTSWARM_IDENTITY_SESSIONS: "1", ...extra });
 
 // Each refused image kind is verified in rollback-floor.test.mjs. Here every
 // service and CLI path is checked to refuse once, rotating through the shared
@@ -267,7 +270,7 @@ for (const service of FLOOR_SERVICES) {
   const { label, ambient, error } = rejectionFor(service, "manifests");
   test(`${service} manifests-only refuses ${label} before publishing`, (t) => {
     const f = preseededFixture(t);
-    const result = f.run(service, "manifests", ambient);
+    const result = f.run(service, "manifests", identityOn(ambient));
     assert.equal(result.status, 1);
     assert.match(result.stderr, error);
     assert.ok(!f.calls().some(({ args }) => args.includes("upload-batch")));
@@ -275,7 +278,7 @@ for (const service of FLOOR_SERVICES) {
 
   test(`${service} manifests after a local build with no push are refused`, (t) => {
     const f = preseededFixture(t);
-    const result = f.run(service, "build,manifests", { FIXTURE_DOCKER_OK: "1" });
+    const result = f.run(service, "build,manifests", identityOn({ FIXTURE_DOCKER_OK: "1" }));
     assert.equal(result.status, 1);
     assert.match(result.stdout, new RegExp(`=== \\[${service}\\] build ===`));
     assert.match(result.stderr, /built in this run but not pushed/);
@@ -302,7 +305,7 @@ for (const service of FLOOR_SERVICES) {
     test(`${service} --steps ${steps} leaves the requested tag unchanged for a staged image: ${label}`, (t) => {
       const f = preseededFixture(t);
       stageArchive(f);
-      const result = f.run(service, steps, { ...ambient, FIXTURE_PUSH_DIGEST: pushed });
+      const result = f.run(service, steps, identityOn({ ...ambient, FIXTURE_PUSH_DIGEST: pushed }));
       assert.equal(result.status, 1);
       assert.match(result.stderr, error);
       assert.equal(f.registry()[live], previous);
@@ -317,7 +320,7 @@ for (const service of FLOOR_SERVICES) {
     test(`${service} --steps ${steps} promotes only the verified staging digest to the requested tag`, (t) => {
       const f = preseededFixture(t);
       stageArchive(f);
-      const result = f.run(service, steps, { FIXTURE_PUSH_DIGEST: pushed });
+      const result = f.run(service, steps, identityOn({ FIXTURE_PUSH_DIGEST: pushed }));
       assert.equal(result.status, 0, result.stderr);
       const [copy] = oras(f, "cp");
       assert.match(copy.args.at(-1), stagingRef);
@@ -336,7 +339,7 @@ for (const service of FLOOR_SERVICES) {
 
   test(`${service} manifests pin the image to its verified registry digest`, (t) => {
     const f = preseededFixture(t);
-    const result = f.run(service, "manifests");
+    const result = f.run(service, "manifests", identityOn());
     assert.equal(result.status, 0, result.stderr);
     const overlay = service === "worker" ? "default" : "afd-letsencrypt";
     const env = readFileSync(join(f.stage(service), "gitops", service, "overlays", overlay, ".env"), "utf8");

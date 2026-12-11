@@ -2918,6 +2918,10 @@ export class PilotSwarmWorker {
                 this._deploymentMcpNames.add(name);
             }
             source.mcpServers[name] = structuredClone(cfg);
+            if (!identityFlagOn(process.env) && cfg && typeof cfg === "object") {
+                delete (cfg as any).identityContexts;
+                delete (cfg as any).credentialTarget;
+            }
             delete source.mcpServers[name].identityContexts;
             delete source.mcpServers[name].credentialTarget;
             source.artifacts.push({ kind: "mcp", name, description: `MCP server exported by ${namespace}` });

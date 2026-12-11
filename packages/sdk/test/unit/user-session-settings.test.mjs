@@ -162,6 +162,9 @@ test("U04 with no setting the process is open; a malformed env fails the first r
         assert.equal(userSessionSettings().interaction, "open");
         process.env.PILOTSWARM_USER_SESSION_INTERACTION = "sometimes";
         resetUserSessionSettingsForTests();
+        assert.equal(userSessionSettings().interaction, "open", "identity-off apps ignore identity-only settings");
+        process.env.PILOTSWARM_IDENTITY_SESSIONS = "1";
+        resetUserSessionSettingsForTests();
         assert.throws(() => userSessionSettings(), { code: USER_SESSION_SETTINGS_INVALID });
         assert.throws(() => new PilotSwarmWorker({ store: "postgres://127.0.0.1:1/none" }), (e) => /USER_SESSION_SETTINGS_INVALID/.test(String(e?.message)));
         delete process.env.PILOTSWARM_USER_SESSION_INTERACTION;

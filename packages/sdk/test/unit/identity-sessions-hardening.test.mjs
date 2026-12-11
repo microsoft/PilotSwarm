@@ -144,13 +144,15 @@ test("(flag off): an existing identity session does not run, cold or warm", asyn
     assert.equal(configs.length, opened, "no Copilot session was opened");
 });
 
-test("(flag off/on): a catalog that cannot report identities refuses the turn", async (t) => {
-    for (const flag of [undefined, "1"]) {
-        withFlag(t, flag);
-        const { manager, configs } = managerFixture(t, declaresNoIdentityLookup({ getSession: async (id) => rowOf(id) }));
-        await assert.rejects(manager.getOrCreate("ida-root", { toolNames: [] }, { turnIndex: 0 }), /cannot report identity/);
-        assert.equal(configs.length, 0);
-    }
+test("(flag off/on): a catalog that cannot report identities preserves managed sessions only while identity is off", async (t) => {
+    withFlag(t, undefined);
+    const off = managerFixture(t, declaresNoIdentityLookup({ getSession: async (id) => rowOf(id) }));
+    await off.manager.getOrCreate("m-root", { toolNames: [] }, { turnIndex: 0 });
+    assert.equal(off.configs.length, 1);
+    withFlag(t, "1");
+    const on = managerFixture(t, declaresNoIdentityLookup({ getSession: async (id) => rowOf(id) }));
+    await assert.rejects(on.manager.getOrCreate("ida-root", { toolNames: [] }, { turnIndex: 0 }), /cannot report identity/);
+    assert.equal(on.configs.length, 0);
 });
 
 function managementFixture() {
