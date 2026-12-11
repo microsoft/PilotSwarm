@@ -61,6 +61,7 @@ const RemoteWorkspacePane = React.lazy(() => import("./workspace-pane.js").then(
 const RemoteMotdSplash = React.lazy(() => import("./motd.js").then((m) => ({ default: m.MotdSplash })));
 const RemoteMotdAdminPanel = React.lazy(() => import("./motd.js").then((m) => ({ default: m.MotdAdminPanel })));
 const RemoteFeatureFlagsPanel = React.lazy(() => import("./feature-flags-panel.js").then((m) => ({ default: m.FeatureFlagsPanel })));
+const RemoteConnectedSessionsPane = React.lazy(() => import("./connected-sessions-pane.js").then((m) => ({ default: m.ConnectedSessionsPane })));
 
 export function WorkflowTab(props) {
     return React.createElement(
@@ -99,5 +100,14 @@ export function FeatureFlagsPanel(props) {
         LazySurfaceErrorBoundary,
         { label: "Feature flags" },
         React.createElement(React.Suspense, { fallback: null }, React.createElement(RemoteFeatureFlagsPanel, props)),
+    );
+}
+
+// Run-as-me only: the owner's connected sessions list loads when Settings opens it.
+export function ConnectedSessionsPane(props) {
+    return React.createElement(
+        LazySurfaceErrorBoundary,
+        { label: "Connected sessions" },
+        React.createElement(React.Suspense, { fallback: null }, React.createElement(RemoteConnectedSessionsPane, props)),
     );
 }

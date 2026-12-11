@@ -1,5 +1,5 @@
 import { normalizeSessionSortMode, normalizeSessionUsage } from "../../core/src/session-sort.js";
-import { CONNECTED_SESSIONS_TEXT, connectedSessionsView, sessionAllowsSharing } from "../../core/src/identity-ui.js";
+import { CONNECTED_SESSIONS_TEXT, sessionAllowsSharing } from "../../core/src/identity-ui.js";
 import { canvasFramePolicy, IDENTITY_HTML_SOURCE_NOTICE } from "../../core/src/identity-canvas.js";
 import { normalizeWorkflowLayouts } from "../../core/src/workflow-layouts.js";
 import { workflowSessionDetails, workflowStepLogHistory, workflowStepLogScope, workflowStepParent } from "../../core/src/workflow-view.js";
@@ -7,7 +7,7 @@ import { ChatCallLine } from "./chat-call-line.js";
 import { chatActivityRunHeader } from "../../core/src/chat-activity.js";
 import React from "react";
 import { MotdOverlay } from "./motd-overlay.js";
-import { FeatureFlagsPanel, MotdAdminPanel, WorkflowTab, WorkspacePane } from "./lazy-surfaces.js";
+import { ConnectedSessionsPane, FeatureFlagsPanel, MotdAdminPanel, WorkflowTab, WorkspacePane } from "./lazy-surfaces.js";
 import { useMobileAdminNavigation, useMobileAdminOverlay } from "./mobile-admin-navigation.js";
 import { handleComposerFileDrop, handleImagePaste, hasFileDrag, partitionPromptFiles } from "./image-transfer.js";
 import { NativeTaskCard } from "./native-task-card.js";
@@ -16848,86 +16848,6 @@ function AppearanceSettingsPane({ controller, mobile = false }) {
             React.createElement(CodeFontControl, { value: codeFont, onChange: setCodeFont })));
 }
 
-// Settings → Connected sessions: the owner's Run as me session trees that hold
-// their sign-in token. Display fields only; a token never reaches the page.
-function ConnectedSessionsPane({ controller, mobile = false }) {
-    const state = useControllerSelector(controller, (s) => s.admin.connectedSessions);
-    const [now, setNow] = React.useState(() => Date.now());
-    React.useEffect(() => {
-        void controller.refreshConnectedSessions();
-        const timer = window.setInterval(() => {
-            setNow(Date.now());
-            void controller.refreshConnectedSessions();
-        }, 30_000);
-        return () => window.clearInterval(timer);
-    }, [controller]);
-    const rows = connectedSessionsView(state?.rows, now);
-    const busy = Boolean(state?.busy);
-    const text = CONNECTED_SESSIONS_TEXT;
-    const confirmRevoke = (row) => {
-        if (window.confirm(`Revoke your approval for "${row.title}" (${row.shortId})? Its next ${row.service} call asks you to Allow again.`))
-            void controller.revokeConnectedSession(row.sessionId);
-    };
-    const confirmRevokeAll = () => {
-        if (window.confirm("Revoke your approval for every connected session? Each one asks you to Allow again before it acts as you."))
-            void controller.revokeAllConnectedSessions();
-    };
-    const openLink = (row) => React.createElement("a", { href: buildSessionLinkUrl(row.sessionId) || undefined,
-        className: "ps-connected-sessions__open", title: row.sessionId }, text.open);
-    const revokeButton = (row) => React.createElement("button", { type: "button", className: "ps-mini-button is-danger",
-        disabled: busy, onClick: () => confirmRevoke(row), "aria-label": `${text.revoke} ${row.title}` }, text.revoke);
-    return React.createElement("section", { className: `ps-admin-detail ps-connected-sessions${mobile ? " is-mobile" : ""}`, "aria-label": text.title },
-        React.createElement("div", { className: "ps-admin-workers__head" },
-            React.createElement("h3", null, text.title),
-            React.createElement("span", { className: "ps-admin-workers__summary" }, "Times are Eastern."),
-            rows.length > 0
-                ? React.createElement("button", { type: "button", className: "ps-mini-button is-danger", disabled: busy,
-                    onClick: confirmRevokeAll }, text.revokeAll)
-                : null),
-        React.createElement("p", { className: "ps-admin-console__hint" }, text.intro),
-        state?.error ? React.createElement("div", { className: "ps-admin-console__error", role: "alert" }, state.error) : null,
-        state?.revoke?.state
-            ? React.createElement("p", { className: "ps-admin-console__hint", role: "status" },
-                state.revoke.state === "revoked" ? text.revoked : text.revoking)
-            : null,
-        state?.revoke?.auditFailed
-            ? React.createElement("div", { className: "ps-admin-console__error", role: "alert" }, text.auditFailed)
-            : null,
-        rows.length === 0
-            ? React.createElement("p", { className: "ps-admin-console__hint" }, state?.loading && !state?.fetchedAt ? "Loading…" : text.empty)
-            : mobile
-                ? React.createElement("div", { className: "ps-admin-worker-cards" }, rows.map((row) =>
-                    React.createElement("details", { key: row.sessionId, className: "ps-admin-worker-card", open: true },
-                        React.createElement("summary", null, React.createElement("strong", null, row.title), React.createElement("span", null, row.shortId)),
-                        React.createElement("dl", null,
-                            [["Service", row.service], ["Last approved", row.lastApprovedAt], ["Token expires", row.expires], ["Last served", row.lastServedAt]]
-                                .map(([label, value]) => React.createElement(React.Fragment, { key: label },
-                                    React.createElement("dt", null, label), React.createElement("dd", null, value)))),
-                        React.createElement("div", { className: "ps-connected-sessions__actions" }, openLink(row), revokeButton(row)))))
-                : React.createElement("div", { className: "ps-admin-workers__scroll" },
-                    React.createElement("table", { className: "ps-admin-workers__table" },
-                        React.createElement("thead", null, React.createElement("tr", null,
-                            ["Session", "Service", "Last approved", "Token expires", "Last served", ""]
-                                .map((label, i) => React.createElement("th", { key: i }, label)))),
-                        React.createElement("tbody", null, rows.map((row) => React.createElement("tr", { key: row.sessionId },
-                            React.createElement("td", null, row.title, " ",
-                                React.createElement("span", { className: "ps-admin-workers__id" }, row.shortId), " ", openLink(row)),
-                            React.createElement("td", null, row.service),
-                            React.createElement("td", null, row.lastApprovedAt),
-                            React.createElement("td", null, row.expires),
-                            React.createElement("td", null, row.lastServedAt),
-                            React.createElement("td", null, revokeButton(row))))))),
-        React.createElement("p", { className: "ps-admin-console__hint" }, text.note),
-        rows.some((row) => row.credentialProviderRevokeUrl)
-            ? React.createElement("p", { className: "ps-admin-console__hint" },
-                rows.filter((row) => row.credentialProviderRevokeUrl).map((row) =>
-                    React.createElement("a", {
-                        key: `${row.sessionId}-provider`, href: row.credentialProviderRevokeUrl,
-                        target: "_blank", rel: "noopener noreferrer",
-                    }, `Emergency? Open ${row.credentialProviderDisplayName} account controls`)))
-            : null);
-}
-
 function AdminConsolePanel({ controller, mobile = false, navigation = null }) {
     const view = useControllerSelector(controller, selectAdminConsole, shallowEqualObject);
     const features = useControllerSelector(controller, state => state.admin.features);
@@ -17120,7 +17040,7 @@ function AdminConsolePanel({ controller, mobile = false, navigation = null }) {
             body = React.createElement(AdminWorkersPane, { controller, view, mobile: true });
         } else {
             body = section === "appearance" ? React.createElement(AppearanceSettingsPane, { controller, mobile: true })
-                : section === "connected" ? React.createElement(ConnectedSessionsPane, { controller, mobile: true })
+                : section === "connected" ? React.createElement(ConnectedSessionsPane, { controller, mobile: true, buildSessionLink: buildSessionLinkUrl })
                 : section === "motd" ? motdSection : section === "features" ? featureSection : providerSection;
         }
         return React.createElement("div", { className: "ps-admin-console is-mobile" },
@@ -17174,7 +17094,7 @@ function AdminConsolePanel({ controller, mobile = false, navigation = null }) {
                         : showAppearance
                             ? React.createElement(AppearanceSettingsPane, { controller })
                             : showConnected
-                                ? React.createElement(ConnectedSessionsPane, { controller })
+                                ? React.createElement(ConnectedSessionsPane, { controller, buildSessionLink: buildSessionLinkUrl })
                                 : showMotd ? motdSection : showFeatures ? featureSection : providerSection),
             workspacePane),
         dialog,
