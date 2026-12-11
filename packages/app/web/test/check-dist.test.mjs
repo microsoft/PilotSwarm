@@ -77,6 +77,24 @@ test("a script src of bare /assets/ is not an entry script", () => {
     );
 });
 
+test("relative ./assets/ and assets/ references are checked like /assets/ ones", () => {
+    const html = `<script type="module" src="./assets/index-A.js"></script>
+<link rel="stylesheet" href="assets/index-x.css">`;
+    assert.deepEqual(findMissingDistAssets(makeDist(html, ["index-A.js", "index-x.css"])), []);
+    assert.deepEqual(findMissingDistAssets(makeDist(html, [])).sort(), ["/assets/index-A.js", "/assets/index-x.css"]);
+});
+
+test("a relative assets/ script counts as the entry script", () => {
+    assert.deepEqual(findMissingDistAssets(makeDist('<script type="module" src="assets/index-A.js"></script>', ["index-A.js"])), []);
+});
+
+test("a path that only ends in assets/ is not an asset reference", () => {
+    assert.throws(
+        () => findMissingDistAssets(makeDist('<script type="module" src="/static/assets/index-A.js"></script>')),
+        /no \/assets\/ script/,
+    );
+});
+
 const script = path.join(webDir, "scripts/check-dist.mjs");
 const run = (file, dir) => spawnSync(process.execPath, [file, dir], { encoding: "utf8" });
 
@@ -99,4 +117,25 @@ test("the CLI runs when invoked through a symlinked directory", () => {
 test("the web build runs the check", () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(webDir, "../package.json"), "utf8"));
     assert.match(pkg.scripts["build:web"], /vite\.js build && node scripts\/check-dist\.mjs$/);
+});
+
+const appDir = path.resolve(webDir, "..");
+const appPkg = JSON.parse(fs.readFileSync(path.join(appDir, "package.json"), "utf8"));
+
+test("the published package ships the checker and exposes it", () => {
+    assert.ok(appPkg.files.includes("web/scripts/check-dist.mjs"), "files lists web/scripts/check-dist.mjs");
+    assert.equal(appPkg.bin["pilotswarm-check-web-dist"], "./web/scripts/check-dist.mjs");
+    assert.equal(appPkg.exports["./web/check-dist"], "./web/scripts/check-dist.mjs");
+});
+
+test("npm pack includes the checker", () => {
+    const packed = spawnSync("npm", ["pack", "--dry-run", "--json", "--ignore-scripts"], { cwd: appDir, encoding: "utf8", shell: process.platform === "win32" });
+    assert.equal(packed.status, 0, packed.stderr);
+    const files = JSON.parse(packed.stdout)[0].files.map((f) => f.path);
+    assert.ok(files.includes("web/scripts/check-dist.mjs"), "packed files include web/scripts/check-dist.mjs");
+});
+
+test("a consumer imports the checker by its package export", async () => {
+    const mod = await import("pilotswarm/web/check-dist");
+    assert.equal(mod.findMissingDistAssets, findMissingDistAssets);
 });
