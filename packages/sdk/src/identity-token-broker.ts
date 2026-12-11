@@ -531,7 +531,10 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
             const expired = () => signInExpired(req.sessionId, resource.displayName);
             // Every token returned, from a handoff or the token store, must pass its provider's recheck.
             const checkGrant = (payload: string, credential?: { version: number; provider: string; kind: string }) => {
-                const decoded = decodeDelegatedCredential(payload, resource.provider, provider.credentialKinds, credential);
+                const decoded = decodeDelegatedCredential(
+                    payload, resource.provider, provider.credentialKinds, credential,
+                    provider.acceptsLegacyBearer === true,
+                );
                 provider.recheck({ issuer: "", subject: req.owner.subject, expiresAt: 0, credential: decoded.credential });
             };
 

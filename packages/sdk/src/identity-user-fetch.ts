@@ -457,6 +457,7 @@ export function createIdentityUserFetch(options: IdentityUserFetchOptions)
                 resource.provider,
                 provider.credentialKinds,
                 credentialMetadata,
+                provider.acceptsLegacyBearer === true,
             );
             const credential = decoded.credential;
             const applied = await provider.apply(new Request(url.href, { headers }), credential, credentialTargetOf(resource, [url.host]));

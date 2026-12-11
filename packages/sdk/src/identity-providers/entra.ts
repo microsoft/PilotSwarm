@@ -164,6 +164,7 @@ export function createEntraDelegatedCredentialProvider(options: EntraProviderOpt
             return profile;
         },
         credentialKinds: Object.freeze(["bearer"]),
+        acceptsLegacyBearer: true,
         browser: Object.freeze({
             displayName: "Microsoft",
             revokeUrl: "https://github.com/microsoft/PilotSwarm/blob/main/docs/identity-sessions-emergency-revocation.md",

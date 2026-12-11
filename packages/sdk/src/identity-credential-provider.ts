@@ -65,6 +65,8 @@ export interface DelegatedCredentialProvider {
     checkConfig(env: Env): unknown;
     /** Credential kinds this provider accepts. Absent means bearer only. */
     readonly credentialKinds?: readonly string[];
+    /** Whether metadata-free legacy rows historically belonged to this provider as bearer credentials. */
+    readonly acceptsLegacyBearer?: boolean;
     /** The portal-owned half. A registered portal provider must supply this, including an explicit no-op settings check. */
     readonly portal?: {
         checkSettings(profile: unknown, env: Env): void;
@@ -110,6 +112,7 @@ function assertProviderShape(provider: DelegatedCredentialProvider): void {
         || (p.browser != null && (typeof p.browser !== "object" || typeof p.browser.displayName !== "string"
             || (p.browser.revokeUrl != null && typeof p.browser.revokeUrl !== "string")
             || (p.browser.passRequest != null && typeof p.browser.passRequest !== "boolean")))
+        || (p.acceptsLegacyBearer != null && typeof p.acceptsLegacyBearer !== "boolean")
         || !Array.isArray(kinds) || kinds.length === 0 || kinds.some((kind: unknown) => typeof kind !== "string" || !kind)
         || typeof p.recheck !== "function" || typeof p.apply !== "function"
         || !Array.isArray(p.redactionPatterns) || !Number.isFinite(p.renewWindowSeconds) || p.renewWindowSeconds < 0) {
@@ -200,12 +203,14 @@ export function decodeDelegatedCredential(
     expectedProvider: string,
     allowedKinds?: readonly string[],
     metadata?: Pick<IdentityCredentialEnvelopeMetadata, "version" | "provider" | "kind">,
+    acceptsLegacyBearer = false,
 ): {
     version: number;
     provider: string;
     credential: DelegatedCredential;
 } {
     if (!metadata) {
+        if (!acceptsLegacyBearer) throw credentialUnsupported();
         return {
             version: 0,
             provider: expectedProvider,

@@ -227,6 +227,11 @@ test("CORE-06 unset provider selection registers none; an explicit fake custom-h
     assert.deepEqual(decodeDelegatedCredential(encoded.payload, "fake", ["custom-header"], encoded.metadata).credential, credential);
     assert.throws(() => decodeDelegatedCredential(encoded.payload, "entra", ["custom-header"], encoded.metadata));
     assert.throws(() => decodeDelegatedCredential(encoded.payload, "fake", ["custom-header"], { ...encoded.metadata, kind: "bearer" }));
+    assert.throws(() => decodeDelegatedCredential(CANARY, "fake", ["bearer"]), "legacy metadata requires an explicit historical provider declaration");
+    assert.deepEqual(
+        decodeDelegatedCredential(CANARY, "fake", ["bearer"], undefined, true).credential,
+        { kind: "bearer", token: CANARY },
+    );
 
     const sent = [];
     const userFetch = createIdentityUserFetch({
