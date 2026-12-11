@@ -53,5 +53,5 @@ test("identity on preserves legacy WebSocket close reasons unless strict wire is
             resolve({ error: error.message });
         });
     });
-    assert.deepEqual(outcome, { code: 4403, reason: "Access denied for role" });
+    assert.deepEqual(outcome, { code: 4403, reason: "Roles present but no admin/user role matched" });
 });
