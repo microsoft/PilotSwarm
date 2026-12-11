@@ -10,6 +10,7 @@ Run from `/workspace/tasks/pilotswarm-issue-387` on `pse-devws4-builder-0` again
 export PATH=/workspace/toolchains/node-v24.22.1-linux-x64/bin:$PATH
 unset PGHOST PGPORT PGUSER PGPASSWORD PGDATABASE PGSSLMODE AZURE_CLIENT_ID AZURE_TENANT_ID AZURE_FEDERATED_TOKEN_FILE
 export DATABASE_URL="postgresql://postgres@127.0.0.1:55387/pilotswarm"
+export GITHUB_TOKEN="scripted-test-unused"
 npm run build
 ```
 
@@ -17,7 +18,7 @@ npm run build
 
 | Id | File | Scenario | Key Assertions |
 | --- | --- | --- | --- |
-| L1 | `packages/sdk/test/local/turn-control-multi-worker.test.js` | Real lease expiry across two forked workers where attempt A observes cancellation and exits before attempt B finishes | Worker 1 logs `turn.control.cancel-observed` and `turn.control.activity-end` while worker 2 is held. Store stays at `v1` with `session.snapshot_unpublished` (`reason: "cancelled"`, `modelMemoryCommitted: false`, `baseVersion: 1`). After release, `session.wait()` returns worker 2's answer and store commits `v2` with worker 2's result in `.ps-turn-commit.json`. Turn 3 sees worker 2's answer without worker 1's partial marker. |
+| L1 | `packages/sdk/test/local/turn-control-multi-worker.test.js` | Real lease expiry across two forked workers where attempt A observes cancellation and exits before attempt B finishes | Worker 1 logs `turn.control.cancel-observed` and `turn.control.activity-end` while worker 2 is held. Store stays at `v1`, worker 1 keeps a dirty sentinel, and CMS holds `session.snapshot_unpublished` (`workerNodeId: "kill-l1-a"`, `reason: "cancelled"`, `modelMemoryCommitted: false`, `baseVersion: 1`). After release, `session.wait()` returns worker 2's answer and store commits `v2` with worker 2's result in `.ps-turn-commit.json`. Turn 3 sees worker 2's answer without worker 1's partial marker. |
 
 ### Regression Sensitivity Against `#382`
 

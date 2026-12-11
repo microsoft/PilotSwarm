@@ -7,7 +7,7 @@
 | Step | File | Change |
 | --- | --- | --- |
 | 1 | `docs/botdocs/issue-387/*.md` | Commit `design-spec.md`, `impl-spec.md`, and `test-spec.md` after zero-finding style lint |
-| 2 | `packages/sdk/test/local/turn-control-multi-worker.test.js` | Add static imports for `node:fs`, `node:os`, `node:path`, and `readTurnCommitFile` |
+| 2 | `packages/sdk/test/local/turn-control-multi-worker.test.js` | Add static imports for `node:fs`, `node:os`, `node:path`, `readTurnCommitFile`, and `readTurnSentinel` |
 | 3 | `packages/sdk/test/local/turn-control-multi-worker.test.js` | Append a new `describe.skipIf(!TURN_CONTROL_ORCHESTRATION)` block with the real lease-expiry lost-lock test |
 | 4 | — | Build the workspace and run the targeted tests against disposable PostgreSQL 16 on `pse-devws4` |
 | 5 | — | Verify privacy check, diff cleanliness, and commit on the issue branch |
@@ -20,7 +20,7 @@ Add four additive import lines below the existing imports at the top of `package
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { readTurnCommitFile } from "../../src/snapshot-protocol.ts";
+import { readTurnCommitFile, readTurnSentinel } from "../../src/snapshot-protocol.ts";
 ```
 
 No existing import line is edited or removed.
@@ -50,11 +50,11 @@ async function readCommittedTurn(env, sessionId) {
 
 | Phase | Trigger | Responder Action |
 | --- | --- | --- |
-| Turn 1 baseline | `lastUserText` contains `T1` | Return `{ content: "answer:T1" }` |
-| Turn 2 attempt A, step 0 | `lastUserText` contains `T2`, `step === 0`, first call | Return a `bash` tool call running `echo a-partial-marker` |
-| Turn 2 attempt A, step 1 | `lastUserText` contains `T2`, `step === 1` | Resolve `aHeld`, await `aNever.promise`, then return `{ content: "answer-from-A:T2" }` |
-| Turn 2 attempt B, step 0 | `lastUserText` contains `T2`, `step === 0`, second call | Set `bEntered = true`, resolve `bStarted`, await `bRelease.promise`, then return `{ content: "answer-from-B:T2" }` |
-| Turn 3 history check | `lastUserText` contains `T3` | Return `{ content: "answer:T3" }` |
+| Turn 1 baseline | `lastUserText` contains `L1-T1` | Return `{ content: "answer:L1-T1" }` |
+| Turn 2 attempt A, step 0 | `lastUserText` contains `L1-T2`, `step === 0`, first call | Return a `bash` tool call running `echo a-partial-marker` |
+| Turn 2 attempt A, step 1 | `lastUserText` contains `L1-T2`, `step === 1` | Resolve `aHeld`, await `aNever.promise`, then return `{ content: "answer-from-A:L1-T2" }` |
+| Turn 2 attempt B, step 0 | `lastUserText` contains `L1-T2`, `step === 0`, second call | Set `bEntered = true`, resolve `bStarted`, await `bRelease.promise`, then return `{ content: "answer-from-B:L1-T2" }` |
+| Turn 3 history check | `lastUserText` contains `L1-T3` | Return `{ content: "answer:L1-T3" }` |
 
 ### Ordered Test Assertions
 
@@ -67,11 +67,12 @@ async function readCommittedTurn(env, sessionId) {
 7. Before resolving `bRelease`, assert:
    - `bFinished` is still `false` (worker 2 did not finish before worker 1 observed cancellation and exited).
    - `store.probeSnapshot(sessionId)?.version === 1` (attempt A committed nothing).
-   - CMS events include `session.snapshot_unpublished` from worker 1 with `reason: "cancelled"`, `modelMemoryCommitted: false`, and `baseVersion: 1`.
-   - CMS has no `assistant.message` containing `"answer-from-A:T2"` or `"answer-from-B:T2"`.
-8. Resolve `bRelease.resolve()`, wait for `session.wait(REPLY_TIMEOUT)`, and assert the answer equals `"answer-from-B:T2"`.
-9. Assert `store.probeSnapshot(sessionId)?.version === 2`, `turn2Step0Calls === 2`, and `readCommittedTurn()` shows `version === 2`, `commitFile.result.type === "completed"`, and `commitFile.result.content === "answer-from-B:T2"`.
-10. Send turn 3 via `session.sendAndWait(...)`, assert the committed version is `3`, and assert turn 3's model request contains `"answer-from-B:T2"` and excludes both `"a-partial-marker"` and `"answer-from-A:T2"`.
+   - `readTurnSentinel(path.join(a.stateDir, sessionId)) !== null` (attempt A left its local turn sentinel dirty).
+   - CMS events include `session.snapshot_unpublished` with `workerNodeId: "kill-l1-a"`, `reason: "cancelled"`, `modelMemoryCommitted: false`, and `baseVersion: 1`.
+   - CMS has no `assistant.message` containing `"answer-from-A:L1-T2"` or `"answer-from-B:L1-T2"`.
+8. Resolve `bRelease.resolve()`, wait for `session.wait(REPLY_TIMEOUT)`, and assert the answer equals `"answer-from-B:L1-T2"`.
+9. Assert `store.probeSnapshot(sessionId)?.version === 2`, `turn2Step0Calls === 2`, and `readCommittedTurn()` shows `version === 2`, `commitFile.result.type === "completed"`, and `commitFile.result.content === "answer-from-B:L1-T2"`.
+10. Send turn 3 via `session.sendAndWait(...)`, assert the committed version is `3`, and assert turn 3's model request contains `"answer-from-B:L1-T2"` and excludes both `"a-partial-marker"` and `"answer-from-A:L1-T2"`.
 
 ## Step 4 — Verification Commands
 
