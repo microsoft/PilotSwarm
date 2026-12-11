@@ -119,12 +119,21 @@ describe("identity schema compatibility", () => {
                 delivered: { stateId: "tell", projection: () => ({ sessionId: workflowSessionId }) },
             });
             expect(delivered).toMatchObject({ kind: "deliver" });
-            const fields = { v: 1, exchangeId, workflowSessionId, runId, recipientSessionId,
+            const claimExchangeId = nodeExecutionIdFor(runId, "root", "tell", 2);
+            await store.enterNode({
+                runId, nodeExecutionId: claimExchangeId, scopeId: "root", nodeId: "tell", ordinal: 2,
+                nodeType: "messaging", predecessorId: exchangeId, arrivalRoute: null, inputText: payloadText,
+                kvRevision: 1, waitSeconds: null, immediate: null,
+                send: { recipient: recipientSessionId, contract: "Note@1", payloadText, correlationText: "{}",
+                    refused: { unavailable: refusal("unavailable"), forbidden: refusal("forbidden") } },
+            });
+            const fields = { v: 1, exchangeId: claimExchangeId, workflowSessionId, runId, recipientSessionId,
                 contract: "Note@1", payloadSha256: sha256Hex(payloadText) };
             const envelope = { ...fields, envelopeSha256: intakeEnvelopeSha256(fields) };
             await pool.query(`UPDATE "${env.cmsSchema}".workflow_outbox
-                SET intake_mode = 'durable', attempt_token = $2
-                WHERE exchange_id = $1`, [exchangeId, randomUUID()]);
+                SET attempts = attempts + 1, last_attempt_at = clock_timestamp(),
+                    intake_mode = 'durable', attempt_token = $2
+                WHERE exchange_id = $1 AND attempts = 0`, [claimExchangeId, randomUUID()]);
             const claimed = await runWorkflowIntakeClaim({ store, sleep: async () => {} }, {
                 recipientSessionId, envelope, claimId: randomUUID(), mode: "accept",
             }, () => {});
