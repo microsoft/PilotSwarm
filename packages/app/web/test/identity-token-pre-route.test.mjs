@@ -182,7 +182,7 @@ test("PRE-08 credential submit parser failures stay fixed with strict wire mode 
     for (const [label, token, status, error] of [
         ["missing", undefined, 401, "Unauthorized"],
         ["invalid", `bad-${MARK}`, 401, "Unauthorized"],
-        ["denied", "test-no-role", 403, "Forbidden"],
+        ["denied", "test-no-role", 403, "Roles present but no admin/user role matched"],
     ]) {
         const res = await send({
             method: "POST",
