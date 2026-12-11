@@ -107,6 +107,16 @@ export function resolveIdentityTokenResources(
     }
     const out: IdentityTokenResources = {};
     for (const [key, value] of Object.entries(merged)) out[key] = validate(key, value, providers);
+    const owners = new Map<string, IdentityTokenResource>();
+    for (const resource of Object.values(out)) {
+        for (const audience of [resource.resource, ...resource.audiences]) {
+            const existing = owners.get(audience);
+            if (existing && (existing.key !== resource.key || existing.provider !== resource.provider)) {
+                throw invalid(`Identity token audience "${audience}" is configured by more than one resource/provider.`);
+            }
+            owners.set(audience, resource);
+        }
+    }
     return Object.freeze(out);
 }
 
@@ -122,7 +132,7 @@ export function getIdentityTokenResource(resources: IdentityTokenResources, key:
  */
 export function identityTokenResourceForAudience(resources: IdentityTokenResources, audience: unknown): IdentityTokenResource {
     const want = typeof audience === "string" ? audience.trim().replace(/\/+$/u, "") : "";
-    const found = want ? Object.values(resources ?? {}).find((r) => r.resource === want || r.audiences.includes(want)) : undefined;
-    if (!found) throw new IdentitySessionError("No user token resource is configured for this audience.", IDENTITY_TOKEN_RESOURCE_UNKNOWN, 400);
-    return found;
+    const found = want ? Object.values(resources ?? {}).filter((r) => r.resource === want || r.audiences.includes(want)) : [];
+    if (found.length !== 1) throw new IdentitySessionError("No unique user token resource is configured for this audience.", IDENTITY_TOKEN_RESOURCE_UNKNOWN, 400);
+    return found[0];
 }

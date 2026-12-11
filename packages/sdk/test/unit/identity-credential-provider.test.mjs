@@ -83,6 +83,36 @@ test("CORE-02 every target names a registered provider: missing or unregistered 
     assert.equal(svc.provider, "fake");
     assert.equal(svc.scope, "fake:svc");
     assert.deepEqual(credentialTargetOf(svc, [HOST]), { provider: "fake", key: "svc", request: { service: "svc" }, hosts: [HOST] });
+    const duplicate = () => resolve({
+        one: { provider: "fake", service: "shared" },
+        two: { provider: "fake", service: "shared" },
+    });
+    assert.throws(duplicate, /more than one resource\/provider/, "overlapping audience refuses configuration");
+});
+
+test("CORE-02b exact relay resource binding refuses an audience that belongs to another resource", async () => {
+    const { createDelegatedCredentialRegistry } = await core();
+    const { createIdentityUserFetch } = await userFetchMod();
+    const registry = createDelegatedCredentialRegistry();
+    registry.register(fakeProvider().provider);
+    const userFetch = createIdentityUserFetch({
+        providers: registry,
+        broker: {
+            getToken: async () => { throw new Error("must not request the wrong target"); },
+            assertCurrent: async () => {},
+        },
+        resolveIdentity: async () => ({ mode: "user", rootSessionId: "root-1", ...OWNER }),
+        env: envWith({
+            one: { provider: "fake", service: "one" },
+            two: { provider: "fake", service: "two" },
+        }),
+        fetch: async () => { throw new Error("must not send"); },
+        log: () => {},
+    })({ durableSessionId: "root-1", toolName: "fake_rest" });
+    await assert.rejects(
+        userFetch({ audience: "two", resourceKey: "one" }, `https://${HOST}/x`),
+        { code: "IDENTITY_TOKEN_RESOURCE_UNKNOWN" },
+    );
 });
 
 test("CORE-03 userFetch attaches the credential only through the owning provider: core adds no Authorization header of its own", async () => {

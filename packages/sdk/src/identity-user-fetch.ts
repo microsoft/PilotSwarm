@@ -28,9 +28,10 @@ import {
     decodeDelegatedCredential,
 } from "./identity-credential-provider.js";
 import {
-    IDENTITY_TOKEN_RESOURCE_UNKNOWN, credentialTargetOf, identityTokenResourceForAudience, resolveIdentityTokenResources, type IdentityTokenResource,
+    IDENTITY_TOKEN_RESOURCE_UNKNOWN, credentialTargetOf, getIdentityTokenResource, identityTokenResourceForAudience,
+    resolveIdentityTokenResources, type IdentityTokenResource,
 } from "./identity-token-resources.js";
-import { identitySessionsEnabled, registerIdentityOwnerTokenTool, trustIdentityToolDelegate, trustedIdentityDelegateBinding } from "./identity-sessions.js";
+import { IdentitySessionError, identitySessionsEnabled, registerIdentityOwnerTokenTool, trustIdentityToolDelegate, trustedIdentityDelegateBinding } from "./identity-sessions.js";
 import { registerStampTool } from "./identity-tool-policy.js";
 import type { IdentitySecret } from "./identity-secret-redaction.js";
 import { identityBaseUrl } from "./identity-base-url.js";
@@ -99,6 +100,8 @@ export function identityTokenNextStep(code: string): string {
 export interface IdentityUserFetchRequest {
     /** The token audience: a configured resource's resource id or one of its audiences. */
     audience: string;
+    /** Internal exact target binding. Host relay code sets it to prevent a second audience lookup. */
+    resourceKey?: string;
     /** For the approval card and the audit: a route template, a short target and whether the call only reads. */
     describe?: IdentityTokenCallDescription & {
         /** The approval text the owner sees, at most 200 characters. */
@@ -366,9 +369,17 @@ export function createIdentityUserFetch(options: IdentityUserFetchOptions)
         if (expiresAt) e.expiresAt = expiresAt;
         return e;
     };
-    const resourceFor = (audience: unknown): IdentityTokenResource => {
+    const resourceFor = (request: IdentityUserFetchRequest): IdentityTokenResource => {
         try {
-            return identityTokenResourceForAudience(resolveIdentityTokenResources(env, { providers }), audience);
+            const resources = resolveIdentityTokenResources(env, { providers });
+            if (typeof request?.resourceKey === "string") {
+                const exact = getIdentityTokenResource(resources, request.resourceKey);
+                if (exact.resource !== request.audience && !exact.audiences.includes(request.audience)) {
+                    throw new IdentitySessionError("The audience does not match the bound credential resource.", IDENTITY_TOKEN_RESOURCE_UNKNOWN, 400);
+                }
+                return exact;
+            }
+            return identityTokenResourceForAudience(resources, request?.audience);
         } catch (err: any) {
             const code = err?.code === IDENTITY_TOKEN_RESOURCE_UNKNOWN ? IDENTITY_TOKEN_RESOURCE_UNKNOWN : IDENTITY_TOKEN_PROFILE_UNCONFIGURED;
             throw new Err(code, `This deployment has no user-token resource for that audience; nothing was sent. ${IDENTITY_NEXT_ENABLE_TOKENS}`);
@@ -519,7 +530,7 @@ export function createIdentityUserFetch(options: IdentityUserFetchOptions)
         return res;
     };
     return (invocation: any) => async (request: IdentityUserFetchRequest, rawUrl: string, init: IdentityUserFetchInit = {}) => {
-        const resource = resourceFor(request?.audience);
+        const resource = resourceFor(request);
         return auditedIdentityCall(options.audit, invocation, toolNameOf(invocation), resource.key, rawUrl, options.resolveIdentity,
             (track) => once(invocation, track, resource, request, rawUrl, init));
     };

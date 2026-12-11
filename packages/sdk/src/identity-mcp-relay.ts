@@ -75,6 +75,7 @@ export function identityMcpRelaySendFor(delegation: IdentityUserDelegation): Ide
         const toolName = `mcp.${server}`.slice(0, 64);
         const run = delegation.delegate(async () => currentIdentityUserFetch()!({
             audience: resource.resource,
+            resourceKey: resource.key,
             describe: { routeTemplate: identityTokenMaskedPath(url.pathname), target: server },
         }, url.href, { method, headers, deferApproval: true, ...(body !== undefined ? { body } : {}) }), sessionId, { toolName });
         return await run({}, { toolName }) as Response;
