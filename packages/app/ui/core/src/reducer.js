@@ -1536,6 +1536,15 @@ function baseReducer(state, action) {
             if (Boolean(action.collapsed) === Boolean(state.ui.sessionDetailCollapsed)) return state;
             return { ...state, ui: { ...state.ui, sessionDetailCollapsed: Boolean(action.collapsed) } };
 
+        case "ui/semanticModels":
+            return { ...state, ui: { ...state.ui, semanticModels: action.models,
+                semanticModelsDirty: true, semanticModelsRevision: state.ui.semanticModelsRevision + 1,
+                semanticModelsSaveStatus: "saving", semanticModelsError: null } };
+        case "ui/semanticModelsSaveStatus":
+            if (action.revision !== undefined && action.revision !== state.ui.semanticModelsRevision) return state;
+            return { ...state, ui: { ...state.ui, semanticModelsSaveStatus: action.status,
+                semanticModelsError: action.error || null,
+                semanticModelsDirty: action.status === "saved" ? false : state.ui.semanticModelsDirty } };
         case "ui/moaSaveStatus":
             return { ...state, ui: { ...state.ui, moaSaveStatus: action.status, moaDirty: action.status === "saved" && state.ui.moaRevision === action.revision ? false : state.ui.moaDirty } };
         case "ui/moa":
@@ -1684,6 +1693,10 @@ function baseReducer(state, action) {
                     ...selection.ui,
                     moa: !state.ui.moaDirty && Object.prototype.hasOwnProperty.call(settings, "moa") ? normalizeMoa(settings.moa) : selection.ui.moa,
                     moaLoaded: true,
+                    semanticModels: state.ui.semanticModelsDirty ? state.ui.semanticModels
+                        : Array.isArray(settings.semanticModels) ? settings.semanticModels : (state.ui.semanticModels ?? []),
+                    semanticModelsSaveStatus: state.ui.semanticModelsDirty ? state.ui.semanticModelsSaveStatus : "saved",
+                    semanticModelsError: state.ui.semanticModelsDirty ? state.ui.semanticModelsError : null,
                     themeId: hasTheme ? settings.themeId.trim() : selection.ui.themeId,
                     touchScale: hasTouchScale ? settings.touchScale : selection.ui.touchScale,
                     chatReading: nextChatReading || selection.ui.chatReading,

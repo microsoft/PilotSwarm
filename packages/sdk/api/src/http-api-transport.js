@@ -527,6 +527,14 @@ export class HttpApiTransport {
         return this.api.call("getCurrentUserProfile");
     }
 
+    async listMcpPresets() {
+        return this.api.call("listMcpPresets");
+    }
+
+    async setMcpPresets(input) {
+        return this.api.call("setMcpPresets", input);
+    }
+
     async setCurrentUserProfileSettings({ settings } = {}) {
         return this.api.call("setCurrentUserProfileSettings", {
             settings: settings && typeof settings === "object" && !Array.isArray(settings) ? settings : {},

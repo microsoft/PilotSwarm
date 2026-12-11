@@ -2,6 +2,7 @@ import { useViewNavigation } from "./navigation/use-view-navigation.js";
 import { CompactViewNavigation } from "./navigation/CompactViewNavigation.jsx";
 import { useMoa } from "./moa/use-moa.js";
 import React from "react";
+import { SemanticModelsDialog } from "./semantic-models/SemanticModelsDialog.jsx";
 
 const LazyMoaWorkspace = React.lazy(() => import("./moa/MoaWorkspace.jsx").then((m) => ({ default: m.MoaWorkspace })));
 const LazyMobileZen = React.lazy(() => import("./moa/MoaWorkspace.jsx").then((m) => ({ default: m.MobileZen })));
@@ -528,6 +529,7 @@ function PortalHeaderAccent({ controller }) {
 }
 
 function PortalHeader({ account, authEnabled, isAdmin = false, branding, onSignOut, controller, versionLabel = null, statusText = "", themeIcon = null }) {
+    const [semanticModelsOpen, setSemanticModelsOpen] = React.useState(false);
     const buildStale = useBuildFreshness();
     const [consoleOpen, setConsoleOpen] = React.useState(() => Boolean(controller.getState().admin?.visible));
     const [profileAdmin, setProfileAdmin] = React.useState(() => controller.getState().admin?.profile?.isAdmin === true);
@@ -597,7 +599,16 @@ function PortalHeader({ account, authEnabled, isAdmin = false, branding, onSignO
                         ? React.createElement("span", { className: "portal-header-status", title: statusText }, statusText)
                         : null)
                 : null;
-            const signOutNode = authEnabled
+            const semanticModelsNode = React.createElement(PortalHeaderIconButton, {
+                toolbar: Boolean(signOutSlot), title: "Semantic models", "aria-label": "Semantic models",
+                "aria-haspopup": "dialog", onClick: (event) => {
+                    event.currentTarget.focus();
+                    setSemanticModelsOpen(true);
+                },
+            }, React.createElement("svg", { viewBox: "0 0 20 20", width: 16, height: 16, fill: "none", stroke: "currentColor", strokeWidth: 1.5, "aria-hidden": "true" },
+                React.createElement("ellipse", { cx: 10, cy: 4, rx: 6, ry: 2.5 }),
+                React.createElement("path", { d: "M4 4v12c0 3.3 12 3.3 12 0V4M4 10c0 3.3 12 3.3 12 0" })));
+            const signOutNode = React.createElement(React.Fragment, null, semanticModelsNode, authEnabled
                 ? React.createElement(PortalHeaderIconButton, {
                     toolbar: Boolean(signOutSlot),
                     onClick: () => onSignOut().catch(() => {}),
@@ -606,7 +617,7 @@ function PortalHeader({ account, authEnabled, isAdmin = false, branding, onSignO
                 }, React.createElement("svg", { viewBox: "0 0 20 20", width: 16, height: 16, fill: "none", stroke: "currentColor", strokeWidth: 1.7, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": "true" },
                     React.createElement("path", { d: "M12.5 3.5H5.5a1.5 1.5 0 0 0-1.5 1.5v10a1.5 1.5 0 0 0 1.5 1.5h7" }),
                     React.createElement("path", { d: "M13.5 6.8 16.7 10l-3.2 3.2M16.5 10H8" })))
-                : null;
+                : null);
             if (metaSlot || signOutSlot) {
                 return React.createElement(React.Fragment, null,
                     metaSlot && metaNode ? createPortal(metaNode, metaSlot) : null,
@@ -628,6 +639,7 @@ function PortalHeader({ account, authEnabled, isAdmin = false, branding, onSignO
                         React.createElement(CogGlyph)),
                     signOutNode)
         })(),
+        semanticModelsOpen ? React.createElement(SemanticModelsDialog, { controller, onClose: () => setSemanticModelsOpen(false) }) : null,
     );
 }
 

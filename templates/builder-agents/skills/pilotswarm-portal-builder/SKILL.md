@@ -92,6 +92,12 @@ Do not guess these answers when they materially affect the scaffold. If the user
   and set `PLUGIN_DIRS`.
 - Validate a portal rollout with `GET /api/v1/health` and
   `GET /api/v1/auth/config`.
+- Semantic-model presets use `GET/PUT /api/v1/mcp-presets` through the management
+  client: `user` is server-derived self scope; `shared` writes require resource
+  admin; writes require the returned scope revision. The base agent's
+  `list_mcp_presets` exposes enabled presets, not MCP server grants. Keep Power BI
+  URL/name parsing in the application and never collect credentials or install
+  servers from this dialog.
 
 ## Portal Config Guidance
 

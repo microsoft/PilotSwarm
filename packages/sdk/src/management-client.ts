@@ -113,6 +113,7 @@ import {
     TurnControlUnavailableError,
 } from "./turn-control-contract.js";
 import type { FeatureStore, FeatureViewer, FeatureMutation, FeatureView, FeatureMutationResult } from "./feature-store.js";
+import { McpPresetError, type McpPresetViewer, type McpPresetUpdate } from "./mcp-presets.js";
 import { MotdError, type MotdCreateInput, type MotdViewer } from "./motd-store.js";
 import { MOTD_OPERATION_SPECS, runMotdStoreOperation, type MotdArgs, type MotdOperationSpec } from "./motd-tools.js";
 import type { MessageSender } from "./message-sender.js";
@@ -4816,6 +4817,18 @@ export class PilotSwarmManagementClient {
     }
 
     // ─── User Profile (Admin Console) ───────────────────────
+
+    async listMcpPresets(viewer: McpPresetViewer) {
+        this._ensureStarted();
+        if (!this._catalog?.mcpPresets) throw new McpPresetError("MCP_PRESET_UNAVAILABLE", "MCP preset storage is unavailable.", 503);
+        return this._catalog.mcpPresets.read(viewer);
+    }
+
+    async setMcpPresets(viewer: McpPresetViewer, input: McpPresetUpdate) {
+        this._ensureStarted();
+        if (!this._catalog?.mcpPresets) throw new McpPresetError("MCP_PRESET_UNAVAILABLE", "MCP preset storage is unavailable.", 503);
+        return this._catalog.mcpPresets.update(viewer, input);
+    }
 
     /**
      * Read a single user's profile (settings + key-set flag). Returns

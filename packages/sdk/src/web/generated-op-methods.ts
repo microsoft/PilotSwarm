@@ -120,6 +120,7 @@ export const GENERATED_OP_NAMES: readonly string[] = [
     "listFeatureFlagUsers",
     "listGraphNamespaces",
     "listKnownUsers",
+    "listMcpPresets",
     "listModels",
     "listMotds",
     "listPausedSessions",
@@ -171,6 +172,7 @@ export const GENERATED_OP_NAMES: readonly string[] = [
     "setClusterFeatureFlag",
     "setCurrentUserGitHubCopilotKey",
     "setCurrentUserProfileSettings",
+    "setMcpPresets",
     "setModelDefault",
     "setMyDefault",
     "setMyFeatureFlag",
@@ -1205,6 +1207,12 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
+     * List shared and authenticated-user MCP connection presets and scope revisions. Does not connect or grant servers.
+     * @remarks `GET /mcp-presets` — access: `authed`
+     */
+    listMcpPresets(params?: Record<string, never>): Promise<any>;
+
+    /**
      * Viewer-usable runtime provider instances (`catalogKind=runtime_provider`). Direct PilotSwarmManagementClient.listModels() is the provider-type template catalog (`catalogKind=provider_type`); use listRuntimeModels(viewer) for direct parity.
      * @remarks `GET /models` — access: `authed`
      */
@@ -1691,6 +1699,16 @@ export interface ManagementOps {
      */
     setCurrentUserProfileSettings(params: {
         settings?: any;
+    }): Promise<any>;
+
+    /**
+     * Replace one MCP preset scope using its expectedRevision. Shared requires resource admin; user is always the authenticated principal. Stale revisions return 409.
+     * @remarks `PUT /mcp-presets` — access: `authed`
+     */
+    setMcpPresets(params: {
+        scope?: any;
+        expectedRevision?: any;
+        presets?: any;
     }): Promise<any>;
 
     /**
@@ -2181,6 +2199,7 @@ export function createManagementOps(
         listFeatureFlagUsers: (params: Record<string, unknown> = {}) => callOp("listFeatureFlagUsers", params),
         listGraphNamespaces: (params: Record<string, unknown> = {}) => callOp("listGraphNamespaces", params),
         listKnownUsers: (params: Record<string, unknown> = {}) => callOp("listKnownUsers", params),
+        listMcpPresets: (params: Record<string, unknown> = {}) => callOp("listMcpPresets", params),
         listModels: (params: Record<string, unknown> = {}) => callOp("listModels", params),
         listMotds: (params: Record<string, unknown> = {}) => callOp("listMotds", params),
         listPausedSessions: (params: Record<string, unknown> = {}) => callOp("listPausedSessions", params),
@@ -2232,6 +2251,7 @@ export function createManagementOps(
         setClusterFeatureFlag: (params: Record<string, unknown> = {}) => callOp("setClusterFeatureFlag", params),
         setCurrentUserGitHubCopilotKey: (params: Record<string, unknown> = {}) => callOp("setCurrentUserGitHubCopilotKey", params),
         setCurrentUserProfileSettings: (params: Record<string, unknown> = {}) => callOp("setCurrentUserProfileSettings", params),
+        setMcpPresets: (params: Record<string, unknown> = {}) => callOp("setMcpPresets", params),
         setModelDefault: (params: Record<string, unknown> = {}) => callOp("setModelDefault", params),
         setMyDefault: (params: Record<string, unknown> = {}) => callOp("setMyDefault", params),
         setMyFeatureFlag: (params: Record<string, unknown> = {}) => callOp("setMyFeatureFlag", params),

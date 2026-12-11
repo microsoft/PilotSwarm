@@ -63,6 +63,72 @@ collapsing a folder preserves the current order.
 
 ## Layout overview
 
+### Power BI semantic models
+
+Use the **Semantic models** database icon in the top header (desktop or phone)
+to manage personal and shared model presets. Give a model a display name, paste or drop its
+Power BI/Fabric URL, and review the extracted workspace ID, semantic model ID,
+and optional tenant ID (`ctid`). Supported links are
+`https://app.powerbi.com/groups/<workspace-id>/datasets/<model-id>/details`
+and the equivalent `app.fabric.microsoft.com` and `semanticmodels` paths.
+Report URLs, shortened sharing URLs, and My workspace links cannot supply
+these IDs and are rejected; open the semantic model itself to copy its link,
+or select **Workspace and model IDs** / **Workspace and model names** to enter
+any accessible model manually. Names must match exactly; an optional tenant GUID
+supports guest-tenant scenarios. There is no hard-coded workspace/model allowlist.
+Unneeded URL query parameters are discarded.
+
+Choose **Available to**: **Only me (personal)** or **Everyone (admin-managed)**.
+Everyone means admitted users of this PilotSwarm deployment, not all Power BI users.
+Only resource administrators can add, edit, or remove shared entries; other users
+can list and connect with them. Personal entries are visible only to their owner
+until that owner shares identifiers through a session. Sharing a preset grants
+neither Power BI data access nor permission to use an MCP server.
+
+**Add model** saves a durable MCP preset, not a model in the Power BI service.
+The checked **Include in agent's default MCP model list** option makes it available
+to the default `list_mcp_presets` tool in ordinary/named agent sessions. The tool
+returns enabled shared presets plus the session owner's personal presets on demand;
+it never connects automatically. Uncheck for manual connection only. These presets
+are connection arguments for an existing server, not executable MCP server definitions.
+
+Edit entries, filter by scope/name, or remove them after confirmation. Up to 50
+presets per scope; duplicates within a scope are rejected. Saving in one scope
+does not move/delete the other scope's entry. Failed saves retain the form; retry
+**Add model** / **Save model changes**. On a stale-revision conflict, **Reload models**,
+review the latest list, then save. **Import existing profile models** explicitly
+copies this prototype's older personal links into an empty personal catalog.
+
+Expand **Discover Power BI models through an agent**, enter an accessible workspace's
+exact name and optional tenant ID, select a session, and choose **List Power BI models**.
+The agent connects to the workspace XMLA endpoint and calls `database_operations`
+`List` with the returned connection name. Results appear in that session's chat;
+copy a selected model's ID/name into the add form. This is a queued discovery request,
+not an in-browser tenant-wide picker. It requires XMLA support, the tool grants,
+and the worker's own Power BI permissions; no models are saved automatically.
+
+Choose a **Connection target session**, then **Connect in session**. This sends
+an ordinary, authorized agent message containing the exact
+`connection_operations` / `ConnectFabric` request. The session's MCP tool result
+is the authority for connection success, sign-in requirements, and errors;
+**queued** does not mean **connected**. Model IDs and any returned metadata
+are visible to people who can read that session. Existing composer drafts are
+not changed. Reconnect after worker/session restarts if needed.
+
+The worker must already have a compatible Power BI modeling MCP server, granted
+to the selected agent, with Power BI access. Set **MCP server name** to that
+catalog entry (default: `powerbi-modeling-mcp`). Portal sign-in is not Power BI
+MCP authentication. The dialog does not install servers, accept license terms,
+store credentials, or change deployment configuration. Removing a saved entry
+does not disconnect an active connection or delete a semantic model.
+See [worker MCP configuration](../developer/building/plugins.md#power-bi-semantic-model-connections)
+for setup.
+
+This remains a prototype. Saving a valid identifier/name does not prove that the
+model exists or that the worker can access it; the MCP result determines that.
+
+### Workspace panes
+
 When the portal opens you see three panes:
 
 - **Sessions** — left column, session tree (or list on mobile).
