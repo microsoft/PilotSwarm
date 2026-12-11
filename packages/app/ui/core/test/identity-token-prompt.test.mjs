@@ -1016,6 +1016,36 @@ test("TP-38f the earliest deadline seen for a request holds while its sign-in is
 // The card shows the request's base URL (scheme, host and path). Never a query string or body.
 const QUERY_BASE = "https://api.example.test/acct/Project%20Space/items/query";
 
+test("TP-39 PRV-04 a target that changes after a request is shown starts no sign-in: the server confirms the target before acquisition", async () => {
+    const A = "A".repeat(43), B = "B".repeat(43);
+    for (const kind of ["approval", "renewal"]) {
+        let reads = 0;
+        const { controller, store, calls } = makeController({
+            pending: () => {
+                reads += 1;
+                return [queued({ requestId: "r-t", sessionId: "idc", rootSessionId: "ida", kind, targetBinding: reads === 1 ? A : B })];
+            },
+        });
+        await controller.refreshIdentityTokenRequests();
+        await settle(); await settle();
+        if (kind === "approval") {
+            assert.equal(modalOf(store)?.requestId, "r-t", "the prompt shows the request as first listed");
+            await controller.confirmModal();
+            await settle(); await settle();
+        }
+        assert.equal(calls.acquire.length, 0, `${kind}: no acquisition for a target the server no longer lists`);
+        assert.equal(calls.submit.length, 0, `${kind}: nothing submitted`);
+    }
+    // Control: an unchanged target is acquired and submitted.
+    const { controller, calls } = makeController({ pending: () => [queued({ requestId: "r-t", sessionId: "idc", rootSessionId: "ida", targetBinding: A })] });
+    await controller.refreshIdentityTokenRequests();
+    await settle();
+    await controller.confirmModal();
+    await settle(); await settle();
+    assert.equal(calls.acquire.length, 1);
+    assert.equal(calls.submit.length, 1);
+});
+
 test("TP-URL-1 the card shows the base URL of a query POST as its own row; no query string or body reaches UI state", async () => {
     const { controller, store } = makeController();
     controller.mergeSessionEvent("ida", approvalEvent({

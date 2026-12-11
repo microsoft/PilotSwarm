@@ -131,20 +131,43 @@ test("K00 module surface: gate, error, legacy catalog doubles", async () => {
     await checkSessionInteraction(fakeCatalog(), "m-root", "m-other");
 });
 
-test("C01b a legacy catalog with no identity lookup holds no Run-as-me sessions: a caller with no identity access is not refused", async () => {
-    // Client resume/delete/cancel with a host-supplied catalog that predates identity sessions (identity off).
-    for (const access of [undefined, null]) {
-        await checkSessionInteraction({}, { access }, "s-1", { action: "Resume session" });
+test("C01b RESUME-01 a catalog that cannot report identities serves an unclaimed caller only while identity sessions are off", async () => {
+    const saved = process.env.PILOTSWARM_IDENTITY_SESSIONS;
+    const legacy = {};
+    const identityBearing = { getSession: async () => ({ sessionId: "s-1", identityMode: "user", identity: { provider: "entra", subject: "oid-a" } }) };
+    const failingGetter = Object.defineProperty({}, "getSessionIdentity", { get() { throw new Error("skewed catalog"); } });
+    const notCallable = { getSessionIdentity: "yes" };
+    const resume = (catalog, access = null) => checkSessionInteraction(catalog, { access }, "s-1", { action: "Resume session" });
+    try {
+        // Identity sessions off in this process: no Run-as-me session can be created or run here, so a host catalog
+        // that predates them is served as on main.
+        delete process.env.PILOTSWARM_IDENTITY_SESSIONS;
+        await resume(legacy);
+        await resume(legacy, undefined);
+        // Identity sessions on: missing lookup is not proof the store is managed-only.
+        process.env.PILOTSWARM_IDENTITY_SESSIONS = "1";
+        for (const catalog of [legacy, identityBearing]) {
+            await assert.rejects(resume(catalog), { code: "IDENTITY_TRANSPORT_INCOMPATIBLE" });
+        }
+        // A lookup that exists but cannot be read is broken, not absent: refused either way.
+        for (const flag of ["1", undefined]) {
+            if (flag) process.env.PILOTSWARM_IDENTITY_SESSIONS = flag; else delete process.env.PILOTSWARM_IDENTITY_SESSIONS;
+            for (const catalog of [failingGetter, notCallable]) {
+                await assert.rejects(resume(catalog), { code: "IDENTITY_TRANSPORT_INCOMPATIBLE" }, String(flag));
+            }
+            // A caller that claims an identity is never served by such a catalog.
+            for (const access of [{ owner: { provider: "entra", subject: "oid-a" } }, { sessionId: "ida-child" }]) {
+                await assert.rejects(resume(legacy, access), { code: "IDENTITY_TRANSPORT_INCOMPATIBLE" });
+            }
+            // Workflow and explicit fail-closed checks stay strict.
+            await assert.rejects(checkSessionInteraction(legacy, { access: null }, "s-1", { workflow: true }), { code: IDENTITY_SESSION_DENIED });
+            await assert.rejects(checkSessionInteraction(legacy, { access: null }, "s-1", { failClosed: true }), { code: "IDENTITY_TRANSPORT_INCOMPATIBLE" });
+        }
+    } finally {
+        if (saved === undefined) delete process.env.PILOTSWARM_IDENTITY_SESSIONS; else process.env.PILOTSWARM_IDENTITY_SESSIONS = saved;
     }
-    // A caller that claims an identity cannot be checked against such a catalog: refused.
-    for (const access of [{ owner: { provider: "entra", subject: "oid-a" } }, { sessionId: "ida-child" }]) {
-        await assert.rejects(checkSessionInteraction({}, { access }, "s-1", { action: "Resume session" }),
-            { code: "IDENTITY_TRANSPORT_INCOMPATIBLE" });
-    }
-    // Workflow and explicit fail-closed checks stay strict.
-    await assert.rejects(checkSessionInteraction({}, { access: null }, "s-1", { workflow: true }), { code: IDENTITY_SESSION_DENIED });
-    await assert.rejects(checkSessionInteraction({}, { access: null }, "s-1", { failClosed: true }), { code: "IDENTITY_TRANSPORT_INCOMPATIBLE" });
 });
+
 
 test("K01 send_session_message to an identity session from another tree is refused", async () => {
     const enqueued = [];

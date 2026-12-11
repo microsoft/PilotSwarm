@@ -377,27 +377,65 @@ test("BOUND-TARGET a live approval is refused when the current provider target c
     assert.equal(ctx.store.requests.size, 2, "changed target requires a fresh approval");
 });
 
-test("PRV-03 a legacy row (no credential metadata) is served only when its token names this target", async () => {
+test("PRV-03 a legacy row or handoff (no credential metadata) is never served: it is dropped and a fresh approval is asked", async () => {
     const { FIXTURE_RESOURCE } = await import("../support/identity-token-fixture.mjs");
-    const storeLegacy = async (ctx, aud, marker) => ctx.store.putStoredToken({
-        rootSessionId: TREE, resource: FIXTURE_RESOURCE_KEY, owner: OWNER,
-        envelope: await ctx.seal("cache", claimsJwt({ aud, scp: "items.read" }, marker), { legacy: true }),
-        expiresAt: ctx.now() + 3_600_000,
-    });
-    // The key was reassigned: the legacy row's token was minted for another service.
-    const moved = await setup({ options: { approvalTimeoutMs: 3_000 } });
-    await storeLegacy(moved, "api://other-service", "CANARY-legacy-moved");
+    // Even a token whose audience names this exact target: its historical owner cannot be proven.
+    for (const aud of [FIXTURE_RESOURCE, "api://other-service", "API://EXAMPLE-API"]) {
+        const ctx = await setup({ options: { approvalTimeoutMs: 3_000 } });
+        await ctx.store.putStoredToken({
+            rootSessionId: TREE, resource: FIXTURE_RESOURCE_KEY, owner: OWNER,
+            envelope: await ctx.seal("cache", claimsJwt({ aud, scp: "items.read" }, "CANARY-legacy-row"), { legacy: true }),
+            expiresAt: ctx.now() + 3_600_000,
+        });
+        let served;
+        await assert.rejects(async () => { served = await ctx.broker.getToken(REQ); }, (err) => err?.code === "IDENTITY_TOKEN_APPROVAL_TIMEOUT", aud);
+        assert.equal(served, undefined, `${aud}: nothing served`);
+        assert.equal(ctx.store.tokens.size, 0, `${aud}: the legacy row is dropped`);
+        assert.equal(ctx.events.at(-1).data.kind, "approval", `${aud}: the owner is asked afresh`);
+    }
+    // A legacy handoff (an older portal answering) is refused too; nothing is stored.
+    const ctx = await setup({ options: { approvalTimeoutMs: 3_000 }, onSleep: async (c) => {
+        if (c.store.requests.size && !c.handedOff) {
+            c.handedOff = true;
+            await c.handOff(claimsJwt({ aud: FIXTURE_RESOURCE, scp: "items.read" }, "CANARY-legacy-handoff"), c.now() + 3_600_000, {}, { legacy: true });
+        }
+    } });
     let served;
-    await assert.rejects(async () => { served = await moved.broker.getToken(REQ); });
-    assert.equal(served, undefined, "nothing served for another target");
-    assert.equal(moved.store.tokens.size, 0, "the legacy row is dropped");
-    // The unchanged mapping keeps working, and the served grant now names its provider and kind.
-    const kept = await setup({ options: { approvalTimeoutMs: 3_000 } });
-    const token = claimsJwt({ aud: FIXTURE_RESOURCE, scp: "items.read" }, "CANARY-legacy-kept");
-    await storeLegacy(kept, FIXTURE_RESOURCE, "CANARY-legacy-kept");
-    const grant = await kept.broker.getToken(REQ);
+    await assert.rejects(async () => { served = await ctx.broker.getToken(REQ); });
+    assert.equal(served, undefined);
+    assert.equal(ctx.store.tokens.size, 0);
+    // Current rows (with provider and kind) are served as before.
+    const ok = await setup({ options: { approvalTimeoutMs: 3_000 } });
+    const token = claimsJwt({ aud: FIXTURE_RESOURCE, scp: "items.read" }, "CANARY-current");
+    await ok.store.putStoredToken({ rootSessionId: TREE, resource: FIXTURE_RESOURCE_KEY, owner: OWNER, envelope: await ok.seal("cache", token), expiresAt: ok.now() + 3_600_000 });
+    const grant = await ok.broker.getToken(REQ);
     assert.equal(typeof grant.token === "string" ? grant.token : grant.token.reveal(), token);
     assert.deepEqual(grant.credential, { version: 1, provider: "entra", kind: "bearer" });
+});
+
+test("PRV-04 an answered renewal is not consumed when the target changed since it was asked; the stored token is kept", async () => {
+    const { resolveIdentityTokenResources } = await loadResources();
+    const resolved = resolveIdentityTokenResources({ PILOTSWARM_IDENTITY_TOKEN_RESOURCES: FIXTURE_RESOURCES_JSON });
+    for (const change of [{ hosts: ["new.example.test"] }, { audiences: [...resolved[FIXTURE_RESOURCE_KEY].audiences, "api://added"] }]) {
+        const resources = { [FIXTURE_RESOURCE_KEY]: { ...resolved[FIXTURE_RESOURCE_KEY] } };
+        const ctx = await setup({ options: { resources } });
+        await ctx.store.putStoredToken({ rootSessionId: TREE, resource: FIXTURE_RESOURCE_KEY, owner: OWNER, envelope: await ctx.seal("cache", OLD_TOKEN), expiresAt: ctx.now() + 2 * 60_000 });
+        await ctx.broker.getToken(REQ);
+        assert.equal(ctx.events.at(-1).data.kind, "renewal");
+        await ctx.handOff(CANARY, ctx.now() + 3_600_000);
+        resources[FIXTURE_RESOURCE_KEY] = { ...resources[FIXTURE_RESOURCE_KEY], ...change };
+        const out = await ctx.broker.getToken(REQ);
+        assert.notEqual(out.token.reveal(), CANARY, `${JSON.stringify(change)}: the stale renewal is not used`);
+        assert.equal(ctx.store.handoffs.size, 1, "the stale answer is left unconsumed");
+    }
+    // Control: an unchanged (or merely reordered) target consumes the renewal.
+    const resources = { [FIXTURE_RESOURCE_KEY]: { ...resolved[FIXTURE_RESOURCE_KEY], hosts: ["a.example.test", "b.example.test"] } };
+    const ctx = await setup({ options: { resources } });
+    await ctx.store.putStoredToken({ rootSessionId: TREE, resource: FIXTURE_RESOURCE_KEY, owner: OWNER, envelope: await ctx.seal("cache", OLD_TOKEN), expiresAt: ctx.now() + 2 * 60_000 });
+    await ctx.broker.getToken(REQ);
+    await ctx.handOff(CANARY, ctx.now() + 3_600_000);
+    resources[FIXTURE_RESOURCE_KEY] = { ...resources[FIXTURE_RESOURCE_KEY], hosts: ["b.example.test", "a.example.test"] };
+    assert.equal((await ctx.broker.getToken(REQ)).token.reveal(), CANARY);
 });
 
 test("BOUND-SCOPE a resource with no canonical scope is refused before anything is asked", async () => {

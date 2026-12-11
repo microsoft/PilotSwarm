@@ -183,37 +183,21 @@ test("CORE-04b PRV-05 an async provider config check is refused at startup; its 
     assert.equal(settled, 1);
 });
 
-test("PRV-03 legacy admission: a metadata-free value is bearer only for a provider that accepts bearer and admits it for this target", async () => {
-    const { decodeDelegatedCredential } = await core();
-    const admitted = [];
-    const admit = (credential) => { admitted.push(credential); };
-    assert.throws(() => decodeDelegatedCredential(CANARY, "fake", ["bearer"]), { code: "IDENTITY_TOKEN_CREDENTIAL_UNSUPPORTED" }, "no admission hook");
-    assert.throws(() => decodeDelegatedCredential(CANARY, "fake", ["custom-header"], undefined, admit),
-        { code: "IDENTITY_TOKEN_CREDENTIAL_UNSUPPORTED" }, "a provider that does not accept bearer never gets a legacy bearer");
-    assert.equal(admitted.length, 0, "the hook is not asked when the kind is refused");
-    assert.throws(() => decodeDelegatedCredential(CANARY, "fake", ["bearer"], undefined, () => { throw new Error("not this target"); }));
-    assert.throws(() => decodeDelegatedCredential(CANARY, "fake", ["bearer"], undefined, async () => {}), { code: "IDENTITY_TOKEN_POLICY_ASYNC" });
-    assert.deepEqual(decodeDelegatedCredential(CANARY, "fake", ["bearer"], undefined, admit).credential, { kind: "bearer", token: CANARY });
-    assert.deepEqual(admitted, [{ kind: "bearer", token: CANARY }]);
-});
-
-test("PRV-03 the Entra provider admits a legacy bearer only when its token audience is this target's", async () => {
+test("PRV-03 a metadata-free legacy value is never decoded: no provider is handed it, whatever it declares", async () => {
+    const { decodeDelegatedCredential, createDelegatedCredentialRegistry } = await core();
     const { createEntraDelegatedCredentialProvider } = await builtins();
-    const entra = createEntraDelegatedCredentialProvider();
-    const jwt = (claims) => [
-        Buffer.from(JSON.stringify({ typ: "JWT", alg: "none" })).toString("base64url"),
-        Buffer.from(JSON.stringify(claims)).toString("base64url"),
-        "sig",
-    ].join(".");
-    const target = { provider: "entra", key: "svc", resource: "api://svc", audiences: ["api://svc", "11111111-1111-1111-1111-111111111111"], request: {}, hosts: [HOST] };
-    assert.equal(typeof entra.admitLegacyBearer, "function");
-    for (const aud of ["api://svc", "api://svc/", "11111111-1111-1111-1111-111111111111", ["api://other", "api://svc"]]) {
-        assert.doesNotThrow(() => entra.admitLegacyBearer({ kind: "bearer", token: jwt({ aud, scp: "x" }) }, target), JSON.stringify(aud));
+    let asked = 0;
+    const admit = () => { asked += 1; };
+    for (const kinds of [["bearer"], ["custom-header"], undefined]) {
+        assert.throws(() => decodeDelegatedCredential(CANARY, "fake", kinds), { code: "IDENTITY_TOKEN_CREDENTIAL_UNSUPPORTED" });
+        assert.throws(() => decodeDelegatedCredential(CANARY, "fake", kinds, undefined, admit), { code: "IDENTITY_TOKEN_CREDENTIAL_UNSUPPORTED" });
     }
-    for (const token of [jwt({ aud: "api://other", scp: "x" }), jwt({ scp: "x" }), CANARY]) {
-        assert.throws(() => entra.admitLegacyBearer({ kind: "bearer", token }, target), token);
-    }
-    assert.throws(() => entra.admitLegacyBearer({ kind: "custom-header", value: "x" }, target));
+    assert.equal(asked, 0, "no provider hook sees the legacy plaintext");
+    assert.equal("admitLegacyBearer" in createEntraDelegatedCredentialProvider(), false, "Entra claims no legacy rows");
+    assert.equal("acceptsLegacyBearer" in createEntraDelegatedCredentialProvider(), false);
+    // A provider object that still carries a legacy hook is refused at registration rather than trusted.
+    const registry = createDelegatedCredentialRegistry();
+    assert.throws(() => registry.register({ ...fakeProvider().provider, admitLegacyBearer() {} }), { code: "IDENTITY_TOKEN_PROVIDER_UNKNOWN" });
 });
 
 test("PRV-04 the approval binding covers the authorized destinations: hosts and audiences, in any order", async () => {
@@ -310,10 +294,6 @@ test("CORE-06 unset provider selection registers none; an explicit fake custom-h
     assert.throws(() => decodeDelegatedCredential(encoded.payload, "entra", ["custom-header"], encoded.metadata));
     assert.throws(() => decodeDelegatedCredential(encoded.payload, "fake", ["custom-header"], { ...encoded.metadata, kind: "bearer" }));
     assert.throws(() => decodeDelegatedCredential(CANARY, "fake", ["bearer"]), "legacy metadata requires an explicit historical provider declaration");
-    assert.deepEqual(
-        decodeDelegatedCredential(CANARY, "fake", ["bearer"], undefined, () => {}).credential,
-        { kind: "bearer", token: CANARY },
-    );
 
     const sent = [];
     const userFetch = createIdentityUserFetch({
