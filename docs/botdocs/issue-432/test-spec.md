@@ -27,6 +27,7 @@ unset PGHOST PGPORT PGUSER PGPASSWORD PGDATABASE PGSSLMODE AZURE_CLIENT_ID AZURE
 | `T6c` | Positive control: uncut turn (`mayStillSend: () => true`) fails empty on both runs. | Passes (baseline parity check). | Passes: 2 sends, emits `{ attempt: 1 }` and `{ final: true }`, returns error. |
 | `T6d` | Text-tool-call correction runs and fails empty after `mayStillSend()` flips `false`. | Fails: end-of-turn check emits `{ final: true }`. | Passes: 2 sends, 0 `runtime.model_step_error` events in `live` and `result.events`. |
 | `T6e` | Initial step fails empty; `turnControl.heldStop()` returns `"user stop"` before continuation. | Fails: emits `{ attempt: 1 }` before `runCorrection` sees held stop. | Passes: 1 send, returns `stopped` (`"user stop"`), 0 `runtime.model_step_error` events. |
+| `T6f` | `onEvent` calls `managed.requestStop("observer stop")` synchronously on `{ attempt: 1 }`. | Passes on base; fails if `onEvent` moves into `beforeSend` (2 sends). | Passes: 1 send, steer gate stays closed, returns `stopped`, emits `{ attempt: 1 }` only. |
 
 ---
 
@@ -54,4 +55,4 @@ git --no-pager diff --stat origin/main...HEAD
 git --no-pager diff origin/main...HEAD -- packages/sdk/test
 ```
 
-Every line in the `packages/sdk/test` diff must be an addition inside the new `T6a`–`T6e` test block.
+Every line in the `packages/sdk/test` diff must be an addition inside the new `T6a`–`T6f` test block.

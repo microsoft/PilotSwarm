@@ -27,9 +27,10 @@ On `origin/main`, the `modelErrorContinuations` loop clears `lastStepFailedEmpty
 | Scenario | Current Behavior (`f7e250c3`) | Target Behavior |
 |---|---|---|
 | Initial step fails empty; turn is cut before continuation | Emits `{ attempt: 1 }`; sends 0 continuations; skips `{ final: true }`. | Emits 0 diagnostics; sends 0 continuations. |
-| Continuation sent while uncut; cut occurs before continuation fails empty | Emits `{ attempt: 1 }` and `{ final: true }`; returns error. | Emits `{ attempt: 1 }` only; skips `{ final: true }`. |
-| Text-tool-call correction fails empty while cut | Emits `{ final: true }`; returns error. | Emits 0 `runtime.model_step_error` diagnostics. |
+| Continuation sent while uncut; cut occurs before continuation fails empty | Emits `{ attempt: 1 }` and `{ final: true }`; returns error. | Emits `{ attempt: 1 }` only; direct `runTurn` returns completed `"(no response)"`; activity returns `cancelled`. |
+| Text-tool-call correction fails empty while cut | Emits `{ final: true }`; returns error. | Emits 0 `runtime.model_step_error` diagnostics; direct `runTurn` returns completed `"(no response)"`; activity returns `cancelled`. |
 | Held stop arrives before continuation on failed-empty step | Emits `{ attempt: 1 }`; sends 0 continuations; returns stopped. | Emits 0 diagnostics; sends 0 continuations; returns stopped. |
+| Observer calls `requestStop()` on `{ attempt: 1 }` event | Sends 0 continuations; keeps steer gate closed; returns stopped. | Unchanged. `runCorrection` sees `stopRequest`, sends 0 continuations, and returns stopped. |
 | Uncut turn; initial step fails empty and continuation fails empty | Emits `{ attempt: 1 }` and `{ final: true }`; returns error. | Unchanged. Emits both diagnostics and returns error. |
 | Uncut turn; initial step fails empty and continuation succeeds | Emits `{ attempt: 1 }`; returns completed answer. | Unchanged. Emits `{ attempt: 1 }` and returns completed answer. |
 
@@ -58,38 +59,40 @@ On `origin/main`, the `modelErrorContinuations` loop clears `lastStepFailedEmpty
 
   <line x1="24" y1="126" x2="836" y2="126" stroke="#30363d" stroke-dasharray="4 4"/>
 
-  <text x="24" y="158" fill="#e6edf3" font-family="monospace" font-size="14" font-weight="bold">After: gated predicate + beforeSend hook</text>
-  <rect x="24" y="174" width="195" height="54" rx="6" fill="#161b22" stroke="#79c0ff"/>
-  <text x="121" y="196" text-anchor="middle" fill="#79c0ff" font-family="monospace" font-size="11">hasUnrecoveredModelStepError()</text>
-  <text x="121" y="214" text-anchor="middle" fill="#8b949e" font-family="monospace" font-size="10">checks mayStillSend &amp; stop &amp; intake</text>
+  <text x="24" y="158" fill="#e6edf3" font-family="monospace" font-size="14" font-weight="bold">After: gated predicate + canSendCorrection() pre-check</text>
+  <rect x="24" y="174" width="205" height="54" rx="6" fill="#161b22" stroke="#79c0ff"/>
+  <text x="126" y="196" text-anchor="middle" fill="#79c0ff" font-family="monospace" font-size="11">hasUnrecoveredModelStepError()</text>
+  <text x="126" y="214" text-anchor="middle" fill="#8b949e" font-family="monospace" font-size="10">&amp;&amp; canSendCorrection()</text>
 
-  <line x1="219" y1="201" x2="262" y2="201" stroke="#56d364" stroke-width="2"/>
-  <text x="240" y="194" text-anchor="middle" fill="#56d364" font-family="monospace" font-size="10">false</text>
-  <rect x="262" y="174" width="215" height="54" rx="6" fill="#161b22" stroke="#56d364"/>
-  <text x="369" y="196" text-anchor="middle" fill="#56d364" font-family="monospace" font-size="11">Skip loop &amp; failModelStepError</text>
-  <text x="369" y="214" text-anchor="middle" fill="#8b949e" font-family="monospace" font-size="10">0 sends, 0 diagnostics</text>
+  <line x1="229" y1="201" x2="262" y2="201" stroke="#56d364" stroke-width="2"/>
+  <text x="245" y="194" text-anchor="middle" fill="#56d364" font-family="monospace" font-size="10">false</text>
+  <rect x="262" y="174" width="225" height="54" rx="6" fill="#161b22" stroke="#56d364"/>
+  <text x="374" y="196" text-anchor="middle" fill="#56d364" font-family="monospace" font-size="11">Skip emit &amp; failModelStepError</text>
+  <text x="374" y="214" text-anchor="middle" fill="#8b949e" font-family="monospace" font-size="10">0 sends, 0 diagnostics</text>
 
-  <line x1="121" y1="228" x2="121" y2="274" stroke="#79c0ff" stroke-width="2"/>
-  <line x1="121" y1="274" x2="262" y2="274" stroke="#79c0ff" stroke-width="2"/>
-  <text x="190" y="267" text-anchor="middle" fill="#79c0ff" font-family="monospace" font-size="10">true (uncut)</text>
+  <line x1="126" y1="228" x2="126" y2="274" stroke="#79c0ff" stroke-width="2"/>
+  <line x1="126" y1="274" x2="262" y2="274" stroke="#79c0ff" stroke-width="2"/>
+  <text x="194" y="267" text-anchor="middle" fill="#79c0ff" font-family="monospace" font-size="10">true (uncut)</text>
   <rect x="262" y="248" width="245" height="52" rx="6" fill="#161b22" stroke="#79c0ff"/>
-  <text x="384" y="270" text-anchor="middle" fill="#79c0ff" font-family="monospace" font-size="11">runCorrection(prompt, beforeSend)</text>
-  <text x="384" y="286" text-anchor="middle" fill="#8b949e" font-family="monospace" font-size="10">guards run before beforeSend hook</text>
+  <text x="384" y="270" text-anchor="middle" fill="#79c0ff" font-family="monospace" font-size="11">Emit attempt: 1, then runCorrection()</text>
+  <text x="384" y="286" text-anchor="middle" fill="#8b949e" font-family="monospace" font-size="10">rechecks canSendCorrection() before send</text>
 
   <line x1="507" y1="274" x2="545" y2="274" stroke="#56d364" stroke-width="2"/>
   <rect x="545" y="248" width="291" height="52" rx="6" fill="#161b22" stroke="#56d364"/>
-  <text x="690" y="270" text-anchor="middle" fill="#56d364" font-family="monospace" font-size="11">Emit attempt: 1, clear flag, send</text>
+  <text x="690" y="270" text-anchor="middle" fill="#56d364" font-family="monospace" font-size="11">Clear flag &amp; send (unless observer stops)</text>
   <text x="690" y="286" text-anchor="middle" fill="#8b949e" font-family="monospace" font-size="10">if still failed &amp; uncut: emit final: true</text>
 </svg>
 
 ### Chosen Design
 
-The fix makes two coordinated changes inside `ManagedSession._runTurnWithState`:
+The fix makes three coordinated changes inside `ManagedSession._runTurnWithState`:
 
-1. **Extend `hasUnrecoveredModelStepError()` with send-eligibility checks.**
-   Require `!this.stopRequest`, `opts?.mayStillSend?.() !== false`, and `opts?.intakeAdmission?.eligible?.() !== false` alongside the existing conditions.
-2. **Move `attempt` diagnostic emission into `runCorrection`'s `beforeSend` hook.**
-   Remove the manual `lastStepFailedEmpty = false` and `stepProducedOutput = false` assignments in the loop. `runCorrection` already resets both flags immediately after `hooks.beforeSend?.()` and after all refusal checks pass.
+1. **Extract `canSendCorrection()` from `runCorrection`.**
+   Share the exact refusal checks (`heldStop`, `this.stopRequest`, `throwHeldFailure()`, `intakeAdmission`, `opts?.mayStillSend?.() === false`) between the loop pre-check and `runCorrection`.
+2. **Extend `hasUnrecoveredModelStepError()` with `!this.stopRequest` and `opts?.mayStillSend?.() !== false`.**
+   Both the continuation loop and `failModelStepError()` stop firing when a turn is cut or stopped.
+3. **Pre-check `if (!canSendCorrection()) break;` before emitting the attempt diagnostic.**
+   Keep `opts?.onEvent` outside `runCorrection`'s `hooks.beforeSend` hook, which permits local bookkeeping only and never observers. `runCorrection` still rechecks `canSendCorrection()` immediately before calling `send`, so an observer that synchronously calls `requestStop()` blocks the send and keeps the steer gate closed.
 
 ### Worked Example
 
@@ -104,6 +107,8 @@ When `session.idle` resolves, `lastStepFailedEmpty` is `true`. `hasUnrecoveredMo
 | Alternative | Why Rejected |
 |---|---|
 | Only add `if (opts?.mayStillSend?.() === false) break;` at top of loop | Leaves `lastStepFailedEmpty` as `true`. The line right after the loop (`if (hasUnrecoveredModelStepError()) return failModelStepError();`) immediately emits `{ final: true }`, violating the zero-diagnostic requirement. |
+| Call `opts?.onEvent` inside `runCorrection`'s `hooks.beforeSend` | Violates `runCorrection`'s contract that `hooks.beforeSend` runs local bookkeeping only and never observers. A synchronous `managed.requestStop()` in `onEvent` then runs after the stop check, sends the prompt, and reopens the steer gate. |
+| Add `opts?.intakeAdmission?.eligible?.() !== false` to `hasUnrecoveredModelStepError()` | Redundant in production because `session-proxy` derives both `eligible` and `mayStillSend` from the same `lockCut()`. Untested without a synthetic intake-only stub, and outside issue #432's `mayStillSend` scope. |
 | Clear `lastStepFailedEmpty = false` and `break` at top of loop | Fixes the initial-step cut, but still emits `{ final: true }` if a cut occurs during the continuation run or after a text-tool-call correction. Also lets `stepReminder` see `!lastStepFailedEmpty` as `true`. |
 | Gate `text_tool_call` and `required_tool` diagnostics in the same change | Outside the scope of issue #432. Keeping the diff focused on `model_step_error` minimizes risk to unrelated correction paths. |
 
@@ -113,7 +118,8 @@ When `session.idle` resolves, `lastStepFailedEmpty` is `true`. `hasUnrecoveredMo
 
 - **Public surfaces:** Zero changes to SDK exports, event schemas, payload fields, tool names, or stored state.
 - **Orchestration and storage:** Zero SQL migrations, zero orchestration version changes, and zero Workflow controller changes.
-- **Existing tests:** No existing test is modified or deleted. All existing uncut recovery, user-stop, and abort behaviors stay identical.
+- **Direct `ManagedSession.runTurn` callers on cut turns:** Suppose a cut occurs after a sent continuation or text-tool-call correction fails empty. Direct `runTurn` now returns `{ type: "completed", content: "(no response)" }` instead of `{ type: "error", message: MODEL_STEP_ERROR_MESSAGE }`. Production callers through `session-proxy` are unaffected. Once `lockCut()` is `true`, the activity tail returns `{ type: "cancelled" }`, and every intermediate recovery branch checks `!lockCut()`.
+- **Existing tests and user-stop behavior:** No existing test is modified or deleted. Uncut recovery, user-stop (including synchronous observer `requestStop()`), and abort behaviors stay identical.
 - **Risk:** If a caller passes a non-idempotent `mayStillSend` mock that flips after N calls, `hasUnrecoveredModelStepError()` calls it only when `lastStepFailedEmpty` is `true`. In production, `mayStillSend` is `() => !lockCut()`, a pure monotonic read.
 
 ---

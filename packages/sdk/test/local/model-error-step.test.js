@@ -598,4 +598,51 @@ describe("ManagedSession recovery on failed-empty model steps (issue #383)", () 
         expect(live.filter((event) => event.eventType === "runtime.model_step_error")).toEqual([]);
         expect((result.events ?? []).filter((event) => event.eventType === "runtime.model_step_error")).toEqual([]);
     });
+
+    it("T6f (issue #432): a synchronous requestStop from onEvent on the attempt diagnostic prevents the continuation send", async () => {
+        const live = [];
+        let managed;
+        let steerPort = null;
+        const turnControl = {
+            attach(port) { steerPort = port; },
+            heldStop: () => null,
+            gateOpened() {},
+            detach() {},
+        };
+        const fake = new FakeCopilotSession([
+            (session) => {
+                session.emit("assistant.turn_start", { turnId: "0" });
+                session.emit("assistant.usage", { finishReason: "error", inputTokens: 50000, outputTokens: 900 });
+                session.emit("assistant.message", { messageId: "m1", content: "", toolRequests: [] });
+                session.emit("assistant.turn_end", { turnId: "0" });
+                session.emit("session.idle", {});
+            },
+            (session) => {
+                session.emit("assistant.turn_start", { turnId: "1" });
+                session.emit("assistant.usage", { finishReason: "stop", inputTokens: 51000, outputTokens: 20 });
+                session.emit("assistant.message", { messageId: "m2", content: "done", toolRequests: [] });
+                session.emit("assistant.turn_end", { turnId: "1" });
+                session.emit("session.idle", {});
+            },
+        ]);
+
+        managed = new ManagedSession("i432-t6f", fake, {});
+        const result = await managed.runTurn("summarize", {
+            turnControl,
+            onEvent: (event) => {
+                live.push(event);
+                if (event.eventType === "runtime.model_step_error" && event.data?.attempt) {
+                    managed.requestStop("observer stop");
+                }
+            },
+        });
+
+        expect(fake.sentPrompts).toHaveLength(1);
+        expect(steerPort?.gate()).toBe("closed");
+        expect(result.type).toBe("stopped");
+        expect(result.reason).toBe("observer stop");
+        expect(live.filter((event) => event.eventType === "runtime.model_step_error")).toEqual([
+            { eventType: "runtime.model_step_error", data: { attempt: 1, sessionId: "i432-t6f" } },
+        ]);
+    });
 });
