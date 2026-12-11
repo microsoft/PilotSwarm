@@ -1,5 +1,5 @@
 import React from "react";
-import { CONNECTED_SESSIONS_TEXT, connectedSessionsView } from "../../core/src/identity-ui.js";
+import { CONNECTED_SESSIONS_TEXT, connectedSessionsView } from "../../core/src/identity-connected-sessions.js";
 import { useControllerSelector } from "./use-controller-state.js";
 
 // Settings → Connected sessions: the owner's Run as me session trees that hold

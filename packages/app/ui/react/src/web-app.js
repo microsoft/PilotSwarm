@@ -1,5 +1,5 @@
 import { normalizeSessionSortMode, normalizeSessionUsage } from "../../core/src/session-sort.js";
-import { CONNECTED_SESSIONS_TEXT, sessionAllowsSharing } from "../../core/src/identity-ui.js";
+import { CONNECTED_SESSIONS_TITLE, sessionAllowsSharing } from "../../core/src/identity-ui.js";
 import { canvasFramePolicy, IDENTITY_HTML_SOURCE_NOTICE } from "../../core/src/identity-canvas.js";
 import { normalizeWorkflowLayouts } from "../../core/src/workflow-layouts.js";
 import { workflowSessionDetails, workflowStepLogHistory, workflowStepLogScope, workflowStepParent } from "../../core/src/workflow-view.js";
@@ -17019,7 +17019,7 @@ function AdminConsolePanel({ controller, mobile = false, navigation = null }) {
 
     if (mobile) {
         const section = mobilePath[1]?.section;
-        const sectionTitles = { appearance: "Appearance", connected: CONNECTED_SESSIONS_TEXT.title, providers: "Model Providers", features: "Feature flags",
+        const sectionTitles = { appearance: "Appearance", connected: CONNECTED_SESSIONS_TITLE, providers: "Model Providers", features: "Feature flags",
             packages: "Packages", workers: "Workers", motd: "Message of the day" };
         const title = mobilePage?.kind === "file" ? mobilePage.path
             : mobilePage?.kind === "package" ? packages.selectedName
