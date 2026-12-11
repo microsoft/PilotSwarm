@@ -30,7 +30,7 @@ import { workspaceReleaseReason, prepareWorkspace, prepareWorkspaceExtras,
     workflowWorkspaceSnapshot } from "./workspace.js";
 import { SESSION_STATE_MISSING_PREFIX, type AbortTurnResult, type ManagedSessionConfig, type SerializableSessionConfig, type WorkspaceAdopt, type WorkspaceProvider } from "./types.js";
 import type { ModelDescriptor, ModelProviderRegistry, ToolCatalogCapability } from "./model-providers.js";
-import { applyReasoningEffortToProviderConfig, catalogModelNames, providerTypeUsesWorkloadIdentity } from "./model-providers.js";
+import { applyReasoningEffortToProviderConfig, catalogModelNames, copilotSignedInUserEnabled, providerTypeUsesWorkloadIdentity } from "./model-providers.js";
 import { clipDescription } from "./skills.js";
 import { createFactTools } from "./facts-tools.js";
 import { createToolFactsAccessor } from "./tool-facts-accessor.js";
@@ -1966,6 +1966,8 @@ export class SessionManager {
                 };
             }
             if (resolved.githubToken) return { model: resolved.modelName, gitHubToken: resolved.githubToken };
+            // No token: the ephemeral client signs in as this machine's user.
+            if (resolved.signedInUser) return { model: resolved.modelName };
             return null;
         } catch {
             return null;
@@ -2068,7 +2070,9 @@ export class SessionManager {
         if (existing) this._evictClient(existing);
 
         const created = createCopilotClient({
-            ...(token ? { gitHubToken: token } : {}),
+            // Without a token the SDK already signs in as the machine's user;
+            // the signed-in-user setting makes that choice explicit.
+            ...(token ? { gitHubToken: token } : copilotSignedInUserEnabled() ? { useLoggedInUser: true } : {}),
             logLevel: "error",
             // The Copilot CLI honors COPILOT_HOME (and only COPILOT_HOME) to decide
             // where to write per-session state. Passing `configDir` on SessionConfig
@@ -3280,7 +3284,8 @@ export class SessionManager {
         const userGithubToken = this.sessionCatalog
             ? await this._resolveSessionGitHubToken(sessionId, config, effectiveModel, catalogRow)
             : undefined;
-        if (resolvedProvider?.type === "github" && !userGithubToken && !this.githubToken && !resolvedProvider.githubToken) {
+        if (resolvedProvider?.type === "github" && !userGithubToken && !this.githubToken && !resolvedProvider.githubToken
+            && !resolvedProvider.signedInUser) {
             throw Object.assign(
                 new Error(
                     "GitHub Copilot key missing or invalid. Set GITHUB_TOKEN on the worker, set your per-user GitHub Copilot key in Admin, or (for system sessions) have an admin store a System key in the Admin Console before using GitHub Copilot models.",

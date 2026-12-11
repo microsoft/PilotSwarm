@@ -232,7 +232,9 @@ export function resolveStorageConfig(input: ResolveStorageConfigInput = {}): Sto
         provider: first(env.PILOTSWARM_DUROXIDE_PROVIDER, DEFAULT_DUROXIDE_STORAGE_PROVIDER)!,
         url: first(env.PILOTSWARM_DUROXIDE_URL, runtime.url)!,
         schema: first(options.duroxideSchema, env.PILOTSWARM_DUROXIDE_SCHEMA, DEFAULT_DUROXIDE_SCHEMA),
-        useManagedIdentity,
+        // The orchestration store may sign in differently from the session
+        // catalog, for example with a password in PILOTSWARM_DUROXIDE_URL.
+        useManagedIdentity: boolFromEnv(env.PILOTSWARM_DUROXIDE_USE_MANAGED_IDENTITY) ?? useManagedIdentity,
         ...(aadDbUser ? { aadDbUser } : {}),
     };
 

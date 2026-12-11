@@ -1,0 +1,12 @@
+{
+  "sdk": {
+    "version": "17.0.1"
+  },
+  "appHost": {
+    "path": "apphost.mts",
+    "language": "typescript/nodejs"
+  },
+  "packages": {
+    "Aspire.Hosting.PostgreSQL": "17.0.1"
+  }
+}

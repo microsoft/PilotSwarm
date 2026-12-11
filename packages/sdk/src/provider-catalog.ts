@@ -19,8 +19,8 @@
 import { qualifyDecisionProvider } from "./decision-provider.js";
 import type { DecisionModelDescriptor, ModelDescriptor, ModelProviderConfig, ModelProvidersFile, ResolvedProvider } from "./model-providers.js";
 import {
-    effectiveWireApi, ModelProviderRegistry, providerHeaders, providerTypeUsesWorkloadIdentity, resolveEnvValue,
-    toSdkProviderType,
+    copilotSignedInUserEnabled, effectiveWireApi, ModelProviderRegistry, providerHeaders, providerTypeUsesWorkloadIdentity,
+    resolveEnvValue, toSdkProviderType,
 } from "./model-providers.js";
 import type { DefaultTuple, ProviderCredential, ProviderStore } from "./provider-store.js";
 import { WORKLOAD_IDENTITY_KIND } from "./provider-store.js";
@@ -128,7 +128,10 @@ export function bootstrapSeedFromConfig(config: ModelProvidersFile): {
  */
 function configSecretRef(p: ModelProviderConfig): Record<string, unknown> | null {
     if (p.type === "github") {
-        return p.githubToken && resolveEnvValue(p.githubToken)
+        // With the signed-in-user setting, an unset token still seeds the
+        // provider: the stored row is the same pointer either way, and
+        // signedInUserCredential decides at use time.
+        return p.githubToken && (resolveEnvValue(p.githubToken) || copilotSignedInUserEnabled())
             ? { kind: "githubToken", ref: p.githubToken, source: CONFIG_ORIGIN }
             : null;
     }
@@ -170,6 +173,22 @@ function secretValue(secretRef: Record<string, unknown> | null | undefined): str
     }
     const value = secretRef.value;
     return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+/**
+ * A GitHub provider that runs as the user signed in on this machine: only
+ * the deployment's own shared provider, seeded from the config file, whose
+ * token pointer does not resolve, and only on a worker with the setting on.
+ * A personal provider or one created through the API never qualifies: its
+ * owner would otherwise spend whoever is signed in on the worker.
+ */
+function signedInUserCredential(type: ModelProviderConfig, credential: ProviderCredential): boolean {
+    return type.type === "github"
+        && credential.class === "shared"
+        && credential.secretRef?.source === CONFIG_ORIGIN
+        && credential.secretRef?.kind === "githubToken"
+        && !secretValue(credential.secretRef)
+        && copilotSignedInUserEnabled();
 }
 
 /**
@@ -215,6 +234,7 @@ export function buildRuntimeRegistry(
         if (!type) continue;      // a type the file no longer describes
         const workloadIdentity = providerTypeUsesWorkloadIdentity(type.type);
         const secret = secretValue(inst.secretRef);
+        const signedInUser = signedInUserCredential(type, inst);
         // A provider whose own credential does not resolve is DROPPED, never
         // quietly run on the type's. Inheriting it meant a personal provider
         // created with a shape this code did not read spent the CLUSTER's key
@@ -225,7 +245,7 @@ export function buildRuntimeRegistry(
         // A workload-identity provider is exempt because it borrows nothing:
         // its credential is the worker's own identity, which is the same one
         // whatever row names it, so there is no other key to fall through to.
-        if (!secret && !workloadIdentity) continue;
+        if (!secret && !workloadIdentity && !signedInUser) continue;
         // But it is a CLUSTER credential, so it may only be a shared provider.
         // A personal one would spend the organization's own Anthropic account
         // under a name no administrator can cap, hold or even delete —
@@ -270,6 +290,7 @@ export function buildRuntimeRegistry(
             ...(workloadIdentity
                 ? {}
                 : type.type === "github" ? { githubToken: secret } : { apiKey: secret }),
+            ...(signedInUser ? { signedInUser: true } : {}),
         });
     }
     // An invalid default would throw out of the constructor and take the
@@ -580,7 +601,8 @@ function resolveCatalogProviderCredential(
 
     if (type.type === "github") {
         const token = secretValue(credential.secretRef);
-        if (!token) return null;
+        const signedInUser = !token && signedInUserCredential(type, credential);
+        if (!token && !signedInUser) return null;
         return {
             providerId: credential.name,
             ...(credential.instanceId ? { providerInstanceId: credential.instanceId } : {}),
@@ -588,6 +610,7 @@ function resolveCatalogProviderCredential(
             type: "github",
             modelName,
             ...(token ? { githubToken: token } : {}),
+            ...(signedInUser ? { signedInUser: true } : {}),
         };
     }
 
