@@ -476,9 +476,13 @@ export async function runScriptNode(request: RunScriptNodeRequest): Promise<RunS
         server.listen(0, "127.0.0.1", () => resolve());
     });
     const port = (server.address() as AddressInfo).port;
-    const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "pilotswarm-script-"));
+    let cleanupDir: string | undefined;
 
     try {
+        cleanupDir = fs.mkdtempSync(path.join(os.tmpdir(), "pilotswarm-script-"));
+        // Resolve symlinks (such as /var -> /private/var on macOS) so Node's --permission startup realpath check stays inside workDir.
+        const workDir = fs.realpathSync(cleanupDir);
+        cleanupDir = workDir;
         const scriptPath = path.join(workDir, "script.mjs");
         fs.writeFileSync(scriptPath, `${SCRIPT_PRELUDE}\n${node.source}\n`, { mode: 0o600 });
 
@@ -668,6 +672,6 @@ export async function runScriptNode(request: RunScriptNodeRequest): Promise<RunS
     } finally {
         server.close();
         server.closeAllConnections?.();
-        fs.rmSync(workDir, { recursive: true, force: true });
+        if (cleanupDir) fs.rmSync(cleanupDir, { recursive: true, force: true });
     }
 }
