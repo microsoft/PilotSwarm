@@ -31,6 +31,7 @@ import {
 import { applySessionUsageEvent, cloneContextUsageSnapshot } from "./context-usage.js";
 import { validateCanvasAction, formatCanvasActionPrompt, createCanvasActionLimiter, positiveEventSeq } from "./canvas-actions.js";
 import { shouldKeepSessionWarning } from "./session-errors.js";
+import { formatFifoOverflowItemNotice, normalizeFifoOverflowData } from "./fifo-overflow.js";
 import {
     computeLegacyLayout,
     getBaseSessionPaneHeight,
@@ -2258,6 +2259,12 @@ export class PilotSwarmUiController {
             this.exitPendingPromptEdit({ restoreDraft: true });
         }
 
+        if (item.phase === "undelivered") {
+            this.setSessionOutboxItems(sessionId, items.filter((candidate) => candidate.id !== itemId));
+            this.dispatch({ type: "ui/status", text: "Dismissed undelivered prompt" });
+            return true;
+        }
+
         const ids = Array.isArray(item.clientMessageIds) && item.clientMessageIds.length > 0
             ? item.clientMessageIds
             : [item.id];
@@ -2484,7 +2491,7 @@ export class PilotSwarmUiController {
         // A message being converted (steering) is cleared only by its exact id.
         if (clientMessageId) {
             const idMatchIndex = items.findIndex((item) => (
-                (item?.phase === "pending" || item?.phase === "queued" || item?.phase === "cancelling" || item?.phase === "steering")
+                (item?.phase === "pending" || item?.phase === "queued" || item?.phase === "cancelling" || item?.phase === "steering" || item?.phase === "undelivered")
                 && Array.isArray(item.clientMessageIds)
                 && item.clientMessageIds.includes(clientMessageId)
             ));
@@ -2565,6 +2572,52 @@ export class PilotSwarmUiController {
         const promptEdit = this.getPromptEditSessionMatch(sessionId);
         if (promptEdit && removedIds.has(promptEdit.itemId)) {
             this.exitPendingPromptEdit({ restoreDraft: true });
+        }
+        return true;
+    }
+
+    markUndeliveredOutboxPrompt(sessionId, event, { exact = false } = {}) {
+        if (!sessionId || !event) return false;
+        const overflow = normalizeFifoOverflowData(event.data);
+        if (overflow.clientMessageIds.length === 0) return false;
+        const ids = new Set(overflow.clientMessageIds);
+        const seq = Number.isFinite(Number(event.seq)) ? Number(event.seq) : null;
+        const overflowNotice = {
+            reasons: overflow.reasons,
+            maxItemBytes: overflow.maxItemBytes,
+            seq,
+        };
+        const items = this.getSessionOutbox(sessionId);
+        let changed = false;
+        const changedIds = new Set();
+        const nextItems = items.map((item) => {
+            const itemIds = Array.isArray(item?.clientMessageIds) && item.clientMessageIds.length > 0
+                ? item.clientMessageIds
+                : (item?.id ? [item.id] : []);
+            if (!itemIds.some((id) => ids.has(id))) return item;
+            const sameNotice = item.phase === "undelivered"
+                && item.overflowNotice?.seq === overflowNotice.seq
+                && item.overflowNotice?.maxItemBytes === overflowNotice.maxItemBytes
+                && JSON.stringify(item.overflowNotice?.reasons || []) === JSON.stringify(overflowNotice.reasons);
+            if (sameNotice) return item;
+            changed = true;
+            changedIds.add(item.id);
+            return {
+                ...item,
+                phase: "undelivered",
+                convert: null,
+                convertNotice: null,
+                overflowNotice,
+            };
+        });
+        if (!changed) return false;
+        this.setSessionOutboxItems(sessionId, nextItems);
+        const promptEdit = this.getPromptEditSessionMatch(sessionId);
+        if (promptEdit && changedIds.has(promptEdit.itemId)) {
+            this.exitPendingPromptEdit({ restoreDraft: true });
+        }
+        if (!exact && sessionId === this.getState().sessions.activeSessionId) {
+            this.dispatch({ type: "ui/status", text: `Not delivered: ${formatFifoOverflowItemNotice(overflowNotice)}` });
         }
         return true;
     }
@@ -2654,10 +2707,11 @@ export class PilotSwarmUiController {
                     : {}),
             });
 
-            // Promote pending → queued for the merged item.
+            // Promote pending → queued for the merged item (only if it has not
+            // already been marked undelivered/rejected by a fast overflow event).
             const items = this.getSessionOutbox(sessionId);
             const updated = items.map((item) => (
-                item.id === mergedItem.id ? { ...item, phase: "queued" } : item
+                item.id === mergedItem.id && item.phase === "pending" ? { ...item, phase: "queued" } : item
             ));
             this.setSessionOutboxItems(sessionId, updated);
             this.scheduleOutboxRecheck(sessionId, mergedItem.id);
@@ -2675,7 +2729,7 @@ export class PilotSwarmUiController {
                 // cancelled send) and drop it shortly after instead of leaving
                 // a forever-pending item.
                 const rejected = items.map((item) => (
-                    item.id === mergedItem.id ? { ...item, phase: "rejected" } : item
+                    item.id === mergedItem.id && item.phase === "pending" ? { ...item, phase: "rejected" } : item
                 ));
                 this.setSessionOutboxItems(sessionId, rejected);
                 setTimeout(() => {
@@ -2690,7 +2744,7 @@ export class PilotSwarmUiController {
                 // Re-merging it with fresh messages could make server-side
                 // duplicate suppression drop the fresh content too.
                 const reverted = items.map((item) => (
-                    item.id === mergedItem.id ? { ...mergedItem, phase: "pending", attempted: true } : item
+                    item.id === mergedItem.id && item.phase === "pending" ? { ...mergedItem, phase: "pending", attempted: true } : item
                 ));
                 this.setSessionOutboxItems(sessionId, reverted);
             }
@@ -6996,6 +7050,10 @@ export class PilotSwarmUiController {
                 ? event.data.clientMessageIds.filter((id) => typeof id === "string")
                 : (typeof event?.data?.clientMessageId === "string" ? [event.data.clientMessageId] : []);
             this.acknowledgeCancelledOutboxPrompt(sessionId, clientMessageIds);
+            return;
+        }
+        if (event.eventType === "session.fifo_overflow") {
+            this.markUndeliveredOutboxPrompt(sessionId, event, { exact });
             return;
         }
         // The server dropped a resend whose ids it already holds: the earlier
@@ -14193,7 +14251,13 @@ export class PilotSwarmUiController {
             if (current?.phase === "queued" || acknowledged()) return { ok: true, clientMessageId };
             // Gone without either: removed locally (cancelled) before a send.
             if (!current) return { ok: false, clientMessageId, error: new Error("the message was cancelled before it was sent") };
-            if (current.phase === "rejected" || current.phase === "cancelling") return { ok: false, clientMessageId, error: threw };
+            if (current.phase === "rejected" || current.phase === "undelivered" || current.phase === "cancelling") {
+                return {
+                    ok: false,
+                    clientMessageId,
+                    error: threw || (current.phase === "undelivered" ? new Error(formatFifoOverflowItemNotice(current.overflowNotice)) : null),
+                };
+            }
             // A failed send (its own, or an earlier envelope the outbox must
             // send first) leaves this message unsent for now.
             if (threw) return { ok: false, clientMessageId, error: threw };
