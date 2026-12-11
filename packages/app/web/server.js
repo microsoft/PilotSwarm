@@ -395,7 +395,8 @@ export async function startServer(opts = {}) {
         });
     }
 
-    // Credential parser failures stay contained regardless of the deployment's ordinary wire-error format.
+    // JSON parser failures stay contained regardless of the deployment's ordinary wire-error format. Parser
+    // diagnostics can include request-derived content, so this boundary is not limited to a path list.
     installCredentialIngressErrorBoundary(app);
 
     // JSON parsing and authentication errors that reach no route's own handler (the parsers run at app

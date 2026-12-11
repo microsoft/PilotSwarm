@@ -168,10 +168,16 @@ test("PRE-07 positive controls: a valid caller still parses and authenticates on
 });
 
 test("PRE-08 credential submit parser failures stay fixed with strict wire mode unset; legacy auth keeps its shape", async () => {
-    for (const route of [
+    const malformed = [
         { label: "v1 submit", path: "/api/v1/sessions/s1/identity-token/submit", body: `{"requestId":"r","action":"a","token":"${MARK}` },
+        { label: "v1 submit mixed case", path: "/API/V1/Sessions/s1/Identity-Token/Submit", body: `{"requestId":"r","action":"a","token":"${MARK}` },
+        { label: "v1 submit trailing slash", path: "/api/v1/sessions/s1/identity-token/submit/", body: `{"requestId":"r","action":"a","token":"${MARK}` },
         { label: "rpc submit", path: "/api/rpc", body: `{"method":"submitIdentityToken","params":{"token":"${MARK}` },
-    ]) {
+        { label: "rpc submit mixed case", path: "/API/RPC", body: `{"method":"submitIdentityToken","params":{"token":"${MARK}` },
+        { label: "rpc submit trailing slash", path: "/api/rpc/", body: `{"method":"submitIdentityToken","params":{"token":"${MARK}` },
+        { label: "unrouted JSON", path: "/API/NOT-A-ROUTE/", body: `{"credential":"${MARK}` },
+    ];
+    for (const route of malformed) {
         const res = await send({
             method: "POST", path: route.path, token: "dev:alice", body: route.body, endpoint: compatibleBase,
         });
@@ -179,19 +185,21 @@ test("PRE-08 credential submit parser failures stay fixed with strict wire mode 
     }
     assertNoLogLeak("credential submit parsers with strict wire mode unset");
 
-    for (const [label, token, status, error] of [
-        ["missing", undefined, 401, "Unauthorized"],
-        ["invalid", `bad-${MARK}`, 401, "Unauthorized"],
-        ["denied", "test-no-role", 403, "Roles present but no admin/user role matched"],
-    ]) {
-        const res = await send({
-            method: "POST",
-            path: "/api/rpc",
-            token,
-            body: JSON.stringify({ method: "listSessions", params: {} }),
-            endpoint: compatibleBase,
-        });
-        assert.equal(res.status, status, `${label}: status`);
-        assert.deepEqual(JSON.parse(res.text), { ok: false, error }, `${label}: legacy auth shape`);
+    for (const path of ["/api/rpc", "/API/RPC", "/api/rpc/"]) {
+        for (const [label, token, status, error] of [
+            ["missing", undefined, 401, "Unauthorized"],
+            ["invalid", `bad-${MARK}`, 401, "Unauthorized"],
+            ["denied", "test-no-role", 403, "Roles present but no admin/user role matched"],
+        ]) {
+            const res = await send({
+                method: "POST",
+                path,
+                token,
+                body: JSON.stringify({ method: "listSessions", params: {} }),
+                endpoint: compatibleBase,
+            });
+            assert.equal(res.status, status, `${path} ${label}: status`);
+            assert.deepEqual(JSON.parse(res.text), { ok: false, error }, `${path} ${label}: legacy auth shape`);
+        }
     }
 });

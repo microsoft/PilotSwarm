@@ -40,21 +40,20 @@ export function installPreRouteErrorBoundary(app) {
 }
 
 /**
- * Credential values enter through two JSON transports. Their parser failures must never reach Express's
- * default error handler, even when the deployment keeps the ordinary legacy wire errors.
+ * JSON parser failures must never reach Express's default error handler, even when the deployment keeps the
+ * ordinary legacy wire errors. This is deliberately path-independent: parser diagnostics may carry sensitive
+ * request data, and every routed or unrouted JSON body must get the same closed response.
  */
 export function installCredentialIngressErrorBoundary(app) {
     // eslint-disable-next-line no-unused-vars
-    app.use((error, req, res, next) => {
-        const requestPath = String(req.path || "");
-        const versionedSubmit = req.method === "POST"
-            && /^\/api\/v1\/sessions\/[^/]+\/identity-token\/submit\/?$/.test(requestPath);
-        const legacyRpc = req.method === "POST" && requestPath === "/api/rpc";
-        if (!versionedSubmit && !legacyRpc) {
+    app.use((error, _req, res, next) => {
+        const code = classifyPreRouteError(error);
+        const isParserError = code === "INVALID_REQUEST" || code === "PAYLOAD_TOO_LARGE";
+        if (!isParserError) {
             next(error);
             return;
         }
-        sendPreRouteError(res, classifyPreRouteError(error));
+        sendPreRouteError(res, code);
     });
 }
 
