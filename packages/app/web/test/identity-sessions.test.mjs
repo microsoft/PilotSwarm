@@ -529,7 +529,7 @@ test("P24: bootstrap advertises the Run as me capability from the deployment fla
         process.env.PILOTSWARM_IDENTITY_SESSIONS = "1";
         assert.equal((await runtime.getBootstrap()).identitySessions, "available");
         delete process.env.PILOTSWARM_IDENTITY_SESSIONS;
-        assert.equal((await runtime.getBootstrap()).identitySessions, "unavailable");
+        assert.equal((await runtime.getBootstrap()).identitySessions, undefined);
     } finally {
         if (saved === undefined) delete process.env.PILOTSWARM_IDENTITY_SESSIONS;
         else process.env.PILOTSWARM_IDENTITY_SESSIONS = saved;
