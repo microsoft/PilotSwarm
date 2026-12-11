@@ -71,9 +71,9 @@ export async function pushImage({ service, envName, imageTag, env, stagingDir: s
       log("info", `oras cp --from-oci-layout ${tarPath}:${imageTag} → ${uploadRef}`);
       const copied = run("oras", ["cp", "--from-oci-layout", `${tarPath}:${imageTag}`, "--to-registry-config", authFile, uploadRef], { capture: true });
       if (copied.stdout) process.stdout.write(copied.stdout);
+      if (!floor) return null;
       const pushed = parsePushedDigest(copied.stdout);
       if (!pushed) throw new Error(`ORAS did not report the digest it pushed to ${uploadRef}.`);
-      if (!floor) return pushed;
 
       const verified = verifyRegistryImage({
         service, ref: uploadRef, repository, registry: orasRegistry(authFile),
@@ -88,7 +88,7 @@ export async function pushImage({ service, envName, imageTag, env, stagingDir: s
       if (floor) untagStaging(env, `${dockerImageRepo}:${stagingTag}`);
     }
   });
-  log("ok", `Pushed ${dest}@${digest}`);
+  log("ok", `Pushed ${dest}${digest ? `@${digest}` : ""}`);
   return digest;
 }
 

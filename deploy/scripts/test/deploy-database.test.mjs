@@ -83,7 +83,11 @@ if (tool === "oras") {
     "media-type-mismatch": [IMAGE, { schemaVersion: 2, mediaType: INDEX, manifests: [child(INDEX)] }],
   }[process.env.FIXTURE_IMAGE_KIND || "image"];
   const pushed = process.env.FIXTURE_PUSH_DIGEST || "sha256:" + "a".repeat(64);
-  if (pos[0] === "cp") { reg.tags[pos[2]] = pushed; save(); console.log("Digest: " + pushed); process.exit(0); }
+  if (pos[0] === "cp") {
+    reg.tags[pos[2]] = pushed; save();
+    if (process.env.FIXTURE_OMIT_PUSH_DIGEST !== "1") console.log("Digest: " + pushed);
+    process.exit(0);
+  }
   if (pos[0] === "tag") { const [repo, digest] = pos[1].split("@"); reg.tags[repo + ":" + pos[2]] = digest; save(); process.exit(0); }
   if (pos[0] === "manifest" && pos[1] === "fetch" && args.includes("--descriptor")) {
     console.log(JSON.stringify({ mediaType, digest: reg.tags[pos[2]] || "sha256:" + "a".repeat(64), size: 1 })); process.exit(0);
@@ -300,6 +304,16 @@ for (const service of FLOOR_SERVICES) {
   const oras = (f, op) => f.calls().filter(({ tool, args }) => tool === "oras" && args[0] === op);
   const stagingRef = new RegExp(`^test\\.azurecr\\.io/pilotswarm-${service}:staging-[0-9a-f]{24}$`);
   const untags = f => f.calls().filter(({ tool, args }) => tool === "az" && args.includes("untag"));
+  test(`${service} legacy push succeeds when ORAS omits its digest line`, (t) => {
+    const f = fixture(t);
+    stageArchive(f);
+    const result = f.run(service, "push", { FIXTURE_OMIT_PUSH_DIGEST: "1" });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(f.registry()[live], "sha256:" + "a".repeat(64));
+    assert.equal(oras(f, "cp").length, 1);
+    assert.deepEqual(oras(f, "tag"), []);
+    assert.equal(untags(f).length, 0);
+  });
   for (const steps of ["push", "push,manifests"]) {
     const { label, ambient, error } = rejectionFor(service, steps);
     test(`${service} --steps ${steps} leaves the requested tag unchanged for a staged image: ${label}`, (t) => {
