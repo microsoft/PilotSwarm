@@ -11,7 +11,7 @@ This change edits two documentation files and appends one unit test case. No Typ
 
 | File | Action | Purpose |
 |---|---|---|
-| `docs/proposals/workflow-decision-node.md` | Edit | Clarify admission vs. execution credential requirements in Review result (line 17), Model binding rule 1 (line 216), and Test mode (lines 436-443). |
+| `docs/proposals/workflow-decision-node.md` | Edit | Clarify admission vs. execution credential requirements in Review result (line 15), Model binding rule 1 (line 212), and Test mode (lines 445-449). |
 | `docs/user-guide/workflows.md` | Edit | Clarify in the Decision model contract (lines 635-642) that save and fresh test admission require the Cluster Decision Default. Note that execution uses fixtures with no provider call. |
 | `packages/sdk/test/unit/workflow-decision-docs.test.mjs` | Append | Add one new `test(...)` block checking the updated proposal and user guide wording. |
 

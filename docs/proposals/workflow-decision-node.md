@@ -12,7 +12,7 @@ Status: **IMPLEMENTED** (design v11, 2026-11-20).
 
 ## Review result
 
-v11 keeps the v10 completion semantics and clarifies when the node is available and which provider may receive workflow data. A live Decision node without its saved provider identity returns `invalid_input` instead of sending state to a same-name replacement. Test execution makes no live provider call, uses no provider credential at call time, and charges no provider budget: the fixture or parent supplies the answer. Saving a Decision revision and admitting a fresh test run still run the same capability check as a live Start and require an eligible, shared, credentialed Cluster Decision Default (`WORKFLOW_DECISION_MODEL_UNAVAILABLE` otherwise). These behaviors are covered by source review and the synthetic test suites above, not by live service results.
+v11 keeps the v10 completion semantics and clarifies when the node is available and which provider may receive workflow data. A live Decision node without its saved provider identity returns `invalid_input` instead of sending state to a same-name replacement. Test execution makes no live provider call, uses no provider credential at call time, and charges no provider budget: the fixture or parent supplies the answer. Saving a Decision revision (`workflowDecisionSaveDiagnostics`) and admitting a fresh test run (`workflowTestAgentModels`) still require an eligible, shared, credentialed Cluster Decision Default on the cluster: a revision saved without one is invalid (`WORKFLOW_DECISION_MODEL_UNAVAILABLE`) and cannot be tested (`DEFINITION_INVALID`), while testing a revision saved earlier is refused with `WORKFLOW_DECISION_MODEL_UNAVAILABLE`. These behaviors are covered by source review and the synthetic test suites above, not by live service results.
 
 | v10 proposal | v11 result |
 |---|---|
@@ -209,7 +209,7 @@ The Cluster Decision Default is the Decision capability gate, not merely a conve
 
 Rules:
 
-1. With no eligible Cluster Decision Default, `decision` is unavailable to authoring, each save containing it is invalid, and a fresh Start or fresh test admission refuses (`WORKFLOW_DECISION_MODEL_UNAVAILABLE`) before creating a Workflow or test bench. Keyed or operation-id replays of an already-admitted Start or test keep their admitted model map.
+1. With no eligible Cluster Decision Default, `decision` is unavailable to authoring, each save containing it is invalid (`WORKFLOW_DECISION_MODEL_UNAVAILABLE`) and cannot be tested (`DEFINITION_INVALID`), and a fresh Start or fresh test admission of a revision saved earlier refuses (`WORKFLOW_DECISION_MODEL_UNAVAILABLE`) before creating a Workflow or test bench. Keyed or operation-id replays of an already-admitted Start or test keep their admitted model map.
 2. A per-node override does not bypass that availability gate; it only selects another eligible Decision model once the capability exists.
 3. The additive `decision_models` Start alias accepts only Decision node ids from the exact revision, each as `{ model }`. The existing `agent_models` map can also carry Decision entries for wire compatibility; Decision entries take no reasoning or context setting.
 4. The two Start aliases must be disjoint and merge into the same effective model map.
@@ -448,7 +448,7 @@ Workflow tests always intercept the Decision effect. A fixture or parent answer 
 
 Keep admission and execution distinct:
 
-- **Cluster admission:** Saving a Decision revision and admitting a fresh test (`workflow_definition` `test` or `update_workflow` `test`) run the same capability check as a live Start (`workflowTestAgentModels`). The cluster must still have an eligible, shared, credentialed Cluster Decision Default; otherwise save stores an invalid revision and fresh test admission refuses with `WORKFLOW_DECISION_MODEL_UNAVAILABLE`. Replays of an already-admitted test keep their admitted model map.
+- **Cluster admission:** Saving a Decision revision (`workflowDecisionSaveDiagnostics`) and admitting a fresh test (`workflow_definition` `test` or `update_workflow` `test`, via `workflowTestAgentModels`) both check the cluster's Decision capability. The cluster must have an eligible, shared, credentialed Cluster Decision Default: a revision saved without one is invalid (`WORKFLOW_DECISION_MODEL_UNAVAILABLE`) and cannot be tested (`DEFINITION_INVALID`), while a fresh test of a revision saved earlier is refused with `WORKFLOW_DECISION_MODEL_UNAVAILABLE`. Replays of an already-admitted test keep their admitted model map.
 - **Test execution:** Once admitted, a test run never calls the Decision provider, never resolves provider credentials at call time, pins no live provider incarnation, and records no inference-ledger or budget charge.
 
 Do not add `decision_mode`, a run column, a Start parameter, or a test-mode notice. Live provider qualification is a separate approved operation.

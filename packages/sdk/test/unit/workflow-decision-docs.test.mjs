@@ -53,8 +53,8 @@ test("proposal and user guide distinguish cluster Decision test admission from c
     const proposal = read("docs/proposals/workflow-decision-node.md");
     const guide = read("docs/user-guide/workflows.md").replace(/\s+/g, " ");
     assert.doesNotMatch(proposal, /A test run needs no provider credential\b/);
-    assert.match(proposal, /Test execution makes no live provider call[\s\S]*Cluster Decision Default/);
-    assert.match(proposal, /## Test mode[\s\S]*WORKFLOW_DECISION_MODEL_UNAVAILABLE[\s\S]*never calls the Decision provider/);
-    assert.match(guide, /Saving a valid Decision revision and admitting a fresh test[\s\S]*Cluster Decision Default[\s\S]*WORKFLOW_DECISION_MODEL_UNAVAILABLE/);
+    assert.match(proposal, /Test execution makes no live provider call[^\n]*Cluster Decision Default[^\n]*DEFINITION_INVALID[^\n]*WORKFLOW_DECISION_MODEL_UNAVAILABLE/);
+    assert.match(proposal, /## Test mode[\s\S]*workflowDecisionSaveDiagnostics[\s\S]*workflowTestAgentModels[\s\S]*DEFINITION_INVALID[\s\S]*WORKFLOW_DECISION_MODEL_UNAVAILABLE[\s\S]*never calls the Decision provider/);
+    assert.match(guide, /Saving a valid Decision revision and admitting a fresh test[^.]*Cluster Decision Default\. A revision saved without one is marked invalid \(`WORKFLOW_DECISION_MODEL_UNAVAILABLE`\) and cannot be tested \(`DEFINITION_INVALID`\); a fresh test of a revision saved earlier is refused with `WORKFLOW_DECISION_MODEL_UNAVAILABLE`\./);
     assert.match(guide, /no live provider call, call-time credential lookup, or provider usage charge/i);
 });

@@ -88,17 +88,17 @@ Existing agent skills (`workflow-tools`, `workflow-testing`) and the support-des
 |---|---|
 | Shared + credentialed Decision model filter | `packages/sdk/src/provider-catalog.ts:506-518` |
 | Cluster Decision Default capability check | `packages/sdk/src/provider-catalog.ts:520-541` |
-| Save-time `WORKFLOW_DECISION_MODEL_UNAVAILABLE` diagnostic | `packages/sdk/src/workflow/agent-models.ts:116-139` |
+| Save-time `WORKFLOW_DECISION_MODEL_UNAVAILABLE` diagnostic | `packages/sdk/src/workflow/agent-models.ts:120-141` |
 | Live Start Decision capability check (`startAgentModels`) | `packages/sdk/src/workflow/service.ts:493-513` |
 | Test model admission (`workflowTestAgentModels`) | `packages/sdk/src/workflow/service.ts:550-561` |
 | Direct test admission and replay (`startWorkflowTest`) | `packages/sdk/src/workflow/service.ts:1902-1944` |
 | Session test bench admission (`startSessionWorkflowTest`) | `packages/sdk/src/workflow/definition-test.ts:428-501` |
 | Execution-time Decision test interception | `packages/sdk/src/workflow/runtime.ts:2554-2562` |
-| Existing unit test pinning test admission refusal | `packages/sdk/test/unit/workflow-agent-models.test.mjs:125-128` |
-| Existing PG test pinning mocked test refusal | `packages/sdk/test/local/workflow-definition-test.test.js:273-286` |
+| Existing unit test pinning test admission refusal | `packages/sdk/test/unit/workflow-agent-models.test.mjs:139-143` |
+| Existing PG test pinning mocked test refusal | `packages/sdk/test/local/workflow-definition-test.test.js:298-311` |
 | Existing docs tests | `packages/sdk/test/unit/workflow-decision-docs.test.mjs:1-46` |
-| Proposal review summary sentence | `docs/proposals/workflow-decision-node.md:17` |
-| Proposal model-binding rule 1 | `docs/proposals/workflow-decision-node.md:216` |
-| Proposal test-mode section | `docs/proposals/workflow-decision-node.md:436-443` |
+| Proposal review summary sentence | `docs/proposals/workflow-decision-node.md:15` |
+| Proposal model-binding rule 1 | `docs/proposals/workflow-decision-node.md:212` |
+| Proposal test-mode section | `docs/proposals/workflow-decision-node.md:445-449` |
 | User guide Decision model contract | `docs/user-guide/workflows.md:635-642` |
 | Already-accurate skill and example docs | `packages/sdk/plugins/workflow/skills/workflow-tools/SKILL.md:133-138`, `packages/sdk/plugins/workflow/test-mode-skills/workflow-testing/SKILL.md:65-72`, `examples/workflows/support-desk/README.md:59-61` |
