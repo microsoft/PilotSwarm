@@ -5399,7 +5399,11 @@ export function registerActivities(
                     // same token the blobs will ride out on. Deployments that
                     // run sessions on per-user/system Copilot keys have no
                     // meaningful default token (it may be a seed sentinel).
-                    const visionWorkspaceRoot = (runConfig as ManagedSessionConfig).workspaceAttach?.root ?? runConfig.workspace?.root;
+                    const runWorkspaceAttach = (runConfig as ManagedSessionConfig).workspace
+                        || (runConfig as ManagedSessionConfig).workspaceAttach?.homeIsWorkingFolder
+                        ? (runConfig as ManagedSessionConfig).workspaceAttach
+                        : undefined;
+                    const visionWorkspaceRoot = runWorkspaceAttach?.root;
                     visionInfo = await sessionManager.getModelVisionInfo(input.config.model, {
                         sessionId: input.sessionId,
                         ...(visionWorkspaceRoot ? { workspaceRoot: visionWorkspaceRoot } : {}),

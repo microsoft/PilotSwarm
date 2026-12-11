@@ -84,23 +84,24 @@ In `_dehydrateUnlocked` inside `packages/sdk/src/session-manager.ts`:
 3. On each attempt in `1..DESTROY_MAX_RETRIES`:
    - Start `disconnecting = Promise.resolve().then(() => session.destroy({ deadline: teardownDeadline }))`.
    - Await `withWorkspaceDeadline(disconnecting, "disconnect", Math.max(0, teardownDeadline - Date.now()))`.
-   - On success, clear `lastDestroyError = undefined`, forget the warm session, and break.
+   - On success, forget the warm session and break (keeping existing `lastDestroyError` retry semantics intact).
    - On error or timeout, attach `disconnecting.catch(() => {})`, set `lastDestroyError`, and forget the warm session.
    - If `Date.now() >= teardownDeadline`, break out of the retry loop immediately.
 4. Before retrying resume from local files:
    - Compute `remaining = teardownDeadline - Date.now()`. If `remaining <= 0`, break.
-   - Bound the retry resume operation with `withWorkspaceDeadline(..., "dehydrate retry resume", remaining)` and release the client lease in `finally` (and on timeout).
-   - If `Date.now() >= teardownDeadline` after resume, do not install the resumed warm session and break.
+   - Bound the retry resume operation with `withWorkspaceDeadline(..., "dehydrate retry resume", remaining)` and release the client lease in `finally`.
+   - If timeout occurs during any await inside `resumeWork`, destroy the late-resumed `ManagedSession` (or raw `copilotSession`) so no runtime attachment leaks.
    - Bound retry backoff with `const pauseMs = Math.min(500 * attempt, Math.max(0, teardownDeadline - Date.now()))`; sleep only if `pauseMs > 0`.
 
-### Step 4: Stop Cold State Resets From Creating Unused Clients
+### Step 4: Stop Cold State Resets From Creating Unused Clients and Bound `deleteSession`
 
 In both `_resetSessionState` and `_resetSessionStateForEpoch` inside `packages/sdk/src/session-manager.ts`:
 
-1. Capture `const warmClient = this.warmSessionClients.get(sessionId);` before `_forgetWarmSession(sessionId)`.
-2. Replace `const { client, release } = await this._leasedClientForSession(sessionId);` with `const leased = this._leasedPooledClientForSession(sessionId, warmClient);`.
-3. Only if `leased` is non-null, enter `try { if (await this._clientStarted(leased.client)) await leased.client.deleteSession(sessionId); } catch {} finally { leased.release(); }`.
-4. Leave `sessionClientKeys.delete(sessionId)`, local directory removal, and `sessionStore.delete(...)` unchanged.
+1. Record `const deadline = Date.now() + WORKSPACE_RELEASE_DEADLINE_MS;` before `_cancelAndDisconnect`.
+2. Capture `const warmClient = this.warmSessionClients.get(sessionId);` before `_forgetWarmSession(sessionId)`.
+3. Call `_deleteSessionFromPooledClient(sessionId, warmClient, reason, deadline)`, which uses `_leasedPooledClientForSession` without creating a client.
+4. If the deadline already expired, skip `deleteSession`; otherwise bound `deleteSession` by the remaining deadline and release the lease in `finally`.
+5. Leave `sessionClientKeys.delete(sessionId)`, local directory removal, and `sessionStore.delete(...)` unchanged.
 
 ### Step 5: Fix Cold Vision Lookup for Workspace Sessions
 
@@ -121,8 +122,8 @@ In `getModelVisionInfo` inside `packages/sdk/src/session-manager.ts`:
 
 In `packages/sdk/src/session-proxy.ts`:
 
-1. Compute `const visionWorkspaceRoot = (runConfig as ManagedSessionConfig).workspaceAttach?.root ?? runConfig.workspace?.root;`.
-2. Pass `{ sessionId: input.sessionId, ...(visionWorkspaceRoot ? { workspaceRoot: visionWorkspaceRoot } : {}) }` to `sessionManager.getModelVisionInfo`.
+1. Compute `const runWorkspaceAttach = runConfig.workspace || runConfig.workspaceAttach?.homeIsWorkingFolder ? runConfig.workspaceAttach : undefined;`.
+2. Pass `{ sessionId: input.sessionId, ...(runWorkspaceAttach?.root ? { workspaceRoot: runWorkspaceAttach.root } : {}) }` to `sessionManager.getModelVisionInfo`.
 
 ---
 

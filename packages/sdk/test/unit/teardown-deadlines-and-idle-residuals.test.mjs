@@ -456,3 +456,156 @@ test("#396: cold vision lookup without workspaceRoot reuses a started same-crede
     assert.equal(h.runtimes.length, 2, "per-user credential stays isolated on its own runtime");
     assert.equal(h.log.at(-1), "listModels:runtime2");
 });
+
+test("#396 (review R1 blocker): dehydrate retry resume disconnects a late-resumed handle when the deadline fires after resumeSession", async (t) => {
+    const storeCalls = [];
+    const sessionStore = {
+        checkpoint: async () => {},
+        dehydrate: async (id, opts) => { storeCalls.push({ id, reason: opts?.reason }); },
+        exists: async () => false,
+        hydrate: async () => {},
+        delete: async () => {},
+    };
+    const h = fixture(t, { copilotClientIdleStopMs: 0 }, { sessionStore });
+    await onMockClock(t, async (clock) => {
+        await h.manager.getOrCreate("s-late-resume", {}, { turnIndex: 0 });
+        const initialHandle = h.handles.get("s-late-resume");
+        let resumedHandle = null;
+        let resumedDisconnected = 0;
+        h.hooks.disconnect = async (_id, handle) => {
+            if (handle === initialHandle) throw new Error("transient disconnect failure");
+            if (handle === resumedHandle) resumedDisconnected++;
+        };
+        h.hooks.resumeSession = async (_cfg, proceed) => {
+            resumedHandle = proceed();
+            return resumedHandle;
+        };
+
+        let releaseSkills;
+        const origSkillCatalog = h.manager._skillCatalogForSession.bind(h.manager);
+        h.manager._skillCatalogForSession = (sessionId) => {
+            if (sessionId !== "s-late-resume") return origSkillCatalog(sessionId);
+            return new Promise((resolve) => { releaseSkills = () => resolve([]); });
+        };
+
+        const dehyd = track(h.manager.dehydrate("s-late-resume", "idle"));
+        await flush();
+        assert.ok(resumedHandle, "retry resumeSession already returned a handle");
+        assert.equal(typeof releaseSkills, "function", "dehydrate is waiting inside _skillCatalogForSession");
+
+        clock.tick(DEADLINE_MS - 1);
+        await flush();
+        assert.equal(dehyd.settled, false, "waits until the shared 20 s deadline");
+
+        clock.tick(1);
+        await flush();
+        assert.equal(dehyd.settled, true, "dehydrate settles at 20 s and runs Phase 2");
+        assert.equal(dehyd.error, undefined);
+        assert.equal(h.manager.sessions.has("s-late-resume"), false);
+        assert.equal(storeCalls.filter((c) => c.id === "s-late-resume").length, 1);
+
+        // Now _skillCatalogForSession resolves late: the late-resumed handle must be disconnected, not leaked.
+        releaseSkills();
+        await flush();
+        assert.equal(resumedDisconnected, 1, "late-resumed handle was disconnected exactly once");
+        assert.equal(h.manager.sessions.has("s-late-resume"), false, "no leaked warm session");
+    });
+});
+
+test("#396 (review R1): _resetSessionState and _resetSessionStateForEpoch bound a hung deleteSession inside one 20 s deadline", async (t) => {
+    const h = fixture(t, { copilotClientIdleStopMs: 0 });
+    await onMockClock(t, async (clock) => {
+        // Sub-case A: fast disconnect, hung deleteSession.
+        await h.manager.getOrCreate("s-del-hung", {}, { turnIndex: 0 });
+        h.hooks.deleteSession = () => new Promise(() => {});
+
+        const resetA = track(h.manager.resetSessionState("s-del-hung"));
+        await flush();
+        clock.tick(DEADLINE_MS - 1);
+        await flush();
+        assert.equal(resetA.settled, false, "waits until the 20 s deadline");
+
+        clock.tick(1);
+        await flush();
+        assert.equal(resetA.settled, true, "settles at 20 s even when deleteSession hangs");
+        assert.equal(resetA.error, undefined);
+        assert.equal(existsSync(join(h.manager.getSessionStateDir(), "s-del-hung")), false);
+        assert.equal(await h.manager._withSessionLock("s-del-hung", "probe", async () => "free"), "free");
+
+        // Sub-case B: hung disconnect AND hung deleteSession share one 20 s deadline (deleteSession skipped once spent).
+        await h.manager.getOrCreate("s-both-hung", {}, { turnIndex: 0 });
+        let deleteCalls = 0;
+        h.hooks.disconnect = () => new Promise(() => {});
+        h.hooks.deleteSession = (id) => {
+            if (id === "s-both-hung") deleteCalls++;
+            return new Promise(() => {});
+        };
+
+        const resetB = track(h.manager._resetSessionStateForEpoch("s-both-hung", 1));
+        await flush();
+        clock.tick(DEADLINE_MS - 1);
+        await flush();
+        assert.equal(resetB.settled, false);
+
+        clock.tick(1);
+        await flush();
+        assert.equal(resetB.settled, true, "epoch reset settles at one 20 s deadline");
+        assert.equal(resetB.error, undefined);
+        assert.equal(deleteCalls, 0, "deleteSession skipped because teardown deadline already expired");
+        assert.equal(existsSync(join(h.manager.getSessionStateDir(), "s-both-hung")), false);
+        assert.equal(await h.manager._withSessionLock("s-both-hung", "probe", async () => "free"), "free");
+    });
+});
+
+test("#396 (review R1): getOrCreate runtime-loss teardown bounds hung disconnect and BYOK-detection throw preserves per-user token", async (t) => {
+    const h = fixture(t, { copilotClientIdleStopMs: 0 });
+    await onMockClock(t, async (clock) => {
+        await h.manager.getOrCreate("s-rt-loss", {}, { turnIndex: 0 });
+        const deadManaged = h.manager.sessions.get("s-rt-loss");
+        const deadHandle = h.handles.get("s-rt-loss");
+        const exit = { pid: 900, code: null, signal: "SIGKILL", requested: false, duringStartup: false };
+        deadManaged.bindRuntimeWatch({
+            bound: true,
+            exit: () => exit,
+            onExit: (listener) => { listener(exit); return () => {}; },
+        });
+        assert.equal(deadManaged.runtimeLost, true);
+        h.hooks.disconnect = (_id, handle) => (handle === deadHandle ? new Promise(() => {}) : undefined);
+
+        const recovered = track(h.manager.getOrCreate("s-rt-loss", {}, { turnIndex: 1 }));
+        await flush();
+        clock.tick(DEADLINE_MS - 1);
+        await flush();
+        assert.equal(recovered.settled, false, "runtime-loss teardown waits until 20 s");
+
+        clock.tick(1);
+        await flush();
+        assert.equal(recovered.settled, true, "runtime-loss teardown drops hung handle at 20 s and resumes");
+        assert.equal(recovered.error, undefined);
+        assert.notEqual(h.handles.get("s-rt-loss"), deadHandle);
+    });
+
+    // BYOK-detection failure for an unregistered legacy github-copilot:* ref must not discard the per-user token.
+    const registry = new ModelProviderRegistry({
+        providers: [{ id: "github-copilot", type: "github", models: ["other-model"] }],
+        defaultModel: "github-copilot:other-model",
+    });
+    const sessionCatalog = {
+        getSession: async (id) => ({
+            sessionId: id,
+            model: id === "default-session" ? "github-copilot:other-model" : "github-copilot:legacy-vision-model",
+            owner: id === "legacy-user-session" ? { provider: "aad", subject: "user-legacy" } : null,
+        }),
+        getUserGitHubCopilotKey: async (principal) => (principal.subject === "user-legacy" ? "user-legacy-token" : null),
+        recordEvents: async () => {},
+    };
+    const u = fixture(t, { copilotClientIdleStopMs: 0, modelProviders: registry }, { sessionCatalog, githubToken: "worker-default-token" });
+    await u.manager.getOrCreate("default-session", { model: "github-copilot:other-model" }, { turnIndex: 0 });
+    assert.equal(u.runtimes.length, 1);
+
+    u.hooks.listModels = () => [{ id: "legacy-vision-model", capabilities: { supports: { vision: true } } }];
+    const info = await u.manager.getModelVisionInfo("github-copilot:legacy-vision-model", { sessionId: "legacy-user-session" });
+    assert.deepEqual([info.known, info.vision], [true, true]);
+    assert.equal(u.runtimes.length, 2, "per-user token was preserved even though _resolveProviderConfig threw");
+    assert.equal(u.log.at(-1), "listModels:runtime2");
+});

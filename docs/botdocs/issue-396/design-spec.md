@@ -37,7 +37,7 @@ Three gaps remain after the idle-runtime stop work on `SessionManager`.
 
 ## Architecture and Teardown Flow
 
-Every session teardown runs under the per-session lock. Sharing one deadline across shell cancellation and disconnect ensures a live but hung CLI process cannot wedge the session lock beyond one budget.
+Every session teardown runs under the per-session lock. Sharing one deadline across shell cancellation, disconnect, and reset `deleteSession` bounds the teardown step to one 20 s budget.
 
 <svg viewBox="0 0 820 220" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Shared teardown deadline flow">
   <rect width="820" height="220" rx="10" fill="#0d1117" stroke="#30363d"/>
@@ -75,8 +75,8 @@ Every teardown in the issue table moves onto `_cancelAndDisconnect` or shares on
 | Teardown Path | Current Behavior | New Behavior | Error Handling |
 |---|---|---|---|
 | `destroySession` | Unbounded `existing?.destroy()` | `_cancelAndDisconnect(..., { rethrowDisconnectError: true })` | Rethrows pre-deadline disconnect error; resolves after forgetting handle on timeout. |
-| `_resetSessionState` | `try { await existing.destroy(); } catch {}` | `_cancelAndDisconnect(sessionId, existing, "a state reset")` | Swallows error and timeout; forgets handle. |
-| `_resetSessionStateForEpoch` | `try { await existing.destroy(); } catch {}` | `_cancelAndDisconnect(sessionId, existing, "an epoch reset")` | Swallows error and timeout; forgets handle. |
+| `_resetSessionState` | `try { await existing.destroy(); } catch {}` | `_cancelAndDisconnect` plus bounded `deleteSession` on one 20 s deadline | Swallows error and timeout; skips `deleteSession` if deadline expired; forgets handle. |
+| `_resetSessionStateForEpoch` | `try { await existing.destroy(); } catch {}` | `_cancelAndDisconnect` plus bounded `deleteSession` on one 20 s deadline | Swallows error and timeout; skips `deleteSession` if deadline expired; forgets handle. |
 | `getOrCreate` client change | `try { await existingWarm.destroy(); } catch {}` | `_cancelAndDisconnect(sessionId, existingWarm, "a client change")` | Swallows error and timeout; forgets handle. |
 | `getOrCreate` runtime loss | `try { await existing.destroy(); } catch {}` | `_cancelAndDisconnect(sessionId, existing, "a runtime loss")` | Swallows error and timeout; forgets handle. |
 | `getOrCreate` epoch start | Uncaught `await existing.destroy()` | `_cancelAndDisconnect(sessionId, existing, "an epoch start")` | Swallows error and timeout; always forgets handle. |
@@ -124,9 +124,11 @@ Every teardown in the issue table moves onto `_cancelAndDisconnect` or shares on
 | 4 | Target key has no pooled client yet, and another started pooled client exists for the exact same credential and transport | Reuse that started pooled client and its catalog cache without starting a new runtime. |
 | 5 | No matching started pooled client exists | Call `ensureClientForKey(key)` so the started runtime matches the exact key `getOrCreate` will use. |
 
-In `session-proxy.ts`, the vision gate passes `workspaceRoot` derived from `runConfig.workspaceAttach?.root ?? runConfig.workspace?.root`.
+In `session-proxy.ts`, the vision gate computes `workspaceRoot` with the exact same condition as `getOrCreate`: `runConfig.workspace || runConfig.workspaceAttach?.homeIsWorkingFolder ? runConfig.workspaceAttach?.root : undefined`.
 
-**Credential isolation rule:** Step 4 compares canonical `(byokOpenAi, effectiveToken)` pairs. A session with a per-user GitHub token never reuses a worker-default runtime or another user's runtime.
+**Why both paths exist:** On a cold worker with no running runtimes, workspace-root key resolution starts the exact runtime `getOrCreate` will use. If another runtime with the same credential is already started, same-credential reuse reads its catalog without starting a second runtime.
+
+**Credential isolation rule:** Step 4 compares canonical `(byokOpenAi, effectiveToken)` pairs. Token resolution and BYOK detection run in separate `try` blocks so a BYOK lookup error never discards a per-user token. A session with a per-user GitHub token never reuses a worker-default runtime or another user's runtime.
 
 ---
 
@@ -146,7 +148,8 @@ In `session-proxy.ts`, the vision gate passes `workspaceRoot` derived from `runC
 - **Public surfaces:** No exported function signature breaks. Adding optional `workspaceRoot?: string` to `getModelVisionInfo`'s `opts` parameter is purely additive.
 - **Existing tests:** Zero existing tests require modification.
 - **Storage and orchestrations:** Zero SQL migrations, zero orchestration version bumps, and zero wire-format changes.
-- **Residual risk — background disconnect promise:** After a deadline expires, the detached `disconnect()` promise stays pending until that runtime exits or stops. Attaching `.catch(() => {})` guarantees no unhandled rejection.
+- **Residual risk — background disconnect and late detach:** After a deadline expires, the detached `disconnect()` promise stays pending until that runtime exits or stops. Attaching `.catch(() => {})` prevents unhandled rejections. A rebind, epoch start, or turn-0 reset re-attaches the same session ID on the same runtime immediately. A late `session.detach` can still reach that new attachment.
+- **Residual risk — post-teardown RPCs on the same hung runtime:** This change bounds teardown cancellation, disconnect, and reset `deleteSession`. Subsequent `resumeSession` or `createSession` calls issued on the same hung runtime remain a separate follow-up.
 
 ---
 
