@@ -22,7 +22,9 @@ import * as cryptoModule from "../../dist/identity-token-crypto.js";
 import { registerBuiltinDelegatedCredentialProviders } from "../../dist/identity-providers/index.js";
 
 // What a worker does at startup: the built-in providers are registered in the default registry.
-registerBuiltinDelegatedCredentialProviders();
+registerBuiltinDelegatedCredentialProviders(undefined, {
+    PILOTSWARM_IDENTITY_CREDENTIAL_PROVIDERS: "entra",
+});
 
 // Namespace import, so a build without these exports makes the tests fail by
 // assertion (failing-first evidence) rather than at module link time.
@@ -48,6 +50,7 @@ export const FIXTURE_KEY_ID = `https://${FIXTURE_VAULT_HOST}/keys/${FIXTURE_KEY_
 /** The required profile and key settings (no secret), with fake values. */
 export function fixtureProfileEnv() {
     return {
+        PILOTSWARM_IDENTITY_CREDENTIAL_PROVIDERS: "entra",
         PILOTSWARM_IDENTITY_TOKEN_TENANT_ID: FIXTURE_TENANT_ID,
         PILOTSWARM_IDENTITY_TOKEN_CLIENT_ID: FIXTURE_CLIENT_ID,
         PILOTSWARM_IDENTITY_TOKEN_RESOURCES: FIXTURE_RESOURCES_JSON,
