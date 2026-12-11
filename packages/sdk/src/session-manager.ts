@@ -914,7 +914,7 @@ const WORKSPACE_ROOT_CLIENT_SEPARATOR = "\0workspace-root:";
  * after 10 s; the worker keeps trying a little longer, since a slow cancel
  * that finishes still stops the shells.
  */
-const WORKSPACE_RELEASE_DEADLINE_MS = 20_000;
+export const WORKSPACE_RELEASE_DEADLINE_MS = 20_000;
 
 /** Bound on the task cancel a V4 Stop runs before it waits for the turn to unwind (and the one a Workflow report runs). */
 export const STOP_TASK_CANCEL_DEADLINE_MS = 1_500;
