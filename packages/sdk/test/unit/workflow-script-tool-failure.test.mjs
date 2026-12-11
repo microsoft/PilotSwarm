@@ -2,8 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { runScriptNode } from "../../dist/workflow/runner.js";
 
-// A script's callTool throws when a tool answers a result object with ok === false,
-// unless the call passes { allowFailure: true }. Other results pass through unchanged.
+// A script's callTool returns a tool's ok:false result unless it explicitly selects
+// throwOnFailure. allowFailure remains accepted as the inverse legacy spelling.
 const run = (source, callTool) => runScriptNode({
     sessionId: "tool-failure",
     node: { id: "read", source, timeoutSeconds: 15 },
@@ -17,9 +17,19 @@ const REFUSED = {
     url: "https://dev.azure.com/o/_apis/wit/workitemsbatch?api-version=7.1", method: "POST",
 };
 
-test("a result with ok false throws, with the tool's message, code, status and result", async () => {
+test("a result with ok false is data by default", async () => {
     const result = await run(`
-        try { await callTool("ado_rest", {}); await setResult("unexpected", null); }
+        const refused = await callTool("ado_rest", {});
+        await setResult("returned", refused);
+    `, async () => REFUSED);
+    assert.equal(result.outcome, "returned");
+    assert.deepEqual(result.output, REFUSED);
+    assert.equal(result.toolCalls[0].ok, true);
+});
+
+test("throwOnFailure: true throws, with the tool's message, code, status and result", async () => {
+    const result = await run(`
+        try { await callTool("ado_rest", {}, { throwOnFailure: true }); await setResult("unexpected", null); }
         catch (error) {
             await setResult("thrown", { message: error.message, code: error.code, status: error.status, result: error.result, isError: error instanceof Error });
         }
@@ -31,9 +41,9 @@ test("a result with ok false throws, with the tool's message, code, status and r
     assert.equal(result.toolCalls[0].error, REFUSED.error.message);
 });
 
-test("an uncaught failure fails the state instead of reading as an empty answer", async () => {
+test("an uncaught opted-in failure fails the state instead of reading as an empty answer", async () => {
     const result = await run(`
-        const batch = await callTool("ado_rest", {});
+        const batch = await callTool("ado_rest", {}, { throwOnFailure: true });
         await setResult("refreshed", batch.body?.value ?? []);
     `, async () => REFUSED);
     assert.notEqual(result.outcome, "refreshed");
@@ -59,7 +69,7 @@ test("the message falls back to a string error, the code, the status, then the J
     ];
     for (const [answer, message, code, status] of cases) {
         const result = await run(`
-            try { await callTool("t", {}); await setResult("unexpected", null); }
+            try { await callTool("t", {}, { throwOnFailure: true }); await setResult("unexpected", null); }
             catch (error) { await setResult("thrown", { message: error.message, code: error.code ?? null, status: error.status ?? null }); }
         `, async () => answer);
         assert.equal(result.outcome, "thrown", JSON.stringify(answer));
@@ -78,16 +88,16 @@ test("ok true, arrays, strings and objects without ok pass through", async () =>
     assert.deepEqual(result.output, answers);
 });
 
-test("options must be a plain object with a boolean allowFailure", async () => {
+test("options must be a plain object with boolean allowFailure and throwOnFailure", async () => {
     let calls = 0;
     const result = await run(`
         const problems = [];
-        for (const options of [null, [], 1, { allowFailure: "yes" }]) {
+        for (const options of [null, [], 1, { allowFailure: "yes" }, { throwOnFailure: "yes" }]) {
             try { await callTool("t", {}, options); problems.push("accepted"); } catch (error) { problems.push(error.name); }
         }
         await setResult("done", problems);
     `, async () => { calls++; return { ok: true }; });
     assert.equal(result.outcome, "done");
-    assert.deepEqual(result.output, ["TypeError", "TypeError", "TypeError", "TypeError"]);
+    assert.deepEqual(result.output, ["TypeError", "TypeError", "TypeError", "TypeError", "TypeError"]);
     assert.equal(calls, 0);
 });

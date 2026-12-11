@@ -358,14 +358,19 @@ async function callTool(name, args = {}, options = undefined) {
     if (typeof name !== "string") throw new TypeError("callTool needs a tool name string");
     if (args === null || typeof args !== "object" || __psIsArray(args)) throw new TypeError("arguments must be a JSON object");
     let allowFailure = false;
+    let throwOnFailure = false;
     if (options !== undefined) {
         if (options === null || typeof options !== "object" || __psIsArray(options)) throw new TypeError("callTool options must be an object");
         const value = options.allowFailure;
         if (value !== undefined && typeof value !== "boolean") throw new TypeError("callTool options.allowFailure must be true or false");
         allowFailure = value === true;
+        const throwValue = options.throwOnFailure;
+        if (throwValue !== undefined && typeof throwValue !== "boolean") throw new TypeError("callTool options.throwOnFailure must be true or false");
+        throwOnFailure = throwValue === true && !allowFailure;
     }
     return __psPost("/tool", '{"name":' + __psStringify(name) + ',"arguments":' + __psEncode(args, "arguments", 0)
-        + (allowFailure ? ',"allowFailure":true' : "") + "}");
+        + (allowFailure ? ',"allowFailure":true' : "")
+        + (throwOnFailure ? ',"throwOnFailure":true' : "") + "}");
 }
 // A global property, not a declaration, so a script that declares its own requestCredential still parses.
 globalThis.requestCredential = async function requestCredential(scope) {
@@ -761,7 +766,7 @@ export async function runScriptNode(request: RunScriptNodeRequest): Promise<RunS
                 const normalized = toJsonSafe(result);
                 const oversized = oversizedToolResult(name, JSON.stringify(normalized));
                 if (oversized) throw new Error(oversized);
-                const failure = body?.allowFailure === true ? null : failedToolResult(name, normalized);
+                const failure = body?.throwOnFailure === true ? failedToolResult(name, normalized) : null;
                 if (failure) {
                     toolCalls.push({ name, ok: false, durationMs: Date.now() - callStarted, error: failure.message });
                     reply(200, { ok: false, error: failure.message, ...(failure.code ? { code: failure.code } : {}), status: failure.status, result: normalized });
