@@ -88,6 +88,7 @@ PilotSwarmManagementClient.startSessionWorkflowDefinition
 | `replaySessionStart` with `workspaceInherited: true` | Never | Replays recorded workspace directly without failing on 0-turn sessions. |
 | `replaySessionStart` with explicit `workspace: "none"` | Never | Compares `{ workspace: null, defaults: null }` against recorded workspace. |
 | `replaySessionStart` with explicit `workspace` (`null` or object) | Only after `sameWorkspace` matches `recordedWorkspace.workspace` | Compares captured defaults and working directory against recorded workspace. |
+| `replaySessionStart` with explicit `workspace: null` on a 0-turn session whose first Start used `"none"` | Called because `sameWorkspace(null, null)` matches | Throws `400 WORKFLOW_COMMAND_INVALID` (same as base, because `null` requires captured defaults). |
 | `rerunFrom` with `resolvedGrant.sourceWorkspace` present | Never | Reuses the source Workflow's pinned workspace. |
 | `rerunFrom` with `resolvedGrant.sourceWorkspace === null` | Called once (`rerunFrom` skips missing-defaults refusal) | Captures any available defaults or working directory, else `null`. |
 | Fresh Start with `workspace: "none"` | Short-circuits without DB queries | Returns `{ workspace: "none", workspaceDefaults: null, workspaceInherited: false }`. |

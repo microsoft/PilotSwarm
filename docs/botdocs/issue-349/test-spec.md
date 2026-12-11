@@ -11,12 +11,11 @@ No existing test file is edited.
 
 ## Environment Setup
 
-Run all commands inside `/workspace/tasks/pilotswarm-issue-349` on `pse-devws2-builder-0` with ambient `PG*` and `AZURE_*` unset:
+Run all commands from the repository root with Node 24.22.1+ and ambient `PG*` and `AZURE_*` unset, pointing `PS_TEST_DATABASE_URL` at a disposable local PostgreSQL 16 database:
 
 ```bash
 unset PGHOST PGPORT PGUSER PGPASSWORD PGDATABASE PGSSLMODE AZURE_CLIENT_ID AZURE_TENANT_ID AZURE_FEDERATED_TOKEN_FILE
-export PATH="/workspace/toolchains/node-v24.22.1-linux-x64/bin:$PATH"
-export PS_TEST_DATABASE_URL="postgresql://postgres@127.0.0.1:5549/pilotswarm"
+export PS_TEST_DATABASE_URL="postgresql://postgres@127.0.0.1:<local-port>/pilotswarm"
 ```
 
 ## New Regression Tests (Must Fail Before Fix)
@@ -33,6 +32,7 @@ export PS_TEST_DATABASE_URL="postgresql://postgres@127.0.0.1:5549/pilotswarm"
 | **Idempotent replay on 0-turn session** | Earlier Start with `workspace: "none"` and `operationId: "op-replay"`; retry omits `workspace`. | Fails (`400 WORKFLOW_COMMAND_INVALID`) | Passes (`replayed: true`, same `workflowId`) |
 | **Replay conflict on 0-turn session** | Earlier Start with `workspace: "none"`; retry passes explicit `workspace: { schema: 1, root: "repos", folder: "x" }`. | Fails (`400 WORKFLOW_COMMAND_INVALID`) | Passes (`409 OPERATION_CONFLICT`) |
 | **Control: valid definition on 0-turn level-0 session** | Top-level session, valid wait definition, omitted `workspace`. | Passes (`400 WORKFLOW_COMMAND_INVALID`) | Passes (`400 WORKFLOW_COMMAND_INVALID`, exact "Send one turn..." message, 0 rows written) |
+| **Explicit-workspace replay compares resolved defaults** | Session with defaults `D1` starts with explicit workspace `{ root, folder }`; retry replays; after new defaults `D2`, retry conflicts. | Passes (eager resolution) | Passes (same defaults replay, changed defaults return `409 OPERATION_CONFLICT`) |
 
 Command:
 
@@ -44,7 +44,7 @@ npm exec --workspace=pilotswarm-sdk -- vitest run test/local/workflow-start-refu
 
 | Case | Assertion | Expected Before Fix | Expected After Fix |
 |---|---|---|---|
-| **Step session refusal skips workspace reads** | Mock catalog throws if `getSessionEventsBefore` or `getSessionWorkspace` is called; `startSessionWorkflowDefinition` throws `403 WORKFLOW_HUMAN_INPUT_DENIED`. | Fails (workspace read called before guard) | Passes (0 workspace reads) |
+| **Step session refusal skips workspace reads** | Mock catalog records workspace reads and asserts the list is empty; `startSessionWorkflowDefinition` throws `403 WORKFLOW_HUMAN_INPUT_DENIED`. | Fails (workspace read called before guard) | Passes (0 workspace reads) |
 | **Nesting-limit refusal skips workspace reads** | Level-3 mock lineage with valid definition; `startSessionWorkflowDefinition` throws `409 WORKFLOW_NESTING_LIMIT`. | Fails (workspace read called before guard) | Passes (0 workspace reads) |
 
 Command:
@@ -65,4 +65,4 @@ node --test packages/sdk/test/unit/workflow-start-refusal-order.test.mjs
 | Session definitions local tests | Person save/start/delete flows and model validation | `npm exec --workspace=pilotswarm-sdk -- vitest run test/local/workflow-session-definitions.test.js` |
 | Scripts gate & start replay unit tests | Scripts gate ordering, nesting limits, replay workspace conflict | `node --test packages/sdk/test/unit/workflow-scripts-gate.test.mjs packages/sdk/test/unit/workflow-start-replay.test.mjs` |
 | Web session-definitions runtime tests | HTTP transport, authz, and PRS-002 step-session refusal | `node --test packages/app/web/test/workflow-session-definitions-runtime.test.mjs` |
-| Build, lint, and privacy check | TypeScript build, ESLint, repository privacy | `npm run build && npm run lint && node scripts/check-repository-privacy.mjs` |
+| Build, lint, and privacy check | TypeScript build, `tsc --noEmit` typecheck, repository privacy | `npm run build && npm run lint && node scripts/check-repository-privacy.mjs` |

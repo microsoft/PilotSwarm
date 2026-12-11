@@ -266,8 +266,83 @@ describe("issue #349: person Workflow Start runs non-workspace refusals before d
                 "OPERATION_CONFLICT",
                 409,
             );
+
+            // Retry with explicit workspace: null against a 0-turn workspace: "none" start still runs resolveWorkspace and refuses 400.
+            await refused(
+                mgmt.startSessionWorkflowDefinition(
+                    session,
+                    { definitionId: waitSaved.definitionId, workspace: null, operationId: replayOp },
+                    { principal: OWNER },
+                ),
+                "WORKFLOW_COMMAND_INVALID",
+                400,
+            );
         } finally {
             await mgmtNoScripts.stop();
+            await mgmt.stop();
+            await h.stop();
+        }
+    });
+
+    it("on replay with an explicit non-none workspace: replays when resolved defaults match and conflicts 409 when defaults change", { timeout: TIMEOUT }, async () => {
+        const env = getEnv();
+        const h = await openWorkflowStore(env);
+        const host = { catalog: h.catalog, store: h.store, duroxideClient: { startOrchestrationVersioned: async () => {} } };
+        const mgmt = new PilotSwarmManagementClient({
+            store: env.store, duroxideSchema: env.duroxideSchema, cmsSchema: env.cmsSchema,
+            factsSchema: env.factsSchema, workflowCommands: {},
+        });
+        await mgmt.start();
+        mgmt._duroxideClient = Object.assign(Object.create(mgmt._duroxideClient), { startOrchestrationVersioned: async () => {} });
+        try {
+            const session = randomUUID();
+            const defaultsOne = { workingFolder: { root: "home", folder: "people/alice" }, extra: [] };
+            const defaultsTwo = { workingFolder: { root: "home", folder: "people/bob" }, extra: [] };
+            const explicitWs = { schema: 1, root: "repos", folder: "proj-a" };
+            await h.catalog.createSession(session, { owner: OWNER });
+            await h.catalog.recordEvents(session, [{
+                eventType: "session.workspace_defaults",
+                data: { revision: 1, ...defaultsOne, capturedDefaults: defaultsOne },
+            }], "issue-349-defaults-1");
+
+            const saved = (await saveSessionWorkflowDefinition(host, {
+                ownerSessionId: session, name: "waiter", yaml: WAIT_YAML, expected: null,
+                actor: { kind: "session", sessionId: session }, operationId: `save-ws-${randomUUID()}`, by: "session",
+            })).receipt;
+            expect(saved.valid).toBe(true);
+
+            const opId = `op-explicit-replay-${randomUUID()}`;
+            const first = await mgmt.startSessionWorkflowDefinition(
+                session,
+                { definitionId: saved.definitionId, workspace: explicitWs, operationId: opId },
+                { principal: OWNER },
+            );
+            expect(first.replayed).toBe(false);
+
+            // Same explicit workspace and unchanged defaults -> replays cleanly.
+            const second = await mgmt.startSessionWorkflowDefinition(
+                session,
+                { definitionId: saved.definitionId, workspace: explicitWs, operationId: opId },
+                { principal: OWNER },
+            );
+            expect(second.replayed).toBe(true);
+            expect(second.workflowId).toBe(first.workflowId);
+
+            // After session defaults change to defaultsTwo, retrying with the same explicit workspace conflicts 409.
+            await h.catalog.recordEvents(session, [{
+                eventType: "session.workspace_defaults",
+                data: { revision: 2, ...defaultsTwo, capturedDefaults: defaultsTwo },
+            }], "issue-349-defaults-2");
+            await refused(
+                mgmt.startSessionWorkflowDefinition(
+                    session,
+                    { definitionId: saved.definitionId, workspace: explicitWs, operationId: opId },
+                    { principal: OWNER },
+                ),
+                "OPERATION_CONFLICT",
+                409,
+            );
+        } finally {
             await mgmt.stop();
             await h.stop();
         }
