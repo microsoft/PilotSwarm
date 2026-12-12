@@ -2,14 +2,14 @@
 
 - **Status:** Proposal
 - **Repository:** `microsoft/PilotSwarm`
-- **Stacked base branch:** `waldemort/issue-175-deleting-a-live-session-should-close-its` (`c8bf993101952cff5714a1ce63a876577faa5a87`, migration `0106`)
+- **Stacked base branch:** `waldemort/issue-175-deleting-a-live-session-should-close-its` (`c8bf993101952cff5714a1ce63a876577faa5a87`, migration `0107`)
 - **Upstream main at branch creation:** `03c00d0d3175857afd5893ffc895bffaac5d4a19`
 
 ## Summary
 
 Per-owner and per-provider Decision usage reads scan every settled operation in the time window because the inference ledger lacks matching composite indexes. The usage summary helper also returns the chat ledger table type by position, so any future chat ledger column breaks usage queries at call time. Each Workflow Decision Start also reads every provider row and personal secret two or three times. It should read only shared rows once per request.
 
-This change adds CMS migration `0107` with two partial composite indexes, explicit `RETURNS TABLE` definitions for the summary-row helpers, and a shared-only credential stored procedure. It also caches the shared credential read per Start request across capability checks and provider binding resolution.
+This change adds CMS migration `0108` with two partial composite indexes, explicit `RETURNS TABLE` definitions for the summary-row helpers, and a shared-only credential stored procedure. It also caches the shared credential read per Start request across capability checks and provider binding resolution.
 
 ## Background
 
@@ -20,7 +20,7 @@ PilotSwarm stores chat turn token usage in `provider_usage_ledger` and Workflow 
 | `provider_inference_operations` | Token ledger for non-chat inference calls, filtered by `settled_at`, `owner_user_id`, and `provider_name`. |
 | `cms_provider_usage_summary_rows` | SQL helper that unions `provider_usage_ledger` and settled `provider_inference_operations` rows. |
 | `cms_provider_usage_summary_rows_cluster` | Cluster wrapper over `cms_provider_usage_summary_rows` that masks other users' agent names. |
-| `cms_provider_shared_credentials` | New migration `0107` stored procedure that returns only `class = 'shared'` rows from `provider_instances`. |
+| `cms_provider_shared_credentials` | New migration `0108` stored procedure that returns only `class = 'shared'` rows from `provider_instances`. |
 | `_workflowDecisionCapability` / `_workflowDecisionProviderBindings` | Admission helpers called during Workflow Start to check Decision eligibility and pin shared provider UUIDs. |
 
 ## Repro
@@ -58,7 +58,7 @@ Three separate choices in the Decision ledger and admission code cause these def
 
 ## The fix
 
-Migration `0107` (`decision_performance`) adds two partial composite indexes concurrently. It replaces both summary-row functions with explicit 13-column `RETURNS TABLE(...)` definitions and B-tree-indexable owner predicates. It also adds `cms_provider_shared_credentials()` filtering `WHERE class = 'shared'`. On the TypeScript side, `ProviderStore.sharedCredentials()` calls that stored procedure, and each Workflow Start host memoizes one shared-credential read across capability checks and binding resolution.
+Migration `0108` (`decision_performance`) adds two partial composite indexes concurrently. It replaces both summary-row functions with explicit 13-column `RETURNS TABLE(...)` definitions and B-tree-indexable owner predicates. It also adds `cms_provider_shared_credentials()` filtering `WHERE class = 'shared'`. On the TypeScript side, `ProviderStore.sharedCredentials()` calls that stored procedure, and each Workflow Start host memoizes one shared-credential read across capability checks and binding resolution.
 
 The same repro with the fix applied:
 
@@ -90,7 +90,7 @@ Failure path trace for per-request memoization:
 
 | Alternative | Why rejected |
 |---|---|
-| Add an inline `WHERE class = 'shared'` query in `ProviderStore`. | Repository rules forbid new inline SQL in provider classes; migration `0107` already exists and can host `cms_provider_shared_credentials()`. |
+| Add an inline `WHERE class = 'shared'` query in `ProviderStore`. | Repository rules forbid new inline SQL in provider classes; migration `0108` already exists and can host `cms_provider_shared_credentials()`. |
 | Keep `IS NOT DISTINCT FROM p_viewer` in `cms_provider_usage_summary_rows`. | Live PostgreSQL 16 `EXPLAIN` proved the planner ignores `(owner_user_id, settled_at DESC)` under `IS NOT DISTINCT FROM` and runs a `Seq Scan`. |
 | Create the two new indexes inside one transaction (`CREATE INDEX IF NOT EXISTS`). | Non-concurrent index creation takes a `SHARE` lock that blocks live Decision claim and settle writes during rollout. Using `steps` with `CREATE INDEX CONCURRENTLY` avoids write stalls, matching migration `0104`. |
 | Cache shared credentials across requests with a TTL on `PilotSwarmManagementClient`. | Admission must read fresh shared provider state on each Start so rotated or removed providers take effect immediately. Memoization is strictly per request. |
@@ -99,16 +99,16 @@ Failure path trace for per-request memoization:
 
 - **Public surfaces unchanged:** No SDK method, Web API route, MCP tool, event schema, or stored JSON shape is removed or changed. `ProviderStore.sharedCredentials()` and `PilotSwarmClient._workflowDecisionAdmission()` are strictly additive.
 - **Test-double compatibility:** Callers fall back to `store.allCredentials()` when a minimal mock omits `sharedCredentials()`. Existing unit tests pass without edits.
-- **Rolling deploy safety on `DROP FUNCTION` + `CREATE FUNCTION`:** Step 0 replaces `cms_provider_usage_summary_rows` and `cms_provider_usage_summary_rows_cluster` inside a single `BEGIN; ... COMMIT;` transaction with `lock_timeout = '5s'`. No TypeScript code calls either helper directly; all callers are SQL/PLpgSQL functions returning `JSONB`. Live PostgreSQL 16 verification confirmed that warm connections calling `cms_provider_usage_summary`, `cms_provider_usage_agents`, and `cms_provider_usage_agents_cluster` before and after migration `0107` succeed without plan-type errors.
+- **Rolling deploy safety on `DROP FUNCTION` + `CREATE FUNCTION`:** Step 0 replaces `cms_provider_usage_summary_rows` and `cms_provider_usage_summary_rows_cluster` inside a single `BEGIN; ... COMMIT;` transaction with `lock_timeout = '5s'`. No TypeScript code calls either helper directly; all callers are SQL/PLpgSQL functions returning `JSONB`. Live PostgreSQL 16 verification confirmed that warm connections calling `cms_provider_usage_summary`, `cms_provider_usage_agents`, and `cms_provider_usage_agents_cluster` before and after migration `0108` succeed without plan-type errors.
 - **Partial index predicate:** Both new indexes filter `WHERE settled_at IS NOT NULL`, matching `provider_inference_operations_settled` and every settled reporting query. Unsettled rows are excluded from the indexes, keeping index size smaller and avoiding write amplification on claim.
-- **Stacked branch note:** This branch starts from `waldemort/issue-175-deleting-a-live-session-should-close-its` (`0106`), so migration `0107` follows `0106` without version collision.
+- **Stacked branch note:** This branch starts from `waldemort/issue-175-deleting-a-live-session-should-close-its` (`0107`), so migration `0108` follows `0107` without version collision.
 
 ## Rules relaxed for this change
 
 | Relaxed rule | Why the fix requires it | Exact scope touched | Owner approval |
 |---|---|---|---|
-| `sql-migration` | Adding two composite indexes, decoupling `cms_provider_usage_summary_rows` from `SETOF provider_usage_ledger`, and adding `cms_provider_shared_credentials()` without inline SQL require one new CMS migration. | New migration `0107` (`decision_performance`): `packages/sdk/src/migrations/decision-performance-0107.ts`, `packages/sdk/src/migrations/0107_diff.md`, and 2-line registration in `packages/sdk/src/cms-migrations.ts`. Objects changed: indexes `provider_inference_operations_owner_settled` and `provider_inference_operations_provider_settled`; functions `cms_provider_usage_summary_rows`, `cms_provider_usage_summary_rows_cluster`, and `cms_provider_shared_credentials`. | Approved by Affan Dar on 2026-12-11 (PST) in the starting Blackfinger session for issue #343. |
-| `existing-test-edit` | Adding migration `0107` changes the directory listing and `cms-migrations.ts` blob hash pinned by `tool-composition-historical.test.js`. | Only `packages/sdk/test/fixtures/composition-migrations.json`: update `src/cms-migrations.ts` blob SHA-1 and add entries for `src/migrations/0107_diff.md` and `src/migrations/decision-performance-0107.ts`. No test assertions edited. | Approved by Affan Dar on 2026-12-11 (PST) for migration pin files only. |
+| `sql-migration` | Adding two composite indexes, decoupling `cms_provider_usage_summary_rows` from `SETOF provider_usage_ledger`, and adding `cms_provider_shared_credentials()` without inline SQL require one new CMS migration. | New migration `0108` (`decision_performance`): `packages/sdk/src/migrations/decision-performance-0108.ts`, `packages/sdk/src/migrations/0108_diff.md`, and 2-line registration in `packages/sdk/src/cms-migrations.ts`. Objects changed: indexes `provider_inference_operations_owner_settled` and `provider_inference_operations_provider_settled`; functions `cms_provider_usage_summary_rows`, `cms_provider_usage_summary_rows_cluster`, and `cms_provider_shared_credentials`. | Approved by Affan Dar on 2026-12-11 (PST) in the starting Blackfinger session for issue #343. |
+| `existing-test-edit` | Adding migration `0108` changes the directory listing and `cms-migrations.ts` blob hash pinned by `tool-composition-historical.test.js`. | Only `packages/sdk/test/fixtures/composition-migrations.json`: update `src/cms-migrations.ts` blob SHA-1 and add entries for `src/migrations/0108_diff.md` and `src/migrations/decision-performance-0108.ts`. No test assertions edited. | Approved by Affan Dar on 2026-12-11 (PST) for migration pin files only. |
 
 ## Source References
 
@@ -118,7 +118,7 @@ Failure path trace for per-request memoization:
 | `provider_inference_operations` & summary rows | `pilotswarm` | `packages/sdk/src/migrations/provider-inference-operations-0097.ts:15-45,363-386` | `c8bf99310195` |
 | Cluster summary rows wrapper | `pilotswarm` | `packages/sdk/src/cms-migrations.ts:687-696` | `c8bf99310195` |
 | Migration `0104` concurrent index `steps` pattern | `pilotswarm` | `packages/sdk/src/migrations/workflow-rerun-0104.ts:17-37` | `c8bf99310195` |
-| Stacked base migration `0106` | `pilotswarm` | `packages/sdk/src/migrations/turn-control-soft-delete-0106.ts:1-62` | `c8bf99310195` |
+| Stacked base migration `0107` | `pilotswarm` | `packages/sdk/src/migrations/turn-control-soft-delete-0107.ts:1-62` | `c8bf99310195` |
 | `ProviderStore.allCredentials` | `pilotswarm` | `packages/sdk/src/provider-store.ts:652-667` | `c8bf99310195` |
 | Management Decision admission & capabilities | `pilotswarm` | `packages/sdk/src/management-client.ts:2400-2538,2842,3108-3126` | `c8bf99310195` |
 | SDK client Decision admission | `pilotswarm` | `packages/sdk/src/client.ts:840-860` | `c8bf99310195` |

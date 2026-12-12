@@ -1,6 +1,6 @@
 /**
- * Migration 0108 — Attempt-scoped fence on CMS turn-control writeback.
- * See migrations/0108_diff.md and docs/botdocs/issue-386/design-spec.md.
+ * Migration 0109 — Attempt-scoped fence on CMS turn-control writeback.
+ * See migrations/0109_diff.md and docs/botdocs/issue-386/design-spec.md.
  *
  * When a running turn's activity loses its lock, duroxide cancels attempt A and
  * starts retry attempt B at the same turn index. Migration 0082's writeback
@@ -23,7 +23,7 @@
 export function turnControlAttemptFenceMigration(schema: string): string {
     const s = `"${schema.replace(/"/g, '""')}"`;
     return `
--- 0108_turn_control_attempt_fence
+-- 0109_turn_control_attempt_fence
 
 SET LOCAL lock_timeout = '5s';
 

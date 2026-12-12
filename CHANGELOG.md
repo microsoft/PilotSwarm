@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-### Session soft delete closes open turn controls (migration 0106)
+### Session soft delete closes open turn controls (migration 0107)
 
 `cms_soft_delete_session` now locks the `sessions` row `FOR UPDATE`, closes
 open turn controls and carried steers with `terminal`, and clears
@@ -37,9 +37,9 @@ default is configured, the same revision publishes without re-saving. Removed
 `WorkflowStore.invalidateDraftRevision` and the companion invalidation
 fallback in `startWorkflowTest`.
 
-### Decision performance indexes, explicit summary columns, and shared credential reads (migration 0107)
+### Decision performance indexes, explicit summary columns, and shared credential reads (migration 0108)
 
-Added CMS migration `0107` (`decision_performance`) with two concurrent
+Added CMS migration `0108` (`decision_performance`) with two concurrent
 partial composite indexes on `provider_inference_operations` (#343). Replaced
 `cms_provider_usage_summary_rows` and
 `cms_provider_usage_summary_rows_cluster` with explicit 13-column
@@ -47,7 +47,7 @@ partial composite indexes on `provider_inference_operations` (#343). Replaced
 `cms_provider_shared_credentials()` so Workflow Decision Start and
 `getWorkflowCapabilities()` read only shared credentials once per request.
 
-### Attempt-scoped fence on CMS turn-control writeback (migration 0108)
+### Attempt-scoped fence on CMS turn-control writeback (migration 0109)
 
 Added an attempt-scoped writeback fence (`sessions.active_turn_attempt`,
 optional `p_attempt` on `cms_turn_start`, optional `p_attempt_id` on

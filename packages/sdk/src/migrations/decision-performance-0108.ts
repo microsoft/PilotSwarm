@@ -1,5 +1,5 @@
 /**
- * Migration 0107 — Decision performance: inference-ledger composite indexes,
+ * Migration 0108 — Decision performance: inference-ledger composite indexes,
  * explicit RETURNS TABLE definitions for usage summary-row helpers, and a
  * shared-only credential stored procedure.
  *

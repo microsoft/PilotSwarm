@@ -1,14 +1,14 @@
 # Implementation Spec — Issue 386: Attempt-Scoped Fence on CMS Turn-Control Writeback
 
 **Repository:** `microsoft/PilotSwarm`
-**Stacked base:** `waldemort/issue-343-decision-performance-inference-ledger-in` (`65664e9e5`, migration `0107`)
+**Stacked base:** `waldemort/issue-343-decision-performance-inference-ledger-in` (`65664e9e5`, migration `0108`)
 **Branch:** `waldemort/issue-386-a-cancelled-turn-attempt-s-cms-writeback`
 
 ---
 
 ## Summary
 
-This plan adds migration `0108` (`turn_control_attempt_fence`) and wires an attempt UUID from `runTurn` through `PgSessionCatalog` into PostgreSQL. It also guards `turnStart` retries with `lockCut()`, refreshes the migration pin file, and adds TLA+ and regression tests. Only `composition-migrations.json` edits existing lines; `turn-control-cms.test.js` gets an appended-only block and all other new tests live in new files.
+This plan adds migration `0109` (`turn_control_attempt_fence`) and wires an attempt UUID from `runTurn` through `PgSessionCatalog` into PostgreSQL. It also guards `turnStart` retries with `lockCut()`, refreshes the migration pin file, and adds TLA+ and regression tests. Only `composition-migrations.json` edits existing lines; `turn-control-cms.test.js` gets an appended-only block and all other new tests live in new files.
 
 ---
 
@@ -16,13 +16,13 @@ This plan adds migration `0108` (`turn_control_attempt_fence`) and wires an atte
 
 | File | Action | Purpose |
 |---|---|---|
-| `packages/sdk/src/migrations/turn-control-attempt-fence-0108.ts` | Create | Migration `0108` SQL adding `sessions.active_turn_attempt` and updating four turn-control procedures. |
-| `packages/sdk/src/migrations/0108_diff.md` | Create | Companion migration diff note documenting column and procedure changes against `0082` and `0083`. |
-| `packages/sdk/src/cms-migrations.ts` | Edit | Import and register migration `0108` (`turn_control_attempt_fence`) directly after `0107`. |
+| `packages/sdk/src/migrations/turn-control-attempt-fence-0109.ts` | Create | Migration `0109` SQL adding `sessions.active_turn_attempt` and updating four turn-control procedures. |
+| `packages/sdk/src/migrations/0109_diff.md` | Create | Companion migration diff note documenting column and procedure changes against `0082` and `0083`. |
+| `packages/sdk/src/cms-migrations.ts` | Edit | Import and register migration `0109` (`turn_control_attempt_fence`) directly after `0108`. |
 | `packages/sdk/src/cms.ts` | Edit | Add optional `attemptId` to `CompleteTurnWritebackInput`, `SessionCatalog.turnStart`, and `PgSessionCatalog`. |
 | `packages/sdk/src/session-proxy.ts` | Edit | Generate `attemptId: randomUUID()` in `tc`, guard `turnStart` retries with `lockCut()`, and pass `attemptId` to `turnStart` and `completeTurnWriteback`. |
-| `packages/sdk/test/fixtures/composition-migrations.json` | Edit (pin file) | Refresh `src/cms-migrations.ts` blob SHA-1 and add `0108` migration and diff entries. |
-| `packages/sdk/test/unit/turn-control-attempt-fence-0108.test.mjs` | Create | Unit tests for migration `0108` shape, schema escaping, and `PgSessionCatalog` SQL argument binding. |
+| `packages/sdk/test/fixtures/composition-migrations.json` | Edit (pin file) | Refresh `src/cms-migrations.ts` blob SHA-1 and add `0109` migration and diff entries. |
+| `packages/sdk/test/unit/turn-control-attempt-fence-0109.test.mjs` | Create | Unit tests for migration `0109` shape, schema escaping, and `PgSessionCatalog` SQL argument binding. |
 | `packages/sdk/test/local/turn-control-cms.test.js` | Append only | PG16 regression tests for the same-index race, late-start ownership behavior, 23-arg/24-arg NULL compatibility, upgrade, and lifetime reset. |
 | `packages/sdk/test/local/turn-control-attempt-fence.test.js` | Create | End-to-end PG16 `runTurnV4` race replay, `runTurnV4`/`runTurnV3` attemptId propagation tests, and `lockCut()` `turnStart` retry-stop test. |
 | `docs/formal/TurnControlAttemptFence.tla` | Create | TLA+ specification separating Duroxide `lockHolder` from DB `activeAttempt`. |
@@ -39,7 +39,7 @@ This plan adds migration `0108` (`turn_control_attempt_fence`) and wires an atte
 | Step | Goal | Gate |
 |---|---|---|
 | 1 | Write failing unit and PG16 regression tests. | Every new regression test fails on base `65664e9e5`. |
-| 2 | Add migration `0108`, `0108_diff.md`, and registry entry. | SQL applies cleanly and idempotently on PG16. |
+| 2 | Add migration `0109`, `0109_diff.md`, and registry entry. | SQL applies cleanly and idempotently on PG16. |
 | 3 | Wire optional `attemptId` and `lockCut()` guard in `cms.ts` and `session-proxy.ts`. | TypeScript compiles cleanly under Node `24.22.1`. |
 | 4 | Update `composition-migrations.json` pin fixture. | `tool-composition-historical.test.js` passes. |
 | 5 | Author `TurnControlAttemptFence.tla`, four configs, and `docs/formal/README.md` entry; run TLC. | Safety passes; witness and both fault configs trip as expected. |
@@ -47,14 +47,14 @@ This plan adds migration `0108` (`turn_control_attempt_fence`) and wires an atte
 
 ### Step 1: Write Failing Regression Tests (RED)
 
-1. Create `packages/sdk/test/unit/turn-control-attempt-fence-0108.test.mjs` checking `0108` registration after `0107`, quote-bearing schema escaping, and `PgSessionCatalog` 4/5-arg `turnStart` and 23/24-arg `completeTurnWriteback` dispatch.
-2. Append `describe("attempt-scoped writeback fence (migration 0108)", ...)` to `packages/sdk/test/local/turn-control-cms.test.js` with `0` modified or deleted existing lines.
+1. Create `packages/sdk/test/unit/turn-control-attempt-fence-0109.test.mjs` checking `0109` registration after `0108`, quote-bearing schema escaping, and `PgSessionCatalog` 4/5-arg `turnStart` and 23/24-arg `completeTurnWriteback` dispatch.
+2. Append `describe("attempt-scoped writeback fence (migration 0109)", ...)` to `packages/sdk/test/local/turn-control-cms.test.js` with `0` modified or deleted existing lines.
 3. Create `packages/sdk/test/local/turn-control-attempt-fence.test.js` covering the PG16 `runTurnV4` race replay, `attemptId` propagation, and `turnStart` retry cancellation.
 4. Run the new tests against the unmodified base to confirm every new regression test fails for the expected reason.
 
-### Step 2: Author Migration `0108` and Companion Diff
+### Step 2: Author Migration `0109` and Companion Diff
 
-1. Create `packages/sdk/src/migrations/turn-control-attempt-fence-0108.ts` exporting `turnControlAttemptFenceMigration(schema: string): string`:
+1. Create `packages/sdk/src/migrations/turn-control-attempt-fence-0109.ts` exporting `turnControlAttemptFenceMigration(schema: string): string`:
    - Quote-escape the schema identifier as `"${schema.replace(/"/g, '""')}"` and emit `SET LOCAL lock_timeout = '5s';`.
    - Execute `ALTER TABLE ${s}.sessions ADD COLUMN IF NOT EXISTS active_turn_attempt TEXT;`.
    - Drop `cms_turn_start(TEXT, INT, JSONB, TEXT)` and create `cms_turn_start(p_session TEXT, p_turn INT, p_records JSONB, p_worker TEXT, p_attempt TEXT DEFAULT NULL)` storing `active_turn_attempt = NULLIF(BTRIM(p_attempt), '')` whenever `p_turn >= v_high`.
@@ -66,8 +66,8 @@ This plan adds migration `0108` (`turn_control_attempt_fence`) and wires an atte
      - Continue recording `session_metrics`, `session_turn_metrics`, and `session.turn_completed`.
      - Return `FALSE` when `NOT v_session_updated`; otherwise return `EXISTS (SELECT 1 FROM ${s}.cms_turn_open_controls(p_session_id, COALESCE(p_turn_index, 0)))`.
    - Replace `cms_turn_lifetime_reset(p_session TEXT)` and `cms_archive_system_session_for_restart(p_session_id TEXT, p_state TEXT, p_last_error TEXT DEFAULT NULL)` to also reset `active_turn_attempt = NULL`.
-2. Create `packages/sdk/src/migrations/0108_diff.md` following the `0106_diff.md` / `0107_diff.md` structure with exact diffs and rolling-deploy notes.
-3. Import and register `{ version: "0108", name: "turn_control_attempt_fence", sql: turnControlAttemptFenceMigration(schema) }` in `packages/sdk/src/cms-migrations.ts`.
+2. Create `packages/sdk/src/migrations/0109_diff.md` following the `0107_diff.md` / `0108_diff.md` structure with exact diffs and rolling-deploy notes.
+3. Import and register `{ version: "0109", name: "turn_control_attempt_fence", sql: turnControlAttemptFenceMigration(schema) }` in `packages/sdk/src/cms-migrations.ts`.
 
 ### Step 3: Wire `attemptId` and `lockCut()` Guard in `cms.ts` and `session-proxy.ts`
 
@@ -82,7 +82,7 @@ This plan adds migration `0108` (`turn_control_attempt_fence`) and wires an atte
 
 ### Step 4: Update Migration Inventory Pin File
 
-1. Recompute git-blob SHA-1 hashes for `src/cms-migrations.ts`, `src/migrations/0108_diff.md`, and `src/migrations/turn-control-attempt-fence-0108.ts`.
+1. Recompute git-blob SHA-1 hashes for `src/cms-migrations.ts`, `src/migrations/0109_diff.md`, and `src/migrations/turn-control-attempt-fence-0109.ts`.
 2. Update `packages/sdk/test/fixtures/composition-migrations.json` keeping entries sorted by `path`.
 
 ### Step 5: Formal Verification (TLA+ / TLC)

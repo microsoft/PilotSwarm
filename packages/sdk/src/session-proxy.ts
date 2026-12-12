@@ -2338,7 +2338,7 @@ export function registerActivities(
         const tc = turnControlPath && catalog
             ? {
                 turn: input.turnIndex ?? 0,
-                /** Per-attempt identifier (migration 0108) fencing late CMS writebacks at the same turn index. */
+                /** Per-attempt identifier (migration 0109) fencing late CMS writebacks at the same turn index. */
                 attemptId: randomUUID(),
                 carried: (Array.isArray(input.carriedSteers) ? input.carriedSteers : [])
                     .filter((c): c is LateSteer => !!c && Number.isFinite(Number(c.seq)) && typeof c.text === "string"),

@@ -581,7 +581,7 @@ describe("turn control procedures (migration 0082)", () => {
     }, TIMEOUT);
 });
 
-describe("soft delete closes open turn controls (migration 0106)", () => {
+describe("soft delete closes open turn controls (migration 0107)", () => {
     async function sessionDeleteState(sessionId) {
         const { rows } = await pool.query(
             `SELECT active_turn_index, deleted_at FROM "${env.cmsSchema}".sessions WHERE session_id = $1`,
@@ -684,23 +684,23 @@ describe("soft delete closes open turn controls (migration 0106)", () => {
         expect((await events(s, ["user.steer"])).map((e) => e.seq)).toEqual([first.seq]);
     }, TIMEOUT);
 
-    it("upgrades a database from 0105 to 0106 idempotently and escapes quote-bearing schema names", async () => {
-        const quoted = CMS_MIGRATIONS("pilot\"swarm").find((m) => m.version === "0106");
+    it("upgrades a database from 0106 to 0107 idempotently and escapes quote-bearing schema names", async () => {
+        const quoted = CMS_MIGRATIONS("pilot\"swarm").find((m) => m.version === "0107");
         expect(quoted).toBeDefined();
         expect(quoted.name).toBe("turn_control_soft_delete");
         expect(quoted.sql).toContain("\"pilot\"\"swarm\".");
         expect(quoted.sql).not.toContain("\"pilot\"swarm\"");
 
-        const schema = `${TEST_SCHEMA_PREFIX}_turn_control_0106_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
+        const schema = `${TEST_SCHEMA_PREFIX}_turn_control_0107_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
         try {
-            await runMigrations(pool, schema, CMS_MIGRATIONS(schema).filter((m) => m.version <= "0105"), 0x63_6D_73);
+            await runMigrations(pool, schema, CMS_MIGRATIONS(schema).filter((m) => m.version <= "0106"), 0x63_6D_73);
             await runCmsMigrations(pool, schema);
             await runCmsMigrations(pool, schema);
 
             const { rows } = await pool.query(
-                `SELECT version, name FROM "${schema}".schema_migrations WHERE version = '0106'`,
+                `SELECT version, name FROM "${schema}".schema_migrations WHERE version = '0107'`,
             );
-            expect(rows).toEqual([{ version: "0106", name: "turn_control_soft_delete" }]);
+            expect(rows).toEqual([{ version: "0107", name: "turn_control_soft_delete" }]);
 
             const upgraded = await PgSessionCatalogProvider.create(env.store, schema);
             await upgraded.initialize();
@@ -729,14 +729,14 @@ describe("soft delete closes open turn controls (migration 0106)", () => {
     it("reviving a row soft-deleted via direct UPDATE still closes leftover open controls and carried steers once via cms_turn_lifetime_reset", async () => {
         const s = await newSession();
         await catalog.turnStart(s, 1);
-        const late = await steer(s, "pre-0106 carried");
+        const late = await steer(s, "pre-0107 carried");
         await catalog.completeTurnWriteback(writebackInput(s, 1));
         await catalog.turnEnd(s, 1, 0, "other", []);
         await catalog.turnStart(s, 2);
-        const openSteer = await steer(s, "pre-0106 open steer");
-        const openStop = await stop(s, "pre-0106 open stop");
+        const openSteer = await steer(s, "pre-0107 open steer");
+        const openStop = await stop(s, "pre-0107 open stop");
 
-        // Simulate a row soft-deleted before migration 0106 or by a direct trigger UPDATE.
+        // Simulate a row soft-deleted before migration 0107 or by a direct trigger UPDATE.
         await pool.query(
             `UPDATE "${env.cmsSchema}".sessions SET deleted_at = now(), updated_at = now() WHERE session_id = $1`,
             [s],
@@ -766,7 +766,7 @@ describe("soft delete closes open turn controls (migration 0106)", () => {
 });
 
 
-describe("attempt-scoped writeback fence (migration 0108)", () => {
+describe("attempt-scoped writeback fence (migration 0109)", () => {
     async function attemptSessionRow(sessionId) {
         const { rows } = await pool.query(
             `SELECT state, current_iteration, last_error, wait_reason, active_turn_index, turn_high, active_turn_attempt
@@ -923,23 +923,23 @@ describe("attempt-scoped writeback fence (migration 0108)", () => {
         expect(await attemptSessionRow(sNull24)).toMatchObject({ state: "idle", active_turn_index: null });
     }, TIMEOUT);
 
-    it("upgrades 0107 to 0108 idempotently, escapes quote-bearing schemas, and resets active_turn_attempt on lifetime reset", async () => {
-        const quoted = CMS_MIGRATIONS('pilot"swarm').find((m) => m.version === "0108");
+    it("upgrades 0108 to 0109 idempotently, escapes quote-bearing schemas, and resets active_turn_attempt on lifetime reset", async () => {
+        const quoted = CMS_MIGRATIONS('pilot"swarm').find((m) => m.version === "0109");
         expect(quoted).toBeDefined();
         expect(quoted.sql).toContain('"pilot""swarm".');
         expect(quoted.sql).not.toContain('"pilot"swarm"');
 
-        const schema = `${TEST_SCHEMA_PREFIX}_turn_control_0108_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
+        const schema = `${TEST_SCHEMA_PREFIX}_turn_control_0109_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
         try {
-            await runMigrations(pool, schema, CMS_MIGRATIONS(schema).filter((m) => m.version <= "0107"), 0x63_6D_73);
+            await runMigrations(pool, schema, CMS_MIGRATIONS(schema).filter((m) => m.version <= "0108"), 0x63_6D_73);
             await runCmsMigrations(pool, schema);
-            // Re-run 0108 SQL directly to verify idempotency.
-            await pool.query(CMS_MIGRATIONS(schema).find((m) => m.version === "0108").sql);
+            // Re-run 0109 SQL directly to verify idempotency.
+            await pool.query(CMS_MIGRATIONS(schema).find((m) => m.version === "0109").sql);
 
             const { rows: migRows } = await pool.query(
-                `SELECT version, name FROM "${schema}".schema_migrations WHERE version = '0108'`,
+                `SELECT version, name FROM "${schema}".schema_migrations WHERE version = '0109'`,
             );
-            expect(migRows).toEqual([{ version: "0108", name: "turn_control_attempt_fence" }]);
+            expect(migRows).toEqual([{ version: "0109", name: "turn_control_attempt_fence" }]);
 
             const upgraded = await PgSessionCatalogProvider.create(env.store, schema);
             await upgraded.initialize();

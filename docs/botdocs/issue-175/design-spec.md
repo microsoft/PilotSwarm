@@ -64,7 +64,7 @@ Evidence on origin/main (03c00d0d3):
 
 ## The fix
 
-Add CMS migration `0106` (`turn_control_soft_delete`) replacing `cms_soft_delete_session`. The procedure locks the `sessions` row `FOR UPDATE` first (matching migration `0105`), rejects system sessions, calls `cms_turn_close_all(p_session_id, 'terminal')`, clears `active_turn_index = NULL`, and sets `deleted_at = now()`.
+Add CMS migration `0107` (`turn_control_soft_delete`) replacing `cms_soft_delete_session`. The procedure locks the `sessions` row `FOR UPDATE` first (matching migration `0105`), rejects system sessions, calls `cms_turn_close_all(p_session_id, 'terminal')`, clears `active_turn_index = NULL`, and sets `deleted_at = now()`.
 
 ### Main scenario with the fix
 
@@ -86,7 +86,7 @@ Add CMS migration `0106` (`turn_control_soft_delete`) replacing `cms_soft_delete
 
 - **24-hour event purge:** The Resource Manager `purge_old_events` path removes `session_events` rows older than 24 hours, including live sessions. Example: a turn running longer than 24 hours loses its open control events before delete or turn end.
 - **Trigger-cascaded workflow sessions:** Deleting an owner session fires `workflow_on_owner_session_ended`, which sets `deleted_at` on child workflow sessions directly. Example: if a workflow controller row ever held turn controls, that trigger does not call `cms_turn_close_all` (workflow controllers do not run chat turns today).
-- **Historical rows deleted before `0106`:** Rows soft-deleted under migration `0096` keep their old state until revived or deleted again. Example: a row deleted yesterday still waits for `cms_turn_lifetime_reset` on revive to close any leftover controls.
+- **Historical rows deleted before `0107`:** Rows soft-deleted under migration `0096` keep their old state until revived or deleted again. Example: a row deleted yesterday still waits for `cms_turn_lifetime_reset` on revive to close any leftover controls.
 
 ---
 
@@ -105,7 +105,7 @@ Add CMS migration `0106` (`turn_control_soft_delete`) replacing `cms_soft_delete
 - **Signature and callers:** `cms_soft_delete_session(p_session_id TEXT) RETURNS VOID` keeps its exact signature and system-session guard (`Cannot delete system session`). Missing rows skip `cms_turn_close_all` and keep existing cleanup on `session_child_outcomes` and `session_metric_summaries`.
 - **Lock order (`0105`):** Taking `SELECT is_system ... FROM sessions WHERE session_id = p_session_id FOR UPDATE` before `cms_turn_close_all` matches migration `0105` and every procedure in `0082`/`0083`, preventing `40P01` lock-order deadlocks with concurrent writers.
 - **Revive idempotency:** When a deleted session is revived, `cms_turn_lifetime_reset` calls `cms_turn_close_all(p_session, 'terminal')`. That helper skips controls that already have outcomes and skips carried steers already in `session.carried_steers_closed`. Revive writes no duplicate events, so the existing revive test passes unchanged.
-- **Migration safety:** Migration `0106` uses `SET LOCAL lock_timeout = '5s'`, quote-escapes the schema identifier, and modifies only one function, keeping the branch self-contained for stacked follow-up changes.
+- **Migration safety:** Migration `0107` uses `SET LOCAL lock_timeout = '5s'`, quote-escapes the schema identifier, and modifies only one function, keeping the branch self-contained for stacked follow-up changes.
 
 ---
 
@@ -113,8 +113,8 @@ Add CMS migration `0106` (`turn_control_soft_delete`) replacing `cms_soft_delete
 
 | Rule | Why the fix needs it | Exact scope touched | Approval |
 |---|---|---|---|
-| `sql-migration` | Closing turn controls atomically for all six delete callers requires replacing `cms_soft_delete_session` in SQL. | One new migration `0106` (`packages/sdk/src/migrations/turn-control-soft-delete-0106.ts`, `0106_diff.md`, registered in `packages/sdk/src/cms-migrations.ts`). Replaces only `cms_soft_delete_session(TEXT)`. | Owner Affan Dar relaxed `sql-migration` on 2026-12-11 (PST) in the Blackfinger session that started this run. |
-| `existing-test-edit` | `tool-composition-historical.test.js` pins the exact file list and git blob hashes of `src/cms-migrations.ts` and `src/migrations/*`. | Only `packages/sdk/test/fixtures/composition-migrations.json`: update `src/cms-migrations.ts` blob hash and add entries for `src/migrations/0106_diff.md` and `src/migrations/turn-control-soft-delete-0106.ts`. Zero assertions in any test file are edited. | Owner Affan Dar relaxed `existing-test-edit` for migration pin files only on 2026-12-11 (PST) in the Blackfinger session that started this run. |
+| `sql-migration` | Closing turn controls atomically for all six delete callers requires replacing `cms_soft_delete_session` in SQL. | One new migration `0107` (`packages/sdk/src/migrations/turn-control-soft-delete-0107.ts`, `0107_diff.md`, registered in `packages/sdk/src/cms-migrations.ts`). Replaces only `cms_soft_delete_session(TEXT)`. | Owner Affan Dar relaxed `sql-migration` on 2026-12-11 (PST) in the Blackfinger session that started this run. |
+| `existing-test-edit` | `tool-composition-historical.test.js` pins the exact file list and git blob hashes of `src/cms-migrations.ts` and `src/migrations/*`. | Only `packages/sdk/test/fixtures/composition-migrations.json`: update `src/cms-migrations.ts` blob hash and add entries for `src/migrations/0107_diff.md` and `src/migrations/turn-control-soft-delete-0107.ts`. Zero assertions in any test file are edited. | Owner Affan Dar relaxed `existing-test-edit` for migration pin files only on 2026-12-11 (PST) in the Blackfinger session that started this run. |
 
 ---
 

@@ -2,7 +2,7 @@
 
 **Status:** Proposed
 **Repository:** `microsoft/PilotSwarm`
-**Stacked base:** `waldemort/issue-343-decision-performance-inference-ledger-in` (`65664e9e5`, migration `0107`)
+**Stacked base:** `waldemort/issue-343-decision-performance-inference-ledger-in` (`65664e9e5`, migration `0108`)
 **Upstream main:** `03c00d0d3`
 **Issue:** [microsoft/PilotSwarm#386](https://github.com/microsoft/PilotSwarm/issues/386)
 
@@ -71,7 +71,7 @@ Evidence on stacked base 65664e9e5 (same on origin/main 03c00d0d3):
 
 ## The fix
 
-Each turn-control attempt generates one UUID (`attemptId`) and passes it to both `cms_turn_start` and `cms_complete_turn_writeback`. Migration `0108` stores that identifier in `sessions.active_turn_attempt`, and `runTurn` checks `lockCut()` before every `turnStart` retry so a cancelled attempt never re-sends `turnStart`. When `turn_high = p_turn_index` and the stored non-null attempt differs, `cms_complete_turn_writeback` skips the session update and returns `false`.
+Each turn-control attempt generates one UUID (`attemptId`) and passes it to both `cms_turn_start` and `cms_complete_turn_writeback`. Migration `0109` stores that identifier in `sessions.active_turn_attempt`, and `runTurn` checks `lockCut()` before every `turnStart` retry so a cancelled attempt never re-sends `turnStart`. When `turn_high = p_turn_index` and the stored non-null attempt differs, `cms_complete_turn_writeback` skips the session update and returns `false`.
 
 ### Same repro with the fix
 
@@ -105,7 +105,7 @@ Three narrow edge cases remain outside this migration:
 |---|---|---|
 | Late in-flight `cms_turn_start` from attempt `A` | Attempt `A` calls `cms_turn_start(5, 'att-a')`, pauses after sending the RPC, and loses its lock. Attempt `B` starts turn `5` with `'att-b'`. `A`'s already-in-flight `cms_turn_start` then commits, setting `active_turn_attempt = 'att-a'`. When `B` finishes, `B`'s writeback is skipped and returns `false`, leaving `state = 'running'` and `active_turn_index = 5` until the next turn starts. | `runTurn` now checks `lockCut()` before every `turnStart` call and retry inside `cmsRetryCritical`, closing the 111 s retry-loop path. Only a single RPC already on the wire before lock loss remains. Ordering attempts across workers without an orchestration-supplied attempt counter requires a versioned orchestration change outside this migration. |
 | Late `cms_turn_end` from attempt `A` | Attempt `A` sends `cms_turn_end` for turn `5` (for example after `earlyStop` or carried steers), then loses its lock. Attempt `B` starts turn `5` before `A`'s RPC locks the row. `A`'s `cms_turn_end` closes turn `5` controls and sets `active_turn_index = NULL`. | Unlike writeback, `cms_turn_end` also runs on `already-committed` recovery without calling `turnStart`, so fencing it requires persisting `attemptId` in the commit file. Passing `attemptId` through `catalog.turnEnd` also changes 19 exact-argument assertions in existing test files outside the migration-pin relaxation. Note: fencing `cms_complete_turn_writeback` to return `false` already eliminates the common path where `B`'s open controls caused `A` to call `turnEnd`. |
-| Mixed-version retry by an older worker | New worker `A` starts turn `5` with `'att-a'` and loses its lock. Pre-0108 worker `B` retries turn `5` with 4-argument `cms_turn_start`, setting `active_turn_attempt = NULL`. If `A`'s writeback arrives later, `active_turn_attempt IS NULL` allows it. | Existing live orchestration test wraps `turnStart` with a 2-argument shim while letting `completeTurnWriteback` pass `attemptId`. Allowing `active_turn_attempt IS NULL` preserves that contract and avoids editing non-pin tests. |
+| Mixed-version retry by an older worker | New worker `A` starts turn `5` with `'att-a'` and loses its lock. Pre-0109 worker `B` retries turn `5` with 4-argument `cms_turn_start`, setting `active_turn_attempt = NULL`. If `A`'s writeback arrives later, `active_turn_attempt IS NULL` allows it. | Existing live orchestration test wraps `turnStart` with a 2-argument shim while letting `completeTurnWriteback` pass `attemptId`. Allowing `active_turn_attempt IS NULL` preserves that contract and avoids editing non-pin tests. |
 
 ---
 
@@ -114,7 +114,7 @@ Three narrow edge cases remain outside this migration:
 | Alternative | Reason rejected |
 |---|---|
 | Re-check `activityCtx.isCancelled()` right before the SQL call | Cannot revoke a writeback RPC already sent to PostgreSQL. |
-| Require a non-null 24th argument on `cms_complete_turn_writeback` | Breaks existing 23-argument SQL callers in `turn-control-cms.test.js` and rolling pre-0108 workers. |
+| Require a non-null 24th argument on `cms_complete_turn_writeback` | Breaks existing 23-argument SQL callers in `turn-control-cms.test.js` and rolling pre-0109 workers. |
 | Clear `active_turn_attempt = NULL` inside `cms_complete_turn_writeback` | Allows an older worker's late 23-argument writeback to clobber the winning attempt's finished `state`, `last_error`, and `wait_reason` after the turn ends. Keeping `active_turn_attempt` pinned to `turn_high` prevents that and matches `turn_high` lifetime semantics. |
 | Add a separate `cms_complete_turn_writeback_v2` function | Leaves `completeTurnWriteback` callers split across two procedures; dropping the 23-argument signature and recreating with `DEFAULT NULL` matches migration `0083` (`cms_turn_control_add`) and keeps `to_regproc` unambiguous. |
 
@@ -139,8 +139,8 @@ Three narrow edge cases remain outside this migration:
 
 | Rule | Why required | Exact changes touched | Approval |
 |---|---|---|---|
-| `sql-migration` | Fencing concurrent writebacks at the same turn index requires a new column on `sessions` and updated `cms_turn_start`, `cms_complete_turn_writeback`, `cms_turn_lifetime_reset`, and `cms_archive_system_session_for_restart` procedures. | New migration `0108` (`turn_control_attempt_fence`): adds `sessions.active_turn_attempt TEXT`; updates `cms_turn_start`, `cms_complete_turn_writeback`, `cms_turn_lifetime_reset`, `cms_archive_system_session_for_restart`; adds `0108_diff.md`; registers `0108` in `cms-migrations.ts`. Stacked on `waldemort/issue-343-decision-performance-inference-ledger-in` (`0107`). | Approved by Affan Dar on 2026-12-11 (PST) in the Blackfinger session that started this run. |
-| `existing-test-edit` | `tool-composition-historical.test.js` pins the exact migration file list and git-blob SHA-1 hashes in `composition-migrations.json`. | Only `packages/sdk/test/fixtures/composition-migrations.json` has edited existing lines (updated `src/cms-migrations.ts` hash and added `0108` entries). `packages/sdk/test/local/turn-control-cms.test.js` receives an appended-only block (`0` deleted or modified lines, allowed by the batch rule). All other new tests live in new files. | Approved by Affan Dar on 2026-12-11 (PST) for migration pin files only. |
+| `sql-migration` | Fencing concurrent writebacks at the same turn index requires a new column on `sessions` and updated `cms_turn_start`, `cms_complete_turn_writeback`, `cms_turn_lifetime_reset`, and `cms_archive_system_session_for_restart` procedures. | New migration `0109` (`turn_control_attempt_fence`): adds `sessions.active_turn_attempt TEXT`; updates `cms_turn_start`, `cms_complete_turn_writeback`, `cms_turn_lifetime_reset`, `cms_archive_system_session_for_restart`; adds `0109_diff.md`; registers `0109` in `cms-migrations.ts`. Stacked on `waldemort/issue-343-decision-performance-inference-ledger-in` (`0108`). | Approved by Affan Dar on 2026-12-11 (PST) in the Blackfinger session that started this run. |
+| `existing-test-edit` | `tool-composition-historical.test.js` pins the exact migration file list and git-blob SHA-1 hashes in `composition-migrations.json`. | Only `packages/sdk/test/fixtures/composition-migrations.json` has edited existing lines (updated `src/cms-migrations.ts` hash and added `0109` entries). `packages/sdk/test/local/turn-control-cms.test.js` receives an appended-only block (`0` deleted or modified lines, allowed by the batch rule). All other new tests live in new files. | Approved by Affan Dar on 2026-12-11 (PST) for migration pin files only. |
 
 ---
 

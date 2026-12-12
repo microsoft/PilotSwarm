@@ -8,7 +8,7 @@
 **Verdict:** Green (`0` batch-caused failures across `7,092` SDK tests, `149` HorizonDB integration tests, and all non-SDK suites)
 
 The full all-providers run completed in `95.5` minutes (`02:40:20 UTC` to `04:15:51 UTC`, `2026-12-12`).
-All three stacked Catalog Management Store (CMS) migrations (`0106`, `0107`, `0108`) passed on both local PostgreSQL `16.15` and live HorizonDB `17.11`.
+All three stacked Catalog Management Store (CMS) migrations (`0107`, `0108`, `0109`) passed on both local PostgreSQL `16.15` and live HorizonDB `17.11`.
 Five SDK tests failed during the full run; three are proven pre-existing on `origin/main` with this model catalog, and two passed on an isolated HorizonDB re-run.
 
 ## Commands Executed
@@ -48,20 +48,20 @@ Total duration: `95.5` minutes (`58.4` minutes for `base`, `37.1` minutes for `h
 | `horizondb` (live HorizonDB `17.11`) | `horizon-store` integration (`18` files, `37` suites) | 149 | 0 | 0 | 149 | PASS |
 | `horizondb` (live HorizonDB `17.11`) | SDK additive Vitest (`207` files) | 2,174 | 2 | 7 | 2,183 | 0 batch failures |
 
-## Live HorizonDB Verification of Stacked CMS Migrations (`0106`–`0108`)
+## Live HorizonDB Verification of Stacked CMS Migrations (`0107`–`0109`)
 
 Owner relaxations required all three stacked CMS migrations to pass on live HorizonDB `17.11`.
 Every migration suite and the `#343` `EXPLAIN` index-name assertions passed on live HorizonDB in `run-1`.
 
 | Batch Issue | Migration / Surface | Live HorizonDB Suite | Result |
 | --- | --- | --- | --- |
-| `#175` | CMS migration `0106` (soft-delete turn-control close) | `packages/sdk/test/local/turn-control-cms.test.js` | `36` passed, `0` failed |
+| `#175` | CMS migration `0107` (soft-delete turn-control close) | `packages/sdk/test/local/turn-control-cms.test.js` | `36` passed, `0` failed |
 | `#175` | Session resurrection guard compatibility | `packages/sdk/test/local/session-resurrection-guard.test.js` | `35` passed, `0` failed |
 | `#234` | Non-canvas control tool structured failures | `packages/sdk/test/local/non-canvas-control-tool-refusals.test.js` | `40` passed, `0` failed |
 | `#342` | Decision publish keeps valid draft intact | `packages/sdk/test/local/workflow-decision-model-admission.test.js` | `61` passed, `0` failed |
-| `#343` | CMS migration `0107` (indexes, `EXPLAIN` checks, shared credentials) | `packages/sdk/test/local/provider-inference-operations.test.js` | `22` passed, `0` failed |
+| `#343` | CMS migration `0108` (indexes, `EXPLAIN` checks, shared credentials) | `packages/sdk/test/local/provider-inference-operations.test.js` | `22` passed, `0` failed |
 | `#343` | Decision default and usage summary queries | `provider-decision-default.test.js`, `provider-budgets.test.js` | `153` passed, `0` failed |
-| `#386` | CMS migration `0108` (attempt-scoped writeback fence) | `packages/sdk/test/local/turn-control-attempt-fence.test.js` | `4` passed, `0` failed |
+| `#386` | CMS migration `0109` (attempt-scoped writeback fence) | `packages/sdk/test/local/turn-control-attempt-fence.test.js` | `4` passed, `0` failed |
 | `#175`/`#343`/`#386` | Migration pin inventory (`composition-migrations.json`) | `packages/sdk/test/local/tool-composition-historical.test.js` | `2` passed, `0` failed |
 
 ## Failure Triage

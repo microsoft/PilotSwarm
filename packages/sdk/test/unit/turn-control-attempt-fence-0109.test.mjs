@@ -1,25 +1,25 @@
 /**
- * Unit tests for CMS migration 0108 (attempt-scoped turn-control writeback fence)
+ * Unit tests for CMS migration 0109 (attempt-scoped turn-control writeback fence)
  * and PgSessionCatalog SQL parameter dispatch. Pure, no database.
  *
- * Run: node --test packages/sdk/test/unit/turn-control-attempt-fence-0108.test.mjs
+ * Run: node --test packages/sdk/test/unit/turn-control-attempt-fence-0109.test.mjs
  */
 import test from "node:test";
 import assert from "node:assert/strict";
 import { CMS_MIGRATIONS } from "../../dist/cms-migrations.js";
 import { PgSessionCatalog } from "../../dist/cms.js";
 
-test("migration 0108 is registered after 0107, escapes quoted schemas, and keeps attempt args optional", () => {
+test("migration 0109 is registered after 0108, escapes quoted schemas, and keeps attempt args optional", () => {
     const migrations = CMS_MIGRATIONS('pilot"swarm');
     const versions = migrations.map((m) => m.version);
-    const m0108 = migrations.find((m) => m.version === "0108");
-    assert.ok(m0108, "migration 0108 must be registered");
-    assert.equal(m0108.name, "turn_control_attempt_fence");
-    assert.equal(versions.indexOf("0108"), versions.indexOf("0107") + 1, "0108 must directly follow 0107");
+    const m0109 = migrations.find((m) => m.version === "0109");
+    assert.ok(m0109, "migration 0109 must be registered");
+    assert.equal(m0109.name, "turn_control_attempt_fence");
+    assert.equal(versions.indexOf("0109"), versions.indexOf("0108") + 1, "0109 must directly follow 0108");
 
-    const sql = m0108.sql ?? m0108.steps?.join("\n") ?? "";
-    assert.ok(sql.includes('"pilot""swarm".'), "0108 must escape double quotes in schema names");
-    assert.ok(!sql.includes('"pilot"swarm"'), "0108 must not leave schema names unescaped");
+    const sql = m0109.sql ?? m0109.steps?.join("\n") ?? "";
+    assert.ok(sql.includes('"pilot""swarm".'), "0109 must escape double quotes in schema names");
+    assert.ok(!sql.includes('"pilot"swarm"'), "0109 must not leave schema names unescaped");
     assert.match(sql, /ADD COLUMN IF NOT EXISTS active_turn_attempt TEXT/i);
     assert.match(sql, /p_attempt\s+TEXT\s+DEFAULT\s+NULL/i);
     assert.match(sql, /p_attempt_id\s+TEXT\s+DEFAULT\s+NULL/i);

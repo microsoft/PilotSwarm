@@ -1,6 +1,6 @@
 /**
  * Issue #343 regression tests:
- * - Migration 0107 shape (concurrent composite indexes, explicit RETURNS TABLE, cms_provider_shared_credentials).
+ * - Migration 0108 shape (concurrent composite indexes, explicit RETURNS TABLE, cms_provider_shared_credentials).
  * - ProviderStore.sharedCredentials() calls cms_provider_shared_credentials() with no inline SQL.
  * - Decision Start reads shared provider credentials once per request across capability checks and binding pins.
  * - getWorkflowCapabilities() reads shared provider credentials instead of allCredentials().
@@ -70,21 +70,21 @@ const ALL_ROWS = [
     },
 ];
 
-test("migration 0107 is registered after 0106 with concurrent indexes, explicit RETURNS TABLE, and shared credentials proc", () => {
+test("migration 0108 is registered after 0107 with concurrent indexes, explicit RETURNS TABLE, and shared credentials proc", () => {
     const migrations = CMS_MIGRATIONS('pilot"swarm');
-    const m0107 = migrations.find((m) => m.version === "0107");
-    assert.ok(m0107, "migration 0107 must be registered");
-    assert.equal(m0107.name, "decision_performance");
+    const m0108 = migrations.find((m) => m.version === "0108");
+    assert.ok(m0108, "migration 0108 must be registered");
+    assert.equal(m0108.name, "decision_performance");
     const versions = migrations.map((m) => m.version);
-    assert.equal(versions.indexOf("0107"), versions.indexOf("0106") + 1, "0107 must follow 0106");
-    assert.ok(Array.isArray(m0107.steps) && m0107.steps.length === 5,
-        "0107 must use 5 steps: functions tx + (drop-invalid + CONCURRENTLY) x2");
+    assert.equal(versions.indexOf("0108"), versions.indexOf("0107") + 1, "0108 must follow 0107");
+    assert.ok(Array.isArray(m0108.steps) && m0108.steps.length === 5,
+        "0108 must use 5 steps: functions tx + (drop-invalid + CONCURRENTLY) x2");
 
-    const allText = m0107.steps.join("\n");
-    assert.ok(allText.includes('"pilot""swarm".'), "0107 must escape double quotes in schema names");
-    assert.ok(!allText.includes('"pilot"swarm"'), "0107 must not leave schema names unescaped");
+    const allText = m0108.steps.join("\n");
+    assert.ok(allText.includes('"pilot""swarm".'), "0108 must escape double quotes in schema names");
+    assert.ok(!allText.includes('"pilot"swarm"'), "0108 must not leave schema names unescaped");
 
-    const nonCommentStep0 = m0107.steps[0].split("\n").filter((ln) => !ln.trimStart().startsWith("--")).join("\n");
+    const nonCommentStep0 = m0108.steps[0].split("\n").filter((ln) => !ln.trimStart().startsWith("--")).join("\n");
     assert.doesNotMatch(nonCommentStep0, /RETURNS SETOF/, "summary row helpers must not use RETURNS SETOF");
     assert.doesNotMatch(nonCommentStep0, /SELECT\s+l\.\*/, "summary row helper must not use SELECT l.*");
     assert.doesNotMatch(nonCommentStep0, /IS NOT DISTINCT FROM/, "owner predicate must be B-tree indexable");
@@ -93,10 +93,10 @@ test("migration 0107 is registered after 0106 with concurrent indexes, explicit 
     assert.match(nonCommentStep0, /CREATE OR REPLACE FUNCTION "pilot""swarm"\.cms_provider_shared_credentials\(\)/);
     assert.match(nonCommentStep0, /WHERE pi\.class = 'shared'/);
 
-    assert.match(m0107.steps[1], /NOT i\.indisvalid[\s\S]*provider_inference_operations_owner_settled/);
-    assert.match(m0107.steps[2], /CREATE INDEX CONCURRENTLY IF NOT EXISTS provider_inference_operations_owner_settled[\s\S]*\(owner_user_id,\s*settled_at DESC\)[\s\S]*WHERE settled_at IS NOT NULL/);
-    assert.match(m0107.steps[3], /NOT i\.indisvalid[\s\S]*provider_inference_operations_provider_settled/);
-    assert.match(m0107.steps[4], /CREATE INDEX CONCURRENTLY IF NOT EXISTS provider_inference_operations_provider_settled[\s\S]*\(provider_name,\s*settled_at DESC\)[\s\S]*WHERE settled_at IS NOT NULL/);
+    assert.match(m0108.steps[1], /NOT i\.indisvalid[\s\S]*provider_inference_operations_owner_settled/);
+    assert.match(m0108.steps[2], /CREATE INDEX CONCURRENTLY IF NOT EXISTS provider_inference_operations_owner_settled[\s\S]*\(owner_user_id,\s*settled_at DESC\)[\s\S]*WHERE settled_at IS NOT NULL/);
+    assert.match(m0108.steps[3], /NOT i\.indisvalid[\s\S]*provider_inference_operations_provider_settled/);
+    assert.match(m0108.steps[4], /CREATE INDEX CONCURRENTLY IF NOT EXISTS provider_inference_operations_provider_settled[\s\S]*\(provider_name,\s*settled_at DESC\)[\s\S]*WHERE settled_at IS NOT NULL/);
 });
 
 test("ProviderStore.sharedCredentials calls cms_provider_shared_credentials with no inline SQL", async () => {
