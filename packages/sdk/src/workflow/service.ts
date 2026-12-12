@@ -39,7 +39,7 @@ import { readWorkflowInterfaceExport, workflowInterfaceMismatches } from "./pack
 import type { PackageWorkflowSource } from "./session-packages.js";
 import { agentModelsDigestPart, mergeWorkflowAgentModels, parseWorkflowAgentModels, parseWorkflowDecisionModels, readStoredAgentModels, readWorkflowDecisionCapability, requireAgentModelsForRevision,
     requireUsableAgentModels, usableWorkflowDecisionCapability, workflowAgentModelsText, workflowDecisionModelRequestDigest,
-    workflowDecisionNodes, workflowDecisionProviderBindingsText, workflowSaveCompilation, WORKFLOW_DECISION_MODEL_UNAVAILABLE,
+    workflowDecisionNodes, workflowDecisionProviderBindingsText, workflowDecisionPublishDiagnostics, workflowSaveCompilation, WORKFLOW_DECISION_MODEL_UNAVAILABLE,
     type WorkflowAgentModelCheck, type WorkflowAgentModels, type WorkflowDecisionProviderBindings } from "./agent-models.js";
 import { requireBenchLiveLocked } from "./session-definition-store.js";
 import { WORKFLOW_COMMAND_QUEUE } from "./commands.js";
@@ -1262,19 +1262,14 @@ export async function applyWorkflowUpdate(
             await dispatchWorkflowRun(host, receipt);
             return { receipt, replayed: true };
         }
-        if (revision && revisionIr && revision.irSha256 && definition?.state === "draft"
-            && definition.sessionDefinitionId == null
-            && (typeof definition.currentRevision !== "number" || definition.currentRevision === command.expectedRevision)
-            && revision.yamlSha256 === command.definitionHash) {
-            const revalidated = await workflowSaveCompilation({
-                valid: revision.valid, diagnostics: revision.diagnostics ?? [], yamlSha256: revision.yamlSha256,
-                name: revision.name, version: revision.semver, ir: revisionIr, irSha256: revision.irSha256,
-            }, host.decisionCapability);
-            if (!revalidated.valid) {
-                const decision = revalidated.diagnostics.find(item => item.code === WORKFLOW_DECISION_MODEL_UNAVAILABLE && item.severity === "error");
-                throw new WorkflowStoreError(decision?.code ?? "DEFINITION_INVALID",
-                    `${decision?.message ?? "Revision is not valid for publication."} Nothing was published${command.operation === "publish_and_start" ? " or started" : ""}.`,
-                    { revision: revision.revision, diagnostics: diagnosticsJson(revalidated.diagnostics) });
+        if (revision && revisionIr && revision.irSha256) {
+            const decisionDiagnostics = await workflowDecisionPublishDiagnostics(revisionIr, host.decisionCapability);
+            if (decisionDiagnostics.length) {
+                const diagnostics = [...(revision.diagnostics ?? []), ...decisionDiagnostics];
+                const decision = decisionDiagnostics[0];
+                throw new WorkflowStoreError(decision.code,
+                    `${decision.message} Nothing was published${command.operation === "publish_and_start" ? " or started" : ""}.`,
+                    { revision: revision.revision, diagnostics: diagnosticsJson(diagnostics) });
             }
         }
         // OF7-R3: a publish_and_start's agent models, against exactly the revision it publishes and the owning session's catalog.
