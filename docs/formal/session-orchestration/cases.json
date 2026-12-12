@@ -9027,7 +9027,7 @@
   "module": "SnapshotStore",
   "config": "ss.safety-none.cfg",
   "mode": "impl",
-  "meaning": "safety",
+  "meaning": "confirmed",
   "spec": "Spec",
   "expected": "PASS",
   "invariants": [
@@ -9037,15 +9037,15 @@
    "Inv_HydrateOnlyCommitted",
    "Inv_NoUploadAfterFailedProbe",
    "Inv_SweepSkipsFailedProbe",
-   "Inv_CasProtectsVersionedHead",
-   "Inv_NoSweepOverwrite"
+   "Inv_NoSweepOverwrite",
+   "Inv_CasProtectsVersionedHead"
   ],
   "properties": [],
   "deadlock": true,
-  "note": "Mode fix from empty store with two commits, lock loss, storage faults, and drain exit: all six safety invariants hold.",
+  "note": "Mode fix from empty store with two commits, lock loss, storage faults, and drain exit: all safety invariants hold.",
   "batch": "ss1",
   "tlc": {
-   "comment": "ss.safety-none (ss1; expected PASS): Mode fix from empty store with two commits, lock loss, storage faults, and drain exit: all six safety invariants hold.",
+   "comment": "ss.safety-none (ss1; expected PASS): Mode fix from empty store with two commits, lock loss, storage faults, and drain exit: all safety invariants hold.",
    "spec": "Spec",
    "constants": {
     "InitialHead": "\"none\"",
@@ -9065,8 +9065,8 @@
     "Inv_HydrateOnlyCommitted",
     "Inv_NoUploadAfterFailedProbe",
     "Inv_SweepSkipsFailedProbe",
-    "Inv_CasProtectsVersionedHead",
-    "Inv_NoSweepOverwrite"
+    "Inv_NoSweepOverwrite",
+    "Inv_CasProtectsVersionedHead"
    ],
    "properties": [],
    "deadlock": true
@@ -9077,7 +9077,7 @@
   "module": "SnapshotStore",
   "config": "ss.safety-legacy.cfg",
   "mode": "impl",
-  "meaning": "safety",
+  "meaning": "confirmed",
   "spec": "Spec",
   "expected": "PASS",
   "invariants": [
@@ -9087,15 +9087,15 @@
    "Inv_HydrateOnlyCommitted",
    "Inv_NoUploadAfterFailedProbe",
    "Inv_SweepSkipsFailedProbe",
-   "Inv_CasProtectsVersionedHead",
-   "Inv_NoSweepOverwrite"
+   "Inv_NoSweepOverwrite",
+   "Inv_CasProtectsVersionedHead"
   ],
   "properties": [],
   "deadlock": true,
-  "note": "Mode fix from legacy head with upgrade to versioned commit, lock loss, storage faults, and drain exit: all six safety invariants hold.",
+  "note": "Mode fix from legacy head with upgrade to versioned commit, lock loss, storage faults, and drain exit: all safety invariants hold.",
   "batch": "ss1",
   "tlc": {
-   "comment": "ss.safety-legacy (ss1; expected PASS): Mode fix from legacy head with upgrade to versioned commit, lock loss, storage faults, and drain exit: all six safety invariants hold.",
+   "comment": "ss.safety-legacy (ss1; expected PASS): Mode fix from legacy head with upgrade to versioned commit, lock loss, storage faults, and drain exit: all safety invariants hold.",
    "spec": "Spec",
    "constants": {
     "InitialHead": "\"legacy\"",
@@ -9115,8 +9115,8 @@
     "Inv_HydrateOnlyCommitted",
     "Inv_NoUploadAfterFailedProbe",
     "Inv_SweepSkipsFailedProbe",
-    "Inv_CasProtectsVersionedHead",
-    "Inv_NoSweepOverwrite"
+    "Inv_NoSweepOverwrite",
+    "Inv_CasProtectsVersionedHead"
    ],
    "properties": [],
    "deadlock": true
@@ -9127,7 +9127,7 @@
   "module": "SnapshotStore",
   "config": "ss.safety-versioned.cfg",
   "mode": "impl",
-  "meaning": "safety",
+  "meaning": "confirmed",
   "spec": "Spec",
   "expected": "PASS",
   "invariants": [
@@ -9137,15 +9137,15 @@
    "Inv_HydrateOnlyCommitted",
    "Inv_NoUploadAfterFailedProbe",
    "Inv_SweepSkipsFailedProbe",
-   "Inv_CasProtectsVersionedHead",
-   "Inv_NoSweepOverwrite"
+   "Inv_NoSweepOverwrite",
+   "Inv_CasProtectsVersionedHead"
   ],
   "properties": [],
   "deadlock": true,
-  "note": "Mode fix with versioned head plus stale unmarked local folder on w1: all six safety invariants hold.",
+  "note": "Mode fix with versioned head plus stale unmarked local folder on w1: all safety invariants hold.",
   "batch": "ss1",
   "tlc": {
-   "comment": "ss.safety-versioned (ss1; expected PASS): Mode fix with versioned head plus stale unmarked local folder on w1: all six safety invariants hold.",
+   "comment": "ss.safety-versioned (ss1; expected PASS): Mode fix with versioned head plus stale unmarked local folder on w1: all safety invariants hold.",
    "spec": "Spec",
    "constants": {
     "InitialHead": "\"versioned\"",
@@ -9165,8 +9165,8 @@
     "Inv_HydrateOnlyCommitted",
     "Inv_NoUploadAfterFailedProbe",
     "Inv_SweepSkipsFailedProbe",
-    "Inv_CasProtectsVersionedHead",
-    "Inv_NoSweepOverwrite"
+    "Inv_NoSweepOverwrite",
+    "Inv_CasProtectsVersionedHead"
    ],
    "properties": [],
    "deadlock": true
@@ -9177,7 +9177,7 @@
   "module": "SnapshotStore",
   "config": "ss.outage-safe.cfg",
   "mode": "impl",
-  "meaning": "limit",
+  "meaning": "confirmed",
   "spec": "Spec",
   "expected": "PASS",
   "invariants": [
@@ -9187,16 +9187,16 @@
    "Inv_HydrateOnlyCommitted",
    "Inv_NoUploadAfterFailedProbe",
    "Inv_SweepSkipsFailedProbe",
+   "Inv_NoSweepOverwrite",
    "Inv_CasProtectsVersionedHead",
-   "Inv_NothingPublishedInOutage",
-   "Inv_NoSweepOverwrite"
+   "Inv_NothingPublishedInOutage"
   ],
   "properties": [],
   "deadlock": true,
-  "note": "Design limit (permanent storage outage): all safety invariants hold and nothing is published while storage is down.",
+  "note": "Design-limit hold (permanent storage outage): all safety invariants hold and nothing is published while storage is down.",
   "batch": "ss1",
   "tlc": {
-   "comment": "ss.outage-safe (ss1; expected PASS): Design limit (permanent storage outage): all safety invariants hold and nothing is published while storage is down.",
+   "comment": "ss.outage-safe (ss1; expected PASS): Design-limit hold (permanent storage outage): all safety invariants hold and nothing is published while storage is down.",
    "spec": "Spec",
    "constants": {
     "InitialHead": "\"versioned\"",
@@ -9216,9 +9216,9 @@
     "Inv_HydrateOnlyCommitted",
     "Inv_NoUploadAfterFailedProbe",
     "Inv_SweepSkipsFailedProbe",
+    "Inv_NoSweepOverwrite",
     "Inv_CasProtectsVersionedHead",
-    "Inv_NothingPublishedInOutage",
-    "Inv_NoSweepOverwrite"
+    "Inv_NothingPublishedInOutage"
    ],
    "properties": [],
    "deadlock": true
@@ -9229,7 +9229,7 @@
   "module": "SnapshotStore",
   "config": "ss.drain-survives-exit.cfg",
   "mode": "impl",
-  "meaning": "safety",
+  "meaning": "confirmed",
   "spec": "Spec",
   "expected": "PASS",
   "invariants": [
@@ -9239,9 +9239,9 @@
    "Inv_HydrateOnlyCommitted",
    "Inv_NoUploadAfterFailedProbe",
    "Inv_SweepSkipsFailedProbe",
+   "Inv_NoSweepOverwrite",
    "Inv_CasProtectsVersionedHead",
-   "Inv_LegacySurvivesWhenDiskSurvives",
-   "Inv_NoSweepOverwrite"
+   "Inv_LegacySurvivesWhenDiskSurvives"
   ],
   "properties": [],
   "deadlock": true,
@@ -9268,9 +9268,9 @@
     "Inv_HydrateOnlyCommitted",
     "Inv_NoUploadAfterFailedProbe",
     "Inv_SweepSkipsFailedProbe",
+    "Inv_NoSweepOverwrite",
     "Inv_CasProtectsVersionedHead",
-    "Inv_LegacySurvivesWhenDiskSurvives",
-    "Inv_NoSweepOverwrite"
+    "Inv_LegacySurvivesWhenDiskSurvives"
    ],
    "properties": [],
    "deadlock": true
@@ -9281,7 +9281,7 @@
   "module": "SnapshotStore",
   "config": "comparison.ss-main-overwrite.cfg",
   "mode": "comparison",
-  "meaning": "defect",
+  "meaning": "code-main",
   "spec": "Spec",
   "expected": "safety",
   "invariants": [
@@ -9290,10 +9290,10 @@
   ],
   "properties": [],
   "deadlock": true,
-  "note": "Mode main (before PR 499): reproduces the issue 317 versioned-head overwrite on a failed snapshot probe.",
+  "note": "Mode main (before PR 499): direct legacy Checkpoint fails its probe over a versioned head and overwrites it with a legacy blob (frozen legacy checkpoint-activity path).",
   "batch": "ss1",
   "tlc": {
-   "comment": "comparison.ss-main-overwrite (ss1; expected safety): Mode main (before PR 499): reproduces the issue 317 versioned-head overwrite on a failed snapshot probe.",
+   "comment": "comparison.ss-main-overwrite (ss1; expected safety): Mode main (before PR 499): direct legacy Checkpoint fails its probe over a versioned head and overwrites it with a legacy blob (frozen legacy checkpoint-activity path).",
    "spec": "Spec",
    "constants": {
     "InitialHead": "\"legacy\"",
@@ -9319,7 +9319,7 @@
   "module": "SnapshotStore",
   "config": "comparison.ss-main-sweep-overwrite.cfg",
   "mode": "comparison",
-  "meaning": "defect",
+  "meaning": "code-main",
   "spec": "Spec",
   "expected": "safety",
   "invariants": [
@@ -9327,10 +9327,10 @@
   ],
   "properties": [],
   "deadlock": true,
-  "note": "Mode main (before PR 499): two-worker idle sweep on a stale unmarked folder swallows a failed probe and overwrites the versioned head.",
+  "note": "Mode main (before PR 499): two-worker idle sweep on a stale unmarked folder overwrites the other worker versioned head with stale legacy content when its checkpoint probe fails.",
   "batch": "ss1",
   "tlc": {
-   "comment": "comparison.ss-main-sweep-overwrite (ss1; expected safety): Mode main (before PR 499): two-worker idle sweep on a stale unmarked folder swallows a failed probe and overwrites the versioned head.",
+   "comment": "comparison.ss-main-sweep-overwrite (ss1; expected safety): Mode main (before PR 499): two-worker idle sweep on a stale unmarked folder overwrites the other worker versioned head with stale legacy content when its checkpoint probe fails.",
    "spec": "Spec",
    "constants": {
     "InitialHead": "\"legacy\"",
@@ -9355,7 +9355,7 @@
   "module": "SnapshotStore",
   "config": "comparison.ss-pr499-store-safe.cfg",
   "mode": "comparison",
-  "meaning": "safety",
+  "meaning": "code-before-fix",
   "spec": "Spec",
   "expected": "PASS",
   "invariants": [
@@ -9364,6 +9364,7 @@
    "Inv_NoCommittedTurnLost",
    "Inv_HydrateOnlyCommitted",
    "Inv_NoUploadAfterFailedProbe",
+   "Inv_NoSweepOverwrite",
    "Inv_CasProtectsVersionedHead"
   ],
   "properties": [],
@@ -9390,6 +9391,7 @@
     "Inv_NoCommittedTurnLost",
     "Inv_HydrateOnlyCommitted",
     "Inv_NoUploadAfterFailedProbe",
+    "Inv_NoSweepOverwrite",
     "Inv_CasProtectsVersionedHead"
    ],
    "properties": [],
@@ -9401,7 +9403,7 @@
   "module": "SnapshotStore",
   "config": "comparison.ss-pr499-sweep-swallows.cfg",
   "mode": "comparison",
-  "meaning": "defect",
+  "meaning": "code-before-fix",
   "spec": "Spec",
   "expected": "safety",
   "invariants": [
@@ -9436,8 +9438,8 @@
   "id": "fault.ss-fail-open-dehydrate",
   "module": "SnapshotStore",
   "config": "fault.ss-fail-open-dehydrate.cfg",
-  "mode": "fault",
-  "meaning": "fault",
+  "mode": "deliberate",
+  "meaning": "deliberate",
   "spec": "Spec",
   "expected": "safety",
   "invariants": [
@@ -9472,8 +9474,8 @@
   "id": "fault.ss-fail-open-checkpoint",
   "module": "SnapshotStore",
   "config": "fault.ss-fail-open-checkpoint.cfg",
-  "mode": "fault",
-  "meaning": "fault",
+  "mode": "deliberate",
+  "meaning": "deliberate",
   "spec": "Spec",
   "expected": "safety",
   "invariants": [
@@ -9508,8 +9510,8 @@
   "id": "fault.ss-any-404-absent",
   "module": "SnapshotStore",
   "config": "fault.ss-any-404-absent.cfg",
-  "mode": "fault",
-  "meaning": "fault",
+  "mode": "deliberate",
+  "meaning": "deliberate",
   "spec": "Spec",
   "expected": "safety",
   "invariants": [
@@ -9544,8 +9546,8 @@
   "id": "fault.ss-swallow-sweep-probe",
   "module": "SnapshotStore",
   "config": "fault.ss-swallow-sweep-probe.cfg",
-  "mode": "fault",
-  "meaning": "fault",
+  "mode": "deliberate",
+  "meaning": "deliberate",
   "spec": "Spec",
   "expected": "safety",
   "invariants": [
@@ -9580,8 +9582,8 @@
   "id": "fault.ss-no-cas-condition",
   "module": "SnapshotStore",
   "config": "fault.ss-no-cas-condition.cfg",
-  "mode": "fault",
-  "meaning": "fault",
+  "mode": "deliberate",
+  "meaning": "deliberate",
   "spec": "Spec",
   "expected": "safety",
   "invariants": [
@@ -9620,8 +9622,8 @@
   "id": "fault.ss-hydrate-uncommitted",
   "module": "SnapshotStore",
   "config": "fault.ss-hydrate-uncommitted.cfg",
-  "mode": "fault",
-  "meaning": "fault",
+  "mode": "deliberate",
+  "meaning": "deliberate",
   "spec": "Spec",
   "expected": "safety",
   "invariants": [
@@ -9647,6 +9649,294 @@
    },
    "invariants": [
     "Inv_HydrateOnlyCommitted"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.iso-fail-open-dehydrate",
+  "module": "SnapshotStore",
+  "config": "ss.iso-fail-open-dehydrate.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_NoCheckpointUploadAfterFail",
+   "Inv_NoOther404Absent",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_HydrateOnlyCommitted"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Fault isolation: fail-open-dehydrate breaks no other guard invariant.",
+  "batch": "ss1",
+  "tlc": {
+   "comment": "ss.iso-fail-open-dehydrate (ss1; expected PASS): Fault isolation: fail-open-dehydrate breaks no other guard invariant.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"versioned\"",
+    "InitialLegacyLocal": "TRUE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"fail-open-dehydrate\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_NoCheckpointUploadAfterFail",
+    "Inv_NoOther404Absent",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_HydrateOnlyCommitted"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.iso-fail-open-checkpoint",
+  "module": "SnapshotStore",
+  "config": "ss.iso-fail-open-checkpoint.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_NoDehydrateUploadAfterFail",
+   "Inv_NoOther404Absent",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_HydrateOnlyCommitted"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Fault isolation: fail-open-checkpoint breaks no other guard invariant.",
+  "batch": "ss1",
+  "tlc": {
+   "comment": "ss.iso-fail-open-checkpoint (ss1; expected PASS): Fault isolation: fail-open-checkpoint breaks no other guard invariant.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"versioned\"",
+    "InitialLegacyLocal": "TRUE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"fail-open-checkpoint\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_NoDehydrateUploadAfterFail",
+    "Inv_NoOther404Absent",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_HydrateOnlyCommitted"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.iso-any-404-absent",
+  "module": "SnapshotStore",
+  "config": "ss.iso-any-404-absent.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_NoDehydrateUploadAfterFail",
+   "Inv_NoCheckpointUploadAfterFail",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_HydrateOnlyCommitted"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Fault isolation: any-404-absent breaks no other guard invariant.",
+  "batch": "ss1",
+  "tlc": {
+   "comment": "ss.iso-any-404-absent (ss1; expected PASS): Fault isolation: any-404-absent breaks no other guard invariant.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"versioned\"",
+    "InitialLegacyLocal": "TRUE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"any-404-absent\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_NoDehydrateUploadAfterFail",
+    "Inv_NoCheckpointUploadAfterFail",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_HydrateOnlyCommitted"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.iso-swallow-sweep-probe",
+  "module": "SnapshotStore",
+  "config": "ss.iso-swallow-sweep-probe.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_NoDehydrateUploadAfterFail",
+   "Inv_NoCheckpointUploadAfterFail",
+   "Inv_NoOther404Absent",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_HydrateOnlyCommitted",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_NoSweepOverwrite"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Fault isolation: swallow-sweep-probe breaks no other guard or store safety invariant.",
+  "batch": "ss1",
+  "tlc": {
+   "comment": "ss.iso-swallow-sweep-probe (ss1; expected PASS): Fault isolation: swallow-sweep-probe breaks no other guard or store safety invariant.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"versioned\"",
+    "InitialLegacyLocal": "TRUE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"swallow-sweep-probe\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_NoDehydrateUploadAfterFail",
+    "Inv_NoCheckpointUploadAfterFail",
+    "Inv_NoOther404Absent",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_HydrateOnlyCommitted",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_NoSweepOverwrite"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.iso-no-cas-condition",
+  "module": "SnapshotStore",
+  "config": "ss.iso-no-cas-condition.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_NoDehydrateUploadAfterFail",
+   "Inv_NoCheckpointUploadAfterFail",
+   "Inv_NoOther404Absent",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_HydrateOnlyCommitted"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Fault isolation: no-cas-condition breaks no other guard invariant.",
+  "batch": "ss1",
+  "tlc": {
+   "comment": "ss.iso-no-cas-condition (ss1; expected PASS): Fault isolation: no-cas-condition breaks no other guard invariant.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"none\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "FALSE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"no-cas-condition\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_NoDehydrateUploadAfterFail",
+    "Inv_NoCheckpointUploadAfterFail",
+    "Inv_NoOther404Absent",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_HydrateOnlyCommitted"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.iso-hydrate-uncommitted",
+  "module": "SnapshotStore",
+  "config": "ss.iso-hydrate-uncommitted.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_NoDehydrateUploadAfterFail",
+   "Inv_NoCheckpointUploadAfterFail",
+   "Inv_NoOther404Absent",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_NoSweepOverwrite"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Fault isolation: hydrate-uncommitted breaks no other guard or store safety invariant.",
+  "batch": "ss1",
+  "tlc": {
+   "comment": "ss.iso-hydrate-uncommitted (ss1; expected PASS): Fault isolation: hydrate-uncommitted breaks no other guard or store safety invariant.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"none\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "FALSE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"hydrate-uncommitted\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_NoDehydrateUploadAfterFail",
+    "Inv_NoCheckpointUploadAfterFail",
+    "Inv_NoOther404Absent",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_NoSweepOverwrite"
    ],
    "properties": [],
    "deadlock": true
@@ -9765,7 +10055,7 @@
   "module": "SnapshotStore",
   "config": "wit.ss-outage-no-publish.cfg",
   "mode": "impl",
-  "meaning": "witness",
+  "meaning": "design-limit",
   "spec": "Spec",
   "expected": "safety",
   "invariants": [
@@ -9801,7 +10091,7 @@
   "module": "SnapshotStore",
   "config": "wit.ss-drain-legacy-lost.cfg",
   "mode": "impl",
-  "meaning": "witness",
+  "meaning": "design-limit",
   "spec": "Spec",
   "expected": "safety",
   "invariants": [

@@ -20,7 +20,9 @@
 (*  - "pr499": items 1 and 2 of #317 (blob-store.ts dehydrate/checkpoint   *)
 (*    rethrow probe failures; headSnapshot requires BlobNotFound on 404).  *)
 (*  - "fix": plus item 3 of #317 (session-manager.ts sweepIdleSessions     *)
-(*    skips on probe failure, keeps local folder, no legacy dehydrate).    *)
+(*    checks _legacyPublishBlocker before probing so dirty/cut unmarked    *)
+(*    dirs reclaim locally without probing, and skips clean unmarked dirs  *)
+(*    on probe failure without legacy dehydrate).                          *)
 (*                                                                         *)
 (* Discharges RuntimeLoss assumption that the store head is known on every *)
 (* probe and TurnCommit assumption of the snapshot-store CAS contract.     *)
@@ -325,6 +327,8 @@ CommitProbe(w) ==
                    >>
 
 (* commitSnapshot step 2: conditional Put Blob (blob-store.ts L696-L758).  *)
+(* Simplification: on 409/412 rejection, returns to idle instead of        *)
+(* looping in-place up to COMMIT_MAX_ATTEMPTS; store state is untouched.   *)
 CommitWrite(w) ==
     /\ wPhase[w] = "commit_probed"
     /\ LET condOK ==
@@ -533,9 +537,12 @@ Dehydrate(w) ==
                     maxCommittedVer, maxCommittedContent
                    >>
 
-(* Idle sweep on a marked folder: pure local delete (session-manager.ts).  *)
-IdleSweepMarked(w) ==
-    /\ wPhase[w] = "idle" /\ lockOwner # w /\ localDir[w] /\ localMarker[w] > 0
+(* Idle sweep on a marked folder, or (in fix mode) on an unmarked folder   *)
+(* blocked by _legacyPublishBlocker (dirty/cut): pure local delete without *)
+(* probing the store (session-manager.ts sweepIdleSessions).               *)
+IdleSweepLocalDelete(w) ==
+    /\ wPhase[w] = "idle" /\ lockOwner # w /\ localDir[w]
+    /\ (localMarker[w] > 0 \/ (FailClosedSweep /\ localMarker[w] = 0 /\ localDirty[w]))
     /\ localDir' = [localDir EXCEPT ![w] = FALSE]
     /\ localContent' = [localContent EXCEPT ![w] = 0]
     /\ localMarker' = [localMarker EXCEPT ![w] = 0]
@@ -548,10 +555,12 @@ IdleSweepMarked(w) ==
         everVersioned, maxCommittedVer, maxCommittedContent, gh
        >>
 
-(* Idle sweep on an unmarked folder: calls probeSnapshot                   *)
-(* (session-manager.ts sweepIdleSessions).                                 *)
+(* Idle sweep on an unmarked folder that requires probing: calls           *)
+(* probeSnapshot (session-manager.ts sweepIdleSessions). In fix mode,      *)
+(* dirty/cut unmarked dirs take IdleSweepLocalDelete without probing.      *)
 IdleSweepProbe(w) ==
     /\ wPhase[w] = "idle" /\ lockOwner # w /\ localDir[w] /\ localMarker[w] = 0
+    /\ (~FailClosedSweep \/ ~localDirty[w])
     /\ sweepCount < MaxSweeps
     /\ \E p \in ProbeOutcomes(storeHead) :
         /\ wPhase' = [wPhase EXCEPT ![w] = "sweep_probed"]
@@ -568,10 +577,11 @@ IdleSweepProbe(w) ==
        >>
 
 (* Drain sweep start (worker.ts gracefulShutdown -> sweepIdleSessions(1)): *)
-(* marked dir deletes locally; unmarked dir probes; empty goes to drain.   *)
+(* marked dir (or blocked dirty dir in fix mode) deletes locally; clean    *)
+(* unmarked dir probes; empty goes directly to draining.                   *)
 DrainStart(w) ==
     /\ wPhase[w] = "idle" /\ lockOwner # w
-    /\ IF localDir[w] /\ localMarker[w] > 0 THEN
+    /\ IF localDir[w] /\ (localMarker[w] > 0 \/ (FailClosedSweep /\ localMarker[w] = 0 /\ localDirty[w])) THEN
            /\ localDir' = [localDir EXCEPT ![w] = FALSE]
            /\ localContent' = [localContent EXCEPT ![w] = 0]
            /\ localMarker' = [localMarker EXCEPT ![w] = 0]
@@ -700,7 +710,7 @@ SweepDecide(w) ==
                   >>
 
 (* _dehydrateUnlocked step 1: pre-dehydrate store.checkpoint(sessionId)    *)
-(* (session-manager.ts L4540-L4557). Errors are logged and swallowed.      *)
+(* (session-manager.ts L4559-L4576). Errors are logged and swallowed.      *)
 SweepLegacyCheckpoint(w) ==
     /\ wPhase[w] = "sweep_ckpt"
     /\ \E p \in ProbeOutcomes(storeHead) :
@@ -770,7 +780,7 @@ SweepLegacyCheckpoint(w) ==
                    >>
 
 (* _dehydrateUnlocked step 2: store.dehydrate(sessionId)                   *)
-(* (session-manager.ts L4690 + blob-store.ts L237-L331).                   *)
+(* (session-manager.ts L4684-L4761 + blob-store.ts L237-L331).             *)
 SweepLegacyDehydrate(w) ==
     /\ wPhase[w] = "sweep_deh"
     /\ LET nextIdle == IF wDraining[w] THEN "draining" ELSE "idle"
@@ -852,13 +862,18 @@ SweepLegacyDehydrate(w) ==
                    >>
 
 (* Worker process exits after drain sweep (worker.ts gracefulShutdown).    *)
+(* A clean legacy-only local folder whose content is absent from the store *)
+(* (or differs from an older legacy blob) is lost when disk does not       *)
+(* survive exit.                                                           *)
 WorkerExit(w) ==
     /\ wPhase[w] = "draining"
     /\ wPhase' = [wPhase EXCEPT ![w] = "exited"]
     /\ IF LocalSurvivesExit THEN
            /\ UNCHANGED <<localDir, localContent, localMarker, localDirty, gh>>
        ELSE
-           LET lostLegacy == localDir[w] /\ localMarker[w] = 0 /\ ~localDirty[w] /\ storeHead = "none"
+           LET lostLegacy ==
+                /\ localDir[w] /\ localMarker[w] = 0 /\ ~localDirty[w]
+                /\ (storeHead = "none" \/ (storeHead = "legacy" /\ localContent[w] # storeContent))
            IN
            /\ localDir' = [localDir EXCEPT ![w] = FALSE]
            /\ localContent' = [localContent EXCEPT ![w] = 0]
@@ -888,7 +903,7 @@ Next ==
         \/ CommitWrite(w)
         \/ Checkpoint(w)
         \/ Dehydrate(w)
-        \/ IdleSweepMarked(w)
+        \/ IdleSweepLocalDelete(w)
         \/ IdleSweepProbe(w)
         \/ DrainStart(w)
         \/ SweepDecide(w)

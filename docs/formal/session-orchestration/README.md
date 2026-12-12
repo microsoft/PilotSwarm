@@ -48,7 +48,7 @@ continue-as-new. Models and batches below name the paths of the commit they were
 | Batch rl2 (2026-11-24, `dd1029c6`; re-run at `0b338528` on main `1f6af957`) | 8 more cases of `RuntimeLoss` for review M1 of #376 (the store's head before the turn, the eviction sweep and the legacy publish guard): 23 of 23 as expected with rl1; the sweep that published a lost first turn's dirty dir is reproduced on the code before the guard and holds with it |
 | Batch tc2 (2026-11-24, `63024c6c`) | `TurnCut` (a turn cut by a drain, a lost activity lock or a terminal cancel), with the review of #382; it replaced tc1 (`f9b958c1`): 26 of 26 as expected (5 PASS, 21 expected violations) |
 | Batch tc3 and both fixes (2026-11-30, `e4cc41b7`: #382 with main #410 and its second review) | 3 more `TurnCut` cases: an exit that reads the cancel poll's last sample, the code before the review (`e028109f`), releases, adopts or publishes a cut turn; every case of the folder: 236 of 236 as expected (89 PASS, 147 expected violations), 0 PARTIAL, 0 VOID |
-| Batch ss1 (2026-12-12, `6b1d720a`: issue #317 stacked on PR #505 `80526dcd`) | 20 cases of `SnapshotStore` (blob session storage across two workers, fail-closed probes in `blob-store.ts` and `sweepIdleSessions`, CAS commit, drain exit): 20 of 20 as expected (6 PASS, 14 expected safety violations), 0 PARTIAL, 0 VOID |
+| Batch ss1 (2026-12-12, `c953b0eb`: issue #317 stacked on PR #505 `80526dcd`) | 26 cases of `SnapshotStore` (blob session storage across two workers, fail-closed probes in `blob-store.ts` and `sweepIdleSessions`, CAS commit, drain exit, and encoded fault-isolation checks): 26 of 26 as expected (12 PASS, 14 expected safety violations), 0 PARTIAL, 0 VOID |
 
 1.0.83 (`src/orchestration/`, the durable Workflow intake) is the latest
 version: new sessions start at it, and every continue-as-new targets it. 1.0.82
@@ -94,7 +94,7 @@ by `RehydrationNotice` and `SnapshotWarmDrop`, bound to `e76a6133`
 | `WorkerShutdown.tla` | Every worker: graceful shutdown under one deadline (drain, workspace release, release sweep, close). As written, each step is started even after the deadline, with a zero budget, and only its wait is abandoned, so later steps can overlap a still-running one and the close can cut a legacy upload; the sweep deletes only marked (committed) sessions' local copies and dehydrates unmarked legacy ones | 11 (including 2 faults, 1 comparison and 4 witnesses) |
 | `RuntimeLoss.tla` | Issue #329: the Copilot runtime child behind a pooled client dies during a turn or between turns. The turn settles at the child's exit, not at the inactivity watchdog; the lost turn's local dir is not committed and its turn sentinel stays dirty, so the retry hydrates the last commit; the dead warm session and the dead client are dropped, so the retry starts a fresh runtime, on this worker or on another one; the turn commits when there are fewer deaths than attempts. Batch rl2 adds the store's head before the turn (none, legacy or versioned), the eviction sweep and the legacy publish paths (dehydrate and checkpoint) with the guard that refuses to publish a dir whose turn sentinel is dirty | 23 (including 4 faults, 7 comparisons and 5 witnesses) |
 | `TurnCut.tla` | A runTurn attempt cut by a drain, a lost activity lock or a terminal cancel, and its retry under the same turnKey on any worker. The cut attempt is never saved; the retry never adopts a saved cancelled result (from an earlier release either) and runs from the last commit; a graceful shutdown keeps a cut session's workspace and dir; no legacy dehydrate, checkpoint or sweep publishes the cut files; a live worker reclaims a cut session whose retry ran elsewhere; a session that ends clears its mark. Modes: v0.6.0-0.8.15, 0.8.16/0.8.17, the branch before its review, and upgrades from either release | 26 (including 11 faults, 6 comparisons, 5 witnesses) |
-| `SnapshotStore.tla` | Issue #317: one session across two workers against the shared epoch-0 blob (`none`, `legacy`, or `versioned` with version and ETag). Models `commitSnapshot` (`ifMatch` / `ifNoneMatch`), `hydrate`, `dehydrate`, `checkpoint`, idle sweep, drain sweep plus worker exit, and bounded lock loss under `known`, `absent` (404 `BlobNotFound`), and `failed` (error or non-`BlobNotFound` 404) probes across modes `main`, `pr499`, and `fix` | 20 (6 PASS, 3 defect comparisons, 6 isolated faults, 5 witnesses) |
+| `SnapshotStore.tla` | Issue #317: one session across two workers against the shared epoch-0 blob (`none`, `legacy`, or `versioned` with version and ETag). Models `commitSnapshot` (`ifMatch` / `ifNoneMatch`), `hydrate`, `dehydrate`, `checkpoint`, idle sweep, drain sweep plus worker exit, and bounded lock loss under `known`, `absent` (404 `BlobNotFound`), and `failed` (error or non-`BlobNotFound` 404) probes across modes `main`, `pr499`, and `fix` | 26 (5 holds, 6 fault-isolation holds, 4 comparisons, 6 deliberate faults, 3 witnesses, 2 design-limit witnesses) |
 
 `SnapshotStore.tla` discharges `RuntimeLoss`'s assumption that the store head is known on every probe and `TurnCommit`'s assumption of the snapshot-store CAS and idempotency contract.
 
@@ -167,16 +167,16 @@ branch before its review, is `f9b958c1` (`CORRESPONDENCE-f9b958c1-tc1.md`).
 | `RuntimeLoss` | `session-manager.ts` `ensureClient` 1879, `_startClient` 1971-2008, `_evictClient` 2011, `_onRuntimeLost` 2025, `ensureClientForKey` 2312, `sweepIdleSessions` 2493 (`sweepOne` 2509; the cut skip only while draining 2514 and 2524; the committed marker 2546-2549 and the versioned probe 2550-2561 delete a cache; the guard deletes a dirty dir 2562-2568; otherwise the legacy dehydrate 2569-2573), the warm-session drop 3879-3890, `_legacyPublishBlocker` 4239-4242, `_dehydrateUnlocked` 4244 (the guard 4258-4280), `checkpoint` 4813 (the guard 4818-4824); `managed-session.ts` the exit race 4733-4741 and its catch 5110-5126; `session-proxy.ts` the transport-loss drop 5779-5789, `runBody` 6061-6096, `snapshot_unpublished` 6148-6196; `session-lifecycle.ts` `runTurnPreamble` 275-374 and `runTurnCommit` 403 (the transport-loss skip 463-475) |
 | `TurnCut` | `session-lifecycle.ts` `runTurnCommit` 440-452 (the cancelled skip), `recoverAlreadyCommitted` 199-231 and `commitTurnSnapshot` 481-533 (`foreign_cancelled_winner` 512-533); `session-proxy.ts` `latchCancelled` 2198-2202 and `lockCut` 2206-2213 (read at every exit), `clearTurnCut` 2504 and 2527 (after the preamble), the drain cut 2023-2032 and 6069-6072, `turnSaved` 6140-6146; `session-manager.ts` `markTurnCut`/`clearTurnCut`/`isTurnCut`/`_drainKeepsCut` 4892-4918, `_legacyPublishBlocker` 4239-4242, the sweep's drain skip 2514 and 2524 and its clears 2542 and 2580, `releaseIdleWorkspaces` 4713, `destroySession` 4726 (its clear 4742); `worker.ts` 1323, 1448, 1516 and 1536 |
 
-Bound to `6b1d720a` (`CORRESPONDENCE-6b1d720a-ss1.md`, stacked on `80526dcd` / PR #505; mode `"main"` is bound to
+Bound to `c953b0eb` (`CORRESPONDENCE-c953b0eb-ss1.md`, stacked on `80526dcd` / PR #505; mode `"main"` is bound to
 `03c00d0d`, mode `"pr499"` to `80526dcd`):
 
-| Module | Code at `6b1d720a` (`packages/sdk/src/`) |
+| Module | Code at `c953b0eb` (`packages/sdk/src/`) |
 |---|---|
-| `SnapshotStore` | `blob-store.ts` `dehydrate` 237-331 (fail-closed catch 259-265), `hydrate` 337-381, `checkpoint` 387-454 (fail-closed catch 407-413), `snapshotBlobName` 601-603, `headSnapshot` 626-635 (`isBlobNotFound` 1250-1253), `probeSnapshot` 637-640, `commitSnapshot` 642-766 (`ifMatch` / `ifNoneMatch` 691-758), `hydrateSnapshot` 768-814; `session-manager.ts` `sweepIdleSessions` 2687-2793 (fail-closed probe skip, `evictionProbeSkips` 2727-2743, `evictionProbeSkipCount` 5174-5176), `_legacyPublishBlocker` 4497-4500, `_dehydrateUnlocked` 4502-4742, `checkpoint` 5111-5125; `session-lifecycle.ts` `runTurnPreamble` 298-374 and `commitTurnSnapshot` 481-545; `worker.ts` idle sweep 1363-1376 and drain sweep 1575-1585 |
+| `SnapshotStore` | `blob-store.ts` `dehydrate` 237-331 (fail-closed catch 259-265), `hydrate` 337-381, `checkpoint` 387-454 (fail-closed catch 407-413), `snapshotBlobName` 601-603, `headSnapshot` 626-635 (`isBlobNotFound` 1250-1253), `probeSnapshot` 637-640, `commitSnapshot` 642-766 (`ifMatch` / `ifNoneMatch` 691-758), `hydrateSnapshot` 768-814; `session-manager.ts` `sweepIdleSessions` 2689-2795 (`_legacyPublishBlocker` pre-probe check 2726, fail-closed probe skip and `evictionProbeSkips` 2728-2744, `evictionProbeSkipCount` 5176-5178), `dehydrate` 4495-4505, `_legacyPublishBlocker` 4516-4519, `_dehydrateUnlocked` 4521-4764 (pre-dehydrate checkpoint 4559-4576, store dehydrate 4684-4764), `checkpoint` 5130-5144; `session-lifecycle.ts` `runTurnPreamble` 298-374 and `commitTurnSnapshot` 481-545; `worker.ts` idle sweep 1363-1376 and drain sweep 1575-1585 |
 
 ## 3. Case taxonomy and expected results
 
-`cases.tsv` lists all 256 cases with their module; `cases.json` gives each case
+`cases.tsv` lists all 262 cases with their module; `cases.json` gives each case
 its `mode`, expected result, `meaning`, constants, invariants and properties.
 `expected` is `PASS`, or `safety` or `liveness` when a violation is expected.
 
@@ -233,12 +233,13 @@ the cut files (`Inv_ShutdownKeepsCut`), a fatal exit's saved error is adopted (`
 publishes the cut files (`Inv_NoAbortedHandOff`). The fix reads the cancellation at every exit, so `tc.safety` and
 `tc.live` cover it.
 
-The 20 `SnapshotStore` cases (batch ss1) cover issue #317: five `ss.*` holds (PASS, covering empty, legacy, and
-versioned initial heads, permanent storage outage, and drain with surviving local disk), three `comparison.ss-*` cases
-(`main` reproducing the direct and two-worker sweep overwrites; `pr499` holding store safety while still swallowing
-sweep probe failures), six `fault.ss-*` isolated faults (each breaking only its own guard invariant), and five
-`wit.ss-*` witnesses (stale unmarked skip, CAS rejection, committed hydrate, permanent outage no-publish limit, and
-drain legacy-only loss limit).
+The 26 `SnapshotStore` cases (batch ss1) follow the packet taxonomy: five `ss.*` holds (`impl`/`confirmed`, PASS,
+covering empty, legacy, and versioned initial heads, permanent storage outage, and drain with surviving local disk),
+six `ss.iso-*` fault-isolation holds (`impl`/`confirmed`, PASS, proving each fault breaks no other guard invariant),
+four `comparison.ss-*` cases (two `code-main` reproducing direct and two-worker sweep overwrites; two `code-before-fix`
+for PR #499 holding store safety while still swallowing sweep probe failures), six `fault.ss-*` deliberate faults
+(`deliberate`/`deliberate`, safety), three `wit.ss-*` non-vacuity witnesses (`impl`/`witness`, safety), and two
+`wit.ss-*` design-limit witnesses (`impl`/`design-limit`, safety).
 
 ## 4. Results
 
@@ -529,20 +530,21 @@ cancellation (no model has a client pool or tool shells); the witness filter of 
 the lost-conversation record of a cancelled Workflow attempt (TH-5), which tests cover. A release cut from main
 before #382 lands is not a mode of `TurnCut`.
 
-### `SnapshotStore` (batch ss1, bound to `6b1d720a`, 2026-12-12)
+### `SnapshotStore` (batch ss1, bound to `c953b0eb`, 2026-12-12)
 
 Issue #317: fail-closed snapshot probing across `SessionBlobStore` (`dehydrate`, `checkpoint`, `headSnapshot`
-`BlobNotFound`) and `SessionManager.sweepIdleSessions`, plus versioned `commitSnapshot` conditional writes (`ifMatch` /
+`BlobNotFound`) and `SessionManager.sweepIdleSessions` (checking `_legacyPublishBlocker` before probing so dirty/cut
+unmarked dirs reclaim locally without probing), plus versioned `commitSnapshot` conditional writes (`ifMatch` /
 `ifNoneMatch`), `hydrate`, drain sweep with worker exit, and bounded lock loss across two workers.
 
-Run (TLC 2.19, tla2tools v1.7.4, Java 21, `-workers 2 -Xmx2g`, 180 s per case, every case under 6 s): SANY accepted
-`SnapshotStore.tla`; 20 of 20 as expected. 6 PASS (`ss.safety-none` 90,913 distinct states; `ss.safety-legacy` 313,451;
-`ss.safety-versioned` 30,711; `ss.outage-safe` 105; `ss.drain-survives-exit` 111,953; `comparison.ss-pr499-store-safe`
-380,890) and 14 expected safety violations (`comparison.ss-main-overwrite` `Inv_VersionedNeverReplaced`;
-`comparison.ss-main-sweep-overwrite` `Inv_NoSweepOverwrite`, reproducing the two-worker stale sweep overwrite;
-`comparison.ss-pr499-sweep-swallows` `Inv_SweepSkipsFailedProbe`; six `fault.ss-*` cases each breaking its own guard
-invariant while passing all other guard invariants in isolation checks; five `wit.ss-*` non-vacuity and design-limit
-witnesses). 0 unexpected, 0 PARTIAL, 0 VOID.
+Run (TLC 2.19, tla2tools v1.7.4, Java 21, `-workers 2 -Xmx2g`, 180 s per case, every case under 9 s): SANY accepted
+`SnapshotStore.tla`; 26 of 26 as expected. 12 PASS (`ss.safety-none` 21,587 distinct states; `ss.safety-legacy`
+255,829; `ss.safety-versioned` 30,711; `ss.outage-safe` 105; `ss.drain-survives-exit` 101,755;
+`comparison.ss-pr499-store-safe` 380,890; and all six `ss.iso-*` fault-isolation cases up to 754,984 distinct states)
+and 14 expected safety violations (`comparison.ss-main-overwrite` `Inv_VersionedNeverReplaced`;
+`comparison.ss-main-sweep-overwrite` `Inv_NoSweepOverwrite`; `comparison.ss-pr499-sweep-swallows`
+`Inv_SweepSkipsFailedProbe`; six `fault.ss-*` deliberate faults each breaking its own guard invariant; three `wit.ss-*`
+non-vacuity witnesses; and two `wit.ss-*` design-limit witnesses). 0 unexpected, 0 PARTIAL, 0 VOID.
 
 Bounds: one session, two workers, `MaxCommits` 1 (2 from empty store), `MaxStarts = MaxCommits + 1`, `MaxLegacyOps = 1`,
 `MaxSweeps = 2`, at most one bounded lock loss. Not covered: optional item 4 conditional legacy uploads, epoch `>= 1`

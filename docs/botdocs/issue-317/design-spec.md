@@ -6,7 +6,8 @@ Status: Proposed · Stacked on: `waldemort/rule-relaxed-batch-2026-12` (PR `#505
 
 A transient storage error during a snapshot check lets a stale worker overwrite a committed session snapshot with older local files.
 When that happens, the session loses its newest turns and silently rolls back on the next turn.
-This fix fails closed on unknown snapshot checks in the blob store and idle sweep. A new formal model verifies the protocol across two workers.
+This fix fails closed on unknown snapshot checks in the blob store and idle sweep.
+A new formal model verifies the protocol across two workers.
 
 ## Background
 
@@ -18,7 +19,7 @@ The idle eviction sweep and drain sweep reclaim old local folders without waking
 |---|---|
 | `headSnapshot` / `probeSnapshot` | Reads blob properties of `<sessionId>.tar.gz` to tell whether the store head is absent, legacy, or versioned. |
 | `dehydrate` / `checkpoint` | Legacy store paths that upload an unversioned archive; `dehydrate` also removes the local folder. |
-| `sweepIdleSessions` | Reclaims idle or draining local folders; deletes marked folders and probes unmarked ones before legacy dehydrate. |
+| `sweepIdleSessions` | Reclaims idle or draining local folders; deletes marked or blocked folders locally and probes clean unmarked folders before legacy dehydrate. |
 | Versioned head | A snapshot blob carrying `psver >= 1`, `psturnkey`, and `pssha` metadata from a committed turn. |
 | `BlobNotFound` | The Azure Blob Storage error code that proves an HTTP 404 response means the target blob does not exist. |
 
@@ -51,7 +52,7 @@ A gateway 404 or `ContainerNotFound` 404 returned `{ exists: false, version: 0 }
 
 Third, `sweepIdleSessions` still calls `probeSnapshot(sessionId).catch(() => null)` on every unmarked folder.
 When storage rejects the probe, the sweep treats the error as "not versioned", disconnects any warm handle, and enters `_dehydrateUnlocked("eviction")`.
-PR `#499` (already in the base branch `waldemort/rule-relaxed-batch-2026-12`) fixed the first two defects in the blob store.
+PR `#499` (already in base branch `waldemort/rule-relaxed-batch-2026-12`) fixed the first two defects in the blob store.
 This stacked change finishes item 3 in the session manager and adds the formal model.
 
 Exact code locations appear in the Source References table below.
@@ -59,8 +60,9 @@ Exact code locations appear in the Source References table below.
 ## The Fix
 
 If `headSnapshot` throws, `dehydrate` and `checkpoint` log a warning, keep local files untouched, and rethrow without uploading (PR `#499`).
-`headSnapshot` returns absent on HTTP 404 only when the Azure error code is `BlobNotFound` (PR `#499`).
-If `probeSnapshot` throws in `sweepIdleSessions` for an unmarked folder, the sweep skips that session before teardown. It keeps the local folder and candidate entry, counts the skip, and logs a warning trace.
+`headSnapshot` returns absent on HTTP 404 only when the Azure error code (`details.errorCode` or `code`) is `BlobNotFound` (PR `#499`).
+Inside `sweepIdleSessions`, an unmarked folder blocked by `_legacyPublishBlocker` (dirty turn sentinel or cut turn mark) deletes locally without probing.
+If `probeSnapshot` throws for a clean unmarked folder, the sweep skips that session before teardown. It keeps the local folder and candidate entry, counts the skip, and logs a warning trace.
 
 ### Same Repro With the Fix (HTTP 503)
 
@@ -76,7 +78,7 @@ If `probeSnapshot` throws in `sweepIdleSessions` for an unmarked folder, the swe
 
 | Step | What happens | Store head (`s-317.tar.gz`) | Worker A local folder |
 |---|---|---|---|
-| 1 | Worker A runs `sweepIdleSessions` on an unmarked folder. A gateway returns HTTP 404 with no error code (or `ContainerNotFound`). | Versioned (`psver=1`, `t1`) | Stale, unmarked copy |
+| 1 | Worker A runs `sweepIdleSessions` on a clean unmarked folder. A gateway returns HTTP 404 with no error code (or `ContainerNotFound`). | Versioned (`psver=1`, `t1`) | Stale, unmarked copy |
 | 2 | **Changed:** `headSnapshot` checks `isBlobNotFound(error)`, sees `false`, and rethrows the 404 error. | Versioned (`psver=1`, `t1`) | Stale, unmarked copy |
 | 3 | **Changed:** `sweepIdleSessions` skips the session, increments `evictionProbeSkipCount()`, emits a warning trace, and makes no legacy upload. | Versioned (`psver=1`, `t1`) | Preserved; stays a candidate |
 
@@ -93,18 +95,17 @@ A reader does not need to know TLA+ to read what the model checks.
 | Modes compared | `main` (before PR `#499`), `pr499` (items 1 and 2 only), and `fix` (items 1, 2, and 3). |
 | Properties checked | Versioned head is never replaced by legacy or older content; no committed turn is lost; `hydrate` returns only committed content; no upload follows a failed probe; the sweep skips on a failed probe. |
 
-#### Overwrite Trace Found by the Model in Mode `main`
+#### Overwrite Traces in Mode `main`
 
-The model checker reproduces the `#317` overwrite automatically in mode `main` without forcing the steps:
+Mode `main` admits the `#317` two-failed-probe sweep trace. In that trace, Worker A holds a stale unmarked folder, both probes fail, and the stale folder overwrites version 1.
+Because TLC searches breadth-first and picks one shortest counterexample, the two mode-`main` cases print these exact counterexamples:
 
-| Step | Plain-English Event | Store Head After Step |
+| Case | Counterexample TLC Prints | Store Head After Violation |
 |---|---|---|
-| 1 | Store starts with legacy content `1`. Worker `w1` hydrates it into an unmarked local folder. | `legacy` (content `1`) |
-| 2 | Worker `w2` runs turn 1, probes the legacy head, and commits version 1 with conditional `ifMatch`. | `versioned` (v1, content `2`) |
-| 3 | Worker `w1` runs the idle sweep on its stale unmarked folder. The probe fails, and mode `main` swallows the failure. | `versioned` (v1, content `2`) |
-| 4 | Worker `w1` enters legacy dehydrate. The `checkpoint` probe fails, and mode `main` uploads stale content `1` anyway. | `legacy` (v0, content `1` — v1 lost) |
+| `comparison.ss-main-overwrite` (5 states) | Worker `w1` commits version 1 (`content=2`), then direct legacy `Checkpoint(w1)` (the frozen legacy checkpoint-activity path) hits a failed probe and uploads legacy over version 1. | `legacy` (v0; version metadata stripped) |
+| `comparison.ss-main-sweep-overwrite` (8 states) | `w1` hydrates legacy `1` into an unmarked folder, starts an idle sweep that probes `legacy`, and enters legacy dehydrate. `w2` commits version 1 (`content=2`). `w1`'s `SweepLegacyCheckpoint` probe fails and uploads stale content `1` over version 1. | `legacy` (v0, stale content `1`; turn 1 lost) |
 
-In mode `pr499`, the store head stays safe, but the sweep still fails the skip invariant because it enters legacy dehydrate after the failed probe.
+In mode `pr499`, store safety invariants pass, but `comparison.ss-pr499-sweep-swallows` still fails `Inv_SweepSkipsFailedProbe`.
 In mode `fix`, every safety invariant holds across all reachable interleavings.
 
 ## What the Fix Does Not Cover
@@ -112,8 +113,8 @@ In mode `fix`, every safety invariant holds across all reachable interleavings.
 | Remaining Case | Concrete Example | Status |
 |---|---|---|
 | Probe-to-upload race on legacy writes | Worker A probes `BlobNotFound` (succeeds), then Worker B commits version 1 before Worker A unconditional `uploadFile` lands. | Out of scope for `#317` items 1-3; tracked as optional item 4 (conditional legacy upload with `ifMatch` / `ifNoneMatch`). Not modeled as a concurrent legacy race in `SnapshotStore.tla`. |
-| Permanent storage outage (design limit) | Every probe fails forever. No commit and no legacy upload lands while storage is down; local folders remain on disk. | Intentional fail-closed design limit; verified with a dedicated witness in `SnapshotStore.tla`. |
-| Legacy-only folder during worker drain with failed probes (design limit) | A pre-protocol legacy session has no copy in blob storage, its probe fails during `gracefulShutdown`, and the pod exits with ephemeral disk. | Intentional fail-closed trade-off to protect versioned snapshots; verified with a dedicated witness in `SnapshotStore.tla`. |
+| Permanent storage outage (design limit) | Every probe fails forever. No commit and no legacy upload lands while storage is down; local folders remain on disk. | Intentional fail-closed design limit; verified with `ss.outage-safe` and witness `wit.ss-outage-no-publish`. |
+| Legacy-only folder during worker drain with failed probes (design limit) | A legacy folder has no blob copy or newer local files than an older legacy blob. Its drain probe fails during `gracefulShutdown`, and the pod exits with ephemeral disk. | Intentional fail-closed trade-off to protect versioned snapshots; verified with witness `wit.ss-drain-legacy-lost` and control `ss.drain-survives-exit`. |
 | Non-snapshot 404 checks in `SessionBlobStore` | `statArtifact` and `getSnapshotSizeBytes` still treat HTTP 404 broadly. | Out of scope; those paths are read-only and cannot overwrite committed snapshots. |
 | Multi-epoch chains, multi-session interference, and wall-clock eviction timers | Epoch `>= 1` blobs use separate keys (`<id>.e<n>.tar.br`), and idle eviction runs on `evictAfterMs`. | Outside `SnapshotStore.tla` scope; epoch `>= 1` already throws before any legacy upload in `blob-store.ts`. |
 
@@ -121,18 +122,29 @@ In mode `fix`, every safety invariant holds across all reachable interleavings.
 
 | Alternative | Why Rejected |
 |---|---|
-| Keep `probeSnapshot(...).catch(() => null)` in `sweepIdleSessions` and rely only on `blob-store.ts` | Still disconnects warm handles, releases workspaces, triggers redundant failing `checkpoint` and `dehydrate` probes, and fails open on any custom store without the blob fence. |
-| Delete the unmarked local folder when `probeSnapshot` fails | Destroys the only copy of a legacy-only session during a transient storage error. |
-| Change `sweepIdleSessions` return type to `{ reclaimed, skipped }` | Breaks existing callers and tests that expect `Promise<number>`. Adding a read-only `evictionProbeSkipCount()` method preserves full compatibility. |
-| Fold storage probe modeling into `RuntimeLoss.tla` or `TurnCommit.tla` | Explodes the state space of existing models and violates the directed-model architecture of `docs/formal/session-orchestration/`. |
+| Swallow probe error in `dehydrate`/`checkpoint` and return without uploading (PR `#499`) | Hides storage failures from callers (`SessionManager` retries and eviction accounting) and makes callers think dehydration succeeded. |
+| Check only `error.code === "BlobNotFound"` (PR `#499`) | Real `@azure/storage-blob` `RestError` objects place the service error code in `error.details.errorCode`, while `error.code` may be `"RestError"` or absent. Checking `error?.details?.errorCode \|\| error?.code` matches `isArtifactCreateConflict`. |
+| Add conditional `ifMatch`/`ifNoneMatch` to legacy uploads now | Exceeds the owner-approved scope for items 1-3 of `#317`; tracked as follow-up (item 4). |
+| Keep `probeSnapshot(...).catch(() => null)` in `sweepIdleSessions` and rely only on `blob-store.ts` | Still disconnects warm handles, releases workspaces, triggers redundant failing `checkpoint` and `dehydrate` probes, and fails open on custom stores without the blob fence. |
+| Probe before checking `_legacyPublishBlocker` in `sweepIdleSessions` | Holds dirty or cut first-turn folders, warm handles, workspaces, and background shells during a storage outage even though both branches delete them without upload. Checking `_legacyPublishBlocker` first preserves `#376` and `#382` reclaim behavior. |
+| Change `sweepIdleSessions` return type to `{ reclaimed, skipped }` | Breaks existing callers and tests expecting `Promise<number>`. Adding a read-only `evictionProbeSkipCount()` method preserves compatibility. |
+| Fold storage probe modeling into `RuntimeLoss.tla` or `TurnCommit.tla` | Explodes existing model state spaces and violates the directed-model architecture of `docs/formal/session-orchestration/`. |
 
 ## Compatibility and Risks
 
+| Surface | Compatibility |
+|---|---|
+| SDK exports, `sweepIdleSessions` return type, event shapes, blob keys, metadata | Unchanged (`evictionProbeSkipCount()` is purely additive). |
+| Live Azure Storage Blob and test fakes | Live Azure returns 404 with `details.errorCode: "BlobNotFound"`; fakes without `getProperties` throw `TypeError` (updated in PR `#499`). |
+| Outage and drain behavior | Clean unmarked folders wait on disk; marked and blocked dirty/cut folders still reclaim locally without probing. |
+
 - Public SDK exports, method signatures, `sweepIdleSessions` return type (`Promise<number>`), event types, blob naming, and stored metadata formats stay unchanged.
 - `SessionManager.evictionProbeSkipCount()` is purely additive.
-- During a storage outage, unmarked idle sessions remain on local disk until a later sweep succeeds. Marked sessions (`committedMarker` present) still reclaim locally with zero storage probes.
-- During `gracefulShutdown` (`sweepIdleSessions(1)`), a probe failure leaves an unmarked folder on disk; if the pod disk is ephemeral and the session was legacy-only with no blob copy, that local state is lost on exit.
-- Probing before warm-handle disconnect avoids disconnecting idle sessions during transient probe errors. Re-checking `_drainKeepsCut` after the probe keeps cut sessions when drain starts mid-probe.
+- Live Azure Storage Blob returns HTTP 404 with `details.errorCode: "BlobNotFound"` for missing blobs, so empty-store behavior is preserved.
+- Any unit test fake `containerClient` that omits `getProperties` throws `TypeError` instead of falling through to legacy upload. All three such fakes in this repository were updated in PR `#499` under the owner relaxation below.
+- During a storage outage, clean unmarked idle sessions remain on disk (with warm handles and workspaces untouched) until a later sweep succeeds. Marked folders and dirty or cut unmarked folders (`_legacyPublishBlocker`) still reclaim locally and release workspaces with zero storage probes.
+- During `gracefulShutdown` (`sweepIdleSessions(1)`), a failed probe leaves a clean unmarked folder on disk. If disk is ephemeral and no up-to-date legacy blob exists, that local state is lost on exit.
+- Re-checking `_drainKeepsCut` after the probe preserves cut-session protection when a drain starts mid-probe.
 
 ## Rules Relaxed for This Change
 
@@ -145,11 +157,13 @@ In mode `fix`, every safety invariant holds across all reachable interleavings.
 
 | Claim | Repository | Location | Commit |
 |---|---|---|---|
-| `dehydrate` fail-closed probe catch and legacy upload | `pilotswarm` | `packages/sdk/src/blob-store.ts:249-265`, `packages/sdk/src/blob-store.ts:301` | `80526dcd3721fa049a7b1c21d7fd9f533da3ba5e` |
-| `checkpoint` fail-closed probe catch and legacy upload | `pilotswarm` | `packages/sdk/src/blob-store.ts:398-413`, `packages/sdk/src/blob-store.ts:432` | `80526dcd3721fa049a7b1c21d7fd9f533da3ba5e` |
-| Epoch-0 blob name mapping and `isBlobNotFound` in `headSnapshot` | `pilotswarm` | `packages/sdk/src/blob-store.ts:601-603`, `packages/sdk/src/blob-store.ts:626-635` | `80526dcd3721fa049a7b1c21d7fd9f533da3ba5e` |
-| Versioned CAS `commitSnapshot` (`ifMatch` / `ifNoneMatch`) | `pilotswarm` | `packages/sdk/src/blob-store.ts:642-766` | `80526dcd3721fa049a7b1c21d7fd9f533da3ba5e` |
-| `hydrateSnapshot` and legacy `hydrate` | `pilotswarm` | `packages/sdk/src/blob-store.ts:337-381`, `packages/sdk/src/blob-store.ts:768-814` | `80526dcd3721fa049a7b1c21d7fd9f533da3ba5e` |
-| `sweepIdleSessions` fail-open `probeSnapshot(...).catch(() => null)` | `pilotswarm` | `packages/sdk/src/session-manager.ts:2687-2780` | `80526dcd3721fa049a7b1c21d7fd9f533da3ba5e` |
-| Idle and drain sweep callers in worker | `pilotswarm` | `packages/sdk/src/worker.ts:1363-1376`, `packages/sdk/src/worker.ts:1575-1584` | `80526dcd3721fa049a7b1c21d7fd9f533da3ba5e` |
-| Store-wins preamble and `SnapshotConflictError` unpublish handling | `pilotswarm` | `packages/sdk/src/session-lifecycle.ts:298-374`, `packages/sdk/src/session-lifecycle.ts:481-585` | `80526dcd3721fa049a7b1c21d7fd9f533da3ba5e` |
+| `dehydrate` fail-closed probe catch and legacy upload | `pilotswarm` | `packages/sdk/src/blob-store.ts:237-331` | `c953b0eb996ba73319e79bfc1d63e6531ce73349` |
+| `checkpoint` fail-closed probe catch and legacy upload | `pilotswarm` | `packages/sdk/src/blob-store.ts:387-454` | `c953b0eb996ba73319e79bfc1d63e6531ce73349` |
+| Epoch-0 blob name mapping and `isBlobNotFound` in `headSnapshot` | `pilotswarm` | `packages/sdk/src/blob-store.ts:601-603`, `packages/sdk/src/blob-store.ts:626-635`, `packages/sdk/src/blob-store.ts:1250-1253` | `c953b0eb996ba73319e79bfc1d63e6531ce73349` |
+| Versioned CAS `commitSnapshot` (`ifMatch` / `ifNoneMatch`) | `pilotswarm` | `packages/sdk/src/blob-store.ts:642-766` | `c953b0eb996ba73319e79bfc1d63e6531ce73349` |
+| `hydrateSnapshot` and legacy `hydrate` | `pilotswarm` | `packages/sdk/src/blob-store.ts:337-381`, `packages/sdk/src/blob-store.ts:768-814` | `c953b0eb996ba73319e79bfc1d63e6531ce73349` |
+| `sweepIdleSessions` pre-probe blocker check and fail-closed probe skip | `pilotswarm` | `packages/sdk/src/session-manager.ts:2689-2795`, `packages/sdk/src/session-manager.ts:5176-5178` | `c953b0eb996ba73319e79bfc1d63e6531ce73349` |
+| `_legacyPublishBlocker`, `dehydrate`, `_dehydrateUnlocked`, `checkpoint` | `pilotswarm` | `packages/sdk/src/session-manager.ts:4495-4764`, `packages/sdk/src/session-manager.ts:5130-5144` | `c953b0eb996ba73319e79bfc1d63e6531ce73349` |
+| Idle and drain sweep callers in worker | `pilotswarm` | `packages/sdk/src/worker.ts:1363-1376`, `packages/sdk/src/worker.ts:1575-1585` | `c953b0eb996ba73319e79bfc1d63e6531ce73349` |
+| Store-wins preamble and `SnapshotConflictError` unpublish handling | `pilotswarm` | `packages/sdk/src/session-lifecycle.ts:298-374`, `packages/sdk/src/session-lifecycle.ts:481-585` | `c953b0eb996ba73319e79bfc1d63e6531ce73349` |
+| Existing fake blob clients updated in PR `#499` | `pilotswarm` | `packages/sdk/test/local/blob-store.test.js:31-51`, `packages/sdk/test/local/blob-store.test.js:85-96`, `packages/sdk/test/local/blob-store.test.js:115-133` | `80526dcd3721fa049a7b1c21d7fd9f533da3ba5e` |

@@ -4,54 +4,69 @@ Status: Proposed · Stacked on: `waldemort/rule-relaxed-batch-2026-12` (PR `#505
 
 ## Summary
 
-Items 1 and 2 of `#317` already live in the base branch `waldemort/rule-relaxed-batch-2026-12` (`packages/sdk/src/blob-store.ts` and `packages/sdk/test/local/blob-store.test.js`).
-This stacked change completes item 3 in `packages/sdk/src/session-manager.ts` and adds new regression tests. It also delivers the standalone TLA+ model `SnapshotStore.tla` with TLC verification.
+Items 1 and 2 of `#317` already live in base branch `waldemort/rule-relaxed-batch-2026-12` via PR `#499`.
+This stacked change completes item 3 in `packages/sdk/src/session-manager.ts` and adds five regression tests.
+It also delivers the standalone TLA+ model `SnapshotStore.tla` with 26 TLC cases.
 
 ## File Ownership
 
 | File | Role | Planned Changes |
 |---|---|---|
-| `packages/sdk/src/blob-store.ts` | Product fix (items 1 and 2, already in base via PR `#499`) | Already contains `isBlobNotFound`, narrowed `headSnapshot`, and fail-closed `dehydrate` / `checkpoint`. No further edits planned. |
-| `packages/sdk/src/session-manager.ts` | Product fix (item 3) | Add `evictionProbeSkips` counter and `evictionProbeSkipCount()` method; fail closed when `probeSnapshot` throws in `sweepIdleSessions` (no legacy dehydrate, keep local dir and candidate entry, count and trace the skip). |
-| `packages/sdk/test/local/turn-lifecycle.test.js` | New regression tests (item 3) | Append new tests covering `sweepIdleSessions` probe failures (generic error and non-`BlobNotFound` 404), skip counting, warning tracing, candidate retention, and recovery on subsequent sweep. |
-| `docs/formal/session-orchestration/SnapshotStore.tla` | New TLA+ model | Directed model of blob session storage across two workers. Covers `commitSnapshot` CAS, `hydrate`, `dehydrate`, `checkpoint`, sweeps, worker exit, and lock loss across modes `main`, `pr499`, and `fix`. |
-| `docs/formal/session-orchestration/tlc-templates.json` | Packet template | Register `SnapshotStore` constant order and formatting template. |
-| `docs/formal/session-orchestration/cases.json` | Packet case specs | Add all `SnapshotStore` safety, comparison, fault, and witness cases. |
-| `docs/formal/session-orchestration/cases.tsv` | Packet run manifest | Append all `SnapshotStore` cases in run order. |
-| `docs/formal/session-orchestration/CORRESPONDENCE-<sha>-ss1.md` | Model-to-code mapping | Map every `SnapshotStore.tla` action, guard, constant, and invariant to exact `file:line` at HEAD. |
-| `docs/formal/session-orchestration/README.md` | Packet index | Add `SnapshotStore.tla` rows and one line stating which assumptions of `RuntimeLoss` and `TurnCommit` it discharges. |
-| `docs/formal/session-orchestration/SHA256SUMS` | Packet integrity | Refresh checksums for all tracked packet files so `check-packet.sh` passes. |
+| `packages/sdk/src/blob-store.ts` | Product fix (items 1 and 2, landed in base via PR `#499`) | Added `isBlobNotFound(error)`; narrowed `headSnapshot` 404 check; rethrew probe errors in `dehydrate` and `checkpoint`. No further edits here. |
+| `packages/sdk/test/local/blob-store.test.js` | Tests and relaxed stubs (landed in base via PR `#499`) | Added `getProperties` 404 `BlobNotFound` stubs to three existing fake clients; appended four fail-closed regression tests. |
+| `packages/sdk/src/session-manager.ts` | Product fix (item 3, this PR) | Add `evictionProbeSkips` and `evictionProbeSkipCount()`; check `_legacyPublishBlocker` before probing; fail closed on `probeSnapshot` errors in `sweepIdleSessions`. |
+| `packages/sdk/test/local/turn-lifecycle.test.js` | New regression tests (item 3, this PR) | Append five tests covering probe rejection, skip counting, tracing, versioned and legacy recovery, bare 404 end-to-end, and dirty-dir reclaim without probing. |
+| `docs/formal/session-orchestration/SnapshotStore.tla` | New TLA+ model (this PR) | Directed model of blob session storage across two workers covering `commitSnapshot` CAS, `hydrate`, `dehydrate`, `checkpoint`, sweeps, worker exit, and lock loss. |
+| `docs/formal/session-orchestration/tlc-templates.json` | Packet template (this PR) | Register `SnapshotStore` constant order and formatting template. |
+| `docs/formal/session-orchestration/cases.json` and `cases.tsv` | Packet cases (this PR) | Add 26 `SnapshotStore` cases (5 holds, 6 fault-isolation holds, 4 comparisons, 6 deliberate faults, 3 witnesses, 2 design-limit witnesses). |
+| `docs/formal/session-orchestration/CORRESPONDENCE-c953b0eb-ss1.md` | Model-to-code mapping (this PR) | Map every `SnapshotStore.tla` action, guard, constant, and invariant to exact `file:line` at HEAD. |
+| `docs/formal/session-orchestration/README.md` and `SHA256SUMS` | Packet index and integrity (this PR) | Add `SnapshotStore.tla` rows, assumption-discharge line for `RuntimeLoss` and `TurnCommit`, and refreshed checksums. |
 
 `RuntimeLoss.tla`, `WorkerShutdown.tla`, `SnapshotWarmDrop.tla`, and `TurnCommit.tla` are not edited.
 
-## Ordered Implementation Steps
+## Part 1: Items 1 and 2 (Landed in Base via PR `#499`)
+
+These steps already exist in `waldemort/rule-relaxed-batch-2026-12`:
+
+1. Added `isBlobNotFound(error)` in `packages/sdk/src/blob-store.ts` beside `isArtifactCreateConflict`:
+
+```ts
+function isBlobNotFound(error: any): boolean {
+    const errorCode = String(error?.details?.errorCode || error?.code || "");
+    return error?.statusCode === 404 && errorCode === "BlobNotFound";
+}
+```
+
+2. Narrowed `SessionBlobStore.headSnapshot` from `error?.statusCode === 404` to `isBlobNotFound(error)`.
+3. Updated `SessionBlobStore.dehydrate` and `SessionBlobStore.checkpoint` catch blocks to log `"aborting legacy upload and keeping local files"` and rethrow `probeErr`.
+4. Added `getProperties()` stubs returning 404 `BlobNotFound` to three fake clients in `packages/sdk/test/local/blob-store.test.js` under the PR `#499` `existing-test-edit` relaxation, and appended four fail-closed regression tests.
+
+## Part 2: Ordered Steps for Item 3 and Formal Model (This PR)
 
 ### Step 1: Add Failing Regression Tests for Item 3 (TDD Red)
 
-Edit `packages/sdk/test/local/turn-lifecycle.test.js` by appending a new `describe("issue 317: sweepIdleSessions fails closed on snapshot probe errors", ...)` block with four new tests:
+Append a `describe("issue 317: sweepIdleSessions fails closed on snapshot probe errors", ...)` block to `packages/sdk/test/local/turn-lifecycle.test.js`:
 
 1. Unmarked folder with HTTP 503 probe failure: `sweepIdleSessions` returns `0` with no `checkpoint` or `dehydrate`. Local folder and candidate entry stay, `evictionProbeSkipCount()` is `1`, and a warning trace fires.
-2. Recovery as versioned head: the next sweep probes a versioned head and returns `1`. It deletes the stale unmarked folder with zero uploads and removes the candidate entry.
+2. Recovery as versioned head: sweep 2 probes a versioned head and returns `1`. It deletes the stale unmarked folder with zero uploads and removes the candidate entry.
 3. Recovery as legacy-only folder: sweep 1 fails the probe and skips with count `1`. Sweep 2 probes `{ exists: false, version: 0 }`, runs legacy dehydrate, and returns `1`.
 4. End-to-end with `SessionBlobStore`: a bare HTTP 404 rejects `probeSnapshot`. `sweepIdleSessions` returns `0`, uploads nothing, keeps the local folder, counts `1` skip, and traces a warning.
-
-Run `packages/sdk/test/local/turn-lifecycle.test.js` and confirm all four new tests fail before the fix.
+5. Dirty unmarked folder during outage: `writeTurnSentinel` marks the folder dirty and `probeSnapshot` rejects with 503. `sweepIdleSessions` deletes the folder locally, returns `1`, skips probing, and keeps skip count `0`.
 
 ### Step 2: Implement Fail-Closed Probe Handling in `SessionManager`
 
 Edit `packages/sdk/src/session-manager.ts`:
 
-1. Import `type SnapshotProbe` alongside `supportsVersionedSnapshots` from `./snapshot-protocol.js`.
-2. Add a private counter `private evictionProbeSkips = 0;` and a public read-only accessor `evictionProbeSkipCount(): number`.
-3. In `sweepIdleSessions`, inside `_withSessionLock(sessionId, "eviction", ...)`:
-   - After reading `dirExists` and `committedMarker`, if `dirExists && !committedMarker && this.sessionStore && supportsVersionedSnapshots(this.sessionStore)`:
-     - Call `await this.sessionStore.probeSnapshot(sessionId)` inside a `try` / `catch`.
-     - On error: increment `this.evictionProbeSkips`, call `emitSessionManagerTrace(sessionId, \`eviction skipped: snapshot probe failed (${normalizeError(probeErr).message}); keeping local cache\`, { level: "warn" })`, and `return`.
-     - After a successful probe, re-check `if (this._drainKeepsCut(sessionId)) return;` before workspace release or warm-handle disconnect.
-   - Reuse the probed result in the unmarked-dir branch instead of calling `probeSnapshot(...).catch(() => null)`.
+1. Import `type SnapshotProbe` from `./snapshot-protocol.js`.
+2. Add `private evictionProbeSkips = 0;` and public `evictionProbeSkipCount(): number`.
+3. In `sweepIdleSessions`, compute `publishBlocker` before probing so blocked dirty/cut unmarked folders still delete locally without probing.
+4. For clean unmarked folders on a versioned-capable store, probe inside `try`/`catch`; on error increment `evictionProbeSkips`, trace a warning, and `return`.
+5. Re-check `this._drainKeepsCut(sessionId)` after the probe and reuse `probedHead` below.
 
 ```ts
-if (dirExists && !committedMarker && this.sessionStore && supportsVersionedSnapshots(this.sessionStore)) {
+const publishBlocker = dirExists && !committedMarker ? this._legacyPublishBlocker(sessionId) : null;
+let probedHead: SnapshotProbe | null = null;
+if (dirExists && !committedMarker && !publishBlocker && this.sessionStore && supportsVersionedSnapshots(this.sessionStore)) {
     try {
         probedHead = await this.sessionStore.probeSnapshot(sessionId);
     } catch (probeErr: unknown) {
@@ -66,33 +81,28 @@ if (dirExists && !committedMarker && this.sessionStore && supportsVersionedSnaps
 ### Step 3: Build, Typecheck, and Verify Item 3 Tests (TDD Green)
 
 1. Run `npm run build --workspace=pilotswarm-sdk && npm run lint --workspace=pilotswarm-sdk`.
-2. Run all targeted Vitest and `node --test` files listed in `test-spec.md`.
-3. Confirm zero existing tests fail or need edits.
+2. Run all targeted Vitest and `node --test` suites in `test-spec.md`.
+3. Confirm zero existing tests fail or require edits.
 
 ### Step 4: Author `SnapshotStore.tla` and Formal Packet Files
 
-1. Create `docs/formal/session-orchestration/SnapshotStore.tla` with:
-   - Two workers (`w1`, `w2`), one session, store head (`none`, `legacy`, `versioned` + version + ETag), and probe outcomes (`known`, `absent`, `failed`, `other404`).
-   - Actions for `commitSnapshot` (`ifMatch`/`ifNoneMatch`), `hydrate`, `dehydrate`, `checkpoint`, idle sweep, drain sweep + worker exit (`LocalSurvivesExit`), and bounded lock loss.
-   - Modes `main`, `pr499`, `fix`, plus isolated fault flags (`fail-open-dehydrate`, `fail-open-checkpoint`, `any-404-absent`, `swallow-sweep-probe`, `no-cas-condition`, `hydrate-uncommitted`).
-   - Safety invariants and witnesses (including the `#317` overwrite in `main`, permanent outage design limit, and drain legacy-only loss design limit).
-2. Add the template entry in `tlc-templates.json` and all cases in `cases.json` and `cases.tsv`.
-3. Run `tlc_cases.py gen`, SANY syntax checking, and exhaustive TLC (`tla2tools.jar` v1.7.4) on every `SnapshotStore` case.
-4. Confirm every case hits its exact expected result (`PASS` or expected `safety` violation) with zero timeouts and non-vacuous state counts.
-5. Author `CORRESPONDENCE-<sha>-ss1.md`, update `README.md` (including the one line on `RuntimeLoss` and `TurnCommit` assumptions discharged), regenerate `SHA256SUMS`, and verify `./docs/formal/session-orchestration/check-packet.sh`.
+1. Write `docs/formal/session-orchestration/SnapshotStore.tla` for two workers with `none`, `legacy`, and `versioned` heads and `known`, `absent`, `failed`, and `other404` probes. Model `commitSnapshot` CAS, `hydrate`, `dehydrate`, `checkpoint`, sweeps, drain exit, and lock loss.
+2. Register `SnapshotStore` in `tlc-templates.json` and add 26 cases to `cases.json` and `cases.tsv`. Match the packet `mode`/`meaning` taxonomy and include six `ss.iso-*` isolation holds.
+3. Run `tlc_cases.py gen`, SANY, and exhaustive TLC (`tla2tools.jar` v1.7.4, Java 21) on every `SnapshotStore` case.
+4. Write `CORRESPONDENCE-c953b0eb-ss1.md` with exact HEAD line numbers, update `README.md` (including the `RuntimeLoss`/`TurnCommit` assumption-discharge line), refresh `SHA256SUMS`, and verify `./docs/formal/session-orchestration/check-packet.sh`.
 
 ### Step 5: Final Verification
 
 1. Run `node scripts/check-repository-privacy.mjs`.
-2. Verify `git diff` does not modify `RuntimeLoss.tla`, `WorkerShutdown.tla`, `SnapshotWarmDrop.tla`, `TurnCommit.tla`, or `CHANGELOG.md`.
+2. Verify `RuntimeLoss.tla`, `WorkerShutdown.tla`, `SnapshotWarmDrop.tla`, `TurnCommit.tla`, and `CHANGELOG.md` are untouched.
 
 ## Source References
 
 | Target | Location | Commit |
 |---|---|---|
-| `SessionManager.sweepIdleSessions` | `packages/sdk/src/session-manager.ts:2687-2780` | `80526dcd3721fa049a7b1c21d7fd9f533da3ba5e` |
-| `SessionManager.shutdownCount` (existing counter pattern) | `packages/sdk/src/session-manager.ts:5152-5154` | `80526dcd3721fa049a7b1c21d7fd9f533da3ba5e` |
-| `emitSessionManagerTrace` | `packages/sdk/src/session-manager.ts:216-231` | `80526dcd3721fa049a7b1c21d7fd9f533da3ba5e` |
-| `SessionBlobStore` fail-closed methods (PR `#499`) | `packages/sdk/src/blob-store.ts:237-454`, `packages/sdk/src/blob-store.ts:626-766` | `80526dcd3721fa049a7b1c21d7fd9f533da3ba5e` |
-| Formal packet runner and checker | `docs/formal/session-orchestration/run-tlc.sh`, `docs/formal/session-orchestration/check-packet.sh` | `80526dcd3721fa049a7b1c21d7fd9f533da3ba5e` |
-| Existing `turn-lifecycle.test.js` eviction tests | `packages/sdk/test/local/turn-lifecycle.test.js:610-709` | `80526dcd3721fa049a7b1c21d7fd9f533da3ba5e` |
+| `SessionManager.sweepIdleSessions` | `packages/sdk/src/session-manager.ts:2689-2795` | `c953b0eb996ba73319e79bfc1d63e6531ce73349` |
+| `SessionManager.evictionProbeSkipCount` | `packages/sdk/src/session-manager.ts:5176-5178` | `c953b0eb996ba73319e79bfc1d63e6531ce73349` |
+| `SessionManager` legacy publish paths | `packages/sdk/src/session-manager.ts:4495-4764`, `packages/sdk/src/session-manager.ts:5130-5144` | `c953b0eb996ba73319e79bfc1d63e6531ce73349` |
+| `SessionBlobStore` fail-closed methods (PR `#499`) | `packages/sdk/src/blob-store.ts:237-454`, `packages/sdk/src/blob-store.ts:626-766`, `packages/sdk/src/blob-store.ts:1250-1253` | `c953b0eb996ba73319e79bfc1d63e6531ce73349` |
+| Formal packet runner and checker | `docs/formal/session-orchestration/run-tlc.sh`, `docs/formal/session-orchestration/check-packet.sh` | `c953b0eb996ba73319e79bfc1d63e6531ce73349` |
+| Existing `turn-lifecycle.test.js` eviction tests | `packages/sdk/test/local/turn-lifecycle.test.js:610-709` | `c953b0eb996ba73319e79bfc1d63e6531ce73349` |

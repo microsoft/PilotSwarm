@@ -249,6 +249,12 @@ fault.ss-any-404-absent	fault.ss-any-404-absent.cfg	SnapshotStore
 fault.ss-swallow-sweep-probe	fault.ss-swallow-sweep-probe.cfg	SnapshotStore
 fault.ss-no-cas-condition	fault.ss-no-cas-condition.cfg	SnapshotStore
 fault.ss-hydrate-uncommitted	fault.ss-hydrate-uncommitted.cfg	SnapshotStore
+ss.iso-fail-open-dehydrate	ss.iso-fail-open-dehydrate.cfg	SnapshotStore
+ss.iso-fail-open-checkpoint	ss.iso-fail-open-checkpoint.cfg	SnapshotStore
+ss.iso-any-404-absent	ss.iso-any-404-absent.cfg	SnapshotStore
+ss.iso-swallow-sweep-probe	ss.iso-swallow-sweep-probe.cfg	SnapshotStore
+ss.iso-no-cas-condition	ss.iso-no-cas-condition.cfg	SnapshotStore
+ss.iso-hydrate-uncommitted	ss.iso-hydrate-uncommitted.cfg	SnapshotStore
 wit.ss-stale-unmarked-skipped	wit.ss-stale-unmarked-skipped.cfg	SnapshotStore
 wit.ss-cas-rejected	wit.ss-cas-rejected.cfg	SnapshotStore
 wit.ss-hydrated-committed	wit.ss-hydrated-committed.cfg	SnapshotStore
