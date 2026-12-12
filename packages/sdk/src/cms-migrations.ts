@@ -37,6 +37,7 @@ import { workflowRerunMigration } from "./migrations/workflow-rerun-0104.js";
 import { catalogAndEventWakeMigration } from "./migrations/catalog-and-event-wake-0105.js";
 import { turnControlSoftDeleteMigration } from "./migrations/turn-control-soft-delete-0106.js";
 import { decisionPerformanceMigration } from "./migrations/decision-performance-0107.js";
+import { turnControlAttemptFenceMigration } from "./migrations/turn-control-attempt-fence-0108.js";
 
 /**
  * Return the ordered list of CMS migrations for a given schema.
@@ -454,6 +455,7 @@ export function CMS_MIGRATIONS(schema: string): MigrationEntry[] {
         { version: "0105", name: "session_catalog_perf_and_event_notify", sql: catalogAndEventWakeMigration(schema) },
         { version: "0106", name: "turn_control_soft_delete", sql: turnControlSoftDeleteMigration(schema) },
         { version: "0107", name: "decision_performance", steps: decisionPerformanceMigration(schema) },
+        { version: "0108", name: "turn_control_attempt_fence", sql: turnControlAttemptFenceMigration(schema) },
     ];
 }
 

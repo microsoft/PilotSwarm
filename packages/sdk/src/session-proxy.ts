@@ -2338,6 +2338,8 @@ export function registerActivities(
         const tc = turnControlPath && catalog
             ? {
                 turn: input.turnIndex ?? 0,
+                /** Per-attempt identifier (migration 0108) fencing late CMS writebacks at the same turn index. */
+                attemptId: randomUUID(),
                 carried: (Array.isArray(input.carriedSteers) ? input.carriedSteers : [])
                     .filter((c): c is LateSteer => !!c && Number.isFinite(Number(c.seq)) && typeof c.text === "string"),
                 live: null as LiveTurnControl | null,
@@ -5301,7 +5303,7 @@ export function registerActivities(
             if (tc) {
                 const started = await cmsRetryCritical(
                     `runTurn.preTurn turnStart session=${input.sessionId} turn=${tc.turn}`,
-                    () => catalog!.turnStart(input.sessionId, tc.turn, promptRecords, workerNodeId),
+                    () => catalog!.turnStart(input.sessionId, tc.turn, promptRecords, workerNodeId, tc.attemptId),
                     (msg) => activityCtx.traceInfo(msg),
                 );
                 tc.started = true;
@@ -6058,6 +6060,7 @@ export function registerActivities(
                         lastError: updates.lastError ?? null,
                         waitReason: updates.waitReason ?? null,
                         currentIteration: input.turnIndex ?? 0,
+                        ...(tc ? { attemptId: tc.attemptId } : {}),
                     }),
                     (msg) => activityCtx.traceInfo(msg),
                 );

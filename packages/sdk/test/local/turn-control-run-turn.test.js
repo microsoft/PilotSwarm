@@ -1177,3 +1177,61 @@ describe("runTurnV4: a turn whose activity lock is lost (review SF-5, #382)", ()
         expect((await t.storeA.probeSnapshot(t.sessionId)).exists).toBe(false);
     });
 });
+
+describe("runTurnV4: attempt-scoped writeback fence (issue #386)", () => {
+    it("passes the same non-empty attemptId to turnStart and completeTurnWriteback, and a distinct attemptId on retry at the same turn index", async () => {
+        const seenStarts = [];
+        const seenWritebacks = [];
+        const mkExtras = () => ({
+            turnStart: vi.fn(async (...args) => { seenStarts.push(args); return { stopped: false, controls: [] }; }),
+            completeTurnWriteback: vi.fn(async (input) => { seenWritebacks.push(input); return false; }),
+            turnEnd: vi.fn(async () => ({ stopped: false, late: [] })),
+        });
+
+        await makeRunTurnHarness({ catalogExtras: mkExtras() }).runTurn("s", { turnIndex: 5 }, "runTurnV4");
+        await makeRunTurnHarness({ catalogExtras: mkExtras() }).runTurn("s", { turnIndex: 5 }, "runTurnV4");
+
+        expect(seenStarts).toHaveLength(2);
+        expect(seenWritebacks).toHaveLength(2);
+        const attemptA = seenStarts[0][4];
+        const attemptB = seenStarts[1][4];
+        expect(typeof attemptA).toBe("string");
+        expect(attemptA.length).toBeGreaterThan(0);
+        expect(typeof attemptB).toBe("string");
+        expect(attemptB.length).toBeGreaterThan(0);
+        expect(attemptA).not.toBe(attemptB);
+        expect(seenWritebacks[0].attemptId).toBe(attemptA);
+        expect(seenWritebacks[1].attemptId).toBe(attemptB);
+    });
+
+    it("keeps the same attemptId across in-attempt turnStart retries and omits attemptId on runTurnV3", async () => {
+        const startAttempts = [];
+        let failOnce = true;
+        const v4Extras = {
+            turnStart: vi.fn(async (...args) => {
+                startAttempts.push(args[4]);
+                if (failOnce) {
+                    failOnce = false;
+                    throw Object.assign(new Error("transient db error"), { code: "08006" });
+                }
+                return { stopped: false, controls: [] };
+            }),
+            completeTurnWriteback: vi.fn(async () => false),
+            turnEnd: vi.fn(async () => ({ stopped: false, late: [] })),
+        };
+        await makeRunTurnHarness({ catalogExtras: v4Extras }).runTurn("s", { turnIndex: 3 }, "runTurnV4");
+        expect(startAttempts).toHaveLength(2);
+        expect(typeof startAttempts[0]).toBe("string");
+        expect(startAttempts[0]).toBe(startAttempts[1]);
+        expect(v4Extras.completeTurnWriteback.mock.calls[0][0].attemptId).toBe(startAttempts[0]);
+
+        const v3Writebacks = [];
+        const v3Extras = {
+            setActiveTurnIndex: vi.fn(async () => {}),
+            completeTurnWriteback: vi.fn(async (input) => { v3Writebacks.push(input); return false; }),
+        };
+        await makeRunTurnHarness({ catalogExtras: v3Extras }).runTurn("legacy", { turnIndex: 3 }, "runTurnV3");
+        expect(v3Writebacks).toHaveLength(1);
+        expect(v3Writebacks[0].attemptId).toBeUndefined();
+    });
+});
