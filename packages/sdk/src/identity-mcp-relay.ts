@@ -20,7 +20,7 @@ import path from "node:path";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { getIdentityTokenResource, resolveIdentityTokenResources, type IdentityTokenResource } from "./identity-token-resources.js";
 import { currentIdentityUserFetch, type IdentityUserDelegation } from "./identity-user-fetch.js";
-import { identityTokenMaskedPath } from "./identity-token-broker.js";
+import { identityTokenMaskedPath, IDENTITY_SIGNIN_PENDING } from "./identity-token-broker.js";
 
 export const IDENTITY_MCP_RELAY_SOCKET_ENV = "PILOTSWARM_IDENTITY_RELAY_SOCKET";
 export const IDENTITY_MCP_RELAY_TICKET_ENV = "PILOTSWARM_IDENTITY_RELAY_TICKET";
@@ -52,6 +52,11 @@ export interface IdentityMcpRelayHost {
     open(request: { sessionId: string; server: string; credentialTarget: string }): Promise<IdentityMcpRelayOpen>;
     closeSession(sessionId: string): void;
     closeAll(): void;
+    /**
+     * True once after a request of this session answered IDENTITY_SIGNIN_PENDING. The CLI drops such a server, so the
+     * session must be recreated on its next turn for the server to connect again with the owner's approval.
+     */
+    takeSignInPending?(sessionId: string): boolean;
 }
 
 /** One request, sent as the session's owner. */
@@ -114,6 +119,7 @@ export function createIdentityMcpRelayHost(options: {
         sockets: Set<net.Socket>;
     }
     const relays = new Map<string, Relay>();
+    const signInPending = new Set<string>();
     const keyOf = (sessionId: string, server: string) => `${sessionId}\u0000${server}`;
 
     const claim = (relay: Relay, presented: unknown): boolean => {
@@ -192,7 +198,10 @@ export function createIdentityMcpRelayHost(options: {
                 }
                 if (inFlight >= MAX_IN_FLIGHT) { write(errorFrame(frame?.id, new RelayError(IDENTITY_RELAY_FRAME_INVALID, "Too many requests in flight."))); continue; }
                 inFlight++;
-                handleFrame(relay, frame).then(write, (err) => write(errorFrame(frame?.id, err))).finally(() => { inFlight--; });
+                handleFrame(relay, frame).then(write, (err) => {
+                    if (err?.code === IDENTITY_SIGNIN_PENDING) signInPending.add(relay.sessionId);
+                    write(errorFrame(frame?.id, err));
+                }).finally(() => { inFlight--; });
             }
         });
     };
@@ -239,9 +248,14 @@ export function createIdentityMcpRelayHost(options: {
         },
         closeSession(sessionId) {
             for (const [key, relay] of [...relays]) if (relay.sessionId === sessionId) closeRelay(key);
+            signInPending.delete(sessionId);
         },
         closeAll() {
             for (const key of [...relays.keys()]) closeRelay(key);
+            signInPending.clear();
+        },
+        takeSignInPending(sessionId) {
+            return signInPending.delete(sessionId);
         },
     };
 }

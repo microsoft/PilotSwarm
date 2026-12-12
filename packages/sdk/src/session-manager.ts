@@ -4406,7 +4406,9 @@ export class SessionManager {
                 );
                 await this._cancelAndDisconnect(sessionId, existing, "an epoch start");
                 this._forgetWarmSession(sessionId);
-            } else if (bindingChanged || inheritedPolicyChanged || existing.requiresModelRebind(config)) {
+            } else if (bindingChanged || inheritedPolicyChanged || existing.requiresModelRebind(config)
+                || (mcpContext === "me" && mcpRelay?.takeSignInPending?.(sessionId) === true)) {
+                // A relayed MCP server that answered sign-in pending was dropped by the CLI: resume, so it connects again.
                 console.warn(
                     `[SessionManager] model or agent configuration changed for ${sessionId}; ` +
                     `disconnecting warm Copilot session so it can resume with the updated configuration.`,
