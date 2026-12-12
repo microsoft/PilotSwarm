@@ -602,3 +602,218 @@ describe("provider_inference_operations ledger", () => {
         expect(await store.usageBreakdown(other, false, "model", filters)).toEqual([]);
     });
 });
+
+describe("decision performance migration 0107 (issue #343)", () => {
+    const OWNER_SETTLED_INDEX = "provider_inference_operations_owner_settled";
+    const PROVIDER_SETTLED_INDEX = "provider_inference_operations_provider_settled";
+
+    it("upgrades 0106 to 0107 idempotently, matches fresh install, preserves chat ledger, and escapes quoted schema", { timeout: TIMEOUT }, async () => {
+        const entry = CMS_MIGRATIONS("registry_check").find((m) => m.version === "0107");
+        expect(entry, "migration 0107 must be registered").toBeDefined();
+        expect(entry.name).toBe("decision_performance");
+
+        const pool = new pg.Pool({ connectionString: getEnv().store, max: 2 });
+        const id = tag();
+        const upgraded = `pio107_${id}_u`, fresh = `pio107_${id}_f`, quoted = `pio107_${id}_"q`;
+        const query = (sql, params) => pool.query(sql, params);
+        const qId = (s) => `"${s.replace(/"/g, '""')}"`;
+        try {
+            await runMigrations(pool, upgraded, CMS_MIGRATIONS(upgraded).filter((m) => m.version <= "0106"), CMS_LOCK_SEED);
+            await query(`SELECT ${qId(upgraded)}.cms_provider_settle_turn('chat-0106', 0, 'team', 'team:gpt', NULL, 'user', NULL, 40, 10, 0, 0)`);
+            const before = await schemaSnapshot(query, upgraded);
+
+            // Warm connection calls summary helpers before 0107 to verify rolling-deploy safety.
+            const warm = await pool.connect();
+            try {
+                await warm.query(`SELECT ${qId(upgraded)}.cms_provider_usage_summary(NULL, TRUE, 7, NULL)`);
+                await warm.query(`SELECT ${qId(upgraded)}.cms_provider_usage_agents(NULL, TRUE, 7, NULL)`);
+                await warm.query(`SELECT ${qId(upgraded)}.cms_provider_usage_agents_cluster(NULL, TRUE, 7, NULL)`);
+
+                await runMigrations(pool, upgraded, CMS_MIGRATIONS(upgraded).filter((m) => m.version <= "0107"), CMS_LOCK_SEED);
+                const after = await schemaSnapshot(query, upgraded);
+                expect(chatLedger(after)).toEqual(chatLedger(before));
+
+                await rerun(query, CMS_MIGRATIONS(upgraded).find((m) => m.version === "0107"));
+                expect(snapshotDifferences(after, await schemaSnapshot(query, upgraded))).toEqual({});
+
+                await runMigrations(pool, fresh, CMS_MIGRATIONS(fresh).filter((m) => m.version <= "0107"), CMS_LOCK_SEED);
+                const installed = await schemaSnapshot(query, fresh);
+                const catalogOnly = ({ data, ...rest }) => rest;
+                expect(snapshotDifferences(catalogOnly(after), catalogOnly(installed))).toEqual({});
+
+                // Warm connection continues to work cleanly after DROP + CREATE of summary-row helpers.
+                const warmSummary = await warm.query(`SELECT ${qId(upgraded)}.cms_provider_usage_summary(NULL, TRUE, 7, NULL) AS s`);
+                expect(warmSummary.rows[0].s.windows.day.total).toBe(50);
+                await warm.query(`SELECT ${qId(upgraded)}.cms_provider_usage_agents(NULL, TRUE, 7, NULL)`);
+                await warm.query(`SELECT ${qId(upgraded)}.cms_provider_usage_agents_cluster(NULL, TRUE, 7, NULL)`);
+            } finally {
+                warm.release();
+            }
+
+            // Quote-bearing schema name executes migration 0107 cleanly.
+            const plain = `pio107_${id}_p`;
+            try {
+                await runMigrations(pool, plain, CMS_MIGRATIONS(plain).filter((m) => m.version <= "0106"), CMS_LOCK_SEED);
+                await query(`ALTER SCHEMA ${qId(plain)} RENAME TO ${qId(quoted)}`);
+                await rerun(query, CMS_MIGRATIONS(quoted).find((m) => m.version === "0107"));
+                const sharedRows = await query(`SELECT * FROM ${qId(quoted)}.cms_provider_shared_credentials()`);
+                expect(sharedRows.rows).toEqual([]);
+            } finally {
+                await query(`DROP SCHEMA IF EXISTS ${qId(plain)} CASCADE`);
+                await query(`DROP SCHEMA IF EXISTS ${qId(quoted)} CASCADE`);
+            }
+        } finally {
+            await query("ROLLBACK").catch(() => {});
+            await query(`DROP SCHEMA IF EXISTS ${qId(upgraded)} CASCADE`);
+            await query(`DROP SCHEMA IF EXISTS ${qId(fresh)} CASCADE`);
+            await pool.end();
+        }
+    });
+
+    it("creates valid partial composite indexes and EXPLAIN uses them for owner and provider summary reads", { timeout: TIMEOUT }, async () => {
+        const pool = new pg.Pool({ connectionString: getEnv().store, max: 2 });
+        const schema = `pio107_${tag()}_idx`;
+        try {
+            await runCmsMigrations(pool, schema);
+            const { rows: idxRows } = await pool.query(
+                `SELECT idx.relname AS index_name, i.indisvalid AS valid, i.indisready AS ready,
+                        i.indnkeyatts::INTEGER AS key_count,
+                        pg_get_expr(i.indpred, i.indrelid) AS predicate,
+                        array_agg(a.attname ORDER BY keys.ordinality)::TEXT[] AS key_columns
+                   FROM pg_index i
+                   JOIN pg_class idx ON idx.oid = i.indexrelid
+                   JOIN pg_class tbl ON tbl.oid = i.indrelid
+                   JOIN pg_namespace n ON n.oid = tbl.relnamespace
+                   CROSS JOIN LATERAL unnest(i.indkey::SMALLINT[]) WITH ORDINALITY AS keys(attnum, ordinality)
+                   JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = keys.attnum
+                  WHERE n.nspname = $1 AND tbl.relname = $2
+                    AND idx.relname = ANY($3::TEXT[]) AND keys.ordinality <= i.indnkeyatts
+                  GROUP BY idx.relname, i.indisvalid, i.indisready, i.indnkeyatts,
+                           pg_get_expr(i.indpred, i.indrelid)
+                  ORDER BY idx.relname`,
+                [schema, TABLE, [OWNER_SETTLED_INDEX, PROVIDER_SETTLED_INDEX]],
+            );
+            expect(idxRows).toEqual([
+                {
+                    index_name: OWNER_SETTLED_INDEX, valid: true, ready: true, key_count: 2,
+                    predicate: "(settled_at IS NOT NULL)", key_columns: ["owner_user_id", "settled_at"],
+                },
+                {
+                    index_name: PROVIDER_SETTLED_INDEX, valid: true, ready: true, key_count: 2,
+                    predicate: "(settled_at IS NOT NULL)", key_columns: ["provider_name", "settled_at"],
+                },
+            ]);
+
+            // Seed 5,000 settled rows across 50 owners and 10 providers (plus unowned rows) and ANALYZE.
+            await pool.query(`
+                INSERT INTO "${schema}".provider_inference_operations
+                    (operation_id, attempt, capability, purpose, session_id, provider_name, model_qualified,
+                     owner_user_id, charge_class, agent_id, tokens_input, tokens_output, tokens_total, settled_at)
+                SELECT 'op-' || g, 1, 'decision', 'workflow-decision', 'sess-' || (g % 100),
+                       'prov-' || (g % 10), 'prov-' || (g % 10) || ':m',
+                       CASE WHEN g <= 10 THEN NULL ELSE (g % 50) + 1 END,
+                       CASE WHEN g <= 10 THEN 'system' ELSE 'user' END,
+                       'agent-1', 10, 5, 15,
+                       now() - ((g % 300) || ' minutes')::interval
+                  FROM generate_series(1, 5000) g;
+                ANALYZE "${schema}".provider_inference_operations;
+                ANALYZE "${schema}".provider_usage_ledger;
+            `);
+
+            const ownerPlan = (await pool.query(
+                `EXPLAIN (COSTS OFF) SELECT * FROM "${schema}".cms_provider_usage_summary_rows(7, FALSE, now() - interval '7 days', NULL)`,
+            )).rows.map((r) => r["QUERY PLAN"]).join("\n");
+            expect(ownerPlan).toContain(OWNER_SETTLED_INDEX);
+
+            const providerPlan = (await pool.query(
+                `EXPLAIN (COSTS OFF) SELECT * FROM "${schema}".cms_provider_usage_summary_rows(NULL, TRUE, now() - interval '7 days', ARRAY['prov-3'])`,
+            )).rows.map((r) => r["QUERY PLAN"]).join("\n");
+            expect(providerPlan).toContain(PROVIDER_SETTLED_INDEX);
+
+            // NULL viewer with p_is_admin = FALSE preserves IS NOT DISTINCT FROM semantics for NULL owner_user_id rows.
+            const nullOwnerRows = await pool.query(
+                `SELECT count(*)::INTEGER AS n FROM "${schema}".cms_provider_usage_summary_rows(NULL, FALSE, now() - interval '7 days', NULL)`,
+            );
+            expect(nullOwnerRows.rows[0].n).toBe(10);
+        } finally {
+            await pool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+            await pool.end();
+        }
+    });
+
+    it("summary-row helpers survive adding a new column to provider_usage_ledger", { timeout: TIMEOUT }, async () => {
+        const pool = new pg.Pool({ connectionString: getEnv().store, max: 2 });
+        const schema = `pio107_${tag()}_col`;
+        try {
+            await runCmsMigrations(pool, schema);
+            const store = new ProviderStore(pool, schema);
+            await pool.query(`SELECT "${schema}".cms_provider_settle_turn('chat-col', 0, 'team', 'team:gpt', NULL, 'user', 'agent-a', 100, 20, 0, 0)`);
+            const opId = `op-${tag()}`;
+            expect(await store.claimInferenceOperation({
+                operationId: opId, attempt: 1, capability: "generic", purpose: "generic-inference",
+                sessionId: "wf-col", workflowRunId: "run-col", nodeExecutionId: "node-col",
+                providerName: "team", modelQualified: "team:decision-1", ownerUserId: null,
+                chargeClass: "user", agentId: "agent-a",
+            })).toBe(true);
+            expect(await store.settleInferenceOperation({ operationId: opId, attempt: 1, tokensInput: 30, tokensOutput: 10 })).toBe(true);
+
+            // Simulate a future migration adding a column to provider_usage_ledger.
+            await pool.query(`ALTER TABLE "${schema}".provider_usage_ledger ADD COLUMN extra_future_col TEXT DEFAULT 'v2'`);
+
+            const rows = await pool.query(`SELECT * FROM "${schema}".cms_provider_usage_summary_rows(NULL, TRUE, now() - interval '7 days', NULL)`);
+            expect(rows.rows).toHaveLength(2);
+            const clusterRows = await pool.query(`SELECT * FROM "${schema}".cms_provider_usage_summary_rows_cluster(NULL, TRUE, now() - interval '7 days', NULL)`);
+            expect(clusterRows.rows).toHaveLength(2);
+
+            const summary = (await pool.query(`SELECT "${schema}".cms_provider_usage_summary(NULL, TRUE, 7, NULL) AS s`)).rows[0].s;
+            expect(summary.windows.day.total).toBe(160);
+            expect(summary.windows.day.turns).toBe(1);
+            expect(summary.windows.day.operations).toBe(1);
+
+            const agents = (await pool.query(`SELECT "${schema}".cms_provider_usage_agents(NULL, TRUE, 7, NULL) AS a`)).rows[0].a;
+            expect(agents.agents[0].total).toBe(160);
+            const clusterAgents = (await pool.query(`SELECT "${schema}".cms_provider_usage_agents_cluster(NULL, TRUE, 7, NULL) AS a`)).rows[0].a;
+            expect(clusterAgents.agents[0].total).toBe(160);
+        } finally {
+            await pool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+            await pool.end();
+        }
+    });
+
+    it("ProviderStore.sharedCredentials filters to class = 'shared' in SQL and excludes personal secrets", { timeout: TIMEOUT }, async () => {
+        const pool = new pg.Pool({ connectionString: getEnv().store, max: 2 });
+        const schema = `pio107_${tag()}_cred`;
+        try {
+            await runCmsMigrations(pool, schema);
+            const store = new ProviderStore(pool, schema);
+            const owner = Number((await pool.query(
+                `INSERT INTO "${schema}".users (provider, subject, email, display_name)
+                 VALUES ('test-idp', 'alice', 'alice@example.test', 'Alice') RETURNING user_id`,
+            )).rows[0].user_id);
+            await pool.query(
+                `SELECT * FROM "${schema}".cms_provider_create($1,'openai','shared',NULL,$2,'https://a.example.invalid/openai/v1',NULL,TRUE)`,
+                ["shared-a", JSON.stringify({ kind: "apiKey", value: "shared-key-a" })],
+            );
+            await pool.query(
+                `SELECT * FROM "${schema}".cms_provider_create($1,'openai','personal',$2,$3,'https://p.example.invalid/openai/v1',$2,FALSE)`,
+                ["personal-alice", owner, JSON.stringify({ kind: "apiKey", value: "personal-secret-alice" })],
+            );
+            await pool.query(
+                `SELECT * FROM "${schema}".cms_provider_create($1,'openai','shared',NULL,$2,'https://b.example.invalid/openai/v1',NULL,TRUE)`,
+                ["shared-b", JSON.stringify({ kind: "apiKey", value: "shared-key-b" })],
+            );
+
+            const all = await store.allCredentials();
+            expect(all.map((r) => r.name)).toEqual(["shared-a", "personal-alice", "shared-b"]);
+
+            const shared = await store.sharedCredentials();
+            expect(shared.map((r) => r.name)).toEqual(["shared-a", "shared-b"]);
+            expect(shared.every((r) => r.class === "shared" && r.ownerUserId === null)).toBe(true);
+            expect(shared.every((r) => typeof r.instanceId === "string" && r.instanceId.length > 0)).toBe(true);
+            expect(JSON.stringify(shared)).not.toContain("personal-secret-alice");
+        } finally {
+            await pool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+            await pool.end();
+        }
+    });
+});

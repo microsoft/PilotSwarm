@@ -12,6 +12,7 @@ import { childBudgetCountSql, childBudgetWords } from "./child-budget.js";
 
 import { randomUUID } from "crypto";
 import { runCmsMigrations } from "./cms-migrator.js";
+import { CANVAS_LIVE_STATE_MAX_BYTES } from "./canvas-support.js";
 import { mergeProfileReceipts, profileReceiptOmittedSessions } from "./profile-receipts.js";
 import { ProviderStore } from "./provider-store.js";
 import { FeatureStore } from "./feature-store.js";
@@ -78,6 +79,8 @@ export interface CompleteTurnWritebackInput extends InsertTurnMetricInput {
     lastError: string | null;
     waitReason: string | null;
     currentIteration: number;
+    /** Optional per-attempt identifier (migration 0108) fencing late writebacks at the same turn index. */
+    attemptId?: string | null;
 }
 
 export interface TurnMetricRow {
@@ -1276,7 +1279,7 @@ export interface SessionCatalog {
      * setActiveTurnIndex on the turn-control path. Records the turn's prompt
      * and system message (`records`) in the same transaction (migration 0083).
      */
-    turnStart(sessionId: string, turn: number, records?: TurnStartRecord[], workerNodeId?: string): Promise<TurnStartResult>;
+    turnStart(sessionId: string, turn: number, records?: TurnStartRecord[], workerNodeId?: string, attemptId?: string): Promise<TurnStartResult>;
     /** Worker: one batched look for the worker's running turns. */
     turnLook(turns: TurnLookInput[]): Promise<TurnLookRow[]>;
     /**
@@ -2254,11 +2257,16 @@ export class PgSessionCatalog implements SessionCatalog {
      * whenever no prompt record holds one of them, one without ids on the
      * turn's first start only.
      */
-    async turnStart(sessionId: string, turn: number, records: TurnStartRecord[] = [], workerNodeId?: string): Promise<TurnStartResult> {
+    async turnStart(sessionId: string, turn: number, records: TurnStartRecord[] = [], workerNodeId?: string, attemptId?: string): Promise<TurnStartResult> {
+        const hasAttempt = attemptId !== undefined;
         const { rows } = await this.turnControlQuery(
             "turnStart",
-            `SELECT ${this.sql.fn.turnStart}($1, $2, $3::jsonb, $4::text) AS r`,
-            [sessionId, turn, JSON.stringify(records), workerNodeId ?? null],
+            hasAttempt
+                ? `SELECT ${this.sql.fn.turnStart}($1, $2, $3::jsonb, $4::text, $5::text) AS r`
+                : `SELECT ${this.sql.fn.turnStart}($1, $2, $3::jsonb, $4::text) AS r`,
+            hasAttempt
+                ? [sessionId, turn, JSON.stringify(records), workerNodeId ?? null, attemptId]
+                : [sessionId, turn, JSON.stringify(records), workerNodeId ?? null],
         );
         const r = rows[0]?.r ?? {};
         if (r.stale) return { stale: true };
@@ -2986,7 +2994,7 @@ export class PgSessionCatalog implements SessionCatalog {
         slot: number,
         input: { data?: Record<string, unknown>; patch?: Record<string, unknown> },
         updatedBy: string,
-        maxBytes = 32_768,
+        maxBytes = CANVAS_LIVE_STATE_MAX_BYTES,
     ): Promise<{ seq: number; sizeBytes: number; payload: Record<string, unknown> } | { refused: true; currentSizeBytes: number | null }> {
         const s = `"${this.sql.schema}"`;
         const isPatch = input.patch !== undefined;
@@ -3365,33 +3373,38 @@ export class PgSessionCatalog implements SessionCatalog {
     }
 
     async completeTurnWriteback(input: CompleteTurnWritebackInput): Promise<boolean> {
+        const hasAttempt = input.attemptId !== undefined;
+        const params: unknown[] = [
+            input.sessionId,
+            input.agentId,
+            input.model,
+            input.reasoningEffort,
+            input.turnIndex,
+            input.startedAt,
+            input.endedAt,
+            input.durationMs,
+            input.tokensInput,
+            input.tokensOutput,
+            input.tokensCacheRead,
+            input.tokensCacheWrite,
+            input.toolCalls,
+            input.toolErrors,
+            input.toolNames ?? [],
+            input.resultType,
+            input.errorMessage,
+            input.workerNodeId,
+            input.state,
+            input.lastActiveAt,
+            input.lastError,
+            input.waitReason,
+            input.currentIteration,
+        ];
+        if (hasAttempt) params.push(input.attemptId ?? null);
         const { rows } = await this.pool.query(
-            `SELECT ${this.sql.fn.completeTurnWriteback}($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23) AS has_controls`,
-            [
-                input.sessionId,
-                input.agentId,
-                input.model,
-                input.reasoningEffort,
-                input.turnIndex,
-                input.startedAt,
-                input.endedAt,
-                input.durationMs,
-                input.tokensInput,
-                input.tokensOutput,
-                input.tokensCacheRead,
-                input.tokensCacheWrite,
-                input.toolCalls,
-                input.toolErrors,
-                input.toolNames ?? [],
-                input.resultType,
-                input.errorMessage,
-                input.workerNodeId,
-                input.state,
-                input.lastActiveAt,
-                input.lastError,
-                input.waitReason,
-                input.currentIteration,
-            ],
+            hasAttempt
+                ? `SELECT ${this.sql.fn.completeTurnWriteback}($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24::text) AS has_controls`
+                : `SELECT ${this.sql.fn.completeTurnWriteback}($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23) AS has_controls`,
+            params,
         );
         // VOID before migration 0082: null, so false.
         return rows[0]?.has_controls === true;

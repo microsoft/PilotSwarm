@@ -580,3 +580,397 @@ describe("turn control procedures (migration 0082)", () => {
         expect(settings.rows).toEqual([{ enabled: false, allow_user_override: false }]);
     }, TIMEOUT);
 });
+
+describe("soft delete closes open turn controls (migration 0106)", () => {
+    async function sessionDeleteState(sessionId) {
+        const { rows } = await pool.query(
+            `SELECT active_turn_index, deleted_at FROM "${env.cmsSchema}".sessions WHERE session_id = $1`,
+            [sessionId],
+        );
+        return rows[0];
+    }
+
+    it("soft-deleting a live session closes open steer, open stop, and unclosed carried steer once with terminal and clears active_turn_index", async () => {
+        const s = await newSession();
+        await catalog.turnStart(s, 1);
+        const late = await steer(s, "late");
+        await catalog.completeTurnWriteback(writebackInput(s, 1));
+        await catalog.turnEnd(s, 1, 0, "other", []);
+        await catalog.turnStart(s, 2);
+        const openSteer = await steer(s, "open steer");
+        const openStop = await stop(s, "open stop");
+
+        expect((await sessionDeleteState(s)).active_turn_index).toBe(2);
+
+        await catalog.softDeleteSession(s);
+
+        const row = await sessionDeleteState(s);
+        expect(row.deleted_at).not.toBe(null);
+        expect(row.active_turn_index).toBe(null);
+        expect(await outcomes(s)).toMatchObject({
+            [late.seq]: "carried",
+            [openSteer.seq]: "not_delivered",
+            [openStop.seq]: "stopped",
+        });
+        expect(await closings(s)).toEqual([
+            { seqs: [late.seq], turnIndex: expect.any(Number), reason: "terminal" },
+        ]);
+
+        // Repeat soft delete is idempotent and writes no duplicate events.
+        await catalog.softDeleteSession(s);
+        expect((await closings(s)).length).toBe(1);
+        expect((await events(s, ["session.control_outcome"])).length).toBe(3);
+    }, TIMEOUT);
+
+    it("soft-deleting a session with nothing open writes no control events and clears active_turn_index", async () => {
+        const idle = await newSession();
+        await catalog.softDeleteSession(idle);
+        expect((await sessionDeleteState(idle)).deleted_at).not.toBe(null);
+        expect((await sessionDeleteState(idle)).active_turn_index).toBe(null);
+        expect(await events(idle, ["session.control_outcome", "session.carried_steers_closed"])).toEqual([]);
+
+        const running = await newSession();
+        await catalog.turnStart(running, 1);
+        await catalog.softDeleteSession(running);
+        const row = await sessionDeleteState(running);
+        expect(row.deleted_at).not.toBe(null);
+        expect(row.active_turn_index).toBe(null);
+        expect(await events(running, ["session.control_outcome", "session.carried_steers_closed"])).toEqual([]);
+    }, TIMEOUT);
+
+    it("soft-deleting a system session still raises without closing controls; deleting a missing session writes nothing", async () => {
+        const sys = await newSession({ isSystem: true });
+        await catalog.turnStart(sys, 1);
+        const open = await steer(sys, "stay open");
+
+        await expect(catalog.softDeleteSession(sys)).rejects.toThrow(/Cannot delete system session/);
+
+        const row = await sessionDeleteState(sys);
+        expect(row.deleted_at).toBe(null);
+        expect(row.active_turn_index).toBe(1);
+        expect((await outcomes(sys))[open.seq]).toBeUndefined();
+        expect(await events(sys, ["session.control_outcome", "session.carried_steers_closed"])).toEqual([]);
+
+        const missing = sid();
+        await catalog.softDeleteSession(missing);
+        expect(await events(missing)).toEqual([]);
+    }, TIMEOUT);
+
+    it("concurrent turnControlAdd during softDeleteSession serializes on the session row lock and refuses not_found", async () => {
+        const s = await newSession();
+        await catalog.turnStart(s, 1);
+        const first = await steer(s, "before delete");
+
+        const deleter = await pool.connect();
+        try {
+            await deleter.query("BEGIN");
+            await deleter.query(`SELECT "${env.cmsSchema}".cms_soft_delete_session($1)`, [s]);
+            let settledBeforeCommit = false;
+            const racing = steer(s, "during delete").then((res) => {
+                settledBeforeCommit = true;
+                return res;
+            });
+            await deleter.query("SELECT pg_sleep(0.25)");
+            expect(settledBeforeCommit).toBe(false);
+            await deleter.query("COMMIT");
+            expect(await racing).toEqual({ refused: "not_found" });
+        } finally {
+            await deleter.query("ROLLBACK").catch(() => {});
+            deleter.release();
+        }
+
+        expect((await sessionDeleteState(s)).active_turn_index).toBe(null);
+        expect(await outcomes(s)).toEqual({ [first.seq]: "not_delivered" });
+        expect((await events(s, ["user.steer"])).map((e) => e.seq)).toEqual([first.seq]);
+    }, TIMEOUT);
+
+    it("upgrades a database from 0105 to 0106 idempotently and escapes quote-bearing schema names", async () => {
+        const quoted = CMS_MIGRATIONS("pilot\"swarm").find((m) => m.version === "0106");
+        expect(quoted).toBeDefined();
+        expect(quoted.name).toBe("turn_control_soft_delete");
+        expect(quoted.sql).toContain("\"pilot\"\"swarm\".");
+        expect(quoted.sql).not.toContain("\"pilot\"swarm\"");
+
+        const schema = `${TEST_SCHEMA_PREFIX}_turn_control_0106_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
+        try {
+            await runMigrations(pool, schema, CMS_MIGRATIONS(schema).filter((m) => m.version <= "0105"), 0x63_6D_73);
+            await runCmsMigrations(pool, schema);
+            await runCmsMigrations(pool, schema);
+
+            const { rows } = await pool.query(
+                `SELECT version, name FROM "${schema}".schema_migrations WHERE version = '0106'`,
+            );
+            expect(rows).toEqual([{ version: "0106", name: "turn_control_soft_delete" }]);
+
+            const upgraded = await PgSessionCatalogProvider.create(env.store, schema);
+            await upgraded.initialize();
+            try {
+                const s = sid();
+                await upgraded.createSession(s, { model: "m" });
+                await upgraded.turnStart(s, 1);
+                const open = await upgraded.turnControlAdd(s, "steer", "pending", rid(), null);
+                await upgraded.softDeleteSession(s);
+                const { rows: sRows } = await pool.query(
+                    `SELECT active_turn_index, deleted_at FROM "${schema}".sessions WHERE session_id = $1`,
+                    [s],
+                );
+                expect(sRows[0].deleted_at).not.toBe(null);
+                expect(sRows[0].active_turn_index).toBe(null);
+                const evs = await upgraded.getSessionEvents(s, 0, 100, ["session.control_outcome"]);
+                expect(evs.map((e) => e.data)).toEqual([{ seq: open.seq, turn: 1, outcome: "not_delivered" }]);
+            } finally {
+                await upgraded.close();
+            }
+        } finally {
+            await pool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+        }
+    }, TIMEOUT);
+
+    it("reviving a row soft-deleted via direct UPDATE still closes leftover open controls and carried steers once via cms_turn_lifetime_reset", async () => {
+        const s = await newSession();
+        await catalog.turnStart(s, 1);
+        const late = await steer(s, "pre-0106 carried");
+        await catalog.completeTurnWriteback(writebackInput(s, 1));
+        await catalog.turnEnd(s, 1, 0, "other", []);
+        await catalog.turnStart(s, 2);
+        const openSteer = await steer(s, "pre-0106 open steer");
+        const openStop = await stop(s, "pre-0106 open stop");
+
+        // Simulate a row soft-deleted before migration 0106 or by a direct trigger UPDATE.
+        await pool.query(
+            `UPDATE "${env.cmsSchema}".sessions SET deleted_at = now(), updated_at = now() WHERE session_id = $1`,
+            [s],
+        );
+        expect((await sessionDeleteState(s)).active_turn_index).toBe(2);
+        expect((await outcomes(s))[openSteer.seq]).toBeUndefined();
+        expect((await outcomes(s))[openStop.seq]).toBeUndefined();
+        expect(await closings(s)).toEqual([]);
+
+        await catalog.createSession(s, { model: "m" });
+
+        const row = await sessionRow(s);
+        expect(row.turn_high).toBe(-1);
+        expect(row.active_turn_index).toBe(null);
+        const maxSeq = Math.max(...(await events(s)).map((e) => e.seq));
+        expect(Number(row.turn_base_seq)).toBe(maxSeq);
+        expect(await outcomes(s)).toMatchObject({
+            [late.seq]: "carried",
+            [openSteer.seq]: "not_delivered",
+            [openStop.seq]: "stopped",
+        });
+        expect(await closings(s)).toEqual([
+            { seqs: [late.seq], turnIndex: expect.any(Number), reason: "terminal" },
+        ]);
+        expect((await events(s, ["session.control_outcome"])).length).toBe(3);
+    }, TIMEOUT);
+});
+
+
+describe("attempt-scoped writeback fence (migration 0108)", () => {
+    async function attemptSessionRow(sessionId) {
+        const { rows } = await pool.query(
+            `SELECT state, current_iteration, last_error, wait_reason, active_turn_index, turn_high, active_turn_attempt
+               FROM "${env.cmsSchema}".sessions WHERE session_id = $1`,
+            [sessionId],
+        );
+        return rows[0];
+    }
+
+    it("a late writeback from cancelled attempt A at the same turn index leaves retry attempt B active and open to Steer and Stop", async () => {
+        const s = await newSession();
+        await catalog.updateSession(s, { state: "running" });
+
+        // Attempt A starts turn 5, then loses its lock and Attempt B starts turn 5.
+        expect(await catalog.turnStart(s, 5, [], "wA", "attempt-A")).toEqual({ stopped: false, controls: [] });
+        expect((await attemptSessionRow(s)).active_turn_attempt).toBe("attempt-A");
+
+        expect(await catalog.turnStart(s, 5, [], "wB", "attempt-B")).toEqual({ stopped: false, controls: [] });
+        expect(await attemptSessionRow(s)).toMatchObject({
+            active_turn_index: 5,
+            turn_high: 5,
+            active_turn_attempt: "attempt-B",
+        });
+
+        // B already has an open Steer when A's late writeback arrives.
+        const steerBefore = await steer(s, "for attempt B before late writeback");
+        expect(steerBefore.turn).toBe(5);
+
+        // Attempt A's late writeback must skip the session-state update, return false, and still record its turn metrics.
+        const hasControlsA = await catalog.completeTurnWriteback(writebackInput(s, 5, {
+            attemptId: "attempt-A",
+            state: "idle",
+            currentIteration: 99,
+            lastError: "stale A error",
+            tokensInput: 17,
+        }));
+        expect(hasControlsA).toBe(false);
+
+        expect(await attemptSessionRow(s)).toMatchObject({
+            state: "running",
+            active_turn_index: 5,
+            turn_high: 5,
+            active_turn_attempt: "attempt-B",
+            last_error: null,
+        });
+        expect((await attemptSessionRow(s)).current_iteration).not.toBe(99);
+
+        // Metrics and turn_completed event from attempt A were still recorded.
+        const metrics = await catalog.getSessionTurnMetrics(s);
+        expect(metrics.some((m) => m.turnIndex === 5 && m.tokensInput === 17)).toBe(true);
+
+        // Steer and Stop still find attempt B's running turn 5 (never no_turn).
+        const steerAfter = await steer(s, "for attempt B after late writeback");
+        expect(steerAfter).toMatchObject({ seq: expect.any(Number), turn: 5 });
+        const stopAfter = await stop(s, "stop attempt B");
+        expect(stopAfter).toMatchObject({ seq: expect.any(Number), turn: 5 });
+
+        // Attempt B's own writeback matches attempt-B, reports open controls, and clears active_turn_index.
+        const hasControlsB = await catalog.completeTurnWriteback(writebackInput(s, 5, {
+            attemptId: "attempt-B",
+            state: "waiting",
+            waitReason: "timer",
+            currentIteration: 5,
+        }));
+        expect(hasControlsB).toBe(true);
+        expect(await attemptSessionRow(s)).toMatchObject({
+            state: "waiting",
+            wait_reason: "timer",
+            active_turn_index: null,
+            active_turn_attempt: "attempt-B",
+        });
+
+        // A second stale writeback from attempt A arriving AFTER B finished still cannot clobber B's state.
+        expect(await catalog.completeTurnWriteback(writebackInput(s, 5, {
+            attemptId: "attempt-A",
+            state: "error",
+            lastError: "late clobber",
+            waitReason: null,
+        }))).toBe(false);
+        expect(await attemptSessionRow(s)).toMatchObject({
+            state: "waiting",
+            wait_reason: "timer",
+            last_error: null,
+            active_turn_index: null,
+            active_turn_attempt: "attempt-B",
+        });
+    }, TIMEOUT);
+
+    it("documents latest-cms_turn_start ownership: a late in-flight turnStart from A after B overwrites active_turn_attempt and fences B", async () => {
+        const s = await newSession();
+        await catalog.updateSession(s, { state: "running" });
+
+        // B starts turn 5 first, then an already-in-flight cms_turn_start from A lands at the same turn index.
+        expect(await catalog.turnStart(s, 5, [], "wB", "attempt-B")).toEqual({ stopped: false, controls: [] });
+        expect(await catalog.turnStart(s, 5, [], "wA", "attempt-A")).toEqual({ stopped: false, controls: [] });
+        expect(await attemptSessionRow(s)).toMatchObject({
+            active_turn_index: 5,
+            turn_high: 5,
+            active_turn_attempt: "attempt-A",
+        });
+
+        // Because SQL tracks the latest cms_turn_start at turn_high, B's writeback is fenced out (residual documented limit;
+        // invert this assertion if a future orchestration monotonic attempt counter closes the in-flight turnStart race).
+        expect(await catalog.completeTurnWriteback(writebackInput(s, 5, {
+            attemptId: "attempt-B",
+            state: "idle",
+        }))).toBe(false);
+        expect(await attemptSessionRow(s)).toMatchObject({
+            state: "running",
+            active_turn_index: 5,
+            active_turn_attempt: "attempt-A",
+        });
+    }, TIMEOUT);
+
+    it("preserves 23-argument writeback compatibility and fences old 23-argument writeback when a newer attempt owns the turn", async () => {
+        // 1. Old 23-argument writeback against a turn started with attemptId is fenced out.
+        const s = await newSession();
+        await catalog.updateSession(s, { state: "running" });
+        await catalog.turnStart(s, 3, [], "wB", "attempt-B");
+        const w = writebackInput(s, 3, { state: "idle", currentIteration: 42 });
+        const fenced = await pool.query(
+            `SELECT "${env.cmsSchema}".cms_complete_turn_writeback($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23) AS has_controls`,
+            [w.sessionId, w.agentId, w.model, w.reasoningEffort, w.turnIndex, w.startedAt, w.endedAt, w.durationMs,
+                w.tokensInput, w.tokensOutput, w.tokensCacheRead, w.tokensCacheWrite, w.toolCalls, w.toolErrors, w.toolNames,
+                w.resultType, w.errorMessage, w.workerNodeId, w.state, w.lastActiveAt, w.lastError, w.waitReason, w.currentIteration],
+        );
+        expect(fenced.rows[0].has_controls).toBe(false);
+        expect(await attemptSessionRow(s)).toMatchObject({
+            state: "running",
+            active_turn_index: 3,
+            active_turn_attempt: "attempt-B",
+        });
+
+        // 2. When turnStart omitted attemptId (active_turn_attempt IS NULL), both 23-arg and 24-arg writebacks update as before.
+        const sNull23 = await newSession();
+        await catalog.updateSession(sNull23, { state: "running" });
+        await catalog.turnStart(sNull23, 3, [], "wOld");
+        expect((await attemptSessionRow(sNull23)).active_turn_attempt).toBe(null);
+        const wNull23 = writebackInput(sNull23, 3, { state: "idle" });
+        const res23 = await pool.query(
+            `SELECT "${env.cmsSchema}".cms_complete_turn_writeback($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23) AS has_controls`,
+            [wNull23.sessionId, wNull23.agentId, wNull23.model, wNull23.reasoningEffort, wNull23.turnIndex, wNull23.startedAt, wNull23.endedAt, wNull23.durationMs,
+                wNull23.tokensInput, wNull23.tokensOutput, wNull23.tokensCacheRead, wNull23.tokensCacheWrite, wNull23.toolCalls, wNull23.toolErrors, wNull23.toolNames,
+                wNull23.resultType, wNull23.errorMessage, wNull23.workerNodeId, wNull23.state, wNull23.lastActiveAt, wNull23.lastError, wNull23.waitReason, wNull23.currentIteration],
+        );
+        expect(res23.rows[0].has_controls).toBe(false);
+        expect(await attemptSessionRow(sNull23)).toMatchObject({ state: "idle", active_turn_index: null });
+
+        const sNull24 = await newSession();
+        await catalog.updateSession(sNull24, { state: "running" });
+        await catalog.turnStart(sNull24, 3, [], "wOld");
+        expect((await attemptSessionRow(sNull24)).active_turn_attempt).toBe(null);
+        expect(await catalog.completeTurnWriteback(writebackInput(sNull24, 3, { attemptId: "attempt-new", state: "idle" }))).toBe(false);
+        expect(await attemptSessionRow(sNull24)).toMatchObject({ state: "idle", active_turn_index: null });
+    }, TIMEOUT);
+
+    it("upgrades 0107 to 0108 idempotently, escapes quote-bearing schemas, and resets active_turn_attempt on lifetime reset", async () => {
+        const quoted = CMS_MIGRATIONS('pilot"swarm').find((m) => m.version === "0108");
+        expect(quoted).toBeDefined();
+        expect(quoted.sql).toContain('"pilot""swarm".');
+        expect(quoted.sql).not.toContain('"pilot"swarm"');
+
+        const schema = `${TEST_SCHEMA_PREFIX}_turn_control_0108_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
+        try {
+            await runMigrations(pool, schema, CMS_MIGRATIONS(schema).filter((m) => m.version <= "0107"), 0x63_6D_73);
+            await runCmsMigrations(pool, schema);
+            // Re-run 0108 SQL directly to verify idempotency.
+            await pool.query(CMS_MIGRATIONS(schema).find((m) => m.version === "0108").sql);
+
+            const { rows: migRows } = await pool.query(
+                `SELECT version, name FROM "${schema}".schema_migrations WHERE version = '0108'`,
+            );
+            expect(migRows).toEqual([{ version: "0108", name: "turn_control_attempt_fence" }]);
+
+            const upgraded = await PgSessionCatalogProvider.create(env.store, schema);
+            await upgraded.initialize();
+            try {
+                // Revive after soft delete resets active_turn_attempt to NULL.
+                const s = sid();
+                await upgraded.createSession(s, { model: "m" });
+                await upgraded.turnStart(s, 1, [], "w1", "old-lifetime-attempt");
+                await upgraded.softDeleteSession(s);
+                await upgraded.createSession(s, { model: "m" });
+                const revived = (await pool.query(
+                    `SELECT turn_high, active_turn_index, active_turn_attempt FROM "${schema}".sessions WHERE session_id = $1`,
+                    [s],
+                )).rows[0];
+                expect(revived).toEqual({ turn_high: -1, active_turn_index: null, active_turn_attempt: null });
+
+                // System session restart archive also resets active_turn_attempt to NULL.
+                const sys = sid();
+                await upgraded.createSession(sys, { model: "m", isSystem: true });
+                await upgraded.turnStart(sys, 2, [], "w1", "sys-attempt");
+                await upgraded.archiveSystemSessionForRestart(sys, "completed");
+                const archived = (await pool.query(
+                    `SELECT turn_high, active_turn_index, active_turn_attempt FROM "${schema}".sessions WHERE session_id = $1`,
+                    [sys],
+                )).rows[0];
+                expect(archived).toEqual({ turn_high: -1, active_turn_index: null, active_turn_attempt: null });
+            } finally {
+                await upgraded.close();
+            }
+        } finally {
+            await pool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+        }
+    }, TIMEOUT);
+});

@@ -11,6 +11,7 @@ import { workflowCommandStatus } from "../../dist/workflow/human-commands.js";
 import { workflowDefinitionFromTool, WORKFLOW_DEFINITION_TOOL_SPEC } from "../../dist/workflow/definition-tool.js";
 import { AGENT_OVERRIDE, DECISION_DEFAULT, DECISION_OVERRIDE, UNSET_DECISION, agentWorkflowYaml, decisionWorkflowYaml,
     effectiveDecisionModels } from "../helpers/workflow-decision-models.js";
+import { STALE_DECISION } from "../helpers/workflow-decision-models.js";
 
 test("Decision compilation remains host-independent and produces no availability diagnostic", () => {
     const result = compileWorkflow(decisionWorkflowYaml("decision-models", { full: true }));
@@ -265,4 +266,57 @@ test("a lost Decision controller start retries its immutable controller id", asy
     assert.deepEqual(starts.map(item => item[0]), ["stable-controller", "stable-controller"]);
     assert.deepEqual(starts.map(item => item[2]), [{ v: 1, workflowSessionId: "workflow", runId: "run" },
         { v: 1, workflowSessionId: "workflow", runId: "run" }]);
+});
+
+test("refused publish and publish_and_start for unavailable Decision default throw without writing or claiming invalidation", async () => {
+    const yaml = decisionWorkflowYaml("refused-publish-no-write");
+    const compiled = compileWorkflow(yaml);
+    const actor = { kind: "system", name: "refused-publish" };
+    // Save-time diagnostics still keep the save-again wording.
+    const savedInvalid = await workflowSaveCompilation(compiled, async () => UNSET_DECISION);
+    assert.equal(savedInvalid.valid, false);
+    assert.match(savedInvalid.diagnostics[0].message, /this revision stays invalid/i);
+
+    for (const [label, decisionCapability] of [
+        ["unset default", async () => UNSET_DECISION],
+        ["stale default", async () => STALE_DECISION],
+        ["missing capability reader", undefined],
+    ]) {
+        for (const operation of ["publish", "publish_and_start"]) {
+            const writes = [];
+            const store = {
+                readRevision: async () => ({ revision: 1, valid: true, diagnostics: [], yaml, yamlSha256: compiled.yamlSha256,
+                    irSha256: compiled.irSha256, name: compiled.name, semver: compiled.version }),
+                readRevisionIr: async () => compiled.ir,
+                readDefinition: async () => ({ state: "draft" }),
+                readOperationReceipt: async () => null,
+                invalidateDraftRevision: async () => { writes.push("invalidateDraftRevision"); },
+                publish: async () => { writes.push("publish"); },
+            };
+            const host = { store, ...(decisionCapability ? { decisionCapability } : {}) };
+            const command = operation === "publish"
+                ? { operation, expectedRevision: 1, definitionHash: compiled.yamlSha256 }
+                : { operation, expectedRevision: 1, definitionHash: compiled.yamlSha256, inputs: {} };
+            await assert.rejects(
+                applyWorkflowUpdate(host, "workflow-refused-publish", command, { actor, operationId: `${operation}-${label}` }),
+                error => {
+                    assert.equal(error.code, "WORKFLOW_DECISION_MODEL_UNAVAILABLE");
+                    assert.equal(error.details?.revision, 1);
+                    assert.ok(Array.isArray(error.details?.diagnostics));
+                    const diag = error.details.diagnostics.find(
+                        d => d.code === "WORKFLOW_DECISION_MODEL_UNAVAILABLE" && d.severity === "error" && d.path === "states.route.type",
+                    );
+                    assert.ok(diag, "expected UNAVAILABLE diagnostic at states.route.type");
+                    assert.doesNotMatch(error.message, /stays invalid|save this definition again/i);
+                    assert.doesNotMatch(diag.message, /stays invalid|save this definition again/i);
+                    assert.match(error.message, /stays valid and unchanged/i);
+                    assert.match(diag.message, /stays valid and unchanged/i);
+                    assert.ok(error.message.endsWith(operation === "publish_and_start" ? "Nothing was published or started." : "Nothing was published."));
+                    return true;
+                },
+                `${operation} with ${label}`,
+            );
+            assert.deepEqual(writes, [], `${operation} with ${label} must not write to the store`);
+        }
+    }
 });

@@ -16,6 +16,7 @@ import pg from "pg";
 import { useSuiteEnv } from "../helpers/local-env.js";
 import { createCatalog } from "../helpers/cms-helpers.js";
 import { assert, assertEqual } from "../helpers/assertions.js";
+import { CANVAS_LIVE_STATE_MAX_BYTES } from "../../src/canvas-support.ts";
 
 const TIMEOUT = 60_000;
 const getEnv = useSuiteEnv(import.meta.url);
@@ -102,7 +103,7 @@ describe("canvas data plane on live PostgreSQL", () => {
             await catalog.upsertCanvasLiveTick(sessionId, 1, { data: { small: true } }, "w");
 
             const refused = await catalog.upsertCanvasLiveTick(sessionId, 1, {
-                patch: { huge: "x".repeat(40_000) },
+                patch: { huge: "x".repeat(CANVAS_LIVE_STATE_MAX_BYTES + 8_000) },
             }, "w");
             assert(refused.refused === true, "oversized merge refused");
             assert(Number(refused.currentSizeBytes) > 0 && Number(refused.currentSizeBytes) < 100, "reports the CURRENT row size");
@@ -113,7 +114,7 @@ describe("canvas data plane on live PostgreSQL", () => {
 
             // First write oversized: refused with no current row to report.
             const virgin = await catalog.upsertCanvasLiveTick(sessionId, 3, {
-                data: { huge: "x".repeat(40_000) },
+                data: { huge: "x".repeat(CANVAS_LIVE_STATE_MAX_BYTES + 8_000) },
             }, "w");
             assert(virgin.refused === true);
             assertEqual(virgin.currentSizeBytes, null);
@@ -188,7 +189,7 @@ describe("canvas data plane on live PostgreSQL", () => {
                     } catch { /* ignore */ }
                 });
                 await listener.query("LISTEN pilotswarm_canvas_live");
-                const refused = await catalog.upsertCanvasLiveTick(sessionId, 1, { data: { big: "x".repeat(40_000) } }, "w");
+                const refused = await catalog.upsertCanvasLiveTick(sessionId, 1, { data: { big: "x".repeat(CANVAS_LIVE_STATE_MAX_BYTES + 8_000) } }, "w");
                 assert(refused.refused === true);
                 await new Promise((r) => setTimeout(r, 400));
                 assertEqual(received.length, 0, "silence on refusal — viewers never hear about a write that did not happen");
@@ -362,6 +363,41 @@ describe("canvas share links (migration 0048)", () => {
         await withCatalog(async ({ catalog }) => {
             assertEqual(await catalog.resolveCanvasShareToken(""), null);
             assertEqual(await catalog.resolveCanvasShareToken("no-such-hash"), null);
+        });
+    });
+});
+
+describe("canvas data plane 64 KB merged state cap (issue #390)", () => {
+    it("accepts merged live state up to 64 KB and refuses 64 KB + 1 byte", { timeout: TIMEOUT }, async () => {
+        await withCatalog(async ({ catalog }) => {
+            const cap = CANVAS_LIVE_STATE_MAX_BYTES;
+            const sessionId = await freshSession(catalog);
+
+            // 40,000-byte payload (> old 32 KB cap, < new 64 KB cap) commits cleanly.
+            const put40 = await catalog.upsertCanvasLiveTick(sessionId, 1, {
+                data: { text: "x".repeat(40_000 - 12) },
+            }, "w");
+            assert(!put40.refused, "40 KB PUT must succeed under 64 KB cap");
+            assertEqual(put40.seq, 1);
+            assertEqual(put40.sizeBytes, 40_000);
+
+            // Exact 65,536-byte merged state via PATCH (jsonb::text for {"text": "..."} has 12 bytes wrapper).
+            const exact = await catalog.upsertCanvasLiveTick(sessionId, 1, {
+                patch: { text: "y".repeat(cap - 12) },
+            }, "w");
+            assert(!exact.refused, "exact 65,536-byte merged PATCH must succeed");
+            assertEqual(exact.seq, 2);
+            assertEqual(exact.sizeBytes, cap);
+
+            // 65,537-byte merged state via PATCH is refused pre-write, leaving seq=2 untouched.
+            const over = await catalog.upsertCanvasLiveTick(sessionId, 1, {
+                patch: { text: "z".repeat(cap - 11) },
+            }, "w");
+            assert(over.refused === true, "65,537-byte merged PATCH must be refused");
+            assertEqual(over.currentSizeBytes, cap);
+            const [row] = await catalog.getCanvasLive(sessionId);
+            assertEqual(row.seq, 2, "refused write does not increment seq");
+            assertEqual(row.payload.text.length, cap - 12, "row payload stays intact");
         });
     });
 });

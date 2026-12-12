@@ -44,6 +44,7 @@ import { WebPilotSwarmClient } from "./web/web-client.js";
 import { loadModelProviderTypes, type ModelProviderRegistry } from "./model-providers.js";
 import { resolveClusterDecisionCapability, resolveRuntimeDecisionProviderBinding, resolveRuntimeModelSelection,
     type ClusterDecisionCapability, type RuntimeDecisionProviderBinding, type RuntimeModelSelection } from "./provider-catalog.js";
+import type { ProviderCredential, ProviderStore } from "./provider-store.js";
 
 // duroxide is CommonJS — use createRequire for ESM compatibility
 import { createRequire } from "node:module";
@@ -836,24 +837,72 @@ export class PilotSwarmClient {
         trace("[client] start complete");
     }
 
+    private _workflowSharedCredentialsLoader(): () => Promise<ProviderCredential[]> {
+        let pending: Promise<ProviderCredential[]> | null = null;
+        return () => {
+            if (pending) return pending;
+            const store = this._catalog?.providers;
+            if (!store) return Promise.resolve([]);
+            const read = typeof store.sharedCredentials === "function"
+                ? store.sharedCredentials()
+                : store.allCredentials();
+            pending = read.catch((err) => {
+                pending = null;
+                throw err;
+            });
+            return pending;
+        };
+    }
+
+    /** @internal Per-request Decision admission callbacks sharing one shared-credential read and one default read. */
+    _workflowDecisionAdmission(): {
+        decisionCapability: () => Promise<ClusterDecisionCapability>;
+        resolveDecisionProviderBindings: (models: string[]) => Promise<Record<string, RuntimeDecisionProviderBinding | null>>;
+    } {
+        const loadCredentials = this._workflowSharedCredentialsLoader();
+        let pendingDefault: ReturnType<ProviderStore["getClusterDecisionDefault"]> | null = null;
+        const loadDefault = () => {
+            if (pendingDefault) return pendingDefault;
+            const store = this._catalog?.providers;
+            if (!store) return Promise.resolve({ provider: null, model: null, reasoning: null, context: null });
+            pendingDefault = store.getClusterDecisionDefault().catch((err) => {
+                pendingDefault = null;
+                throw err;
+            });
+            return pendingDefault;
+        };
+        return {
+            decisionCapability: this._workflowDecisionCapability(loadCredentials, loadDefault),
+            resolveDecisionProviderBindings: this._workflowDecisionProviderBindings(loadCredentials),
+        };
+    }
+
     /** @internal Fresh Cluster Decision capability for Workflow save and Start admission. */
-    _workflowDecisionCapability(): () => Promise<ClusterDecisionCapability> {
+    _workflowDecisionCapability(
+        loadCredentials?: () => Promise<ProviderCredential[]>,
+        loadDefault?: () => ReturnType<ProviderStore["getClusterDecisionDefault"]>,
+    ): () => Promise<ClusterDecisionCapability> {
         return async () => {
             const store = this._catalog?.providers;
             if (!store || !this._modelProviderTypes) {
                 return { available: false, defaultModel: null, models: [], reason: "no_cluster_decision_default" };
             }
-            const [credentials, configured] = await Promise.all([store.allCredentials(), store.getClusterDecisionDefault()]);
+            const readCredentials = loadCredentials ?? this._workflowSharedCredentialsLoader();
+            const readDefault = loadDefault ?? (() => store.getClusterDecisionDefault());
+            const [credentials, configured] = await Promise.all([readCredentials(), readDefault()]);
             return resolveClusterDecisionCapability(this._modelProviderTypes, credentials, configured);
         };
     }
 
     /** @internal Pin shared Decision models to their CMS provider incarnation at Workflow Start. */
-    _workflowDecisionProviderBindings(): (models: string[]) => Promise<Record<string, RuntimeDecisionProviderBinding | null>> {
+    _workflowDecisionProviderBindings(
+        loadCredentials?: () => Promise<ProviderCredential[]>,
+    ): (models: string[]) => Promise<Record<string, RuntimeDecisionProviderBinding | null>> {
         return async models => {
             const store = this._catalog?.providers;
             if (!store || !this._modelProviderTypes) return Object.fromEntries(models.map(model => [model, null]));
-            const credentials = await store.allCredentials();
+            const readCredentials = loadCredentials ?? this._workflowSharedCredentialsLoader();
+            const credentials = await readCredentials();
             return Object.fromEntries(models.map(model => [model,
                 resolveRuntimeDecisionProviderBinding(this._modelProviderTypes, credentials, model)]));
         };

@@ -2338,6 +2338,8 @@ export function registerActivities(
         const tc = turnControlPath && catalog
             ? {
                 turn: input.turnIndex ?? 0,
+                /** Per-attempt identifier (migration 0108) fencing late CMS writebacks at the same turn index. */
+                attemptId: randomUUID(),
                 carried: (Array.isArray(input.carriedSteers) ? input.carriedSteers : [])
                     .filter((c): c is LateSteer => !!c && Number.isFinite(Number(c.seq)) && typeof c.text === "string"),
                 live: null as LiveTurnControl | null,
@@ -3295,8 +3297,7 @@ export function registerActivities(
                 ...(packageWorkflowSource ? { packageWorkflows: packageWorkflowSource } : {}),
                 // OF-S2-7: Agent and Decision choices use their separate current catalogs.
                 checkAgentModel: sdkClient._workflowAgentModelCheck(),
-                decisionCapability: sdkClient._workflowDecisionCapability(),
-                resolveDecisionProviderBindings: sdkClient._workflowDecisionProviderBindings(),
+                ...sdkClient._workflowDecisionAdmission(),
                 describeAgentTools: (node, binding, caller, agent) => sessionManager.describeWorkflowAgentTools(node, binding, caller, agent),
                 // The test operations only while workflow test mode is on (spec 16; off by default).
                 testMode: workflowTestModeFromEnv(),
@@ -5302,9 +5303,13 @@ export function registerActivities(
             if (tc) {
                 const started = await cmsRetryCritical(
                     `runTurn.preTurn turnStart session=${input.sessionId} turn=${tc.turn}`,
-                    () => catalog!.turnStart(input.sessionId, tc.turn, promptRecords, workerNodeId),
+                    () => {
+                        if (lockCut()) return Promise.resolve(null);
+                        return catalog!.turnStart(input.sessionId, tc.turn, promptRecords, workerNodeId, tc.attemptId);
+                    },
                     (msg) => activityCtx.traceInfo(msg),
                 );
+                if (started === null) return { type: "cancelled" } as TurnResult;
                 tc.started = true;
                 await faultPointAsync("turn.control.after-start", { sessionId: input.sessionId });
                 if ("stale" in started) {
@@ -6059,6 +6064,7 @@ export function registerActivities(
                         lastError: updates.lastError ?? null,
                         waitReason: updates.waitReason ?? null,
                         currentIteration: input.turnIndex ?? 0,
+                        ...(tc ? { attemptId: tc.attemptId } : {}),
                     }),
                     (msg) => activityCtx.traceInfo(msg),
                 );
