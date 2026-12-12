@@ -1212,15 +1212,26 @@ export function pinWorkflowWorkspaceConfig(
 }
 
 /**
- * The selections a Run-as-me session may bind: per selection of a static (deployment) source, only its MCP servers that
- * serve the "me" context; no tools. A selection left with no server is dropped.
+ * Whether a Run-as-me session may use `server` from `sourceId`: a static (deployment) source exports it, no other
+ * capability source exports the same name, and the deployment serves it to the "me" context. The worker keeps one
+ * identityContexts entry per name, so an approval is bound to a definition only when the name has exactly one.
+ */
+export function identityMcpServerAdmitted(sources: CapabilitySource[], sourceId: string, server: string,
+    contexts: ReadonlyMap<string, ReadonlySet<string>> | undefined): boolean {
+    const exporters = sources.filter(source => Object.hasOwn(source.mcpServers ?? {}, server));
+    return exporters.length === 1 && exporters[0].id === sourceId && exporters[0].source === "static"
+        && mcpIdentityContextAdmits(contexts, server, "me");
+}
+
+/**
+ * The selections a Run-as-me session may bind: per selection, only the MCP servers identityMcpServerAdmitted allows;
+ * no tools. A selection left with no server is dropped.
  */
 export function identityMcpSelections(selections: CapabilitySelection[], sources: CapabilitySource[],
-    contexts: Map<string, Set<string>> | undefined): CapabilitySelection[] {
+    contexts: ReadonlyMap<string, ReadonlySet<string>> | undefined): CapabilitySelection[] {
     const out: CapabilitySelection[] = [];
     for (const selection of selections) {
-        if (sources.find(source => source.id === selection.sourceId)?.source !== "static") continue;
-        const mcpServers = selection.mcpServers.filter(server => mcpIdentityContextAdmits(contexts, server, "me"));
+        const mcpServers = selection.mcpServers.filter(server => identityMcpServerAdmitted(sources, selection.sourceId, server, contexts));
         if (mcpServers.length > 0) out.push({ ...selection, tools: [], mcpServers });
     }
     return out;
@@ -3910,12 +3921,13 @@ export class SessionManager {
                 if (identityRestricted && args.action !== "remove") {
                     const narrowed = identityUsePackageRefusal(args);
                     if (narrowed) throw new Error(`${narrowed.code}: ${narrowed.message}`);
-                    const source = getSources().find(candidate => candidate.id === parsed.s);
-                    const refusedServer = (args.mcp_servers ?? []).find((server: string) => source?.source !== "static"
-                        || !mcpIdentityContextAdmits(this.workerDefaults.mcpIdentityContexts, server, "me"));
+                    const sources = getSources();
+                    const refusedServer = (args.mcp_servers ?? []).find((server: string) =>
+                        !identityMcpServerAdmitted(sources, parsed.s, server, this.workerDefaults.mcpIdentityContexts));
                     if (refusedServer !== undefined) {
                         throw new Error(`IDENTITY_USER_AUTH_UNAVAILABLE: MCP server ${String(refusedServer).replace(/[^A-Za-z0-9_.:-]/g, "").slice(0, 80)} `
-                            + "is not served to Run-as-me sessions by this deployment. Nothing was done. Next: use a regular session for it "
+                            + "is not served to Run-as-me sessions by this deployment, or more than one source defines it. Nothing was done. "
+                            + "Next: use a regular session for it "
                             + "(it runs as the cluster identity, not as you).");
                     }
                 }
