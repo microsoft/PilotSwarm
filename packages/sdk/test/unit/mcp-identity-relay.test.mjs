@@ -254,12 +254,13 @@ test("a relayed server waits for sign-in up to 15 s less than its MCP timeout, a
     ]);
 });
 
-test("the relay passes its server's sign-in wait with each request", { skip: SOCKET_SKIP }, async (t) => {
+test("the relay gives each request a sign-in deadline counted from its arrival", { skip: SOCKET_SKIP }, async (t) => {
     const { createIdentityMcpRelayHost } = await loadRelay();
     const got = [];
+    let clock = 1_000_000;
     const relay = createIdentityMcpRelayHost({
-        env: baseEnv(), log: () => {},
-        send: async (r) => { got.push(r.approvalWaitMs); return new Response("{}", { status: 200, headers: { "content-type": "application/json" } }); },
+        env: baseEnv(), log: () => {}, now: () => clock,
+        send: async (r) => { got.push(r.approvalUntil); clock += 5_000; return new Response("{}", { status: 200, headers: { "content-type": "application/json" } }); },
     });
     t.after(() => { relay.closeAll(); fs.rmSync(relay.dir, { recursive: true, force: true }); });
     for (const [session, wait] of [["s6", 45_000], ["s7", undefined]]) {
@@ -269,7 +270,7 @@ test("the relay passes its server's sign-in wait with each request", { skip: SOC
         assert.equal((await c.send(request(1))).status, 200);
         c.close();
     }
-    assert.deepEqual(got, [45_000, 0]);
+    assert.deepEqual(got, [1_000_000 + 45_000, undefined]);
 });
 
 // ─── Sessions ────────────────────────────────────────────────────

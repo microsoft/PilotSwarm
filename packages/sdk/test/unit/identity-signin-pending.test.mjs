@@ -171,55 +171,126 @@ test("with no portal link configured the pending result still says where to appr
     assert.match(err.message, /portal/i);
 });
 
-// A relayed MCP server's first request may wait a bounded time for the owner's answer, so the server's tools load in
-// the same turn (the runtime waits for tools/list up to the server's MCP timeout).
+// A relayed MCP server's first request may wait until a deadline for the owner's answer, so the server's tools load
+// in the same turn (the runtime waits for tools/list up to the server's MCP timeout).
+const denial = (request) => ({ status: "denied", expiresAt: request.expiresAt, generation: 0, ownerGeneration: 0 });
+
 test("with a wait, an approval during it returns the token in the same call, with one prompt", async () => {
     let approved = false;
     const ctx = await deferred({ onSleep: async (c) => {
         if (!approved && c.store.requests.size === 1) { approved = true; await c.handOff(TOKEN, c.now() + 75 * 60_000); }
     } });
     const start = ctx.now();
-    const out = await ctx.broker.getToken({ ...REQ, deferApprovalWaitMs: 45_000 });
+    const out = await ctx.broker.getToken({ ...REQ, deferApprovalUntil: start + 45_000 });
     assert.equal(out.token.reveal(), TOKEN);
     assert.ok(ctx.now() - start <= 45_000, "within the wait");
     assert.equal(ctx.events.length, 1, "one prompt");
     assert.equal(ctx.store.tokens.size, 1, "stored for later calls");
 });
 
-test("with a wait and no answer, the call answers pending when the wait ends; a repeat keeps the same request", async () => {
+test("with a wait and no answer, the call answers pending at the deadline; a repeat keeps the same request", async () => {
     const ctx = await deferred();
     const start = ctx.now();
-    const first = await ctx.broker.getToken({ ...REQ, deferApprovalWaitMs: 45_000 }).catch((e) => e);
+    const first = await ctx.broker.getToken({ ...REQ, deferApprovalUntil: start + 45_000 }).catch((e) => e);
     assert.ok(pending(first), `got ${first?.code}`);
     assert.equal(ctx.now() - start, 45_000);
-    const second = await ctx.broker.getToken({ ...REQ, deferApprovalWaitMs: 45_000 }).catch((e) => e);
+    const second = await ctx.broker.getToken({ ...REQ, deferApprovalUntil: ctx.now() + 45_000 }).catch((e) => e);
     assert.ok(pending(second));
     assert.equal(second.requestId, first.requestId);
     assert.equal(ctx.events.length, 1);
 });
 
-test("the wait is capped, and no wait or a bad value answers pending at once", async () => {
+test("the deadline is absolute: time spent before the broker counts, and it is capped 50 s after the call starts", async () => {
     const { IDENTITY_DEFER_APPROVAL_MAX_WAIT_MS } = await loadBroker();
     assert.equal(IDENTITY_DEFER_APPROVAL_MAX_WAIT_MS, 50_000);
     const ctx = await deferred();
     let start = ctx.now();
-    assert.ok(pending(await ctx.broker.getToken({ ...REQ, deferApprovalWaitMs: 10 * 60_000 }).catch((e) => e)));
+    const until = start + 45_000;
+    ctx.advance(30_000);
+    assert.ok(pending(await ctx.broker.getToken({ ...REQ, deferApprovalUntil: until }).catch((e) => e)));
+    assert.equal(ctx.now(), until, "pending at the deadline set before the call");
+    start = ctx.now();
+    assert.ok(pending(await ctx.broker.getToken({ ...REQ, deferApprovalUntil: start + 10 * 60_000 }).catch((e) => e)));
     assert.equal(ctx.now() - start, IDENTITY_DEFER_APPROVAL_MAX_WAIT_MS);
-    for (const bad of [0, -5, Number.NaN, "45000", undefined]) {
+    for (const none of [start, start - 5, Number.NaN, String(start + 45_000), undefined]) {
         start = ctx.now();
-        assert.ok(pending(await ctx.broker.getToken({ ...REQ, deferApprovalWaitMs: bad }).catch((e) => e)));
-        assert.equal(ctx.now(), start, `no wait for ${String(bad)}`);
+        assert.ok(pending(await ctx.broker.getToken({ ...REQ, deferApprovalUntil: none }).catch((e) => e)));
+        assert.equal(ctx.now(), start, `no wait for ${String(none)}`);
     }
+});
+
+test("an approval whose store read ends after the deadline answers pending on time and is kept for the next call", async () => {
+    let approved = false;
+    const ctx = await deferred({ onSleep: async (c) => {
+        if (!approved && c.store.requests.size === 1) { approved = true; await c.handOff(TOKEN, c.now() + 75 * 60_000); }
+    } });
+    const take = ctx.store.takeHandoff.bind(ctx.store);
+    // A slow read: it starts before the deadline and returns after it.
+    ctx.store.takeHandoff = async (id, nowMs) => { const h = await take(id, nowMs); if (h) ctx.advance(60_000); return h; };
+    const start = ctx.now();
+    const err = await ctx.broker.getToken({ ...REQ, deferApprovalUntil: start + 45_000 }).catch((e) => e);
+    assert.ok(pending(err), `a late approval must answer pending, got ${err?.code ?? "a token"}`);
+    assert.equal(ctx.store.tokens.size, 1, "the approval is kept as the stored grant");
+    const next = await ctx.broker.getToken(REQ);
+    assert.equal(next.token.reveal(), TOKEN, "the next call uses it with no new prompt");
+    assert.equal(ctx.events.length, 1);
+});
+
+test("a wait that ends during a slow store read answers pending; an approval after it is taken by the next call", async () => {
+    const ctx = await deferred();
+    const take = ctx.store.takeHandoff.bind(ctx.store);
+    let slow = true;
+    // The read overlaps the deadline (and the server's MCP timeout behind it).
+    ctx.store.takeHandoff = async (id, nowMs) => { const h = await take(id, nowMs); if (slow) ctx.advance(60_000); return h; };
+    const start = ctx.now();
+    const err = await ctx.broker.getToken({ ...REQ, deferApprovalUntil: start + 45_000 }).catch((e) => e);
+    assert.ok(pending(err), `got ${err?.code ?? "a token"}`);
+    slow = false;
+    const request = await ctx.handOff(TOKEN, ctx.now() + 75 * 60_000);
+    assert.equal(request.requestId, err.requestId, "the owner answers the same request");
+    const next = await ctx.broker.getToken(REQ);
+    assert.equal(next.token.reveal(), TOKEN, "the late approval is not lost");
+    assert.equal(ctx.events.length, 1, "no new prompt");
 });
 
 test("a denial during the wait is reported as denied", async () => {
     let answered = false;
     const ctx = await deferred({ onSleep: async (c) => {
         const [request] = c.store.requests.values();
-        if (!answered && request) {
+        if (!answered && request) { answered = true; c.store.putHandoff(request.requestId, denial(request)); }
+    } });
+    await assert.rejects(() => ctx.broker.getToken({ ...REQ, deferApprovalUntil: ctx.now() + 45_000 }), (e) => e?.code === "IDENTITY_TOKEN_APPROVAL_DENIED");
+});
+
+test("two waiters on one request and one denial: both report denied, neither keeps waiting or gets a token", async () => {
+    let answered = false;
+    const ctx = await deferred({ onSleep: async (c) => {
+        const [request] = c.store.requests.values();
+        if (!answered && request) { answered = true; c.store.putHandoff(request.requestId, denial(request)); }
+    } });
+    const until = ctx.now() + 45_000;
+    assert.ok(pending(await ctx.broker.getToken(REQ).catch((e) => e)), "the request is open before the two waiters");
+    answered = false;
+    const start = ctx.now();
+    const results = await Promise.all([1, 2].map(() => ctx.broker.getToken({ ...REQ, deferApprovalUntil: until }).then(() => "token", (e) => e?.code)));
+    assert.deepEqual(results, ["IDENTITY_TOKEN_APPROVAL_DENIED", "IDENTITY_TOKEN_APPROVAL_DENIED"]);
+    assert.ok(ctx.now() - start < 45_000, "neither waited to the deadline");
+    assert.equal(ctx.store.requests.size, 1, "one request");
+    assert.equal(ctx.store.tokens.size, 0);
+});
+
+test("a waiter whose request was answered elsewhere stops at once with pending and gets no token", async () => {
+    let answered = false;
+    const ctx = await deferred({ onSleep: async (c) => {
+        if (!answered && c.store.requests.size === 1) {
             answered = true;
-            c.store.putHandoff(request.requestId, { status: "denied", expiresAt: request.expiresAt, generation: 0, ownerGeneration: 0 });
+            const request = await c.handOff(TOKEN, c.now() + 75 * 60_000);
+            await c.store.takeHandoff(request.requestId, c.now()); // another worker's waiter took the answer
         }
     } });
-    await assert.rejects(() => ctx.broker.getToken({ ...REQ, deferApprovalWaitMs: 45_000 }), (e) => e?.code === "IDENTITY_TOKEN_APPROVAL_DENIED");
+    const start = ctx.now();
+    const err = await ctx.broker.getToken({ ...REQ, deferApprovalUntil: start + 45_000 }).catch((e) => e);
+    assert.ok(pending(err), `got ${err?.code ?? "a token"}`);
+    assert.ok(ctx.now() - start < 45_000, "it stopped before the deadline");
+    assert.equal(ctx.store.tokens.size, 0);
 });
