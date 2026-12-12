@@ -2,11 +2,27 @@
 
 **Repository:** `microsoft/PilotSwarm`  
 **Combined Branch:** `waldemort/rule-relaxed-batch-2026-12`  
-**Base Commit (`origin/main`):** `03c00d0d3175857afd5893ffc895bffaac5d4a19`
+**Original Base Commit (`origin/main`):** `03c00d0d3175857afd5893ffc895bffaac5d4a19`  
+**Now Includes `origin/main` At:** `7c962f50bed51cef6cc3fb49b4c94bf5f25b966f` (merged `2026-12-12`)
 
 This batch combines 8 issue pull requests into one pull request under owner-approved rule relaxations.
 All 8 pull requests merged cleanly, and zero pull requests were excluded.
 Owner relaxations cover three stacked Catalog Management Store (CMS) migrations (`0107`, `0108`, `0109`). They also cover named existing-test edits and one raised canvas size cap (`32 KB` to `64 KB`).
+
+## Update After the Merge of Main (`2026-12-12`)
+
+The branch now includes main at `7c962f50b` (PR `#477` and PR `#455`).
+PR `#455` took CMS migration number `0106`, so the three batch migrations moved up by one.
+This document uses the new numbers everywhere.
+
+| Issue | Migration name | Old number | New number |
+| --- | --- | --- | --- |
+| `#175` | `turn_control_soft_delete` | `0106` | `0107` |
+| `#343` | `decision_performance` | `0107` | `0108` |
+| `#386` | `turn_control_attempt_fence` | `0108` | `0109` |
+
+The targeted tests and a migration order proof passed on the merged head on local PostgreSQL `16.15`.
+The full all-providers run on the merged head is the owner's combined test. See the [test report](all-providers-report.md).
 
 ## Key Terms
 
