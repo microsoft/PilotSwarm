@@ -37,7 +37,7 @@ async function openCsvPreview(page) {
     }
 
     // The inspector tab row is icon-only; the accessible name is what is stable.
-    await page.getByRole("button", { name: "Files" }).first().click();
+    await page.getByRole("button", { name: "Files", exact: true }).first().click();
     await page.getByText(CSV_ARTIFACT.filename, { exact: false }).first().click();
     await page.waitForSelector(".ps-csv-table", { timeout: 15_000 });
 }
