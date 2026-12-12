@@ -29,8 +29,8 @@ Consider a cluster with 5,000 settled Decision rows across 50 owners and 10 prov
 
 | Step | What happens | Observed result or state |
 |---|---|---|
-| 1 | Non-admin user `7` opens their 7-day usage summary. | `EXPLAIN` shows `Seq Scan on provider_inference_operations` and `Seq Scan on provider_usage_ledger`. |
-| 2 | Admin filters the 7-day summary to provider `prov-3`. | `EXPLAIN` shows `Seq Scan on provider_inference_operations` across all 5,000 rows. |
+| 1 | Query `cms_provider_usage_summary_rows(7, FALSE, ...)` for non-admin user `7`. | `EXPLAIN` shows `Seq Scan on provider_inference_operations` and `Seq Scan on provider_usage_ledger`. |
+| 2 | Query `cms_provider_usage_summary_rows(NULL, TRUE, ..., ARRAY['prov-3'])` for provider `prov-3`. | `EXPLAIN` shows `Seq Scan on provider_inference_operations` across all 5,000 rows. |
 | 3 | A future migration runs `ALTER TABLE provider_usage_ledger ADD COLUMN extra_col TEXT`. | Next call to `cms_provider_usage_summary_rows` fails with `each UNION query must have the same number of columns`. |
 | 4 | Same schema calls `cms_provider_usage_summary_rows_cluster`. | Call fails with `return type mismatch in function declared to return <schema>.provider_usage_ledger`. |
 | 5 | A user starts a Workflow containing one Decision node (`start` or `publish_and_start`). | SDK runs `SELECT ... FROM provider_instances` with no `WHERE` clause 2 times (`start`) or 3 times (`publish_and_start`), returning all 20 personal secrets each time. |
@@ -64,8 +64,8 @@ The same repro with the fix applied:
 
 | Step | What happens | Observed result or state (changed steps in bold) |
 |---|---|---|
-| 1 | Non-admin user `7` opens their 7-day usage summary. | **Changed:** `EXPLAIN` uses `Index Scan using provider_usage_ledger_owner` and `Bitmap Index Scan on provider_inference_operations_owner_settled`. |
-| 2 | Admin filters the 7-day summary to provider `prov-3`. | **Changed:** `EXPLAIN` uses `Index Scan using provider_usage_ledger_provider` and `Bitmap Index Scan on provider_inference_operations_provider_settled`. |
+| 1 | Query `cms_provider_usage_summary_rows(7, FALSE, ...)` for non-admin user `7`. | **Changed:** `EXPLAIN` uses `Index Scan using provider_usage_ledger_owner` and `Bitmap Index Scan on provider_inference_operations_owner_settled`. |
+| 2 | Query `cms_provider_usage_summary_rows(NULL, TRUE, ..., ARRAY['prov-3'])` for provider `prov-3`. | **Changed:** `EXPLAIN` uses `Index Scan using provider_usage_ledger_provider` and `Bitmap Index Scan on provider_inference_operations_provider_settled`. |
 | 3 | A future migration runs `ALTER TABLE provider_usage_ledger ADD COLUMN extra_col TEXT`. | **Changed:** `cms_provider_usage_summary_rows` selects 13 explicit columns into explicit `RETURNS TABLE(...)` and succeeds. |
 | 4 | Same schema calls `cms_provider_usage_summary_rows_cluster`. | **Changed:** `cms_provider_usage_summary_rows_cluster` returns the same explicit 13-column `TABLE(...)` and succeeds. |
 | 5 | A user starts a Workflow with a Decision node (`start` or `publish_and_start`). | **Changed:** SDK calls `cms_provider_shared_credentials()` **once**, returning only the 2 shared rows and zero personal secrets. |
@@ -80,10 +80,11 @@ Failure path trace for per-request memoization:
 
 ## What the fix does not cover
 
-1. **Single-CTE summary and agent pivot refactor.** `cms_provider_usage_summary` and `cms_provider_usage_agents` still invoke `cms_provider_usage_summary_rows` once per pivot block (daily, model, class, agent). Issue #343 explicitly marks that refactor as future work.
-2. **Chat and agent model admission reads.** `_checkWorkflowAgentModel` and `_resolveCreationModel` still call `allCredentials()` because chat and agent sessions may select personal providers owned by the caller.
-3. **In-session `decide` tool caching.** `decision-tools.ts` already caches `allCredentials()` for 5 seconds and has existing unit tests asserting that call. Changing it is outside issue #343.
-4. **Redacting shared `secret_ref` payloads inside `sharedCredentials()`.** Shared providers may use API keys, config env refs, or workload identity, and `resolveQualifiedDecisionProviderCredential` validates non-empty credentials. Returning full `ProviderCredential` rows for `class = 'shared'` keeps `sharedCredentials()` type-compatible without changing admission rules.
+1. **Single-CTE summary and agent pivot refactor.** `cms_provider_usage_summary` and `cms_provider_usage_agents` still invoke `cms_provider_usage_summary_rows` once per pivot block (daily, model, class, agent). Issue #343 marks that refactor as future work.
+2. **Other 0097 usage functions and generic SQL-function window plans.** `cms_provider_usage_totals`, `cms_provider_usage_daily`, `cms_provider_usage_breakdown`, and `cms_provider_usage_breakdown_cluster` still keep `IS NOT DISTINCT FROM p_viewer` for non-admin reads. Example: a non-admin calling `usageTotals(7, false, {})` still scans settled rows unless `p_owner` or `p_provider` is supplied. Also, `cms_provider_usage_summary_window` is a scalar SQL function planned generically before PG18, whereas PL/pgSQL pivot queries get custom plans.
+3. **Chat and agent model admission reads.** `_checkWorkflowAgentModel` and `_resolveCreationModel` still call `allCredentials()` because chat and agent sessions may select personal providers owned by the caller.
+4. **In-session `decide` tool caching.** `decision-tools.ts` already caches `allCredentials()` for 5 seconds and has existing unit tests asserting that call. Changing it is outside issue #343.
+5. **Redacting shared `secret_ref` payloads inside `sharedCredentials()`.** Shared providers may use API keys, config env refs, or workload identity, and `resolveQualifiedDecisionProviderCredential` validates non-empty credentials. Returning full `ProviderCredential` rows for `class = 'shared'` keeps `sharedCredentials()` type-compatible without changing admission rules.
 
 ## Rejected alternatives
 

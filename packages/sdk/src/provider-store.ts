@@ -643,12 +643,6 @@ export class ProviderStore {
      * owner's namespace — the same resolution the gate made, so accounting
      * and the actual API call can never name different credentials.
      */
-    /**
-     * Every provider with its credential, for the worker's own runtime
-     * catalog. Not a viewer-scoped read and never shown to anyone: a worker
-     * runs turns for everybody, and what a person may spend from is settled
-     * by the admission gate long before a credential is reached for.
-     */
     private _mapCredentialRow(r: any): ProviderCredential {
         return {
             name: r.name,
@@ -663,6 +657,12 @@ export class ProviderStore {
         };
     }
 
+    /**
+     * Every provider with its credential, for the worker's own runtime
+     * catalog. Not a viewer-scoped read and never shown to anyone: a worker
+     * runs turns for everybody, and what a person may spend from is settled
+     * by the admission gate long before a credential is reached for.
+     */
     async allCredentials(): Promise<ProviderCredential[]> {
         const rows = await this.call(
                 `SELECT to_jsonb(pi)->>'provider_instance_id' AS provider_instance_id,
