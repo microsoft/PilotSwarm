@@ -1072,7 +1072,7 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
 
         const childUpdate = parseChildUpdate(msg.prompt);
         if (childUpdate) {
-            const key = `${childUpdate.sessionId}|${childUpdate.updateType}|${childUpdate.content ?? ""}`;
+            const key = JSON.stringify(childUpdate);
             if (!seenChildUpdates.has(key)) {
                 seenChildUpdates.add(key);
                 const wasExpectingReport = state.subAgents.find(
@@ -1087,7 +1087,7 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
                 const lookupStatus = childStatusNeededNow(runtime)
                     || !(stash.some(isInteractiveFifoItem) || fifoHasInteractiveItems(runtime));
                 const tracked = yield* applyChildUpdate(runtime, childUpdate, { lookupStatus });
-                if (tracked && !lookupStatus) {
+                if (tracked && !childUpdate.state && !lookupStatus) {
                     deferChildStatusLookup(runtime, childUpdate.sessionId, childUpdate.updateType, wasExpectingReport);
                 } else if (tracked) {
                     forgetDeferredChildStatusLookup(runtime, childUpdate.sessionId);
@@ -1434,7 +1434,7 @@ function* sweepMessagesBeforePromptDispatch(runtime: DurableSessionRuntime): Gen
 
         const childUpdate = parseChildUpdate(msg.prompt);
         if (childUpdate) {
-            const key = `${childUpdate.sessionId}|${childUpdate.updateType}|${childUpdate.content ?? ""}`;
+            const key = JSON.stringify(childUpdate);
             if (!seenChildUpdates.has(key)) {
                 seenChildUpdates.add(key);
                 const wasExpectingReport = state.subAgents.find(
@@ -1446,7 +1446,7 @@ function* sweepMessagesBeforePromptDispatch(runtime: DurableSessionRuntime): Gen
                 // a live or queued agent wait, or a shutdown, needs them now.
                 const lookupStatus = childStatusNeededNow(runtime);
                 const tracked = yield* applyChildUpdate(runtime, childUpdate, { lookupStatus });
-                if (tracked && !lookupStatus) {
+                if (tracked && !childUpdate.state && !lookupStatus) {
                     deferChildStatusLookup(runtime, childUpdate.sessionId, childUpdate.updateType, wasExpectingReport);
                 } else if (tracked) {
                     forgetDeferredChildStatusLookup(runtime, childUpdate.sessionId);
@@ -1873,8 +1873,8 @@ function* processPendingChildDigest(runtime: DurableSessionRuntime): Generator<a
                                 : update.updateType === "completed"
                                     ? "completed"
                                     : "progress",
-                    summary: update.content,
-                    ...(update.cycleOrigin ? { cyclic: true } : {}),
+                    summary: update.summary || update.content,
+                    ...(update.cycleOrigin ? { cyclic: true, childIdle: update.state === "idle" } : {}),
                     ...(update.cycleStatus === "material" || update.cycleStatus === "blocked"
                         ? { material: true }
                         : update.cycleStatus === "quiet"

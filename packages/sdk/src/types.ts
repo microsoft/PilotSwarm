@@ -1496,6 +1496,9 @@ export interface OrchestrationInput {
             sessionId: string;
             updateType: string;
             content?: string;
+            state?: "running" | "idle" | "completed" | "failed" | "cancelled";
+            next?: string;
+            summary?: string;
             cycleOrigin?: "cron" | "cron_at";
             cycleStatus?: CycleReportStatus;
             verdict?: ChildSessionVerdict;
