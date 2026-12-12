@@ -2153,7 +2153,7 @@ describe("update_canvas 64 KB live-state cap (issue #390)", () => {
         expect(bridge40).toHaveBeenCalledTimes(1);
         expect(JSON.parse(results40[0])).toMatchObject({ updated: true, sizeBytes: 40_000 });
 
-        // Exact 65,536-byte payload
+        // Exact 65,536 compact JSON bytes (early handler check only, mock bridge; PG jsonb::text spacing is tested in canvas-plane.test.js)
         const fake64 = new FakeCopilotSession();
         fake64.scriptedToolCalls = [{ name: "update_canvas", args: { data: { text: "x".repeat(cap - 11) } } }];
         const bridge64 = vi.fn(async () => ({ dataRev: 2, sizeBytes: cap }));
