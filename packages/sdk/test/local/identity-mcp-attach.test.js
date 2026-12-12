@@ -39,17 +39,29 @@ function deploymentSource() {
         } };
 }
 
+/**
+ * Two deployment sources that export the same server name (ATTACH-01): one declares it for Run-as-me, the other is a
+ * cluster-only definition with its own URL. The worker keeps one identityContexts entry per name, so approving the name
+ * could hand the cluster-only definition to a Run-as-me session.
+ */
+function twinSources() {
+    const twin = (id, url) => ({ id, name: id, source: "static", revision: `${id}-r1`, scope: "shared", owner: null,
+        artifacts: [{ kind: "mcp", name: "twin", description: "same name, different definition" }], tools: new Map(),
+        mcpServers: { twin: { type: "http", url, tools: ["*"] } } });
+    return [twin("static:cluster-twin", "https://cluster-twin.example.test/mcp"), twin("static:me-twin", "https://me-twin.example.test/mcp")];
+}
+
 function publishedSource() {
     return { id: "pkg-1", name: "kit", source: "published", revision: "sha-1", scope: "user", owner, packageId: "pkg-1",
         artifacts: [{ kind: "mcp", name: "pkg_mcp", description: "package server" }], tools: new Map(),
         mcpServers: { pkg_mcp: { type: "http", url: "https://pkg.example.test/mcp", tools: ["*"] } } };
 }
 
-async function fixture(mode, seed = { revision: 0, selections: [] }) {
+async function fixture(mode, seed = { revision: 0, selections: [] }, extraSources = []) {
     const before = process.env[FLAG];
     process.env[FLAG] = "1";
     const dir = mkdtempSync(join(tmpdir(), "ps-identity-attach-"));
-    const sources = [deploymentSource(), publishedSource()];
+    const sources = [deploymentSource(), publishedSource(), ...extraSources];
     let state = structuredClone(seed);
     const row = { sessionId: "attach-root", owner, isSystem: false, parentSessionId: null, rootSessionId: "attach-root" };
     const catalog = {
@@ -67,7 +79,8 @@ async function fixture(mode, seed = { revision: 0, selections: [] }) {
     };
     const manager = new SessionManager(undefined, null, {
         frameworkBasePrompt: "base", nativeSubagents: "off", getCapabilitySources: () => sources,
-        mcpIdentityContexts: new Map([["public_me", new Set(["cluster", "me"])], ["user_me", new Set(["me"])]]),
+        // One entry per name, as the worker keeps it: "twin" is approved for me by the me-twin's declaration.
+        mcpIdentityContexts: new Map([["public_me", new Set(["cluster", "me"])], ["user_me", new Set(["me"])], ["twin", new Set(["me"])]]),
     }, dir);
     manager.setSessionCatalog(catalog);
     manager.setFactStore({ readFacts: async () => ({ count: 0, facts: [] }) });
@@ -128,6 +141,37 @@ describe("use_package in a Run-as-me session", () => {
         const config = h.opened.at(-1);
         expect(Object.keys(config.mcpServers ?? {})).toEqual(["public_me"]);
         expect((config.tools ?? []).map(tool => tool.name)).not.toContain("deploy_lookup");
+    });
+
+    it("ATTACH-01: a server name two deployment sources export is refused on add, from either source", async () => {
+        const h = await fixture("user", undefined, twinSources());
+        const first = await h.turn(0);
+        for (const id of ["static:cluster-twin", "static:me-twin"]) {
+            await expect(first.config.capabilityServices.use({ action: "add", source_ref: h.ref(id), mcp_servers: ["twin"],
+                expected_revision: 0, request_id: `twin-${id}` })).rejects.toThrow(/IDENTITY_USER_AUTH_UNAVAILABLE/);
+        }
+        expect(h.state).toEqual({ revision: 0, selections: [] });
+        expect(JSON.stringify(h.opened.at(-1).mcpServers ?? {})).not.toMatch(/twin\.example/);
+    });
+
+    it("ATTACH-01: restored selections of an ambiguous server name bind neither definition", async () => {
+        const h = await fixture("user", { revision: 2, selections: [
+            { sourceId: "static:cluster-twin", tools: [], mcpServers: ["twin"] },
+            { sourceId: "static:me-twin", tools: [], mcpServers: ["twin"] },
+        ] }, twinSources());
+        await h.turn(0);
+        const config = h.opened.at(-1);
+        expect(Object.keys(config.mcpServers ?? {})).not.toContain("twin");
+        expect(JSON.stringify(config)).not.toMatch(/cluster-twin\.example\.test/);
+        expect(JSON.stringify(config.mcpServers ?? {})).not.toMatch(/twin\.example/);
+    });
+
+    it("ATTACH-01: a single restored selection of the cluster-only twin never reaches the session", async () => {
+        const h = await fixture("user", { revision: 1, selections: [
+            { sourceId: "static:cluster-twin", tools: [], mcpServers: ["twin"] },
+        ] }, twinSources());
+        await h.turn(0);
+        expect(JSON.stringify(h.opened.at(-1))).not.toMatch(/cluster-twin\.example\.test/);
     });
 
     it("a managed session still attaches tools and servers as before", async () => {
