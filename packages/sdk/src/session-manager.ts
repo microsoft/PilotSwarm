@@ -3252,16 +3252,21 @@ export class SessionManager {
     }
 
     /**
-     * Whether a failed disconnect may resume the session with the stock worker tools and approval handler: only a
-     * session the catalog classifies as managed, or any session on a worker with no catalog and identity sessions off.
-     * A Run-as-me session, a restricted config, an unclassified session or a failed lookup is never resumed that way.
+     * Whether a failed disconnect may resume the session with the stock worker tools and approval handler. This needs
+     * positive evidence of a managed session: the catalog's stored identity for this session says "managed", or the
+     * catalog reports it has no identity schema (so it holds no Run-as-me session). A worker with no catalog and
+     * identity sessions off keeps the retry, as before. A restricted config, a Run-as-me or unknown row, a catalog that
+     * cannot report identity, or a failed lookup is never resumed that way; an inferred or cached "managed" is not
+     * evidence (TEARDOWN-01).
      */
     private async _teardownResumeAllowed(sessionId: string): Promise<boolean> {
         if (this.sessionConfigs.get(sessionId)?.identityRestricted === true) return false;
+        const catalog = this.sessionCatalog;
+        if (!catalog) return !identityFlagOn(process.env);
         try {
-            const mode = await this._identityModeOf(sessionId);
-            if (mode === "managed") return true;
-            return mode === null && !this.sessionCatalog && !identityFlagOn(process.env);
+            if (typeof catalog.identitySchemaAvailable === "function" && catalog.identitySchemaAvailable() === false) return true;
+            if (typeof catalog.getSessionIdentity !== "function") return false;
+            return (await catalog.getSessionIdentity(sessionId))?.mode === "managed";
         } catch {
             return false;
         }
