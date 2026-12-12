@@ -234,11 +234,19 @@ export interface IdentityTokenBrokerOptions {
     now?: () => number;
     sleep?: (ms: number) => Promise<void>;
     pollMs?: number;
+    /** Runs `fn` after `ms` and answers a cancel function; the deferred sign-in deadline uses it (default: setTimeout). */
+    setTimer?: (ms: number, fn: () => void) => () => void;
     approvalTimeoutMs?: number;
     /** The settings the complete token configuration is checked against on every call (default: process.env). */
     env?: Record<string, string | undefined>;
     /** One line per prompt the broker raises: names only, never a token (default: console.info). */
     log?: (line: string) => void;
+}
+
+/** One deferred call: the request it waits on, once known, and whether its deadline already settled it. */
+interface DeferredRun {
+    expired: boolean;
+    pending?: PendingRequest;
 }
 
 interface PendingRequest {
@@ -352,6 +360,11 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
     const now = options.now ?? (() => Date.now());
     const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
     const pollMs = Math.max(1, options.pollMs ?? 1_000);
+    const setTimer = options.setTimer ?? ((ms: number, fn: () => void) => {
+        const timer = setTimeout(fn, ms);
+        (timer as { unref?: () => void }).unref?.();
+        return () => clearTimeout(timer);
+    });
     const approvalTimeoutMs = Math.min(
         IDENTITY_TOKEN_APPROVAL_TIMEOUT_MS,
         Math.max(1, options.approvalTimeoutMs ?? IDENTITY_TOKEN_APPROVAL_TIMEOUT_MS),
@@ -484,6 +497,14 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
         }
     }
 
+    /** Pending before this call learned its request (a slow store at the deadline): the next call finds the request. */
+    function signInPendingNoRequest(displayName: string): IdentitySessionError {
+        return new IdentitySessionError(
+            `Sign-in to ${displayName} is pending: the call did not run. Open this session in the portal to approve it. `
+            + "After you approve, the next call runs with your sign-in.",
+            IDENTITY_SIGNIN_PENDING, 401);
+    }
+
     function signInPending(req: IdentityTokenRequest, displayName: string, pending: PendingRequest): IdentitySessionError {
         const base = String(env.PILOTSWARM_PORTAL_URL ?? "").trim().replace(/\/+$/, "");
         const approvalUrl = /^https:\/\/[^\s?#]+$/.test(base) ? `${base}/?session=${encodeURIComponent(req.rootSessionId)}` : undefined;
@@ -505,7 +526,7 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
      * (capped) for the owner's answer to that same request.
      */
     async function deferredToken(req: IdentityTokenRequest & { owner: IdentityTokenOwner }, resource: IdentityTokenResource,
-        checkGrant: (token: string, credential?: CredentialMetadata) => CredentialMetadata) {
+        checkGrant: (token: string, credential?: CredentialMetadata) => CredentialMetadata, run: DeferredRun = { expired: false }) {
         const open = store.findOpenRequest ? await store.findOpenRequest(req.rootSessionId, req.resourceKey, req.owner, now()) : null;
         if (open && Number.isSafeInteger(open.generation) && open.expiresAt > now()) {
             const pending: PendingRequest = {
@@ -517,17 +538,60 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
             };
             if (pending.targetBinding !== identityTokenTargetBinding(resource)) {
                 const fresh = await requestToken(req, resource, "approval", IDENTITY_TOKEN_PENDING_TTL_MS);
-                return awaitDeferred(req, resource, fresh, checkGrant);
+                return awaitDeferred(req, resource, fresh, checkGrant, run);
             }
-            const handoff = await store.takeHandoff(pending.requestId, now());
-            if (handoff) {
-                return acceptHandoff(pending, handoff, () => signInPending(req, resource.displayName, pending), checkGrant);
-            }
+            run.pending = pending;
+            const handoff = await takeDeferredHandoff(pending.requestId);
+            if (handoff) return acceptDeferred(req, resource, pending, handoff, checkGrant, run);
             // Still unanswered: the same request. An answered request whose handoff is gone is used up: ask again.
-            if (open.status === "pending") return awaitDeferred(req, resource, pending, checkGrant);
+            if (open.status === "pending") return awaitDeferred(req, resource, pending, checkGrant, run);
         }
         const fresh = await requestToken(req, resource, "approval", IDENTITY_TOKEN_PENDING_TTL_MS);
-        return awaitDeferred(req, resource, fresh, checkGrant);
+        return awaitDeferred(req, resource, fresh, checkGrant, run);
+    }
+
+    /** The deferred call's deadline (epoch ms), or undefined when it does not wait. */
+    const deferredDeadline = (req: IdentityTokenRequest) =>
+        typeof req.deferApprovalUntil === "number" && Number.isFinite(req.deferApprovalUntil) ? req.deferApprovalUntil : undefined;
+
+    /**
+     * Accepts an answer for a deferred call. Past the deadline (or once the deadline timer settled the call) a valid
+     * approval is still kept as the stored grant for the next call, and this call answers pending: nothing is sent.
+     */
+    async function acceptDeferred(req: IdentityTokenRequest & { owner: IdentityTokenOwner }, resource: IdentityTokenResource,
+        pending: PendingRequest, handoff: IdentityTokenHandoff,
+        checkGrant: (token: string, credential?: CredentialMetadata) => CredentialMetadata, run: DeferredRun) {
+        const late = () => signInPending(req, resource.displayName, pending);
+        const granted = await acceptHandoff(pending, handoff, late, checkGrant);
+        const deadline = deferredDeadline(req);
+        if (run.expired || (deadline !== undefined && now() >= deadline)) throw late();
+        return granted;
+    }
+
+    /**
+     * A deferred call with a deadline is settled by a timer at that deadline, even while a store read or write is still
+     * outstanding: the caller gets pending on time (so a relay marks the next-turn reconnect before the MCP timeout),
+     * and the outstanding work finishes alone; any answer it takes is kept as the stored grant and never delivered.
+     */
+    async function settleByDeadline<T>(req: IdentityTokenRequest & { owner: IdentityTokenOwner }, resource: IdentityTokenResource,
+        run: DeferredRun, work: () => Promise<T>): Promise<T> {
+        const deadline = deferredDeadline(req);
+        if (deadline === undefined) return work();
+        let cancel = () => {};
+        const expired = new Promise<never>((_, reject) => {
+            cancel = setTimer(Math.max(0, deadline - now()), () => {
+                run.expired = true;
+                reject(run.pending ? signInPending(req, resource.displayName, run.pending) : signInPendingNoRequest(resource.displayName));
+            });
+        });
+        expired.catch(() => {});
+        const running = work();
+        running.catch(() => {});
+        try {
+            return await Promise.race([running, expired]);
+        } finally {
+            cancel();
+        }
     }
 
     // Denials taken by a deferred waiter of this broker, by request id, so the other waiters on the same request see
@@ -551,17 +615,15 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
      * anything else as pending. Nothing is sent in either case.
      */
     async function awaitDeferred(req: IdentityTokenRequest & { owner: IdentityTokenOwner }, resource: IdentityTokenResource,
-        pending: PendingRequest, checkGrant: (token: string, credential?: CredentialMetadata) => CredentialMetadata) {
+        pending: PendingRequest, checkGrant: (token: string, credential?: CredentialMetadata) => CredentialMetadata,
+        run: DeferredRun) {
+        run.pending = pending;
         const late = () => signInPending(req, resource.displayName, pending);
-        const until = req.deferApprovalUntil;
-        const deadline = Math.min(pending.expiresAt, typeof until === "number" && Number.isFinite(until) ? until : 0);
-        const accept = async (handoff: IdentityTokenHandoff) => {
-            const granted = await acceptHandoff(pending, handoff, late, checkGrant);
-            if (now() >= deadline) throw late();
-            return granted;
-        };
+        const deadline = Math.min(pending.expiresAt, deferredDeadline(req) ?? 0);
+        const accept = (handoff: IdentityTokenHandoff) => acceptDeferred(req, resource, pending, handoff, checkGrant, run);
         for (;;) {
             if (denialTaken(pending.requestId)) throw deniedForWaiter();
+            if (run.expired) throw late();
             const remaining = deadline - now();
             if (remaining <= 0) throw late();
             await sleep(Math.min(pollMs, remaining));
@@ -694,14 +756,18 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
                 await store.revokeStoredToken!(req.rootSessionId, req.resourceKey, req.owner);
                 if (req.deferApproval === true) {
                     pendingRenewals.delete(renewalKey);
-                    return deferredToken(req, resource, checkGrant);
+                    const run: DeferredRun = { expired: false };
+                    return settleByDeadline(req, resource, run, () => deferredToken(req, resource, checkGrant, run));
                 }
                 pendingRenewals.delete(renewalKey);
                 const pending = await requestToken(req, resource, "renewal");
                 return waitForHandoff(pending, expired, checkGrant);
             }
 
-            if (req.deferApproval === true) return deferredToken(req, resource, checkGrant);
+            if (req.deferApproval === true) {
+                const run: DeferredRun = { expired: false };
+                return settleByDeadline(req, resource, run, () => deferredToken(req, resource, checkGrant, run));
+            }
             const pending = await requestToken(req, resource, "approval");
             try {
                 return await waitForHandoff(pending, () => new IdentitySessionError(
