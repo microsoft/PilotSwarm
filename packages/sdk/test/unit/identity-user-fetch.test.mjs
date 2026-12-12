@@ -207,6 +207,16 @@ test("UF-02 userFetch sends one request with the owner's broker token, only in t
     assert.equal(s.calls.fetch[2].headers.get("authorization"), `Bearer ${CANARY}`);
 });
 
+test("UF-02w a deferred call passes its sign-in wait to the broker; a blocking call passes none", async () => {
+    const s = setup();
+    const userFetch = await userFetchFor(s);
+    await userFetch(REQ, ITEM_URL, { deferApproval: true, deferApprovalWaitMs: 45_000 });
+    await userFetch(REQ, ITEM_URL, { deferApprovalWaitMs: 45_000 });
+    await userFetch(REQ, ITEM_URL, { deferApproval: true });
+    assert.deepEqual(s.calls.broker.map((r) => [r.deferApproval, r.deferApprovalWaitMs]),
+        [[true, 45_000], [undefined, undefined], [true, undefined]]);
+});
+
 test("UF-02b credential, cookie and method-override headers and an invalid method are refused before the token is asked", async () => {
     for (const name of ["Authorization", "authorization", "Proxy-Authorization", "Cookie", "X-HTTP-Method-Override", "X-HTTP-Method", "X-Method-Override"]) {
         const s = setup();

@@ -170,3 +170,56 @@ test("with no portal link configured the pending result still says where to appr
     assert.equal(err.approvalUrl, undefined);
     assert.match(err.message, /portal/i);
 });
+
+// A relayed MCP server's first request may wait a bounded time for the owner's answer, so the server's tools load in
+// the same turn (the runtime waits for tools/list up to the server's MCP timeout).
+test("with a wait, an approval during it returns the token in the same call, with one prompt", async () => {
+    let approved = false;
+    const ctx = await deferred({ onSleep: async (c) => {
+        if (!approved && c.store.requests.size === 1) { approved = true; await c.handOff(TOKEN, c.now() + 75 * 60_000); }
+    } });
+    const start = ctx.now();
+    const out = await ctx.broker.getToken({ ...REQ, deferApprovalWaitMs: 45_000 });
+    assert.equal(out.token.reveal(), TOKEN);
+    assert.ok(ctx.now() - start <= 45_000, "within the wait");
+    assert.equal(ctx.events.length, 1, "one prompt");
+    assert.equal(ctx.store.tokens.size, 1, "stored for later calls");
+});
+
+test("with a wait and no answer, the call answers pending when the wait ends; a repeat keeps the same request", async () => {
+    const ctx = await deferred();
+    const start = ctx.now();
+    const first = await ctx.broker.getToken({ ...REQ, deferApprovalWaitMs: 45_000 }).catch((e) => e);
+    assert.ok(pending(first), `got ${first?.code}`);
+    assert.equal(ctx.now() - start, 45_000);
+    const second = await ctx.broker.getToken({ ...REQ, deferApprovalWaitMs: 45_000 }).catch((e) => e);
+    assert.ok(pending(second));
+    assert.equal(second.requestId, first.requestId);
+    assert.equal(ctx.events.length, 1);
+});
+
+test("the wait is capped, and no wait or a bad value answers pending at once", async () => {
+    const { IDENTITY_DEFER_APPROVAL_MAX_WAIT_MS } = await loadBroker();
+    assert.equal(IDENTITY_DEFER_APPROVAL_MAX_WAIT_MS, 50_000);
+    const ctx = await deferred();
+    let start = ctx.now();
+    assert.ok(pending(await ctx.broker.getToken({ ...REQ, deferApprovalWaitMs: 10 * 60_000 }).catch((e) => e)));
+    assert.equal(ctx.now() - start, IDENTITY_DEFER_APPROVAL_MAX_WAIT_MS);
+    for (const bad of [0, -5, Number.NaN, "45000", undefined]) {
+        start = ctx.now();
+        assert.ok(pending(await ctx.broker.getToken({ ...REQ, deferApprovalWaitMs: bad }).catch((e) => e)));
+        assert.equal(ctx.now(), start, `no wait for ${String(bad)}`);
+    }
+});
+
+test("a denial during the wait is reported as denied", async () => {
+    let answered = false;
+    const ctx = await deferred({ onSleep: async (c) => {
+        const [request] = c.store.requests.values();
+        if (!answered && request) {
+            answered = true;
+            c.store.putHandoff(request.requestId, { status: "denied", expiresAt: request.expiresAt, generation: 0, ownerGeneration: 0 });
+        }
+    } });
+    await assert.rejects(() => ctx.broker.getToken({ ...REQ, deferApprovalWaitMs: 45_000 }), (e) => e?.code === "IDENTITY_TOKEN_APPROVAL_DENIED");
+});

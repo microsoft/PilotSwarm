@@ -237,6 +237,41 @@ test("a me session's credential server gets the socket and a ticket; a plain ser
     assert.deepEqual(Object.keys(dropped), ["wiki"], "a server the relay cannot open is dropped");
 });
 
+// The runtime waits for a server's tools/list up to its MCP timeout before turn 1. The relay may wait for the owner's
+// sign-in for most of that time, never past it, so a late answer still marks the session for the next-turn reconnect.
+test("a relayed server waits for sign-in up to 15 s less than its MCP timeout, at most 45 s; without a timeout it does not wait", async () => {
+    const { identityMcpRelayServers, identityMcpRelayApprovalWaitMs } = await loadRelay();
+    assert.equal(identityMcpRelayApprovalWaitMs(60_000), 45_000);
+    assert.equal(identityMcpRelayApprovalWaitMs(600_000), 45_000);
+    assert.equal(identityMcpRelayApprovalWaitMs(30_000), 15_000);
+    for (const none of [undefined, null, 10_000, 15_000, -1, Number.NaN, "60000"]) assert.equal(identityMcpRelayApprovalWaitMs(none), 0, String(none));
+    const opened = [];
+    const relay = { dir: "/x", open: async (o) => { opened.push(o); return { socketPath: "/x/r.sock", ticket: "t".repeat(43) }; }, closeSession() {}, closeAll() {} };
+    await identityMcpRelayServers({ a: { command: "node", timeout: 60_000 }, b: { command: "node" } }, "s5", new Map([["a", "ta"], ["b", "tb"]]), relay);
+    assert.deepEqual(opened, [
+        { sessionId: "s5", server: "a", credentialTarget: "ta", approvalWaitMs: 45_000 },
+        { sessionId: "s5", server: "b", credentialTarget: "tb", approvalWaitMs: 0 },
+    ]);
+});
+
+test("the relay passes its server's sign-in wait with each request", { skip: SOCKET_SKIP }, async (t) => {
+    const { createIdentityMcpRelayHost } = await loadRelay();
+    const got = [];
+    const relay = createIdentityMcpRelayHost({
+        env: baseEnv(), log: () => {},
+        send: async (r) => { got.push(r.approvalWaitMs); return new Response("{}", { status: 200, headers: { "content-type": "application/json" } }); },
+    });
+    t.after(() => { relay.closeAll(); fs.rmSync(relay.dir, { recursive: true, force: true }); });
+    for (const [session, wait] of [["s6", 45_000], ["s7", undefined]]) {
+        const { socketPath, ticket } = await relay.open({ sessionId: session, server: "icm-ro", credentialTarget: FIXTURE_RESOURCE_KEY, approvalWaitMs: wait });
+        const c = await connect(socketPath);
+        await c.send({ ticket });
+        assert.equal((await c.send(request(1))).status, 200);
+        c.close();
+    }
+    assert.deepEqual(got, [45_000, 0]);
+});
+
 // ─── Sessions ────────────────────────────────────────────────────
 
 const { SessionManager } = await import("../../dist/session-manager.js");
@@ -288,7 +323,7 @@ test("a Run-as-me session's credential server runs through the relay; its sessio
     assert.ok(cfg, "the server is kept");
     assert.equal(cfg.env.PILOTSWARM_IDENTITY_RELAY_SOCKET, path.join(manager.workerDefaults.identityMcpRelay().dir, "r.sock"));
     assert.ok(cfg.env.PILOTSWARM_IDENTITY_RELAY_TICKET);
-    assert.deepEqual(opened[0], { sessionId: "id-root", server: "cred", credentialTarget: "example-api" });
+    assert.deepEqual(opened[0], { sessionId: "id-root", server: "cred", credentialTarget: "example-api", approvalWaitMs: 0 });
     await manager.dropWarmSession("id-root");
     assert.ok(opened.some((o) => o.closed === "id-root"), "the relay closes with the session");
 });
