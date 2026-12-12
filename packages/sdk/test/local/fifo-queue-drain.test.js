@@ -1351,6 +1351,32 @@ describe("issue 192 stress finding: a child status lookup never delays collected
         return h.calls.slice(0, first < 0 ? h.calls.length : first);
     };
 
+    it("applies two otherwise identical turn ends in order without probing the child", () => {
+        const h = harness({ subAgents: kids(1) });
+        h.messages.push(
+            { prompt: "[CHILD_UPDATE from=child-0 type=completed state=running next=2030-01-01T00:00:00.000Z]\nsame" },
+            { prompt: "[CHILD_UPDATE from=child-0 type=completed state=idle]\nsame" },
+        );
+        h.drive(drain(h.runtime));
+        expect(lookups(h.calls)).toBe(0);
+        expect(h.runtime.state.subAgents[0]).toMatchObject({ status: "idle", result: "same" });
+        expect(h.runtime.state.pendingChildDigest.updates).toHaveLength(1);
+        expect(h.runtime.state.pendingChildDigest.updates[0].state).toBe("idle");
+    });
+
+    it("keeps the newer running completion over the idle completion and a later wait", () => {
+        const h = harness({ subAgents: kids(1) });
+        h.messages.push(
+            { prompt: "[CHILD_UPDATE from=child-0 type=completed state=idle]\nold" },
+            { prompt: "[CHILD_UPDATE from=child-0 type=completed state=running next=2030-01-01T00:00:00.000Z]\nnew answer" },
+            { prompt: "[CHILD_UPDATE from=child-0 type=wait state=running next=2030-01-02T00:00:00.000Z]\nwaiting" },
+        );
+        h.drive(drain(h.runtime));
+        expect(h.runtime.state.pendingChildDigest.updates).toMatchObject([
+            { updateType: "completed", state: "running", next: "2030-01-01T00:00:00.000Z", content: "new answer" },
+        ]);
+    });
+
     it("child updates behind a collected prompt add no status lookup before its turn; the turn's listing settles them", () => {
         const h = harness({ subAgents: kids(5) });
         h.childList.push(...kids(5, "idle"));
