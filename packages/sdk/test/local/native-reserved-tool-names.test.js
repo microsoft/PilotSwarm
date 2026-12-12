@@ -1,8 +1,9 @@
 import { it, expect } from 'vitest';
-import { CopilotClient } from '@github/copilot-sdk';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createCopilotClient } from '../../src/copilot-client.ts';
+import { copilotSessionOptionsForTest } from '../helpers/copilot-sdk-test-options.mjs';
 import { createNativeCopilotProvider } from '../helpers/native-copilot-provider.mjs';
 import { findReservedPackageToolName } from '../../src/reserved-tool-names.ts';
 
@@ -11,11 +12,13 @@ it('reserves every built-in exposed by an isolated real CLI before a package can
     const provider = await createNativeCopilotProvider(() => ({ content: 'DONE' }));
     // A fresh data directory prevents developer-installed MCPs from contaminating
     // the built-in inventory; no logged-in account or remote inference is used.
-    const client = new CopilotClient({ useLoggedInUser: false, workingDirectory: dir, baseDirectory: dir });
+    const client = createCopilotClient({ useLoggedInUser: false, workingDirectory: dir, baseDirectory: dir });
     try {
         await client.start();
-        const config = { model: 'gpt-5.6-terra', provider: { type: 'openai', baseUrl: provider.baseUrl,
-            apiKey: 'local-fixture', wireApi: 'completions' }, onPermissionRequest: async () => ({ kind: 'approved' }) };
+        const config = copilotSessionOptionsForTest({
+            model: 'gpt-5.6-terra',
+            provider: { type: 'openai', baseUrl: provider.baseUrl, apiKey: 'local-fixture', wireApi: 'completions' },
+        });
         const session = await client.createSession({ ...config, tools: [] });
         await session.sendAndWait({ prompt: 'Reply DONE without tools.' }, 10_000);
         const emitted = provider.requests[0].tools.map(t => t.function?.name ?? t.name ?? t.custom?.name);

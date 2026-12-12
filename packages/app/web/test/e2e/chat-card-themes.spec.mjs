@@ -42,8 +42,14 @@ for (const { id: themeId } of listThemes()) test(`${themeId}: filled cards remai
         }
         const scope = page.locator(".ps-chat-panel:visible").first();
         const preview = scope.locator(".ps-assistant-preview:not(.is-final)");
+        const nativeTask = scope.locator(".ps-native-task");
+        const activityRun = scope.locator(".ps-activity-run");
         await expect(preview).toBeVisible();
-        if (await preview.getAttribute("open") === null) await preview.locator(":scope > summary").click();
+        await expect(nativeTask).toBeVisible();
+        await expect(activityRun).toBeVisible();
+        for (const disclosure of [preview, nativeTask, activityRun]) {
+            if (await disclosure.getAttribute("open") === null) await disclosure.locator(":scope > summary").click();
+        }
         await expect(scope.locator(".ps-native-task .ps-chat-call")).toBeVisible();
         await expect(scope.locator(".ps-activity-run-viewport")).toBeVisible();
         const samples = await scope.evaluate(panel => {
