@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+### Child updates report child lifecycle and keep the final answer
+
+Child turn-end notices now distinguish an idle child from one with a scheduled
+wake. Parents receive both the cycle summary and the beginning of the child's
+answer. With `wakeOn: "material_change"`, a cron cycle that leaves the child
+idle now wakes its parent even without `report_cycle`. A routine cycle with
+another wake scheduled remains a heartbeat (#476).
+
+What a parent sees changes in these ways:
+
+- `check_agents` reports an idle child as `idle`, not `completed`.
+- `wait_for_agents` keeps waiting on a child that has a `wait`, `cron` or
+  `cron_at` timer armed (`state=running`); before, the child's turn-end notice
+  ended the wait. A quiet watcher holds the wait open until it stops its schedule.
+- The 50-child `spawn_agent` cap of the session orchestration counts every child
+  that has not ended: `running`, `waiting`, `idle` and `input_required`. Before,
+  it counted only children it had recorded as `running`.
+- The child-update digest shows up to 600 characters of the child's answer with
+  its line breaks (was 240), `(no response)` for an empty answer (was
+  `(no summary)`), and `Next wake` and `Cycle summary` lines when present.
+- The last cron cycle that leaves the child idle wakes the parent under
+  `wakeOn: "material_change"`, even when it calls `report_cycle(status: "quiet")`
+  (was a heartbeat).
+
+Session orchestration 1.0.87 changes the order and inputs of durable calls.
+Stop old workers before starting new ones: old workers do not register 1.0.87.
+Versions 1.0.82–1.0.86 remain registered for replay and upgrade at continue-as-new.
+No CMS migration or Workflow controller change.
+
 ### Canvas redraws ignore pre-redraw data ticks
 
 Session canvas cold loads, re-selections, and fallback redraws now ignore

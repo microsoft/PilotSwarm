@@ -72,6 +72,54 @@ function fixture(overrides = {}, effects = {}) {
     return { runtime, drive, sent, events, commands, cms, deleted, destroyed };
 }
 
+it.each([
+    [{}, undefined],
+    [{ cronSchedule: { intervalSeconds: 60, reason: 'poll' } }, 61000],
+    [{ cronAtSchedule: { nextFireAtMs: 12000, nextOccurrenceKey: 'tick', firesCompleted: 0 } }, 12000],
+    [{ cronAtSchedule: { maxFires: 1, firesCompleted: 1 } }, undefined],
+    [{ interruptedWaitTimer: { remainingSec: 3, reason: 'work' } }, 4000],
+    [{ interruptedCronTimer: { remainingMs: 450, reason: 'poll' } }, 1450],
+])('reports the actual next wake for %j even without an answer', (schedule, deadline) => {
+    const f = fixture();
+    Object.assign(f.runtime.state, schedule);
+    f.drive(handleTurnResult(f.runtime, { type: 'completed', content: '' }, 'work'));
+    const update = parseChildUpdate(f.sent[0].prompt);
+    expect(update.updateType).toBe('completed');
+    expect(update.state).toBe(deadline ? 'running' : 'idle');
+    expect(update.next).toBe(deadline ? new Date(deadline).toISOString() : undefined);
+});
+
+it('reports the deadline of an explicit material wait', () => {
+    const f = fixture();
+    f.drive(handleTurnResult(f.runtime, { type: 'wait', seconds: 12, reason: 'work', material: true }, 'work'));
+    expect(parseChildUpdate(f.sent[0].prompt)).toMatchObject({ updateType: 'wait', state: 'running', next: new Date(13000).toISOString() });
+});
+
+it.each(['idle', 'running'])('check_agents and wait_for_agents agree on a %s child', status => {
+    const f = fixture({ subAgents: [{ sessionId: 'kid', orchId: 'session-kid', task: 'audit', status: 'running' }] },
+        { status: { status, result: 'answer' } });
+    f.drive(handleSubAgentAction(f.runtime, { type: 'check_agents' }));
+    expect(f.runtime.state.subAgents[0].status).toBe(status);
+    f.drive(handleSubAgentAction(f.runtime, { type: 'wait_for_agents', agentIds: ['session-kid'] }));
+    expect(Boolean(f.runtime.state.waitingForAgentIds)).toBe(status === 'running');
+});
+
+it('carries a bounded cycle summary and a verbatim multiline answer through the digest', () => {
+    const f = fixture();
+    const answer = '  Result ID abc123\n' + '0123456789'.repeat(220);
+    f.drive(handleTurnResult(f.runtime, { type: 'completed', content: answer,
+        cycleReport: { status: 'material', summary: 'Checks passed' } }, 'check', 'cron'));
+    const prompt = f.sent[0].prompt;
+    expect(prompt.slice(prompt.indexOf('\n') + 1)).toHaveLength(2000);
+    const update = parseChildUpdate(prompt);
+    expect(update).toMatchObject({ updateType: 'completed', state: 'idle', cycleOrigin: 'cron', summary: 'Checks passed' });
+    bufferChildUpdate(f.runtime, update, 1000);
+    const digest = buildPendingChildDigestSystemPrompt(f.runtime);
+    expect(digest).toContain('Status: idle');
+    expect(digest).toContain('Cycle summary: Checks passed');
+    expect(digest).toContain('Result: ' + answer.slice(0, 600) + '\n');
+});
+
 for (const [tool, command, status] of [
     ['completeAgent', 'done', 'completed'], ['cancelAgent', 'cancel', 'cancelled'], ['deleteAgent', 'delete', 'cancelled'],
 ]) describe(`${tool} cleanup`, () => {
@@ -112,7 +160,7 @@ for (const [tool, command, status] of [
         const f = fixture();
         f.drive(beginGracefulShutdown(f.runtime, command, { type: 'cmd', cmd: command, id: 'external', args: { reason: 'Completed by parent' } }));
         expect(f.sent).toHaveLength(1);
-        expect(parseChildUpdate(f.sent[0].prompt)).toMatchObject({ sessionId: 'child', updateType: status, content: 'Completed by parent' });
+        expect(parseChildUpdate(f.sent[0].prompt)).toMatchObject({ sessionId: 'child', updateType: status, state: status, content: 'Completed by parent' });
         expect(f.events.flatMap(e => e.entries).some(e => e.eventType === 'session.child_cleanup_completed')).toBe(false);
     });
 
