@@ -1,7 +1,7 @@
 [
   {
     "path": "src/cms-migrations.ts",
-    "blob": "d3c75eb7a427563bacfb04879c2c1c01a5d620c8"
+    "blob": "de1a43e306aa1ef4ff0fe8cab5b648dce9003b1a"
   },
   {
     "path": "src/facts-migrations.ts",
@@ -268,6 +268,10 @@
     "blob": "266d8ad12a8d421e484257f8d40b0bca8f34ce2d"
   },
   {
+    "path": "src/migrations/0108_diff.md",
+    "blob": "e6ddfb842b5101b4cab960906fc7a04d3ed29814"
+  },
+  {
     "path": "src/migrations/base-agent-v2-0079.ts",
     "blob": "43e8d89bb3bb63bbfd93992f99d3d93f3ccb8c1d"
   },
@@ -362,6 +366,10 @@
   {
     "path": "src/migrations/turn-control-0083.ts",
     "blob": "8b49060c1c97b30984044dc87466a275f21b2ad8"
+  },
+  {
+    "path": "src/migrations/turn-control-attempt-fence-0108.ts",
+    "blob": "b6ce4fa4a44076a1b65acdd7d5628cf685f04ab7"
   },
   {
     "path": "src/migrations/turn-control-soft-delete-0106.ts",
