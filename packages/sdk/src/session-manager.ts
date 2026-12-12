@@ -3762,9 +3762,10 @@ export class SessionManager {
             const definition = agentServers?.[server] ?? this.workerDefaults.baseMcpServers?.[server];
             return definition === undefined ? undefined : JSON.stringify(definition);
         };
+        // Admission runs twice: here, and again after the capability pass, which awaits the owner lookup. A server keeps
+        // the credential target and definition its first check recorded; a later check may add a relay requirement but
+        // never clears one, so a catalog refresh in between cannot start a relayed server plain (RELAY-01).
         const keepContextMcpServers = () => {
-            admittedMcpTargets.clear();
-            admittedMcpDefinitions.clear();
             for (const server of Object.keys(effectiveMcpServers)) {
                 if (!mcpIdentityContextAdmits(this.workerDefaults.mcpIdentityContexts, server, mcpContext)) delete effectiveMcpServers[server];
                 // A "me" server that needs the owner's credential runs only through the relay: without it, none.
@@ -3772,9 +3773,14 @@ export class SessionManager {
                     console.warn(`[SessionManager] MCP server "${server}" needs the identity relay, which is not available on this worker; dropped.`);
                     delete effectiveMcpServers[server];
                 } else {
-                    admittedMcpTargets.set(server, this.workerDefaults.mcpCredentialTargets?.get(server));
-                    admittedMcpDefinitions.set(server, catalogMcpDefinition(server));
+                    if (admittedMcpTargets.get(server) === undefined) {
+                        admittedMcpTargets.set(server, this.workerDefaults.mcpCredentialTargets?.get(server));
+                    }
+                    if (!admittedMcpDefinitions.has(server)) admittedMcpDefinitions.set(server, catalogMcpDefinition(server));
+                    continue;
                 }
+                admittedMcpTargets.delete(server);
+                admittedMcpDefinitions.delete(server);
             }
         };
         keepContextMcpServers();
