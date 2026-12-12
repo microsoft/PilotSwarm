@@ -138,3 +138,13 @@ test("0028: drops the old SETOF signature and joins owners", () => {
     const code = sql.split("\n").filter((ln) => !ln.trimStart().startsWith("--")).join("\n");
     assert.doesNotMatch(code, /RETURNS SETOF/, "paged list must not regress to SETOF sessions");
 });
+
+test("without identity sessions every CMS migration but Run-as-me's runs, including later ones; with it, all run", async () => {
+    const { cmsMigrationsFor } = await import("../../dist/cms-migrator.js");
+    const names = (list) => list.map((m) => `${m.version}:${m.name}`);
+    const all = names(migrations);
+    const off = names(cmsMigrationsFor(SCHEMA, {}));
+    assert.ok(off.includes("0106:copilot_sdk_v2_flag"), "main's 0106 runs without identity");
+    assert.deepEqual(all.filter((n) => !off.includes(n)), ["0107:identity_sessions", "0108:identity_signin_pending"]);
+    assert.deepEqual(names(cmsMigrationsFor(SCHEMA, { includeIdentity: true })), all);
+});
