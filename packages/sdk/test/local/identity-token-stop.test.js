@@ -4,7 +4,8 @@
  * identity_token_stop holds one row (id 1), seeded not stopped at generation 0. The store's setStop moves the
  * generation on with every change and records who, when and why; getStop reads it back. The dispatch check (isCurrent,
  * the same statement as the revoke generations) refuses with IDENTITY_TOKEN_STOPPED while the stop is on or the row is
- * missing, and so does the broker's assertCurrent; after a resume both accept again. Synthetic values only.
+ * missing, and so does the broker's assertCurrent; after a resume both accept again. The row keeps the generation of the
+ * last stop (last_stop_generation): a stop sets it, a resume keeps it (STOP-ACTIVE). Synthetic values only.
  */
 import { describe, it, expect } from "vitest";
 import pg from "pg";
@@ -38,19 +39,24 @@ describe("migration 0112: identity_token_stop, the operator's emergency stop of 
 
             const cols = (await pool.query(`SELECT column_name, data_type, is_nullable FROM information_schema.columns
                 WHERE table_schema = $1 AND table_name = 'identity_token_stop' ORDER BY ordinal_position`, [schema])).rows;
-            expect(cols.map((c) => c.column_name)).toEqual(["id", "stopped", "generation", "changed_by_provider", "changed_by_subject", "reason", "changed_at"]);
+            expect(cols.map((c) => c.column_name)).toEqual(["id", "stopped", "generation", "changed_by_provider", "changed_by_subject", "reason", "changed_at", "last_stop_generation"]);
             const type = Object.fromEntries(cols.map((c) => [c.column_name, c.data_type]));
-            expect([type.stopped, type.generation, type.changed_at]).toEqual(["boolean", "bigint", "timestamp with time zone"]);
+            expect([type.stopped, type.generation, type.changed_at, type.last_stop_generation]).toEqual(["boolean", "bigint", "timestamp with time zone", "bigint"]);
             const nullable = Object.fromEntries(cols.map((c) => [c.column_name, c.is_nullable === "YES"]));
-            expect([nullable.stopped, nullable.generation, nullable.reason]).toEqual([false, false, true]);
+            expect([nullable.stopped, nullable.generation, nullable.reason, nullable.last_stop_generation]).toEqual([false, false, true, false]);
 
-            const seeded = async () => (await pool.query(`SELECT id, stopped, generation::int AS generation, changed_by_provider, changed_by_subject, reason, changed_at FROM ${T}`)).rows;
-            expect(await seeded()).toEqual([{ id: 1, stopped: false, generation: 0, changed_by_provider: null, changed_by_subject: null, reason: null, changed_at: null }]);
+            const seeded = async () => (await pool.query(`SELECT id, stopped, generation::int AS generation, changed_by_provider, changed_by_subject, reason, changed_at, last_stop_generation::int AS last_stop_generation FROM ${T}`)).rows;
+            expect(await seeded()).toEqual([{ id: 1, stopped: false, generation: 0, changed_by_provider: null, changed_by_subject: null, reason: null, changed_at: null, last_stop_generation: 0 }]);
 
             // Idempotent: a re-run neither duplicates nor resets the row.
-            await pool.query(`UPDATE ${T} SET stopped = true, generation = 3 WHERE id = 1`);
+            await pool.query(`UPDATE ${T} SET stopped = true, generation = 3, last_stop_generation = 3 WHERE id = 1`);
             await pool.query(identityTokenStopMigration(schema));
-            expect((await seeded()).map((r) => [r.id, r.stopped, r.generation])).toEqual([[1, true, 3]]);
+            expect((await seeded()).map((r) => [r.id, r.stopped, r.generation, r.last_stop_generation])).toEqual([[1, true, 3, 3]]);
+
+            // A table made by the first version of 0112 (no last_stop_generation) gains the column on a re-run, at 0.
+            await pool.query(`ALTER TABLE ${T} DROP COLUMN last_stop_generation`);
+            await pool.query(identityTokenStopMigration(schema));
+            expect((await seeded()).map((r) => [r.id, r.stopped, r.generation, r.last_stop_generation])).toEqual([[1, true, 3, 0]]);
 
             // One row only, and the reason is bounded.
             await expect(pool.query(`INSERT INTO ${T} (id, stopped) VALUES (2, true)`)).rejects.toThrow();
@@ -70,12 +76,12 @@ describe("migration 0112: identity_token_stop, the operator's emergency stop of 
             const broker = createIdentityTokenBroker({ store, keyProvider: null, resources: {}, recordEvent: async () => {} });
             const lease = { rootSessionId: `root-${randomUUID()}`, owner: ALICE, generation: 0, ownerGeneration: 0 };
 
-            expect(await store.getStop()).toEqual({ stopped: false, generation: 0, changedAt: null, changedBy: null, reason: null });
+            expect(await store.getStop()).toEqual({ stopped: false, generation: 0, changedAt: null, changedBy: null, reason: null, lastStopGeneration: 0 });
             expect(await store.isCurrent(lease)).toBe(true);
             await expect(broker.assertCurrent(lease)).resolves.toBeUndefined();
 
             const stopped = await store.setStop({ stopped: true, by: ADA, reason: "incident 42" });
-            expect(stopped).toMatchObject({ stopped: true, generation: 1, changedBy: ADA, reason: "incident 42" });
+            expect(stopped).toMatchObject({ stopped: true, generation: 1, changedBy: ADA, reason: "incident 42", lastStopGeneration: 1 });
             expect(Number.isFinite(stopped.changedAt) && stopped.changedAt > 0).toBe(true);
             expect(await store.getStop()).toEqual(stopped);
 
@@ -83,7 +89,9 @@ describe("migration 0112: identity_token_stop, the operator's emergency stop of 
             await expect(broker.assertCurrent(lease)).rejects.toMatchObject({ code: "IDENTITY_TOKEN_STOPPED" });
 
             const resumed = await store.setStop({ stopped: false, by: ADA });
-            expect(resumed).toMatchObject({ stopped: false, generation: 2, changedBy: ADA, reason: null });
+            // The resume keeps the generation of the last stop, so a worker that reads only the resumed state still acts.
+            expect(resumed).toMatchObject({ stopped: false, generation: 2, changedBy: ADA, reason: null, lastStopGeneration: 1 });
+            expect((await store.getStop()).lastStopGeneration).toBe(1);
             expect(await store.isCurrent(lease)).toBe(true);
             await expect(broker.assertCurrent(lease)).resolves.toBeUndefined();
             // The stop revokes nothing: a lease from before it is still current; a revoked one is still refused.
@@ -97,8 +105,11 @@ describe("migration 0112: identity_token_stop, the operator's emergency stop of 
             await expect(store.getStop()).rejects.toThrow();
             await expect(store.isCurrent(lease)).rejects.toMatchObject({ code: "IDENTITY_TOKEN_STOPPED" });
             await store.setStop({ stopped: false, by: ADA });
-            expect((await store.getStop()).stopped).toBe(false);
+            expect(await store.getStop()).toMatchObject({ stopped: false, generation: 1, lastStopGeneration: 0 });
             expect(await store.isCurrent(lease)).toBe(true);
+            // Written again by a stop: the stop's generation is kept through the next resume.
+            expect(await store.setStop({ stopped: true, by: ADA })).toMatchObject({ generation: 2, lastStopGeneration: 2 });
+            expect(await store.setStop({ stopped: false, by: ADA })).toMatchObject({ generation: 3, lastStopGeneration: 2 });
         } finally {
             await pool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
             await pool.end();
