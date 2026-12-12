@@ -394,9 +394,9 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
 
     /**
      * Hydrate a session: download tar from blob, extract to local disk.
-     * The blob always replaces the local session files. The archive is extracted
-     * into a temp root and renamed into place (issue 317, second pass), so an
-     * extract that stops part-way leaves the local files as they were.
+     * The blob always replaces the local session files: they are removed first.
+     * The archive is extracted into a temp root and renamed into place (issue 317,
+     * second pass), so an extract that stops part-way leaves no local folder.
      */
     // TLA+: docs/formal/session-orchestration/SnapshotStore.tla Hydrate, ExtractTear
     async hydrate(sessionId: string, epoch?: number): Promise<void> {
@@ -413,6 +413,9 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
             dir: sessionDir,
         });
 
+        // Always download from blob: any stale local files go first, as before,
+        // now through one rename, so a failed download leaves no local folder.
+        removeLocalSessionDir(this.sessionStateDir, sessionId);
         const tarBlob = this.containerClient.getBlockBlobClient(`${sessionId}.tar.gz`);
         const tarPath = path.join(os.tmpdir(), `${sessionId}.tar`);
 
@@ -423,7 +426,6 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
             });
             const response = await tarBlob.downloadToFile(tarPath);
             const codec = resolveSnapshotCodec((response.metadata as Record<string, string> | undefined)?.pscodec);
-            // Always restore from the blob: it replaces any stale local files.
             fs.mkdirSync(this.sessionStateDir, { recursive: true });
             const tempRoot = fs.mkdtempSync(path.join(this.sessionStateDir, `.ps-hydrate-${sessionId}-`));
             try {
@@ -432,9 +434,6 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
                 if (fs.existsSync(extracted)) {
                     // TLA+: docs/formal/session-orchestration/SnapshotStore.tla Hydrate, ExtractTear
                     swapInSessionDir(tempRoot, extracted, sessionDir);
-                } else {
-                    // An archive without the session folder restores nothing; the stale files still go.
-                    removeLocalSessionDir(this.sessionStateDir, sessionId);
                 }
             } finally {
                 removeHydrateTempRoot(sessionId, tempRoot);

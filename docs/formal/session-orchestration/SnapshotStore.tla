@@ -424,8 +424,9 @@ CommitProbe(w) ==
                 /\ lockOwner' = "none"
                 /\ SetLocal(w, storeContent, storeVer, storeContent, FALSE)
                 /\ nextTurn' = IF wTurnKey[w] = nextTurn THEN nextTurn + 1 ELSE nextTurn
-                /\ gh' = gh \cup Add404(p)
-                /\ UNCHANGED <<store, wProbeRes, wDraining, commitCtx, lastHydrated, counters, history>>
+                /\ lastHydrated' = [lastHydrated EXCEPT ![w] = storeContent]
+                /\ gh' = gh \cup Add404(p) \cup HydrateFlags
+                /\ UNCHANGED <<store, wProbeRes, wDraining, commitCtx, counters, history>>
             ELSE IF rp # "absent" /\ storeVer # wBaseVer[w] THEN
                 \* SnapshotConflictError: store head moved away from baseVersion.
                 /\ wPhase' = [wPhase EXCEPT ![w] = "idle"]
@@ -585,7 +586,10 @@ LegacyStep(w) ==
               /\ UNCHANGED <<store, local, counters, history>>
           ELSE IF ~isCkpt /\ localTorn[w] = "noanchor" THEN
               \* dehydrate's layout check (waitForSessionSnapshot) refuses a folder without workspace.yaml.
-              /\ wPhase' = [wPhase EXCEPT ![w] = afterDehFail]
+              \* On the sweep's path, _dehydrateUnlocked then deletes the folder when its checkpoint did
+              \* not throw (the checkpoint fallback); the model lets either happen.
+              /\ \/ wPhase' = [wPhase EXCEPT ![w] = afterDehFail]
+                 \/ (isSweep /\ wPhase' = [wPhase EXCEPT ![w] = delPhase])
               /\ gh' = gh \cup Add404(p)
               /\ UNCHANGED <<store, local, counters, history>>
           ELSE
@@ -790,11 +794,11 @@ SwapCrashAbsent(w) ==
     /\ UNCHANGED <<store, wPhase, wProbeRes, wDraining, commitCtx, lastHydrated, lockOwner, nextTurn, history>>
 
 (* The legacy hydrate (blob-store.ts hydrate) extracts the blob into the   *)
-(* session folder in place. It stops part-way: a partial copy of the head  *)
-(* stays, with no sentinel and no marker.                                  *)
+(* session folder in place, whatever the head is. It stops part-way: a     *)
+(* partial copy of the head stays, with no sentinel and no marker.         *)
 ExtractTear(w) ==
     /\ wPhase[w] = "idle" /\ lockOwner # w
-    /\ storeHead = "legacy" /\ ~PermanentOutage
+    /\ storeHead # "none" /\ ~PermanentOutage
     /\ HostileOn("tear-extract") /\ ~AtomicLocal
     /\ localDir' = [localDir EXCEPT ![w] = TRUE]
     /\ localContent' = [localContent EXCEPT ![w] = storeContent]
@@ -928,7 +932,10 @@ Inv_NoCopyDeletedEver ==
     /\ "onlyCopyDeleted" \notin gh
     /\ "staleCopyDeleted" \notin gh
 
-(* P5. The store never holds a blob built from a partial folder.           *)
+(* P5. The store never holds a blob built from a partial folder. This      *)
+(*     checks the legacy uploads. A versioned commit of a turn that        *)
+(*     started on a partial folder, or on a hydrate of such a blob, breaks *)
+(*     P2 at the turn's start, earlier in the same trace.                  *)
 Inv_StoreNeverTorn == ~storeTorn
 
 (* P6. A turn is saved at most once.                                       *)

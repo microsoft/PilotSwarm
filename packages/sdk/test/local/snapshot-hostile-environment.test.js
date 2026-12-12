@@ -115,17 +115,33 @@ async function runSavedTurn(h, turnKey) {
 }
 
 /**
- * Make the next recursive delete of `target` stop part-way: it removes `victims` (paths
- * relative to target), then fails as a delete does when a writer adds a file under it.
+ * Make the next recursive delete of the session folder `target` stop part-way: it removes
+ * `victims` (paths relative to the folder), then fails as a delete does when a writer adds a
+ * file under it. The delete is caught wherever the folder is at that time: under the
+ * session's name (the code before the fix), moved to a `.ps-evict-` name, or moved into a
+ * hydrate's temp root as `.replaced` (the code with the fix).
  */
 function tearNextDeleteOf(target, victims) {
     const realRm = fs.rmSync.bind(fs);
+    const stateDir = path.dirname(path.resolve(target));
+    const sessionId = path.basename(target);
+    const folderBehind = (p) => {
+        const resolved = path.resolve(String(p));
+        if (resolved === path.resolve(target)) return resolved;
+        if (path.dirname(resolved) !== stateDir) return null;
+        const name = path.basename(resolved);
+        if (name.startsWith(`.ps-evict-${sessionId}-`)) return resolved;
+        const replaced = path.join(resolved, ".replaced");
+        if (name.startsWith(`.ps-hydrate-${sessionId}-`) && fs.existsSync(replaced)) return replaced;
+        return null;
+    };
     let torn = 0;
     vi.spyOn(fs, "rmSync").mockImplementation((p, options) => {
-        if (torn === 0 && path.resolve(String(p)) === path.resolve(target)) {
+        const folder = torn === 0 ? folderBehind(p) : null;
+        if (folder) {
             torn++;
-            for (const victim of victims) realRm(path.join(target, victim), { recursive: true, force: true });
-            throw Object.assign(new Error(`ENOTEMPTY: directory not empty, rmdir '${target}'`), { code: "ENOTEMPTY" });
+            for (const victim of victims) realRm(path.join(folder, victim), { recursive: true, force: true });
+            throw Object.assign(new Error(`ENOTEMPTY: directory not empty, rmdir '${folder}'`), { code: "ENOTEMPTY" });
         }
         return realRm(p, options);
     });
@@ -145,8 +161,9 @@ describe("issue 317 second pass: a local delete that stops part-way (F1)", () =>
 
         // The retry's hydrate deletes the old folder. The delete removes the sentinel and
         // one session file, then stops. The marker and workspace.yaml survive.
-        tearNextDeleteOf(h.sessionDir, [".ps-turn-inprogress", "session.db"]);
+        const tornCount = tearNextDeleteOf(h.sessionDir, [".ps-turn-inprogress", "session.db"]);
         await runTurnPreamble(h.ctxFor("t2")).catch(() => undefined);
+        expect(tornCount()).toBe(1);
         vi.restoreAllMocks();
 
         // Whatever the first attempt did, the next attempt must run on the saved turn t1.
@@ -169,8 +186,9 @@ describe("issue 317 second pass: a local delete that stops part-way (F1)", () =>
         manager.sessionLastTouchedAt.set(h.sessionId, Date.now() - 60_000);
         // The sweep's delete removes the conversation files, then stops. The marker and
         // workspace.yaml survive.
-        tearNextDeleteOf(h.sessionDir, ["events.jsonl", "session.db"]);
+        const tornCount = tearNextDeleteOf(h.sessionDir, ["events.jsonl", "session.db"]);
         await manager.sweepIdleSessions(1_000);
+        expect(tornCount()).toBe(1);
         vi.restoreAllMocks();
         warnSpy.mockRestore();
 
@@ -184,8 +202,9 @@ describe("issue 317 second pass: a local delete that stops part-way (F1)", () =>
         const h = makeHarness();
         makeSessionLayout(h.sessionStateDir, h.sessionId, "legacy-only");
 
-        tearNextDeleteOf(h.sessionDir, ["events.jsonl", "session.db", "files"]);
+        const tornCount = tearNextDeleteOf(h.sessionDir, ["events.jsonl", "session.db", "files"]);
         await h.store.dehydrate(h.sessionId, { reason: "eviction" }).catch(() => undefined);
+        expect(tornCount()).toBe(1);
         vi.restoreAllMocks();
 
         expect(h.memory.blobs.has(h.tarBlob)).toBe(true);

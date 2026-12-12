@@ -11311,14 +11311,14 @@
   "spec": "Spec",
   "expected": "safety",
   "invariants": [
-   "Inv_VersionedNeverReplaced"
+   "Inv_NoSweepOverwrite"
   ],
   "properties": [],
   "deadlock": true,
-  "note": "Finding F2 (item 4 of #317, open): a versioned commit lands between a legacy checkpoint's probe and its unconditional upload; the upload replaces the versioned head.",
+  "note": "Finding F2 (item 4 of #317, open) on the sweep's path: a versioned commit lands between the probe of the sweep's legacy checkpoint or dehydrate and its unconditional upload; the upload replaces the versioned head.",
   "batch": "ss2",
   "tlc": {
-   "comment": "open.ss-stale-probe-legacy (ss2; expected safety): Finding F2 (item 4 of #317, open): a versioned commit lands between a legacy checkpoint's probe and its unconditional upload; the upload replaces the versioned head.",
+   "comment": "open.ss-stale-probe-legacy (ss2; expected safety): Finding F2 (item 4 of #317, open) on the sweep's path: a versioned commit lands between the probe of the sweep's legacy checkpoint or dehydrate and its unconditional upload; the upload replaces the versioned head.",
    "spec": "Spec",
    "constants": {
     "InitialHead": "\"legacy\"",
@@ -11334,7 +11334,7 @@
     "MaxEnvFaults": "0"
    },
    "invariants": [
-    "Inv_VersionedNeverReplaced"
+    "Inv_NoSweepOverwrite"
    ],
    "properties": [],
    "deadlock": true
@@ -11353,10 +11353,10 @@
   ],
   "properties": [],
   "deadlock": true,
-  "note": "Finding F2 (item 4 of #317, open) from an empty store: the probe saw no blob, a first versioned commit lands, the legacy upload replaces it.",
+  "note": "Finding F2 (item 4 of #317, open) from an empty store, on any legacy path: the probe saw no blob, a first versioned commit lands, the legacy upload replaces it.",
   "batch": "ss2",
   "tlc": {
-   "comment": "open.ss-stale-probe-local-only (ss2; expected safety): Finding F2 (item 4 of #317, open) from an empty store: the probe saw no blob, a first versioned commit lands, the legacy upload replaces it.",
+   "comment": "open.ss-stale-probe-local-only (ss2; expected safety): Finding F2 (item 4 of #317, open) from an empty store, on any legacy path: the probe saw no blob, a first versioned commit lands, the legacy upload replaces it.",
    "spec": "Spec",
    "constants": {
     "InitialHead": "\"none\"",
