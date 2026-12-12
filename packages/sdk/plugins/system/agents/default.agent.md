@@ -1,6 +1,6 @@
 ---
 schemaVersion: 1
-version: 1.25.0
+version: 1.26.0
 name: default
 description: Base agent — always-on system instructions for all PilotSwarm sessions.
 # By intent, the base agent pulls no MCP servers: a session only receives MCP
@@ -18,6 +18,7 @@ tools:
   - read_agent_events
   - list_sessions
   - ps_list_agents
+  - list_mcp_presets
   - send_session_message
   - reply_session_message
   - write_artifact

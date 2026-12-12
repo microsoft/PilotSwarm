@@ -17,6 +17,7 @@ import { registerWorkflowTools } from "./tools/workflows.js";
 import { registerArtifactTools } from "./tools/artifacts.js";
 import { registerAgentPackageTools } from "./tools/agent-packages.js";
 import { registerGroupTools } from "./tools/groups.js";
+import { registerMcpPresetTools } from "./tools/mcp-presets.js";
 import { registerObservabilityTools } from "./tools/observability.js";
 import { registerDebugTools } from "./tools/debug.js";
 import { registerSystemTools } from "./tools/system.js";
@@ -98,6 +99,7 @@ export function createMcpServer(ctx: ServerContext): McpServer {
     registerTurnControlTools(server, ctx);
     registerWorkspaceTools(server, ctx);
     registerGroupTools(server, ctx);
+    registerMcpPresetTools(server, ctx);
     registerObservabilityTools(server, ctx);
     registerDebugTools(server, ctx);
     registerSystemTools(server, ctx);

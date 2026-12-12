@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
-const source=fs.readFileSync(new URL('../../react/src/web-app.js',import.meta.url),'utf8');
+const source=fs.readFileSync(new URL('../../react/src/web-app.js',import.meta.url),'utf8').replace(/\r\n/g, '\n');
 const start=source.indexOf('        const pollProfileSettings = async () => {');
 const end=source.indexOf('\n\n        pollProfileSettings().catch',start);
 function setup() {
@@ -21,4 +21,9 @@ test('profile cannot apply while a queued save remains outstanding',async()=>{
 });
 test('uncontended remote profile still applies',async()=>{
  const t=setup();const p=t.c.poll();t.reply();await p;assert.equal(t.applied[0].type,'profileSettings/apply');
+});
+test('profile cannot replace semantic models after a failed save',async()=>{
+ const t=setup();t.c.controller.getState().ui.semanticModelsDirty=true;
+ t.c.lastProfileSettingsJsonRef.current=null;
+ const p=t.c.poll();t.reply();await p;assert.deepEqual(t.applied,[]);
 });

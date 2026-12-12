@@ -1325,6 +1325,14 @@ export class NodeSdkTransport {
         return this.mgmt.getUserProfile(resolved);
     }
 
+    async listMcpPresets(viewer) {
+        return this.mgmt.listMcpPresets(viewer);
+    }
+
+    async setMcpPresets(viewer, input) {
+        return this.mgmt.setMcpPresets(viewer, input);
+    }
+
     /**
      * Replace the current user's profile_settings JSON document.
      */

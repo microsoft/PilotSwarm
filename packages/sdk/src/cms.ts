@@ -15,6 +15,7 @@ import { runCmsMigrations } from "./cms-migrator.js";
 import { mergeProfileReceipts, profileReceiptOmittedSessions } from "./profile-receipts.js";
 import { ProviderStore } from "./provider-store.js";
 import { FeatureStore } from "./feature-store.js";
+import { McpPresetStore } from "./mcp-presets.js";
 import { MotdStore } from "./motd-store.js";
 import { isSystemSessionSharingRefusal, systemSessionProtectedError, systemSessionSharingError, type SessionOwnerInfo, type SessionSummaryState, type TurnControlKind, type TurnControlAddResult, type TurnStartResult, type TurnLookInput, type TurnLookRow, type TurnEndKind, type TurnEndOptions, type TurnEndResult, type TurnControl, type TurnStartRecord } from "./types.js";
 import type { MessageSender } from "./message-sender.js";
@@ -1014,6 +1015,7 @@ export interface SessionCatalog {
      */
     readonly providers?: ProviderStore;
     readonly features?: FeatureStore;
+    readonly mcpPresets?: McpPresetStore;
     readonly motds?: MotdStore;
 
     /** Per-slot canvas cache (migration 0045); optional so test doubles need not implement it. */
@@ -1717,6 +1719,7 @@ export class PgSessionCatalog implements SessionCatalog {
     private sql: ReturnType<typeof sqlForSchema>;
     private _providers: ProviderStore;
     readonly features: FeatureStore;
+    readonly mcpPresets: McpPresetStore;
     readonly motds: MotdStore;
     /** Connection settings of the pool, without pool-only fields: reused for the turn-control LISTEN client. */
     private listenConfig: Record<string, unknown> | null = null;
@@ -1726,6 +1729,7 @@ export class PgSessionCatalog implements SessionCatalog {
         this.sql = sqlForSchema(schema);
         this._providers = new ProviderStore(pool, schema);
         this.features = new FeatureStore(pool, schema);
+        this.mcpPresets = new McpPresetStore(pool, schema);
         this.motds = new MotdStore(pool, schema);
     }
 

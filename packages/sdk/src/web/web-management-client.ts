@@ -6,6 +6,7 @@ import {
 } from "./api-connection.js";
 import { createManagementOps, type ManagementOps } from "./generated-op-methods.js";
 import type { FeatureViewer, FeatureMutation, FeatureView, FeatureMutationResult } from "../feature-store.js";
+import type { McpPresetViewer, McpPresetUpdate, McpPresetCatalog, McpPresetCollection } from "../mcp-presets.js";
 import type { MotdCreateInput, MotdViewer } from "../motd-store.js";
 import type { StopTurnOptions, StopTurnResult, SteerTurnOptions, SteerTurnResult, WorkflowReadOptions } from "../types.js";
 import type { WorkflowInputCapabilities } from "../workflow/input-policy.js";
@@ -83,6 +84,14 @@ export class WebPilotSwarmManagementClient {
     }
 
     // ── Session listing ─────────────────────────────────────────────────
+
+    async listMcpPresets(_viewer?: McpPresetViewer): Promise<McpPresetCatalog> {
+        return this._api.call("listMcpPresets");
+    }
+
+    async setMcpPresets(_viewer: McpPresetViewer, input: McpPresetUpdate): Promise<McpPresetCollection> {
+        return this._api.call("setMcpPresets", { ...input });
+    }
 
     async listSessions(): Promise<any[]> {
         return this._api.call("listSessions");

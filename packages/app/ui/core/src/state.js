@@ -562,6 +562,11 @@ export function createInitialState({ mode = "local", branding = null, docs = nul
             // a preserved ref refreshed by a 5s poll lost the count to the
             // very next save.
             agentPickerUsage: {},
+            semanticModels: null,
+            semanticModelsDirty: false,
+            semanticModelsRevision: 0,
+            semanticModelsSaveStatus: "loading",
+            semanticModelsError: null,
             modal: null,
             fullscreenPane: null,
             revealedCreatedSessionId: null,

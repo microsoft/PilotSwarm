@@ -62,6 +62,8 @@ const body = () => ({ in: "body" });
  * }>}
  */
 export const OPERATIONS = [
+    { name: "listMcpPresets", access: "authed", method: "GET", path: "/mcp-presets", summary: "List shared and authenticated-user MCP connection presets and scope revisions. Does not connect or grant servers." },
+    { name: "setMcpPresets", access: "authed", method: "PUT", path: "/mcp-presets", params: { scope: body(), expectedRevision: body(), presets: body() }, summary: "Replace one MCP preset scope using its expectedRevision. Shared requires resource admin; user is always the authenticated principal. Stale revisions return 409." },
     // ── Sessions (client surface) ───────────────────────────────────────
     { name: "listSessions", access: "session:list", method: "GET", path: "/sessions", summary: "List session summaries." },
     { name: "createSession", access: "session:create", method: "POST", path: "/sessions", params: { model: body(), reasoningEffort: body(), contextTier: body(), groupId: body(), visibility: body(), workspace: body() }, summary: "Create a session. Owner is the authenticated principal; visibility defaults to the deployment default. workspace { root, folder? } sets its working folder." },

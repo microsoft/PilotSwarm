@@ -22,6 +22,7 @@ import {
 } from "./orchestration-registry.js";
 import { PgSessionCatalog, resolveEffectiveSpawnOwner } from "./cms.js";
 import { createAgentDiscoveryTool } from "./agent-discovery.js";
+import { createMcpPresetTool, McpPresetError } from "./mcp-presets.js";
 import type { AgentPackageInstallEntry, SessionCatalog } from "./cms.js";
 import { TurnControlHub } from "./turn-control.js";
 import { loadAgentFiles, validateAgentDefinition } from "./agent-loader.js";
@@ -1340,6 +1341,16 @@ export class PilotSwarmWorker {
             },
         });
         this.registerTools([listAgentsTool]);
+        this.registerTools([createMcpPresetTool({
+            owner: async (sessionId) => {
+                if (!this._catalog) throw new McpPresetError("MCP_PRESET_UNAVAILABLE", "Session ownership storage is unavailable.", 503);
+                return resolveEffectiveSpawnOwner((id) => this._catalog!.getSession(id), sessionId);
+            },
+            read: async (principal) => {
+                if (!this._catalog?.mcpPresets) throw new McpPresetError("MCP_PRESET_UNAVAILABLE", "MCP preset storage is unavailable.", 503);
+                return this._catalog.mcpPresets.read({ principal, isAdmin: false });
+            },
+        })]);
 
         // Runtime.start resolves after native initialization; dispatch continues
         // in the background. Await it so stop cannot close the catalog while a

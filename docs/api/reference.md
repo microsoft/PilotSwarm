@@ -460,6 +460,38 @@ on the turn-control path; list rows do not carry these fields).
   and keeps the sub-agent alive. The control's sender is the parent agent
   (`kind: "agent"`).
 
+## MCP connection presets
+
+| Method / path | Operation | Access |
+| --- | --- | --- |
+| GET `/api/v1/mcp-presets` | `listMcpPresets` | Authenticated: shared and self |
+| PUT `/api/v1/mcp-presets` | `setMcpPresets` | Self for `user`; resource admin for `shared` |
+
+Read returns `{ user: { revision, presets }, shared: { revision, presets },
+canManageShared }`. Each revision is a decimal string, initially `"0"`.
+Write accepts `{ scope: "user" | "shared", expectedRevision, presets }` and returns
+the updated scope collection. A mismatch returns `409 MCP_PRESET_CONFLICT`;
+reload and review rather than silently overwriting. Shared writes are denied to
+non-admins and accounting-only admins even with ownership enforcement disabled.
+Identity is derived from server authentication, never body fields.
+
+Each preset has `id`, `name`, `serverName`, `toolName`, JSON-object `arguments`,
+`enabledByDefault`, and optional object `metadata`. At most 50 per scope and
+16 KiB per preset; IDs are unique within each scope. Presets are non-secret
+connection recipes, not executable server definitions; do not put credentials
+in arguments or metadata. Generic SDK/store contracts have no Power BI dependency.
+
+The direct management client takes a trusted `McpPresetViewer` as its first
+argument; `setMcpPresets` takes `McpPresetUpdate` second. Web mode ignores the
+viewer and uses authentication. MCP wrappers are `list_mcp_presets` and
+`set_mcp_presets` (`expected_revision` on the latter). Direct MCP lists only
+shared entries and denies writes without an authenticated Web API identity.
+The worker's base-agent `list_mcp_presets` is read-only and returns enabled
+shared presets plus its effective session owner's enabled personal presets,
+with scope tags. Removing/disabling an entry affects the next listing, not
+existing tool results or active external connections. A preset never grants an
+MCP server or Power BI permission and does not automatically connect.
+
 ## Message of the day
 
 Signed-in portal viewers use Settings > Message of the day to read today's
