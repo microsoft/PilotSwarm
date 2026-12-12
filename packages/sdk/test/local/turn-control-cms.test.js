@@ -855,6 +855,31 @@ describe("attempt-scoped writeback fence (migration 0108)", () => {
         });
     }, TIMEOUT);
 
+    it("documents latest-cms_turn_start ownership: a late in-flight turnStart from A after B overwrites active_turn_attempt and fences B", async () => {
+        const s = await newSession();
+        await catalog.updateSession(s, { state: "running" });
+
+        // B starts turn 5 first, then an already-in-flight cms_turn_start from A lands at the same turn index.
+        expect(await catalog.turnStart(s, 5, [], "wB", "attempt-B")).toEqual({ stopped: false, controls: [] });
+        expect(await catalog.turnStart(s, 5, [], "wA", "attempt-A")).toEqual({ stopped: false, controls: [] });
+        expect(await attemptSessionRow(s)).toMatchObject({
+            active_turn_index: 5,
+            turn_high: 5,
+            active_turn_attempt: "attempt-A",
+        });
+
+        // Because SQL tracks the latest cms_turn_start at turn_high, B's writeback is fenced out (residual documented limit).
+        expect(await catalog.completeTurnWriteback(writebackInput(s, 5, {
+            attemptId: "attempt-B",
+            state: "idle",
+        }))).toBe(false);
+        expect(await attemptSessionRow(s)).toMatchObject({
+            state: "running",
+            active_turn_index: 5,
+            active_turn_attempt: "attempt-A",
+        });
+    }, TIMEOUT);
+
     it("preserves 23-argument writeback compatibility and fences old 23-argument writeback when a newer attempt owns the turn", async () => {
         // 1. Old 23-argument writeback against a turn started with attemptId is fenced out.
         const s = await newSession();
@@ -875,12 +900,26 @@ describe("attempt-scoped writeback fence (migration 0108)", () => {
         });
 
         // 2. When turnStart omitted attemptId (active_turn_attempt IS NULL), both 23-arg and 24-arg writebacks update as before.
-        const sNull = await newSession();
-        await catalog.updateSession(sNull, { state: "running" });
-        await catalog.turnStart(sNull, 3, [], "wOld");
-        expect((await attemptSessionRow(sNull)).active_turn_attempt).toBe(null);
-        expect(await catalog.completeTurnWriteback(writebackInput(sNull, 3, { attemptId: "attempt-new", state: "idle" }))).toBe(false);
-        expect(await attemptSessionRow(sNull)).toMatchObject({ state: "idle", active_turn_index: null });
+        const sNull23 = await newSession();
+        await catalog.updateSession(sNull23, { state: "running" });
+        await catalog.turnStart(sNull23, 3, [], "wOld");
+        expect((await attemptSessionRow(sNull23)).active_turn_attempt).toBe(null);
+        const wNull23 = writebackInput(sNull23, 3, { state: "idle" });
+        const res23 = await pool.query(
+            `SELECT "${env.cmsSchema}".cms_complete_turn_writeback($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23) AS has_controls`,
+            [wNull23.sessionId, wNull23.agentId, wNull23.model, wNull23.reasoningEffort, wNull23.turnIndex, wNull23.startedAt, wNull23.endedAt, wNull23.durationMs,
+                wNull23.tokensInput, wNull23.tokensOutput, wNull23.tokensCacheRead, wNull23.tokensCacheWrite, wNull23.toolCalls, wNull23.toolErrors, wNull23.toolNames,
+                wNull23.resultType, wNull23.errorMessage, wNull23.workerNodeId, wNull23.state, wNull23.lastActiveAt, wNull23.lastError, wNull23.waitReason, wNull23.currentIteration],
+        );
+        expect(res23.rows[0].has_controls).toBe(false);
+        expect(await attemptSessionRow(sNull23)).toMatchObject({ state: "idle", active_turn_index: null });
+
+        const sNull24 = await newSession();
+        await catalog.updateSession(sNull24, { state: "running" });
+        await catalog.turnStart(sNull24, 3, [], "wOld");
+        expect((await attemptSessionRow(sNull24)).active_turn_attempt).toBe(null);
+        expect(await catalog.completeTurnWriteback(writebackInput(sNull24, 3, { attemptId: "attempt-new", state: "idle" }))).toBe(false);
+        expect(await attemptSessionRow(sNull24)).toMatchObject({ state: "idle", active_turn_index: null });
     }, TIMEOUT);
 
     it("upgrades 0107 to 0108 idempotently, escapes quote-bearing schemas, and resets active_turn_attempt on lifetime reset", async () => {

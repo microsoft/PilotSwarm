@@ -1,16 +1,15 @@
 /**
- * Issue #386 end-to-end activity-level regression test against real PostgreSQL 16:
+ * Issue #386 activity-level regression tests (both unit/mocked and real PG16):
  *
- * Replays the exact lost-lock race through runTurnV4 and PgSessionCatalog:
- * 1. Attempt A starts turn 2, runs its model call, passes lockCut(), and is held
- *    at faultPointAsync("turn.control.before-writeback").
- * 2. Attempt A loses its activity lock; Attempt B starts turn 2 on the same session
- *    and enters its model call (updating sessions.active_turn_attempt to B's UUID).
- * 3. A user Steer arrives on B's running turn 2 while A's writeback is still queued.
- * 4. Attempt A's queued completeTurnWriteback executes against PG16.
- * 5. Assert B stays active (active_turn_index = 2, state = 'running'), Steer and Stop
- *    still find turn 2 (never no_turn), A does not trigger turnEnd on B's open controls,
- *    and B finishes cleanly.
+ * 1. Real PG16 lost-lock race through runTurnV4 and PgSessionCatalog:
+ *    Attempt A is held before writeback; Attempt B starts turn 2; A's late
+ *    writeback arrives; B stays active and accepts Steer and Stop; A does not
+ *    trigger turnEnd on B's open controls; B settles them cleanly.
+ * 2. runTurnV4 attemptId propagation, distinctness across retries at the same
+ *    turn index, stability across in-attempt turnStart retries, and runTurnV3
+ *    omission.
+ * 3. Cancelled attempt stops its turnStart retry loop via lockCut() before
+ *    re-sending turnStart so it cannot overwrite the live retry's attempt id.
  */
 import fs from "node:fs";
 import os from "node:os";
@@ -145,7 +144,7 @@ describe("issue #386: runTurnV4 attempt-scoped CMS writeback fence on PG16", () 
             const steerBefore = await catalog.turnControlAdd(sessionId, "steer", "steer before A writeback", randomUUID(), null);
             expect(steerBefore).toMatchObject({ seq: expect.any(Number), turn: 2 });
 
-            // 3. Release Attempt A's queued writeback while Attempt B is still running turn 2.
+            // 3. Release Attempt A's delayed writeback while Attempt B is still running turn 2.
             fs.writeFileSync(releaseFile, "");
             await aRun;
 
@@ -202,5 +201,91 @@ describe("issue #386: runTurnV4 attempt-scoped CMS writeback fence on PG16", () 
         } finally {
             bReleaseModel.resolve();
         }
+    });
+});
+
+describe("runTurnV4: attempt-scoped writeback fence (issue #386)", () => {
+    it("passes the same non-empty attemptId to turnStart and completeTurnWriteback, and a distinct attemptId on retry at the same turn index", async () => {
+        const seenStarts = [];
+        const seenWritebacks = [];
+        const mkExtras = () => ({
+            turnStart: vi.fn(async (...args) => { seenStarts.push(args); return { stopped: false, controls: [] }; }),
+            completeTurnWriteback: vi.fn(async (input) => { seenWritebacks.push(input); return false; }),
+            turnEnd: vi.fn(async () => ({ stopped: false, late: [] })),
+        });
+
+        await makeRunTurnHarness({ catalogExtras: mkExtras() }).runTurn("s", { turnIndex: 5 }, "runTurnV4");
+        await makeRunTurnHarness({ catalogExtras: mkExtras() }).runTurn("s", { turnIndex: 5 }, "runTurnV4");
+
+        expect(seenStarts).toHaveLength(2);
+        expect(seenWritebacks).toHaveLength(2);
+        const attemptA = seenStarts[0][4];
+        const attemptB = seenStarts[1][4];
+        expect(typeof attemptA).toBe("string");
+        expect(attemptA.length).toBeGreaterThan(0);
+        expect(typeof attemptB).toBe("string");
+        expect(attemptB.length).toBeGreaterThan(0);
+        expect(attemptA).not.toBe(attemptB);
+        expect(seenWritebacks[0].attemptId).toBe(attemptA);
+        expect(seenWritebacks[1].attemptId).toBe(attemptB);
+    });
+
+    it("keeps the same attemptId across in-attempt turnStart retries and omits attemptId on runTurnV3", async () => {
+        const startAttempts = [];
+        let failOnce = true;
+        const v4Extras = {
+            turnStart: vi.fn(async (...args) => {
+                startAttempts.push(args[4]);
+                if (failOnce) {
+                    failOnce = false;
+                    throw Object.assign(new Error("transient db error"), { code: "08006" });
+                }
+                return { stopped: false, controls: [] };
+            }),
+            completeTurnWriteback: vi.fn(async () => false),
+            turnEnd: vi.fn(async () => ({ stopped: false, late: [] })),
+        };
+        await makeRunTurnHarness({ catalogExtras: v4Extras }).runTurn("s", { turnIndex: 3 }, "runTurnV4");
+        expect(startAttempts).toHaveLength(2);
+        expect(typeof startAttempts[0]).toBe("string");
+        expect(startAttempts[0]).toBe(startAttempts[1]);
+        expect(v4Extras.completeTurnWriteback.mock.calls[0][0].attemptId).toBe(startAttempts[0]);
+
+        const v3Writebacks = [];
+        const v3Extras = {
+            setActiveTurnIndex: vi.fn(async () => {}),
+            completeTurnWriteback: vi.fn(async (input) => { v3Writebacks.push(input); return false; }),
+        };
+        await makeRunTurnHarness({ catalogExtras: v3Extras }).runTurn("legacy", { turnIndex: 3 }, "runTurnV3");
+        expect(v3Writebacks).toHaveLength(1);
+        expect(v3Writebacks[0].attemptId).toBeUndefined();
+    });
+
+    it("stops the turnStart retry loop immediately when the attempt is cancelled so a stale retry cannot overwrite B's attemptId", async () => {
+        let lockLost = false;
+        const markTurnCut = vi.fn();
+        const turnStartCalls = [];
+        const extras = {
+            turnStart: vi.fn(async (...args) => {
+                turnStartCalls.push(args);
+                // First attempt hits a transient DB error, then the activity loses its lock before the retry fires.
+                lockLost = true;
+                throw Object.assign(new Error("transient db failover"), { code: "08006" });
+            }),
+            completeTurnWriteback: vi.fn(async () => false),
+            turnEnd: vi.fn(async () => ({ stopped: false, late: [] })),
+        };
+        const h = makeRunTurnHarness({
+            catalogExtras: extras,
+            cancelled: () => lockLost,
+            managerExtras: { currentGeneration: () => 9, markTurnCut, clearTurnCut: vi.fn() },
+        });
+        const result = await h.runTurn("s", { turnIndex: 5 }, "runTurnV4");
+        expect(result.type).toBe("cancelled");
+        expect(turnStartCalls).toHaveLength(1);
+        expect(markTurnCut).toHaveBeenCalledWith("s", 9);
+        expect(h.session.runTurn).not.toHaveBeenCalled();
+        expect(extras.completeTurnWriteback).not.toHaveBeenCalled();
+        expect(extras.turnEnd).not.toHaveBeenCalled();
     });
 });

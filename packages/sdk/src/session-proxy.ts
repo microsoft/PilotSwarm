@@ -5303,9 +5303,13 @@ export function registerActivities(
             if (tc) {
                 const started = await cmsRetryCritical(
                     `runTurn.preTurn turnStart session=${input.sessionId} turn=${tc.turn}`,
-                    () => catalog!.turnStart(input.sessionId, tc.turn, promptRecords, workerNodeId, tc.attemptId),
+                    () => {
+                        if (lockCut()) return Promise.resolve(null);
+                        return catalog!.turnStart(input.sessionId, tc.turn, promptRecords, workerNodeId, tc.attemptId);
+                    },
                     (msg) => activityCtx.traceInfo(msg),
                 );
+                if (started === null) return { type: "cancelled" } as TurnResult;
                 tc.started = true;
                 await faultPointAsync("turn.control.after-start", { sessionId: input.sessionId });
                 if ("stale" in started) {
