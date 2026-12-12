@@ -994,6 +994,8 @@ function isEmptyAnswerQueryError(eventData: any): boolean {
  */
 export class ManagedSession {
     private readonly workflowToolInvocations = new Map<string, { toolName: string; provenance?: WorkflowScriptInvocation; signal: AbortSignal }>();
+    /** Completed/capped SDK 2 shell call keys kept across warm turns so lingering background shells stay silent (#471). */
+    private readonly completedShellCalls = new Set<string>();
     readonly sessionId: string;
     private copilotSession: CopilotSession;
     private config: ManagedSessionConfig;
@@ -4590,7 +4592,7 @@ export class ManagedSession {
                     ? { eventType: "native.tool.execution_partial_result", data: { toolCallId, partialOutput, durableSessionId, nativeAgentId: agentId } }
                     : { eventType: "tool.execution_partial_result", data: { toolCallId, partialOutput, durableSessionId } };
                 try { opts?.onEvent?.(captured); } catch {}
-            })
+            }, { sealed: this.completedShellCalls })
             : null;
         // Note: we used to emit a synthetic `assistant.streaming_progress`
         // heartbeat into CMS for the activity pane. The user found those
@@ -4712,17 +4714,18 @@ export class ManagedSession {
                 (this.copilotSession as any).on((event: any) => {
                     lastEventAt = Date.now();
                     const eventType = event.type ?? event.eventType ?? "unknown";
-                    // A call's waiting shell output is recorded before its completion.
-                    if (shellOutput && (eventType === "tool.shell_output" || eventType === "tool.execution_complete")) {
-                        const data = event.data;
-                        const toolCallId = data && typeof data === "object" && typeof data.toolCallId === "string" ? data.toolCallId : null;
-                        const nativeAgentId = isNativeChildEvent(event)
-                            ? String(event.agentId ?? data?.nativeAgentId ?? data?.parentToolCallId)
-                            : undefined;
-                        if (toolCallId && eventType === "tool.shell_output") {
-                            if (typeof data.text === "string") shellOutput.push(toolCallId, data.text, nativeAgentId);
-                        } else if (toolCallId) {
-                            shellOutput.flush(toolCallId, nativeAgentId);
+                    // A call's waiting shell output is recorded before its completion,
+                    // and any background output emitted after completion is ignored (#471).
+                    const shellData = shellOutput && event.data && typeof event.data === "object" ? event.data : null;
+                    const shellToolCallId = shellData && typeof shellData.toolCallId === "string" ? shellData.toolCallId : null;
+                    const shellAgentId = shellToolCallId && isNativeChildEvent(event)
+                        ? String(event.agentId ?? shellData?.nativeAgentId ?? shellData?.parentToolCallId)
+                        : undefined;
+                    if (shellOutput && shellToolCallId) {
+                        if (eventType === "tool.execution_start") {
+                            shellOutput.start(shellToolCallId, shellAgentId);
+                        } else if (eventType === "tool.execution_complete") {
+                            shellOutput.complete(shellToolCallId, shellAgentId);
                         }
                     }
                     if (isStaleIdle(eventType, event)) return;
@@ -4836,6 +4839,9 @@ export class ManagedSession {
                         // live consumers only (#471).
                         if (!TURN_RESULT_EXCLUDED_EVENT_TYPES.has(nativeEvent.eventType)) collectedEvents.push(nativeEvent);
                         try { opts?.onEvent?.(nativeEvent); } catch {}
+                        if (shellOutput && eventType === "tool.shell_output" && shellToolCallId && typeof shellData?.text === "string") {
+                            shellOutput.push(shellToolCallId, shellData.text, shellAgentId);
+                        }
                         return;
                     }
                     if (eventType === "tool.execution_start" || eventType === "assistant.tool_call_delta") {
@@ -4988,6 +4994,9 @@ export class ManagedSession {
                     // Fire immediately so callers can write to CMS in real-time
                     if (opts?.onEvent) {
                         try { opts.onEvent(captured); } catch {}
+                    }
+                    if (shellOutput && eventType === "tool.shell_output" && shellToolCallId && typeof shellData?.text === "string") {
+                        shellOutput.push(shellToolCallId, shellData.text);
                     }
                 }),
             );
@@ -5181,6 +5190,7 @@ export class ManagedSession {
         // Work that is pending in the turn now (a Stop, an interrupt, a steer in flight, unconfirmed or held): checked
         // before the gate is asked and again when it answers (review E1), so a steer accepted meanwhile goes first.
         const turnWorkPending = (): boolean => Boolean(this.stopRequest)
+            || opts?.mayStillSend?.() === false
             || this.runInterrupt?.reason != null
             || (opts?.turnControl?.heldStop() ?? null) !== null
             || opts?.turnControl?.hasHeldControls?.() === true
