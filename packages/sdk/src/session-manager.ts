@@ -2723,10 +2723,12 @@ export class SessionManager {
                     // deleted below, never published (_legacyPublishBlocker). Its mark is cleared only after that cleanup.
                     const dirExists = fs.existsSync(sessionDir);
                     const committedMarker = dirExists ? readSnapshotMarker(sessionDir) : null;
+                    const publishBlocker = dirExists && !committedMarker ? this._legacyPublishBlocker(sessionId) : null;
                     let probedHead: SnapshotProbe | null = null;
-                    if (dirExists && !committedMarker && this.sessionStore && supportsVersionedSnapshots(this.sessionStore)) {
+                    if (dirExists && !committedMarker && !publishBlocker && this.sessionStore && supportsVersionedSnapshots(this.sessionStore)) {
                         // Fail closed on probe errors (issue #317): an unknown store head
                         // must never fall through to legacy dehydrate or tear down local state.
+                        // A blocked (dirty or cut) unmarked dir never uploads, so it needs no probe.
                         try {
                             probedHead = await this.sessionStore.probeSnapshot(sessionId);
                         } catch (probeErr: unknown) {
@@ -2767,16 +2769,16 @@ export class SessionManager {
                         // cache at best — reclaim without writing (a legacy
                         // dehydrate would destroy the CAS metadata and could
                         // roll the session back).
-                        if (probedHead?.exists && !probedHead.legacy) {
-                            fs.rmSync(sessionDir, { recursive: true, force: true });
-                            emitSessionManagerTrace(sessionId, `evicted (store versioned at v${probedHead.version}); stale unmarked cache reclaimed`);
-                        } else if (this._legacyPublishBlocker(sessionId)) {
+                        if (publishBlocker) {
                             // Reviews MF-1/MF-2 (#382), M1 (#376): the dir holds a turn that never committed (a dirty turn
                             // sentinel, for example a cut first turn whose retry's probe failed) or a cut turn's attempt.
                             // It is not the only copy of anything: the store keeps the last commit (or nothing), so the
-                            // dir is deleted, never archived over it.
+                            // dir is deleted locally without probing or uploading.
                             fs.rmSync(sessionDir, { recursive: true, force: true });
                             emitSessionManagerTrace(sessionId, "evicted a dirty uncommitted turn dir; the store keeps its last commit", { level: "warn" });
+                        } else if (probedHead?.exists && !probedHead.legacy) {
+                            fs.rmSync(sessionDir, { recursive: true, force: true });
+                            emitSessionManagerTrace(sessionId, `evicted (store versioned at v${probedHead.version}); stale unmarked cache reclaimed`);
                         } else {
                             // Legacy session: its local files may be the only copy.
                             await this._dehydrateUnlocked(sessionId, "eviction");

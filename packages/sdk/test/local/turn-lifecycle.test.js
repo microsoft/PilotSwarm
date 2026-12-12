@@ -966,4 +966,31 @@ describe("issue 317: sweepIdleSessions fails closed on snapshot probe errors", (
             warnSpy.mockRestore();
         }
     });
+
+    it("reclaims a dirty unmarked dir without probing when probeSnapshot would reject", async () => {
+        const h = makeHarness();
+        makeSessionLayout(h.sessionStateDir, h.sessionId, "dirty-unmarked");
+        writeTurnSentinel(h.sessionDir, "t1");
+        const store = {
+            ...h.store,
+            probeSnapshot: vi.fn().mockRejectedValue(Object.assign(new Error("ServiceUnavailable"), { statusCode: 503 })),
+            commitSnapshot: vi.fn(),
+            hydrateSnapshot: vi.fn(),
+            checkpoint: vi.fn(),
+            dehydrate: vi.fn(),
+            hydrate: vi.fn(),
+            exists: vi.fn(),
+            delete: vi.fn(),
+        };
+        const manager = new SessionManager(undefined, store, {}, h.sessionStateDir);
+        manager.sessionLastTouchedAt.set(h.sessionId, Date.now() - 60_000);
+
+        expect(await manager.sweepIdleSessions(1_000)).toBe(1);
+        expect(store.probeSnapshot).not.toHaveBeenCalled();
+        expect(store.checkpoint).not.toHaveBeenCalled();
+        expect(store.dehydrate).not.toHaveBeenCalled();
+        expect(fs.existsSync(h.sessionDir)).toBe(false);
+        expect(manager.sessionLastTouchedAt.has(h.sessionId)).toBe(false);
+        expect(manager.evictionProbeSkipCount()).toBe(0);
+    });
 });
