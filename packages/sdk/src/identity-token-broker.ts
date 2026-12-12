@@ -71,6 +71,8 @@ export const IDENTITY_TOKEN_EXPIRY_SKEW_MS = 5 * 60_000;
  * the token endpoint, so the owner may answer at any time inside this window.
  */
 export const IDENTITY_TOKEN_PENDING_TTL_MS = 12 * 60 * 60_000;
+/** The longest a deferred call may wait for the owner's answer before it answers IDENTITY_SIGNIN_PENDING. */
+export const IDENTITY_DEFER_APPROVAL_MAX_WAIT_MS = 50_000;
 /**
  * The default renewal window. The broker uses the owning provider's renewWindowSeconds: inside that window before
  * the stored token expires, a silent renewal is requested.
@@ -151,6 +153,11 @@ export interface IdentityTokenRequest {
      * request stays open for IDENTITY_TOKEN_PENDING_TTL_MS; a later call takes the owner's answer.
      */
     deferApproval?: boolean;
+    /**
+     * With deferApproval: wait up to this long (at most IDENTITY_DEFER_APPROVAL_MAX_WAIT_MS) for the owner's answer to
+     * the open request before answering IDENTITY_SIGNIN_PENDING. The same request and prompt are kept. Default: no wait.
+     */
+    deferApprovalWaitMs?: number;
 }
 
 export interface IdentityTokenCall {
@@ -492,8 +499,9 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
     }
 
     /**
-     * Deferred sign-in: never wait. Take the owner's answer to the open request when there is one; otherwise answer
-     * pending with the open request, or with a new one when none is open.
+     * Deferred sign-in. Take the owner's answer to the open request when there is one; otherwise answer pending with
+     * the open request, or with a new one when none is open. With deferApprovalWaitMs the call first waits that long
+     * (capped) for the owner's answer to that same request.
      */
     async function deferredToken(req: IdentityTokenRequest & { owner: IdentityTokenOwner }, resource: IdentityTokenResource,
         checkGrant: (token: string, credential?: CredentialMetadata) => CredentialMetadata) {
@@ -508,17 +516,35 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
             };
             if (pending.targetBinding !== identityTokenTargetBinding(resource)) {
                 const fresh = await requestToken(req, resource, "approval", IDENTITY_TOKEN_PENDING_TTL_MS);
-                throw signInPending(req, resource.displayName, fresh);
+                return awaitDeferred(req, resource, fresh, checkGrant);
             }
             const handoff = await store.takeHandoff(pending.requestId, now());
             if (handoff) {
                 return acceptHandoff(pending, handoff, () => signInPending(req, resource.displayName, pending), checkGrant);
             }
             // Still unanswered: the same request. An answered request whose handoff is gone is used up: ask again.
-            if (open.status === "pending") throw signInPending(req, resource.displayName, pending);
+            if (open.status === "pending") return awaitDeferred(req, resource, pending, checkGrant);
         }
         const fresh = await requestToken(req, resource, "approval", IDENTITY_TOKEN_PENDING_TTL_MS);
-        throw signInPending(req, resource.displayName, fresh);
+        return awaitDeferred(req, resource, fresh, checkGrant);
+    }
+
+    /** Waits the deferred call's bounded time for the owner's answer to this request, then answers pending. */
+    async function awaitDeferred(req: IdentityTokenRequest & { owner: IdentityTokenOwner }, resource: IdentityTokenResource,
+        pending: PendingRequest, checkGrant: (token: string, credential?: CredentialMetadata) => CredentialMetadata) {
+        const late = () => signInPending(req, resource.displayName, pending);
+        const asked = req.deferApprovalWaitMs;
+        const waitMs = typeof asked === "number" && Number.isFinite(asked) && asked > 0 ? Math.min(asked, IDENTITY_DEFER_APPROVAL_MAX_WAIT_MS) : 0;
+        const deadline = Math.min(pending.expiresAt, now() + waitMs);
+        for (;;) {
+            const remaining = deadline - now();
+            if (remaining <= 0) throw late();
+            await sleep(Math.min(pollMs, remaining));
+            const handoff = await store.takeHandoff(pending.requestId, now());
+            if (handoff) return acceptHandoff(pending, handoff, late, checkGrant);
+            // A revoke marker, cancel or tree delete hides the request: stop waiting at once.
+            if (store.getRequest && !(await store.getRequest(pending.requestId))) throw revoked();
+        }
     }
 
     return {

@@ -49,7 +49,7 @@ export interface IdentityMcpRelayHost {
     /** The 0700 directory that holds every socket of this host. */
     readonly dir: string;
     /** A socket for the (session, server) pair, created on first use, and a new single-use ticket for it. */
-    open(request: { sessionId: string; server: string; credentialTarget: string }): Promise<IdentityMcpRelayOpen>;
+    open(request: { sessionId: string; server: string; credentialTarget: string; approvalWaitMs?: number }): Promise<IdentityMcpRelayOpen>;
     closeSession(sessionId: string): void;
     closeAll(): void;
     /**
@@ -68,6 +68,8 @@ export type IdentityMcpRelaySend = (request: {
     method: string;
     headers: Record<string, string>;
     body: string | undefined;
+    /** How long the request may wait for the owner's sign-in before it answers IDENTITY_SIGNIN_PENDING. */
+    approvalWaitMs?: number;
 }) => Promise<Response>;
 
 class RelayError extends Error {
@@ -76,13 +78,14 @@ class RelayError extends Error {
 
 /** The send through the worker's delegation: the session's user fetch, audited under `mcp.<server>`. */
 export function identityMcpRelaySendFor(delegation: IdentityUserDelegation): IdentityMcpRelaySend {
-    return async ({ sessionId, server, resource, url, method, headers, body }) => {
+    return async ({ sessionId, server, resource, url, method, headers, body, approvalWaitMs }) => {
         const toolName = `mcp.${server}`.slice(0, 64);
         const run = delegation.delegate(async () => currentIdentityUserFetch()!({
             audience: resource.resource,
             resourceKey: resource.key,
             describe: { routeTemplate: identityTokenMaskedPath(url.pathname), target: server },
-        }, url.href, { method, headers, deferApproval: true, ...(body !== undefined ? { body } : {}) }), sessionId, { toolName });
+        }, url.href, { method, headers, deferApproval: true, deferApprovalWaitMs: approvalWaitMs ?? 0, ...(body !== undefined ? { body } : {}) }),
+        sessionId, { toolName });
         return await run({}, { toolName }) as Response;
     };
 }
@@ -115,6 +118,7 @@ export function createIdentityMcpRelayHost(options: {
         hosts: Set<string>;
         socketPath: string;
         tickets: Array<{ value: Buffer; expiresAt: number }>;
+        approvalWaitMs: number;
         netServer: net.Server;
         sockets: Set<net.Socket>;
     }
@@ -147,7 +151,8 @@ export function createIdentityMcpRelayHost(options: {
             if (REQUEST_HEADERS.has(name.toLowerCase()) && typeof value === "string") headers[name.toLowerCase()] = value;
         }
         const body = typeof frame.body === "string" ? frame.body : undefined;
-        const res = await send({ sessionId: relay.sessionId, server: relay.server, resource: relay.resource, url, method, headers, body });
+        const res = await send({ sessionId: relay.sessionId, server: relay.server, resource: relay.resource, url, method, headers, body,
+            approvalWaitMs: relay.approvalWaitMs });
         const out: Record<string, string> = {};
         for (const name of RESPONSE_HEADERS) { const v = res.headers.get(name); if (v !== null) out[name] = v; }
         return { id, status: res.status, headers: out, body: await res.text() };
@@ -217,7 +222,7 @@ export function createIdentityMcpRelayHost(options: {
 
     return {
         dir,
-        async open({ sessionId, server, credentialTarget }) {
+        async open({ sessionId, server, credentialTarget, approvalWaitMs }) {
             if (typeof sessionId !== "string" || !sessionId || !SERVER_NAME.test(server)) {
                 throw new RelayError(IDENTITY_RELAY_TARGET_INVALID, "The relay needs a session and a valid server name.");
             }
@@ -230,7 +235,7 @@ export function createIdentityMcpRelayHost(options: {
                     throw new RelayError(IDENTITY_RELAY_TARGET_INVALID, `Credential target "${credentialTarget}" lists no hosts; the relay is not opened.`);
                 }
                 const socketPath = path.join(dir, `${randomBytes(12).toString("hex")}.sock`);
-                const created: Relay = { sessionId, server, resource, hosts, socketPath, tickets: [], netServer: null as any, sockets: new Set() };
+                const created: Relay = { sessionId, server, resource, hosts, socketPath, tickets: [], approvalWaitMs: 0, netServer: null as any, sockets: new Set() };
                 created.netServer = net.createServer((socket) => serve(created, socket));
                 await new Promise<void>((resolve, reject) => {
                     created.netServer.once("error", reject);
@@ -241,6 +246,7 @@ export function createIdentityMcpRelayHost(options: {
                 if (relays.has(key)) { created.netServer.close(); try { fs.unlinkSync(socketPath); } catch {} relay = relays.get(key)!; }
                 else { relays.set(key, created); relay = created; }
             }
+            relay.approvalWaitMs = typeof approvalWaitMs === "number" && Number.isFinite(approvalWaitMs) && approvalWaitMs > 0 ? approvalWaitMs : 0;
             relay.tickets = relay.tickets.filter((t) => t.expiresAt > now()).slice(-(MAX_PENDING_TICKETS - 1));
             const ticket = randomBytes(32).toString("base64url");
             relay.tickets.push({ value: Buffer.from(ticket), expiresAt: now() + TICKET_TTL_MS });
@@ -261,6 +267,16 @@ export function createIdentityMcpRelayHost(options: {
 }
 
 /**
+ * How long a relayed server's request may wait for the owner's sign-in. The runtime waits for a server's tools/list up
+ * to its MCP timeout before the first model request; the relay answers 15 s before that, at most after 45 s, so a
+ * sign-in that comes later still marks the session for the next-turn reconnect. A server without a timeout does not wait.
+ */
+export function identityMcpRelayApprovalWaitMs(timeoutMs: unknown): number {
+    if (typeof timeoutMs !== "number" || !Number.isFinite(timeoutMs)) return 0;
+    return Math.max(0, Math.min(45_000, timeoutMs - 15_000));
+}
+
+/**
  * A copy of a "me" session's MCP servers in which each server with a credential target carries the relay's socket and
  * a new single-use ticket in its environment. A server the relay cannot open is dropped (fail closed). The input is
  * not changed.
@@ -277,7 +293,8 @@ export async function identityMcpRelayServers<T extends Record<string, any>>(
         const target = credentialTargets?.get(name);
         if (!target) { out[name] = cfg; continue; }
         try {
-            const { socketPath, ticket } = await relay.open({ sessionId, server: name, credentialTarget: target });
+            const { socketPath, ticket } = await relay.open({ sessionId, server: name, credentialTarget: target,
+                approvalWaitMs: identityMcpRelayApprovalWaitMs(cfg.timeout) });
             out[name] = { ...cfg, env: { ...(cfg.env ?? {}), [IDENTITY_MCP_RELAY_SOCKET_ENV]: socketPath, [IDENTITY_MCP_RELAY_TICKET_ENV]: ticket } };
         } catch (err: any) {
             log(`[identity] MCP server "${name}" dropped: the relay did not open (${err?.code ?? "error"}: ${err?.message ?? err}).`);
