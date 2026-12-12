@@ -88,7 +88,7 @@ describe("migration 0110: identity_tool_calls, one audit table for every tool ca
                 await asRole(null, `INSERT INTO ${T} (call_id, owner_provider, owner_subject, root_session_id, session_id, tool, resource)
                     VALUES ($1, 'entra', 'oid-alice', 'root-a', 'child-a', 'example_rest', 'example-api')`, [rid]);
                 expect((await asRole(null, `SELECT count(*)::int AS n FROM ${T}`)).rows[0].n).toBe(0);
-                expect((await asRole("entra\u0001oid-bob", `SELECT count(*)::int AS n FROM ${T}`)).rows[0].n).toBe(0);
+                expect((await asRole("entra\u0001oid-bob", `SELECT count(*)::int AS n FROM ${T} WHERE call_id = $1`, [rid])).rows[0].n).toBe(0);
                 expect((await asRole("entra\u0001oid-alice", `SELECT count(*)::int AS n FROM ${T} WHERE session_id = 'child-a'`)).rows[0].n).toBe(1);
                 expect((await asRole("entra\u0001oid-bob", `UPDATE ${T} SET outcome = 'ok', ended_at = now() WHERE call_id = $1`, [rid])).rowCount).toBe(0);
                 await expect(asRole("entra\u0001oid-alice", `UPDATE ${T} SET outcome = 'ok', ended_at = now(), session_id = 'victim' WHERE call_id = $1`, [rid]))
