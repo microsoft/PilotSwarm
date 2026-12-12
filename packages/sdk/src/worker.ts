@@ -3,6 +3,8 @@ import { resolveWorkflowCapabilitySnapshot, type WorkflowToolLabels, type Workfl
 import type { WorkflowToolBinding } from "./workflow/tool-policy.js";
 import { isWorkflowTestBench } from "./workflow/test-bench.js";
 import { workflowScriptsEnabledFromEnv } from "./workflow/scripts-gate.js";
+import { deploymentStepKindPolicy, workflowStepKindPolicyFromEnv, type WorkflowStepKindPolicy } from "./workflow/step-kind-policy.js";
+import { configureUserSessionSettings, parseUserSessionSettings } from "./user-session-settings.js";
 import { skillsIndexLine, skillsIndexSection, WORKFLOW_SKILLS_DIR, WORKFLOW_TEST_MODE_SKILLS_DIR } from "./workflow/guidance.js";
 import { workflowTestModeFromEnv } from "./workflow/test-mode-switch.js";
 import { AGENT_HANDOFF_CAPABILITY, TURN_CONTROL_CAPABILITY, WORKSPACE_CAPABILITY } from "./activity-routing.js";
@@ -29,7 +31,7 @@ import { composeDeclaredSkillsPrompt, loadSkillsSync, type Skill } from "./skill
 import { resolveSystemAgentSessionPlans, startSystemAgents } from "./system-agents.js";
 import { firstRuntimeModel } from "./provider-catalog.js";
 import { createDecisionProvider } from "./decision-provider.js";
-import { loadMcpConfig, mcpAllowlistAdmits, type McpAllowlistAgent } from "./mcp-loader.js";
+import { loadMcpConfig, mcpAllowlistAdmits, mcpCredentialTarget, mcpIdentityContexts, type McpAllowlistAgent, type McpIdentityContext } from "./mcp-loader.js";
 
 import { createModelProvidersReloader, type ModelProviderRegistry } from "./model-providers.js";
 import { createArtifactTools } from "./artifact-tools.js";
@@ -37,6 +39,13 @@ import { createDistillerTools } from "./distiller-tools.js";
 import { isEnhancedFactStore, PgFactStore, type FactStore } from "./facts-store.js";
 import type { GraphStore } from "./graph-store.js";
 import { DEFAULT_CMS_SCHEMA, resolveStorageConfig, type StorageConfig } from "./storage-config.js";
+import { identityFlagOn, recordIdentityPlatformRefusal } from "./identity-sessions.js";
+import { attachIdentityToolDelegates, createIdentityUserDelegation } from "./identity-user-fetch.js";
+import { registerBuiltinDelegatedCredentialProvidersForStartup } from "./identity-providers/index.js";
+import type { IdentityUserDelegation } from "./identity-user-fetch.js";
+import { createIdentityMcpRelayHost, type IdentityMcpRelayHost } from "./identity-mcp-relay.js";
+import { identityToolAuditFromEnv, parseIdentityToolAudit, type IdentityToolAuditMode } from "./identity-tool-audit.js";
+import { maybeInstallIdentityRedaction } from "./identity-secret-redaction.js";
 import { getDuroxideStorageProvider, getRuntimeStorageProvider } from "./storage-providers.js";
 import { createSweeperTools } from "./sweeper-tools.js";
 import { createResourceManagerTools } from "./resourcemgr-tools.js";
@@ -151,6 +160,31 @@ export function resolveWorkflowScriptSettings(
     env: Record<string, string | undefined> = process.env,
 ): { enabled: boolean } {
     return { enabled: config?.enabled ?? workflowScriptsEnabledFromEnv(env) };
+}
+
+/**
+ * @internal Step-kind policy: regular sessions follow the explicit option > deployment env (PILOTSWARM_WORKFLOW_STEP_KINDS)
+ * > every kind; Run-as-me sessions follow the user-session settings. A malformed value throws (WORKFLOW_STEP_KINDS_INVALID),
+ * so the worker does not start rather than run without the policy.
+ */
+export function resolveWorkflowStepKindPolicy(
+    config: PilotSwarmWorkerOptions["workflowStepKinds"],
+    env: Record<string, string | undefined> = process.env,
+): WorkflowStepKindPolicy {
+    return config !== undefined ? deploymentStepKindPolicy(config) : workflowStepKindPolicyFromEnv(env);
+}
+
+/**
+ * @internal Tool-call audit: explicit option > deployment env (PILOTSWARM_IDENTITY_TOOL_AUDIT) > off. A malformed
+ * value throws (IDENTITY_TOOL_AUDIT_INVALID, naming the setting), so the worker does not start.
+ */
+export function resolveIdentityToolAudit(
+    config: PilotSwarmWorkerOptions["identityToolAudit"],
+    env: Record<string, string | undefined> = process.env,
+): IdentityToolAuditMode {
+    if (config !== undefined && config !== null) return parseIdentityToolAudit(config);
+    if (!identityFlagOn(env)) return "off";
+    return identityToolAuditFromEnv(env);
 }
 
 /** @internal Resolve the worker-wide turn cap: explicit option > deployment env > SDK default. */
@@ -306,9 +340,12 @@ export class PilotSwarmWorker {
     private _started = false;
     private _runtimeStartup: Promise<void> | null = null;
     private _stopRequested = false;
+    /** Process-level token/key redaction, installed once when identity sessions are on. */
+    private _identityRedactionUninstall: (() => void) | null = null;
     private _spawnSdkClient: Promise<{ stop(): Promise<void>; _workflowAgentModelCheck(): any; _workflowDecisionCapability(): any; _workflowDecisionProviderBindings(): any }> | null = null;
     /** Worker-level tool registry — name → Tool. */
     private toolRegistry = new Map<string, Tool<any>>();
+    private _identityUserDelegation: IdentityUserDelegation | null = null;
     /** Loaded skill directories from plugins + direct config. */
     private _loadedSkillDirs: string[] = [];
     /** Loaded skills by name for agent-declared eager prompt injection. */
@@ -343,6 +380,12 @@ export class PilotSwarmWorker {
      * which also strips the field from the catalog configs.
      */
     private _mcpAllowedAgents = new Map<string, Set<string>>();
+    /** Deployment servers' `identityContexts` (server name → contexts). Held by reference by the SessionManager. */
+    private _mcpIdentityContexts = new Map<string, Set<McpIdentityContext>>();
+    /** Deployment servers' `credentialTarget` (server name → identity token target). Held by reference by the SessionManager. */
+    private _mcpCredentialTargets = new Map<string, string>();
+    /** The relay that lets a "me" session's MCP server process act as the owner. Null without user-token delegation. */
+    private _identityMcpRelay: IdentityMcpRelayHost | null = null;
     /**
      * Server names defined by the DEPLOYMENT (plugin dirs + direct config),
      * as opposed to installed packages. A package may not redefine one: the
@@ -441,6 +484,12 @@ export class PilotSwarmWorker {
     private _registryReporting = false;
 
     constructor(options: PilotSwarmWorkerOptions) {
+        // What Run-as-me sessions may use (PILOTSWARM_USER_SESSION_*, the userSessionSettings option wins); a bad value or an
+        // unknown setting stops the worker here. The settings are per process.
+        configureUserSessionSettings(parseUserSessionSettings(
+            identityFlagOn(process.env) ? process.env : {},
+            options.userSessionSettings,
+        ));
         this.config = {
             ...options,
             waitThreshold: options.waitThreshold ?? 30,
@@ -539,6 +588,9 @@ export class PilotSwarmWorker {
                 agentMcpServers: this._agentMcpServers,
                 baseMcpServers: this._baseMcpServers,
                 mcpAllowedAgents: this._mcpAllowedAgents,
+                mcpIdentityContexts: this._mcpIdentityContexts,
+                mcpCredentialTargets: this._mcpCredentialTargets,
+                identityMcpRelay: () => this._identityMcpRelay,
                 deploymentMcpNames: this._deploymentMcpNames,
                 provider: options.provider,
                 modelProviders: this._modelProviders ?? undefined,
@@ -677,6 +729,8 @@ export class PilotSwarmWorker {
         for (const tool of tools) {
             this.toolRegistry.set((tool as any).name, tool);
         }
+        // A statically registered tool that declares identityCredential "user" acts as the owner in a Run-as-me session.
+        attachIdentityToolDelegates(tools, this._identityUserDelegation);
         this._pushMergedToolRegistry();
     }
 
@@ -800,6 +854,9 @@ export class PilotSwarmWorker {
     async start(): Promise<void> {
         if (this._started) return;
         this._stopRequested = false;
+        // Hard rule: with identity sessions on, stdout, stderr and Error stacks are scrubbed of tokens and keys.
+        // It stays for the life of the process, so shutdown logs are scrubbed too.
+        if (!this._identityRedactionUninstall) this._identityRedactionUninstall = maybeInstallIdentityRedaction(process.env);
         // Workflow tools are available again after a stop of this worker (E1-R4).
         this.sessionManager.startWorkflowTools();
         this.sessionManager.startGeneration();
@@ -859,6 +916,9 @@ export class PilotSwarmWorker {
                 throw new Error(`CMS initialization failed after ${attempts} attempts — refusing to run a degraded worker without catalog-gated tools: ${String((lastErr as Error)?.message ?? lastErr)}`);
             }
         }
+        // Tell the catalog when the resolved storage (options or env) refuses identity mode (managed
+        // identity database auth).
+        recordIdentityPlatformRefusal(this._catalog, storage);
 
         // Session turn control: one LISTEN connection per worker (design 4.4).
         // Without a PostgreSQL client config the hub still runs on its 5 s look.
@@ -1185,6 +1245,9 @@ export class PilotSwarmWorker {
         // whose script nodes this worker does not run is refused with a clear message instead of waiting.
         const workflowScriptSettings = resolveWorkflowScriptSettings(this.config.workflowScripts);
         this.sessionManager.workflowScriptsEnabled = workflowScriptSettings.enabled;
+        const workflowStepKinds = resolveWorkflowStepKindPolicy(this.config.workflowStepKinds);
+        this.sessionManager.workflowStepKinds = workflowStepKinds;
+        const identityToolAudit = resolveIdentityToolAudit(this.config.identityToolAudit);
         const workflowClient = new Client(this._provider);
         const resolveWorkflowToolBinding = async (sessionId: string) => {
             if (!this._catalog?.getSessionCreationConfig) throw new Error("Workflow tool-policy storage is unavailable.");
@@ -1218,8 +1281,21 @@ export class PilotSwarmWorker {
                 store: this._catalog.workflowStore(),
                 catalog: this._catalog,
                 enabled: () => workflowScriptSettings.enabled,
+                stepKinds: () => workflowStepKinds,
                 resolveToolBinding: resolveWorkflowToolBinding,
                 openToolExecutor: (sessionId, binding, step, options) => this.sessionManager.openWorkflowToolExecutor(sessionId, binding, step, options),
+                // A Run-as-me script's owner-token tool runs here, through the same entry point agent steps use.
+                // Its audit row is written by the delegation's one audit writer, only when the setting is on.
+                identityScriptTools: (() => {
+                    const worker = this;
+                    return {
+                        ownerTool: (name: string) => (worker.toolRegistry.get(name) as any) ?? null,
+                        get audit() { return worker._identityUserDelegation?.audit ?? null; },
+                        // Display-only tree canvas: no credential is used, so no audit row (the audit covers delegated calls).
+                        canvas: (name: string, args: unknown, opts: { workflowSessionId: string }) =>
+                            worker.sessionManager.runIdentityScriptCanvasTool(opts.workflowSessionId, name, args),
+                    };
+                })(),
                 authorizeParentNotification: authorizeWorkflowParentNotification,
                 notifyParent: notifyWorkflowParent,
                 deleteSession: async (sessionId) => {
@@ -1256,6 +1332,7 @@ export class PilotSwarmWorker {
                         duroxideClient: client,
                         readPackagePins: id => readWorkflowPackagePins(this._catalog!, id),
                         scripts: workflowScriptSettings.enabled,
+                        stepKinds: workflowStepKinds,
                         ...(packageWorkflows ? { packageWorkflows } : {}),
                         checkAgentModel: sdkClient._workflowAgentModelCheck(),
                         decisionCapability: sdkClient._workflowDecisionCapability(),
@@ -1296,7 +1373,7 @@ export class PilotSwarmWorker {
 
         // Auto-register artifact tools (blob storage or local filesystem)
         if (this.artifactStore) {
-            const artifactTools = createArtifactTools({ blobStore: this.artifactStore });
+            const artifactTools = createArtifactTools({ blobStore: this.artifactStore, catalog: this._catalog });
             // The write bundle attaches patch artifacts through the same store.
             if (this.sessionManager) this.sessionManager.artifactStore = this.artifactStore ?? null;
             this.registerTools(artifactTools);
@@ -1340,6 +1417,24 @@ export class PilotSwarmWorker {
             },
         });
         this.registerTools([listAgentsTool]);
+        // The owner-token path for tools that act as the user, only when the flag, token store, token resources and key
+        // provider all admit it. Without it a Run-as-me session refuses those tools (never the cluster identity).
+        // An expired sign-in with no open tab pauses the session's turn rather than only failing the tool.
+        registerBuiltinDelegatedCredentialProvidersForStartup();
+        this._identityUserDelegation = createIdentityUserDelegation({
+            catalog: this._catalog as any,
+            toolAudit: identityToolAudit,
+            brokerOptions: {
+                onSignInExpired: (sessionId: string) => this.sessionManager.abortWarmSessionTurn(sessionId, { reason: "identity sign-in expired" }),
+                onApprovalWaiting: (sessionId: string) => this.sessionManager.abortWarmSessionTurn(sessionId, { reason: "identity approval waiting" }),
+            },
+        });
+        if (this._identityUserDelegation && attachIdentityToolDelegates(this.toolRegistry.values(), this._identityUserDelegation)) {
+            this._pushMergedToolRegistry();
+        }
+        if (this._identityUserDelegation && this._mcpCredentialTargets.size > 0) {
+            this._identityMcpRelay = createIdentityMcpRelayHost({ delegation: this._identityUserDelegation });
+        }
 
         // Runtime.start resolves after native initialization; dispatch continues
         // in the background. Await it so stop cannot close the catalog while a
@@ -1432,6 +1527,8 @@ export class PilotSwarmWorker {
         // while the catalog/provider it uses are still open.
         await this._providerReconciliation;
         await this.sessionManager.shutdown();
+        this._identityMcpRelay?.closeAll();
+        this._identityMcpRelay = null;
         // After the runtime drained its activities, so a Stop that arrives
         // during a graceful drain still reaches running turns.
         if (this._turnControlHub) {
@@ -1657,6 +1754,8 @@ export class PilotSwarmWorker {
         for (const key of Object.keys(this._agentPromptLookup)) delete this._agentPromptLookup[key];
         this._defaultMcpServerNames.length = 0;
         this._mcpAllowedAgents.clear();
+        this._mcpIdentityContexts.clear();
+        this._mcpCredentialTargets.clear();
         this._deploymentMcpNames.clear();
         this._baseAgentMcpDecl = { refs: [], inherit: false };
         this._directConfigMcpNames = [];
@@ -2263,10 +2362,21 @@ export class PilotSwarmWorker {
      */
     private _resolveAgentMcpServers(): void {
         const defaults: Record<string, any> = {};
+        const identityEnabled = identityFlagOn(process.env);
         this._mcpAllowedAgents.clear();
+        this._mcpIdentityContexts.clear();
+        this._mcpCredentialTargets.clear();
         for (const [name, cfg] of Object.entries(this._loadedMcpServers)) {
             if (!this._deploymentMcpNames.has(name)) continue;
             if (!cfg || typeof cfg !== "object") continue;
+            // `identityContexts` — who may use the server. An unknown value throws: the catalog is refused.
+            const contexts = identityEnabled ? mcpIdentityContexts(name, cfg) : new Set<"cluster" | "me">(["cluster"]);
+            this._mcpIdentityContexts.set(name, contexts);
+            if ("identityContexts" in cfg) delete cfg.identityContexts;
+            // `credentialTarget` — the owner's token target the server reaches through the identity relay.
+            const target = identityEnabled ? mcpCredentialTarget(name, cfg, contexts) : undefined;
+            if (target) this._mcpCredentialTargets.set(name, target);
+            if ("credentialTarget" in cfg) delete cfg.credentialTarget;
             // `allowedAgents` — a restricted server. Remember who may use it,
             // then strip the field: it must never reach the Copilot CLI.
             if (Array.isArray(cfg.allowedAgents)) {
@@ -2799,10 +2909,21 @@ export class PilotSwarmWorker {
                     console.warn(`[PilotSwarmWorker] Package MCP server "${name}": "default" is a deployment-catalog field; ignored.`);
                     delete (cfg as any).default;
                 }
+                if (identityFlagOn(process.env) && cfg && typeof cfg === "object" && ("identityContexts" in cfg || "credentialTarget" in cfg)) {
+                    const field = "identityContexts" in cfg ? "identityContexts" : "credentialTarget";
+                    console.warn(`[PilotSwarmWorker] Package MCP server "${name}": "${field}" is a deployment-catalog field; definition dropped.`);
+                    continue;
+                }
             } else {
                 this._deploymentMcpNames.add(name);
             }
             source.mcpServers[name] = structuredClone(cfg);
+            if (!identityFlagOn(process.env) && cfg && typeof cfg === "object") {
+                delete (cfg as any).identityContexts;
+                delete (cfg as any).credentialTarget;
+            }
+            delete source.mcpServers[name].identityContexts;
+            delete source.mcpServers[name].credentialTarget;
             source.artifacts.push({ kind: "mcp", name, description: `MCP server exported by ${namespace}` });
             if (!pinnedRevision) this._loadedMcpServers[name] = cfg;
         }

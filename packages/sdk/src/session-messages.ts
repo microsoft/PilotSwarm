@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { SessionCatalog, SessionRow } from "./cms.js";
 import { formatOwnerLabel } from "./session-owner-utils.js";
 import { agentSender } from "./message-sender.js";
+import { checkSessionInteraction } from "./identity-sessions.js";
 
 /** FU-9 (1.0.83): a session message is an agent's words, from the sending session. */
 function sessionMessageSender(fromSessionId: string, senderRow: SessionRow | null) {
@@ -123,6 +124,10 @@ async function validateSessionMessageTarget(
 
     const targetRow = await catalog.getSession(toSessionId).catch(() => null);
     if (!targetRow) throw new Error(`Session ${toSessionId.slice(0, 8)} was not found.`);
+    // Identity sessions: no message crosses an identity tree boundary (either side). A lookup failure refuses.
+    await checkSessionInteraction(catalog, fromSessionId, toSessionId, {
+        action: operationKind === "replies" ? "reply_session_message" : "send_session_message",
+    });
     if (targetRow.sessionKind === "workflow") {
         throw new Error(`Session ${toSessionId.slice(0, 8)} is a workflow session; it runs a workflow graph and takes no session ${operationKind}.`);
     }

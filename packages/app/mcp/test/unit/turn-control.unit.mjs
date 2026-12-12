@@ -20,7 +20,7 @@ function record(name, ok, detail = "") {
     console.log(`${ok ? "✅" : "❌"} ${name.padEnd(72)} ${ok ? "PASS" : "FAIL"}${detail ? ` (${detail})` : ""}`);
 }
 
-function makeCtx(calls, { steer, stop, session = { sessionId: "s" } } = {}) {
+function makeCtx(calls, { steer, stop, session = { sessionId: "s", identityMode: "managed" } } = {}) {
     return {
         client: {},
         mgmt: {

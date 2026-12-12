@@ -4506,6 +4506,34 @@ button.ps-session-detail-value.ps-session-detail-link:focus-visible { outline: 2
   height: 19px;
 }
 
+/* "Run as me (beta)" in the agent picker footer; disabled with one short reason. */
+.ps-run-as-me-toggle.is-disabled {
+  cursor: not-allowed;
+  opacity: 0.7;
+}
+
+.ps-run-as-me-toggle.is-disabled input {
+  cursor: not-allowed;
+}
+
+.ps-run-as-me-reason {
+  color: var(--ps-modal-muted);
+  font-style: italic;
+}
+
+.ps-identity-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 6px;
+  border: 1px solid currentColor;
+  border-radius: 8px;
+  color: var(--ps-warning, #d7a700);
+  font-size: 0.8em;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
 .ps-modal-title,
 .ps-modal-details-title,
 .ps-filter-title {
@@ -5081,6 +5109,19 @@ button.ps-session-detail-value.ps-session-detail-link:focus-visible { outline: 2
 }
 
 .ps-access-spacer { flex: 1; }
+
+.ps-identity-waiting-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 0 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--ps-modal-border);
+  border-radius: var(--ps-radius-sm);
+  font-size: 0.95rem;
+}
+
+.ps-identity-waiting-text { flex: 1; }
 
 .ps-composer-readonly {
   padding: 12px 14px;
@@ -14928,3 +14969,8 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
 @media (max-width: 600px), (orientation: landscape) and (max-height: 500px) and (max-width: 1000px) and (pointer: coarse) {
   .ps-wf-replay > .ps-wf-replay-track { flex: 1 1 60px; min-width: 60px; }
 }
+
+/* ── Settings → Connected sessions (Run as me tokens) ─────────────── */
+.ps-connected-sessions { max-width: none; }
+.ps-connected-sessions__open { margin-left: 6px; font-size: var(--ps-font-size-dense); }
+.ps-connected-sessions__actions { display: flex; gap: 10px; align-items: center; margin-top: 8px; }

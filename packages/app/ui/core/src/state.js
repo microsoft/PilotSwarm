@@ -510,6 +510,9 @@ export function createInitialState({ mode = "local", branding = null, docs = nul
             // Review SF-D5: whether the server says workflow test mode is on (its bootstrap's workflows.testMode); only
             // then does a session show a stored "Workflow · test waiting" card. Off until the server says so.
             workflowTestMode: false,
+            // Whether the deployment lets Run as me canvas pages run their scripts (bootstrap userSessions.canvasScripts).
+            // Off until the server says so: such a page renders static.
+            userSessionCanvasScripts: false,
             // A Decision workflow model picker is conditional on the server's eligible Cluster Decision Default. Fail closed
             // until bootstrap answers; chat models never fill this catalog.
             workflowDecision: { available: false, defaultModel: null, models: [], reason: "no_cluster_decision_default" },
@@ -869,12 +872,18 @@ export function createInitialState({ mode = "local", branding = null, docs = nul
             pausedError: null,
         },
         motd: createMotdState(),
+        // Identity sessions: the owner's pending token approval requests from every session they own,
+        // oldest first. The head is the one the Allow prompt shows. Display fields only, never a token.
+        identityApprovals: { queue: [], waiting: [] },
         admin: {
             // Whether the Admin Console is taking over the workspace and
             // hiding the session/chat panes. Persisted only in-memory.
             visible: false,
             loading: false,
             loadError: null,
+            // Settings "Connected sessions": the owner's Run as me session trees
+            // holding their token. Display fields only, never a token.
+            connectedSessions: { available: false, rows: [], loading: false, error: null, busy: false, fetchedAt: 0 },
             // Public profile snapshot from the management API. Never holds
             // the raw GitHub Copilot key — only the `githubCopilotKeySet`
             // boolean flag.

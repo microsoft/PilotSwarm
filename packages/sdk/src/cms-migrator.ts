@@ -17,6 +17,14 @@ const CMS_LOCK_SEED = 0x63_6D_73; // "cms"
  * @param pool   - node-postgres pool
  * @param schema - target schema name (e.g. "copilot_sessions")
  */
-export async function runCmsMigrations(pool: any, schema: string): Promise<void> {
-    await runMigrations(pool, schema, CMS_MIGRATIONS(schema), CMS_LOCK_SEED);
+export async function runCmsMigrations(
+    pool: any,
+    schema: string,
+    opts: { includeIdentity?: boolean } = {},
+): Promise<void> {
+    const migrations = CMS_MIGRATIONS(schema);
+    const selected = opts.includeIdentity === true
+        ? migrations
+        : migrations.filter((migration) => Number(migration.version) <= 105);
+    await runMigrations(pool, schema, selected, CMS_LOCK_SEED);
 }

@@ -9,6 +9,10 @@
 
 // Poll interval while waiting for the advisory migration lock (ms).
 const LOCK_POLL_INTERVAL_MS = 100;
+/** lock_not_available (a NOWAIT lock or lock_timeout) and deadlock_detected: a migration transaction is retried. */
+const LOCK_CONFLICT_CODES = new Set(["55P03", "40P01"]);
+const LOCK_CONFLICT_RETRY_MS = 500;
+const LOCK_CONFLICT_ATTEMPTS = 120;
 
 // A migration's session settings end with it. One connection runs every pending
 // migration and then goes back to the pool, and CMS migrations 0036 and 0070 run
@@ -193,17 +197,24 @@ export async function runMigrations(
                 continue;
             }
 
-            try {
-                await client.query("BEGIN");
-                await client.query(migration.sql);
-                await client.query(
-                    `INSERT INTO ${migrationsTable} (version, name) VALUES ($1, $2)`,
-                    [migration.version, migration.name],
-                );
-                await client.query("COMMIT");
-            } catch (err) {
-                await rollback();
-                throw err;
+            for (let attempt = 1; ; attempt++) {
+                try {
+                    await client.query("BEGIN");
+                    await client.query(migration.sql);
+                    await client.query(
+                        `INSERT INTO ${migrationsTable} (version, name) VALUES ($1, $2)`,
+                        [migration.version, migration.name],
+                    );
+                    await client.query("COMMIT");
+                    break;
+                } catch (err) {
+                    await rollback();
+                    // A migration that takes its locks NOWAIT fails at once while live traffic holds them, instead of
+                    // queueing behind that traffic and closing a lock cycle with it; it is retried after a pause.
+                    const code = (err as { code?: string } | null)?.code;
+                    if (unusable !== null || !LOCK_CONFLICT_CODES.has(code ?? "") || attempt >= LOCK_CONFLICT_ATTEMPTS) throw err;
+                    await new Promise((resolve) => setTimeout(resolve, LOCK_CONFLICT_RETRY_MS));
+                }
             }
             await restoreSettings();
         }

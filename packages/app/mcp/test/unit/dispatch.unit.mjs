@@ -27,7 +27,7 @@ function recordingMgmt(calls) {
     const track = (name, ret) => async (...args) => { calls.push([name, ...args]); return ret; };
     return {
         listSessions: track("listSessions", []),
-        getSession: track("getSession", { sessionId: "s" }),
+        getSession: track("getSession", { sessionId: "s", identityMode: "managed" }),
         getDefaultModel: track("getDefaultModel", "m"),
         listRuntimeModels: track("listRuntimeModels", [
             { providerId: "team", providerType: "github", modelName: "sonnet5", qualifiedName: "team:sonnet5",
@@ -180,8 +180,8 @@ async function main() {
         const calls = [];
         const ctx = makeCtx(calls);
         ctx.mgmt.listSessions = async () => [
-            { sessionId: "s1", status: "running", viewerGroupId: "g9" },
-            { sessionId: "s2", status: "idle" },
+            { sessionId: "s1", identityMode: "managed", status: "running", viewerGroupId: "g9" },
+            { sessionId: "s2", identityMode: "managed", status: "idle" },
         ];
         const client = await connect(ctx);
         const res = await client.callTool({ name: "list_sessions", arguments: {} });
@@ -201,8 +201,8 @@ async function main() {
         const ctx = makeCtx(calls);
         ctx.mgmt.listSessionGroups = async () => [{ groupId: "g9", title: "mine" }];
         ctx.mgmt.listSessions = async () => [
-            { sessionId: "s1", status: "running", viewerGroupId: "g9" },
-            { sessionId: "s2", status: "idle", groupId: "g9" }, // legacy field must be ignored
+            { sessionId: "s1", identityMode: "managed", status: "running", viewerGroupId: "g9" },
+            { sessionId: "s2", identityMode: "managed", status: "idle", groupId: "g9" }, // legacy field must be ignored
         ];
         const client = await connect(ctx);
         const res = await client.callTool({ name: "list_session_groups", arguments: { include_sessions: true } });
@@ -483,13 +483,13 @@ async function main() {
         const calls = [];
         const ctx = makeCtx(calls);
         ctx.mgmt.listSessions = async () => [
-            { sessionId: "s-agent", title: "Agent", status: "idle", isSystem: false, createdAt: 1 },
-            { sessionId: "s-wf", sessionKind: "workflow", title: "Workflow: ping", status: "completed", isSystem: false, parentSessionId: "s-agent", createdAt: 2 },
+            { sessionId: "s-agent", identityMode: "managed", title: "Agent", status: "idle", isSystem: false, createdAt: 1 },
+            { sessionId: "s-wf", identityMode: "managed", sessionKind: "workflow", title: "Workflow: ping", status: "completed", isSystem: false, parentSessionId: "s-agent", createdAt: 2 },
         ];
         ctx.mgmt.listSessionsPage = async () => ({
             sessions: [
-                { sessionId: "s-wf", sessionKind: "workflow", title: "Workflow: ping", status: "completed", isSystem: false, createdAt: 2 },
-                { sessionId: "s-agent", sessionKind: "agent", title: "Agent", status: "idle", isSystem: false, createdAt: 1 },
+                { sessionId: "s-wf", identityMode: "managed", sessionKind: "workflow", title: "Workflow: ping", status: "completed", isSystem: false, createdAt: 2 },
+                { sessionId: "s-agent", identityMode: "managed", sessionKind: "agent", title: "Agent", status: "idle", isSystem: false, createdAt: 1 },
             ],
             hasMore: false,
             nextCursor: null,

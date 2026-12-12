@@ -36,6 +36,7 @@ import type { Tool } from "@github/copilot-sdk";
 import type { ArtifactStore } from "./session-store.js";
 import { isOwnerOnlyArtifact } from "../api/src/session-authz.js";
 import { artifactUri } from "../api/src/artifact-uri.js";
+import { checkSessionInteraction, IDENTITY_SESSION_DENIED, type SessionIdentityCatalog } from "./identity-sessions.js";
 
 const INLINE_READ_DEFAULT_BYTES = 65_536;
 const INLINE_READ_MAX_BYTES = 262_144;
@@ -62,6 +63,28 @@ export function ownerOnlyArtifactMessage(filename: unknown): string {
 
 function ownerOnlyRefusal(filename: string): string {
     return toolError(ARTIFACT_OWNER_ONLY, ownerOnlyArtifactMessage(filename));
+}
+
+/**
+ * Identity sessions: the tool error refusing a target outside the caller's identity tree, or null when allowed.
+ * A failed identity lookup refuses (fail closed).
+ */
+async function identityRefusal(
+    catalog: SessionIdentityCatalog | null | undefined,
+    callerSessionId: string | null | undefined,
+    targetSessionId: string | null | undefined,
+    action: string,
+): Promise<string | null> {
+    if (!targetSessionId || targetSessionId === callerSessionId) return null;
+    try {
+        await checkSessionInteraction(catalog, callerSessionId, String(targetSessionId), { action });
+        return null;
+    } catch (err: any) {
+        const message = err?.code === IDENTITY_SESSION_DENIED
+            ? String(err.message)
+            : `${action} refused: the identity check for session ${targetSessionId} failed (${err?.message || String(err)}).`;
+        return toolError(IDENTITY_SESSION_DENIED, message);
+    }
 }
 
 /**
@@ -131,8 +154,10 @@ function resolveJailedPath(candidate: string, mustExist: boolean): { path?: stri
  */
 export function createArtifactTools(opts: {
     blobStore: ArtifactStore;
+    /** Identity sessions: resolves session identities for the tree check on foreign session ids. */
+    catalog?: SessionIdentityCatalog | null;
 }): Tool<any>[] {
-    const { blobStore } = opts;
+    const { blobStore, catalog } = opts;
 
     // ── write_artifact ─────────────────────────────────────────
 
@@ -254,6 +279,8 @@ export function createArtifactTools(opts: {
                     const from = params.fromArtifact;
                     const filename = artifactDestinationName(params.filename, String(from.filename));
                     if (isOwnerOnlyArtifact(filename)) return ownerOnlyRefusal(filename);
+                    const refused = await identityRefusal(catalog, sessionId, from.sessionId, "write_artifact");
+                    if (refused) return refused;
                     // Source session defaults to self: the canonical save-as
                     // ("copy my canvas.html to app-<name>.html") should not
                     // require the model to know its own session id.
@@ -361,8 +388,10 @@ export function createArtifactTools(opts: {
             encoding?: "utf-8" | "base64";
             maxBytes?: number;
             offset?: number;
-        }) => {
+        }, context?: any) => {
             if (isOwnerOnlyArtifact(params.filename)) return ownerOnlyRefusal(params.filename);
+            const refused = await identityRefusal(catalog, context?.durableSessionId, params.sessionId, "read_artifact");
+            if (refused) return refused;
             if ([params.metaOnly, params.manifestOnly, params.toFile].filter(Boolean).length > 1) {
                 return toolError(
                     "EXCLUSIVE_MODE",
@@ -491,6 +520,8 @@ export function createArtifactTools(opts: {
             if (!targetId) {
                 return toolError("NO_SESSION_CONTEXT", "No session ID provided or available from context.");
             }
+            const refused = await identityRefusal(catalog, context?.durableSessionId, targetId, "list_artifacts");
+            if (refused) return refused;
 
             try {
                 const files = await blobStore.listArtifacts(targetId);

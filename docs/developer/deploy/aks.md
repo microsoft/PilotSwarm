@@ -788,6 +788,24 @@ there, block the address another way (for example, the AKS IMDS restriction)
 or set `PILOTSWARM_WORKFLOW_SCRIPTS=0`. `scripts/deploy-aks.sh` applies both
 files.
 
+To limit the Workflow step kinds of regular sessions, set
+`PILOTSWARM_WORKFLOW_STEP_KINDS` (for example
+`managed=agent,script,decision,spawn`) to the same value on the workers, the
+portal and the MCP server. Unset allows every kind; a malformed or blank value
+stops the pod at startup. Run-as-me sessions follow the
+`PILOTSWARM_USER_SESSION_*` settings instead. Their defaults match regular
+sessions; for example, `PILOTSWARM_USER_SESSION_STEP_KINDS=script` stops
+agent steps and `PILOTSWARM_USER_SESSION_INTERACTION=isolated` keeps
+Run-as-me trees apart from other trees. See
+[Configuration](../reference/configuration.md).
+
+> **Drain old workers first.** Only workers built with this setting enforce
+> it. Drain or replace every worker that does not enforce it (an older image)
+> before you rely on the policy: such a worker still runs every step kind it
+> picks up. Each enforcing worker checks the current value again before a
+> step's effect starts and on each retry, so a step admitted under an older
+> policy is refused once the new value is live.
+
 ### Verify
 
 ```bash

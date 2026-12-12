@@ -107,6 +107,12 @@ export {
     WORKFLOW_SCRIPTS_DISABLED, WORKFLOW_SCRIPTS_UNKNOWN_VALUE_WARNING, WORKFLOW_SCRIPTS_VARIABLE, resetWorkflowScriptsWarning,
     workflowScriptsDisabledText, workflowScriptsEnabledFromEnv, workflowScriptsOptionFromEnv, workflowScriptNodes,
 } from "./workflow/scripts-gate.js";
+// The deployment's step-kind policy (PILOTSWARM_WORKFLOW_STEP_KINDS).
+export {
+    WORKFLOW_STEP_KIND_MODES, WORKFLOW_STEP_KIND_NOT_ALLOWED, WORKFLOW_STEP_KINDS, WORKFLOW_STEP_KINDS_INVALID, WORKFLOW_STEP_KINDS_VARIABLE,
+    parseWorkflowStepKindPolicy, workflowStepKindAllowed, workflowStepKindPolicyFromEnv, workflowStepKindsOptionFromEnv,
+    type WorkflowStepKind, type WorkflowStepKindPolicy,
+} from "./workflow/step-kind-policy.js";
 // Workflow: the view of a person who may read a workflow but not change it (adversarial review R2-SF-2).
 export { workflowApprovalAnswers, workflowApprovalState, workflowReaderView, type WorkflowApprovalState } from "./workflow/tools.js";
 export type { SendWorkflowInputRequest, WorkflowInputSendReceipt } from "./workflow/human-commands.js";
@@ -129,6 +135,139 @@ export { PgSessionCatalog, PgSessionCatalogProvider, computeCacheHitRatio } from
 export { normalizeUserRole } from "./cms.js";
 export type { SessionCatalog, SessionCatalogProvider, SessionRow, SessionRowUpdates, SessionEvent, PlacementViewer, SessionPlacementResult, TopEventEmitterRow, InsertTurnMetricInput, CompleteTurnWritebackInput, TurnMetricRow, HourlyTokenBucketRow, TokensByModelRow, SessionMetricSummary, SessionMetricSummaryUpsert, FleetStats, UserStats, UserStatsBucket, UserStatsModelBucket, UserStatsOwnerKind, SessionTreeStats, SkillKind, SkillUsageRow, SessionTreeSkillUsage, FleetSkillUsageRow, FleetSkillUsage, RetrievalSurface, RetrievalOperation, RetrievalUsageRow, SessionTreeRetrievalUsage, FleetRetrievalUsageRow, FleetRetrievalUsage, GraphNodeUsageKind, GraphNodeUsageRow, FleetGraphNodeUsageRow, FleetGraphNodeUsage, GraphEdgeSearchUsageRow, UserProfile, UserPrincipal, UserRoleInfo, UserRoleValue } from "./cms.js";
 export type { SessionShareAuditActor } from "./cms.js";
+export {
+    IDENTITY_SESSION_DENIED,
+    IDENTITY_SESSIONS_DISABLED,
+    IDENTITY_SESSIONS_ENV,
+    IdentitySessionError,
+    identitySessionsEnabled,
+    principalMatchesIdentity,
+    checkSessionInteraction,
+    filterIdentityVisibleSessions,
+    identityDenialFor,
+    isIdentitySessionRefusal,
+    rethrowIdentityError,
+    IDENTITY_TRANSPORT_INCOMPATIBLE,
+    IDENTITY_FACTS_DISABLED,
+    guardIdentitySessionToolHandlers,
+    type SessionInteractionOptions,
+    type SessionInteractionSource,
+} from "./identity-sessions.js";
+// What Run-as-me (user-mode) sessions may use: the PILOTSWARM_USER_SESSION_* settings.
+export {
+    DEFAULT_USER_SESSION_SETTINGS, USER_SESSION_SETTING_PREFIX, USER_SESSION_SETTING_VARIABLES, USER_SESSION_SETTINGS_INVALID,
+    USER_SESSION_STEP_KINDS, configureUserSessionSettings, parseUserSessionSettings, sessionInteractionPermits, userSessionSettings,
+    type InteractionParty, type UserSessionInteraction, type UserSessionSettings, type UserSessionSettingsOptions, type UserSessionStepKind,
+} from "./user-session-settings.js";
+export {
+    IDENTITY_TOOL_CONTEXTS,
+    IDENTITY_DENIED_TOOLS,
+    explicitToolCredentialClass,
+    toolCredentialClass,
+    isIdentityDeniedTool,
+    identityToolRoute,
+    identityToolPolicy,
+    identityRouteRefusal,
+} from "./identity-tool-policy.js";
+export type { IdentityToolPolicyContext, IdentityToolFlags, IdentityToolRoute, IdentityToolCredentialClass } from "./identity-tool-policy.js";
+export type { SessionIdentity, SessionIdentityMode, SessionIdentityCatalog, IdentityAccess } from "./identity-sessions.js";
+export {
+    sealIdentityToken,
+    openIdentityToken,
+    keyProviderFromEnv,
+    identityTokenConfigFromEnv,
+    identityTokenHandoffBinding,
+    isAuthenticIdentityTokenKeyProvider,
+    IDENTITY_TOKEN_DECRYPT_FAILED,
+    IDENTITY_TOKEN_KEY_PROVIDER_REFUSED,
+    IDENTITY_TOKEN_KEY_PROVIDER_MISSING,
+    IDENTITY_TOKEN_KEY_PROVIDER_UNAVAILABLE,
+    IDENTITY_TOKEN_BINDING_INVALID,
+    IDENTITY_TOKEN_KEY_PROVIDER_ENV,
+    IDENTITY_TOKEN_KEY_ID_ENV,
+    IDENTITY_TOKEN_KEY_VAULT_HOST_ENV,
+    IDENTITY_TOKEN_KEY_NAME_ENV,
+    IDENTITY_TOKEN_KEY_VERSIONS_ENV,
+    IDENTITY_TOKEN_LIVE_ENV,
+    IDENTITY_TOKEN_LIVE_DISABLED,
+    IDENTITY_TOKEN_VAULT_CLIENT_ID_ENV,
+    IDENTITY_TOKEN_PORTAL_VAULT_CLIENT_ID_ENV,
+    IDENTITY_TOKEN_WORKER_VAULT_CLIENT_ID_ENV,
+} from "./identity-token-crypto.js";
+export {
+    identityTokenProfile,
+    IDENTITY_TOKEN_TENANT_ID_ENV,
+    IDENTITY_TOKEN_CLIENT_ID_ENV,
+    IDENTITY_TOKEN_PROFILE_MISMATCH,
+    IDENTITY_TOKEN_PROFILE_UNCONFIGURED,
+} from "./identity-token-profile.js";
+export {
+    createIdentityTokenBroker,
+    IDENTITY_TOKEN_APPROVAL_EVENT,
+    IDENTITY_TOKEN_NOT_IDENTITY_TREE,
+    IDENTITY_TOKEN_APPROVAL_TIMEOUT,
+    IDENTITY_TOKEN_APPROVAL_DENIED,
+    IDENTITY_SIGNIN_EXPIRED,
+    IDENTITY_SIGNIN_PENDING,
+    IDENTITY_TOKEN_PENDING_TTL_MS,
+    IDENTITY_TOKEN_STORE_UNAVAILABLE,
+    IDENTITY_TOKEN_REVOKED,
+} from "./identity-token-broker.js";
+export { checkDelegatedTokenClaims, identityTokenClaimsOf, IDENTITY_TOKEN_CLAIMS_REFUSED } from "./identity-token-claims.js";
+export {
+    createDelegatedCredentialRegistry,
+    delegatedCredentialProviders,
+    bearerCredential, encodeDelegatedCredential, decodeDelegatedCredential, DELEGATED_CREDENTIAL_ENVELOPE_VERSION,
+    requireSynchronousPolicyResult, IDENTITY_TOKEN_POLICY_ASYNC,
+    IDENTITY_TOKEN_PROVIDER_UNKNOWN,
+    IDENTITY_TOKEN_CREDENTIAL_UNSUPPORTED,
+} from "./identity-credential-provider.js";
+export type {
+    DelegatedCredential,
+    DelegatedCredentialProvider,
+    DelegatedCredentialRegistry,
+    CredentialTarget,
+    CredentialOwner,
+    ValidatedCredential,
+    ResolvedCredentialTarget,
+} from "./identity-credential-provider.js";
+export {
+    registerBuiltinDelegatedCredentialProviders,
+    IDENTITY_CREDENTIAL_PROVIDERS_ENV,
+    createEntraDelegatedCredentialProvider,
+    resolveEntraTarget,
+    entraSubjectOf,
+    ENTRA_PROVIDER_ID,
+} from "./identity-providers/index.js";
+export type { EntraProviderOptions } from "./identity-providers/index.js";
+export { credentialTargetOf, identityTokenTargetBinding } from "./identity-token-resources.js";
+export { resolveIdentityTokenResources, getIdentityTokenResource, identityTokenResourceForAudience, IDENTITY_TOKEN_RESOURCES_ENV, IDENTITY_TOKEN_RESOURCE_INVALID, IDENTITY_TOKEN_RESOURCE_UNKNOWN } from "./identity-token-resources.js";
+export { createPgIdentityTokenStore, checkIdentityTokenLogin, IDENTITY_TOKEN_LOGIN_BYPASSES_RLS, sanitizeIdentityTokenRequestedScope, IDENTITY_TOKEN_REQUEST_NOT_FOUND, IDENTITY_TOKEN_HANDOFF_MAX_TTL_MS } from "./identity-token-store.js";
+export {
+    IDENTITY_TOOL_NOT_SUPPORTED, IDENTITY_RATE_LIMITED, IDENTITY_TOOL_CONTEXT_SYMBOL,
+    IDENTITY_DELEGATED_URL_INVALID, IDENTITY_DELEGATED_REQUEST_FAILED, IDENTITY_DELEGATED_RESPONSE_TOO_LARGE,
+    IDENTITY_USER_FETCH_DEFAULT_MAX_RESPONSE_BYTES, IDENTITY_USER_FETCH_DEFAULT_TIMEOUT_MS,
+    IdentityUserFetchError, createIdentityUserFetch, currentIdentityUserFetch,
+} from "./identity-user-fetch.js";
+export type { IdentityToolContext, IdentityUserFetch, IdentityUserFetchRequest, IdentityUserFetchInit } from "./identity-user-fetch.js";
+export {
+    IDENTITY_STAMP_CREDENTIAL_REFUSED, IdentityStampCredentialError, assertNoStampCredentialInIdentityTree, isInIdentityTree, runInIdentityTree,
+} from "./identity-stamp-guard.js";
+export { IDENTITY_TOOL_AUDIT_ENV, IDENTITY_TOOL_AUDIT_INVALID, parseIdentityToolAudit, createMemoryIdentityToolCallStore, createPgIdentityToolCallStore } from "./identity-tool-audit.js";
+export type { IdentityToolAuditMode, IdentityToolCallRow, IdentityToolCallStore } from "./identity-tool-audit.js";
+export {
+    REDACTED,
+    IdentitySecret,
+    identitySecret,
+    redactIdentitySecrets,
+    redactErrorMessage,
+    registerSensitiveKey,
+    installIdentityRedaction,
+    maybeInstallIdentityRedaction,
+    createRedactingSpanExporter,
+    createRedactingSpanProcessor,
+    RETIRED_KEY_MS,
+} from "./identity-secret-redaction.js";
 export type {
     FactStore,
     FactRecord,

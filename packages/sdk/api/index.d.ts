@@ -151,6 +151,8 @@ export declare class HttpApiTransport {
      * (no field, or null); a `workflows` that is not an object rejects WORKFLOW_CAPABILITIES_MALFORMED.
      */
     getWorkflowCapabilities(): Promise<Record<string, unknown> | null>;
+    /** What Run-as-me sessions may use, as the server advertised it in its bootstrap (`userSessions`), or null. */
+    getUserSessionCapabilities(): { canvasScripts?: boolean } | null;
     [method: string]: any;
 }
 

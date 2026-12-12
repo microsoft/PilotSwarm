@@ -1,3 +1,4 @@
+import { createPgIdentityToolCallStore, type IdentityToolCallStore } from "./identity-tool-audit.js";
 import { normalizeCapabilityState, type CapabilityState } from "./capability-catalog.js";
 import { childBudgetCountSql, childBudgetWords } from "./child-budget.js";
 /**
@@ -22,6 +23,21 @@ import { TurnControlUnavailableError } from "./turn-control-contract.js";
 import type { TurnControlListenClient } from "./turn-control.js";
 import { WorkflowStore, insertStopNotForTurn, workflowVisitOfStopRequestId } from "./workflow/store.js";
 import { canonicalJson } from "./workflow/json.js";
+import { createPgIdentityTokenStore, IDENTITY_TOKEN_RELEASE_EPOCH, IDENTITY_TOKEN_RELEASE_SETTING, type IdentityTokenStore } from "./identity-token-store.js";
+import { IDENTITY_TOKEN_LIVE_ENV } from "./identity-token-crypto.js";
+import {
+    IDENTITY_REQUEST_GUC,
+    IDENTITY_SESSION_DENIED,
+    IDENTITY_SESSIONS_DISABLED,
+    IdentitySessionError,
+    identityFlagOn,
+    identityRequestValue,
+    identitySessionsDisabledReason,
+    isIdentitySessionRefusal,
+    rethrowIdentityError,
+    type SessionIdentity,
+    type SessionIdentityMode,
+} from "./identity-sessions.js";
 import { workflowEventActorView } from "./workflow/actor-view.js";
 
 // ─── Types ───────────────────────────────────────────────────────
@@ -203,6 +219,10 @@ export interface SessionRow {
     visibility: SessionVisibility;
     /** Denormalized session-tree root (self for top-level sessions). */
     rootSessionId: string | null;
+    /** Identity sessions (migration 0106): 'user' = bound to its owner's identity, never shared. */
+    identityMode?: SessionIdentityMode;
+    /** The identity a user-mode session is bound to (null for managed sessions). */
+    identity?: { provider: string; subject: string } | null;
 }
 
 /** Sharing level of a session tree, set on the root row. */
@@ -231,6 +251,12 @@ export interface SessionAccessSnapshot {
     owner: SessionOwnerInfo | null;
     viewerIsOwner: boolean;
     viewerShareAccess: "read" | "write" | null;
+    /** Identity sessions (migration 0106). Absent on stores that predate it (= managed). */
+    identityMode?: SessionIdentityMode;
+    /** The identity a user-mode session is bound to (null for managed sessions). */
+    identityOwner?: { provider: string; subject: string } | null;
+    /** True when the viewer is the identity owner of a user-mode session. */
+    viewerIsIdentityOwner?: boolean;
 }
 
 /** Trusted actor metadata for a catalog-level sharing refusal audit. */
@@ -1210,7 +1236,24 @@ export interface SessionCatalog {
          * left deleted, never brought back. Without it a create revives a deleted row, as before.
          */
         refuseDeleted?: boolean;
+        /**
+         * Identity sessions (migration 0106): "user" creates a ROOT bound to `owner`'s identity (gate
+         * PILOTSWARM_IDENTITY_SESSIONS). Children never pass it: they inherit their parent's identity.
+         */
+        identityMode?: SessionIdentityMode;
     }): Promise<void>;
+    /** Identity of a live session (migration 0106); null when missing or deleted. Optional for other stores. */
+    identitySchemaAvailable?(): boolean;
+    getSessionIdentity?(sessionId: string): Promise<SessionIdentity | null>;
+    /**
+     * Identities of the given live sessions (missing/deleted ids are absent from the map). includeDeleted also
+     * answers for soft-deleted sessions, so a deleted Run-as-me session's facts stay private.
+     */
+    getSessionIdentities?(sessionIds: string[], opts?: { includeDeleted?: boolean }): Promise<Map<string, SessionIdentity>>;
+    /** Identity sessions (migration 0106): the token approval/handoff/cache store. Optional for other stores. */
+    identityTokenStore?(): IdentityTokenStore;
+    /** The audit of every tool call made as the user (migration 0106). */
+    identityToolCallStore?(): IdentityToolCallStore;
     /** S2RT-F3: the parent's running children as the shared budget counts them (child-budget.ts). */
     countBudgetChildren?(parentSessionId: string, excluding?: string): Promise<number>;
 
@@ -1720,8 +1763,17 @@ export class PgSessionCatalog implements SessionCatalog {
     readonly motds: MotdStore;
     /** Connection settings of the pool, without pool-only fields: reused for the turn-control LISTEN client. */
     private listenConfig: Record<string, unknown> | null = null;
+    /**
+     * True when this catalog's pool authenticates with managed
+     * identity (Entra). Identity mode refuses to run on such a platform.
+     */
+    readonly platformUsesManagedIdentity: boolean;
+    /** A refusal recorded from the worker's resolved storage settings (recordIdentityPlatformRefusal). */
+    identityPlatformRefusalReason: string | null = null;
+    private _identitySchemaAvailable = false;
 
-    private constructor(pool: any, schema: string) {
+    private constructor(pool: any, schema: string, platformUsesManagedIdentity = false) {
+        this.platformUsesManagedIdentity = platformUsesManagedIdentity;
         this.pool = pool;
         this.sql = sqlForSchema(schema);
         this._providers = new ProviderStore(pool, schema);
@@ -1737,6 +1789,25 @@ export class PgSessionCatalog implements SessionCatalog {
      */
     get providers(): ProviderStore {
         return this._providers;
+    }
+
+    private _identityTokenStore: IdentityTokenStore | null = null;
+
+    /** Identity sessions: the token store on this catalog's pool and schema (migration 0106). */
+    identityTokenStore(): IdentityTokenStore {
+        this._identityTokenStore ??= createPgIdentityTokenStore({
+            pool: this.pool, schema: this.sql.schema,
+            requireRowSecurity: String(process.env[IDENTITY_TOKEN_LIVE_ENV] ?? "").trim() === "1",
+        });
+        return this._identityTokenStore;
+    }
+
+    private _identityToolCallStore: IdentityToolCallStore | null = null;
+
+    /** The audit of every tool call made as the user (migration 0106). */
+    identityToolCallStore(): IdentityToolCallStore {
+        this._identityToolCallStore ??= createPgIdentityToolCallStore({ pool: this.pool, schema: this.sql.schema });
+        return this._identityToolCallStore;
     }
 
     static readonly DEFAULT_POOL_MAX = 3;
@@ -1766,6 +1837,10 @@ export class PgSessionCatalog implements SessionCatalog {
         // query deadlines. Abandoning pool.connect() alone leaves a pending
         // physical connection that can prevent pool.end() during shutdown.
         poolConfig.connectionTimeoutMillis = 10_000;
+        // Migration 0106: Run-as-me token rows are served only to connections that carry this release's epoch. The pool
+        // sets it before it hands a new connection out; a connection on which it fails is closed, never used.
+        (poolConfig as Record<string, unknown>).onConnect = (client: { query(sql: string): Promise<unknown> }) =>
+            client.query(`SELECT set_config('${IDENTITY_TOKEN_RELEASE_SETTING}', '${IDENTITY_TOKEN_RELEASE_EPOCH}', false)`);
         const pool = new pg.Pool(poolConfig);
 
         // Handle idle client errors (e.g. EADDRNOTAVAIL when the network
@@ -1775,8 +1850,8 @@ export class PgSessionCatalog implements SessionCatalog {
             console.error('[cms] pool idle client error (non-fatal):', err.message);
         });
 
-        const catalog = new PgSessionCatalog(pool, schema ?? DEFAULT_SCHEMA);
-        const { max: _max, idleTimeoutMillis: _idle, ...listenConfig } = poolConfig as Record<string, unknown>;
+        const catalog = new PgSessionCatalog(pool, schema ?? DEFAULT_SCHEMA, opts.useManagedIdentity === true);
+        const { max: _max, idleTimeoutMillis: _idle, onConnect: _onConnect, ...listenConfig } = poolConfig as Record<string, unknown>;
         catalog.listenConfig = listenConfig;
         return catalog;
     }
@@ -1800,8 +1875,30 @@ export class PgSessionCatalog implements SessionCatalog {
 
     async initialize(): Promise<void> {
         if (this.initialized) return;
-        await runCmsMigrations(this.pool, this.sql.schema);
+        await runCmsMigrations(this.pool, this.sql.schema, { includeIdentity: identityFlagOn(process.env) });
+        const { rows } = await this.pool.query(
+            `SELECT EXISTS (
+               SELECT 1
+                 FROM information_schema.columns
+                WHERE table_schema = $1
+                  AND table_name = 'sessions'
+                  AND column_name = 'identity_mode'
+             ) AS present`,
+            [this.sql.schema],
+        );
+        this._identitySchemaAvailable = rows[0]?.present === true;
         this.initialized = true;
+    }
+
+    /** True after initialize when this catalog has the migration-0106 session identity columns. */
+    identitySchemaAvailable(): boolean {
+        return this._identitySchemaAvailable;
+    }
+
+    private identitySessionColumns(alias = "s"): string {
+        return this._identitySchemaAvailable
+            ? `, ${alias}.identity_mode, ${alias}.identity_provider, ${alias}.identity_subject`
+            : "";
     }
 
     private _workflowStore: WorkflowStore | null = null;
@@ -1926,6 +2023,7 @@ export class PgSessionCatalog implements SessionCatalog {
                 released = true;
                 client.release(rollbackError instanceof Error ? rollbackError : new Error(String(rollbackError)));
             }
+            if (isIdentitySessionRefusal(err)) rethrowIdentityError(err);
             throw err;
         } finally {
             if (!released) client.release();
@@ -1968,7 +2066,15 @@ export class PgSessionCatalog implements SessionCatalog {
         childBudget?: { max: number } | null;
         /** Review DRR-1: refuse a deleted row (SESSION_DELETED) instead of reviving it; see the interface. */
         refuseDeleted?: boolean;
+        /** Identity sessions (migration 0106); see the interface. */
+        identityMode?: SessionIdentityMode;
     }): Promise<void> {
+        const identityOwner = opts?.identityMode === "user" ? assertIdentityRootRequest(sessionId, opts, this) : null;
+        if (identityOwner && !this.identitySchemaAvailable()) {
+            throw new IdentitySessionError(
+                `Create refused: the session catalog has not enabled the Run-as-me schema.`,
+                IDENTITY_SESSIONS_DISABLED, 403);
+        }
         const explicitGroupId = typeof opts?.groupId === "string" && opts.groupId.trim()
             ? opts.groupId.trim()
             : null;
@@ -1995,6 +2101,19 @@ export class PgSessionCatalog implements SessionCatalog {
             // Sweeper's delete, which locks the parent too, cannot miss a child created while it runs. FOR NO KEY UPDATE when
             // the child budget will take that lock (no upgrade from SHARE), FOR SHARE otherwise.
             if (opts?.parentSessionId) await this.lockLiveParent(client, opts.parentSessionId, Boolean(opts.childBudget && !opts.isSystem));
+            if (this.identitySchemaAvailable() && opts?.parentSessionId && opts.owner?.provider && opts.owner?.subject) {
+                // A child of an identity session inherits that identity (trigger); a different owner is refused.
+                const { rows } = await client.query(
+                    `SELECT identity_mode, identity_provider, identity_subject FROM "${this.sql.schema}".sessions WHERE session_id = $1`,
+                    [opts.parentSessionId]);
+                const parent = rows[0];
+                if (parent?.identity_mode === "user"
+                    && (parent.identity_provider !== String(opts.owner.provider).trim()
+                        || parent.identity_subject !== String(opts.owner.subject).trim())) {
+                    throw new IdentitySessionError(
+                        `Create refused: session ${opts.parentSessionId} is an identity session; only its owner can create children under it.`);
+                }
+            }
             if (opts?.refuseDeleted) {
                 // Review DRR-1: the row is locked first, so a deletion either committed before (refused here) or waits for
                 // this creation and applies after it; a deleted row is never revived by cms_create_session's upsert.
@@ -2016,10 +2135,15 @@ export class PgSessionCatalog implements SessionCatalog {
                 );
             }
             const baseArgs = [sessionId, opts?.model ?? null, opts?.reasoningEffort ?? null, opts?.parentSessionId ?? null, opts?.isSystem ?? false, opts?.agentId ?? null, opts?.splash ?? null, null];
+            if (identityOwner) {
+                // Read by the 0106 BEFORE INSERT trigger; transaction-local and cleared right after the create proc.
+                await client.query("SELECT set_config($1, $2, true)",
+                    [IDENTITY_REQUEST_GUC, identityRequestValue(identityOwner.provider, identityOwner.subject, sessionId)]);
+            }
             if (useVisibilityCreate) {
                 await client.query(
                     `SELECT ${this.sql.fn.createSession}($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-                    [...baseArgs, opts?.splashMobile ?? null, opts?.visibility ?? null],
+                    [...baseArgs, opts?.splashMobile ?? null, identityOwner ? "private" : (opts?.visibility ?? null)],
                 );
             } else if (useSplashMobileCreate) {
                 await client.query(
@@ -2031,6 +2155,22 @@ export class PgSessionCatalog implements SessionCatalog {
                     `SELECT ${this.sql.fn.createSession}($1, $2, $3, $4, $5, $6, $7, $8)`,
                     baseArgs,
                 );
+            }
+
+            if (identityOwner) {
+                await client.query("SELECT set_config($1, '', true)", [IDENTITY_REQUEST_GUC]);
+                // An existing row with this id (live or revived) keeps its identity: only the same owner's identity
+                // session is accepted (an idempotent retry); a managed row is never converted.
+                const { rows } = await client.query(
+                    `SELECT identity_mode, identity_provider, identity_subject FROM "${this.sql.schema}".sessions
+                      WHERE session_id = $1 FOR UPDATE`,
+                    [sessionId]);
+                const row = rows[0];
+                if (row?.identity_mode !== "user"
+                    || row.identity_provider !== identityOwner.provider || row.identity_subject !== identityOwner.subject) {
+                    throw new IdentitySessionError(
+                        `Create refused: session ${sessionId} already exists and is not this owner's identity session.`);
+                }
             }
 
             if (await this.supportsCreationConfig()) {
@@ -2117,6 +2257,7 @@ export class PgSessionCatalog implements SessionCatalog {
             await client.query("COMMIT");
         } catch (err) {
             await client.query("ROLLBACK").catch(() => {});
+            if (isIdentitySessionRefusal(err)) rethrowIdentityError(err);
             throw err;
         } finally {
             client.release();
@@ -2385,8 +2526,10 @@ export class PgSessionCatalog implements SessionCatalog {
     async listSessions(placement?: { provider: string; subject: string } | null): Promise<SessionRow[]> {
         // Service columns join the raw table (same reasoning as getSession —
         // never widen a shared proc's RETURNS TABLE).
+        const identityColumns = this.identitySessionColumns();
         const { rows } = await this.pool.query(
-            `SELECT g.*, s.session_kind, s.service_kind, s.service_of, s.workflow_ref, s.context_tier, s.model_resolution_source
+            `SELECT g.*, s.session_kind, s.service_kind, s.service_of, s.workflow_ref, s.context_tier, s.model_resolution_source,
+                    1 AS _row_marker${identityColumns}
                FROM ${this.sql.fn.listSessions}($1, $2) g
                JOIN "${this.sql.schema}".sessions s ON s.session_id = g.session_id`,
             [placement?.provider ?? null, placement?.subject ?? null],
@@ -2404,8 +2547,10 @@ export class PgSessionCatalog implements SessionCatalog {
         viewer?: { provider: string; subject: string; systemVisible?: boolean } | null;
         placement?: { provider: string; subject: string } | null;
     }): Promise<SessionRow[]> {
+        const identityColumns = this.identitySessionColumns();
         const { rows } = await this.pool.query(
-            `SELECT g.*, s.session_kind, s.service_kind, s.service_of, s.workflow_ref, s.context_tier, s.model_resolution_source
+            `SELECT g.*, s.session_kind, s.service_kind, s.service_of, s.workflow_ref, s.context_tier, s.model_resolution_source,
+                    1 AS _row_marker${identityColumns}
                FROM ${this.sql.fn.listSessionsPage}($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) g
                JOIN "${this.sql.schema}".sessions s ON s.session_id = g.session_id`,
             [
@@ -2429,8 +2574,10 @@ export class PgSessionCatalog implements SessionCatalog {
         viewer: { provider: string; subject: string; systemVisible?: boolean },
         placement?: { provider: string; subject: string } | null,
     ): Promise<SessionRow[]> {
+        const identityColumns = this.identitySessionColumns();
         const { rows } = await this.pool.query(
-            `SELECT g.*, s.session_kind, s.service_kind, s.service_of, s.workflow_ref, s.context_tier, s.model_resolution_source
+            `SELECT g.*, s.session_kind, s.service_kind, s.service_of, s.workflow_ref, s.context_tier, s.model_resolution_source,
+                    1 AS _row_marker${identityColumns}
                FROM ${this.sql.fn.listSessionsVisible}($1, $2, $3, $4, $5) g
                JOIN "${this.sql.schema}".sessions s ON s.session_id = g.session_id`,
             [viewer.provider, viewer.subject, viewer.systemVisible ?? true, placement?.provider ?? null, placement?.subject ?? null],
@@ -2456,14 +2603,74 @@ export class PgSessionCatalog implements SessionCatalog {
         // same round-trip rather than widening the shared cms_get_session
         // proc's RETURNS TABLE — a proc-shape change breaks re-application of
         // the earlier migration that CREATE-OR-REPLACEs it with the old shape.
+        const identityColumns = this.identitySessionColumns();
         const { rows } = await this.pool.query(
                 `SELECT g.*, s.transcript_epoch, s.last_regenerated_at, s.session_kind, s.service_kind, s.service_of,
-                    s.workflow_ref, s.context_tier, s.model_resolution_source, s.turn_high
+                    s.workflow_ref, s.context_tier, s.model_resolution_source, s.turn_high,
+                    1 AS _row_marker${identityColumns}
                FROM ${this.sql.fn.getSession}($1, $2, $3) g
                JOIN "${this.sql.schema}".sessions s ON s.session_id = g.session_id`,
             [sessionId, placement?.provider ?? null, placement?.subject ?? null],
         );
         return rows.length > 0 ? rowToSessionRow(rows[0]) : null;
+    }
+
+    async getSessionIdentity(sessionId: string): Promise<SessionIdentity | null> {
+        if (!this.identitySchemaAvailable()) {
+            const { rows } = await this.pool.query(
+                `SELECT session_id, root_session_id
+                   FROM "${this.sql.schema}".sessions WHERE session_id = $1 AND deleted_at IS NULL`,
+                [sessionId],
+            );
+            return rows.length > 0 ? { mode: "managed", provider: null, subject: null, rootSessionId: rows[0].root_session_id ?? sessionId } : null;
+        }
+        const { rows } = await this.pool.query(
+            `SELECT session_id, identity_mode, identity_provider, identity_subject, root_session_id, incarnation
+               FROM "${this.sql.schema}".sessions WHERE session_id = $1 AND deleted_at IS NULL`,
+            [sessionId],
+        );
+        return rows.length > 0 ? rowToSessionIdentity(rows[0]) : null;
+    }
+
+    async getSessionIdentities(sessionIds: string[], opts?: { includeDeleted?: boolean }): Promise<Map<string, SessionIdentity>> {
+        const ids = [...new Set((sessionIds ?? []).filter((id) => typeof id === "string" && id))];
+        const out = new Map<string, SessionIdentity>();
+        if (ids.length === 0) return out;
+        const live = opts?.includeDeleted === true ? "" : " AND deleted_at IS NULL";
+        if (!this.identitySchemaAvailable()) {
+            const { rows } = await this.pool.query(
+                `SELECT session_id, root_session_id
+                   FROM "${this.sql.schema}".sessions WHERE session_id = ANY($1::text[])${live}`,
+                [ids],
+            );
+            for (const row of rows) {
+                out.set(String(row.session_id), {
+                    mode: "managed",
+                    provider: null,
+                    subject: null,
+                    rootSessionId: row.root_session_id ?? row.session_id ?? null,
+                });
+            }
+            return out;
+        }
+        const { rows } = await this.pool.query(
+            `SELECT session_id, identity_mode, identity_provider, identity_subject, root_session_id, incarnation
+               FROM "${this.sql.schema}".sessions WHERE session_id = ANY($1::text[])${live}`,
+            [ids],
+        );
+        for (const row of rows) {
+            const identity = rowToSessionIdentity(row);
+            if (identity) out.set(String(row.session_id), identity);
+        }
+        return out;
+    }
+
+    /** Refuse sharing/visibility/public links on an identity session (migration 0106 triggers are the backstop). */
+    private async refuseIdentitySharing(sessionId: string, what: string): Promise<void> {
+        const identity = await this.getSessionIdentity(sessionId);
+        if (identity?.mode === "user") {
+            throw new IdentitySessionError(`${what} refused: session ${sessionId} is an identity session; identity sessions cannot be shared.`);
+        }
     }
 
     /**
@@ -2562,6 +2769,7 @@ export class PgSessionCatalog implements SessionCatalog {
         auditActor?: SessionShareAuditActor | null,
     ): Promise<void> {
         try {
+            await this.refuseIdentitySharing(sessionId, "Visibility change");
             await this.pool.query(
                 `SELECT ${this.sql.fn.setSessionVisibility}($1, $2)`,
                 [sessionId, visibility],
@@ -2571,6 +2779,7 @@ export class PgSessionCatalog implements SessionCatalog {
                 await this.auditSystemSharingRefusal("setSessionVisibility", sessionId, auditActor);
                 throw systemSessionSharingError();
             }
+            if (isIdentitySessionRefusal(error)) rethrowIdentityError(error);
             throw error;
         }
     }
@@ -2583,6 +2792,7 @@ export class PgSessionCatalog implements SessionCatalog {
         auditActor?: SessionShareAuditActor | null,
     ): Promise<void> {
         try {
+            await this.refuseIdentitySharing(sessionId, "Share");
             await this.pool.query(
                 `SELECT ${this.sql.fn.grantSessionShare}($1, $2, $3, $4, $5, $6, $7, $8)`,
                 [
@@ -2606,6 +2816,7 @@ export class PgSessionCatalog implements SessionCatalog {
                 );
                 throw systemSessionSharingError();
             }
+            if (isIdentitySessionRefusal(error)) rethrowIdentityError(error);
             throw error;
         }
     }
@@ -2646,8 +2857,13 @@ export class PgSessionCatalog implements SessionCatalog {
         sessionId: string,
         viewer: { provider: string; subject: string },
     ): Promise<SessionAccessSnapshot | null> {
+        // Identity columns join the raw session row (children carry their root's identity) rather than
+        // widening the shared access proc's RETURNS TABLE.
+        const identityColumns = this.identitySessionColumns();
         const { rows } = await this.pool.query(
-            `SELECT * FROM ${this.sql.fn.getSessionAccess}($1, $2, $3)`,
+            `SELECT a.*${identityColumns}
+               FROM ${this.sql.fn.getSessionAccess}($1, $2, $3) a
+               LEFT JOIN "${this.sql.schema}".sessions s ON s.session_id = $1`,
             [sessionId, viewer.provider ?? "", viewer.subject ?? ""],
         );
         if (rows.length === 0) return null;
@@ -2660,7 +2876,11 @@ export class PgSessionCatalog implements SessionCatalog {
                 displayName: row.owner_display_name ?? null,
             }
             : null;
-        return {
+        const identityMode: SessionIdentityMode = row.identity_mode === "user" ? "user" : "managed";
+        const identityOwner = identityMode === "user" && row.identity_provider && row.identity_subject
+            ? { provider: String(row.identity_provider), subject: String(row.identity_subject) }
+            : null;
+        const access: SessionAccessSnapshot = {
             rootSessionId: row.root_session_id,
             isSystem: row.is_system ?? false,
             visibility: row.visibility ?? "private",
@@ -2668,6 +2888,14 @@ export class PgSessionCatalog implements SessionCatalog {
             viewerIsOwner: row.viewer_is_owner ?? false,
             viewerShareAccess: row.viewer_share_access ?? null,
         };
+        if (!this._identitySchemaAvailable || Object.hasOwn(row, "identity_mode")) {
+            access.identityMode = identityMode;
+            access.identityOwner = identityOwner;
+            access.viewerIsIdentityOwner = identityOwner !== null
+                && identityOwner.provider === String(viewer.provider ?? "").trim()
+                && identityOwner.subject === String(viewer.subject ?? "").trim();
+        }
+        return access;
     }
 
     async recordAuthzAudit(entry: {
@@ -2772,8 +3000,9 @@ export class PgSessionCatalog implements SessionCatalog {
     }
 
     async listGroupSessions(groupId: string, placement?: { provider: string; subject: string } | null): Promise<SessionRow[]> {
+        const identityColumns = this.identitySessionColumns();
         const { rows } = await this.pool.query(
-            `SELECT g.*, s.session_kind
+            `SELECT g.*, s.session_kind, 1 AS _row_marker${identityColumns}
                FROM ${this.sql.fn.listGroupSessions}($1, $2, $3) g
                JOIN "${this.sql.schema}".sessions s ON s.session_id = g.session_id`,
             [groupId, placement?.provider ?? null, placement?.subject ?? null],
@@ -3258,15 +3487,21 @@ export class PgSessionCatalog implements SessionCatalog {
     }
 
     async setCanvasShareLink(sessionId: string, slot: number, tokenHash: string, createdBy: string): Promise<void> {
-        await this.pool.query(
-            `INSERT INTO "${this.sql.schema}".canvas_share_links (session_id, slot, token_hash, created_at, created_by)
-             VALUES ($1, $2, $3, now(), $4)
-             ON CONFLICT (session_id, slot) DO UPDATE SET
-                 token_hash = EXCLUDED.token_hash,
-                 created_at = now(),
-                 created_by = EXCLUDED.created_by`,
-            [sessionId, slot, tokenHash, createdBy],
-        );
+        await this.refuseIdentitySharing(sessionId, "Public canvas link");
+        try {
+            await this.pool.query(
+                `INSERT INTO "${this.sql.schema}".canvas_share_links (session_id, slot, token_hash, created_at, created_by)
+                 VALUES ($1, $2, $3, now(), $4)
+                 ON CONFLICT (session_id, slot) DO UPDATE SET
+                     token_hash = EXCLUDED.token_hash,
+                     created_at = now(),
+                     created_by = EXCLUDED.created_by`,
+                [sessionId, slot, tokenHash, createdBy],
+            );
+        } catch (error) {
+            if (isIdentitySessionRefusal(error)) rethrowIdentityError(error);
+            throw error;
+        }
     }
 
     async removeCanvasShareLink(sessionId: string, slot: number): Promise<boolean> {
@@ -3280,8 +3515,12 @@ export class PgSessionCatalog implements SessionCatalog {
     async resolveCanvasShareToken(tokenHash: string): Promise<{ sessionId: string; slot: number } | null> {
         const hash = String(tokenHash || "").trim();
         if (!hash) return null;
+        const identityPredicate = this.identitySchemaAvailable() ? " AND s.identity_mode = 'managed'" : "";
         const { rows } = await this.pool.query(
-            `SELECT session_id, slot FROM "${this.sql.schema}".canvas_share_links WHERE token_hash = $1`,
+            `SELECT l.session_id, l.slot
+               FROM "${this.sql.schema}".canvas_share_links l
+               JOIN "${this.sql.schema}".sessions s ON s.session_id = l.session_id
+              WHERE l.token_hash = $1${identityPredicate} AND s.deleted_at IS NULL`,
             [hash],
         );
         return rows.length > 0 ? { sessionId: String(rows[0].session_id), slot: Number(rows[0].slot) } : null;
@@ -4479,6 +4718,52 @@ function toTurnControls(raw: unknown): TurnControl[] {
 }
 
 /** Map a PG row (snake_case) to SessionRow (camelCase). */
+/**
+ * Validate an identity-session create request (migration 0106) and return the identity it binds.
+ * Identity sessions are authenticated, non-system ROOTS created only while the feature gate is on.
+ */
+function assertIdentityRootRequest(
+    sessionId: string,
+    opts: { parentSessionId?: string; isSystem?: boolean; owner?: SessionOwnerInfo | null },
+    catalog?: unknown,
+): { provider: string; subject: string } {
+    // Also refused when the platform uses managed identity (Entra) database auth,
+    // by env or by this catalog's own settings.
+    const disabled = identitySessionsDisabledReason(process.env, { catalog });
+    if (disabled) {
+        throw new IdentitySessionError(
+            `Create refused: ${disabled}; session ${sessionId} was not created.`,
+            IDENTITY_SESSIONS_DISABLED, 403);
+    }
+    if (opts.parentSessionId) {
+        throw new IdentitySessionError(
+            `Create refused: an identity session must be a root session; children inherit their parent's identity.`,
+            IDENTITY_SESSION_DENIED, 400);
+    }
+    if (opts.isSystem) {
+        throw new IdentitySessionError("Create refused: a system session cannot be an identity session.", IDENTITY_SESSION_DENIED, 400);
+    }
+    const provider = String(opts.owner?.provider ?? "").trim();
+    const subject = String(opts.owner?.subject ?? "").trim();
+    if (!provider || !subject || /\x1f/.test(provider + subject)) {
+        throw new IdentitySessionError("Create refused: an identity session requires an authenticated owner.", IDENTITY_SESSION_DENIED, 400);
+    }
+    return { provider, subject };
+}
+
+function rowToSessionIdentity(row: any): SessionIdentity | null {
+    // Only an explicit catalog mode counts; anything else is treated as unknown (callers fail closed).
+    if (row.identity_mode !== "user" && row.identity_mode !== "managed") return null;
+    const mode: SessionIdentityMode = row.identity_mode;
+    return {
+        mode,
+        provider: mode === "user" ? (row.identity_provider ?? null) : null,
+        subject: mode === "user" ? (row.identity_subject ?? null) : null,
+        rootSessionId: row.root_session_id ?? row.session_id ?? null,
+        incarnation: typeof row.incarnation === "string" && row.incarnation ? row.incarnation : null,
+    };
+}
+
 function rowToSessionRow(row: any): SessionRow {
     const owner = row.owner_provider && row.owner_subject
         ? {
@@ -4488,7 +4773,7 @@ function rowToSessionRow(row: any): SessionRow {
             displayName: row.owner_display_name ?? null,
         }
         : null;
-    return {
+    const session: SessionRow = {
         sessionId: row.session_id,
         sessionKind: row.session_kind === "workflow" ? "workflow" : "agent",
         orchestrationId: row.orchestration_id ?? null,
@@ -4528,6 +4813,13 @@ function rowToSessionRow(row: any): SessionRow {
         visibility: row.visibility ?? "private",
         rootSessionId: row.root_session_id ?? row.session_id ?? null,
     };
+    if (Object.hasOwn(row, "identity_mode")) {
+        session.identityMode = row.identity_mode === "user" ? "user" : "managed";
+        session.identity = row.identity_mode === "user" && row.identity_provider && row.identity_subject
+            ? { provider: row.identity_provider, subject: row.identity_subject }
+            : null;
+    }
+    return session;
 }
 
 function rowToSessionGroupRow(row: any): SessionGroupRow {

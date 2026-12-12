@@ -5,12 +5,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { WS_PATH } from "pilotswarm-sdk/api";
-import { buildSessionCatalogPgClientConfig } from "pilotswarm-sdk";
+import { buildSessionCatalogPgClientConfig, identitySessionsEnabled, maybeInstallIdentityRedaction } from "pilotswarm-sdk";
 import { getPortalAssetFile, getPortalConfig, parsePortalLinkOrigins } from "./config.js";
 import { authenticateRequest, getAuthConfig } from "./auth.js";
 import { getPublicAuthContext } from "./auth/authz/engine.js";
 import { PortalRuntime, portalRuntimeOptions } from "./runtime.js";
+import { identityTokenRouteError, IDENTITY_TOKEN_ROUTE_METHODS } from "./identity-token-route-errors.js";
 import { createApiRouter } from "./api/router.js";
+import { createRequireAuth, installCredentialIngressErrorBoundary, installPreRouteErrorBoundary } from "./pre-route-boundary.js";
 import { installApiCors, parseApiCorsAllowedOrigins } from "./api/cors.js";
 import { errorDetail } from "./api/error-detail.js";
 import { attachWebSockets } from "./api/ws.js";
@@ -63,7 +65,9 @@ const LEGACY_RPC_STATUS_BY_CODE = {
     CONFLICT: 409,
     ORCHESTRATION_VERSION_RETIRED: 409,
     PAYLOAD_TOO_LARGE: 413,
+    IDENTITY_SESSIONS_DISABLED: 403,
 };
+
 
 export function createJsonRpcError(error, fallbackStatus = 500) {
     const status = LEGACY_RPC_STATUS_BY_CODE[error?.code]
@@ -123,7 +127,29 @@ function sendSpaIndex(res) {
     res.sendFile(path.join(DIST_DIR, "index.html"));
 }
 
+const PROVIDER_ID = /^[a-z][a-z0-9-]{0,31}$/;
+
+function browserDelegatedCredentialAssets(modules) {
+    const out = Object.create(null);
+    for (const [provider, filename] of Object.entries(modules ?? {})) {
+        if (!PROVIDER_ID.test(provider)) throw new Error(`Invalid browser delegated credential provider "${provider}".`);
+        if (typeof filename !== "string" || !path.isAbsolute(filename)) {
+            throw new Error(`Browser delegated credential module for "${provider}" must be an absolute path.`);
+        }
+        if (!/\.(?:m?js)$/i.test(filename)) {
+            throw new Error(`Browser delegated credential module for "${provider}" must be a JavaScript module.`);
+        }
+        const stat = fs.statSync(filename, { throwIfNoEntry: false });
+        if (!stat?.isFile()) throw new Error(`Browser delegated credential module for "${provider}" is not a regular file.`);
+        fs.accessSync(filename, fs.constants.R_OK);
+        out[provider] = Object.freeze({ filename, url: `/api/portal-credential-adapters/${provider}.mjs` });
+    }
+    return Object.freeze(out);
+}
+
 export async function startServer(opts = {}) {
+    // Hard rule: with identity sessions on, stdout, stderr and Error stacks are scrubbed of tokens and keys.
+    maybeInstallIdentityRedaction(process.env);
     const { port = Number(process.env.PORT) || 3001, host = process.env.PORTAL_HOST, workers } = opts;
     if (Number.isFinite(workers) && !process.env.WORKERS) {
         process.env.WORKERS = String(workers);
@@ -148,6 +174,7 @@ export async function startServer(opts = {}) {
         // The side pane's Workspace tab: only when this portal serves the workspace roots.
         workspaceFiles: Boolean(String(process.env.PORTAL_WORKSPACE_ROOTS || "").trim()),
     };
+    const browserCredentialAssets = browserDelegatedCredentialAssets(opts.browserDelegatedCredentialAdapterModules);
     const mode = getPortalMode();
     const useManagedIdentity = ["1", "true", "yes", "on"].includes(
         String(process.env.PILOTSWARM_USE_MANAGED_IDENTITY || "").toLowerCase(),
@@ -160,7 +187,9 @@ export async function startServer(opts = {}) {
         cmsFactsDatabaseUrl: process.env.PILOTSWARM_CMS_FACTS_DATABASE_URL || undefined,
         aadDbUser: process.env.PILOTSWARM_DB_AAD_USER || undefined,
     };
-    const runtime = new PortalRuntime(portalRuntimeOptions(storageOptions, mode));
+    const runtime = new PortalRuntime(portalRuntimeOptions(storageOptions, mode, {
+        identityCredentialProviders: opts.identityCredentialProviders,
+    }));
 
     const app = express();
     app.set("trust proxy", true);
@@ -169,26 +198,36 @@ export async function startServer(opts = {}) {
     }));
     installApiCors(app, apiCorsAllowedOrigins);
     installJsonBodyLimits(app, { workspaceFileMb: Number(process.env.PORTAL_WORKSPACE_MAX_FILE_MB) });
+    for (const { filename, url } of Object.values(browserCredentialAssets)) {
+        app.get(url, (_req, res) => {
+            res.set("Cache-Control", "no-store");
+            res.type("text/javascript");
+            res.sendFile(filename);
+        });
+    }
+    portalConfig.browserDelegatedCredentialAdapters = Object.fromEntries(
+        Object.entries(browserCredentialAssets).map(([provider, asset]) => [provider, asset.url]),
+    );
 
     const { server, protocol } = createPortalServer({ app });
 
-    async function requireAuth(req, res, next) {
-        const auth = await authenticateRequest(req);
-        if (!auth.ok) {
-            res.status(auth.status).json({ ok: false, error: auth.error || (auth.status === 403 ? "Forbidden" : "Unauthorized") });
-            return;
-        }
-        req.auth = auth;
-        req.authClaims = auth.principal?.rawClaims || null;
-        // Persist the role this token carried so the worker can resolve
-        // `isAdmin` for sessions this principal owns. Fire-and-forget: it is
-        // an observation, not part of this request's authorization — so it is
-        // called optionally. A runtime without the method (tests, embedders
-        // supplying their own) must not turn every authenticated request into
-        // a 500.
-        runtime.noteSignInRole?.(auth);
-        next();
-    }
+    const identityEnabled = identitySessionsEnabled(process.env);
+    const strictWireErrors = ["1", "true"].includes(String(
+        process.env.PORTAL_STRICT_WIRE_ERRORS ?? "",
+    ).trim().toLowerCase());
+    const requireAuth = strictWireErrors
+        ? createRequireAuth({ runtime, authenticate: authenticateRequest })
+        : async function requireAuth(req, res, next) {
+            const auth = await authenticateRequest(req);
+            if (!auth.ok) {
+                res.status(auth.status).json({ ok: false, error: auth.error || (auth.status === 403 ? "Forbidden" : "Unauthorized") });
+                return;
+            }
+            req.auth = auth;
+            req.authClaims = auth.principal?.rawClaims || null;
+            runtime.noteSignInRole?.(auth);
+            next();
+        };
 
     app.get("/api/health", async (_req, res) => {
         const started = runtime.started;
@@ -318,6 +357,12 @@ export async function startServer(opts = {}) {
             const result = await runtime.call(method, req.body?.params || {}, req.auth);
             res.json({ ok: true, result });
         } catch (error) {
+            if (identityEnabled && IDENTITY_TOKEN_ROUTE_METHODS.has(method)) {
+                // The token routes answer only their fixed allowlisted code and message.
+                const mapped = identityTokenRouteError(error);
+                res.status(mapped.status).json({ ok: false, error: { code: mapped.code, message: mapped.message } });
+                return;
+            }
             const status = /Unsupported portal RPC method/i.test(String(error?.message || ""))
                 ? 400
                 : 500;
@@ -382,6 +427,14 @@ export async function startServer(opts = {}) {
             sendSpaIndex(res);
         });
     }
+
+    // JSON parser failures stay contained regardless of the deployment's ordinary wire-error format. Parser
+    // diagnostics can include request-derived content, so this boundary is not limited to a path list.
+    installCredentialIngressErrorBoundary(app);
+
+    // JSON parsing and authentication errors that reach no route's own handler (the parsers run at app
+    // level, before every route) answer only a fixed, closed set. Installed after every route and static handler.
+    if (strictWireErrors) installPreRouteErrorBoundary(app);
 
     // The canvas-plane relay: LISTEN → WebSocket fan-out for live canvas
     // ticks (docs/proposals/canvas-data-plane.md). In-process hosting phase;

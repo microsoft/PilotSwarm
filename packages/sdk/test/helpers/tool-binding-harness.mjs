@@ -18,6 +18,7 @@ export function toolBindingHarness() {
         return read(...args);
     };
     const catalog = {
+        getSessionIdentity: async id => ({ mode: "managed", provider: null, subject: null, rootSessionId: id }),
         getSession: record("getSession", id => rows.get(id) ?? null),
         getSessionCreationConfig: record("getSessionCreationConfig", id => structuredClone(configs.get(id) ?? null)),
         getSessionCapabilities: record("getSessionCapabilities", () => ({ revision: 0, selections: [] })),

@@ -17,6 +17,10 @@ export interface SessionAccessSnapshot {
     owner: { displayName?: string | null; email?: string | null; subject?: string | null } | null;
     viewerIsOwner: boolean;
     viewerShareAccess: "read" | "write" | null;
+    /** Identity sessions: "user" = bound to its owner's identity, reachable only by that owner. */
+    identityMode?: "managed" | "user";
+    identityOwner?: { provider: string; subject: string } | null;
+    viewerIsIdentityOwner?: boolean;
 }
 
 export interface SessionAccessDecision {
@@ -26,6 +30,8 @@ export interface SessionAccessDecision {
     reason?: string;
     /** An admin reached something a plain user in the same position could not see. Audit it. */
     breakGlass?: boolean;
+    /** The decision came from the identity-session rule. */
+    identity?: boolean;
 }
 
 export type SessionAccessClass =

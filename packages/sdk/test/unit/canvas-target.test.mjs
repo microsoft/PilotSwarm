@@ -16,6 +16,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { resolveCanvasTarget } from "../../dist/canvas-operations.js";
+import { missingRowTarget } from "../helpers/identity-mode.mjs";
 import { ManagedSession } from "../../dist/managed-session.js";
 
 const P = "pppppppp-0000-4000-8000-000000000001";
@@ -139,9 +140,10 @@ test("\"parent\" whose candidate has no catalog row is accepted, like an explici
     const WM = "wmissing-0000-4000-8000-000000000402";
     const SM = "smissing-0000-4000-8000-000000000403";
     const cat = catalogOf([workflow(WM, PM), agent(SM, WM)]);
-    assert.deepEqual(await resolveCanvasTarget(deps(WM, "script", cat), "parent"), { target: PM, crossSession: true });
-    assert.deepEqual(await resolveCanvasTarget(deps(SM, "agent", cat), "parent"), { target: PM, crossSession: true });
-    assert.deepEqual(await resolveCanvasTarget(deps(SM, "agent", cat), PM), { target: PM, crossSession: true });
+    const expected = await missingRowTarget(PM, { target: PM, crossSession: true });
+    assert.deepEqual(await resolveCanvasTarget(deps(WM, "script", cat), "parent"), expected);
+    assert.deepEqual(await resolveCanvasTarget(deps(SM, "agent", cat), "parent"), expected);
+    assert.deepEqual(await resolveCanvasTarget(deps(SM, "agent", cat), PM), expected);
 });
 
 test("\"parent\" whose candidate is a Workflow (a corrupt row) gets M2 naming the candidate", async () => {

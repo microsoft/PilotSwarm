@@ -98,10 +98,10 @@ export function registerFactsTools(server: McpServer, ctx: ServerContext) {
                 if (session_id !== undefined) query.sessionId = session_id;
                 if (limit !== undefined) query.limit = limit;
 
-                const access =
-                    reader_session_id !== undefined || granted_session_ids !== undefined
-                        ? { readerSessionId: reader_session_id, grantedSessionIds: granted_session_ids }
-                        : undefined;
+                // The registration guard checks each reader and grant. Forward them without widening access.
+                const access = reader_session_id !== undefined || granted_session_ids !== undefined
+                    ? { readerSessionId: reader_session_id, grantedSessionIds: granted_session_ids }
+                    : undefined;
 
                 const result = await ctx.facts.readFacts(query, access);
 

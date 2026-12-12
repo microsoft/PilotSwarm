@@ -131,6 +131,12 @@ export class HttpApiTransport {
         return this.getWorkflowCapabilities();
     }
 
+    /** What Run as me sessions may use, as the server advertised it in its bootstrap (`userSessions`), or null. */
+    getUserSessionCapabilities() {
+        const value = this.bootstrap?.userSessions;
+        return value && typeof value === "object" && !Array.isArray(value) ? value : null;
+    }
+
     getAuthContext() {
         if (this.bootstrap?.auth) return { ...this.bootstrap.auth, adminScope: this.bootstrap.authz?.adminScope ?? "unrestricted" };
         return {
@@ -180,6 +186,11 @@ export class HttpApiTransport {
 
     getSessionCreationPolicy() {
         return this.bootstrap?.sessionCreationPolicy || null;
+    }
+
+    // "available" | "unavailable" from the portal bootstrap; null when the server did not say.
+    getIdentitySessionsCapability() {
+        return this.bootstrap?.identitySessions ?? null;
     }
 
     // ── Sessions ────────────────────────────────────────────────────────
@@ -392,6 +403,37 @@ export class HttpApiTransport {
 
     async cancelPendingMessage(sessionId, clientMessageIds) {
         return this.api.call("cancelPendingMessage", { sessionId, clientMessageIds });
+    }
+
+    /** Identity sessions: hand the owner's access token for a pending approval request to the portal. */
+    async submitIdentityToken(sessionId, requestId, token, action) {
+        return this.api.call("submitIdentityToken", { sessionId, requestId, action, token });
+    }
+
+    async denyIdentityToken(sessionId, requestId, action) {
+        return this.api.call("denyIdentityToken", { sessionId, requestId, action });
+    }
+
+    async revokeIdentityToken(sessionId, resource) {
+        return this.api.call("revokeIdentityToken", resource ? { sessionId, resource } : { sessionId });
+    }
+
+    /** Identity sessions: the caller's connected sessions (no token material). */
+    async listIdentityTokens() {
+        return this.api.call("listIdentityTokens", {});
+    }
+
+    /** Identity sessions: the caller's pending token approval requests, from every session they own. */
+    async listIdentityTokenRequests() {
+        return this.api.call("listIdentityTokenRequests", {});
+    }
+
+    async getIdentityTokenRevokeStatus() {
+        return this.api.call("getIdentityTokenRevokeStatus", {});
+    }
+
+    async revokeAllIdentityTokens() {
+        return this.api.call("revokeAllIdentityTokens", {});
     }
 
     // ── Session groups ──────────────────────────────────────────────────

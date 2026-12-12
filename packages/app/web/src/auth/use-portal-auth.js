@@ -1,4 +1,5 @@
 import React from "react";
+import { browserDelegatedCredentialAdapter } from "pilotswarm/ui-core";
 import { createNoBrowserAuthProvider } from "./providers/none.js";
 import { createDevBrowserAuthProvider } from "./providers/dev.js";
 
@@ -33,7 +34,10 @@ async function createBrowserAuthProvider(authConfig) {
 async function readAuthErrorMessage(response) {
     try {
         const payload = await response.json();
-        return payload?.error || payload?.message || response.statusText;
+        // The pre-route boundary answers { error: { code, message } } with a fixed message.
+        const error = payload?.error && typeof payload.error === "object" ? payload.error.message : payload?.error;
+        const message = typeof error === "string" && error ? error : payload?.message;
+        return typeof message === "string" && message ? message : response.statusText;
     } catch {
         return response.statusText || `HTTP ${response.status}`;
     }
@@ -451,12 +455,28 @@ export function usePortalAuth(authConfig) {
         return providerRef.current.getResourceToken(resource);
     }, [state.authEnabled]);
 
+    /**
+     * Identity sessions: the delegated value for one target, for an identity session's tool call. Only the signed-in
+     * provider can produce it: a target owned by another provider refuses.
+     */
+    const getDelegatedValue = React.useCallback(async (target, options) => {
+        const current = providerRef.current;
+        const adapter = browserDelegatedCredentialAdapter(target?.provider);
+        if (adapter) return adapter(target, options);
+        if (!state.authEnabled || typeof current?.getDelegatedValue !== "function"
+            || !target?.provider || target.provider !== authConfig?.provider) {
+            throw Object.assign(new Error("Sign-in is not enabled on this portal"), { errorCode: "sign_in_unavailable" });
+        }
+        return current.getDelegatedValue(target, options);
+    }, [state.authEnabled, authConfig?.provider]);
+
     return {
         ...state,
         signIn,
         signOut,
         getAccessToken,
         getResourceToken,
+        getDelegatedValue,
         handleUnauthorized,
         handleForbidden,
     };

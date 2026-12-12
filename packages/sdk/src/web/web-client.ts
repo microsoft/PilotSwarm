@@ -73,6 +73,8 @@ export class WebPilotSwarmClient {
             contextTier: config?.contextTier,
             groupId: config?.groupId,
             ...(config?.workspace != null ? { workspace: config.workspace } : {}),
+            // The Web API binds the bearer's principal; an owner is never sent.
+            ...(config?.identityMode === "user" ? { identityMode: "user" } : {}),
         });
         return new WebPilotSwarmSession(view.sessionId, this._api, config?.onUserInputRequest);
     }

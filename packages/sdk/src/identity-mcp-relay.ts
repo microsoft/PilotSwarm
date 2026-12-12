@@ -1,0 +1,273 @@
+/**
+ * Identity sessions: a relay that lets a deployment MCP server process act as the session's owner.
+ *
+ * A deployment `.mcp.json` server with `identityContexts` including "me" and a `credentialTarget` runs in a Run-as-me
+ * session as a child process of the Copilot CLI. That process never receives a token. The worker opens one Unix socket
+ * per (session, server) in a directory only the worker user can enter (0700), and gives the process the socket path and
+ * a single-use ticket in its environment. The process connects, presents the ticket as its first line, then sends
+ * newline-delimited JSON request frames. The worker sends each request through the session's identity user fetch: the
+ * owner's token from the broker, the consent prompt, the audit row, the size cap and the error codes all apply. The
+ * relay itself refuses any host the credential target does not list.
+ *
+ * Frames (one JSON object per line):
+ *   client → relay: {"ticket":"..."}                      then {"id":1,"method":"POST","url":"https://...","headers":{...},"body":"..."}
+ *   relay → client: {"ok":true}                            then {"id":1,"status":200,"headers":{...},"body":"..."} or {"id":1,"error":{"code","message"}}
+ */
+import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import { getIdentityTokenResource, resolveIdentityTokenResources, type IdentityTokenResource } from "./identity-token-resources.js";
+import { currentIdentityUserFetch, type IdentityUserDelegation } from "./identity-user-fetch.js";
+import { identityTokenMaskedPath } from "./identity-token-broker.js";
+
+export const IDENTITY_MCP_RELAY_SOCKET_ENV = "PILOTSWARM_IDENTITY_RELAY_SOCKET";
+export const IDENTITY_MCP_RELAY_TICKET_ENV = "PILOTSWARM_IDENTITY_RELAY_TICKET";
+
+export const IDENTITY_RELAY_TICKET_REFUSED = "IDENTITY_RELAY_TICKET_REFUSED";
+export const IDENTITY_RELAY_HOST_REFUSED = "IDENTITY_RELAY_HOST_REFUSED";
+export const IDENTITY_RELAY_FRAME_INVALID = "IDENTITY_RELAY_FRAME_INVALID";
+export const IDENTITY_RELAY_TARGET_INVALID = "IDENTITY_RELAY_TARGET_INVALID";
+
+const TICKET_TTL_MS = 10 * 60_000;
+const MAX_PENDING_TICKETS = 8;
+const MAX_FRAME_BYTES = 1_048_576;
+const MAX_IN_FLIGHT = 8;
+const METHODS = new Set(["GET", "POST", "DELETE"]);
+/** Request headers a frame may carry. Everything else (a credential above all) is dropped before the user fetch refuses it. */
+const REQUEST_HEADERS = new Set(["accept", "content-type", "mcp-session-id", "mcp-protocol-version", "last-event-id"]);
+const RESPONSE_HEADERS = ["content-type", "mcp-session-id", "mcp-protocol-version", "retry-after"];
+const SERVER_NAME = /^[A-Za-z0-9_.-]{1,48}$/;
+
+export interface IdentityMcpRelayOpen {
+    socketPath: string;
+    ticket: string;
+}
+
+export interface IdentityMcpRelayHost {
+    /** The 0700 directory that holds every socket of this host. */
+    readonly dir: string;
+    /** A socket for the (session, server) pair, created on first use, and a new single-use ticket for it. */
+    open(request: { sessionId: string; server: string; credentialTarget: string }): Promise<IdentityMcpRelayOpen>;
+    closeSession(sessionId: string): void;
+    closeAll(): void;
+}
+
+/** One request, sent as the session's owner. */
+export type IdentityMcpRelaySend = (request: {
+    sessionId: string;
+    server: string;
+    resource: IdentityTokenResource;
+    url: URL;
+    method: string;
+    headers: Record<string, string>;
+    body: string | undefined;
+}) => Promise<Response>;
+
+class RelayError extends Error {
+    constructor(readonly code: string, message: string) { super(message); }
+}
+
+/** The send through the worker's delegation: the session's user fetch, audited under `mcp.<server>`. */
+export function identityMcpRelaySendFor(delegation: IdentityUserDelegation): IdentityMcpRelaySend {
+    return async ({ sessionId, server, resource, url, method, headers, body }) => {
+        const toolName = `mcp.${server}`.slice(0, 64);
+        const run = delegation.delegate(async () => currentIdentityUserFetch()!({
+            audience: resource.resource,
+            resourceKey: resource.key,
+            describe: { routeTemplate: identityTokenMaskedPath(url.pathname), target: server },
+        }, url.href, { method, headers, deferApproval: true, ...(body !== undefined ? { body } : {}) }), sessionId, { toolName });
+        return await run({}, { toolName }) as Response;
+    };
+}
+
+/**
+ * The relay host. `send` defaults to the delegation's user fetch; `env` supplies the credential targets and their
+ * `hosts`. A target with no `hosts` refuses to open: the relay never sends to a host the deployment did not name.
+ */
+export function createIdentityMcpRelayHost(options: {
+    delegation?: IdentityUserDelegation | null;
+    send?: IdentityMcpRelaySend;
+    env?: Record<string, string | undefined>;
+    dir?: string;
+    log?: (message: string) => void;
+    now?: () => number;
+}): IdentityMcpRelayHost {
+    const send = options.send ?? (options.delegation ? identityMcpRelaySendFor(options.delegation) : null);
+    if (!send) throw new RelayError(IDENTITY_RELAY_TARGET_INVALID, "The identity MCP relay needs a user-token delegation.");
+    const env = options.env ?? process.env;
+    const log = options.log ?? ((m: string) => console.warn(m));
+    const now = options.now ?? Date.now;
+    const dir = options.dir ?? fs.mkdtempSync(path.join(os.tmpdir(), "ps-idrelay-"));
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.chmodSync(dir, 0o700);
+
+    interface Relay {
+        sessionId: string;
+        server: string;
+        resource: IdentityTokenResource;
+        hosts: Set<string>;
+        socketPath: string;
+        tickets: Array<{ value: Buffer; expiresAt: number }>;
+        netServer: net.Server;
+        sockets: Set<net.Socket>;
+    }
+    const relays = new Map<string, Relay>();
+    const keyOf = (sessionId: string, server: string) => `${sessionId}\u0000${server}`;
+
+    const claim = (relay: Relay, presented: unknown): boolean => {
+        relay.tickets = relay.tickets.filter((t) => t.expiresAt > now());
+        if (typeof presented !== "string" || !presented) return false;
+        const value = Buffer.from(presented);
+        const index = relay.tickets.findIndex((t) => t.value.length === value.length && timingSafeEqual(t.value, value));
+        if (index < 0) return false;
+        relay.tickets.splice(index, 1);
+        return true;
+    };
+
+    const handleFrame = async (relay: Relay, frame: any): Promise<Record<string, unknown>> => {
+        const id = frame?.id;
+        if (!(typeof id === "number" || typeof id === "string")) throw new RelayError(IDENTITY_RELAY_FRAME_INVALID, "A request frame needs an id.");
+        const method = typeof frame.method === "string" ? frame.method.toUpperCase() : "";
+        if (!METHODS.has(method)) throw new RelayError(IDENTITY_RELAY_FRAME_INVALID, "The request method is not supported; nothing was sent.");
+        let url: URL;
+        try { url = new URL(String(frame.url)); } catch { throw new RelayError(IDENTITY_RELAY_FRAME_INVALID, "The request URL is not valid; nothing was sent."); }
+        if (url.protocol !== "https:" || !relay.hosts.has(url.hostname.toLowerCase())) {
+            throw new RelayError(IDENTITY_RELAY_HOST_REFUSED, `The host is not allowed for ${relay.resource.displayName}; nothing was sent.`);
+        }
+        const headers: Record<string, string> = {};
+        for (const [name, value] of Object.entries(frame.headers && typeof frame.headers === "object" ? frame.headers : {})) {
+            if (REQUEST_HEADERS.has(name.toLowerCase()) && typeof value === "string") headers[name.toLowerCase()] = value;
+        }
+        const body = typeof frame.body === "string" ? frame.body : undefined;
+        const res = await send({ sessionId: relay.sessionId, server: relay.server, resource: relay.resource, url, method, headers, body });
+        const out: Record<string, string> = {};
+        for (const name of RESPONSE_HEADERS) { const v = res.headers.get(name); if (v !== null) out[name] = v; }
+        return { id, status: res.status, headers: out, body: await res.text() };
+    };
+
+    const errorFrame = (id: unknown, err: any) => ({
+        ...(id !== undefined ? { id } : {}),
+        error: {
+            code: typeof err?.code === "string" && /^[A-Z][A-Z0-9_]{0,63}$/.test(err.code) ? err.code : "IDENTITY_RELAY_FAILED",
+            message: typeof err?.message === "string" ? err.message.slice(0, 1000) : "The request failed.",
+            ...(typeof err?.approvalUrl === "string" && /^https:\/\/[^\s]{1,500}$/.test(err.approvalUrl) ? { approvalUrl: err.approvalUrl } : {}),
+            ...(typeof err?.requestId === "string" && err.requestId.length <= 128 ? { requestId: err.requestId } : {}),
+            ...(Number.isFinite(err?.expiresAt) ? { expiresAt: Number(err.expiresAt) } : {}),
+        },
+    });
+
+    const serve = (relay: Relay, socket: net.Socket) => {
+        relay.sockets.add(socket);
+        socket.on("close", () => relay.sockets.delete(socket));
+        socket.on("error", () => {});
+        socket.setEncoding("utf8");
+        let buffer = "";
+        let admitted = false;
+        let inFlight = 0;
+        const write = (frame: unknown) => { if (!socket.destroyed) socket.write(`${JSON.stringify(frame)}\n`); };
+        const refuse = (code: string, message: string) => { write(errorFrame(undefined, { code, message })); socket.end(); socket.destroy(); };
+        socket.on("data", (chunk: string) => {
+            buffer += chunk;
+            if (Buffer.byteLength(buffer) > MAX_FRAME_BYTES && !buffer.includes("\n")) {
+                refuse(IDENTITY_RELAY_FRAME_INVALID, "The frame is too large.");
+                return;
+            }
+            let newline: number;
+            while ((newline = buffer.indexOf("\n")) >= 0) {
+                const line = buffer.slice(0, newline);
+                buffer = buffer.slice(newline + 1);
+                let frame: any;
+                try { frame = JSON.parse(line); } catch { frame = undefined; }
+                if (!admitted) {
+                    if (!claim(relay, frame?.ticket)) {
+                        log(`[identity] MCP relay refused a connection for "${relay.server}": ${IDENTITY_RELAY_TICKET_REFUSED}`);
+                        refuse(IDENTITY_RELAY_TICKET_REFUSED, "The relay ticket is missing, wrong or already used.");
+                        return;
+                    }
+                    admitted = true;
+                    write({ ok: true });
+                    continue;
+                }
+                if (inFlight >= MAX_IN_FLIGHT) { write(errorFrame(frame?.id, new RelayError(IDENTITY_RELAY_FRAME_INVALID, "Too many requests in flight."))); continue; }
+                inFlight++;
+                handleFrame(relay, frame).then(write, (err) => write(errorFrame(frame?.id, err))).finally(() => { inFlight--; });
+            }
+        });
+    };
+
+    const closeRelay = (key: string) => {
+        const relay = relays.get(key);
+        if (!relay) return;
+        relays.delete(key);
+        for (const s of relay.sockets) s.destroy();
+        relay.netServer.close();
+        try { fs.unlinkSync(relay.socketPath); } catch {}
+    };
+
+    return {
+        dir,
+        async open({ sessionId, server, credentialTarget }) {
+            if (typeof sessionId !== "string" || !sessionId || !SERVER_NAME.test(server)) {
+                throw new RelayError(IDENTITY_RELAY_TARGET_INVALID, "The relay needs a session and a valid server name.");
+            }
+            const key = keyOf(sessionId, server);
+            let relay = relays.get(key);
+            if (!relay) {
+                const resource = getIdentityTokenResource(resolveIdentityTokenResources(env), credentialTarget);
+                const hosts = new Set((resource.hosts ?? []).map((h) => h.toLowerCase()));
+                if (hosts.size === 0) {
+                    throw new RelayError(IDENTITY_RELAY_TARGET_INVALID, `Credential target "${credentialTarget}" lists no hosts; the relay is not opened.`);
+                }
+                const socketPath = path.join(dir, `${randomBytes(12).toString("hex")}.sock`);
+                const created: Relay = { sessionId, server, resource, hosts, socketPath, tickets: [], netServer: null as any, sockets: new Set() };
+                created.netServer = net.createServer((socket) => serve(created, socket));
+                await new Promise<void>((resolve, reject) => {
+                    created.netServer.once("error", reject);
+                    created.netServer.listen(socketPath, () => { created.netServer.off("error", reject); resolve(); });
+                });
+                fs.chmodSync(socketPath, 0o600);
+                // A second open raced this one: keep the first.
+                if (relays.has(key)) { created.netServer.close(); try { fs.unlinkSync(socketPath); } catch {} relay = relays.get(key)!; }
+                else { relays.set(key, created); relay = created; }
+            }
+            relay.tickets = relay.tickets.filter((t) => t.expiresAt > now()).slice(-(MAX_PENDING_TICKETS - 1));
+            const ticket = randomBytes(32).toString("base64url");
+            relay.tickets.push({ value: Buffer.from(ticket), expiresAt: now() + TICKET_TTL_MS });
+            return { socketPath: relay.socketPath, ticket };
+        },
+        closeSession(sessionId) {
+            for (const [key, relay] of [...relays]) if (relay.sessionId === sessionId) closeRelay(key);
+        },
+        closeAll() {
+            for (const key of [...relays.keys()]) closeRelay(key);
+        },
+    };
+}
+
+/**
+ * A copy of a "me" session's MCP servers in which each server with a credential target carries the relay's socket and
+ * a new single-use ticket in its environment. A server the relay cannot open is dropped (fail closed). The input is
+ * not changed.
+ */
+export async function identityMcpRelayServers<T extends Record<string, any>>(
+    servers: Record<string, T>,
+    sessionId: string,
+    credentialTargets: ReadonlyMap<string, string> | undefined,
+    relay: IdentityMcpRelayHost,
+    log: (message: string) => void = (m) => console.warn(m),
+): Promise<Record<string, T>> {
+    const out: Record<string, T> = {};
+    for (const [name, cfg] of Object.entries(servers)) {
+        const target = credentialTargets?.get(name);
+        if (!target) { out[name] = cfg; continue; }
+        try {
+            const { socketPath, ticket } = await relay.open({ sessionId, server: name, credentialTarget: target });
+            out[name] = { ...cfg, env: { ...(cfg.env ?? {}), [IDENTITY_MCP_RELAY_SOCKET_ENV]: socketPath, [IDENTITY_MCP_RELAY_TICKET_ENV]: ticket } };
+        } catch (err: any) {
+            log(`[identity] MCP server "${name}" dropped: the relay did not open (${err?.code ?? "error"}: ${err?.message ?? err}).`);
+        }
+    }
+    return out;
+}

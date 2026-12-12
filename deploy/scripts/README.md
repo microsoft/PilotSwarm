@@ -129,6 +129,13 @@ Flags:
   --steps <list>      build,bicep,push,manifests,rollout (or 'noop')
   --region <name>     Override LOCATION from <env>.env
   --image-tag <tag>   Default: <env>-<short-sha>[-dirty]
+                      Worker and portal manifests pin the registry digest of
+                      this tag. They refuse an image built but not pushed in
+                      this run, an image index or manifest list, and an image
+                      whose revision label is missing or predates
+                      deploy/identity-rollback-floor. The push step uploads
+                      to a unique staging tag, checks it the same way, and
+                      only then tags the verified digest with this tag.
   --clean             Wipe deploy/.tmp/<service>-<env>/ before running
   --force             Ignore deploy markers; redeploy every Bicep module even
                       if its template + rendered params are unchanged
@@ -146,7 +153,7 @@ Flags:
 |---|---|---|
 | `noop` | Load env, run preflight (Azure login + subscription match), exit. | all |
 | `build` | `docker build` the service image and `docker save` to a tarball under `deploy/.tmp/<svc>-<env>/`. | worker, portal |
-| `push` | `oras cp` the tarball into the per-region ACR (no Docker daemon push). | worker, portal |
+| `push` | `oras cp` the tarball into the per-region ACR (no Docker daemon push). Worker and portal go to a staging tag first and are promoted by digest only after the rollback-floor check. | worker, portal |
 | `bicep` | Render `deploy/providers/azure/services/<Module>/bicep/<Module>.params.template.json` with `${VAR}` substitution from the env map, then `az deployment {sub|group} create`. Captures Bicep outputs back into the env map for downstream steps. | per-service module list |
 | `seed-secrets` | Read seedable secrets (`GITHUB_TOKEN` + `ANTHROPIC_API_KEY`) from the loaded env map (set by `new-env` in `deploy/envs/local/<name>/.env`), `az keyvault secret set` each into the env's KV (writing `__PS_UNSET__` for any left blank). SPC mounts them into the worker pod; the runtime strips sentinel values at startup. See [Secrets & identity](#secrets--identity-bicep-deploy-path-only). | baseinfra |
 | `manifests` | Substitute the overlay `.env` using the env map, stage the rendered `gitops/<svc>/` tree under `deploy/.tmp/<svc>-<env>/`, then `az storage blob upload-batch` the **unrendered** Kustomize tree to the Flux Storage Bucket. Flux reconciles the cluster from there. Worker / cert-manager / cert-manager-issuers each use a single `overlays/default` overlay (per-env values flow in via the staged `.env`); Portal overlays are keyed by `${EDGE_MODE}-${TLS_SOURCE}` (`overlays/afd-letsencrypt`, `overlays/afd-akv`, `overlays/private-akv`, `overlays/public-letsencrypt` — `akv-selfsigned` shares the `private-akv` overlay). | worker, portal |
@@ -507,6 +514,12 @@ states, clock waits, revision tests and a person's workflow commands, on every
 deployment. Script states run by default; `PILOTSWARM_WORKFLOW_SCRIPTS=0` on
 every worker (and the portal and the MCP server) turns them off. Workflow test
 mode still needs `PILOTSWARM_WORKFLOW_TEST_MODE=on`.
+`PILOTSWARM_WORKFLOW_STEP_KINDS` (unset: every step kind) limits the step
+kinds of regular sessions, for example `managed=agent,script,decision,spawn`;
+Run-as-me sessions follow the `PILOTSWARM_USER_SESSION_*` settings. Set them on
+the workers, the portal and the MCP server alike. A malformed or blank value fails startup.
+Drain every worker that does not enforce the setting (an older image) before
+you rely on it.
 
 A script runs on the worker's Node, and Node's permission model does not limit
 the network: a script, like an agent shell, reaches what the worker pod

@@ -20,6 +20,7 @@
  * Run: node --test test/unit/workflow-agent-host.test.mjs
  */
 import test from "node:test";
+import { WORKFLOW_STEP_PARENT } from "../../dist/identity-sessions.js";
 import assert from "node:assert/strict";
 import {
     clientWorkflowAgentChildCreator, createWorkflowAgentNodeHost, sessionLevel, SESSION_MAX_NESTING_LEVEL, WORKFLOW_AGENT_PROMPT_SENDER,
@@ -256,7 +257,7 @@ test("the client-based creator starts a client, creates the child, titles it and
     assert.deepEqual(calls, [
         "start",
         // Review DRR-1: the child is never brought back from a deletion.
-        ["create", { sessionId: "child-1", parentSessionId: "W", nestingLevel: 1, owner: OWNER, refuseDeleted: true, model: "azure-openai:gpt-test",
+        ["create", { sessionId: "child-1", parentSessionId: "W", nestingLevel: 1, owner: OWNER, refuseDeleted: true, [WORKFLOW_STEP_PARENT]: true, model: "azure-openai:gpt-test",
             workspace: spec.workspace, workspaceDefaults: spec.workspaceDefaults,
             boundAgentName: "kit:reviewer", agentId: "reviewer", toolNames: ["read_file"] }],
         ["title", "child-1", { title: "Workflow step: review" }],

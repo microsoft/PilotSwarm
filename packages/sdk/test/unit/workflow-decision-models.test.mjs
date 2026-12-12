@@ -256,7 +256,7 @@ test("a lost Decision controller start retries its immutable controller id", asy
     const receipt = { operation: "create", workflowSessionId: "workflow", state: "published", revision: 1,
         yamlSha256: "yaml", irSha256: "ir", run: { runId: "run", mode: "live", controllerInstanceId: "stable-controller",
             revision: 1, irSha256: "ir" } };
-    const host = { store: { readRun: async () => ({ runId: "run", workflowSessionId: "workflow", status: "admitted",
+    const host = { catalog: { getSessionIdentity: async () => null }, store: { readRun: async () => ({ runId: "run", workflowSessionId: "workflow", status: "admitted",
         controllerInstanceId: "stable-controller", controllerVersion: "1.1.0" }) }, duroxideClient: {
         startOrchestrationVersioned: async (...args) => { starts.push(args); },
     } };

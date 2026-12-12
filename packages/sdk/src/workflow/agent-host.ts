@@ -8,6 +8,7 @@ import { effectiveLevel, SESSION_MAX_NESTING_LEVEL, type SessionLevelNode } from
 import type { WorkflowLineage } from "./store.js";
 import { pinnedAgentPackageId } from "../agent-package-pins.js";
 import type { JsonValue } from "./json.js";
+import { WORKFLOW_STEP_PARENT } from "../identity-sessions.js";
 
 /**
  * Workflow agent states (design 03 agent node, R09 to R11, R16):
@@ -302,6 +303,8 @@ export interface WorkflowAgentSessionClient {
         toolNames?: string[];
         /** Review DRR-1: a deleted session with this id is refused (SESSION_DELETED), never brought back. */
         refuseDeleted?: boolean;
+        /** This is an agent step of `parentSessionId` (a Workflow); see identity-sessions.ts. */
+        [WORKFLOW_STEP_PARENT]?: true;
     }): Promise<{ send(prompt: string, opts: {
         clientMessageIds: string[]; sender: MessageSender; requiredTool?: string;
     }): Promise<void> }>;
@@ -324,7 +327,7 @@ export function clientWorkflowAgentChildCreator(
         try {
             const session = await client.createSession({
                 sessionId: spec.sessionId, parentSessionId: spec.parentSessionId, nestingLevel: spec.nestingLevel, owner: spec.owner,
-                refuseDeleted: true,
+                refuseDeleted: true, [WORKFLOW_STEP_PARENT]: true,
                 ...(spec.model ? { model: spec.model } : {}),
                 ...(spec.reasoningEffort ? { reasoningEffort: spec.reasoningEffort } : {}),
                 ...(spec.contextTier ? { contextTier: spec.contextTier } : {}),

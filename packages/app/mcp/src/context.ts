@@ -12,6 +12,7 @@ import {
     isEnhancedFactStore,
     horizonConfigFromEnv,
     workflowScriptsOptionFromEnv,
+    workflowStepKindsOptionFromEnv,
     loadModelProviders,
     ModelProviderRegistry,
     loadSkills,
@@ -165,6 +166,8 @@ export interface CreateContextOptions {
      * update_workflow, and in direct mode no person's commands (a test).
      */
     workflowCommands?: { testMode?: boolean } | null;
+    /** The MCP transport this context serves ("stdio" when omitted). */
+    transport?: string;
 }
 
 /** The session an MCP server acts for (PILOTSWARM_ORIGINATING_SESSION_ID, trimmed), or null when it was not started for one. */
@@ -295,6 +298,7 @@ export async function createContext(opts: CreateContextOptions): Promise<ServerC
             artifactStore,
             ...(opts.workflowCommands !== undefined ? { workflowCommands: opts.workflowCommands } : {}),
             ...workflowScriptsOptionFromEnv(),
+            ...workflowStepKindsOptionFromEnv(),
         });
         await mgmt.start();
 

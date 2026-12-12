@@ -544,6 +544,8 @@ new PilotSwarmWorker({
     copilotClientIdleStopMs: 30_000, // stop an unused pooled Copilot runtime after this long; 0 keeps it
     copilotRuntimeOomScoreAdj: 1000, // Linux: prefer Copilot runtimes over the worker as OOM victims; unset by default
     workflowScripts: { enabled: true },  // run workflow script states; on by default (env PILOTSWARM_WORKFLOW_SCRIPTS=0 turns them off)
+    workflowStepKinds: "managed=agent,script,decision,spawn", // step kinds regular sessions may run; unset allows all (env PILOTSWARM_WORKFLOW_STEP_KINDS)
+    userSessionSettings: { interaction: "isolated", stepKinds: "script" }, // restrict Run-as-me sessions; defaults match regular sessions (env PILOTSWARM_USER_SESSION_*)
 
     // Blob storage for session dehydration
     blobConnectionString: string,   // Azure Storage connection string
@@ -1076,6 +1078,152 @@ is not enough.
 | Variable | Default | Effect |
 |---|---|---|
 | `PILOTSWARM_WORKFLOW_SCRIPTS` | on | An opt-out. Unset or empty: script states run on this worker. `0`, `false`, `no` or `off` turns them off; `1`, `true` or `yes` keeps them on; any other value keeps them on, with one startup warning. The `workflowScripts.enabled` option wins. Off, a definition with a script node is refused at save and Start (`WORKFLOW_SCRIPTS_DISABLED`). Set the same value on the portal and the MCP server, so a person's save or Start is checked there. |
+| `PILOTSWARM_WORKFLOW_STEP_KINDS` | unset (every kind) | The Workflow step kinds regular sessions may run. Format: `managed=kind,kind`. Kinds: `agent`, `script`, `decision`, `spawn`; control states (choice, parallel, request, wait, terminal) are never limited. Example: `managed=agent,script,decision,spawn`. The Run-as-me mode is not set here: naming `user` stops startup; use `PILOTSWARM_USER_SESSION_WORKFLOWS` and `PILOTSWARM_USER_SESSION_STEP_KINDS`. A step kind the policy forbids is refused when a session saves, tests or starts a definition, and again before the step starts (`WORKFLOW_STEP_KIND_NOT_ALLOWED`, naming the kind and the mode), so an older definition cannot bypass it. Other gates, such as `PILOTSWARM_WORKFLOW_SCRIPTS`, still apply. A malformed value, a blank or whitespace-only one included, stops the worker, portal or MCP server at startup (`WORKFLOW_STEP_KINDS_INVALID`). Each worker checks the current value again before a step's effect starts and on each retry. Drain every worker that does not enforce it (an older image) before you rely on a tighter value. The `workflowStepKinds` option wins. Set the same value on the workers, the portal and the MCP server. |
+| `PILOTSWARM_USER_SESSION_INTERACTION` | `open` | Whether a session may interact with a session whose identity binding differs (a regular session and a Run-as-me session, or two different people's Run-as-me sessions): messages and replies, agent messages, control, inspection, artifacts, canvases and the Workflow bridge. `isolated` refuses them (`IDENTITY_SESSION_DENIED`); `open` allows them. A session whose identity cannot be read is always refused. Owner-only rules, token isolation, binding inheritance and the rule against mixed trees do not change. |
+| `PILOTSWARM_USER_SESSION_WORKFLOWS` | `true` | `true` lets Run-as-me sessions use Workflows. `false` removes the Workflow tools and prompt section from them. |
+| `PILOTSWARM_USER_SESSION_STEP_KINDS` | `script,agent` | The Workflow step kinds a Run-as-me session may run, as a comma list of `script` and `agent`. Decision and spawn steps never run in a Run-as-me session. Applies only when `PILOTSWARM_USER_SESSION_WORKFLOWS=true`. |
+| `PILOTSWARM_USER_SESSION_CANVAS` | `true` | `false` removes the canvas tools from Run-as-me sessions. |
+| `PILOTSWARM_USER_SESSION_CANVAS_SCRIPTS` | `true` | `true` lets a Run-as-me tree's canvas pages run their own scripts in the portal. `false` renders them as static pages. |
 | `PILOTSWARM_WORKFLOW_TEST_MODE` | off | Exactly `on` turns test mode on: the `update_workflow` operations `test`, `test_respond` and `test_advance`, test runs in reads, and test controls in the portal. Unset, empty or any other value: off. A session's Workflow Definition tests (`workflow_definition` `test`) run on every deployment without it. See [Durable workflows](../building/workflow-sessions.md). |
+| `PILOTSWARM_IDENTITY_SESSIONS` | off | `1` or `true` lets an authenticated person create identity sessions (`createSession` with `identityMode: "user"`): bound to the creator's identity for good, always private, never shared, reachable only by their owner and from their own session tree. Off: creating one is refused (`IDENTITY_SESSIONS_DISABLED`) and existing identity sessions do not run; their isolation applies either way. Facts, graph tools and skill search refuse with `IDENTITY_FACTS_DISABLED` throughout the tree. MCP cannot create or contact identity sessions on any transport. |
+| `PILOTSWARM_IDENTITY_TOKEN_TENANT_ID` | none (required for user tokens) | The Entra tenant whose access tokens an identity session's owner may hand over, as a lowercase GUID (for example `00000000-0000-0000-0000-000000000000`). Read by the portal's token validator. Missing or malformed: every token route answers `503 IDENTITY_TOKEN_PROFILE_UNCONFIGURED` ("User tokens are not configured."). |
+| `PILOTSWARM_IDENTITY_TOKEN_CLIENT_ID` | none (required for user tokens) | The full client ID of the app registration that requests the owner's token, as a lowercase GUID. A token issued to any other client is refused. Missing or malformed: as for the tenant. |
+| `PILOTSWARM_IDENTITY_CREDENTIAL_PROVIDERS` | unset (no providers) | Comma-separated delegated credential provider IDs to load. An unset variable registers no built-in provider; an explicit empty or unknown selection refuses with `IDENTITY_TOKEN_PROVIDER_UNKNOWN`. Every resource in `PILOTSWARM_IDENTITY_TOKEN_RESOURCES` must name one registered provider. Set the same value on the portal and workers. See [Delegated credential provider extensions](../../identity-credential-providers.md). |
+| `PILOTSWARM_IDENTITY_TOKEN_RESOURCES` | none (required for user tokens) | JSON `{key: {provider, displayName?, ...providerFields}}`: every resource a tool may ask the owner's credential for. There are no built-in resources. `key` is lowercase (`[a-z][a-z0-9_-]{0,31}`); `provider` is a registered credential provider ID; `displayName` is what the Allow prompt and Connected sessions show (default: the key). The remaining fields are resolved and validated by that provider. A tool names a resource by a provider-resolved audience; an audience no resource lists refuses with `IDENTITY_TOKEN_RESOURCE_UNKNOWN`. Malformed JSON or an invalid entry refuses with `IDENTITY_TOKEN_RESOURCE_INVALID`. Example for the built-in Entra provider: `{"example-api":{"provider":"entra","displayName":"Example API","resource":"api://example-api"}}`. That provider resolves the browser scope as `<resource>/.default` and accepts `audiences` (default: the resource). Set the same value on the portal and workers. See [Delegated credential provider extensions](../../identity-credential-providers.md). |
+| `PILOTSWARM_IDENTITY_TOKEN_KEY_PROVIDER` | none | The data-key wrapper for user tokens. Only `key-vault` is accepted; any other value refuses with `IDENTITY_TOKEN_KEY_PROVIDER_REFUSED`. Unset: no key provider, so no token is stored or handed over. |
+| `PILOTSWARM_IDENTITY_TOKEN_LIVE` | off | The live switch. Only exactly `1` lets the `key-vault` provider seal or open a token; otherwise it refuses with `IDENTITY_TOKEN_LIVE_DISABLED`. Leave it unset until the deployment is approved for live user tokens. |
+| `PILOTSWARM_IDENTITY_TOKEN_KEY_VAULT_HOST` | none (required for `key-vault`) | The Key Vault host of the wrapping key, for example `<vault-name>.vault.azure.net`. |
+| `PILOTSWARM_IDENTITY_TOKEN_KEY_NAME` | none (required for `key-vault`) | The wrapping key's name in that vault, for example `<key-name>`. |
+| `PILOTSWARM_IDENTITY_TOKEN_KEY_VERSIONS` | none (required for `key-vault`) | A comma-separated allowlist of the key versions (32 lowercase hex characters each) that may wrap or unwrap. Every entry must be a valid version: an empty entry (for example a trailing comma) or any other malformed entry refuses the whole setting. Keep a retired version listed until no stored token uses it. |
+| `PILOTSWARM_IDENTITY_TOKEN_KEY_ID` | none (required for `key-vault`) | The active key, as `https://<vault-name>.vault.azure.net/keys/<key-name>/<version>`. Its host, name and version must match the three settings above. An unwrap answer for another key is refused. |
+| `PILOTSWARM_IDENTITY_PORTAL_VAULT_CLIENT_ID` | none (required for `key-vault`) | The client ID (lowercase GUID) of the portal's dedicated vault identity. Set it on the portal and the workers. |
+| `PILOTSWARM_IDENTITY_WORKER_VAULT_CLIENT_ID` | none (required for `key-vault`) | The client ID (lowercase GUID) of the workers' dedicated vault identity. Set it on the portal and the workers. |
+| `PILOTSWARM_IDENTITY_VAULT_CLIENT_ID` | none (required for `key-vault`) | This process's own vault identity: the portal's or the worker's client ID from the two settings above. It must equal the projected workload identity (`AZURE_CLIENT_ID`); the provider never falls back to another identity. The projected tenant (`AZURE_TENANT_ID`) must be a canonical GUID (`8-4-4-4-12` hex). |
+| `PILOTSWARM_IDENTITY_TOOL_AUDIT` | `off` | `on` writes one `identity_tool_calls` row (migration 0106) for every tool call made as the user in a Run-as-me session (every tool that declares `identityCredential: "user"`): chat calls, agent-step sessions and Workflow script steps. The trusted delegate writes it: an `attempt` row before the send (if it cannot be written, nothing is sent), settled after; a refused call gets one row with its code. No token, header, argument or result is stored. `on` with no audit table in the catalog gives no user-token delegation (`IDENTITY_AUDIT_UNAVAILABLE`), so such calls refuse. Unset or `off`: no row for any source; only the services' own logs and the worker's `[identity] ...` log line remain. Any other value, a blank one included, stops the worker at startup (`IDENTITY_TOOL_AUDIT_INVALID`). The `identityToolAudit` worker option wins. |
 | `PILOTSWARM_WORKER_SHUTDOWN_GRACE_MS` | `15000` | A worker's shutdown waits for its runtime to drain (`PILOTSWARM_WORKER_SHUTDOWN_TIMEOUT_MS`, 60 s by default), then this long for the release of its sessions and the closes; a step still waiting then is left behind and the process exits. |
 | `PILOTSWARM_PORTAL_SHUTDOWN_TIMEOUT_MS` | `20000` | The portal's whole shutdown ends within this. Unset with embedded workers: their own budget (`PILOTSWARM_WORKER_SHUTDOWN_TIMEOUT_MS` plus `PILOTSWARM_WORKER_SHUTDOWN_GRACE_MS`) plus 5 s. |
+
+The `PILOTSWARM_USER_SESSION_*` settings apply only to Run-as-me sessions; regular sessions are not affected. The defaults match regular sessions; set them to restrict Run-as-me sessions. Facts are not a setting: they stay off in Run-as-me trees. Each setting has a matching `userSessionSettings` option on the worker and the portal, which wins over the variable. Any other variable name that starts with `PILOTSWARM_USER_SESSION_`, an unknown option key, or a bad value stops startup (`USER_SESSION_SETTINGS_INVALID`). Set the same values on the workers, the portal and the MCP server.
+
+The user-token settings are checked as one profile wherever a token is used:
+the live switch, the key provider, the tenant and client, the key pins and
+this process's vault identity. The portal checks them on every token submit,
+before it reads the request, calls the vault or writes a handoff. The worker
+checks them when it sets up user-token delegation, on every `userFetch` call,
+and on every broker request, also when a stored token would answer it. Any
+missing or invalid setting refuses with no seal, unwrap or call to the
+resource. The portal also requires its Entra sign-in
+tenant (`PORTAL_AUTH_ENTRA_TENANT_ID`) to equal
+`PILOTSWARM_IDENTITY_TOKEN_TENANT_ID`; otherwise a submit refuses with
+`503 IDENTITY_TOKEN_PORTAL_TENANT_MISMATCH` ("User tokens are not
+configured.").
+
+The owner's browser asks Entra for a token for one resource, with the scope
+`<resource>/.default`; the resource is the one in `PILOTSWARM_IDENTITY_TOKEN_RESOURCES`
+whose audience the tool named. The
+token carries whatever delegated permissions the app registration's tenant
+consent grants, write permissions included: that consent is the only scope
+gate. The server keeps no scope allow-list or deny-list and does not narrow
+scopes. It checks that the token is for the signed-in owner, issued to the
+configured client in the configured tenant, and that its audience is the
+configured resource; it refuses an application token (any `roles` claim, or
+`idtyp` `app`).
+
+Where the token may be sent is the hosting application's policy, not the
+SDK's. A tool that declares `identityCredential: "user"` calls
+`ctx.userFetch({ audience, describe }, url, init)`; the tool itself checks
+its host allow-list and request rules before that call. The SDK applies only
+transport hygiene: https only, no user name, password or port in the URL,
+redirects refused (the token is never forwarded), no `Authorization`,
+`Proxy-Authorization`, `Cookie` or method-override header from the tool, a
+response size cap (16 MiB) and a timeout (60 s), and an optional per-session
+rate limit (`init.rateLimit`, refused with `IDENTITY_RATE_LIMITED` and a
+retry-after time). A tool that declares `identityCredential: "stamp"` uses
+the deployment's own credential and is refused in a Run-as-me session.
+
+User-token storage is created by migration 0106 and is forward-only. Every
+token write and every revoke or eviction locks the tree's generation row
+first. An insert trigger refuses a request, handoff or token row that lacks
+this release's writer epoch: the insert fails at once with
+`IDENTITY_TOKEN_WRITER_OUTDATED` and its transaction rolls back, so a writer
+that does not follow that lock order does not go on to take locks. A worker
+from this release treats `IDENTITY_TOKEN_WRITER_OUTDATED` as final: it returns
+no token, not even a stored one.
+
+The token rows are also fenced to this release. Request, handoff, token and
+waiting rows are under forced row security: a connection sees or writes them
+only after it sets `pilotswarm.identity_epoch` to this release's value, which
+the session catalog does on every connection before the pool hands it out. A
+process that sets nothing (for example a binary from before Run-as-me during a
+rollout overlap or after a rollback) finds no stored token, request or
+handoff, and every token write it tries is refused: its Run-as-me requests
+fail closed. A revoke from such a process still invalidates the tree, and a
+session delete from it also removes the tree's token rows.
+
+A revoke sweep from a process without the epoch cannot see the fenced rows,
+so it removes none. The sweep keeps the owner's sweep marker unchanged for a
+writer that lacks the epoch and is subject to row security, so the revoke
+status stays `revoking` instead of reporting `revoked` while encrypted rows
+remain. Those rows are never served, because the revoke moved a generation;
+the next sweep from this release (the owner's next revoke-status request) or
+expiry removes them, and only then does the status become `revoked`.
+
+The portal and worker Deployments use the `Recreate` strategy: each stops its
+old pods before it starts new ones, so an old and a new pod of the same
+Deployment never run together. Expect a short outage of that component on
+every rollout. Migrations run when the catalog starts. Hard deletes of
+session rows stay offline, as below.
+
+Limits of the fence: it is a release check, not an authorization boundary. A
+superuser or a role with `BYPASSRLS` bypasses row security, so the database
+login of the portal and worker must not have either attribute. With
+`PILOTSWARM_IDENTITY_TOKEN_LIVE=1`, the catalog's token store checks its
+current role before its first token read or write and refuses every token
+operation with `503 IDENTITY_TOKEN_LOGIN_BYPASSES_RLS` ("User tokens are not
+configured.") while that role is a superuser or has `BYPASSRLS`; it repeats the
+check until one passes. The default deployment connects as the Entra or
+HorizonDB administrator login; if that login has either attribute, give the
+portal and worker an ordinary CMS login before turning live user tokens on.
+The check covers only processes from this release: an older binary still
+connecting as such a login is not fenced.
+Any connection that sets the epoch itself is treated as this release. The portal and worker
+are separate Deployments, so an older portal can still run beside a newer
+worker (or the reverse) during a rollout; its token traffic fails closed as
+above. The catalog sets the epoch through the `onConnect` hook of `pg-pool`
+3.13 or later; with an older `pg-pool` no connection carries the epoch and
+every Run-as-me token operation fails closed. Do not revert the schema below
+0106. Sessions are only soft-deleted online; deleting session rows outright is
+an offline operation, with every portal and worker stopped.
+
+Rollback floor: a worker or portal built before Run-as-me has no identity
+guard. It would serve user-mode sessions with the cluster identity, and its
+migrator does not reject a schema newer than its own migration list. The
+floor is the first release that contains `deploy/identity-rollback-floor`.
+`deploy/scripts/deploy.mjs` proves the floor from the registry image, never
+from the tag name or a local build:
+
+- The worker and portal manifests name the image by its registry digest
+  (`<repo>:<tag>@sha256:...`), so the cluster runs the image that was checked.
+- An image built in a run must also be pushed in that run, and the tag must
+  still resolve to the digest that push reported. A build followed by
+  manifests with no push is refused.
+- The registry image must be one single-platform image manifest whose body
+  matches its descriptor media type. An image index or manifest list, nested
+  or not, is refused: a node could select a child image that was never
+  checked. The deploy script's build turns off provenance and SBOM
+  attestations for this reason; rebuild an older tag that is an index.
+- The image config must carry the `org.opencontainers.image.revision` label,
+  which this deploy script's build sets to the source commit, and that commit
+  must contain the marker. An image with no label is refused. To roll back,
+  build and push a commit at or above the floor.
+- The push step, in push-only runs too, uploads the archive to a unique
+  `staging-<random>` tag, never to the requested tag. It runs the same
+  registry check on the staging digest and only then tags that verified
+  digest with the requested tag. A refused image leaves the requested tag
+  unchanged, so a deployment that still names the tag without a digest cannot
+  pull it. The staging tag is then removed; if that removal fails, the deploy
+  prints a warning and the tag must be removed by hand.
+
+Once the database has the identity migrations, never roll the worker or
+portal back below the floor by another path either: a deploy script from an
+older checkout, a GitOps revert or a manual image edit is not checked.

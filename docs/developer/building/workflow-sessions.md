@@ -1062,7 +1062,10 @@ parsed object named `context`:
 | `node` (the state id), `step`, `nodeExecutionId`, `workflow`, `version`, `runId`, `sessionId`, `workflowSessionId` | Where the script runs. `sessionId` and `workflowSessionId` are both the Workflow's id. |
 
 It calls a tool with `await callTool(name, args)` and reports its result with
-`await setResult(outcome, output)`. The last `setResult` counts. Without one,
+`await setResult(outcome, output)`. A tool result that is an object with
+`ok: false` makes `callTool` throw an error with the tool's message and its
+`code`, `status` and `result`; `callTool(name, args, { allowFailure: true })`
+returns that result instead. The last `setResult` counts. Without one,
 a final stdout line that is a JSON object with a string `outcome` counts;
 otherwise exit code 0 is outcome `success` (output: stdout). In every case
 the outcome must be one the state declares, and the output must be plain
@@ -1893,6 +1896,7 @@ default (owner decision, 2026-11-08); an operator can turn them off:
 | Setting | Effect |
 |---|---|
 | `PILOTSWARM_WORKFLOW_SCRIPTS=0` (or `false`, `no`, `off`) or `new PilotSwarmWorker({ workflowScripts: { enabled: false } })` | Run no workflow script states on this worker. Unset, empty, `1`, `true` or `yes`: they run; any other value: they run, with one startup warning. |
+| `PILOTSWARM_WORKFLOW_STEP_KINDS=managed=agent,script,decision,spawn` or `new PilotSwarmWorker({ workflowStepKinds: "..." })` | Limit the step kinds (`agent`, `script`, `decision`, `spawn`) regular sessions may run. Unset: every kind. Run-as-me sessions follow `PILOTSWARM_USER_SESSION_WORKFLOWS` (default `true`) and `PILOTSWARM_USER_SESSION_STEP_KINDS` (default `script,agent`). A forbidden kind is refused at save, test and Start, and again before the step starts (`WORKFLOW_STEP_KIND_NOT_ALLOWED`). A malformed or blank value fails startup (`WORKFLOW_STEP_KINDS_INVALID`). Drain workers that do not enforce it before you rely on it. |
 
 Turn scripts off on **every** worker of a deployment, or on none: any worker
 may run any state. A worker with scripts off still runs the controller, so a workflow

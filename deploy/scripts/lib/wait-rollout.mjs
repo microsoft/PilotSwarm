@@ -123,7 +123,9 @@ export async function waitRollout({ service, envName, env, imageTag, stagingDir 
     { capture: true, env: kubeEnv },
   );
   const liveImage = (result.stdout || "").trim();
-  if (!liveImage.endsWith(`:${imageTag}`)) {
+  // Worker and portal are pinned as <repo>:<tag>@<digest>.
+  const liveTag = liveImage.replace(/@sha256:[0-9a-f]{64}$/, "");
+  if (!liveTag.endsWith(`:${imageTag}`)) {
     throw new Error(
       `Live image tag mismatch for ${service}/${envName}: deployment shows '${liveImage}' but expected tag '${imageTag}'. ` +
         `The just-pushed image was not applied even after 'flux reconcile --with-source'. ` +

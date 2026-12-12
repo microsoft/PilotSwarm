@@ -1,5 +1,6 @@
 export * from "./commands.js";
 export * from "./artifact-content-type.js";
+export * from "./browser-delegated-credential-adapter.js";
 export * from "./context-usage.js";
 export * from "./formatting.js";
 export * from "./history.js";
@@ -20,6 +21,8 @@ export * from "./steer-hold.js";
 export * from "./motd.js";
 export * from "./random-id.js";
 export * from "./controller.js";
+export { CONNECTED_SESSIONS_TITLE, identityRefusalText, sessionAllowsSharing } from "./identity-ui.js";
+export { CONNECTED_SESSIONS_TEXT, connectedSessionsView } from "./identity-connected-sessions.js";
 export { isThemeLight } from "./themes/helpers.js";
 export * from "./themes/index.js";
 export { validateCanvasAction, formatCanvasActionPrompt, parseCanvasActionContent, isCanvasActionContent, createCanvasActionLimiter, CANVAS_ACTION_PREFIX } from "./canvas-actions.js";

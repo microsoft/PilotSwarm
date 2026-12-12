@@ -1,7 +1,7 @@
-import { CapabilityCatalog, capabilityHash, ownedAndStaticCapabilityInventory, withWorkflowsOn, capabilityOwnership, visibleCapabilitySource, parseCapabilityRef, resolveCapabilitySource, workspaceCapabilityHits, type CapabilitySource, type CapabilityState } from "./capability-catalog.js";
+import { CapabilityCatalog, capabilityHash, ownedAndStaticCapabilityInventory, withWorkflowsOn, capabilityOwnership, visibleCapabilitySource, parseCapabilityRef, resolveCapabilitySource, workspaceCapabilityHits, type CapabilitySelection, type CapabilitySource, type CapabilityState } from "./capability-catalog.js";
 import { systemSender } from "./message-sender.js";
 import { bindCapabilities, nextCapabilityState, validatePackageRequest } from "./capability-runtime.js";
-import { mcpAllowlistAdmits, type McpAllowlistAgent } from "./mcp-loader.js";
+import { mcpAllowlistAdmits, mcpIdentityContextAdmits, type McpAllowlistAgent, type McpIdentityContext } from "./mcp-loader.js";
 import { baseAgentInstructions, resolveBaseAgentPolicy } from "./base-agent-policy.js";
 import { NativeTaskAccess, NATIVE_SYNCHRONOUS_TOOLS, NATIVE_TASK_NAMES, type NativeTaskTools } from "./native-task-policy.js";
 import { linkSkillFolders, resolveWorkspaceAdoption, RepoAgentAccess, type AdoptionSource } from "./workspace-repo-agents.js";
@@ -32,6 +32,7 @@ import { SESSION_STATE_MISSING_PREFIX, type AbortTurnResult, type ManagedSession
 import type { ModelDescriptor, ModelProviderRegistry, ToolCatalogCapability } from "./model-providers.js";
 import { applyReasoningEffortToProviderConfig, catalogModelNames, providerTypeUsesWorkloadIdentity } from "./model-providers.js";
 import { clipDescription } from "./skills.js";
+import { identityFactsDisabledError, identityOwnerTokenToolNames } from "./identity-sessions.js";
 import { createFactTools } from "./facts-tools.js";
 import { createToolFactsAccessor } from "./tool-facts-accessor.js";
 import { createScriptSessionTools } from "./workflow/session-tools.js";
@@ -83,9 +84,13 @@ import { approvePermissionForSession } from "./permissions.js";
 import { workflowTestPermission } from "./workflow/test-agent-tools.js";
 import { createHash, randomUUID } from "node:crypto";
 import { readSnapshotMarker, readTurnSentinel, supportsVersionedSnapshots, writeSnapshotMarker } from "./snapshot-protocol.js";
+import { IDENTITY_SESSIONS_DISABLED, identityFlagOn, identitySessionBasePrompt, identitySessionToolDeclarations, IDENTITY_TRANSPORT_INCOMPATIBLE, IdentitySessionError, identitySessionsDisabledReason, IDENTITY_LOOKUP_UNAVAILABLE } from "./identity-sessions.js";
+import { userSessionSettings } from "./user-session-settings.js";
+import { identityRouteRefusal, identityToolPolicy, identityToolRoute, identityUsePackageRefusal, isIdentityDeniedTool, isIdentityFactsOffTool, type IdentityToolPolicyContext } from "./identity-tool-policy.js";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
+import { identityMcpRelayServers, type IdentityMcpRelayHost } from "./identity-mcp-relay.js";
 
 const DEFAULT_SESSION_STATE_DIR = path.join(os.homedir(), ".copilot", "session-state");
 const DEHYDRATE_STORE_MAX_RETRIES = 1;
@@ -494,6 +499,15 @@ export interface WorkerDefaults {
      * refills it in place on every plugin reload.
      */
     mcpAllowedAgents?: Map<string, Set<string>>;
+    /**
+     * Deployment servers' `identityContexts` (server name → "cluster" and/or "me"). A server without an entry serves
+     * "cluster" only. Held BY REFERENCE from the worker.
+     */
+    mcpIdentityContexts?: Map<string, Set<string>>;
+    /** Deployment servers' `credentialTarget` (server name → identity token target). Held BY REFERENCE. */
+    mcpCredentialTargets?: Map<string, string>;
+    /** The worker's identity MCP relay, or null when user-token delegation is off. */
+    identityMcpRelay?: () => IdentityMcpRelayHost | null;
     /** Every server name the deployment defines — a package may not redefine one. Held BY REFERENCE. */
     deploymentMcpNames?: Set<string>;
     /**
@@ -594,6 +608,33 @@ export interface WorkspaceFingerprintPart {
 export function workflowAgentToolAllowlist(config: { workflowToolLimit?: string[]; workflowAgentChild?: boolean }): string[] | null {
     if (!Array.isArray(config.workflowToolLimit)) return null;
     return [...new Set([...config.workflowToolLimit, ...(config.workflowAgentChild === true ? [WORKFLOW_AGENT_COMPLETION_TOOL] : [])])].sort();
+}
+
+/** Names of an MCP tool that a Workflow tool limit may use: `server-tool`, `server/tool` and `mcp:server-tool`. */
+function mcpToolLimitNames(server: string, tool: string): string[] {
+    return [`${server}-${tool}`, `${server}/${tool}`, `mcp:${server}-${tool}`, `custom:${server}-${tool}`];
+}
+
+/**
+ * The MCP part of an identity session's CLI tool list. The session holds only the servers that serve "me", so without
+ * a Workflow limit every tool of those servers is offered (`mcp:*`); under a limit, only the limit's MCP entries.
+ */
+export function identityMcpToolAllowlist(servers: readonly string[], workflowAllowlist: readonly string[] | null): string[] {
+    if (!servers.length) return [];
+    if (!workflowAllowlist) return ["mcp:*"];
+    return workflowAllowlist.filter(name => servers.some(server => {
+        const bare = name.startsWith("mcp:") ? name.slice("mcp:".length) : name;
+        return bare.startsWith(`${server}-`) || bare.startsWith(`${server}/`);
+    }));
+}
+
+/** May an identity session call this MCP tool? Its server is kept, the server lists it, and a Workflow limit names it. */
+export function identityMcpToolPermitted(servers: Record<string, { tools?: unknown }>, server: unknown, tool: unknown,
+    workflowAllowlist: readonly string[] | null): boolean {
+    if (typeof server !== "string" || typeof tool !== "string" || !Object.hasOwn(servers, server)) return false;
+    const listed = servers[server]?.tools;
+    if (!Array.isArray(listed) || !(listed.includes("*") || listed.includes(tool))) return false;
+    return !workflowAllowlist || mcpToolLimitNames(server, tool).some(name => workflowAllowlist.includes(name));
 }
 
 /**
@@ -1170,6 +1211,32 @@ export function pinWorkflowWorkspaceConfig(
     return config;
 }
 
+/**
+ * Whether a Run-as-me session may use `server` from `sourceId`: a static (deployment) source exports it, no other
+ * capability source exports the same name, and the deployment serves it to the "me" context. The worker keeps one
+ * identityContexts entry per name, so an approval is bound to a definition only when the name has exactly one.
+ */
+export function identityMcpServerAdmitted(sources: CapabilitySource[], sourceId: string, server: string,
+    contexts: ReadonlyMap<string, ReadonlySet<string>> | undefined): boolean {
+    const exporters = sources.filter(source => Object.hasOwn(source.mcpServers ?? {}, server));
+    return exporters.length === 1 && exporters[0].id === sourceId && exporters[0].source === "static"
+        && mcpIdentityContextAdmits(contexts, server, "me");
+}
+
+/**
+ * The selections a Run-as-me session may bind: per selection, only the MCP servers identityMcpServerAdmitted allows;
+ * no tools. A selection left with no server is dropped.
+ */
+export function identityMcpSelections(selections: CapabilitySelection[], sources: CapabilitySource[],
+    contexts: ReadonlyMap<string, ReadonlySet<string>> | undefined): CapabilitySelection[] {
+    const out: CapabilitySelection[] = [];
+    for (const selection of selections) {
+        const mcpServers = selection.mcpServers.filter(server => identityMcpServerAdmitted(sources, selection.sourceId, server, contexts));
+        if (mcpServers.length > 0) out.push({ ...selection, tools: [], mcpServers });
+    }
+    return out;
+}
+
 export class SessionManager {
     /**
      * Resolved inspect viewers, keyed by session id. Static so it is shared
@@ -1406,6 +1473,8 @@ export class SessionManager {
     private sessionLocks = new Map<string, Promise<void>>();
     /** Last local activity per session — feeds the autonomous eviction clock. */
     private sessionLastTouchedAt = new Map<string, number>();
+    /** Identity sessions: a session's identity mode never changes once created, so it is read once. */
+    private sessionIdentityModes = new Map<string, "managed" | "user">();
     private readonly adminScope: AdminScope;
 
     constructor(
@@ -1431,6 +1500,8 @@ export class SessionManager {
     artifactStore: import("./session-store.js").ArtifactStore | null = null;
     /** Whether this worker runs workflow scripts; set by the worker at start. On by default (an opt-out since 2026-11-08T15:45Z). */
     workflowScriptsEnabled = true;
+    /** The deployment's step-kind policy (PILOTSWARM_WORKFLOW_STEP_KINDS); set by the worker at start, null for none. */
+    workflowStepKinds: import("./workflow/step-kind-policy.js").WorkflowStepKindPolicy | null = null;
     /** The worker's provider-type catalog; null until the worker loads it. */
     private modelProviderTypes: import("./model-providers.js").ModelProviderRegistry | null = null;
 
@@ -2926,6 +2997,85 @@ export class SessionManager {
         return open();
     }
 
+    /**
+     * Identity sessions: the immutable identity mode of a session (cached), or
+     * null with no catalog or no row. A catalog that cannot report identity
+     * (legacy double) or a failed lookup throws, so the turn fails closed.
+     */
+    private async _identityModeOf(sessionId: string): Promise<"managed" | "user" | null> {
+        const cached = this.sessionIdentityModes.get(sessionId);
+        if (cached) return cached;
+        if (!this.sessionCatalog) return null;
+        if (typeof this.sessionCatalog.identitySchemaAvailable === "function"
+            && !this.sessionCatalog.identitySchemaAvailable()) {
+            this.sessionIdentityModes.set(sessionId, "managed");
+            return "managed";
+        }
+        if (typeof this.sessionCatalog.getSessionIdentity !== "function") {
+            if (!identityFlagOn(process.env)) {
+                this.sessionIdentityModes.set(sessionId, "managed");
+                return "managed";
+            }
+            throw new IdentitySessionError(
+                `Session ${sessionId}: the session catalog cannot report identity sessions, so the turn is refused.`,
+                IDENTITY_TRANSPORT_INCOMPATIBLE, 503);
+        }
+        const identity = await this.sessionCatalog.getSessionIdentity(sessionId);
+        if (!identity) return null;
+        this.sessionIdentityModes.set(sessionId, identity.mode);
+        return identity.mode;
+    }
+
+    /**
+     * Identity sessions: with PILOTSWARM_IDENTITY_SESSIONS off, an existing
+     * identity session does not run. Nor does it run when the
+     * platform uses managed identity (Entra) database auth (env, or as the
+     * catalog reports it).
+     * Returns true for an identity session (which then runs only the identity
+     * tool allowlist).
+     */
+    private async _identityRestrictedSession(sessionId: string): Promise<boolean> {
+        const mode = await this._identityModeOf(sessionId);
+        if (mode === "managed" || (!this.sessionCatalog && mode === null)) return false;
+        if (mode !== "user") {
+            throw new IdentitySessionError("The session identity could not be established.", IDENTITY_LOOKUP_UNAVAILABLE, 503);
+        }
+        const disabled = identitySessionsDisabledReason(process.env, { catalog: this.sessionCatalog });
+        if (disabled) {
+            throw new IdentitySessionError(
+                `Session ${sessionId} is an identity session and ${disabled}.`,
+                IDENTITY_SESSIONS_DISABLED, 403);
+        }
+        return true;
+    }
+
+    /**
+     * Identity sessions: whether a Workflow agent step runs as Run-as-me. Fail closed: the step's own identity and its
+     * Workflow session's identity must both be known ("managed" or "user"); a lookup that fails, returns nothing or an
+     * unknown mode refuses the step (IDENTITY_LOOKUP_UNAVAILABLE), and either one being "user" makes it Run-as-me. A step
+     * whose Workflow runs as the user but which is itself recorded as managed is refused: it never runs as the cluster identity.
+     */
+    private async _workflowStepIdentityRestricted(sessionId: string, workflowSessionId: string): Promise<boolean> {
+        const refuse = (why: string) => new IdentitySessionError(
+            `Workflow step ${sessionId}: ${why}, so it does not run (it never runs as the cluster identity). Nothing was run.`,
+            IDENTITY_LOOKUP_UNAVAILABLE, 503);
+        const modeOf = async (id: string) => {
+            let mode: unknown;
+            try { mode = await this._identityModeOf(id); }
+            catch (error) {
+                if (error instanceof IdentitySessionError) throw error;
+                throw refuse("its identity could not be looked up");
+            }
+            if (mode !== "managed" && mode !== "user") throw refuse(`the identity of session ${id} is unknown`);
+            return mode;
+        };
+        const [stepMode, workflowMode] = await Promise.all([modeOf(sessionId), modeOf(workflowSessionId)]);
+        if (stepMode === "managed" && workflowMode === "user") throw refuse("its Workflow runs as you but the step is not marked Run-as-me");
+        if (stepMode !== "user" && workflowMode !== "user") return false;
+        await this._identityRestrictedSession(stepMode === "user" ? sessionId : workflowSessionId);
+        return true;
+    }
+
     private async _getOrCreateUnlocked(
         sessionId: string,
         serializableConfig: SerializableSessionConfig,
@@ -2934,9 +3084,35 @@ export class SessionManager {
         leases?: Array<() => void>,
     ): Promise<ManagedSession> {
         this.sessionLastTouchedAt.set(sessionId, Date.now());
+        // No catalog and no cached mode: no identity row can exist, and skipping
+        // the await keeps resume ordering as it was before identity sessions.
+        const identityRestricted = this.sessionCatalog || this.sessionIdentityModes.has(sessionId)
+            ? options?.workflowAgentTools && this.sessionCatalog
+                ? await this._workflowStepIdentityRestricted(sessionId, options.workflowAgentTools.workflowSessionId)
+                : await this._identityRestrictedSession(sessionId)
+            : false;
+        // A Run-as-me tree runs its own Workflows when the deployment allows it (PILOTSWARM_USER_SESSION_WORKFLOWS), the
+        // catalog reports identities (each Workflow tool checks the tree) and it keeps a Workflow store. Its agent steps
+        // inherit Run-as-me; its script steps run sandboxed with no credentials.
+        const identityTreeWorkflows = identityRestricted && userSessionSettings().workflows && typeof (this.sessionCatalog as any)?.getSessionIdentity === "function"
+            && typeof (this.sessionCatalog as any)?.workflowStore === "function";
+        const storedBinding = readWorkflowToolBinding(serializableConfig.toolGrant);
+        // An ordinary spawn in an identity tree carries no Workflow binding (captureSpawnTools). A child created before
+        // that carries the spawn binding; it is dropped, and the child's tools follow the identity allowlist.
+        const droppedSpawnBinding = identityRestricted && storedBinding?.agentStepStateId === "spawn"
+            && !options?.workflowTools && !options?.workflowAgentTools;
+        // A Run-as-me tree's own agent step runs (identityTreeWorkflows); a script tool session or any other binding does not.
+        const identityAgentStep = identityTreeWorkflows && Boolean(options?.workflowAgentTools) && !options?.workflowTools
+            && storedBinding?.agentStepStateId !== "spawn";
+        if (identityRestricted && !droppedSpawnBinding && !identityAgentStep
+            && (options?.workflowTools || options?.workflowAgentTools || storedBinding)) {
+            throw new IdentitySessionError(identityTreeWorkflows
+                ? `Session ${sessionId} is a Run-as-me session; a Workflow script cannot open a tool session in a Run-as-me session. Scripts run only in the sandbox. Nothing was run.`
+                : `Session ${sessionId} is a Run-as-me session; a Workflow cannot run in a Run-as-me session. Nothing was run.`);
+        }
         let agentBinding: WorkflowToolBinding | null = null;
         let agentBindingRefusal: string | null = null;
-        const spawnBinding = readWorkflowToolBinding(serializableConfig.toolGrant);
+        const spawnBinding = droppedSpawnBinding ? null : storedBinding;
         let admissionRow: Awaited<ReturnType<SessionCatalog["getSession"]>> | undefined;
         if (options?.workflowAgentTools) {
             try {
@@ -2996,6 +3172,9 @@ export class SessionManager {
             ...(this.workerDefaults.frameworkBaseToolNames ?? []),
             ...(this.workerDefaults.appDefaultToolNames ?? []),
             ...(serializableConfig.toolNames ?? []),
+            // An identity session gets the owner-token tools this worker registered (deployment tools only).
+            ...(identityRestricted ? identityOwnerTokenToolNames().filter(name => this.staticToolNames
+                ? this.staticToolNames.has(name) : this.toolRegistry.has(name) && !this.packageToolNames.has(name)) : []),
         ]));
         let effectiveSerializableConfig: SerializableSessionConfig = inheritedToolNames.length > 0
             ? { ...serializableConfig, toolNames: inheritedToolNames }
@@ -3059,7 +3238,10 @@ export class SessionManager {
                 // It cannot borrow a shared/private package's exported handlers.
                 effectiveSerializableConfig = { ...effectiveSerializableConfig, detachedPackageToolPolicy: "reject" };
             }
-            const admittedCapabilities = agentBinding?.agentStepStateId ? new Set(agentBinding.tools.map(tool => tool.name)) : null;
+            // A step's admitted tools arrive through its capability attachment, so they are not resolved twice. A Run-as-me
+            // session gets no attachment (below): it resolves them here, and the identity guard and allowlist decide them.
+            const admittedCapabilities = agentBinding?.agentStepStateId && !identityRestricted
+                ? new Set(agentBinding.tools.map(tool => tool.name)) : null;
             resolvedTools = this._resolveTools(
                 { tools: this.sessionApplicationTools.get(sessionId) },
                 admittedCapabilities ? { ...effectiveSerializableConfig,
@@ -3343,6 +3525,7 @@ export class SessionManager {
             : { revision: 0, selections: [] });
         const desiredCapabilities = agentBinding ? { ...ownCapabilities, selections: agentBinding.capabilities.selections } : ownCapabilities;
         const workflowFlags = {
+            // A Run-as-me session gets no Workflow tools, guidance, skills or scheduling hint, unless its tree runs its own Workflows.
             restricted: isTunerSession || effectiveSerializableConfig.agentIdentity === "regen-distiller",
             manager: holdsManagerBundle(effectiveSerializableConfig.agentIdentity),
             workflowTools: Boolean(options?.workflowTools),
@@ -3399,9 +3582,16 @@ export class SessionManager {
             // Workflows are always on (owner 2026-11-08T08:03Z): every other session is declared the workflow tools. Script nodes
             // are refused at save and Start where this worker runs no scripts.
             .filter((tool: any) => !isTunerSession || readOnlyTunerSubAgentToolNames.has(tool.name));
+        // Facts are not a PILOTSWARM_USER_SESSION_* setting (user-session-settings.ts): in a user session tree the fact
+        // tools refuse with IDENTITY_FACTS_DISABLED until a later private-facts change adds a setting.
+        // Display-only canvases inside the tree, when the deployment allows them (PILOTSWARM_USER_SESSION_CANVAS), need the
+        // catalog's identity lookup, which the canvas handlers enforce with.
+        config.identityTreeCanvas = identityRestricted && userSessionSettings().canvas && typeof (this.sessionCatalog as any)?.getSessionIdentity === "function";
+        config.identityTreeWorkflows = identityTreeWorkflows;
         const factTools = this._createSessionFactTools({
             agentIdentity: effectiveSerializableConfig.agentIdentity,
             isCrawler: effectiveSerializableConfig.isCrawler === true || effectiveSerializableConfig.isHarvester === true,
+            factsDisabled: identityRestricted,
         }).filter((tool: any) => !isTunerSession || tool.name === "read_facts" || tool.name === "facts_search" || tool.name === "facts_similar" || tool.name === "search_skills");
         // Graph tools (07 P4) — registered ONLY when a graph store is configured.
         // Reader tools AND graph write/delete go to every session (so any agent
@@ -3411,6 +3601,7 @@ export class SessionManager {
         const graphTools = this._createSessionGraphTools({
             agentIdentity: effectiveSerializableConfig.agentIdentity,
             isCrawler: effectiveSerializableConfig.isCrawler === true || effectiveSerializableConfig.isHarvester === true,
+            factsDisabled: identityRestricted,
         });
         const inspectTools = this.sessionCatalog
             ? createInspectTools({
@@ -3496,9 +3687,18 @@ export class SessionManager {
         config.nativeFeatureAllowed = () => isAlwaysOn("copilot.native_tasks") || (nativeOwnerKnown
             && (this.featureFlags?.resolve("copilot.native_tasks", nativeOwner, { fallback: false }).enabled ?? false));
         const nativeEnabled = this.workerDefaults.nativeSubagents === "sync" && config.nativeFeatureAllowed()
-            && !catalogRow?.isSystem && !isServiceSession && !isTunerSession
+            && !catalogRow?.isSystem && !isServiceSession && !isTunerSession && !identityRestricted
             && config.promptLayering?.kind !== "pilotswarm-system-agent";
         config.nativeSubagents = nativeEnabled ? "sync" : "off";
+        config.identityRestricted = identityRestricted;
+        if (identityRestricted) {
+            // Display name and UPN only, for the session notice: the tree's owner when this row has none.
+            const principal = catalogRow?.owner?.subject ? catalogRow.owner
+                : this.sessionCatalog ? await resolveEffectiveSpawnOwner(id => this.sessionCatalog!.getSession(id), sessionId).catch(() => null) : null;
+            config.identityPrincipal = { displayName: principal?.displayName ?? null, email: principal?.email ?? null };
+        } else {
+            delete config.identityPrincipal;
+        }
         config.baseAgentPolicy = resolveBaseAgentPolicy(this.featureFlags, nativeOwnerKnown ? nativeOwner : null, nativeEnabled);
         const unlessService = <T,>(tools: T[]): T[] => (isServiceSession ? [] : tools);
         // The agent decide tool (docs/proposals/agent-decide-tool.md): every session with the system tool layer, on a worker
@@ -3544,6 +3744,21 @@ export class SessionManager {
             }
             effectiveMcpServers[server] = { ...serverConfig };
         }
+        // A session keeps only the servers that serve its identity context ("me" runs as its owner, "cluster" as the
+        // deployment). An identity session gets no capability attachment.
+        const mcpContext: McpIdentityContext = identityRestricted ? "me" : "cluster";
+        const mcpRelay = this.workerDefaults.identityMcpRelay?.() ?? null;
+        const keepContextMcpServers = () => {
+            for (const server of Object.keys(effectiveMcpServers)) {
+                if (!mcpIdentityContextAdmits(this.workerDefaults.mcpIdentityContexts, server, mcpContext)) delete effectiveMcpServers[server];
+                // A "me" server that needs the owner's credential runs only through the relay: without it, none.
+                else if (mcpContext === "me" && this.workerDefaults.mcpCredentialTargets?.has(server) && !mcpRelay) {
+                    console.warn(`[SessionManager] MCP server "${server}" needs the identity relay, which is not available on this worker; dropped.`);
+                    delete effectiveMcpServers[server];
+                }
+            }
+        };
+        keepContextMcpServers();
         const originalMcp = { ...effectiveMcpServers };
         const originalTools = [...userTools, ...systemTools, ...subAgentTools, ...factTools, ...inspectTools, ...graphTools, ...providerTools, ...featureTools, ...motdTools,
             ...decideTools];
@@ -3563,8 +3778,14 @@ export class SessionManager {
         }
         const selections = agentBinding ? workflowAgentSelections(agentBinding, getSources(), originalTools, originalMcp, capabilityAgent,
             config.workflowToolLimit, agentGranted) : workflowBinding ? workflowSelections(workflowBinding) : desiredCapabilities.selections;
-        const attached = isServiceSession || isTunerSession ? { tools: [], mcpServers: {}, unavailable: [], fingerprint: "" }
-            : bindCapabilities(getSources(), capabilityOwner, selections, originalTools, originalMcp, capabilityAgent);
+        // A Run-as-me session binds only its own selections' MCP servers that a static (deployment) source serves to the
+        // "me" context: never a tool, a cluster-only server or a published package's server. Its Workflow and agent-step
+        // bindings attach nothing, as before.
+        const identityOwnSelections = identityRestricted && !agentBinding && !workflowBinding;
+        const attached = isServiceSession || isTunerSession || (identityRestricted && !identityOwnSelections) ? { tools: [], mcpServers: {}, unavailable: [], fingerprint: "" }
+            : bindCapabilities(getSources(), capabilityOwner,
+                identityOwnSelections ? identityMcpSelections(selections, getSources(), this.workerDefaults.mcpIdentityContexts) : selections,
+                originalTools, originalMcp, capabilityAgent);
         if (agentBinding) {
             for (const [server, mcp] of Object.entries(attached.mcpServers)) {
                 mcp.tools = agentBinding.tools.filter(grant => grant.mcpServerName === server && agentGranted?.has(grant.name)
@@ -3635,6 +3856,7 @@ export class SessionManager {
             } };
         });
         Object.assign(effectiveMcpServers, attached.mcpServers);
+        keepContextMcpServers();
         config.capabilityFingerprint = attached.fingerprint;
         config.capabilityServices = {
             search: async args => {
@@ -3696,6 +3918,19 @@ export class SessionManager {
                 if (!owner) throw new Error("Session owner unavailable; cannot activate packages");
                 const parsed = parseCapabilityRef(args.source_ref);
                 if (parsed.k !== "source") throw new Error("use_package requires a source_ref from search_capabilities");
+                if (identityRestricted && args.action !== "remove") {
+                    const narrowed = identityUsePackageRefusal(args);
+                    if (narrowed) throw new Error(`${narrowed.code}: ${narrowed.message}`);
+                    const sources = getSources();
+                    const refusedServer = (args.mcp_servers ?? []).find((server: string) =>
+                        !identityMcpServerAdmitted(sources, parsed.s, server, this.workerDefaults.mcpIdentityContexts));
+                    if (refusedServer !== undefined) {
+                        throw new Error(`IDENTITY_USER_AUTH_UNAVAILABLE: MCP server ${String(refusedServer).replace(/[^A-Za-z0-9_.:-]/g, "").slice(0, 80)} `
+                            + "is not served to Run-as-me sessions by this deployment, or more than one source defines it. Nothing was done. "
+                            + "Next: use a regular session for it "
+                            + "(it runs as the cluster identity, not as you).");
+                    }
+                }
                 // Removal can clear a revoked or deleted source without restoring its visibility.
                 const state = await readState();
                 const sourceSnapshot = getSources();
@@ -3833,7 +4068,19 @@ export class SessionManager {
         const v2InventoryFingerprint = v2Inventory ? capabilityHash(v2Inventory) : undefined;
         // FU-17: an agent state that limits its tools offers this session only those (the state's own session also keeps
         // complete_workflow_node, how it finishes the state).
-        const agentToolAllowlist = workflowAgentToolAllowlist(config);
+        // A Run-as-me session is offered what a regular session in the same context is offered, minus the identity deny
+        // list (identityToolPolicy). Its PilotSwarm tools only: a CLI built-in runs outside the handler guard, so it is
+        // never declared (it is a stamp tool; the permission check below refuses it too).
+        const workflowToolAllowlist = workflowAgentToolAllowlist(config);
+        const pilotswarmDeclaredNames = new Set(allTools.map((tool: any) => tool?.name).filter((name: any) => typeof name === "string"));
+        const identityContext: IdentityToolPolicyContext = config.workflowAgentChild ? "workflow-agent-step" : catalogRow?.parentSessionId ? "sub-agent" : "root";
+        const identityFlags = { canvas: config.identityTreeCanvas === true, facts: false,
+            workflows: config.identityTreeWorkflows === true, delegatedApp: true };
+        const agentToolAllowlist = identityRestricted
+            ? [...identityToolPolicy((workflowToolAllowlist ?? [...pilotswarmDeclaredNames]).filter(name =>
+                pilotswarmDeclaredNames.has(name.startsWith("custom:") ? name.slice("custom:".length) : name)), identityContext, identityFlags),
+            ...identityMcpToolAllowlist(Object.keys(effectiveMcpServers), workflowToolAllowlist)]
+            : workflowToolAllowlist;
         const nativeLimit = nativeWorkflowToolLimit(config.workflowToolLimit);
         const bindingFingerprint = bindingFingerprintDigest(buildBindingFingerprintInput({
             capabilityFingerprint: config.capabilityFingerprint,
@@ -3856,6 +4103,11 @@ export class SessionManager {
         }));
         const bindingChanged = this.sessionBindingFingerprints.has(sessionId)
             && this.sessionBindingFingerprints.get(sessionId) !== bindingFingerprint;
+        // The CLI's copy: a "me" server with a credential target gets the relay's socket and a single-use ticket, never a
+        // token. Built after the fingerprint, because every call issues a new ticket.
+        const cliMcpServers = mcpContext === "me" && mcpRelay
+            ? await identityMcpRelayServers(effectiveMcpServers, sessionId, this.workerDefaults.mcpCredentialTargets, mcpRelay)
+            : effectiveMcpServers;
 
         const sessionConfig: any = {
             sessionId,
@@ -3865,9 +4117,13 @@ export class SessionManager {
             // cannot defer PilotSwarm tools out of the prompt — see
             // tool-pinning.ts for the why and the phase-2 opt-out path.
             // FU-17: under an agent state's limit, only the PilotSwarm tools it names (availableTools does not cut them).
-            tools: pinToolsNeverDefer(nativeEnabled
-                ? guardNativeExternalTools(workflowLimitedSdkTools(allTools, agentToolAllowlist), sessionId, nativeTaskAccess)
-                : workflowLimitedSdkTools(allTools, agentToolAllowlist)),
+            // A Run-as-me session declares no cluster, managed or workload identity wording; user-delegated tools name the signed-in user.
+            tools: pinToolsNeverDefer((() => {
+                const declared = nativeEnabled
+                    ? guardNativeExternalTools(workflowLimitedSdkTools(allTools, agentToolAllowlist), sessionId, nativeTaskAccess)
+                    : workflowLimitedSdkTools(allTools, agentToolAllowlist);
+                return identityRestricted ? identitySessionToolDeclarations(declared as any[]) : declared;
+            })()),
             model: sdkModelName,
             // Tell the runtime what a BYOK model can do.
             //
@@ -3940,6 +4196,9 @@ export class SessionManager {
                     if (request?.kind !== "mcp" || typeof request.serverName !== "string") return base(request, invocation);
                     const tools = permissionBinding.tools.filter(tool => tool.mcpServerName === request.serverName);
                     const declaredSource = permissionBinding.mcpSources?.[request.serverName];
+                    if (!mcpIdentityContextAdmits(this.workerDefaults.mcpIdentityContexts, request.serverName, mcpContext)) {
+                        return { kind: "reject", feedback: "The MCP server is not available in this identity context." };
+                    }
                     if (!tools.length && !declaredSource) return base(request, invocation);
                     if (typeof request.toolName !== "string") return { kind: "reject", feedback: "The MCP method has no name." };
                     const tool = tools.find(candidate => candidate.mcpToolName === request.toolName);
@@ -3988,9 +4247,19 @@ export class SessionManager {
                     // Keep the per-call pin check even when inherited policy approves the whole session.
                     return decision.kind === "approve-for-session" ? { kind: "approve-once" } : decision;
                 } : base;
+                // Every MCP call, with or without a pinned grant, must name a server of the session's identity context: a
+                // session that runs as the deployment never reaches a user-only server, even by naming it.
+                const contextGated = async (request: Parameters<typeof approvePermissionForSession>[0],
+                    invocation: Parameters<NonNullable<SessionConfig["onPermissionRequest"]>>[1]) => {
+                    if (request?.kind === "mcp" && (typeof request.serverName !== "string"
+                        || !mcpIdentityContextAdmits(this.workerDefaults.mcpIdentityContexts, request.serverName, mcpContext))) {
+                        return { kind: "reject" as const, feedback: "The MCP server is not available in this identity context." };
+                    }
+                    return pinned(request, invocation);
+                };
                 return config.workflowMilestoneTurn === true
-                    ? workflowTestPermission(pinned, () => this.sessions.get(sessionId)?.workflowTestSessionActive() === true)
-                    : pinned;
+                    ? workflowTestPermission(contextGated, () => this.sessions.get(sessionId)?.workflowTestSessionActive() === true)
+                    : contextGated;
             })(),
             infiniteSessions: { enabled: true },
             // Enable token-level streaming so the catch-all event handler in
@@ -4026,7 +4295,7 @@ export class SessionManager {
             // The worker's list must not be passed: it holds every copy of a name (a deployment agent, a shared
             // package, each user's private package), and the runtime refuses a list that repeats a name.
             ...(!nativeEnabled && { customAgents: [] }),
-            ...(Object.keys(effectiveMcpServers).length > 0 && { mcpServers: effectiveMcpServers }),
+            ...(Object.keys(cliMcpServers).length > 0 && { mcpServers: cliMcpServers }),
             ...(options?.workflowTools ? {
                 availableTools: options.workflowTools.tools.map(tool => tool.namespacedName ?? tool.name),
                 excludedTools: [...new Set([...excludedTools, ...options.workflowTools.excludedTools, "task", "wait"])],
@@ -4039,6 +4308,35 @@ export class SessionManager {
                 onPermissionRequest: workflowToolPermission,
             } : {}),
         };
+        if (identityRestricted) {
+            // An identity session gets only the MCP servers that serve "me" (kept above), no custom agent, no file
+            // hook, and its permission requests are refused unless they name an allowlisted PilotSwarm tool or a
+            // listed tool of a kept MCP server. Anything else is denied.
+            sessionConfig.customAgents = [];
+            sessionConfig.enableFileHooks = false;
+            const identityInner = typeof sessionConfig.onPermissionRequest === "function"
+                ? sessionConfig.onPermissionRequest : approvePermissionForSession;
+            sessionConfig.onPermissionRequest = async (request: any, invocation: any) => {
+                // An offered PilotSwarm tool goes to its handler, where the guard routes it (identityToolRoute).
+                if (request?.kind === "custom-tool" && agentToolAllowlist?.includes(request.toolName) && !isIdentityDeniedTool(request.toolName)) {
+                    return identityInner(request, invocation);
+                }
+                if (request?.kind === "mcp" && identityMcpToolPermitted(effectiveMcpServers, request.serverName, request.toolName,
+                    workflowToolAllowlist)) {
+                    return identityInner(request, invocation);
+                }
+                // An MCP tool is named as its CLI filter is (mcp:<server>-<tool>); it is never classified, so it is stamp.
+                const name = request?.kind === "custom-tool" ? request.toolName
+                    : request?.kind === "mcp" && request.serverName && request.toolName ? `mcp:${request.serverName}-${request.toolName}`
+                    : request?.kind;
+                if (typeof name === "string" && isIdentityFactsOffTool(name)) {
+                    return { kind: "reject", feedback: identityFactsDisabledError().message };
+                }
+                const refused = identityRouteRefusal(name, identityToolRoute(name, identityContext, identityFlags))
+                    ?? identityRouteRefusal(name, "refuse-stamp")!;
+                return { kind: "reject", feedback: `${refused.code}: ${refused.message}` };
+            };
+        }
         // What a workflow this session starts inherits (captureWorkflowToolBinding). Recorded here for the warm path and
         // again once a new ManagedSession is stored below: the turn-0 reset, the epoch start and a rebind (a model or
         // effort switch, a capability selection such as use_package) forget the warm session and this record with it.
@@ -4249,6 +4547,7 @@ export class SessionManager {
             durableSessionId: sessionId,
             rootSessionId: catalogRow?.rootSessionId ?? null,
             agentId: effectiveSerializableConfig.agentIdentity ?? null,
+            factsDisabled: identityRestricted,
         }));
         this._setWarmSession(sessionId, managed, client);
         if (bindingRecord) this.workflowBindingRecords.set(sessionId, bindingRecord);
@@ -4290,6 +4589,7 @@ export class SessionManager {
 
     /** Release snapshots with their SDK handle; application tools survive ordinary hydration. */
     private _forgetWarmSession(sessionId: string): void {
+        this.workerDefaults.identityMcpRelay?.()?.closeSession(sessionId);
         this.sessions.get(sessionId)?.closeWorkflowTools();
         this.sessions.delete(sessionId);
         // Releases the session's client: when it was the client's last user
@@ -4618,6 +4918,9 @@ export class SessionManager {
                                     durableSessionId: sessionId,
                                     rootSessionId: (resumedRow as any)?.rootSessionId ?? null,
                                     agentId: config.agentIdentity ?? null,
+                                    // Fail closed when the identity mode cannot be read.
+                                    factsDisabled: config.identityRestricted === true || await this._identityModeOf(sessionId)
+                                        .then(mode => mode === null ? !!this.sessionCatalog : mode !== "managed", () => true),
                                 }));
                             }
                             if (resumeTimedOut) {
@@ -5049,6 +5352,7 @@ export class SessionManager {
      * client's own config and tools are kept (clientSessionConfigs, sessionApplicationTools) until the session ends.
      */
     private _forgetTurnState(sessionId: string): void {
+        this.sessionIdentityModes.delete(sessionId);
         this.sessions.get(sessionId)?.closeWorkflowTools();
         this.workflowBindingRecords.delete(sessionId);
         this.workflowSnapshots.delete(sessionId);
@@ -5436,6 +5740,14 @@ export class SessionManager {
         const effectiveCeiling = Array.isArray(parentCeiling) ? (ownCeiling ?? parentCeiling).filter(name =>
             parentCeiling.includes(name) || parentCeiling.includes(`custom:${name}`)) : ownCeiling;
         if (legacyToolNames) return effectiveCeiling ? { toolCeiling: [...effectiveCeiling] } : {};
+        // A child in a Run-as-me tree gets no Workflow binding: its tools are the identity allowlist (cut by the ceiling).
+        if (await this._identityRestrictedSession(parentSessionId)) {
+            if (agent?.initialRequiredTool && effectiveCeiling
+                && !effectiveCeiling.includes(agent.initialRequiredTool) && !effectiveCeiling.includes(`custom:${agent.initialRequiredTool}`)) {
+                throw new WorkflowToolAuthorityError(`tools leaves out required tool '${agent.initialRequiredTool}'. No child was created.`);
+            }
+            return effectiveCeiling ? { toolCeiling: [...effectiveCeiling] } : {};
+        }
         const authority = captured ?? await this.readSpawnToolAuthority(parentSessionId);
         const { parent, owner } = authority;
         if (parent && (parent.isSystem || !owner)) {
@@ -5488,6 +5800,8 @@ export class SessionManager {
         agent: WorkflowAgentDefinition | null, capturedOwner?: WorkflowToolBinding["owner"] | null): Promise<WorkflowAgentToolOffer> {
         const owner = capturedOwner !== undefined ? capturedOwner
             : this.sessionCatalog ? await resolveEffectiveSpawnOwner(id => this.sessionCatalog!.getSession(id), callerSessionId) : null;
+        const mcpContext: McpIdentityContext = (await this._identityModeOf(callerSessionId)) === "user" ? "me" : "cluster";
+        const contextAdmits = (server: string) => mcpIdentityContextAdmits(this.workerDefaults.mcpIdentityContexts, server, mcpContext);
         const config: SerializableSessionConfig = agent ? {
             boundAgentName: agent.name, ...(agent.packageId ? { boundAgentPackageId: agent.packageId } : {}),
             toolNames: agent.tools ?? [],
@@ -5526,6 +5840,7 @@ export class SessionManager {
                 const ownedMcp = this.workerDefaults.agentMcpServers?.[agent.packageId
                     ? packageAgentKey(agent.packageId, agent.name) : agent.name] ?? {};
                 for (const server of Object.keys(ownedMcp)) {
+                    if (!contextAdmits(server)) continue;
                     const matches = sources.filter(source => visibleCapabilitySource(source, binding.owner)
                         && Object.hasOwn(source.mcpServers, server));
                     const provider = matches.find(source => source.id === (copy?.packageId ?? agent.packageId))
@@ -5561,8 +5876,9 @@ export class SessionManager {
             reservedMcpServerNames: [...new Set([...(this.workerDefaults.deploymentMcpNames ?? []),
                 ...(this.workerDefaults.mcpAllowedAgents?.keys() ?? [])])],
         }) : [])];
-        const mcp = { ...this.workerDefaults.baseMcpServers,
-            ...(agent ? this.workerDefaults.agentMcpServers?.[agent.packageId ? packageAgentKey(agent.packageId, agent.name) : agent.name] : {}) };
+        const mcp = Object.fromEntries(Object.entries({ ...this.workerDefaults.baseMcpServers,
+            ...(agent ? this.workerDefaults.agentMcpServers?.[agent.packageId ? packageAgentKey(agent.packageId, agent.name) : agent.name] : {}) })
+            .filter(([server]) => contextAdmits(server)));
         const native = COPILOT_NATIVE_TOOL_NAMES.filter(name => !NATIVE_EXCLUDED_TOOLS.includes(name)
             && (name !== "task" || this.workerDefaults.nativeSubagents === "sync"));
         const offer = workflowAgentToolOffer(node, scoped ?? binding, sources, [...own, ...defaults], mcp, agent, native);
@@ -5845,6 +6161,77 @@ export class SessionManager {
             if (result.length === 20) break;
         }
         return result;
+    }
+
+    /**
+     * A Run-as-me Workflow script's display-only canvas call (draw/update/read/show_canvas), run host-side with the
+     * Workflow session as the writer through the same canvas operations agent steps use: the target must be named (D1),
+     * must be in the writer's own Run-as-me tree, and the canvas stays display-only. No credential is used.
+     * Returns the canvas result object, or `{ error, code? }`.
+     */
+    async runIdentityScriptCanvasTool(workflowSessionId: string, name: string, rawArgs: unknown): Promise<Record<string, unknown>> {
+        if (!this.sessionCatalog || !this.artifactStore) return { error: `${name} is unavailable: this worker has no canvas store.` };
+        if (!userSessionSettings().canvas) {
+            const refused = identityRouteRefusal(name, "refuse-flag-canvas")!;
+            return { error: refused.message, code: refused.code };
+        }
+        const args: Record<string, any> = rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs) ? rawArgs as Record<string, any> : {};
+        const ops = createCanvasOperations({
+            catalog: this.sessionCatalog, artifactStore: this.artifactStore, factStore: null,
+            writerSessionId: workflowSessionId, workerNodeId: this.workspaceWorkerNodeId ?? os.hostname(), agentIdentity: null, mode: "script",
+        });
+        const target = {
+            ...(args.slot !== undefined ? { slot: args.slot } : {}),
+            ...(args.session_id !== undefined ? { session_id: String(args.session_id) } : {}),
+        };
+        const note = args.note ? String(args.note) : undefined;
+        switch (name) {
+            case "draw_canvas": {
+                if (args.html !== undefined && typeof args.html !== "string") return { error: "html must be a string (the complete document; empty string clears)." };
+                const fromArtifact = args.fromArtifact && typeof args.fromArtifact === "object" ? args.fromArtifact : null;
+                if ((typeof args.html === "string") === Boolean(fromArtifact)) return { error: "pass exactly one source — html or fromArtifact." };
+                if (fromArtifact && !String(fromArtifact.filename || "").trim()) return { error: "fromArtifact.filename is required." };
+                if (typeof args.html === "string" && Buffer.byteLength(args.html, "utf8") > 900_000) return { error: "canvas document is over 900 KB." };
+                const result: any = await ops.drawCanvas({
+                    ...target, ...(args.name !== undefined ? { name: String(args.name) } : {}),
+                    ...(typeof args.html === "string" ? { html: args.html } : {}),
+                    ...(fromArtifact ? { fromArtifact: {
+                        ...(fromArtifact.sessionId ? { sessionId: String(fromArtifact.sessionId) } : {}),
+                        filename: String(fromArtifact.filename),
+                        ...(fromArtifact.expectedSha256 ? { expectedSha256: String(fromArtifact.expectedSha256) } : {}),
+                    } } : {}),
+                    note,
+                    ...(args.responseContract !== undefined ? { responseContract: args.responseContract } : {}),
+                });
+                if (result?.error) return result;
+                return { drawn: true, rev: result.rev, ...(result.slot ? { slot: result.slot } : {}), sizeBytes: result.sizeBytes };
+            }
+            case "update_canvas": {
+                const hasData = args.data !== undefined;
+                if (hasData === (args.patch !== undefined)) return { error: "pass exactly one of data or patch." };
+                const body = hasData ? args.data : args.patch;
+                if (!body || typeof body !== "object" || Array.isArray(body)) return { error: `${hasData ? "data" : "patch"} must be a JSON object.` };
+                if (Buffer.byteLength(JSON.stringify(body), "utf8") > 32_768) return { error: "tick is over the 32768-byte cap." };
+                const result: any = await ops.updateCanvas({ ...(hasData ? { data: body } : { patch: body }), note, ...target });
+                if (result?.error) return result;
+                return { updated: true, mode: result.mode ?? (hasData ? "data" : "patch"),
+                    ...(result.dataRev !== undefined ? { dataRev: result.dataRev } : {}), ...(result.seq !== undefined ? { seq: result.seq } : {}) };
+            }
+            case "show_canvas": {
+                const result: any = await ops.showCanvas(target);
+                if (result?.error) return result;
+                return { presented: true, slot: result.slot, rev: result.rev };
+            }
+            case "read_canvas": {
+                const result: any = await ops.readCanvas({
+                    offset: args.offset, maxBytes: args.maxBytes, manifestOnly: Boolean(args.manifestOnly),
+                    includeData: Boolean(args.include_data ?? args.includeData), ...target,
+                });
+                return result;
+            }
+            default:
+                return { error: `${name} is not a display-only canvas tool.` };
+        }
     }
 
     /**
@@ -6213,11 +6600,12 @@ export class SessionManager {
     }
 
     /** The fact tools a session gets. */
-    private _createSessionFactTools(opts: { agentIdentity?: string; isCrawler: boolean }): Tool<any>[] {
+    private _createSessionFactTools(opts: { agentIdentity?: string; isCrawler: boolean; factsDisabled?: boolean }): Tool<any>[] {
         const factStore = this.factStore;
         if (!factStore) return [];
         return createFactTools({
             factStore,
+            factsDisabled: opts.factsDisabled === true,
             reservedFactPrefixes: this.workerDefaults?.reservedFactPrefixes ?? null,
             getLineageSessionIds: this._getLineageSessionIds ?? undefined,
             agentIdentity: opts.agentIdentity,
@@ -6225,6 +6613,8 @@ export class SessionManager {
             // artifact to) the artifact store, so fact bytes never ride the
             // model's context.
             artifactStore: this.artifactStore ?? null,
+            // Identity sessions: tree checks on foreign session ids and identity facts.
+            catalog: this.sessionCatalog ?? null,
             isCrawler: opts.isCrawler,
             // Enhanced tools light up only when the store is an EnhancedFactStore.
             // Pass it when EITHER capability is present: search powers
@@ -6272,16 +6662,18 @@ export class SessionManager {
     }
 
     /** The graph tools a session gets, or none without a graph store. Shared like the fact tools. */
-    private _createSessionGraphTools(opts: { agentIdentity?: string; isCrawler: boolean }): Tool<any>[] {
+    private _createSessionGraphTools(opts: { agentIdentity?: string; isCrawler: boolean; factsDisabled?: boolean }): Tool<any>[] {
         const factStore = this.factStore;
         if (!this.graphStore || !factStore) return [];
         return createGraphTools({
             graphStore: this.graphStore,
             factStore,
+            factsDisabled: opts.factsDisabled === true,
             reservedFactPrefixes: this.workerDefaults?.reservedFactPrefixes ?? null,
             agentIdentity: opts.agentIdentity,
             isCrawler: opts.isCrawler,
             agentId: opts.agentIdentity,
+            catalog: this.sessionCatalog ?? null,
             // Graph reads use the SAME lineage visibility as read_facts. The
             // tuner branch inside createGraphTools forces unrestricted; for
             // everyone else this resolves their granted lineage sessions.
@@ -6457,8 +6849,11 @@ export class SessionManager {
         return content;
     }
 
-    private _buildKnowledgeToolInstructionsSection(sessionId: string, agentIdentity?: string): SectionOverride | undefined {
+    private _buildKnowledgeToolInstructionsSection(sessionId: string, agentIdentity?: string,
+        config?: { identityRestricted?: boolean }): SectionOverride | undefined {
         if (!this.factStore || agentIdentity === "facts-manager") return undefined;
+        // The fact store is off in identity sessions, so their prompt names no knowledge tool.
+        if (config?.identityRestricted === true) return undefined;
 
         // Capability-aware knowledge block (enhancedfactstore 07 §1.5/§1.6). Three
         // independent axes drive the content: enhanced-search facts, whether an
@@ -6935,10 +7330,14 @@ export class SessionManager {
             ? workflowSessionGuidance(testMode, { scripts: this.workflowScriptsEnabled, clockWaits: requestTurn, requests: requestTurn,
                 insideWorkflow: config.workflowInsideWorkflow === true })
             : workflowContext === "off" ? WORKFLOW_CONTEXT_STUB : null;
-        const frameworkBase = [base, workflowText].filter(Boolean).join("\n\n");
+        // A Run-as-me session has no Workflow tools, and facts and display-only canvases only inside its tree: its base drops those sections and says so plainly.
+        const frameworkBase = config.identityRestricted === true
+            ? identitySessionBasePrompt([base, workflowText].filter(Boolean).join("\n\n"), config.identityPrincipal,
+                { canvas: config.identityTreeCanvas === true, workflows: config.identityTreeWorkflows === true })
+            : [base, workflowText].filter(Boolean).join("\n\n");
         const boundAgentName = config.boundAgentName;
         const layerKind = config.promptLayering?.kind ?? (boundAgentName ? "app-agent" : undefined);
-        const knowledgeToolInstructions = this._buildKnowledgeToolInstructionsSection(sessionId, config.agentIdentity);
+        const knowledgeToolInstructions = this._buildKnowledgeToolInstructionsSection(sessionId, config.agentIdentity, config);
         const lastInstructions = this._buildLastInstructionsSection(sessionId, config, boundAgentCopy);
         const additionalSections = knowledgeToolInstructions
             ? { tool_instructions: knowledgeToolInstructions, last_instructions: lastInstructions }

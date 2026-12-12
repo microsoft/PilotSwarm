@@ -478,3 +478,28 @@ test("packages/app/package.json files and deploy/Dockerfile.portal both ship web
         "deploy/Dockerfile.portal COPY must include packages/app/web/compression.js",
     );
 });
+
+test("every web module server.js loads is shipped by package.json files and deploy/Dockerfile.portal", () => {
+    const testDir = path.dirname(new URL(import.meta.url).pathname);
+    const webDir = path.resolve(testDir, "..");
+    const appPkg = JSON.parse(fs.readFileSync(path.resolve(webDir, "../package.json"), "utf8"));
+    const dockerfilePortal = fs.readFileSync(path.resolve(webDir, "../../../deploy/Dockerfile.portal"), "utf8");
+    const seen = new Set();
+    const queue = ["server.js"];
+    while (queue.length) {
+        const rel = queue.shift();
+        if (seen.has(rel)) continue;
+        seen.add(rel);
+        const src = fs.readFileSync(path.join(webDir, rel), "utf8");
+        for (const m of src.matchAll(/(?:^|\n)\s*(?:import|export)\b[^;]*?from\s+["'](\.{1,2}\/[^"']+)["']/g)) {
+            const next = path.relative(webDir, path.resolve(path.dirname(path.join(webDir, rel)), m[1]));
+            if (!next.startsWith("..")) queue.push(next);
+        }
+    }
+    const topLevel = [...seen].filter((f) => !f.includes("/")).sort();
+    assert.ok(topLevel.includes("identity-credential-providers.js"));
+    const missingPkg = topLevel.filter((f) => !appPkg.files.includes(`web/${f}`));
+    assert.deepEqual(missingPkg, [], "packages/app/package.json files must list these web modules");
+    const missingDocker = topLevel.filter((f) => !dockerfilePortal.includes(`packages/app/web/${f}`));
+    assert.deepEqual(missingDocker, [], "deploy/Dockerfile.portal must COPY these web modules");
+});

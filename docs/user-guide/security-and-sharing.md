@@ -194,6 +194,8 @@ Operators control the posture with these environment variables:
 | `AUTHZ_ENFORCE_OWNERSHIP` | `true` / `false` | Enforce the rules above. `false` = legacy everyone-sees-everything, but still records would-be denials for a safe dark-launch. |
 | `SESSIONS_DEFAULT_VISIBILITY` | `private` / `shared_read` / `shared_write` | Visibility for newly created sessions. `shared_write` reproduces the old trusted-team behavior. |
 | `SESSIONS_SYSTEM_VISIBILITY` | `read` / `admin` | Whether users can see system sessions at all. |
+| `PILOTSWARM_USER_SESSION_INTERACTION` | `isolated` / `open` | Whether sessions with different identity bindings (a regular session and a Run-as-me session, or two people's Run-as-me sessions) may message, control, inspect or read each other. Default `open`, as for regular sessions; `isolated` keeps them apart. |
+| `PILOTSWARM_USER_SESSION_WORKFLOWS`, `_STEP_KINDS`, `_CANVAS`, `_CANVAS_SCRIPTS` | see [Configuration](../developer/reference/configuration.md) | What Run-as-me sessions may use: Workflows, step kinds (`script`, `agent`), canvases, canvas page scripts. All are on by default, as for regular sessions. |
 
 `SESSIONS_DEFAULT_VISIBILITY` affects only sessions created after the setting
 is deployed. Migration `0029` stamps existing sessions as `private`; changing
@@ -201,6 +203,102 @@ the default does not reopen them. Before enabling ownership enforcement on an
 existing collaborative stamp, explicitly share/update the session trees that
 should remain collaborative, or leave enforcement disabled while owners make
 that transition.
+
+## Audit of calls made as you (Run-as-me)
+
+In a Run-as-me session, a tool that acts as you (one that declares
+`identityCredential: "user"`) sends your delegated token to the service. The deployment decides whether
+PilotSwarm also keeps its own record of each such call, with the worker setting
+`PILOTSWARM_IDENTITY_TOOL_AUDIT`:
+
+| Value | Meaning |
+|---|---|
+| unset or `off` | No internal per-call audit. No row is written for any call: chat, agent step or Workflow script step. The only records are the services' own audit logs (under your name) and the worker's `[identity] ...` log line. |
+| `on` | One row per call in the `identity_tool_calls` table. |
+
+Any other value, a blank one included, stops the worker at startup with
+`IDENTITY_TOOL_AUDIT_INVALID`, naming the setting.
+
+With the audit on, each row names:
+
+- you (provider and subject) and the root of your session tree;
+- the session whose tool ran: your chat session, an agent step's session, or
+  the Workflow's session for a script step;
+- for a Workflow script step, also its run, node execution and step;
+- the tool, the service (the resource key from `PILOTSWARM_IDENTITY_TOKEN_RESOURCES`), the start and end time;
+- the outcome: `attempt` while the call runs, then `ok`, `HTTP_<status>`, an
+  error code, or `IDENTITY_OUTCOME_UNKNOWN` when the request left and no answer
+  came back. A call refused before it is sent gets one row with the refusal's
+  code.
+
+Each row also holds the call's base URL (scheme, host and path, at most 512
+characters) and its route template. A row never holds a token, a header, the
+query string, the request body or the result. The row is written before the call is sent; if it
+cannot be written, nothing is sent. If the audit is on and the deployment has
+no audit table, calls made as you are refused rather than run unaudited.
+
+Row-level security limits reads to the owner's own rows, and lets a row change
+only from `attempt` to its final outcome, once.
+
+## Delegated tools and credentials (Run-as-me)
+
+A Run-as-me tree never mixes identities. Every outbound authenticated call uses
+your token, through the token broker. A tool with no user-token path is refused
+with `IDENTITY_USER_AUTH_UNAVAILABLE`. Tree-local tools (canvas, tree facts,
+Workflows, spawn, messaging inside the tree) make no authenticated outbound call,
+so they run as in any other session. Inside an identity tree, the worker's own
+credential sources (`DefaultAzureCredential`, workload-identity token reads)
+throw `IDENTITY_STAMP_CREDENTIAL_REFUSED`.
+
+**Resources.** The deployment names every service a tool may ask your token
+for in `PILOTSWARM_IDENTITY_TOKEN_RESOURCES` (JSON
+`{key: {displayName, resource, audiences?}}`); there are no built-in
+resources. The Allow prompt and Connected sessions show the resource's
+`displayName`. The browser asks Entra for `<resource>/.default` only.
+
+**How a tool declares its credential.** Each tool the application registers
+declares one of:
+
+| `identityCredential` | In a Run-as-me session |
+|---|---|
+| `"user"` | Acts as you. Its handler gets `ctx.userFetch` and calls the service only through it. |
+| `"stamp"` | Uses the deployment's own credential, so it is refused with `IDENTITY_USER_AUTH_UNAVAILABLE`. |
+| none | Treated as stamp (fail closed), unless it is a tree-local platform tool. |
+
+Regular sessions are unchanged. A tool cannot claim `"user"` through its
+description, and a platform or stamp tool never becomes a user tool.
+
+**`ctx.userFetch({ audience, describe }, url, init)`.** `audience` must be the
+`resource` or one of the `audiences` of a configured resource; anything else
+refuses with `IDENTITY_TOKEN_RESOURCE_UNKNOWN`. `describe` is
+`{ routeTemplate, target, readOnly, action? }`: the route template (for example
+`/{project}/items/{id}`) and short target the Allow prompt shows. The prompt
+never shows prompt text, a query string or a body. `init` takes `method`,
+`headers`, `body`, `timeoutMs`, `signal`, `maxResponseBytes` and an optional
+`rateLimit: { key, calls, windowMs }`. The SDK attaches your token as a bearer
+header, sends one request and returns the `Response`; the token never reaches
+the tool, its result, an event or a log.
+
+**What the SDK enforces: transport hygiene only.**
+
+- https only; no user name, password or port in the URL
+  (`IDENTITY_DELEGATED_URL_INVALID`);
+- redirects are refused, so the token is never forwarded
+  (`IDENTITY_DELEGATED_REQUEST_FAILED`);
+- the tool may not set `Authorization`, `Proxy-Authorization`, `Cookie` or a
+  method-override header (`IDENTITY_TOOL_NOT_SUPPORTED`);
+- the response is capped at 16 MiB (`IDENTITY_DELEGATED_RESPONSE_TOO_LARGE`)
+  and the call times out after 60 s by default;
+- an optional per-session rate limit refuses with `IDENTITY_RATE_LIMITED`,
+  naming the seconds to wait before a retry;
+- an expired token is never sent, a revoke seen by the last check before the
+  send stops the call (best effort), and an abort before the send sends
+  nothing.
+
+**What the hosting application owns.** Which hosts, paths, methods and
+parameters a tool may use (its host allow-list and request rules) is the
+application's policy. The tool checks it before it calls `userFetch`. The SDK
+keeps no host allow-list.
 
 ## A note on prompt-injection blast radius
 

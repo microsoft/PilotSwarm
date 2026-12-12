@@ -41,8 +41,9 @@ function runtimeWith({ enforce }) {
     runtime.authz = { ...runtime.authz, enforce };
     const owner = { provider: "dev", subject: "alice" };
     runtime.transport = {
+        getSessionIdentities: async () => new Map(),
         getSessionAccess: async (sessionId, viewer) => (sessionId === "missing" ? null : {
-            rootSessionId: sessionId,
+            identityMode: "managed", rootSessionId: sessionId,
             isSystem: false,
             visibility: sessionId === "shared" ? "shared_write" : "private",
             owner: { ...owner, displayName: "Alice" },
@@ -96,7 +97,7 @@ test("the Portal still offers and sends an owner answer after approval owner mas
     assert.deepEqual(shown.owner, approval.owner);
     const command = { operation: "approval_respond", approval_id: "visit", decision: "approved" };
     await runtime.call("updateWorkflow", { sessionId: "shared", command }, as("alice"));
-    assert.deepEqual(calls, [["shared", command, { principal: { provider: "dev", subject: "alice" } }]]);
+    assert.deepEqual(calls, [["shared", command, { principal: { provider: "dev", subject: "alice" }, identityAccess: { owner: { provider: "dev", subject: "alice" } } }]]);
 });
 
 test("approval reads distinguish owner consent from admin management and shared writing", async () => {
@@ -135,7 +136,7 @@ for (const enforce of [true, false]) {
         const command = { operation: "pause", operation_id: "p-1", actor: { kind: "agent", sessionId: "s9" } };
         // The owner commands it; the transport gets the command as it is and the signed-in caller as the principal.
         assert.deepEqual(await runtime.call("updateWorkflow", { sessionId: "s1", command }, as("alice")), { workflowId: "s1", operation: "pause" });
-        assert.deepEqual(calls, [["s1", command, { principal: { provider: "dev", subject: "alice" } }]]);
+        assert.deepEqual(calls, [["s1", command, { principal: { provider: "dev", subject: "alice" }, identityAccess: { owner: { provider: "dev", subject: "alice" } } }]]);
         // Someone who cannot see it, someone it is shared with for writing, and a session that does not exist: refused, even
         // with the switch off, and nothing reaches the transport.
         for (const [sessionId, subject] of [["s1", "bob"], ["shared", "bob"], ["missing", "alice"]]) {
@@ -147,11 +148,11 @@ for (const enforce of [true, false]) {
         assert.ok(audits.some((entry) => entry.action === "updateWorkflow" && entry.decision === "deny"));
         // An admin outside the owner's visibility commands it, audited as break-glass, as the admin.
         await runtime.call("updateWorkflow", { sessionId: "s1", command }, as("ada", "admin"));
-        assert.deepEqual(calls.at(-1)[2], { principal: { provider: "dev", subject: "ada" } });
+        assert.deepEqual(calls.at(-1)[2], { principal: { provider: "dev", subject: "ada" }, identityAccess: { owner: { provider: "dev", subject: "ada" } } });
         assert.ok(audits.some((entry) => entry.action === "updateWorkflow" && entry.sessionId === "s1" && entry.decision === "break_glass"));
         // The session a command comes from, when the caller names one, is passed on to the client (review SF-2).
         await runtime.call("updateWorkflow", { sessionId: "s1", command, originatingSessionId: "node-owner" }, as("alice"));
-        assert.deepEqual(calls.at(-1)[2], { principal: { provider: "dev", subject: "alice" }, originatingSessionId: "node-owner" });
+        assert.deepEqual(calls.at(-1)[2], { principal: { provider: "dev", subject: "alice" }, identityAccess: { owner: { provider: "dev", subject: "alice" } }, originatingSessionId: "node-owner" });
     });
 }
 
@@ -163,8 +164,9 @@ async function routeHarness(answer) {
     runtime.start = async () => {};
     runtime.authz = { ...runtime.authz, enforce: false };
     runtime.transport = {
+        getSessionIdentities: async () => new Map(),
         getSessionAccess: async (sessionId, viewer) => ({
-            rootSessionId: sessionId, isSystem: false, visibility: "private", owner: { ...owner, displayName: "Alice" },
+            identityMode: "managed", rootSessionId: sessionId, isSystem: false, visibility: "private", owner: { ...owner, displayName: "Alice" },
             viewerIsOwner: viewer.provider === owner.provider && viewer.subject === owner.subject, viewerShareAccess: null,
         }),
         recordAuthzAudit: async () => {},
@@ -206,7 +208,7 @@ test("over HTTP: the receipt, the refusals with their status and safe details, t
         const ok = await post({ operation: "pause", operation_id: "p-1" });
         assert.equal(ok.status, 200);
         assert.deepEqual(ok.body, { ok: true, result: { workflowId: "w", operation: "pause", replayed: false } });
-        assert.deepEqual(h.calls[0], ["w", { operation: "pause", operation_id: "p-1" }, { principal: { provider: "dev", subject: "alice" } }]);
+        assert.deepEqual(h.calls[0], ["w", { operation: "pause", operation_id: "p-1" }, { principal: { provider: "dev", subject: "alice" }, identityAccess: { owner: { provider: "dev", subject: "alice" } } }]);
 
         const denied = await post({ operation: "set_vars", operation_id: "k-1" });
         assert.equal(denied.status, 403);
@@ -306,7 +308,7 @@ for (const enforce of [true, false]) {
         assert.equal(calls.length, 1);
         assert.equal(calls[0][1], "s1");
         assert.equal(calls[0][2].payload, null);
-        assert.deepEqual(calls[0][3], { principal: { provider: "dev", subject: "alice" } });
+        assert.deepEqual(calls[0][3], { principal: { provider: "dev", subject: "alice" }, identityAccess: { owner: { provider: "dev", subject: "alice" } } });
 
         // Unrelated user -> 404 NOT_FOUND; shared_write user -> 403 FORBIDDEN; missing -> 404 NOT_FOUND.
         await assert.rejects(runtime.call("sendWorkflowInput", { sessionId: "s1", ...input }, as("bob")),
@@ -320,12 +322,12 @@ for (const enforce of [true, false]) {
 
         // Admin succeeds with break-glass audit.
         await runtime.call("sendWorkflowInput", { sessionId: "s1", ...input }, as("ada", "admin"));
-        assert.deepEqual(calls.at(-1)[3], { principal: { provider: "dev", subject: "ada" } });
+        assert.deepEqual(calls.at(-1)[3], { principal: { provider: "dev", subject: "ada" }, identityAccess: { owner: { provider: "dev", subject: "ada" } } });
         assert.ok(audits.some((entry) => entry.action === "sendWorkflowInput" && entry.sessionId === "s1" && entry.decision === "break_glass"));
 
         // originatingSessionId forwarded to transport.
         await runtime.call("sendWorkflowInput", { sessionId: "s1", ...input, originatingSessionId: "agent-1" }, as("alice"));
-        assert.deepEqual(calls.at(-1)[3], { principal: { provider: "dev", subject: "alice" }, originatingSessionId: "agent-1" });
+        assert.deepEqual(calls.at(-1)[3], { principal: { provider: "dev", subject: "alice" }, identityAccess: { owner: { provider: "dev", subject: "alice" } }, originatingSessionId: "agent-1" });
     });
 }
 
@@ -336,8 +338,9 @@ test("sendWorkflowInput over HTTP: preserves falsy payloads, forged sessionId ca
     runtime.start = async () => {};
     runtime.authz = { ...runtime.authz, enforce: false };
     runtime.transport = {
+        getSessionIdentities: async () => new Map(),
         getSessionAccess: async (sessionId, viewer) => ({
-            rootSessionId: sessionId, isSystem: false, visibility: "private", owner: { ...owner, displayName: "Alice" },
+            identityMode: "managed", rootSessionId: sessionId, isSystem: false, visibility: "private", owner: { ...owner, displayName: "Alice" },
             viewerIsOwner: viewer.provider === owner.provider && viewer.subject === owner.subject, viewerShareAccess: null,
         }),
         recordAuthzAudit: async () => {},

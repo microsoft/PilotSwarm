@@ -63,7 +63,7 @@ async function sessionFixture(run) {
     let role = "user";
     let row = { sessionId: id, owner: viewer.principal, isSystem: false };
     const configs = [];
-    const catalog = { getSession: async () => row, getUserRole: async () => ({ role, seenAt: new Date() }),
+    const catalog = { getSession: async () => row, getSessionIdentity: async id => ({ mode: "managed", provider: null, subject: null, rootSessionId: id }), getUserRole: async () => ({ role, seenAt: new Date() }),
         getSessionAccess: vi.fn(async () => ({ rootSessionId: id, isSystem: false, visibility: "private", viewerIsOwner: false, viewerShareAccess: null })),
         recordEvents: async () => {}, motds: { create: vi.fn(async () => ({ motdId: "1" })) } };
     const manager = new SessionManager(undefined, null, { nativeSubagents: "off" }, join(home, "session-state"));

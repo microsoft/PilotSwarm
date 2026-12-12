@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { requireWorkflowScripts } from "./scripts-gate.js";
+import { requireWorkflowStepKinds } from "./step-kind-policy.js";
 import { WORKFLOW_TEST_BENCH_KIND } from "./test-bench.js";
 import { resolveEffectiveSpawnOwner, type SessionCatalog } from "../cms.js";
 import type { SessionOwnerInfo, WorkflowWorkspace } from "../types.js";
@@ -89,7 +90,7 @@ export { WORKFLOW_INPUT_TTL_SECONDS } from "./store.js";
 export interface WorkflowHost {
     readPackagePins?: (workflowSessionId: string) => Promise<import("./package-pins.js").WorkflowPackagePin[]>;
     catalog: Pick<SessionCatalog, "getSession" | "getSessionCreationConfig" | "createWorkflowSession">
-        & Partial<Pick<SessionCatalog, "getChildOutcome" | "softDeleteSession" | "getSessionCapabilities">>;
+        & Partial<Pick<SessionCatalog, "getChildOutcome" | "softDeleteSession" | "getSessionCapabilities" | "getSessionIdentity">>;
     store: WorkflowStore;
     duroxideClient: {
         startOrchestrationVersioned(instanceId: string, name: string, input: unknown, version: string): Promise<void>;
@@ -108,6 +109,12 @@ export interface WorkflowHost {
      * started, before anything is written (WORKFLOW_SCRIPTS_DISABLED, naming the setting). Absent: not known, no refusal.
      */
     scripts?: boolean;
+    /**
+     * The deployment's step-kind policy (PILOTSWARM_WORKFLOW_STEP_KINDS, step-kind-policy.ts). A definition with a step
+     * kind its session's mode may not run is refused when it is saved, tested or started (WORKFLOW_STEP_KIND_NOT_ALLOWED).
+     * Absent or null: no policy, no refusal (the worker still checks each step before it starts).
+     */
+    stepKinds?: import("./step-kind-policy.js").WorkflowStepKindPolicy | null;
     /**
      * Resolve a named agent as an agent state's child would be bound to it
      *: the definition the caller's
@@ -960,6 +967,7 @@ export async function createWorkflow(host: WorkflowHost, request: CreateWorkflow
     const structuralCompiled = compileWorkflow(request.yaml);
     // Keep fresh refusals ahead of receipt lookup and model parsing.
     requireWorkflowScripts(host, structuralCompiled.ir, request.start ? "start" : "save");
+    await requireWorkflowStepKinds(host, structuralCompiled.ir, request.parentSessionId ?? null, request.start ? "start" : "save");
     const requestedPublish = request.publish === true || Boolean(request.start);
     requirePublishable(structuralCompiled, requestedPublish);
     const startInputs = request.start ? request.start.inputs : null;
@@ -1210,6 +1218,7 @@ export async function applyWorkflowUpdate(
         requireStorableYaml(command.yaml);
         const structuralCompiled = compileWorkflow(command.yaml);
         requireWorkflowScripts(host, structuralCompiled.ir, "save");
+        await requireWorkflowStepKinds(host, structuralCompiled.ir, workflowSessionId, "save");
         const compiled = await workflowSaveCompilation(structuralCompiled, host.decisionCapability);
         stored = await host.store.replaceDraft({
             workflowSessionId, expectedRevision: command.expectedRevision, yaml: command.yaml, compiled,
@@ -1227,6 +1236,7 @@ export async function applyWorkflowUpdate(
         const revisionIr = revision?.valid && revision.irSha256
             ? await host.store.readRevisionIr(workflowSessionId, command.expectedRevision, revision.irSha256) : null;
         requireWorkflowScripts(host, revisionIr, startInputs ? "start" : "save");
+        await requireWorkflowStepKinds(host, revisionIr, workflowSessionId, startInputs ? "start" : "save");
         let requestedModels: WorkflowAgentModels | null = null;
         if (command.operation === "publish_and_start") {
             validateRunInputs(revisionIr, revision?.irSha256 ?? null, command.inputs);
@@ -1305,6 +1315,7 @@ export async function applyWorkflowUpdate(
         if (definition?.state !== "deleted" && definition?.publishedIrSha256) {
             validateRunInputs(publishedIr, definition.publishedIrSha256, command.inputs);
             requireWorkflowScripts(host, publishedIr, "start");
+            await requireWorkflowStepKinds(host, publishedIr, workflowSessionId, "start");
         }
         const hasDecision = workflowDecisionNodes(publishedIr).length > 0;
         const deleted = definition?.state === "deleted";
@@ -1916,6 +1927,7 @@ export async function startWorkflowTest(host: WorkflowHost, workflowSessionId: s
         }
     }
     requireWorkflowScripts(host, ir, "test");
+    await requireWorkflowStepKinds(host, ir, workflowSessionId, "test");
     validateRunInputs(ir, revision?.irSha256 ?? null, command.inputs);
     const fixturesText = canonicalJson(command.fixtures);
     const requested = requestedWorkflowModels(command);

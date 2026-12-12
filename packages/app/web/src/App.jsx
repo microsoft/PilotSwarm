@@ -12,6 +12,7 @@ import { getTheme, matchesMobileViewport } from "pilotswarm/ui-core";
 import { selectSessionFilterExceptionNotice, selectStatusBar } from "pilotswarm/ui-core";
 import { BrowserPortalTransport } from "./browser-transport.js";
 import { usePortalAuth } from "./auth-client.js";
+import { loadBrowserDelegatedCredentialAdapters } from "./browser-credential-adapter-loader.js";
 import { PILOTSWARM_PORTAL_VERSION_LABEL } from "./version.js";
 import { createHeaderAccent } from "./header-accent.js";
 import {
@@ -131,7 +132,9 @@ function ensureFaviconLink(href) {
     link.setAttribute("href", resolvedHref);
 }
 
-async function fetchPortalConfig() {
+let portalConfigPromise = null;
+
+async function loadPortalConfig() {
     const response = await fetch("/api/portal-config");
     if (!response.ok) {
         throw new Error(`Failed to load portal config (${response.status})`);
@@ -140,10 +143,16 @@ async function fetchPortalConfig() {
     if (payload?.ok === false) {
         throw new Error(payload.error || "Failed to load portal config");
     }
+    await loadBrowserDelegatedCredentialAdapters(payload?.portal?.browserDelegatedCredentialAdapters);
     return {
         portal: payload?.portal || DEFAULT_PORTAL_CONFIG.portal,
         auth: payload?.auth || DEFAULT_PORTAL_CONFIG.auth,
     };
+}
+
+function fetchPortalConfig() {
+    portalConfigPromise ??= loadPortalConfig();
+    return portalConfigPromise;
 }
 
 function usePortalPublicConfig() {
@@ -679,9 +688,10 @@ function PortalWorkspace({ auth, portal, shellStyle }) {
     const transport = React.useMemo(() => new BrowserPortalTransport({
         getAccessToken: auth.getAccessToken,
         getResourceToken: auth.getResourceToken,
+        getDelegatedValue: auth.getDelegatedValue,
         onUnauthorized: auth.handleUnauthorized,
         onForbidden: auth.handleForbidden,
-    }), [auth.getAccessToken, auth.getResourceToken, auth.handleForbidden, auth.handleUnauthorized]);
+    }), [auth.getAccessToken, auth.getResourceToken, auth.getDelegatedValue, auth.handleForbidden, auth.handleUnauthorized]);
     const controller = React.useMemo(() => createWebPilotSwarmController({
         transport,
         mode: "remote",

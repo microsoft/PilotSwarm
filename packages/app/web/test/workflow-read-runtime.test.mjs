@@ -55,8 +55,9 @@ function runtimeWith({ enforce }) {
     runtime.authz = { ...runtime.authz, enforce };
     const owner = { provider: "dev", subject: "alice" };
     runtime.transport = {
+        getSessionIdentities: async () => new Map(),
         getSessionAccess: async (sessionId, viewer) => (sessionId === "missing" ? null : {
-            rootSessionId: sessionId,
+            identityMode: "managed", rootSessionId: sessionId,
             isSystem: false,
             visibility: sessionId === "shared" ? "shared_read" : "private",
             owner: { ...owner, displayName: "Alice" },
@@ -97,8 +98,9 @@ test("a retained child outcome is authorized through its live owner after the ch
     };
     runtime.transport = {
         getChildOutcome: async (childSessionId) => childSessionId === outcome.childSessionId ? outcome : null,
+        getSessionIdentities: async () => new Map(),
         getSessionAccess: async (sessionId, viewer) => sessionId === "owner" ? {
-            rootSessionId: "owner", isSystem: false, visibility: "private", owner: { ...owner, displayName: "Alice" },
+            identityMode: "managed", rootSessionId: "owner", isSystem: false, visibility: "private", owner: { ...owner, displayName: "Alice" },
             viewerIsOwner: viewer.provider === owner.provider && viewer.subject === owner.subject, viewerShareAccess: null,
         } : null,
         readWorkflow: async () => retainedRead,
@@ -177,7 +179,7 @@ test("with the ownership switch off, other session:read operations are still onl
     runtime._recordAudit = (entry) => { audits.push(entry); };
     runtime._getAccessSnapshot = async () => ({ rootSessionId: "s1", isSystem: false, visibility: "private",
         owner: { provider: "dev", subject: "alice" }, viewerIsOwner: false, viewerShareAccess: null });
-    runtime.transport = { getSessionAccess: async () => null };
+    runtime.transport = { getSessionIdentities: async () => new Map(), getSessionAccess: async () => null };
     decisions.push(await runtime._gateSession("getSessionEvents", "session:read", "s1", as("bob"), { owner: { provider: "dev", subject: "bob" }, isAdmin: false }));
     assert.equal(decisions.length, 1);
     assert.ok(audits.some((entry) => entry.action === "getSessionEvents" && entry.decision === "would_deny"));
@@ -248,8 +250,9 @@ async function routeHarness({ config, enforce = true, shared = [] } = {}) {
     runtime.start = async () => {};
     runtime.authz = { ...runtime.authz, enforce };
     runtime.transport = {
+        getSessionIdentities: async () => new Map(),
         getSessionAccess: async (sessionId, viewer) => (sessionId === "missing" ? null : {
-            rootSessionId: sessionId, isSystem: false, visibility: shared.includes(sessionId) ? "shared_read" : "private", owner: { ...owner, displayName: "Alice" },
+            identityMode: "managed", rootSessionId: sessionId, isSystem: false, visibility: shared.includes(sessionId) ? "shared_read" : "private", owner: { ...owner, displayName: "Alice" },
             viewerIsOwner: viewer.provider === owner.provider && viewer.subject === owner.subject, viewerShareAccess: null,
         }),
         recordAuthzAudit: async () => {},
@@ -556,8 +559,9 @@ test("R2-SF-2 and S-SF-F2: a reader who cannot change the workflow gets only its
     runtime.start = async () => {};
     runtime.authz = { ...runtime.authz, enforce: true };
     runtime.transport = {
+        getSessionIdentities: async () => new Map(),
         getSessionAccess: async (sessionId, viewer) => ({
-            rootSessionId: sessionId, isSystem: false, visibility: "shared_read", owner: { ...owner, displayName: "Alice" },
+            identityMode: "managed", rootSessionId: sessionId, isSystem: false, visibility: "shared_read", owner: { ...owner, displayName: "Alice" },
             viewerIsOwner: viewer.provider === owner.provider && viewer.subject === owner.subject, viewerShareAccess: null,
         }),
         recordAuthzAudit: async () => {},
@@ -642,8 +646,9 @@ test("S2SF-F1: a reader gets no agent state's inline prompt on the Workflow rout
     runtime.start = async () => {};
     runtime.authz = { ...runtime.authz, enforce: true };
     runtime.transport = {
+        getSessionIdentities: async () => new Map(),
         getSessionAccess: async (sessionId, viewer) => ({
-            rootSessionId: sessionId, isSystem: false, visibility: "shared_read", owner: { ...owner, displayName: "Alice" },
+            identityMode: "managed", rootSessionId: sessionId, isSystem: false, visibility: "shared_read", owner: { ...owner, displayName: "Alice" },
             viewerIsOwner: viewer.provider === owner.provider && viewer.subject === owner.subject, viewerShareAccess: null,
         }),
         recordAuthzAudit: async () => {},

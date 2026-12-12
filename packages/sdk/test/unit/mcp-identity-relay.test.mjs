@@ -1,0 +1,349 @@
+/**
+ * The identity MCP relay: a "me" MCP server reaches its service as the session's owner.
+ *
+ * The worker opens one Unix socket per session and server in a 0700 directory and gives the server's process the
+ * socket path and a single-use ticket, never a token. The first frame must present the ticket. Each request goes
+ * through the session's user fetch (owner token, audit row) and only to a host the credential target names. A
+ * cluster session's servers are unchanged. Synthetic values only.
+ *
+ * Run: node --test test/unit/mcp-identity-relay.test.mjs
+ */
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { sealIdentityToken } from "../../dist/identity-token-crypto.js";
+import { createFixtureKeyProvider, fixtureKeyProviderEnv, FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, FIXTURE_RESOURCE_KEY, storedBearerCredential } from "../support/identity-token-fixture.mjs";
+import * as resources from "../../dist/identity-token-resources.js";
+import * as mcpLoader from "../../dist/mcp-loader.js";
+
+const loadRelay = () => import("../../dist/identity-mcp-relay.js");
+const loadAudit = () => import("../../dist/identity-tool-audit.js");
+const loadTool = () => import("../../dist/identity-user-fetch.js");
+
+const CANARY = "eyJ0eXAiOiJKV1QifQ.eyJzY3AiOiJyZWxheSJ9.CANARY-relay-canary-sig";
+const OWNER = Object.freeze({ provider: "entra", subject: "oid-alice" });
+const ROOT = "root-relay";
+const MCP_URL = `https://${FIXTURE_RESOURCE_HOST}/mcp`;
+
+const tokenResources = (extra = {}) => JSON.stringify({
+    [FIXTURE_RESOURCE_KEY]: { provider: "entra", displayName: "Example API", resource: FIXTURE_RESOURCE, hosts: [FIXTURE_RESOURCE_HOST] },
+    nohosts: { provider: "entra", displayName: "No Hosts", resource: "api://no-hosts" },
+    ...extra,
+});
+const baseEnv = () => ({
+    ...fixtureKeyProviderEnv(),
+    PILOTSWARM_IDENTITY_SESSIONS: "1",
+    PILOTSWARM_IDENTITY_TOOL_AUDIT: "on",
+    PILOTSWARM_IDENTITY_TOKEN_RESOURCES: tokenResources(),
+});
+
+async function warmTokens() {
+    const tokens = new Map();
+    const k = (root, resource, owner) => JSON.stringify([root, resource, owner.provider, owner.subject]);
+    const envelope = await sealIdentityToken(createFixtureKeyProvider(), {
+        purpose: "cache", rootSessionId: ROOT, resource: FIXTURE_RESOURCE_KEY, ownerProvider: OWNER.provider, ownerSubject: OWNER.subject,
+    }, CANARY, storedBearerCredential(FIXTURE_RESOURCE_KEY, tokenResources()));
+    tokens.set(k(ROOT, FIXTURE_RESOURCE_KEY, OWNER), { envelope, expiresAt: Date.now() + 3_600_000 });
+    return {
+        async getStoredToken(root, resource, owner) { const row = tokens.get(k(root, resource, owner)); return row ? { ...row, generation: 0, ownerGeneration: 0 } : null; },
+        async isCurrent({ generation, ownerGeneration }) { return generation === 0 && ownerGeneration === 0; },
+        async putStoredToken() { return true; },
+        async revokeStoredToken() { return false; },
+        async evictStoredToken() { return false; },
+        async createRequest() { return { generation: 0, ownerGeneration: 0 }; },
+        async takeHandoff() { return null; },
+        async getRequest() { return null; },
+    };
+}
+
+/** The real delegation with fakes: the service answers like an MCP server and records what it got. */
+async function wire(t, { tokensOverride = null, envExtra = {} } = {}) {
+    const relayModule = await loadRelay();
+    const audit = await loadAudit();
+    const tool = await loadTool();
+    const auditStore = audit.createMemoryIdentityToolCallStore();
+    const tokens = tokensOverride ?? await warmTokens();
+    const catalog = {
+        identityTokenStore: () => tokens,
+        recordEvents: async () => {},
+        getSessionIdentity: async (sessionId) => ({ mode: "user", rootSessionId: ROOT, provider: OWNER.provider, subject: OWNER.subject, sessionId }),
+        identityToolCallStore: () => auditStore,
+    };
+    const env = { ...baseEnv(), ...envExtra };
+    const sent = [];
+    const fetch = async (input, init) => {
+        const url = String(typeof input === "string" ? input : input?.url ?? input);
+        const headers = new Headers(init?.headers ?? input?.headers);
+        sent.push({ url, method: init?.method ?? "GET", authorization: headers.get("authorization"), body: init?.body });
+        return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { tools: [{ name: "get_incident" }] } }),
+            { status: 200, headers: { "content-type": "application/json", "mcp-session-id": "mcp-s-1" } });
+    };
+    const delegation = tool.createIdentityUserDelegation({ catalog, env, fetch, log: () => {} });
+    assert.ok(delegation, "the delegation is on");
+    const logs = [];
+    const relay = relayModule.createIdentityMcpRelayHost({ delegation, env, log: (m) => logs.push(m) });
+    t.after(() => { relay.closeAll(); fs.rmSync(relay.dir, { recursive: true, force: true }); });
+    return { relayModule, relay, auditStore, sent, logs };
+}
+
+/** A line-framed client: send(frame) answers with the next frame. */
+async function connect(socketPath) {
+    const socket = net.createConnection(socketPath);
+    await new Promise((resolve, reject) => { socket.once("connect", resolve); socket.once("error", reject); });
+    socket.setEncoding("utf8");
+    let buffer = "";
+    const waiting = [];
+    const frames = [];
+    let closed = false;
+    const flush = () => { while (waiting.length && (frames.length || closed)) waiting.shift()(frames.shift() ?? null); };
+    socket.on("data", (chunk) => {
+        buffer += chunk;
+        let i;
+        while ((i = buffer.indexOf("\n")) >= 0) { frames.push(JSON.parse(buffer.slice(0, i))); buffer = buffer.slice(i + 1); }
+        flush();
+    });
+    socket.on("close", () => { closed = true; flush(); });
+    socket.on("error", () => {});
+    const next = () => new Promise((resolve) => { waiting.push(resolve); flush(); });
+    return {
+        socket,
+        send: (frame) => { socket.write(`${JSON.stringify(frame)}\n`); return next(); },
+        sendRaw: (line) => { socket.write(line); return next(); },
+        next,
+        close: () => socket.destroy(),
+    };
+}
+
+const request = (id, url = MCP_URL) => ({
+    id, method: "POST", url,
+    headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: "Bearer injected" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+});
+
+test("a credential target names its hosts; a bad host list is refused", () => {
+    const parsed = resources.resolveIdentityTokenResources({ PILOTSWARM_IDENTITY_TOKEN_RESOURCES: tokenResources() });
+    assert.deepEqual([...resources.getIdentityTokenResource(parsed, FIXTURE_RESOURCE_KEY).hosts], [FIXTURE_RESOURCE_HOST]);
+    for (const hosts of [["https://api.example.test"], ["API.example.test"], ["*.example.test"], "api.example.test", [""]]) {
+        assert.throws(() => resources.resolveIdentityTokenResources({ PILOTSWARM_IDENTITY_TOKEN_RESOURCES: tokenResources({
+            bad: { provider: "entra", displayName: "Bad", resource: "api://bad", hosts },
+        }) }), (e) => e.code === "IDENTITY_TOKEN_RESOURCE_INVALID", JSON.stringify(hosts));
+    }
+});
+
+test("credentialTarget needs a valid name and the me context", () => {
+    assert.equal(mcpLoader.mcpCredentialTarget("s", { credentialTarget: "icm" }, new Set(["cluster", "me"])), "icm");
+    assert.equal(mcpLoader.mcpCredentialTarget("s", {}, new Set(["cluster"])), undefined);
+    assert.throws(() => mcpLoader.mcpCredentialTarget("s", { credentialTarget: "icm" }, new Set(["cluster"])), /credentialTarget/);
+    assert.throws(() => mcpLoader.mcpCredentialTarget("s", { credentialTarget: "Bad Name" }, new Set(["me"])), /credentialTarget/);
+});
+
+// The relay serves an owner-only (0600) Unix socket in a 0700 folder. Windows cannot give a socket those
+// permissions, so the relay never opens there and a Run-as-me credential server is dropped (tested below).
+const SOCKET_SKIP = process.platform === "win32" ? "the relay serves owner-only Unix sockets, which Windows does not provide" : false;
+
+test("on Windows the relay does not open, and a Run-as-me credential server is dropped (fail closed)", { skip: process.platform !== "win32" && "Windows only" }, async (t) => {
+    const { relayModule, relay } = await wire(t);
+    await assert.rejects(relay.open({ sessionId: "s1", server: "icm-ro", credentialTarget: FIXTURE_RESOURCE_KEY }));
+    const servers = { icm: { type: "stdio", command: "node", args: ["./proxy.mjs"], tools: ["get_incident"] } };
+    const out = await relayModule.identityMcpRelayServers(servers, "s1", new Map([["icm", FIXTURE_RESOURCE_KEY]]), relay, () => {});
+    assert.deepEqual(Object.keys(out), [], "the credential server is not started without its relay");
+});
+
+test("the socket directory is 0700 and the socket 0600", { skip: SOCKET_SKIP }, async (t) => {
+    const { relay } = await wire(t);
+    assert.equal(fs.statSync(relay.dir).mode & 0o777, 0o700);
+    const { socketPath, ticket } = await relay.open({ sessionId: "s1", server: "icm-ro", credentialTarget: FIXTURE_RESOURCE_KEY });
+    assert.equal(path.dirname(socketPath), relay.dir);
+    assert.equal(fs.statSync(socketPath).mode & 0o777, 0o600);
+    assert.match(ticket, /^[A-Za-z0-9_-]{40,}$/);
+});
+
+test("a ticket admits one connection; a wrong or missing ticket is refused", { skip: SOCKET_SKIP }, async (t) => {
+    const { relay, sent, logs } = await wire(t);
+    const { socketPath, ticket } = await relay.open({ sessionId: "s1", server: "icm-ro", credentialTarget: FIXTURE_RESOURCE_KEY });
+
+    for (const first of [{}, { ticket: "x".repeat(ticket.length) }, { id: 1, method: "GET", url: MCP_URL }]) {
+        const c = await connect(socketPath);
+        const answer = await c.send(first);
+        assert.equal(answer?.error?.code, "IDENTITY_RELAY_TICKET_REFUSED", JSON.stringify(first));
+        assert.equal(await c.next(), null, "the connection is closed");
+    }
+    const first = await connect(socketPath);
+    assert.deepEqual(await first.send({ ticket }), { ok: true });
+    const again = await connect(socketPath);
+    assert.equal((await again.send({ ticket }))?.error?.code, "IDENTITY_RELAY_TICKET_REFUSED", "a used ticket is refused");
+    first.close();
+    assert.equal(sent.length, 0, "nothing was sent");
+    assert.ok(logs.every((m) => !m.includes(ticket)), "no log holds the ticket");
+});
+
+test("a request goes out as the owner, with an audit row, and only to a listed host", { skip: SOCKET_SKIP }, async (t) => {
+    const { relay, sent, auditStore } = await wire(t);
+    const { socketPath, ticket } = await relay.open({ sessionId: "s1", server: "icm-ro", credentialTarget: FIXTURE_RESOURCE_KEY });
+    const c = await connect(socketPath);
+    assert.deepEqual(await c.send({ ticket }), { ok: true });
+
+    const answer = await c.send(request(7));
+    assert.equal(answer.id, 7);
+    assert.equal(answer.status, 200, JSON.stringify(answer));
+    assert.equal(answer.headers["mcp-session-id"], "mcp-s-1");
+    assert.match(answer.body, /get_incident/);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].url, MCP_URL);
+    assert.equal(sent[0].authorization, `Bearer ${CANARY}`, "the owner's token, not the caller's header");
+    assert.ok(!JSON.stringify(answer).includes(CANARY), "the token never reaches the server process");
+
+    const rows = auditStore.calls ?? auditStore.rows ?? [];
+    assert.equal(rows.length, 1, JSON.stringify(rows));
+    assert.equal(rows[0].tool, "mcp.icm-ro");
+    assert.ok(!JSON.stringify(rows).includes(CANARY));
+
+    for (const url of ["https://evil.example.test/mcp", `http://${FIXTURE_RESOURCE_HOST}/mcp`]) {
+        const refused = await c.send(request(8, url));
+        assert.equal(refused.id, 8);
+        assert.equal(refused.error?.code, "IDENTITY_RELAY_HOST_REFUSED", url);
+    }
+    assert.equal(sent.length, 1, "nothing was sent to a host outside the list");
+    c.close();
+});
+
+test("a target without hosts does not open; closeSession removes the socket", { skip: SOCKET_SKIP }, async (t) => {
+    const { relay } = await wire(t);
+    await assert.rejects(relay.open({ sessionId: "s1", server: "x", credentialTarget: "nohosts" }), (e) => e.code === "IDENTITY_RELAY_TARGET_INVALID");
+    const { socketPath } = await relay.open({ sessionId: "s2", server: "icm-ro", credentialTarget: FIXTURE_RESOURCE_KEY });
+    relay.closeSession("s2");
+    assert.equal(fs.existsSync(socketPath), false);
+});
+
+test("a me session's credential server gets the socket and a ticket; a plain server and a cluster copy are unchanged", { skip: SOCKET_SKIP }, async (t) => {
+    const { relayModule, relay } = await wire(t);
+    const servers = {
+        icm: { type: "stdio", command: "node", args: ["./proxy.mjs"], env: { KEEP: "1" }, tools: ["get_incident"] },
+        wiki: { type: "http", url: "https://mcp.example.com/wiki", tools: ["*"] },
+    };
+    const frozen = JSON.stringify(servers);
+    const out = await relayModule.identityMcpRelayServers(servers, "s3", new Map([["icm", FIXTURE_RESOURCE_KEY]]), relay);
+    assert.equal(JSON.stringify(servers), frozen, "the input is not changed");
+    assert.deepEqual(out.wiki, servers.wiki);
+    assert.deepEqual(out.icm.args, ["./proxy.mjs"], "no ticket or token in args");
+    assert.equal(out.icm.env.KEEP, "1");
+    assert.equal(path.dirname(out.icm.env[relayModule.IDENTITY_MCP_RELAY_SOCKET_ENV]), relay.dir);
+    assert.match(out.icm.env[relayModule.IDENTITY_MCP_RELAY_TICKET_ENV], /^[A-Za-z0-9_-]{40,}$/);
+
+    const dropped = await relayModule.identityMcpRelayServers(servers, "s4", new Map([["icm", "nohosts"]]), relay, () => {});
+    assert.deepEqual(Object.keys(dropped), ["wiki"], "a server the relay cannot open is dropped");
+});
+
+// ─── Sessions ────────────────────────────────────────────────────
+
+const { SessionManager } = await import("../../dist/session-manager.js");
+const ROWS = { "id-root": "user", "m-root": "managed" };
+const CRED = { type: "stdio", command: "node", args: ["./proxy.mjs"], tools: ["get_incident"] };
+
+function managerFixture(t, relay) {
+    const before = process.env.PILOTSWARM_IDENTITY_SESSIONS;
+    process.env.PILOTSWARM_IDENTITY_SESSIONS = "1";
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "ps-idrelay-home-"));
+    const configs = [];
+    const opened = [];
+    const fakeRelay = relay ?? {
+        dir: home,
+        open: async (o) => { opened.push(o); return { socketPath: path.join(home, "r.sock"), ticket: `t${opened.length}`.padEnd(43, "x") }; },
+        closeSession: (id) => opened.push({ closed: id }),
+        closeAll: () => {},
+    };
+    const manager = new SessionManager(undefined, null, {
+        baseMcpServers: { cred: CRED },
+        mcpIdentityContexts: new Map([["cred", new Set(["cluster", "me"])]]),
+        mcpCredentialTargets: new Map([["cred", "example-api"]]),
+        identityMcpRelay: () => fakeRelay,
+    }, home);
+    manager.setFactStore({ readFacts: async () => ({ count: 0, facts: [] }), storeFact: async () => ({ stored: true }), deleteFact: async () => ({ deleted: true }) });
+    const open = (config) => {
+        configs.push(config);
+        fs.mkdirSync(path.join(home, config.sessionId), { recursive: true });
+        return { disconnect: async () => {}, rpc: { tasks: { list: async () => ({ tasks: [] }), cancel: async () => ({ cancelled: true }) } } };
+    };
+    manager.ensureClient = async () => ({ createSession: async (c) => open(c), resumeSession: async (_id, c) => open(c), deleteSession: async () => {} });
+    manager.setSessionCatalog({
+        getSessionIdentity: async (id) => ROWS[id] ? { mode: ROWS[id], provider: ROWS[id] === "user" ? "test" : null,
+            subject: ROWS[id] === "user" ? "alice" : null, rootSessionId: id } : null,
+        getSession: async (id) => ROWS[id] ? { sessionId: id, owner: { provider: "test", subject: "alice" }, state: "running", status: "running", isSystem: false } : null,
+    });
+    t.after(async () => {
+        for (const id of [...manager.sessions.keys()]) await manager.dropWarmSession(id);
+        fs.rmSync(home, { recursive: true, force: true });
+        if (before === undefined) delete process.env.PILOTSWARM_IDENTITY_SESSIONS; else process.env.PILOTSWARM_IDENTITY_SESSIONS = before;
+    });
+    return { manager, configs, opened };
+}
+
+test("a Run-as-me session's credential server runs through the relay; its session close closes the relay", async (t) => {
+    const { manager, configs, opened } = managerFixture(t);
+    await manager.getOrCreate("id-root", { toolNames: [] }, { turnIndex: 0 });
+    const cfg = configs.at(-1).mcpServers?.cred;
+    assert.ok(cfg, "the server is kept");
+    assert.equal(cfg.env.PILOTSWARM_IDENTITY_RELAY_SOCKET, path.join(manager.workerDefaults.identityMcpRelay().dir, "r.sock"));
+    assert.ok(cfg.env.PILOTSWARM_IDENTITY_RELAY_TICKET);
+    assert.deepEqual(opened[0], { sessionId: "id-root", server: "cred", credentialTarget: "example-api" });
+    await manager.dropWarmSession("id-root");
+    assert.ok(opened.some((o) => o.closed === "id-root"), "the relay closes with the session");
+});
+
+test("a session asks only for its own servers' tokens: a user-only server the worker loaded but the session lacks opens no relay", async (t) => {
+    const { manager, configs, opened } = managerFixture(t);
+    // The worker loaded workiq (user-only), but this session's map does not attach it.
+    manager.workerDefaults.mcpIdentityContexts.set("workiq", new Set(["me"]));
+    manager.workerDefaults.mcpCredentialTargets.set("workiq", "workiq");
+    await manager.getOrCreate("id-root", { toolNames: [] }, { turnIndex: 0 });
+    assert.equal(Object.hasOwn(configs.at(-1).mcpServers ?? {}, "workiq"), false);
+    const servers = opened.filter((o) => o.sessionId).map((o) => o.server);
+    assert.deepEqual(servers, ["cred"], "no relay, so no Work IQ token request and no prompt");
+});
+
+test("a cluster session's servers are unchanged: no relay, no ticket", async (t) => {
+    const { manager, configs, opened } = managerFixture(t);
+    await manager.getOrCreate("m-root", { toolNames: [] }, { turnIndex: 0 });
+    assert.deepEqual(configs.at(-1).mcpServers?.cred, CRED);
+    assert.equal(opened.filter((o) => o.sessionId).length, 0);
+});
+
+test("without a relay, a Run-as-me session drops the credential server (fail closed)", async (t) => {
+    const before = console.warn;
+    console.warn = () => {};
+    t.after(() => { console.warn = before; });
+    const { manager, configs } = managerFixture(t, null);
+    manager.workerDefaults.identityMcpRelay = () => null;
+    await manager.getOrCreate("id-root", { toolNames: [] }, { turnIndex: 0 });
+    assert.equal(Object.hasOwn(configs.at(-1).mcpServers ?? {}, "cred"), false);
+});
+
+test("without a token, a relay request answers sign-in pending at once, with the approval link", { skip: SOCKET_SKIP }, async (t) => {
+    const cold = await warmTokens();
+    const requests = [];
+    const tokens = {
+        ...cold,
+        async getStoredToken() { return null; },
+        async findOpenRequest() { return null; },
+        async createRequest(input) { requests.push(input); return { generation: 0, ownerGeneration: 0 }; },
+    };
+    const { relay, sent } = await wire(t, { tokensOverride: tokens, envExtra: { PILOTSWARM_PORTAL_URL: "https://portal.example.test" } });
+    const { socketPath, ticket } = await relay.open({ sessionId: "s1", server: "icm-ro", credentialTarget: FIXTURE_RESOURCE_KEY });
+    const c = await connect(socketPath);
+    assert.deepEqual(await c.send({ ticket }), { ok: true });
+    const started = Date.now();
+    const answer = await c.send(request(9));
+    assert.ok(Date.now() - started < 5_000, "the relay does not wait for the owner");
+    assert.equal(answer.id, 9);
+    assert.equal(answer.error?.code, "IDENTITY_SIGNIN_PENDING", JSON.stringify(answer));
+    assert.equal(answer.error.approvalUrl, `https://portal.example.test/?session=${ROOT}`);
+    assert.ok(typeof answer.error.requestId === "string" && answer.error.requestId.length > 0);
+    assert.ok(answer.error.expiresAt - Date.now() > 11 * 3_600_000, "the request stays open for hours");
+    assert.match(answer.error.message, /pending; nothing was sent/);
+    assert.equal(requests.length, 1);
+    assert.equal(sent.length, 0, "nothing reached the service");
+    c.close();
+});

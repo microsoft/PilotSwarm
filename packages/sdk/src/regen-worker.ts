@@ -580,6 +580,24 @@ export function parseDistillerResponse(text: string): ResumePackage {
     return normalizePackage(extractJson(text));
 }
 
+/** The trusted identity mode of a session. Unknown bindings are never treated as managed. */
+export async function sessionIdentityMode(catalog: SessionCatalog, sessionId: string): Promise<"managed" | "user"> {
+    const supportsIdentity = typeof catalog.identitySchemaAvailable === "function"
+        ? catalog.identitySchemaAvailable()
+        : typeof catalog.getSessionIdentity === "function";
+    if (!supportsIdentity) return "managed";
+    if (typeof catalog.getSessionIdentity !== "function") throw new Error("identity lookup unavailable for regeneration");
+    const identity = await catalog.getSessionIdentity(sessionId);
+    if (!identity) throw new Error(`unknown session ${sessionId} during regeneration identity lookup`);
+    if (identity.mode === "managed" || identity.mode === "user") return identity.mode;
+    throw new Error(`unknown identity mode for session ${sessionId}`);
+}
+
+/** True when the session runs as its user (identity mode "user"). */
+export async function isIdentityTreeSession(catalog: SessionCatalog, sessionId: string): Promise<boolean> {
+    return await sessionIdentityMode(catalog, sessionId) === "user";
+}
+
 export async function runRegenDistill(
     deps: RegenWorkerDeps,
     input: RegenDistillInput,
@@ -629,6 +647,11 @@ export async function runRegenDistill(
     // any failure or an overall-deadline breach falls back deterministically
     // rather than blocking the flip.
     if (process.env.PILOTSWARM_REGEN_LLM_DISTILLER !== "1") {
+        return finish(fallbackPackage(), "(deterministic)");
+    }
+    // A Run-as-me tree never sends its transcript to a stamp model: deterministic only. A failed lookup throws.
+    if (await isIdentityTreeSession(deps.catalog, sessionId)) {
+        deps.trace(`distill ${sessionId}: identity session — deterministic closure package`);
         return finish(fallbackPackage(), "(deterministic)");
     }
 

@@ -47,6 +47,7 @@ import { formatOwnerBucketLabel, formatSessionOwnerLabel, getSessionOwnerKind, m
 // One predicate, two surfaces: this is the same function the portal's HTTP
 // layer evaluates for /api/v1 routes.
 import { evaluateSessionAccess, systemSessionsReadable } from "../api/src/session-authz.js";
+import { checkSessionInteraction, IDENTITY_SESSION_DENIED } from "./identity-sessions.js";
 import { adminCanAccessResource, type AdminScope } from "../api/src/admin-scope.js";
 import { projectUserAccounting, projectFleetAccounting } from "../api/src/admin-diagnostics.js";
 // MANAGER_AGENT_IDS lives there so the declaration and the per-turn handler
@@ -275,8 +276,43 @@ export function createInspectTools(opts: CreateInspectToolsOptions): Tool<any>[]
         }
     };
 
+    /**
+     * Identity sessions: refuse a target outside the caller's identity tree (either side an identity session).
+     * A failed lookup refuses (fail closed).
+     */
+    const ensureIdentityTree = async (toolName: string, targetSessionId: string, callerSessionId?: string | null): Promise<null | { error: string }> => {
+        try {
+            await checkSessionInteraction(catalog, callerSessionId ?? null, targetSessionId, { action: toolName });
+            return null;
+        } catch (err: any) {
+            return {
+                error: err?.code === IDENTITY_SESSION_DENIED
+                    ? String(err.message)
+                    : `${toolName}: identity check failed: ${err?.message || String(err)}`,
+            };
+        }
+    };
+
+    /**
+     * Identity sessions: lists carry no caller session, so they show no identity session. Rows that do not
+     * say their mode are looked up; a failed lookup lists nothing (fail closed).
+     */
+    const dropIdentityRows = async <T extends { sessionId: string }>(rows: T[]): Promise<T[]> => {
+        const kept = rows.filter((row) => (row as { identityMode?: string }).identityMode !== "user");
+        const unknown = kept.filter((row) => (row as { identityMode?: string }).identityMode === undefined).map((row) => row.sessionId);
+        if (unknown.length === 0 || typeof catalog.getSessionIdentities !== "function") return kept;
+        const identities = await catalog.getSessionIdentities(unknown);
+        return kept.filter((row) => identities.get(row.sessionId)?.mode !== "user");
+    };
+
     /** RULE 1 — lists. Keep only rows the viewer may read. */
-    const scopeSessions = async <T extends { sessionId: string }>(rows: T[]): Promise<T[]> => {
+    const scopeSessions = async <T extends { sessionId: string }>(unfiltered: T[]): Promise<T[]> => {
+        let rows: T[];
+        try {
+            rows = await dropIdentityRows(unfiltered);
+        } catch {
+            return [];
+        }
         const viewer = await viewerFor();
         if (viewer.isSystemPrincipal || adminCanAccessResource(viewer.isAdmin, viewer.adminScope)) return rows;
         if (viewer === NO_VIEWER) return [];
@@ -315,7 +351,12 @@ export function createInspectTools(opts: CreateInspectToolsOptions): Tool<any>[]
         toolName: string,
         sessionId: string,
         accessClass: "session:read" | "session:write" = "session:read",
+        callerSessionId?: string | null,
     ): Promise<null | { error: string }> => {
+        // Identity sessions: before any principal rule (the system principal included), an identity session
+        // is reachable only from its own tree. An unknown caller counts as outside every identity tree.
+        const identityDenied = await ensureIdentityTree(toolName, sessionId, callerSessionId);
+        if (identityDenied) return identityDenied;
         const viewer = await viewerFor();
         if (viewer.isSystemPrincipal) return null;
         if (viewer === NO_VIEWER) {
@@ -377,7 +418,7 @@ export function createInspectTools(opts: CreateInspectToolsOptions): Tool<any>[]
      * `ensureVisible` (owner-scoped), not by being named.
      */
     const ensureSelfOrDescendant = async (toolName: string, targetSessionId: string, callerSessionId?: string): Promise<null | { error: string }> => {
-        if (diagnosticBundle) return ensureVisible(toolName, targetSessionId);
+        if (diagnosticBundle) return ensureVisible(toolName, targetSessionId, "session:read", callerSessionId);
         if (!callerSessionId) return { error: `${toolName}: caller session id is required` };
         if (targetSessionId === callerSessionId) return null;
         try {
@@ -448,12 +489,15 @@ export function createInspectTools(opts: CreateInspectToolsOptions): Tool<any>[]
             if (!targetSessionId) {
                 return { error: "read_agent_events: agent_id is required" };
             }
+            // Identity sessions: never across an identity tree boundary, whatever the bundle.
+            const identityDenied = await ensureIdentityTree("read_agent_events", targetSessionId, callerSessionId);
+            if (identityDenied) return identityDenied;
 
             // Lineage / target gate. The diagnostic bundle widens this to the
             // owner's whole visible set — but widens it through the viewer
             // spine, so "wider" still stops at what the owner may read.
             if (diagnosticBundle) {
-                const denied = await ensureVisible("read_agent_events", targetSessionId);
+                const denied = await ensureVisible("read_agent_events", targetSessionId, "session:read", callerSessionId);
                 if (denied) return denied;
             }
             if (!diagnosticBundle) {
@@ -662,9 +706,9 @@ export function createInspectTools(opts: CreateInspectToolsOptions): Tool<any>[]
             properties: { session_id: { type: "string" } },
             required: ["session_id"],
         },
-        handler: async (args: { session_id: string }) => {
+        handler: async (args: { session_id: string }, ctx?: { sessionId?: string }) => {
             const id = normalizeSessionId(args.session_id);
-            const denied = await ensureVisible("read_session_info", id);   // RULE 2
+            const denied = await ensureVisible("read_session_info", id, "session:read", ctx?.sessionId);   // RULE 2
             if (denied) return denied;
             try {
                 const row = await catalog.getSession(id);
@@ -786,9 +830,9 @@ export function createInspectTools(opts: CreateInspectToolsOptions): Tool<any>[]
             properties: { session_id: { type: "string" } },
             required: ["session_id"],
         },
-        handler: async (args: { session_id: string }) => {
+        handler: async (args: { session_id: string }, ctx?: { sessionId?: string }) => {
             const id = normalizeSessionId(args.session_id);
-            const denied = await ensureVisible("read_session_metric_summary", id);   // RULE 2
+            const denied = await ensureVisible("read_session_metric_summary", id, "session:read", ctx?.sessionId);   // RULE 2
             if (denied) return denied;
             try {
                 const summary = await catalog.getSessionMetricSummary(id);
@@ -809,9 +853,9 @@ export function createInspectTools(opts: CreateInspectToolsOptions): Tool<any>[]
             properties: { session_id: { type: "string" } },
             required: ["session_id"],
         },
-        handler: async (args: { session_id: string }) => {
+        handler: async (args: { session_id: string }, ctx?: { sessionId?: string }) => {
             const id = normalizeSessionId(args.session_id);
-            const denied = await ensureVisible("read_session_tokens_by_model", id);   // RULE 2
+            const denied = await ensureVisible("read_session_tokens_by_model", id, "session:read", ctx?.sessionId);   // RULE 2
             if (denied) return denied;
             try {
                 const rows = await catalog.getSessionTokensByModel(id);
@@ -842,9 +886,9 @@ export function createInspectTools(opts: CreateInspectToolsOptions): Tool<any>[]
             },
             required: ["session_id"],
         },
-        handler: async (args: { session_id: string; limit?: number }) => {
+        handler: async (args: { session_id: string; limit?: number }, ctx?: { sessionId?: string }) => {
             const id = normalizeSessionId(args.session_id);
-            const denied = await ensureVisible("read_session_graph_searches", id);   // RULE 2
+            const denied = await ensureVisible("read_session_graph_searches", id, "session:read", ctx?.sessionId);   // RULE 2
             if (denied) return denied;
             try {
                 const events = await catalog.getSessionEvents(id, undefined, args.limit ?? 500);
@@ -880,9 +924,9 @@ export function createInspectTools(opts: CreateInspectToolsOptions): Tool<any>[]
             properties: { session_id: { type: "string" } },
             required: ["session_id"],
         },
-        handler: async (args: { session_id: string }) => {
+        handler: async (args: { session_id: string }, ctx?: { sessionId?: string }) => {
             const id = normalizeSessionId(args.session_id);
-            const denied = await ensureVisible("read_session_tree_stats", id);   // RULE 2
+            const denied = await ensureVisible("read_session_tree_stats", id, "session:read", ctx?.sessionId);   // RULE 2
             if (denied) return denied;
             try {
                 const tree = await catalog.getSessionTreeStats(id);
@@ -939,9 +983,9 @@ export function createInspectTools(opts: CreateInspectToolsOptions): Tool<any>[]
             },
             required: ["session_id"],
         },
-        handler: async (args: { session_id: string; since_iso?: string }) => {
+        handler: async (args: { session_id: string; since_iso?: string }, ctx?: { sessionId?: string }) => {
             const id = normalizeSessionId(args.session_id);
-            const denied = await ensureVisible("read_session_skill_usage", id);   // RULE 2
+            const denied = await ensureVisible("read_session_skill_usage", id, "session:read", ctx?.sessionId);   // RULE 2
             if (denied) return denied;
             try {
                 const opts: { since?: Date } = {};
@@ -971,9 +1015,9 @@ export function createInspectTools(opts: CreateInspectToolsOptions): Tool<any>[]
             },
             required: ["session_id"],
         },
-        handler: async (args: { session_id: string; since_iso?: string }) => {
+        handler: async (args: { session_id: string; since_iso?: string }, ctx?: { sessionId?: string }) => {
             const id = normalizeSessionId(args.session_id);
-            const denied = await ensureVisible("read_session_tree_skill_usage", id);   // RULE 2
+            const denied = await ensureVisible("read_session_tree_skill_usage", id, "session:read", ctx?.sessionId);   // RULE 2
             if (denied) return denied;
             try {
                 const opts: { since?: Date } = {};
@@ -1290,9 +1334,9 @@ export function createInspectTools(opts: CreateInspectToolsOptions): Tool<any>[]
                 properties: { session_id: { type: "string" } },
                 required: ["session_id"],
             },
-            handler: async (args: { session_id: string }) => {
+            handler: async (args: { session_id: string }, ctx?: { sessionId?: string }) => {
                 const id = normalizeSessionId(args.session_id);
-                const denied = await ensureVisible("read_session_facts_stats", id);   // RULE 2
+                const denied = await ensureVisible("read_session_facts_stats", id, "session:read", ctx?.sessionId);   // RULE 2
                 if (denied) return denied;
                 try {
                     const rows = await factStore.getSessionFactsStats(id);
@@ -1318,9 +1362,9 @@ export function createInspectTools(opts: CreateInspectToolsOptions): Tool<any>[]
                 properties: { session_id: { type: "string" } },
                 required: ["session_id"],
             },
-            handler: async (args: { session_id: string }) => {
+            handler: async (args: { session_id: string }, ctx?: { sessionId?: string }) => {
                 const id = normalizeSessionId(args.session_id);
-                const denied = await ensureVisible("read_session_tree_facts_stats", id);   // RULE 2
+                const denied = await ensureVisible("read_session_tree_facts_stats", id, "session:read", ctx?.sessionId);   // RULE 2
                 if (denied) return denied;
                 try {
                     const descendants = await catalog.getDescendantSessionIds(id);
@@ -1437,9 +1481,9 @@ export function createInspectTools(opts: CreateInspectToolsOptions): Tool<any>[]
                 properties: { session_id: { type: "string" } },
                 required: ["session_id"],
             },
-            handler: async (args: { session_id: string }) => {
+            handler: async (args: { session_id: string }, ctx?: { sessionId?: string }) => {
                 const id = normalizeSessionId(args.session_id);
-                const denied = await ensureVisible("read_orchestration_stats", id);   // RULE 2
+                const denied = await ensureVisible("read_orchestration_stats", id, "session:read", ctx?.sessionId);   // RULE 2
                 if (denied) return denied;
                 const orchId = `session-${id}`;
                 try {
@@ -1490,9 +1534,9 @@ export function createInspectTools(opts: CreateInspectToolsOptions): Tool<any>[]
                 execution_id?: number;
                 limit?: number;
                 offset?: number;
-            }) => {
+            }, ctx?: { sessionId?: string }) => {
                 const id = normalizeSessionId(args.session_id);
-                const denied = await ensureVisible("read_execution_history", id);   // RULE 2
+                const denied = await ensureVisible("read_execution_history", id, "session:read", ctx?.sessionId);   // RULE 2
                 if (denied) return denied;
                 const orchId = `session-${id}`;
                 const cap = Math.min(Math.max(1, Number(args.limit) || 100), 500);

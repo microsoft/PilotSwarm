@@ -327,7 +327,8 @@ test("runtime supplies the stored run and exact script execution, never script i
             enterScript: async (_id, start) => { start(1); return { entered: true }; },
         };
         registerWorkflow({ registerActivity: (name, fn) => activities.set(name, fn), registerOrchestrationVersioned: () => {} }, {
-            store, catalog: {}, enabled: () => true,
+            // The worker's catalog answers each session's identity (managed outside a Run-as-me tree); a script runs only on that answer.
+            store, catalog: { getSessionIdentity: async (id) => ({ mode: "managed", provider: null, subject: null, rootSessionId: id }) }, enabled: () => true,
             resolveToolBinding: async () => ({ tools: captureWorkflowTools([
                 { name: "observe", description: "Observe host context", input_schema: { type: "object" } },
             ]) }),

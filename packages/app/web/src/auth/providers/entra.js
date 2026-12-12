@@ -127,6 +127,38 @@ export function createEntraBrowserAuthProvider() {
                 }
             }
         },
+        /**
+         * Identity sessions: an access token for the configured resource,
+         * requested as "<resource>/.default" (the app registration's consent
+         * decides its scopes), handed to the portal for an identity
+         * session after the owner allows it. Silent first; the popup only when
+         * interactive (an explicit Allow). forceRefresh (after the portal
+         * refused a cached token) skips the cache and signs in in a popup.
+         * Only the access token leaves MSAL.
+         */
+        async getDelegatedValue(target, options) {
+            return this.getScopedToken(target?.request?.scope, options);
+        },
+        async getScopedToken(scope, { interactive = false, forceRefresh = false } = {}) {
+            if (!msal || !account) throw Object.assign(new Error("not signed in"), { errorCode: "no_account" });
+            const scopes = String(scope || "").split(/\s+/).filter(Boolean);
+            if (!scopes.length) throw Object.assign(new Error("no scope"), { errorCode: "no_scope" });
+            if (forceRefresh && interactive) {
+                const response = await msal.acquireTokenPopup({ scopes, account, prompt: "select_account" });
+                if (!response.accessToken) throw Object.assign(new Error("no access token"), { errorCode: "no_access_token" });
+                return response.accessToken;
+            }
+            try {
+                const response = await msal.acquireTokenSilent({ scopes, account });
+                if (response.accessToken) return response.accessToken;
+            } catch (error) {
+                if (!interactive) throw error;
+            }
+            if (!interactive) throw Object.assign(new Error("interaction required"), { errorCode: "interaction_required" });
+            const response = await msal.acquireTokenPopup({ scopes, account });
+            if (!response.accessToken) throw Object.assign(new Error("no access token"), { errorCode: "no_access_token" });
+            return response.accessToken;
+        },
         async getAccessToken() {
             // Always attempt a silent acquire: MSAL returns the cached access
             // token while it is still valid and transparently uses the refresh

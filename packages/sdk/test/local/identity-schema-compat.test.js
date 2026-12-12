@@ -1,0 +1,173 @@
+import { randomUUID } from "node:crypto";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import pg from "pg";
+import { NodeSdkTransport } from "../../../app/host/src/node-sdk-transport.js";
+import { PortalRuntime } from "../../../app/web/runtime.js";
+import { PgSessionCatalog } from "../../src/cms.ts";
+import { compileWorkflow } from "../../src/workflow/compiler.ts";
+import { canonicalJson, sha256Hex } from "../../src/workflow/json.ts";
+import { intakeEnvelopeSha256 } from "../../src/workflow/intake.ts";
+import { runWorkflowIntakeClaim } from "../../src/workflow/intake-activities.ts";
+import { workflowLiveControllerInstanceId } from "../../src/workflow/runtime.ts";
+import { WorkflowStore, nodeExecutionIdFor } from "../../src/workflow/store.ts";
+import { useSuiteEnv } from "../helpers/local-env.js";
+
+const getEnv = useSuiteEnv(import.meta.url);
+const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";
+const OWNER = { provider: "compat", subject: "alice" };
+const SCHEMA_ENV = ["PILOTSWARM_CMS_SCHEMA", "PILOTSWARM_DUROXIDE_SCHEMA", FLAG];
+const SENDS = `
+apiVersion: pilotswarm.dev/v1
+kind: Workflow
+metadata: { name: schema-compat, version: "1.0.0" }
+initial: tell
+contracts:
+  Note@1: { schema: true }
+states:
+  tell:
+    type: messaging
+    mode: send
+    recipient: { parent: true }
+    contract: Note@1
+    input: { note: "hello" }
+    transition: { next: { sent: done, failure: failed } }
+  done: { type: terminal, outcome: succeeded }
+  failed: { type: terminal, outcome: failed }
+`;
+let savedEnv;
+
+beforeEach(() => {
+    savedEnv = Object.fromEntries(SCHEMA_ENV.map((key) => [key, process.env[key]]));
+});
+
+afterEach(() => {
+    for (const key of SCHEMA_ENV) {
+        if (savedEnv[key] === undefined) delete process.env[key];
+        else process.env[key] = savedEnv[key];
+    }
+});
+
+async function verifyWorkflowRoundTrip(env, catalog) {
+    const pool = new pg.Pool({ connectionString: env.store, max: 4 });
+    const store = new WorkflowStore(pool, env.cmsSchema);
+    const parentSessionId = randomUUID();
+    const recipientSessionId = randomUUID();
+    const workflowSessionId = randomUUID();
+    const runId = randomUUID();
+    const operationId = randomUUID();
+    const compiled = compileWorkflow(SENDS);
+    try {
+        await catalog.createSession(parentSessionId, { owner: OWNER });
+        await catalog.createSession(recipientSessionId, { owner: OWNER });
+        await catalog.createWorkflowSession(workflowSessionId, { parentSessionId, owner: OWNER,
+            creationConfig: { workflow: { requestSha256: operationId } } });
+        await store.createDefinition({
+            workflowSessionId, parentSessionId, notifyParent: false, yaml: SENDS, compiled,
+            actor: { kind: "system", name: "identity-schema-compat" }, operationId,
+            requestSha256: operationId, publish: true, title: "Schema compatibility",
+            start: { runId, mode: "live", controllerInstanceId: workflowLiveControllerInstanceId(workflowSessionId),
+                inputsText: "{}", kvText: "{}", testAgentMode: null },
+        });
+        const payloadText = canonicalJson({ note: "legacy" });
+        const refusal = (code) => ({ result: { outcome: code, resultKind: "runtime_error",
+            valueText: canonicalJson({ code, message: code }), winner: "controller" } });
+        const enter = async (ordinal, predecessorId) => {
+            const exchangeId = nodeExecutionIdFor(runId, "root", "tell", ordinal);
+            await store.enterNode({
+                runId, nodeExecutionId: exchangeId, scopeId: "root", nodeId: "tell", ordinal,
+                nodeType: "messaging", predecessorId, arrivalRoute: null, inputText: payloadText,
+                kvRevision: 1, waitSeconds: null, immediate: null,
+                send: { recipient: recipientSessionId, contract: "Note@1", payloadText, correlationText: "{}",
+                    refused: { unavailable: refusal("unavailable"), forbidden: refusal("forbidden") } },
+            });
+            return exchangeId;
+        };
+        const exchangeId = await enter(1, null);
+        await expect(store.beginDelivery(exchangeId, {
+            refused: { unavailable: refusal("unavailable"), forbidden: refusal("forbidden") }, ended: null,
+            delivered: { stateId: "tell", projection: () => ({ sessionId: workflowSessionId }) },
+        })).resolves.toMatchObject({ kind: "deliver" });
+        const claimExchangeId = await enter(2, exchangeId);
+        const fields = { v: 1, exchangeId: claimExchangeId, workflowSessionId, runId, recipientSessionId,
+            contract: "Note@1", payloadSha256: sha256Hex(payloadText) };
+        const envelope = { ...fields, envelopeSha256: intakeEnvelopeSha256(fields) };
+        await pool.query(`UPDATE "${env.cmsSchema}".workflow_outbox
+            SET attempts = attempts + 1, last_attempt_at = clock_timestamp(),
+                intake_mode = 'durable', attempt_token = $2
+            WHERE exchange_id = $1 AND attempts = 0`, [claimExchangeId, randomUUID()]);
+        await expect(runWorkflowIntakeClaim({ store, sleep: async () => {} }, {
+            recipientSessionId, envelope, claimId: randomUUID(), mode: "accept",
+        }, () => {})).resolves.toMatchObject({ ok: true, result: { result: "accepted" } });
+    } finally {
+        await pool.end();
+    }
+}
+
+describe("identity schema compatibility", () => {
+    it("attests a fresh 0105 session as managed through the stock host and portal", async () => {
+        const env = getEnv();
+        delete process.env[FLAG];
+        process.env.PILOTSWARM_CMS_SCHEMA = env.cmsSchema;
+        process.env.PILOTSWARM_DUROXIDE_SCHEMA = env.duroxideSchema;
+        const transport = new NodeSdkTransport({ store: env.store, mode: "remote" });
+        const runtime = new PortalRuntime({ store: env.store, mode: "local" });
+        runtime.start = async () => {};
+        runtime.authz = { ...runtime.authz, enforce: false };
+        runtime.transport = transport;
+
+        try {
+            await transport.start();
+            const sessionId = randomUUID();
+            await transport.mgmt._catalog.createSession(sessionId, { owner: OWNER });
+            const auth = { principal: OWNER, authorization: { role: "user" } };
+
+            await expect(runtime.call("getSessionEvents", { sessionId }, auth)).resolves.toEqual([]);
+            await expect(transport.getSessionAccess(sessionId, OWNER)).resolves.toMatchObject({
+                rootSessionId: sessionId,
+                identityMode: "managed",
+                identityOwner: null,
+                viewerIsIdentityOwner: false,
+            });
+        } finally {
+            await transport.stop();
+        }
+    }, 120_000);
+
+    it("delivers and claims an ordinary Workflow message on a fresh 0105 schema", async () => {
+        const env = getEnv();
+        delete process.env[FLAG];
+        const catalog = await PgSessionCatalog.create(env.store, env.cmsSchema);
+        try {
+            await catalog.initialize();
+            await verifyWorkflowRoundTrip(env, catalog);
+        } finally {
+            await catalog.close();
+        }
+    }, 120_000);
+
+    it("keeps migrated 0107 identity state protected after identity creation is turned off", async () => {
+        const env = getEnv();
+        process.env[FLAG] = "1";
+        const migrated = await PgSessionCatalog.create(env.store, env.cmsSchema);
+        const userSessionId = randomUUID();
+        try {
+            await migrated.initialize();
+            await migrated.createSession(userSessionId, { owner: OWNER, identityMode: "user" });
+        } finally {
+            await migrated.close();
+        }
+
+        delete process.env[FLAG];
+        const reopened = await PgSessionCatalog.create(env.store, env.cmsSchema);
+        try {
+            await reopened.initialize();
+            await expect(reopened.getSessionIdentity(userSessionId)).resolves.toEqual({
+                mode: "user", provider: OWNER.provider, subject: OWNER.subject, rootSessionId: userSessionId,
+                incarnation: expect.any(String),
+            });
+            await verifyWorkflowRoundTrip(env, reopened);
+        } finally {
+            await reopened.close();
+        }
+    }, 120_000);
+});

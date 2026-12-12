@@ -219,6 +219,14 @@ export interface PilotSwarmToolInvocationContext {
     /** The calling PilotSwarm session (the SDK's `sessionId` is its internal session id). */
     durableSessionId: string;
     /**
+     * Host-bound user identity for a delegated Run-as-me tool call. The SDK overwrites any caller value.
+     * Credential and target declarations stay on their separate tool surfaces.
+     */
+    readonly identity?: Readonly<{
+        mode: "user";
+        userFetch: import("./identity-user-fetch.js").IdentityUserFetch;
+    }>;
+    /**
      * Host-bound identity of this exact Workflow script call, never tool arguments.
      * Absent in agent steps, native tasks and test interceptions. Consumers must
      * still verify current run/node/owner/definition authority in the catalog.
@@ -925,6 +933,14 @@ export interface ManagedSessionConfig extends SerializableSessionConfig {
     baseV2CapabilityIndex?: string;
     /** Worker-local native delegation policy; never a durable session setting. */
     nativeSubagents?: "off" | "sync";
+    /** Runtime-only: an identity session, whose turn handlers are cut to the identity tool allowlist. */
+    identityRestricted?: boolean;
+    /** Runtime-only: the signed-in user a Run-as-me session acts as (display name and UPN only), for its session notice. */
+    identityPrincipal?: { displayName?: string | null; email?: string | null };
+    /** @internal Run-as-me tree with display-only canvases on its own sessions: draw, update, read and show canvas. */
+    identityTreeCanvas?: boolean;
+    /** @internal Run-as-me tree that runs its own Workflows: agent steps inherit Run-as-me, script steps run sandboxed with no credentials. */
+    identityTreeWorkflows?: boolean;
     /** Runtime-only exact native child capability map. */
     nativeTaskAccess?: import("./native-task-policy.js").NativeTaskAccess;
     /** Memory-only owner policy; never serialize or reconfigure cleanup mid-turn. */
@@ -1247,6 +1263,10 @@ export interface PilotSwarmSessionInfo {
     owner?: SessionOwnerInfo;
     /** Latest known context-window usage snapshot for this session. */
     contextUsage?: SessionContextUsage;
+    /** Root of this session's spawn tree (worker-side listings). */
+    rootSessionId?: string;
+    /** Identity sessions: "user" = bound to its owner's identity; reachable only from its own tree. */
+    identityMode?: "managed" | "user";
 }
 
 export interface CronSchedule {
@@ -1624,6 +1644,27 @@ export interface PilotSwarmWorkerOptions {
     workflowScripts?: {
         enabled?: boolean;
     };
+    /**
+     * Which Workflow step kinds regular sessions may run, in the
+     * PILOTSWARM_WORKFLOW_STEP_KINDS format (`managed=agent,script`;
+     * step-kind-policy.ts). Overrides that variable; null is no limit for
+     * regular sessions. Run-as-me sessions follow userSessionSettings (it may
+     * not name `user`). A malformed value stops the worker at start.
+     */
+    workflowStepKinds?: string | null;
+    /**
+     * Whether every tool call made as a Run-as-me session's owner is recorded in identity_tool_calls, in the
+     * PILOTSWARM_IDENTITY_TOOL_AUDIT format (`off` or `on`). Overrides that variable; unset is off. A malformed value
+     * stops the worker at start. Off writes no rows; the `[identity] ...` log line is written either way.
+     */
+    identityToolAudit?: string | null;
+    /**
+     * What Run-as-me (user-mode) sessions may use: interaction across trees, Workflows and their step kinds, canvases and
+     * canvas scripts (user-session-settings.ts). Each key overrides its PILOTSWARM_USER_SESSION_* variable. An unknown key,
+     * an unknown PILOTSWARM_USER_SESSION_* variable or a bad value stops the worker at construction. Regular sessions are
+     * not affected.
+     */
+    userSessionSettings?: import("./user-session-settings.js").UserSessionSettingsOptions;
     /**
      * @internal Test-only tuning. Every worker serves the full Workflow engine (the Workflow controller and session orchestration
      * 1.0.83's intake and request turns; workflow/milestone-worker.ts), so nothing here turns it on or off.
@@ -2332,6 +2373,8 @@ export interface SteerTurnOptions {
      */
     replacesClientMessageId?: string;
     caller?: TurnControlCaller;
+    /** Identity sessions: the owner or same-tree session authorizing this control. */
+    identityAccess?: import("./identity-sessions.js").IdentityAccess;
 }
 
 export type SteerTurnResult =
@@ -2344,6 +2387,8 @@ export interface StopTurnOptions {
     /** Pass one to make retries after a transport failure safe. */
     requestId?: string;
     caller?: TurnControlCaller;
+    /** Identity sessions: the owner or same-tree session authorizing this control. */
+    identityAccess?: import("./identity-sessions.js").IdentityAccess;
 }
 
 /** `user.steer` event data. */

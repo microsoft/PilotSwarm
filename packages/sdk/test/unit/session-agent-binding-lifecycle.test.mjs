@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { SessionManager, agentOwnerKey, packageAgentKey } from "../../dist/session-manager.js";
 import { resolveTopLevelAgentConfig } from "../../dist/orchestration/runtime.js";
 import { PilotSwarmClient } from "../../dist/client.js";
+import { assertOfferedMcp, MCP_OFFERED, openWorkflowToolSession } from "../helpers/identity-mode.mjs";
 
 const ALICE = { provider: "test", subject: "alice" };
 const BOB = { provider: "test", subject: "bob" };
@@ -100,10 +101,11 @@ for (const mode of ["create", "hydrate"]) {
                 config: {}, capabilities: { revision: 0, selections: [] }, tools: [],
                 sourceRevisions: {}, excludedTools: [], boundAgentFingerprint: "" };
             h.manager.authorizeWorkflowTools = async () => null;
-            await h.manager.getOrCreate("child", {}, {
+            const open = () => h.manager.getOrCreate("child", {}, {
                 turnIndex: mode === "hydrate" ? 2 : 0,
                 ...(workflow ? { workflowTools: binding } : {}),
             });
+            if (!(workflow ? await openWorkflowToolSession(assert, open) : await open())) return;
             assert.equal(h.calls[0].kind, mode === "hydrate" ? "resume" : "create");
             if (workflow) assert.deepEqual(h.calls[0].config.largeOutput, { enabled: false });
             else assert.equal(Object.hasOwn(h.calls[0].config, "largeOutput"), false);
@@ -122,8 +124,7 @@ for (const mode of ["create", "hydrate"]) {
         assert.match(sdk.systemMessage.sections.custom_instructions.content, /shared-package/);
         assert.doesNotMatch(sdk.systemMessage.sections.custom_instructions.content, /private-package/);
         assert.equal(await handler(session, "catalog")(), "shared-handler");
-        assert.equal(sdk.mcpServers.specialist.url, "https://shared.example");
-        assert.equal(sdk.mcpServers.base.url, "https://base.example");
+        assertOfferedMcp(assert, sdk, { specialist: "https://shared.example", base: "https://base.example" });
         assert.ok(declaration(sdk, "framework_tool"));
         assert.ok(declaration(sdk, "app_tool"));
         assert.ok(declaration(sdk, "spawn_agent"));
@@ -175,7 +176,7 @@ test("refresh snapshots instructions until the next turn and rebinds declaration
     assert.equal(h.calls.at(-1).kind, "resume");
     assert.match(await prompt(sdk), /UPDATED INSTRUCTIONS/);
     assert.match(sdk.systemMessage.sections.custom_instructions.content, /version=2/);
-    assert.equal(sdk.mcpServers.specialist.url, "https://updated.example");
+    assertOfferedMcp(assert, sdk, { specialist: "https://updated.example" });
     assert.equal(declaration(sdk, "catalog"), undefined, "old declaration removed");
     assert.equal(handler(next, "catalog"), undefined, "old handler removed");
     assert.equal(await handler(next, "search_catalog")(), "updated-handler");
@@ -217,7 +218,7 @@ test("unnamed delegated child drops package tools but retains ordinary inherited
     assert.equal(handler(first, "catalog"), undefined);
     assert.equal(await handler(first, "ordinary_tool")(), "ordinary-v1");
     assert.doesNotMatch(await prompt(h.calls[0].config), /SHARED INSTRUCTIONS|PRIVATE INSTRUCTIONS/);
-    assert.equal(h.calls[0].config.mcpServers.specialist, undefined);
+    assertOfferedMcp(assert, h.calls[0].config, { specialist: undefined });
     h.publish({ extraStatic: [tool("ordinary_tool", "ordinary-v2")] });
     const second = await h.manager.getOrCreate("generic", config, { turnIndex: 1 });
     assert.equal(handler(second, "catalog"), undefined);
@@ -263,12 +264,17 @@ for (const changed of ["declaration", "mcp"]) {
             ? { sharedTools: [tool("catalog", "updated-handler", "Changed description and semantics")] }
             : { sharedMcp: "https://changed-only.example" });
         const next = await h.manager.getOrCreate("child", named, { turnIndex: 1 });
+        if (changed === "mcp" && !MCP_OFFERED) {
+            assert.equal(next, first, "identity mode: no MCP server is offered, so an MCP-only change keeps the warm handle");
+            assert.equal(h.calls.length, 1);
+            return;
+        }
         assert.notEqual(next, first);
         assert.equal(h.handles[0].disconnected, true);
         assert.equal(h.calls.length, 2);
         const sdk = h.calls.at(-1).config;
         if (changed === "declaration") assert.equal(declaration(sdk, "catalog").description, "Changed description and semantics");
-        else assert.equal(sdk.mcpServers.specialist.url, "https://changed-only.example");
+        else assertOfferedMcp(assert, sdk, { specialist: "https://changed-only.example" });
         assert.match(await prompt(sdk), /SHARED INSTRUCTIONS/);
     });
 }
@@ -287,7 +293,7 @@ test("publishing a private shadow does not change an existing shared-package pin
 
 test("prompt-layer telemetry records the same private copy as the actual composed prompt", async t => {
     const h = fixture(t);
-    h.manager.setSessionCatalog({
+    h.manager.setSessionCatalog({ getSessionIdentity: async id => ({ mode: "managed", provider: null, subject: null, rootSessionId: id }),
         getSession: async () => ({ owner: ALICE }),
         recordEvents: async (_id, events) => { h.events.push(...events); },
     });
@@ -332,7 +338,7 @@ test("a no-copy snapshot cannot acquire a newly published agent between authoriz
     const sdk = h.calls[0].config;
     assert.doesNotMatch(await prompt(sdk), /SHARED INSTRUCTIONS|PRIVATE INSTRUCTIONS/);
     assert.doesNotMatch(sdk.systemMessage.sections.custom_instructions.content, /shared-package|private-package/);
-    assert.equal(sdk.mcpServers.specialist, undefined);
+    assertOfferedMcp(assert, sdk, { specialist: undefined });
 });
 
 for (const release of ["dropWarmSession", "dehydrate"]) {
@@ -393,7 +399,7 @@ for (const hydrate of [false, true]) {
         assert.match(sdk.systemMessage.sections.custom_instructions.content, /deployment-analyst/);
         assert.equal(await handler(session, "deployment_catalog")(), "deployment-handler");
         assert.equal(handler(session, "catalog"), undefined);
-        assert.equal(sdk.mcpServers.specialist.url, "https://deployment.example");
+        assertOfferedMcp(assert, sdk, { specialist: "https://deployment.example" });
     });
 }
 
@@ -519,6 +525,7 @@ for (const source of ["published", "static"]) {
         const catalog = {
             createSession: async (id, row) => records.set(id, { sessionId: id, state: "pending", ...row }),
             getSession: async id => records.get(id) ?? null,
+            getSessionIdentity: async id => ({ mode: "managed", provider: null, subject: null, rootSessionId: id }),
             getSessionCreationConfig: async id => records.get(id)?.creationConfig ?? null,
             updateSession: async () => {},
         };

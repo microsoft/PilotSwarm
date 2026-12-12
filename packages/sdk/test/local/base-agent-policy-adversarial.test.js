@@ -66,6 +66,7 @@ async function sessionFixture(policy, { named = false, isSystem = false, workerN
     const manager = new SessionManager(undefined, null, defaults, home);
     manager.setFeatureFlagCache(policy.cache);
     manager.setSessionCatalog({
+        getSessionIdentity: async id => ({ mode: "managed", provider: null, subject: null, rootSessionId: id }),
         getSession: async () => row,
         getUserRole: async () => ({ role: "user", seenAt: new Date() }),
         recordEvents: async () => {},
