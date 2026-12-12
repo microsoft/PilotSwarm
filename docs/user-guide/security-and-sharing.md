@@ -293,6 +293,16 @@ declares one of:
 Regular sessions are unchanged. A tool cannot claim `"user"` through its
 description, and a platform or stamp tool never becomes a user tool.
 
+**Agent packages and canvas apps.** Nothing is published, imported or changed
+from a Run-as-me session. The package tools (`stage_agent_package_edit`,
+`propose_agent_patch`, `publish_agent_package`, `import_agent_package`,
+`set_agent_package_enabled`, `pin_agent_package_version`) and
+`publish_canvas_app` are not offered, and each handler refuses a call with
+`IDENTITY_TOOL_NOT_SUPPORTED` before it reads or writes anything (a failed
+identity lookup refuses too). The portal's package operations are your own
+signed-in calls, not a session's. Use a regular session or the portal to
+publish.
+
 **`ctx.userFetch({ audience, describe }, url, init)`.** `audience` must be the
 `resource` or one of the `audiences` of a configured resource; anything else
 refuses with `IDENTITY_TOKEN_RESOURCE_UNKNOWN`. `describe` is

@@ -60,7 +60,6 @@ export const IDENTITY_DENIED_TOOLS: Readonly<Record<string, string>> = Object.fr
     stage_agent_package_edit: "PilotSwarm package publishing shares content outside the tree",
     propose_agent_patch: "PilotSwarm package publishing shares content outside the tree",
     push_agent_package: "PilotSwarm package publishing shares content outside the tree",
-    publish_skill: "PilotSwarm package publishing shares content outside the tree",
 });
 
 const CANVAS_TOOLS = ["draw_canvas", "update_canvas", "read_canvas", "show_canvas"] as const;
@@ -104,7 +103,7 @@ const registeredStampTools = new Set<string>();
 const STAMP_TOOLS: ReadonlySet<string> = new Set([
     // shared or cross-tree data
     "list_sessions", "send_session_message", "reply_session_message", "bulk_store_facts", "facts_search", "facts_similar",
-    "search_skills", "manage_embedder", "write_artifact", "read_artifact", "show_artifact", "list_artifacts", "export_artifact",
+    "search_skills", "manage_embedder", "write_artifact", "read_artifact", "show_artifact", "list_artifacts",
     "read_transcript_page",
     // capability, workspace and decision services (stamp credentials)
     "decide", "load_agent_guidelines", "load_agent",
