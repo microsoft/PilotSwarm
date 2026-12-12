@@ -845,3 +845,27 @@ test("the Admin controller loads eligible Decision models and writes cluster_dec
         reasoningEffort: null, contextTier: null,
     });
 });
+
+test("derived noul complement probabilities (1 - 0.83) format cleanly at display without float tails", async () => {
+    const { workflowDecisionPercentage } = await import("../src/workflow-decision.js");
+    assert.equal(workflowDecisionPercentage(1 - 0.83), "17%");
+    assert.equal(workflowDecisionPercentage(1 - 0.98), "2%");
+    assert.equal(workflowDecisionPercentage(1 - 0.17), "83%");
+
+    const derivedNoul = {
+        questionType: "noul",
+        outcome: "yes",
+        selection: "yes",
+        confidence: 0.83,
+        probability: 0.83,
+        probabilities: { yes: 0.83, no: 1 - 0.83 },
+        policy: { minimumProbability: 0.8, uncertain: false },
+        model: { qualified: CAPABILITY.defaultModel },
+    };
+    const summary = workflowDecisionSummary(
+        { id: "approve_refund", kind: "decision", question: { type: "noul" } },
+        { status: "completed", resultKind: "business", outputPreview: JSON.stringify(derivedNoul) },
+    );
+    assert.match(summary.text, /yes 83% · no 17%/);
+    assert.doesNotMatch(summary.text, /17\.000000|0\.170000/);
+});

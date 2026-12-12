@@ -19,11 +19,174 @@ controller version changes.
   that worker. The deploy scripts carry it (empty by default) and refuse other
   values. For administrators, the portal's feature settings say when workers
   override the switch.
-- On SDK 2, live shell output is coalesced per tool call into
-  `tool.execution_partial_result` events, as SDK 1 records it, and the
-  runtime's BYOK model ids are recorded under their catalog names.
+- On SDK 2, live shell output for running calls is coalesced per tool call into
+  bounded `tool.execution_partial_result` events (stopping once the call
+  completes, #471), and the runtime's BYOK model ids are recorded under their
+  catalog names.
 - `COPILOT_CLI_PATH_V1` and `COPILOT_CLI_PATH_V2` override each SDK's runtime
   binary. See `docs/proposals/copilot-sdk-v2-feature-switch.md`.
+
+### Canvas redraws ignore pre-redraw data ticks
+
+Session canvas cold loads, re-selections, and fallback redraws now ignore
+`session.canvas_data` ticks recorded before the latest `session.canvas_updated`
+draw (#194). This matches the empty-state reset used by `canvas_live` and share
+links.
+
+### Portal displays `session.fifo_overflow` notices and undelivered outbox prompts
+
+The shared UI and portal now render `session.fifo_overflow` as a red collapsible
+system notice with reason and client message IDs (#210). Matching sender outbox
+prompts are marked `Not delivered` with a local `Dismiss` button across portal
+and line selectors.
+
+### Agent package staging rejects symlinks and path escapes
+
+Manifest-mode agent package staging (`stageAgentPackageDir`) now rejects
+symlinks in declared paths, copied directories, `plugin.json`, and auto-staged
+`CHANGELOG.md`, enforces `realpath` root containment, and copies files with
+`O_NOFOLLOW` (#312).
+
+### Workflow Decision test admission and execution docs clarified
+
+Updated `docs/proposals/workflow-decision-node.md` and
+`docs/user-guide/workflows.md` to distinguish Decision test admission from
+execution (#335). Saving and admitting fresh Decision tests require an eligible,
+shared, credentialed Cluster Decision Default (`WORKFLOW_DECISION_MODEL_UNAVAILABLE`
+/ `DEFINITION_INVALID`), while test execution intercepts Decision states with
+fixtures or `test_respond` and makes no live provider call, credential lookup,
+or budget charge.
+
+### Workflow node panel Decision facts match the shown visit
+
+`WorkflowNodeSummary` now renders Decision facts and `decision-warning` from the
+shown visit instead of always reading the latest execution (#338).
+
+### Decision provider rejects incoherent probability distributions
+
+`normalizeAnswer` in the Decision provider now rejects incoherent `choice`,
+`score`, and explicit `noul` probability distributions with `invalid_output`
+(#339). Probability sums must be within `0.01` of `1`, and explicit `noul` pairs
+must match `noul` within `0.01`.
+
+### Workflow script runner resolves symlinked temp directories
+
+The Workflow script runner now resolves its ephemeral work directory with
+`fs.realpathSync` before building script paths and `--permission` flags (#348).
+This fixes `ERR_ACCESS_DENIED` startup failures on macOS (`/var` ->
+`/private/var`) and hosts whose `os.tmpdir()` traverses a symlink.
+
+### Person Workflow Start checks non-workspace refusals before default folders
+
+`PilotSwarmManagementClient.startSessionWorkflowDefinition` now runs
+non-workspace refusals before the uncaptured default-folders check (`400
+WORKFLOW_COMMAND_INVALID`) (#349). Agent step-session (`403`), nesting-limit
+(`409`), replay, scripts-gate (`422`), and child-limit (`429`) outcomes now take
+precedence on 0-turn sessions.
+
+### Multi-worker lost activity lock regression test
+
+Added a real two-worker, real-lease-expiry lost activity lock test (`L1` in
+`packages/sdk/test/local/turn-control-multi-worker.test.js`) verifying that
+cancelled attempt A exits unpublished while attempt B commits and survives into
+turn 3 (#387).
+
+### Workflow scripts fail fast on Node 26+ without `--allow-net`
+
+Workflow script states now fail fast with `execution_failed` before launch when
+Node 26+ omits `--allow-net` from `process.allowedNodeEnvironmentFlags` (#389).
+The error names the state ID, Node version, and missing flag instead of failing
+broker calls with `ERR_ACCESS_DENIED`.
+
+### Session teardown disconnects and idle-stop residuals bounded
+
+All remaining session teardown `disconnect()` calls and `dehydrate` retries now
+share one 20 s deadline with shell cancellation (#396). Cold state and epoch
+resets no longer create an unused `CopilotClient` after idle stop, and cold
+vision lookups resolve the workspace pool key or reuse a started same-credential
+client instead of starting a throwaway runtime.
+
+### Lost-lock and terminal-cancel cuts end background shells immediately
+
+When a turn loses its activity lock or receives a terminal cancel outside a
+worker drain, the worker aborts the model run and cancels the session's
+background shells and agents immediately under a 20 s deadline with a 3 s
+pid-kill reserve (#431). The activity waits for teardown before releasing the
+session lock and returning `cancelled`. Worker drain cuts keep prior shutdown
+behavior.
+
+### Cut turns suppress `runtime.model_step_error` diagnostics
+
+`ManagedSession.runTurn` no longer emits `runtime.model_step_error` diagnostics
+or sends corrective continuations after a turn is cut (`mayStillSend() === false`)
+or receives a held stop (#432). Direct callers skip the final error diagnostic
+once cut, while activity callers continue returning `cancelled`.
+
+### Workflow memory-loss fence covers `foreign_cancelled_winner` commits
+
+The Workflow memory-loss fence in `session-proxy.ts` now records `session_lost`
+when a decided continued-session visit ends with a `foreign_cancelled_winner`
+commit instead of skipping it (#433).
+
+### `PilotSwarmClient._syncTurnCursors` fails closed on status-read errors
+
+`PilotSwarmClient._syncTurnCursors` now retries `getStatus` briefly (`50 ms`,
+`150 ms`) with `AbortSignal` support and rethrows before enqueueing on
+persistent errors instead of silently keeping stale turn cursors (#435).
+
+## 0.8.24 — 2026-12-08
+
+**Upgrade: rolling deploy from 0.8.23 works.** No migration and no
+orchestration or Workflow controller version.
+
+### Streamed shell output is no longer kept for the turn or written to the CMS
+
+A shell command that keeps running after the bash tool returns streams its
+output as `tool.shell_output` chunks of up to 4 KB, sometimes a million in one
+turn. The worker kept every chunk in memory until the turn ended, copied the
+call's arguments into each one and wrote each to the CMS `session_events`
+table, so one such command could fill the worker heap and crash the worker
+(#471). Now these chunks, from the session or a native sub-agent, go only to
+live `onEvent` consumers, as the Copilot SDK intends. The tool's result is
+still recorded as `tool.execution_complete`. `tool.execution_partial_result`
+and `tool.execution_progress` are still recorded: the portal shows them for a
+running call and when it loads the session's history.
+
+### Tools called by a Workflow script learn which script called them
+
+A worker-registered tool that a live Workflow script calls now receives
+`workflowScriptInvocation` in its invocation context: the Workflow session,
+run, node execution and state that made the call (#463). The runtime binds it
+to that one call. Tool arguments cannot set or replace it, and it is absent for
+ordinary agent calls, native tasks and test interceptions. The SDK exports its
+type, `WorkflowScriptInvocation`. For these calls, `turnSignal` also aborts
+when the script stops, the Copilot runtime exits, or the call settles, without
+cancelling the script or sibling calls. A Workflow tool callback that arrives
+after its binding was released, or as a replay, is refused before the tool's
+handler runs. This identity is provenance, not permission: check the run's
+current state in the catalog before an external write. It does not make
+external writes exactly-once. Ordinary agent tool calls are unchanged.
+
+## 0.8.23 — 2026-12-05
+
+**Upgrade: rolling deploy from 0.8.22 works.** No migration and no
+orchestration or Workflow controller version.
+
+### A shell kill after a runtime loss no longer signals another session
+
+When a Copilot runtime is lost, or the worker shuts down, the worker kills the
+tool shells it listed and the daemons left in a shell's own process session or
+group (#385). When that session's leader had exited, its id could pass to a
+new session or group, and the kill then signalled that session's processes.
+Now such a kill sweeps a session or group whose leader is gone only when it
+saw that leader, with its recorded start, before it signalled anything (#453).
+Otherwise it skips that sweep, though it still kills the shell's own tree, and
+when live processes remain there the shell counts as not confirmed. So a
+daemon is left when its session's leader ended and was reaped before the kill,
+for example when an earlier kill ended it, or the shell led that session and
+ended after it was last listed. An id that passes to a new leader during one
+kill, whose new leader then exits before the sweep, is not covered. Cancelling
+a session's shells while its runtime runs is unchanged.
 
 ### A killed Copilot runtime takes its tool shells with it
 
@@ -64,6 +227,19 @@ tool shells it last listed for a killed runtime (#385, above), with the limits
 that entry lists, and a runtime killed again and again can repeat a turn
 (#384). See [configuration](docs/developer/reference/configuration.md) for the
 limits.
+
+### Shell binding keeps the teardown's deadline
+
+A teardown's cancel and a worker shutdown's shell list now start no
+process-table or process read after their deadline (#456). Before, the reads
+that bind each shell and check that it still runs had none, so on a slow host
+they could run past it. A shutdown list whose process table is not read in
+full by its deadline uses the shells listed earlier, as when its timer fires.
+A shell not bound in time is not signalled by the pid it listed, though a
+shutdown can still use an identity it verified earlier; a teardown still asks
+the runtime to cancel it. On Linux, the boot time and clock tick rate that
+turn a process's start into a time are now read from files, once, and not
+after the deadline; the tick rate no longer runs `getconf`.
 
 ## 0.8.22 — 2026-12-01
 

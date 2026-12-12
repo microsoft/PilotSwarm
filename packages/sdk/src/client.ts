@@ -52,6 +52,7 @@ const { SqliteProvider, Client } = require("duroxide");
 
 const WAIT_POLL_SLICE_MS = 10_000;
 const MAX_SESSION_LINEAGE_HOPS = 128;
+const SYNC_TURN_CURSORS_RETRY_DELAYS_MS = [50, 150] as const;
 
 function createAbortError(message: string, reason?: unknown): Error {
     if (reason instanceof Error) return reason;
@@ -64,6 +65,21 @@ function throwIfAborted(signal: AbortSignal | undefined, message: string): void 
     if (signal?.aborted) {
         throw createAbortError(message, signal.reason);
     }
+}
+
+function sleepWithAbort(ms: number, signal: AbortSignal | undefined, message: string): Promise<void> {
+    throwIfAborted(signal, message);
+    return new Promise((resolve, reject) => {
+        const onAbort = () => {
+            clearTimeout(timer);
+            reject(createAbortError(message, signal?.reason));
+        };
+        const timer = setTimeout(() => {
+            signal?.removeEventListener("abort", onAbort);
+            resolve();
+        }, ms);
+        signal?.addEventListener("abort", onAbort, { once: true });
+    });
 }
 
 /** A workflow session runs a workflow graph; it has no conversation to send to. */
@@ -565,9 +581,9 @@ export class PilotSwarmClient {
         const cmsRow = await this._catalog.getSession(sessionId).catch(() => null);
         let shouldTreatAsActive = cmsRow?.orchestrationId === orchestrationId && cmsRow?.state !== "pending";
 
-        // Sync tracking state from the live orchestration so the client
-        // doesn't mistake pre-existing KV data (from prior turns) as new.
-        // Without this, sendAndWait returns stale responses after worker restarts.
+        // Best-effort pre-seed of live status and cursor state on resume. Every
+        // send() and sendAndWait() strictly resyncs cursors via _syncTurnCursors()
+        // before enqueueing, so a failed read here cannot return a stale reply.
         try {
             const [instanceInfo, orchStatus] = await Promise.all([
                 this.duroxideClient!.getInstanceInfo(orchestrationId),
@@ -588,7 +604,8 @@ export class PilotSwarmClient {
                 }
             }
         } catch {
-            // Best-effort — if getStatus fails, we'll still work (may see a stale response on first poll)
+            // Best-effort: a pending session has no instance yet (getInstanceInfo
+            // throws not-found), and send()/sendAndWait() resync cursors strictly.
         }
 
         if (shouldTreatAsActive) {
@@ -600,26 +617,50 @@ export class PilotSwarmClient {
         return new PilotSwarmSession(sessionId, this, config?.onUserInputRequest);
     }
 
-    private async _syncTurnCursors(orchestrationId: string): Promise<void> {
-        if (!this.duroxideClient) return;
-        try {
-            const orchStatus = await this.duroxideClient.getStatus(orchestrationId);
-            this.lastSeenStatusVersion.set(orchestrationId, Number(orchStatus.customStatusVersion) || 0);
-            const customStatus = orchStatus.customStatus
-                ? (typeof orchStatus.customStatus === "string" ? JSON.parse(orchStatus.customStatus) : orchStatus.customStatus)
-                : null;
-            this.lastSeenIteration.set(
-                orchestrationId,
-                typeof customStatus?.iteration === "number" ? customStatus.iteration : -1,
-            );
-            this.lastSeenResponseVersion.set(
-                orchestrationId,
-                Number(customStatus?.responseVersion) || 0,
-            );
-        } catch {
-            // A new session has no orchestration status yet. The send path will
-            // create it, and zero cursors are correct for its first response.
+    private async _syncTurnCursors(orchestrationId: string, signal?: AbortSignal): Promise<void> {
+        if (!this.duroxideClient || typeof this.duroxideClient.getStatus !== "function") return;
+        const abortMessage = `PilotSwarmClient sync aborted (${orchestrationId})`;
+        throwIfAborted(signal, abortMessage);
+
+        // duroxide getStatus() returns { status: "NotFound", customStatusVersion: 0 }
+        // for a new session without throwing, so zero cursors are recorded normally.
+        // Thrown errors indicate real read failures: retry briefly, then rethrow
+        // so send()/sendAndWait() fail before enqueueing the prompt.
+        let orchStatus: any;
+        for (let attempt = 0; ; attempt++) {
+            const duroxideClient = this.duroxideClient;
+            if (!duroxideClient || typeof duroxideClient.getStatus !== "function") {
+                throwIfAborted(signal, abortMessage);
+                throw new Error(`PilotSwarmClient stopped while syncing turn cursors (${orchestrationId})`);
+            }
+            try {
+                orchStatus = await duroxideClient.getStatus(orchestrationId);
+                if (!orchStatus || typeof orchStatus !== "object") {
+                    throw new Error(`Invalid orchestration status for ${orchestrationId}`);
+                }
+                break;
+            } catch (err) {
+                throwIfAborted(signal, abortMessage);
+                if (attempt >= SYNC_TURN_CURSORS_RETRY_DELAYS_MS.length) {
+                    throw err;
+                }
+                await sleepWithAbort(SYNC_TURN_CURSORS_RETRY_DELAYS_MS[attempt], signal, abortMessage);
+            }
         }
+
+        throwIfAborted(signal, abortMessage);
+        const customStatus = orchStatus.customStatus
+            ? (typeof orchStatus.customStatus === "string" ? JSON.parse(orchStatus.customStatus) : orchStatus.customStatus)
+            : null;
+        this.lastSeenStatusVersion.set(orchestrationId, Number(orchStatus.customStatusVersion) || 0);
+        this.lastSeenIteration.set(
+            orchestrationId,
+            typeof customStatus?.iteration === "number" ? customStatus.iteration : -1,
+        );
+        this.lastSeenResponseVersion.set(
+            orchestrationId,
+            Number(customStatus?.responseVersion) || 0,
+        );
     }
 
     async listSessions(): Promise<PilotSwarmSessionInfo[]> {
@@ -1178,7 +1219,7 @@ export class PilotSwarmClient {
         // A cached handle may have sent fire-and-forget turns whose responses
         // nobody observed. Snapshot the durable cursors immediately before this
         // prompt so sendAndWait cannot return one of those earlier responses.
-        await this._syncTurnCursors(`session-${sessionId}`);
+        await this._syncTurnCursors(`session-${sessionId}`, opts?.signal);
         const orchestrationId = await this._ensureOrchestrationAndSend(sessionId, prompt, opts);
 
         return this._waitForTurnResult(

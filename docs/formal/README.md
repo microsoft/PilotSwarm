@@ -41,6 +41,19 @@ There are three core areas:
 | Session resurrection (FB-046, CMS 0094) | `workflow/resurrection/` | `SessionResurrection` | migration 0094 (`cms_create_session` overloads, `cms_create_workflow_session`) | `dbfb61a7` | 2026-11-13: rs3 28 of 28 as expected; FB-052 adoption kept as a finding |
 | Session hydration and dehydration | `session-orchestration/` | the existing modules (1.0.82); `RehydrationNotice`, `SnapshotWarmDrop`; `RuntimeLoss`; `TurnCut` | `session-proxy.ts`, `session-manager.ts`, `session-lifecycle.ts`, `orchestration/lifecycle.ts`, `orchestration/queue.ts` | 1.0.82 as above; `e76a6133` for the two new modules; `f4ef5cd8` for `RuntimeLoss` rl1 and `0b338528` for rl2 (rebased onto main `1f6af957`, 0.8.18); `e4cc41b7` for `RuntimeLoss` and `TurnCut` together (#382 with main #410 and its second review) | 2026-11-08, so2: 16 of 16 as expected, one code finding (a queued prompt cancelled at dispatch loses the rehydration notice); the 1.0.83 fix is bound to `bb162ed8` and passes (so5b, `CarriedGiveBack`, which also covers the carried child digest) and the worker shutdown's release sweep (`WorkerShutdown`). The hydration mechanism is unchanged since 1.0.81. In 1.0.82, already on main, a compact timer item keeps `shouldRehydrate` and an unqueued prompt gives back the rehydration notice. This line adds two edits, both modelled: in 1.0.83 a given-up hydration records an intake attempt, and in every session the warm session is dropped before the snapshot commit after an unsettled aborted run. rl1 (2026-11-23, re-run 2026-11-24 at `261ea6c7`, then at `f4ef5cd8` on 0.8.18, issue #329, `RuntimeLoss`): a turn whose Copilot runtime died is not committed and its turn sentinel stays dirty, so the retry hydrates the last commit on a fresh runtime; 15 of 15 as expected. rl2 (2026-11-24 at `dd1029c6`, re-run at `0b338528` on 0.8.18, review M1 of #376): no legacy publish (the eviction sweep, the dehydrate activity, the drain's dehydrate, the safety checkpoint) archives a dir whose turn sentinel is dirty; the sweep deletes such a dir and the store keeps its last commit; 23 of 23 as expected. tc2 (2026-11-24, `TurnCut`): a turn cut by a drain, a lost activity lock or a terminal cancel is never saved or adopted and runs again; no legacy dehydrate, checkpoint or sweep publishes the cut files; a draining worker keeps a cut session, a live one reclaims it, and a session that ends clears its mark; 26 of 26 as expected. tc3 (2026-11-30, review of #382): every exit of a cut attempt reads the cancellation then, not the cancel poll's last sample; on the code before the fix (`e028109f`) the shutdown releases, a retry adopts, or a live sweep publishes a cut turn. Both fixes at `e4cc41b7` (`CORRESPONDENCE-e4cc41b7-rltc.md`): 236 of 236 as expected. |
 
+### Workflow custom-tool callback lifetime (2026-12-07)
+
+[`workflow/tool-invocation/`](workflow/tool-invocation/README.md) complements
+`WfExecShare` with one-use callback admission, cancellation before/after entry,
+release/rebinding and sibling isolation. Code correspondence binds
+`5827da2922b07075eee64f7ab5adac9b8ea83ab5`; the corrected model at
+`ab991f501f6b810c8b9a7e0a483f43b21fe9afff` has identical runtime source.
+TLC: all 8 expectations matched (3 complete bounded safety passes, 5 deliberate
+faults violating their named properties; 0 timeouts/model errors). Bounds are
+one or two owners and one or two calls per owner; largest positive search is
+512 distinct states. The folder records case-level results, toolchain and
+counterexample interpretation. This is not an exactly-once or liveness proof.
+
 ### Workflow controller hand-off at continue-as-new (FB-064, 2026-11-13)
 
 [`workflow/handoff/`](workflow/handoff/README.md) models the move of a running

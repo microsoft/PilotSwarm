@@ -35,8 +35,11 @@ export const STREAMING_EVENT_TYPES: ReadonlySet<string> = new Set([
     // Tool-call argument streaming fragments. The assembled call is recorded
     // as tool.execution_start.
     "assistant.tool_call_delta",
-    // Incremental SDK v2 shell output chunks (ephemeral: live viewers see them,
-    // never persisted to CMS and excluded from turn results).
+    // Live output of a running shell command, in chunks of up to 4 KB, from
+    // the session or (native.) from a native sub-agent. The Copilot SDK marks
+    // it ephemeral. A command that keeps running after the bash tool returns
+    // can send a million chunks in one turn and fill the worker heap (#471).
+    // The tool's result is recorded as tool.execution_complete.
     "tool.shell_output",
     "native.tool.shell_output",
 ]);
