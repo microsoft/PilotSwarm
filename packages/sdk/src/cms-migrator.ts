@@ -22,9 +22,16 @@ export async function runCmsMigrations(
     schema: string,
     opts: { includeIdentity?: boolean } = {},
 ): Promise<void> {
+    await runMigrations(pool, schema, cmsMigrationsFor(schema, opts), CMS_LOCK_SEED);
+}
+
+/** Run-as-me's CMS migrations: they run only when identity sessions are turned on. */
+const IDENTITY_MIGRATION_NAMES = new Set(["identity_sessions", "identity_signin_pending"]);
+
+/** The CMS migrations to run: every one, or every one but Run-as-me's when identity sessions are off. */
+export function cmsMigrationsFor(schema: string, opts: { includeIdentity?: boolean } = {}) {
     const migrations = CMS_MIGRATIONS(schema);
-    const selected = opts.includeIdentity === true
+    return opts.includeIdentity === true
         ? migrations
-        : migrations.filter((migration) => Number(migration.version) <= 105);
-    await runMigrations(pool, schema, selected, CMS_LOCK_SEED);
+        : migrations.filter((migration) => !IDENTITY_MIGRATION_NAMES.has(migration.name));
 }
