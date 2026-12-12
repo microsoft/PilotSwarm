@@ -649,13 +649,8 @@ export class ProviderStore {
      * runs turns for everybody, and what a person may spend from is settled
      * by the admission gate long before a credential is reached for.
      */
-    async allCredentials(): Promise<ProviderCredential[]> {
-        const rows = await this.call(
-                `SELECT to_jsonb(pi)->>'provider_instance_id' AS provider_instance_id,
-                        to_jsonb(pi)->>'updated_at' AS updated_at,
-                        name, type_id, class, owner_user_id, base_url, secret_ref, system_use_enabled
-                   FROM "${this.schema}".provider_instances pi ORDER BY created_at, name`);
-        return rows.map((r) => ({
+    private _mapCredentialRow(r: any): ProviderCredential {
+        return {
             name: r.name,
             instanceId: r.provider_instance_id == null ? undefined : String(r.provider_instance_id),
             updatedAt: iso(r.updated_at) ?? undefined,
@@ -665,7 +660,26 @@ export class ProviderStore {
             baseUrl: r.base_url ?? null,
             secretRef: (r.secret_ref ?? {}) as Record<string, unknown>,
             systemUseEnabled: r.system_use_enabled === true,
-        }));
+        };
+    }
+
+    async allCredentials(): Promise<ProviderCredential[]> {
+        const rows = await this.call(
+                `SELECT to_jsonb(pi)->>'provider_instance_id' AS provider_instance_id,
+                        to_jsonb(pi)->>'updated_at' AS updated_at,
+                        name, type_id, class, owner_user_id, base_url, secret_ref, system_use_enabled
+                   FROM "${this.schema}".provider_instances pi ORDER BY created_at, name`);
+        return rows.map((r) => this._mapCredentialRow(r));
+    }
+
+    /**
+     * Shared provider credentials only (filtered to class = 'shared' in SQL),
+     * for Decision capability and Workflow Start binding reads without touching
+     * personal provider rows or their secrets.
+     */
+    async sharedCredentials(): Promise<ProviderCredential[]> {
+        const rows = await this.call(`SELECT * FROM ${this.fn("cms_provider_shared_credentials")}()`);
+        return rows.map((r) => this._mapCredentialRow(r));
     }
 
     /** Internal worker read of one current shared provider incarnation and credential version. */
