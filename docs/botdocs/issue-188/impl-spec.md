@@ -88,9 +88,10 @@ This also works when the worker runs as PID 1 of a custom container. The
 deploy images (`deploy/Dockerfile.worker` and `deploy/Dockerfile.portal`)
 install `tini` and run it as PID 1 (`ENTRYPOINT ["tini", "--", "node", ...]`),
 so orphaned processes killed during teardown are reaped instead of staying as
-zombies. In a custom container whose PID 1 does not reap, pass `docker run --init`,
-use a reaping init, or enable `shareProcessNamespace: true`; otherwise a
-killed orphan stays a zombie and holds only its PID slot.
+zombies. In a custom container whose PID 1 does not reap, run it with
+`docker run --init`, use a reaping init, or enable
+`shareProcessNamespace: true`; otherwise a killed orphan stays a zombie and
+holds only its PID slot.
 ```
 
 ### 6. Relaxed Existing Test Pin: `deploy/scripts/test/worker-otel-contracts.test.mjs`

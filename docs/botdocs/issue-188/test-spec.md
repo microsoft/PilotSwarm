@@ -74,18 +74,18 @@ Next start each container with its unmodified default `ENTRYPOINT` (no `--entryp
 docker run -d --name test-portal-pid1 -e DATABASE_URL="$DATABASE_URL" pilotswarm-portal:issue-188
 sleep 2
 docker exec test-portal-pid1 cat /proc/1/comm
-docker exec test-portal-pid1 ps -eo pid,ppid,stat,comm
+docker top test-portal-pid1 -o pid,ppid,stat,comm
 docker rm -f test-portal-pid1
 
 # Worker default ENTRYPOINT check (requires a reachable PostgreSQL DATABASE_URL)
 docker run -d --name test-worker-pid1 -e DATABASE_URL="$DATABASE_URL" pilotswarm-worker:issue-188
 sleep 2
 docker exec test-worker-pid1 cat /proc/1/comm
-docker exec test-worker-pid1 ps -eo pid,ppid,stat,comm
+docker top test-worker-pid1 -o pid,ppid,stat,comm
 docker rm -f test-worker-pid1
 ```
 
-Expected output for both containers: `/proc/1/comm` prints `tini`, and `ps` lists PID 1 as `tini` and `node` with `PPID 1`.
+Expected output for both containers: `/proc/1/comm` prints `tini`, and `docker top` lists `tini` as PID 1 and `node` as its child. Using `docker top` avoids requiring `procps` inside `node:24.22.1-trixie-slim`, which does not ship `ps` in the portal image.
 
 ### 3. Verify Killed Orphan Leaves No Zombie Under `tini`
 
