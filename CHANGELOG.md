@@ -2,6 +2,67 @@
 
 ## Unreleased
 
+### Session soft delete closes open turn controls (migration 0106)
+
+`cms_soft_delete_session` now locks the `sessions` row `FOR UPDATE`, closes
+open turn controls and carried steers with `terminal`, and clears
+`active_turn_index` (#175).
+
+### Worker and portal images run `tini` as PID 1
+
+Installed `tini` in the runtime stages of `deploy/Dockerfile.worker` and
+`deploy/Dockerfile.portal` and prefixed each `ENTRYPOINT` with
+`"tini", "--"` so orphaned processes from cancelled shell trees are reaped
+(#188).
+
+### Non-canvas control tool refusals return structured failures
+
+Handler-level refusals in `show_artifact`, `cron`, `set_session_model`, and
+`spawn_agent` now return structured `failureToolResult` objects (#234). The
+SDK emits `success: false`, chat renders `Failed`, and turn telemetry counts
+them in `toolErrors`.
+
+### Blob store snapshot probes fail closed
+
+`SessionBlobStore.dehydrate()` and `SessionBlobStore.checkpoint()` now
+rethrow snapshot probe errors and keep local files instead of uploading (Part of
+#317). `SessionBlobStore.headSnapshot()` treats HTTP 404 as absent only when
+the Azure error code is `BlobNotFound`.
+
+### Refused Decision publish keeps valid drafts intact
+
+Refused `publish` and `publish_and_start` calls no longer invalidate a valid
+draft when the Cluster Decision Default is unavailable (#342). Once an eligible
+default is configured, the same revision publishes without re-saving. Removed
+`WorkflowStore.invalidateDraftRevision` and the companion invalidation
+fallback in `startWorkflowTest`.
+
+### Decision performance indexes, explicit summary columns, and shared credential reads (migration 0107)
+
+Added CMS migration `0107` (`decision_performance`) with two concurrent
+partial composite indexes on `provider_inference_operations` (#343). Replaced
+`cms_provider_usage_summary_rows` and
+`cms_provider_usage_summary_rows_cluster` with explicit 13-column
+`RETURNS TABLE` definitions and indexable owner predicates. Added
+`cms_provider_shared_credentials()` so Workflow Decision Start and
+`getWorkflowCapabilities()` read only shared credentials once per request.
+
+### Attempt-scoped fence on CMS turn-control writeback (migration 0108)
+
+Added an attempt-scoped writeback fence (`sessions.active_turn_attempt`,
+optional `p_attempt` on `cms_turn_start`, optional `p_attempt_id` on
+`cms_complete_turn_writeback`) (#386). A cancelled attempt's delayed
+writeback no longer clears the retry's `active_turn_index` or breaks Stop
+and Steer at the same turn index. Also guarded `turnStart` retries with
+`lockCut()`.
+
+### Raise `update_canvas` merged live-state size cap to 64 KB
+
+Raised the merged live canvas state size cap from `32 KB` to `64 KB`
+(`65,536` bytes) through one exported constant,
+`CANVAS_LIVE_STATE_MAX_BYTES` (Part of #390). Updated the `update_canvas`
+and `read_canvas` descriptions, `html-visuals` skill, and canvas docs.
+
 ### Canvas redraws ignore pre-redraw data ticks
 
 Session canvas cold loads, re-selections, and fallback redraws now ignore

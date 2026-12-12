@@ -2397,7 +2397,9 @@ export class PilotSwarmManagementClient {
             // OF7-R2: a person's real-agent test, start or publish_and_start with agent models is checked against the owning
             // session's catalog before anything is admitted.
             checkAgentModel: (choice, owner) => this._checkWorkflowAgentModel(choice, owner),
-            ...this._workflowDecisionAdmission(),
+            ...(typeof this._workflowDecisionAdmission === "function"
+                ? this._workflowDecisionAdmission()
+                : PilotSwarmManagementClient.prototype._workflowDecisionAdmission.call(this)),
         };
         try {
             // A command that names the session it comes from is refused a definition operation from inside a Workflow (SF-2).
@@ -2507,7 +2509,9 @@ export class PilotSwarmManagementClient {
             ...(packages ? { packageWorkflows: packages } : {}),
             // OF-S2-7: an agent node's model chosen at start is checked against the owning session's catalog (its owner's).
             checkAgentModel: (choice, owner) => this._checkWorkflowAgentModel(choice, owner),
-            ...this._workflowDecisionAdmission(),
+            ...(typeof this._workflowDecisionAdmission === "function"
+                ? this._workflowDecisionAdmission()
+                : PilotSwarmManagementClient.prototype._workflowDecisionAdmission.call(this)),
             // A person's Start has no parent grant; only the step's defaults and its agent's own declarations are available.
             describeAgentTools: async (node, _binding, _caller, agent) => ({ ...workflowAgentToolOffer(node, null, [],
                 [...defaults, ...(agent?.tools ?? []).map(name => ({ name }))], {}, agent,
@@ -2538,7 +2542,9 @@ export class PilotSwarmManagementClient {
         decisionCapability: () => Promise<ClusterDecisionCapability>;
         resolveDecisionProviderBindings: (models: string[]) => Promise<Record<string, RuntimeDecisionProviderBinding | null>>;
     } {
-        const loadCredentials = this._workflowSharedCredentialsLoader();
+        const loadCredentials = typeof this._workflowSharedCredentialsLoader === "function"
+            ? this._workflowSharedCredentialsLoader()
+            : PilotSwarmManagementClient.prototype._workflowSharedCredentialsLoader.call(this);
         let pendingDefault: ReturnType<ProviderStore["getClusterDecisionDefault"]> | null = null;
         const loadDefault = () => {
             if (pendingDefault) return pendingDefault;
@@ -2551,8 +2557,12 @@ export class PilotSwarmManagementClient {
             return pendingDefault;
         };
         return {
-            decisionCapability: () => this._workflowDecisionCapability(loadCredentials, loadDefault),
-            resolveDecisionProviderBindings: models => this._workflowDecisionProviderBindings(models, loadCredentials),
+            decisionCapability: () => (typeof this._workflowDecisionCapability === "function"
+                ? this._workflowDecisionCapability(loadCredentials, loadDefault)
+                : PilotSwarmManagementClient.prototype._workflowDecisionCapability.call(this, loadCredentials, loadDefault)),
+            resolveDecisionProviderBindings: models => (typeof this._workflowDecisionProviderBindings === "function"
+                ? this._workflowDecisionProviderBindings(models, loadCredentials)
+                : PilotSwarmManagementClient.prototype._workflowDecisionProviderBindings.call(this, models, loadCredentials)),
         };
     }
 
