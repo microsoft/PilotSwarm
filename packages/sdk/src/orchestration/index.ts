@@ -1,6 +1,7 @@
 /**
  * Durable session orchestration v1.0.88: preserve error state, record one
- * durable session.error event, and notify the parent on retry exhaustion.
+ * durable session.error event, and notify the parent on retry exhaustion;
+ * report session delete failures instead of returning "Session deleted".
  * The prior activity order and status projection replay in orchestration_1_0_87/.
  *
  * Flat event loop backed by a KV FIFO work buffer:

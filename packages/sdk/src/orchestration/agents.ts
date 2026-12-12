@@ -603,18 +603,6 @@ export function* cancelSession(
         yield runtime.session.destroy();
     } catch {}
 
-    if (commandId) {
-        const resp: CommandResponse = {
-            id: commandId,
-            cmd: commandName,
-            result: {
-                ok: true,
-                message: deleteAfterCancel ? "Session deleted" : "Session cancelled",
-            },
-        };
-        yield* writeCommandResponse(runtime, resp);
-    }
-
     if (deleteAfterCancel) {
         const deleteReason = reason || "Deleted by user";
         let descendants: string[] = [];
@@ -635,10 +623,57 @@ export function* cancelSession(
         try {
             yield runtime.manager.deleteSession(runtime.input.sessionId, deleteReason);
         } catch (err: any) {
-            runtime.ctx.traceInfo(`[orch] delete: failed to delete ${runtime.input.sessionId}: ${err.message}`);
+            const rawDetail = err instanceof Error
+                ? err.message
+                : typeof err?.message === "string"
+                    ? err.message
+                    : String(err ?? "");
+            const detail = rawDetail.trim() || "Unknown error";
+            const errorMessage = `Failed to delete session: ${detail}`;
+            runtime.ctx.traceInfo(`[orch] delete: failed to delete ${runtime.input.sessionId}: ${detail}`);
+            if (commandId) {
+                const resp: CommandResponse = {
+                    id: commandId,
+                    cmd: commandName,
+                    error: errorMessage,
+                };
+                yield* writeCommandResponse(runtime, resp);
+            }
+            publishStatus(runtime, "failed", { error: errorMessage });
+            try {
+                yield runtime.manager.updateCmsState(runtime.input.sessionId, "failed", errorMessage, null);
+            } catch (cmsErr: any) {
+                runtime.ctx.traceInfo(`[orch] delete: failed to update CMS state for ${runtime.input.sessionId}: ${cmsErr?.message ?? cmsErr}`);
+            }
+            runtime.state.orchestrationResult = "failed";
+            return;
+        }
+
+        if (commandId) {
+            const resp: CommandResponse = {
+                id: commandId,
+                cmd: commandName,
+                result: {
+                    ok: true,
+                    message: "Session deleted",
+                },
+            };
+            yield* writeCommandResponse(runtime, resp);
         }
         runtime.state.orchestrationResult = "deleted";
         return;
+    }
+
+    if (commandId) {
+        const resp: CommandResponse = {
+            id: commandId,
+            cmd: commandName,
+            result: {
+                ok: true,
+                message: "Session cancelled",
+            },
+        };
+        yield* writeCommandResponse(runtime, resp);
     }
 
     runtime.state.orchestrationResult = "cancelled";

@@ -7670,6 +7670,8 @@ export function registerActivities(
 
     // ── deleteSession ───────────────────────────────────────
     // Cancels a session's orchestration AND removes it from CMS.
+    // Critical: a transient PG error during soft-delete would otherwise leave
+    // the catalog row behind after shutdown, so retry transient PG errors hard.
     runtime.registerActivity("deleteSession", async (
         activityCtx: any,
         input: { sessionId: string; reason?: string },
@@ -7677,15 +7679,21 @@ export function registerActivities(
         activityCtx.traceInfo(`[deleteSession] session=${input.sessionId} reason=${input.reason ?? "none"}`);
         if (!storeUrl) throw new Error("No storeUrl — cannot create PilotSwarmClient");
 
-        const sdkClient = new PilotSwarmClient(internalClientConfig());
-        try {
-            await startInternalClient(sdkClient);
-            // This does both: CMS soft-delete + duroxide cancel
-            await sdkClient.deleteSession(input.sessionId);
-            activityCtx.traceInfo(`[deleteSession] deleted session-${input.sessionId}`);
-        } finally {
-            await sdkClient.stop();
-        }
+        await cmsRetryCritical(
+            `deleteSession session=${input.sessionId}`,
+            async () => {
+                const sdkClient = new PilotSwarmClient(internalClientConfig());
+                try {
+                    await startInternalClient(sdkClient);
+                    // This does both: CMS soft-delete + duroxide cancel
+                    await sdkClient.deleteSession(input.sessionId);
+                } finally {
+                    await sdkClient.stop();
+                }
+            },
+            (msg) => activityCtx.traceInfo(msg),
+        );
+        activityCtx.traceInfo(`[deleteSession] deleted session-${input.sessionId}`);
     });
 
     // ── updateCmsState ─────────────────────────────────────
