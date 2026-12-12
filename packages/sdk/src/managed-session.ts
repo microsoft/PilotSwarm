@@ -2623,15 +2623,15 @@ export class ManagedSession {
 
                 const intervalSeconds = Number(args.seconds);
                 if (!Number.isFinite(intervalSeconds)) {
-                    return "Error: cron requires seconds or action='cancel'.";
+                    return failureToolResult("cron requires seconds or action='cancel'.");
                 }
                 if (intervalSeconds < 15) {
-                    return "Error: cron interval must be at least 15 seconds.";
+                    return failureToolResult("cron interval must be at least 15 seconds.");
                 }
 
                 const reason = typeof args.reason === "string" ? args.reason.trim() : "";
                 if (!reason) {
-                    return "Error: cron reason is required when setting a schedule.";
+                    return failureToolResult("cron reason is required when setting a schedule.");
                 }
 
                 const refusal = controlBridge?.workflowScheduleDeadline
@@ -2791,9 +2791,9 @@ export class ManagedSession {
             handler: async (args: { filename?: string; fullscreen?: boolean; note?: string }) => {
                 if (hasTerminalTurnBoundary(turnState)) return blockedAfterTurnBoundary("show_artifact");
                 const filename = String(args?.filename || "").trim();
-                if (!filename) return "Error: show_artifact requires a filename.";
+                if (!filename) return failureToolResult("show_artifact requires a filename.");
                 if (!opts?.onEvent) {
-                    return "Error: show_artifact is unavailable in this session (no event channel).";
+                    return failureToolResult("show_artifact is unavailable in this session (no event channel).");
                 }
                 const fullscreen = args?.fullscreen === true;
                 try {
@@ -2806,7 +2806,7 @@ export class ManagedSession {
                         },
                     });
                 } catch {
-                    return `Error: could not present ${filename}.`;
+                    return failureToolResult(`could not present ${filename}.`);
                 }
                 // artifact:// is the portal's own link scheme — the transcript
                 // renderer turns it into a button that reopens this preview, so
@@ -3245,23 +3245,23 @@ export class ManagedSession {
                 if (hasTerminalTurnBoundary(turnState)) return blockedAfterTurnBoundary("set_session_model");
                 const model = String(args.model || "").trim();
                 const hasTitle = args.title !== undefined;
-                if (args.model !== undefined && !model) return "Error: model must not be empty.";
-                if (!model && !hasTitle) return "Error: at least one of model or title is required.";
+                if (args.model !== undefined && !model) return failureToolResult("model must not be empty.");
+                if (!model && !hasTitle) return failureToolResult("at least one of model or title is required.");
                 if (hasTitle && (typeof args.title !== "string" || (args.title !== "" && !args.title.trim()))) {
-                    return "Error: title must be nonempty text, or exactly an empty string to unlock.";
+                    return failureToolResult("title must be nonempty text, or exactly an empty string to unlock.");
                 }
-                if (!model && args.reasoning_effort !== undefined) return "Error: reasoning_effort requires model.";
-                if (!model && args.context_tier !== undefined) return "Error: context_tier requires model.";
+                if (!model && args.reasoning_effort !== undefined) return failureToolResult("reasoning_effort requires model.");
+                if (!model && args.context_tier !== undefined) return failureToolResult("context_tier requires model.");
                 if (args.context_tier !== undefined && args.context_tier !== "default" && args.context_tier !== "long_context") {
-                    return "Error: context_tier must be one of default, long_context.";
+                    return failureToolResult("context_tier must be one of default, long_context.");
                 }
                 const reasoningEffort = args.reasoning_effort ? normalizeReasoningEffort(args.reasoning_effort) : undefined;
                 if (args.reasoning_effort && !reasoningEffort) {
-                    return "Error: reasoning_effort must be one of none, minimal, low, medium, high, xhigh, max.";
+                    return failureToolResult("reasoning_effort must be one of none, minimal, low, medium, high, xhigh, max.");
                 }
-                if (!controlBridge) return model
-                    ? "Error: set_session_model is unavailable in this session."
-                    : "Error: session title changes are unavailable in this session.";
+                if (!controlBridge) return failureToolResult(model
+                    ? "set_session_model is unavailable in this session."
+                    : "session title changes are unavailable in this session.");
                 const result = await controlBridge.setSessionModel({
                     ...(model ? { model } : {}),
                     ...(hasTitle ? { title: args.title } : {}),
@@ -3394,15 +3394,15 @@ export class ManagedSession {
                 if (hasTerminalTurnBoundary(turnState)) return blockedAfterTurnBoundary("spawn_agent");
                 if (this.config.toolCompositionTurn) {
                     if (Object.hasOwn(args, "tool_names") && (Object.hasOwn(args, "grant") || Object.hasOwn(args, "tools"))) {
-                        return "Error: deprecated tool_names cannot be combined with grant or tools.";
+                        return failureToolResult("deprecated tool_names cannot be combined with grant or tools.");
                     }
-                    if (args.grant !== undefined && !isCapabilityToolGrant(args.grant)) return "Error: grant must be all, none, or a list of distinct tool, package: or mcp: names.";
-                    if (args.tools !== undefined && !isToolCeiling(args.tools)) return "Error: tools must be none or a list of 1 to 64 distinct tool names.";
+                    if (args.grant !== undefined && !isCapabilityToolGrant(args.grant)) return failureToolResult("grant must be all, none, or a list of distinct tool, package: or mcp: names.");
+                    if (args.tools !== undefined && !isToolCeiling(args.tools)) return failureToolResult("tools must be none or a list of 1 to 64 distinct tool names.");
                 } else if (Object.hasOwn(args, "grant") || Object.hasOwn(args, "tools")) {
-                    return "Error: grant and tools require session orchestration 1.0.84.";
+                    return failureToolResult("grant and tools require session orchestration 1.0.84.");
                 }
                 if (this.config.workflowInsideWorkflow === true && Object.hasOwn(args, "workspace")) {
-                    return "Error: a session inside a Workflow cannot choose a different workspace. Omit workspace to inherit the Workflow's Start-time selection.";
+                    return failureToolResult("a session inside a Workflow cannot choose a different workspace. Omit workspace to inherit the Workflow's Start-time selection.");
                 }
                 // Session workspaces: the parameter exists only where declared.
                 if (!this.config.workspaceTools && Object.hasOwn(args, "workspace")) {
@@ -3415,7 +3415,7 @@ export class ManagedSession {
                     if (args.workspace === null || args.workspace === "none") childWorkspace = args.workspace;
                     else {
                         const checked = validateWorkspaceText(args.workspace);
-                        if (!checked.ok) return `Error: ${checked.code}: ${checked.message}`;
+                        if (!checked.ok) return failureToolResult(`${checked.code}: ${checked.message}`);
                         childWorkspace = checked.workspace;
                     }
                 } else if (turnState.workspaceDraft !== undefined) {
@@ -3424,25 +3424,25 @@ export class ManagedSession {
                     childWorkspace = turnState.workspaceDraft;
                 }
                 if (Object.hasOwn(args, "required_tool") || Object.hasOwn(args, "requiredTool")) {
-                    return "Error: required_tool is no longer supported by spawn_agent. Use ps_list_agents to find a suitable named agent, then pass its exact agent_name and your assignment in task.";
+                    return failureToolResult("required_tool is no longer supported by spawn_agent. Use ps_list_agents to find a suitable named agent, then pass its exact agent_name and your assignment in task.");
                 }
                 if (!args.agent_name && !args.task) {
-                    return "Error: agent_name or task is required.";
+                    return failureToolResult("agent_name or task is required.");
                 }
                 const reasoningEffort = args.reasoning_effort ? normalizeReasoningEffort(args.reasoning_effort) : undefined;
                 if (args.reasoning_effort && !reasoningEffort) {
-                    return "Error: reasoning_effort must be one of none, minimal, low, medium, high, xhigh, max.";
+                    return failureToolResult("reasoning_effort must be one of none, minimal, low, medium, high, xhigh, max.");
                 }
                 if (args.context_tier !== undefined && args.context_tier !== "default" && args.context_tier !== "long_context") {
-                    return "Error: context_tier must be one of default, long_context.";
+                    return failureToolResult("context_tier must be one of default, long_context.");
                 }
                 if (args.lock_title !== undefined && typeof args.lock_title !== "boolean") {
-                    return "Error: lock_title must be a boolean.";
+                    return failureToolResult("lock_title must be a boolean.");
                 }
                 const title = typeof args.title === "string" && args.title.trim() ? args.title.trim() : undefined;
                 const lockTitle = args.lock_title ?? (title !== undefined);
                 if (lockTitle && !title && !args.agent_name) {
-                    return "Error: lock_title=true requires a title or a named agent with a default title.";
+                    return failureToolResult("lock_title=true requires a title or a named agent with a default title.");
                 }
                 if (controlBridge) {
                     const { workspace: _raw, ...spawnArgs } = args;

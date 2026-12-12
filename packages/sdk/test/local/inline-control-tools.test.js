@@ -795,9 +795,13 @@ describe("inline control tool execution", () => {
             expect(result.type).toBe("completed");
             expect(result.queuedActions ?? []).toHaveLength(0);
             const completion = result.events.find(event => event.eventType === "tool.execution_complete" && event.data.toolName === "spawn_agent");
-            expect(completion.data.result).toContain("required_tool is no longer supported by spawn_agent");
-            expect(completion.data.result).toContain("ps_list_agents");
-            expect(completion.data.result).toContain("agent_name");
+            expect(completion.data.result).toMatchObject({
+                resultType: "failure",
+                error: expect.stringContaining("required_tool is no longer supported by spawn_agent"),
+                textResultForLlm: expect.stringContaining("required_tool is no longer supported by spawn_agent"),
+            });
+            expect(completion.data.result.textResultForLlm).toContain("ps_list_agents");
+            expect(completion.data.result.textResultForLlm).toContain("agent_name");
             expect(spawnAgent).not.toHaveBeenCalled();
         });
     }
@@ -1125,7 +1129,7 @@ describe("inline control tool execution", () => {
         const managed = new ManagedSession("invalid-context", fakeSession, {});
         await managed.runTurn("register tools", { controlToolBridge: { spawnAgent } });
         const tool = fakeSession.registeredTools.find((entry) => entry.name === "spawn_agent");
-        expect(await tool.handler({ task: "review", context_tier: "huge" })).toContain("context_tier must be one of");
+        expect(await tool.handler({ task: "review", context_tier: "huge" })).toMatchObject({ resultType: "failure", error: expect.stringContaining("context_tier must be one of"), textResultForLlm: expect.stringContaining("context_tier must be one of") });
         expect(spawnAgent).not.toHaveBeenCalled();
     });
 
