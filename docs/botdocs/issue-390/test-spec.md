@@ -14,6 +14,7 @@ All commands run inside `/workspace/tasks/pilotswarm-issue-390` on `pse-devws7` 
 ```bash
 source /workspace/env.sh
 cd /workspace/tasks/pilotswarm-issue-390
+set -a && source .env && set +a
 ```
 
 Local PostgreSQL tests use a disposable PG16 ICU cluster at `/workspace/pg/pilotswarm-issue-390` listening on `127.0.0.1:55610`, configured in `.env` as `DATABASE_URL=postgresql://postgres@127.0.0.1:55610/pilotswarm`.

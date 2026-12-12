@@ -310,7 +310,7 @@ export {
 export type { CanvasKvPrincipal, CanvasKvEntry, CanvasKvMe, CanvasKvBy, CanvasKvWriteOp, CanvasKvWriteResult, CanvasKvReadResult, CanvasKvStore } from "./canvas-kv.js";
 export { publishCanvasApp, findCanvasApp, rankCanvasAppHits, CANVAS_APP_DESCRIPTION_MIN } from "./canvas-app-catalog.js";
 export type { CanvasAppCatalogDeps, PublishCanvasAppArgs, CanvasAppHit } from "./canvas-app-catalog.js";
-export { canvasArtifactFilename, normalizeCanvasSlot, latestCanvasEventData, latestCanvasRev } from "./canvas-support.js";
+export { CANVAS_LIVE_STATE_MAX_BYTES, canvasArtifactFilename, normalizeCanvasSlot, latestCanvasEventData, latestCanvasRev } from "./canvas-support.js";
 export { buildCanvasAppCatalogRecord, normalizeCanvasAppInterface, CANVAS_APP_NAME_RE, CANVAS_INTERFACE_MAX_BYTES } from "./canvas-app-manifest.js";
 export type { CanvasAppInterface } from "./canvas-app-manifest.js";
 export type { McpAllowlistAgent } from "./mcp-loader.js";

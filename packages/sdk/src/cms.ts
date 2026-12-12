@@ -12,6 +12,7 @@ import { childBudgetCountSql, childBudgetWords } from "./child-budget.js";
 
 import { randomUUID } from "crypto";
 import { runCmsMigrations } from "./cms-migrator.js";
+import { CANVAS_LIVE_STATE_MAX_BYTES } from "./canvas-support.js";
 import { mergeProfileReceipts, profileReceiptOmittedSessions } from "./profile-receipts.js";
 import { ProviderStore } from "./provider-store.js";
 import { FeatureStore } from "./feature-store.js";
@@ -2986,7 +2987,7 @@ export class PgSessionCatalog implements SessionCatalog {
         slot: number,
         input: { data?: Record<string, unknown>; patch?: Record<string, unknown> },
         updatedBy: string,
-        maxBytes = 32_768,
+        maxBytes = CANVAS_LIVE_STATE_MAX_BYTES,
     ): Promise<{ seq: number; sizeBytes: number; payload: Record<string, unknown> } | { refused: true; currentSizeBytes: number | null }> {
         const s = `"${this.sql.schema}"`;
         const isPatch = input.patch !== undefined;

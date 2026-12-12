@@ -17,6 +17,9 @@ export { CANVAS_SLOT_MAX, CANVAS_SLOT_RANGE, CANVAS_SLOT_ERROR, normalizeCanvasS
 
 export const CANVAS_ARTIFACT_FILENAME = "canvas.html";
 
+/** Serialized UTF-8 byte cap for the merged live canvas state (update_canvas data/patch). */
+export const CANVAS_LIVE_STATE_MAX_BYTES = 65_536;
+
 /** A Workflow script's canvas call names its target: the canvas resolver and the script tool policy both refuse an omitted one with this. */
 export const WORKFLOW_SCRIPT_MUST_NAME_CANVAS = 'A Workflow script must name a canvas: pass session_id "parent" (the agent that started this Workflow) or the session id of an agent above it.';
 
