@@ -6,10 +6,11 @@ import { agentModelsDigestPart, mergeWorkflowAgentModels, parseWorkflowAgentMode
     workflowAgentModelsText, workflowDecisionModelRequestDigest, workflowSaveCompilation } from "../../dist/workflow/agent-models.js";
 import { startAgentModelsOf } from "../../dist/workflow/session-definitions.js";
 import { applyWorkflowUpdate, dispatchWorkflowRun, readWorkflowCreateReceipt, workflowCreateRequestSha256 } from "../../dist/workflow/service.js";
+import { WorkflowStore } from "../../dist/workflow/store.js";
 import { jsonSha256 } from "../../dist/workflow/json.js";
 import { workflowCommandStatus } from "../../dist/workflow/human-commands.js";
 import { workflowDefinitionFromTool, WORKFLOW_DEFINITION_TOOL_SPEC } from "../../dist/workflow/definition-tool.js";
-import { AGENT_OVERRIDE, DECISION_DEFAULT, DECISION_OVERRIDE, UNSET_DECISION, agentWorkflowYaml, decisionWorkflowYaml,
+import { AGENT_OVERRIDE, DECISION_DEFAULT, DECISION_OVERRIDE, STALE_DECISION, UNSET_DECISION, agentWorkflowYaml, decisionWorkflowYaml,
     effectiveDecisionModels } from "../helpers/workflow-decision-models.js";
 
 test("Decision compilation remains host-independent and produces no availability diagnostic", () => {
@@ -265,4 +266,46 @@ test("a lost Decision controller start retries its immutable controller id", asy
     assert.deepEqual(starts.map(item => item[0]), ["stable-controller", "stable-controller"]);
     assert.deepEqual(starts.map(item => item[2]), [{ v: 1, workflowSessionId: "workflow", runId: "run" },
         { v: 1, workflowSessionId: "workflow", runId: "run" }]);
+});
+
+test("WorkflowStore does not expose invalidateDraftRevision", () => {
+    assert.equal(WorkflowStore.prototype.invalidateDraftRevision, undefined);
+});
+
+test("refused publish and publish_and_start for unavailable Decision default throw without writing", async () => {
+    const yaml = decisionWorkflowYaml("refused-publish-no-write");
+    const compiled = compileWorkflow(yaml);
+    const actor = { kind: "system", name: "refused-publish" };
+    for (const [label, decisionCapability] of [
+        ["unset default", async () => UNSET_DECISION],
+        ["stale default", async () => STALE_DECISION],
+        ["missing capability reader", undefined],
+    ]) {
+        for (const operation of ["publish", "publish_and_start"]) {
+            const writes = [];
+            const store = {
+                readRevision: async () => ({ revision: 1, valid: true, diagnostics: [], yaml, yamlSha256: compiled.yamlSha256,
+                    irSha256: compiled.irSha256, name: compiled.name, semver: compiled.version }),
+                readRevisionIr: async () => compiled.ir,
+                readDefinition: async () => ({ state: "draft", currentRevision: 1, sessionDefinitionId: null }),
+                readOperationReceipt: async () => null,
+                invalidateDraftRevision: async () => { writes.push("invalidateDraftRevision"); },
+                publish: async () => { writes.push("publish"); },
+            };
+            const host = { store, ...(decisionCapability ? { decisionCapability } : {}) };
+            const command = operation === "publish"
+                ? { operation, expectedRevision: 1, definitionHash: compiled.yamlSha256 }
+                : { operation, expectedRevision: 1, definitionHash: compiled.yamlSha256, inputs: {} };
+            await assert.rejects(
+                applyWorkflowUpdate(host, "workflow-refused-publish", command, { actor, operationId: `${operation}-${label}` }),
+                error => error.code === "WORKFLOW_DECISION_MODEL_UNAVAILABLE"
+                    && error.details?.revision === 1
+                    && Array.isArray(error.details?.diagnostics)
+                    && error.details.diagnostics.some(d => d.code === "WORKFLOW_DECISION_MODEL_UNAVAILABLE" && d.severity === "error")
+                    && error.message.endsWith(operation === "publish_and_start" ? "Nothing was published or started." : "Nothing was published."),
+                `${operation} with ${label}`,
+            );
+            assert.deepEqual(writes, [], `${operation} with ${label} must not write to the store`);
+        }
+    }
 });
