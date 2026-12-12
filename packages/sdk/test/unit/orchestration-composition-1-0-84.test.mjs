@@ -141,7 +141,9 @@ test("current spawn accepts tool_names alone and refuses only a combination with
     assert.equal(queued[0].toolNames[0], "read_facts");
     for (const extra of [{ grant: "none" }, { tools: "none" }]) {
         const result = await makeTool().handler({ task: "Fixture", tool_names: ["read_facts"], ...extra });
-        assert.match(result, /cannot be combined/);
+        assert.equal(result.resultType, "failure");
+        assert.match(result.error, /cannot be combined/);
+        assert.match(result.textResultForLlm, /cannot be combined/);
     }
 });
 
