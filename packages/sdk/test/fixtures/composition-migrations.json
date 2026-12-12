@@ -1,7 +1,7 @@
 [
   {
     "path": "src/cms-migrations.ts",
-    "blob": "9bf05b1a7d3970db72d53312826030a4c51374d5"
+    "blob": "7e1ba389a43540f28ca8a9f79fa8aaca8ba5a308"
   },
   {
     "path": "src/facts-migrations.ts",
@@ -274,6 +274,10 @@
   {
     "path": "src/migrations/cluster-decision-default-0098.ts",
     "blob": "017b1c9388fd41c5d8f09f51035b3d7df079544f"
+  },
+  {
+    "path": "src/migrations/copilot-sdk-v2-flag-0106.ts",
+    "blob": "cee51787f2af0a0672fca04002548cf5d087a05f"
   },
   {
     "path": "src/migrations/decision-default-provider-routing-0102.ts",

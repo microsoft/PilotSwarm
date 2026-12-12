@@ -214,9 +214,8 @@ function useSessionRevisionRead(controller, ownerId, definitionId, revision, rol
  * The Definition view's YAML, Compare and Start… for the revision shown (`read`): in the header row on a desktop, in the
  * phone's second header row (with Delete… as `children`).
  */
-function DefinitionActions({ definition, revision, read, decisionBlocked, tab, setTab, children = null }) {
+function DefinitionActions({ definition, revision, read, yamlAccess, decisionBlocked, tab, setTab, children = null }) {
     const start = startControlOf(definition, revision, read);
-    const yamlAccess = read?.phase === "ready" && sessionReadAccess(read.value).yaml !== null;
     const yaml = yamlAccess && tab.sessionYaml === true;
     const compare = tab.definitionPanel === "revisions";
     return h("span", { className: "ps-wf-head-actions" },
@@ -267,11 +266,13 @@ function SessionDefinitionView({ controller, ownerId, definition, revision, tab,
     const access = sessionReadAccess(value);
     // Who may change the session's definitions is the session's, not a revision's: the last read that said so stands while
     // another revision is read (the editor stays open through a save and its refusal).
-    const knownAccess = React.useRef(null);
-    if (read?.phase === "ready") knownAccess.current = access;
-    const changeAccess = read?.phase === "ready" ? access : knownAccess.current;
+    const knownAccess = React.useRef({ ownerId: null, access: null });
+    if (knownAccess.current.ownerId !== ownerId) knownAccess.current = { ownerId, access: null };
+    if (read?.phase === "ready") knownAccess.current = { ownerId, access };
+    const changeAccess = read?.phase === "ready" ? access : knownAccess.current.access;
+    const yamlAccess = read?.phase !== "failed" && Boolean(changeAccess && changeAccess.yaml !== null);
     const start = startControlOf(definition, revision, read);
-    const mode = read?.phase === "ready" && access.yaml !== null && tab.sessionYaml === true ? "yaml" : "graph";
+    const mode = yamlAccess && tab.sessionYaml === true ? "yaml" : "graph";
     const [starting, setStarting] = React.useState(false);
     const sessionModelKey = useControllerSelector(controller, state => workflowSessionModelKey(state.sessions.byId, ownerId));
     const sessionModel = React.useMemo(() => workflowModelFromKey(sessionModelKey), [sessionModelKey]);
@@ -392,7 +393,7 @@ function SessionDefinitionView({ controller, ownerId, definition, revision, tab,
             // Owner 2026-11-30T04:30Z: the old info line's links are icons here, shown only when they apply: Make a copy (a
             // package's locked definition) and Use it for the next Workflow (its newer version). Review R3-4: a phone with
             // both has one Package icon that opens them (seven 44 px targets do not fit a 320 px phone's row).
-            h(DefinitionActions, { definition, revision, read, decisionBlocked, tab, setTab },
+            h(DefinitionActions, { definition, revision, read, yamlAccess, decisionBlocked, tab, setTab },
                 compact && packageActions.length > 1 ? h(PackageMenu, { items: packageActions })
                     : packageActions.map(item => h(WorkflowToolButton, { key: item.action, label: item.label, glyph: item.glyph, "data-action": item.action,
                         disabled: item.disabled, title: item.title, onClick: item.onClick })),

@@ -1,7 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { ByokRequestCompatibility, createCopilotClient, needsByokRequestCompatibility, textOnlyCopilotSessionOptions } from "../../dist/copilot-client.js";
+import {
+    ByokRequestCompatibility,
+    ByokRequestCompatibilityV2,
+    buildCopilotV2SessionModelConfig,
+    createCopilotClient,
+    needsByokRequestCompatibility,
+    prepareToolsForSdkVersion,
+    READ_ONLY_IDEMPOTENT_TOOL_NAMES,
+    selectUtilityModel,
+    textOnlyCopilotSessionOptions,
+} from "../../dist/copilot-client.js";
+import { resolveCopilotSdkVersion } from "../../dist/copilot-sdk-version.js";
 import { ModelProviderRegistry } from "../../dist/model-providers.js";
 import { assertUniqueRuntimeTools, replaceRuntimeToolDeclarations, resolveCopilotContextTier, resolveCopilotReasoningEffort, SessionManager, validateCopilotRuntimeSessionInput } from "../../dist/session-manager.js";
 import { createCopilotProviderServer } from "../helpers/copilot-provider-server.mjs";
@@ -19,9 +30,13 @@ test("the checked-in catalog demonstrates an explicit opt-in without enabling na
 
 test("auxiliary Copilot sessions are created without runtime tools", () => {
     const first = textOnlyCopilotSessionOptions();
-    const second = textOnlyCopilotSessionOptions();
+    const second = textOnlyCopilotSessionOptions("v1");
     assert.deepEqual(first, { availableTools: [] });
     assert.notEqual(first.availableTools, second.availableTools, "callers get independent option arrays");
+    const v2First = textOnlyCopilotSessionOptions("v2");
+    const v2Second = textOnlyCopilotSessionOptions("v2");
+    assert.deepEqual(v2First, { tools: { availableTools: [] } });
+    assert.notEqual(v2First.tools.availableTools, v2Second.tools.availableTools);
 });
 
 test("explicit overflow opt-in is rejected on incompatible native provider paths", () => {
@@ -55,10 +70,72 @@ test("tool catalog opt-in is validated and stays outside native SDK provider con
     }
 });
 
-test("published dependencies pin the tested SDK and CLI, not just the workspace lock", () => {
+test("published dependencies pin both v1 and v2 SDKs, not just the workspace lock", () => {
     const { dependencies } = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
     assert.equal(dependencies["@github/copilot-sdk"], "1.0.34");
     assert.equal(dependencies["@github/copilot"], "1.0.112");
+    assert.equal(dependencies["@microsoft/copilot-sdk"], "2.0.6");
+});
+
+test("resolveCopilotSdkVersion honors explicit > env > cache > default precedence", () => {
+    const fakeCache = (enabled) => ({
+        resolve: () => ({ enabled, source: "user", revision: "1", stale: false }),
+    });
+    assert.equal(resolveCopilotSdkVersion({ env: {}, cache: null }), "v1");
+    assert.equal(resolveCopilotSdkVersion({ env: { PILOTSWARM_COPILOT_SDK_V2: "1" }, cache: fakeCache(false) }), "v2");
+    assert.equal(resolveCopilotSdkVersion({ env: { PILOTSWARM_COPILOT_SDK_V2: "0" }, cache: fakeCache(true) }), "v1");
+    assert.equal(resolveCopilotSdkVersion({ env: { PILOTSWARM_COPILOT_SDK_V2: "1" }, cache: fakeCache(false), ignoreEnvOverride: true }), "v1");
+    assert.equal(resolveCopilotSdkVersion({ env: {}, cache: fakeCache(true) }), "v2");
+    assert.equal(resolveCopilotSdkVersion({ explicit: "v1", env: { PILOTSWARM_COPILOT_SDK_V2: "1" }, cache: fakeCache(true) }), "v1");
+    assert.equal(resolveCopilotSdkVersion({ explicit: "v2", env: { PILOTSWARM_COPILOT_SDK_V2: "0" }, cache: fakeCache(false) }), "v2");
+});
+
+test("prepareToolsForSdkVersion strips v2 fields on v1 and stamps idempotent/explicit on v2", () => {
+    const input = [
+        { name: "read_facts", description: "Read facts" },
+        { name: "read_session_usage", description: "Read usage" },
+        { name: "store_fact", description: "Write fact" },
+        { name: "regenerate_context", isTerminal: true },
+        { name: "sub_only_tool", description: "Subagent only" },
+        { name: "rg", onlyOverridesBuiltInTool: true },
+    ];
+    const v1 = prepareToolsForSdkVersion(input, "v1", { subagentOnlyTools: new Set(["sub_only_tool"]) });
+    for (const tool of v1) {
+        assert.equal(Object.hasOwn(tool, "idempotent"), false);
+        assert.equal(Object.hasOwn(tool, "exposure"), false);
+        assert.equal(Object.hasOwn(tool, "onlyOverridesBuiltInTool"), false);
+    }
+    assert.equal(v1.find(t => t.name === "regenerate_context").isTerminal, true);
+    const v2 = prepareToolsForSdkVersion(input, "v2", { subagentOnlyTools: new Set(["sub_only_tool"]) });
+    assert.equal(v2.find(t => t.name === "read_facts").idempotent, true);
+    assert.equal(v2.find(t => t.name === "read_session_usage").idempotent, true);
+    assert.equal(v2.find(t => t.name === "store_fact").idempotent, undefined);
+    assert.equal(v2.find(t => t.name === "regenerate_context").isTerminal, true);
+    assert.equal(v2.find(t => t.name === "sub_only_tool").exposure, "explicit");
+    assert.equal(v2.find(t => t.name === "rg").onlyOverridesBuiltInTool, true);
+    assert.ok(READ_ONLY_IDEMPOTENT_TOOL_NAMES.has("read_facts"));
+    assert.equal(selectUtilityModel([{ id: "big" }, { id: "mini", utility: true }])?.id, "mini");
+    assert.equal(selectUtilityModel([{ id: "big" }]), undefined);
+});
+
+test("buildCopilotV2SessionModelConfig configures BYOK and CAPI resume with per-session token", () => {
+    const byok = buildCopilotV2SessionModelConfig({
+        model: "gpt-5.6-terra",
+        providerId: "azure/foundry",
+        provider: { type: "openai", baseUrl: "https://example.invalid/v1", apiKey: "k" },
+        reasoningEffort: "high",
+    });
+    assert.equal(byok.model, "azure_foundry/gpt-5.6-terra");
+    assert.equal(byok.github.capi?.enabled, false);
+    assert.equal(byok.inference?.providers?.[0]?.name, "azure_foundry");
+    const capiResume = buildCopilotV2SessionModelConfig({
+        model: "gpt-4.1",
+        isResume: true,
+        githubToken: "ghu_test_token",
+    });
+    assert.equal(capiResume.github.capi?.enabled, true);
+    assert.equal(capiResume.github.token, "ghu_test_token");
+    assert.equal(capiResume.inference?.defaultProvider, null);
 });
 
 test("runtime tool declarations fail on duplicate names instead of silently discarding one", () => {
@@ -144,11 +221,13 @@ test("strict runtime inputs are rejected before session create", () => {
 });
 
 test("only opted-in OpenAI/Azure completions clients get catalog adaptation; native transports are untouched", () => {
+    const expectedKind = resolveCopilotSdkVersion() === "v2" ? "spawned-stdio" : "stdio";
+    const expectedCtor = resolveCopilotSdkVersion() === "v2" ? ByokRequestCompatibilityV2 : ByokRequestCompatibility;
     for (const provider of [undefined, null, { type: "github" }, { type: "anthropic" }, { type: "openai", wireApi: "responses" }, { type: "azure", wireApi: "responses" }]) {
         assert.equal(needsByokRequestCompatibility(provider), false);
         const client = createCopilotClient({ useLoggedInUser: false }, provider);
         assert.equal(client.requestHandler, null);
-        assert.equal(client.connectionConfig.kind, "stdio");
+        assert.equal(client.connectionConfig.kind, expectedKind);
         assert.throws(() => createCopilotClient({ useLoggedInUser: false }, provider, TOOL_CATALOG), /requires an OpenAI-compatible Chat Completions/);
     }
     for (const provider of [{}, { type: "openai" }, { type: "azure" }, { type: "openai", wireApi: "completions" }]) {
@@ -156,9 +235,17 @@ test("only opted-in OpenAI/Azure completions clients get catalog adaptation; nat
         const client = createCopilotClient({ useLoggedInUser: false }, provider);
         assert.equal(client.requestHandler, null);
         const adapted = createCopilotClient({ useLoggedInUser: false }, provider, TOOL_CATALOG);
-        assert.ok(adapted.requestHandler instanceof ByokRequestCompatibility);
-        assert.equal(adapted.connectionConfig.kind, "stdio");
+        assert.ok(adapted.requestHandler instanceof expectedCtor);
+        assert.equal(adapted.connectionConfig.kind, expectedKind);
     }
+    // Verify explicit v1 and v2 backends side-by-side regardless of env.
+    const v1Client = createCopilotClient({ useLoggedInUser: false }, { type: "openai" }, TOOL_CATALOG, "v1");
+    assert.equal(v1Client.connectionConfig.kind, "stdio");
+    assert.ok(v1Client.requestHandler instanceof ByokRequestCompatibility);
+    const v2Client = createCopilotClient({ useLoggedInUser: false, env: { COPILOT_CLI_PATH: "/ambient/v1/cli" } }, { type: "openai" }, TOOL_CATALOG, "v2");
+    assert.equal(v2Client.connectionConfig.kind, "spawned-stdio");
+    assert.ok(v2Client.requestHandler instanceof ByokRequestCompatibilityV2);
+    assert.equal(v2Client.connectionConfig.env?.COPILOT_CLI_PATH, undefined, "v2 strips ambient v1 COPILOT_CLI_PATH");
 });
 
 test("catalog adaptation preserves an upstream snippy field when no overflow is configured", async t => {

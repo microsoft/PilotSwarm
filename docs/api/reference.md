@@ -569,6 +569,13 @@ MCP, the management agents' tools, and the portal. Stored definition
 and setting rows for it are ignored and need no migration. Today
 `copilot.native_tasks`, `agents.base_v2` and `sessions.steering` are always on;
 `debug.enable_model_event_logging` is a normal flag, off by default.
+`copilot.sdk_v2` is a normal flag, off by default, that users may turn on for
+themselves: it runs their sessions on `@microsoft/copilot-sdk` 2.x instead of
+`@github/copilot-sdk` 1.x, decided again at every turn. A worker's
+`PILOTSWARM_COPILOT_SDK_V2` (`v1` or `v2`) overrides it on that worker; workers
+report the override as `copilotSdkOverride` in their feature-flag state, which
+only administrators can read (worker diagnostics); the portal shows them a note
+on the flag's row. Personal settings do not show it.
 
 - Read rows for an always-on flag carry `alwaysOn: true`, `effective: true`,
   `source: "always_on"`, `userOverrideIgnored: false`, and

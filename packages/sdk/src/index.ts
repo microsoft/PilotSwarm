@@ -54,6 +54,15 @@ export {
 } from "./orchestration-registry.js";
 export { FEATURE_ALWAYS_ON_NOTICE, FEATURE_FLAGS, FeatureFlagError, FeatureFlagResolutionError, isAlwaysOn } from "./feature-flags.js";
 export type { FeatureKey, FeatureDecision, FeatureDefinition, FeatureSetting, ResolveOptions } from "./feature-flags.js";
+export { COPILOT_SDK_V2_FEATURE, parseCopilotSdkVersionEnv, resolveCopilotSdkVersion } from "./copilot-sdk-version.js";
+export type { CopilotSdkVersion, CopilotSdkFeatureCacheLike, ResolveCopilotSdkVersionOptions } from "./copilot-sdk-version.js";
+export {
+    buildCopilotV2SessionModelConfig,
+    prepareToolsForSdkVersion,
+    READ_ONLY_IDEMPOTENT_TOOL_NAMES,
+    selectUtilityModel,
+    textOnlyCopilotSessionOptions,
+} from "./copilot-client.js";
 export { FeatureFlagCache } from "./feature-flag-cache.js";
 export { FeatureStore } from "./feature-store.js";
 export { MotdStore, MotdError, MOTD_IMAGE_MAX_BYTES, MOTD_BODY_MAX_BYTES, MOTD_IMAGE_TYPES } from "./motd-store.js";

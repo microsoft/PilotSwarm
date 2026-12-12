@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### Copilot SDK 2 behind the `copilot.sdk_v2` flag
+
+- `@microsoft/copilot-sdk` 2.0.6 (runtime 1.0.119, protocol 4) ships next to
+  `@github/copilot-sdk` 1.0.34 (runtime 1.0.112, protocol 3). Migration 0106
+  adds the `copilot.sdk_v2` flag definition and its cluster setting (off). With
+  the flag off, every session runs on SDK 1 as before.
+- `copilot.sdk_v2` is off for the cluster, and each person may turn it on for
+  their own sessions. The SDK is chosen again at every turn. The two runtimes
+  resume each other's sessions, so turning the flag off moves a session back
+  to SDK 1 at its next turn.
+- A worker's `PILOTSWARM_COPILOT_SDK_V2` (`v1` or `v2`) overrides the flag on
+  that worker. The deploy scripts carry it (empty by default) and refuse other
+  values. For administrators, the portal's feature settings say when workers
+  override the switch.
+- On SDK 2, live shell output for running calls is coalesced per tool call into
+  bounded `tool.execution_partial_result` events (stopping once the call
+  completes, #471), and the runtime's BYOK model ids are recorded under their
+  catalog names.
+- `COPILOT_CLI_PATH_V1` and `COPILOT_CLI_PATH_V2` override each SDK's runtime
+  binary. See `docs/proposals/copilot-sdk-v2-feature-switch.md`.
+
 ### Child updates report child lifecycle and keep the final answer
 
 Child turn-end notices now distinguish an idle child from one with a scheduled

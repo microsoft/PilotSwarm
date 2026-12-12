@@ -81,6 +81,17 @@ test("the Decision-era and Workflow rerun migrations 0096-0104 quote-escape the 
     assert.match(m104.steps[6], /CREATE INDEX CONCURRENTLY IF NOT EXISTS workflow_runs_by_rerun_of_workflow/);
 });
 
+test("0106 publishes copilot.sdk_v2 and quote-escapes the schema identifier", () => {
+    const m106 = migrations.find(migration => migration.version === "0106");
+    assert.ok(m106, "migration 0106 must be registered");
+    assert.equal(m106.name, "copilot_sdk_v2_flag");
+    assert.match(m106.sql, /'copilot\.sdk_v2'/);
+    assert.match(m106.sql, /'migration:0106'/);
+    const quoted106 = CMS_MIGRATIONS('pilot"swarm').find(migration => migration.version === "0106");
+    assert.ok(quoted106?.sql.includes('"pilot""swarm".'), '0106 must write the schema as "pilot""swarm"');
+    assert.ok(!quoted106?.sql.includes('"pilot"swarm"'), "0106 must not write the schema name unescaped");
+});
+
 // Extract the RETURNS TABLE column list of a named function from a SQL blob.
 // Matches the LAST definition in the blob (later migrations win).
 function returnsTableColumns(sql, fnName) {
