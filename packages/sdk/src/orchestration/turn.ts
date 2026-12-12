@@ -131,6 +131,7 @@ function* handleConnectionClosedRetry(
     rc: RetryContext,
 ): Generator<any, void, any> {
     const { state } = runtime;
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Ack
     if (state.retryCount <= COPILOT_CONNECTION_CLOSED_MAX_RETRIES) {
         yield* noteIntakeAttempt(runtime, { kind: "retrying" });
         const retryDetail = buildConnectionClosedRetryDetail(state.retryCount);
@@ -192,6 +193,7 @@ function* handleConnectionClosedRetry(
             retryDelaySeconds: COPILOT_CONNECTION_CLOSED_RETRY_DELAY_SECONDS,
             nextStep: "release_affinity_and_resume_on_any_worker",
         });
+        // TLA+: docs/formal/session-consistency/TurnConsistency.tla Ack, RunDead
         yield* versionedContinueAsNew(runtime, continueInput(runtime, {
             ...ownedRetryOverrides(retryContinueOverrides(state, rc), true),
             retryCount: 0,
@@ -327,6 +329,7 @@ function* handleGenericRetry(
     rc: RetryContext,
 ): Generator<any, void, any> {
     const { state } = runtime;
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla FailedAttempt, TurnOver, OrchCms
     if (state.retryCount >= MAX_RETRIES) {
         yield* noteIntakeAttempt(runtime, { kind: "failed", cause: "exhausted" });
         runtime.ctx.traceInfo(`[orch] max retries exhausted, waiting for user input`);
@@ -564,6 +567,7 @@ export function* processPrompt(
             ? state.thrownTurnKey
             : null;
         if (reusedTurnKey) ctx.traceInfo(`[orch] retrying a thrown turn with its earlier turnKey ${reusedTurnKey}`);
+        // TLA+: docs/formal/session-consistency/TurnConsistency.tla Take, FailedAttempt
         const snapshotTurnKey: string = reusedTurnKey ?? (state.blobEnabled ? yield ctx.newGuid() : "");
         attemptTurnKey = snapshotTurnKey;
         state.thrownTurnKey = null;
@@ -616,6 +620,7 @@ export function* processPrompt(
             // 1.0.83 (design 5.5): the invocation this attempt carries, in a field of its own, never in the prompt.
             ...(intakePayload ? { intake: intakePayload } : {}),
         });
+        // TLA+: docs/formal/session-consistency/TurnConsistency.tla Take, Ack
         turnResult = yield turnTask;
 
         // Session regeneration: the rebirth is PROVEN only by the epoch-start
@@ -660,6 +665,7 @@ export function* processPrompt(
         // 1.0.83 (design 5.5): an attempt that threw possibly sent the invocation it carried.
         noteIntakeThrew(runtime);
         // 1.0.81: keep this attempt's key for the retry of the same turn.
+        // TLA+: docs/formal/session-consistency/TurnConsistency.tla Thrown, RunDead
         state.thrownTurnKey = attemptTurnKey || null;
         const errorMsg = err.message || String(err);
         const missingStateIndex = errorMsg.indexOf(SESSION_STATE_MISSING_PREFIX);
@@ -782,6 +788,7 @@ export function* processPrompt(
     // blaming "a worker restart" that never happened. Deterministic on any
     // session whose first turn was refused.
     const gateRefused = result.type === "wait" && timerGate(result as any) !== undefined;
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Ack
     if (!gateRefused) state.iteration++;
     // A turn that ran (any result but a gate refusal) delivered the pending
     // workspace notes; a refused one did not, so they wait for the next. For
@@ -1366,6 +1373,7 @@ export function* handleTurnResult(
     }
 
     switch (result.type) {
+        // TLA+: docs/formal/session-consistency/TurnConsistency.tla Ack
         case "completed": {
             ctx.traceInfo(`[response] ${result.content}`);
             yield* writeLatestResponse(runtime, {
@@ -1610,10 +1618,12 @@ export function* handleTurnResult(
             return;
         }
 
+        // TLA+: docs/formal/session-consistency/TurnConsistency.tla Ack
         case "cancelled":
             ctx.traceInfo("[session] turn cancelled");
             return;
 
+        // TLA+: docs/formal/session-consistency/TurnConsistency.tla Ack
         case "stopped": {
             // The V4 activity owns Stop settlement; preserve schedules and
             // avoid a second transcript line beside the durable user.stop.
@@ -1628,6 +1638,7 @@ export function* handleTurnResult(
                     ...(clientMessageIds && clientMessageIds.length > 0 ? { clientMessageIds } : {}),
                 },
             }]);
+            // TLA+: docs/formal/session-consistency/TurnConsistency.tla OrchCms
             yield runtime.manager.updateCmsState(runtime.input.sessionId, "idle");
             yield* schedulePostTurnContinuation(runtime);
             return;
@@ -1659,6 +1670,7 @@ export function* handleTurnResult(
                 ctx.traceInfo(`[orch] fatal missing session state: ${fatalError}`);
                 publishStatus(runtime, "failed", { error: fatalError, fatal: true });
                 state.carriedSteers = [];
+                // TLA+: docs/formal/session-consistency/TurnConsistency.tla Ack, OrchCms
                 yield runtime.manager.updateCmsState(runtime.input.sessionId, "failed", fatalError);
                 throw new Error(fatalError);
             }
@@ -1678,6 +1690,7 @@ export function* handleTurnResult(
                 return;
             }
 
+            // TLA+: docs/formal/session-consistency/TurnConsistency.tla Ack, FailedAttempt
             state.retryCount++;
             ctx.traceInfo(`[orch] turn returned error (attempt ${state.retryCount}/${MAX_RETRIES}): ${result.message}`);
 

@@ -1061,6 +1061,7 @@ async function recordLossyHandoffEvent(
  * that names the preceding turn of the same epoch: a later turn that saved, or a record from an older worker without
  * `freshChain`, leaves the store's emptiness unexplained. A failed read is no witness.
  */
+// TLA+: docs/formal/session-consistency/TurnConsistency.tla ProofRead
 async function unsavedFreshPredecessorRecorded(
     catalog: SessionCatalog,
     sessionId: string,
@@ -2181,6 +2182,7 @@ export function registerActivities(
         runConfig.isHarvester = runConfig.isCrawler;
         const trace = activityTrace(activityCtx, "runTurn");
 
+        // TLA+: docs/formal/session-consistency/TurnConsistency.tla FailWrite
         const failForMissingState = async (message: string): Promise<TurnResult> => {
             throwIfDrainCut("before recording a lost session");
             // Review TH-7 (#382): a cancelled attempt (a lost lock, a cancel or a delete) records no failure and returns no
@@ -2263,6 +2265,7 @@ export function registerActivities(
         // Review SF-3 (#382): the activity's cancellation, read now rather than the poll's last sample. The poll aborts a
         // run once and then stops, so a cancellation latched before a run exists aborts nothing: every send, recovery and
         // exit re-reads it here, and a cancelled activity starts no run, sends nothing, resets nothing and records no failure.
+        // TLA+: docs/formal/session-consistency/TurnConsistency.tla ObserveCut
         const lockCut = (): boolean => {
             if (!cancelled) {
                 let now = false;
@@ -2389,6 +2392,7 @@ export function registerActivities(
         const sessionDirOf = () => path.join(sessionManager.getSessionStateDir(), input.sessionId);
         // T8. Runs after the save; idempotent; retried in place, then fails
         // the activity so the turn retries (design 4.7: not best-effort).
+        // TLA+: docs/formal/session-consistency/TurnConsistency.tla TEnd
         const turnEndWithRetry = async (kind: TurnEndKind, cursor: number, carried: number[]) => {
             let lastErr: unknown;
             for (let attempt = 1; attempt <= 3; attempt += 1) {
@@ -2421,6 +2425,7 @@ export function registerActivities(
                 () => store.readTurnVisit(input.sessionId, ids), (msg) => activityCtx.traceInfo(msg));
             return visit ? { visit: visit.nodeExecutionId } : null;
         };
+        // TLA+: docs/formal/session-consistency/TurnConsistency.tla TEnd
         const finishTurnControl = async (result: TurnResult, cursor: number, opts: { alwaysEnd?: boolean; noCarriedCredit?: boolean } = {}): Promise<TurnResult> => {
             if (!tc || result.type === "cancelled") return result;
             // A turn that never reached T3 (an error before it) leaves the
@@ -2588,6 +2593,7 @@ export function registerActivities(
         if (lifecycle) {
             const pre = await runTurnPreamble(lifecycle);
             sessionManager.clearTurnCut?.(input.sessionId);
+            // TLA+: docs/formal/session-consistency/TurnConsistency.tla Rec, TEnd
             if (pre.kind === "already-committed") {
                 activityCtx.traceInfo(
                     `[runTurn] session=${input.sessionId} already-committed recovery at v${pre.version}; ` +
@@ -2625,6 +2631,7 @@ export function registerActivities(
             // proof; without it the lossy replay below still runs.
             if (pre.kind === "fresh" && !pre.lossy && !pre.uncommittedDiscard && !input.epochStart
                 && (input.turnIndex ?? 0) > 0 && catalog
+                // TLA+: docs/formal/session-consistency/TurnConsistency.tla ProofRead
                 && await unsavedFreshPredecessorRecorded(catalog, input.sessionId, input.turnIndex ?? 0,
                     input.snapshot?.turnKey, input.transcriptEpoch ?? 0, (msg) => activityCtx.traceInfo(`[runTurn] ${msg}`))) {
                 lifecycleUncommittedDiscard = true;
@@ -3155,8 +3162,10 @@ export function registerActivities(
         if (emptyByDesign) {
             trace(`session=${input.sessionId} turn ${input.turnIndex}: the discarded conversation never saved a turn; starting a fresh conversation`);
         }
+        // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open
         const epochCreate = (input.epochStart === true && (!lifecycle || lifecyclePreambleFresh)) || emptyByDesign;
         try {
+            // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open, OpenFail
             session = await sessionManager.getOrCreate(input.sessionId, runConfig, {
                 turnIndex: input.turnIndex,
                 transcriptEpoch: input.transcriptEpoch ?? 0,
@@ -3168,6 +3177,7 @@ export function registerActivities(
             activeSession = session;
         } catch (err: any) {
             const message = err?.message || String(err);
+            // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open, Recov
             if (isMissingSessionStateErrorMessage(message) || isLiveSessionLostErrorMessage(message)) {
                 const detail = isMissingSessionStateErrorMessage(message)
                     ? stripMissingSessionStatePrefix(message)
@@ -3181,12 +3191,14 @@ export function registerActivities(
                 // empty, making that delete a no-op.
                 if (lifecycle) {
                     try {
+                        // TLA+: docs/formal/session-consistency/TurnConsistency.tla Recov
                         const recoveredVersion = await attemptStoreRecovery(lifecycle);
                         if (recoveredVersion != null) {
                             trace(
                                 `session=${input.sessionId} restored committed snapshot v${recoveredVersion} ` +
                                 `after getOrCreate failure (${detail.slice(0, 120)}); retrying resume`,
                             );
+                            // TLA+: docs/formal/session-consistency/TurnConsistency.tla Recov
                             session = await sessionManager.getOrCreate(input.sessionId, runConfig, {
                                 turnIndex: input.turnIndex,
                                 trace,
@@ -3244,6 +3256,7 @@ export function registerActivities(
                     );
                 }
                 try {
+                    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Lossy
                     session = await measureLifecycle("hydration", () => sessionManager.getOrCreate(input.sessionId, runConfig, {
                         turnIndex: 0,
                         trace,
@@ -3260,6 +3273,7 @@ export function registerActivities(
                         )
                         : buildUnrecoverableSessionLossMessage(input.sessionId, recoveryMessage);
                     trace(`session=${input.sessionId} lossy replay session recreation failed error=${fatalMessage}`);
+                    // TLA+: docs/formal/session-consistency/TurnConsistency.tla LossyFail
                     return await failForMissingState(fatalMessage);
                 }
                 effectivePrompt = mergePromptSections([LOSSY_SESSION_REPLAY_NOTICE, input.prompt]) || input.prompt;
@@ -3273,6 +3287,7 @@ export function registerActivities(
         // until the post-turn commit clears it. Written after getOrCreate so
         // the turn-0 reset path cannot wipe it, before any body mutation.
         if (lifecycle) {
+            // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open, Recov, Lossy
             writeTurnSentinel(
                 path.join(sessionManager.getSessionStateDir(), input.sessionId),
                 input.snapshot!.turnKey,
@@ -5261,6 +5276,7 @@ export function registerActivities(
             // in-flight turn index so stopSessionTurn() can address the
             // turn-scoped stop queue (stopTurn.<turnIndex>).
             if (catalog) {
+                // TLA+: docs/formal/session-consistency/TurnConsistency.tla CmsRun
                 await cmsRetryBestEffort(
                     `runTurn.preTurn updateSession state=running session=${input.sessionId}`,
                     () => catalog!.updateSession(input.sessionId, {
@@ -5324,9 +5340,11 @@ export function registerActivities(
             // Not best-effort: without it no control could reach this turn,
             // so a failure throws and the turn retries (plan P21).
             if (tc) {
+                // TLA+: docs/formal/session-consistency/TurnConsistency.tla TStart
                 const started = await cmsRetryCritical(
                     `runTurn.preTurn turnStart session=${input.sessionId} turn=${tc.turn}`,
                     () => {
+                        // TLA+: docs/formal/session-consistency/TurnConsistency.tla TStart
                         if (lockCut()) return Promise.resolve(null);
                         return catalog!.turnStart(input.sessionId, tc.turn, promptRecords, workerNodeId, tc.attemptId);
                     },
@@ -5335,6 +5353,7 @@ export function registerActivities(
                 if (started === null) return { type: "cancelled" } as TurnResult;
                 tc.started = true;
                 await faultPointAsync("turn.control.after-start", { sessionId: input.sessionId });
+                // TLA+: docs/formal/session-consistency/TurnConsistency.tla TStart
                 if ("stale" in started) {
                     throw new Error(`runTurn: a newer turn of session ${input.sessionId} already started; turn ${tc.turn} is stale`);
                 }
@@ -5351,6 +5370,7 @@ export function registerActivities(
                 }
                 const open = await admitTurnControls(started.controls.filter((c) => c.seq > start));
                 const openStop = open.find((c) => c.kind === "stop");
+                // TLA+: docs/formal/session-consistency/TurnConsistency.tla TStart
                 if (started.stopped || openStop || decided) {
                     session.closeWorkflowTools();
                     // A Stop reached this turn before the model ran: end it
@@ -5701,6 +5721,7 @@ export function registerActivities(
                 // Again right before the send: the lookups above await, and the drain can cancel the attempt meanwhile.
                 throwIfDrainCut("before the send");
                 // Review SF-3 (#382): so can a lost lock or a terminal cancel; a cancelled activity starts no run.
+                // TLA+: docs/formal/session-consistency/TurnConsistency.tla RunCut
                 if (lockCut()) {
                     traceWarn(`[runTurn] activity cancelled for ${input.sessionId} before the send; this run does not start, and nothing is sent`);
                     return { type: "cancelled" } as TurnResult;
@@ -5763,6 +5784,7 @@ export function registerActivities(
             };
 
             if (tc) await faultPointAsync("turn.control.before-send", { sessionId: input.sessionId });
+            // TLA+: docs/formal/session-consistency/TurnConsistency.tla RunOk, RunErr, RunStop, RunDead
             let result = await runTurnWithPrompt(session, effectivePrompt);
 
             // Issue I1 (reviews R1-3, R2-1): a turn whose Workflow visit is decided (its result was recorded in this turn, in
@@ -5859,6 +5881,7 @@ export function registerActivities(
             // the orchestration's connection-closed retry resumes on a fresh runtime from the last committed snapshot.
             // Review S1: ManagedSession's typed flag decides it; the text only shapes the message the frozen
             // orchestrations' connection-closed check reads.
+            // TLA+: docs/formal/session-consistency/TurnConsistency.tla RunDead
             if (result.type === "error" && (result as any).transportLoss === true) {
                 const lostMessage = transportLossMessage(String((result as any).message));
                 traceWarn(`[runTurn] session=${input.sessionId}: the Copilot runtime connection was lost; dropping the warm session (${lostMessage})`);
@@ -6009,6 +6032,7 @@ export function registerActivities(
             // retry runs the turn again. Review TH-7 (#382): this is the T-1 boundary, so it reads the cancellation now, not
             // the poll's last sample; a cancellation after this point leaves the result to the commit.
             throwIfDrainCut("before the CMS writeback");
+            // TLA+: docs/formal/session-consistency/TurnConsistency.tla CutBeforeSave
             if (lockCut()) return { type: "cancelled" };
             if (tc) await faultPointAsync("turn.control.before-writeback", { sessionId: input.sessionId });
             throwIfDrainCut("at the CMS writeback");
@@ -6053,6 +6077,7 @@ export function registerActivities(
                     updates.lastError = null;
                 }
                 const turnEndedAt = new Date();
+                // TLA+: docs/formal/session-consistency/TurnConsistency.tla Wb
                 const writebackHasControls = await cmsRetryBestEffort(
                     `runTurn.postTurn completeTurnWriteback state=${updates.state} session=${input.sessionId}`,
                     () => catalog!.completeTurnWriteback({
@@ -6094,6 +6119,7 @@ export function registerActivities(
                 );
                 if (tc) {
                     // P15: false skips T8; true or a failed write (undefined) runs it.
+                    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Wb
                     tc.hasControls = writebackHasControls;
                     await faultPointAsync("turn.control.after-writeback", { sessionId: input.sessionId });
                 }
@@ -6173,6 +6199,7 @@ export function registerActivities(
                 }).catch((err: any) => {
                     traceWarn(`[runTurn] warm-session invalidation after a transport loss failed (non-fatal): ${err?.message ?? err}`);
                 });
+                // TLA+: docs/formal/session-consistency/TurnConsistency.tla RunDead
                 throw new Error(transportLossMessage(message));
             } finally {
                 // Review S5 (#376): a bridge call still in flight after the attempt's body ends takes no further step.
@@ -6224,6 +6251,7 @@ export function registerActivities(
             // result (a retry, or an adopted racing winner) fences with exactly that visit.
             if (tc?.visitFence) toSave = { ...toSave, turnVisitFence: { turn: tc.turn, visit: tc.visitFence.visit } } as TurnResult;
             throwIfDrainCut("before the snapshot commit");
+            // TLA+: docs/formal/session-consistency/TurnConsistency.tla Cas, Unp
             const committed = await runTurnCommit(lifecycle, lifecycleBaseVersion, toSave);
             if (committed.published || committed.alreadyCommitted) {
                 // Review SF-1 (#382): the local dir now holds a committed snapshot (this attempt's, or a racing winner's it
@@ -6240,6 +6268,7 @@ export function registerActivities(
                 // The turn's result still returns; record the memory loss so it
                 // is operator-visible (never a bare heartbeat). Best-effort (P7).
                 const reason = committed.unpublishedReason ?? "superseded";
+                // TLA+: docs/formal/session-consistency/TurnConsistency.tla Unp
                 await cmsRetryBestEffort(
                     `runTurn.recordEvent snapshot-unpublished session=${input.sessionId}`,
                     () => catalog!.recordEvents(input.sessionId, [{
@@ -6321,6 +6350,7 @@ export function registerActivities(
                     (msg) => activityCtx.traceInfo(msg),
                 );
             }
+            // TLA+: docs/formal/session-consistency/TurnConsistency.tla Adopt
             if (committed.alreadyCommitted && committed.storedResult !== undefined) {
                 // A racing attempt of this same turn won the CAS. Its
                 // snapshot was restored (restore-not-replay, §3.2 r1–r3) —
@@ -7699,6 +7729,7 @@ export function registerActivities(
     // Critical: this is how terminal state lands in CMS; failure here desyncs
     // CMS from the orchestration's view, so retry transient PG errors hard.
     if (catalog) {
+        // TLA+: docs/formal/session-consistency/TurnConsistency.tla OrchCms
         runtime.registerActivity("updateCmsState", async (
             activityCtx: any,
             input: { sessionId: string; state: string; lastError?: string | null; waitReason?: string | null; closeControls?: boolean },

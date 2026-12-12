@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Turn consistency model (TLA+)
+
+Added `docs/formal/session-consistency/`: one TLA+ model of a session turn across runtime memory, worker disk, the
+snapshot store, the CMS row and the orchestration history, under store, CMS, lock, worker and runtime failures (#507).
+It ships its promises, 184 TLC cases, a code map, a plain-English version, a review log and regression tests for four
+of its findings.
+Covered code carries `// TLA+:` comment lines. No product behavior changes.
+
 ## 0.8.25 — 2026-12-12
 
 **Upgrade: stop every worker, deploy, then start them. Do not roll the

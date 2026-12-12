@@ -2404,6 +2404,7 @@ export class SessionManager {
      * Sessions warm on it see `runtimeLost` and are dropped at their next use;
      * a turn running on it settles through its runtime watch.
      */
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla RtDie
     private _onRuntimeLost(client: CopilotClient, exit: CopilotRuntimeExit): void {
         const keys = [...this.clients].filter(([, pooled]) => pooled === client).length;
         const warm = [...this.sessions].filter(([, managed]) => this.runtimeClients.get(managed) === client);
@@ -2788,6 +2789,7 @@ export class SessionManager {
 
         if (this.sessionStore) {
             try {
+                // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open, OpenFail, Lossy, LossyFail
                 await this.sessionStore.delete(sessionId);
             } catch {}
         }
@@ -2884,6 +2886,7 @@ export class SessionManager {
         }
     }
 
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Take
     async withRunTurnLock<T>(
         sessionId: string,
         operation: string,
@@ -2907,6 +2910,7 @@ export class SessionManager {
      * sessions are dehydrated the old way so their only copy is preserved.
      * Returns the number of sessions reclaimed.
      */
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Sweep
     async sweepIdleSessions(evictAfterMs: number): Promise<number> {
         if (!(evictAfterMs > 0)) return 0;
         const now = Date.now();
@@ -2924,6 +2928,7 @@ export class SessionManager {
         // Teardowns run side by side, a few at a time (review 377 SF-6): one hung CLI holds back only its own session.
         // Each still runs under its session lock, and a session another pass holds is skipped.
         const sweepOne = async (sessionId: string): Promise<void> => {
+            // TLA+: docs/formal/session-consistency/TurnConsistency.tla Sweep
             if (this.sessionLocks.has(sessionId)) return; // busy — never race a turn
             const sessionDir = path.join(this.sessionStateDir, sessionId);
             const lastTouched = this.sessionLastTouchedAt.get(sessionId);
@@ -2960,6 +2965,7 @@ export class SessionManager {
                         reclaimed++;
                         return;
                     }
+                    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Sweep
                     if (committedMarker) {
                         // Committed snapshot in the store — pure local delete.
                         fs.rmSync(sessionDir, { recursive: true, force: true });
@@ -2970,12 +2976,15 @@ export class SessionManager {
                         // cache at best — reclaim without writing (a legacy
                         // dehydrate would destroy the CAS metadata and could
                         // roll the session back).
+                        // TLA+: docs/formal/session-consistency/TurnConsistency.tla Sweep
                         const versioned = supportsVersionedSnapshots(this.sessionStore)
                             ? await this.sessionStore.probeSnapshot(sessionId).catch(() => null)
                             : null;
+                        // TLA+: docs/formal/session-consistency/TurnConsistency.tla Sweep
                         if (versioned?.exists && !versioned.legacy) {
                             fs.rmSync(sessionDir, { recursive: true, force: true });
                             emitSessionManagerTrace(sessionId, `evicted (store versioned at v${versioned.version}); stale unmarked cache reclaimed`);
+                        // TLA+: docs/formal/session-consistency/TurnConsistency.tla Sweep
                         } else if (this._legacyPublishBlocker(sessionId)) {
                             // Reviews MF-1/MF-2 (#382), M1 (#376): the dir holds a turn that never committed (a dirty turn
                             // sentinel, for example a cut first turn whose retry's probe failed) or a cut turn's attempt.
@@ -2985,6 +2994,7 @@ export class SessionManager {
                             emitSessionManagerTrace(sessionId, "evicted a dirty uncommitted turn dir; the store keeps its last commit", { level: "warn" });
                         } else {
                             // Legacy session: its local files may be the only copy.
+                            // TLA+: docs/formal/session-consistency/TurnConsistency.tla Sweep, SweepProbe, SweepUpload
                             await this._dehydrateUnlocked(sessionId, "eviction");
                             emitSessionManagerTrace(sessionId, "evicted via legacy dehydrate (no committed marker)");
                         }
@@ -4338,6 +4348,7 @@ export class SessionManager {
         // 1. Check if already in memory (warm) — update config in case
         //    tools were registered after the session was first created.
         const existing = this.sessions.get(sessionId);
+        // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open
         if (existing?.runtimeLost && turnIndex !== 0) {
             // Issue 329: the runtime this warm session ran on exited. The
             // handle can never run again: drop it and resume below on a fresh
@@ -4352,6 +4363,7 @@ export class SessionManager {
         } else if (existing) {
             const inheritedPolicyChanged = spawnBinding?.inMemory?.policy === true
                 && existing.requiresInheritedPolicyRebind(config);
+            // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open
             if (turnIndex === 0) {
                 console.warn(
                     `[SessionManager] stale in-memory Copilot session found for turn 0 (${sessionId}); ` +
@@ -4411,6 +4423,7 @@ export class SessionManager {
             { trace },
         );
 
+        // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open, OpenFail, Lossy, LossyFail
         if (turnIndex === 0) {
             if (localExists || storedExists) {
                 console.warn(
@@ -4444,12 +4457,14 @@ export class SessionManager {
                 } catch { /* marker is rewritten on first commit */ }
             }
         } else if (turnIndex != null && turnIndex > 0) {
+            // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open
             if (fs.existsSync(sessionDir)) {
                 emitSessionManagerTrace(sessionId, "turn>0 resuming from local session directory", { trace });
                 copilotSession = await this._resumeCopilotSession(client, sessionId, sessionConfig, sdkVersion);
             } else if (this.sessionStore && storedExists) {
                 emitSessionManagerTrace(sessionId, "turn>0 hydrating from session store before resume", { trace });
                 try {
+                    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open, OpenFail
                     await this.sessionStore.hydrate(sessionId, transcriptEpoch || undefined);
                 } catch (error: unknown) {
                     emitSessionManagerTrace(
@@ -4518,6 +4533,7 @@ export class SessionManager {
         // The `load_skill` catalog (progressive discovery) — held on the
         // managed session, NEVER in the CLI's session config. Shared skills
         // plus this session owner's own private ones.
+        // TLA+: docs/formal/session-consistency/TurnConsistency.tla OpenFail
         managed.setSkillCatalog(await this._skillCatalogForSession(sessionId, v2Owner));
         managed.setLoadedSkillCatalog(resolvedLoads.skillCatalog);
         // The facts accessor a worker-registered tool sees as
@@ -4596,6 +4612,7 @@ export class SessionManager {
      * hydrated snapshot (a warm session bound to the old files must not
      * survive the swap). Caller holds the per-session run-turn lock.
      */
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Hyd, Rec, Adopt
     async dropWarmSession(sessionId: string): Promise<void> {
         const existing = this.sessions.get(sessionId);
         if (existing) {
@@ -4781,6 +4798,7 @@ export class SessionManager {
         return this.isTurnCut(sessionId) ? "turn_cut" : null;
     }
 
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla SweepProbe, SweepUpload
     private async _dehydrateUnlocked(sessionId: string, reason: string, options?: { trace?: SessionTraceWriter; onCheckpointFallback?: () => void }): Promise<{ unpublished: string } | void> {
         const DESTROY_MAX_RETRIES = 3;
         const trace = options?.trace;
@@ -5372,6 +5390,7 @@ export class SessionManager {
      * and its disconnect settles in the background (issue 329: its runtime
      * connection is gone).
      */
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla RunDead
     async invalidateWarmSession(sessionId: string, options?: { lockHeld?: boolean; destroyDeadlineMs?: number;
         /** Only that handle, and only while its newest run is `run` (no later turn ran on it). */
         onlyRun?: { session: ManagedSession; run: number } }): Promise<void> {

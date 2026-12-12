@@ -734,6 +734,7 @@ export class PilotSwarmClient {
         this.nestingLevels.delete(sessionId);
 
         // CMS: soft-delete (source of truth)
+        // TLA+: docs/formal/session-consistency/TurnConsistency.tla Delete
         await this._catalog.softDeleteSession(sessionId);
         this.sessionEventHandles.get(sessionId)?._closeEventSubscriptions();
         this.sessionEventHandles.delete(sessionId);
@@ -1411,6 +1412,7 @@ export class PilotSwarmClient {
 
     /** @internal */
     async _getSessionInfo(sessionId: string, options?: { includeResultSource?: boolean }): Promise<PilotSwarmSessionInfo> {
+        // TLA+: docs/formal/session-consistency/TurnConsistency.tla ClientReadRow
         const cmsRow = await this._catalog.getSession(sessionId);
 
         // Merge with live customStatus for real-time fields
@@ -1420,6 +1422,7 @@ export class PilotSwarmClient {
 
         if (this.duroxideClient) {
             try {
+                // TLA+: docs/formal/session-consistency/TurnConsistency.tla ClientReadStatus
                 orchStatus = await this.duroxideClient.getStatus(orchestrationId);
                 if (orchStatus.customStatus) {
                     try {
@@ -1503,6 +1506,7 @@ export class PilotSwarmClient {
             // resolveStaleRunningRowRecovery).
             && cmsRow.sessionKind !== "workflow"
             && orchStatus.status === "Running"
+            // TLA+: docs/formal/session-consistency/TurnConsistency.tla ClientReadStatus
             && (cmsRow.state === "error" || cmsRow.state === "failed")
         ) {
             const recoveredState =
@@ -1511,6 +1515,7 @@ export class PilotSwarmClient {
                     && customStatus.status !== "failed"
                     ? customStatus.status
                     : "running";
+            // TLA+: docs/formal/session-consistency/TurnConsistency.tla ClientWrite
             await this._catalog.updateSession(sessionId, {
                 state: recoveredState,
                 lastError: null,
