@@ -256,5 +256,21 @@
     ],
     "lists": "block",
     "deadlockFirst": false
+  },
+  "SnapshotStore": {
+    "indent": 4,
+    "constants": [
+      "InitialHead",
+      "InitialLegacyLocal",
+      "MaxCommits",
+      "AllowLockLoss",
+      "AllowStorageFault",
+      "PermanentOutage",
+      "LocalSurvivesExit",
+      "Mode",
+      "Fault"
+    ],
+    "lists": "block",
+    "deadlockFirst": false
   }
 }
