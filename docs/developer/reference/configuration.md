@@ -1110,6 +1110,7 @@ is not enough.
 | `PILOTSWARM_IDENTITY_WORKER_VAULT_CLIENT_ID` | none (required for `key-vault`) | The client ID (lowercase GUID) of the workers' dedicated vault identity. Set it on the portal and the workers. |
 | `PILOTSWARM_IDENTITY_VAULT_CLIENT_ID` | none (required for `key-vault`) | This process's own vault identity: the portal's or the worker's client ID from the two settings above. It must equal the projected workload identity (`AZURE_CLIENT_ID`); the provider never falls back to another identity. The projected tenant (`AZURE_TENANT_ID`) must be a canonical GUID (`8-4-4-4-12` hex). |
 | `PILOTSWARM_IDENTITY_TOOL_AUDIT` | `off` | `on` writes one `identity_tool_calls` row (migration 0110) for every tool call made as the user in a Run-as-me session (every tool that declares `identityCredential: "user"`): chat calls, agent-step sessions and Workflow script steps. The trusted delegate writes it: an `attempt` row before the send (if it cannot be written, nothing is sent), settled after; a refused call gets one row with its code. No token, header, argument or result is stored. `on` with no audit table in the catalog gives no user-token delegation (`IDENTITY_AUDIT_UNAVAILABLE`), so such calls refuse. Unset or `off`: no row for any source; only the services' own logs and the worker's `[identity] ...` log line remain. Any other value, a blank one included, stops the worker at startup (`IDENTITY_TOOL_AUDIT_INVALID`). The `identityToolAudit` worker option wins. |
+| `PILOTSWARM_IDENTITY_TOKEN_STOP_POLL_MS` | `15000` | How often each worker with user-token delegation reads the operator's emergency stop (migration 0112), in milliseconds; at least `1000`. Unset or not a whole number: 15 s. When it reads a new stop, the worker aborts its calls made as users and its waits for an owner's approval, and closes its MCP relays. Every call also checks the stop itself before a token is handed out or sent, so this only bounds how fast calls already in flight end. See [Emergency stop of user tokens](#emergency-stop-of-user-tokens). |
 | `PILOTSWARM_WORKER_SHUTDOWN_GRACE_MS` | `15000` | A worker's shutdown waits for its runtime to drain (`PILOTSWARM_WORKER_SHUTDOWN_TIMEOUT_MS`, 60 s by default), then this long for the release of its sessions and the closes; a step still waiting then is left behind and the process exits. |
 | `PILOTSWARM_PORTAL_SHUTDOWN_TIMEOUT_MS` | `20000` | The portal's whole shutdown ends within this. Unset with embedded workers: their own budget (`PILOTSWARM_WORKER_SHUTDOWN_TIMEOUT_MS` plus `PILOTSWARM_WORKER_SHUTDOWN_GRACE_MS`) plus 5 s. |
 
@@ -1237,3 +1238,43 @@ from the tag name or a local build:
 Once the database has the identity migrations, never roll the worker or
 portal back below the floor by another path either: a deploy script from an
 older checkout, a GitOps revert or a manual image edit is not checked.
+
+### Emergency stop of user tokens
+
+An admin can stop every use of user tokens at once, with no restart, through
+the API operation `setIdentityTokenStop`
+(`PUT /api/v1/identity-sessions/stop`, body `{ "stopped": true, "reason": "..." }`;
+`reason` is optional, at most 200 characters). `getIdentityTokenStop`
+(`GET /api/v1/identity-sessions/stop`) reads the state: `stopped`,
+`generation`, `changedAtUtc`, `changedBy` and `reason`. Both are admin-only
+(`fleet:admin`); anyone else gets `403 FORBIDDEN`, and the refusal is
+audited. The changer is the signed-in admin. Every change is audited as
+`identity_token_stop`. The flag is one row in the catalog (migration 0112),
+created only when identity sessions are on.
+
+While the stop is on:
+
+- the portal refuses every token submit before it reads the request, seals or
+  writes a handoff; a deny is still taken;
+- the worker's token broker refuses every request for a token, a stored token
+  included, and a wait for the owner's approval ends at its next poll (every
+  second), so an approval that arrives late is never delivered;
+- the last check before a call is sent refuses it (the same query as the
+  revoke check);
+- each worker with user-token delegation reads the flag every
+  `PILOTSWARM_IDENTITY_TOKEN_STOP_POLL_MS` (default 15 s) and then aborts its
+  calls made as users that are in flight, its waits for an approval, and its
+  MCP relays, whose requests go through the same calls.
+
+Those calls answer `IDENTITY_TOKEN_STOPPED` (503, "Calls made as users are
+stopped by an administrator."). A flag that cannot be read refuses the call
+(`IDENTITY_TOKEN_STORE_UNAVAILABLE` in the worker,
+`IDENTITY_TOKEN_STOP_UNAVAILABLE` on the portal); a failed poll aborts
+nothing. A request that was already sent when the abort came may still have
+reached the service.
+
+Resume with `setIdentityTokenStop` and `{ "stopped": false }`. The stop deletes
+and revokes nothing: stored tokens stay as they were and are used again after
+the resume, until they expire or their owner revokes them. To also end the
+stored tokens, owners revoke them (Connected sessions). `PILOTSWARM_IDENTITY_TOKEN_LIVE`
+stays the startup switch and is not changed by the stop.

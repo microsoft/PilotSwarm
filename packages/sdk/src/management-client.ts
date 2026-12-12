@@ -238,6 +238,7 @@ import path from "node:path";
 // duroxide is CommonJS — use createRequire for ESM compatibility
 import { createRequire } from "node:module";
 import type { IdentityTokenStore } from "./identity-token-store.js";
+import type { IdentityTokenStopState } from "./identity-token-stop.js";
 const require = createRequire(import.meta.url);
 const { SqliteProvider, Client } = require("duroxide");
 
@@ -1594,6 +1595,25 @@ export class PilotSwarmManagementClient {
     /** Identity sessions: the owner's last revoke — "none", "revoking" (sweep pending) or "revoked". */
     async getOwnerIdentityTokenRevokeStatus(input: { owner: { provider: string; subject: string } }) {
         return this._identityTokenStore().getRevokeStatus(input.owner);
+    }
+
+    /**
+     * Run-as-me emergency stop: the operator flag (migration 0112). Throws when the catalog has no token store or the
+     * flag cannot be read, so callers fail closed.
+     */
+    async getIdentityTokenStopState(): Promise<IdentityTokenStopState> {
+        return this._identityTokenStore().getStop();
+    }
+
+    /**
+     * Run-as-me emergency stop: set (`stopped: true`) or clear it. `by` is the signed-in admin, stamped by the caller
+     * from its own authentication. Stored tokens are neither deleted nor revoked. Answers the new state.
+     */
+    async setIdentityTokenStopState(input: { stopped: boolean; reason?: string | null; by?: { provider: string; subject: string } | null }): Promise<IdentityTokenStopState> {
+        if (typeof input?.stopped !== "boolean") {
+            throw Object.assign(new Error("setIdentityTokenStopState needs stopped: true or false."), { code: "INVALID_REQUEST" });
+        }
+        return this._identityTokenStore().setStop({ stopped: input.stopped, reason: input.reason ?? null, by: input.by ?? null });
     }
 
     /** Cancel of a session in an identity tree: bump the tree's token generation. Best effort; never blocks the cancel. */

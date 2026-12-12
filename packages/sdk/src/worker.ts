@@ -45,6 +45,7 @@ import { attachIdentityToolDelegates, createIdentityUserDelegation } from "./ide
 import { registerBuiltinDelegatedCredentialProvidersForStartup } from "./identity-providers/index.js";
 import type { IdentityUserDelegation } from "./identity-user-fetch.js";
 import { createIdentityMcpRelayHost, type IdentityMcpRelayHost } from "./identity-mcp-relay.js";
+import { startIdentityTokenStopWatcher, type IdentityTokenStopWatcher } from "./identity-token-stop.js";
 import { identityToolAuditFromEnv, parseIdentityToolAudit, type IdentityToolAuditMode } from "./identity-tool-audit.js";
 import { maybeInstallIdentityRedaction } from "./identity-secret-redaction.js";
 import { getDuroxideStorageProvider, getRuntimeStorageProvider } from "./storage-providers.js";
@@ -387,6 +388,8 @@ export class PilotSwarmWorker {
     private _mcpCredentialTargets = new Map<string, string>();
     /** The relay that lets a "me" session's MCP server process act as the owner. Null without user-token delegation. */
     private _identityMcpRelay: IdentityMcpRelayHost | null = null;
+    /** Run-as-me: polls the operator's stop and aborts this worker's calls made as users (only with user-token delegation). */
+    private _identityTokenStopWatcher: IdentityTokenStopWatcher | null = null;
     /**
      * Server names defined by the DEPLOYMENT (plugin dirs + direct config),
      * as opposed to installed packages. A package may not redefine one: the
@@ -1435,6 +1438,13 @@ export class PilotSwarmWorker {
         if (this._identityUserDelegation && this._mcpCredentialTargets.size > 0) {
             this._identityMcpRelay = createIdentityMcpRelayHost({ delegation: this._identityUserDelegation });
         }
+        const identityTokenStore = this._identityUserDelegation ? this._catalog?.identityTokenStore?.() : undefined;
+        if (identityTokenStore && typeof identityTokenStore.getStop === "function" && !this._identityTokenStopWatcher) {
+            this._identityTokenStopWatcher = startIdentityTokenStopWatcher({
+                store: identityTokenStore,
+                relays: () => this._identityMcpRelay,
+            });
+        }
 
         // Runtime.start resolves after native initialization; dispatch continues
         // in the background. Await it so stop cannot close the catalog while a
@@ -1527,6 +1537,8 @@ export class PilotSwarmWorker {
         // while the catalog/provider it uses are still open.
         await this._providerReconciliation;
         await this.sessionManager.shutdown();
+        this._identityTokenStopWatcher?.stop();
+        this._identityTokenStopWatcher = null;
         this._identityMcpRelay?.closeAll();
         this._identityMcpRelay = null;
         // After the runtime drained its activities, so a Stop that arrives

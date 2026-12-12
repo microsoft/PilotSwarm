@@ -437,6 +437,16 @@ export class HttpApiTransport {
         return this.api.call("getIdentityTokenRevokeStatus", {});
     }
 
+    /** Run-as-me emergency stop (admin): whether user tokens and calls made as users are stopped. */
+    async getIdentityTokenStop() {
+        return this.api.call("getIdentityTokenStop", {});
+    }
+
+    /** Run-as-me emergency stop (admin): stop (true) or resume (false), with an optional reason of at most 200 characters. */
+    async setIdentityTokenStop({ stopped, reason } = {}) {
+        return this.api.call("setIdentityTokenStop", { stopped, ...(reason !== undefined ? { reason } : {}) });
+    }
+
     async revokeAllIdentityTokens() {
         return this.api.call("revokeAllIdentityTokens", {});
     }

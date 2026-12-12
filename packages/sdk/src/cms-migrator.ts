@@ -26,7 +26,7 @@ export async function runCmsMigrations(
 }
 
 /** Run-as-me's CMS migrations: they run only when identity sessions are turned on. */
-const IDENTITY_MIGRATION_NAMES = new Set(["identity_sessions", "identity_signin_pending"]);
+const IDENTITY_MIGRATION_NAMES = new Set(["identity_sessions", "identity_signin_pending", "identity_token_stop"]);
 
 /** The CMS migrations to run: every one, or every one but Run-as-me's when identity sessions are off. */
 export function cmsMigrationsFor(schema: string, opts: { includeIdentity?: boolean } = {}) {

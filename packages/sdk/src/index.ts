@@ -253,6 +253,12 @@ export { credentialTargetOf, identityTokenTargetBinding } from "./identity-token
 export { resolveIdentityTokenResources, getIdentityTokenResource, identityTokenResourceForAudience, IDENTITY_TOKEN_RESOURCES_ENV, IDENTITY_TOKEN_RESOURCE_INVALID, IDENTITY_TOKEN_RESOURCE_UNKNOWN } from "./identity-token-resources.js";
 export { createPgIdentityTokenStore, checkIdentityTokenLogin, IDENTITY_TOKEN_LOGIN_BYPASSES_RLS, sanitizeIdentityTokenRequestedScope, IDENTITY_TOKEN_REQUEST_NOT_FOUND, IDENTITY_TOKEN_HANDOFF_MAX_TTL_MS } from "./identity-token-store.js";
 export {
+    IDENTITY_TOKEN_STOPPED, IDENTITY_TOKEN_STOP_POLL_MS_ENV, IDENTITY_TOKEN_STOP_POLL_DEFAULT_MS, IDENTITY_TOKEN_STOP_REASON_MAX,
+    createMemoryIdentityTokenStopStore, identityTokenStopPollMs, identityTokenStoppedError, startIdentityTokenStopWatcher,
+    abortIdentityTokenCalls,
+} from "./identity-token-stop.js";
+export type { IdentityTokenStopState, IdentityTokenStopInput, IdentityTokenStopStore, IdentityTokenStopWatcher } from "./identity-token-stop.js";
+export {
     IDENTITY_TOOL_NOT_SUPPORTED, IDENTITY_RATE_LIMITED, IDENTITY_TOOL_CONTEXT_SYMBOL,
     IDENTITY_DELEGATED_URL_INVALID, IDENTITY_DELEGATED_REQUEST_FAILED, IDENTITY_DELEGATED_RESPONSE_TOO_LARGE,
     IDENTITY_USER_FETCH_DEFAULT_MAX_RESPONSE_BYTES, IDENTITY_USER_FETCH_DEFAULT_TIMEOUT_MS,

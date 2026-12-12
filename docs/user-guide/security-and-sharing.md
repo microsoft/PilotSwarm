@@ -325,6 +325,23 @@ parameters a tool may use (its host allow-list and request rules) is the
 application's policy. The tool checks it before it calls `userFetch`. The SDK
 keeps no host allow-list.
 
+### Emergency stop
+
+An admin can stop all calls made as users at once, with no restart, with the
+admin operation `setIdentityTokenStop` (`{ "stopped": true, "reason": "..." }`,
+reason at most 200 characters); `getIdentityTokenStop` shows the state, who
+changed it and why. While the stop is on, the portal takes no token you hand
+over (Deny still works), no token is released for a call, a wait for your
+approval ends, and each worker aborts the calls made as you that are in flight
+within `PILOTSWARM_IDENTITY_TOKEN_STOP_POLL_MS` (15 s by default). Those calls
+fail with `IDENTITY_TOKEN_STOPPED`. A request that had already been sent may
+still have reached the service.
+
+The admin resumes with `{ "stopped": false }`. The stop does not delete or
+revoke your stored tokens: after the resume your sessions use them again until
+they expire or you revoke them. See
+[Configuration](../developer/reference/configuration.md#emergency-stop-of-user-tokens).
+
 ## A note on prompt-injection blast radius
 
 Private-by-default isn't only about privacy — it **shrinks what a compromised or

@@ -1146,6 +1146,16 @@ export class NodeSdkTransport {
         return this.mgmt.listOwnerIdentityToolCalls(input);
     }
 
+    /** Run-as-me emergency stop: the operator flag. Throws when it cannot be read (callers fail closed). */
+    async getIdentityTokenStopState() {
+        return this.mgmt.getIdentityTokenStopState();
+    }
+
+    /** Run-as-me emergency stop: set or clear it; `by` is the signed-in admin, stamped by the portal. */
+    async setIdentityTokenStopState(input) {
+        return this.mgmt.setIdentityTokenStopState(input);
+    }
+
     /** Identity sessions: the owner's sessions waiting on their approval (ids, resource and time only). */
     async listOwnerIdentityTokenWaiting(input) {
         return this.mgmt.listOwnerIdentityTokenWaiting(input);

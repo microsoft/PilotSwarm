@@ -1,5 +1,5 @@
 import { NodeSdkTransport } from "pilotswarm/host";
-import { identityToolCallView } from "pilotswarm-sdk";
+import { identityToolCallView, IDENTITY_TOKEN_STOPPED, IDENTITY_TOKEN_STOP_REASON_MAX } from "pilotswarm-sdk";
 import { systemSessionSharingError, workflowApprovalAnswers, workflowReaderView, IdentitySessionError, IDENTITY_TRANSPORT_INCOMPATIBLE, IDENTITY_FACTS_DISABLED, IDENTITY_TOOL_NOT_SUPPORTED, identitySessionsEnabled, configureUserSessionSettings, parseUserSessionSettings } from "pilotswarm-sdk";
 import { resolveAuthProviderId } from "./auth/config.js";
 import { sealIdentityToken, keyProviderFromEnv, identityTokenConfigFromEnv, isAuthenticIdentityTokenKeyProvider, identityTokenHandoffBinding, resolveIdentityTokenResources, getIdentityTokenResource, credentialTargetOf, identityTokenTargetBinding, encodeDelegatedCredential, IDENTITY_TOKEN_NOT_IDENTITY_TREE, IDENTITY_TOKEN_REQUEST_NOT_FOUND, IDENTITY_TOKEN_HANDOFF_MAX_TTL_MS, sanitizeIdentityTokenRequestedScope } from "pilotswarm-sdk";
@@ -45,6 +45,20 @@ function assertManagedOnlyCreate(identityMode) {
 
 function normalizeParams(params) {
     return params && typeof params === "object" ? params : {};
+}
+
+/** The emergency stop as the admin ops answer it. A malformed state reads as stopped. */
+function identityTokenStopView(state) {
+    const changedAt = Number(state?.changedAt);
+    const by = state?.changedBy;
+    return {
+        stopped: state?.stopped !== false,
+        generation: Number.isSafeInteger(Number(state?.generation)) ? Number(state.generation) : 0,
+        changedAtUtc: Number.isFinite(changedAt) && changedAt > 0 ? new Date(changedAt).toISOString() : null,
+        changedBy: typeof by?.provider === "string" && by.provider && typeof by?.subject === "string" && by.subject
+            ? { provider: by.provider, subject: by.subject } : null,
+        reason: typeof state?.reason === "string" && state.reason ? state.reason : null,
+    };
 }
 
 /**
@@ -1004,6 +1018,64 @@ export class PortalRuntime {
         }
     }
 
+    /**
+     * Run-as-me emergency stop, before a submit reads the request, seals or writes: refused with IDENTITY_TOKEN_STOPPED
+     * while the stop is on, and with IDENTITY_TOKEN_STOP_UNAVAILABLE when the flag cannot be read (fail closed).
+     */
+    async _assertIdentityTokensNotStopped() {
+        if (typeof this.transport.getIdentityTokenStopState !== "function") return;
+        let state;
+        try {
+            state = await this.transport.getIdentityTokenStopState();
+        } catch {
+            throw new IdentitySessionError("unavailable", "IDENTITY_TOKEN_STOP_UNAVAILABLE", 503);
+        }
+        if (state?.stopped !== false) throw new IdentitySessionError("stopped", IDENTITY_TOKEN_STOPPED, 503);
+    }
+
+    /**
+     * Run-as-me emergency stop, the operator's view and switch (fleet:admin; _authorizeCall refuses and audits anyone
+     * else). setIdentityTokenStop takes stopped (boolean) and an optional reason of at most 200 characters; the
+     * changer is the signed-in admin, never a parameter. Every change is audited as identity_token_stop. A stop deletes
+     * and revokes nothing.
+     */
+    async _identityTokenStopCall(method, params, owner, authContext, isAdmin) {
+        if (!isAdmin) throw forbiddenError("This operation requires the admin role.");
+        if (!identitySessionsEnabled(process.env)) {
+            throw new IdentitySessionError("disabled", "IDENTITY_SESSIONS_DISABLED", 403);
+        }
+        const unavailable = () => new IdentitySessionError("unavailable", "IDENTITY_TOKEN_STOP_UNAVAILABLE", 503);
+        if (method === "getIdentityTokenStop") {
+            let state;
+            try { state = await this.transport.getIdentityTokenStopState(); } catch { throw unavailable(); }
+            return identityTokenStopView(state);
+        }
+        const invalid = (message) => Object.assign(new Error(message), { code: "INVALID_REQUEST", status: 400 });
+        if (typeof params?.stopped !== "boolean") throw invalid("stopped must be true or false.");
+        const rawReason = params?.reason;
+        if (rawReason !== undefined && rawReason !== null && typeof rawReason !== "string") throw invalid("reason must be a string.");
+        const reason = typeof rawReason === "string" ? rawReason.trim() : "";
+        if (reason.length > IDENTITY_TOKEN_STOP_REASON_MAX) {
+            throw invalid(`reason is at most ${IDENTITY_TOKEN_STOP_REASON_MAX} characters.`);
+        }
+        const by = owner?.provider && owner?.subject ? { provider: owner.provider, subject: owner.subject } : null;
+        let state;
+        try {
+            state = await this.transport.setIdentityTokenStopState({ stopped: params.stopped, reason: reason || null, by });
+        } catch {
+            throw unavailable();
+        }
+        const view = identityTokenStopView(state);
+        await this._recordAudit({
+            actor: this._auditActor(authContext),
+            action: "identity_token_stop",
+            decision: "allow",
+            reason: view.stopped ? "stopped" : "resumed",
+            details: { generation: view.generation, reason: view.reason },
+        });
+        return view;
+    }
+
     async _identityTokenCallInner(method, params, owner, authContext, verified = {}) {
         if (!identitySessionsEnabled(process.env)) {
             throw new IdentitySessionError("disabled", "IDENTITY_SESSIONS_DISABLED", 403);
@@ -1030,7 +1102,11 @@ export class PortalRuntime {
             return this._identityTokenRevoked(authContext, ownerRef, { scope: "session-tree", sessionId: tree, resource }, result);
         }
 
-        if (method === "submitIdentityToken") this._assertIdentityTokenPortalConfig();
+        if (method === "submitIdentityToken") {
+            // The operator's stop: nothing is read, sealed or written. A deny is still taken.
+            await this._assertIdentityTokensNotStopped();
+            this._assertIdentityTokenPortalConfig();
+        }
 
         const notFound = () => new IdentitySessionError("not found", IDENTITY_TOKEN_REQUEST_NOT_FOUND, 404);
         const now = Date.now();
@@ -2325,6 +2401,9 @@ export class PortalRuntime {
                 return this._identityTokenOwnerCall(method, owner, authContext);
             case "listIdentityToolCalls":
                 return this._identityToolCallsCall(safeParams, owner);
+            case "getIdentityTokenStop":
+            case "setIdentityTokenStop":
+                return this._identityTokenStopCall(method, safeParams, owner, authContext, isAdmin);
             case "renameSession":
                 // The caller's own view of the agent catalog: another user's
                 // private package must never shape this session's title.

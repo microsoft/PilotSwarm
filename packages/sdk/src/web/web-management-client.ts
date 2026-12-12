@@ -314,6 +314,14 @@ export class WebPilotSwarmManagementClient {
         throw webModeUnsupported("listOwnerIdentityToolCalls", "use the listIdentityToolCalls operation; the portal binds it to the signed-in owner and the session's tree");
     }
 
+    getIdentityTokenStopState(): never {
+        throw webModeUnsupported("getIdentityTokenStopState", "use the getIdentityTokenStop operation (admin)");
+    }
+
+    setIdentityTokenStopState(): never {
+        throw webModeUnsupported("setIdentityTokenStopState", "use the setIdentityTokenStop operation (admin); the portal stamps the signed-in admin");
+    }
+
     listOwnerIdentityTokenWaiting(): never {
         throw webModeUnsupported("listOwnerIdentityTokenWaiting", "use the listIdentityTokenRequests operation; the portal binds it to the signed-in owner");
     }
