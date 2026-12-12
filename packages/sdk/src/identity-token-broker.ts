@@ -682,53 +682,39 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
             };
             const targetBinding = identityTokenTargetBinding(resource);
 
-            // A silent renewal this broker asked for may have been answered: take that request's handoff only.
-            const renewal = pendingRenewals.get(renewalKey);
-            if (renewal) {
-                // A renewal asked for another target (its provider, request, audiences or hosts changed since) is never
-                // consumed: its answer stays unused and the stored token is checked as usual.
-                if (renewal.expiresAt <= now() || renewal.targetBinding !== targetBinding) {
-                    pendingRenewals.delete(renewalKey);
-                } else {
-                    const answered = await store.takeHandoff(renewal.requestId, now());
-                    if (answered) {
+            // A deferred call with a deadline is settled by its timer from here on, before the first store operation: a
+            // slow renewal read, token-cache read or request write cannot hold the pending answer past the deadline.
+            const run: DeferredRun = { expired: false };
+            const lookup = async (): ReturnType<IdentityTokenBroker["getToken"]> => {
+                // A silent renewal this broker asked for may have been answered: take that request's handoff only.
+                const renewal = pendingRenewals.get(renewalKey);
+                if (renewal) {
+                    // A renewal asked for another target (its provider, request, audiences or hosts changed since) is never
+                    // consumed: its answer stays unused and the stored token is checked as usual.
+                    if (renewal.expiresAt <= now() || renewal.targetBinding !== targetBinding) {
                         pendingRenewals.delete(renewalKey);
-                        if (answered.status === "approved") {
-                            try {
-                                return await acceptHandoff(renewal, answered, expired, checkGrant);
-                            } catch (err) {
-                                // A store that refuses this release's writes refuses its tokens too: no stored-token fallback.
-                                if ((err as { code?: unknown })?.code === IDENTITY_TOKEN_WRITER_OUTDATED) throw err;
-                                /* otherwise fall back to the stored token */
+                    } else {
+                        const answered = await store.takeHandoff(renewal.requestId, now());
+                        if (answered) {
+                            pendingRenewals.delete(renewalKey);
+                            if (answered.status === "approved") {
+                                try {
+                                    return await acceptHandoff(renewal, answered, expired, checkGrant);
+                                } catch (err) {
+                                    // A store that refuses this release's writes refuses its tokens too: no stored-token fallback.
+                                    if ((err as { code?: unknown })?.code === IDENTITY_TOKEN_WRITER_OUTDATED) throw err;
+                                    /* otherwise fall back to the stored token */
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            let cached = await store.getStoredToken(req.rootSessionId, req.resourceKey, req.owner);
-            if (cached && (credentialMetadata(cached.envelope) === undefined || cached.envelope.credentialTarget !== targetBinding)) {
-                // A row from before credentials named their provider, or one approved for another target (the provider,
-                // request, audiences or hosts changed since) or for an unrecorded one: it is never opened or served. Only
-                // the version read here is dropped, any renewal is forgotten, and the owner is asked afresh.
-                pendingRenewals.delete(renewalKey);
-                if (typeof store.evictStoredToken === "function" && Number.isSafeInteger(cached.generation)) {
-                    await store.evictStoredToken({
-                        rootSessionId: req.rootSessionId, resource: req.resourceKey, owner: req.owner,
-                        generation: cached.generation as number, envelope: cached.envelope,
-                    }).catch(() => false);
-                }
-                cached = null;
-            }
-            if (cached && cached.expiresAt > now()) {
-                const token = await openIdentityToken(keyProvider, tokenBinding(req.rootSessionId, req.resourceKey, req.owner), cached.envelope);
-                let credential: CredentialMetadata;
-                try {
-                    credential = checkGrant(token, credentialMetadata(cached.envelope));
-                } catch (err) {
-                    // A stored grant the current policy refuses is evicted, but only the version read here: a newer
-                    // row survives, and outstanding renewals and handoffs of the tree are invalidated with it. A store
-                    // that cannot evict conditionally deletes nothing; the refusal still stands.
+                let cached = await store.getStoredToken(req.rootSessionId, req.resourceKey, req.owner);
+                if (cached && (credentialMetadata(cached.envelope) === undefined || cached.envelope.credentialTarget !== targetBinding)) {
+                    // A row from before credentials named their provider, or one approved for another target (the provider,
+                    // request, audiences or hosts changed since) or for an unrecorded one: it is never opened or served. Only
+                    // the version read here is dropped, any renewal is forgotten, and the owner is asked afresh.
                     pendingRenewals.delete(renewalKey);
                     if (typeof store.evictStoredToken === "function" && Number.isSafeInteger(cached.generation)) {
                         await store.evictStoredToken({
@@ -736,49 +722,65 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
                             generation: cached.generation as number, envelope: cached.envelope,
                         }).catch(() => false);
                     }
+                    cached = null;
+                }
+                if (cached && cached.expiresAt > now()) {
+                    const token = await openIdentityToken(keyProvider, tokenBinding(req.rootSessionId, req.resourceKey, req.owner), cached.envelope);
+                    let credential: CredentialMetadata;
+                    try {
+                        credential = checkGrant(token, credentialMetadata(cached.envelope));
+                    } catch (err) {
+                        // A stored grant the current policy refuses is evicted, but only the version read here: a newer
+                        // row survives, and outstanding renewals and handoffs of the tree are invalidated with it. A store
+                        // that cannot evict conditionally deletes nothing; the refusal still stands.
+                        pendingRenewals.delete(renewalKey);
+                        if (typeof store.evictStoredToken === "function" && Number.isSafeInteger(cached.generation)) {
+                            await store.evictStoredToken({
+                                rootSessionId: req.rootSessionId, resource: req.resourceKey, owner: req.owner,
+                                generation: cached.generation as number, envelope: cached.envelope,
+                            }).catch(() => false);
+                        }
+                        throw err;
+                    }
+                    // "Last served" is bookkeeping: a failed stamp never blocks a live token.
+                    await store.markStoredTokenServed?.(req.rootSessionId, req.resourceKey, req.owner).catch(() => {});
+                    if (cached.expiresAt - now() <= renewWindowMs && !pendingRenewals.has(renewalKey)) {
+                        pendingRenewals.set(renewalKey, await requestToken(req, resource, "renewal"));
+                    }
+                    return {
+                        token: identitySecret(token),
+                        expiresAt: cached.expiresAt + IDENTITY_TOKEN_EXPIRY_SKEW_MS,
+                        lease: leaseOf(req.rootSessionId, req.owner, cached.generation, cached.ownerGeneration),
+                        ...(credential ? { credential } : {}),
+                    };
+                }
+
+                if (cached) {
+                    // Expired: drop it, try one silent renewal, then pause with sign-in expired.
+                    await store.revokeStoredToken!(req.rootSessionId, req.resourceKey, req.owner);
+                    if (req.deferApproval === true) {
+                        pendingRenewals.delete(renewalKey);
+                        return deferredToken(req, resource, checkGrant, run);
+                    }
+                    pendingRenewals.delete(renewalKey);
+                    const pending = await requestToken(req, resource, "renewal");
+                    return waitForHandoff(pending, expired, checkGrant);
+                }
+
+                if (req.deferApproval === true) return deferredToken(req, resource, checkGrant, run);
+                const pending = await requestToken(req, resource, "approval");
+                try {
+                    return await waitForHandoff(pending, () => new IdentitySessionError(
+                        `No answer to the ${resource.displayName} access request within ${Math.round(approvalTimeoutMs / 1000)} seconds. `
+                        + "The call did not run. The session is waiting on your approval: open it and click \"Retry and ask me\", "
+                        + "or send it any message, to ask again.",
+                        IDENTITY_TOKEN_APPROVAL_TIMEOUT, 408), checkGrant);
+                } catch (err) {
+                    if ((err as any)?.code === IDENTITY_TOKEN_APPROVAL_TIMEOUT) await approvalWaiting(req, pending);
                     throw err;
                 }
-                // "Last served" is bookkeeping: a failed stamp never blocks a live token.
-                await store.markStoredTokenServed?.(req.rootSessionId, req.resourceKey, req.owner).catch(() => {});
-                if (cached.expiresAt - now() <= renewWindowMs && !pendingRenewals.has(renewalKey)) {
-                    pendingRenewals.set(renewalKey, await requestToken(req, resource, "renewal"));
-                }
-                return {
-                    token: identitySecret(token),
-                    expiresAt: cached.expiresAt + IDENTITY_TOKEN_EXPIRY_SKEW_MS,
-                    lease: leaseOf(req.rootSessionId, req.owner, cached.generation, cached.ownerGeneration),
-                    ...(credential ? { credential } : {}),
-                };
-            }
-
-            if (cached) {
-                // Expired: drop it, try one silent renewal, then pause with sign-in expired.
-                await store.revokeStoredToken!(req.rootSessionId, req.resourceKey, req.owner);
-                if (req.deferApproval === true) {
-                    pendingRenewals.delete(renewalKey);
-                    const run: DeferredRun = { expired: false };
-                    return settleByDeadline(req, resource, run, () => deferredToken(req, resource, checkGrant, run));
-                }
-                pendingRenewals.delete(renewalKey);
-                const pending = await requestToken(req, resource, "renewal");
-                return waitForHandoff(pending, expired, checkGrant);
-            }
-
-            if (req.deferApproval === true) {
-                const run: DeferredRun = { expired: false };
-                return settleByDeadline(req, resource, run, () => deferredToken(req, resource, checkGrant, run));
-            }
-            const pending = await requestToken(req, resource, "approval");
-            try {
-                return await waitForHandoff(pending, () => new IdentitySessionError(
-                    `No answer to the ${resource.displayName} access request within ${Math.round(approvalTimeoutMs / 1000)} seconds. `
-                    + "The call did not run. The session is waiting on your approval: open it and click \"Retry and ask me\", "
-                    + "or send it any message, to ask again.",
-                    IDENTITY_TOKEN_APPROVAL_TIMEOUT, 408), checkGrant);
-            } catch (err) {
-                if ((err as any)?.code === IDENTITY_TOKEN_APPROVAL_TIMEOUT) await approvalWaiting(req, pending);
-                throw err;
-            }
+            };
+            return req.deferApproval === true ? settleByDeadline(req, resource, run, lookup) : lookup();
         },
 
         async assertCurrent(lease) {
