@@ -13,7 +13,7 @@
  */
 import { runInIdentityTree } from "./identity-stamp-guard.js";
 import { sessionInteractionPermits, userSessionSettings, type InteractionParty, type UserSessionSettings } from "./user-session-settings.js";
-import { delegatedToolNames, identityRouteRefusal, identityToolRoute, isIdentityFactsOffTool, registerDelegatedTool, toolCredentialClass, type IdentityToolPolicyContext } from "./identity-tool-policy.js";
+import { delegatedToolNames, identityRouteRefusal, identityToolRoute, identityUsePackageRefusal, isIdentityFactsOffTool, registerDelegatedTool, toolCredentialClass, type IdentityToolPolicyContext } from "./identity-tool-policy.js";
 
 export const IDENTITY_SESSION_DENIED = "IDENTITY_SESSION_DENIED";
 export const IDENTITY_SESSIONS_DISABLED = "IDENTITY_SESSIONS_DISABLED";
@@ -715,6 +715,13 @@ export function guardIdentitySessionToolHandlers<T extends { name: string; handl
             return { ...tool, handler: async () => ({ ...refusal }) };
         }
         const route = identityToolRoute(tool?.name, context, flags);
+        if (route === "run" && tool?.name === "use_package" && typeof tool.handler === "function") {
+            const handler = tool.handler;
+            return inTree({ ...tool, handler: async (...args: any[]) => {
+                const narrowed = identityUsePackageRefusal(args[0]);
+                return narrowed ? { ...identityToolRefusal(narrowed.code, narrowed.message) } : handler(...args);
+            } });
+        }
         if (route === "run") return inTree(tool);
         if (route === "delegated") return inTree(openIdentityOwnerTokenTool(tool, opts?.durableSessionId));
         const refused = identityRouteRefusal(tool?.name, route)!;

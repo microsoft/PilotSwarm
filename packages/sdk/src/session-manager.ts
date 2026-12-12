@@ -1,4 +1,4 @@
-import { CapabilityCatalog, capabilityHash, ownedAndStaticCapabilityInventory, withWorkflowsOn, capabilityOwnership, visibleCapabilitySource, parseCapabilityRef, resolveCapabilitySource, workspaceCapabilityHits, type CapabilitySource, type CapabilityState } from "./capability-catalog.js";
+import { CapabilityCatalog, capabilityHash, ownedAndStaticCapabilityInventory, withWorkflowsOn, capabilityOwnership, visibleCapabilitySource, parseCapabilityRef, resolveCapabilitySource, workspaceCapabilityHits, type CapabilitySelection, type CapabilitySource, type CapabilityState } from "./capability-catalog.js";
 import { systemSender } from "./message-sender.js";
 import { bindCapabilities, nextCapabilityState, validatePackageRequest } from "./capability-runtime.js";
 import { mcpAllowlistAdmits, mcpIdentityContextAdmits, type McpAllowlistAgent, type McpIdentityContext } from "./mcp-loader.js";
@@ -86,7 +86,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readSnapshotMarker, readTurnSentinel, supportsVersionedSnapshots, writeSnapshotMarker } from "./snapshot-protocol.js";
 import { IDENTITY_SESSIONS_DISABLED, identityFlagOn, identitySessionBasePrompt, identitySessionToolDeclarations, IDENTITY_TRANSPORT_INCOMPATIBLE, IdentitySessionError, identitySessionsDisabledReason, IDENTITY_LOOKUP_UNAVAILABLE } from "./identity-sessions.js";
 import { userSessionSettings } from "./user-session-settings.js";
-import { identityRouteRefusal, identityToolPolicy, identityToolRoute, isIdentityDeniedTool, isIdentityFactsOffTool, type IdentityToolPolicyContext } from "./identity-tool-policy.js";
+import { identityRouteRefusal, identityToolPolicy, identityToolRoute, identityUsePackageRefusal, isIdentityDeniedTool, isIdentityFactsOffTool, type IdentityToolPolicyContext } from "./identity-tool-policy.js";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -1209,6 +1209,21 @@ export function pinWorkflowWorkspaceConfig(
     }
     config.workspaceDefaults = pinned.defaults ? structuredClone(pinned.defaults) : null;
     return config;
+}
+
+/**
+ * The selections a Run-as-me session may bind: per selection of a static (deployment) source, only its MCP servers that
+ * serve the "me" context; no tools. A selection left with no server is dropped.
+ */
+export function identityMcpSelections(selections: CapabilitySelection[], sources: CapabilitySource[],
+    contexts: Map<string, Set<string>> | undefined): CapabilitySelection[] {
+    const out: CapabilitySelection[] = [];
+    for (const selection of selections) {
+        if (sources.find(source => source.id === selection.sourceId)?.source !== "static") continue;
+        const mcpServers = selection.mcpServers.filter(server => mcpIdentityContextAdmits(contexts, server, "me"));
+        if (mcpServers.length > 0) out.push({ ...selection, tools: [], mcpServers });
+    }
+    return out;
 }
 
 export class SessionManager {
@@ -3752,8 +3767,14 @@ export class SessionManager {
         }
         const selections = agentBinding ? workflowAgentSelections(agentBinding, getSources(), originalTools, originalMcp, capabilityAgent,
             config.workflowToolLimit, agentGranted) : workflowBinding ? workflowSelections(workflowBinding) : desiredCapabilities.selections;
-        const attached = isServiceSession || isTunerSession || identityRestricted ? { tools: [], mcpServers: {}, unavailable: [], fingerprint: "" }
-            : bindCapabilities(getSources(), capabilityOwner, selections, originalTools, originalMcp, capabilityAgent);
+        // A Run-as-me session binds only its own selections' MCP servers that a static (deployment) source serves to the
+        // "me" context: never a tool, a cluster-only server or a published package's server. Its Workflow and agent-step
+        // bindings attach nothing, as before.
+        const identityOwnSelections = identityRestricted && !agentBinding && !workflowBinding;
+        const attached = isServiceSession || isTunerSession || (identityRestricted && !identityOwnSelections) ? { tools: [], mcpServers: {}, unavailable: [], fingerprint: "" }
+            : bindCapabilities(getSources(), capabilityOwner,
+                identityOwnSelections ? identityMcpSelections(selections, getSources(), this.workerDefaults.mcpIdentityContexts) : selections,
+                originalTools, originalMcp, capabilityAgent);
         if (agentBinding) {
             for (const [server, mcp] of Object.entries(attached.mcpServers)) {
                 mcp.tools = agentBinding.tools.filter(grant => grant.mcpServerName === server && agentGranted?.has(grant.name)
@@ -3886,6 +3907,18 @@ export class SessionManager {
                 if (!owner) throw new Error("Session owner unavailable; cannot activate packages");
                 const parsed = parseCapabilityRef(args.source_ref);
                 if (parsed.k !== "source") throw new Error("use_package requires a source_ref from search_capabilities");
+                if (identityRestricted && args.action !== "remove") {
+                    const narrowed = identityUsePackageRefusal(args);
+                    if (narrowed) throw new Error(`${narrowed.code}: ${narrowed.message}`);
+                    const source = getSources().find(candidate => candidate.id === parsed.s);
+                    const refusedServer = (args.mcp_servers ?? []).find((server: string) => source?.source !== "static"
+                        || !mcpIdentityContextAdmits(this.workerDefaults.mcpIdentityContexts, server, "me"));
+                    if (refusedServer !== undefined) {
+                        throw new Error(`IDENTITY_USER_AUTH_UNAVAILABLE: MCP server ${String(refusedServer).replace(/[^A-Za-z0-9_.:-]/g, "").slice(0, 80)} `
+                            + "is not served to Run-as-me sessions by this deployment. Nothing was done. Next: use a regular session for it "
+                            + "(it runs as the cluster identity, not as you).");
+                    }
+                }
                 // Removal can clear a revoked or deleted source without restoring its visibility.
                 const state = await readState();
                 const sourceSnapshot = getSources();

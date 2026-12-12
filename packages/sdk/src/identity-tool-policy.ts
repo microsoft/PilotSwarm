@@ -79,6 +79,9 @@ const TREE_LOCAL_TOOLS: ReadonlySet<string> = new Set([
     "context_health", "list_available_models", "set_session_model",
     // Capability discovery: reads this session's selections and the owner-visible catalog. No writes, no credential.
     "list_session_capabilities", "search_capabilities",
+    // Selection of this session's own capabilities, narrowed by identityUsePackageRefusal (MCP servers only) and by the
+    // session manager (only deployment servers whose identityContexts include "me"). It never attaches a tool.
+    "use_package",
     // Session clones: local clone lifecycle stays inside the calling tree.
     "create_session_clone", "list_session_clones", "remove_session_clone",
     // Regeneration: regenerate_context acts on this session, regenerate_agent on a direct child only. An identity
@@ -104,7 +107,7 @@ const STAMP_TOOLS: ReadonlySet<string> = new Set([
     "search_skills", "manage_embedder", "write_artifact", "read_artifact", "show_artifact", "list_artifacts", "export_artifact",
     "read_transcript_page",
     // capability, workspace and decision services (stamp credentials)
-    "decide", "use_package", "load_agent_guidelines", "load_agent",
+    "decide", "load_agent_guidelines", "load_agent",
     "set_session_workspace", "get_session_workspace",
     // fleet, admin and management
     "ps_list_agents", "message_agent_session", "manage_agent_session", "create_agent_session", "list_all_sessions",
@@ -162,6 +165,19 @@ export function registerStampTool(name: string): boolean {
 /** Every delegated tool this worker registered. */
 export function delegatedToolNames(): string[] {
     return [...registeredDelegatedTools];
+}
+
+/**
+ * The argument check of use_package in a Run-as-me session: a selection names MCP servers only, so any tool is refused
+ * with IDENTITY_USER_AUTH_UNAVAILABLE. Which servers may be attached (deployment servers that serve the "me" context) is
+ * decided where the deployment's server contexts are known, in the session manager.
+ */
+export function identityUsePackageRefusal(args: unknown): { code: string; message: string } | null {
+    const tools = (args && typeof args === "object" ? (args as { tools?: unknown }).tools : undefined);
+    if (tools === undefined || (Array.isArray(tools) && tools.length === 0)) return null;
+    return { code: IDENTITY_POLICY_CODES.userAuthUnavailable, message: "use_package cannot attach that as you: a Run-as-me session "
+        + "attaches only MCP servers that this deployment serves to Run-as-me sessions, never a tool. Nothing was done. "
+        + "Next: name only such servers in mcp_servers, or use a regular session (it runs as the cluster identity, not as you)." };
 }
 
 /** Facts, graph and skill-search tools: no identity tool context can reach the fact store or the graph. */
