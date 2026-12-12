@@ -1,92 +1,98 @@
-# Implementation Spec: Fail-Closed Snapshot Probe in Blob Store
+# Implementation Spec: Fail-Closed Snapshot Probe, Eviction Sweep, and Formal Model
 
-Status: Proposed · Base: `microsoft/PilotSwarm@03c00d0d3` · Issue: Part of `#317`
+Status: Proposed · Stacked on: `waldemort/rule-relaxed-batch-2026-12` (PR `#505`, `80526dcd3`) · Issue: Fixes `#317`
 
 ## Summary
 
-This plan updates three methods and one private error helper in `packages/sdk/src/blob-store.ts`, plus unit tests in `packages/sdk/test/local/blob-store.test.js`.
-No other product files, schemas, or migrations change.
+Items 1 and 2 of `#317` already live in the base branch `waldemort/rule-relaxed-batch-2026-12` (`packages/sdk/src/blob-store.ts` and `packages/sdk/test/local/blob-store.test.js`).
+This stacked change completes item 3 in `packages/sdk/src/session-manager.ts` and adds new regression tests. It also delivers the standalone TLA+ model `SnapshotStore.tla` with TLC verification.
 
 ## File Ownership
 
 | File | Role | Planned Changes |
 |---|---|---|
-| `packages/sdk/src/blob-store.ts` | Product fix | Add `isBlobNotFound(error)`; narrow 404 check in `headSnapshot`; rethrow probe errors in `dehydrate` and `checkpoint`. |
-| `packages/sdk/test/local/blob-store.test.js` | Regression tests and relaxed stubs | Add `getProperties` 404 `BlobNotFound` stub to three existing fake clients; append four new fail-closed regression tests. |
+| `packages/sdk/src/blob-store.ts` | Product fix (items 1 and 2, already in base via PR `#499`) | Already contains `isBlobNotFound`, narrowed `headSnapshot`, and fail-closed `dehydrate` / `checkpoint`. No further edits planned. |
+| `packages/sdk/src/session-manager.ts` | Product fix (item 3) | Add `evictionProbeSkips` counter and `evictionProbeSkipCount()` method; fail closed when `probeSnapshot` throws in `sweepIdleSessions` (no legacy dehydrate, keep local dir and candidate entry, count and trace the skip). |
+| `packages/sdk/test/local/turn-lifecycle.test.js` | New regression tests (item 3) | Append new tests covering `sweepIdleSessions` probe failures (generic error and non-`BlobNotFound` 404), skip counting, warning tracing, candidate retention, and recovery on subsequent sweep. |
+| `docs/formal/session-orchestration/SnapshotStore.tla` | New TLA+ model | Directed model of blob session storage across two workers. Covers `commitSnapshot` CAS, `hydrate`, `dehydrate`, `checkpoint`, sweeps, worker exit, and lock loss across modes `main`, `pr499`, and `fix`. |
+| `docs/formal/session-orchestration/tlc-templates.json` | Packet template | Register `SnapshotStore` constant order and formatting template. |
+| `docs/formal/session-orchestration/cases.json` | Packet case specs | Add all `SnapshotStore` safety, comparison, fault, and witness cases. |
+| `docs/formal/session-orchestration/cases.tsv` | Packet run manifest | Append all `SnapshotStore` cases in run order. |
+| `docs/formal/session-orchestration/CORRESPONDENCE-<sha>-ss1.md` | Model-to-code mapping | Map every `SnapshotStore.tla` action, guard, constant, and invariant to exact `file:line` at HEAD. |
+| `docs/formal/session-orchestration/README.md` | Packet index | Add `SnapshotStore.tla` rows and one line stating which assumptions of `RuntimeLoss` and `TurnCommit` it discharges. |
+| `docs/formal/session-orchestration/SHA256SUMS` | Packet integrity | Refresh checksums for all tracked packet files so `check-packet.sh` passes. |
+
+`RuntimeLoss.tla`, `WorkerShutdown.tla`, `SnapshotWarmDrop.tla`, and `TurnCommit.tla` are not edited.
 
 ## Ordered Implementation Steps
 
-### Step 1: Add Failing Regression Tests First (TDD Red)
+### Step 1: Add Failing Regression Tests for Item 3 (TDD Red)
 
-Edit `packages/sdk/test/local/blob-store.test.js`:
+Edit `packages/sdk/test/local/turn-lifecycle.test.js` by appending a new `describe("issue 317: sweepIdleSessions fails closed on snapshot probe errors", ...)` block with four new tests:
 
-1. Append four new `it(...)` tests inside `describe("SessionBlobStore", ...)`:
-   - `dehydrate` rejects, uploads nothing, and keeps local files when `getProperties` rejects with HTTP 503.
-   - `checkpoint` rejects, uploads nothing, and keeps local files when `getProperties` rejects with a timeout (`ETIMEDOUT`).
-   - `probeSnapshot`, `dehydrate`, and `checkpoint` reject on non-`BlobNotFound` HTTP 404s (bare `{ statusCode: 404 }`, `{ statusCode: 404, code: "ContainerNotFound" }`, and `{ statusCode: 404, details: { errorCode: "ContainerNotFound" } }`) and on non-404 errors carrying `BlobNotFound` (`{ statusCode: 503, code: "BlobNotFound" }`). They upload nothing and keep local files. Meanwhile `{ statusCode: 404, code: "BlobNotFound" }` and `{ statusCode: 404, code: "RestError", details: { errorCode: "BlobNotFound" } }` return `{ exists: false, version: 0 }`.
-   - When a versioned head (`psver: "2"`) exists and the first probe fails with HTTP 503, `checkpoint` and `dehydrate` fail closed without uploading and keep local files; once the probe recovers, `checkpoint` skips upload and `dehydrate` deletes local files without uploading.
-2. Run `packages/sdk/test/local/blob-store.test.js` and verify all four new tests fail for the expected pre-fix reasons.
+1. Unmarked folder with HTTP 503 probe failure: `sweepIdleSessions` returns `0` with no `checkpoint` or `dehydrate`. Local folder and candidate entry stay, `evictionProbeSkipCount()` is `1`, and a warning trace fires.
+2. Recovery as versioned head: the next sweep probes a versioned head and returns `1`. It deletes the stale unmarked folder with zero uploads and removes the candidate entry.
+3. Recovery as legacy-only folder: sweep 1 fails the probe and skips with count `1`. Sweep 2 probes `{ exists: false, version: 0 }`, runs legacy dehydrate, and returns `1`.
+4. End-to-end with `SessionBlobStore`: a bare HTTP 404 rejects `probeSnapshot`. `sweepIdleSessions` returns `0`, uploads nothing, keeps the local folder, counts `1` skip, and traces a warning.
 
-### Step 2: Add `isBlobNotFound` and Narrow `headSnapshot`
+Run `packages/sdk/test/local/turn-lifecycle.test.js` and confirm all four new tests fail before the fix.
 
-Edit `packages/sdk/src/blob-store.ts`:
+### Step 2: Implement Fail-Closed Probe Handling in `SessionManager`
 
-1. Add a module-private helper beside `isArtifactCreateConflict`:
+Edit `packages/sdk/src/session-manager.ts`:
+
+1. Import `type SnapshotProbe` alongside `supportsVersionedSnapshots` from `./snapshot-protocol.js`.
+2. Add a private counter `private evictionProbeSkips = 0;` and a public read-only accessor `evictionProbeSkipCount(): number`.
+3. In `sweepIdleSessions`, inside `_withSessionLock(sessionId, "eviction", ...)`:
+   - After reading `dirExists` and `committedMarker`, if `dirExists && !committedMarker && this.sessionStore && supportsVersionedSnapshots(this.sessionStore)`:
+     - Call `await this.sessionStore.probeSnapshot(sessionId)` inside a `try` / `catch`.
+     - On error: increment `this.evictionProbeSkips`, call `emitSessionManagerTrace(sessionId, \`eviction skipped: snapshot probe failed (${normalizeError(probeErr).message}); keeping local cache\`, { level: "warn" })`, and `return`.
+     - After a successful probe, re-check `if (this._drainKeepsCut(sessionId)) return;` before workspace release or warm-handle disconnect.
+   - Reuse the probed result in the unmarked-dir branch instead of calling `probeSnapshot(...).catch(() => null)`.
 
 ```ts
-function isBlobNotFound(error: any): boolean {
-    const errorCode = String(error?.details?.errorCode || error?.code || "");
-    return error?.statusCode === 404 && errorCode === "BlobNotFound";
+if (dirExists && !committedMarker && this.sessionStore && supportsVersionedSnapshots(this.sessionStore)) {
+    try {
+        probedHead = await this.sessionStore.probeSnapshot(sessionId);
+    } catch (probeErr: unknown) {
+        this.evictionProbeSkips += 1;
+        emitSessionManagerTrace(sessionId, `eviction skipped: snapshot probe failed (${normalizeError(probeErr).message}); keeping local cache`, { level: "warn" });
+        return;
+    }
+    if (this._drainKeepsCut(sessionId)) return;
 }
 ```
 
-2. Update `SessionBlobStore.headSnapshot`:
-   - Replace `if (error?.statusCode === 404) return { exists: false, version: 0 };` with `if (isBlobNotFound(error)) return { exists: false, version: 0 };`.
-   - Any other error, including bare 404 or `ContainerNotFound` 404, continues to `throw error;`.
+### Step 3: Build, Typecheck, and Verify Item 3 Tests (TDD Green)
 
-### Step 3: Fail Closed in `dehydrate` and `checkpoint`
+1. Run `npm run build --workspace=pilotswarm-sdk && npm run lint --workspace=pilotswarm-sdk`.
+2. Run all targeted Vitest and `node --test` files listed in `test-spec.md`.
+3. Confirm zero existing tests fail or need edits.
 
-Edit `packages/sdk/src/blob-store.ts`:
+### Step 4: Author `SnapshotStore.tla` and Formal Packet Files
 
-1. In `SessionBlobStore.dehydrate`, inside `catch (probeErr: unknown)`:
-   - Change the warning message from `"dehydrate version probe failed; proceeding with legacy upload"` to `"dehydrate version probe failed; aborting legacy upload and keeping local files"`.
-   - Add `throw probeErr;` immediately after logging.
-   - Do not delete `sessionDir` and do not enter the archive/upload block.
-2. In `SessionBlobStore.checkpoint`, inside `catch (probeErr: unknown)`:
-   - Change the warning message from `"checkpoint version probe failed; proceeding with legacy upload"` to `"checkpoint version probe failed; aborting legacy upload and keeping local files"`.
-   - Add `throw probeErr;` immediately after logging.
-   - Do not delete `sessionDir` and do not enter the archive/upload block.
+1. Create `docs/formal/session-orchestration/SnapshotStore.tla` with:
+   - Two workers (`w1`, `w2`), one session, store head (`none`, `legacy`, `versioned` + version + ETag), and probe outcomes (`known`, `absent`, `failed`, `other404`).
+   - Actions for `commitSnapshot` (`ifMatch`/`ifNoneMatch`), `hydrate`, `dehydrate`, `checkpoint`, idle sweep, drain sweep + worker exit (`LocalSurvivesExit`), and bounded lock loss.
+   - Modes `main`, `pr499`, `fix`, plus isolated fault flags (`fail-open-dehydrate`, `fail-open-checkpoint`, `any-404-absent`, `swallow-sweep-probe`, `no-cas-condition`, `hydrate-uncommitted`).
+   - Safety invariants and witnesses (including the `#317` overwrite in `main`, permanent outage design limit, and drain legacy-only loss design limit).
+2. Add the template entry in `tlc-templates.json` and all cases in `cases.json` and `cases.tsv`.
+3. Run `tlc_cases.py gen`, SANY syntax checking, and exhaustive TLC (`tla2tools.jar` v1.7.4) on every `SnapshotStore` case.
+4. Confirm every case hits its exact expected result (`PASS` or expected `safety` violation) with zero timeouts and non-vacuous state counts.
+5. Author `CORRESPONDENCE-<sha>-ss1.md`, update `README.md` (including the one line on `RuntimeLoss` and `TurnCommit` assumptions discharged), regenerate `SHA256SUMS`, and verify `./docs/formal/session-orchestration/check-packet.sh`.
 
-### Step 4: Add `getProperties` Stubs to Three Existing Fake Blob Clients (Relaxed Rule)
+### Step 5: Final Verification
 
-Edit `packages/sdk/test/local/blob-store.test.js` under the owner-approved `existing-test-edit` relaxation:
-
-1. In test 1 (`archives the current session snapshot layout on dehydrate`), test 2 (`rejects when the session directory is missing the required layout`), and test 3 (`continues to accept the legacy events.jsonl snapshot layout`), add this method to each fake object returned by `getBlockBlobClient`:
-
-```js
-async getProperties() {
-    throw Object.assign(new Error("BlobNotFound"), {
-        statusCode: 404,
-        code: "BlobNotFound",
-    });
-},
-```
-
-2. Leave every existing assertion, fixture file, and test expectation untouched.
-
-### Step 5: Build, Typecheck, Privacy Check, and Verify Tests (TDD Green)
-
-1. Rebuild and typecheck `pilotswarm-sdk`.
-2. Run all targeted tests listed in `test-spec.md` and confirm every test passes with zero unexpected probe-failure warnings.
-3. Run the repository privacy check (`node scripts/check-repository-privacy.mjs`).
-4. Verify git diff touches only `docs/botdocs/issue-317/*`, `packages/sdk/src/blob-store.ts`, and `packages/sdk/test/local/blob-store.test.js`.
+1. Run `node scripts/check-repository-privacy.mjs`.
+2. Verify `git diff` does not modify `RuntimeLoss.tla`, `WorkerShutdown.tla`, `SnapshotWarmDrop.tla`, `TurnCommit.tla`, or `CHANGELOG.md`.
 
 ## Source References
 
 | Target | Location | Commit |
 |---|---|---|
-| `SessionBlobStore.dehydrate` probe catch | `packages/sdk/src/blob-store.ts:249-264` | `03c00d0d3175857afd5893ffc895bffaac5d4a19` |
-| `SessionBlobStore.checkpoint` probe catch | `packages/sdk/src/blob-store.ts:397-411` | `03c00d0d3175857afd5893ffc895bffaac5d4a19` |
-| `SessionBlobStore.headSnapshot` 404 check | `packages/sdk/src/blob-store.ts:624-633` | `03c00d0d3175857afd5893ffc895bffaac5d4a19` |
-| `isArtifactCreateConflict` error-code helper pattern | `packages/sdk/src/blob-store.ts:1248-1252` | `03c00d0d3175857afd5893ffc895bffaac5d4a19` |
-| Three existing fake blob clients | `packages/sdk/test/local/blob-store.test.js:31-51`, `packages/sdk/test/local/blob-store.test.js:85-96`, `packages/sdk/test/local/blob-store.test.js:115-133` | `03c00d0d3175857afd5893ffc895bffaac5d4a19` |
+| `SessionManager.sweepIdleSessions` | `packages/sdk/src/session-manager.ts:2687-2780` | `80526dcd3721fa049a7b1c21d7fd9f533da3ba5e` |
+| `SessionManager.shutdownCount` (existing counter pattern) | `packages/sdk/src/session-manager.ts:5152-5154` | `80526dcd3721fa049a7b1c21d7fd9f533da3ba5e` |
+| `emitSessionManagerTrace` | `packages/sdk/src/session-manager.ts:216-231` | `80526dcd3721fa049a7b1c21d7fd9f533da3ba5e` |
+| `SessionBlobStore` fail-closed methods (PR `#499`) | `packages/sdk/src/blob-store.ts:237-454`, `packages/sdk/src/blob-store.ts:626-766` | `80526dcd3721fa049a7b1c21d7fd9f533da3ba5e` |
+| Formal packet runner and checker | `docs/formal/session-orchestration/run-tlc.sh`, `docs/formal/session-orchestration/check-packet.sh` | `80526dcd3721fa049a7b1c21d7fd9f533da3ba5e` |
+| Existing `turn-lifecycle.test.js` eviction tests | `packages/sdk/test/local/turn-lifecycle.test.js:610-709` | `80526dcd3721fa049a7b1c21d7fd9f533da3ba5e` |
