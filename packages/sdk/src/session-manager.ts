@@ -3748,13 +3748,32 @@ export class SessionManager {
         // deployment). An identity session gets no capability attachment.
         const mcpContext: McpIdentityContext = identityRestricted ? "me" : "cluster";
         const mcpRelay = this.workerDefaults.identityMcpRelay?.() ?? null;
+        // Each admitted server paired with the credential target it was admitted with (undefined: no relay) and with its
+        // catalog definition. The relay opens later, after a warm teardown, and the worker's catalog may change meanwhile
+        // (RELAY-01).
+        const admittedMcpTargets = new Map<string, string | undefined>();
+        const admittedMcpDefinitions = new Map<string, string | undefined>();
+        const catalogMcpDefinition = (server: string): string | undefined => {
+            const agentServers = !effectiveSerializableConfig.boundAgentName || !boundAgentCopy
+                ? undefined
+                : boundAgentCopy.packageId
+                    ? this.workerDefaults.agentMcpServers?.[packageAgentKey(boundAgentCopy.packageId, effectiveSerializableConfig.boundAgentName)]
+                    : this.workerDefaults.agentMcpServers?.[effectiveSerializableConfig.boundAgentName];
+            const definition = agentServers?.[server] ?? this.workerDefaults.baseMcpServers?.[server];
+            return definition === undefined ? undefined : JSON.stringify(definition);
+        };
         const keepContextMcpServers = () => {
+            admittedMcpTargets.clear();
+            admittedMcpDefinitions.clear();
             for (const server of Object.keys(effectiveMcpServers)) {
                 if (!mcpIdentityContextAdmits(this.workerDefaults.mcpIdentityContexts, server, mcpContext)) delete effectiveMcpServers[server];
                 // A "me" server that needs the owner's credential runs only through the relay: without it, none.
                 else if (mcpContext === "me" && this.workerDefaults.mcpCredentialTargets?.has(server) && !mcpRelay) {
                     console.warn(`[SessionManager] MCP server "${server}" needs the identity relay, which is not available on this worker; dropped.`);
                     delete effectiveMcpServers[server];
+                } else {
+                    admittedMcpTargets.set(server, this.workerDefaults.mcpCredentialTargets?.get(server));
+                    admittedMcpDefinitions.set(server, catalogMcpDefinition(server));
                 }
             }
         };
@@ -4107,12 +4126,30 @@ export class SessionManager {
         // token. Its relay is opened right before each create or resume (withLiveRelays): discarding a warm session
         // below (rebind, epoch start, runtime loss, turn-0 reset) closes this session's relays, so a socket opened here
         // could already be gone. Until then the copy holds no such server (fail closed).
-        const cliMcpServers = mcpContext === "me" && mcpRelay
-            ? Object.fromEntries(Object.entries(effectiveMcpServers).filter(([name]) => !this.workerDefaults.mcpCredentialTargets?.has(name)))
+        const meRelay = mcpContext === "me" && mcpRelay ? mcpRelay : null;
+        const cliMcpServers = meRelay
+            ? Object.fromEntries(Object.entries(effectiveMcpServers).filter(([name]) => admittedMcpTargets.has(name) && admittedMcpTargets.get(name) === undefined))
             : effectiveMcpServers;
         const withLiveRelays = async () => {
-            if (!(mcpContext === "me" && mcpRelay)) return;
-            const servers = await identityMcpRelayServers(effectiveMcpServers, sessionId, this.workerDefaults.mcpCredentialTargets, mcpRelay);
+            if (!meRelay) return;
+            // A server keeps its admission only if the worker's catalog still gives it the same credential target and
+            // definition and still serves it to the me context. Otherwise it is omitted: a relayed server never starts
+            // as a plain one.
+            const admitted: Record<string, any> = {};
+            const targets = new Map<string, string>();
+            for (const [name, cfg] of Object.entries(effectiveMcpServers)) {
+                if (!admittedMcpTargets.has(name)) continue;
+                const target = admittedMcpTargets.get(name);
+                const current = this.workerDefaults.mcpCredentialTargets?.get(name);
+                if (current !== target || catalogMcpDefinition(name) !== admittedMcpDefinitions.get(name)
+                    || !mcpIdentityContextAdmits(this.workerDefaults.mcpIdentityContexts, name, mcpContext)) {
+                    console.warn(`[SessionManager] MCP server "${name}" changed in the worker's catalog before its relay opened; omitted.`);
+                    continue;
+                }
+                admitted[name] = cfg;
+                if (target !== undefined) targets.set(name, target);
+            }
+            const servers = await identityMcpRelayServers(admitted, sessionId, targets, meRelay);
             if (Object.keys(servers).length > 0) sessionConfig.mcpServers = servers;
             else delete sessionConfig.mcpServers;
         };
