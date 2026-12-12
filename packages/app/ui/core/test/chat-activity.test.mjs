@@ -87,3 +87,32 @@ test('identical acknowledgements from different agents remain separate calls', (
     assert.equal(h.chat.length,3);
     assert.equal(lines(h).filter(line=>line.kind==='chatCall').length,3);
 });
+
+test('SDK v2 tool.shell_output streams into partial output and deduplicates by sequence', () => {
+    let history = buildHistoryModel([
+        event(1, 'tool.execution_start', { toolCallId: 'sh1', toolName: 'bash', arguments: { command: 'echo hi' } }),
+    ]);
+    const chunk1 = event(2, 'tool.shell_output', { toolCallId: 'sh1', sequence: 1, text: 'line1\n' });
+    const chunk2 = event(3, 'tool.shell_output', { toolCallId: 'sh1', sequence: 2, text: 'line2\n' });
+    history = appendEventToHistory(appendEventToHistory(history, chunk1), chunk1);
+    history = appendEventToHistory(history, chunk2);
+    assert.equal(history.chat.length, 1);
+    assert.equal(history.chat[0].partial, 'line1\nline2\n');
+    assert.ok(CHAT_HISTORY_EVENT_TYPES.includes('tool.shell_output'));
+});
+
+test('live stream with both tool.shell_output and coalesced tool.execution_partial_result does not duplicate partial output', () => {
+    let history = buildHistoryModel([
+        event(1, 'tool.execution_start', { toolCallId: 'sh1', toolName: 'bash', arguments: { command: 'seq 1 2' } }),
+    ]);
+    history = appendEventToHistory(history, event(2, 'tool.shell_output', { toolCallId: 'sh1', sequence: 0, text: '1\n' }));
+    history = appendEventToHistory(history, event(3, 'tool.shell_output', { toolCallId: 'sh1', sequence: 1, text: '2\n' }));
+    // Coalesced flush for the same call arriving on a direct onEvent consumer must not double-append.
+    history = appendEventToHistory(history, event(4, 'tool.execution_partial_result', { toolCallId: 'sh1', partialOutput: '1\n2\n' }));
+    assert.equal(history.chat[0].partial, '1\n2\n');
+
+    history = appendEventToHistory(history, event(5, 'tool.execution_complete', { toolCallId: 'sh1', success: true, result: '1\n2\n' }));
+    assert.equal(history.chat[0].status, 'Done');
+    assert.equal(history.chat[0].partial, '');
+});
+

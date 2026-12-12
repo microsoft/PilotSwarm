@@ -4,7 +4,7 @@ import { formatTimestamp } from "./formatting.js";
 // empty-response notices) remain in Activity. These types also survive paging.
 export const CHAT_CALL_EVENT_TYPES = [
     "tool.execution_start", "tool.execution_complete",
-    "tool.execution_partial_result", "tool.execution_progress",
+    "tool.execution_partial_result", "tool.shell_output", "tool.execution_progress",
     "external_tool.requested", "external_tool.completed",
     "session.agent_spawned",
 ];
@@ -64,10 +64,19 @@ export function appendChatCall(chat, event) {
         item.error = data.error;
         item.partial = "";
         item.progress = "";
+        delete item.shellStreamed;
     } else if (item.status === "Called") {
-        if (event.eventType === "tool.execution_partial_result" && previous?.lastPartialSeq !== event.seq) {
+        if (event.eventType === "tool.execution_partial_result" && !previous?.shellStreamed
+            && (event.seq == null || previous?.lastPartialSeq !== event.seq)) {
             item.partial = `${previous?.partial || ""}${data.partialOutput || ""}`;
-            item.lastPartialSeq = event.seq;
+            if (event.seq != null) item.lastPartialSeq = event.seq;
+        } else if (event.eventType === "tool.shell_output") {
+            const shellToken = data.sequence != null ? `seq:${data.sequence}` : (event.seq != null ? `evt:${event.seq}` : null);
+            if (shellToken == null || previous?.lastPartialSeq !== shellToken) {
+                item.partial = `${previous?.partial || ""}${data.text || ""}`;
+                if (shellToken != null) item.lastPartialSeq = shellToken;
+            }
+            item.shellStreamed = true;
         }
         if (data.progressMessage) item.progress = data.progressMessage;
     }

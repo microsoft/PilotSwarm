@@ -46,7 +46,7 @@ export const STREAMING_EVENT_TYPES: ReadonlySet<string> = new Set([
 
 /**
  * Event types ManagedSession does not keep in a turn's collected events: the
- * streaming types, and `model.messages_snapshot`, a full copy of the
+ * streaming types and `model.messages_snapshot`, a full copy of the
  * conversation (1–14 MB each in the data behind #121). Nothing in the turn
  * reads them back. Live consumers still get them through `onEvent`.
  */
