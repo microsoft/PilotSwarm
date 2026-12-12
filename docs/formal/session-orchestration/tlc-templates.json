@@ -268,7 +268,9 @@
       "PermanentOutage",
       "LocalSurvivesExit",
       "Mode",
-      "Fault"
+      "Fault",
+      "Hostile",
+      "MaxEnvFaults"
     ],
     "lists": "block",
     "deadlockFirst": false
