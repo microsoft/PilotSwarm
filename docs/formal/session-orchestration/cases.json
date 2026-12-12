@@ -2189,7 +2189,9 @@
     "Fault": "\"none\"",
     "AllowExhaust": "FALSE",
     "Report": "\"none\"",
-    "AllowLaterSuccess": "FALSE"
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE"
    },
    "invariants": [
     "TypeOK",
@@ -2235,7 +2237,9 @@
     "Fault": "\"none\"",
     "AllowExhaust": "FALSE",
     "Report": "\"none\"",
-    "AllowLaterSuccess": "FALSE"
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE"
    },
    "invariants": [
     "TypeOK",
@@ -2281,7 +2285,9 @@
     "Fault": "\"none\"",
     "AllowExhaust": "FALSE",
     "Report": "\"none\"",
-    "AllowLaterSuccess": "FALSE"
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE"
    },
    "invariants": [
     "TypeOK",
@@ -2330,7 +2336,9 @@
     "Fault": "\"none\"",
     "AllowExhaust": "FALSE",
     "Report": "\"none\"",
-    "AllowLaterSuccess": "FALSE"
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE"
    },
    "invariants": [
     "TypeOK",
@@ -2381,7 +2389,9 @@
     "Fault": "\"none\"",
     "AllowExhaust": "FALSE",
     "Report": "\"none\"",
-    "AllowLaterSuccess": "FALSE"
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE"
    },
    "invariants": [
     "TypeOK",
@@ -2424,7 +2434,9 @@
     "Fault": "\"none\"",
     "AllowExhaust": "FALSE",
     "Report": "\"none\"",
-    "AllowLaterSuccess": "FALSE"
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE"
    },
    "invariants": [
     "Inv_KeyOnlyForRetry"
@@ -2460,7 +2472,9 @@
     "Fault": "\"other-first\"",
     "AllowExhaust": "FALSE",
     "Report": "\"none\"",
-    "AllowLaterSuccess": "FALSE"
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE"
    },
    "invariants": [
     "Inv_RetryFirst"
@@ -2496,7 +2510,9 @@
     "Fault": "\"drop-at-can\"",
     "AllowExhaust": "FALSE",
     "Report": "\"none\"",
-    "AllowLaterSuccess": "FALSE"
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE"
    },
    "invariants": [
     "Inv_RetryNotLost"
@@ -2532,7 +2548,9 @@
     "Fault": "\"agent-released\"",
     "AllowExhaust": "FALSE",
     "Report": "\"none\"",
-    "AllowLaterSuccess": "FALSE"
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE"
    },
    "invariants": [
     "Inv_AgentWaitKept"
@@ -2568,7 +2586,9 @@
     "Fault": "\"fresh-with-key\"",
     "AllowExhaust": "FALSE",
     "Report": "\"none\"",
-    "AllowLaterSuccess": "FALSE"
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE"
    },
    "invariants": [
     "Inv_FreshNoKey"
@@ -2604,7 +2624,9 @@
     "Fault": "\"none\"",
     "AllowExhaust": "FALSE",
     "Report": "\"none\"",
-    "AllowLaterSuccess": "FALSE"
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE"
    },
    "invariants": [
     "W_NoRetry"
@@ -2640,7 +2662,9 @@
     "Fault": "\"none\"",
     "AllowExhaust": "FALSE",
     "Report": "\"none\"",
-    "AllowLaterSuccess": "FALSE"
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE"
    },
    "invariants": [
     "W_NoPollAfter"
@@ -6905,7 +6929,9 @@
     "Fault": "\"none\"",
     "AllowExhaust": "TRUE",
     "Report": "\"none\"",
-    "AllowLaterSuccess": "FALSE"
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE"
    },
    "invariants": [
     "TypeOK",
@@ -6959,7 +6985,9 @@
     "Fault": "\"none\"",
     "AllowExhaust": "TRUE",
     "Report": "\"fix\"",
-    "AllowLaterSuccess": "FALSE"
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE"
    },
    "invariants": [
     "TypeOK",
@@ -7014,7 +7042,9 @@
     "Fault": "\"none\"",
     "AllowExhaust": "TRUE",
     "Report": "\"fix\"",
-    "AllowLaterSuccess": "FALSE"
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE"
    },
    "invariants": [
     "TypeOK",
@@ -7066,7 +7096,9 @@
     "Fault": "\"none\"",
     "AllowExhaust": "TRUE",
     "Report": "\"fix\"",
-    "AllowLaterSuccess": "FALSE"
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE"
    },
    "invariants": [
     "TypeOK",
@@ -7110,7 +7142,9 @@
     "Fault": "\"report-early\"",
     "AllowExhaust": "TRUE",
     "Report": "\"fix\"",
-    "AllowLaterSuccess": "FALSE"
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE"
    },
    "invariants": [
     "Inv_NoReportBeforeTerminal"
@@ -7146,7 +7180,9 @@
     "Fault": "\"drop-report-at-can\"",
     "AllowExhaust": "TRUE",
     "Report": "\"fix\"",
-    "AllowLaterSuccess": "FALSE"
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE"
    },
    "invariants": [
     "Inv_ReportNotLost"
@@ -7182,7 +7218,9 @@
     "Fault": "\"none\"",
     "AllowExhaust": "TRUE",
     "Report": "\"fix\"",
-    "AllowLaterSuccess": "FALSE"
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE"
    },
    "invariants": [
     "W_NoTerminalReport"
@@ -7229,7 +7267,9 @@
     "Fault": "\"none\"",
     "AllowExhaust": "TRUE",
     "Report": "\"fix\"",
-    "AllowLaterSuccess": "TRUE"
+    "AllowLaterSuccess": "TRUE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE"
    },
    "invariants": [
     "TypeOK",
@@ -7276,7 +7316,9 @@
     "Fault": "\"none\"",
     "AllowExhaust": "TRUE",
     "Report": "\"fix\"",
-    "AllowLaterSuccess": "TRUE"
+    "AllowLaterSuccess": "TRUE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE"
    },
    "invariants": [
     "W_NoDroppedReport"
@@ -9017,6 +9059,490 @@
    },
    "invariants": [
     "W_NoLiveReclaim"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "or.exhaust-safety-child",
+  "module": "OwnedRetry",
+  "config": "or.exhaust-safety-child.cfg",
+  "mode": "reviewed",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_RetryFirst",
+   "Inv_KeyOnlyForRetry",
+   "Inv_FreshNoKey",
+   "Inv_RetryNotLost",
+   "Inv_AgentWaitKept",
+   "Inv_ExhaustedKeepsError",
+   "Inv_ExhaustedNotifiesParent",
+   "Inv_NoParentFailBeforeTerminal",
+   "Inv_RecoveredClearsBlocked"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "rows": "ex1",
+  "note": "1.0.88 fix on a child session: exhaustion keeps blockedError, error customStatus/CMS row across park and status reads, durable session.error, latestResponse, parent notice, and clears blockedError on later success.",
+  "batch": "ex1",
+  "tlc": {
+   "comment": "or.exhaust-safety-child (ex1; expected PASS): 1.0.88 fix on a child session: exhaustion keeps blockedError, error customStatus/CMS row across park and status reads, durable session.error, latestResponse, parent notice, and clears blockedError on later success.",
+   "spec": "Spec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "TRUE",
+    "AllowShutdown": "TRUE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"none\"",
+    "AllowExhaust": "TRUE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "TRUE",
+    "ExhaustMode": "\"fix\"",
+    "HasParent": "TRUE"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_RetryFirst",
+    "Inv_KeyOnlyForRetry",
+    "Inv_FreshNoKey",
+    "Inv_RetryNotLost",
+    "Inv_AgentWaitKept",
+    "Inv_ExhaustedKeepsError",
+    "Inv_ExhaustedNotifiesParent",
+    "Inv_NoParentFailBeforeTerminal",
+    "Inv_RecoveredClearsBlocked"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "or.exhaust-safety-root",
+  "module": "OwnedRetry",
+  "config": "or.exhaust-safety-root.cfg",
+  "mode": "reviewed",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_RetryFirst",
+   "Inv_KeyOnlyForRetry",
+   "Inv_FreshNoKey",
+   "Inv_RetryNotLost",
+   "Inv_AgentWaitKept",
+   "Inv_ExhaustedKeepsError",
+   "Inv_ExhaustedNotifiesParent",
+   "Inv_NoParentFailBeforeTerminal",
+   "Inv_RecoveredClearsBlocked",
+   "Inv_NoReportBeforeTerminal",
+   "Inv_ReportNotLost",
+   "Inv_ReportOnce"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "rows": "ex1",
+  "note": "1.0.88 fix on a root/Workflow agent session with failure reporting and later success enabled.",
+  "batch": "ex1",
+  "tlc": {
+   "comment": "or.exhaust-safety-root (ex1; expected PASS): 1.0.88 fix on a root/Workflow agent session with failure reporting and later success enabled.",
+   "spec": "Spec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "TRUE",
+    "AllowShutdown": "TRUE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"none\"",
+    "AllowExhaust": "TRUE",
+    "Report": "\"fix\"",
+    "AllowLaterSuccess": "TRUE",
+    "ExhaustMode": "\"fix\"",
+    "HasParent": "FALSE"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_RetryFirst",
+    "Inv_KeyOnlyForRetry",
+    "Inv_FreshNoKey",
+    "Inv_RetryNotLost",
+    "Inv_AgentWaitKept",
+    "Inv_ExhaustedKeepsError",
+    "Inv_ExhaustedNotifiesParent",
+    "Inv_NoParentFailBeforeTerminal",
+    "Inv_RecoveredClearsBlocked",
+    "Inv_NoReportBeforeTerminal",
+    "Inv_ReportNotLost",
+    "Inv_ReportOnce"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "or.exhaust-live-child",
+  "module": "OwnedRetry",
+  "config": "or.exhaust-live-child.cfg",
+  "mode": "reviewed",
+  "meaning": "confirmed",
+  "spec": "LiveSpec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_RetryFirst",
+   "Inv_KeyOnlyForRetry",
+   "Inv_FreshNoKey",
+   "Inv_RetryNotLost",
+   "Inv_AgentWaitKept",
+   "Inv_ExhaustedKeepsError",
+   "Inv_ExhaustedNotifiesParent",
+   "Inv_NoParentFailBeforeTerminal",
+   "Inv_RecoveredClearsBlocked"
+  ],
+  "properties": [
+   "Prop_RetryDispatched",
+   "Prop_ExhaustedPersisted"
+  ],
+  "deadlock": true,
+  "rows": "ex1",
+  "note": "1.0.88 liveness: an exhausted child reaches parked error state with CMS error and durable session.error intact.",
+  "batch": "ex1",
+  "tlc": {
+   "comment": "or.exhaust-live-child (ex1; expected PASS): 1.0.88 liveness: an exhausted child reaches parked error state with CMS error and durable session.error intact.",
+   "spec": "LiveSpec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "TRUE",
+    "AllowShutdown": "FALSE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"none\"",
+    "AllowExhaust": "TRUE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"fix\"",
+    "HasParent": "TRUE"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_RetryFirst",
+    "Inv_KeyOnlyForRetry",
+    "Inv_FreshNoKey",
+    "Inv_RetryNotLost",
+    "Inv_AgentWaitKept",
+    "Inv_ExhaustedKeepsError",
+    "Inv_ExhaustedNotifiesParent",
+    "Inv_NoParentFailBeforeTerminal",
+    "Inv_RecoveredClearsBlocked"
+   ],
+   "properties": [
+    "Prop_RetryDispatched",
+    "Prop_ExhaustedPersisted"
+   ],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "comparison.or-1-0-87-exhaust",
+  "module": "OwnedRetry",
+  "config": "comparison.or-1-0-87-exhaust.cfg",
+  "mode": "comparison",
+  "meaning": "code-1.0.87",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_ExhaustedKeepsError"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "rows": "ex1",
+  "note": "1.0.87 before #466 fix: exhaustion omits blockedError, park flips customStatus to idle, and status read wipes CMS error.",
+  "batch": "ex1",
+  "tlc": {
+   "comment": "comparison.or-1-0-87-exhaust (ex1; expected safety): 1.0.87 before #466 fix: exhaustion omits blockedError, park flips customStatus to idle, and status read wipes CMS error.",
+   "spec": "Spec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "TRUE",
+    "AllowShutdown": "TRUE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"none\"",
+    "AllowExhaust": "TRUE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "TRUE"
+   },
+   "invariants": [
+    "Inv_ExhaustedKeepsError"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.or-omit-blocked-error",
+  "module": "OwnedRetry",
+  "config": "fault.or-omit-blocked-error.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_ExhaustedKeepsError"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "rows": "ex1",
+  "note": "handleGenericRetry omits state.blockedError on exhaustion.",
+  "batch": "ex1",
+  "tlc": {
+   "comment": "fault.or-omit-blocked-error (ex1; expected safety): handleGenericRetry omits state.blockedError on exhaustion.",
+   "spec": "Spec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "TRUE",
+    "AllowShutdown": "TRUE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"omit-blocked-error\"",
+    "AllowExhaust": "TRUE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"fix\"",
+    "HasParent": "TRUE"
+   },
+   "invariants": [
+    "Inv_ExhaustedKeepsError"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.or-client-wipes-error",
+  "module": "OwnedRetry",
+  "config": "fault.or-client-wipes-error.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_ExhaustedKeepsError"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "rows": "ex1",
+  "note": "PilotSwarmClient._getSessionInfo bypasses resolveStaleRunningRowRecovery and wipes CMS error while customStatus is error.",
+  "batch": "ex1",
+  "tlc": {
+   "comment": "fault.or-client-wipes-error (ex1; expected safety): PilotSwarmClient._getSessionInfo bypasses resolveStaleRunningRowRecovery and wipes CMS error while customStatus is error.",
+   "spec": "Spec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "TRUE",
+    "AllowShutdown": "TRUE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"client-wipes-error\"",
+    "AllowExhaust": "TRUE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"fix\"",
+    "HasParent": "TRUE"
+   },
+   "invariants": [
+    "Inv_ExhaustedKeepsError"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.or-stale-blocked-after-success",
+  "module": "OwnedRetry",
+  "config": "fault.or-stale-blocked-after-success.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_RecoveredClearsBlocked"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "rows": "ex1",
+  "note": "A later succeeding turn leaves state.blockedError set and re-parks in error.",
+  "batch": "ex1",
+  "tlc": {
+   "comment": "fault.or-stale-blocked-after-success (ex1; expected safety): A later succeeding turn leaves state.blockedError set and re-parks in error.",
+   "spec": "Spec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "TRUE",
+    "AllowShutdown": "TRUE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"stale-blocked-after-success\"",
+    "AllowExhaust": "TRUE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "TRUE",
+    "ExhaustMode": "\"fix\"",
+    "HasParent": "TRUE"
+   },
+   "invariants": [
+    "Inv_RecoveredClearsBlocked"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.or-drop-blocked-at-can",
+  "module": "OwnedRetry",
+  "config": "fault.or-drop-blocked-at-can.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_ExhaustedKeepsError"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "rows": "ex1",
+  "note": "Continue-as-new drops state.blockedError.",
+  "batch": "ex1",
+  "tlc": {
+   "comment": "fault.or-drop-blocked-at-can (ex1; expected safety): Continue-as-new drops state.blockedError.",
+   "spec": "Spec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "TRUE",
+    "AllowShutdown": "TRUE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"drop-blocked-at-can\"",
+    "AllowExhaust": "TRUE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"fix\"",
+    "HasParent": "TRUE"
+   },
+   "invariants": [
+    "Inv_ExhaustedKeepsError"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.or-notify-parent-early",
+  "module": "OwnedRetry",
+  "config": "fault.or-notify-parent-early.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_NoParentFailBeforeTerminal"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "rows": "ex1",
+  "note": "Child sends failed CHILD_UPDATE on attempt 1 before retries exhaust.",
+  "batch": "ex1",
+  "tlc": {
+   "comment": "fault.or-notify-parent-early (ex1; expected safety): Child sends failed CHILD_UPDATE on attempt 1 before retries exhaust.",
+   "spec": "Spec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "TRUE",
+    "AllowShutdown": "TRUE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"notify-parent-early\"",
+    "AllowExhaust": "TRUE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"fix\"",
+    "HasParent": "TRUE"
+   },
+   "invariants": [
+    "Inv_NoParentFailBeforeTerminal"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "wit.or-exhausted-park",
+  "module": "OwnedRetry",
+  "config": "wit.or-exhausted-park.cfg",
+  "mode": "reviewed",
+  "meaning": "witness",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_NoExhaustedPark"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "rows": "ex1",
+  "note": "Witness: the 1.0.88 exhausted parked error state with durable session.error and CMS error intact is reachable.",
+  "batch": "ex1",
+  "tlc": {
+   "comment": "wit.or-exhausted-park (ex1; expected safety): Witness: the 1.0.88 exhausted parked error state with durable session.error and CMS error intact is reachable.",
+   "spec": "Spec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "TRUE",
+    "AllowShutdown": "TRUE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"none\"",
+    "AllowExhaust": "TRUE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"fix\"",
+    "HasParent": "TRUE"
+   },
+   "invariants": [
+    "W_NoExhaustedPark"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.or-recovered-after-exhaust",
+  "module": "OwnedRetry",
+  "config": "wit.or-recovered-after-exhaust.cfg",
+  "mode": "reviewed",
+  "meaning": "witness",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_NoRecoveredAfterExhaust"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "rows": "ex1",
+  "note": "Witness: recovery to idle after exhaustion while retaining durable session.error is reachable.",
+  "batch": "ex1",
+  "tlc": {
+   "comment": "wit.or-recovered-after-exhaust (ex1; expected safety): Witness: recovery to idle after exhaustion while retaining durable session.error is reachable.",
+   "spec": "Spec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "TRUE",
+    "AllowShutdown": "TRUE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"none\"",
+    "AllowExhaust": "TRUE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "TRUE",
+    "ExhaustMode": "\"fix\"",
+    "HasParent": "TRUE"
+   },
+   "invariants": [
+    "W_NoRecoveredAfterExhaust"
    ],
    "properties": [],
    "deadlock": true

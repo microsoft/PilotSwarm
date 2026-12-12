@@ -37,7 +37,7 @@ import type { FactStore } from "./facts-store.js";
 import { resolveStorageConfig } from "./storage-config.js";
 import { getDuroxideStorageProvider, getRuntimeStorageProvider } from "./storage-providers.js";
 import {
-    resolvePendingQuestion, deriveStatusFromCmsAndRuntime, shouldRecordWorkflowControllerFailed, shouldSyncCompletedStatus, shouldSyncFailedStatus,
+    resolvePendingQuestion, resolveStaleRunningRowRecovery, deriveStatusFromCmsAndRuntime, shouldRecordWorkflowControllerFailed, shouldSyncCompletedStatus, shouldSyncFailedStatus,
 } from "./session-status.js";
 import { assertUnambiguousProvider, isWebOptions, type PilotSwarmWebOptions } from "./web/api-connection.js";
 import { WebPilotSwarmClient } from "./web/web-client.js";
@@ -1448,31 +1448,26 @@ export class PilotSwarmClient {
             const message = typeof customStatus?.error === "string" && customStatus.error.trim() ? customStatus.error.trim() : null;
             const store = this._catalog?.workflowStore?.() ?? null;
             await store?.recordControllerFailed({ workflowSessionId: sessionId, message }).catch(() => {});
-        } else if (
-            cmsRow
-            // A workflow's row is written by the workflow store; a failed one is its run's end (F-C2, see
-            // resolveStaleRunningRowRecovery).
-            && cmsRow.sessionKind !== "workflow"
-            && orchStatus.status === "Running"
-            && (cmsRow.state === "error" || cmsRow.state === "failed")
-        ) {
-            const recoveredState =
-                typeof customStatus?.status === "string"
-                    && customStatus.status !== "error"
-                    && customStatus.status !== "failed"
-                    ? customStatus.status
-                    : "running";
-            await this._catalog.updateSession(sessionId, {
-                state: recoveredState,
-                lastError: null,
-                ...(recoveredState === "waiting" || recoveredState === "input_required"
-                    ? {}
-                    : { waitReason: null }),
-            }).catch(() => {});
+        } else if (cmsRow) {
+            const recoveredState = resolveStaleRunningRowRecovery({
+                rowState: cmsRow.state,
+                status: customStatus?.status,
+                orchestrationStatus: orchStatus.status,
+                sessionKind: cmsRow.sessionKind,
+            });
+            if (recoveredState) {
+                await this._catalog.updateSession(sessionId, {
+                    state: recoveredState,
+                    lastError: null,
+                    ...(recoveredState === "waiting" || recoveredState === "input_required"
+                        ? {}
+                        : { waitReason: null }),
+                }).catch(() => {});
+            }
         }
 
         const effectiveError = (status === "error" || status === "failed")
-            ? (orchStatus.status === "Failed" ? orchStatus.error : (cmsRow?.lastError ?? undefined))
+            ? (orchStatus.status === "Failed" ? orchStatus.error : (customStatus?.error ?? cmsRow?.lastError ?? undefined))
             : undefined;
         const completedResponse = customStatus.turnResult?.type === "completed"
             ? customStatus.turnResult
