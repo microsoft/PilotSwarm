@@ -353,9 +353,6 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
         ...(typeof rawStore.markStoredTokenServed === "function"
             ? { markStoredTokenServed: (r: string, res: string, o: IdentityTokenOwner) => guarded(() => rawStore.markStoredTokenServed!(r, res, o)) }
             : {}),
-        ...(typeof rawStore.getStop === "function"
-            ? { getStop: () => guarded(() => rawStore.getStop!()) }
-            : {}),
     };
     const credentialMetadata = (envelope: IdentityTokenEnvelope) =>
         envelope.credentialVersion == null && envelope.credentialProvider == null && envelope.credentialKind == null
@@ -379,9 +376,10 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
         Math.max(1, options.approvalTimeoutMs ?? IDENTITY_TOKEN_APPROVAL_TIMEOUT_MS),
     );
     /** The operator's stop: refuses while it is on; an unreadable flag refuses too (IDENTITY_TOKEN_STORE_UNAVAILABLE). */
+    // Looked up on the raw store at each call, so a stop flag the store gains after the broker is built is honoured.
     const assertNotStopped = async () => {
-        if (!store.getStop) return;
-        const state = await store.getStop();
+        if (typeof rawStore.getStop !== "function") return;
+        const state = await guarded(() => rawStore.getStop!());
         if (state?.stopped !== false) throw identityTokenStoppedError();
     };
     /**
