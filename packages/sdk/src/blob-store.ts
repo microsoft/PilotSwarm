@@ -144,6 +144,62 @@ function logBlobStore(
     console.info(line);
 }
 
+/**
+ * Issue 317, second pass: delete the local session folder through one rename. A recursive
+ * delete can stop part-way (a process crash, or an error such as ENOTEMPTY while a writer
+ * adds a file). The files that decide whether a folder is trusted (the turn sentinel, the
+ * snapshot marker, workspace.yaml) are inside the folder and go in any order, so a partial
+ * folder under the session's name can look clean. The rename moves the whole folder to a
+ * dot-prefixed name that no session uses; the eviction sweep reaps a leftover copy.
+ */
+// TLA+: docs/formal/session-orchestration/SnapshotStore.tla LegacyDelete, LegacyDeleteTear
+function removeLocalSessionDir(sessionStateDir: string, sessionId: string): void {
+    const sessionDir = path.join(sessionStateDir, sessionId);
+    const detached = path.join(
+        sessionStateDir,
+        `.ps-evict-${sessionId}-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    );
+    try {
+        fs.renameSync(sessionDir, detached);
+    } catch (error: any) {
+        if (error?.code === "ENOENT") return;
+        throw error;
+    }
+    try {
+        fs.rmSync(detached, { recursive: true, force: true });
+    } catch (error: unknown) {
+        logBlobStore("warn", sessionId, "detached local session dir not fully deleted; the eviction sweep reaps it", {
+            error: errorMessage(error),
+        });
+    }
+}
+
+/**
+ * Issue 317, second pass: put a freshly extracted folder in place of the session folder
+ * with two renames. The old folder moves into the hydrate's temp root (deleted with it), so
+ * a stop between the two steps leaves no folder under the session's name, never a partial one.
+ */
+// TLA+: docs/formal/session-orchestration/SnapshotStore.tla Hydrate, StartTurn, SwapTear, SwapCrashAbsent
+function swapInSessionDir(tempRoot: string, extracted: string, sessionDir: string): void {
+    try {
+        fs.renameSync(sessionDir, path.join(tempRoot, ".replaced"));
+    } catch (error: any) {
+        if (error?.code !== "ENOENT") throw error;
+    }
+    fs.renameSync(extracted, sessionDir);
+}
+
+/** Delete a hydrate temp root. A leftover (its replaced folder had a late writer) is reaped by the eviction sweep. */
+function removeHydrateTempRoot(sessionId: string, tempRoot: string): void {
+    try {
+        fs.rmSync(tempRoot, { recursive: true, force: true });
+    } catch (error: unknown) {
+        logBlobStore("warn", sessionId, "hydrate temp root not fully deleted; the eviction sweep reaps it", {
+            error: errorMessage(error),
+        });
+    }
+}
+
 function errorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error ?? "");
 }
@@ -234,6 +290,7 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
      * Dehydrate a session: tar, upload, remove local files.
      * Frees the worker slot for another session.
      */
+    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla LegacyProbe, LegacyStep, LegacyDelete, LegacyDeleteCrash
     async dehydrate(sessionId: string, meta?: Record<string, unknown>, epoch?: number): Promise<void> {
         const sessionDir = path.join(this.sessionStateDir, sessionId);
         logBlobStore("info", sessionId, "dehydrate start", {
@@ -253,10 +310,12 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
                     container: this.containerName,
                     version: head.version,
                 });
-                fs.rmSync(sessionDir, { recursive: true, force: true });
+                // TLA+: docs/formal/session-orchestration/SnapshotStore.tla LegacyDelete
+                removeLocalSessionDir(this.sessionStateDir, sessionId);
                 return;
             }
         } catch (probeErr: unknown) {
+            // TLA+: docs/formal/session-orchestration/SnapshotStore.tla LegacyStep, FailClosedDehydrate
             logBlobStore("warn", sessionId, "dehydrate version probe failed; aborting legacy upload and keeping local files", {
                 container: this.containerName,
                 error: errorMessage(probeErr),
@@ -270,6 +329,7 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
                 `dehydrate(${sessionId}) reached the legacy upload path with epoch ${epoch}; epoch chains commit via commitSnapshot`,
             );
         }
+        // TLA+: docs/formal/session-orchestration/SnapshotStore.tla LegacyStep
         const snapshot = await waitForSessionSnapshot(this.sessionStateDir, sessionId);
         if (!snapshot.ready) {
             logBlobStore("warn", sessionId, "dehydrate snapshot not ready", {
@@ -298,6 +358,7 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
                 tarSizeBytes,
                 codec,
             });
+            // TLA+: docs/formal/session-orchestration/SnapshotStore.tla LegacyStep
             await tarBlob.uploadFile(tarPath, { metadata: { pscodec: codec, psraw: String(rawSizeBytes) } });
 
             // Upload metadata
@@ -313,7 +374,8 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
             await metaBlob.upload(metaJson, metaJson.length);
 
             // Remove local files
-            fs.rmSync(sessionDir, { recursive: true, force: true });
+            // TLA+: docs/formal/session-orchestration/SnapshotStore.tla LegacyDelete, LegacyDeleteCrash
+            removeLocalSessionDir(this.sessionStateDir, sessionId);
             logBlobStore("info", sessionId, "dehydrate complete", {
                 container: this.containerName,
                 tarSizeBytes,
@@ -332,8 +394,11 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
 
     /**
      * Hydrate a session: download tar from blob, extract to local disk.
-     * No-op if local session files already exist.
+     * The blob always replaces the local session files. The archive is extracted
+     * into a temp root and renamed into place (issue 317, second pass), so an
+     * extract that stops part-way leaves the local files as they were.
      */
+    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla Hydrate, ExtractTear
     async hydrate(sessionId: string, epoch?: number): Promise<void> {
         // Legacy whole-dir restore; epoch chains hydrate via hydrateSnapshot
         // (atomic swap), so this path never sees them.
@@ -348,11 +413,6 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
             dir: sessionDir,
         });
 
-        // Always download from blob — overwrite any stale local files
-        if (fs.existsSync(sessionDir)) {
-            fs.rmSync(sessionDir, { recursive: true, force: true });
-        }
-
         const tarBlob = this.containerClient.getBlockBlobClient(`${sessionId}.tar.gz`);
         const tarPath = path.join(os.tmpdir(), `${sessionId}.tar`);
 
@@ -363,7 +423,22 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
             });
             const response = await tarBlob.downloadToFile(tarPath);
             const codec = resolveSnapshotCodec((response.metadata as Record<string, string> | undefined)?.pscodec);
-            await extractSessionArchive(this.sessionStateDir, tarPath, codec);
+            // Always restore from the blob: it replaces any stale local files.
+            fs.mkdirSync(this.sessionStateDir, { recursive: true });
+            const tempRoot = fs.mkdtempSync(path.join(this.sessionStateDir, `.ps-hydrate-${sessionId}-`));
+            try {
+                await extractSessionArchive(tempRoot, tarPath, codec);
+                const extracted = path.join(tempRoot, sessionId);
+                if (fs.existsSync(extracted)) {
+                    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla Hydrate, ExtractTear
+                    swapInSessionDir(tempRoot, extracted, sessionDir);
+                } else {
+                    // An archive without the session folder restores nothing; the stale files still go.
+                    removeLocalSessionDir(this.sessionStateDir, sessionId);
+                }
+            } finally {
+                removeHydrateTempRoot(sessionId, tempRoot);
+            }
             logBlobStore("info", sessionId, "hydrate complete", {
                 container: this.containerName,
                 restoredDir: sessionDir,
@@ -384,6 +459,7 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
      * Checkpoint: upload current session state to blob without removing local files.
      * Used for crash resilience — the session stays warm in memory.
      */
+    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla LegacyProbe, LegacyStep
     async checkpoint(sessionId: string, epoch?: number): Promise<void> {
         const sessionDir = path.join(this.sessionStateDir, sessionId);
         if (!fs.existsSync(sessionDir)) {
@@ -405,6 +481,7 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
                 return;
             }
         } catch (probeErr: unknown) {
+            // TLA+: docs/formal/session-orchestration/SnapshotStore.tla LegacyStep, FailClosedCheckpoint
             logBlobStore("warn", sessionId, "checkpoint version probe failed; aborting legacy upload and keeping local files", {
                 container: this.containerName,
                 error: errorMessage(probeErr),
@@ -429,6 +506,7 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
             const tarSizeBytes = fs.existsSync(tarPath) ? fs.statSync(tarPath).size : undefined;
 
             const tarBlob = this.containerClient.getBlockBlobClient(`${sessionId}.tar.gz`);
+            // TLA+: docs/formal/session-orchestration/SnapshotStore.tla LegacyStep
             await tarBlob.uploadFile(tarPath, { metadata: { pscodec: codec, psraw: String(rawSizeBytes) } });
 
             // Update metadata to reflect checkpoint (not full dehydration)
@@ -623,6 +701,7 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
         };
     }
 
+    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla KnownProbe, ProbeOutcomes, ProbeThrows, Strict404
     private async headSnapshot(sessionId: string, epoch?: number): Promise<SnapshotProbe & { etag?: string }> {
         const blob = this.containerClient.getBlockBlobClient(this.snapshotBlobName(sessionId, epoch));
         try {
@@ -634,11 +713,13 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
         }
     }
 
+    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla StartTurn, IdleSweepProbe, DrainStart, ProbeOutcomes
     async probeSnapshot(sessionId: string, epoch?: number): Promise<SnapshotProbe> {
         const { etag: _etag, ...probe } = await this.headSnapshot(sessionId, epoch);
         return probe;
     }
 
+    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla CommitProbe, CommitWrite
     async commitSnapshot(sessionId: string, input: SnapshotCommitInput, epoch?: number): Promise<SnapshotCommitResult> {
         const sessionDir = path.join(this.sessionStateDir, sessionId);
         const snapshot = await waitForSessionSnapshot(this.sessionStateDir, sessionId);
@@ -667,6 +748,7 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
             const blob = this.containerClient.getBlockBlobClient(this.snapshotBlobName(sessionId, epoch));
 
             for (let attempt = 1; attempt <= SessionBlobStore.COMMIT_MAX_ATTEMPTS; attempt++) {
+                // TLA+: docs/formal/session-orchestration/SnapshotStore.tla CommitProbe
                 const head = await this.headSnapshot(sessionId, epoch);
 
                 if (head.exists && head.version === input.baseVersion + 1 && head.turnKey === input.turnKey) {
@@ -693,6 +775,7 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
                     : { ifNoneMatch: "*" };
                 faultPoint("store.commit.before-write");
                 try {
+                    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla CommitWrite
                     await blob.upload(body, body.length, {
                         conditions,
                         metadata: snapshotCommitBlobMetadata({
@@ -749,6 +832,7 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
                     // own prior attempt (idempotent success) or a foreign
                     // writer (conflict), both handled at the top of the loop.
                     const status = error?.statusCode;
+                    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla CommitWrite
                     if (status === 412 || status === 409) {
                         logBlobStore("warn", sessionId, "commit CAS race, re-evaluating", {
                             attempt,
@@ -765,6 +849,7 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
         }
     }
 
+    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla Hydrate, StartTurn, SwapTear, SwapCrashAbsent, SwapCrashUnmarked
     async hydrateSnapshot(sessionId: string, epoch?: number): Promise<SnapshotHydrateResult> {
         const sessionDir = path.join(this.sessionStateDir, sessionId);
         const blob = this.containerClient.getBlockBlobClient(this.snapshotBlobName(sessionId, epoch));
@@ -788,10 +873,10 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
                     throw new Error(`Snapshot archive for ${sessionId} did not contain the session directory`);
                 }
                 faultPoint("store.hydrate.before-swap");
-                fs.rmSync(sessionDir, { recursive: true, force: true });
-                fs.renameSync(extracted, sessionDir);
+                // TLA+: docs/formal/session-orchestration/SnapshotStore.tla SwapTear, SwapCrashAbsent
+                swapInSessionDir(tempRoot, extracted, sessionDir);
             } finally {
-                fs.rmSync(tempRoot, { recursive: true, force: true });
+                removeHydrateTempRoot(sessionId, tempRoot);
             }
         } finally {
             try { fs.unlinkSync(tarPath); } catch {}
@@ -1247,6 +1332,7 @@ function isTruthyFlag(value: string | undefined): boolean {
     const v = value.trim().toLowerCase();
     return v === "1" || v === "true" || v === "yes" || v === "on";
 }
+// TLA+: docs/formal/session-orchestration/SnapshotStore.tla Strict404
 function isBlobNotFound(error: any): boolean {
     const errorCode = String(error?.details?.errorCode || error?.code || "");
     return error?.statusCode === 404 && errorCode === "BlobNotFound";
