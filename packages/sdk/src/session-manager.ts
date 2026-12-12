@@ -3252,6 +3252,22 @@ export class SessionManager {
     }
 
     /**
+     * Whether a failed disconnect may resume the session with the stock worker tools and approval handler: only a
+     * session the catalog classifies as managed, or any session on a worker with no catalog and identity sessions off.
+     * A Run-as-me session, a restricted config, an unclassified session or a failed lookup is never resumed that way.
+     */
+    private async _teardownResumeAllowed(sessionId: string): Promise<boolean> {
+        if (this.sessionConfigs.get(sessionId)?.identityRestricted === true) return false;
+        try {
+            const mode = await this._identityModeOf(sessionId);
+            if (mode === "managed") return true;
+            return mode === null && !this.sessionCatalog && !identityFlagOn(process.env);
+        } catch {
+            return false;
+        }
+    }
+
+    /**
      * Identity sessions: with PILOTSWARM_IDENTITY_SESSIONS off, an existing
      * identity session does not run. Nor does it run when the
      * platform uses managed identity (Entra) database auth (env, or as the
@@ -5223,6 +5239,12 @@ export class SessionManager {
                 );
 
                 if (attempt < DESTROY_MAX_RETRIES && Date.now() < teardownDeadline) {
+                    // The retry resumes with the stock worker tools and approval handler, outside the identity
+                    // wrapper: only a session known to be managed takes it (TEARDOWN-01).
+                    if (!(await this._teardownResumeAllowed(sessionId))) {
+                        emitSessionManagerTrace(sessionId, "destroy retry skipped: the session is not a known managed session", { trace });
+                        break;
+                    }
                     // Re-create the session from local files so we can try destroy again.
                     if (fs.existsSync(sessionDir)) {
                         let releaseClient: (() => void) | undefined;
