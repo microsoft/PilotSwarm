@@ -75,8 +75,52 @@ export interface IdentityToolCallStore {
     recordAttempt(record: IdentityToolCallRecord): Promise<string>;
     /** After the call. Only an "attempt" row of this owner is settled. */
     settle(callId: string, owner: { provider: string; subject: string }, outcome: string): Promise<void>;
-    /** The owner's own rows, newest last; optionally one session's or one run's. */
-    listCalls?(owner: { provider: string; subject: string }, filter?: { sessionId?: string; runId?: string }): Promise<IdentityToolCallRow[]>;
+    /** The owner's own rows, newest first, at most `limit` (default 200, max 500); optionally one tree's, one session's or one run's. */
+    listCalls?(owner: { provider: string; subject: string }, filter?: IdentityToolCallFilter): Promise<IdentityToolCallRow[]>;
+}
+
+export interface IdentityToolCallFilter {
+    rootSessionId?: string;
+    sessionId?: string;
+    runId?: string;
+    limit?: number;
+}
+
+export const IDENTITY_TOOL_CALLS_DEFAULT_LIMIT = 200;
+export const IDENTITY_TOOL_CALLS_MAX_LIMIT = 500;
+
+/** A positive whole limit, capped at the maximum; anything else is the default. */
+export function identityToolCallLimit(limit: unknown): number {
+    return typeof limit === "number" && Number.isInteger(limit) && limit > 0
+        ? Math.min(limit, IDENTITY_TOOL_CALLS_MAX_LIMIT) : IDENTITY_TOOL_CALLS_DEFAULT_LIMIT;
+}
+
+/** What the owner is shown of one call. No URL path or query, no ids, no owner. */
+export interface IdentityToolCallView {
+    startedAt: string | null;
+    endedAt: string | null;
+    tool: string;
+    /** The target host (and port) of the call's base URL; null when there is none. */
+    host: string | null;
+    resource: string;
+    outcome: string;
+    step: number | null;
+}
+
+export function identityToolCallView(row: Partial<IdentityToolCallRow> | null | undefined): IdentityToolCallView {
+    let host: string | null = null;
+    if (typeof row?.baseUrl === "string" && row.baseUrl) {
+        try { host = new URL(row.baseUrl).host || null; } catch { host = null; }
+    }
+    return {
+        startedAt: typeof row?.startedAt === "string" ? row.startedAt : null,
+        endedAt: typeof row?.endedAt === "string" ? row.endedAt : null,
+        tool: String(row?.tool ?? ""),
+        host,
+        resource: String(row?.resource ?? ""),
+        outcome: String(row?.outcome ?? ""),
+        step: Number.isInteger(row?.step) ? row!.step as number : null,
+    };
 }
 
 const OUTCOME = /^(ok|attempt|[A-Z][A-Z0-9_]{0,63})$/;
@@ -109,16 +153,22 @@ export function createMemoryIdentityToolCallStore(): IdentityToolCallStore & { c
             }
         },
         async listCalls(owner, filter) {
-            return calls.filter(c => c.owner && ownerKey(c.owner) === ownerKey(owner)
-                && (!filter?.sessionId || c.sessionId === filter.sessionId) && (!filter?.runId || c.runId === filter.runId))
-                .map(c => ({ ...c }));
+            const time = (c: IdentityToolCallRow) => Date.parse(c.startedAt ?? "") || 0;
+            return calls.map((c, i) => ({ c, i }))
+                .filter(({ c }) => c.owner && ownerKey(c.owner) === ownerKey(owner)
+                    && (!filter?.rootSessionId || c.rootSessionId === filter.rootSessionId)
+                    && (!filter?.sessionId || c.sessionId === filter.sessionId) && (!filter?.runId || c.runId === filter.runId))
+                .sort((a, b) => time(b.c) - time(a.c) || b.i - a.i)
+                .slice(0, identityToolCallLimit(filter?.limit))
+                .map(({ c }) => ({ ...c, owner: c.owner ? { ...c.owner } : null }));
         },
     };
 }
 
 /**
  * The Postgres store. Inserts need no read (the id is made here, no RETURNING); a settle and a read run in one
- * transaction that sets the owner setting, so row security (migration 0110) shows only that owner's rows.
+ * transaction that sets the owner setting, so row security (migration 0110) shows only that owner's rows. A read
+ * also names the owner in its own WHERE clause: a superuser or BYPASSRLS login is not held by row security.
  */
 export function createPgIdentityToolCallStore(options: { pool: any; schema: string }): IdentityToolCallStore {
     const s = `"${options.schema.replace(/"/g, '""')}"`;
@@ -161,8 +211,12 @@ export function createPgIdentityToolCallStore(options: { pool: any; schema: stri
                 `SELECT call_id, owner_provider, owner_subject, root_session_id, session_id, run_id, node_execution_id, step, tool,
                         resource, outcome, started_at, ended_at, base_url
                  FROM ${s}.identity_tool_calls
-                 WHERE ($1::text IS NULL OR session_id = $1) AND ($2::text IS NULL OR run_id = $2)
-                 ORDER BY started_at, call_id`, [filter?.sessionId ?? null, filter?.runId ?? null]));
+                 WHERE owner_provider = $1 AND owner_subject = $2
+                   AND ($3::text IS NULL OR root_session_id = $3)
+                   AND ($4::text IS NULL OR session_id = $4) AND ($5::text IS NULL OR run_id = $5)
+                 ORDER BY started_at DESC, call_id
+                 LIMIT $6`, [owner.provider, owner.subject, filter?.rootSessionId || null, filter?.sessionId || null, filter?.runId || null,
+                identityToolCallLimit(filter?.limit)]));
             return r.rows.map((row: any) => ({
                 callId: row.call_id,
                 owner: row.owner_provider !== null && row.owner_subject !== null ? { provider: row.owner_provider, subject: row.owner_subject } : null,

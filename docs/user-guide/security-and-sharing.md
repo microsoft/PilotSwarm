@@ -232,13 +232,38 @@ With the audit on, each row names:
   code.
 
 Each row also holds the call's base URL (scheme, host and path, at most 512
-characters) and its route template. A row never holds a token, a header, the
+characters). A row never holds a token, a header, the
 query string, the request body or the result. The row is written before the call is sent; if it
 cannot be written, nothing is sent. If the audit is on and the deployment has
 no audit table, calls made as you are refused rather than run unaudited.
 
 Row-level security limits reads to the owner's own rows, and lets a row change
-only from `attempt` to its final outcome, once.
+only from `attempt` to its final outcome, once. The portal's read also names the
+owner in its own query, so a database login that bypasses row security still
+reads only that owner's rows.
+
+### Seeing the calls made as you
+
+In the portal, a Run-as-me session's Inspector has an **As you** tab. It lists
+the calls made as you anywhere in that session's tree (the session, its agent
+steps and its Workflow script steps), newest first, at most 200. Each line shows:
+
+- when the call started and ended (Eastern time; "Running" while it is still out);
+- the tool;
+- the target host only, never the path or query of the address;
+- the service (the resource key);
+- the outcome;
+- the Workflow step, for a script step's call.
+
+It never shows arguments, request or response bodies, tokens, URL paths, call
+ids or owner fields. Only you see the tab: anyone else, admins included, gets
+"not found" for the session, and a session that does not run as you has no such
+list. The tab reads the API operation `listIdentityToolCalls`
+(`GET /api/v1/sessions/:sessionId/identity-tool-calls`), which answers the same
+fields with the same rules.
+
+With `PILOTSWARM_IDENTITY_TOOL_AUDIT` unset or `off`, no row is written, so the
+list stays empty: "No calls made as you in this session yet."
 
 ## Delegated tools and credentials (Run-as-me)
 

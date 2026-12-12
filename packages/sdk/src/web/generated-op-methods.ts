@@ -123,6 +123,7 @@ export const GENERATED_OP_NAMES: readonly string[] = [
     "listGraphNamespaces",
     "listIdentityTokenRequests",
     "listIdentityTokens",
+    "listIdentityToolCalls",
     "listKnownUsers",
     "listModels",
     "listMotds",
@@ -1235,6 +1236,14 @@ export interface ManagementOps {
     listIdentityTokens(params?: Record<string, never>): Promise<any>;
 
     /**
+     * Identity sessions: the identity owner's view of the tool calls made as them in this session's tree, newest first (at most 200): start and end time, tool, target host, resource key, outcome and Workflow step. Never arguments, bodies, tokens, URL paths, call ids or owner fields. Empty when the deployment does not record them (PILOTSWARM_IDENTITY_TOOL_AUDIT off). Anyone else, admins included, gets NOT_FOUND; a managed session gets IDENTITY_TOKEN_NOT_IDENTITY_TREE.
+     * @remarks `GET /sessions/:sessionId/identity-tool-calls` — access: `session:read`
+     */
+    listIdentityToolCalls(params: {
+        sessionId: string;
+    }): Promise<any>;
+
+    /**
      * Member directory (provider/subject/email/displayName) for share autocomplete; excludes synthetic principals.
      * @remarks `GET /management/users` — access: `authed`
      */
@@ -2248,6 +2257,7 @@ export function createManagementOps(
         listGraphNamespaces: (params: Record<string, unknown> = {}) => callOp("listGraphNamespaces", params),
         listIdentityTokenRequests: (params: Record<string, unknown> = {}) => callOp("listIdentityTokenRequests", params),
         listIdentityTokens: (params: Record<string, unknown> = {}) => callOp("listIdentityTokens", params),
+        listIdentityToolCalls: (params: Record<string, unknown> = {}) => callOp("listIdentityToolCalls", params),
         listKnownUsers: (params: Record<string, unknown> = {}) => callOp("listKnownUsers", params),
         listModels: (params: Record<string, unknown> = {}) => callOp("listModels", params),
         listMotds: (params: Record<string, unknown> = {}) => callOp("listMotds", params),

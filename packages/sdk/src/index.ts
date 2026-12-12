@@ -262,8 +262,9 @@ export type { IdentityToolContext, IdentityUserFetch, IdentityUserFetchRequest, 
 export {
     IDENTITY_STAMP_CREDENTIAL_REFUSED, IdentityStampCredentialError, assertNoStampCredentialInIdentityTree, isInIdentityTree, runInIdentityTree,
 } from "./identity-stamp-guard.js";
-export { IDENTITY_TOOL_AUDIT_ENV, IDENTITY_TOOL_AUDIT_INVALID, parseIdentityToolAudit, createMemoryIdentityToolCallStore, createPgIdentityToolCallStore } from "./identity-tool-audit.js";
-export type { IdentityToolAuditMode, IdentityToolCallRow, IdentityToolCallStore } from "./identity-tool-audit.js";
+export { IDENTITY_TOOL_AUDIT_ENV, IDENTITY_TOOL_AUDIT_INVALID, parseIdentityToolAudit, createMemoryIdentityToolCallStore, createPgIdentityToolCallStore,
+    identityToolCallView, IDENTITY_TOOL_CALLS_DEFAULT_LIMIT, IDENTITY_TOOL_CALLS_MAX_LIMIT } from "./identity-tool-audit.js";
+export type { IdentityToolAuditMode, IdentityToolCallRow, IdentityToolCallStore, IdentityToolCallFilter, IdentityToolCallView } from "./identity-tool-audit.js";
 export {
     REDACTED,
     IdentitySecret,

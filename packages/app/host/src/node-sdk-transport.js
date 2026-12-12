@@ -1141,6 +1141,11 @@ export class NodeSdkTransport {
         return this.mgmt.listOwnerIdentityTokenRequests(input);
     }
 
+    /** Identity sessions: the owner's audit rows of the calls made as them in one session tree (the portal projects them). */
+    async listOwnerIdentityToolCalls(input) {
+        return this.mgmt.listOwnerIdentityToolCalls(input);
+    }
+
     /** Identity sessions: the owner's sessions waiting on their approval (ids, resource and time only). */
     async listOwnerIdentityTokenWaiting(input) {
         return this.mgmt.listOwnerIdentityTokenWaiting(input);

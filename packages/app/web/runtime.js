@@ -1,4 +1,5 @@
 import { NodeSdkTransport } from "pilotswarm/host";
+import { identityToolCallView } from "pilotswarm-sdk";
 import { systemSessionSharingError, workflowApprovalAnswers, workflowReaderView, IdentitySessionError, IDENTITY_TRANSPORT_INCOMPATIBLE, IDENTITY_FACTS_DISABLED, IDENTITY_TOOL_NOT_SUPPORTED, identitySessionsEnabled, configureUserSessionSettings, parseUserSessionSettings } from "pilotswarm-sdk";
 import { resolveAuthProviderId } from "./auth/config.js";
 import { sealIdentityToken, keyProviderFromEnv, identityTokenConfigFromEnv, isAuthenticIdentityTokenKeyProvider, identityTokenHandoffBinding, resolveIdentityTokenResources, getIdentityTokenResource, credentialTargetOf, identityTokenTargetBinding, encodeDelegatedCredential, IDENTITY_TOKEN_NOT_IDENTITY_TREE, IDENTITY_TOKEN_REQUEST_NOT_FOUND, IDENTITY_TOKEN_HANDOFF_MAX_TTL_MS, sanitizeIdentityTokenRequestedScope } from "pilotswarm-sdk";
@@ -206,7 +207,9 @@ const ENFORCED_NEW_METHODS = new Set(["updateWorkflow", "sendWorkflowInput", "re
     "readSessionWorkflowCard",
     "saveSessionWorkflowDefinition", "startSessionWorkflowDefinition", "deleteSessionWorkflowDefinition",
     // Stage 2.3: a person's Make a copy and newer package version.
-    "copySessionWorkflowDefinition", "updateSessionWorkflowPackage"]);
+    "copySessionWorkflowDefinition", "updateSessionWorkflowPackage",
+    // M5-02: the identity owner's view of the calls made as them.
+    "listIdentityToolCalls"]);
 
 // The artifact operations on one session's file. When the file is owner-only (a Workflow agent's base instructions,
 // isOwnerOnlyArtifact; review SF-3), each of them needs session:manage on that session, enforced whatever the ownership
@@ -968,6 +971,34 @@ export class PortalRuntime {
                     });
                 }),
             };
+        } catch (error) {
+            throw this._identityTokenFailure(error);
+        }
+    }
+
+    /**
+     * Identity sessions: the calls made as the owner in one session's tree, as identityToolCallView shows them. The
+     * same checks as a token call: the identity flag, then reachability (anyone but the identity owner, admins
+     * included, gets NOT_FOUND), then a managed session gets NOT_IDENTITY_TREE. The owner is the signed-in principal
+     * and the tree is the session's own root; no parameter names either.
+     */
+    async _identityToolCallsCall(params, owner) {
+        try {
+            if (!identitySessionsEnabled(process.env)) {
+                throw new IdentitySessionError("disabled", "IDENTITY_SESSIONS_DISABLED", 403);
+            }
+            const sessionId = String(params?.sessionId ?? "").trim();
+            if (!sessionId || !owner) throw notFoundError();
+            const snapshot = await this._assertIdentityReachable(sessionId, owner);
+            if (!snapshot) throw notFoundError();
+            if (snapshot.identityMode !== "user") {
+                throw new IdentitySessionError("not identity", IDENTITY_TOKEN_NOT_IDENTITY_TREE, 400);
+            }
+            if (!identityOwnedBy(snapshot.identityOwner, owner)) throw notFoundError();
+            const ownerRef = { provider: owner.provider, subject: owner.subject };
+            const rootSessionId = String(snapshot.rootSessionId || sessionId);
+            const rows = await this.transport.listOwnerIdentityToolCalls({ owner: ownerRef, rootSessionId });
+            return { calls: (Array.isArray(rows) ? rows : []).map(identityToolCallView) };
         } catch (error) {
             throw this._identityTokenFailure(error);
         }
@@ -2292,6 +2323,8 @@ export class PortalRuntime {
             case "revokeAllIdentityTokens":
             case "getIdentityTokenRevokeStatus":
                 return this._identityTokenOwnerCall(method, owner, authContext);
+            case "listIdentityToolCalls":
+                return this._identityToolCallsCall(safeParams, owner);
             case "renameSession":
                 // The caller's own view of the agent catalog: another user's
                 // private package must never shape this session's title.

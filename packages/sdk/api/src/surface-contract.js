@@ -37,6 +37,7 @@ export const NON_MANAGEMENT_OPERATION_OWNERS = Object.freeze({
     listIdentityTokens: { owner: "PortalRuntime", file: "packages/app/web/runtime.js", className: "PortalRuntime", method: "_identityTokenOwnerCall", reason: "the caller's own connected sessions, principal-bound in the portal" },
     listIdentityTokenRequests: { owner: "PortalRuntime", file: "packages/app/web/runtime.js", className: "PortalRuntime", method: "_identityTokenOwnerCall", reason: "the caller's own pending approval requests, principal-bound in the portal" },
     getIdentityTokenRevokeStatus: { owner: "PortalRuntime", file: "packages/app/web/runtime.js", className: "PortalRuntime", method: "_identityTokenOwnerCall", reason: "the caller's own revoke progress, principal-bound in the portal" },
+    listIdentityToolCalls: { owner: "PortalRuntime", file: "packages/app/web/runtime.js", className: "PortalRuntime", method: "_identityToolCallsCall", reason: "the identity owner's own calls in one session tree, principal-bound and projected in the portal" },
     revokeAllIdentityTokens: { owner: "PortalRuntime", file: "packages/app/web/runtime.js", className: "PortalRuntime", method: "_identityTokenOwnerCall", reason: "the caller's own cached tokens, principal-bound in the portal" },
 });
 

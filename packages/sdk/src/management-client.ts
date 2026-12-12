@@ -93,6 +93,7 @@ import type {
 } from "./cms.js";
 import { SYSTEM_USER_PRINCIPAL } from "./cms.js";
 import type { SessionIdentity, IdentityAccess } from "./identity-sessions.js";
+import { IDENTITY_AUDIT_UNAVAILABLE } from "./identity-tool-audit.js";
 import {
     checkSessionInteraction,
     catalogHasIdentityLookup,
@@ -1542,6 +1543,26 @@ export class PilotSwarmManagementClient {
     /** Identity sessions: the owner's pending token requests from every tree they own (the approval queue). Never returns token material. */
     async listOwnerIdentityTokenRequests(input: { owner: { provider: string; subject: string } }) {
         return this._identityTokenStore().listOwnerPendingRequests(input.owner);
+    }
+
+    /**
+     * Identity sessions: the owner's audit rows of the tool calls made as them in one session tree, newest first, at
+     * most `limit` (default 200, max 500). Only that owner's rows are read. Throws when the catalog keeps no audit table.
+     */
+    async listOwnerIdentityToolCalls(input: { owner: { provider: string; subject: string }; rootSessionId: string; limit?: number }) {
+        this._ensureStarted();
+        const provider = String(input?.owner?.provider ?? "").trim();
+        const subject = String(input?.owner?.subject ?? "").trim();
+        const rootSessionId = String(input?.rootSessionId ?? "").trim();
+        if (!provider || !subject || !rootSessionId) {
+            throw Object.assign(new Error("listOwnerIdentityToolCalls needs an owner and a root session id."), { code: "INVALID_REQUEST" });
+        }
+        const store = typeof this._catalog!.identityToolCallStore === "function" ? this._catalog!.identityToolCallStore() : null;
+        if (!store || typeof store.listCalls !== "function") {
+            throw Object.assign(new Error(`${IDENTITY_AUDIT_UNAVAILABLE}: the audit of calls made as the user is unavailable on this catalog.`),
+                { code: IDENTITY_AUDIT_UNAVAILABLE });
+        }
+        return store.listCalls({ provider, subject }, { rootSessionId, limit: input.limit });
     }
 
     /** Identity sessions: the owner's sessions waiting on their approval (an unanswered request expired). Ids, resource and time only. */
