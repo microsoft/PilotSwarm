@@ -145,6 +145,17 @@ export function providerTypeUsesWorkloadIdentity(type: ProviderType | string | u
 }
 
 /**
+ * Whether the deployment's own GitHub Copilot provider may run as the user
+ * signed in on this machine (`copilot login`, or the GitHub CLI) when its
+ * file token does not resolve. For a single developer's machine only: every
+ * session that uses that provider spends the signed-in user's Copilot
+ * entitlement. A token, or a person's own key, still wins when set.
+ */
+export function copilotSignedInUserEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+    return env.PILOTSWARM_COPILOT_SIGNED_IN_USER?.trim().toLowerCase() === "true";
+}
+
+/**
  * The value the Copilot SDK understands. Its own union is `openai | azure |
  * anthropic`; every PilotSwarm-only refinement is mapped down here, at the one
  * place that knows about all of them, and never leaks past it.
@@ -215,6 +226,8 @@ type CatalogProviderConfig = ModelProviderConfig & {
     models: NonNullable<ModelProviderConfig["models"]>;
     /** Internal CMS incarnation added only by buildRuntimeRegistry. */
     providerInstanceId?: string;
+    /** Internal: a config-file GitHub provider that runs as the signed-in user. */
+    signedInUser?: boolean;
 };
 
 /** Top-level model_providers.json schema. */
@@ -275,6 +288,11 @@ export interface ResolvedProvider {
     modelName: string;
     /** Resolved GitHub token (type=github only). */
     githubToken?: string;
+    /**
+     * True for a GitHub provider with no token that authenticates as the
+     * user signed in on this machine. See `copilotSignedInUserEnabled`.
+     */
+    signedInUser?: boolean;
     /**
      * True when this provider authenticates as the worker rather than with a
      * key, so `sdkProvider` carries no `apiKey` and is incomplete on its own.
@@ -693,12 +711,18 @@ export class ModelProviderRegistry {
 
     private resolveCatalogProvider(provider: CatalogProviderConfig, desc: ModelDescriptor): ResolvedProvider | undefined {
         if (provider.type === "github") {
+            const githubToken = resolveEnvValue(provider.githubToken);
+            // A runtime instance is marked by buildRuntimeRegistry; a file
+            // provider (no instance) qualifies on the worker setting alone.
+            const signedInUser = !githubToken && (provider.signedInUser
+                || (!provider.providerInstanceId && copilotSignedInUserEnabled()));
             return {
                 providerId: provider.id,
                 ...(provider.providerInstanceId ? { providerInstanceId: provider.providerInstanceId } : {}),
                 type: "github",
                 modelName: desc.modelName,
-                githubToken: resolveEnvValue(provider.githubToken),
+                githubToken,
+                ...(signedInUser ? { signedInUser: true } : {}),
             };
         }
 

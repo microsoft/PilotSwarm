@@ -418,6 +418,7 @@ export async function startServer(opts = {}) {
             { name: "the canvas relay", stop: () => canvasPlane.stop() },
             { name: "the live relay", stop: () => livePlane.stop() },
             { name: "the runtime", stop: () => runtime.stop() },
+            ...(opts.shutdownTelemetry ? [{ name: "telemetry export", stop: opts.shutdownTelemetry }] : []),
         ],
     });
     process.on("SIGINT", shutdown);

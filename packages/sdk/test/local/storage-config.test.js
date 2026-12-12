@@ -99,6 +99,20 @@ describe("storage config resolver", () => {
         expect(storage.duroxide.aadDbUser).toBe("uami-display-name");
     });
 
+    it("lets the orchestration store use a password URL while the catalog uses Entra tokens", () => {
+        const storage = resolveStorageConfig({
+            env: {
+                PILOTSWARM_USE_MANAGED_IDENTITY: "true",
+                PILOTSWARM_DUROXIDE_USE_MANAGED_IDENTITY: "false",
+                PILOTSWARM_DUROXIDE_URL: "postgresql://orchestrator:pw@db.example.com:5432/app?sslmode=require",
+            },
+            options: { store: STORE },
+        });
+        expect(storage.runtime.useManagedIdentity).toBe(true);
+        expect(storage.duroxide.useManagedIdentity).toBe(false);
+        expect(storage.duroxide.url).toBe("postgresql://orchestrator:pw@db.example.com:5432/app?sslmode=require");
+    });
+
     it("maps legacy HORIZON_* env aliases when no new provider id is set", () => {
         const storage = resolveStorageConfig({
             env: {
