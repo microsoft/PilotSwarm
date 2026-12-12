@@ -19,7 +19,8 @@ const TOOL_SHAPING = /\btools\b|toolNames|ToolNames|ToolLimit|toolLimit|toolCeil
 // deny-list or policy application, or the removal of a whole channel that holds no tool list of its own.
 const ALLOWED = [
     ["session-manager.ts", "identityOwnerTokenToolNames()", "credential swap: offer the delegated tools this worker registered"],
-    ["session-manager.ts", "const attached = isServiceSession || isTunerSession || identityRestricted", "no capability attachment (whole channel)"],
+    ["session-manager.ts", "const attached = isServiceSession || isTunerSession || (identityRestricted && !identityOwnSelections)",
+        "capability attachment: only the session's own selections, narrowed to deployment MCP servers of the me context (identityMcpSelections); no tool"],
     ["session-manager.ts", "const agentToolAllowlist = identityRestricted", "applies identityToolPolicy"],
 ];
 
