@@ -96,7 +96,7 @@ If `headSnapshot` throws, `dehydrate` and `checkpoint` must log a warning, keep 
 ## Compatibility and Risks
 
 - Public SDK exports, method signatures, event types, blob naming, and stored metadata formats stay unchanged.
-- Callers invoking `dehydrate` or `checkpoint` during a storage outage now receive the rejected probe error instead of a silent unconditional upload. That is the intended safety change so callers retry.
+- Callers invoking `dehydrate` or `checkpoint` during a storage outage now receive the rejected probe error instead of a silent unconditional upload. The idle sweep retries on its next cycle. The pod drain sweep (`gracefulShutdown` calling `sweepIdleSessions(1)`) does not retry. An unmarked legacy-only folder whose probes fail during drain stays on disk and is lost on pod exit. That fail-closed trade-off is intentional to protect versioned snapshots.
 - Any unit test fake `containerClient` that omits `getProperties` will now throw `TypeError` instead of falling through to legacy upload. All such fakes in this repository are updated under the owner relaxation below.
 - Live Azure Storage Blob returns `statusCode: 404` with `details.errorCode: "BlobNotFound"` for missing blobs, so empty-store behavior is preserved.
 
