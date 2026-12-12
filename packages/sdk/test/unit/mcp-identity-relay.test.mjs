@@ -293,6 +293,36 @@ test("a Run-as-me session's credential server runs through the relay; its sessio
     assert.ok(opened.some((o) => o.closed === "id-root"), "the relay closes with the session");
 });
 
+// A relay a discarded warm session closed is gone: the recreated session's server must name a socket that is open.
+function liveRelay(home) {
+    const live = new Map();
+    let n = 0;
+    return {
+        dir: home,
+        live,
+        open: async ({ sessionId, server }) => {
+            const key = `${sessionId}\0${server}`;
+            if (!live.has(key)) live.set(key, path.join(home, `r${++n}.sock`));
+            return { socketPath: live.get(key), ticket: `t${n}`.padEnd(43, "x") };
+        },
+        closeSession: (id) => { for (const key of [...live.keys()]) if (key.startsWith(`${id}\0`)) live.delete(key); },
+        closeAll: () => live.clear(),
+    };
+}
+
+test("after a turn-0 restart of a warm session, the recreated session's credential server names an open relay socket", async (t) => {
+    const relay = liveRelay(fs.mkdtempSync(path.join(os.tmpdir(), "ps-idrelay-live-")));
+    t.after(() => fs.rmSync(relay.dir, { recursive: true, force: true }));
+    const { manager, configs } = managerFixture(t, relay);
+    await manager.getOrCreate("id-root", { toolNames: [] }, { turnIndex: 0 });
+    const first = configs.length;
+    await manager.getOrCreate("id-root", { toolNames: [] }, { turnIndex: 0 });
+    assert.ok(configs.length > first, "the session was created again");
+    const socket = configs.at(-1).mcpServers?.cred?.env?.PILOTSWARM_IDENTITY_RELAY_SOCKET;
+    assert.ok(socket, "the server is kept");
+    assert.ok([...relay.live.values()].includes(socket), `${socket} must be an open relay, not one the discard closed`);
+});
+
 test("a session asks only for its own servers' tokens: a user-only server the worker loaded but the session lacks opens no relay", async (t) => {
     const { manager, configs, opened } = managerFixture(t);
     // The worker loaded workiq (user-only), but this session's map does not attach it.
