@@ -306,7 +306,7 @@ export class PilotSwarmWorker {
     private _started = false;
     private _runtimeStartup: Promise<void> | null = null;
     private _stopRequested = false;
-    private _spawnSdkClient: Promise<{ stop(): Promise<void>; _workflowAgentModelCheck(): any; _workflowDecisionCapability(): any; _workflowDecisionProviderBindings(): any }> | null = null;
+    private _spawnSdkClient: Promise<{ stop(): Promise<void>; _workflowAgentModelCheck(): any; _workflowDecisionAdmission(): any }> | null = null;
     /** Worker-level tool registry — name → Tool. */
     private toolRegistry = new Map<string, Tool<any>>();
     /** Loaded skill directories from plugins + direct config. */
@@ -1258,8 +1258,7 @@ export class PilotSwarmWorker {
                         scripts: workflowScriptSettings.enabled,
                         ...(packageWorkflows ? { packageWorkflows } : {}),
                         checkAgentModel: sdkClient._workflowAgentModelCheck(),
-                        decisionCapability: sdkClient._workflowDecisionCapability(),
-                        resolveDecisionProviderBindings: sdkClient._workflowDecisionProviderBindings(),
+                        ...sdkClient._workflowDecisionAdmission(),
                         describeAgentTools: (node, binding, caller, agent) => this.sessionManager.describeWorkflowAgentTools(node, binding, caller, agent),
                         testMode: workflowTestModeFromEnv(),
                         resolveAgent: createWorkflowAgentResolver({

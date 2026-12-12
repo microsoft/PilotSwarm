@@ -2397,8 +2397,7 @@ export class PilotSwarmManagementClient {
             // OF7-R2: a person's real-agent test, start or publish_and_start with agent models is checked against the owning
             // session's catalog before anything is admitted.
             checkAgentModel: (choice, owner) => this._checkWorkflowAgentModel(choice, owner),
-            decisionCapability: () => this._workflowDecisionCapability(),
-            resolveDecisionProviderBindings: models => this._workflowDecisionProviderBindings(models),
+            ...this._workflowDecisionAdmission(),
         };
         try {
             // A command that names the session it comes from is refused a definition operation from inside a Workflow (SF-2).
@@ -2508,8 +2507,7 @@ export class PilotSwarmManagementClient {
             ...(packages ? { packageWorkflows: packages } : {}),
             // OF-S2-7: an agent node's model chosen at start is checked against the owning session's catalog (its owner's).
             checkAgentModel: (choice, owner) => this._checkWorkflowAgentModel(choice, owner),
-            decisionCapability: () => this._workflowDecisionCapability(),
-            resolveDecisionProviderBindings: models => this._workflowDecisionProviderBindings(models),
+            ...this._workflowDecisionAdmission(),
             // A person's Start has no parent grant; only the step's defaults and its agent's own declarations are available.
             describeAgentTools: async (node, _binding, _caller, agent) => ({ ...workflowAgentToolOffer(node, null, [],
                 [...defaults, ...(agent?.tools ?? []).map(name => ({ name }))], {}, agent,
@@ -2517,20 +2515,70 @@ export class PilotSwarmManagementClient {
         };
     }
 
+    /** Per-request loader for shared Decision credentials so capability checks and binding pins share one SQL read. */
+    private _workflowSharedCredentialsLoader(): () => Promise<ProviderCredential[]> {
+        let pending: Promise<ProviderCredential[]> | null = null;
+        return () => {
+            if (pending) return pending;
+            const store = this._catalog?.providers;
+            if (!store) return Promise.resolve([]);
+            const read = typeof store.sharedCredentials === "function"
+                ? store.sharedCredentials()
+                : store.allCredentials();
+            pending = read.catch((err) => {
+                pending = null;
+                throw err;
+            });
+            return pending;
+        };
+    }
+
+    /** Per-request Decision admission callbacks sharing one shared-credential read and one Cluster Decision Default read. */
+    private _workflowDecisionAdmission(): {
+        decisionCapability: () => Promise<ClusterDecisionCapability>;
+        resolveDecisionProviderBindings: (models: string[]) => Promise<Record<string, RuntimeDecisionProviderBinding | null>>;
+    } {
+        const loadCredentials = this._workflowSharedCredentialsLoader();
+        let pendingDefault: ReturnType<ProviderStore["getClusterDecisionDefault"]> | null = null;
+        const loadDefault = () => {
+            if (pendingDefault) return pendingDefault;
+            const store = this._catalog?.providers;
+            if (!store) return Promise.resolve({ provider: null, model: null, reasoning: null, context: null });
+            pendingDefault = store.getClusterDecisionDefault().catch((err) => {
+                pendingDefault = null;
+                throw err;
+            });
+            return pendingDefault;
+        };
+        return {
+            decisionCapability: () => this._workflowDecisionCapability(loadCredentials, loadDefault),
+            resolveDecisionProviderBindings: models => this._workflowDecisionProviderBindings(models, loadCredentials),
+        };
+    }
+
     /** Fresh shared Decision availability; save and Start never rely on a cached chat default or first model. */
-    private async _workflowDecisionCapability(): Promise<ClusterDecisionCapability> {
+    private async _workflowDecisionCapability(
+        loadCredentials?: () => Promise<ProviderCredential[]>,
+        loadDefault?: () => ReturnType<ProviderStore["getClusterDecisionDefault"]>,
+    ): Promise<ClusterDecisionCapability> {
         const store = this._catalog?.providers;
         if (!store || !this._modelProviders) {
             return { available: false, defaultModel: null, models: [], reason: "no_cluster_decision_default" };
         }
-        const [credentials, configured] = await Promise.all([store.allCredentials(), store.getClusterDecisionDefault()]);
+        const readCredentials = loadCredentials ?? this._workflowSharedCredentialsLoader();
+        const readDefault = loadDefault ?? (() => store.getClusterDecisionDefault());
+        const [credentials, configured] = await Promise.all([readCredentials(), readDefault()]);
         return resolveClusterDecisionCapability(this._modelProviders, credentials, configured);
     }
 
-    private async _workflowDecisionProviderBindings(models: string[]): Promise<Record<string, RuntimeDecisionProviderBinding | null>> {
+    private async _workflowDecisionProviderBindings(
+        models: string[],
+        loadCredentials?: () => Promise<ProviderCredential[]>,
+    ): Promise<Record<string, RuntimeDecisionProviderBinding | null>> {
         const store = this._catalog?.providers;
         if (!store || !this._modelProviders) return Object.fromEntries(models.map(model => [model, null]));
-        const credentials = await store.allCredentials();
+        const readCredentials = loadCredentials ?? this._workflowSharedCredentialsLoader();
+        const credentials = await readCredentials();
         return Object.fromEntries(models.map(model => [model,
             resolveRuntimeDecisionProviderBinding(this._modelProviders, credentials, model)]));
     }
@@ -3109,9 +3157,12 @@ export class PilotSwarmManagementClient {
         const store = this._catalog?.providers;
         if (store) {
             try {
-                const [credentials, configured] = await Promise.all([store.allCredentials(), store.getClusterDecisionDefault()]);
+                const readCredentials = typeof store.sharedCredentials === "function"
+                    ? store.sharedCredentials()
+                    : store.allCredentials();
+                const [credentials, configured] = await Promise.all([readCredentials, store.getClusterDecisionDefault()]);
                 decision = resolveClusterDecisionCapability(this._modelProviders,
-                    credentials.sort((a, b) => a.name.localeCompare(b.name)), configured);
+                    [...credentials].sort((a, b) => a.name.localeCompare(b.name)), configured);
             } catch {
                 // Decision is an optional catalog capability. A failed provider/default read must not remove the
                 // ordinary Workflow capability advertisement. Admission remains fail-closed.
