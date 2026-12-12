@@ -45,7 +45,7 @@ There are three core areas:
 
 `TurnControlAttemptFence.tla` models `cms_turn_start`, `cms_turn_control_add`,
 and `cms_complete_turn_writeback` (`packages/sdk/src/migrations/turn-control-attempt-fence-0108.ts`,
-`packages/sdk/src/cms.ts`, `packages/sdk/src/session-proxy.ts`) with Duroxide
+`packages/sdk/src/cms.ts`, `packages/sdk/src/session-proxy.ts`, bound to `1b90e781a`) with Duroxide
 `lockHolder` separated from DB `active_turn_attempt`. Four configurations were
 checked exhaustively with TLC on `Attempts = {"a1","a2","a3"}` (safety) and
 `{"a1","a2"}` (witness/faults), `MaxTurn = 1`, `MaxControls = 2`:

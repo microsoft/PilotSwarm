@@ -868,7 +868,8 @@ describe("attempt-scoped writeback fence (migration 0108)", () => {
             active_turn_attempt: "attempt-A",
         });
 
-        // Because SQL tracks the latest cms_turn_start at turn_high, B's writeback is fenced out (residual documented limit).
+        // Because SQL tracks the latest cms_turn_start at turn_high, B's writeback is fenced out (residual documented limit;
+        // invert this assertion if a future orchestration monotonic attempt counter closes the in-flight turnStart race).
         expect(await catalog.completeTurnWriteback(writebackInput(s, 5, {
             attemptId: "attempt-B",
             state: "idle",
