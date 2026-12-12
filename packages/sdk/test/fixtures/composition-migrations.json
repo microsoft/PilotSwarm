@@ -1,7 +1,7 @@
 [
   {
     "path": "src/cms-migrations.ts",
-    "blob": "7e1ba389a43540f28ca8a9f79fa8aaca8ba5a308"
+    "blob": "4b2d5c05eb870f4af4b35480f5a6f29e501ec0a8"
   },
   {
     "path": "src/facts-migrations.ts",
@@ -260,6 +260,18 @@
     "blob": "0197943a310647cf8f6d9239f929b4c83cc644d9"
   },
   {
+    "path": "src/migrations/0107_diff.md",
+    "blob": "317bb2a2370920a1a0b9405b91d624eb6ffae871"
+  },
+  {
+    "path": "src/migrations/0108_diff.md",
+    "blob": "d8365e35cef719cbcd3077250212ba4b4f46385a"
+  },
+  {
+    "path": "src/migrations/0109_diff.md",
+    "blob": "b7fc5e73bc0826be973f39ec531f6b6e649580e9"
+  },
+  {
     "path": "src/migrations/base-agent-v2-0079.ts",
     "blob": "43e8d89bb3bb63bbfd93992f99d3d93f3ccb8c1d"
   },
@@ -282,6 +294,10 @@
   {
     "path": "src/migrations/decision-default-provider-routing-0102.ts",
     "blob": "dfdb4f071533bfc1d59016a1c7244c03d584980d"
+  },
+  {
+    "path": "src/migrations/decision-performance-0108.ts",
+    "blob": "a972e70a8a0ac314f0b74348df7d53f445cec399"
   },
   {
     "path": "src/migrations/decision-provider-identity-0100.ts",
@@ -354,6 +370,14 @@
   {
     "path": "src/migrations/turn-control-0083.ts",
     "blob": "8b49060c1c97b30984044dc87466a275f21b2ad8"
+  },
+  {
+    "path": "src/migrations/turn-control-attempt-fence-0109.ts",
+    "blob": "7a6c8e978d3ef28316c7bc7a9c396d78ee8c6132"
+  },
+  {
+    "path": "src/migrations/turn-control-soft-delete-0107.ts",
+    "blob": "1074e6a96cfa5fa1b1cbbb14f3561ef2b029375f"
   },
   {
     "path": "src/migrations/workflow-0088.ts",

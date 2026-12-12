@@ -257,10 +257,11 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
                 return;
             }
         } catch (probeErr: unknown) {
-            logBlobStore("warn", sessionId, "dehydrate version probe failed; proceeding with legacy upload", {
+            logBlobStore("warn", sessionId, "dehydrate version probe failed; aborting legacy upload and keeping local files", {
                 container: this.containerName,
                 error: errorMessage(probeErr),
             });
+            throw probeErr;
         }
         // Epoch chains are versioned-only: the Put below writes the legacy
         // (epoch-0) family (`S.tar.gz`) and must never run for epoch >= 1.
@@ -404,10 +405,11 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
                 return;
             }
         } catch (probeErr: unknown) {
-            logBlobStore("warn", sessionId, "checkpoint version probe failed; proceeding with legacy upload", {
+            logBlobStore("warn", sessionId, "checkpoint version probe failed; aborting legacy upload and keeping local files", {
                 container: this.containerName,
                 error: errorMessage(probeErr),
             });
+            throw probeErr;
         }
         // Epoch chains are versioned-only (see dehydrate).
         if (!isLegacyEpoch(epoch)) {
@@ -627,7 +629,7 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
             const props = await blob.getProperties();
             return this.probeFromMetadata(props.metadata as Record<string, string> | undefined, props.etag);
         } catch (error: any) {
-            if (error?.statusCode === 404) return { exists: false, version: 0 };
+            if (isBlobNotFound(error)) return { exists: false, version: 0 };
             throw error;
         }
     }
@@ -1244,6 +1246,10 @@ function isTruthyFlag(value: string | undefined): boolean {
     if (!value) return false;
     const v = value.trim().toLowerCase();
     return v === "1" || v === "true" || v === "yes" || v === "on";
+}
+function isBlobNotFound(error: any): boolean {
+    const errorCode = String(error?.details?.errorCode || error?.code || "");
+    return error?.statusCode === 404 && errorCode === "BlobNotFound";
 }
 function isArtifactCreateConflict(error: any): boolean {
     const errorCode = String(error?.details?.errorCode || error?.code || "");

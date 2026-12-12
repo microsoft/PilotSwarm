@@ -108,7 +108,7 @@ describe("session title tool boundaries", () => {
     it.each([{}, { reasoning_effort: "high" }, { context_tier: "long_context" }, { title: 12 }, { title: "   " }, { title: "New", reasoning_effort: "high" }, { title: "New", context_tier: "long_context" }, { model: "", title: "New" }, { model: null }, { model: "fixture:model", context_tier: "huge" }])("refuses invalid title/model request %j", async args => {
         const setSessionModel = vi.fn();
         const h = tools({ setSessionModel });
-        expect(await h.call("set_session_model", args)).toContain("Error:");
+        expect(await h.call("set_session_model", args)).toMatchObject({ resultType: "failure", error: expect.stringMatching(/\S/), textResultForLlm: expect.stringContaining("Tool failed:") });
         expect(setSessionModel).not.toHaveBeenCalled();
         expect(h.state.pendingActions).toEqual([]);
     });
@@ -161,7 +161,7 @@ describe("session title tool boundaries", () => {
 
     it("refuses an anonymous spawn with nothing to lock", async () => {
         const h = tools();
-        expect(await h.call("spawn_agent", { task: "Analyze.", lock_title: true })).toContain("requires a title");
+        expect(await h.call("spawn_agent", { task: "Analyze.", lock_title: true })).toMatchObject({ resultType: "failure", error: expect.stringContaining("requires a title"), textResultForLlm: expect.stringContaining("requires a title") });
         expect(h.state.pendingActions).toEqual([]);
     });
 });

@@ -948,10 +948,14 @@ Except on Windows, the worker also kills what each shell left behind:
   deadline, so nothing is signalled after the caller gives up.
 - An eviction sweep tears down up to eight sessions at a time.
 
-This also works when the worker is PID 1 of its container, as in the deploy
-images. A killed process whose parent has gone is reaped only if PID 1 is a
-reaping init, such as `tini` or `docker run --init`. Otherwise it stays a
-zombie, which holds only its PID slot.
+This also works when the worker runs as PID 1 of a custom container. The
+deploy images (`deploy/Dockerfile.worker` and `deploy/Dockerfile.portal`)
+install `tini` and run it as PID 1 (`ENTRYPOINT ["tini", "--", "node", ...]`),
+so orphaned processes killed during teardown are reaped instead of staying as
+zombies. In a custom container whose PID 1 does not reap, run it with
+`docker run --init`, use a reaping init, or enable
+`shareProcessNamespace: true`; otherwise a killed orphan stays a zombie and
+holds only its PID slot.
 
 **Shutdown.** A running turn must still be ended by `CopilotClient.stop()`,
 which aborts it so the attempt saves nothing. Cancelling its shells first

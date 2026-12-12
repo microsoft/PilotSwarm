@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ModelProviderRegistry } from "../../src/model-providers.ts";
 import { ManagedSession, TURN_INACTIVITY_ERROR_MARKER } from "../../src/managed-session.ts";
+import { CANVAS_LIVE_STATE_MAX_BYTES } from "../../src/canvas-support.ts";
 import { assertControlBridgeOpen, ControlBridgeClosedError, fenceControlBridge } from "../../src/control-bridge-fence.ts";
 import { LiveTurnControl } from "../../src/turn-control.ts";
 import { collectContractViolations, isFailureToolCompletion, registerActivities, SYSTEM_ONLY_TURN_PROMPT } from "../../src/session-proxy.ts";
@@ -270,8 +271,8 @@ describe("inline control tool execution", () => {
         ["update_canvas", "updateCanvas", { patch: [] }, "not an array"],
         ["update_canvas", "updateCanvas", { data: null }, "must be a JSON object"],
         ["update_canvas", "updateCanvas", { patch: "invalid" }, "must be a JSON object"],
-        ["update_canvas", "updateCanvas", { data: { text: "x".repeat(32_758) } }, "32769"],
-        ["update_canvas", "updateCanvas", { patch: { text: "\u00e9".repeat(16_379) } }, "32769"],
+        ["update_canvas", "updateCanvas", { data: { text: "x".repeat(CANVAS_LIVE_STATE_MAX_BYTES - 10) } }, String(CANVAS_LIVE_STATE_MAX_BYTES + 1)],
+        ["update_canvas", "updateCanvas", { patch: { text: "\u00e9".repeat((CANVAS_LIVE_STATE_MAX_BYTES - 10) / 2) } }, String(CANVAS_LIVE_STATE_MAX_BYTES + 1)],
         ["canvas_kv", "canvasKv", { op: "invalid" }, "op must be get, put, list or delete"],
     ])("reports invalid %s arguments as a failed tool result (%#)", async (
         toolName,
@@ -304,7 +305,7 @@ describe("inline control tool execution", () => {
     it.each([
         ["draw_canvas", "drawCanvas", { html: "" }, { rev: 2, sizeBytes: 0 }, { drawn: true, rev: 2, sizeBytes: 0 }],
         ["draw_canvas", "drawCanvas", { html: "x".repeat(900_000) }, { rev: 3, sizeBytes: 900_000 }, { drawn: true, sizeBytes: 900_000 }],
-        ["update_canvas", "updateCanvas", { data: { text: "x".repeat(32_757) } }, { dataRev: 2, sizeBytes: 32_768 }, { updated: true, mode: "data", sizeBytes: 32_768 }],
+        ["update_canvas", "updateCanvas", { data: { text: "x".repeat(CANVAS_LIVE_STATE_MAX_BYTES - 11) } }, { dataRev: 2, sizeBytes: CANVAS_LIVE_STATE_MAX_BYTES }, { updated: true, mode: "data", sizeBytes: CANVAS_LIVE_STATE_MAX_BYTES }],
         ["update_canvas", "updateCanvas", { patch: { value: null } }, { dataRev: 3, sizeBytes: 2 }, { updated: true, mode: "patch", sizeBytes: 2 }],
         ["show_canvas", "showCanvas", { slot: 2 }, { slot: 2, rev: 1 }, { presented: true, slot: 2, rev: 1 }],
         ["read_canvas", "readCanvas", {}, { exists: true, rev: 1 }, { exists: true, rev: 1 }],
@@ -795,9 +796,13 @@ describe("inline control tool execution", () => {
             expect(result.type).toBe("completed");
             expect(result.queuedActions ?? []).toHaveLength(0);
             const completion = result.events.find(event => event.eventType === "tool.execution_complete" && event.data.toolName === "spawn_agent");
-            expect(completion.data.result).toContain("required_tool is no longer supported by spawn_agent");
-            expect(completion.data.result).toContain("ps_list_agents");
-            expect(completion.data.result).toContain("agent_name");
+            expect(completion.data.result).toMatchObject({
+                resultType: "failure",
+                error: expect.stringContaining("required_tool is no longer supported by spawn_agent"),
+                textResultForLlm: expect.stringContaining("required_tool is no longer supported by spawn_agent"),
+            });
+            expect(completion.data.result.textResultForLlm).toContain("ps_list_agents");
+            expect(completion.data.result.textResultForLlm).toContain("agent_name");
             expect(spawnAgent).not.toHaveBeenCalled();
         });
     }
@@ -1125,7 +1130,7 @@ describe("inline control tool execution", () => {
         const managed = new ManagedSession("invalid-context", fakeSession, {});
         await managed.runTurn("register tools", { controlToolBridge: { spawnAgent } });
         const tool = fakeSession.registeredTools.find((entry) => entry.name === "spawn_agent");
-        expect(await tool.handler({ task: "review", context_tier: "huge" })).toContain("context_tier must be one of");
+        expect(await tool.handler({ task: "review", context_tier: "huge" })).toMatchObject({ resultType: "failure", error: expect.stringContaining("context_tier must be one of"), textResultForLlm: expect.stringContaining("context_tier must be one of") });
         expect(spawnAgent).not.toHaveBeenCalled();
     });
 
@@ -2136,5 +2141,44 @@ describe("review S5 (#376): the control bridge's effectful tools take no step af
         for (const name of untouched) expect(ended.h.catalog[name] ?? ended.effects[name], name).not.toHaveBeenCalled();
         expect(ended.h.recordedEvents.filter((event) => WRITTEN_EVENTS.has(event.eventType))).toEqual([]);
         expect(ended.h.traces.warn).toContainEqual(expect.stringContaining(stopped(tool, step)));
+    });
+});
+
+describe("update_canvas 64 KB live-state cap (issue #390)", () => {
+    it("accepts 40 KB and 64 KB ticks and refuses 64 KB + 1 byte naming 65536", async () => {
+        const cap = CANVAS_LIVE_STATE_MAX_BYTES;
+        // 40,000-byte payload (between old 32 KB cap and new 64 KB cap)
+        const fake40 = new FakeCopilotSession();
+        fake40.scriptedToolCalls = [{ name: "update_canvas", args: { data: { text: "x".repeat(40_000 - 11) } } }];
+        const bridge40 = vi.fn(async () => ({ dataRev: 1, sizeBytes: 40_000 }));
+        const results40 = [];
+        fake40.on("tool.execution_complete", (e) => results40.push(e.data.result));
+        await new ManagedSession("canvas-40kb", fake40, {}).runTurn("Tick.", { controlToolBridge: { updateCanvas: bridge40 } });
+        expect(bridge40).toHaveBeenCalledTimes(1);
+        expect(JSON.parse(results40[0])).toMatchObject({ updated: true, sizeBytes: 40_000 });
+
+        // Exact 65,536 compact JSON bytes (early handler check only, mock bridge; PG jsonb::text spacing is tested in canvas-plane.test.js)
+        const fake64 = new FakeCopilotSession();
+        fake64.scriptedToolCalls = [{ name: "update_canvas", args: { data: { text: "x".repeat(cap - 11) } } }];
+        const bridge64 = vi.fn(async () => ({ dataRev: 2, sizeBytes: cap }));
+        const results64 = [];
+        fake64.on("tool.execution_complete", (e) => results64.push(e.data.result));
+        await new ManagedSession("canvas-64kb", fake64, {}).runTurn("Tick.", { controlToolBridge: { updateCanvas: bridge64 } });
+        expect(bridge64).toHaveBeenCalledTimes(1);
+        expect(JSON.parse(results64[0])).toMatchObject({ updated: true, sizeBytes: cap });
+
+        // 65,537-byte payload refused before bridge
+        const fakeOver = new FakeCopilotSession();
+        fakeOver.scriptedToolCalls = [{ name: "update_canvas", args: { patch: { text: "x".repeat(cap - 10) } } }];
+        const bridgeOver = vi.fn();
+        const resultsOver = [];
+        fakeOver.on("tool.execution_complete", (e) => resultsOver.push(e.data.result));
+        await new ManagedSession("canvas-over64kb", fakeOver, {}).runTurn("Tick.", { controlToolBridge: { updateCanvas: bridgeOver } });
+        expect(bridgeOver).not.toHaveBeenCalled();
+        expect(resultsOver[0]).toMatchObject({
+            resultType: "failure",
+            error: expect.stringContaining(String(cap + 1)),
+            textResultForLlm: expect.stringContaining(String(cap)),
+        });
     });
 });
