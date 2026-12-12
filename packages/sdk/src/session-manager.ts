@@ -82,7 +82,7 @@ import { buildPromptLayersEventPayload, type PromptLayerDescriptor } from "./pro
 import { approvePermissionForSession } from "./permissions.js";
 import { workflowTestPermission } from "./workflow/test-agent-tools.js";
 import { createHash, randomUUID } from "node:crypto";
-import { readSnapshotMarker, readTurnSentinel, supportsVersionedSnapshots, writeSnapshotMarker } from "./snapshot-protocol.js";
+import { readSnapshotMarker, readTurnSentinel, supportsVersionedSnapshots, writeSnapshotMarker, type SnapshotProbe } from "./snapshot-protocol.js";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -1406,6 +1406,8 @@ export class SessionManager {
     private sessionLocks = new Map<string, Promise<void>>();
     /** Last local activity per session — feeds the autonomous eviction clock. */
     private sessionLastTouchedAt = new Map<string, number>();
+    /** Number of idle/drain eviction attempts skipped because snapshot probing failed (issue #317). */
+    private evictionProbeSkips = 0;
     private readonly adminScope: AdminScope;
 
     constructor(
@@ -2721,6 +2723,24 @@ export class SessionManager {
                     // deleted below, never published (_legacyPublishBlocker). Its mark is cleared only after that cleanup.
                     const dirExists = fs.existsSync(sessionDir);
                     const committedMarker = dirExists ? readSnapshotMarker(sessionDir) : null;
+                    let probedHead: SnapshotProbe | null = null;
+                    if (dirExists && !committedMarker && this.sessionStore && supportsVersionedSnapshots(this.sessionStore)) {
+                        // Fail closed on probe errors (issue #317): an unknown store head
+                        // must never fall through to legacy dehydrate or tear down local state.
+                        try {
+                            probedHead = await this.sessionStore.probeSnapshot(sessionId);
+                        } catch (probeErr: unknown) {
+                            this.evictionProbeSkips += 1;
+                            emitSessionManagerTrace(
+                                sessionId,
+                                `eviction skipped: snapshot probe failed (${normalizeError(probeErr).message}); keeping local cache`,
+                                { level: "warn" },
+                            );
+                            return;
+                        }
+                        // Drain may have started while the probe was in flight (review TH-10).
+                        if (this._drainKeepsCut(sessionId)) return;
+                    }
                     const existing = this.sessions.get(sessionId);
                     if (existing?.getWorkspaceState().workspace || this.workspaceHeld.has(sessionId)) {
                         // Session workspaces: the eviction clock is the backstop
@@ -2747,12 +2767,9 @@ export class SessionManager {
                         // cache at best — reclaim without writing (a legacy
                         // dehydrate would destroy the CAS metadata and could
                         // roll the session back).
-                        const versioned = supportsVersionedSnapshots(this.sessionStore)
-                            ? await this.sessionStore.probeSnapshot(sessionId).catch(() => null)
-                            : null;
-                        if (versioned?.exists && !versioned.legacy) {
+                        if (probedHead?.exists && !probedHead.legacy) {
                             fs.rmSync(sessionDir, { recursive: true, force: true });
-                            emitSessionManagerTrace(sessionId, `evicted (store versioned at v${versioned.version}); stale unmarked cache reclaimed`);
+                            emitSessionManagerTrace(sessionId, `evicted (store versioned at v${probedHead.version}); stale unmarked cache reclaimed`);
                         } else if (this._legacyPublishBlocker(sessionId)) {
                             // Reviews MF-1/MF-2 (#382), M1 (#376): the dir holds a turn that never committed (a dirty turn
                             // sentinel, for example a cut first turn whose retry's probe failed) or a cut turn's attempt.
@@ -5151,6 +5168,11 @@ export class SessionManager {
      */
     shutdownCount(): number {
         return this.shutdownsBegun;
+    }
+
+    /** Number of idle or drain eviction attempts skipped because snapshot probing failed (issue #317). */
+    evictionProbeSkipCount(): number {
+        return this.evictionProbeSkips;
     }
 
     /** A start of the worker: a new runtime generation, which is not draining and has no cut turn. */
