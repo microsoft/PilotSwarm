@@ -4104,10 +4104,20 @@ export class SessionManager {
         const bindingChanged = this.sessionBindingFingerprints.has(sessionId)
             && this.sessionBindingFingerprints.get(sessionId) !== bindingFingerprint;
         // The CLI's copy: a "me" server with a credential target gets the relay's socket and a single-use ticket, never a
-        // token. Built after the fingerprint, because every call issues a new ticket.
+        // token. Its relay is opened right before each create or resume (withLiveRelays): discarding a warm session
+        // below (rebind, epoch start, runtime loss, turn-0 reset) closes this session's relays, so a socket opened here
+        // could already be gone. Until then the copy holds no such server (fail closed).
         const cliMcpServers = mcpContext === "me" && mcpRelay
-            ? await identityMcpRelayServers(effectiveMcpServers, sessionId, this.workerDefaults.mcpCredentialTargets, mcpRelay)
+            ? Object.fromEntries(Object.entries(effectiveMcpServers).filter(([name]) => !this.workerDefaults.mcpCredentialTargets?.has(name)))
             : effectiveMcpServers;
+        const withLiveRelays = async () => {
+            if (!(mcpContext === "me" && mcpRelay)) return;
+            const servers = await identityMcpRelayServers(effectiveMcpServers, sessionId, this.workerDefaults.mcpCredentialTargets, mcpRelay);
+            if (Object.keys(servers).length > 0) sessionConfig.mcpServers = servers;
+            else delete sessionConfig.mcpServers;
+        };
+        const createSession = async () => { await withLiveRelays(); return this._createCopilotSession(client, sessionConfig); };
+        const resumeSession = async () => { await withLiveRelays(); return this._resumeCopilotSession(client, sessionId, sessionConfig); };
 
         const sessionConfig: any = {
             sessionId,
@@ -4450,7 +4460,7 @@ export class SessionManager {
                 this.sessionClientKeys.set(sessionId, desiredClientKey);
             }
 
-            copilotSession = await this._createCopilotSession(client, sessionConfig);
+            copilotSession = await createSession();
         } else if (epochStart) {
             // Session regeneration: first turn of a fresh epoch whose chain is
             // empty (the caller verified via the lifecycle preamble). Epoch-
@@ -4463,7 +4473,7 @@ export class SessionManager {
             );
             await this._resetSessionStateForEpoch(sessionId, transcriptEpoch);
             this.sessionClientKeys.set(sessionId, desiredClientKey);
-            copilotSession = await this._createCopilotSession(client, sessionConfig);
+            copilotSession = await createSession();
             // Birth marker: the preamble's epoch invariant refuses to trust a
             // markerless dir under epoch >= 1, so stamp the incarnation the
             // moment it exists (version 0 = no commit yet).
@@ -4475,7 +4485,7 @@ export class SessionManager {
         } else if (turnIndex != null && turnIndex > 0) {
             if (fs.existsSync(sessionDir)) {
                 emitSessionManagerTrace(sessionId, "turn>0 resuming from local session directory", { trace });
-                copilotSession = await this._resumeCopilotSession(client, sessionId, sessionConfig);
+                copilotSession = await resumeSession();
             } else if (this.sessionStore && storedExists) {
                 emitSessionManagerTrace(sessionId, "turn>0 hydrating from session store before resume", { trace });
                 try {
@@ -4497,7 +4507,7 @@ export class SessionManager {
                     throw this._missingSessionStateError(sessionId, turnIndex, " Hydration completed but no local session directory was restored.");
                 }
                 emitSessionManagerTrace(sessionId, "turn>0 hydrate restored local session directory; resuming session", { trace });
-                copilotSession = await this._resumeCopilotSession(client, sessionId, sessionConfig);
+                copilotSession = await resumeSession();
             } else {
                 emitSessionManagerTrace(
                     sessionId,
@@ -4509,20 +4519,20 @@ export class SessionManager {
         } else {
             // Backward-compatible permissive path for older orchestration versions.
             if (fs.existsSync(sessionDir)) {
-                copilotSession = await this._resumeCopilotSession(client, sessionId, sessionConfig);
+                copilotSession = await resumeSession();
             } else if (this.sessionStore) {
                 try {
                     await this.sessionStore.hydrate(sessionId);
                     if (fs.existsSync(sessionDir)) {
-                        copilotSession = await this._resumeCopilotSession(client, sessionId, sessionConfig);
+                        copilotSession = await resumeSession();
                     } else {
-                        copilotSession = await this._createCopilotSession(client, sessionConfig);
+                        copilotSession = await createSession();
                     }
                 } catch {
-                    copilotSession = await this._createCopilotSession(client, sessionConfig);
+                    copilotSession = await createSession();
                 }
             } else {
-                copilotSession = await this._createCopilotSession(client, sessionConfig);
+                copilotSession = await createSession();
             }
         }
 
