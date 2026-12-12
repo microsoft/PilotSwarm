@@ -154,10 +154,11 @@ export interface IdentityTokenRequest {
      */
     deferApproval?: boolean;
     /**
-     * With deferApproval: wait up to this long (at most IDENTITY_DEFER_APPROVAL_MAX_WAIT_MS) for the owner's answer to
-     * the open request before answering IDENTITY_SIGNIN_PENDING. The same request and prompt are kept. Default: no wait.
+     * With deferApproval: wait until this time (epoch ms; at most IDENTITY_DEFER_APPROVAL_MAX_WAIT_MS after the call
+     * starts) for the owner's answer to the open request, then answer IDENTITY_SIGNIN_PENDING. The same request and
+     * prompt are kept. Default: no wait.
      */
-    deferApprovalWaitMs?: number;
+    deferApprovalUntil?: number;
 }
 
 export interface IdentityTokenCall {
@@ -500,7 +501,7 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
 
     /**
      * Deferred sign-in. Take the owner's answer to the open request when there is one; otherwise answer pending with
-     * the open request, or with a new one when none is open. With deferApprovalWaitMs the call first waits that long
+     * the open request, or with a new one when none is open. With deferApprovalUntil the call first waits until then
      * (capped) for the owner's answer to that same request.
      */
     async function deferredToken(req: IdentityTokenRequest & { owner: IdentityTokenOwner }, resource: IdentityTokenResource,
@@ -529,26 +530,62 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
         return awaitDeferred(req, resource, fresh, checkGrant);
     }
 
-    /** Waits the deferred call's bounded time for the owner's answer to this request, then answers pending. */
+    // Denials taken by a deferred waiter of this broker, by request id, so the other waiters on the same request see
+    // them too (a handoff is single use).
+    const takenDenials = new Map<string, number>();
+    const denialTaken = (requestId: string) => (takenDenials.get(requestId) ?? 0) > now();
+    const takeDeferredHandoff = async (requestId: string) => {
+        const handoff = await store.takeHandoff(requestId, now());
+        if (handoff?.status === "denied") {
+            for (const [id, until] of takenDenials) if (until <= now()) takenDenials.delete(id);
+            takenDenials.set(requestId, now() + 2 * IDENTITY_DEFER_APPROVAL_MAX_WAIT_MS);
+        }
+        return handoff;
+    };
+    const deniedForWaiter = () => new IdentitySessionError("The owner denied access to this resource.", IDENTITY_TOKEN_APPROVAL_DENIED, 403);
+
+    /**
+     * Waits until the deferred call's deadline for the owner's answer to this request, then answers pending. An answer
+     * that arrives after the deadline is still kept as the stored grant for the next call, and this call answers pending
+     * on time. A waiter that loses the request's answer to another waiter stops: a denial is reported as denied,
+     * anything else as pending. Nothing is sent in either case.
+     */
     async function awaitDeferred(req: IdentityTokenRequest & { owner: IdentityTokenOwner }, resource: IdentityTokenResource,
         pending: PendingRequest, checkGrant: (token: string, credential?: CredentialMetadata) => CredentialMetadata) {
         const late = () => signInPending(req, resource.displayName, pending);
-        const asked = req.deferApprovalWaitMs;
-        const waitMs = typeof asked === "number" && Number.isFinite(asked) && asked > 0 ? Math.min(asked, IDENTITY_DEFER_APPROVAL_MAX_WAIT_MS) : 0;
-        const deadline = Math.min(pending.expiresAt, now() + waitMs);
+        const until = req.deferApprovalUntil;
+        const deadline = Math.min(pending.expiresAt, typeof until === "number" && Number.isFinite(until) ? until : 0);
+        const accept = async (handoff: IdentityTokenHandoff) => {
+            const granted = await acceptHandoff(pending, handoff, late, checkGrant);
+            if (now() >= deadline) throw late();
+            return granted;
+        };
         for (;;) {
+            if (denialTaken(pending.requestId)) throw deniedForWaiter();
             const remaining = deadline - now();
             if (remaining <= 0) throw late();
             await sleep(Math.min(pollMs, remaining));
-            const handoff = await store.takeHandoff(pending.requestId, now());
-            if (handoff) return acceptHandoff(pending, handoff, late, checkGrant);
+            const handoff = await takeDeferredHandoff(pending.requestId);
+            if (handoff) return accept(handoff);
+            if (denialTaken(pending.requestId)) throw deniedForWaiter();
             // A revoke marker, cancel or tree delete hides the request: stop waiting at once.
             if (store.getRequest && !(await store.getRequest(pending.requestId))) throw revoked();
+            if (store.findOpenRequest) {
+                const open = await store.findOpenRequest(req.rootSessionId, req.resourceKey, req.owner, now());
+                if (open?.requestId !== pending.requestId || open.status !== "pending") {
+                    // Answered meanwhile: take the answer if it is still there; otherwise another waiter took it, so stop.
+                    const last = open?.requestId === pending.requestId ? await takeDeferredHandoff(pending.requestId) : null;
+                    if (last) return accept(last);
+                    if (denialTaken(pending.requestId)) throw deniedForWaiter();
+                    throw late();
+                }
+            }
         }
     }
 
     return {
         async getToken(request) {
+            const startedAt = now();
             const owner = request?.owner;
             if (!request?.rootSessionId || !request?.sessionId || !owner?.provider || !owner?.subject) {
                 throw new IdentitySessionError("User tokens are only available inside an identity session.", IDENTITY_TOKEN_NOT_IDENTITY_TREE, 400);
@@ -563,7 +600,13 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
             }
             // A resource whose scope cannot be bound is refused before any handoff, stored token or vault use.
             identityTokenRequestScope(resource);
-            const req = { ...request, owner: { provider: owner.provider, subject: owner.subject } };
+            const until = request.deferApprovalUntil;
+            const req = {
+                ...request,
+                owner: { provider: owner.provider, subject: owner.subject },
+                deferApprovalUntil: typeof until === "number" && Number.isFinite(until)
+                    ? Math.min(until, startedAt + IDENTITY_DEFER_APPROVAL_MAX_WAIT_MS) : undefined,
+            };
             const renewalKey = JSON.stringify([req.rootSessionId, req.resourceKey, owner.provider, owner.subject]);
             const expired = () => signInExpired(req.sessionId, resource.displayName);
             // Every token returned, from a handoff or the token store, must name its provider and kind and pass the

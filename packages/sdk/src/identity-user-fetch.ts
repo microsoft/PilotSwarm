@@ -126,8 +126,8 @@ export interface IdentityUserFetchInit {
      * carrying the approval link, request id and expiry; a later call after approval uses the cached token.
      */
     deferApproval?: boolean;
-    /** With deferApproval: first wait up to this long (capped by the broker) for the owner's answer. */
-    deferApprovalWaitMs?: number;
+    /** With deferApproval: first wait until this time (epoch ms; capped by the broker) for the owner's answer. */
+    deferApprovalUntil?: number;
 }
 
 export type IdentityUserFetch = (
@@ -445,7 +445,7 @@ export function createIdentityUserFetch(options: IdentityUserFetchOptions)
                 agent: typeof invocation?.agent === "string" ? invocation.agent : "",
                 call: { toolName, httpMethod: method, httpPath: url.pathname, url: url.href, describe },
                 ...(init.deferApproval === true ? { deferApproval: true,
-                    ...(init.deferApprovalWaitMs !== undefined ? { deferApprovalWaitMs: init.deferApprovalWaitMs } : {}) } : {}),
+                    ...(init.deferApprovalUntil !== undefined ? { deferApprovalUntil: init.deferApprovalUntil } : {}) } : {}),
             }));
         } catch (err: any) {
             if (err?.code === IDENTITY_SIGNIN_PENDING) throw signInPending(label, err);

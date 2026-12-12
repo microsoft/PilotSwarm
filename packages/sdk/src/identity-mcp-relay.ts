@@ -68,8 +68,8 @@ export type IdentityMcpRelaySend = (request: {
     method: string;
     headers: Record<string, string>;
     body: string | undefined;
-    /** How long the request may wait for the owner's sign-in before it answers IDENTITY_SIGNIN_PENDING. */
-    approvalWaitMs?: number;
+    /** Until when (epoch ms) the request may wait for the owner's sign-in before it answers IDENTITY_SIGNIN_PENDING. */
+    approvalUntil?: number;
 }) => Promise<Response>;
 
 class RelayError extends Error {
@@ -78,13 +78,14 @@ class RelayError extends Error {
 
 /** The send through the worker's delegation: the session's user fetch, audited under `mcp.<server>`. */
 export function identityMcpRelaySendFor(delegation: IdentityUserDelegation): IdentityMcpRelaySend {
-    return async ({ sessionId, server, resource, url, method, headers, body, approvalWaitMs }) => {
+    return async ({ sessionId, server, resource, url, method, headers, body, approvalUntil }) => {
         const toolName = `mcp.${server}`.slice(0, 64);
         const run = delegation.delegate(async () => currentIdentityUserFetch()!({
             audience: resource.resource,
             resourceKey: resource.key,
             describe: { routeTemplate: identityTokenMaskedPath(url.pathname), target: server },
-        }, url.href, { method, headers, deferApproval: true, deferApprovalWaitMs: approvalWaitMs ?? 0, ...(body !== undefined ? { body } : {}) }),
+        }, url.href, { method, headers, deferApproval: true,
+            ...(approvalUntil !== undefined ? { deferApprovalUntil: approvalUntil } : {}), ...(body !== undefined ? { body } : {}) }),
         sessionId, { toolName });
         return await run({}, { toolName }) as Response;
     };
@@ -137,6 +138,8 @@ export function createIdentityMcpRelayHost(options: {
     };
 
     const handleFrame = async (relay: Relay, frame: any): Promise<Record<string, unknown>> => {
+        // The sign-in wait counts from the frame's arrival, not from when the broker starts.
+        const approvalUntil = relay.approvalWaitMs > 0 ? now() + relay.approvalWaitMs : undefined;
         const id = frame?.id;
         if (!(typeof id === "number" || typeof id === "string")) throw new RelayError(IDENTITY_RELAY_FRAME_INVALID, "A request frame needs an id.");
         const method = typeof frame.method === "string" ? frame.method.toUpperCase() : "";
@@ -152,7 +155,7 @@ export function createIdentityMcpRelayHost(options: {
         }
         const body = typeof frame.body === "string" ? frame.body : undefined;
         const res = await send({ sessionId: relay.sessionId, server: relay.server, resource: relay.resource, url, method, headers, body,
-            approvalWaitMs: relay.approvalWaitMs });
+            ...(approvalUntil !== undefined ? { approvalUntil } : {}) });
         const out: Record<string, string> = {};
         for (const name of RESPONSE_HEADERS) { const v = res.headers.get(name); if (v !== null) out[name] = v; }
         return { id, status: res.status, headers: out, body: await res.text() };
