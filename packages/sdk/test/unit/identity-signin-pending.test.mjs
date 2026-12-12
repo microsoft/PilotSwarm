@@ -294,3 +294,67 @@ test("a waiter whose request was answered elsewhere stops at once with pending a
     assert.ok(ctx.now() - start < 45_000, "it stopped before the deadline");
     assert.equal(ctx.store.tokens.size, 0);
 });
+
+// The deadline settles the call by itself, even while a store read is outstanding, and the first read of an open
+// request follows the same deadline and denial rules as the later reads.
+const flush = async (turns = 30) => { for (let i = 0; i < turns; i++) await new Promise((resolve) => setImmediate(resolve)); };
+
+function manualTimers(ctx) {
+    const timers = [];
+    return {
+        setTimer: (ms, fn) => { const t = { at: ctx().now() + ms, fn, live: true }; timers.push(t); return () => { t.live = false; }; },
+        fireDue: () => { for (const t of timers) if (t.live && t.at <= ctx().now()) { t.live = false; t.fn(); } },
+    };
+}
+
+test("a slow first read of an open request answers pending at the deadline while the read is outstanding; its late approval is kept", async () => {
+    let ctxRef;
+    const timers = manualTimers(() => ctxRef);
+    const ctx = ctxRef = await deferred({ options: { setTimer: timers.setTimer } });
+    const opened = await ctx.broker.getToken(REQ).catch((e) => e);
+    assert.ok(pending(opened));
+    await ctx.handOff(TOKEN, ctx.now() + 75 * 60_000);
+    const take = ctx.store.takeHandoff.bind(ctx.store);
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    let reads = 0;
+    ctx.store.takeHandoff = async (id, nowMs) => { reads += 1; if (reads === 1) await gate; return take(id, nowMs); };
+    const start = ctx.now();
+    const until = start + 45_000;
+    let settled = null;
+    ctx.broker.getToken({ ...REQ, deferApprovalUntil: until })
+        .then(() => { settled = { at: ctx.now(), code: "token" }; }, (e) => { settled = { at: ctx.now(), code: e?.code }; });
+    await flush();
+    assert.equal(settled, null, "still waiting before the deadline");
+    ctx.advance(45_000);
+    timers.fireDue();
+    await flush();
+    assert.deepEqual(settled, { at: until, code: "IDENTITY_SIGNIN_PENDING" }, "pending is delivered at the deadline");
+    assert.equal(reads, 1, "the store read is still outstanding");
+    release();
+    await flush();
+    assert.deepEqual(settled, { at: until, code: "IDENTITY_SIGNIN_PENDING" }, "the late approval is not delivered to the expired call");
+    assert.equal(ctx.store.tokens.size, 1, "the late approval is kept as the stored grant");
+    const next = await ctx.broker.getToken(REQ);
+    assert.equal(next.token.reveal(), TOKEN);
+    assert.equal(ctx.events.length, 1, "no new prompt");
+});
+
+test("a first read that takes a denial stops a same-broker waiter on that request as denied", async () => {
+    let waiterStarted = false;
+    let second = null;
+    const ctx = await deferred({ onSleep: async (c) => {
+        if (waiterStarted || second) return;
+        waiterStarted = true;
+        const [request] = c.store.requests.values();
+        c.store.putHandoff(request.requestId, denial(request));
+        second = await c.broker.getToken({ ...REQ, deferApprovalUntil: c.now() + 45_000 }).then(() => "token", (e) => e?.code);
+    } });
+    assert.ok(pending(await ctx.broker.getToken(REQ).catch((e) => e)), "the request is open");
+    const start = ctx.now();
+    const first = await ctx.broker.getToken({ ...REQ, deferApprovalUntil: start + 45_000 }).then(() => "token", (e) => e?.code);
+    assert.equal(second, "IDENTITY_TOKEN_APPROVAL_DENIED", "the first read took the denial");
+    assert.equal(first, "IDENTITY_TOKEN_APPROVAL_DENIED", "the waiter sees it too");
+    assert.ok(ctx.now() - start < 45_000);
+    assert.equal(ctx.store.tokens.size, 0);
+});
