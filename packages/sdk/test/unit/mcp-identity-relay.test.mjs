@@ -356,6 +356,27 @@ for (const [name, refresh, kept] of [
     });
 }
 
+// Admission checks the catalog twice: before and after the capability pass, which awaits the owner lookup. A refresh in
+// between must not clear the relay requirement the first check recorded.
+test("a catalog refresh between the two admission checks: the relayed server is omitted, never started plain", async (t) => {
+    const relay = liveRelay(fs.mkdtempSync(path.join(os.tmpdir(), "ps-idrelay-admit-")));
+    t.after(() => fs.rmSync(relay.dir, { recursive: true, force: true }));
+    const { manager, configs } = managerFixture(t, relay);
+    const targets = manager.workerDefaults.mcpCredentialTargets;
+    const get = targets.get.bind(targets);
+    let refreshed = false;
+    // The first check reads the target; the refresh removes it before the second check.
+    targets.get = (name) => {
+        const value = get(name);
+        if (name === "cred" && !refreshed) { refreshed = true; targets.delete("cred"); }
+        return value;
+    };
+    await manager.getOrCreate("id-root", { toolNames: [] }, { turnIndex: 0 });
+    assert.ok(refreshed, "the refresh landed after the first check");
+    const cred = configs.at(-1).mcpServers?.cred;
+    assert.equal(cred, undefined, `the server must be omitted, got ${JSON.stringify(cred)}`);
+});
+
 // The CLI drops an MCP server whose first request answers IDENTITY_SIGNIN_PENDING. After the owner approves, the next
 // turn must recreate the session so the server connects again; otherwise its tools never come back.
 test("a server that answered sign-in pending reconnects on the next turn; without one, the warm session is kept", async (t) => {
