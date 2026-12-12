@@ -1,5 +1,5 @@
 ---- MODULE TurnControlAttemptFence ----
-\* Formal model of CMS Migration 0108: attempt-scoped fence on
+\* Formal model of CMS Migration 0109: attempt-scoped fence on
 \* cms_complete_turn_writeback (microsoft/PilotSwarm issue #386).
 \*
 \* Each DB stored procedure (cms_turn_start, cms_turn_control_add,
@@ -19,7 +19,7 @@ CONSTANTS
     Attempts,       \* Finite set of attempt IDs, e.g. {"a1", "a2", "a3"}
     MaxTurn,        \* Highest turn index (0..MaxTurn), e.g. 1
     MaxControls,    \* Bound on tracked open controls per turn, e.g. 2
-    FenceEnabled,   \* TRUE = migration 0108 guard; FALSE = migration 0082 guard (fault mode)
+    FenceEnabled,   \* TRUE = migration 0109 guard; FALSE = migration 0082 guard (fault mode)
     AllowLateStart  \* FALSE = no cut in-flight turnStart after new owner starts; TRUE = fault mode
 
 ASSUME MaxTurn \in Nat /\ MaxTurn >= 1
@@ -137,7 +137,7 @@ QueueWriteback(a) ==
 
 \* ── Atomic DB action 2: cms_complete_turn_writeback(..., p_attempt_id) ──
 \* A stale attempt may send either its own attempt id (24-arg new worker) or
-\* NULL/"NONE" (23-arg pre-0108 worker). The live lock holder sends its own id.
+\* NULL/"NONE" (23-arg pre-0109 worker). The live lock holder sends its own id.
 ExecWriteback(a, asLegacy23Arg) ==
     /\ attPhase[a] = "queued_wb"
     /\ (a = lockHolder => ~asLegacy23Arg)

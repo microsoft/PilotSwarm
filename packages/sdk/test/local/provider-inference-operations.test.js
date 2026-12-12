@@ -603,40 +603,40 @@ describe("provider_inference_operations ledger", () => {
     });
 });
 
-describe("decision performance migration 0107 (issue #343)", () => {
+describe("decision performance migration 0108 (issue #343)", () => {
     const OWNER_SETTLED_INDEX = "provider_inference_operations_owner_settled";
     const PROVIDER_SETTLED_INDEX = "provider_inference_operations_provider_settled";
 
-    it("upgrades 0106 to 0107 idempotently, matches fresh install, preserves chat ledger, and escapes quoted schema", { timeout: TIMEOUT }, async () => {
-        const entry = CMS_MIGRATIONS("registry_check").find((m) => m.version === "0107");
-        expect(entry, "migration 0107 must be registered").toBeDefined();
+    it("upgrades 0107 to 0108 idempotently, matches fresh install, preserves chat ledger, and escapes quoted schema", { timeout: TIMEOUT }, async () => {
+        const entry = CMS_MIGRATIONS("registry_check").find((m) => m.version === "0108");
+        expect(entry, "migration 0108 must be registered").toBeDefined();
         expect(entry.name).toBe("decision_performance");
 
         const pool = new pg.Pool({ connectionString: getEnv().store, max: 2 });
         const id = tag();
-        const upgraded = `pio107_${id}_u`, fresh = `pio107_${id}_f`, quoted = `pio107_${id}_"q`;
+        const upgraded = `pio108_${id}_u`, fresh = `pio108_${id}_f`, quoted = `pio108_${id}_"q`;
         const query = (sql, params) => pool.query(sql, params);
         const qId = (s) => `"${s.replace(/"/g, '""')}"`;
         try {
-            await runMigrations(pool, upgraded, CMS_MIGRATIONS(upgraded).filter((m) => m.version <= "0106"), CMS_LOCK_SEED);
-            await query(`SELECT ${qId(upgraded)}.cms_provider_settle_turn('chat-0106', 0, 'team', 'team:gpt', NULL, 'user', NULL, 40, 10, 0, 0)`);
+            await runMigrations(pool, upgraded, CMS_MIGRATIONS(upgraded).filter((m) => m.version <= "0107"), CMS_LOCK_SEED);
+            await query(`SELECT ${qId(upgraded)}.cms_provider_settle_turn('chat-0107', 0, 'team', 'team:gpt', NULL, 'user', NULL, 40, 10, 0, 0)`);
             const before = await schemaSnapshot(query, upgraded);
 
-            // Warm connection calls summary helpers before 0107 to verify rolling-deploy safety.
+            // Warm connection calls summary helpers before 0108 to verify rolling-deploy safety.
             const warm = await pool.connect();
             try {
                 await warm.query(`SELECT ${qId(upgraded)}.cms_provider_usage_summary(NULL, TRUE, 7, NULL)`);
                 await warm.query(`SELECT ${qId(upgraded)}.cms_provider_usage_agents(NULL, TRUE, 7, NULL)`);
                 await warm.query(`SELECT ${qId(upgraded)}.cms_provider_usage_agents_cluster(NULL, TRUE, 7, NULL)`);
 
-                await runMigrations(pool, upgraded, CMS_MIGRATIONS(upgraded).filter((m) => m.version <= "0107"), CMS_LOCK_SEED);
+                await runMigrations(pool, upgraded, CMS_MIGRATIONS(upgraded).filter((m) => m.version <= "0108"), CMS_LOCK_SEED);
                 const after = await schemaSnapshot(query, upgraded);
                 expect(chatLedger(after)).toEqual(chatLedger(before));
 
-                await rerun(query, CMS_MIGRATIONS(upgraded).find((m) => m.version === "0107"));
+                await rerun(query, CMS_MIGRATIONS(upgraded).find((m) => m.version === "0108"));
                 expect(snapshotDifferences(after, await schemaSnapshot(query, upgraded))).toEqual({});
 
-                await runMigrations(pool, fresh, CMS_MIGRATIONS(fresh).filter((m) => m.version <= "0107"), CMS_LOCK_SEED);
+                await runMigrations(pool, fresh, CMS_MIGRATIONS(fresh).filter((m) => m.version <= "0108"), CMS_LOCK_SEED);
                 const installed = await schemaSnapshot(query, fresh);
                 const catalogOnly = ({ data, ...rest }) => rest;
                 expect(snapshotDifferences(catalogOnly(after), catalogOnly(installed))).toEqual({});
@@ -650,12 +650,12 @@ describe("decision performance migration 0107 (issue #343)", () => {
                 warm.release();
             }
 
-            // Quote-bearing schema name executes migration 0107 cleanly.
-            const plain = `pio107_${id}_p`;
+            // Quote-bearing schema name executes migration 0108 cleanly.
+            const plain = `pio108_${id}_p`;
             try {
-                await runMigrations(pool, plain, CMS_MIGRATIONS(plain).filter((m) => m.version <= "0106"), CMS_LOCK_SEED);
+                await runMigrations(pool, plain, CMS_MIGRATIONS(plain).filter((m) => m.version <= "0107"), CMS_LOCK_SEED);
                 await query(`ALTER SCHEMA ${qId(plain)} RENAME TO ${qId(quoted)}`);
-                await rerun(query, CMS_MIGRATIONS(quoted).find((m) => m.version === "0107"));
+                await rerun(query, CMS_MIGRATIONS(quoted).find((m) => m.version === "0108"));
                 const sharedRows = await query(`SELECT * FROM ${qId(quoted)}.cms_provider_shared_credentials()`);
                 expect(sharedRows.rows).toEqual([]);
             } finally {
@@ -672,7 +672,7 @@ describe("decision performance migration 0107 (issue #343)", () => {
 
     it("creates valid partial composite indexes and EXPLAIN uses them for owner and provider summary reads", { timeout: TIMEOUT }, async () => {
         const pool = new pg.Pool({ connectionString: getEnv().store, max: 2 });
-        const schema = `pio107_${tag()}_idx`;
+        const schema = `pio108_${tag()}_idx`;
         try {
             await runCmsMigrations(pool, schema);
             const { rows: idxRows } = await pool.query(
@@ -743,7 +743,7 @@ describe("decision performance migration 0107 (issue #343)", () => {
 
     it("summary-row helpers survive adding a new column to provider_usage_ledger", { timeout: TIMEOUT }, async () => {
         const pool = new pg.Pool({ connectionString: getEnv().store, max: 2 });
-        const schema = `pio107_${tag()}_col`;
+        const schema = `pio108_${tag()}_col`;
         try {
             await runCmsMigrations(pool, schema);
             const store = new ProviderStore(pool, schema);
@@ -782,7 +782,7 @@ describe("decision performance migration 0107 (issue #343)", () => {
 
     it("ProviderStore.sharedCredentials filters to class = 'shared' in SQL and excludes personal secrets", { timeout: TIMEOUT }, async () => {
         const pool = new pg.Pool({ connectionString: getEnv().store, max: 2 });
-        const schema = `pio107_${tag()}_cred`;
+        const schema = `pio108_${tag()}_cred`;
         try {
             await runCmsMigrations(pool, schema);
             const store = new ProviderStore(pool, schema);

@@ -349,6 +349,8 @@ export function stageManifests({ service, envName, env, stagingDir }) {
       // This optional public JSON string must also work for older stamps and
       // explicitly blank inputs without loosening substitute-env's general gate.
       PORTAL_API_CORS_ALLOWED_ORIGINS: String(env.PORTAL_API_CORS_ALLOWED_ORIGINS ?? "").trim() || "__PS_UNSET__",
+      // Empty means the copilot.sdk_v2 flag decides; the worker reads the sentinel as unset.
+      PILOTSWARM_COPILOT_SDK_V2: String(env.PILOTSWARM_COPILOT_SDK_V2 ?? "").trim() || "__PS_UNSET__",
     },
     omittedKeys: [
       ...(runtimeService ? databaseOverlayOmittedKeys(env) : []),

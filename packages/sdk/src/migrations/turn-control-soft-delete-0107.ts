@@ -1,5 +1,5 @@
 /**
- * Migration 0106 — Close open turn controls and carried steers when a session
+ * Migration 0107 — Close open turn controls and carried steers when a session
  * is soft-deleted.
  *
  * Replaces `cms_soft_delete_session` so every terminal path closes open turn

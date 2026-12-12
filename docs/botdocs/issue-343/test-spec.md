@@ -24,7 +24,7 @@ Local vitest suites that call `preflightChecks()` without hitting a model requir
 
 | Case | What it proves | Expected failure before fix |
 |---|---|---|
-| Migration `0107` shape | `0107` is registered after `0106`, uses `steps` with `CONCURRENTLY`, escapes quote-bearing schemas, defines `RETURNS TABLE` without `SETOF` or `l.*`, and defines `cms_provider_shared_credentials`. | Migration `0107` is not registered. |
+| Migration `0108` shape | `0108` is registered after `0107`, uses `steps` with `CONCURRENTLY`, escapes quote-bearing schemas, defines `RETURNS TABLE` without `SETOF` or `l.*`, and defines `cms_provider_shared_credentials`. | Migration `0108` is not registered. |
 | `ProviderStore.sharedCredentials()` | Calls `cms_provider_shared_credentials()` with no inline `FROM provider_instances` query and maps every `ProviderCredential` field. | `store.sharedCredentials` is not a function. |
 | Management Decision Start (`start` and `publish_and_start`) | Calling both `decisionCapability` and `resolveDecisionProviderBindings` on one host invokes `sharedCredentials()` once and `allCredentials()` zero times. | Calls `allCredentials()` 2 or 3 times; `sharedCredentials()` called 0 times. |
 | Management `getWorkflowCapabilities()` | Calls `sharedCredentials()` once and `allCredentials()` zero times. | Calls `allCredentials()` instead of `sharedCredentials()`. |
@@ -35,11 +35,11 @@ Local vitest suites that call `preflightChecks()` without hitting a model requir
 
 | Case | What it proves | Expected failure before fix |
 |---|---|---|
-| Upgrade, rerun idempotency, fresh parity, quoted schema | Upgrading from `0106` to `0107` leaves `provider_usage_ledger` unchanged, reruns as a no-op, matches a fresh install, and succeeds on schema `pilot"swarm`. | Migration `0107` is missing. |
+| Upgrade, rerun idempotency, fresh parity, quoted schema | Upgrading from `0107` to `0108` leaves `provider_usage_ledger` unchanged, reruns as a no-op, matches a fresh install, and succeeds on schema `pilot"swarm`. | Migration `0108` is missing. |
 | New partial composite indexes | Both `provider_inference_operations_owner_settled` and `provider_inference_operations_provider_settled` exist, are `indisvalid` and `indisready`, have predicate `(settled_at IS NOT NULL)`, and exact key columns. | Query returns 0 matching indexes. |
 | Live PG16 `EXPLAIN` index usage | On 5,000 seeded settled rows after `ANALYZE`, per-owner `cms_provider_usage_summary_rows` uses `provider_inference_operations_owner_settled` and per-provider uses `provider_inference_operations_provider_settled`; `p_viewer IS NULL` still matches `owner_user_id IS NULL`. | `EXPLAIN` shows `Seq Scan on provider_inference_operations` for both queries. |
 | Positional decoupling after `ALTER TABLE` | After `ALTER TABLE provider_usage_ledger ADD COLUMN extra_future_col TEXT`, `cms_provider_usage_summary_rows`, `cms_provider_usage_summary_rows_cluster`, `cms_provider_usage_summary`, `cms_provider_usage_agents`, and `cms_provider_usage_agents_cluster` all succeed with exact totals. | Fails with `each UNION query must have the same number of columns` and `return type mismatch`. |
-| Warm-client rolling deploy check | A connection that called `cms_provider_usage_summary` before `0107` continues to succeed after `0107` is applied. | Migration `0107` is missing. |
+| Warm-client rolling deploy check | A connection that called `cms_provider_usage_summary` before `0108` continues to succeed after `0108` is applied. | Migration `0108` is missing. |
 | SQL-filtered `sharedCredentials()` | With both shared and personal rows in `provider_instances`, `store.sharedCredentials()` returns only `class = 'shared'` rows (zero personal secrets) in `(created_at, name)` order. | `store.sharedCredentials` is not a function. |
 
 ## Existing Targeted Tests Covering Touched Code

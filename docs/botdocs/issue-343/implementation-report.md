@@ -2,20 +2,20 @@
 
 - **Issue:** [microsoft/PilotSwarm#343](https://github.com/microsoft/PilotSwarm/issues/343)
 - **Branch:** `waldemort/issue-343-decision-performance-inference-ledger-in`
-- **Stacked base:** `waldemort/issue-175-deleting-a-live-session-should-close-its` (`c8bf993101952cff5714a1ce63a876577faa5a87`, migration `0106`)
+- **Stacked base:** `waldemort/issue-175-deleting-a-live-session-should-close-its` (`c8bf993101952cff5714a1ce63a876577faa5a87`, migration `0107`)
 - **Upstream `origin/main`:** `03c00d0d3175857afd5893ffc895bffaac5d4a19` (merged; already an ancestor)
 - **Review status:** Approved in Round 1 (0 blockers)
 
 ## What Changed and Why
 
-This change resolves all three Decision performance and SQL coupling findings from issue #343 with one new CMS migration (`0107`) and per-request credential sharing.
+This change resolves all three Decision performance and SQL coupling findings from issue #343 with one new CMS migration (`0108`) and per-request credential sharing.
 
 | Area | Change | Why |
 |---|---|---|
 | Inference-ledger indexes | Added partial composite indexes `provider_inference_operations_owner_settled (owner_user_id, settled_at DESC)` and `provider_inference_operations_provider_settled (provider_name, settled_at DESC)` where `settled_at IS NOT NULL`, built via `CREATE INDEX CONCURRENTLY`. | Prevents full settled-window scans on per-owner and per-provider Decision usage reads without blocking live writes during rollout. |
 | Summary-row positional safety & indexability | Replaced `cms_provider_usage_summary_rows` and `cms_provider_usage_summary_rows_cluster` with explicit 13-column `RETURNS TABLE(...)` definitions, named column projection on `provider_usage_ledger`, and B-tree-indexable owner predicates (`= / IS NULL` instead of `IS NOT DISTINCT FROM`). | Prevents call-time breakage when a future migration adds a column to `provider_usage_ledger`, and lets PostgreSQL 16 choose the new owner index. |
 | Shared credential reads | Added `cms_provider_shared_credentials()` (`WHERE class = 'shared'`) and `ProviderStore.sharedCredentials()`; added per-request memoization via `_workflowDecisionAdmission()` in `management-client.ts` and `client.ts` (wired in `worker.ts` and `session-proxy.ts`); switched `getWorkflowCapabilities()` to `sharedCredentials()`. | Replaces 2–3 unfiltered `allCredentials()` reads per Decision Start with 1 SQL-filtered shared read. Avoids transferring personal secrets and adds zero inline SQL. |
-| Migration pin | Updated `packages/sdk/test/fixtures/composition-migrations.json` for migration `0107` and its diff note. | Keeps `tool-composition-historical.test.js` inventory hashes synchronized under the owner's `existing-test-edit` relaxation for pin files. |
+| Migration pin | Updated `packages/sdk/test/fixtures/composition-migrations.json` for migration `0108` and its diff note. | Keeps `tool-composition-historical.test.js` inventory hashes synchronized under the owner's `existing-test-edit` relaxation for pin files. |
 
 ## PostgreSQL 16 `EXPLAIN` Evidence
 
@@ -45,7 +45,7 @@ Append
 
 ## Deviations from the Specs
 
-1. **Quoted-schema test execution:** `pg-migrator.ts` creates schemas without escaping double quotes. The quoted-schema test runs migration `0107` steps after `ALTER SCHEMA ... RENAME TO`, matching `provider-decision-default.test.js`.
+1. **Quoted-schema test execution:** `pg-migrator.ts` creates schemas without escaping double quotes. The quoted-schema test runs migration `0108` steps after `ALTER SCHEMA ... RENAME TO`, matching `provider-decision-default.test.js`.
 2. **Local `.env` for `provider-budgets.test.js`:** `provider-budgets.test.js` reads `PS_TEST_DATABASE_URL` (rather than `DATABASE_URL`), so the local `.env` sets both variables to port `55343`.
 3. **Round 1 polish:** Moved the `allCredentials()` doc comment back above `allCredentials()`. Removed unused signatures from `worker.ts`'s `_spawnSdkClient` type and tightened `design-spec.md`.
 
@@ -85,8 +85,8 @@ No public SDK export, management-client method, Web API route, MCP tool, event s
 
 | Relaxed rule | Why the fix requires it | Exact scope touched | Owner approval |
 |---|---|---|---|
-| `sql-migration` | Adding two composite indexes, decoupling `cms_provider_usage_summary_rows` from `SETOF provider_usage_ledger`, and adding `cms_provider_shared_credentials()` without inline SQL require one new CMS migration. | New migration `0107` (`decision_performance`): `packages/sdk/src/migrations/decision-performance-0107.ts`, `packages/sdk/src/migrations/0107_diff.md`, and 2-line registration in `packages/sdk/src/cms-migrations.ts`. Objects changed: indexes `provider_inference_operations_owner_settled` and `provider_inference_operations_provider_settled`; functions `cms_provider_usage_summary_rows`, `cms_provider_usage_summary_rows_cluster`, and `cms_provider_shared_credentials`. | Approved by Affan Dar on 2026-12-11 (PST) in the starting Blackfinger session for issue #343. |
-| `existing-test-edit` | Adding migration `0107` changes the directory listing and `cms-migrations.ts` blob hash pinned by `tool-composition-historical.test.js`. | Only `packages/sdk/test/fixtures/composition-migrations.json`: update `src/cms-migrations.ts` blob SHA-1 and add entries for `src/migrations/0107_diff.md` and `src/migrations/decision-performance-0107.ts`. No test assertions edited. | Approved by Affan Dar on 2026-12-11 (PST) for migration pin files only. |
+| `sql-migration` | Adding two composite indexes, decoupling `cms_provider_usage_summary_rows` from `SETOF provider_usage_ledger`, and adding `cms_provider_shared_credentials()` without inline SQL require one new CMS migration. | New migration `0108` (`decision_performance`): `packages/sdk/src/migrations/decision-performance-0108.ts`, `packages/sdk/src/migrations/0108_diff.md`, and 2-line registration in `packages/sdk/src/cms-migrations.ts`. Objects changed: indexes `provider_inference_operations_owner_settled` and `provider_inference_operations_provider_settled`; functions `cms_provider_usage_summary_rows`, `cms_provider_usage_summary_rows_cluster`, and `cms_provider_shared_credentials`. | Approved by Affan Dar on 2026-12-11 (PST) in the starting Blackfinger session for issue #343. |
+| `existing-test-edit` | Adding migration `0108` changes the directory listing and `cms-migrations.ts` blob hash pinned by `tool-composition-historical.test.js`. | Only `packages/sdk/test/fixtures/composition-migrations.json`: update `src/cms-migrations.ts` blob SHA-1 and add entries for `src/migrations/0108_diff.md` and `src/migrations/decision-performance-0108.ts`. No test assertions edited. | Approved by Affan Dar on 2026-12-11 (PST) for migration pin files only. |
 
 ### Exact Existing Test/Fixture Diff Check
 
@@ -104,19 +104,19 @@ Verified with `git diff --stat c8bf99310195...HEAD -- packages/sdk/test/` and `g
    },
 @@ -263,6 +263,10 @@
 +  {
-+    "path": "src/migrations/0107_diff.md",
++    "path": "src/migrations/0108_diff.md",
 +    "blob": "266d8ad12a8d421e484257f8d40b0bca8f34ce2d"
 +  },
 @@ -283,6 +287,10 @@
 +  {
-+    "path": "src/migrations/decision-performance-0107.ts",
++    "path": "src/migrations/decision-performance-0108.ts",
 +    "blob": "910208d2ceb61cb3284fcbc388428d7c8d3309d7"
 +  },
 ```
 
 ## Changelog entry
 
-- **Decision performance (#343):** Added CMS migration `0107` (`decision_performance`) with two concurrent partial composite indexes on `provider_inference_operations`. Replaced `cms_provider_usage_summary_rows` and `cms_provider_usage_summary_rows_cluster` with explicit 13-column `RETURNS TABLE` definitions and indexable owner predicates. Added `cms_provider_shared_credentials()` so Workflow Decision Start and `getWorkflowCapabilities()` read only shared credentials once per request.
+- **Decision performance (#343):** Added CMS migration `0108` (`decision_performance`) with two concurrent partial composite indexes on `provider_inference_operations`. Replaced `cms_provider_usage_summary_rows` and `cms_provider_usage_summary_rows_cluster` with explicit 13-column `RETURNS TABLE` definitions and indexable owner predicates. Added `cms_provider_shared_credentials()` so Workflow Decision Start and `getWorkflowCapabilities()` read only shared credentials once per request.
 
 ## Follow-ups
 

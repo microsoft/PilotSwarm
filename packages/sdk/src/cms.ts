@@ -79,7 +79,7 @@ export interface CompleteTurnWritebackInput extends InsertTurnMetricInput {
     lastError: string | null;
     waitReason: string | null;
     currentIteration: number;
-    /** Optional per-attempt identifier (migration 0108) fencing late writebacks at the same turn index. */
+    /** Optional per-attempt identifier (migration 0109) fencing late writebacks at the same turn index. */
     attemptId?: string | null;
 }
 

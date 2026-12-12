@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { CopilotClient } from "@github/copilot-sdk";
 import { z } from "zod";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createCopilotClient } from "../../src/copilot-client.ts";
+import { copilotSessionOptionsForTest } from "../helpers/copilot-sdk-test-options.mjs";
 import { SessionManager } from "../../src/session-manager.ts";
 import { resolveWorkflowCapabilitySnapshot, retryWorkflowPackageCheck } from "../../src/workflow/package-pins.ts";
 import { captureWorkflowTools, WorkflowToolAuthorityError, workflowToolGrant } from "../../src/workflow/tool-policy.ts";
@@ -15,7 +16,7 @@ describe("FB-032 deployment compatibility", () => {
     it("a fresh pooled CLI does not retain an expired package-call budget", { timeout: 60_000 }, async () => {
         const directory = await mkdtemp(join(tmpdir(), "workflow-cold-pins-"));
         const provider = await createNativeCopilotProvider(() => { throw new Error("Unexpected inference"); });
-        const client = new CopilotClient({ env: { ...process.env, COPILOT_HOME: join(directory, "home") }, logLevel: "error" });
+        const client = createCopilotClient({ env: { ...process.env, COPILOT_HOME: join(directory, "home") }, logLevel: "error" });
         const revision = "a".repeat(64);
         let session;
         const source = { id: "fixture-id", packageId: "fixture-id", name: "fixture-tools", source: "published",
@@ -46,9 +47,9 @@ describe("FB-032 deployment compatibility", () => {
             } };
         source.tools.set(tool.name, tool);
         try {
-            session = await retryWorkflowPackageCheck(tool.name, () => manager._createCopilotSession(client, {
+            session = await retryWorkflowPackageCheck(tool.name, () => manager._createCopilotSession(client, copilotSessionOptionsForTest({
                 model: "gpt-test", provider: { type: "openai", baseUrl: provider.baseUrl, apiKey: "fixture" }, tools: [tool],
-            }));
+            })));
             await session.rpc.tools.initializeAndValidate();
             manager.sessions.set("parent", { getWorkflowToolSession: () => session });
             manager.workflowParentConfigs.set("parent", {});
@@ -151,16 +152,16 @@ describe("FB-032 deployment compatibility", () => {
     it("matches real CLI contracts for Zod and parameterless registered tools", { timeout: 60_000 }, async () => {
         const directory = await mkdtemp(join(tmpdir(), "workflow-wire-pins-"));
         const provider = await createNativeCopilotProvider(() => { throw new Error("Unexpected inference"); });
-        const client = new CopilotClient({ env: { ...process.env, COPILOT_HOME: join(directory, "home") }, logLevel: "error" });
+        const client = createCopilotClient({ env: { ...process.env, COPILOT_HOME: join(directory, "home") }, logLevel: "error" });
         let session;
         try {
             const tools = [
                 { name: "wire_zod", description: "Fixture", parameters: z.object({ value: z.string() }), handler: async () => "zod" },
                 { name: "wire_empty", description: "Fixture", handler: async () => "empty" },
             ];
-            session = await client.createSession({ model: "gpt-test", provider: {
+            session = await client.createSession(copilotSessionOptionsForTest({ model: "gpt-test", provider: {
                 type: "openai", baseUrl: provider.baseUrl, apiKey: "fixture",
-            }, tools });
+            }, tools }));
             await session.rpc.tools.initializeAndValidate();
             const metadata = await session.rpc.tools.getCurrentMetadata();
             const source = { id: "static:wire", name: "wire", source: "static", revision: "wire",

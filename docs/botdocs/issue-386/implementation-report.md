@@ -3,7 +3,7 @@
 **Status:** Ready for Merge (Review Approved in Round 2)
 **Repository:** `microsoft/PilotSwarm`
 **Branch:** `waldemort/issue-386-a-cancelled-turn-attempt-s-cms-writeback`
-**Stacked base:** `waldemort/issue-343-decision-performance-inference-ledger-in` (`65664e9e5`, migration `0107`)
+**Stacked base:** `waldemort/issue-343-decision-performance-inference-ledger-in` (`65664e9e5`, migration `0108`)
 **Upstream main:** `03c00d0d3`
 **Issue:** [microsoft/PilotSwarm#386](https://github.com/microsoft/PilotSwarm/issues/386)
 
@@ -11,7 +11,7 @@
 
 ## Summary
 
-This change fixes [microsoft/PilotSwarm#386](https://github.com/microsoft/PilotSwarm/issues/386) by adding CMS migration `0108` (`turn_control_attempt_fence`) stacked after migration `0107`. Each `runTurn` turn-control attempt generates a UUID (`attemptId`) and passes it to `cms_turn_start` and `cms_complete_turn_writeback`. When a cancelled attempt's delayed writeback arrives after a retry started at the same turn index, PostgreSQL skips the `sessions` update and returns `false`. The retry stays active for Stop and Steer, while the stale attempt's metrics are still recorded.
+This change fixes [microsoft/PilotSwarm#386](https://github.com/microsoft/PilotSwarm/issues/386) by adding CMS migration `0109` (`turn_control_attempt_fence`) stacked after migration `0108`. Each `runTurn` turn-control attempt generates a UUID (`attemptId`) and passes it to `cms_turn_start` and `cms_complete_turn_writeback`. When a cancelled attempt's delayed writeback arrives after a retry started at the same turn index, PostgreSQL skips the `sessions` update and returns `false`. The retry stays active for Stop and Steer, while the stale attempt's metrics are still recorded.
 
 ---
 
@@ -19,12 +19,12 @@ This change fixes [microsoft/PilotSwarm#386](https://github.com/microsoft/PilotS
 
 | Component | Change | Reason |
 |---|---|---|
-| `packages/sdk/src/migrations/turn-control-attempt-fence-0108.ts` & `0108_diff.md` | Added nullable `sessions.active_turn_attempt TEXT`; added optional trailing `p_attempt TEXT DEFAULT NULL` to `cms_turn_start` and `p_attempt_id TEXT DEFAULT NULL` to `cms_complete_turn_writeback`; reset `active_turn_attempt = NULL` in `cms_turn_lifetime_reset` and `cms_archive_system_session_for_restart`. | Migration `0082` fenced only on `turn_high <= p_turn_index`, which cannot distinguish two attempts at the same turn index. Keeping `active_turn_attempt` pinned to `turn_high` also blocks late writebacks arriving after the winning retry finishes. |
-| `packages/sdk/src/cms-migrations.ts` | Registered `0108 turn_control_attempt_fence` directly after `0107`. | Standard sequential CMS migration registration. |
+| `packages/sdk/src/migrations/turn-control-attempt-fence-0109.ts` & `0109_diff.md` | Added nullable `sessions.active_turn_attempt TEXT`; added optional trailing `p_attempt TEXT DEFAULT NULL` to `cms_turn_start` and `p_attempt_id TEXT DEFAULT NULL` to `cms_complete_turn_writeback`; reset `active_turn_attempt = NULL` in `cms_turn_lifetime_reset` and `cms_archive_system_session_for_restart`. | Migration `0082` fenced only on `turn_high <= p_turn_index`, which cannot distinguish two attempts at the same turn index. Keeping `active_turn_attempt` pinned to `turn_high` also blocks late writebacks arriving after the winning retry finishes. |
+| `packages/sdk/src/cms-migrations.ts` | Registered `0109 turn_control_attempt_fence` directly after `0108`. | Standard sequential CMS migration registration. |
 | `packages/sdk/src/cms.ts` | Added optional `attemptId` to `CompleteTurnWritebackInput`, `SessionCatalog.turnStart`, and `PgSessionCatalog`. | Passes 5-arg `cms_turn_start` and 24-arg `cms_complete_turn_writeback` when supplied, and keeps 4-arg / 23-arg dispatch when omitted. |
 | `packages/sdk/src/session-proxy.ts` | Added `attemptId: randomUUID()` to `tc`, checked `lockCut()` before every `turnStart` call inside `cmsRetryCritical`, and passed `attemptId` to `turnStart` and `completeTurnWriteback`. | Distinguishes each `runTurn` attempt and prevents a cancelled attempt's `turnStart` retry loop from overwriting the live retry's `active_turn_attempt`. |
-| `packages/sdk/test/fixtures/composition-migrations.json` | Updated `src/cms-migrations.ts` git-blob hash and added entries for `0108_diff.md` and `turn-control-attempt-fence-0108.ts`. | Required migration inventory pin update under the owner's pin-file relaxation. |
-| Regression tests | Created `turn-control-attempt-fence-0108.test.mjs` and `turn-control-attempt-fence.test.js`; appended a new `describe` block to `turn-control-cms.test.js`. | Covers RED-to-GREEN SQL fence, 23-arg compatibility, 0107-to-0108 upgrade, lifetime resets, PG16 `runTurnV4` race replay, and `lockCut()` retry stopping. |
+| `packages/sdk/test/fixtures/composition-migrations.json` | Updated `src/cms-migrations.ts` git-blob hash and added entries for `0109_diff.md` and `turn-control-attempt-fence-0109.ts`. | Required migration inventory pin update under the owner's pin-file relaxation. |
+| Regression tests | Created `turn-control-attempt-fence-0109.test.mjs` and `turn-control-attempt-fence.test.js`; appended a new `describe` block to `turn-control-cms.test.js`. | Covers RED-to-GREEN SQL fence, 23-arg compatibility, 0108-to-0109 upgrade, lifetime resets, PG16 `runTurnV4` race replay, and `lockCut()` retry stopping. |
 | Formal verification | Created `docs/formal/TurnControlAttemptFence.tla` plus four `.cfg` files and indexed the model in `docs/formal/README.md`. | Verifies attempt-fence safety, non-vacuity witness, `0082` fault proof, and documented `AllowLateStart` residual-limit fault proof with exhaustive TLC. |
 
 ---
@@ -43,7 +43,7 @@ All tests ran on `pse-devws4` with Node `v24.22.1`, ambient `PG*` and `AZURE_*` 
 
 | Phase / Check | Command | Pass | Fail | Skipped | Result |
 |---|---|---|---|---|---|
-| RED (before fix) | `node --test packages/sdk/test/unit/turn-control-attempt-fence-0108.test.mjs` | 0 | 3 | 0 | Failed as expected |
+| RED (before fix) | `node --test packages/sdk/test/unit/turn-control-attempt-fence-0109.test.mjs` | 0 | 3 | 0 | Failed as expected |
 | RED (before fix) | `vitest run test/local/turn-control-attempt-fence.test.js` | 0 | 1 | 0 | Failed as expected (`hasControls: true`) |
 | RED (before fix) | `vitest run test/local/turn-control-cms.test.js test/local/turn-control-run-turn.test.js -t "attempt-scoped"` | 0 | 5 | 96 | Failed as expected |
 | Build | `npm run build` | — | 0 | — | Passed |
@@ -77,8 +77,8 @@ No existing SDK export, Web API route, MCP tool, CLI flag, event payload field, 
 
 | Rule | Why required | Exact changes touched | Approval |
 |---|---|---|---|
-| `sql-migration` | Fencing concurrent writebacks at the same turn index requires a new column on `sessions` and updated `cms_turn_start`, `cms_complete_turn_writeback`, `cms_turn_lifetime_reset`, and `cms_archive_system_session_for_restart` procedures. | New migration `0108` (`turn_control_attempt_fence`): adds `sessions.active_turn_attempt TEXT`; updates `cms_turn_start`, `cms_complete_turn_writeback`, `cms_turn_lifetime_reset`, `cms_archive_system_session_for_restart`; adds `0108_diff.md`; registers `0108` in `cms-migrations.ts`. Stacked on `waldemort/issue-343-decision-performance-inference-ledger-in` (`0107`). | Approved by Affan Dar on 2026-12-11 (PST) in the Blackfinger session that started this run. |
-| `existing-test-edit` | `tool-composition-historical.test.js` pins the exact migration file list and git-blob SHA-1 hashes in `composition-migrations.json`. | Only `packages/sdk/test/fixtures/composition-migrations.json` has edited existing lines (updated `src/cms-migrations.ts` hash and added `0108` entries). `packages/sdk/test/local/turn-control-cms.test.js` receives an appended-only block (`0` deleted or modified lines, allowed by the batch rule). All other new tests live in new files. | Approved by Affan Dar on 2026-12-11 (PST) for migration pin files only. |
+| `sql-migration` | Fencing concurrent writebacks at the same turn index requires a new column on `sessions` and updated `cms_turn_start`, `cms_complete_turn_writeback`, `cms_turn_lifetime_reset`, and `cms_archive_system_session_for_restart` procedures. | New migration `0109` (`turn_control_attempt_fence`): adds `sessions.active_turn_attempt TEXT`; updates `cms_turn_start`, `cms_complete_turn_writeback`, `cms_turn_lifetime_reset`, `cms_archive_system_session_for_restart`; adds `0109_diff.md`; registers `0109` in `cms-migrations.ts`. Stacked on `waldemort/issue-343-decision-performance-inference-ledger-in` (`0108`). | Approved by Affan Dar on 2026-12-11 (PST) in the Blackfinger session that started this run. |
+| `existing-test-edit` | `tool-composition-historical.test.js` pins the exact migration file list and git-blob SHA-1 hashes in `composition-migrations.json`. | Only `packages/sdk/test/fixtures/composition-migrations.json` has edited existing lines (updated `src/cms-migrations.ts` hash and added `0109` entries). `packages/sdk/test/local/turn-control-cms.test.js` receives an appended-only block (`0` deleted or modified lines, allowed by the batch rule). All other new tests live in new files. | Approved by Affan Dar on 2026-12-11 (PST) for migration pin files only. |
 
 ### Verification of Existing Test Diffs
 
@@ -107,11 +107,11 @@ index bf3d55387..451bfa52c 100644
    {
      "path": "src/facts-migrations.ts",
 @@ -267,6 +267,10 @@
-     "path": "src/migrations/0107_diff.md",
+     "path": "src/migrations/0108_diff.md",
      "blob": "266d8ad12a8d421e484257f8d40b0bca8f34ce2d"
    },
 +  {
-+    "path": "src/migrations/0108_diff.md",
++    "path": "src/migrations/0109_diff.md",
 +    "blob": "e6ddfb842b5101b4cab960906fc7a04d3ed29814"
 +  },
    {
@@ -122,11 +122,11 @@ index bf3d55387..451bfa52c 100644
      "blob": "8b49060c1c97b30984044dc87466a275f21b2ad8"
    },
 +  {
-+    "path": "src/migrations/turn-control-attempt-fence-0108.ts",
++    "path": "src/migrations/turn-control-attempt-fence-0109.ts",
 +    "blob": "b6ce4fa4a44076a1b65acdd7d5628cf685f04ab7"
 +  },
    {
-     "path": "src/migrations/turn-control-soft-delete-0106.ts",
+     "path": "src/migrations/turn-control-soft-delete-0107.ts",
      "blob": "e31e03c4e3e45d67f68228358aaf3cb01a910fb6"
 ```
 
@@ -134,7 +134,7 @@ index bf3d55387..451bfa52c 100644
 
 ## Changelog entry
 
-- **SDK / CMS (Migration `0108`, `#386`):** Added an attempt-scoped writeback fence (`sessions.active_turn_attempt`, optional `p_attempt` on `cms_turn_start`, optional `p_attempt_id` on `cms_complete_turn_writeback`). A cancelled attempt's delayed writeback no longer clears the retry's `active_turn_index` or breaks Stop and Steer at the same turn index. Also guarded `turnStart` retries with `lockCut()`.
+- **SDK / CMS (Migration `0109`, `#386`):** Added an attempt-scoped writeback fence (`sessions.active_turn_attempt`, optional `p_attempt` on `cms_turn_start`, optional `p_attempt_id` on `cms_complete_turn_writeback`). A cancelled attempt's delayed writeback no longer clears the retry's `active_turn_index` or breaks Stop and Steer at the same turn index. Also guarded `turnStart` retries with `lockCut()`.
 
 ---
 

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-### Session soft delete closes open turn controls (migration 0106)
+### Session soft delete closes open turn controls (migration 0107)
 
 `cms_soft_delete_session` now locks the `sessions` row `FOR UPDATE`, closes
 open turn controls and carried steers with `terminal`, and clears
@@ -37,9 +37,9 @@ default is configured, the same revision publishes without re-saving. Removed
 `WorkflowStore.invalidateDraftRevision` and the companion invalidation
 fallback in `startWorkflowTest`.
 
-### Decision performance indexes, explicit summary columns, and shared credential reads (migration 0107)
+### Decision performance indexes, explicit summary columns, and shared credential reads (migration 0108)
 
-Added CMS migration `0107` (`decision_performance`) with two concurrent
+Added CMS migration `0108` (`decision_performance`) with two concurrent
 partial composite indexes on `provider_inference_operations` (#343). Replaced
 `cms_provider_usage_summary_rows` and
 `cms_provider_usage_summary_rows_cluster` with explicit 13-column
@@ -47,7 +47,7 @@ partial composite indexes on `provider_inference_operations` (#343). Replaced
 `cms_provider_shared_credentials()` so Workflow Decision Start and
 `getWorkflowCapabilities()` read only shared credentials once per request.
 
-### Attempt-scoped fence on CMS turn-control writeback (migration 0108)
+### Attempt-scoped fence on CMS turn-control writeback (migration 0109)
 
 Added an attempt-scoped writeback fence (`sessions.active_turn_attempt`,
 optional `p_attempt` on `cms_turn_start`, optional `p_attempt_id` on
@@ -62,6 +62,27 @@ Raised the merged live canvas state size cap from `32 KB` to `64 KB`
 (`65,536` bytes) through one exported constant,
 `CANVAS_LIVE_STATE_MAX_BYTES` (Part of #390). Updated the `update_canvas`
 and `read_canvas` descriptions, `html-visuals` skill, and canvas docs.
+
+### Copilot SDK 2 behind the `copilot.sdk_v2` flag
+
+- `@microsoft/copilot-sdk` 2.0.6 (runtime 1.0.119, protocol 4) ships next to
+  `@github/copilot-sdk` 1.0.34 (runtime 1.0.112, protocol 3). Migration 0106
+  adds the `copilot.sdk_v2` flag definition and its cluster setting (off). With
+  the flag off, every session runs on SDK 1 as before.
+- `copilot.sdk_v2` is off for the cluster, and each person may turn it on for
+  their own sessions. The SDK is chosen again at every turn. The two runtimes
+  resume each other's sessions, so turning the flag off moves a session back
+  to SDK 1 at its next turn.
+- A worker's `PILOTSWARM_COPILOT_SDK_V2` (`v1` or `v2`) overrides the flag on
+  that worker. The deploy scripts carry it (empty by default) and refuse other
+  values. For administrators, the portal's feature settings say when workers
+  override the switch.
+- On SDK 2, live shell output for running calls is coalesced per tool call into
+  bounded `tool.execution_partial_result` events (stopping once the call
+  completes, #471), and the runtime's BYOK model ids are recorded under their
+  catalog names.
+- `COPILOT_CLI_PATH_V1` and `COPILOT_CLI_PATH_V2` override each SDK's runtime
+  binary. See `docs/proposals/copilot-sdk-v2-feature-switch.md`.
 
 ### Child updates report child lifecycle and keep the final answer
 
