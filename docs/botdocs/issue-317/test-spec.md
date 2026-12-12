@@ -1,6 +1,6 @@
 # Test Spec: Fail-Closed Snapshot Probe, Eviction Sweep, and Formal Model
 
-Status: Proposed · Stacked on: `waldemort/rule-relaxed-batch-2026-12` (PR `#505`, `80526dcd3`) · Issue: Fixes `#317`
+Status: Implemented · PR `#505` is merged; this branch includes main at `e5785173a` · Issue: Fixes `#317`
 
 ## Summary
 
@@ -8,6 +8,7 @@ This test plan covers all three items of `#317` and the `SnapshotStore.tla` form
 It runs targeted Vitest and SDK unit tests, TypeScript build and lint, and the privacy check.
 It also runs packet checks and exhaustive TLC verification on all 26 `SnapshotStore` cases.
 Every new regression test must fail before its product fix and pass after it.
+The second pass (a hostile environment, 37 more cases, one more test file) has its own section below.
 
 ## Environment Setup
 
@@ -64,6 +65,59 @@ All 26 `SnapshotStore` cases in `docs/formal/session-orchestration/cases.tsv` ru
 | `fault.ss-*` | 6 | Six deliberate faults on mode `fix` (`fail-open-dehydrate`, `fail-open-checkpoint`, `any-404-absent`, `swallow-sweep-probe`, `no-cas-condition`, `hydrate-uncommitted`). | Each breaks its own guard invariant (`safety` violation, exit `12`). |
 | `wit.ss-*` | 5 | Three non-vacuity witnesses and two design-limit witnesses (permanent outage no-publish, drain legacy loss). | Expected `safety` violation (exit `12`). |
 
+## Second Pass: Hostile Environment
+
+The second pass adds one test file and 37 model cases, and it runs all 63 `SnapshotStore` cases again.
+Each active test failed on the first pass's code (`368ceb329`) and passes with the fix.
+Each skipped test fails when its skip is removed; it holds the repro of an open finding.
+
+### Regression Tests (`packages/sdk/test/local/snapshot-hostile-environment.test.js`)
+
+The tests use an in-memory blob container with Put Blob conditions.
+A helper makes the next recursive delete of one folder remove named files and then fail with `ENOTEMPTY`.
+
+| # | Test Name | Setup | Before the Fix (Red) | After the Fix (Green) |
+|---|---|---|---|---|
+| 1 | `hydrateSnapshot: a failed replace of a dirty folder leaves nothing that the next turn trusts` | Turn `t1` saved as version 1. Turn `t2` is unsaved under its sentinel. The hydrate's delete removes the sentinel and `session.db`, then fails. | Fails: the next preamble starts warm, and `events.jsonl` holds `unsaved turn t2`. | Passes: the folder holds the saved turn `t1`, with no sentinel. |
+| 2 | `sweepIdleSessions: a failed delete of a committed folder leaves nothing that the next turn trusts` | Turn `t1` saved. The sweep's delete removes `events.jsonl` and `session.db`, then fails. | Fails: the next preamble starts warm on a folder without `events.jsonl`. | Passes: the preamble hydrates version 1. |
+| 3 | `dehydrate: a failed local delete after the upload leaves no partial folder under the session's name` | A legacy-only folder and an empty store. The delete after the upload removes three entries, then fails. | Fails: a partial folder stays under the session's name. | Passes: the blob exists and the folder is gone. |
+| 4 | `hydrate (legacy): an extract that stops part-way leaves no partial folder under the session's name` | A legacy blob cut to half its bytes. | Fails: the extract leaves a partial folder. | Passes: `hydrate` rejects and no folder exists. |
+| 5 | `OPEN F1b: the preamble's discard on an empty store stops part-way; the next turn must start fresh` (skipped) | An unsaved first turn under its sentinel, and an empty store. The preamble's delete removes the sentinel, then fails. | Fails when run: the next preamble returns `warm`. | Not fixed here. |
+| 6 | `OPEN F2 (item 4): a versioned commit that lands between checkpoint's probe and its upload is kept` (skipped) | Another worker commits version 1 between `checkpoint`'s probe and its upload. | Fails when run: the head is a legacy blob at version 0. | Not fixed here. |
+
+### Model Cases Added (Batch ss2)
+
+| Case Group | Count | Purpose | Expected TLC Outcome |
+|---|---:|---|---|
+| `ss.hostile-reply-lost-*`, `ss.hostile-crash-*`, `ss.hostile-tear-*`, `ss.hostile-all-*` | 16 | Mode `fix` under each hostile transition, and under two at once, from four starting states. | `PASS`. |
+| `ss.hostile-stale-probe-versioned` | 1 | A probe that saw a versioned head never uploads. | `PASS`. |
+| `open.ss-stale-probe-*` | 2 | Finding F2 in mode `fix`, on the sweep's path and on any legacy path. | `safety` violation of `Inv_NoSweepOverwrite` or `Inv_VersionedNeverReplaced`. |
+| `open.ss-tear-discard-*` | 3 | Finding F1b in mode `fix`: a warm start on the remainder, and its upload by the sweep. | `safety` violation of `Inv_TurnBaseSaved` or `Inv_StoreNeverTorn`. |
+| `comparison.ss-item3-tear-*` | 4 | Finding F1 on the first pass's code, one case per code site. | `safety` violation of `Inv_TurnBaseSaved`. |
+| `fault.ss-torn-local-replace`, `ss.iso-torn-local-replace` | 2 | The fix removed on purpose breaks its own promise and no other guard. | `safety` violation, and `PASS`. |
+| `wit.ss-*` (hostile transitions) | 7 | Each hostile transition is reached in mode `fix`. | `safety` violation of a `W_...` predicate. |
+| `wit.ss-store-wins-over-local`, `wit.ss-legacy-upload-under-fresh-turn` | 2 | The two design limits. | `safety` violation. |
+
+The five holds of the first pass also check the new promises now.
+`ss.drain-survives-exit` omits P1 and P3, because its starting state is the one of the two design limits.
+
+### Commands of the Second Pass
+
+```bash
+# 1. The new test file with the two existing suites of the touched code
+(cd packages/sdk && node ../../node_modules/vitest/vitest.mjs run \
+  test/local/snapshot-hostile-environment.test.js test/local/blob-store.test.js test/local/turn-lifecycle.test.js)
+
+# 2. Formal packet integrity check (299 cases)
+./docs/formal/session-orchestration/check-packet.sh
+
+# 3. SANY and exhaustive TLC on all 63 SnapshotStore cases, from a copy of the folder cut to those cases
+P=/workspace/runs/ss2/final/packet && mkdir -p $P && cp docs/formal/session-orchestration/* docs/formal/tlc_cases.py $P/
+(cd $P && rm -f *.cfg && awk -F'\t' '$3=="SnapshotStore"' cases.tsv > cases.cut && mv cases.cut cases.tsv && \
+  sha256sum $(awk '{print $2}' SHA256SUMS) > SHA256SUMS && \
+  TLA_TOOLS=/workspace/toolchains/tla-1.7.4 TLC_CASE_SECONDS=900 ./run-tlc.sh /workspace/runs/ss2/final/out)
+```
+
 ## Exact Commands
 
 ```bash
@@ -103,3 +157,5 @@ node scripts/check-repository-privacy.mjs
 | Unit workspace release and sweep test file | `packages/sdk/test/unit/session-workspace-release.test.mjs` | `c953b0eb996ba73319e79bfc1d63e6531ce73349` |
 | Formal packet checker | `docs/formal/session-orchestration/check-packet.sh` | `c953b0eb996ba73319e79bfc1d63e6531ce73349` |
 | Privacy check script | `scripts/check-repository-privacy.mjs` | `c953b0eb996ba73319e79bfc1d63e6531ce73349` |
+| Second-pass regression tests | `packages/sdk/test/local/snapshot-hostile-environment.test.js` | `07da727c3287c3bf15081e71349c9a38c4f35eb8` |
+| Second-pass model binding | `docs/formal/session-orchestration/CORRESPONDENCE-07da727c-ss2.md` | `07da727c3287c3bf15081e71349c9a38c4f35eb8` |

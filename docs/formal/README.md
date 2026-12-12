@@ -54,6 +54,20 @@ checked exhaustively with TLC on `Attempts = {"a1","a2","a3"}` (safety) and
 - `TurnControlAttemptFence_fault.cfg` (`FenceEnabled = FALSE`, migration 0082 guard): expected violation of `Inv_ActiveAttemptNeverClearedByOlderAttempt` (7-state trace).
 - `TurnControlAttemptFence_late_start_fault.cfg` (`AllowLateStart = TRUE`): expected violation of `Inv_ActiveAttemptNeverClearedByOlderAttempt` (5-state trace reproducing the documented residual in-flight `cms_turn_start` limit).
 
+### Blob snapshot store under a hostile environment (issue #317, 2026-12-12)
+
+`session-orchestration/SnapshotStore.tla` models one session's blob snapshot across two workers: the versioned commit
+with its conditional write, the turn preamble's warm, hydrated or fresh start, `hydrate`, the legacy `dehydrate` and
+`checkpoint`, the idle and drain sweeps (`packages/sdk/src/blob-store.ts`, `session-manager.ts`, `session-lifecycle.ts`,
+bound to `07da727c` by `session-orchestration/CORRESPONDENCE-07da727c-ss2.md`). Batch ss1 reproduced issue #317 on the code
+before its fix. Batch ss2 states six promises to the user as invariants and adds a hostile environment: an upload that
+lands while its reply is lost, a crash between two steps, a local delete or extract that stops part-way, and steps
+between a legacy path's probe and its upload. All 63 cases ran exhaustively with TLC: 63 of 63 as expected (30 PASS,
+33 expected safety violations, 0 PARTIAL, 0 VOID; the largest case has 12,583,896 distinct states). Findings: a partial
+local folder that the next turn trusts or the sweep uploads (fixed at four sites, open at the preamble's discard), and
+a legacy upload after a stale probe (item 4 of the issue, open). The covered code carries `// TLA+:` comments; see
+"Code annotations" in the folder's README.
+
 ### Workflow custom-tool callback lifetime (2026-12-07)
 
 [`workflow/tool-invocation/`](workflow/tool-invocation/README.md) complements
