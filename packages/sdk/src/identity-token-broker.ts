@@ -40,7 +40,7 @@ import {
 import { getIdentityTokenResource, identityTokenTargetBinding, type IdentityTokenResource, type IdentityTokenResources } from "./identity-token-resources.js";
 import { identitySecret, type IdentitySecret } from "./identity-secret-redaction.js";
 import { sanitizeIdentityTokenRequestedScope, type IdentityTokenRequestContext } from "./identity-token-store.js";
-import { IDENTITY_TOKEN_STOPPED, identityTokenStoppedError, trackIdentityTokenCall } from "./identity-token-stop.js";
+import { IDENTITY_TOKEN_STOPPED, identityTokenAbortError, identityTokenStoppedError, trackIdentityTokenCall } from "./identity-token-stop.js";
 import {
     decodeDelegatedCredential,
     requireSynchronousPolicyResult,
@@ -385,20 +385,26 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
      * missing row and a failed read all refuse (IDENTITY_TOKEN_STORE_UNAVAILABLE). Looked up on the raw store at each
      * call, so a reader the store gains or loses after the broker is built is honoured.
      */
-    const assertNotStopped = async () => {
+    /**
+     * A getToken call the worker's stop watcher aborted (a stop, or a stop it could not verify) goes no further. Checked
+     * after every awaited step, store reads included, so what a read answers after the abort is neither delivered nor
+     * stored: a handoff it took is dropped (handoffs are single use) and no token is returned.
+     */
+    const throwIfAborted = (signal: AbortSignal) => {
+        if (signal.aborted) throw identityTokenAbortError(signal.reason);
+    };
+    const assertNotStopped = async (signal: AbortSignal) => {
         if (typeof rawStore.getStop !== "function") throw stopUnreadable();
         const state = await guarded(() => rawStore.getStop!());
+        throwIfAborted(signal);
         if (state?.stopped !== false) throw identityTokenStoppedError();
     };
-    /**
-     * One poll interval of a wait for the owner's answer. The wait is registered with the process's in-flight calls,
-     * so an operator stop seen by the worker's stop watcher ends it at once.
-     */
+    /** One poll interval of a wait for the owner's answer; the stop watcher's abort ends it at once. */
     const stoppableSleep = async (ms: number, signal: AbortSignal) => {
-        if (signal.aborted) throw identityTokenStoppedError();
+        throwIfAborted(signal);
         let onAbort = () => {};
         const aborted = new Promise<never>((_, reject) => {
-            onAbort = () => reject(identityTokenStoppedError());
+            onAbort = () => reject(identityTokenAbortError(signal.reason));
             signal.addEventListener("abort", onAbort, { once: true });
         });
         aborted.catch(() => {});
@@ -408,12 +414,15 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
             signal.removeEventListener("abort", onAbort);
         }
     };
-    /** Run one wait registered with the in-flight calls. */
-    const asStoppableWait = async <T>(wait: (signal: AbortSignal) => Promise<T>): Promise<T> => {
+    /**
+     * Run one getToken call registered with the process's in-flight calls, from its first store read to its answer
+     * (waits for the owner included), so an operator stop seen by the stop watcher aborts it wherever it is.
+     */
+    const asStoppableCall = async <T>(call: (signal: AbortSignal) => Promise<T>): Promise<T> => {
         const controller = new AbortController();
         const untrack = trackIdentityTokenCall(controller);
         try {
-            return await wait(controller.signal);
+            return await call(controller.signal);
         } finally {
             untrack();
         }
@@ -453,7 +462,8 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
     }
 
     async function acceptHandoff(pending: PendingRequest, handoff: IdentityTokenHandoff, late: () => IdentitySessionError,
-        checkGrant: (token: string, credential?: CredentialMetadata) => CredentialMetadata) {
+        checkGrant: (token: string, credential?: CredentialMetadata) => CredentialMetadata, signal: AbortSignal) {
+        throwIfAborted(signal);
         if (handoff.status === "denied") {
             throw new IdentitySessionError("The owner denied access to this resource.", IDENTITY_TOKEN_APPROVAL_DENIED, 403);
         }
@@ -472,6 +482,7 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
         }
         const tokenExpiresAt = handoff.tokenExpiresAt as number;
         const token = await openIdentityToken(keyProvider!, identityTokenHandoffBinding(pending, tokenExpiresAt), handoff.envelope);
+        throwIfAborted(signal);
         // An application token is never stored or returned.
         const credential = checkGrant(token, credentialMetadata(handoff.envelope));
         // The deadline and the token lifetime are checked again after decryption.
@@ -481,12 +492,16 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
         // The stored grant names the target it was approved for (checked equal to the current one before it was taken).
         const envelope = await sealIdentityToken(keyProvider!, tokenBinding(pending.rootSessionId, pending.resource, pending.owner), token,
             { ...credential, target: pending.targetBinding });
+        // Aborted while it was opened or sealed: not stored.
+        throwIfAborted(signal);
         const written = await store.putStoredToken({
             rootSessionId: pending.rootSessionId, resource: pending.resource, owner: pending.owner,
             envelope, expiresAt: cacheUntil, generation: pending.generation,
             ...(pending.ownerGeneration !== undefined ? { ownerGeneration: pending.ownerGeneration } : {}),
         });
         if (written === false) throw revoked();
+        // Aborted while it was stored: not returned.
+        throwIfAborted(signal);
         const ownerGeneration = pending.ownerGeneration ?? handoff.ownerGeneration ?? handoff.currentOwnerGeneration;
         return {
             token: identitySecret(token),
@@ -530,24 +545,28 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
         return { requestId, rootSessionId: req.rootSessionId, resource: req.resourceKey, owner: req.owner, action, expiresAt, generation, ownerGeneration, kind, targetBinding };
     }
 
-    async function waitForHandoff(pending: PendingRequest, late: () => IdentitySessionError, checkGrant: (token: string, credential?: CredentialMetadata) => CredentialMetadata) {
-        return asStoppableWait(async (signal) => {
-            for (;;) {
-                const remaining = pending.expiresAt - now();
-                if (remaining <= 0) throw late();
-                await stoppableSleep(Math.min(pollMs, remaining), signal);
-                // An answer that arrives while the operator's stop is on is never taken or delivered.
-                await assertNotStopped();
-                const handoff = await store.takeHandoff(pending.requestId, now());
-                if (!handoff) {
-                    // A revoke marker, cancel or tree delete hides the request: stop waiting at once.
-                    if (store.getRequest && now() < pending.expiresAt
-                        && !(await store.getRequest(pending.requestId))) throw revoked();
-                    continue;
+    async function waitForHandoff(pending: PendingRequest, late: () => IdentitySessionError,
+        checkGrant: (token: string, credential?: CredentialMetadata) => CredentialMetadata, signal: AbortSignal) {
+        for (;;) {
+            const remaining = pending.expiresAt - now();
+            if (remaining <= 0) throw late();
+            await stoppableSleep(Math.min(pollMs, remaining), signal);
+            // An answer that arrives while the operator's stop is on is never taken or delivered.
+            await assertNotStopped(signal);
+            const handoff = await store.takeHandoff(pending.requestId, now());
+            // Taken after the stop watcher aborted this call: not released.
+            throwIfAborted(signal);
+            if (!handoff) {
+                // A revoke marker, cancel or tree delete hides the request: stop waiting at once.
+                if (store.getRequest && now() < pending.expiresAt) {
+                    const live = await store.getRequest(pending.requestId);
+                    throwIfAborted(signal);
+                    if (!live) throw revoked();
                 }
-                return acceptHandoff(pending, handoff, late, checkGrant);
+                continue;
             }
-        });
+            return acceptHandoff(pending, handoff, late, checkGrant, signal);
+        }
     }
 
     /** Pending before this call learned its request (a slow store at the deadline): the next call finds the request. */
@@ -579,8 +598,9 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
      * (capped) for the owner's answer to that same request.
      */
     async function deferredToken(req: IdentityTokenRequest & { owner: IdentityTokenOwner }, resource: IdentityTokenResource,
-        checkGrant: (token: string, credential?: CredentialMetadata) => CredentialMetadata, run: DeferredRun = { expired: false }) {
+        checkGrant: (token: string, credential?: CredentialMetadata) => CredentialMetadata, run: DeferredRun, signal: AbortSignal) {
         const open = store.findOpenRequest ? await store.findOpenRequest(req.rootSessionId, req.resourceKey, req.owner, now()) : null;
+        throwIfAborted(signal);
         if (open && Number.isSafeInteger(open.generation) && open.expiresAt > now()) {
             const pending: PendingRequest = {
                 requestId: open.requestId, rootSessionId: req.rootSessionId, resource: req.resourceKey, owner: req.owner,
@@ -591,16 +611,20 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
             };
             if (pending.targetBinding !== identityTokenTargetBinding(resource)) {
                 const fresh = await requestToken(req, resource, "approval", IDENTITY_TOKEN_PENDING_TTL_MS);
-                return awaitDeferred(req, resource, fresh, checkGrant, run);
+                throwIfAborted(signal);
+                return awaitDeferred(req, resource, fresh, checkGrant, run, signal);
             }
             run.pending = pending;
             const handoff = await takeDeferredHandoff(pending.requestId);
-            if (handoff) return acceptDeferred(req, resource, pending, handoff, checkGrant, run);
+            // Taken after the stop watcher aborted this call: not released.
+            throwIfAborted(signal);
+            if (handoff) return acceptDeferred(req, resource, pending, handoff, checkGrant, run, signal);
             // Still unanswered: the same request. An answered request whose handoff is gone is used up: ask again.
-            if (open.status === "pending") return awaitDeferred(req, resource, pending, checkGrant, run);
+            if (open.status === "pending") return awaitDeferred(req, resource, pending, checkGrant, run, signal);
         }
         const fresh = await requestToken(req, resource, "approval", IDENTITY_TOKEN_PENDING_TTL_MS);
-        return awaitDeferred(req, resource, fresh, checkGrant, run);
+        throwIfAborted(signal);
+        return awaitDeferred(req, resource, fresh, checkGrant, run, signal);
     }
 
     /** The deferred call's deadline (epoch ms), or undefined when it does not wait. */
@@ -613,9 +637,9 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
      */
     async function acceptDeferred(req: IdentityTokenRequest & { owner: IdentityTokenOwner }, resource: IdentityTokenResource,
         pending: PendingRequest, handoff: IdentityTokenHandoff,
-        checkGrant: (token: string, credential?: CredentialMetadata) => CredentialMetadata, run: DeferredRun) {
+        checkGrant: (token: string, credential?: CredentialMetadata) => CredentialMetadata, run: DeferredRun, signal: AbortSignal) {
         const late = () => signInPending(req, resource.displayName, pending);
-        const granted = await acceptHandoff(pending, handoff, late, checkGrant);
+        const granted = await acceptHandoff(pending, handoff, late, checkGrant, signal);
         const deadline = deferredDeadline(req);
         if (run.expired || (deadline !== undefined && now() >= deadline)) throw late();
         return granted;
@@ -669,36 +693,42 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
      */
     async function awaitDeferred(req: IdentityTokenRequest & { owner: IdentityTokenOwner }, resource: IdentityTokenResource,
         pending: PendingRequest, checkGrant: (token: string, credential?: CredentialMetadata) => CredentialMetadata,
-        run: DeferredRun) {
+        run: DeferredRun, signal: AbortSignal) {
         run.pending = pending;
         const late = () => signInPending(req, resource.displayName, pending);
         const deadline = Math.min(pending.expiresAt, deferredDeadline(req) ?? 0);
-        const accept = (handoff: IdentityTokenHandoff) => acceptDeferred(req, resource, pending, handoff, checkGrant, run);
-        return asStoppableWait(async (signal) => {
-            for (;;) {
-                if (denialTaken(pending.requestId)) throw deniedForWaiter();
-                if (run.expired) throw late();
-                const remaining = deadline - now();
-                if (remaining <= 0) throw late();
-                await stoppableSleep(Math.min(pollMs, remaining), signal);
-                await assertNotStopped();
-                const handoff = await takeDeferredHandoff(pending.requestId);
-                if (handoff) return accept(handoff);
-                if (denialTaken(pending.requestId)) throw deniedForWaiter();
-                // A revoke marker, cancel or tree delete hides the request: stop waiting at once.
-                if (store.getRequest && !(await store.getRequest(pending.requestId))) throw revoked();
-                if (store.findOpenRequest) {
-                    const open = await store.findOpenRequest(req.rootSessionId, req.resourceKey, req.owner, now());
-                    if (open?.requestId !== pending.requestId || open.status !== "pending") {
-                        // Answered meanwhile: take the answer if it is still there; otherwise another waiter took it, so stop.
-                        const last = open?.requestId === pending.requestId ? await takeDeferredHandoff(pending.requestId) : null;
-                        if (last) return accept(last);
-                        if (denialTaken(pending.requestId)) throw deniedForWaiter();
-                        throw late();
-                    }
+        const accept = (handoff: IdentityTokenHandoff) => acceptDeferred(req, resource, pending, handoff, checkGrant, run, signal);
+        for (;;) {
+            if (denialTaken(pending.requestId)) throw deniedForWaiter();
+            if (run.expired) throw late();
+            const remaining = deadline - now();
+            if (remaining <= 0) throw late();
+            await stoppableSleep(Math.min(pollMs, remaining), signal);
+            await assertNotStopped(signal);
+            const handoff = await takeDeferredHandoff(pending.requestId);
+            // Taken after the stop watcher aborted this call: not released.
+            throwIfAborted(signal);
+            if (handoff) return accept(handoff);
+            if (denialTaken(pending.requestId)) throw deniedForWaiter();
+            // A revoke marker, cancel or tree delete hides the request: stop waiting at once.
+            if (store.getRequest) {
+                const live = await store.getRequest(pending.requestId);
+                throwIfAborted(signal);
+                if (!live) throw revoked();
+            }
+            if (store.findOpenRequest) {
+                const open = await store.findOpenRequest(req.rootSessionId, req.resourceKey, req.owner, now());
+                throwIfAborted(signal);
+                if (open?.requestId !== pending.requestId || open.status !== "pending") {
+                    // Answered meanwhile: take the answer if it is still there; otherwise another waiter took it, so stop.
+                    const last = open?.requestId === pending.requestId ? await takeDeferredHandoff(pending.requestId) : null;
+                    throwIfAborted(signal);
+                    if (last) return accept(last);
+                    if (denialTaken(pending.requestId)) throw deniedForWaiter();
+                    throw late();
                 }
             }
-        });
+        }
     }
 
     return {
@@ -741,9 +771,11 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
             // A deferred call with a deadline is settled by its timer from here on, before the first store operation: a
             // slow renewal read, token-cache read or request write cannot hold the pending answer past the deadline.
             const run: DeferredRun = { expired: false };
-            const lookup = async (): ReturnType<IdentityTokenBroker["getToken"]> => {
+            // The whole lookup is registered with the in-flight calls: a stop the watcher applies (or a stop it cannot
+            // verify) aborts it wherever it is, and every awaited step below is followed by a check of that abort.
+            const lookup = (): ReturnType<IdentityTokenBroker["getToken"]> => asStoppableCall<Awaited<ReturnType<IdentityTokenBroker["getToken"]>>>(async (signal) => {
                 // The operator's stop, before any handoff, stored token or vault use.
-                await assertNotStopped();
+                await assertNotStopped(signal);
                 // A silent renewal this broker asked for may have been answered: take that request's handoff only.
                 const renewal = pendingRenewals.get(renewalKey);
                 if (renewal) {
@@ -753,14 +785,18 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
                         pendingRenewals.delete(renewalKey);
                     } else {
                         const answered = await store.takeHandoff(renewal.requestId, now());
+                        // A renewal answer taken after the stop watcher aborted this call is not released.
+                        throwIfAborted(signal);
                         if (answered) {
                             pendingRenewals.delete(renewalKey);
                             if (answered.status === "approved") {
                                 try {
-                                    return await acceptHandoff(renewal, answered, expired, checkGrant);
+                                    return await acceptHandoff(renewal, answered, expired, checkGrant, signal);
                                 } catch (err) {
                                     // A store that refuses this release's writes refuses its tokens too: no stored-token fallback.
                                     if ((err as { code?: unknown })?.code === IDENTITY_TOKEN_WRITER_OUTDATED) throw err;
+                                    // Nor does an aborted call fall back.
+                                    throwIfAborted(signal);
                                     /* otherwise fall back to the stored token */
                                 }
                             }
@@ -769,6 +805,7 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
                 }
 
                 let cached = await store.getStoredToken(req.rootSessionId, req.resourceKey, req.owner);
+                throwIfAborted(signal);
                 if (cached && (credentialMetadata(cached.envelope) === undefined || cached.envelope.credentialTarget !== targetBinding)) {
                     // A row from before credentials named their provider, or one approved for another target (the provider,
                     // request, audiences or hosts changed since) or for an unrecorded one: it is never opened or served. Only
@@ -779,11 +816,13 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
                             rootSessionId: req.rootSessionId, resource: req.resourceKey, owner: req.owner,
                             generation: cached.generation as number, envelope: cached.envelope,
                         }).catch(() => false);
+                        throwIfAborted(signal);
                     }
                     cached = null;
                 }
                 if (cached && cached.expiresAt > now()) {
                     const token = await openIdentityToken(keyProvider, tokenBinding(req.rootSessionId, req.resourceKey, req.owner), cached.envelope);
+                    throwIfAborted(signal);
                     let credential: CredentialMetadata;
                     try {
                         credential = checkGrant(token, credentialMetadata(cached.envelope));
@@ -805,6 +844,8 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
                     if (cached.expiresAt - now() <= renewWindowMs && !pendingRenewals.has(renewalKey)) {
                         pendingRenewals.set(renewalKey, await requestToken(req, resource, "renewal"));
                     }
+                    // The last check before the stored token is released.
+                    throwIfAborted(signal);
                     return {
                         token: identitySecret(token),
                         expiresAt: cached.expiresAt + IDENTITY_TOKEN_EXPIRY_SKEW_MS,
@@ -816,28 +857,31 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
                 if (cached) {
                     // Expired: drop it, try one silent renewal, then pause with sign-in expired.
                     await store.revokeStoredToken!(req.rootSessionId, req.resourceKey, req.owner);
+                    throwIfAborted(signal);
                     if (req.deferApproval === true) {
                         pendingRenewals.delete(renewalKey);
-                        return deferredToken(req, resource, checkGrant, run);
+                        return deferredToken(req, resource, checkGrant, run, signal);
                     }
                     pendingRenewals.delete(renewalKey);
                     const pending = await requestToken(req, resource, "renewal");
-                    return waitForHandoff(pending, expired, checkGrant);
+                    throwIfAborted(signal);
+                    return waitForHandoff(pending, expired, checkGrant, signal);
                 }
 
-                if (req.deferApproval === true) return deferredToken(req, resource, checkGrant, run);
+                if (req.deferApproval === true) return deferredToken(req, resource, checkGrant, run, signal);
                 const pending = await requestToken(req, resource, "approval");
+                throwIfAborted(signal);
                 try {
                     return await waitForHandoff(pending, () => new IdentitySessionError(
                         `No answer to the ${resource.displayName} access request within ${Math.round(approvalTimeoutMs / 1000)} seconds. `
                         + "The call did not run. The session is waiting on your approval: open it and click \"Retry and ask me\", "
                         + "or send it any message, to ask again.",
-                        IDENTITY_TOKEN_APPROVAL_TIMEOUT, 408), checkGrant);
+                        IDENTITY_TOKEN_APPROVAL_TIMEOUT, 408), checkGrant, signal);
                 } catch (err) {
                     if ((err as any)?.code === IDENTITY_TOKEN_APPROVAL_TIMEOUT) await approvalWaiting(req, pending);
                     throw err;
                 }
-            };
+            });
             return req.deferApproval === true ? settleByDeadline(req, resource, run, lookup) : lookup();
         },
 

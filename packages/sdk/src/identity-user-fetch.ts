@@ -18,7 +18,9 @@ import {
 } from "./identity-token-broker.js";
 import type { IdentityTokenBrokerOptions, IdentityTokenCallDescription, IdentityTokenStore } from "./identity-token-broker.js";
 import { IDENTITY_TOKEN_LOGIN_BYPASSES_RLS } from "./identity-token-store.js";
-import { IDENTITY_TOKEN_STOPPED, identityTokenStopAborted, trackIdentityTokenCall } from "./identity-token-stop.js";
+import {
+    IDENTITY_TOKEN_STOPPED, IDENTITY_TOKEN_STOP_UNAVAILABLE, identityTokenStopAbortCode, identityTokenStopAborted, trackIdentityTokenCall,
+} from "./identity-token-stop.js";
 import {
     IDENTITY_TOKEN_KEY_PROVIDER_MISSING, IDENTITY_TOKEN_KEY_PROVIDER_REFUSED, IDENTITY_TOKEN_LIVE_DISABLED, identityTokenConfigFromEnv,
     keyProviderFromEnv,
@@ -64,7 +66,7 @@ const BROKER_CODES: ReadonlySet<string> = new Set([
     IDENTITY_TOKEN_REVOKED, IDENTITY_TOKEN_STORE_UNAVAILABLE, IDENTITY_TOKEN_LIVE_DISABLED, IDENTITY_TOKEN_PROFILE_MISMATCH,
     IDENTITY_TOKEN_PROFILE_UNCONFIGURED, IDENTITY_TOKEN_KEY_PROVIDER_MISSING, IDENTITY_TOKEN_KEY_PROVIDER_REFUSED,
     IDENTITY_TOKEN_CLAIMS_REFUSED, IDENTITY_TOKEN_LOGIN_BYPASSES_RLS, IDENTITY_TOKEN_RESOURCE_UNKNOWN,
-    IDENTITY_TOKEN_PROVIDER_UNKNOWN, IDENTITY_TOKEN_CREDENTIAL_UNSUPPORTED, IDENTITY_TOKEN_STOPPED,
+    IDENTITY_TOKEN_PROVIDER_UNKNOWN, IDENTITY_TOKEN_CREDENTIAL_UNSUPPORTED, IDENTITY_TOKEN_STOPPED, IDENTITY_TOKEN_STOP_UNAVAILABLE,
 ]);
 
 const NEXT_REISSUE = "nothing was sent and the request was cancelled. Ask again, then click Allow when the prompt appears on any portal page.";
@@ -81,6 +83,8 @@ export function identityTokenNextStep(code: string): string {
         case IDENTITY_SIGNIN_PENDING: return "Next: approve the sign-in in the portal when you can, then ask again; the request stays open for hours.";
         case IDENTITY_TOKEN_REVOKED: return "Next: ask again and click Allow to give this session access again.";
         case IDENTITY_TOKEN_STOPPED: return "Next: an administrator has stopped calls made as users; ask again after they resume them.";
+        case IDENTITY_TOKEN_STOP_UNAVAILABLE:
+            return "Next: this worker could not confirm that calls made as users are allowed; wait a minute, then ask again.";
         case IDENTITY_TOKEN_CLAIMS_REFUSED:
             return "Next: the sign-in returned an application token, not your user token. "
                 + "Ask an administrator to fix the sign-in app's configuration, then ask again.";
@@ -357,9 +361,16 @@ export function createIdentityUserFetch(options: IdentityUserFetchOptions)
     };
     const Err = IdentityUserFetchError;
     const cancelled = () => new Err(IDENTITY_DELEGATED_REQUEST_FAILED, "The request was cancelled; nothing was sent.");
-    /** The operator's stop aborted the request; it may already have reached the service. */
-    const stopped = () => new Err(IDENTITY_TOKEN_STOPPED,
-        `The request was cancelled because calls made as users were stopped. ${identityTokenNextStep(IDENTITY_TOKEN_STOPPED)}`);
+    /**
+     * The stop watcher aborted the request: the operator's stop, or a stop this worker could not verify for too long.
+     * It may already have reached the service.
+     */
+    const stopped = (signal: AbortSignal) => {
+        const code = identityTokenStopAbortCode(signal) ?? IDENTITY_TOKEN_STOPPED;
+        return new Err(code, code === IDENTITY_TOKEN_STOP_UNAVAILABLE
+            ? `The request was cancelled because this worker could not confirm that calls made as users are allowed. ${identityTokenNextStep(code)}`
+            : `The request was cancelled because calls made as users were stopped. ${identityTokenNextStep(code)}`);
+    };
     const unavailable = (label: string, code: string) => new Err(code,
         `Your ${label} token is not available, and a Run-as-me session never uses the cluster identity; nothing was sent. ${identityTokenNextStep(code)}`);
     const expired = (label: string) => new Err(IDENTITY_SIGNIN_EXPIRED,
@@ -509,7 +520,8 @@ export function createIdentityUserFetch(options: IdentityUserFetchOptions)
         // An abort, timeout or operator stop during the checks: nothing is sent.
         if (controller.signal.aborted) {
             release();
-            throw identityTokenStopAborted(controller.signal) ? unavailable(label, IDENTITY_TOKEN_STOPPED) : cancelled();
+            throw identityTokenStopAborted(controller.signal)
+                ? unavailable(label, identityTokenStopAbortCode(controller.signal) ?? IDENTITY_TOKEN_STOPPED) : cancelled();
         }
         // The dispatch check can wait; a token that expired meanwhile is not sent.
         if (expiresAt <= Date.now()) {
@@ -526,7 +538,7 @@ export function createIdentityUserFetch(options: IdentityUserFetchOptions)
                 : { method, headers, signal: controller.signal, redirect: "error" });
         } catch {
             release();
-            if (identityTokenStopAborted(controller.signal)) throw stopped();
+            if (identityTokenStopAborted(controller.signal)) throw stopped(controller.signal);
             throw new Err(IDENTITY_DELEGATED_REQUEST_FAILED, `The ${label} request did not complete.`);
         }
         if (gate) gate.state = "answered";
@@ -534,8 +546,10 @@ export function createIdentityUserFetch(options: IdentityUserFetchOptions)
         // The body is read here under the cap, with the timeout and the caller's abort still in force.
         try {
             res = await cappedResponse(res, maxBytes, () => controller.abort());
+            // A stop that came while the body was read: the answer is not handed on, even when the read completed.
+            if (identityTokenStopAborted(controller.signal)) throw stopped(controller.signal);
         } catch (err) {
-            if (identityTokenStopAborted(controller.signal)) throw stopped();
+            if (identityTokenStopAborted(controller.signal)) throw stopped(controller.signal);
             throw err;
         } finally {
             release();

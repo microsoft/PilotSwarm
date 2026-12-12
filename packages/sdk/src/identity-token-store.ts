@@ -239,7 +239,10 @@ export interface IdentityTokenStore {
     purgeExpired(nowMs?: number): Promise<{ requests: number; handoffs: number; tokens: number }>;
     /** The operator's emergency stop (migration 0112). A failed read throws; callers fail closed. */
     getStop(): Promise<IdentityTokenStopState>;
-    /** Set or clear the stop; the generation moves on. Deletes and revokes nothing. */
+    /**
+     * Set or clear the stop; the generation moves on. A stop also records its generation as the last stop, which a
+     * resume keeps. Deletes and revokes nothing.
+     */
     setStop(input: IdentityTokenStopInput): Promise<IdentityTokenStopState>;
 }
 
@@ -290,6 +293,7 @@ function stopStateOf(r: any): IdentityTokenStopState {
     return {
         stopped: r?.stopped !== false,
         generation: Number(r?.generation ?? 0),
+        lastStopGeneration: Number(r?.last_stop_generation ?? 0),
         changedAt: Number.isFinite(changedAt) ? changedAt : null,
         changedBy: identityTokenStopActor({ provider: r?.changed_by_provider, subject: r?.changed_by_subject }),
         reason: typeof r?.reason === "string" && r.reason ? r.reason : null,
@@ -865,7 +869,7 @@ function createStore(options: { pool: any; schema: string }): IdentityTokenStore
 
         async getStop() {
             const { rows } = await query(
-                `SELECT stopped, generation, changed_by_provider, changed_by_subject, reason, ${MS("changed_at")} AS changed_ms
+                `SELECT stopped, generation, last_stop_generation, changed_by_provider, changed_by_subject, reason, ${MS("changed_at")} AS changed_ms
                    FROM ${s}.identity_token_stop WHERE id = 1`,
             );
             if (!rows[0]) throw new Error("The identity token stop row is missing.");
@@ -875,14 +879,17 @@ function createStore(options: { pool: any; schema: string }): IdentityTokenStore
         async setStop(input) {
             const checked = assertIdentityTokenStopInput(input);
             const by = identityTokenStopActor(checked.by);
+            // A stop records its generation as the last stop; a resume keeps it, so a worker that reads only the resumed
+            // state still sees that a stop happened since its previous read.
             const { rows } = await query(
-                `INSERT INTO ${s}.identity_token_stop AS st (id, stopped, generation, changed_by_provider, changed_by_subject, reason, changed_at)
-                 VALUES (1, $1, 1, $2, $3, $4, now())
+                `INSERT INTO ${s}.identity_token_stop AS st (id, stopped, generation, last_stop_generation, changed_by_provider, changed_by_subject, reason, changed_at)
+                 VALUES (1, $1::boolean, 1, CASE WHEN $1::boolean THEN 1 ELSE 0 END, $2, $3, $4, now())
                  ON CONFLICT (id) DO UPDATE SET
                     stopped = EXCLUDED.stopped, generation = st.generation + 1,
+                    last_stop_generation = CASE WHEN EXCLUDED.stopped THEN st.generation + 1 ELSE st.last_stop_generation END,
                     changed_by_provider = EXCLUDED.changed_by_provider, changed_by_subject = EXCLUDED.changed_by_subject,
                     reason = EXCLUDED.reason, changed_at = EXCLUDED.changed_at
-                 RETURNING stopped, generation, changed_by_provider, changed_by_subject, reason, ${MS("changed_at")} AS changed_ms`,
+                 RETURNING stopped, generation, last_stop_generation, changed_by_provider, changed_by_subject, reason, ${MS("changed_at")} AS changed_ms`,
                 [checked.stopped, by?.provider ?? null, by?.subject ?? null, cleanIdentityTokenStopReason(checked.reason)],
             );
             return stopStateOf(rows[0]);

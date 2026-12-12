@@ -256,6 +256,7 @@ export {
     IDENTITY_TOKEN_STOPPED, IDENTITY_TOKEN_STOP_POLL_MS_ENV, IDENTITY_TOKEN_STOP_POLL_DEFAULT_MS, IDENTITY_TOKEN_STOP_REASON_MAX,
     createMemoryIdentityTokenStopStore, identityTokenStopPollMs, identityTokenStoppedError, startIdentityTokenStopWatcher,
     abortIdentityTokenCalls, IDENTITY_TOKEN_STOP_UNAVAILABLE, identityTokenStopReadable, identityDelegationStopSupport,
+    IDENTITY_TOKEN_STOP_UNVERIFIED_MS_ENV, identityTokenStopUnverifiedMs,
 } from "./identity-token-stop.js";
 export type { IdentityTokenStopState, IdentityTokenStopInput, IdentityTokenStopStore, IdentityTokenStopWatcher } from "./identity-token-stop.js";
 export {

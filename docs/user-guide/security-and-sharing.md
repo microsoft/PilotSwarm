@@ -348,8 +348,15 @@ takes effect is refused too, and your request stays pending. No token is
 released for a call, a wait for your
 approval ends, and each worker aborts the calls made as you that are in flight
 within `PILOTSWARM_IDENTITY_TOKEN_STOP_POLL_MS` (15 s by default). Those calls
-fail with `IDENTITY_TOKEN_STOPPED`. A request that had already been sent may
+fail with `IDENTITY_TOKEN_STOPPED`. A worker still aborts them if the stop was
+lifted again before it next looked. A request that had already been sent may
 still have reached the service.
+
+A worker that cannot check the stop, because the catalog does not answer, ends
+the calls made as you that it is running once it has gone
+`PILOTSWARM_IDENTITY_TOKEN_STOP_UNVERIFIED_MS` (45 s by default) without a good
+read. Those calls fail with `IDENTITY_TOKEN_STOP_UNAVAILABLE`; ask again a
+little later.
 
 The stop is required. If a worker or the portal cannot read it, the worker
 releases no token for calls made as you and the portal takes no token you hand
