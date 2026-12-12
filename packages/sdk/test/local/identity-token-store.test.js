@@ -111,11 +111,11 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0110)", () => {
         }
     });
 
-    it("TS01 migration 0110 creates the request, handoff, token and generation tables", async () => {
+    it("TS01 migrations 0110 and 0112 create the request, handoff, token, generation and stop tables", async () => {
         const { rows } = await q(
             `SELECT table_name FROM information_schema.tables WHERE table_schema = $1 AND (table_name LIKE 'identity\\_token\\_%' OR table_name = 'identity_tokens') ORDER BY table_name COLLATE "C"`,
             [SCHEMA]);
-        expect(rows.map((r) => r.table_name)).toEqual(["identity_token_generations", "identity_token_handoffs", "identity_token_owner_generations", "identity_token_requests", "identity_token_waiting", "identity_tokens"]);
+        expect(rows.map((r) => r.table_name)).toEqual(["identity_token_generations", "identity_token_handoffs", "identity_token_owner_generations", "identity_token_requests", "identity_token_stop", "identity_token_waiting", "identity_tokens"]);
         const { rows: v } = await q(`SELECT version FROM ${S}.schema_migrations WHERE version = '0110'`);
         expect(v.map((r) => r.version)).toEqual(["0110"]);
         // A handoff answers exactly one request: it is keyed by the request id.
@@ -1129,7 +1129,7 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0110)", () => {
             appPool = new pg.Pool({ connectionString: asApp(), max: 2 });
             await runMigrations(appPool, schema, CMS_MIGRATIONS(schema), 0x5135);
             const { rows: applied } = await admin.query(`SELECT max(version) AS v FROM ${F}.schema_migrations`);
-            expect(applied[0].v).toBe("0111");
+            expect(applied[0].v).toBe("0112");
             const { rows: fn } = await admin.query(
                 `SELECT p.proconfig FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = $1 AND p.proname = 'cms_identity_token_rows_on_delete'`, [schema]);
             expect(fn).toHaveLength(1);

@@ -1,0 +1,354 @@
+/**
+ * Run-as-me emergency stop (M5-03): an operator stops user tokens and calls made as users without a restart.
+ *
+ * The stop is one flag with a generation that moves on with every change (getStop/setStop). Every gate reads it and
+ * fails closed: the broker at the start of getToken (a stored token included) and on every poll of a wait for the
+ * owner's answer, and the dispatch check before a call is sent. Each worker's stop watcher polls it and, on a new
+ * stop, aborts every user-token call and broker wait registered in this process with IDENTITY_TOKEN_STOPPED and
+ * closes its MCP relays; a failed read aborts nothing. Synthetic values only.
+ *
+ * Run (after npm run build): node --test test/unit/identity-token-stop.test.mjs
+ */
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import { setup, BROKER_TREE } from "../support/identity-token-broker-fixture.mjs";
+import {
+    fixtureKeyProviderEnv, FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, FIXTURE_RESOURCE_KEY, BEARER_CREDENTIAL,
+} from "../support/identity-token-fixture.mjs";
+
+const loadStop = () => import("../../dist/identity-token-stop.js");
+const loadUserFetch = () => import("../../dist/identity-user-fetch.js");
+const loadMgmt = () => import("../../dist/management-client.js");
+
+const STOPPED = "IDENTITY_TOKEN_STOPPED";
+const OWNER = Object.freeze({ provider: "entra", subject: "oid-alice" });
+const ADA = Object.freeze({ provider: "entra", subject: "oid-ada" });
+const jwt = (marker) => [
+    Buffer.from(JSON.stringify({ typ: "JWT", alg: "none" })).toString("base64url"),
+    Buffer.from(JSON.stringify({ scp: "items.read" })).toString("base64url"),
+    marker,
+].join(".");
+const STORED = jwt("CANARY-stop-stored-sig");
+const LATE = jwt("CANARY-stop-late-sig");
+const REQ = Object.freeze({ sessionId: "child-1", rootSessionId: BROKER_TREE, owner: OWNER, resourceKey: FIXTURE_RESOURCE_KEY, action: "read items", agent: "generic" });
+const ENV = Object.freeze({ ...fixtureKeyProviderEnv() });
+const URL_ = `https://${FIXTURE_RESOURCE_HOST}/items/42`;
+
+const noSchedule = () => () => {};
+const code = (c) => (err) => err?.code === c;
+
+/** A watcher on `store` that never polls by itself; the test polls. */
+async function watcherFor(store, extra = {}) {
+    const { startIdentityTokenStopWatcher } = await loadStop();
+    const lines = [];
+    const relays = { closed: 0, closeAll() { this.closed += 1; } };
+    const watcher = startIdentityTokenStopWatcher({ store, relays: () => relays, log: (l) => lines.push(l), schedule: noSchedule, ...extra });
+    return { watcher, relays, lines };
+}
+
+/** Clear anything a test left registered, then check the registry is empty. */
+async function drained() {
+    const { abortIdentityTokenCalls, identityTokenCallsInFlight } = await loadStop();
+    abortIdentityTokenCalls();
+    assert.equal(identityTokenCallsInFlight(), 0);
+}
+
+/** userFetch for one Run-as-me invocation, over `broker` and `fetchImpl`. */
+async function userFetchOver(broker, fetchImpl) {
+    const { createIdentityUserFetch } = await loadUserFetch();
+    return createIdentityUserFetch({
+        broker,
+        resolveIdentity: async () => ({ mode: "user", rootSessionId: BROKER_TREE, provider: OWNER.provider, subject: OWNER.subject }),
+        env: ENV, fetch: fetchImpl, log: () => {},
+    })({ durableSessionId: "child-1", toolName: "example_rest" });
+}
+
+const liveBroker = (extra = {}) => ({
+    async getToken() { return { token: STORED, credential: BEARER_CREDENTIAL, expiresAt: Date.now() + 3_600_000, lease: { id: "lease-1" } }; },
+    async assertCurrent() {},
+    ...extra,
+});
+
+test("ES-01 the memory store: not stopped at first; each set moves the generation on and records who, when and why", async () => {
+    const { createMemoryIdentityTokenStopStore, IDENTITY_TOKEN_STOPPED, IDENTITY_TOKEN_STOP_REASON_MAX } = await loadStop();
+    assert.equal(IDENTITY_TOKEN_STOPPED, STOPPED);
+    assert.equal(IDENTITY_TOKEN_STOP_REASON_MAX, 200);
+    const store = createMemoryIdentityTokenStopStore();
+    assert.deepEqual(await store.getStop(), { stopped: false, generation: 0, changedAt: null, changedBy: null, reason: null });
+
+    const before = Date.now();
+    const stopped = await store.setStop({ stopped: true, by: ADA, reason: "  incident 42  " });
+    assert.equal(stopped.stopped, true);
+    assert.equal(stopped.generation, 1);
+    assert.deepEqual(stopped.changedBy, ADA);
+    assert.equal(stopped.reason, "incident 42");
+    assert.ok(stopped.changedAt >= before && stopped.changedAt <= Date.now());
+    assert.deepEqual(await store.getStop(), stopped);
+
+    const resumed = await store.setStop({ stopped: false, by: ADA });
+    assert.deepEqual([resumed.stopped, resumed.generation, resumed.reason], [false, 2, null]);
+    // A second stop is a new generation, so every watcher acts on it again.
+    assert.equal((await store.setStop({ stopped: true, by: ADA })).generation, 3);
+
+    for (const bad of [{}, { stopped: "true" }, { stopped: 1 }, null]) {
+        await assert.rejects(store.setStop(bad), code("INVALID_REQUEST"));
+    }
+    assert.equal((await store.getStop()).generation, 3, "a refused change moves nothing");
+    assert.equal((await store.setStop({ stopped: true, reason: "x".repeat(500) })).reason.length, 200);
+});
+
+test("ES-02 the watcher polls every 15 s by default (PILOTSWARM_IDENTITY_TOKEN_STOP_POLL_MS, at least 1 s)", async () => {
+    const { identityTokenStopPollMs, IDENTITY_TOKEN_STOP_POLL_MS_ENV, createMemoryIdentityTokenStopStore } = await loadStop();
+    assert.equal(IDENTITY_TOKEN_STOP_POLL_MS_ENV, "PILOTSWARM_IDENTITY_TOKEN_STOP_POLL_MS");
+    assert.equal(identityTokenStopPollMs({}), 15_000);
+    assert.equal(identityTokenStopPollMs({ PILOTSWARM_IDENTITY_TOKEN_STOP_POLL_MS: "2500" }), 2_500);
+    assert.equal(identityTokenStopPollMs({ PILOTSWARM_IDENTITY_TOKEN_STOP_POLL_MS: "10" }), 1_000);
+    for (const bad of ["", "soon", "-5", "1.5"]) assert.equal(identityTokenStopPollMs({ PILOTSWARM_IDENTITY_TOKEN_STOP_POLL_MS: bad }), 15_000, bad);
+
+    let scheduled = null;
+    let cancelled = 0;
+    const { watcher } = await watcherFor(createMemoryIdentityTokenStopStore(), {
+        env: { PILOTSWARM_IDENTITY_TOKEN_STOP_POLL_MS: "4000" },
+        schedule: (fn, ms) => { scheduled = { fn, ms }; return () => { cancelled += 1; }; },
+    });
+    assert.equal(scheduled.ms, 4_000);
+    assert.equal(watcher.pollMs, 4_000);
+    watcher.stop();
+    assert.equal(cancelled, 1);
+});
+
+test("ES-03 on a stop the watcher aborts every registered call with IDENTITY_TOKEN_STOPPED and closes the MCP relays, once per stop", async () => {
+    const { createMemoryIdentityTokenStopStore, trackIdentityTokenCall, identityTokenCallsInFlight } = await loadStop();
+    await drained();
+    const store = createMemoryIdentityTokenStopStore();
+    let tick = null;
+    const { watcher, relays, lines } = await watcherFor(store, { schedule: (fn) => { tick = fn; return () => {}; } });
+    const a = new AbortController();
+    const b = new AbortController();
+    trackIdentityTokenCall(a);
+    const releaseB = trackIdentityTokenCall(b);
+    releaseB(); // a released call is not aborted
+    assert.equal(identityTokenCallsInFlight(), 1);
+
+    await watcher.poll();
+    assert.equal(a.signal.aborted, false, "not stopped: nothing happens");
+    assert.equal(relays.closed, 0);
+
+    await store.setStop({ stopped: true, by: ADA, reason: "incident" });
+    tick();
+    await watcher.poll();
+    assert.equal(a.signal.aborted, true);
+    assert.equal(a.signal.reason?.code, STOPPED);
+    assert.equal(b.signal.aborted, false);
+    assert.equal(relays.closed, 1);
+    assert.equal(identityTokenCallsInFlight(), 0);
+    assert.ok(lines.some((l) => l.includes("identity_token_stop_applied")));
+
+    await watcher.poll();
+    assert.equal(relays.closed, 1, "the same stop is applied once");
+
+    // Resume, then stop again: a new generation is applied again.
+    await store.setStop({ stopped: false, by: ADA });
+    await watcher.poll();
+    const c = new AbortController();
+    trackIdentityTokenCall(c);
+    await store.setStop({ stopped: true, by: ADA });
+    await watcher.poll();
+    assert.equal(c.signal.reason?.code, STOPPED);
+    assert.equal(relays.closed, 2);
+
+    watcher.stop();
+    await drained();
+});
+
+test("ES-04 a failed read of the flag is logged without its cause and aborts nothing", async () => {
+    const { trackIdentityTokenCall } = await loadStop();
+    await drained();
+    const store = { getStop: async () => { throw new Error("relation identity_token_stop at db-canary.internal is gone"); } };
+    const { watcher, relays, lines } = await watcherFor(store);
+    const a = new AbortController();
+    const release = trackIdentityTokenCall(a);
+    await watcher.poll();
+    assert.equal(a.signal.aborted, false);
+    assert.equal(relays.closed, 0);
+    assert.equal(lines.length, 1);
+    assert.ok(!lines[0].includes("canary"));
+    release();
+    watcher.stop();
+    await drained();
+});
+
+test("ES-05 the watcher aborts a userFetch request in flight: the call ends with IDENTITY_TOKEN_STOPPED", async () => {
+    const { createMemoryIdentityTokenStopStore, identityTokenCallsInFlight } = await loadStop();
+    await drained();
+    let sent;
+    const reached = new Promise((resolve) => { sent = resolve; });
+    const fetchImpl = (_url, init) => new Promise((_resolve, reject) => {
+        sent(init.signal);
+        init.signal.addEventListener("abort", () => reject(Object.assign(new Error("aborted"), { name: "AbortError" })), { once: true });
+    });
+    const userFetch = await userFetchOver(liveBroker(), fetchImpl);
+    const call = userFetch({ audience: FIXTURE_RESOURCE }, URL_);
+    const signal = await reached;
+    assert.equal(identityTokenCallsInFlight(), 1, "the request is registered while it runs");
+
+    const store = createMemoryIdentityTokenStopStore();
+    await store.setStop({ stopped: true, by: ADA });
+    const { watcher } = await watcherFor(store);
+    await watcher.poll();
+    const err = await call.then(() => null, (e) => e);
+    assert.equal(err?.code, STOPPED);
+    assert.match(err.message, /^IDENTITY_TOKEN_STOPPED: /);
+    assert.ok(!err.message.includes("CANARY"));
+    assert.equal(signal.aborted, true);
+    assert.equal(identityTokenCallsInFlight(), 0);
+    watcher.stop();
+});
+
+test("ES-06 a stop during the last check before the send: nothing is sent", async () => {
+    const { createMemoryIdentityTokenStopStore } = await loadStop();
+    await drained();
+    let checking;
+    const inCheck = new Promise((resolve) => { checking = resolve; });
+    let finishCheck;
+    const broker = liveBroker({ assertCurrent: () => new Promise((resolve) => { finishCheck = resolve; checking(); }) });
+    const fetched = [];
+    const userFetch = await userFetchOver(broker, async (url) => { fetched.push(url); return new Response("{}"); });
+    const call = userFetch({ audience: FIXTURE_RESOURCE }, URL_);
+    await inCheck;
+    const store = createMemoryIdentityTokenStopStore();
+    await store.setStop({ stopped: true });
+    const { watcher } = await watcherFor(store);
+    await watcher.poll();
+    finishCheck();
+    await assert.rejects(call, code(STOPPED));
+    assert.deepEqual(fetched, []);
+    watcher.stop();
+});
+
+test("ES-07 userFetch refuses while stopped and sends nothing: the broker's start check and the dispatch check", async () => {
+    const { identityTokenStoppedError } = await loadStop();
+    await drained();
+    // The broker refuses at the start of getToken.
+    const ctx = await setup();
+    ctx.store.getStop = async () => ({ stopped: true, generation: 1 });
+    const fetched = [];
+    const fakeFetch = async (url) => { fetched.push(url); return new Response("{}"); };
+    const viaBroker = await userFetchOver(ctx.broker, fakeFetch);
+    const err = await viaBroker({ audience: FIXTURE_RESOURCE }, URL_).then(() => null, (e) => e);
+    assert.equal(err?.code, STOPPED);
+    assert.match(err.message, /nothing was sent/);
+    assert.equal(ctx.store.requests.size, 0, "no approval is asked for");
+    assert.equal(ctx.allEvents.length, 0);
+
+    // The dispatch check refuses (the catalog store answers the stop from the same query as the revoke check).
+    const checked = liveBroker({ assertCurrent: async () => { throw identityTokenStoppedError(); } });
+    await assert.rejects((await userFetchOver(checked, fakeFetch))({ audience: FIXTURE_RESOURCE }, URL_), code(STOPPED));
+    assert.deepEqual(fetched, []);
+});
+
+test("ES-08 broker getToken refuses while stopped, a stored token included; an unreadable flag refuses too", async () => {
+    const ctx = await setup();
+    await ctx.store.putStoredToken({ rootSessionId: BROKER_TREE, resource: FIXTURE_RESOURCE_KEY, owner: OWNER,
+        envelope: await ctx.seal("cache", STORED), expiresAt: ctx.now() + 3_600_000 });
+    let state = { stopped: true, generation: 1 };
+    ctx.store.getStop = async () => state;
+    await assert.rejects(ctx.broker.getToken(REQ), code(STOPPED));
+    assert.deepEqual(ctx.store.served, [], "the stored token is not served");
+
+    ctx.store.getStop = async () => { throw new Error("db-canary down"); };
+    const err = await ctx.broker.getToken(REQ).then(() => null, (e) => e);
+    assert.equal(err?.code, "IDENTITY_TOKEN_STORE_UNAVAILABLE");
+    assert.ok(!String(err.message).includes("canary"));
+
+    // Resumed: the same stored token is served again (the stop revoked nothing).
+    state = { stopped: false, generation: 2 };
+    ctx.store.getStop = async () => state;
+    assert.equal((await ctx.broker.getToken(REQ)).token.reveal(), STORED);
+});
+
+test("ES-09 a wait for the owner's answer ends when the stop appears; the late approval is not taken", async () => {
+    const { identityTokenCallsInFlight } = await loadStop();
+    await drained();
+    let stopped = false;
+    let registered = -1;
+    const ctx = await setup({
+        onSleep: async (c) => {
+            if (stopped) return;
+            registered = identityTokenCallsInFlight();
+            await c.handOff(LATE, c.now() + 3_600_000);
+            stopped = true;
+        },
+    });
+    ctx.store.getStop = async () => ({ stopped, generation: stopped ? 1 : 0 });
+    await assert.rejects(ctx.broker.getToken(REQ), code(STOPPED));
+    assert.equal(registered, 1, "the wait is registered with the in-flight calls");
+    assert.equal(ctx.store.handoffs.size, 1, "the approval that came after the stop is left untaken");
+    assert.equal(ctx.store.tokens.size, 0);
+    assert.equal(identityTokenCallsInFlight(), 0);
+});
+
+test("ES-10 the watcher rejects a pending broker wait at once, blocking and deferred", async () => {
+    const { createMemoryIdentityTokenStopStore } = await loadStop();
+    for (const extra of [{}, { deferApproval: true }]) {
+        await drained();
+        let entered;
+        const waiting = new Promise((resolve) => { entered = resolve; });
+        const ctx = await setup({ options: { sleep: () => { entered(); return new Promise(() => {}); } } });
+        const store = createMemoryIdentityTokenStopStore();
+        ctx.store.getStop = () => store.getStop();
+        const call = ctx.broker.getToken({ ...REQ, ...extra, ...(extra.deferApproval ? { deferApprovalUntil: ctx.now() + 30_000 } : {}) });
+        await waiting;
+        await store.setStop({ stopped: true, by: ADA });
+        const { watcher } = await watcherFor(store);
+        await watcher.poll();
+        await assert.rejects(call, code(STOPPED), JSON.stringify(extra));
+        watcher.stop();
+    }
+});
+
+test("ES-11 the broker's dispatch check passes the stop on as IDENTITY_TOKEN_STOPPED, not as a store failure", async () => {
+    const { identityTokenStoppedError } = await loadStop();
+    const ctx = await setup();
+    const lease = { rootSessionId: BROKER_TREE, owner: OWNER, generation: 0, ownerGeneration: 0 };
+    await ctx.broker.assertCurrent(lease);
+    ctx.store.isCurrent = async () => { throw identityTokenStoppedError(); };
+    await assert.rejects(ctx.broker.assertCurrent(lease), code(STOPPED));
+    ctx.store.isCurrent = async () => { throw new Error("db down"); };
+    await assert.rejects(ctx.broker.assertCurrent(lease), code("IDENTITY_TOKEN_STORE_UNAVAILABLE"));
+});
+
+test("ES-12 the management client reads and sets the stop through the catalog's token store, and fails closed without one", async () => {
+    const { PilotSwarmManagementClient } = await loadMgmt();
+    const { createMemoryIdentityTokenStopStore } = await loadStop();
+    const store = createMemoryIdentityTokenStopStore();
+    const client = Object.create(PilotSwarmManagementClient.prototype);
+    client._started = true;
+    client._catalog = { identityTokenStore: () => store };
+    assert.equal((await client.getIdentityTokenStopState()).stopped, false);
+    const set = await client.setIdentityTokenStopState({ stopped: true, reason: "incident", by: ADA });
+    assert.deepEqual([set.stopped, set.generation, set.reason, set.changedBy], [true, 1, "incident", ADA]);
+    assert.deepEqual(await client.getIdentityTokenStopState(), set);
+    await assert.rejects(client.setIdentityTokenStopState({ stopped: "yes", by: ADA }), code("INVALID_REQUEST"));
+
+    const bare = Object.create(PilotSwarmManagementClient.prototype);
+    bare._started = true;
+    bare._catalog = {};
+    await assert.rejects(bare.getIdentityTokenStopState());
+    await assert.rejects(bare.setIdentityTokenStopState({ stopped: true, by: ADA }));
+});
+
+test("ES-13 the stop is exported from the package root, and the web client's ops carry both admin operations", async () => {
+    const root = await import("../../dist/index.js");
+    for (const name of ["IDENTITY_TOKEN_STOPPED", "IDENTITY_TOKEN_STOP_POLL_MS_ENV", "createMemoryIdentityTokenStopStore", "startIdentityTokenStopWatcher", "identityTokenStoppedError"]) {
+        assert.ok(root[name] !== undefined, name);
+    }
+    const { GENERATED_OP_NAMES, createManagementOps } = await import("../../dist/web/generated-op-methods.js");
+    const calls = [];
+    const ops = createManagementOps(async (name, params) => { calls.push([name, params]); return "ok"; });
+    for (const name of ["getIdentityTokenStop", "setIdentityTokenStop"]) assert.ok(GENERATED_OP_NAMES.includes(name), name);
+    await ops.setIdentityTokenStop({ stopped: true, reason: "incident" });
+    await ops.getIdentityTokenStop();
+    assert.deepEqual(calls, [["setIdentityTokenStop", { stopped: true, reason: "incident" }], ["getIdentityTokenStop", {}]]);
+});
