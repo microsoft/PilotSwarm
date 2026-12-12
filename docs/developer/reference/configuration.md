@@ -323,6 +323,16 @@ Duroxide runtime concurrency, and process-wide worker limits.
   Sets the wall-clock cap for one Copilot turn across the worker deployment.
   Default: `1200000` (20 minutes). Set `0` to disable the cap. An explicit
   `PilotSwarmWorker({ turnTimeoutMs })` option takes precedence over the env var.
+- `PILOTSWARM_COPILOT_SDK_V2`
+  Forces the Copilot SDK for every session on the worker. Unset or empty
+  (default): the `copilot.sdk_v2` feature flag decides for each session owner
+  at every turn. `v2` (or `true`, `1`) runs every session on
+  `@microsoft/copilot-sdk` 2.x; `v1` (or `false`, `0`) on
+  `@github/copilot-sdk` 1.x, whatever the flag says. The two runtimes resume
+  each other's sessions, so a change takes effect at a session's next turn.
+  `COPILOT_CLI_PATH_V1` and `COPILOT_CLI_PATH_V2` override each SDK's runtime
+  binary; SDK 2 ignores a plain `COPILOT_CLI_PATH`. See
+  `docs/proposals/copilot-sdk-v2-feature-switch.md`.
 - `PILOTSWARM_COPILOT_CLIENT_IDLE_STOP_MS`
   Stops a pooled Copilot runtime (one `copilot` process per credential,
   transport and workspace root) after it has had no session and no
@@ -1099,7 +1109,7 @@ is not enough.
 | `PILOTSWARM_IDENTITY_PORTAL_VAULT_CLIENT_ID` | none (required for `key-vault`) | The client ID (lowercase GUID) of the portal's dedicated vault identity. Set it on the portal and the workers. |
 | `PILOTSWARM_IDENTITY_WORKER_VAULT_CLIENT_ID` | none (required for `key-vault`) | The client ID (lowercase GUID) of the workers' dedicated vault identity. Set it on the portal and the workers. |
 | `PILOTSWARM_IDENTITY_VAULT_CLIENT_ID` | none (required for `key-vault`) | This process's own vault identity: the portal's or the worker's client ID from the two settings above. It must equal the projected workload identity (`AZURE_CLIENT_ID`); the provider never falls back to another identity. The projected tenant (`AZURE_TENANT_ID`) must be a canonical GUID (`8-4-4-4-12` hex). |
-| `PILOTSWARM_IDENTITY_TOOL_AUDIT` | `off` | `on` writes one `identity_tool_calls` row (migration 0106) for every tool call made as the user in a Run-as-me session (every tool that declares `identityCredential: "user"`): chat calls, agent-step sessions and Workflow script steps. The trusted delegate writes it: an `attempt` row before the send (if it cannot be written, nothing is sent), settled after; a refused call gets one row with its code. No token, header, argument or result is stored. `on` with no audit table in the catalog gives no user-token delegation (`IDENTITY_AUDIT_UNAVAILABLE`), so such calls refuse. Unset or `off`: no row for any source; only the services' own logs and the worker's `[identity] ...` log line remain. Any other value, a blank one included, stops the worker at startup (`IDENTITY_TOOL_AUDIT_INVALID`). The `identityToolAudit` worker option wins. |
+| `PILOTSWARM_IDENTITY_TOOL_AUDIT` | `off` | `on` writes one `identity_tool_calls` row (migration 0107) for every tool call made as the user in a Run-as-me session (every tool that declares `identityCredential: "user"`): chat calls, agent-step sessions and Workflow script steps. The trusted delegate writes it: an `attempt` row before the send (if it cannot be written, nothing is sent), settled after; a refused call gets one row with its code. No token, header, argument or result is stored. `on` with no audit table in the catalog gives no user-token delegation (`IDENTITY_AUDIT_UNAVAILABLE`), so such calls refuse. Unset or `off`: no row for any source; only the services' own logs and the worker's `[identity] ...` log line remain. Any other value, a blank one included, stops the worker at startup (`IDENTITY_TOOL_AUDIT_INVALID`). The `identityToolAudit` worker option wins. |
 | `PILOTSWARM_WORKER_SHUTDOWN_GRACE_MS` | `15000` | A worker's shutdown waits for its runtime to drain (`PILOTSWARM_WORKER_SHUTDOWN_TIMEOUT_MS`, 60 s by default), then this long for the release of its sessions and the closes; a step still waiting then is left behind and the process exits. |
 | `PILOTSWARM_PORTAL_SHUTDOWN_TIMEOUT_MS` | `20000` | The portal's whole shutdown ends within this. Unset with embedded workers: their own budget (`PILOTSWARM_WORKER_SHUTDOWN_TIMEOUT_MS` plus `PILOTSWARM_WORKER_SHUTDOWN_GRACE_MS`) plus 5 s. |
 
@@ -1141,7 +1151,7 @@ rate limit (`init.rateLimit`, refused with `IDENTITY_RATE_LIMITED` and a
 retry-after time). A tool that declares `identityCredential: "stamp"` uses
 the deployment's own credential and is refused in a Run-as-me session.
 
-User-token storage is created by migration 0106 and is forward-only. Every
+User-token storage is created by migration 0107 and is forward-only. Every
 token write and every revoke or eviction locks the tree's generation row
 first. An insert trigger refuses a request, handoff or token row that lacks
 this release's writer epoch: the insert fails at once with
@@ -1192,7 +1202,7 @@ worker (or the reverse) during a rollout; its token traffic fails closed as
 above. The catalog sets the epoch through the `onConnect` hook of `pg-pool`
 3.13 or later; with an older `pg-pool` no connection carries the epoch and
 every Run-as-me token operation fails closed. Do not revert the schema below
-0106. Sessions are only soft-deleted online; deleting session rows outright is
+0107. Sessions are only soft-deleted online; deleting session rows outright is
 an offline operation, with every portal and worker stopped.
 
 Rollback floor: a worker or portal built before Run-as-me has no identity

@@ -219,7 +219,7 @@ export interface SessionRow {
     visibility: SessionVisibility;
     /** Denormalized session-tree root (self for top-level sessions). */
     rootSessionId: string | null;
-    /** Identity sessions (migration 0106): 'user' = bound to its owner's identity, never shared. */
+    /** Identity sessions (migration 0107): 'user' = bound to its owner's identity, never shared. */
     identityMode?: SessionIdentityMode;
     /** The identity a user-mode session is bound to (null for managed sessions). */
     identity?: { provider: string; subject: string } | null;
@@ -251,7 +251,7 @@ export interface SessionAccessSnapshot {
     owner: SessionOwnerInfo | null;
     viewerIsOwner: boolean;
     viewerShareAccess: "read" | "write" | null;
-    /** Identity sessions (migration 0106). Absent on stores that predate it (= managed). */
+    /** Identity sessions (migration 0107). Absent on stores that predate it (= managed). */
     identityMode?: SessionIdentityMode;
     /** The identity a user-mode session is bound to (null for managed sessions). */
     identityOwner?: { provider: string; subject: string } | null;
@@ -1237,12 +1237,12 @@ export interface SessionCatalog {
          */
         refuseDeleted?: boolean;
         /**
-         * Identity sessions (migration 0106): "user" creates a ROOT bound to `owner`'s identity (gate
+         * Identity sessions (migration 0107): "user" creates a ROOT bound to `owner`'s identity (gate
          * PILOTSWARM_IDENTITY_SESSIONS). Children never pass it: they inherit their parent's identity.
          */
         identityMode?: SessionIdentityMode;
     }): Promise<void>;
-    /** Identity of a live session (migration 0106); null when missing or deleted. Optional for other stores. */
+    /** Identity of a live session (migration 0107); null when missing or deleted. Optional for other stores. */
     identitySchemaAvailable?(): boolean;
     getSessionIdentity?(sessionId: string): Promise<SessionIdentity | null>;
     /**
@@ -1250,9 +1250,9 @@ export interface SessionCatalog {
      * answers for soft-deleted sessions, so a deleted Run-as-me session's facts stay private.
      */
     getSessionIdentities?(sessionIds: string[], opts?: { includeDeleted?: boolean }): Promise<Map<string, SessionIdentity>>;
-    /** Identity sessions (migration 0106): the token approval/handoff/cache store. Optional for other stores. */
+    /** Identity sessions (migration 0107): the token approval/handoff/cache store. Optional for other stores. */
     identityTokenStore?(): IdentityTokenStore;
-    /** The audit of every tool call made as the user (migration 0106). */
+    /** The audit of every tool call made as the user (migration 0107). */
     identityToolCallStore?(): IdentityToolCallStore;
     /** S2RT-F3: the parent's running children as the shared budget counts them (child-budget.ts). */
     countBudgetChildren?(parentSessionId: string, excluding?: string): Promise<number>;
@@ -1793,7 +1793,7 @@ export class PgSessionCatalog implements SessionCatalog {
 
     private _identityTokenStore: IdentityTokenStore | null = null;
 
-    /** Identity sessions: the token store on this catalog's pool and schema (migration 0106). */
+    /** Identity sessions: the token store on this catalog's pool and schema (migration 0107). */
     identityTokenStore(): IdentityTokenStore {
         this._identityTokenStore ??= createPgIdentityTokenStore({
             pool: this.pool, schema: this.sql.schema,
@@ -1804,7 +1804,7 @@ export class PgSessionCatalog implements SessionCatalog {
 
     private _identityToolCallStore: IdentityToolCallStore | null = null;
 
-    /** The audit of every tool call made as the user (migration 0106). */
+    /** The audit of every tool call made as the user (migration 0107). */
     identityToolCallStore(): IdentityToolCallStore {
         this._identityToolCallStore ??= createPgIdentityToolCallStore({ pool: this.pool, schema: this.sql.schema });
         return this._identityToolCallStore;
@@ -1837,7 +1837,7 @@ export class PgSessionCatalog implements SessionCatalog {
         // query deadlines. Abandoning pool.connect() alone leaves a pending
         // physical connection that can prevent pool.end() during shutdown.
         poolConfig.connectionTimeoutMillis = 10_000;
-        // Migration 0106: Run-as-me token rows are served only to connections that carry this release's epoch. The pool
+        // Migration 0107: Run-as-me token rows are served only to connections that carry this release's epoch. The pool
         // sets it before it hands a new connection out; a connection on which it fails is closed, never used.
         (poolConfig as Record<string, unknown>).onConnect = (client: { query(sql: string): Promise<unknown> }) =>
             client.query(`SELECT set_config('${IDENTITY_TOKEN_RELEASE_SETTING}', '${IDENTITY_TOKEN_RELEASE_EPOCH}', false)`);
@@ -1890,7 +1890,7 @@ export class PgSessionCatalog implements SessionCatalog {
         this.initialized = true;
     }
 
-    /** True after initialize when this catalog has the migration-0106 session identity columns. */
+    /** True after initialize when this catalog has the migration-0107 session identity columns. */
     identitySchemaAvailable(): boolean {
         return this._identitySchemaAvailable;
     }
@@ -2066,7 +2066,7 @@ export class PgSessionCatalog implements SessionCatalog {
         childBudget?: { max: number } | null;
         /** Review DRR-1: refuse a deleted row (SESSION_DELETED) instead of reviving it; see the interface. */
         refuseDeleted?: boolean;
-        /** Identity sessions (migration 0106); see the interface. */
+        /** Identity sessions (migration 0107); see the interface. */
         identityMode?: SessionIdentityMode;
     }): Promise<void> {
         const identityOwner = opts?.identityMode === "user" ? assertIdentityRootRequest(sessionId, opts, this) : null;
@@ -2136,7 +2136,7 @@ export class PgSessionCatalog implements SessionCatalog {
             }
             const baseArgs = [sessionId, opts?.model ?? null, opts?.reasoningEffort ?? null, opts?.parentSessionId ?? null, opts?.isSystem ?? false, opts?.agentId ?? null, opts?.splash ?? null, null];
             if (identityOwner) {
-                // Read by the 0106 BEFORE INSERT trigger; transaction-local and cleared right after the create proc.
+                // Read by the 0107 BEFORE INSERT trigger; transaction-local and cleared right after the create proc.
                 await client.query("SELECT set_config($1, $2, true)",
                     [IDENTITY_REQUEST_GUC, identityRequestValue(identityOwner.provider, identityOwner.subject, sessionId)]);
             }
@@ -2665,7 +2665,7 @@ export class PgSessionCatalog implements SessionCatalog {
         return out;
     }
 
-    /** Refuse sharing/visibility/public links on an identity session (migration 0106 triggers are the backstop). */
+    /** Refuse sharing/visibility/public links on an identity session (migration 0107 triggers are the backstop). */
     private async refuseIdentitySharing(sessionId: string, what: string): Promise<void> {
         const identity = await this.getSessionIdentity(sessionId);
         if (identity?.mode === "user") {
@@ -4719,7 +4719,7 @@ function toTurnControls(raw: unknown): TurnControl[] {
 
 /** Map a PG row (snake_case) to SessionRow (camelCase). */
 /**
- * Validate an identity-session create request (migration 0106) and return the identity it binds.
+ * Validate an identity-session create request (migration 0107) and return the identity it binds.
  * Identity sessions are authenticated, non-system ROOTS created only while the feature gate is on.
  */
 function assertIdentityRootRequest(

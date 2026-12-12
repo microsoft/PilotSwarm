@@ -13,7 +13,7 @@
  * @internal
  */
 export const DURABLE_SESSION_ORCHESTRATION_NAME = "durable-session-v2";
-export const DURABLE_SESSION_LATEST_VERSION = "1.0.86";
+export const DURABLE_SESSION_LATEST_VERSION = "1.0.87";
 export const DURABLE_SESSION_COMPATIBILITY_FLOOR_VERSION = "1.0.82";
 
 export const DURABLE_SESSION_RETIRED_MIN_VERSION = "1.0.26";

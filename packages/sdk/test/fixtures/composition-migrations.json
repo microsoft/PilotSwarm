@@ -1,7 +1,7 @@
 [
   {
     "path": "src/cms-migrations.ts",
-    "blob": "cc13ea5064e2ad26eb3215a67c13962ef9e269be"
+    "blob": "61707712a7270020690c6362fef364d27dc3bf32"
   },
   {
     "path": "src/facts-migrations.ts",
@@ -276,6 +276,10 @@
     "blob": "017b1c9388fd41c5d8f09f51035b3d7df079544f"
   },
   {
+    "path": "src/migrations/copilot-sdk-v2-flag-0106.ts",
+    "blob": "cee51787f2af0a0672fca04002548cf5d087a05f"
+  },
+  {
     "path": "src/migrations/decision-default-provider-routing-0102.ts",
     "blob": "dfdb4f071533bfc1d59016a1c7244c03d584980d"
   },
@@ -304,12 +308,12 @@
     "blob": "89080d388eff1ac515a5cea17f281277b34232c0"
   },
   {
-    "path": "src/migrations/identity-sessions-0106.ts",
-    "blob": "9c83995d34bd8c715da9ccc46756ff367a0f4db5"
+    "path": "src/migrations/identity-sessions-0107.ts",
+    "blob": "af85bf18dfa8273b1f67a6ab22f9875906ed2fc5"
   },
   {
-    "path": "src/migrations/identity-signin-pending-0107.ts",
-    "blob": "5b1e6d809cd1f137c2f94864027df37d18cb328e"
+    "path": "src/migrations/identity-signin-pending-0108.ts",
+    "blob": "180994693fa7f07c07c30ef23a297183b2a907e8"
   },
   {
     "path": "src/migrations/model-event-logging-flag-0081.ts",
