@@ -22,10 +22,11 @@ All new tests are appended to `packages/sdk/test/local/turn-control-cms.test.js`
 | 1 | Soft delete closes an open steer, an open stop, and an unclosed carried steer once with `terminal`. It also clears `active_turn_index` and is idempotent on repeat delete. | `active_turn_index` remains `2`; open steer and stop have no outcome; `closings(s)` is `[]`. | `active_turn_index` is `null`; steer gets `not_delivered`, stop gets `stopped`, carried steer gets one `session.carried_steers_closed` (`reason: "terminal"`); second delete writes zero new events. |
 | 2 | Soft delete with nothing open writes zero turn-control events and clears `active_turn_index` on a running turn. | `active_turn_index` remains `1` on the running turn with no controls. | Zero `session.control_outcome` or `session.carried_steers_closed` events on both idle and running sessions; `active_turn_index` is `null`. |
 | 3 | Soft delete of a system session rejects without closing controls or clearing `active_turn_index`; soft delete of a missing session succeeds and writes nothing. | Passes (guards against regression in `0106`). | System session throws `Cannot delete system session` with controls and `active_turn_index` intact; missing session completes with zero events. |
-| 4 | Concurrent `cms_turn_control_add` racing with an uncommitted `cms_soft_delete_session` serializes on the `sessions` row lock and refuses `not_found`. | Racing steer does not wait on `sessions FOR UPDATE` before `UPDATE` or commits onto a turn with open controls left unclosed. | Racing steer waits until delete commits, returns `{ refused: "not_found" }`, and zero orphan controls exist. |
+| 4 | Concurrent `cms_turn_control_add` racing with an uncommitted `cms_soft_delete_session` refuses `not_found` while the delete atomically closes prior controls and clears `active_turn_index`. | Racing steer already gets `not_found` via row lock, but `active_turn_index` stays `1` and the prior steer stays unclosed. | Racing steer waits until commit and returns `{ refused: "not_found" }`; `active_turn_index` is `null` and the prior steer gets `not_delivered`. |
 | 5 | Upgrading an isolated schema from `0105` to `0106` applies `0106` once, reruns idempotently, closes controls on soft delete, and escapes quoted schema names (`pilot"swarm`). | Version `0106` is absent from `schema_migrations` and `CMS_MIGRATIONS`. | Version `0106` is recorded once, rerun is a no-op, soft delete closes controls, and quoted schema SQL contains `"pilot""swarm".`. |
+| 6 | Reviving a row soft-deleted by direct `UPDATE` closes its open steer, open stop, and carried steer once with `terminal` via `cms_turn_lifetime_reset`. | Passes (preserves `cms_turn_lifetime_reset` coverage after `0106`). | `createSession` closes each leftover once with `terminal`, clears `active_turn_index`, resets `turn_high` to `-1`, and advances `turn_base_seq`. |
 
-Note: Cases 1, 2, 4, and 5 fail before `0106`; case 3 is an explicit negative/guard case verifying system-session protection and missing-session safety.
+Note: Cases 1, 2, 4, and 5 fail before `0106`. Cases 3 and 6 are explicit regression guards for system-session/missing-row safety and `cms_turn_lifetime_reset` coverage.
 
 ---
 
@@ -44,6 +45,7 @@ node --test packages/sdk/test/unit/cms-migrations-shape.test.mjs
 # 3. Targeted local PostgreSQL 16 tests (Vitest)
 npm exec --workspace=pilotswarm-sdk -- vitest run \
   test/local/turn-control-cms.test.js \
+  test/local/turn-control-convert-cms.test.js \
   test/local/tool-composition-historical.test.js \
   test/local/pg-migrator-session.test.js \
   test/local/sweeper-final-check.test.js \
@@ -58,6 +60,7 @@ npm exec --workspace=pilotswarm-sdk -- vitest run \
 |---|---|
 | `packages/sdk/test/unit/cms-migrations-shape.test.mjs` | Lexicographic ordering, uniqueness, and shape invariants of `CMS_MIGRATIONS`. |
 | `packages/sdk/test/local/turn-control-cms.test.js` | All existing turn-control behaviors, including the revive test (unchanged) proving `cms_turn_lifetime_reset` does not duplicate closing events. |
+| `packages/sdk/test/local/turn-control-convert-cms.test.js` | Turn-control convert procedures and migration `0083` upgrade compatibility. |
 | `packages/sdk/test/local/tool-composition-historical.test.js` | Exact file inventory and git blob hashes in `composition-migrations.json`. |
 | `packages/sdk/test/local/pg-migrator-session.test.js` | `SET LOCAL lock_timeout = '5s'` does not leak `lock_timeout` onto pooled connections. |
 | `packages/sdk/test/local/sweeper-final-check.test.js` | `cms_soft_delete_session` works inside Sweeper transactions holding `FOR NO KEY UPDATE` locks. |

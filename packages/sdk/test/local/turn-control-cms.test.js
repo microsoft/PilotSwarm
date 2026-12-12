@@ -725,4 +725,42 @@ describe("soft delete closes open turn controls (migration 0106)", () => {
             await pool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
         }
     }, TIMEOUT);
+
+    it("reviving a row soft-deleted via direct UPDATE still closes leftover open controls and carried steers once via cms_turn_lifetime_reset", async () => {
+        const s = await newSession();
+        await catalog.turnStart(s, 1);
+        const late = await steer(s, "pre-0106 carried");
+        await catalog.completeTurnWriteback(writebackInput(s, 1));
+        await catalog.turnEnd(s, 1, 0, "other", []);
+        await catalog.turnStart(s, 2);
+        const openSteer = await steer(s, "pre-0106 open steer");
+        const openStop = await stop(s, "pre-0106 open stop");
+
+        // Simulate a row soft-deleted before migration 0106 or by a direct trigger UPDATE.
+        await pool.query(
+            `UPDATE "${env.cmsSchema}".sessions SET deleted_at = now(), updated_at = now() WHERE session_id = $1`,
+            [s],
+        );
+        expect((await sessionDeleteState(s)).active_turn_index).toBe(2);
+        expect((await outcomes(s))[openSteer.seq]).toBeUndefined();
+        expect((await outcomes(s))[openStop.seq]).toBeUndefined();
+        expect(await closings(s)).toEqual([]);
+
+        await catalog.createSession(s, { model: "m" });
+
+        const row = await sessionRow(s);
+        expect(row.turn_high).toBe(-1);
+        expect(row.active_turn_index).toBe(null);
+        const maxSeq = Math.max(...(await events(s)).map((e) => e.seq));
+        expect(Number(row.turn_base_seq)).toBe(maxSeq);
+        expect(await outcomes(s)).toMatchObject({
+            [late.seq]: "carried",
+            [openSteer.seq]: "not_delivered",
+            [openStop.seq]: "stopped",
+        });
+        expect(await closings(s)).toEqual([
+            { seqs: [late.seq], turnIndex: expect.any(Number), reason: "terminal" },
+        ]);
+        expect((await events(s, ["session.control_outcome"])).length).toBe(3);
+    }, TIMEOUT);
 });
