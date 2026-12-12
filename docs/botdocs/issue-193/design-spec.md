@@ -1,7 +1,7 @@
 # Design Spec: Issue #193 — Report Session Delete Failures Accurately
 
-> **Status:** Implemented (Round 2 review fixes applied)  
-> **Upstream main:** `microsoft/PilotSwarm@7c962f50b`  
+> **Status:** Implemented (Round 2 review approved)  
+> **Upstream main:** `microsoft/PilotSwarm@e5785173a`  
 > **Stacked base:** `waldemort/issue-466-exhausting-max-retries-in-handlegenericr@36cdc94aa`  
 > **Branch:** `waldemort/issue-193-session-delete-reports-session-deleted-e`  
 > **Orchestration version:** Reuses `1.0.88` opened by the stacked issue #466 base (`1.0.87` stays frozen)
@@ -132,6 +132,7 @@ If a transient fault clears only on the 15 s or 90 s retry, `PilotSwarmManagemen
 | Shared activity retry | Wrapping `"deleteSession"` in `cmsRetryCritical` adds transient retries for all versions (`1.0.82`–`1.0.88`) and `delete_agent`. Retry stays inside the activity, so replay determinism holds. |
 | Frozen payload compatibility | `skipOrchestrationCancel: true` is added only when `1.0.88` runs self-delete. Frozen versions, descendant deletes, and `delete_agent` keep exact `{ sessionId, reason }` payloads and still call `cancelInstance`. |
 | Live success reply preserved | `1.0.88` self-delete skips `cancelInstance` on its own orchestration while cancelling descendants. Duroxide lets `cancelSession` commit `"Session deleted"` and return `"deleted"`. |
+| Duroxide terminal status | A live delete now ends `Completed("deleted")` instead of `Failed(Cancelled)`. Sweeper, workflow runtime, management client, and live delete tests treat both as terminal. |
 | Non-delete cancel | `cancelSession` with `deleteAfterCancel = false` keeps its exact yield order, `"Session cancelled"` reply, and `"cancelled"` result. |
 | Secondary CMS failure | If PostgreSQL stays down during `updateCmsState("failed")`, `cancelSession` logs the error and returns `"failed"`. The KV error response and `customStatus.status = "failed"` stay intact. |
 

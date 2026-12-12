@@ -42,8 +42,11 @@ bash docs/formal/session-orchestration/check-packet.sh
 # New regression suite
 npx --workspace=pilotswarm-sdk vitest run test/local/session-delete-failure.test.js
 
-# Existing orchestration delete/cancel and 1.0.88 tests
-npx --workspace=pilotswarm-sdk vitest run test/local/child-update-batching.test.js test/local/retry-exhaustion-state.test.js
+# Existing orchestration delete/cancel, child-cleanup, and 1.0.88 tests
+npx --workspace=pilotswarm-sdk vitest run test/local/child-update-batching.test.js test/local/retry-exhaustion-state.test.js test/local/child-cleanup.test.js
+
+# Live worker and PG16 delete-path suites (against disposable local PG16)
+npx --workspace=pilotswarm-sdk vitest run test/local/delete-cascade.test.js test/local/deleted-session-turn.test.js
 
 # Frozen 1.0.87 and registry pin unit tests
 node --test packages/sdk/test/unit/orchestration-freeze-1-0-87.test.mjs packages/sdk/test/unit/orchestration-registry-modules.test.mjs
