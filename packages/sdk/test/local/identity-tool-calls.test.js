@@ -49,13 +49,21 @@ describe("migration 0110: identity_tool_calls, one audit table for every tool ca
             await store.recordAttempt({ ...chat, outcome: "IDENTITY_TOKEN_APPROVAL_DENIED" });
             await store.recordAttempt({ owner: ALICE, rootSessionId: "root-a", sessionId: "wf-a", runId: "run-1", nodeExecutionId: "n-1",
                 step: 1, tool: "example_query", resource: "other-api", outcome: "attempt" });
-            const own = await store.listCalls(ALICE, { sessionId: "chat-a" });
-            expect(own.map(r => [r.outcome, r.runId, r.step, r.endedAt !== null])).toEqual([["ok", null, null, true],
-                ["IDENTITY_TOKEN_APPROVAL_DENIED", null, null, true]]);
+            const own = await store.listCalls(ALICE, { sessionId: "chat-a" }); // newest first
+            expect(own.map(r => [r.outcome, r.runId, r.step, r.endedAt !== null])).toEqual([["IDENTITY_TOKEN_APPROVAL_DENIED", null, null, true],
+                ["ok", null, null, true]]);
             expect((await store.listCalls(ALICE, { runId: "run-1" })).map(r => [r.sessionId, r.step, r.tool])).toEqual([["wf-a", 1, "example_query"]]);
             expect(await store.listCalls(BOB)).toEqual([]); // row security: another owner sees nothing
             await store.settle(id, BOB, "ok"); // and cannot settle (no row visible)
-            expect((await store.listCalls(ALICE, { sessionId: "chat-a" }))[0].outcome).toBe("ok");
+            expect((await store.listCalls(ALICE, { sessionId: "chat-a" })).find(r => r.callId === id).outcome).toBe("ok");
+            // One tree of the owner, newest first, bounded; another tree and another owner's row in this tree are not read.
+            await store.recordAttempt({ ...chat, rootSessionId: "root-b", sessionId: "chat-b", outcome: "ok" });
+            await store.recordAttempt({ ...chat, owner: BOB, outcome: "ok" });
+            expect((await store.listCalls(ALICE, { rootSessionId: "root-a" })).map(r => [r.sessionId, r.outcome]))
+                .toEqual([["wf-a", "attempt"], ["chat-a", "IDENTITY_TOKEN_APPROVAL_DENIED"], ["chat-a", "ok"]]);
+            expect((await store.listCalls(ALICE, { rootSessionId: "root-a", limit: 1 })).map(r => r.sessionId)).toEqual(["wf-a"]);
+            expect((await store.listCalls(ALICE, { rootSessionId: "root-b" })).map(r => r.sessionId)).toEqual(["chat-b"]);
+            expect((await store.listCalls(BOB, { rootSessionId: "root-a" })).map(r => r.owner)).toEqual([BOB]);
 
             // Row security for a login that does not bypass it: insert yes; read and settle only as the named owner;
             // no delete; only outcome and ended_at change on settle.
