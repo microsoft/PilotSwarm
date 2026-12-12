@@ -643,6 +643,20 @@ export class ProviderStore {
      * owner's namespace — the same resolution the gate made, so accounting
      * and the actual API call can never name different credentials.
      */
+    private _mapCredentialRow(r: any): ProviderCredential {
+        return {
+            name: r.name,
+            instanceId: r.provider_instance_id == null ? undefined : String(r.provider_instance_id),
+            updatedAt: iso(r.updated_at) ?? undefined,
+            typeId: r.type_id,
+            class: r.class as ProviderClass,
+            ownerUserId: r.owner_user_id === null ? null : Number(r.owner_user_id),
+            baseUrl: r.base_url ?? null,
+            secretRef: (r.secret_ref ?? {}) as Record<string, unknown>,
+            systemUseEnabled: r.system_use_enabled === true,
+        };
+    }
+
     /**
      * Every provider with its credential, for the worker's own runtime
      * catalog. Not a viewer-scoped read and never shown to anyone: a worker
@@ -655,17 +669,17 @@ export class ProviderStore {
                         to_jsonb(pi)->>'updated_at' AS updated_at,
                         name, type_id, class, owner_user_id, base_url, secret_ref, system_use_enabled
                    FROM "${this.schema}".provider_instances pi ORDER BY created_at, name`);
-        return rows.map((r) => ({
-            name: r.name,
-            instanceId: r.provider_instance_id == null ? undefined : String(r.provider_instance_id),
-            updatedAt: iso(r.updated_at) ?? undefined,
-            typeId: r.type_id,
-            class: r.class as ProviderClass,
-            ownerUserId: r.owner_user_id === null ? null : Number(r.owner_user_id),
-            baseUrl: r.base_url ?? null,
-            secretRef: (r.secret_ref ?? {}) as Record<string, unknown>,
-            systemUseEnabled: r.system_use_enabled === true,
-        }));
+        return rows.map((r) => this._mapCredentialRow(r));
+    }
+
+    /**
+     * Shared provider credentials only (filtered to class = 'shared' in SQL),
+     * for Decision capability and Workflow Start binding reads without touching
+     * personal provider rows or their secrets.
+     */
+    async sharedCredentials(): Promise<ProviderCredential[]> {
+        const rows = await this.call(`SELECT * FROM ${this.fn("cms_provider_shared_credentials")}()`);
+        return rows.map((r) => this._mapCredentialRow(r));
     }
 
     /** Internal worker read of one current shared provider incarnation and credential version. */

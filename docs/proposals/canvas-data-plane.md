@@ -48,7 +48,7 @@ canvas_live (
   seq,                       -- monotonic; seq = seq + 1 inside the UPSERT
   doc_rev, doc_sha,          -- current document pointer (draws update these
                              -- and RESET payload — the new page starts clean)
-  payload,                   -- <= 32 KB JSON, the last MERGED tick
+  payload,                   -- <= 64 KB JSON, the last MERGED tick
   updated_by,                -- writer session (multi-writer attribution)
   updated_at
 ) UNLOGGED                   -- kind ('data'|'doc') rides the NOTIFY, not the row
@@ -135,7 +135,7 @@ runtime dispatch (mirror advances only on contiguous seq; else resync):
   mismatch.
 
 Rules: patch is idempotent (retry-safe); patch against an empty row merges
-into `{}`; the 32 KB cap applies to the MERGED result and is refused
+into `{}`; the 64 KB cap applies to the MERGED result and is refused
 pre-write with the current size in the error.
 
 ## The relay

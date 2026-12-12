@@ -31,6 +31,12 @@ describe("SessionBlobStore", () => {
         store.containerClient = {
             getBlockBlobClient(name) {
                 return {
+                    async getProperties() {
+                        throw Object.assign(new Error("BlobNotFound"), {
+                            statusCode: 404,
+                            code: "BlobNotFound",
+                        });
+                    },
                     async uploadFile(filePath) {
                         uploads.push({ name, filePath, exists: fs.existsSync(filePath) });
                     },
@@ -85,6 +91,12 @@ describe("SessionBlobStore", () => {
         store.containerClient = {
             getBlockBlobClient() {
                 return {
+                    async getProperties() {
+                        throw Object.assign(new Error("BlobNotFound"), {
+                            statusCode: 404,
+                            code: "BlobNotFound",
+                        });
+                    },
                     async uploadFile() { throw new Error("uploadFile should not be called"); },
                     async upload() { throw new Error("upload should not be called"); },
                     async deleteIfExists() {},
@@ -115,6 +127,12 @@ describe("SessionBlobStore", () => {
         store.containerClient = {
             getBlockBlobClient(name) {
                 return {
+                    async getProperties() {
+                        throw Object.assign(new Error("BlobNotFound"), {
+                            statusCode: 404,
+                            code: "BlobNotFound",
+                        });
+                    },
                     async uploadFile(filePath) {
                         uploads.push({ name, filePath, exists: fs.existsSync(filePath) });
                     },
@@ -227,5 +245,249 @@ describe("SessionBlobStore", () => {
         expect(caught).toBeInstanceOf(Error);
         expect(caught.code).toBe("NotSupportedInManagedIdentityMode");
         expect(caught.message).toMatch(/managed-identity mode/i);
+    });
+
+    it("fails closed in dehydrate when the snapshot probe rejects", async () => {
+        const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), "pilotswarm-blob-store-probe-503-"));
+        const sessionStateDir = path.join(baseDir, "session-state");
+        const sessionId = "probe-503-dehydrate";
+        const sessionDir = path.join(sessionStateDir, sessionId);
+
+        const store = new SessionBlobStore(makeConnectionString(), "test-container", sessionStateDir);
+        const uploads = [];
+        const metadataWrites = [];
+        const probeErr = Object.assign(new Error("Service unavailable"), {
+            statusCode: 503,
+            code: "ServerBusy",
+        });
+
+        store.containerClient = {
+            getBlockBlobClient(name) {
+                return {
+                    async getProperties() {
+                        throw probeErr;
+                    },
+                    async uploadFile(filePath) {
+                        uploads.push({ name, filePath });
+                    },
+                    async upload(body) {
+                        metadataWrites.push({ name, body: String(body) });
+                    },
+                    async deleteIfExists() {},
+                    async exists() { return true; },
+                    url: `https://example.test/${name}`,
+                };
+            },
+            async *listBlobsFlat() {},
+        };
+
+        fs.mkdirSync(path.join(sessionDir, "checkpoints"), { recursive: true });
+        fs.mkdirSync(path.join(sessionDir, "files"), { recursive: true });
+        fs.writeFileSync(path.join(sessionDir, "workspace.yaml"), "cwd: /tmp\n", "utf-8");
+        fs.writeFileSync(path.join(sessionDir, "checkpoints", "index.md"), "# checkpoint\n", "utf-8");
+
+        try {
+            await expect(store.dehydrate(sessionId, { reason: "eviction" })).rejects.toBe(probeErr);
+            expect(uploads).toHaveLength(0);
+            expect(metadataWrites).toHaveLength(0);
+            expect(fs.existsSync(sessionDir)).toBe(true);
+            expect(fs.readFileSync(path.join(sessionDir, "workspace.yaml"), "utf-8")).toBe("cwd: /tmp\n");
+        } finally {
+            fs.rmSync(baseDir, { recursive: true, force: true });
+        }
+    });
+
+    it("fails closed in checkpoint when the snapshot probe rejects", async () => {
+        const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), "pilotswarm-blob-store-probe-timeout-"));
+        const sessionStateDir = path.join(baseDir, "session-state");
+        const sessionId = "probe-timeout-checkpoint";
+        const sessionDir = path.join(sessionStateDir, sessionId);
+
+        const store = new SessionBlobStore(makeConnectionString(), "test-container", sessionStateDir);
+        const uploads = [];
+        const metadataWrites = [];
+        const probeErr = Object.assign(new Error("request timed out"), {
+            code: "ETIMEDOUT",
+        });
+
+        store.containerClient = {
+            getBlockBlobClient(name) {
+                return {
+                    async getProperties() {
+                        throw probeErr;
+                    },
+                    async uploadFile(filePath) {
+                        uploads.push({ name, filePath });
+                    },
+                    async upload(body) {
+                        metadataWrites.push({ name, body: String(body) });
+                    },
+                    async deleteIfExists() {},
+                    async exists() { return true; },
+                    url: `https://example.test/${name}`,
+                };
+            },
+            async *listBlobsFlat() {},
+        };
+
+        fs.mkdirSync(path.join(sessionDir, "checkpoints"), { recursive: true });
+        fs.writeFileSync(path.join(sessionDir, "workspace.yaml"), "cwd: /tmp\n", "utf-8");
+        fs.writeFileSync(path.join(sessionDir, "checkpoints", "index.md"), "# checkpoint\n", "utf-8");
+
+        try {
+            await expect(store.checkpoint(sessionId)).rejects.toBe(probeErr);
+            expect(uploads).toHaveLength(0);
+            expect(metadataWrites).toHaveLength(0);
+            expect(fs.existsSync(sessionDir)).toBe(true);
+            expect(fs.readFileSync(path.join(sessionDir, "workspace.yaml"), "utf-8")).toBe("cwd: /tmp\n");
+        } finally {
+            fs.rmSync(baseDir, { recursive: true, force: true });
+        }
+    });
+
+    it("treats a 404 without BlobNotFound as an unknown probe failure", async () => {
+        const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), "pilotswarm-blob-store-404-"));
+        const sessionStateDir = path.join(baseDir, "session-state");
+        const sessionId = "probe-unknown-404";
+        const sessionDir = path.join(sessionStateDir, sessionId);
+
+        const store = new SessionBlobStore(makeConnectionString(), "test-container", sessionStateDir);
+        const uploads = [];
+        const metadataWrites = [];
+        let nextError = null;
+
+        store.containerClient = {
+            getBlockBlobClient(name) {
+                return {
+                    async getProperties() {
+                        throw nextError;
+                    },
+                    async uploadFile(filePath) {
+                        uploads.push({ name, filePath });
+                    },
+                    async upload(body) {
+                        metadataWrites.push({ name, body: String(body) });
+                    },
+                    async deleteIfExists() {},
+                    async exists() { return false; },
+                    url: `https://example.test/${name}`,
+                };
+            },
+            async *listBlobsFlat() {},
+        };
+
+        fs.mkdirSync(path.join(sessionDir, "checkpoints"), { recursive: true });
+        fs.writeFileSync(path.join(sessionDir, "workspace.yaml"), "cwd: /tmp\n", "utf-8");
+        fs.writeFileSync(path.join(sessionDir, "checkpoints", "index.md"), "# checkpoint\n", "utf-8");
+
+        const unknownErrors = [
+            Object.assign(new Error("Not Found"), { statusCode: 404 }),
+            Object.assign(new Error("ContainerNotFound"), { statusCode: 404, code: "ContainerNotFound" }),
+            Object.assign(new Error("ContainerNotFound"), {
+                statusCode: 404,
+                code: "RestError",
+                details: { errorCode: "ContainerNotFound" },
+            }),
+            Object.assign(new Error("Wrong status with BlobNotFound code"), {
+                statusCode: 503,
+                code: "BlobNotFound",
+            }),
+        ];
+
+        try {
+            for (const err of unknownErrors) {
+                nextError = err;
+                await expect(store.probeSnapshot(sessionId)).rejects.toBe(err);
+                await expect(store.checkpoint(sessionId)).rejects.toBe(err);
+                await expect(store.dehydrate(sessionId, { reason: "eviction" })).rejects.toBe(err);
+                expect(uploads).toHaveLength(0);
+                expect(metadataWrites).toHaveLength(0);
+                expect(fs.existsSync(sessionDir)).toBe(true);
+            }
+
+            // Genuine Azure BlobNotFound 404s (both code and details.errorCode shapes) mean absent.
+            nextError = Object.assign(new Error("BlobNotFound"), {
+                statusCode: 404,
+                code: "BlobNotFound",
+            });
+            await expect(store.probeSnapshot(sessionId)).resolves.toEqual({ exists: false, version: 0 });
+
+            nextError = Object.assign(new Error("BlobNotFound"), {
+                statusCode: 404,
+                code: "RestError",
+                details: { errorCode: "BlobNotFound" },
+            });
+            await expect(store.probeSnapshot(sessionId)).resolves.toEqual({ exists: false, version: 0 });
+        } finally {
+            fs.rmSync(baseDir, { recursive: true, force: true });
+        }
+    });
+
+    it("preserves a versioned snapshot across a transient probe failure until recovery", async () => {
+        const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), "pilotswarm-blob-store-recover-"));
+        const sessionStateDir = path.join(baseDir, "session-state");
+        const sessionId = "probe-transient-versioned";
+        const sessionDir = path.join(sessionStateDir, sessionId);
+
+        const store = new SessionBlobStore(makeConnectionString(), "test-container", sessionStateDir);
+        const uploads = [];
+        const metadataWrites = [];
+        const probeErr = Object.assign(new Error("Throttled"), {
+            statusCode: 503,
+            code: "ServerBusy",
+        });
+        let probeCalls = 0;
+
+        store.containerClient = {
+            getBlockBlobClient(name) {
+                return {
+                    async getProperties() {
+                        probeCalls += 1;
+                        if (probeCalls <= 2) throw probeErr;
+                        return {
+                            metadata: { psver: "2", psturnkey: "t2", pssha: "abc123" },
+                            etag: "\"e2\"",
+                        };
+                    },
+                    async uploadFile(filePath) {
+                        uploads.push({ name, filePath });
+                    },
+                    async upload(body) {
+                        metadataWrites.push({ name, body: String(body) });
+                    },
+                    async deleteIfExists() {},
+                    async exists() { return true; },
+                    url: `https://example.test/${name}`,
+                };
+            },
+            async *listBlobsFlat() {},
+        };
+
+        fs.mkdirSync(path.join(sessionDir, "checkpoints"), { recursive: true });
+        fs.writeFileSync(path.join(sessionDir, "workspace.yaml"), "cwd: /tmp\n", "utf-8");
+        fs.writeFileSync(path.join(sessionDir, "checkpoints", "index.md"), "# checkpoint\n", "utf-8");
+
+        try {
+            // While storage throttles HEAD, both checkpoint and dehydrate fail closed and keep local state.
+            await expect(store.checkpoint(sessionId)).rejects.toBe(probeErr);
+            await expect(store.dehydrate(sessionId, { reason: "eviction" })).rejects.toBe(probeErr);
+            expect(uploads).toHaveLength(0);
+            expect(metadataWrites).toHaveLength(0);
+            expect(fs.existsSync(sessionDir)).toBe(true);
+
+            // Once storage recovers and reports the versioned head, checkpoint skips upload and
+            // dehydrate degrades cleanly to local release without uploading.
+            await store.checkpoint(sessionId);
+            expect(uploads).toHaveLength(0);
+            expect(metadataWrites).toHaveLength(0);
+            expect(fs.existsSync(sessionDir)).toBe(true);
+
+            await store.dehydrate(sessionId, { reason: "eviction" });
+            expect(uploads).toHaveLength(0);
+            expect(metadataWrites).toHaveLength(0);
+            expect(fs.existsSync(sessionDir)).toBe(false);
+        } finally {
+            fs.rmSync(baseDir, { recursive: true, force: true });
+        }
     });
 });

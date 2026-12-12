@@ -343,7 +343,7 @@ export class PilotSwarmWorker {
     private _stopRequested = false;
     /** Process-level token/key redaction, installed once when identity sessions are on. */
     private _identityRedactionUninstall: (() => void) | null = null;
-    private _spawnSdkClient: Promise<{ stop(): Promise<void>; _workflowAgentModelCheck(): any; _workflowDecisionCapability(): any; _workflowDecisionProviderBindings(): any }> | null = null;
+    private _spawnSdkClient: Promise<{ stop(): Promise<void>; _workflowAgentModelCheck(): any; _workflowDecisionAdmission(): any }> | null = null;
     /** Worker-level tool registry — name → Tool. */
     private toolRegistry = new Map<string, Tool<any>>();
     private _identityUserDelegation: IdentityUserDelegation | null = null;
@@ -1336,8 +1336,7 @@ export class PilotSwarmWorker {
                         stepKinds: workflowStepKinds,
                         ...(packageWorkflows ? { packageWorkflows } : {}),
                         checkAgentModel: sdkClient._workflowAgentModelCheck(),
-                        decisionCapability: sdkClient._workflowDecisionCapability(),
-                        resolveDecisionProviderBindings: sdkClient._workflowDecisionProviderBindings(),
+                        ...sdkClient._workflowDecisionAdmission(),
                         describeAgentTools: (node, binding, caller, agent) => this.sessionManager.describeWorkflowAgentTools(node, binding, caller, agent),
                         testMode: workflowTestModeFromEnv(),
                         resolveAgent: createWorkflowAgentResolver({

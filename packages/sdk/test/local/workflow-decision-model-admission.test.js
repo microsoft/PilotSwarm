@@ -246,19 +246,32 @@ describe("Decision child save and publication capability diagnostics", () => {
     }));
 
     for (const operation of ["publish", "publish_and_start"]) {
-        it(`${operation} revalidates the current catalog, invalidates the draft and never promotes or starts it`, { timeout: TIMEOUT }, () => withHost({}, async f => {
+        it(`${operation} revalidates the current catalog, leaves the draft valid and never promotes or starts it`, { timeout: TIMEOUT }, () => withHost({}, async f => {
             const workflowSessionId = randomUUID();
             const created = await createWorkflow(f.host, { workflowSessionId, parentSessionId: f.session, owner: OWNER,
                 yaml: decisionWorkflowYaml(`child-${operation}`), actor: ACTOR, operationId: randomUUID() });
             expect(created.receipt.valid).toBe(true);
+            const definitionBefore = await f.h.store.readDefinition(workflowSessionId);
+            const revisionBefore = await f.h.store.readRevision(workflowSessionId, 1);
             f.setCapability(operation === "publish" ? UNSET_DECISION : STALE_DECISION);
             const command = operation === "publish"
                 ? { operation, expectedRevision: 1, definitionHash: created.receipt.yamlSha256 }
                 : { operation, expectedRevision: 1, definitionHash: created.receipt.yamlSha256, inputs: {} };
             await expect(applyWorkflowUpdate(f.host, workflowSessionId, command, { actor: ACTOR, operationId: randomUUID() }))
-                .rejects.toMatchObject({ code: UNAVAILABLE, details: { revision: 1 } });
-            await expectInvalidChildDecision(f, workflowSessionId, { ...created.receipt, valid: false, irSha256: null,
-                diagnostics: (await f.h.store.readRevision(workflowSessionId, 1)).diagnostics });
+                .rejects.toMatchObject({
+                    code: UNAVAILABLE,
+                    message: expect.not.stringMatching(/stays invalid|save this definition again/i),
+                    details: {
+                        revision: 1,
+                        diagnostics: expect.arrayContaining([
+                            expect.objectContaining({ severity: "error", code: UNAVAILABLE, path: "states.route.type" }),
+                        ]),
+                    },
+                });
+            expect(await f.h.store.readDefinition(workflowSessionId)).toEqual(definitionBefore);
+            expect(await f.h.store.readRevision(workflowSessionId, 1)).toEqual(revisionBefore);
+            expect(await f.h.store.readRevisionIr(workflowSessionId, 1, created.receipt.irSha256)).not.toBeNull();
+            expect(await f.h.store.listRuns(workflowSessionId)).toEqual([]);
             expect(f.dispatched).toEqual([]);
         }));
     }
@@ -639,7 +652,7 @@ describe("lower-level Decision operation replay", () => {
         expect(await footprint(f)).toEqual({ ...before, dispatched: before.dispatched + 1 });
     }));
 
-    it("a Decision test receipt survives invalidation of the exact draft it tested", { timeout: TIMEOUT }, () => withHost({}, async f => {
+    it("a Decision test receipt replays after a refused publish leaves the tested draft valid", { timeout: TIMEOUT }, () => withHost({}, async f => {
         const id = randomUUID();
         const { receipt: draft } = await createWorkflow(f.host, { workflowSessionId: id, parentSessionId: f.session,
             yaml: decisionWorkflowYaml(), actor: ACTOR, operationId: randomUUID() });
@@ -649,13 +662,14 @@ describe("lower-level Decision operation replay", () => {
         f.setCapability(UNSET_DECISION);
         await expect(applyWorkflowUpdate(f.host, id, { operation: "publish", expectedRevision: draft.revision,
             definitionHash: draft.yamlSha256 }, { actor: ACTOR, operationId: randomUUID() })).rejects.toMatchObject({ code: UNAVAILABLE });
-        expect(await f.h.store.readRevision(id, draft.revision)).toMatchObject({ valid: false, irSha256: null });
+        expect(await f.h.store.readRevision(id, draft.revision)).toMatchObject({ valid: true, irSha256: draft.irSha256 });
         const before = await footprint(f), reads = f.admissionReads();
         expect(await startWorkflowTest(f.host, id, command, context)).toMatchObject({ replayed: true, receipt: first.receipt });
         await expect(startWorkflowTest(f.host, id, { ...command, inputs: { changed: true } }, context))
             .rejects.toMatchObject({ code: "OPERATION_CONFLICT" });
-        await refusedBeforeCreation(f, () => startWorkflowTest(f.host, id, command, { ...context, operationId: randomUUID() }), "DEFINITION_INVALID");
         expect(f.admissionReads()).toEqual(reads);
+        await refusedBeforeCreation(f, () => startWorkflowTest(f.host, id, command, { ...context, operationId: randomUUID() }), UNAVAILABLE);
+        expect(f.admissionReads()).toEqual({ ...reads, capability: reads.capability + 1 });
         expect(await footprint(f)).toEqual({ ...before, dispatched: before.dispatched + 1 });
     }));
 
@@ -1133,5 +1147,134 @@ describe("non-Decision regression", () => {
         const cleared = await f.start(saved.definitionId, { runAgainOf: chosen.workflowId, agentModels: {} });
         expect(Object.hasOwn(cleared, "agentModels")).toBe(false);
         expect((await f.h.store.readRun(cleared.runId)).agentModels).toBeNull();
+    }));
+});
+
+describe("Decision publish refusal leaves valid draft untouched (#342)", () => {
+    it("a refused publish or publish_and_start leaves the draft valid and succeeds after the default is restored without re-saving", { timeout: TIMEOUT }, () => withHost({}, async f => {
+        const cases = [];
+        for (const operation of ["publish", "publish_and_start"]) {
+            const workflowSessionId = randomUUID();
+            const created = await createWorkflow(f.host, { workflowSessionId, parentSessionId: f.session, owner: OWNER,
+                yaml: decisionWorkflowYaml(`restore-${operation}`), actor: ACTOR, operationId: randomUUID() });
+            expect(created.receipt.valid).toBe(true);
+            cases.push({
+                operation,
+                workflowSessionId,
+                receipt: created.receipt,
+                definitionBefore: await f.h.store.readDefinition(workflowSessionId),
+                revisionBefore: await f.h.store.readRevision(workflowSessionId, 1),
+            });
+        }
+        const writes = countLiveAdmissionWrites(f);
+        f.setCapability(UNSET_DECISION);
+        for (const item of cases) {
+            const command = item.operation === "publish"
+                ? { operation: item.operation, expectedRevision: 1, definitionHash: item.receipt.yamlSha256 }
+                : { operation: item.operation, expectedRevision: 1, definitionHash: item.receipt.yamlSha256, inputs: {} };
+            await expect(applyWorkflowUpdate(f.host, item.workflowSessionId, command, { actor: ACTOR, operationId: randomUUID() }))
+                .rejects.toMatchObject({ code: UNAVAILABLE, details: { revision: 1 } });
+            expect(await f.h.store.readDefinition(item.workflowSessionId)).toEqual(item.definitionBefore);
+            expect(await f.h.store.readRevision(item.workflowSessionId, 1)).toEqual(item.revisionBefore);
+            expect(await f.h.store.readRevisionIr(item.workflowSessionId, 1, item.receipt.irSha256)).not.toBeNull();
+            expect(await f.h.store.listRuns(item.workflowSessionId)).toEqual([]);
+        }
+        expect(writes).toEqual([]);
+        expect(f.dispatched).toEqual([]);
+
+        f.setCapability(AVAILABLE_DECISION);
+        for (const item of cases) {
+            const command = item.operation === "publish"
+                ? { operation: item.operation, expectedRevision: 1, definitionHash: item.receipt.yamlSha256 }
+                : { operation: item.operation, expectedRevision: 1, definitionHash: item.receipt.yamlSha256, inputs: {} };
+            const published = await applyWorkflowUpdate(f.host, item.workflowSessionId, command, { actor: ACTOR, operationId: randomUUID() });
+            expect(published.replayed).toBe(false);
+            expect(published.receipt).toMatchObject({ state: "published", publishedRevision: 1, valid: true, irSha256: item.receipt.irSha256 });
+            if (item.operation === "publish_and_start") {
+                expect(published.receipt.run?.mode).toBe("live");
+                expect(f.dispatched).toContain(published.receipt.run.controllerInstanceId);
+            } else {
+                expect(published.receipt.run).toBeNull();
+            }
+        }
+        expect(writes).toEqual(["publish", "publish"]);
+    }));
+
+    it("a publish refused by a host with no Decision capability reader leaves the draft valid for a capable host", { timeout: TIMEOUT }, () => withHost({}, async f => {
+        const workflowSessionId = randomUUID();
+        const created = await createWorkflow(f.host, { workflowSessionId, parentSessionId: f.session, owner: OWNER,
+            yaml: decisionWorkflowYaml("no-catalog-host"), actor: ACTOR, operationId: randomUUID() });
+        const definitionBefore = await f.h.store.readDefinition(workflowSessionId);
+        const revisionBefore = await f.h.store.readRevision(workflowSessionId, 1);
+        const writes = countLiveAdmissionWrites(f);
+        const noCatalogHost = { ...f.host, decisionCapability: undefined };
+        const command = { operation: "publish", expectedRevision: 1, definitionHash: created.receipt.yamlSha256 };
+
+        await expect(applyWorkflowUpdate(noCatalogHost, workflowSessionId, command, { actor: ACTOR, operationId: randomUUID() }))
+            .rejects.toMatchObject({ code: UNAVAILABLE, details: { revision: 1 } });
+        expect(writes).toEqual([]);
+        expect(await f.h.store.readDefinition(workflowSessionId)).toEqual(definitionBefore);
+        expect(await f.h.store.readRevision(workflowSessionId, 1)).toEqual(revisionBefore);
+
+        const published = await applyWorkflowUpdate(f.host, workflowSessionId, command, { actor: ACTOR, operationId: randomUUID() });
+        expect(published.replayed).toBe(false);
+        expect(published.receipt).toMatchObject({ state: "published", publishedRevision: 1, valid: true });
+        expect(writes).toEqual(["publish"]);
+    }));
+
+    it("refused publish and publish_and_start return UNAVAILABLE before store guards while default is unset, and store guards apply once restored", { timeout: TIMEOUT }, () => withHost({}, async f => {
+        const publishedId = randomUUID();
+        const publishedCreated = await createWorkflow(f.host, { workflowSessionId: publishedId, parentSessionId: f.session, owner: OWNER,
+            yaml: decisionWorkflowYaml("immutable-publish"), actor: ACTOR, operationId: randomUUID(), publish: true });
+
+        const draftId = randomUUID();
+        const yaml = decisionWorkflowYaml("stale-and-mismatch");
+        const rev1 = await createWorkflow(f.host, { workflowSessionId: draftId, parentSessionId: f.session, owner: OWNER,
+            yaml, actor: ACTOR, operationId: randomUUID() });
+        const rev2 = await applyWorkflowUpdate(f.host, draftId,
+            { operation: "replace_definition", expectedRevision: 1, yaml: `${yaml}\n# rev 2\n` },
+            { actor: ACTOR, operationId: randomUUID() });
+
+        const writes = countLiveAdmissionWrites(f);
+        f.setCapability(UNSET_DECISION);
+
+        for (const operation of ["publish", "publish_and_start"]) {
+            const extra = operation === "publish_and_start" ? { inputs: {} } : {};
+            const suffix = operation === "publish_and_start" ? "Nothing was published or started." : "Nothing was published.";
+            for (const [targetId, expectedRevision, definitionHash] of [
+                [publishedId, 1, publishedCreated.receipt.yamlSha256],
+                [draftId, 1, rev1.receipt.yamlSha256],
+                [draftId, 2, "0".repeat(64)],
+            ]) {
+                await expect(applyWorkflowUpdate(f.host, targetId, { operation, expectedRevision, definitionHash, ...extra },
+                    { actor: ACTOR, operationId: randomUUID() })).rejects.toMatchObject({
+                    code: UNAVAILABLE,
+                    message: expect.stringContaining(suffix),
+                    details: {
+                        revision: expectedRevision,
+                        diagnostics: expect.arrayContaining([
+                            expect.objectContaining({ severity: "error", code: UNAVAILABLE, path: "states.route.type" }),
+                        ]),
+                    },
+                });
+            }
+        }
+        expect(writes).toEqual([]);
+        expect(await f.h.store.readRevision(draftId, 1)).toMatchObject({ valid: true, irSha256: rev1.receipt.irSha256 });
+        expect(await f.h.store.readRevision(draftId, 2)).toMatchObject({ valid: true, irSha256: rev2.receipt.irSha256 });
+
+        f.setCapability(AVAILABLE_DECISION);
+        for (const operation of ["publish", "publish_and_start"]) {
+            const extra = operation === "publish_and_start" ? { inputs: {} } : {};
+            await expect(applyWorkflowUpdate(f.host, publishedId,
+                { operation, expectedRevision: 1, definitionHash: publishedCreated.receipt.yamlSha256, ...extra },
+                { actor: ACTOR, operationId: randomUUID() })).rejects.toMatchObject({ code: "DEFINITION_IMMUTABLE" });
+            await expect(applyWorkflowUpdate(f.host, draftId,
+                { operation, expectedRevision: 1, definitionHash: rev1.receipt.yamlSha256, ...extra },
+                { actor: ACTOR, operationId: randomUUID() })).rejects.toMatchObject({ code: "REVISION_CONFLICT" });
+            await expect(applyWorkflowUpdate(f.host, draftId,
+                { operation, expectedRevision: 2, definitionHash: "0".repeat(64), ...extra },
+                { actor: ACTOR, operationId: randomUUID() })).rejects.toMatchObject({ code: "DEFINITION_HASH_MISMATCH" });
+        }
     }));
 });

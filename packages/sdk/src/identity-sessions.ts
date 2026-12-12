@@ -1,6 +1,6 @@
 /**
  * Identity sessions: a session created under its owner's identity
- * context (sessions.identity_mode = 'user', migration 0107). The identity is
+ * context (sessions.identity_mode = 'user', migration 0110). The identity is
  * bound at creation and never changes; the session cannot be shared, and it
  * can only be reached by its owner (portal) or from its own spawn tree
  * (agent tools). Children inherit the identity.
@@ -163,7 +163,7 @@ export interface SessionIdentity {
     provider: string | null;
     subject: string | null;
     rootSessionId: string | null;
-    /** Immutable per catalog row (CMS 0107); a reused session ID gets a new one. */
+    /** Immutable per catalog row (CMS 0110); a reused session ID gets a new one. */
     incarnation?: string | null;
 }
 
@@ -395,7 +395,7 @@ export function identityDenialFor(
 
 const TRIGGER_PREFIXES = ["IDENTITY_SESSION_DENIED:", "IDENTITY_SESSION_IMMUTABLE:"];
 
-/** True for an identity-session trigger RAISE (migration 0107) or an IdentitySessionError. */
+/** True for an identity-session trigger RAISE (migration 0110) or an IdentitySessionError. */
 export function isIdentitySessionRefusal(error: unknown): boolean {
     if (error instanceof IdentitySessionError) return true;
     const message = String((error as { message?: unknown } | null)?.message ?? "").trim();
@@ -812,7 +812,7 @@ export async function assertWorkflowStepRow(
     }
 }
 
-/** Transaction-local request the 0107 triggers read (fields joined by chr(31)). */
+/** Transaction-local request the 0110 triggers read (fields joined by chr(31)). */
 export const IDENTITY_REQUEST_GUC = "pilotswarm.identity_request";
 
 export function identityRequestValue(provider: string, subject: string, sessionId: string): string {
