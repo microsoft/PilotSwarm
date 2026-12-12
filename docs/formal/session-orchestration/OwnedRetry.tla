@@ -42,7 +42,8 @@ CONSTANTS
     Mode,           \* "1.0.83" or "1.0.82" (comparison: the retry is the pending prompt; the key stays)
     Fault,          \* "none", "other-first", "drop-at-can", "agent-released", "fresh-with-key", "report-early",
                     \* "drop-report-at-can", "omit-blocked-error", "client-wipes-error",
-                    \* "stale-blocked-after-success", "drop-blocked-at-can", "notify-parent-early"
+                    \* "stale-blocked-after-success", "drop-blocked-at-can", "notify-parent-early",
+                    \* "omit-parent-notice", "omit-durable-event", "omit-latest-response"
     AllowExhaust,   \* tf1/ex1: the retry may fail with its retries spent (a terminal failure)
     Report,         \* tf1: "none" (no report) or "fix" (a terminal failure of a Workflow visit's turn is reported)
     AllowLaterSuccess, \* tf1/ex1: a later turn succeeds after exhaustion
@@ -53,7 +54,8 @@ ASSUME TimerKind \in {"none", "wait", "agent"} /\ AllowHandoff \in BOOLEAN /\ Al
 ASSUME Mode \in {"1.0.83", "1.0.82"}
 ASSUME Fault \in {"none", "other-first", "drop-at-can", "agent-released", "fresh-with-key", "report-early",
                   "drop-report-at-can", "omit-blocked-error", "client-wipes-error",
-                  "stale-blocked-after-success", "drop-blocked-at-can", "notify-parent-early"}
+                  "stale-blocked-after-success", "drop-blocked-at-can", "notify-parent-early",
+                  "omit-parent-notice", "omit-durable-event", "omit-latest-response"}
 ASSUME AllowExhaust \in BOOLEAN /\ Report \in {"none", "fix"} /\ AllowLaterSuccess \in BOOLEAN
 ASSUME ExhaustMode \in {"legacy", "fix"} /\ HasParent \in BOOLEAN
 
@@ -204,10 +206,10 @@ RetryExhausted ==
     /\ rep' = IF Report = "fix" /\ rep = "none" THEN "owed" ELSE rep
     /\ cmsState' = "error" /\ customStatus' = "error" /\ parked' = FALSE
     /\ blockedError' = IF ExhaustMode = "fix" /\ Fault # "omit-blocked-error" THEN TRUE ELSE FALSE
-    /\ durableEvent' = IF ExhaustMode = "fix" THEN TRUE ELSE durableEvent
-    /\ latestResp' = IF ExhaustMode = "fix" THEN "error" ELSE latestResp
-    /\ parentNotified' = IF ExhaustMode = "fix" /\ HasParent THEN TRUE ELSE parentNotified
-    /\ parentCount' = IF ExhaustMode = "fix" /\ HasParent THEN parentCount + 1 ELSE parentCount
+    /\ durableEvent' = IF ExhaustMode = "fix" /\ Fault # "omit-durable-event" THEN TRUE ELSE durableEvent
+    /\ latestResp' = IF ExhaustMode = "fix" /\ Fault # "omit-latest-response" THEN "error" ELSE latestResp
+    /\ parentNotified' = IF ExhaustMode = "fix" /\ HasParent /\ Fault # "omit-parent-notice" THEN TRUE ELSE parentNotified
+    /\ parentCount' = IF ExhaustMode = "fix" /\ HasParent /\ Fault # "omit-parent-notice" THEN parentCount + 1 ELSE parentCount
     /\ UNCHANGED <<owed, prompt, failed, cans, shutdown, owedCount, dispatched, repCount, recovered, gh>>
 
 (* dequeueMessages parks when no turn or queued prompt is ready (queue.ts  *)

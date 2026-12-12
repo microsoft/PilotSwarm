@@ -463,6 +463,31 @@ describe("handleGenericRetry exhaustion preserves error state, durable event, an
         expect(active.info.status).toBe("error");
         expect(active.info.error).toBe("Failed after 3 attempts: WorkflowToolAuthorityError");
 
+        // Active error where CMS lastError is null -> effectiveError falls back to customStatus.error.
+        const fallbackUpdates = [];
+        const fallbackSdk = {
+            _catalog: {
+                getSession: async () => ({ ...makeRow(), lastError: null }),
+                updateSession: async (id, patch) => { fallbackUpdates.push([id, patch]); },
+            },
+            duroxideClient: {
+                getStatus: async () => ({
+                    status: "Running",
+                    customStatus: JSON.stringify({
+                        status: "error",
+                        error: "Failed after 3 attempts: runtime-only error",
+                        retriesExhausted: true,
+                        iteration: 0,
+                    }),
+                }),
+            },
+            _getLatestResponse: async () => null,
+        };
+        const fallbackInfo = await PilotSwarmClient.prototype._getSessionInfo.call(fallbackSdk, "s-err");
+        expect(fallbackUpdates).toEqual([]);
+        expect(fallbackInfo.status).toBe("error");
+        expect(fallbackInfo.error).toBe("Failed after 3 attempts: runtime-only error");
+
         // Genuine recovery: customStatus is "idle" -> stale CMS row recovers to idle.
         const recovered = await readWith({ status: "idle", iteration: 1 });
         expect(recovered.updates).toEqual([["s-err", { state: "idle", lastError: null, waitReason: null }]]);

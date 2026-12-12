@@ -12,8 +12,8 @@ a bounded check, not a proof. A FAIL is a model counterexample.
 `orchestration/`. `CORRESPONDENCE-latest-1088.md` records the `ex1` changes to
 `OwnedRetry.tla` for retry exhaustion (issues #466 and part of #402):
 preserving `state.blockedError`, `latestResponse`, durable `session.error`,
-parent failure notification, and `client.ts` stale-row recovery. All 32
-`OwnedRetry` cases (21 existing + 11 new `ex1` cases) were checked with TLC
+parent failure notification, and `client.ts` stale-row recovery. All 35
+`OwnedRetry` cases (21 existing + 14 new `ex1` cases) were checked with TLC
 2.19 on 2026-12-12 and matched their expected verdicts.
 
 ## Earlier status: 1.0.87 is the latest version; 1.0.86 is frozen
@@ -64,7 +64,7 @@ continue-as-new. Models and batches below name the paths of the commit they were
 | Batch rl2 (2026-11-24, `dd1029c6`; re-run at `0b338528` on main `1f6af957`) | 8 more cases of `RuntimeLoss` for review M1 of #376 (the store's head before the turn, the eviction sweep and the legacy publish guard): 23 of 23 as expected with rl1; the sweep that published a lost first turn's dirty dir is reproduced on the code before the guard and holds with it |
 | Batch tc2 (2026-11-24, `63024c6c`) | `TurnCut` (a turn cut by a drain, a lost activity lock or a terminal cancel), with the review of #382; it replaced tc1 (`f9b958c1`): 26 of 26 as expected (5 PASS, 21 expected violations) |
 | Batch tc3 and both fixes (2026-11-30, `e4cc41b7`: #382 with main #410 and its second review) | 3 more `TurnCut` cases: an exit that reads the cancel poll's last sample, the code before the review (`e028109f`), releases, adopts or publishes a cut turn; every case of the folder: 236 of 236 as expected (89 PASS, 147 expected violations), 0 PARTIAL, 0 VOID |
-| Batch ex1 (2026-12-12, 1.0.88, #466 / #402) | 11 new `OwnedRetry` cases (32 total `OwnedRetry` cases run with TLC 2.19): 32 of 32 as expected (3 new PASS, 1 comparison on 1.0.87, 5 faults, 2 witnesses), 0 PARTIAL, 0 VOID |
+| Batch ex1 (2026-12-12, 1.0.88, #466 / #402) | 14 new `OwnedRetry` cases (35 total `OwnedRetry` cases run with TLC 2.19): 35 of 35 as expected (3 new PASS, 1 comparison on 1.0.87, 8 faults, 2 witnesses), 0 PARTIAL, 0 VOID |
 
 1.0.83 (`src/orchestration/`, the durable Workflow intake) is the latest
 version: new sessions start at it, and every continue-as-new targets it. 1.0.82
@@ -99,7 +99,7 @@ by `RehydrationNotice` and `SnapshotWarmDrop`, bound to `e76a6133`
 | `DeliveryIdentity.tla` | Client message ids and the 20-id recent window: duplicates, recency refresh, eviction, a session retry | 5 |
 | `RehydrationNotice.tla` | The rehydration notice of a lossy hand-off: taken by a `shouldRehydrate` timer or an interrupting prompt, given back when its prompt is not queued in the same drain pass, carried across continue-as-new; a compact timer item keeps `shouldRehydrate`; in 1.0.83 a given-up hydration records an intake attempt and sends nothing | 11 (including 2 cases for the late-cancel fix) |
 | `SnapshotWarmDrop.tla` | One turn's snapshot step: after a model run aborted following an unsettled turn-control failure, the warm session is dropped before the snapshot commit; a failed drop fails the attempt, which saves nothing and is retried | 7 |
-| `OwnedRetry.tla` | 1.0.83–1.0.88: owned retry dispatch and thrown-key isolation, Workflow terminal failure reporting (`tf1`), and 1.0.88 retry exhaustion persistence (`ex1`: `blockedError`, durable `session.error`, parent failure notice, client status read, and later-success recovery) | 32 (including 11 faults, 2 comparisons, and 6 witnesses) |
+| `OwnedRetry.tla` | 1.0.83–1.0.88: owned retry dispatch and thrown-key isolation, Workflow terminal failure reporting (`tf1`), and 1.0.88 retry exhaustion persistence (`ex1`: `blockedError`, durable `session.error`, parent failure notice, client status read, and later-success recovery) | 35 (including 14 faults, 2 comparisons, and 6 witnesses) |
 | `IntakeDrain.tla` | 1.0.83: no continue-as-new while an intake write is due; one intake call per wake; the arrival flag is carried; a refused continue-as-new at the history cap fails the execution; no continue-as-new to an older version; 1.0.83 turns only on workers with the intake routing | 15 (including 5 faults, 1 comparison; 3 with 1.0.83 as the latest version) |
 | `CarriedGiveBack.tla` | 1.0.83: a queued prompt that took the child digest and the rehydration notice carries them as markers; a cancel that drops it at dispatch, or in the same drain pass, gives them back: child entries merged by observation time and rank, nothing a later queued prompt carries, the notice only once; a `set_model` in the pre-dispatch sweep keeps the prompt queued | 33 (including 5 faults, 10 references to earlier code, 3 design limits) |
 | `VersionHandoff.tla` | A live 1.0.82 session continues as new into 1.0.83: the KV FIFO prompt (no give-back markers), the pending prompt (plain, a returned error's retry, a thrown turn's retry with its key, a lossy hand-off with its notice), unread queue messages (prompts and a `set_model`; duroxide carries at most 100), the child digest, the notice and the cron schedule; an in-flight 1.0.82 history replays on its recorded version | 19 (including 6 faults, 3 design limits) |

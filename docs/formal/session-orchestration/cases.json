@@ -9547,5 +9547,119 @@
    "properties": [],
    "deadlock": true
   }
+ },
+ {
+  "id": "fault.or-omit-parent-notice",
+  "module": "OwnedRetry",
+  "config": "fault.or-omit-parent-notice.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_ExhaustedNotifiesParent"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "rows": "ex1",
+  "note": "handleGenericRetry omits parent CHILD_UPDATE on exhaustion.",
+  "batch": "ex1",
+  "tlc": {
+   "comment": "fault.or-omit-parent-notice (ex1; expected safety): handleGenericRetry omits parent CHILD_UPDATE on exhaustion.",
+   "spec": "Spec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "TRUE",
+    "AllowShutdown": "TRUE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"omit-parent-notice\"",
+    "AllowExhaust": "TRUE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"fix\"",
+    "HasParent": "TRUE"
+   },
+   "invariants": [
+    "Inv_ExhaustedNotifiesParent"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.or-omit-durable-event",
+  "module": "OwnedRetry",
+  "config": "fault.or-omit-durable-event.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_ExhaustedKeepsError"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "rows": "ex1",
+  "note": "handleGenericRetry omits durable session.error on exhaustion.",
+  "batch": "ex1",
+  "tlc": {
+   "comment": "fault.or-omit-durable-event (ex1; expected safety): handleGenericRetry omits durable session.error on exhaustion.",
+   "spec": "Spec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "TRUE",
+    "AllowShutdown": "TRUE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"omit-durable-event\"",
+    "AllowExhaust": "TRUE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"fix\"",
+    "HasParent": "TRUE"
+   },
+   "invariants": [
+    "Inv_ExhaustedKeepsError"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.or-omit-latest-response",
+  "module": "OwnedRetry",
+  "config": "fault.or-omit-latest-response.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_ExhaustedKeepsError"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "rows": "ex1",
+  "note": "handleGenericRetry omits writeLatestResponse on exhaustion.",
+  "batch": "ex1",
+  "tlc": {
+   "comment": "fault.or-omit-latest-response (ex1; expected safety): handleGenericRetry omits writeLatestResponse on exhaustion.",
+   "spec": "Spec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "TRUE",
+    "AllowShutdown": "TRUE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"omit-latest-response\"",
+    "AllowExhaust": "TRUE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"fix\"",
+    "HasParent": "TRUE"
+   },
+   "invariants": [
+    "Inv_ExhaustedKeepsError"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
  }
 ]

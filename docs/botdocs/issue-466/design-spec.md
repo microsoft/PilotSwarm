@@ -1,6 +1,6 @@
 # Design Spec: Issue #466 and Part of #402 — Preserve Error State on Retry Exhaustion
 
-> **Status:** Proposal (implementation in progress)  
+> **Status:** Implemented (Round 1 review approved)  
 > **Base:** `microsoft/PilotSwarm@bb54dcfc2` (`origin/main`)  
 > **Branch:** `waldemort/issue-466-exhausting-max-retries-in-handlegenericr`  
 > **Orchestration version:** Freeze `1.0.87` → open `1.0.88` (per `CONTRIBUTING.md` and `docs/architecture/orchestration/design.md` §12)
@@ -119,6 +119,9 @@ On retry exhaustion in orchestration `1.0.88`, `handleGenericRetry` sets `state.
 | Hydration retry exhaustion | `hydrateAttempts >= MAX_RETRIES` in `processPrompt` is a separate failure path outside `handleGenericRetry`. |
 | Deterministic error classification | Errors like `WorkflowToolAuthorityError` still run 3 retry attempts before exhausting rather than failing on attempt 1. |
 | New UI cards or Retry buttons | Portal chat reuses the existing yellow Warning card for the durable `session.error` event; no Retry button or new card component is added. |
+| Workflow agent-step parent notice | Workflow agent-step sessions set `parentSessionId` to `workflowSessionId`. Exhaustion enqueues one `[CHILD_UPDATE]` on the controller `messages` queue, which no controller reads; `oweWorkflowTurnFailure` remains their failure channel. |
+| Portal outbox ack when `runTurn` throws before `ManagedSession` | When `runTurn` throws before recording `user.message`, chat shows only the Warning card. The Portal outbox reads `clientMessageIds` only from `user.message` and `system.message`, not `session.error`. |
+| Follow-up non-retryable failure notice | `projectNonRetryableTurnFailure` still gates parent notification on `!reportedFirstCompletionToParent`, so a follow-up non-retryable failure does not re-notify the parent. |
 
 ## (g) Rejected alternatives
 

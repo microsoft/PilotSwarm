@@ -48,13 +48,17 @@ the CMS session row to `"running"` with `lastError: null`.
 ## TLC verification summary (batch `ex1`)
 
 Ran SANY + TLC 2.19 (`tla2tools.jar` v1.7.4, OpenJDK 21.0.13.1, `-workers 2`,
-`-Xmx2g`) on all 32 `OwnedRetry` cases in `cases.tsv` (21 existing `so3`/`tf1`
-cases + 11 new `ex1` cases):
+`-Xmx2g`) on all 35 `OwnedRetry` cases in `cases.tsv` (21 existing `so3`/`tf1`
+cases + 14 new `ex1` cases):
 
 | Group | Cases | Result |
 |---|---|---|
 | Existing `so3` + `tf1` (`OwnedRetry`) | 21 | 21 of 21 matched expected verdict (9 PASS, 11 safety, 1 liveness) |
 | New `ex1` positive (`or.exhaust-safety-child`, `or.exhaust-safety-root`, `or.exhaust-live-child`) | 3 | 3 of 3 PASS (316, 524, 126 distinct states; 0 errors) |
-| New `ex1` 1.0.87 comparison (`comparison.or-1-0-87-exhaust`) | 1 | Expected safety violation (`Inv_ExhaustedKeepsError`, 113 distinct states) |
-| New `ex1` deliberate faults (`omit-blocked-error`, `client-wipes-error`, `stale-blocked-after-success`, `drop-blocked-at-can`, `notify-parent-early`) | 5 | 5 of 5 expected safety violations |
-| New `ex1` non-vacuity witnesses (`wit.or-exhausted-park`, `wit.or-recovered-after-exhaust`) | 2 | 2 of 2 expected witness counterexamples (120 and 176 distinct states) |
+| New `ex1` 1.0.87 comparison (`comparison.or-1-0-87-exhaust`) | 1 | Expected safety violation (`Inv_ExhaustedKeepsError`, 115 distinct states) |
+| New `ex1` deliberate faults (`omit-blocked-error`, `client-wipes-error`, `stale-blocked-after-success`, `drop-blocked-at-can`, `notify-parent-early`, `omit-parent-notice`, `omit-durable-event`, `omit-latest-response`) | 8 | 8 of 8 expected safety violations |
+| New `ex1` non-vacuity witnesses (`wit.or-exhausted-park`, `wit.or-recovered-after-exhaust`) | 2 | 2 of 2 expected witness counterexamples (113 and 166 distinct states) |
+
+## Model limits
+
+- `OwnedRetry.tla` allows at most one retry exhaustion per trace, so `parentCount <= 1` in `Inv_ExhaustedNotifiesParent` bounds single-exhaustion traces (in code, each exhausted turn notifies `parentSessionId` once, so a later follow-up turn that also exhausts sends a second notice).

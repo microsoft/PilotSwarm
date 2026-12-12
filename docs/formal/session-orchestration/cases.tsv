@@ -245,3 +245,6 @@ fault.or-drop-blocked-at-can	fault.or-drop-blocked-at-can.cfg	OwnedRetry
 fault.or-notify-parent-early	fault.or-notify-parent-early.cfg	OwnedRetry
 wit.or-exhausted-park	wit.or-exhausted-park.cfg	OwnedRetry
 wit.or-recovered-after-exhaust	wit.or-recovered-after-exhaust.cfg	OwnedRetry
+fault.or-omit-parent-notice	fault.or-omit-parent-notice.cfg	OwnedRetry
+fault.or-omit-durable-event	fault.or-omit-durable-event.cfg	OwnedRetry
+fault.or-omit-latest-response	fault.or-omit-latest-response.cfg	OwnedRetry
