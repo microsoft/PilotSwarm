@@ -358,3 +358,33 @@ test("a first read that takes a denial stops a same-broker waiter on that reques
     assert.ok(ctx.now() - start < 45_000);
     assert.equal(ctx.store.tokens.size, 0);
 });
+
+test("a token-cache read still outstanding at the deadline does not hold the call: pending at the deadline, a later approval is reusable", async () => {
+    let ctxRef;
+    const timers = manualTimers(() => ctxRef);
+    const ctx = ctxRef = await deferred({ options: { setTimer: timers.setTimer } });
+    const getStored = ctx.store.getStoredToken.bind(ctx.store);
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    let reads = 0;
+    ctx.store.getStoredToken = async (...args) => { reads += 1; if (reads === 1) await gate; return getStored(...args); };
+    const start = ctx.now();
+    const until = start + 45_000;
+    let settled = null;
+    ctx.broker.getToken({ ...REQ, deferApprovalUntil: until })
+        .then(() => { settled = { at: ctx.now(), code: "token" }; }, (e) => { settled = { at: ctx.now(), code: e?.code }; });
+    await flush();
+    assert.equal(settled, null);
+    ctx.advance(45_000);
+    timers.fireDue();
+    await flush();
+    assert.deepEqual(settled, { at: until, code: "IDENTITY_SIGNIN_PENDING" }, "pending is delivered at the deadline while the cache read is outstanding");
+    release();
+    await flush();
+    assert.equal(settled.code, "IDENTITY_SIGNIN_PENDING", "nothing is delivered to the expired call");
+    assert.equal(ctx.store.requests.size, 1, "the approval request is still raised for the owner");
+    await ctx.handOff(TOKEN, ctx.now() + 75 * 60_000);
+    const next = await ctx.broker.getToken(REQ);
+    assert.equal(next.token.reveal(), TOKEN, "the later approval is reusable");
+    assert.equal(ctx.events.length, 1);
+});

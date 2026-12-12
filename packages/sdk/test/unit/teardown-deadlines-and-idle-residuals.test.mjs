@@ -647,3 +647,27 @@ test("TEARDOWN-01: a failed disconnect resumes only a managed session; a Run-as-
         assert.ok(resumes(`m-${sdk}`) > 0, `${sdk}: a managed session keeps the retry`);
     }
 });
+
+// TEARDOWN-01: a catalog that cannot report a session's stored identity is not proof of a managed session, even with
+// identity sessions off on this worker.
+test("TEARDOWN-01: a legacy catalog without an identity lookup never takes the unrestricted resume on SDK v1 or v2", async (t) => {
+    const before = process.env.PILOTSWARM_IDENTITY_SESSIONS;
+    delete process.env.PILOTSWARM_IDENTITY_SESSIONS;
+    t.after(() => { if (before !== undefined) process.env.PILOTSWARM_IDENTITY_SESSIONS = before; });
+    const sessionCatalog = {
+        getSession: async (id) => ({ sessionId: id, owner: { provider: "test", subject: "alice" }, state: "running", status: "running", isSystem: false }),
+    };
+    const sessionStore = { checkpoint: async () => {}, dehydrate: async () => {}, exists: async () => false, hydrate: async () => {}, delete: async () => {} };
+    const h = fixture(t, { copilotClientIdleStopMs: 0 }, { sessionStore, sessionCatalog });
+    const failing = new Set();
+    h.hooks.disconnect = async (id) => { if (failing.has(id)) throw new Error("disconnect failed"); };
+    for (const sdk of ["v1", "v2"]) {
+        const id = `legacy-${sdk}`;
+        await h.manager.getOrCreate(id, {}, { turnIndex: 0 });
+        h.manager.sessionSdkVersions.set(id, sdk);
+        failing.add(id);
+        await h.manager.dehydrate(id, "idle");
+        failing.delete(id);
+        assert.equal(h.log.filter((e) => e.startsWith(`resume:${id}:`)).length, 0, `${sdk}: no unrestricted resume without stored identity`);
+    }
+});
