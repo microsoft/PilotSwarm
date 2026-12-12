@@ -7,12 +7,21 @@
  * stop is on, a token submit is refused with IDENTITY_TOKEN_STOPPED before the request is read, so nothing is sealed or
  * written; a deny is still taken. A flag that cannot be read refuses the submit with a fixed error. Synthetic values only.
  *
+ * STOP-ADMIN / STOP-READER: only a signed-in admin reads or changes the stop. A caller of a portal without sign-in
+ * (role "anonymous", which the rest of the API treats as an admin) is refused on runtime.call (the dispatch /api/rpc
+ * uses) and on the /api/v1 route, with ownership enforcement on and off. A transport that cannot read the stop refuses
+ * every submit, before the request is read; a deny is still taken.
+ *
  * Run: node --test web/test/identity-token-stop-portal.test.mjs
  */
 import test from "node:test";
 import assert from "node:assert/strict";
+import express from "express";
 import { PortalRuntime } from "../runtime.js";
 import { IDENTITY_TOKEN_ROUTE_METHODS } from "../identity-token-route-errors.js";
+import { createApiRouter } from "../api/router.js";
+import { createNoAuthUnknownPrincipal } from "../auth/index.js";
+import { authorizePrincipal } from "../auth/authz/engine.js";
 
 process.env.PILOTSWARM_IDENTITY_SESSIONS = "1";
 
@@ -207,4 +216,121 @@ test("SP-10 identity sessions off: the admin operations are refused", async () =
     } finally {
         process.env.PILOTSWARM_IDENTITY_SESSIONS = saved;
     }
+});
+
+// ── STOP-ADMIN: only a signed-in admin ──
+
+/** The caller of a portal without sign-in, exactly as authenticateToken answers it with the auth provider "none". */
+const anonymous = () => ({ ok: true, status: 200, principal: createNoAuthUnknownPrincipal(),
+    authorization: authorizePrincipal(null, { allowUnauthenticated: true }) });
+const FORBIDDEN_BODY = { ok: false, error: { code: "FORBIDDEN", message: "Forbidden." } };
+
+test("SP-11 a caller without sign-in is refused for read and change, with ownership enforcement on and off; nothing is read or changed", async () => {
+    assert.equal(anonymous().authorization.role, "anonymous", "the no-sign-in caller");
+    const callers = {
+        "no sign-in": anonymous,
+        "admin role without a principal": () => ({ principal: null, authorization: { role: "admin" } }),
+        "anonymous role without a principal": () => ({ principal: null, authorization: { role: "anonymous" } }),
+    };
+    for (const enforce of [false, true]) {
+        const { runtime, seen } = fixture();
+        runtime.authz = { ...runtime.authz, enforce };
+        for (const [label, caller] of Object.entries(callers)) {
+            await rejectsWith(runtime.call("getIdentityTokenStop", {}, caller()), { status: 403, code: "FORBIDDEN" });
+            await rejectsWith(runtime.call("setIdentityTokenStop", { stopped: true, reason: label, by: ADA, changedBy: ADA }, caller()),
+                { status: 403, code: "FORBIDDEN" });
+        }
+        assert.equal(seen.stopReads, 0, `enforce ${enforce}: the flag is not read`);
+        assert.deepEqual(seen.stopSets, [], `enforce ${enforce}: the flag is not changed`);
+        assert.ok(!seen.audits.some((a) => a.action === "identity_token_stop"), "no change is audited");
+        for (const action of ["getIdentityTokenStop", "setIdentityTokenStop"]) {
+            assert.ok(seen.audits.some((a) => a.action === action && a.decision === "deny"), `${action}: the refusal is audited`);
+        }
+    }
+});
+
+test("SP-12 a signed-in ordinary user is refused with ownership enforcement on and off", async () => {
+    for (const enforce of [false, true]) {
+        const { runtime, seen } = fixture();
+        runtime.authz = { ...runtime.authz, enforce };
+        await rejectsWith(runtime.call("getIdentityTokenStop", {}, as(ALICE)), { status: 403, code: "FORBIDDEN" });
+        await rejectsWith(runtime.call("setIdentityTokenStop", { stopped: true }, as(BOB)), { status: 403, code: "FORBIDDEN" });
+        assert.equal(seen.stopReads, 0);
+        assert.deepEqual(seen.stopSets, []);
+    }
+});
+
+/** The /api/v1 router over the fixture runtime; the x-test-caller header picks the server-side auth context. */
+async function httpHarness(t, enforce) {
+    const { runtime, seen } = fixture();
+    runtime.authz = { ...runtime.authz, enforce };
+    const callers = { anon: anonymous(), alice: as(ALICE), ada: as(ADA, "admin") };
+    const app = express();
+    app.use(express.json());
+    app.use("/api/v1", createApiRouter({
+        runtime,
+        requireAuth: (req, res, next) => {
+            const auth = callers[req.get("x-test-caller")];
+            if (!auth) return res.status(401).json({ ok: false, error: { code: "UNAUTHORIZED", message: "Unauthorized." } });
+            req.auth = auth;
+            next();
+        },
+    }));
+    const server = await new Promise((resolve) => { const s = app.listen(0, "127.0.0.1", () => resolve(s)); });
+    t.after(() => new Promise((resolve) => server.close(resolve)));
+    const url = `http://127.0.0.1:${server.address().port}/api/v1/identity-sessions/stop`;
+    const call = async (caller, method, body) => {
+        const res = await fetch(url, { method, headers: { "content-type": "application/json", "x-test-caller": caller },
+            ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+        return { status: res.status, body: await res.json() };
+    };
+    return { call, seen };
+}
+
+test("SP-13 over HTTP: no sign-in and an ordinary user get 403, with enforcement on and off; a signed-in admin is the recorded changer", async (t) => {
+    for (const enforce of [false, true]) {
+        const { call, seen } = await httpHarness(t, enforce);
+        for (const caller of ["anon", "alice"]) {
+            assert.deepEqual(await call(caller, "GET"), { status: 403, body: FORBIDDEN_BODY }, `${caller} read, enforce ${enforce}`);
+            assert.deepEqual(await call(caller, "PUT", { stopped: true, reason: "x" }), { status: 403, body: FORBIDDEN_BODY },
+                `${caller} change, enforce ${enforce}`);
+        }
+        assert.equal(seen.stopReads, 0);
+        assert.deepEqual(seen.stopSets, []);
+
+        const set = await call("ada", "PUT", { stopped: true, reason: "incident 7", by: BOB, changedBy: BOB });
+        assert.equal(set.status, 200, JSON.stringify(set.body));
+        assert.deepEqual(set.body.result.changedBy, ADA, "the changer is the signed-in admin, not a body field");
+        assert.deepEqual(seen.stopSets, [{ stopped: true, reason: "incident 7", by: ADA }]);
+        const read = await call("ada", "GET");
+        assert.equal(read.status, 200);
+        assert.equal(read.body.result.stopped, true);
+    }
+});
+
+// ── STOP-READER: approved intake needs a readable stop ──
+
+test("SP-14 a transport that cannot read the stop refuses a submit: the request is not read, nothing is sealed or written; a deny is still taken", async () => {
+    const { runtime, seen } = fixture();
+    delete runtime.transport.getIdentityTokenStopState;
+    const err = await rejectsWith(runtime.call("submitIdentityToken", SUBMIT, as(ALICE)), { status: 503, code: "IDENTITY_TOKEN_STOP_UNAVAILABLE" });
+    assert.equal(err.message, "The stop state of user tokens is unavailable.");
+    assert.equal(seen.requestReads, 0, "the request is not read");
+    assert.equal(seen.settingsReads, 0, "no key provider is reached, so nothing is sealed");
+    assert.deepEqual(seen.handoffs, [], "nothing is written");
+
+    assert.deepEqual(await runtime.call("denyIdentityToken", { sessionId: "idc", requestId: "r-1", action: "read items" }, as(ALICE)),
+        { ok: true, status: "denied" });
+    assert.equal(seen.handoffs.length, 1);
+    assert.equal(seen.handoffs[0].status, "denied");
+    assert.equal(seen.handoffs[0].envelope ?? null, null);
+});
+
+test("SP-15 a missing stop row refuses a submit like any failed read", async () => {
+    const { runtime, seen } = fixture({ readFails: new Error("The identity token stop row is missing.") });
+    await rejectsWith(runtime.call("submitIdentityToken", SUBMIT, as(ALICE)), { status: 503, code: "IDENTITY_TOKEN_STOP_UNAVAILABLE" });
+    assert.equal(seen.stopReads, 1);
+    assert.equal(seen.requestReads, 0);
+    assert.equal(seen.settingsReads, 0);
+    assert.deepEqual(seen.handoffs, []);
 });

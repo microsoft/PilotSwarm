@@ -11,10 +11,13 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 import { setup, BROKER_TREE } from "../support/identity-token-broker-fixture.mjs";
 import {
     fixtureKeyProviderEnv, FIXTURE_RESOURCE, FIXTURE_RESOURCE_HOST, FIXTURE_RESOURCE_KEY, BEARER_CREDENTIAL,
+    fixtureVault, resetFixtureVault,
 } from "../support/identity-token-fixture.mjs";
 
 const loadStop = () => import("../../dist/identity-token-stop.js");
@@ -351,4 +354,149 @@ test("ES-13 the stop is exported from the package root, and the web client's ops
     await ops.setIdentityTokenStop({ stopped: true, reason: "incident" });
     await ops.getIdentityTokenStop();
     assert.deepEqual(calls, [["setIdentityTokenStop", { stopped: true, reason: "incident" }], ["getIdentityTokenStop", {}]]);
+});
+
+// ── STOP-READER: stop support is mandatory for live delegation ──
+
+const UNREADABLE = "IDENTITY_TOKEN_STORE_UNAVAILABLE";
+const RUNNING = async () => ({ stopped: false, generation: 0 });
+const STORE_CALLS = ["getStoredToken", "takeHandoff", "createRequest", "putStoredToken", "findOpenRequest", "markStoredTokenServed"];
+
+/** Count the store calls that read, take, ask for or write a credential. */
+function countStore(store) {
+    const counts = {};
+    for (const name of STORE_CALLS) {
+        const original = store[name].bind(store);
+        counts[name] = 0;
+        store[name] = async (...args) => { counts[name] += 1; return original(...args); };
+    }
+    return counts;
+}
+const NO_CALLS = Object.freeze(Object.fromEntries(STORE_CALLS.map((name) => [name, 0])));
+
+/** A broker over a store that holds a live stored token for the tree. */
+async function warmBroker() {
+    const ctx = await setup();
+    await ctx.store.putStoredToken({ rootSessionId: BROKER_TREE, resource: FIXTURE_RESOURCE_KEY, owner: OWNER,
+        envelope: await ctx.seal("cache", STORED), expiresAt: ctx.now() + 3_600_000 });
+    return ctx;
+}
+
+/** getToken and userFetch over `ctx` both refuse with `expected`; nothing is read, taken, asked, opened or sent. */
+async function assertServesNothing(ctx, label, expected = UNREADABLE) {
+    const counts = countStore(ctx.store);
+    for (const extra of [{}, { deferApproval: true, deferApprovalUntil: ctx.now() + 30_000 }]) {
+        resetFixtureVault();
+        const err = await ctx.broker.getToken({ ...REQ, ...extra }).then(() => null, (e) => e);
+        assert.equal(err?.code, expected, `${label} ${JSON.stringify(extra)}: ${err?.code}`);
+        assert.ok(!/canary|CANARY/.test(String(err.message)), label);
+        assert.ok(!fixtureVault.calls.includes("unwrapkey"), `${label}: the stored token was not opened`);
+    }
+    const fetched = [];
+    const userFetch = await userFetchOver(ctx.broker, async (url) => { fetched.push(url); return new Response("{}"); });
+    const err = await userFetch({ audience: FIXTURE_RESOURCE }, URL_).then(() => null, (e) => e);
+    assert.equal(err?.code, expected, `${label} via userFetch`);
+    assert.deepEqual(fetched, [], `${label}: nothing was sent`);
+    assert.deepEqual(counts, NO_CALLS, `${label}: no stored token read, handoff taken, request asked or token written`);
+    assert.deepEqual(ctx.store.served, [], `${label}: the stored token was not served`);
+    assert.equal(ctx.store.requests.size, 0, `${label}: no approval is asked for`);
+    assert.equal(ctx.allEvents.length, 0, label);
+}
+
+test("ES-14 a token store without the stop flag serves nothing: no stored token, handoff, request or vault use, nothing sent", async () => {
+    await drained();
+    const ctx = await warmBroker();
+    delete ctx.store.getStop;
+    await assertServesNothing(ctx, "no stop reader");
+});
+
+test("ES-15 a missing stop row and a rejected read refuse alike, without the cause", async () => {
+    await drained();
+    const failures = {
+        "row missing": async () => { throw new Error("The identity token stop row is missing."); },
+        "read rejected": () => Promise.reject(new Error("relation identity_token_stop at db-canary.internal refused")),
+    };
+    for (const [label, getStop] of Object.entries(failures)) {
+        const ctx = await warmBroker();
+        ctx.store.getStop = getStop;
+        await assertServesNothing(ctx, label);
+    }
+});
+
+test("ES-16 a wait for the owner's answer refuses once the store cannot read the stop; the late approval is not taken", async () => {
+    for (const extra of [{}, { deferApproval: true }]) {
+        await drained();
+        let dropped = false;
+        const ctx = await setup({
+            onSleep: async (c) => {
+                if (dropped) return;
+                await c.handOff(LATE, c.now() + 3_600_000);
+                delete c.store.getStop;
+                dropped = true;
+            },
+        });
+        ctx.store.getStop = RUNNING;
+        const call = ctx.broker.getToken({ ...REQ, ...extra, ...(extra.deferApproval ? { deferApprovalUntil: ctx.now() + 30_000 } : {}) });
+        await assert.rejects(call, code(UNREADABLE), JSON.stringify(extra));
+        assert.equal(dropped, true, "the wait polled");
+        assert.equal(ctx.store.handoffs.size, 1, "the approval is left untaken");
+        assert.equal(ctx.store.tokens.size, 0, "nothing was stored");
+    }
+});
+
+test("ES-17 an answered silent renewal is not taken when the store cannot read the stop", async () => {
+    const ctx = await setup();
+    ctx.store.getStop = RUNNING;
+    await ctx.store.putStoredToken({ rootSessionId: BROKER_TREE, resource: FIXTURE_RESOURCE_KEY, owner: OWNER,
+        envelope: await ctx.seal("cache", STORED), expiresAt: ctx.now() + 2 * 60_000 });
+    assert.equal((await ctx.broker.getToken(REQ)).token.reveal(), STORED, "positive control: served while the stop is readable");
+    assert.equal(ctx.events.at(-1)?.data.kind, "renewal");
+    await ctx.handOff(LATE, ctx.now() + 3_600_000);
+    delete ctx.store.getStop;
+    const counts = countStore(ctx.store);
+    await assert.rejects(ctx.broker.getToken(REQ), code(UNREADABLE));
+    assert.equal(ctx.store.handoffs.size, 1, "the renewal's answer is left untaken");
+    assert.deepEqual(counts, NO_CALLS);
+});
+
+test("ES-18 the dispatch check refuses a store without the stop flag", async () => {
+    const ctx = await setup();
+    const lease = { rootSessionId: BROKER_TREE, owner: OWNER, generation: 0, ownerGeneration: 0 };
+    ctx.store.getStop = RUNNING;
+    await ctx.broker.assertCurrent(lease);
+    delete ctx.store.getStop;
+    await assert.rejects(ctx.broker.assertCurrent(lease), code(UNREADABLE));
+});
+
+test("ES-19 a worker whose token store cannot read the stop enables no delegation, logs one line and starts no watcher", async () => {
+    const stop = await loadStop();
+    const { identityDelegationStopSupport, createMemoryIdentityTokenStopStore } = stop;
+    assert.equal(typeof identityDelegationStopSupport, "function", "the worker's stop-support decision is exported");
+    const delegation = Object.freeze({ delegate: () => {} });
+    const LINE = "[identity] user-token delegation not enabled: IDENTITY_TOKEN_STOP_UNAVAILABLE";
+    const refused = [
+        ["no stop reader", { identityTokenStore: () => ({ getStoredToken: async () => null }) }],
+        ["the store lookup throws", { identityTokenStore: () => { throw new Error("db-canary.internal"); } }],
+        ["no token store", {}],
+        ["no catalog", null],
+    ];
+    for (const [label, catalog] of refused) {
+        const lines = [];
+        assert.deepEqual(identityDelegationStopSupport(delegation, catalog, (l) => lines.push(l)), { delegation: null, stopStore: null }, label);
+        assert.deepEqual(lines, [LINE], label);
+    }
+    const store = createMemoryIdentityTokenStopStore();
+    const lines = [];
+    const kept = identityDelegationStopSupport(delegation, { identityTokenStore: () => store }, (l) => lines.push(l));
+    assert.equal(kept.delegation, delegation);
+    assert.equal(kept.stopStore, store);
+    // Delegation not configured: nothing to refuse and nothing logged.
+    assert.deepEqual(identityDelegationStopSupport(null, { identityTokenStore: () => ({}) }, (l) => lines.push(l)), { delegation: null, stopStore: null });
+    assert.deepEqual(lines, []);
+
+    // The worker takes its delegation (and so its tools and MCP relay) and its stop watcher's store from this decision.
+    const worker = readFileSync(fileURLToPath(new URL("../../src/worker.ts", import.meta.url)), "utf8");
+    assert.equal(worker.match(/identityDelegationStopSupport\(/g)?.length, 1);
+    assert.match(worker, /this\._identityUserDelegation = stopSupport\.delegation;/);
+    assert.match(worker, /store: stopSupport\.stopStore,/);
 });
