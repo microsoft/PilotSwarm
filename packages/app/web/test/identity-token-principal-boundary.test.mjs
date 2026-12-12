@@ -165,6 +165,7 @@ function transport() {
             state.handoffs.set(row.requestId, { status: row.status });
             return { ok: true };
         },
+        getIdentityTokenStopState: async () => ({ stopped: false, generation: 0 }),
         revokeIdentityTokens: async () => ({ marked: true, rootSessionIds: [] }),
         mgmt: { getSessionIdentity: async (id) => (id === "ida" ? { ...IDENTITY } : null) },
     };

@@ -340,12 +340,22 @@ keeps no host allow-list.
 An admin can stop all calls made as users at once, with no restart, with the
 admin operation `setIdentityTokenStop` (`{ "stopped": true, "reason": "..." }`,
 reason at most 200 characters); `getIdentityTokenStop` shows the state, who
-changed it and why. While the stop is on, the portal takes no token you hand
+changed it and why. Only a signed-in admin can read or change the stop. A
+portal without sign-in refuses both operations to every visitor. The changer
+recorded is the admin who signed in. While the stop is on, the portal takes no token you hand
 over (Deny still works), no token is released for a call, a wait for your
 approval ends, and each worker aborts the calls made as you that are in flight
 within `PILOTSWARM_IDENTITY_TOKEN_STOP_POLL_MS` (15 s by default). Those calls
 fail with `IDENTITY_TOKEN_STOPPED`. A request that had already been sent may
 still have reached the service.
+
+The stop is required. If a worker or the portal cannot read it, the worker
+releases no token for calls made as you and the portal takes no token you hand
+over (Deny still works). A worker whose token store has no stop flag does not
+turn on calls made as users. Workers and portals from before the stop ignore
+it, so administrators should upgrade or drain both before relying on it. The
+15 s is how often each worker reads the stop, not a promise that calls in
+flight end within that time.
 
 The admin resumes with `{ "stopped": false }`. The stop does not delete or
 revoke your stored tokens: after the resume your sessions use them again until

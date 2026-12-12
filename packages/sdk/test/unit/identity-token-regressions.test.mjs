@@ -218,6 +218,7 @@ function memoryStore() {
             requests.delete(id);
             return { ...h, currentGeneration: gen(h.rootSessionId) };
         },
+        async getStop() { return { stopped: false, generation: 0 }; },
     };
 }
 

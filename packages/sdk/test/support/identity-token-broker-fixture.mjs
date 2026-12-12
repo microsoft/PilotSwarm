@@ -34,6 +34,8 @@ export function memoryStore() {
         async isCurrent({ rootSessionId, generation, ownerGeneration: og }) {
             return generation === gen(rootSessionId) && og === ownerGeneration;
         },
+        /** The operator's stop, running (the broker refuses a store without it). A test sets or deletes it. */
+        async getStop() { return { stopped: false, generation: 0 }; },
         async markStoredTokenServed(root, resource, owner) {
             served.push(k(root, resource, owner.provider, owner.subject));
         },

@@ -127,6 +127,7 @@ function fixture({ requests = {}, cacheRows = [], pendingRows = [], waitingRows 
             targetBinding: bindingOf(requests[requestId].resource), ...requests[requestId], requestId,
         } : null),
         writeIdentityTokenHandoff: async (row) => { handoffs.push(row); return { ok: true }; },
+        getIdentityTokenStopState: async () => ({ stopped: false, generation: 0 }),
         revokeIdentityTokenCache: async (row) => { revokes.push(row); return true; },
         listOwnerIdentityTokens: async ({ owner }) => { lists.push(owner); return cacheRows.filter((r) => same(r.owner, owner)).map(({ owner: _o, ...r }) => ({ ...r })); },
         listOwnerIdentityTokenRequests: async ({ owner }) => {
@@ -498,6 +499,7 @@ test("PT-30 one bound scope end to end: the broker's event, the stored request, 
         createRequest: async (row) => { rows.set(row.requestId, { ...row, context: sanitizeIdentityTokenRequestContext(row.context), status: "pending", generation: 0, ownerGeneration: 0 }); return { generation: 0, ownerGeneration: 0 }; },
         takeHandoff: async () => null,
         markWaiting: async () => true,
+        getStop: async () => ({ stopped: false, generation: 0 }),
     };
     const brokerResources = resolveIdentityTokenResources({ PILOTSWARM_IDENTITY_TOKEN_RESOURCES: FIXTURE_RESOURCES_JSON });
     const broker = createIdentityTokenBroker({

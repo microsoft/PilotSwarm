@@ -202,6 +202,18 @@ function placementPrincipal(authContext) {
     return { provider: "anonymous", subject: "anonymous" };
 }
 
+/**
+ * The signed-in admin of this request, or null. The admin role comes only from server auth on a real principal
+ * (authorizePrincipal): a portal without sign-in admits every caller with the role "anonymous" and the placeholder
+ * principal none/unknown, which is never a signed-in admin, whatever the deployment's admin model grants it elsewhere.
+ */
+function signedInAdmin(authContext) {
+    if (authContext?.authorization?.role !== "admin") return null;
+    const principal = normalizeSessionOwner(authContext);
+    if (!principal || principal.provider === "none") return null;
+    return { provider: principal.provider, subject: principal.subject };
+}
+
 function requireUserPrincipal(authContext, methodName) {
     const principal = normalizeSessionOwner(authContext);
     if (!principal) {
@@ -1020,10 +1032,13 @@ export class PortalRuntime {
 
     /**
      * Run-as-me emergency stop, before a submit reads the request, seals or writes: refused with IDENTITY_TOKEN_STOPPED
-     * while the stop is on, and with IDENTITY_TOKEN_STOP_UNAVAILABLE when the flag cannot be read (fail closed).
+     * while the stop is on, and with IDENTITY_TOKEN_STOP_UNAVAILABLE when the flag cannot be read (fail closed). Stop
+     * support is mandatory: a transport without the stop reader cannot check it, so it takes no token either.
      */
     async _assertIdentityTokensNotStopped() {
-        if (typeof this.transport.getIdentityTokenStopState !== "function") return;
+        if (typeof this.transport.getIdentityTokenStopState !== "function") {
+            throw new IdentitySessionError("unavailable", "IDENTITY_TOKEN_STOP_UNAVAILABLE", 503);
+        }
         let state;
         try {
             state = await this.transport.getIdentityTokenStopState();
@@ -1034,13 +1049,24 @@ export class PortalRuntime {
     }
 
     /**
-     * Run-as-me emergency stop, the operator's view and switch (fleet:admin; _authorizeCall refuses and audits anyone
-     * else). setIdentityTokenStop takes stopped (boolean) and an optional reason of at most 200 characters; the
-     * changer is the signed-in admin, never a parameter. Every change is audited as identity_token_stop. A stop deletes
-     * and revokes nothing.
+     * Run-as-me emergency stop, the operator's view and switch. Only a signed-in admin reads or changes it, whatever the
+     * ownership enforcement says: _authorizeCall refuses and audits a signed-in non-admin (fleet:admin), and this
+     * handler, which /api/v1 and /api/rpc both reach through runtime.call, refuses and audits every caller who is not
+     * a signed-in admin, a portal without sign-in ("anonymous") included. setIdentityTokenStop takes stopped (boolean)
+     * and an optional reason of at most 200 characters; the changer is the signed-in admin from server auth, never a
+     * parameter. Every change is audited as identity_token_stop. A stop deletes and revokes nothing.
      */
-    async _identityTokenStopCall(method, params, owner, authContext, isAdmin) {
-        if (!isAdmin) throw forbiddenError("This operation requires the admin role.");
+    async _identityTokenStopCall(method, params, authContext) {
+        const admin = signedInAdmin(authContext);
+        if (!admin) {
+            this._recordAudit({
+                actor: this._auditActor(authContext),
+                action: method,
+                decision: "deny",
+                reason: "requires a signed-in admin",
+            });
+            throw forbiddenError("This operation requires a signed-in admin.");
+        }
         if (!identitySessionsEnabled(process.env)) {
             throw new IdentitySessionError("disabled", "IDENTITY_SESSIONS_DISABLED", 403);
         }
@@ -1058,10 +1084,9 @@ export class PortalRuntime {
         if (reason.length > IDENTITY_TOKEN_STOP_REASON_MAX) {
             throw invalid(`reason is at most ${IDENTITY_TOKEN_STOP_REASON_MAX} characters.`);
         }
-        const by = owner?.provider && owner?.subject ? { provider: owner.provider, subject: owner.subject } : null;
         let state;
         try {
-            state = await this.transport.setIdentityTokenStopState({ stopped: params.stopped, reason: reason || null, by });
+            state = await this.transport.setIdentityTokenStopState({ stopped: params.stopped, reason: reason || null, by: admin });
         } catch {
             throw unavailable();
         }
@@ -2403,7 +2428,7 @@ export class PortalRuntime {
                 return this._identityToolCallsCall(safeParams, owner);
             case "getIdentityTokenStop":
             case "setIdentityTokenStop":
-                return this._identityTokenStopCall(method, safeParams, owner, authContext, isAdmin);
+                return this._identityTokenStopCall(method, safeParams, authContext);
             case "renameSession":
                 // The caller's own view of the agent catalog: another user's
                 // private package must never shape this session's title.

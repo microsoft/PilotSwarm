@@ -8,10 +8,15 @@
  * - each worker polls it (PILOTSWARM_IDENTITY_TOKEN_STOP_POLL_MS, default 15 s) and, once it reads a new stop, aborts
  *   every user-token call and broker wait in flight in this process and closes its MCP relays.
  * Resume clears the flag. A stop deletes and revokes nothing: stored tokens stay as they are.
+ *
+ * Stop support is mandatory: a token store or portal transport that cannot read the flag serves no user token and takes
+ * no approved handoff, and a worker whose token store cannot read it enables no user-token delegation.
  */
 import { IdentitySessionError } from "./identity-sessions.js";
 
 export const IDENTITY_TOKEN_STOPPED = "IDENTITY_TOKEN_STOPPED";
+/** The stop cannot be read (no reader, no row, or a failed read): every gate that needs it refuses. */
+export const IDENTITY_TOKEN_STOP_UNAVAILABLE = "IDENTITY_TOKEN_STOP_UNAVAILABLE";
 export const IDENTITY_TOKEN_STOP_POLL_MS_ENV = "PILOTSWARM_IDENTITY_TOKEN_STOP_POLL_MS";
 export const IDENTITY_TOKEN_STOP_POLL_DEFAULT_MS = 15_000;
 export const IDENTITY_TOKEN_STOP_POLL_MIN_MS = 1_000;
@@ -30,7 +35,7 @@ export interface IdentityTokenStopState {
 
 export interface IdentityTokenStopInput {
     stopped: boolean;
-    /** The signed-in admin who changed it; null only for a deployment without sign-in. */
+    /** The signed-in admin who changed it (the portal refuses every caller who is not one). */
     by?: IdentityTokenStopActor | null;
     reason?: string | null;
 }
@@ -40,6 +45,37 @@ export interface IdentityTokenStopStore {
     getStop(): Promise<IdentityTokenStopState>;
     /** Set or clear the flag; the generation moves on. Answers the new state. */
     setStop(input: IdentityTokenStopInput): Promise<IdentityTokenStopState>;
+}
+
+/** True when a token store can read the operator's stop. Live delegation and approved intake need it. */
+export function identityTokenStopReadable(store: unknown): store is Pick<IdentityTokenStopStore, "getStop"> {
+    return typeof store === "object" && store !== null && typeof (store as { getStop?: unknown }).getStop === "function";
+}
+
+/**
+ * The worker's decision: user-token delegation is kept only when the catalog's token store can read the operator's
+ * stop. Otherwise the stop could not be checked, so the delegation is dropped (fail closed: as-me tools refuse as they do
+ * without delegation, and no MCP relay or stop watcher starts) and one fixed line is logged. Answers the delegation to
+ * use and the store the stop watcher reads (both null when refused or when delegation is not configured).
+ */
+export function identityDelegationStopSupport<T>(
+    delegation: T | null | undefined,
+    catalog: { identityTokenStore?(): unknown } | null | undefined,
+    log: (line: string) => void = (line) => console.warn(line),
+): { delegation: T | null; stopStore: Pick<IdentityTokenStopStore, "getStop"> | null } {
+    if (!delegation) return { delegation: null, stopStore: null };
+    let store: unknown = null;
+    try {
+        const read = catalog && typeof catalog.identityTokenStore === "function" ? catalog.identityTokenStore : null;
+        store = read ? read.call(catalog) : null;
+    } catch {
+        store = null;
+    }
+    if (!identityTokenStopReadable(store)) {
+        log(`[identity] user-token delegation not enabled: ${IDENTITY_TOKEN_STOP_UNAVAILABLE}`);
+        return { delegation: null, stopStore: null };
+    }
+    return { delegation, stopStore: store };
 }
 
 /** The refusal every gate answers while the stop is on. Fixed text. */

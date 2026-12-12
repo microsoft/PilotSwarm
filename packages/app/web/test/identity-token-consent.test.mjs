@@ -99,6 +99,7 @@ function memoryStore() {
             requests.delete(id);
             return { ...h, currentGeneration: gen(h.rootSessionId) };
         },
+        async getStop() { return { stopped: false, generation: 0 }; },
     };
 }
 
@@ -134,6 +135,7 @@ function transport() {
             return { ok: true };
         },
         revokeIdentityTokens: async () => ({ marked: true, rootSessionIds: [] }),
+        getIdentityTokenStopState: async () => ({ stopped: false, generation: 0 }),
         mgmt: { getSessionIdentity: async (id) => (id === "ida" ? { ...IDENTITY } : null) },
     };
 }

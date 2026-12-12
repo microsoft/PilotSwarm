@@ -1246,11 +1246,15 @@ the API operation `setIdentityTokenStop`
 (`PUT /api/v1/identity-sessions/stop`, body `{ "stopped": true, "reason": "..." }`;
 `reason` is optional, at most 200 characters). `getIdentityTokenStop`
 (`GET /api/v1/identity-sessions/stop`) reads the state: `stopped`,
-`generation`, `changedAtUtc`, `changedBy` and `reason`. Both are admin-only
-(`fleet:admin`); anyone else gets `403 FORBIDDEN`, and the refusal is
-audited. The changer is the signed-in admin. Every change is audited as
-`identity_token_stop`. The flag is one row in the catalog (migration 0112),
-created only when identity sessions are on.
+`generation`, `changedAtUtc`, `changedBy` and `reason`. Both need a
+signed-in admin, for reading and for changing, whatever
+`AUTHZ_ENFORCE_OWNERSHIP` says. Anyone else gets `403 FORBIDDEN`, and the
+refusal is audited. That includes every visitor of a portal without sign-in
+(auth provider `none`), even though such a portal treats them as admins for
+other operations. The changer recorded is the signed-in admin from the
+portal's authentication, never a field of the request. Every change is
+audited as `identity_token_stop`. The flag is one row in the catalog
+(migration 0112), created only when identity sessions are on.
 
 While the stop is on:
 
@@ -1272,6 +1276,24 @@ stopped by an administrator."). A flag that cannot be read refuses the call
 `IDENTITY_TOKEN_STOP_UNAVAILABLE` on the portal); a failed poll aborts
 nothing. A request that was already sent when the abort came may still have
 reached the service.
+
+The stop is required, not optional. Delegation and token intake refuse when
+the flag cannot be checked:
+
+- the worker's token broker refuses every token request, and every
+  dispatch check, when its token store has no stop reader, the row is
+  missing or the read fails (`IDENTITY_TOKEN_STORE_UNAVAILABLE`);
+- a worker whose catalog token store cannot read the stop does not enable
+  user-token delegation. It logs `[identity] user-token delegation not
+  enabled: IDENTITY_TOKEN_STOP_UNAVAILABLE`, and its as-me tools refuse as
+  they do without delegation;
+- the portal refuses a token submit when its transport cannot read the stop
+  (`IDENTITY_TOKEN_STOP_UNAVAILABLE`). A deny is still taken.
+
+Rollout: workers and portals from before the stop ignore it. Upgrade or drain
+both before you rely on the stop. `PILOTSWARM_IDENTITY_TOKEN_STOP_POLL_MS`
+(15 s by default) is how often each worker reads the flag. It is not a
+guaranteed time by which calls in flight are aborted.
 
 Resume with `setIdentityTokenStop` and `{ "stopped": false }`. The stop deletes
 and revokes nothing: stored tokens stay as they were and are used again after

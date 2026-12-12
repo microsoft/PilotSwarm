@@ -45,7 +45,7 @@ import { attachIdentityToolDelegates, createIdentityUserDelegation } from "./ide
 import { registerBuiltinDelegatedCredentialProvidersForStartup } from "./identity-providers/index.js";
 import type { IdentityUserDelegation } from "./identity-user-fetch.js";
 import { createIdentityMcpRelayHost, type IdentityMcpRelayHost } from "./identity-mcp-relay.js";
-import { startIdentityTokenStopWatcher, type IdentityTokenStopWatcher } from "./identity-token-stop.js";
+import { identityDelegationStopSupport, startIdentityTokenStopWatcher, type IdentityTokenStopWatcher } from "./identity-token-stop.js";
 import { identityToolAuditFromEnv, parseIdentityToolAudit, type IdentityToolAuditMode } from "./identity-tool-audit.js";
 import { maybeInstallIdentityRedaction } from "./identity-secret-redaction.js";
 import { getDuroxideStorageProvider, getRuntimeStorageProvider } from "./storage-providers.js";
@@ -1424,7 +1424,7 @@ export class PilotSwarmWorker {
         // provider all admit it. Without it a Run-as-me session refuses those tools (never the cluster identity).
         // An expired sign-in with no open tab pauses the session's turn rather than only failing the tool.
         registerBuiltinDelegatedCredentialProvidersForStartup();
-        this._identityUserDelegation = createIdentityUserDelegation({
+        const identityUserDelegation = createIdentityUserDelegation({
             catalog: this._catalog as any,
             toolAudit: identityToolAudit,
             brokerOptions: {
@@ -1432,16 +1432,19 @@ export class PilotSwarmWorker {
                 onApprovalWaiting: (sessionId: string) => this.sessionManager.abortWarmSessionTurn(sessionId, { reason: "identity approval waiting" }),
             },
         });
+        // The operator's stop is mandatory: a token store that cannot read it gets no delegation (logged once), so the
+        // as-me tools refuse as they do without delegation, and no MCP relay or stop watcher starts.
+        const stopSupport = identityDelegationStopSupport(identityUserDelegation, this._catalog as any);
+        this._identityUserDelegation = stopSupport.delegation;
         if (this._identityUserDelegation && attachIdentityToolDelegates(this.toolRegistry.values(), this._identityUserDelegation)) {
             this._pushMergedToolRegistry();
         }
         if (this._identityUserDelegation && this._mcpCredentialTargets.size > 0) {
             this._identityMcpRelay = createIdentityMcpRelayHost({ delegation: this._identityUserDelegation });
         }
-        const identityTokenStore = this._identityUserDelegation ? this._catalog?.identityTokenStore?.() : undefined;
-        if (identityTokenStore && typeof identityTokenStore.getStop === "function" && !this._identityTokenStopWatcher) {
+        if (this._identityUserDelegation && stopSupport.stopStore && !this._identityTokenStopWatcher) {
             this._identityTokenStopWatcher = startIdentityTokenStopWatcher({
-                store: identityTokenStore,
+                store: stopSupport.stopStore,
                 relays: () => this._identityMcpRelay,
             });
         }

@@ -136,7 +136,10 @@ export interface IdentityTokenStore {
      * with the operator's stop (getStop) throws IDENTITY_TOKEN_STOPPED from it while the stop is on.
      */
     isCurrent?(lease: { rootSessionId: string; owner: IdentityTokenOwner; generation: number; ownerGeneration: number }): Promise<boolean>;
-    /** The operator's emergency stop (migration 0112): read at the start of every call and on every poll of a wait. */
+    /**
+     * The operator's emergency stop (migration 0112): read at the start of every call and on every poll of a wait.
+     * Optional in the type for older callers only: a store without it serves nothing (IDENTITY_TOKEN_STORE_UNAVAILABLE).
+     */
     getStop?(): Promise<{ stopped: boolean }>;
     /** Flag the asking session "waiting on your approval" after its request expired unanswered. */
     markWaiting?(input: {
@@ -375,10 +378,15 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
         IDENTITY_TOKEN_APPROVAL_TIMEOUT_MS,
         Math.max(1, options.approvalTimeoutMs ?? IDENTITY_TOKEN_APPROVAL_TIMEOUT_MS),
     );
-    /** The operator's stop: refuses while it is on; an unreadable flag refuses too (IDENTITY_TOKEN_STORE_UNAVAILABLE). */
-    // Looked up on the raw store at each call, so a stop flag the store gains after the broker is built is honoured.
+    /** A store that cannot read the operator's stop: the stop cannot be checked, so nothing is served (fail closed). */
+    const stopUnreadable = () => new IdentitySessionError("The identity token store is unavailable.", IDENTITY_TOKEN_STORE_UNAVAILABLE, 503);
+    /**
+     * The operator's stop: refuses while it is on. Stop support is mandatory: a store without the stop reader, a
+     * missing row and a failed read all refuse (IDENTITY_TOKEN_STORE_UNAVAILABLE). Looked up on the raw store at each
+     * call, so a reader the store gains or loses after the broker is built is honoured.
+     */
     const assertNotStopped = async () => {
-        if (typeof rawStore.getStop !== "function") return;
+        if (typeof rawStore.getStop !== "function") throw stopUnreadable();
         const state = await guarded(() => rawStore.getStop!());
         if (state?.stopped !== false) throw identityTokenStoppedError();
     };
@@ -841,6 +849,9 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
                 && Number.isSafeInteger(lease.generation) && Number.isSafeInteger(lease.ownerGeneration);
             if (!valid) throw revoked();
             if (typeof rawStore.isCurrent !== "function") throw revoked();
+            // Stop support is mandatory here too: a store that cannot read the operator's stop sends nothing. The catalog
+            // store reads the flag in the same statement as the generations (isCurrent), so no second read is made.
+            if (typeof rawStore.getStop !== "function") throw stopUnreadable();
             let current: boolean;
             try {
                 current = await rawStore.isCurrent({

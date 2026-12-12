@@ -170,6 +170,7 @@ function fixture({ settings = {}, writeFails = null } = {}) {
             handoffs.push(row);
             return { ok: true };
         },
+        getIdentityTokenStopState: async () => ({ stopped: false, generation: 0 }),
         revokeIdentityTokens: async () => ({ marked: true, rootSessionIds: [] }),
         mgmt: { getSessionIdentity: async (id) => (id === "ida" ? { mode: "user", provider: "entra", subject: ALICE.subject, rootSessionId: "ida" } : null) },
     };

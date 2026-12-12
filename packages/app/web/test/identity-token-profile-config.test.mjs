@@ -68,6 +68,7 @@ function fixture(env) {
         recordAuthzAudit: async () => {},
         getIdentityTokenRequest: async (requestId) => (requestId === "r-1" ? { ...REQUEST, requestId } : null),
         writeIdentityTokenHandoff: async (row) => { handoffs.push(row); return { ok: true }; },
+        getIdentityTokenStopState: async () => ({ stopped: false, generation: 0 }),
         revokeIdentityTokens: async () => ({ marked: true, rootSessionIds: [] }),
         mgmt: { getSessionIdentity: async () => ({ mode: "user", ...ALICE, rootSessionId: "ida" }) },
     };

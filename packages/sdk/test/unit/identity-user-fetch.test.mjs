@@ -458,6 +458,7 @@ function pendingStore() {
         revokeStoredToken: async () => false, evictStoredToken: async () => false,
         createRequest: async () => ({ generation: 0 }),
         takeHandoff: async () => null,
+        getStop: async () => ({ stopped: false, generation: 0 }),
     };
 }
 

@@ -290,6 +290,7 @@ function memStore(respond = async () => null) {
             const h = await store.respond(request);
             return h ? { generation: 0, currentGeneration: 0, ...h } : null;
         },
+        getStop: async () => ({ stopped: false, generation: 0 }),
         respond,
     };
     return store;
