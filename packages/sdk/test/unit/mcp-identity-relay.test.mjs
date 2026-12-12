@@ -323,6 +323,63 @@ test("after a turn-0 restart of a warm session, the recreated session's credenti
     assert.ok([...relay.live.values()].includes(socket), `${socket} must be an open relay, not one the discard closed`);
 });
 
+// The CLI drops an MCP server whose first request answers IDENTITY_SIGNIN_PENDING. After the owner approves, the next
+// turn must recreate the session so the server connects again; otherwise its tools never come back.
+test("a server that answered sign-in pending reconnects on the next turn; without one, the warm session is kept", async (t) => {
+    const relay = liveRelay(fs.mkdtempSync(path.join(os.tmpdir(), "ps-idrelay-pending-")));
+    t.after(() => fs.rmSync(relay.dir, { recursive: true, force: true }));
+    const pending = new Set();
+    relay.takeSignInPending = (id) => pending.delete(id);
+    const { manager, configs } = managerFixture(t, relay);
+    await manager.getOrCreate("id-root", { toolNames: [] }, { turnIndex: 0 });
+    const afterCreate = configs.length;
+    await manager.getOrCreate("id-root", { toolNames: [] }, { turnIndex: 1 });
+    assert.equal(configs.length, afterCreate, "no pending sign-in: the warm session is reused");
+    pending.add("id-root");
+    await manager.getOrCreate("id-root", { toolNames: [] }, { turnIndex: 2 });
+    assert.equal(configs.length, afterCreate + 1, "the session is resumed, so the dropped server connects again");
+    assert.ok([...relay.live.values()].includes(configs.at(-1).mcpServers?.cred?.env?.PILOTSWARM_IDENTITY_RELAY_SOCKET));
+    await manager.getOrCreate("id-root", { toolNames: [] }, { turnIndex: 3 });
+    assert.equal(configs.length, afterCreate + 1, "the mark is taken once");
+});
+
+test("the relay marks a session whose request answered sign-in pending, once", { skip: SOCKET_SKIP }, async (t) => {
+    const relayModule = await loadRelay();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-idrelay-mark-"));
+    const before = process.env.PILOTSWARM_IDENTITY_TOKEN_RESOURCES;
+    process.env.PILOTSWARM_IDENTITY_TOKEN_RESOURCES = tokenResources();
+    const relay = relayModule.createIdentityMcpRelayHost({
+        dir, log: () => {},
+        send: async () => { throw Object.assign(new Error("Sign-in is pending."), { code: "IDENTITY_SIGNIN_PENDING" }); },
+    });
+    t.after(() => {
+        relay.closeAll(); fs.rmSync(dir, { recursive: true, force: true });
+        if (before === undefined) delete process.env.PILOTSWARM_IDENTITY_TOKEN_RESOURCES; else process.env.PILOTSWARM_IDENTITY_TOKEN_RESOURCES = before;
+    });
+    const { socketPath, ticket } = await relay.open({ sessionId: "s-pending", server: "wiq", credentialTarget: FIXTURE_RESOURCE_KEY });
+    assert.equal(relay.takeSignInPending("s-pending"), false);
+    const answer = await new Promise((resolve, reject) => {
+        const socket = net.connect(socketPath);
+        let buf = "", admitted = false;
+        socket.setEncoding("utf8");
+        socket.on("error", reject);
+        socket.on("data", (chunk) => {
+            buf += chunk;
+            let i;
+            while ((i = buf.indexOf("\n")) >= 0) {
+                const frame = JSON.parse(buf.slice(0, i)); buf = buf.slice(i + 1);
+                if (!admitted) { admitted = true; socket.write(`${JSON.stringify({ id: 1, method: "POST", url: MCP_URL, headers: {}, body: "{}" })}\n`); continue; }
+                socket.end(); resolve(frame);
+            }
+        });
+        socket.write(`${JSON.stringify({ ticket })}\n`);
+    });
+    assert.equal(answer.error?.code, "IDENTITY_SIGNIN_PENDING");
+    assert.equal(relay.takeSignInPending("s-pending"), true);
+    assert.equal(relay.takeSignInPending("s-pending"), false, "taken once");
+    assert.equal(relay.takeSignInPending("other"), false);
+});
+
 test("a session asks only for its own servers' tokens: a user-only server the worker loaded but the session lacks opens no relay", async (t) => {
     const { manager, configs, opened } = managerFixture(t);
     // The worker loaded workiq (user-only), but this session's map does not attach it.
