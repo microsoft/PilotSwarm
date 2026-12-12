@@ -89,8 +89,9 @@ The following paths remain unchanged by design:
 |---|---|---|
 | Turn-boundary guard | `show_artifact` called after `wait` returns `blockedAfterTurnBoundary("show_artifact")`. | Deliberate turn-control notice; changing it is outside refusal scope. |
 | Turn-boundary acknowledgement | `set_session_model` with an unknown model returns `${result}\n${acknowledgeTurnBoundary("set_session_model")}`. | Active and frozen orchestrations `1.0.82`–`1.0.85` scan this plain-string result in `detectFailedModelSwitch`; frozen orchestration files cannot be edited. |
-| Bridge pass-throughs | `set_session_model` title-only bridge reply `"Error: title update failed."`, `spawn_agent` bridge reply, and `cron` `workflowScheduleRefusal`. | Callers and existing tests (`session-title-tools.test.js`, `workflow-agent-scheduling.test.js`) own bridge contracts separately. |
-| Other `buildToolHandlers` tools (audit) | `report_cycle` (invalid status), `cron_at` (invalid schedule), `load_skill` (missing skill), capability tools (`use_package` busy). `regenerate_context`/`regenerate_agent`, `send_session_message`/`reply_session_message`, `message_agent`, `stop_agent_turn`. Workflow tools (`spawn_workflow`, `enable_workflows`, etc.), `create_agent_session`, and `set_session_workspace`. | Separate existing tests assert plain `"Error: ..."` strings on several of these tools (`inline-control-tools.test.js`, `workflow-context-on-demand.test.js`, `workflow-agent-scheduling.test.js`); track them in a follow-up issue if desired. |
+| Bridge pass-throughs | `set_session_model` title-only bridge reply `"Error: title update failed."` and `spawn_agent` bridge reply. | Callers and existing tests (`session-title-tools.test.js`) own bridge contracts separately. |
+| Shared Workflow-deadline refusal | `cron`, `wait`, `wait_on_worker`, and `cron_at` return `workflowScheduleRefusal(...)` when a wake reaches the visit deadline. | Existing tests in `workflow-agent-scheduling.test.js` assert plain strings and are outside the authorized edit list; handle in a follow-up. |
+| Other `buildToolHandlers` tools (audit) | `wait`, `wait_on_worker`, `report_cycle`, `cron_at`, `load_skill`, and `use_package`. `regenerate_context`/`regenerate_agent`, `send_session_message`/`reply_session_message`, `message_agent`, `stop_agent_turn`. Workflow tools (`spawn_workflow`, `enable_workflows`, etc.), `create_agent_session`, and `set_session_workspace`. | Separate existing tests assert plain `"Error: ..."` strings on several of these tools (`inline-control-tools.test.js`, `workflow-context-on-demand.test.js`, `workflow-agent-scheduling.test.js`); track them in a follow-up issue if desired. |
 
 ## Rejected Alternatives
 
@@ -105,7 +106,7 @@ The following paths remain unchanged by design:
 
 - **Tool surface compatibility:** Tool names, JSON schemas, success return shapes, `blockedAfterTurnBoundary`, `acknowledgeTurnBoundary`, and bridge pass-through shapes stay identical.
 - **Telemetry count change:** Handler-level refusals on `show_artifact`, `cron`, `set_session_model`, and `spawn_agent` now emit `success: false` and increment `turnTelemetry.toolErrors` and `pilotswarm.tool_errors`. This matches PR #232's canvas behavior and is the intended fix.
-- **Orchestration safety:** Zero changes to active or frozen orchestration code (`orchestration_1_0_XX`); replay determinism is unaffected.
+- **Orchestration safety:** Zero changes to active or frozen orchestration code (`orchestration_1_0_XX`); replay determinism is unaffected. Note: `detectFailedModelSwitch` inspects `data.result`, so it no longer matches the no-bridge `"set_session_model is unavailable"` refusal (which now lives in `error.message`). Production is unaffected because `runTurnImpl` always passes `controlToolBridge`.
 - **Existing test impact:** Five assertions in three existing test files called handlers directly or inspected `FakeCopilotSession` raw results as plain strings. Those five assertions are updated under the owner relaxation documented below.
 
 ## Rules Relaxed for This Change

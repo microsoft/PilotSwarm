@@ -28,7 +28,7 @@ Create `packages/sdk/test/local/non-canvas-control-tool-refusals.test.js` coveri
 2. All 3 `show_artifact` handler-level refusals (missing filename, missing `opts.onEvent`, throwing `opts.onEvent`).
 3. All 8 `set_session_model` handler-level refusal sites (9 refusal messages across validation and missing `controlBridge`).
 4. All 12 `spawn_agent` handler-level refusal sites.
-5. Real `@github/copilot-sdk` CLI turn via `createNativeCopilotProvider` verifying `tool.execution_complete` emits `success: false` with `error` and `session-proxy.ts` records `toolErrors >= 1` (plus UI `Failed` classification check via `isFailureToolCompletion`).
+5. Real `@github/copilot-sdk` CLI turn via `createNativeCopilotProvider` verifying `tool.execution_complete` emits `success: false` with the exact handler refusal in `error.message`. Verify `isFailureToolCompletion` (the telemetry/metrics classifier in `session-proxy.ts`) returns `true` and `completeTurnWriteback` records `toolErrors: 4`. UI `"Failed"` rendering lives in `packages/app/ui/core/src/chat-activity.js` and is verified by `chat-activity.test.mjs`.
 6. Successful control calls and preserved `blockedAfterTurnBoundary`, `acknowledgeTurnBoundary` (including failed model switch + `detectFailedModelSwitch`), and bridge pass-through returns.
 
 Run vitest on the new file before editing `managed-session.ts` and confirm the refusal tests fail because handlers still return plain strings.

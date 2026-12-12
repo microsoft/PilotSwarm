@@ -320,7 +320,7 @@ describe("non-canvas control tool refusals return failureToolResult", () => {
                             { name: "show_artifact", args: { filename: "   " } },
                             { name: "cron", args: { seconds: 5, reason: "too fast" } },
                             { name: "set_session_model", args: { model: "" } },
-                            { name: "spawn_agent", args: { task: "child", context_tier: "huge" } },
+                            { name: "spawn_agent", args: { task: "child", lock_title: true } },
                         ],
                     };
                 }
@@ -362,11 +362,22 @@ describe("non-canvas control tool refusals return failureToolResult", () => {
 
                 const completions = harness.recordedEvents.filter((event) => event.eventType === "tool.execution_complete");
                 expect(completions).toHaveLength(4);
+                const expectedErrors = {
+                    show_artifact: "show_artifact requires a filename.",
+                    cron: "cron interval must be at least 15 seconds.",
+                    set_session_model: "model must not be empty.",
+                    spawn_agent: "lock_title=true requires a title or a named agent with a default title.",
+                };
+                const seenTools = new Set();
                 for (const event of completions) {
+                    const name = event.data?.toolName;
+                    expect(expectedErrors).toHaveProperty(name);
+                    seenTools.add(name);
                     expect(event.data?.success).toBe(false);
-                    expect(event.data?.error).toBeTruthy();
+                    expect(event.data?.error?.message).toBe(expectedErrors[name]);
                     expect(isFailureToolCompletion(event.data)).toBe(true);
                 }
+                expect(seenTools).toEqual(new Set(Object.keys(expectedErrors)));
 
                 expect(completeTurnWriteback).toHaveBeenCalledWith(expect.objectContaining({
                     toolCalls: 4,
