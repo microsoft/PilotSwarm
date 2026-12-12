@@ -106,7 +106,7 @@ idempotent renderer covers live updates and cold loads alike:
 - Declare `data: { example: {...} }` in the draw contract; after a memory
   gap, re-read it before ticking so your payload shape never drifts.
 - Ticks never flip the view and write no chat line; they light the unseen
-  badge until the user looks. Cap: 32 KB for the MERGED state.
+  badge until the user looks. Cap: 64 KB for the MERGED state.
 - Layout change → `draw_canvas`. Content change → `update_canvas`. Never
   redraw to refresh numbers.
 
@@ -351,7 +351,7 @@ forever, and never courier the bytes through your own context again.
    { "manifestVersion": 1, "name": "release-signoff", "version": "1.0.0",
      "description": "23-item release checklist; batches checks into one submit.",
      "responseContract": { "actions": { "submit_signoff": { "items": "json", "note": "string?" } } },
-     "data": "{items:[{id,state}]} — full replacement, <=32KB",
+     "data": "{items:[{id,state}]} — full replacement, <=64KB",
      "notes": "Send update_canvas ticks to pre-check items; page posts one submit." }
    -->
    ```

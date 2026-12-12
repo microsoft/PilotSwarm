@@ -298,8 +298,8 @@ test("the tick rides its own durable event: chained, payload inline, persister s
     assert.match(block, /predates the canvas data plane/, "patch degrades with an actionable error when the plane is absent");
     assert.ok(!/uploadArtifact/.test(block), "no artifact write for a tick");
     assert.match(SP, /"session\.canvas_data",\s*\n\s*\]\);/, "generic persister must skip canvas_data");
-    // 32 KB cap enforced at the handler.
-    assert.match(MS, /sizeBytes > 32_768/);
+    // Live-state cap enforced at the handler via the shared constant.
+    assert.match(MS, /sizeBytes > CANVAS_LIVE_STATE_MAX_BYTES/);
 });
 
 // ── fromArtifact draws: the wiring pins ─────────────────────────────────────
@@ -449,7 +449,7 @@ test("a dual-written canvas tick records the plane sequence, not only the tool r
 
 test("the plane's size refusal names the cap and the remedies", () => {
     const block = CO.slice(CO.indexOf("updateCanvas: async"), CO.indexOf("readCanvas: async"));
-    assert.match(block, /would exceed 32768 bytes/);
+    assert.match(block, /would exceed \$\{CANVAS_LIVE_STATE_MAX_BYTES\} bytes/);
     assert.match(block, /patch with null deletes/, "the remedy list teaches deletion via patch");
 });
 
@@ -538,4 +538,21 @@ test("plane-synthesized events are transient: flagged at the source, diverted be
     const TRANSPORT = readFileSync(fileURLToPath(new URL("../../api/src/http-api-transport.js", import.meta.url)), "utf8");
     assert.match(TRANSPORT, /transient: true/, "synthetic events carry the flag");
     assert.match(TRANSPORT, /session\.canvas_plane_released/, "plane death propagates a release event");
+});
+
+test("update_canvas and read_canvas share one 64 KB live-state cap constant", async () => {
+    const canvasSupport = await import("../../dist/canvas-support.js");
+    const cap = canvasSupport.CANVAS_LIVE_STATE_MAX_BYTES;
+    assert.equal(cap, 65_536, "single named constant holds the 64 KB cap");
+    const kb = cap / 1024;
+    const update = declaredTool("update_canvas");
+    const read = declaredTool("read_canvas");
+    assert.match(update.description, new RegExp("Cap " + kb + " KB merged"));
+    assert.match(read.parameters.properties.include_data.description, new RegExp("up to " + kb + " KB"));
+    const CMS = readFileSync(fileURLToPath(new URL("../../src/cms.ts", import.meta.url)), "utf8");
+    assert.match(CMS, /maxBytes = CANVAS_LIVE_STATE_MAX_BYTES/);
+    assert.match(CO, /CANVAS_LIVE_STATE_MAX_BYTES/);
+    const skill = readFileSync(fileURLToPath(new URL("../../plugins/system/skills/html-visuals/SKILL.md", import.meta.url)), "utf8");
+    assert.match(skill, new RegExp("Cap: " + kb + " KB for the MERGED state"));
+    assert.ok(!/32\s*KB/i.test(skill), "html-visuals skill has no stale 32 KB cap text");
 });

@@ -12,6 +12,7 @@ import { defineTool, type Tool, type CopilotSession } from "@github/copilot-sdk"
 import type { ToolFactsAccessor } from "./tool-facts-accessor.js";
 import { normalizeCanvasResponseContract as normalizeCanvasContractShared } from "./canvas-app-manifest.js";
 import { CANVAS_SLOT_RANGE } from "../api/src/canvas-slots.js";
+import { CANVAS_LIVE_STATE_MAX_BYTES } from "./canvas-support.js";
 import { artifactUri } from "../api/src/artifact-uri.js";
 // One list gates BOTH halves of every manager tool: the declaration in the
 // manager bundle and the per-turn handler below.
@@ -221,13 +222,15 @@ const DRAW_CANVAS_TOOL_SPEC = {
     handler: async () => "stub",
 } as const;
 
+const CANVAS_LIVE_STATE_MAX_KB = Math.round(CANVAS_LIVE_STATE_MAX_BYTES / 1024);
+
 const UPDATE_CANVAS_TOOL_SPEC = {
     description:
         `Send a data tick to a canvas page WITHOUT replacing the document (slot ${CANVAS_SLOT_RANGE}, default 1): content changed, `
         + "layout did not. Exactly one of data (REPLACE the whole state — first tick after a draw, wholesale refresh) or "
         + "patch (RFC 7386 merge patch — ONLY the changed subtree; null deletes a key; tens of tokens). The page's "
         + "applyData(state) always gets the complete merged state. Ticks never steal the screen but DO mark the canvas "
-        + "unseen. Cap 32 KB merged; ≥100 ms between ticks per slot. For state several PEOPLE write, use canvas_kv instead.",
+        + `unseen. Cap ${CANVAS_LIVE_STATE_MAX_KB} KB merged; ≥100 ms between ticks per slot. For state several PEOPLE write, use canvas_kv instead.`,
     parameters: {
         type: "object",
         properties: {
@@ -294,7 +297,7 @@ const READ_CANVAS_TOOL_SPEC = {
             },
             include_data: {
                 type: "boolean",
-                description: "Also return the current tick state (`live`: merged data, seq, writer; up to 32 KB). Use to resync before patching.",
+                description: `Also return the current tick state (\`live\`: merged data, seq, writer; up to ${CANVAS_LIVE_STATE_MAX_KB} KB). Use to resync before patching.`,
             },
             session_id: {
                 type: "string",
@@ -2943,8 +2946,8 @@ export class ManagedSession {
                 const sizeBytes = Buffer.byteLength(serialized, "utf8");
                 // The bridge enforces the real cap on the MERGED state; this
                 // is the cheap early refusal for an oversized message body.
-                if (sizeBytes > 32_768) {
-                    return failureToolResult(`${label} tick is ${sizeBytes} bytes serialized; the cap is 32768. Aggregate before sending, or redraw if the shape truly grew.`);
+                if (sizeBytes > CANVAS_LIVE_STATE_MAX_BYTES) {
+                    return failureToolResult(`${label} tick is ${sizeBytes} bytes serialized; the cap is ${CANVAS_LIVE_STATE_MAX_BYTES}. Aggregate before sending, or redraw if the shape truly grew.`);
                 }
                 const note = args?.note ? String(args.note) : undefined;
                 const result = await (controlBridge as any).updateCanvas({
