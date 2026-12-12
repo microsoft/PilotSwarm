@@ -1,6 +1,6 @@
 # Design Spec: Fail-Closed Snapshot Probe and Eviction Sweep
 
-Status: Proposed · Stacked on: `waldemort/rule-relaxed-batch-2026-12` (PR `#505`, `80526dcd3`) · Issue: Fixes `#317`
+Status: Implemented · Stacked on: `waldemort/rule-relaxed-batch-2026-12` (PR `#505`, `80526dcd3`) · Issue: Fixes `#317`
 
 ## Summary
 
@@ -98,7 +98,7 @@ A reader does not need to know TLA+ to read what the model checks.
 #### Overwrite Traces in Mode `main`
 
 Mode `main` admits the `#317` two-failed-probe sweep trace. In that trace, Worker A holds a stale unmarked folder, both probes fail, and the stale folder overwrites version 1.
-Because TLC searches breadth-first and picks one shortest counterexample, the two mode-`main` cases print these exact counterexamples:
+In our run with `-workers 2`, the two mode-`main` cases printed these shortest counterexamples (another trace of equal depth is possible with multiple TLC workers):
 
 | Case | Counterexample TLC Prints | Store Head After Violation |
 |---|---|---|
@@ -113,7 +113,7 @@ In mode `fix`, every safety invariant holds across all reachable interleavings.
 | Remaining Case | Concrete Example | Status |
 |---|---|---|
 | Probe-to-upload race on legacy writes | Worker A probes `BlobNotFound` (succeeds), then Worker B commits version 1 before Worker A unconditional `uploadFile` lands. | Out of scope for `#317` items 1-3; tracked as optional item 4 (conditional legacy upload with `ifMatch` / `ifNoneMatch`). Not modeled as a concurrent legacy race in `SnapshotStore.tla`. |
-| Permanent storage outage (design limit) | Every probe fails forever. No commit and no legacy upload lands while storage is down; local folders remain on disk. | Intentional fail-closed design limit; verified with `ss.outage-safe` and witness `wit.ss-outage-no-publish`. |
+| Permanent storage outage (design limit) | Every probe fails forever. No commit and no legacy upload lands while storage is down; clean unmarked folders remain on disk. | Intentional fail-closed design limit; verified with `ss.outage-safe` and witness `wit.ss-outage-no-publish`. |
 | Legacy-only folder during worker drain with failed probes (design limit) | A legacy folder has no blob copy or newer local files than an older legacy blob. Its drain probe fails during `gracefulShutdown`, and the pod exits with ephemeral disk. | Intentional fail-closed trade-off to protect versioned snapshots; verified with witness `wit.ss-drain-legacy-lost` and control `ss.drain-survives-exit`. |
 | Non-snapshot 404 checks in `SessionBlobStore` | `statArtifact` and `getSnapshotSizeBytes` still treat HTTP 404 broadly. | Out of scope; those paths are read-only and cannot overwrite committed snapshots. |
 | Multi-epoch chains, multi-session interference, and wall-clock eviction timers | Epoch `>= 1` blobs use separate keys (`<id>.e<n>.tar.br`), and idle eviction runs on `evictAfterMs`. | Outside `SnapshotStore.tla` scope; epoch `>= 1` already throws before any legacy upload in `blob-store.ts`. |
