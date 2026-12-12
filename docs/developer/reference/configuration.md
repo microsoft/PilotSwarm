@@ -1260,6 +1260,14 @@ While the stop is on:
 
 - the portal refuses every token submit before it reads the request, seals or
   writes a handoff; a deny is still taken;
+- the token store reads the stop again in the transaction that writes an
+  approval, and that read is serialized with the stop itself (the approval
+  holds the stop row with `FOR SHARE`; `setStop` updates it). A stop that
+  commits while a token is being checked and sealed refuses the approval:
+  no handoff is stored and the request stays pending. A stop issued while an
+  approval is being written waits until that write commits; the approval
+  is then never delivered, because every later check sees the stop. A deny
+  does not read the stop;
 - the worker's token broker refuses every request for a token, a stored token
   included, and a wait for the owner's approval ends at its next poll (every
   second), so an approval that arrives late is never delivered;

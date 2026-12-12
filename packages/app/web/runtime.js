@@ -1128,7 +1128,8 @@ export class PortalRuntime {
         }
 
         if (method === "submitIdentityToken") {
-            // The operator's stop: nothing is read, sealed or written. A deny is still taken.
+            // The operator's stop: nothing is read, sealed or written. A deny is still taken. The store checks the stop
+            // again when it writes the approval, serialized with the stop itself.
             await this._assertIdentityTokensNotStopped();
             this._assertIdentityTokenPortalConfig();
         }
@@ -1155,6 +1156,9 @@ export class PortalRuntime {
                     ttlMs: Math.min(IDENTITY_TOKEN_HANDOFF_MAX_TTL_MS, Math.max(1, Math.min(request.expiresAt - nowMs, tokenLeft))) });
             } catch (error) {
                 if (error?.code === IDENTITY_TOKEN_REQUEST_NOT_FOUND) throw notFound();
+                // The store reads the stop again in the approved write's own transaction (a stop that committed while
+                // the token was checked and sealed): the same fixed refusal as the early check; nothing was written.
+                if (error?.code === IDENTITY_TOKEN_STOPPED) throw new IdentitySessionError("stopped", IDENTITY_TOKEN_STOPPED, 503);
                 throw new IdentitySessionError("store", "IDENTITY_TOKEN_STORE_UNAVAILABLE", 503);
             }
         };

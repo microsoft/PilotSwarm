@@ -4,7 +4,8 @@
  * One operator flag, read from the catalog, closes user-token intake and ends calls made as users without a restart:
  * - every gate reads it and fails closed: the broker at the start of getToken and on every poll of a wait for the
  *   owner's answer, the dispatch check before a call is sent (the same query as the revoke generations), and the
- *   portal before it seals or writes a handoff;
+ *   portal before it seals or writes a handoff, and the token store again in the transaction that writes an approval
+ *   (serialized with setStop: the approval holds the stop row FOR SHARE);
  * - each worker polls it (PILOTSWARM_IDENTITY_TOKEN_STOP_POLL_MS, default 15 s) and, once it reads a new stop, aborts
  *   every user-token call and broker wait in flight in this process and closes its MCP relays.
  * Resume clears the flag. A stop deletes and revokes nothing: stored tokens stay as they are.

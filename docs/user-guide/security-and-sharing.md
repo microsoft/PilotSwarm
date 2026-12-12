@@ -343,7 +343,9 @@ reason at most 200 characters); `getIdentityTokenStop` shows the state, who
 changed it and why. Only a signed-in admin can read or change the stop. A
 portal without sign-in refuses both operations to every visitor. The changer
 recorded is the admin who signed in. While the stop is on, the portal takes no token you hand
-over (Deny still works), no token is released for a call, a wait for your
+over (Deny still works); an Allow that is still being processed when the stop
+takes effect is refused too, and your request stays pending. No token is
+released for a call, a wait for your
 approval ends, and each worker aborts the calls made as you that are in flight
 within `PILOTSWARM_IDENTITY_TOKEN_STOP_POLL_MS` (15 s by default). Those calls
 fail with `IDENTITY_TOKEN_STOPPED`. A request that had already been sent may

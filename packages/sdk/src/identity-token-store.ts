@@ -167,6 +167,11 @@ export interface IdentityTokenStore {
         requestId: string; rootSessionId: string; resource: string; owner: IdentityTokenOwner; action: string;
         status: string; expiresAt: number; generation: number; ownerGeneration: number;
     } | null>;
+    /**
+     * Answer a pending request, once. An approval reads the operator's stop first in the same transaction (FOR SHARE,
+     * so it is serialized with setStop) and is refused with IDENTITY_TOKEN_STOPPED while the stop is on or its row is
+     * missing: no handoff is written and the request stays pending. A denial does not read the stop.
+     */
     writeHandoff(input: {
         requestId: string;
         status: "approved" | "denied";
@@ -430,6 +435,16 @@ function createStore(options: { pool: any; schema: string }): IdentityTokenStore
                 await client.query("BEGIN");
                 let answered;
                 try {
+                    // The operator's stop (migration 0112), first and only for an approval. FOR SHARE holds the stop row
+                    // until this transaction ends, and setStop's update needs that row, so the two are serialized: a stop
+                    // that committed first is seen here (a stop in flight is waited for, then seen), and a stop issued
+                    // now waits until this answer commits, after which the dispatch check and the broker refuse it. A
+                    // missing row reads as stopped. Refused: nothing is written and the request stays pending. A denial
+                    // does not read the stop.
+                    if (approved) {
+                        const stop = await client.query(`SELECT stopped FROM ${s}.identity_token_stop WHERE id = 1 FOR SHARE`);
+                        if (stop.rows[0]?.stopped !== false) throw identityTokenStoppedError();
+                    }
                     // Lock order is generation row, then token rows (migration 0110): take the tree lock before the request.
                     await client.query(
                         `SELECT ${s}.cms_identity_token_lock_tree(r.root_session_id) FROM ${s}.identity_token_requests r WHERE r.request_id = $1`,
