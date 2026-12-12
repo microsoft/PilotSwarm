@@ -12,16 +12,26 @@
  *        and customStatus.status = "failed" intact.
  *      - When delete command omits commandId and deleteSession(self) fails, no command
  *        response is written, customStatus is "failed", and orchestrationResult is "failed".
- *      - On successful delete, commandResponseKey is written only AFTER deleteSession(self)
- *        succeeds (never prematurely before delete runs).
- *      - Descendant delete failures remain non-fatal when the session's own delete succeeds.
+ *      - On successful delete, self-delete passes { skipOrchestrationCancel: true } so
+ *        Duroxide does not cancel the caller's own orchestration before writeCommandResponse
+ *        commits { ok: true, message: "Session deleted" } and returns "deleted".
+ *      - Descendant deletes omit skipOrchestrationCancel and remain non-fatal on failure.
  *      - Non-delete cancel ("cmd: cancel") behavior is unchanged.
- *   2. In the worker "deleteSession" activity (session-proxy.ts):
- *      - Transient PostgreSQL errors are retried via cmsRetryCritical (up to 4 retries at
- *        1 s, 5 s, 15 s, 90 s = 5 attempts total) and succeed if a retry succeeds.
- *      - Persistent transient PostgreSQL errors exhaust all 5 attempts and throw the
- *        original error.
- *      - Non-transient errors fail immediately on attempt 1 without retrying.
+ *   2. In createSessionManagerProxy (session-proxy.ts):
+ *      - deleteSession(id, reason) emits { sessionId, reason } with no extra keys
+ *        (preserving replay determinism for frozen 1.0.82-1.0.87).
+ *      - deleteSession(id, reason, { skipOrchestrationCancel: true }) emits
+ *        { sessionId, reason, skipOrchestrationCancel: true }.
+ *   3. In the worker "deleteSession" activity (session-proxy.ts) and PilotSwarmClient:
+ *      - With skipOrchestrationCancel: true, soft-deletes descendants and self, cancels
+ *        descendants' orchestrations, and does NOT cancel the target session's own
+ *        orchestration (fails if self-delete cancels the caller's own orchestration).
+ *      - Without skipOrchestrationCancel, cancels the target session's orchestration as
+ *        before (frozen versions, descendant deletes, and delete_agent).
+ *      - Retries transient PostgreSQL errors via cmsRetryCritical (up to 4 retries at
+ *        1 s, 5 s, 15 s, 90 s = 5 attempts total) across both client startup and delete.
+ *      - Exhausts all 5 attempts on persistent transient error and throws the original error.
+ *      - Fails immediately on attempt 1 for non-transient errors without retrying.
  */
 
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -115,14 +125,21 @@ function createDeleteHarness({
                 effectTrace.push({ kind: "getDescendantSessionIds", sessionId: effect.args[0] });
                 return [...descendants];
             case "manager.deleteSession": {
-                const [sessionId, reason] = effect.args;
-                effectTrace.push({ kind: "deleteSession", sessionId, reason });
-                deletedSessions.push({ sessionId, reason });
+                const [sessionId, reason, opts] = effect.args;
+                effectTrace.push({ kind: "deleteSession", sessionId, reason, opts });
+                deletedSessions.push({ sessionId, reason, opts });
                 if (sessionId === "session-193" && failSelfDelete) {
                     return { throwError: failSelfDelete };
                 }
                 if (failDescendantIds.has(sessionId)) {
                     return { throwError: new Error(`protected descendant ${sessionId}`) };
+                }
+                // Mirror live Duroxide behavior: if self-delete does NOT skip
+                // cancelling its own orchestration, cancelInstance appends
+                // OrchestrationCancelRequested and aborts the orchestration
+                // before any post-delete code runs.
+                if (sessionId === "session-193" && opts?.skipOrchestrationCancel !== true) {
+                    return { cancelledBySelfDelete: true };
                 }
                 return undefined;
             }
@@ -162,6 +179,17 @@ function createDeleteHarness({
         let step = gen.next();
         for (let guard = 0; !step.done && guard < 100; guard++) {
             const resolved = resolve(step.value);
+            if (resolved && typeof resolved === "object" && resolved.cancelledBySelfDelete) {
+                return {
+                    value: "__duroxide_cancelled__",
+                    values,
+                    customStatuses,
+                    cmsUpdates,
+                    deletedSessions,
+                    recordedEvents,
+                    effectTrace,
+                };
+            }
             if (resolved && typeof resolved === "object" && "throwError" in resolved) {
                 step = gen.throw(resolved.throwError);
             } else {
@@ -264,16 +292,22 @@ describe("issue #193: orchestration cancelSession delete failure reporting", () 
         expect(result.recordedEvents.some((e) => e.events.some((ev) => ev.eventType === "session.command_completed"))).toBe(false);
     });
 
-    it("writes the Session deleted command response only after self deleteSession succeeds", () => {
+    it("skips self orchestration cancel on self-delete so Session deleted commits after deleteSession succeeds", () => {
         const harness = createDeleteHarness({
             messages: [
                 { type: "cmd", cmd: "delete", id: "del-ok-order", args: { reason: "Done" } },
             ],
+            descendants: ["child-1"],
         });
 
         const result = harness.run();
 
         expect(result.value).toBe("deleted");
+        expect(result.deletedSessions).toEqual([
+            { sessionId: "child-1", reason: "Ancestor session-193 deleted: Done", opts: undefined },
+            { sessionId: "session-193", reason: "Done", opts: { skipOrchestrationCancel: true } },
+        ]);
+
         const respKey = commandResponseKey("del-ok-order");
         const resp = JSON.parse(result.values.get(respKey));
         expect(resp.cmd).toBe("delete");
@@ -330,7 +364,7 @@ describe("issue #193: orchestration cancelSession delete failure reporting", () 
     });
 });
 
-describe("issue #193: deleteSession activity retries transient CMS errors via cmsRetryCritical", () => {
+describe("issue #193: deleteSession proxy payload and activity behavior", () => {
     function captureDeleteSessionActivity() {
         const handlers = new Map();
         const fakeCatalog = {};
@@ -357,6 +391,97 @@ describe("issue #193: deleteSession activity retries transient CMS errors via cm
         return handler;
     }
 
+    it("session manager proxy omits skipOrchestrationCancel by default and sets it only when requested", async () => {
+        const { createSessionManagerProxy } = await vi.importActual("../../src/session-proxy.ts");
+        const scheduled = [];
+        const proxy = createSessionManagerProxy({
+            scheduleActivity: (name, payload) => {
+                scheduled.push({ name, payload });
+                return { name, payload };
+            },
+        });
+
+        proxy.deleteSession("s-frozen", "Old caller");
+        proxy.deleteSession("s-self", "Self delete", { skipOrchestrationCancel: true });
+
+        expect(scheduled[0]).toEqual({
+            name: "deleteSession",
+            payload: { sessionId: "s-frozen", reason: "Old caller" },
+        });
+        expect("skipOrchestrationCancel" in scheduled[0].payload).toBe(false);
+        expect(scheduled[1]).toEqual({
+            name: "deleteSession",
+            payload: { sessionId: "s-self", reason: "Self delete", skipOrchestrationCancel: true },
+        });
+    });
+
+    it("self-delete with skipOrchestrationCancel soft-deletes self and cancels descendants without cancelling self", async () => {
+        const handler = captureDeleteSessionActivity();
+        const softDeleted = [];
+        const deletedFacts = [];
+        const cancelledInstances = [];
+
+        vi.spyOn(PilotSwarmClient.prototype, "_startOnShared").mockImplementation(async function () {
+            this._catalog = {
+                getSession: async (id) => ({ sessionId: id, isSystem: false, sessionKind: "chat" }),
+                getDescendantSessionIds: async (id) => (id === "self-1" ? ["desc-1"] : []),
+                softDeleteSession: async (id) => { softDeleted.push(id); },
+            };
+            this._factStore = {
+                deleteSessionFactsForSession: async (id) => { deletedFacts.push(id); },
+            };
+            this.duroxideClient = {
+                cancelInstance: async (orchId, reason) => { cancelledInstances.push({ orchId, reason }); },
+            };
+            this.borrowedStorage = true;
+            this.started = true;
+        });
+
+        await handler(
+            { traceInfo: () => {} },
+            { sessionId: "self-1", reason: "Clean up", skipOrchestrationCancel: true },
+        );
+
+        expect(softDeleted).toEqual(["desc-1", "self-1"]);
+        expect(deletedFacts).toEqual(["desc-1", "self-1"]);
+        expect(cancelledInstances).toEqual([
+            { orchId: "session-desc-1", reason: "Session deleted" },
+        ]);
+        expect(cancelledInstances.some((c) => c.orchId === "session-self-1")).toBe(false);
+    });
+
+    it("deleteSession without skipOrchestrationCancel still cancels the target orchestration", async () => {
+        const handler = captureDeleteSessionActivity();
+        const softDeleted = [];
+        const cancelledInstances = [];
+
+        vi.spyOn(PilotSwarmClient.prototype, "_startOnShared").mockImplementation(async function () {
+            this._catalog = {
+                getSession: async (id) => ({ sessionId: id, isSystem: false, sessionKind: "chat" }),
+                getDescendantSessionIds: async () => [],
+                softDeleteSession: async (id) => { softDeleted.push(id); },
+            };
+            this._factStore = {
+                deleteSessionFactsForSession: async () => {},
+            };
+            this.duroxideClient = {
+                cancelInstance: async (orchId, reason) => { cancelledInstances.push({ orchId, reason }); },
+            };
+            this.borrowedStorage = true;
+            this.started = true;
+        });
+
+        await handler(
+            { traceInfo: () => {} },
+            { sessionId: "target-1", reason: "Deleted by parent" },
+        );
+
+        expect(softDeleted).toEqual(["target-1"]);
+        expect(cancelledInstances).toEqual([
+            { orchId: "session-target-1", reason: "Session deleted" },
+        ]);
+    });
+
     it("retries transient PostgreSQL errors and succeeds when a later attempt succeeds", async () => {
         vi.useFakeTimers();
         const handler = captureDeleteSessionActivity();
@@ -365,7 +490,7 @@ describe("issue #193: deleteSession activity retries transient CMS errors via cm
         const stopSpy = vi.spyOn(PilotSwarmClient.prototype, "stop").mockResolvedValue(undefined);
 
         let attempts = 0;
-        const deleteSpy = vi.spyOn(PilotSwarmClient.prototype, "deleteSession").mockImplementation(async () => {
+        const deleteSpy = vi.spyOn(PilotSwarmClient.prototype, "_deleteSession").mockImplementation(async () => {
             attempts++;
             if (attempts <= 2) {
                 throw Object.assign(new Error("connection failure"), { code: "08006" });
@@ -374,13 +499,14 @@ describe("issue #193: deleteSession activity retries transient CMS errors via cm
 
         const promise = handler(
             { traceInfo: (msg) => traces.push(msg) },
-            { sessionId: "session-transient-ok", reason: "Clean up" },
+            { sessionId: "session-transient-ok", reason: "Clean up", skipOrchestrationCancel: true },
         );
 
         const settled = expect(promise).resolves.toBeUndefined();
         await vi.advanceTimersByTimeAsync(1_000 + 5_000);
         await settled;
         expect(deleteSpy).toHaveBeenCalledTimes(3);
+        expect(deleteSpy).toHaveBeenCalledWith("session-transient-ok", { skipSelfOrchestrationCancel: true });
         expect(stopSpy).toHaveBeenCalledTimes(3);
         expect(traces.some((line) => line.includes("[cms-retry] deleteSession"))).toBe(true);
     });

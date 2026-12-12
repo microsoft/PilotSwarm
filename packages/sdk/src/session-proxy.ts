@@ -1630,8 +1630,17 @@ export function createSessionManagerProxy(
             return ctx.scheduleActivity("cancelSession", { sessionId, reason });
         },
         /** Cancel a session's orchestration and delete it from CMS. */
-        deleteSession(sessionId: string, reason?: string) {
-            return ctx.scheduleActivity("deleteSession", { sessionId, reason });
+        deleteSession(sessionId: string, reason?: string, opts?: { skipOrchestrationCancel?: boolean }) {
+            const payload: { sessionId: string; reason?: string; skipOrchestrationCancel?: true } = {
+                sessionId,
+                reason,
+            };
+            // 1.0.88 self-delete: soft-delete CMS and descendants without
+            // cancelling this session's own orchestration so cancelSession can
+            // commit its "Session deleted" command response and return "deleted".
+            // Absent otherwise, so frozen versions replay unchanged.
+            if (opts?.skipOrchestrationCancel === true) payload.skipOrchestrationCancel = true;
+            return ctx.scheduleActivity("deleteSession", payload);
         },
         /** Update a session's CMS state (e.g. "rejected" for policy violations). */
         updateCmsState(sessionId: string, state: string, lastError?: string | null, waitReason?: string | null, opts?: { closeControls?: boolean }) {
@@ -7674,9 +7683,12 @@ export function registerActivities(
     // the catalog row behind after shutdown, so retry transient PG errors hard.
     runtime.registerActivity("deleteSession", async (
         activityCtx: any,
-        input: { sessionId: string; reason?: string },
+        input: { sessionId: string; reason?: string; skipOrchestrationCancel?: boolean },
     ): Promise<void> => {
-        activityCtx.traceInfo(`[deleteSession] session=${input.sessionId} reason=${input.reason ?? "none"}`);
+        activityCtx.traceInfo(
+            `[deleteSession] session=${input.sessionId} reason=${input.reason ?? "none"}`
+            + `${input.skipOrchestrationCancel ? " skipOrchestrationCancel" : ""}`,
+        );
         if (!storeUrl) throw new Error("No storeUrl — cannot create PilotSwarmClient");
 
         await cmsRetryCritical(
@@ -7685,8 +7697,14 @@ export function registerActivities(
                 const sdkClient = new PilotSwarmClient(internalClientConfig());
                 try {
                     await startInternalClient(sdkClient);
-                    // This does both: CMS soft-delete + duroxide cancel
-                    await sdkClient.deleteSession(input.sessionId);
+                    // This does both: CMS soft-delete + duroxide cancel (skipping
+                    // self cancelInstance when this session's own orchestration
+                    // is completing a graceful delete in 1.0.88+).
+                    if (input.skipOrchestrationCancel === true) {
+                        await sdkClient._deleteSession(input.sessionId, { skipSelfOrchestrationCancel: true });
+                    } else {
+                        await sdkClient.deleteSession(input.sessionId);
+                    }
                 } finally {
                     await sdkClient.stop();
                 }

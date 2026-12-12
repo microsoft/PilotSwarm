@@ -689,6 +689,21 @@ export class PilotSwarmClient {
     }
 
     async deleteSession(sessionId: string): Promise<void> {
+        return this._deleteSession(sessionId);
+    }
+
+    /**
+     * @internal
+     * Delete a session and its descendants. When `skipSelfOrchestrationCancel`
+     * is true (used by a session's own orchestration delete activity in 1.0.88+),
+     * descendants are still cancelled via Duroxide, while the target session's
+     * own orchestration is left to commit its command response and return
+     * `"deleted"` itself.
+     */
+    async _deleteSession(
+        sessionId: string,
+        opts?: { skipSelfOrchestrationCancel?: boolean },
+    ): Promise<void> {
         // Guard: refuse to delete system sessions (CMS will also throw)
         const session = await this._catalog.getSession(sessionId);
         if (session?.isSystem) {
@@ -715,7 +730,7 @@ export class PilotSwarmClient {
             }
         }
 
-        await this._deleteOneSession(sessionId, visited);
+        await this._deleteOneSession(sessionId, visited, opts?.skipSelfOrchestrationCancel === true);
     }
 
     /**
@@ -724,7 +739,11 @@ export class PilotSwarmClient {
      * (blocking any in-flight spawn) and scans direct child Workflows and bare
      * claims before cancelling the controller.
      */
-    private async _deleteOneSession(sessionId: string, visited: Set<string> = new Set()): Promise<void> {
+    private async _deleteOneSession(
+        sessionId: string,
+        visited: Set<string> = new Set(),
+        skipOrchestrationCancel = false,
+    ): Promise<void> {
         if (visited.has(sessionId)) return;
         visited.add(sessionId);
         const existing = await this._catalog.getSession(sessionId);
@@ -760,9 +779,10 @@ export class PilotSwarmClient {
             }
         }
 
-        // Duroxide: cancel orchestration (best effort)
+        // Duroxide: cancel orchestration (best effort), unless this session's
+        // own orchestration is completing a graceful delete.
         const orchestrationId = `session-${sessionId}`;
-        if (this.duroxideClient) {
+        if (!skipOrchestrationCancel && this.duroxideClient) {
             try {
                 await this.duroxideClient.cancelInstance(orchestrationId, "Session deleted");
             } catch {}

@@ -828,8 +828,14 @@ termination string (`"done"` / `"cancelled"` / `"deleted"` / `"failed"`).
 `runLoop` returns it on the next check.
 
 For `delete`, `cancelSession` additionally enumerates descendants via
-`getDescendantSessionIds` and calls `deleteSession` on each before deleting
-self.
+`getDescendantSessionIds` and calls `deleteSession` on each (non-fatal) before
+deleting self with `{ skipOrchestrationCancel: true }` (v1.0.88). The shared
+`deleteSession` activity retries transient PostgreSQL faults under
+`cmsRetryCritical`. On self-delete success, `cancelSession` writes the
+`"Session deleted"` command response and sets `orchestrationResult = "deleted"`.
+If self-delete still fails after retries, `cancelSession` writes an error
+command response, publishes `customStatus.status = "failed"`, attempts
+`updateCmsState(..., "failed", ...)`, and sets `orchestrationResult = "failed"`.
 
 ---
 

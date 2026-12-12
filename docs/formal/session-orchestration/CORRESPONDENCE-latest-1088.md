@@ -59,6 +59,30 @@ cases + 14 new `ex1` cases):
 | New `ex1` deliberate faults (`omit-blocked-error`, `client-wipes-error`, `stale-blocked-after-success`, `drop-blocked-at-can`, `notify-parent-early`, `omit-parent-notice`, `omit-durable-event`, `omit-latest-response`) | 8 | 8 of 8 expected safety violations |
 | New `ex1` non-vacuity witnesses (`wit.or-exhausted-park`, `wit.or-recovered-after-exhaust`) | 2 | 2 of 2 expected witness counterexamples (113 and 166 distinct states) |
 
+## Additional 1.0.88 change: session delete failure reporting (issue #193)
+
+On the `delete` command path (`cancelSession` with `deleteAfterCancel = true`):
+
+1. The shared `deleteSession` worker activity wraps client setup and deletion
+   in `cmsRetryCritical` (4 retries at 1 s, 5 s, 15 s, 90 s on transient PG
+   errors). Because the retry lives inside the activity, all registered versions
+   (`1.0.82`–`1.0.88`) and `delete_agent` on terminal children gain the retry
+   without affecting replay determinism.
+2. In `1.0.88`, `cancelSession` calls `deleteSession(sessionId, reason,
+   { skipOrchestrationCancel: true })` for the session's own delete and defers
+   `writeCommandResponse({ ok: true, message: "Session deleted" })` until that
+   delete succeeds. Skipping self `cancelInstance` (while still cancelling
+   descendants) ensures Duroxide does not abort the orchestration before the
+   command response and `"deleted"` result commit. Frozen versions omit
+   `skipOrchestrationCancel` and replay with exact `{ sessionId, reason }`
+   payloads.
+3. If the session's own delete still fails after retries, `cancelSession` writes
+   an error command response, publishes `customStatus.status = "failed"`,
+   attempts `updateCmsState(sessionId, "failed", errorMessage, null)` (catching
+   secondary CMS errors), and returns `"failed"`.
+4. No TLA+ model in `docs/formal/` covers the `cancelSession` or
+   `deleteSession` delete path.
+
 ## Model limits
 
 - `OwnedRetry.tla` allows at most one retry exhaustion per trace, so `parentCount <= 1` in `Inv_ExhaustedNotifiesParent` bounds single-exhaustion traces (in code, each exhausted turn notifies `parentSessionId` once, so a later follow-up turn that also exhausts sends a second notice).

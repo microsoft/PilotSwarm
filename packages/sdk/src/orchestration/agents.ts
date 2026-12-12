@@ -621,7 +621,7 @@ export function* cancelSession(
         }
 
         try {
-            yield runtime.manager.deleteSession(runtime.input.sessionId, deleteReason);
+            yield runtime.manager.deleteSession(runtime.input.sessionId, deleteReason, { skipOrchestrationCancel: true });
         } catch (err: any) {
             const rawDetail = err instanceof Error
                 ? err.message
