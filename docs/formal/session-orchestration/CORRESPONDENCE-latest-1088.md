@@ -10,8 +10,8 @@ and summarizes the TLC verification results.
 On retry exhaustion (`state.retryCount >= MAX_RETRIES`) in `handleGenericRetry`,
 1.0.88 adds durable yields and changes status projection on park:
 
-1. Sets `state.blockedError = { message: exhaustedMessage }`, so `dequeueMessages`
-   parks in `customStatus.status = "error"` (`retriesExhausted: true`) instead
+1. Sets `state.blockedError = { message: exhaustedMessage }`, so `drain`
+   (`queue.ts`) parks in `customStatus.status = "error"` (`retriesExhausted: true`) instead
    of `"idle"`.
 2. Yields `writeLatestResponse` (`type: "error"`, `content: exhaustedMessage`).
 3. Yields `recordSessionEvent` with one durable `session.error` event carrying
@@ -36,14 +36,46 @@ the CMS session row to `"running"` with `lastError: null`.
 
 ## Model-to-code mapping (`OwnedRetry.tla`, batch `ex1`)
 
-| Model element | Code location (`packages/sdk/src/`) | Semantics |
-|---|---|---|
-| `RetryExhausted` (`ExhaustMode = "fix"`) | `orchestration/turn.ts` `handleGenericRetry` | Sets `blockedError`, `latestResp = "error"`, `cmsState = "error"`, `durableEvent = TRUE`, and notifies parent when `HasParent`. |
-| `RetryExhausted` (`ExhaustMode = "legacy"`) | `orchestration_1_0_87/turn.ts` `handleGenericRetry` | Updates `cmsState = "error"` only; omits `blockedError`, `latestResp`, `durableEvent`, and parent notice. |
-| `Park` | `orchestration/queue.ts` `dequeueMessages` | Sets `customStatus = "error"` when `blockedError` is true, else `"idle"`. |
-| `StatusRead` | `client.ts` `_getSessionInfo` + `session-status.ts` `resolveStaleRunningRowRecovery` | Leaves `cmsState = "error"` untouched while `customStatus = "error"`; recovers stale `cmsState` when `customStatus # "error"`. Fault `"client-wipes-error"` models pre-fix `client.ts`. |
-| `ContinueAsNew` (`blockedError`) | `orchestration/lifecycle.ts` `continueInput` & `orchestration/state.ts` `createInitialState` | Carries `blockedError` across continue-as-new. |
-| `FinishTurn` / `LaterSuccess` | `orchestration/turn.ts` `processPrompt` & `orchestration/queue.ts` `dequeueMessages` | Clears `blockedError` and resets `cmsState = "idle"` on a succeeding turn while leaving `durableEvent = TRUE` intact. |
+| Model element | Code location (`packages/sdk/src/`) | `TLA+:` comment | Semantics |
+|---|---|---|---|
+| `RetryExhausted` (`ExhaustMode = "fix"`) | `orchestration/turn.ts` `handleGenericRetry` 331-383 | `turn.ts` 330 | Sets `blockedError`, `latestResp = "error"`, `cmsState = "error"`, `durableEvent = TRUE`, and notifies parent when `HasParent`. |
+| `RetryExhausted` (`ExhaustMode = "legacy"`) | `orchestration_1_0_87/turn.ts` `handleGenericRetry` | none (frozen tree) | Updates `cmsState = "error"` only; omits `blockedError`, `latestResp`, `durableEvent`, and parent notice. |
+| `Park` | `orchestration/queue.ts` `drain` 988-998 | none (code not changed by this PR) | Sets `customStatus = "error"` when `blockedError` is true, else `"idle"`. |
+| `StatusRead` | `client.ts` `_getSessionInfo` 1520-1537 + `session-status.ts` `resolveStaleRunningRowRecovery` 124-136 | `client.ts` 1521 | Leaves `cmsState = "error"` untouched while `customStatus = "error"`; recovers stale `cmsState` when `customStatus # "error"`. Fault `"client-wipes-error"` models pre-fix `client.ts`. |
+| `ContinueAsNew` (`blockedError`) | `orchestration/lifecycle.ts` `buildContinueInput` 626 (`continueInput` calls it) & `orchestration/state.ts` `createInitialState` 732 | none (code not changed by this PR) | Carries `blockedError` across continue-as-new. |
+| `FinishTurn` / `LaterSuccess` | `orchestration/turn.ts` `processPrompt` 763-767 | `turn.ts` 762 | Clears `blockedError` and resets `cmsState = "idle"` on a succeeding turn while leaving `durableEvent = TRUE` intact. |
+
+Line numbers in this table, and in the `ex1` comments of `OwnedRetry.tla`, are
+those of the commit that added the `TLA+:` comments. Its parent is
+`9d4cf5980a84413da3b23d774f2c01bd1abf95b9`. The `Park` step is in `drain`; the
+live tree has no function named `dequeueMessages`. This pass checked each
+`blockedError` write. It did not trace again where a succeeding turn writes
+the CMS state `"idle"`.
+
+## `TLA+:` code comments
+
+Code that a model action stands for carries one comment line directly above
+it: `// TLA+: docs/formal/session-orchestration/OwnedRetry.tla <Action>[, <Action>]`.
+A change near such a comment needs the model updated and all its cases re-run.
+
+| File (`packages/sdk/src/`) | Line | Model | Action |
+|---|---|---|---|
+| `orchestration/turn.ts` | 330 | `OwnedRetry.tla` | `RetryExhausted` |
+| `orchestration/turn.ts` | 762 | `OwnedRetry.tla` | `FinishTurn`, `LaterSuccess` |
+| `client.ts` | 1521 | `OwnedRetry.tla` | `StatusRead` |
+
+Changed code of this PR with no comment, because no model covers it:
+
+- The delete path (issue #193, below): `orchestration/agents.ts`
+  `cancelSession`; `session-proxy.ts` `deleteSession` (the proxy method and the
+  activity with `cmsRetryCritical`); `client.ts` `_deleteSession` and
+  `_deleteOneSession`.
+- `client.ts` `_getSessionInfo`: the error text falls back to
+  `customStatus?.error`. The model has no variable for the error text.
+- `orchestration/index.ts`, `orchestration-registry.ts`,
+  `orchestration-version.ts`, `orchestration.ts`: the 1.0.88 name and
+  registration. No model action stands for them; the freeze and registry unit
+  tests check them.
 
 ## TLC verification summary (batch `ex1`)
 
@@ -58,6 +90,21 @@ cases + 14 new `ex1` cases):
 | New `ex1` 1.0.87 comparison (`comparison.or-1-0-87-exhaust`) | 1 | Expected safety violation (`Inv_ExhaustedKeepsError`, 115 distinct states) |
 | New `ex1` deliberate faults (`omit-blocked-error`, `client-wipes-error`, `stale-blocked-after-success`, `drop-blocked-at-can`, `notify-parent-early`, `omit-parent-notice`, `omit-durable-event`, `omit-latest-response`) | 8 | 8 of 8 expected safety violations |
 | New `ex1` non-vacuity witnesses (`wit.or-exhausted-park`, `wit.or-recovered-after-exhaust`) | 2 | 2 of 2 expected witness counterexamples (113 and 166 distinct states) |
+
+Re-run on 2026-12-12 after the `TLA+:` comments were added. `OwnedRetry.tla`
+changed in comments only (the function name `drain` and one line range); no
+definition changed. `run-tlc.sh` ran all 250 cases of the folder with the same
+tools and settings (300 s per case, the longest case 3 s):
+
+- SANY accepted all 21 modules.
+- 250 of 250 cases as expected: 92 PASS, 148 expected safety violations and 10
+  expected liveness violations. Each safety violation is on a rule that its
+  case names. 0 unexpected, 0 PARTIAL, 0 VOID.
+- The 35 `OwnedRetry` cases: 12 PASS, 22 expected safety violations, 1
+  expected liveness violation. The 14 `ex1` cases: 3 PASS (316, 524 and 126
+  distinct states, as above), 11 expected violations.
+- The state count of a case that stops at a violation changes from run to run
+  with two workers (for example the comparison case: 117 here, 115 above).
 
 ## Additional 1.0.88 change: session delete failure reporting (issue #193)
 
@@ -81,8 +128,11 @@ On the `delete` command path (`cancelSession` with `deleteAfterCancel = true`):
    attempts `updateCmsState(sessionId, "failed", errorMessage, null)` (catching
    secondary CMS errors), and returns `"failed"`.
 4. No TLA+ model in `docs/formal/` covers the `cancelSession` or
-   `deleteSession` delete path.
+   `deleteSession` delete path. That code carries no `TLA+:` comment.
 
 ## Model limits
 
+- The model clears `blockedError` only when a turn succeeds (`FinishTurn`, `LaterSuccess`). The code also clears it when `drain` accepts a new prompt (`queue.ts` 1180, not changed by this PR). The model has no step for that, and no step that cancels an accepted prompt before its turn.
+- The parent notice is one step that always succeeds. In the code a failed `sendToSession` is caught and logged (`turn.ts` 368-378), so the parent is not told. `Inv_ExhaustedNotifiesParent` does not cover that failure.
+- `RetryExhausted` is one atomic step. The code makes separate durable calls in this order: `writeLatestResponse`, `updateCmsState`, `recordSessionEvent`, `sendToSession`. A status read between two of them is not modelled; `StatusRead` is enabled only after the whole step.
 - `OwnedRetry.tla` allows at most one retry exhaustion per trace, so `parentCount <= 1` in `Inv_ExhaustedNotifiesParent` bounds single-exhaustion traces (in code, each exhausted turn notifies `parentSessionId` once, so a later follow-up turn that also exhausts sends a second notice).

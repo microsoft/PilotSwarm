@@ -14,7 +14,10 @@ a bounded check, not a proof. A FAIL is a model counterexample.
 preserving `state.blockedError`, `latestResponse`, durable `session.error`,
 parent failure notification, and `client.ts` stale-row recovery. All 35
 `OwnedRetry` cases (21 existing + 14 new `ex1` cases) were checked with TLC
-2.19 on 2026-12-12 and matched their expected verdicts.
+2.19 on 2026-12-12 and matched their expected verdicts. The covered 1.0.88
+code carries `TLA+:` comments, listed in that file. After they were added, all
+250 cases of the folder were re-run on 2026-12-12: 250 of 250 as expected (92
+PASS, 148 expected safety and 10 expected liveness violations).
 
 ## Earlier status: 1.0.87 is the latest version; 1.0.86 is frozen
 

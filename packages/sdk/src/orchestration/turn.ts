@@ -327,6 +327,7 @@ function* handleGenericRetry(
     rc: RetryContext,
 ): Generator<any, void, any> {
     const { state } = runtime;
+    // TLA+: docs/formal/session-orchestration/OwnedRetry.tla RetryExhausted
     if (state.retryCount >= MAX_RETRIES) {
         const exhaustedMessage = `Failed after ${MAX_RETRIES} attempts: ${errorMessage}`;
         yield* noteIntakeAttempt(runtime, { kind: "failed", cause: "exhausted" });
@@ -758,6 +759,7 @@ export function* processPrompt(
     // Session workspaces: a refusal by the workspace check is not a success
     // either. The retry turn keeps the count, so the worker adds the
     // partial-changes note and does not record the prompt twice (review F4).
+    // TLA+: docs/formal/session-orchestration/OwnedRetry.tla FinishTurn, LaterSuccess
     if ((result as any)?.type !== "error"
         && !((result as any)?.type === "wait" && timerGate(result as any) === "workspace")) {
         state.retryCount = 0;

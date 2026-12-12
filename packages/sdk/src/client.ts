@@ -1518,6 +1518,7 @@ export class PilotSwarmClient {
             const store = this._catalog?.workflowStore?.() ?? null;
             await store?.recordControllerFailed({ workflowSessionId: sessionId, message }).catch(() => {});
         } else if (cmsRow) {
+            // TLA+: docs/formal/session-orchestration/OwnedRetry.tla StatusRead
             const recoveredState = resolveStaleRunningRowRecovery({
                 rowState: cmsRow.state,
                 status: customStatus?.status,
