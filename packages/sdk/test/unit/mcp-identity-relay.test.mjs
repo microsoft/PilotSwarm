@@ -323,6 +323,39 @@ test("after a turn-0 restart of a warm session, the recreated session's credenti
     assert.ok([...relay.live.values()].includes(socket), `${socket} must be an open relay, not one the discard closed`);
 });
 
+// The relay opens after the warm session's teardown, so the worker may refresh its catalog in between. A server
+// admitted as relayed must never start without the relay: it keeps its admitted definition and credential target, or it
+// is omitted.
+for (const [name, refresh, kept] of [
+    ["its credential target vanished", (d) => d.mcpCredentialTargets.delete("cred"), false],
+    ["its credential target changed", (d) => d.mcpCredentialTargets.set("cred", "other-api"), false],
+    ["it no longer serves the me context", (d) => d.mcpIdentityContexts.set("cred", new Set(["cluster"])), false],
+    ["its definition changed", (d) => { d.baseMcpServers.cred = { ...CRED, args: ["./other-proxy.mjs"] }; }, false],
+    ["its definition was removed", (d) => { delete d.baseMcpServers.cred; }, false],
+    ["nothing changed (positive control)", () => {}, true],
+]) {
+    test(`a catalog refresh during the reopen, where ${name}: the relayed server ${kept ? "keeps a fresh relay" : "is omitted, never started plain"}`, async (t) => {
+        const relay = liveRelay(fs.mkdtempSync(path.join(os.tmpdir(), "ps-idrelay-refresh-")));
+        t.after(() => fs.rmSync(relay.dir, { recursive: true, force: true }));
+        const { manager, configs } = managerFixture(t, relay);
+        await manager.getOrCreate("id-root", { toolNames: [] }, { turnIndex: 0 });
+        const firstTicket = configs.at(-1).mcpServers?.cred?.env?.PILOTSWARM_IDENTITY_RELAY_TICKET;
+        assert.ok(firstTicket);
+        // The refresh lands while the warm session is torn down: after admission, before the deferred reopen.
+        const closeSession = relay.closeSession;
+        relay.closeSession = (id) => { closeSession(id); refresh(manager.workerDefaults); };
+        await manager.getOrCreate("id-root", { toolNames: [] }, { turnIndex: 0 });
+        const cred = configs.at(-1).mcpServers?.cred;
+        if (!kept) {
+            assert.equal(cred, undefined, `the server must be omitted, got ${JSON.stringify(cred)}`);
+            return;
+        }
+        assert.ok(cred?.env?.PILOTSWARM_IDENTITY_RELAY_TICKET, "the server keeps the relay");
+        assert.notEqual(cred.env.PILOTSWARM_IDENTITY_RELAY_TICKET, firstTicket, "a fresh ticket");
+        assert.ok([...relay.live.values()].includes(cred.env.PILOTSWARM_IDENTITY_RELAY_SOCKET));
+    });
+}
+
 // The CLI drops an MCP server whose first request answers IDENTITY_SIGNIN_PENDING. After the owner approves, the next
 // turn must recreate the session so the server connects again; otherwise its tools never come back.
 test("a server that answered sign-in pending reconnects on the next turn; without one, the warm session is kept", async (t) => {
