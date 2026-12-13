@@ -328,30 +328,56 @@ function* handleGenericRetry(
 ): Generator<any, void, any> {
     const { state } = runtime;
     if (state.retryCount >= MAX_RETRIES) {
+        const exhaustedMessage = `Failed after ${MAX_RETRIES} attempts: ${errorMessage}`;
         yield* noteIntakeAttempt(runtime, { kind: "failed", cause: "exhausted" });
         runtime.ctx.traceInfo(`[orch] max retries exhausted, waiting for user input`);
+        state.blockedError = { message: exhaustedMessage };
         publishStatus(runtime, "error", {
-            error: `Failed after ${MAX_RETRIES} attempts: ${errorMessage}`,
+            error: exhaustedMessage,
             retriesExhausted: true,
         });
-        // The status plane above is transient — the next park wiped it, so
-        // the session settled idle with NO error and a silently lost prompt
-        // (2026-08-24 campaign). Persist the failure on the session row;
-        // the next successful turn's writeback clears it.
-        // (New yield — part of the 1.0.69 schedule, first shipped there.)
+        yield* writeLatestResponse(runtime, {
+            iteration: state.iteration,
+            type: "error",
+            content: exhaustedMessage,
+        });
+        // Persist the failure on the session row and record one durable
+        // session.error event; state.blockedError keeps customStatus at "error"
+        // across park until the next accepted prompt or succeeding turn clears it.
         const closed: any = yield runtime.manager.updateCmsState(
             runtime.input.sessionId,
             "error",
-            `Failed after ${MAX_RETRIES} attempts: ${errorMessage}`,
+            exhaustedMessage,
             null,
             { closeControls: true },
         );
         yield* dropConvertedMessages(runtime, closed?.replacedClientMessageIds);
+        yield runtime.manager.recordSessionEvent(runtime.input.sessionId, [{
+            eventType: "session.error",
+            data: {
+                message: exhaustedMessage,
+                retriesExhausted: true,
+                attempts: MAX_RETRIES,
+                phase: rc.phase,
+                ...(rc.clientMessageIds?.length ? { clientMessageIds: rc.clientMessageIds } : {}),
+            },
+        }]);
         state.carriedSteers = [];
         state.thrownTurnKey = null;
+        if (runtime.options.parentSessionId) {
+            try {
+                yield runtime.manager.sendToSession(
+                    runtime.options.parentSessionId,
+                    `[CHILD_UPDATE from=${runtime.input.sessionId} type=failed iter=${state.iteration} verdict=failed state=failed]\n${exhaustedMessage.slice(0, 2000)}`,
+                );
+                state.reportedFirstCompletionToParent = true;
+            } catch (err: any) {
+                runtime.ctx.traceInfo(`[orch] sendToSession(parent) retry exhaustion failed: ${err.message} (non-fatal)`);
+            }
+        }
         state.retryCount = 0;
         // PR 270: a Workflow agent session's turn that failed for good reports it, before the session idles. A retry owes none.
-        yield* oweWorkflowTurnFailure(runtime, rc.clientMessageIds, `Failed after ${MAX_RETRIES} attempts: ${errorMessage}`);
+        yield* oweWorkflowTurnFailure(runtime, rc.clientMessageIds, exhaustedMessage);
         return;
     }
 
@@ -735,6 +761,7 @@ export function* processPrompt(
     if ((result as any)?.type !== "error"
         && !((result as any)?.type === "wait" && timerGate(result as any) === "workspace")) {
         state.retryCount = 0;
+        state.blockedError = undefined;
     }
     // Lifecycle protocol: adopt the version the activity committed. The
     // returned value is authoritative even when it disagrees with the

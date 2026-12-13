@@ -99,7 +99,9 @@
       "Fault",
       "AllowExhaust",
       "Report",
-      "AllowLaterSuccess"
+      "AllowLaterSuccess",
+      "ExhaustMode",
+      "HasParent"
     ],
     "lists": "block",
     "deadlockFirst": false

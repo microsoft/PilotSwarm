@@ -234,3 +234,17 @@ wit.tc-upgrade-residual	wit.tc-upgrade-residual.cfg	TurnCut
 wit.tc-lease-cut	wit.tc-lease-cut.cfg	TurnCut
 wit.tc-late-shutdown	wit.tc-late-shutdown.cfg	TurnCut
 wit.tc-live-reclaim	wit.tc-live-reclaim.cfg	TurnCut
+or.exhaust-safety-child	or.exhaust-safety-child.cfg	OwnedRetry
+or.exhaust-safety-root	or.exhaust-safety-root.cfg	OwnedRetry
+or.exhaust-live-child	or.exhaust-live-child.cfg	OwnedRetry
+comparison.or-1-0-87-exhaust	comparison.or-1-0-87-exhaust.cfg	OwnedRetry
+fault.or-omit-blocked-error	fault.or-omit-blocked-error.cfg	OwnedRetry
+fault.or-client-wipes-error	fault.or-client-wipes-error.cfg	OwnedRetry
+fault.or-stale-blocked-after-success	fault.or-stale-blocked-after-success.cfg	OwnedRetry
+fault.or-drop-blocked-at-can	fault.or-drop-blocked-at-can.cfg	OwnedRetry
+fault.or-notify-parent-early	fault.or-notify-parent-early.cfg	OwnedRetry
+wit.or-exhausted-park	wit.or-exhausted-park.cfg	OwnedRetry
+wit.or-recovered-after-exhaust	wit.or-recovered-after-exhaust.cfg	OwnedRetry
+fault.or-omit-parent-notice	fault.or-omit-parent-notice.cfg	OwnedRetry
+fault.or-omit-durable-event	fault.or-omit-durable-event.cfg	OwnedRetry
+fault.or-omit-latest-response	fault.or-omit-latest-response.cfg	OwnedRetry
