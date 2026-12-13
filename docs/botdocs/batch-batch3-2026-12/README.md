@@ -9,6 +9,7 @@
 | Pull requests left out | 2: `#525` (issue `#520`) and `#519` (issue `#516`), see "Excluded pull requests" |
 | How to merge | As a squash commit. The branch holds a revert of pull request `#519`. |
 | Release note | Stop every worker, deploy, then start them, because of orchestration 1.0.88. |
+| Full test run | No test fails because of the batch. 4 tests fail on PostgreSQL for other reasons, none on HorizonDB. See [all-providers-report.md](all-providers-report.md). |
 
 This batch combines eight pull requests into one. Each pull request fixes one GitHub issue.
 Every merged pull request keeps its behavior, its tests and its documents.
@@ -197,7 +198,23 @@ Follow-up: bind the `TurnConsistency` model to the merged code. Turn these switc
 ## Tests on the combined head
 
 All tests ran on the dev workspace pod, on Node 24.22.1 and local PostgreSQL 16.15.
-The full all-providers run also uses the live HorizonDB test cluster. Its report will be `all-providers-report.md` in this folder.
+The full all-providers run also uses the live HorizonDB test cluster. Its report is [all-providers-report.md](all-providers-report.md).
+
+### Full all-providers run 2 (head `02f91ea5`, the final code): no failure from the batch
+
+| Provider | Tests | Pass | Fail | Skipped |
+| --- | --- | --- | --- | --- |
+| Local PostgreSQL 16 | 5,087 | 5,056 | 4 | 27 |
+| Live HorizonDB | 2,350 | 2,343 | 0 | 7 |
+
+The run took 98 minutes. Its exit code is 1, because of the 4 failures on PostgreSQL. None comes from the batch.
+
+| Failing tests | Provider | Cause | Evidence |
+| --- | --- | --- | --- |
+| `model-catalog-truth.test.js` (1 test) and `model-selection.test.js` (2 tests) | PostgreSQL | Fails on main too | The dev workspace's model catalog has no `claude-sonnet-5`. The same 3 tests fail with the same errors on a clean `origin/main`. |
+| `cms-event-type-filter.test.js`, 1 test | PostgreSQL | The test environment | `could not open relation with OID ...`. A read of `pg_indexes` met an index drop of a parallel test. The file equals main and passes on three re-runs. |
+
+The report has the command, the counts of every suite, the evidence and the skipped tests with their reasons.
 
 ### Full all-providers run 1 (head `c2919e6f`, with pull request `#519`): red
 
@@ -225,7 +242,7 @@ The run took 97 minutes. Its failures have four causes.
 | App tests (host, CLI, web, UI, MCP) | `npm test --workspace=pilotswarm` | 2,555 tests: 2,533 pass, 22 skipped, 0 fail. |
 | Seven local test files on PostgreSQL | `vitest run`: `client-session-subscription`, `tool-composition-historical` (the migration pin), `pg-migrator`, `cms-event-type-filter`, `cms-read-bounds.integration`, `session-proxy-events`, `opening-prompt-worker` | 7 files pass, 34 tests pass. |
 
-Full all-providers run 2 runs on the head after the revert.
+Full all-providers run 2 then ran on the head after the revert. Its result is above.
 
 ### Targeted tests before the first full run (with pull request `#519`)
 
