@@ -985,6 +985,16 @@ function buildLossyReplayMessage(sessionId: string, detail: string): string {
         `Some very recent work may be missing or partially executed. ${detail}`.trim();
 }
 
+/**
+ * Issue 520: the store holds a snapshot (`version`) that this attempt restored and could not resume. The attempt fails
+ * with this text and the orchestration retries it; the snapshot stays. The text never carries the missing-state
+ * marker: the state is not missing, and that marker makes the orchestration fail the session for good.
+ */
+function buildStoredSnapshotResumeFailureMessage(sessionId: string, version: number, detail: string): string {
+    return `Could not resume session ${sessionId} from its stored snapshot (version ${version}). ` +
+        `The stored snapshot was kept and this turn was not run. Cause: ${stripMissingSessionStatePrefix(detail)}`;
+}
+
 function normalizeEventData(eventData?: Record<string, unknown>): Record<string, unknown> | null {
     return eventData && typeof eventData === "object" ? eventData : null;
 }
@@ -3186,18 +3196,30 @@ export function registerActivities(
                 // ── Lifecycle store recovery BEFORE lossy replay ─────────
                 // The store may hold a perfect committed snapshot (e.g. the
                 // SDK refused to resume from locally damaged files). Restore
-                // it and retry — lossy replay (whose turn-0 reset DELETES
-                // the store snapshot) is only reachable when the store is
-                // empty, making that delete a no-op.
+                // it and resume again.
+                //
+                // Issue 520: the lossy replay below runs on an empty
+                // conversation, so it starts only when the recovery's probe
+                // answered "nothing stored" (null). A probe or a download
+                // that fails, and a second open that fails, are not that
+                // answer: the attempt fails, the stored snapshot stays, and
+                // the orchestration retries the turn under the same key.
                 if (lifecycle) {
-                    try {
-                        // TLA+: docs/formal/session-consistency/TurnConsistency.tla Recov
-                        const recoveredVersion = await attemptStoreRecovery(lifecycle);
-                        if (recoveredVersion != null) {
-                            trace(
-                                `session=${input.sessionId} restored committed snapshot v${recoveredVersion} ` +
-                                `after getOrCreate failure (${detail.slice(0, 120)}); retrying resume`,
-                            );
+                    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Recov
+                    const recoveredVersion = await attemptStoreRecovery(lifecycle).catch((storeRecoveryErr: any) => {
+                        trace(
+                            `session=${input.sessionId} snapshot-store recovery failed: ` +
+                            `${storeRecoveryErr?.message ?? storeRecoveryErr}; failing the attempt ` +
+                            "(no lossy replay while a snapshot may be stored)",
+                        );
+                        throw storeRecoveryErr;
+                    });
+                    if (recoveredVersion != null) {
+                        trace(
+                            `session=${input.sessionId} restored committed snapshot v${recoveredVersion} ` +
+                            `after getOrCreate failure (${detail.slice(0, 120)}); retrying resume`,
+                        );
+                        try {
                             // TLA+: docs/formal/session-consistency/TurnConsistency.tla Recov
                             session = await sessionManager.getOrCreate(input.sessionId, runConfig, {
                                 turnIndex: input.turnIndex,
@@ -3205,17 +3227,15 @@ export function registerActivities(
                                 lockHeld: true,
                                 ...(workflowAgentTools ? { workflowAgentTools } : {}),
                             });
-                            activeSession = session;
-                            lifecycleBaseVersion = recoveredVersion;
-                            lifecycleRehydrated = true;
+                        } catch (resumeErr: any) {
+                            const failure = buildStoredSnapshotResumeFailureMessage(
+                                input.sessionId, recoveredVersion, resumeErr?.message || String(resumeErr));
+                            trace(`session=${input.sessionId} ${failure}`);
+                            throw new Error(failure);
                         }
-                    } catch (storeRecoveryErr: any) {
-                        trace(
-                            `session=${input.sessionId} snapshot-store recovery failed: ` +
-                            `${storeRecoveryErr?.message ?? storeRecoveryErr}; falling back to lossy replay`,
-                        );
-                        session = null;
-                        activeSession = null;
+                        activeSession = session;
+                        lifecycleBaseVersion = recoveredVersion;
+                        lifecycleRehydrated = true;
                     }
                 }
                 if (session) {

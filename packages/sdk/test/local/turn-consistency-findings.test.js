@@ -16,6 +16,8 @@
  * preconditions checked there. An exception or a missed precondition there fails the suite: it can never make an
  * `it.fails` test pass. The body of an `it.fails` test holds nothing but its one assertion.
  * No product code is changed by issue 507. Nothing here needs a database or a Copilot runtime.
+ * Issue 520 fixed findings F2 and F11 (a first-turn open keeps the stored snapshot; no lossy replay over a stored
+ * snapshot). Their promise tests are ordinary `it` tests now; F1 and F3 are still written with `it.fails`.
  */
 import fs from "node:fs";
 import os from "node:os";
@@ -190,7 +192,7 @@ describe("finding F2: the first turn's reset deletes a snapshot that the same tu
         expect(seen.deletes).toBeLessThanOrEqual(1);
     });
 
-    it.fails("promise P1: the turn that was reported as saved is still in the store", () => {
+    it("promise P1: the turn that was reported as saved is still in the store", () => {
         expect(seen.storedVersion).toBe(1);
     });
 });
@@ -326,7 +328,7 @@ describe("finding F11: a resume that fails twice deletes the intact stored snaps
         expect(seen.opens.slice(0, 2)).toEqual([1, 1]);
     });
 
-    it.fails("promise P1: the saved turn 1 is still in the store after turn 2", () => {
+    it("promise P1: the saved turn 1 is still in the store after turn 2", () => {
         expect(seen.turn1RunsInStore).toBe(1);
     });
 });

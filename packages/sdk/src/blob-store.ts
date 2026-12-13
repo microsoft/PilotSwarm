@@ -541,7 +541,6 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
     }
 
     /** Delete a dehydrated session from blob storage (epoch >= 1: only that epoch's chain). */
-    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open
     async delete(sessionId: string, epoch?: number): Promise<void> {
         logBlobStore("info", sessionId, "delete start", {
             container: this.containerName,

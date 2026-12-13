@@ -1019,7 +1019,6 @@ export class FilesystemSessionStore implements SessionStateStore, VersionedSnaps
         return fs.existsSync(this.currentTarPath(sessionId, this.readStoredMeta(sessionId)));
     }
 
-    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open
     async delete(sessionId: string, epoch?: number): Promise<void> {
         if (!isLegacyEpoch(epoch)) {
             this.deleteEpochObjects(sessionId, epoch);
