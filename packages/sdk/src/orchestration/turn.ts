@@ -89,6 +89,14 @@ interface RetryContext {
     attachments?: PromptAttachmentRef[];
     /** Phase tag stamped on emitted lossy_handoff / dehydrate events. */
     phase: "runTurn.throw" | "turn.result.error";
+    /** Issue 513 (1.0.88): the prompt's bootstrap flag. Every attempt of a prompt keeps it. */
+    bootstrap: boolean;
+    /**
+     * Issue 513 (1.0.88): an attempt of this prompt returned a result, and the prompt has the bootstrap flag and a
+     * sender (it can be a session's opening prompt). That attempt ran its turn start, which wrote the prompt's
+     * record, and it raised the turn index. A thrown attempt leaves both as they were. Never set for another prompt.
+     */
+    promptRecorded: boolean;
 }
 
 function currentModelLabel(runtime: DurableSessionRuntime): string {
@@ -161,7 +169,7 @@ function* handleConnectionClosedRetry(
         }
 
         yield runtime.ctx.scheduleTimer(COPILOT_CONNECTION_CLOSED_RETRY_DELAY_SECONDS * 1000);
-        yield* versionedContinueAsNew(runtime, continueInput(runtime, ownedRetryOverrides(retryContinueOverrides(state, rc))));
+        yield* versionedContinueAsNew(runtime, continueInput(runtime, ownedRetryOverrides(retryContinueOverrides(state, rc), false, rc.promptRecorded)));
         return;
     }
 
@@ -197,7 +205,8 @@ function* handleConnectionClosedRetry(
         });
         // TLA+: docs/formal/session-consistency/TurnConsistency.tla Ack, RunDead
         yield* versionedContinueAsNew(runtime, continueInput(runtime, {
-            ...ownedRetryOverrides(retryContinueOverrides(state, rc), true),
+            // TLA+: docs/formal/session-orchestration/OpeningPrompt.tla Attempt
+            ...ownedRetryOverrides(retryContinueOverrides(state, rc), true, rc.promptRecorded),
             retryCount: 0,
             rehydrationMessage: buildLossyHandoffRehydrationMessage(errorMessage),
         }));
@@ -231,10 +240,17 @@ function promptEnvelope(rc: RetryContext): Partial<OrchestrationInput> {
 // 1.0.83 (ordinary retry ownership; review Q-W2-7): every retry passes these
 // overrides through state.ts ownedRetryOverrides, so the retry is owed apart
 // from the pending prompt, which keeps the follow-ups and their own fields.
+//
+// Issue 513 (1.0.88): a retry also keeps its prompt's bootstrap flag, on both
+// phases. Before, only the retry of a thrown system-only turn kept it, so a
+// later attempt of a session's opening prompt reached the worker as an
+// ordinary message.
+// TLA+: docs/formal/session-orchestration/OpeningPrompt.tla Attempt
 function retryContinueOverrides(state: DurableSessionRuntime["state"], rc: RetryContext): Partial<OrchestrationInput> {
     if (rc.phase === "turn.result.error") {
         return {
             prompt: rc.sourcePrompt,
+            ...(rc.bootstrap ? { bootstrapPrompt: true } : {}),
             ...(rc.requiredTool ? { requiredTool: rc.requiredTool } : {}),
             ...(rc.cycleOrigin ? { cycleOrigin: rc.cycleOrigin } : {}),
             ...promptEnvelope(rc),
@@ -251,7 +267,7 @@ function retryContinueOverrides(state: DurableSessionRuntime["state"], rc: Retry
     // systemPrompt.
     return {
         prompt: rc.sourcePrompt,
-        ...(rc.systemOnlyTurn ? { bootstrapPrompt: true } : {}),
+        ...(rc.systemOnlyTurn || rc.bootstrap ? { bootstrapPrompt: true } : {}),
         ...(rc.requiredTool ? { requiredTool: rc.requiredTool } : {}),
         ...(rc.cycleOrigin ? { cycleOrigin: rc.cycleOrigin } : {}),
         ...promptEnvelope(rc),
@@ -405,7 +421,7 @@ function* handleGenericRetry(
         });
     }
     yield runtime.ctx.scheduleTimer(retryDelay * 1000);
-    yield* versionedContinueAsNew(runtime, continueInput(runtime, ownedRetryOverrides(retryContinueOverrides(state, rc))));
+    yield* versionedContinueAsNew(runtime, continueInput(runtime, ownedRetryOverrides(retryContinueOverrides(state, rc), false, rc.promptRecorded)));
 }
 
 // ─── processPrompt: hydrate → runTurn → handleTurnResult ────
@@ -419,6 +435,9 @@ export function* processPrompt(
     cycleOrigin?: "cron" | "cron_at",
     sender?: MessageSender,
     attachments?: PromptAttachmentRef[],
+    // Issue 513 (1.0.88): set by decide's dispatch of the owed retry, when an earlier attempt of this prompt
+    // returned a result (OwnedRetry.promptRecorded).
+    promptRecorded = false,
 ): Generator<any, void, any> {
     const { ctx, state } = runtime;
     // PR 270: a failed turn's report still owed is made before the next turn (no yield when none is owed).
@@ -638,6 +657,9 @@ export function* processPrompt(
                 : {}),
             ...(sender ? { sender } : {}),
             ...(attachments && attachments.length > 0 ? { attachments } : {}),
+            // Issue 513: an earlier attempt of this prompt ran its record step; this one records no prompt.
+            // TLA+: docs/formal/session-orchestration/OpeningPrompt.tla Attempt
+            ...(promptRecorded ? { promptRecorded: true } : {}),
             // Store-wins (1.0.59): send only the turnKey. expectedVersion is
             // retired from the wire — the store-wins worker reconciles against
             // the store's own version, never the orchestration's belief.
@@ -728,6 +750,9 @@ export function* processPrompt(
             sender,
             attachments,
             phase: "runTurn.throw",
+            bootstrap: promptIsBootstrap,
+            // A thrown attempt started its turn or not: the turn index is the same, and turn start decides.
+            promptRecorded,
         };
 
         if (isCopilotConnectionClosedError(errorMsg)) {
@@ -1167,9 +1192,9 @@ function* stashBudgetRefusedPrompt(
     // turns the optimistic ✓ into a true one and shows the message in the
     // transcript while the session is still paused.
     //
-    // 1.0.70: say WHO wrote it. This event is the one place a bootstrap
-    // prompt can reach a transcript — runTurn refuses to record one (see the
-    // `!input.bootstrap` guard) — and 1.0.69 wrote it bare. A user-role
+    // 1.0.70: say WHO wrote it. Before issue 513 this event was the one place
+    // a bootstrap prompt could reach a transcript (runTurn now records a
+    // session's opening prompt itself), and 1.0.69 wrote it bare. A user-role
     // message with no sender renders from the READER's perspective, so a
     // session the gate blocked at creation opened with the agent's own
     // kickoff instructions under the reader's name.
@@ -1187,9 +1212,14 @@ function* stashBudgetRefusedPrompt(
                 // Marked, so a reader of the raw events can tell a message that
                 // ran from one waiting for the budget (or the workspace) to clear.
                 ...(gate === "workspace" ? { workspaceQueued: true } : { budgetQueued: true }),
-                ...(isBootstrap
-                    ? { sender: { kind: "system", display: "agent kickoff" } }
-                    : sender ? { sender } : {}),
+                // Issue 513 (1.0.88): a held opening prompt (a bootstrap prompt that somebody sent) keeps its
+                // sender and gets the marker, as the record of one that ran has them. A bootstrap prompt with
+                // no sender keeps the label.
+                ...(isBootstrap && sender
+                    ? { sender, bootstrap: true }
+                    : isBootstrap
+                        ? { sender: { kind: "system", display: "agent kickoff" } }
+                        : sender ? { sender } : {}),
                 ...(heldAttachments.length > 0 ? { attachments: heldAttachments } : {}),
             },
         }]);
@@ -1763,6 +1793,13 @@ export function* handleTurnResult(
                 sender,
                 attachments,
                 phase: "turn.result.error",
+                bootstrap: isBootstrap === true,
+                // This attempt returned: it ran its turn start, which wrote the prompt's record. Carried for a
+                // bootstrap prompt with a sender only: the worker reads it for a session's opening prompt alone
+                // (session-proxy.ts isSessionOpeningPrompt), and the owed retry of any other prompt, a
+                // system-only turn's too, keeps the shape it had.
+                // TLA+: docs/formal/session-orchestration/OpeningPrompt.tla Attempt
+                promptRecorded: isBootstrap === true && sender !== undefined,
             };
 
             if (isCopilotConnectionClosedError(result.message)) {

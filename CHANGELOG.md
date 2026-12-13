@@ -18,6 +18,10 @@ session a failed `[CHILD_UPDATE]`. The session stays in `error` until the next
 accepted prompt or a turn that succeeds; it no longer parks as `idle`.
 `PilotSwarmClient._getSessionInfo` now uses `resolveStaleRunningRowRecovery`,
 so a read no longer rewrites an active `error` row.
+The parent remembers such a child as `failed`. When the child gets a prompt
+and works again, the parent's next listing of its children replaces the
+remembered `failed`, so the parent's waits and its child count hold the child
+again.
 
 ### Session delete reports a failed delete (orchestration 1.0.88)
 
@@ -36,7 +40,9 @@ and Workflow `Start` now apply one rule with one refusal text. Every
 sub-agent that has not ended counts (`pending`, `running`, `waiting`, `idle`,
 `input_required`, `error`), and so does every Workflow with an active live run
 or a claimed `Start`. Before, the check inside a turn counted only `pending`
-and `running` children, so idle children passed the limit. Existing children are never stopped or deleted on
+and `running` children, so idle children passed the limit. When the count at
+creation refuses a spawn, orchestration 1.0.88 answers with the same refusal
+text. Existing children are never stopped or deleted on
 upgrade. A session that already holds 100 or more children that have not
 ended is refused at its next spawn or `Start` until it closes some. The
 query that lists such sessions is in `docs/botdocs/issue-515/design-spec.md`.
@@ -57,10 +63,13 @@ its first prompt as a `user.message` with its real sender and the marker
 `bootstrap: true` (#513). Before, the worker recorded no bootstrap prompt, and
 the transcript started at the agent's first answer. The portal and the
 terminal draw the first prompt as one collapsed row named after its sender,
-and the session dump prints it as `First prompt (<sender>)`. A retried first
-turn and a lossy handoff leave one record. The same rule gives the marker to
-an agent's plain message that is the first message of an empty session.
-Sessions created before this release are unchanged. Runtime bootstrap prompts
+and the session dump prints it as `First prompt (<sender>)`. Orchestration
+1.0.88 keeps the bootstrap flag on a retry and on the fresh attempt after a
+lossy handoff, so every attempt of the first prompt leaves one record, and the
+worker reads no transcript. A kickoff that a budget or workspace gate holds is
+recorded with its sender and the marker. Sessions created before this release
+are unchanged: an opening prompt whose retry orchestration 1.0.87 or older
+built can miss its row or show twice. Runtime bootstrap prompts
 (`Continue on <model>.`, wake-ups) stay unrecorded.
 
 ### Copilot SDK 2 keeps image attachments on a session's own GitHub token

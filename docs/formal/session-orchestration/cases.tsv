@@ -349,3 +349,15 @@ ss.iso-torn-discard	ss.iso-torn-discard.cfg	SnapshotStore
 wit.ss-legacy-condition-lost	wit.ss-legacy-condition-lost.cfg	SnapshotStore
 wit.ss-reaped-hydrate-failed	wit.ss-reaped-hydrate-failed.cfg	SnapshotStore
 wit.ss-slow-hydrate-installed	wit.ss-slow-hydrate-installed.cfg	SnapshotStore
+op.fix	op.fix.cfg	OpeningPrompt
+comparison.op-transcript-records-once	comparison.op-transcript-records-once.cfg	OpeningPrompt
+comparison.op-transcript-own-handoff	comparison.op-transcript-own-handoff.cfg	OpeningPrompt
+comparison.op-transcript-foreign-handoff	comparison.op-transcript-foreign-handoff.cfg	OpeningPrompt
+comparison.op-transcript-read-fails	comparison.op-transcript-read-fails.cfg	OpeningPrompt
+comparison.op-first-only-missing-row	comparison.op-first-only-missing-row.cfg	OpeningPrompt
+comparison.op-first-only-second-copy	comparison.op-first-only-second-copy.cfg	OpeningPrompt
+fault.op-no-recorded	fault.op-no-recorded.cfg	OpeningPrompt
+fault.op-retry-never-records	fault.op-retry-never-records.cfg	OpeningPrompt
+wit.op-retry-records	wit.op-retry-records.cfg	OpeningPrompt
+wit.op-fresh-attempt-skips	wit.op-fresh-attempt-skips.cfg	OpeningPrompt
+wit.op-repeat-after-foreign-handoff	wit.op-repeat-after-foreign-handoff.cfg	OpeningPrompt

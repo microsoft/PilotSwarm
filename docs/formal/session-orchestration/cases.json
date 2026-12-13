@@ -14775,5 +14775,471 @@
    "properties": [],
    "deadlock": true
   }
+ },
+ {
+  "id": "op.fix",
+  "module": "OpeningPrompt",
+  "config": "op.fix.cfg",
+  "mode": "reviewed",
+  "expected": "PASS",
+  "meaning": "confirmed",
+  "note": "1.0.88 issue #513: every attempt keeps the bootstrap flag, promptRecorded follows a returned error, the worker reads no transcript; the opening prompt is recorded once, marked, and a real repeat is recorded",
+  "constants": {
+   "Mode": "\"fix\"",
+   "Fault": "\"none\"",
+   "MaxRetry": "3",
+   "ReadCanFail": "FALSE",
+   "ForeignHandoff": "TRUE"
+  },
+  "invariants": [
+   "TypeOK",
+   "AtMostOnce",
+   "RecordedWhenStarted",
+   "OpeningMarked",
+   "RepeatRecorded"
+  ],
+  "properties": [],
+  "section": "scenario-opening-prompt",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "MaxRetry": "3",
+    "ReadCanFail": "FALSE",
+    "ForeignHandoff": "TRUE"
+   },
+   "invariants": [
+    "TypeOK",
+    "AtMostOnce",
+    "RecordedWhenStarted",
+    "OpeningMarked",
+    "RepeatRecorded"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "comparison.op-transcript-records-once",
+  "module": "OpeningPrompt",
+  "config": "comparison.op-transcript-records-once.cfg",
+  "mode": "comparison",
+  "expected": "PASS",
+  "meaning": "reference-earlier-code",
+  "note": "the batch head before the fix (9f31fc9b), with a transcript read that works: the opening prompt is recorded once, marked, whenever its turn started",
+  "constants": {
+   "Mode": "\"transcript\"",
+   "Fault": "\"none\"",
+   "MaxRetry": "3",
+   "ReadCanFail": "FALSE",
+   "ForeignHandoff": "FALSE"
+  },
+  "invariants": [
+   "TypeOK",
+   "AtMostOnce",
+   "RecordedWhenStarted",
+   "OpeningMarked"
+  ],
+  "properties": [],
+  "section": "scenario-opening-prompt",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"transcript\"",
+    "Fault": "\"none\"",
+    "MaxRetry": "3",
+    "ReadCanFail": "FALSE",
+    "ForeignHandoff": "FALSE"
+   },
+   "invariants": [
+    "TypeOK",
+    "AtMostOnce",
+    "RecordedWhenStarted",
+    "OpeningMarked"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "comparison.op-transcript-own-handoff",
+  "module": "OpeningPrompt",
+  "config": "comparison.op-transcript-own-handoff.cfg",
+  "mode": "comparison",
+  "expected": "safety",
+  "meaning": "reference-earlier-code",
+  "note": "the batch head before the fix, a further trace: the opening prompt's own lossy handoff, whose fresh attempt and retries never start a turn, makes the worker skip a real repeat; violates RepeatRecorded",
+  "constants": {
+   "Mode": "\"transcript\"",
+   "Fault": "\"none\"",
+   "MaxRetry": "3",
+   "ReadCanFail": "FALSE",
+   "ForeignHandoff": "FALSE"
+  },
+  "invariants": [
+   "TypeOK",
+   "RepeatRecorded"
+  ],
+  "properties": [],
+  "section": "scenario-opening-prompt",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"transcript\"",
+    "Fault": "\"none\"",
+    "MaxRetry": "3",
+    "ReadCanFail": "FALSE",
+    "ForeignHandoff": "FALSE"
+   },
+   "invariants": [
+    "TypeOK",
+    "RepeatRecorded"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "comparison.op-transcript-foreign-handoff",
+  "module": "OpeningPrompt",
+  "config": "comparison.op-transcript-foreign-handoff.cfg",
+  "mode": "comparison",
+  "expected": "safety",
+  "meaning": "reference-earlier-code",
+  "note": "the batch head before the fix, audit finding 1: after another prompt's lossy handoff a real repeat of the opening prompt is skipped; violates RepeatRecorded",
+  "constants": {
+   "Mode": "\"transcript\"",
+   "Fault": "\"none\"",
+   "MaxRetry": "3",
+   "ReadCanFail": "FALSE",
+   "ForeignHandoff": "TRUE"
+  },
+  "invariants": [
+   "TypeOK",
+   "RepeatRecorded"
+  ],
+  "properties": [],
+  "section": "scenario-opening-prompt",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"transcript\"",
+    "Fault": "\"none\"",
+    "MaxRetry": "3",
+    "ReadCanFail": "FALSE",
+    "ForeignHandoff": "TRUE"
+   },
+   "invariants": [
+    "TypeOK",
+    "RepeatRecorded"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "comparison.op-transcript-read-fails",
+  "module": "OpeningPrompt",
+  "config": "comparison.op-transcript-read-fails.cfg",
+  "mode": "comparison",
+  "expected": "safety",
+  "meaning": "reference-earlier-code",
+  "note": "the batch head before the fix, audit finding 1: a transcript read that fails lets the fresh attempt after a lossy handoff record the opening prompt again; violates AtMostOnce",
+  "constants": {
+   "Mode": "\"transcript\"",
+   "Fault": "\"none\"",
+   "MaxRetry": "3",
+   "ReadCanFail": "TRUE",
+   "ForeignHandoff": "FALSE"
+  },
+  "invariants": [
+   "TypeOK",
+   "AtMostOnce"
+  ],
+  "properties": [],
+  "section": "scenario-opening-prompt",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"transcript\"",
+    "Fault": "\"none\"",
+    "MaxRetry": "3",
+    "ReadCanFail": "TRUE",
+    "ForeignHandoff": "FALSE"
+   },
+   "invariants": [
+    "TypeOK",
+    "AtMostOnce"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "comparison.op-first-only-missing-row",
+  "module": "OpeningPrompt",
+  "config": "comparison.op-first-only-missing-row.cfg",
+  "mode": "comparison",
+  "expected": "safety",
+  "meaning": "reference-earlier-code",
+  "note": "known limit: a retry that 1.0.87 or older built has no flag, so a first attempt that failed before its record leaves no row; violates RecordedWhenStarted",
+  "constants": {
+   "Mode": "\"first_only\"",
+   "Fault": "\"none\"",
+   "MaxRetry": "3",
+   "ReadCanFail": "FALSE",
+   "ForeignHandoff": "FALSE"
+  },
+  "invariants": [
+   "TypeOK",
+   "RecordedWhenStarted"
+  ],
+  "properties": [],
+  "section": "scenario-opening-prompt",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"first_only\"",
+    "Fault": "\"none\"",
+    "MaxRetry": "3",
+    "ReadCanFail": "FALSE",
+    "ForeignHandoff": "FALSE"
+   },
+   "invariants": [
+    "TypeOK",
+    "RecordedWhenStarted"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "comparison.op-first-only-second-copy",
+  "module": "OpeningPrompt",
+  "config": "comparison.op-first-only-second-copy.cfg",
+  "mode": "comparison",
+  "expected": "safety",
+  "meaning": "reference-earlier-code",
+  "note": "known limit: a fresh attempt after a lossy handoff that 1.0.87 or older built is recorded as an ordinary message; violates AtMostOnce",
+  "constants": {
+   "Mode": "\"first_only\"",
+   "Fault": "\"none\"",
+   "MaxRetry": "3",
+   "ReadCanFail": "FALSE",
+   "ForeignHandoff": "FALSE"
+  },
+  "invariants": [
+   "TypeOK",
+   "AtMostOnce"
+  ],
+  "properties": [],
+  "section": "scenario-opening-prompt",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"first_only\"",
+    "Fault": "\"none\"",
+    "MaxRetry": "3",
+    "ReadCanFail": "FALSE",
+    "ForeignHandoff": "FALSE"
+   },
+   "invariants": [
+    "TypeOK",
+    "AtMostOnce"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.op-no-recorded",
+  "module": "OpeningPrompt",
+  "config": "fault.op-no-recorded.cfg",
+  "mode": "deliberate",
+  "expected": "safety",
+  "meaning": "deliberate",
+  "note": "deliberate fault: the orchestration never sends promptRecorded; trips AtMostOnce",
+  "constants": {
+   "Mode": "\"fix\"",
+   "Fault": "\"no_recorded\"",
+   "MaxRetry": "3",
+   "ReadCanFail": "FALSE",
+   "ForeignHandoff": "FALSE"
+  },
+  "invariants": [
+   "TypeOK",
+   "AtMostOnce"
+  ],
+  "properties": [],
+  "section": "scenario-opening-prompt",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"fix\"",
+    "Fault": "\"no_recorded\"",
+    "MaxRetry": "3",
+    "ReadCanFail": "FALSE",
+    "ForeignHandoff": "FALSE"
+   },
+   "invariants": [
+    "TypeOK",
+    "AtMostOnce"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.op-retry-never-records",
+  "module": "OpeningPrompt",
+  "config": "fault.op-retry-never-records.cfg",
+  "mode": "deliberate",
+  "expected": "safety",
+  "meaning": "deliberate",
+  "note": "deliberate fault: the worker gives the opening prompt's record to turn start on a first attempt only; trips RecordedWhenStarted",
+  "constants": {
+   "Mode": "\"fix\"",
+   "Fault": "\"retry_never_records\"",
+   "MaxRetry": "3",
+   "ReadCanFail": "FALSE",
+   "ForeignHandoff": "FALSE"
+  },
+  "invariants": [
+   "TypeOK",
+   "RecordedWhenStarted"
+  ],
+  "properties": [],
+  "section": "scenario-opening-prompt",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"fix\"",
+    "Fault": "\"retry_never_records\"",
+    "MaxRetry": "3",
+    "ReadCanFail": "FALSE",
+    "ForeignHandoff": "FALSE"
+   },
+   "invariants": [
+    "TypeOK",
+    "RecordedWhenStarted"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "wit.op-retry-records",
+  "module": "OpeningPrompt",
+  "config": "wit.op-retry-records.cfg",
+  "mode": "witness",
+  "expected": "safety",
+  "meaning": "witness",
+  "note": "non-vacuity witness: a retry of the opening prompt writes its record",
+  "constants": {
+   "Mode": "\"fix\"",
+   "Fault": "\"none\"",
+   "MaxRetry": "3",
+   "ReadCanFail": "FALSE",
+   "ForeignHandoff": "TRUE"
+  },
+  "invariants": [
+   "TypeOK",
+   "Wit_RetryRecords"
+  ],
+  "properties": [],
+  "section": "scenario-opening-prompt",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "MaxRetry": "3",
+    "ReadCanFail": "FALSE",
+    "ForeignHandoff": "TRUE"
+   },
+   "invariants": [
+    "TypeOK",
+    "Wit_RetryRecords"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "wit.op-fresh-attempt-skips",
+  "module": "OpeningPrompt",
+  "config": "wit.op-fresh-attempt-skips.cfg",
+  "mode": "witness",
+  "expected": "safety",
+  "meaning": "witness",
+  "note": "non-vacuity witness: the fresh attempt after a lossy handoff carries promptRecorded and the prompt stays recorded once",
+  "constants": {
+   "Mode": "\"fix\"",
+   "Fault": "\"none\"",
+   "MaxRetry": "3",
+   "ReadCanFail": "FALSE",
+   "ForeignHandoff": "TRUE"
+  },
+  "invariants": [
+   "TypeOK",
+   "Wit_FreshAttemptSkips"
+  ],
+  "properties": [],
+  "section": "scenario-opening-prompt",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "MaxRetry": "3",
+    "ReadCanFail": "FALSE",
+    "ForeignHandoff": "TRUE"
+   },
+   "invariants": [
+    "TypeOK",
+    "Wit_FreshAttemptSkips"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "wit.op-repeat-after-foreign-handoff",
+  "module": "OpeningPrompt",
+  "config": "wit.op-repeat-after-foreign-handoff.cfg",
+  "mode": "witness",
+  "expected": "safety",
+  "meaning": "witness",
+  "note": "non-vacuity witness: a real repeat after another prompt's lossy handoff is recorded",
+  "constants": {
+   "Mode": "\"fix\"",
+   "Fault": "\"none\"",
+   "MaxRetry": "3",
+   "ReadCanFail": "FALSE",
+   "ForeignHandoff": "TRUE"
+  },
+  "invariants": [
+   "TypeOK",
+   "Wit_RepeatAfterForeignHandoff"
+  ],
+  "properties": [],
+  "section": "scenario-opening-prompt",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "MaxRetry": "3",
+    "ReadCanFail": "FALSE",
+    "ForeignHandoff": "TRUE"
+   },
+   "invariants": [
+    "TypeOK",
+    "Wit_RepeatAfterForeignHandoff"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
  }
 ]

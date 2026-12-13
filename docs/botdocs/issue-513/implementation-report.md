@@ -1,6 +1,6 @@
 # Implementation Report: The Chat Pane Always Shows a Session's First Prompt
 
-**Status:** Implemented, reviewed in three rounds, approved. **Repo:** `microsoft/PilotSwarm`. **Base:** `e72cfe00e24789d31ffe01a3d436da98e38e20dc` (`v0.8.25`). **Issue:** [#513](https://github.com/microsoft/PilotSwarm/issues/513). **Branch:** `waldemort/issue-513-chat-pane-always-show-a-session-s-first`.
+**Status:** Implemented, reviewed in three rounds, approved. Changed on 2026-12-13 after the audit of the batch 3 pull request: see "Change After the Batch Audit". **Repo:** `microsoft/PilotSwarm`. **Base:** `e72cfe00e24789d31ffe01a3d436da98e38e20dc` (`v0.8.25`). **Issue:** [#513](https://github.com/microsoft/PilotSwarm/issues/513). **Branch:** `waldemort/issue-513-chat-pane-always-show-a-session-s-first`.
 
 A session that an agent, an agent definition or a Workflow starts now has its first prompt in its transcript. The worker records it once, with its real sender and a marker. The portal and the terminal draw it as the first row, and the session dump prints it.
 
@@ -11,7 +11,9 @@ The design is in [design-spec.md](design-spec.md), the steps in [impl-spec.md](i
 | Area | Change | Why |
 |---|---|---|
 | Worker, `session-proxy.ts` | The turn records a bootstrap prompt that carries a sender, as `user.message` with that sender and `bootstrap: true` | The worker skipped every bootstrap prompt, so the transcript started at the first answer |
-| Worker, `session-proxy.ts` | A later attempt of that prompt is recognised from the transcript | The orchestration passes the bootstrap flag to the first attempt only |
+| Orchestration 1.0.88, `orchestration/turn.ts`, `state.ts`, `queue.ts` | Every attempt of a prompt keeps its bootstrap flag. After a returned error, a later attempt of a prompt with the flag and a sender carries `promptRecorded`. | A later attempt reached the worker with no flag, as an ordinary message does |
+| Worker, `session-proxy.ts` | A later attempt of the opening prompt gives its record to turn start, unless it carries `promptRecorded`. The worker reads no transcript. | Turn start writes a record without ids once for each turn, and a returned error starts a new turn |
+| Orchestration 1.0.88, the hold path | The record of a kickoff that a gate holds has its sender and the marker | It had the label `agent kickoff` and no marker |
 | UI, `history.js` | The chat message carries the marker | The selector needs it to tell the first prompt from a later message |
 | UI, `selectors.js` | A marked message from an agent or the system is one collapsed row, named after its sender | An agent's message was a call row, which the portal folds into an activities bar |
 | Dump, `session-dumper.ts` | A marked message prints as `First prompt (<sender>)` | The dump printed every prompt as a user's |
@@ -21,12 +23,11 @@ The worker decides in this order.
 
 | Attempt | What the worker checks | Result |
 |---|---|---|
-| First attempt with the flag and a sender | Nothing more | Records the prompt with the marker |
-| Any attempt from an agent or the system, no flag, no client message id | The transcript is empty | Records the prompt with the marker, on a retry too |
-| First attempt with retry count 0, the same shape | The three proofs of a lossy handoff's fresh attempt | Records nothing |
-| Every other case | Nothing | Acts as before |
+| The flag and a sender, no `promptRecorded` | Nothing more | Gives the marked record to turn start. Turn start writes it on the turn's first start only. |
+| The flag and a sender, with `promptRecorded` | Nothing more | Gives no prompt record |
+| Every other case | Nothing | Acts as before: a first attempt records the prompt, a retry does not |
 
-The three proofs are in the design spec. They are: the newest user message is this prompt's marked record; the orchestration's lossy handoff event is newer; no turn started or ended since.
+The first version of this change read the transcript to place a later attempt. "Change After the Batch Audit" says why that rule was removed.
 
 ## Deviations From the Specs
 
@@ -100,14 +101,14 @@ The third review approved the change and listed four minor findings. None needed
 
 | Finding | Status |
 |---|---|
-| Ten runtime notes in a row can hide an older answer from the emptiness check | Open. Added to "What the fix does not cover". Only a label is wrong; nothing is lost or doubled. |
-| The later-attempt detection is intricate | Open. Remove it when the orchestration keeps the flag on a retry. It is a follow-up. |
+| Ten runtime notes in a row can hide an older answer from the emptiness check | Closed on 2026-12-13. The emptiness check is removed. |
+| The later-attempt detection is intricate | Closed on 2026-12-13. The orchestration keeps the flag, and the detection is removed. |
 | The live-model suites still have to pass on CI | Open. Check before merge. |
-| Known gaps that need an orchestration version | Open, documented. |
+| Known gaps that need an orchestration version | Two are closed on 2026-12-13. The others are in the design spec, "What the fix does not cover". |
 
 ## Compatibility
 
-No existing test was edited or deleted, and no existing surface changed. The change is additive.
+No existing test was edited or deleted, and no existing surface changed. The change is additive. The table below is the state at the third review. "Change After the Batch Audit" lists what the later change adds.
 
 | Rule | Result | How it was checked |
 |---|---|---|
@@ -118,9 +119,9 @@ No existing test was edited or deleted, and no existing surface changed. The cha
 | No flag or setting | Holds | The same diff |
 | `CHANGELOG.md` not edited | Holds | `git diff --name-only origin/main...HEAD -- CHANGELOG.md` |
 
-The new exports are `isSessionOpeningPrompt`, `mayRerunOpeningPrompt` and `openingPromptRerunState` in the worker, and `isOpeningPromptMessage` in the UI core.
+At the third review the new exports were `isSessionOpeningPrompt`, `mayRerunOpeningPrompt` and `openingPromptRerunState` in the worker, and `isOpeningPromptMessage` in the UI core. The later change removes the second and the third.
 
-Rules relaxed for this change: None.
+Rules relaxed for this change: none at the third review. The later change uses `orchestration-version`; see the design spec, "Rules relaxed for this change".
 
 ## Changelog entry
 
@@ -132,22 +133,59 @@ its first prompt as a `user.message` with its real sender and the marker
 `bootstrap: true` (#513). Before, the worker recorded no bootstrap prompt, and
 the transcript started at the agent's first answer. The portal and the
 terminal draw the first prompt as one collapsed row named after its sender,
-and the session dump prints it as `First prompt (<sender>)`. A retried first
-turn and a lossy handoff leave one record. The same rule gives the marker to
-an agent's plain message that is the first message of an empty session.
-Sessions created before this release are unchanged. Runtime bootstrap prompts
-(`Continue on <model>.`, wake-ups) stay unrecorded. No migration and no new
-orchestration version.
+and the session dump prints it as `First prompt (<sender>)`. Orchestration
+1.0.88 keeps the bootstrap flag on a retry and on the fresh attempt after a
+lossy handoff, so every attempt of the first prompt leaves one record, and the
+worker reads no transcript. A kickoff that a budget or workspace gate holds is
+recorded with its sender and the marker. Sessions created before this release
+are unchanged. Runtime bootstrap prompts (`Continue on <model>.`, wake-ups)
+stay unrecorded.
 ```
+
+## Change After the Batch Audit
+
+An independent audit of the batch 3 pull request read the transcript rule and reported two faults. The owner, Affan Dar, chose the lasting fix on 2026-12-13 08:14 PST: the orchestration keeps the flag, in 1.0.88.
+
+| Fault of the transcript rule | Example |
+|---|---|
+| A real repeat of the opening prompt was not recorded | The kickoff is recorded. Another prompt loses its connection four times, and no turn starts after its handoff. The first sender repeats the kickoff's text. The worker took it for a fresh attempt. |
+| The opening prompt was recorded twice | The kickoff is recorded and loses its connection four times. The transcript read fails at the fresh attempt. The worker recorded the prompt again. |
+
+| What changed | Where |
+|---|---|
+| A retry keeps its prompt's `bootstrap` flag, after a thrown attempt and after a returned error | `orchestration/turn.ts`, `retryContinueOverrides` |
+| After a returned error, every later attempt of a prompt with the flag and a sender carries `promptRecorded` | `orchestration/turn.ts`, `orchestration/state.ts` (`OwnedRetry`), `orchestration/queue.ts` |
+| The worker's rule for a later attempt; the transcript helpers are removed | `session-proxy.ts` |
+| The hold path's record of a kickoff has its sender and the marker | `orchestration/turn.ts`, `stashBudgetRefusedPrompt` |
+| Two comments that said the worker records no bootstrap prompt | `orchestration/queue.ts`, `orchestration/turn.ts` |
+| A new model, `OpeningPrompt`, with 12 cases | `docs/formal/session-orchestration` |
+
+`promptRecorded` is one new optional field on the existing turn activity's input. Only a prompt with the bootstrap flag and a sender gets it, so the retry of any other prompt keeps its input. "Recorded once" cannot hold without it: a returned error raises the turn number, and turn start then writes a record without ids again. The orchestration cannot learn from a thrown attempt whether the record was written. It needs no such knowledge: a thrown attempt keeps the turn number, and turn start writes the record once for that turn.
+
+| Tests | Passed | Failed | Before this change (`9f31fc9b`) |
+|---|---|---|---|
+| `test/local/opening-prompt-record.test.js` | 30 | 0 | 10 of the 30 cases fail, the two audit cases among them |
+| `test/local/opening-prompt-native.test.js`, on 1.0.83 and on 1.0.88 | 10 | 0 | The 1.0.88 cases fail on the attempt inputs |
+| `test/local/opening-prompt-held.test.js` | 4 | 0 | 2 fail: the label, and no marker |
+| `test/local/opening-prompt-worker.test.js` | 2 | 0 | 2 pass |
+| `ui/core/test/opening-prompt-row.test.mjs` and `test/unit/session-dumper-opening-prompt.test.mjs` | 12 | 0 | 12 pass |
+
+The batch document lists the wider test runs and the model run on the batch head.
+
+| Surface | Effect of the later change |
+|---|---|
+| Orchestration | 1.0.88 changes in place. No frozen version changes. There is no 1.0.89. |
+| Turn activity input | One new optional field, `promptRecorded: true` |
+| Worker exports | `mayRerunOpeningPrompt` and `openingPromptRerunState` are removed. Both were new in this change and never released. |
+| Existing tests | None edited. The tests that this change added are updated. |
+| A plain first message of an agent | It no longer gets the marker. Only a kickoff has it. |
 
 ## Follow-Ups
 
 | Follow-up | Why |
 |---|---|
 | Check the live-model local suites on the pull request's CI before merge | They were not run on the dev pod |
-| With the next orchestration version, keep the bootstrap flag on a retry and remove the worker's transcript reads | The detection is more than the issue needs once the flag is kept |
-| With the same version, keep the real sender of a held kickoff and skip the hold path's second record | A held session shows the label `agent kickoff` |
-| With the same version, correct two comments in `orchestration/queue.ts` and `orchestration/turn.ts` | They still say the worker records no bootstrap prompt |
+| Skip the hold path's second record when an earlier attempt recorded the kickoff | A retry that a gate holds is recorded again. The orchestration does not know that a thrown attempt recorded the prompt. |
 | Give a system agent's `initialPrompt` a sender | Its first prompt is still not recorded |
 | Check the first-prompt row once in a browser after release | The row is covered at the line-model level only |
 | Look at the regeneration worker's read of its opening messages | From reading the code, not tested: with an after-sequence of 0 the read returns the newest events, not the first |
@@ -156,7 +194,8 @@ orchestration version.
 
 | Claim | Where |
 |---|---|
-| The record step and the three helpers | `packages/sdk/src/session-proxy.ts`, functions `isSessionOpeningPrompt`, `mayRerunOpeningPrompt`, `openingPromptRerunState`, and the `promptRecords` block of `runTurn` |
+| The record step and its helper | `packages/sdk/src/session-proxy.ts`, function `isSessionOpeningPrompt`, and the `promptRecords` block of `runTurn` |
+| The flag and `promptRecorded` on a later attempt | `packages/sdk/src/orchestration/turn.ts`, `retryContinueOverrides` and `RetryContext`; `packages/sdk/src/orchestration/state.ts`, `OwnedRetry` |
 | The marker on the chat message | `packages/app/ui/core/src/history.js`, function `buildChatMessage` |
 | The first-prompt row | `packages/app/ui/core/src/selectors.js`, functions `isOpeningPromptMessage` and `buildChatMessageLinesUncached` |
 | The dump label | `packages/sdk/src/session-dumper.ts`, case `user.message` |

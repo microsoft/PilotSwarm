@@ -278,5 +278,17 @@
     ],
     "lists": "block",
     "deadlockFirst": false
+  },
+  "OpeningPrompt": {
+    "indent": 2,
+    "constants": [
+      "Mode",
+      "Fault",
+      "MaxRetry",
+      "ReadCanFail",
+      "ForeignHandoff"
+    ],
+    "lists": "block",
+    "deadlockFirst": true
   }
 }

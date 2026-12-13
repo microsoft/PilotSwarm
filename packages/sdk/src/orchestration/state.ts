@@ -298,6 +298,13 @@ export interface DurableSessionState {
  * thrown attempt, which the retry sends again to adopt that attempt's saved
  * turn (null when the attempt returned an error); and `fresh` for a lossy
  * handoff, whose retry never adopts (its count 0 and no key).
+ *
+ * Issue 513 (1.0.88): `bootstrap` is the prompt's own flag, kept by every
+ * attempt of the prompt. `promptRecorded` is set once an attempt of a bootstrap
+ * prompt with a sender returned a result: that attempt ran its turn start,
+ * which wrote the prompt's record. It is absent otherwise (so the owed retry
+ * of any other prompt keeps its shape), and in an input that 1.0.87 or older
+ * wrote.
  */
 export interface OwnedRetry {
     prompt: string;
@@ -310,6 +317,7 @@ export interface OwnedRetry {
     retryCount: number;
     thrownTurnKey: string | null;
     fresh: boolean;
+    promptRecorded?: true;
 }
 
 const OWNED_RETRY_KEYS = [
@@ -323,7 +331,9 @@ const OWNED_RETRY_KEYS = [
  */
 export function restoreOwnedRetry(raw: unknown, path = "$.ownedRetry"): OwnedRetry | null {
     if (raw === undefined) return null;
-    const value = intakeObject(raw, path, OWNED_RETRY_KEYS);
+    // Issue 513: `promptRecorded` is the one optional field. Only `true` is stored.
+    const recorded = raw !== null && typeof raw === "object" && Object.hasOwn(raw, "promptRecorded");
+    const value = intakeObject(raw, path, recorded ? [...OWNED_RETRY_KEYS, "promptRecorded"] : OWNED_RETRY_KEYS);
     const fail = (field: string, message: string): never => { throw new IntakeShapeError(`${path}.${field}`, message); };
     if (typeof value.prompt !== "string" || value.prompt.length === 0) fail("prompt", "is not a prompt");
     if (typeof value.bootstrap !== "boolean") fail("bootstrap", "is not a boolean");
@@ -341,10 +351,12 @@ export function restoreOwnedRetry(raw: unknown, path = "$.ownedRetry"): OwnedRet
     const thrownTurnKey = key === null ? null : intakeId(key, `${path}.thrownTurnKey`);
     if (typeof value.fresh !== "boolean") fail("fresh", "is not a boolean");
     if (value.fresh === true && (retryCount !== 0 || thrownTurnKey !== null)) fail("fresh", "is set on a retry with a count or a key");
+    if (recorded && value.promptRecorded !== true) fail("promptRecorded", "is not true");
     return {
         prompt: value.prompt as string, bootstrap: value.bootstrap as boolean, requiredTool: value.requiredTool as string | null,
         cycleOrigin: value.cycleOrigin as OwnedRetry["cycleOrigin"], clientMessageIds: [...(ids as string[])], sender,
         attachments: sanitizePromptAttachmentRefs(attachments), retryCount: retryCount as number, thrownTurnKey, fresh: value.fresh as boolean,
+        ...(recorded ? { promptRecorded: true as const } : {}),
     };
 }
 
@@ -358,15 +370,17 @@ export function restoreOwnedRetry(raw: unknown, path = "$.ownedRetry"): OwnedRet
  * thrown turn, the thrown attempt's key. The pending prompt's own fields are
  * not read: they stay the follow-ups', and the input carries them as any
  * continue-as-new does. `fresh`, a lossy handoff's retry, has count 0 and no
- * key, so it never adopts a saved turn.
+ * key, so it never adopts a saved turn. `promptRecorded` (issue 513): an
+ * attempt of the prompt returned a result, so the prompt's record is written.
  */
-export function ownedRetryOverrides(retry: Partial<OrchestrationInput>, fresh = false): Partial<OrchestrationInput> {
+export function ownedRetryOverrides(retry: Partial<OrchestrationInput>, fresh = false, promptRecorded = false): Partial<OrchestrationInput> {
     const { prompt, bootstrapPrompt, requiredTool, cycleOrigin, clientMessageIds, sender, attachments, retryCount, thrownTurnKey, ...rest } = retry;
     const ownedRetry: OwnedRetry = {
         prompt: prompt ?? "", bootstrap: bootstrapPrompt === true, requiredTool: requiredTool || null, cycleOrigin: cycleOrigin ?? null,
         clientMessageIds: validClientMessageIds(clientMessageIds), sender: normalizeMessageSender(sender) ?? null,
         attachments: sanitizePromptAttachmentRefs(attachments), retryCount: fresh ? 0 : retryCount ?? 0,
         thrownTurnKey: fresh ? null : thrownTurnKey || null, fresh,
+        ...(promptRecorded ? { promptRecorded: true as const } : {}),
     };
     // Checked whole (an empty prompt fails the execution), as its continue-as-new checks it again.
     return { ...rest, ownedRetry: restoreOwnedRetry(ownedRetry) } as Partial<OrchestrationInput>;

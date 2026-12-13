@@ -2,7 +2,7 @@
 
 **Repo:** `microsoft/PilotSwarm`. **Base:** `e72cfe00e24789d31ffe01a3d436da98e38e20dc`. **Issue:** [#513](https://github.com/microsoft/PilotSwarm/issues/513). **Design:** [design-spec.md](design-spec.md).
 
-Five new test files prove the fix. Each regression case fails on the base and passes with the fix. The existing test files that cover the touched code run unchanged. No existing test, fixture or snapshot is edited.
+Six new test files prove the fix. Each regression case fails on the base and passes with the fix. The existing test files that cover the touched code run unchanged. No existing test, fixture or snapshot is edited.
 
 ## Terms
 
@@ -13,7 +13,8 @@ Five new test files prove the fix. Each regression case fails on the base and pa
 | Harness | `makeRunTurnHarness`: the real `runTurn` activity with a fake model session and a fake catalog. It needs no database and no model. |
 | Native fixture | `intakeNativeCase`: the session orchestration on the native duroxide runtime, the real worker activities and the real CMS. Only the model session and the session manager are doubles. |
 | Scripted worker | `withScriptedModel`: a full worker with PostgreSQL, duroxide and the Copilot CLI. Only the model's answers are scripted. |
-| Later attempt | A retry, or the fresh attempt after a lossy handoff. It carries the sender and no `bootstrap` flag. |
+| Later attempt | A retry, or the fresh attempt after a lossy handoff. Orchestration 1.0.88 gives it the sender and the `bootstrap` flag. One that 1.0.87 or older built has no flag. |
+| Before | The head before the orchestration kept the flag, `9f31fc9b`. There the worker read the transcript to place a later attempt. |
 
 ## Environment
 
@@ -32,71 +33,95 @@ export DATABASE_URL=postgresql://postgres@127.0.0.1:55613/postgres
 
 File `packages/sdk/test/local/opening-prompt-record.test.js`. It drives the real `runTurn` activity through the harness. The first-attempt cases read the records passed to turn start. The later-attempt cases use a fake catalog that keeps events as the real one does. Its turn start writes a record without ids only for a turn above the highest started one.
 
-The later-attempt inputs are the shapes the real orchestration sends. The native-fixture test below proves those shapes.
+The later-attempt inputs are the shapes that orchestration 1.0.88 sends. The native-fixture test below proves those shapes.
 
 ```bash
 cd packages/sdk && node ../../node_modules/vitest/vitest.mjs run test/local/opening-prompt-record.test.js
 ```
 
-"Round 1" is the head of the first review, `f6cb6f266`. "Round 2" is the head of the second review, `d7a3110c4`.
+The first table holds the cases of a first attempt. Each regression case fails on the base.
 
-| Case | Kind | Input | Expected | Base | Round 1 |
-|---|---|---|---|---|---|
-| A spawn's task is recorded | Regression | `bootstrap: true`, agent sender, `Review the schema for races.` | One `user.message` record with the content, the sender and `bootstrap: true` | Fails | Passes |
-| Each start path's sender is recorded | Regression | The senders of the four start paths and the distiller seed | One marked record each, with that sender | Fails | Passes |
-| The system note stays first | Regression | An opening prompt with a turn system note | `system.message`, then the marked `user.message` | Fails | Passes |
-| The older activity name writes it too | Regression | The same input on `runTurnV3` | The harness catalog receives the marked record | Fails | Passes |
-| A retry records it when attempt 1 failed before turn start | Regression | Sender, `retryCount: 1`, turn 0, no flag; empty transcript | One marked record | Fails | Fails |
-| A retry records nothing when attempt 1 recorded it | Regression | Attempt 1, then retries at turns 1 and 2 | One marked record in all | Fails | Passes |
-| The fresh attempt records nothing when an attempt recorded it | Regression | Attempt 1, three retries, the orchestration's lossy handoff event, then retry count 0 at turn 4 | One marked record in all | Fails | Fails: two records |
-| The fresh attempt records it when no attempt reached turn start | Regression | Retry count 0, turn 0, no flag; empty transcript | One marked record | Fails | Fails: no marker |
-| A retry records nothing in a session with answers and no prompt | Guard | A retry; the transcript holds one answer | No record | Passes | Passes |
-| A failed read keeps the earlier rule | Guard | The read throws; a retry, then a first attempt | Retry: no record. First attempt: one record without the marker. | Passes | Passes |
-| A flagged first attempt reads nothing | Regression | Attempt 1 on the counting catalog | One marked record; no transcript read | Fails | Passes |
-| A later agent message is recorded as before | Regression | Attempt 1, then `Also check the indexes.` from `parent agent` | The marked record, then one record without the marker | Fails | Passes |
-| The same text from another sender stamp is recorded | Regression | Attempt 1, then the task text from `parent agent` | Two records; the second has no marker | Fails | Passes |
-| An agent message's retry records nothing | Regression | Attempt 1, then a retry of an agent's message | One marked record in all | Fails | Passes |
-| The first message of an empty session gets the marker | Regression | An agent's plain message, turn 0, empty transcript | One marked record | Fails | Fails |
-| Notices, prompts with ids and a person's prompt cause no read | Guard | A session message, a child update, a prompt with an id, a person's prompt, a prompt with no sender | One record each, no marker, no transcript read | Passes | Passes |
-| Runtime bootstrap prompts stay out | Guard | `Continue on gpt-5.` with no sender; the internal wake-up text with a system sender; the carried-steers wake | No prompt record | Passes | Passes |
-| A held session's wake-up records nothing | Guard | The internal wake-up text, `stashedPrompts` holding the kickoff, a system sender | No prompt record | Passes | Passes |
-| A person's prompt has no marker | Guard | No `bootstrap`, a person's sender | One record without a `bootstrap` key | Passes | Passes |
-| The helpers' truth tables | Regression | The tables of steps 1a, 1b and 1c of the implementation spec | As listed | Fails | Fails for 1b and 1c |
-
-The third review found that a repeated first message was not recorded. These cases were added for it. Each fails on the round 2 head.
-
-| Case | Input | Expected | Round 2 |
+| Case | Kind | Input | Expected |
 |---|---|---|---|
-| A repeat after the fresh attempt ran is recorded | The lossy case above, then the same text and sender at turn 5 | The marked record, then one record without the marker | Fails: one record |
-| Without a lossy handoff the same text is a new message | Attempt 1, then the same text and sender at turns 1 and 2, retry count 0 | The marked record, then two records without the marker | Fails: one record |
-| An older handoff and the worker's own replay are no proof | A handoff event before the record; a worker replay event after it | The repeat is recorded in both | Fails: one record |
-| An agent repeats its first message | `Run the next cycle.` three times from `agent mgr-1` into an empty session | Three records; only the first has the marker | Fails: one record |
-| A first prompt recorded as a system message | A Workflow step's task as `system.message` with a sender and an id; then an agent's plain message | One record without the marker. A runtime note alone leaves the transcript empty. | Fails: the marker |
-| The transcript state table | The table of step 1c, with the reads each row makes | As listed | Fails |
+| A spawn's task is recorded | Regression | `bootstrap: true`, agent sender, `Review the schema for races.` | One `user.message` record with the content, the sender and `bootstrap: true` |
+| Each start path's sender is recorded | Regression | The senders of the four start paths and the distiller seed | One marked record each, with that sender |
+| The system note stays first | Regression | An opening prompt with a turn system note | `system.message`, then the marked `user.message` |
+| The older activity name writes it too | Regression | The same input on `runTurnV3` | The harness catalog receives the marked record |
+| Runtime bootstrap prompts stay out | Guard | `Continue on gpt-5.` with no sender; the internal wake-up text with a system sender; the carried-steers wake | No prompt record |
+| A held session's wake-up records nothing | Guard | The internal wake-up text, `stashedPrompts` holding the kickoff, a system sender | No prompt record |
+| A person's prompt has no marker | Guard | No `bootstrap`, a person's sender | One record without a `bootstrap` key |
+| The truth table of `isSessionOpeningPrompt` | Regression | The table of step 1a of the implementation spec | As listed |
+
+The second table holds the later attempts. "Before" is the result on `9f31fc9b`, with the same input.
+
+| Case | Input | Expected | Before |
+|---|---|---|---|
+| A retry records it when attempt 1 threw before turn start | Flag, sender, `retryCount: 1`, turn 0 | One marked record | Fails: no record |
+| A retry after a throw that followed turn start | Attempt 1, then two retries at turn 0 | One marked record in all | Passes |
+| A retry after a returned error | Attempt 1, then retries at turns 1 and 2 with `promptRecorded` | One marked record in all | Passes |
+| The fresh attempt after returned errors | Attempt 1, three retries, a handoff event, then retry count 0 at turn 4 with `promptRecorded`; then a repeat at turn 5 | One marked record; the repeat adds one without the marker | Fails: two records |
+| The fresh attempt after thrown attempts | Retry count 0 at turn 0, with and without a started turn | One marked record in both | Passes |
+| Audit finding 1a: a repeat after another prompt's handoff | Attempt 1 completes; a handoff event with no later turn; the same text and sender, no flag, turn 1 | The marked record, then one without the marker | Fails: the repeat is skipped |
+| Audit finding 1b: never twice, and no transcript read | The catalog's transcript read throws; attempt 1, a thrown retry, a returned retry, a handoff, the fresh attempt | One marked record; the read is never called | Fails: two records |
+| The same text with no handoff is a new message | Attempt 1, then the text again at turns 1 and 2 | The marked record, then two without the marker | Passes |
+| The worker's own lossy replay changes nothing | Attempt 1, a worker replay event, the text again | The marked record, then one without the marker | Passes |
+| No turn control: first attempt only | `runTurnV3`: attempt 1, a retry, a fresh attempt | One record, from attempt 1 | Fails: the fresh attempt records a second one |
+
+The third table is the known limit: a later attempt that 1.0.87 or older built has the sender and no flag.
+
+| Case | Input | Expected | Before |
+|---|---|---|---|
+| Its retry after a recorded attempt | Attempt 1, then a retry with no flag at turn 1 | One marked record | Passes |
+| Its retry after an attempt that failed before the record | A retry with no flag at turn 0 | No record, and no transcript read | Fails: the transcript rule records it |
+| Its fresh attempt after a lossy handoff | Attempt 1, three retries with no flag, a handoff, then no flag and retry count 0 at turn 4 | The marked record and a second copy without the marker | Fails: the transcript rule skips it |
+
+The last table holds the ordinary messages of an agent.
+
+| Case | Input | Expected | Before |
+|---|---|---|---|
+| A later agent message | Attempt 1, then `Also check the indexes.` from `parent agent` | The marked record, then one without the marker | Passes |
+| The same text from another sender stamp | Attempt 1, then the task text from `parent agent` | Two records; the second has no marker | Passes |
+| An agent message's retry | Attempt 1, then a retry of an agent's message | One marked record in all | Passes |
+| A plain first message of a session | An agent's plain message, turn 0, no message before it | One record with no marker | Fails: the marker |
+| An agent repeats its first message | `Run the next cycle.` three times into a session with no message | Three records with no marker, and no transcript read | Fails: the first has the marker |
+| Notices, prompts with ids and a person's prompt | A session message, a child update, a prompt with an id, a person's prompt, a prompt with no sender | One record each, no marker, no transcript read | Passes |
+| The transcript helpers are gone | The exports of `session-proxy.ts` | `mayRerunOpeningPrompt` and `openingPromptRerunState` are undefined | Fails |
 
 ## New tests: the real orchestration sends the later attempts
 
 File `packages/sdk/test/local/opening-prompt-native.test.js`. It queues a kickoff as its senders do and runs it on the native fixture. Each case reads two things. The first is the input the orchestration gave each attempt. The second is the session's `user.message` events in the CMS.
 
-Every case runs on the frozen orchestration 1.0.83 and on the live version. The lossy handoff uses a real snapshot store.
+Every case runs on the frozen orchestration 1.0.83 and on the live version, 1.0.88. The lossy handoff uses a real snapshot store.
 
 ```bash
 cd packages/sdk && node ../../node_modules/vitest/vitest.mjs run test/local/opening-prompt-native.test.js
 ```
 
-| Case | Attempt inputs proven | Expected events | Base | Round 1 |
-|---|---|---|---|---|
-| The kickoff runs at once | Attempt 1: flag, sender, turn 0 | One marked `user.message` | Fails: none | Passes |
-| Attempt 1 throws before turn start | Retry: no flag, `retryCount: 1`, turn 0, the sender, no ids | One marked `user.message` | Fails: none | Fails: none |
-| Attempt 1 records, then the model run returns an error | Retry: no flag, `retryCount: 1`, turn 1 | One marked `user.message` | Fails: none | Passes |
-| Four attempts return a lost connection | Retry counts 0, 1, 2, 3, then 0; only attempt 1 has the flag; the fresh attempt has the highest turn index | One marked `user.message`; one `session.lossy_handoff` with the orchestration's `nextStep` | Fails: one record, no marker | Fails: two records |
-
-Two checks were added for the third review. Both fail on the round 2 head, on both versions.
-
-| Case | Steps | Expected events | Round 2 |
+| Case | Attempt inputs on 1.0.88 | Events on 1.0.88 | Events on 1.0.83 (the known limit) |
 |---|---|---|---|
-| The same message twice | An agent's plain message into an empty session; the turn completes; the same message again | Two `user.message` events; only the first has the marker | Fails: one event |
-| A repeat after the lossy handoff's fresh attempt | The lossy case, then the same text and sender again | The marked event, then one without the marker | Fails: one event |
+| The kickoff runs at once | Attempt 1: flag, sender, turn 0 | One marked `user.message` | The same |
+| Attempt 1 throws before turn start | Retry: flag, `retryCount: 1`, turn 0, no `promptRecorded` | One marked `user.message` | None: the retry has no flag |
+| Attempt 1 records, then the model run returns an error | Retry: flag, `retryCount: 1`, turn 1, `promptRecorded` | One marked `user.message` | The same |
+| Four attempts return a lost connection | Retry counts 0, 1, 2, 3, then 0; every attempt has the flag; every attempt after the first has `promptRecorded` | One marked `user.message`; one `session.lossy_handoff` | The marked event and a second copy without the marker |
+| A repeat after the fresh attempt | The lossy case, then the same text and sender again, with no flag | One more event without the marker | One more event without the marker |
+| The same message twice | An agent's plain message into a session with no message; the turn completes; the same message again | Two events without the marker | The same |
+
+On `9f31fc9b` the 1.0.88 cases fail on the attempt inputs: only attempt 1 has the flag, and no attempt has `promptRecorded`.
+
+## New tests: the hold path's record
+
+File `packages/sdk/test/local/opening-prompt-held.test.js`. It drives the real turn end, `handleTurnResult`, with a gate refusal as the worker returns one. It needs no database and no model.
+
+```bash
+cd packages/sdk && node ../../node_modules/vitest/vitest.mjs run test/local/opening-prompt-held.test.js
+```
+
+| Case | Input | Expected | Before |
+|---|---|---|---|
+| The budget gate holds a kickoff | A budget refusal; a bootstrap prompt with an agent sender | One record with `budgetQueued`, the sender and `bootstrap: true` | Fails: the label `agent kickoff`, no marker |
+| The workspace gate holds a kickoff | A workspace refusal; the same prompt | One record with `workspaceQueued`, the sender and `bootstrap: true` | Fails: the label, no marker |
+| A bootstrap prompt with no sender | A budget refusal; no sender | The label `agent kickoff`, no marker | Passes |
+| A person's held prompt | A budget refusal; a person's sender, no flag | The person's sender, no marker | Passes |
 
 ## New tests: a full worker starts the sessions
 
@@ -174,7 +199,7 @@ node scripts/check-repository-privacy.mjs
 | Command | Covers | Why it matters here |
 |---|---|---|
 | The first five `test/local` files | The `runTurn` record step with a fake catalog | They pin the exact records of ordinary, system-only, carried and Workflow turns |
-| The nine further `test/local` files | Sessions that an agent or a Workflow starts, on a scripted worker or the native fixture; titles; retries and a lossy handoff of a person's prompt | Every agent-started session now gets one more event, and some turns make one more read |
+| The nine further `test/local` files | Sessions that an agent or a Workflow starts, on a scripted worker or the native fixture; titles; retries and a lossy handoff of a person's prompt | Every agent-started session now gets one more event, and a retry in 1.0.88 keeps its prompt's flag |
 | The seven `test/unit` files | Source pins on `session-proxy.ts`, the turn input wire shape, regeneration, the distiller and title readers | They read text or events near the changed code |
 | `npm run test:ui` | Every `ui/core` test, including `agent-kickoff-attribution` and `chat-activity` | They pin kickoff rows, call rows and strict message shapes |
 | `npm run lint` | `tsc --noEmit` on the SDK | The new helpers and the changed block type-check |
@@ -187,7 +212,7 @@ The counts of both runs are in the implementation report.
 | Suite | Reason |
 |---|---|
 | `test/local/sub-agents/*.test.js`, `session-regen.test.js`, `transcript-selection.test.js` | They call a live model through GitHub Copilot. The dev pod has no GitHub token. The scripted-worker and native-fixture files above cover the same paths without a model. The pull request's CI runs these suites. |
-| The full local suite, `--all-providers`, HorizonDB | Excluded by the task's rules. No storage or migration change. |
+| The full local suite, `--all-providers`, HorizonDB | Not run for the issue alone. The batch 3 pull request ran them on the combined head; see its batch document. |
 | Browser end-to-end tests and a deployed test portal | Excluded by the task's rules; the row is covered at the line-model level. |
 | Live model tests | No prompt, skill or adapter change |
 
