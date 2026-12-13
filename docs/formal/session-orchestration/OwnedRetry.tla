@@ -26,7 +26,7 @@
 (* `handleGenericRetry`, `ExhaustMode = "fix"` sets `state.blockedError`,  *)
 (* writes an error `latestResponse`, records one durable `session.error`   *)
 (* event, and notifies `parentSessionId` (`HasParent = TRUE`) with a       *)
-(* failed `[CHILD_UPDATE]`. `Park` (`dequeueMessages`) keeps `customStatus`*)
+(* failed `[CHILD_UPDATE]`. `Park` (`drain`) keeps `customStatus`          *)
 (* at `"error"` while `blockedError` is set, `StatusRead` (`_getSessionInfo`*)
 (* via `resolveStaleRunningRowRecovery`) leaves `cmsState = "error"` alone *)
 (* while `customStatus = "error"`, and a later succeeding turn clears      *)
@@ -78,7 +78,7 @@ VARIABLES
     latestResp,   \* ex1: RESPONSE_LATEST_KEY ("none", "error", "completed")
     parentNotified, \* ex1: [CHILD_UPDATE type=failed state=failed] sent to parent
     parentCount,  \* ex1: count of failed child updates sent to parent
-    parked,       \* ex1: session reached dequeueMessages park
+    parked,       \* ex1: session reached the park in drain (queue.ts)
     recovered,    \* ex1: a later turn succeeded after terminal exhaustion
     gh
 vars == <<owed, key, prompt, turn, timer, failed, cans, shutdown, owedCount, dispatched, terminal, rep, repCount,
@@ -175,7 +175,7 @@ DispatchOther ==
 
 (* A turn ends; the retry's key is spent; a released wait is armed again   *)
 (* (settleQueuedWorkAfterDecide) and a kept agent wait's poll runs.       *)
-(* In 1.0.88 (turn.ts 735-738), a non-error turn clears blockedError even  *)
+(* In 1.0.88 (turn.ts 763-767), a non-error turn clears blockedError even  *)
 (* when the prompt was already queued in the FIFO before exhaustion.       *)
 FinishTurn ==
     /\ turn \in {"retry", "other"}
@@ -212,7 +212,7 @@ RetryExhausted ==
     /\ parentCount' = IF ExhaustMode = "fix" /\ HasParent /\ Fault # "omit-parent-notice" THEN parentCount + 1 ELSE parentCount
     /\ UNCHANGED <<owed, prompt, failed, cans, shutdown, owedCount, dispatched, repCount, recovered, gh>>
 
-(* dequeueMessages parks when no turn or queued prompt is ready (queue.ts  *)
+(* drain parks when no turn or queued prompt is ready (queue.ts            *)
 (* 988-998): publishes "error" iff blockedError is set, otherwise "idle".  *)
 Park ==
     /\ turn = "none" /\ owed = "none" /\ ~prompt /\ ~parked
