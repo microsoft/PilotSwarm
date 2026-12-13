@@ -2784,7 +2784,7 @@ export class SessionManager {
         this.sessionModelRoutings.delete(sessionId);
 
         // Issue 317: one rename, then the delete (session-store.ts discardLocalDir).
-        removeLocalSessionDir(this.sessionStateDir, sessionId);
+        await removeLocalSessionDir(this.sessionStateDir, sessionId);
 
         if (this.sessionStore) {
             try {
@@ -2816,7 +2816,7 @@ export class SessionManager {
         this.sessionModelRoutings.delete(sessionId);
 
         // Issue 317: one rename, then the delete (session-store.ts discardLocalDir).
-        removeLocalSessionDir(this.sessionStateDir, sessionId);
+        await removeLocalSessionDir(this.sessionStateDir, sessionId);
 
         if (this.sessionStore && epoch > 0) {
             try {
@@ -2905,7 +2905,7 @@ export class SessionManager {
      * sessions are dehydrated the old way so their only copy is preserved.
      * Returns the number of sessions reclaimed.
      */
-    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla IdleSweepLocalDelete, IdleSweepProbe, DrainStart, SweepDecide, SweepDeleteTear, ReapSwap, ReapExtract
+    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla IdleSweepLocalDelete, IdleSweepProbe, DrainStart, SweepDecide, SweepDeleteTear, ReapRoot
     async sweepIdleSessions(evictAfterMs: number): Promise<number> {
         if (!(evictAfterMs > 0)) return 0;
         const now = Date.now();
@@ -2985,7 +2985,7 @@ export class SessionManager {
                     if (committedMarker) {
                         // Committed snapshot in the store — pure local delete.
                         // TLA+: docs/formal/session-orchestration/SnapshotStore.tla IdleSweepLocalDelete, DrainStart, SweepDeleteTear
-                        removeLocalSessionDir(this.sessionStateDir, sessionId);
+                        await removeLocalSessionDir(this.sessionStateDir, sessionId);
                         emitSessionManagerTrace(sessionId, `evicted (committed at v${committedMarker.version}); local cache reclaimed`);
                     } else if (this.sessionStore) {
                         // Unmarked dir. If the store already holds a VERSIONED
@@ -2999,11 +2999,11 @@ export class SessionManager {
                             // It is not the only copy of anything: the store keeps the last commit (or nothing), so the
                             // dir is deleted locally without probing or uploading.
                             // TLA+: docs/formal/session-orchestration/SnapshotStore.tla IdleSweepLocalDelete, DrainStart, SweepDeleteTear
-                            removeLocalSessionDir(this.sessionStateDir, sessionId);
+                            await removeLocalSessionDir(this.sessionStateDir, sessionId);
                             emitSessionManagerTrace(sessionId, "evicted a dirty uncommitted turn dir; the store keeps its last commit", { level: "warn" });
                         } else if (probedHead?.exists && !probedHead.legacy) {
                             // TLA+: docs/formal/session-orchestration/SnapshotStore.tla SweepDecide
-                            removeLocalSessionDir(this.sessionStateDir, sessionId);
+                            await removeLocalSessionDir(this.sessionStateDir, sessionId);
                             emitSessionManagerTrace(sessionId, `evicted (store versioned at v${probedHead.version}); stale unmarked cache reclaimed`);
                         } else {
                             // Legacy session: its local files may be the only copy.
@@ -3038,9 +3038,10 @@ export class SessionManager {
         // Issue 317: an old temp root may still belong to a running hydrate (in
         // this process or in another one that shares the folder). The root is
         // taken by one rename before it is deleted (discardLocalDir), never
-        // deleted in place: the hydrate then finds no root under the root's name
-        // and fails (swapInSessionDir) instead of putting a damaged folder in place.
-        // TLA+: docs/formal/session-orchestration/SnapshotStore.tla ReapSwap, ReapExtract
+        // deleted in place. The hydrate installs its root by one rename of the
+        // same entry (swapInSessionDir), so exactly one of the two succeeds: a
+        // root that this reaper took is never put in place.
+        // TLA+: docs/formal/session-orchestration/SnapshotStore.tla ReapRoot
         try {
             for (const entry of fs.readdirSync(this.sessionStateDir, { withFileTypes: true })) {
                 if (!entry.isDirectory()) continue;
@@ -3048,7 +3049,7 @@ export class SessionManager {
                 const orphan = path.join(this.sessionStateDir, entry.name);
                 try {
                     if (now - fs.statSync(orphan).mtimeMs > 3_600_000) {
-                        discardLocalDir(orphan);
+                        await discardLocalDir(orphan);
                     }
                 } catch {}
             }
@@ -5048,7 +5049,7 @@ export class SessionManager {
                     );
                     options?.onCheckpointFallback?.();
                     try {
-                        removeLocalSessionDir(this.sessionStateDir, sessionId);
+                        await removeLocalSessionDir(this.sessionStateDir, sessionId);
                     } catch {}
                 } else {
                     const message = lastDestroyError

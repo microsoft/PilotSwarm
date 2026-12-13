@@ -340,7 +340,7 @@ export async function runTurnPreamble(ctx: TurnLifecycleContext): Promise<TurnPr
         // Issue 317: the untrusted folder leaves the session's name by one rename before it is
         // deleted, so a delete that stops part-way never leaves a partial folder that looks clean.
         // TLA+: docs/formal/session-orchestration/SnapshotStore.tla StartTurn, DiscardTear
-        removeLocalSessionDir(ctx.sessionStateDir, ctx.sessionId);
+        await removeLocalSessionDir(ctx.sessionStateDir, ctx.sessionId);
         return { kind: "fresh", baseVersion: 0, lossy, uncommittedDiscard };
     }
 

@@ -12,13 +12,14 @@
  *     hydrate put the damaged folder in place.
  *
  * Third pass: one rule closes F1, F1b and the reaper race in both stores (a folder leaves its
- * name by one rename before it is deleted), and a condition on the legacy upload closes F2.
+ * name by one rename before it is deleted, and a hydrate installs its temp root by one rename
+ * of the entry that the reaper takes), and a condition on the legacy upload closes F2.
  */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto, { randomUUID } from "node:crypto";
-import { Readable } from "node:stream";
+import { Readable, Writable } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SessionBlobStore } from "../../src/blob-store.ts";
 import { FilesystemSessionStore } from "../../src/session-store.ts";
@@ -39,7 +40,6 @@ afterEach(() => {
 function makeMemoryContainer() {
     const blobs = new Map();
     let etagCounter = 0;
-    const hooks = { beforeUploadFile: null };
     const notFound = () => Object.assign(new Error("The specified blob does not exist."), {
         statusCode: 404,
         details: { errorCode: "BlobNotFound" },
@@ -69,7 +69,6 @@ function makeMemoryContainer() {
                     put(name, body, options.metadata);
                 },
                 async uploadFile(filePath, options = {}) {
-                    if (hooks.beforeUploadFile) await hooks.beforeUploadFile(name);
                     checkConditions(name, options.conditions);
                     put(name, fs.readFileSync(filePath), options.metadata);
                 },
@@ -85,7 +84,7 @@ function makeMemoryContainer() {
         },
         async *listBlobsFlat() {},
     };
-    return { containerClient, blobs, hooks };
+    return { containerClient, blobs };
 }
 
 /** The two session stores. Each test runs on both: the rules are the same for both. */
@@ -127,47 +126,45 @@ function makeHarness(kind = "blob") {
     };
     const hasStoredLegacy = () => (kind === "blob" ? memory.blobs.has(`${sessionId}.tar.gz`) : fs.existsSync(legacyTar));
 
-    /**
-     * Another worker commits version 1 (turn key "t1") after this worker's legacy path has
-     * probed the store and before it writes. Blob: the commit runs at the start of the legacy
-     * upload call. Filesystem: the commit's two files, made by a real commit in a second store
-     * folder, are copied in when the legacy path reaches its write (its lock, or its rename).
-     */
-    const commitFromOtherWorkerBeforeLegacyWrite = async () => {
+    /** A second worker of the same session: its own local folder, the same store. */
+    const otherWorkerStore = () => {
         const otherStateDir = path.join(root, "other-session-state");
         fs.mkdirSync(otherStateDir, { recursive: true });
         makeSessionLayout(otherStateDir, sessionId, "other-worker");
-        if (kind === "blob") {
-            memory.hooks.beforeUploadFile = async (name) => {
-                if (name !== `${sessionId}.tar.gz`) return;
-                memory.hooks.beforeUploadFile = null;
-                await makeStore(otherStateDir).commitSnapshot(sessionId, { baseVersion: 0, turnKey: "t1" });
-            };
-            return;
-        }
-        const otherStoreDir = path.join(root, "other-store");
-        await new FilesystemSessionStore(otherStoreDir, otherStateDir).commitSnapshot(sessionId, { baseVersion: 0, turnKey: "t1" });
-        let landed = false;
-        const land = () => {
-            if (landed) return;
-            landed = true;
-            for (const name of fs.readdirSync(otherStoreDir)) fs.copyFileSync(path.join(otherStoreDir, name), path.join(storeDir, name));
-        };
-        const realMkdir = fs.mkdirSync.bind(fs);
-        const realRename = fs.renameSync.bind(fs);
-        vi.spyOn(fs, "mkdirSync").mockImplementation((p, options) => {
-            if (path.resolve(String(p)) === path.join(storeDir, `${sessionId}.cas.lock`)) land();
-            return realMkdir(p, options);
+        return makeStore(otherStateDir);
+    };
+
+    /**
+     * Hold this worker's legacy path (checkpoint or dehydrate) after its probe, while it writes
+     * its archive: the archive's bytes are written, the end of the file is held back.
+     * `started` resolves when the legacy path has probed and is archiving; `release()` lets it
+     * go on to its write.
+     */
+    const holdLegacyArchive = () => {
+        const realCreateWriteStream = fs.createWriteStream.bind(fs);
+        let release;
+        const gate = new Promise((resolve) => { release = resolve; });
+        let reached;
+        const started = new Promise((resolve) => { reached = resolve; });
+        vi.spyOn(fs, "createWriteStream").mockImplementation((p, options) => {
+            const name = path.basename(String(p));
+            // blob store: <tmp>/<id>.tar; filesystem store: <store>/<id>.tar.gz.staging-...
+            if (name !== `${sessionId}.tar` && !name.startsWith(`${sessionId}.tar.gz.staging-`)) {
+                return realCreateWriteStream(p, options);
+            }
+            const file = realCreateWriteStream(p, options);
+            reached();
+            return new Writable({
+                write(chunk, encoding, callback) { file.write(chunk, encoding, callback); },
+                final(callback) { gate.then(() => file.end(callback)); },
+            });
         });
-        vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
-            if (path.resolve(String(to)) === legacyTar) land();
-            return realRename(from, to);
-        });
+        return { started, release };
     };
 
     return {
         kind, root, sessionStateDir, sessionId, sessionDir, store, memory, ctxFor,
-        truncateStoredLegacy, hasStoredLegacy, commitFromOtherWorkerBeforeLegacyWrite,
+        storeDir, truncateStoredLegacy, hasStoredLegacy, otherWorkerStore, holdLegacyArchive,
     };
 }
 
@@ -239,12 +236,18 @@ function holdExtractOpen(sessionId) {
     return { delivered, release };
 }
 
+/** The folder that holds the extracted session files in a hydrate's temp root (or in a temp root that was moved). */
+function extractedFolder(root, sessionId) {
+    const nested = path.join(root, sessionId);
+    return fs.existsSync(nested) ? nested : root;
+}
+
 /** The hydrate's temp root, once every file in `names` is extracted under it. */
 async function extractedTempRoot(sessionStateDir, sessionId, names) {
     const deadline = Date.now() + 15_000;
     for (;;) {
         const root = fs.readdirSync(sessionStateDir).find((name) => name.startsWith(`.ps-hydrate-${sessionId}-`));
-        if (root && names.every((name) => fs.existsSync(path.join(sessionStateDir, root, sessionId, name)))) {
+        if (root && names.every((name) => fs.existsSync(path.join(extractedFolder(path.join(sessionStateDir, root), sessionId), name)))) {
             return path.join(sessionStateDir, root);
         }
         if (Date.now() > deadline) throw new Error(`the hydrate did not extract ${names.join(", ")} into a temp root`);
@@ -269,7 +272,7 @@ async function reapTempRootPartWay(h, tempRoot, victims) {
         const resolved = path.resolve(String(p));
         if (torn === 0 && path.dirname(resolved) === h.sessionStateDir && path.basename(resolved).includes(rootName)) {
             torn++;
-            for (const victim of victims) realRm(path.join(resolved, h.sessionId, victim), { recursive: true, force: true });
+            for (const victim of victims) realRm(path.join(extractedFolder(resolved, h.sessionId), victim), { recursive: true, force: true });
             throw Object.assign(new Error(`ENOTEMPTY: directory not empty, rmdir '${resolved}'`), { code: "ENOTEMPTY" });
         }
         return realRm(p, options);
@@ -279,6 +282,35 @@ async function reapTempRootPartWay(h, tempRoot, victims) {
     await manager.sweepIdleSessions(1_000);
     warnSpy.mockRestore();
     return torn;
+}
+
+/**
+ * A reaper in another process takes the hydrate's temp root while the hydrate's installing
+ * rename is in flight. rename(2) resolves the folder that holds its source first, and looks
+ * the source up in that folder afterwards; the other process can run between the two. At that
+ * point of the first rename onto the session's name, this helper does what that reaper does:
+ * it moves the temp root to a `.ps-evict-` name and removes `victims` from it. Then it completes
+ * the rename as the kernel does: in the folder that was resolved, wherever that folder is now.
+ */
+function reapDuringInstallRename(h, victims) {
+    const realRename = fs.renameSync.bind(fs);
+    let fired = 0;
+    vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+        if (fired || path.resolve(String(to)) !== h.sessionDir) return realRename(from, to);
+        fired++;
+        const source = path.resolve(String(from));
+        const resolvedParent = fs.statSync(path.dirname(source));
+        const rootName = fs.readdirSync(h.sessionStateDir).find((name) => name.startsWith(`.ps-hydrate-${h.sessionId}-`));
+        const reaped = path.join(h.sessionStateDir, `.ps-evict-${rootName}-other-process`);
+        realRename(path.join(h.sessionStateDir, rootName), reaped);
+        for (const victim of victims) fs.rmSync(path.join(extractedFolder(reaped, h.sessionId), victim), { recursive: true, force: true });
+        const parentNow = [h.sessionStateDir, reaped].find((dir) => {
+            const stat = fs.statSync(dir);
+            return stat.dev === resolvedParent.dev && stat.ino === resolvedParent.ino;
+        });
+        return realRename(path.join(parentNow, path.basename(source)), to);
+    });
+    return () => fired;
 }
 
 describe.each(STORE_KINDS)("issue 317: a local delete or extract that stops part-way (F1, F1b), %s store", (kind) => {
@@ -392,9 +424,17 @@ describe.each(STORE_KINDS)("issue 317 item 4: a legacy write after a stale probe
             const localEvents = fs.readFileSync(path.join(h.sessionDir, "events.jsonl"), "utf8");
             vi.spyOn(console, "warn").mockImplementation(() => {});
 
-            // Another worker commits version 1 after this worker's probe saw an empty store.
-            await h.commitFromOtherWorkerBeforeLegacyWrite();
-            const outcome = await h.store[op](h.sessionId).then(() => "written", (error) => error);
+            // This worker's legacy path probes an empty store and starts to archive. Another
+            // worker then commits version 1 to the same store. Then the legacy path writes.
+            const hold = h.holdLegacyArchive();
+            const attempt = h.store[op](h.sessionId).then(() => "written", (error) => error);
+            try {
+                await hold.started;
+                await h.otherWorkerStore().commitSnapshot(h.sessionId, { baseVersion: 0, turnKey: "t1" });
+            } finally {
+                hold.release();
+            }
+            const outcome = await attempt;
             vi.restoreAllMocks();
 
             const head = await h.store.probeSnapshot(h.sessionId);
@@ -408,6 +448,36 @@ describe.each(STORE_KINDS)("issue 317 item 4: a legacy write after a stale probe
             // The caller's next attempt probes again, sees the commit, and writes nothing.
             await h.store[op](h.sessionId);
             expect((await h.store.probeSnapshot(h.sessionId)).version).toBe(1);
+        });
+    }
+});
+
+// The filesystem store reads its head from a file. A head that cannot be read is unknown, not
+// absent: a legacy write must not go on (the blob store's rule for a failed probe).
+describe("issue 317: a legacy write on a head that cannot be read, filesystem store", () => {
+    for (const op of ["checkpoint", "dehydrate"]) {
+        it(`${op}: an unreadable head is unknown; the versioned commit is kept`, async () => {
+            const h = makeHarness("filesystem");
+            makeSessionLayout(h.sessionStateDir, h.sessionId, "legacy-only");
+            await h.otherWorkerStore().commitSnapshot(h.sessionId, { baseVersion: 0, turnKey: "t1" });
+
+            const metaFile = path.join(h.storeDir, `${h.sessionId}.meta.json`);
+            const realReadFile = fs.readFileSync.bind(fs);
+            vi.spyOn(fs, "readFileSync").mockImplementation((p, options) => {
+                if (path.resolve(String(p)) === metaFile) {
+                    throw Object.assign(new Error(`EACCES: permission denied, open '${metaFile}'`), { code: "EACCES" });
+                }
+                return realReadFile(p, options);
+            });
+            const outcome = await h.store[op](h.sessionId).then(() => "written", (error) => error);
+            vi.restoreAllMocks();
+
+            const head = await h.store.probeSnapshot(h.sessionId);
+            expect(head.version).toBe(1);
+            expect(head.turnKey).toBe("t1");
+            expect(outcome).toBeInstanceOf(Error);
+            expect(outcome.code).toBe("EACCES");
+            expect(fs.existsSync(path.join(h.sessionDir, "workspace.yaml"))).toBe(true);
         });
     }
 });
@@ -426,11 +496,14 @@ describe.each(STORE_KINDS)("issue 317: the sweep reaps the temp root of a runnin
 
         const hold = holdExtractOpen(h.sessionId);
         const attempt = runTurnPreamble(h.ctxFor("t2")).then(() => "hydrated", (error) => error);
-        await hold.delivered;
-        const tempRoot = await extractedTempRoot(h.sessionStateDir, h.sessionId, ["events.jsonl", "session.db", "workspace.yaml"]);
-        // The sweep's reaper takes the root. Its delete removes the conversation files, then stops.
-        expect(await reapTempRootPartWay(h, tempRoot, ["events.jsonl", "session.db"])).toBe(1);
-        hold.release();
+        try {
+            await hold.delivered;
+            const tempRoot = await extractedTempRoot(h.sessionStateDir, h.sessionId, ["events.jsonl", "session.db", "workspace.yaml"]);
+            // The sweep's reaper takes the root. Its delete removes the conversation files, then stops.
+            expect(await reapTempRootPartWay(h, tempRoot, ["events.jsonl", "session.db"])).toBe(1);
+        } finally {
+            hold.release();
+        }
         const outcome = await attempt;
         vi.restoreAllMocks();
 
@@ -444,6 +517,28 @@ describe.each(STORE_KINDS)("issue 317: the sweep reaps the temp root of a runnin
         expect(outcome.message).toMatch(/temp root .* was removed while the hydrate ran/);
     });
 
+    it("hydrateSnapshot: a temp root that another process reaps during the installing rename is not put in place", async () => {
+        const h = makeHarness(kind);
+        makeSessionLayout(h.sessionStateDir, h.sessionId, "golden");
+        await runSavedTurn(h, "t1");
+        const savedEvents = fs.readFileSync(path.join(h.sessionDir, "events.jsonl"), "utf8");
+        writeTurnSentinel(h.sessionDir, "t2");
+        fs.writeFileSync(path.join(h.sessionDir, "events.jsonl"), "unsaved turn t2\n");
+
+        const reapedCount = reapDuringInstallRename(h, ["events.jsonl", "session.db"]);
+        const outcome = await runTurnPreamble(h.ctxFor("t2")).then(() => "hydrated", (error) => error);
+        expect(reapedCount()).toBe(1);
+        vi.restoreAllMocks();
+
+        // The install and the reap are renames of one entry: the reap won, so the install failed.
+        const pre = await runTurnPreamble(h.ctxFor("t2"));
+        expect(pre.baseVersion).toBe(1);
+        expect(fs.existsSync(path.join(h.sessionDir, "session.db"))).toBe(true);
+        expect(fs.readFileSync(path.join(h.sessionDir, "events.jsonl"), "utf8")).toBe(savedEvents);
+        expect(outcome).toBeInstanceOf(Error);
+        expect(outcome.message).toMatch(/temp root .* was removed while the hydrate ran/);
+    });
+
     it("hydrate (legacy): a reaped temp root is not put in place", async () => {
         const h = makeHarness(kind);
         makeSessionLayout(h.sessionStateDir, h.sessionId, "legacy-only");
@@ -452,10 +547,13 @@ describe.each(STORE_KINDS)("issue 317: the sweep reaps the temp root of a runnin
 
         const hold = holdExtractOpen(h.sessionId);
         const attempt = h.store.hydrate(h.sessionId).then(() => "hydrated", (error) => error);
-        await hold.delivered;
-        const tempRoot = await extractedTempRoot(h.sessionStateDir, h.sessionId, ["events.jsonl", "session.db", "workspace.yaml"]);
-        expect(await reapTempRootPartWay(h, tempRoot, ["events.jsonl", "session.db"])).toBe(1);
-        hold.release();
+        try {
+            await hold.delivered;
+            const tempRoot = await extractedTempRoot(h.sessionStateDir, h.sessionId, ["events.jsonl", "session.db", "workspace.yaml"]);
+            expect(await reapTempRootPartWay(h, tempRoot, ["events.jsonl", "session.db"])).toBe(1);
+        } finally {
+            hold.release();
+        }
         const outcome = await attempt;
         vi.restoreAllMocks();
 

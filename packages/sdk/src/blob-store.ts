@@ -260,7 +260,7 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
                     version: head.version,
                 });
                 // TLA+: docs/formal/session-orchestration/SnapshotStore.tla LegacyDelete
-                removeLocalSessionDir(this.sessionStateDir, sessionId);
+                await removeLocalSessionDir(this.sessionStateDir, sessionId);
                 return;
             }
         } catch (probeErr: unknown) {
@@ -323,7 +323,7 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
 
             // Remove local files
             // TLA+: docs/formal/session-orchestration/SnapshotStore.tla LegacyDelete, LegacyDeleteCrash
-            removeLocalSessionDir(this.sessionStateDir, sessionId);
+            await removeLocalSessionDir(this.sessionStateDir, sessionId);
             logBlobStore("info", sessionId, "dehydrate complete", {
                 container: this.containerName,
                 tarSizeBytes,
@@ -343,10 +343,10 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
     /**
      * Hydrate a session: download tar from blob, extract to local disk.
      * The blob always replaces the local session files: they are removed first.
-     * The archive is extracted into a temp root and renamed into place (issue 317,
-     * second pass), so an extract that stops part-way leaves no local folder.
+     * The archive is extracted into a temp root, which is renamed into place (issue 317),
+     * so an extract that stops part-way leaves no local folder.
      */
-    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla Hydrate, ExtractTear, ReapExtract
+    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla Hydrate, ExtractTear, HydrateBegin, HydrateInstall
     async hydrate(sessionId: string, epoch?: number): Promise<void> {
         // Legacy whole-dir restore; epoch chains hydrate via hydrateSnapshot
         // (atomic swap), so this path never sees them.
@@ -363,7 +363,7 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
 
         // Always download from blob: any stale local files go first, as before,
         // now through one rename, so a failed download leaves no local folder.
-        removeLocalSessionDir(this.sessionStateDir, sessionId);
+        await removeLocalSessionDir(this.sessionStateDir, sessionId);
         const tarBlob = this.containerClient.getBlockBlobClient(`${sessionId}.tar.gz`);
         const tarPath = path.join(os.tmpdir(), `${sessionId}.tar`);
 
@@ -377,8 +377,8 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
             fs.mkdirSync(this.sessionStateDir, { recursive: true });
             const tempRoot = fs.mkdtempSync(path.join(this.sessionStateDir, `.ps-hydrate-${sessionId}-`));
             try {
-                await extractSessionArchive(tempRoot, tarPath, codec);
-                // TLA+: docs/formal/session-orchestration/SnapshotStore.tla Hydrate, ExtractTear, ReapExtract
+                await extractSessionArchive(tempRoot, tarPath, codec, true);
+                // TLA+: docs/formal/session-orchestration/SnapshotStore.tla Hydrate, ExtractTear, HydrateInstall
                 await swapInSessionDir(tempRoot, sessionId, sessionDir);
             } finally {
                 removeHydrateTempRoot(tempRoot);
@@ -488,8 +488,8 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
     /**
      * Issue 317 item 4: the legacy upload of checkpoint and dehydrate carries the condition of
      * the probe that allowed it, as a versioned commit does. A versioned commit (or any other
-     * write) that lands between the probe and the upload makes the upload fail: nothing is
-     * written, the local files are kept, and the caller gets {@link legacyWriteLostError}.
+     * write) that lands between the probe and the upload makes the upload fail: that snapshot
+     * is not replaced, the local files are kept, and the caller gets {@link legacyWriteLostError}.
      */
     // TLA+: docs/formal/session-orchestration/SnapshotStore.tla LegacyStep
     private async uploadLegacyTar(
@@ -507,6 +507,7 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
                 logBlobStore("warn", sessionId, `${operation} upload lost its condition: the snapshot changed after the probe; keeping local files`, {
                     container: this.containerName,
                     status: error.statusCode,
+                    code: error?.details?.errorCode ?? error?.code,
                 });
                 throw legacyWriteLostError(sessionId, operation);
             }
@@ -830,7 +831,7 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
         }
     }
 
-    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla Hydrate, StartTurn, SwapTear, SwapCrashAbsent, SwapCrashUnmarked, ReapSwap
+    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla Hydrate, StartTurn, SwapTear, SwapCrashAbsent, SwapCrashUnmarked, HydrateBegin, HydrateInstall
     async hydrateSnapshot(sessionId: string, epoch?: number): Promise<SnapshotHydrateResult> {
         const sessionDir = path.join(this.sessionStateDir, sessionId);
         const blob = this.containerClient.getBlockBlobClient(this.snapshotBlobName(sessionId, epoch));
@@ -848,9 +849,9 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
             fs.mkdirSync(this.sessionStateDir, { recursive: true });
             const tempRoot = fs.mkdtempSync(path.join(this.sessionStateDir, `.ps-hydrate-${sessionId}-`));
             try {
-                await extractSessionArchive(tempRoot, tarPath, codec);
+                await extractSessionArchive(tempRoot, tarPath, codec, true);
                 faultPoint("store.hydrate.before-swap");
-                // TLA+: docs/formal/session-orchestration/SnapshotStore.tla SwapTear, SwapCrashAbsent, ReapSwap
+                // TLA+: docs/formal/session-orchestration/SnapshotStore.tla SwapTear, SwapCrashAbsent, HydrateInstall
                 if (!(await swapInSessionDir(tempRoot, sessionId, sessionDir))) {
                     throw new Error(`Snapshot archive for ${sessionId} did not contain the session directory`);
                 }
