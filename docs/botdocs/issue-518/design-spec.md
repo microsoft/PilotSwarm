@@ -1,6 +1,6 @@
 # Issue 518: Copilot SDK 2 Image Attachments on Per-Session Tokens
 
-Status: Proposed  
+Status: Implemented  
 Pinned commit: `microsoft/PilotSwarm` `e72cfe00e24789d31ffe01a3d436da98e38e20dc`
 
 ## Summary
@@ -69,10 +69,14 @@ Suppose `tok-alice` is temporarily rejected with `HTTP 401` and no cached entry 
 
 ## What the fix does not cover
 
-- **Declared provider vision overrides catalog reads.** When a model declares `vision` in provider configuration, `getModelVisionInfo` skips the catalog on both SDKs and applies the declared limits or PilotSwarm's cap of 4. For example, a provider model declaring `vision: {}` never queries `models.list`.
-- **Stale cache fallback on refresh failure.** Suppose a previous catalog read succeeded for the same token and a 5-minute refresh fails. The error is logged, and the stale entry keeps serving turns. For example, a transient network error 6 minutes after a valid read does not drop images.
-- **SDK 2 clients lacking `rpc.models.list` on a distinct token.** A client stub that omits `rpc.models.list` cannot serve a distinct session token on SDK 2. It fails closed with a logged `lookupError` instead of falling back to the worker default account.
-- **Auxiliary model list callers.** The standalone `listModels` activity and `resolveCapiUtilityModel` do not run per-session image gating and remain unchanged.
+| Case | Behavior and example |
+|---|---|
+| Declared provider `vision` | Skips the Copilot catalog on both SDKs and applies declared limits or PilotSwarm's cap of 4. For example, `vision: {}` never queries `models.list`. |
+| Stale cache on refresh failure | Logs the refresh error and keeps serving the prior cached entry. For example, a transient network error 6 minutes after a valid read keeps images working. |
+| SDK 2 client lacking `rpc.models.list` on a distinct token | Fails closed with a logged `lookupError` instead of falling back to the worker default account. For example, a stripped client stub drops images as `vision_check_failed`. |
+| Auxiliary model list callers | The standalone `listModels` activity and `resolveCapiUtilityModel` do not run per-session image gating and remain unchanged. |
+| Live verification of experimental `gitHubToken` on `models.list` | Every regression test mocks `client.rpc.models.list`. No live runtime check verified that `@microsoft/copilot-sdk` 2.0.6 honours `gitHubToken` across two accounts. |
+| BYOK models with undeclared vision and no Copilot token | A non-GitHub model without declared `vision` still queries the Copilot catalog. Without a worker token, each image turn warns and drops with `vision_check_failed`. |
 
 ## Rejected alternatives
 
