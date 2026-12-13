@@ -104,7 +104,7 @@ The first form of this fix set the bit whenever an attempt returned an error. "R
 | --- | --- |
 | A later attempt that orchestration 1.0.87 or older built | It has no flag, and the worker reads no transcript. A retry after a first attempt that failed before the record leaves no row. A fresh attempt after a lossy handoff is recorded as a second copy. |
 | A plain first message of an agent | It no longer gets the marker. Only a kickoff has it. |
-| The hold path's write runs again when its reply is lost | The held record is written twice. This holds for every held prompt, on main too. It is follow-up 3. |
+| Three cases of a first prompt that a gate holds | The row can be missing or can show twice. See "The exact guarantee for the first prompt". It is follow-up 3. |
 
 The issue's design document has the full rule and the relaxed rule: [design](../issue-513/design-spec.md).
 
@@ -171,7 +171,7 @@ The parent's record is written before the delete on main too, so the batch does 
 | --- | --- |
 | 1 | Give the parent's list its own status for a child that is parked in `error`. Then the parent's own count holds the child while it is parked. |
 | 2 | Issue `#193`: write the parent's record `session.child_cleanup_completed` after the database delete, or correct it when the delete fails. |
-| 3 | Issue `#513`: let the catalog deduplicate the hold path's write. An activity whose reply is lost runs again and writes the held record twice. This holds for every held prompt. |
+| 3 | Issue `#513`: one confirmed, idempotent write for held prompts. It closes the three hold cases of "The exact guarantee for the first prompt". An ordinary held prompt on main has the same cases. |
 | 4 | Issue `#515`: let the orchestration path ask the catalog for the child count before it refuses a spawn. No activity of today returns that count. See ruling R5 (a). |
 | 5 | Tell a parked child from a child in a retry backoff, for `wait_for_agents` and for the parent's own count. The listing's status reads `error` for both. See ruling R5 (b). |
 
@@ -234,10 +234,22 @@ That form read the session row only when a gate refused. The read now runs whene
 | One optional field of the turn activity's result, `promptRecorded` | Only an error result or a gate's wait of a first prompt's attempt has it. |
 | One read of the session row | Only when a first prompt's attempt ends before its turn start. |
 
-| Case that stays open | Why |
-| --- | --- |
-| The hold path's write runs again when its reply is lost | The record is written twice. This holds for every held prompt, on main too. It is follow-up 3. |
-| An abandoned attempt starts its turn after a gate refused the retry | It needs a worker that lost its session lock and still runs. The model does not cover it. |
+### The exact guarantee for the first prompt
+
+A session's first prompt has one record, except in three cases. Each of them needs a gate that holds the prompt.
+
+| Hold case | Result | On main, for an ordinary held prompt |
+| --- | --- | --- |
+| (a) The hold's event write fails. The writer is best-effort. | No record | The same |
+| (b) The hold activity's reply is lost after its write, and the activity runs again. | Two records | The same |
+| (c) An abandoned attempt starts its turn late, after the hold's write. | Two records | The same |
+
+Each case changes the transcript only: the model still gets the prompt. Before this batch, main recorded no first prompt at all.
+The follow-up is one confirmed, idempotent write for held prompts (follow-up 3).
+
+A third read-only review traced 14 paths of the first prompt at head `dafe988f`. Thirteen end with exactly one record, and a real repeat adds its own record.
+It reported case (a) as a blocker. The coordinator ruled it a follow-up, for the reasons above.
+It also confirmed four things. The session-row read fits the worker, and frozen versions ignore the new fields. The wait fix adds no endless wait, and no owner rule is broken.
 
 Tests: `opening-prompt-gates.test.js` has 5 cases on the real orchestration and the real database. The 4 cases written first fail at `1dd04397`.
 `opening-prompt-held.test.js` has 21 cases with the real turn activity and the real turn end. At `1dd04397`, 7 of the first 20 fail.

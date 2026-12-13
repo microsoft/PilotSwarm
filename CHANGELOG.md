@@ -64,7 +64,9 @@ its first prompt as a `user.message` with its real sender and the marker
 the transcript started at the agent's first answer. The portal and the
 terminal draw the first prompt as one collapsed row named after its sender,
 and the session dump prints it as `First prompt (<sender>)`. The first prompt
-has one record, however many attempts its turn takes. Orchestration 1.0.88
+has one record, however many attempts its turn takes, except in three cases of
+a prompt that a budget or workspace gate holds. The design document
+(`docs/botdocs/issue-513/design-spec.md`) names them. Orchestration 1.0.88
 keeps the bootstrap flag on a retry and on the fresh attempt after a lossy
 handoff, and the worker reads no transcript. One bit, `promptRecorded`, says
 that a record step wrote the record: the turn activity's result sets it, and

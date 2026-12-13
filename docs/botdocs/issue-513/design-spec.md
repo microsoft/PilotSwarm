@@ -152,6 +152,8 @@ Every way a kickoff can run, and the number of records it leaves:
 | Attempt 1 recorded the prompt and returned an error; a gate holds the retry | The retry carries the bit, and so does its result. The hold path writes nothing. | 1 |
 | Attempt 1 recorded the prompt; four lost connections; a gate holds the fresh attempt | The fresh attempt carries the bit, and so does its result. The hold path writes nothing. | 1 |
 
+The table assumes that the hold path's one write succeeds and runs once. "What the fix does not cover" lists the three exceptions, as hold cases (a) to (c).
+
 After a hold, the prompt is in the orchestration's stash. A later turn gives the stash to the model, and no step records the prompt again.
 That turn runs on the runtime's wake-up text, which is never recorded.
 
@@ -202,12 +204,26 @@ In 1.0.88 a later attempt of each kind keeps its flag. The second path covers it
 |---|---|---|
 | Sessions created before the change | A child spawned on 0.8.24 | No record exists. The pane starts at the first answer, as before. |
 | Sessions on orchestration 1.0.87 or older | An opening prompt whose first attempt ran before the upgrade | See "Sessions that started before the upgrade (known limit)". |
-| The hold path's write runs twice | The activity that writes the held record completes, its reply is lost, and it runs again | The record is written twice. This holds for every held prompt and is older than this change. It is a follow-up. |
-| A late turn start of an abandoned attempt | A worker that lost its session lock starts the turn after a gate refused the retry | The hold path wrote the record, and the late turn start writes a second one. The model does not cover it. |
+| Hold case (a): the hold's event write fails | A gate holds the opening prompt. The hold path's event write fails, and that writer is best-effort. | No record. The prompt is still held, and the model gets it later. An ordinary held prompt on main behaves the same. |
+| Hold case (b): the hold activity runs again | The hold's write completes, the activity's reply is lost, and the activity runs again | Two records. An ordinary held prompt on main behaves the same. |
+| Hold case (c): a late turn start of an abandoned attempt | A worker that lost its session lock starts the turn after the hold's write | Two records. An ordinary held prompt on main behaves the same. |
 | An agent's plain first message | An agent sends `Start polling the train.` to a session that has no message yet | It is recorded as an ordinary message and drawn as a call row. Only a kickoff gets the first-prompt row. |
 | Workers of two versions during a rollout | Attempt 1 runs on an old worker and writes an answer, then fails; the retry runs on a new worker | The retry has no flag and records nothing, as before. The release note asks for a stop of every worker. |
 | System agents | The sweeper's `initialPrompt` | It starts through the orchestration input with no sender. It is not recorded. |
 | A kickoff wrapped whole in `[SYSTEM: ...]` | A definition whose `initialPrompt` is `[SYSTEM: Start.]` | The orchestration moves it into the turn's system note. It is recorded as `system.message`, as today. |
+
+The guarantee is exact: a session's opening prompt has one record, except in hold cases (a), (b) and (c) above.
+
+| Fact about the three hold cases | Detail |
+|---|---|
+| When they can happen | Only when a gate holds the opening prompt. A kickoff that no gate holds is not affected. |
+| Compared with main | Main writes an ordinary held prompt with the same best-effort writer, so it has the same three cases. Before this change, main recorded no opening prompt at all. |
+| Effect | The transcript only. The model still gets the prompt. |
+| In the model | `OpeningPrompt` takes the hold's write as one write that succeeds. It does not cover the three cases. |
+| Follow-up | One confirmed, idempotent write for held prompts. |
+
+A third read-only review traced 14 paths of the opening prompt at head `dafe988f`. Thirteen end with exactly one record, and a real repeat adds its own record.
+The fourteenth is hold case (a). The coordinator ruled it a follow-up, for the reasons in the table.
 
 ## Rejected alternatives
 
