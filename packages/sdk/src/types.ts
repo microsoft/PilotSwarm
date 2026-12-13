@@ -309,7 +309,10 @@ export interface TurnOptions {
     mayStillSend?: () => boolean;
     /** Model summary text for the list_available_models tool. */
     modelSummary?: string;
-    /** Internal: startup/bootstrap turn that should not be recorded as a user message. */
+    /**
+     * Internal: startup/bootstrap turn. Its prompt is recorded as a message only when it is a session's opening prompt
+     * (it carries a sender; issue 513); the runtime's own bootstrap prompts are not recorded.
+     */
     bootstrap?: boolean;
     /**
      * F-C3: the turn of a ROOT session whose prompt is only the runtime's own words (the internal system-only prompt of a
@@ -1506,6 +1509,7 @@ export interface OrchestrationInput {
         reason: string;
         shouldRehydrate: boolean;
         waitPlan?: { shouldDehydrate: boolean; resetAffinityOnDehydrate: boolean; preserveAffinityOnHydrate: boolean };
+        interruptKind?: "child" | "user";
         budget?: boolean;
         gate?: "budget" | "workspace";
     };

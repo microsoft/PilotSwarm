@@ -14,6 +14,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FilesystemSessionStore } from "../../src/session-store.ts";
+import { SessionBlobStore } from "../../src/blob-store.ts";
 import { SessionManager } from "../../src/session-manager.ts";
 import { runTurnCommit, runTurnPreamble } from "../../src/session-lifecycle.ts";
 import {
@@ -809,5 +810,187 @@ describe("turn lifecycle commit", () => {
         expect(probe.version).toBe(12);
         expect(readTurnSentinel(h.sessionDir)).toBeNull();
         expect(readSnapshotMarker(h.sessionDir)?.version).toBe(12);
+    });
+});
+
+describe("issue 317: sweepIdleSessions fails closed on snapshot probe errors", () => {
+    it("skips eviction, keeps local dir, counts and traces when probeSnapshot rejects", async () => {
+        const h = makeHarness();
+        makeSessionLayout(h.sessionStateDir, h.sessionId, "stale-unmarked");
+        const probeErr = Object.assign(new Error("ServiceUnavailable"), { statusCode: 503, code: "ServerBusy" });
+        const store = {
+            ...h.store,
+            probeSnapshot: vi.fn().mockRejectedValue(probeErr),
+            commitSnapshot: vi.fn(),
+            hydrateSnapshot: vi.fn(),
+            checkpoint: vi.fn(),
+            dehydrate: vi.fn(),
+            hydrate: vi.fn(),
+            exists: vi.fn(),
+            delete: vi.fn(),
+        };
+        const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+        try {
+            const manager = new SessionManager(undefined, store, {}, h.sessionStateDir);
+            manager.sessionLastTouchedAt.set(h.sessionId, Date.now() - 60_000);
+
+            expect(await manager.sweepIdleSessions(1_000)).toBe(0);
+            expect(store.probeSnapshot).toHaveBeenCalledTimes(1);
+            expect(store.checkpoint).not.toHaveBeenCalled();
+            expect(store.dehydrate).not.toHaveBeenCalled();
+            expect(fs.existsSync(h.sessionDir)).toBe(true);
+            expect(manager.sessionLastTouchedAt.has(h.sessionId)).toBe(true);
+            expect(manager.evictionProbeSkips).toBe(1);
+            expect(warnSpy.mock.calls.some((args) =>
+                String(args[0]).includes(`session=${h.sessionId}`) && String(args[0]).includes("eviction skipped: snapshot probe failed")
+            )).toBe(true);
+        } finally {
+            warnSpy.mockRestore();
+        }
+    });
+
+    it("reclaims stale unmarked cache without upload once probe recovers as versioned", async () => {
+        const h = makeHarness();
+        makeSessionLayout(h.sessionStateDir, h.sessionId, "stale-unmarked");
+        const probeSnapshot = vi.fn()
+            .mockRejectedValueOnce(Object.assign(new Error("ETIMEDOUT"), { code: "ETIMEDOUT" }))
+            .mockResolvedValueOnce({ exists: true, version: 2, turnKey: "t2" });
+        const store = {
+            ...h.store,
+            probeSnapshot,
+            commitSnapshot: vi.fn(),
+            hydrateSnapshot: vi.fn(),
+            checkpoint: vi.fn(),
+            dehydrate: vi.fn(),
+            hydrate: vi.fn(),
+            exists: vi.fn(),
+            delete: vi.fn(),
+        };
+        const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+        try {
+            const manager = new SessionManager(undefined, store, {}, h.sessionStateDir);
+            manager.sessionLastTouchedAt.set(h.sessionId, Date.now() - 60_000);
+
+            expect(await manager.sweepIdleSessions(1_000)).toBe(0);
+            expect(manager.evictionProbeSkips).toBe(1);
+            expect(fs.existsSync(h.sessionDir)).toBe(true);
+            expect(store.checkpoint).not.toHaveBeenCalled();
+            expect(store.dehydrate).not.toHaveBeenCalled();
+
+            expect(await manager.sweepIdleSessions(1_000)).toBe(1);
+            expect(manager.evictionProbeSkips).toBe(1);
+            expect(fs.existsSync(h.sessionDir)).toBe(false);
+            expect(manager.sessionLastTouchedAt.has(h.sessionId)).toBe(false);
+            expect(store.checkpoint).not.toHaveBeenCalled();
+            expect(store.dehydrate).not.toHaveBeenCalled();
+        } finally {
+            warnSpy.mockRestore();
+        }
+    });
+
+    it("dehydrates legacy-only dir once probe recovers as absent", async () => {
+        const h = makeHarness();
+        makeSessionLayout(h.sessionStateDir, h.sessionId, "legacy-only");
+        let failProbe = true;
+        const checkpointSpy = vi.fn((...args) => h.store.checkpoint(...args));
+        const dehydrateSpy = vi.fn((...args) => h.store.dehydrate(...args));
+        const store = {
+            exists: (...args) => h.store.exists(...args),
+            hydrate: (...args) => h.store.hydrate(...args),
+            delete: (...args) => h.store.delete(...args),
+            checkpoint: checkpointSpy,
+            dehydrate: dehydrateSpy,
+            commitSnapshot: (...args) => h.store.commitSnapshot(...args),
+            hydrateSnapshot: (...args) => h.store.hydrateSnapshot(...args),
+            probeSnapshot: (...args) => failProbe
+                ? Promise.reject(Object.assign(new Error("ServiceUnavailable"), { statusCode: 503 }))
+                : h.store.probeSnapshot(...args),
+        };
+        const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+        try {
+            const manager = new SessionManager(undefined, store, {}, h.sessionStateDir);
+            manager.sessionLastTouchedAt.set(h.sessionId, Date.now() - 60_000);
+
+            expect(await manager.sweepIdleSessions(1_000)).toBe(0);
+            expect(manager.evictionProbeSkips).toBe(1);
+            expect(fs.existsSync(h.sessionDir)).toBe(true);
+            expect(checkpointSpy).not.toHaveBeenCalled();
+            expect(dehydrateSpy).not.toHaveBeenCalled();
+
+            failProbe = false;
+            expect(await manager.sweepIdleSessions(1_000)).toBe(1);
+            expect(fs.existsSync(h.sessionDir)).toBe(false);
+            expect(dehydrateSpy).toHaveBeenCalledTimes(1);
+            const restored = await h.store.probeSnapshot(h.sessionId);
+            expect(restored.exists).toBe(true);
+            expect(restored.legacy).toBe(true);
+        } finally {
+            warnSpy.mockRestore();
+        }
+    });
+
+    it("fails closed end-to-end when SessionBlobStore returns a non-BlobNotFound 404", async () => {
+        const h = makeHarness();
+        makeSessionLayout(h.sessionStateDir, h.sessionId, "stale-unmarked");
+        const uploads = [];
+        const conn = [
+            "DefaultEndpointsProtocol=https",
+            "AccountName=pilotswarmtest",
+            `AccountKey=${Buffer.from("pilotswarm-test-key").toString("base64")}`,
+            "EndpointSuffix=core.windows.net",
+        ].join(";");
+        const blobStore = new SessionBlobStore(conn, "test-container", h.sessionStateDir);
+        const fakeBlobClient = {
+            getProperties: vi.fn().mockRejectedValue(Object.assign(new Error("Not Found"), { statusCode: 404 })),
+            uploadFile: vi.fn(async (filePath) => { uploads.push(filePath); }),
+            upload: vi.fn(async () => { uploads.push("meta"); }),
+        };
+        blobStore.containerClient = {
+            getBlockBlobClient: () => fakeBlobClient,
+        };
+        const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+        try {
+            const manager = new SessionManager(undefined, blobStore, {}, h.sessionStateDir);
+            manager.sessionLastTouchedAt.set(h.sessionId, Date.now() - 60_000);
+
+            expect(await manager.sweepIdleSessions(1_000)).toBe(0);
+            expect(fakeBlobClient.getProperties).toHaveBeenCalledTimes(1);
+            expect(uploads).toEqual([]);
+            expect(fs.existsSync(h.sessionDir)).toBe(true);
+            expect(manager.sessionLastTouchedAt.has(h.sessionId)).toBe(true);
+            expect(manager.evictionProbeSkips).toBe(1);
+            expect(warnSpy.mock.calls.some((args) =>
+                String(args[0]).includes(`session=${h.sessionId}`) && String(args[0]).includes("eviction skipped: snapshot probe failed")
+            )).toBe(true);
+        } finally {
+            warnSpy.mockRestore();
+        }
+    });
+
+    it("reclaims a dirty unmarked dir without probing when probeSnapshot would reject", async () => {
+        const h = makeHarness();
+        makeSessionLayout(h.sessionStateDir, h.sessionId, "dirty-unmarked");
+        writeTurnSentinel(h.sessionDir, "t1");
+        const store = {
+            ...h.store,
+            probeSnapshot: vi.fn().mockRejectedValue(Object.assign(new Error("ServiceUnavailable"), { statusCode: 503 })),
+            commitSnapshot: vi.fn(),
+            hydrateSnapshot: vi.fn(),
+            checkpoint: vi.fn(),
+            dehydrate: vi.fn(),
+            hydrate: vi.fn(),
+            exists: vi.fn(),
+            delete: vi.fn(),
+        };
+        const manager = new SessionManager(undefined, store, {}, h.sessionStateDir);
+        manager.sessionLastTouchedAt.set(h.sessionId, Date.now() - 60_000);
+
+        expect(await manager.sweepIdleSessions(1_000)).toBe(1);
+        expect(store.probeSnapshot).not.toHaveBeenCalled();
+        expect(store.checkpoint).not.toHaveBeenCalled();
+        expect(store.dehydrate).not.toHaveBeenCalled();
+        expect(fs.existsSync(h.sessionDir)).toBe(false);
+        expect(manager.sessionLastTouchedAt.has(h.sessionId)).toBe(false);
+        expect(manager.evictionProbeSkips).toBe(0);
     });
 });

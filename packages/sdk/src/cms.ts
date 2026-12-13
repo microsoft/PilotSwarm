@@ -1432,9 +1432,8 @@ export interface SessionCatalog {
 
     /**
      * Get a provider-capped page of events for a session, ordered ascending by seq.
-     * Omit afterSeq (or pass undefined) for the latest page; pass 0 for the first page
-     * (oldest events first) or a positive sequence number for the next forward page.
-     * Use forward paging from 0 or getSessionEventsBefore() backward paging to drain complete history.
+     * Without afterSeq this returns the latest page; with afterSeq it returns the next forward page.
+     * Use getSessionEventsBefore() paging to drain complete history.
      */
     getSessionEvents(sessionId: string, afterSeq?: number, limit?: number, eventTypes?: string[]): Promise<SessionEvent[]>;
 
@@ -2194,6 +2193,7 @@ export class PgSessionCatalog implements SessionCatalog {
         return this._visibilityCreateSupported;
     }
 
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla CmsRun, OrchCms, ClientWrite
     async updateSession(sessionId: string, updates: SessionRowUpdates): Promise<void> {
         const jsonUpdates: Record<string, unknown> = {};
         if (updates.orchestrationId !== undefined) jsonUpdates.orchestrationId = updates.orchestrationId;
@@ -2240,6 +2240,7 @@ export class PgSessionCatalog implements SessionCatalog {
     // ── Session turn control (migration 0082) ───────────────────
 
     /** Adds a control atomically, or returns its refusal or existing request-id receipt. */
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla StopAdd
     async turnControlAdd(sessionId: string, kind: TurnControlKind, text: string, requestId: string, actor: MessageSender | null, steeringAllowed = true, replacesClientMessageId?: string): Promise<TurnControlAddResult> {
         const { rows } = await this.turnControlQuery(
             "turnControlAdd",
@@ -2258,6 +2259,7 @@ export class PgSessionCatalog implements SessionCatalog {
      * whenever no prompt record holds one of them, one without ids on the
      * turn's first start only.
      */
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla TStart
     async turnStart(sessionId: string, turn: number, records: TurnStartRecord[] = [], workerNodeId?: string, attemptId?: string): Promise<TurnStartResult> {
         const hasAttempt = attemptId !== undefined;
         const { rows } = await this.turnControlQuery(
@@ -2293,6 +2295,7 @@ export class PgSessionCatalog implements SessionCatalog {
      * reader retired is classified under the same lock as the result is decided, so another visit's Stop never makes this
      * turn stopped.
      */
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla TEnd
     async turnEnd(sessionId: string, turn: number, cursor: number, kind: TurnEndKind, carried: number[], options: TurnEndOptions = {}): Promise<TurnEndResult> {
         const values = [sessionId, turn, cursor, kind, carried];
         const end = `SELECT ${this.sql.fn.turnEnd}($1, $2, $3, $4, $5::bigint[]) AS r`;
@@ -2364,6 +2367,7 @@ export class PgSessionCatalog implements SessionCatalog {
         }
     }
 
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Delete
     async softDeleteSession(sessionId: string): Promise<void> {
         try {
             await this.pool.query(
@@ -3373,6 +3377,7 @@ export class PgSessionCatalog implements SessionCatalog {
         );
     }
 
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Wb
     async completeTurnWriteback(input: CompleteTurnWritebackInput): Promise<boolean> {
         const hasAttempt = input.attemptId !== undefined;
         const params: unknown[] = [
