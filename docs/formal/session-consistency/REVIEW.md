@@ -213,3 +213,19 @@ No fourth round was run. The table lists what a reader must not take as reviewed
 | A warm start on a saved error beside an absent head (Astra B06) | The check flags it. No case shows it alone. |
 | The proof of "nothing was saved" | Modelled without transcript epochs and without the record of a cancelled attempt. |
 
+
+## Issue 520: the model moved to the fixed code
+
+Issue 520 fixed findings F2 and F11 in the code. The three review rounds above were on the code before that fix.
+This section lists what changed in the packet and what no reviewer of those rounds has seen.
+
+| Item | Change |
+|---|---|
+| The model | The proposed fixes `lossy-guard` and `first-reset` became the mode flags `F520a` and `F520b`, TRUE on the bound code. Three ghost marks and four witnesses show that the new paths are reached. |
+| The cases | Every `find.f2-` and `find.f11-` case expects a pass now (group `fixed`). Each has an `old.520-` twin with the flags off that expects the violation. Three more twins turn one flag off. |
+| The cases that needed the old behavior | `wit.lossy-replay`, `wit.fatal`, `wit.fatal-commit` and `find.f4f-stale-failed-write` got configurations where nothing is stored, because the lossy replay starts only there now. |
+| The left-out checks | Derived again by runs. Each check that a promise case leaves out still has its own case that shows the violation. |
+| A new finding | F16: a first-turn reopen drops what a given-up first prompt saved. The loss is older than issue 520; `Prop_HeadKeepsTurns` sees it since the reset keeps the snapshot and the turn's commit replaces it. `tc.store-new` and `tc.all-new` leave that check out, each with a case that shows the violation. |
+| The code map | Re-bound to `efef00dd`. The rows of `Open`, `OpenFail`, `Recov`, `Lossy` and `LossyFail` were written again; the other rows moved by the line shifts. |
+
+The review of this change is the review of the pull request of issue 520. Its findings and answers are in `docs/botdocs/issue-520/implementation-report.md`.

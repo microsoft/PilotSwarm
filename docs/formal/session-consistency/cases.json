@@ -39,6 +39,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -115,6 +117,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -193,6 +197,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -235,7 +241,7 @@
   "config": "tc.store-new.cfg",
   "group": "promise",
   "expected": "PASS",
-  "note": "The same on a new session. A first prompt that gives up with no result heard leaves the turn index at the first turn, so the next prompt resets the session again.",
+  "note": "The same on a new session. A first prompt that gives up with no result heard leaves the turn index at the first turn, so the next prompt starts a fresh conversation again (finding F16). Left out, each with its own case that shows the violation here: Prop_HeadKeepsTurns (for example F5, F16).",
   "budget": {
    "Head0": "none",
    "BStore": 2,
@@ -271,6 +277,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -300,9 +308,63 @@
     "Inv_OrchWriteLands"
    ],
    "properties": [
-    "Prop_HeadKeepsTurns",
     "Prop_VersionGrows",
     "Prop_NoLegacyOverVersioned"
+   ],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tc.store-new.breaks.headkeepsturns",
+  "module": "TurnConsistency",
+  "config": "tc.store-new.breaks.headkeepsturns.cfg",
+  "group": "left-out",
+  "expected": "safety",
+  "note": "The configuration of tc.store-new: Prop_HeadKeepsTurns is violated (for example by F5, F16).",
+  "budget": {
+   "Head0": "none",
+   "BStore": 2,
+   "BLost": 1
+  },
+  "tlc": {
+   "comment": "tc.store-new.breaks.headkeepsturns: expected safety; left-out",
+   "spec": "Spec",
+   "constants": {
+    "MaxTurn": "2",
+    "MaxTry": "2",
+    "Head0": "\"none\"",
+    "Warm0": "FALSE",
+    "DiskLoss": "FALSE",
+    "BStore": "2",
+    "BLost": "1",
+    "BStale": "0",
+    "BCms": "0",
+    "BLock": "0",
+    "BCrash": "0",
+    "BRt": "0",
+    "BRefuse": "0",
+    "BSweep": "0",
+    "BStop": "0",
+    "BErr": "0",
+    "BDel": "0",
+    "BRead": "0",
+    "F317a": "TRUE",
+    "F317b": "TRUE",
+    "F317c": "FALSE",
+    "F376": "TRUE",
+    "F386": "TRUE",
+    "F329": "TRUE",
+    "F175": "TRUE",
+    "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
+    "OldB": "{}",
+    "Fault": "\"none\"",
+    "Fix": "{}"
+   },
+   "invariants": [],
+   "properties": [
+    "Prop_HeadKeepsTurns"
    ],
    "deadlock": true
   }
@@ -349,6 +411,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -428,6 +492,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -506,6 +572,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -584,6 +652,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -626,7 +696,7 @@
   "config": "tc.refuse.cfg",
   "group": "promise",
   "expected": "PASS",
-  "note": "The SDK refuses one resume: the store recovery restores the snapshot and the turn runs. One crash beside it. (A second refusal, a failed recovery or a failed setup after the refusal is finding F11.)",
+  "note": "The SDK refuses one resume: the store recovery restores the snapshot and the turn runs. One crash beside it. (A second refusal, a failed recovery or a failed setup after the refusal fails the attempt: tc.refuse-twice.)",
   "budget": {
    "Warm0": true,
    "BRefuse": 1,
@@ -662,6 +732,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -741,6 +813,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -819,6 +893,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -898,6 +974,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -974,6 +1052,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -1051,6 +1131,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -1127,6 +1209,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -1180,6 +1264,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -1258,6 +1344,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -1337,6 +1425,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -1422,6 +1512,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -1505,6 +1597,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -1565,6 +1659,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -1582,7 +1678,7 @@
   "config": "tc.all-new.cfg",
   "group": "promise",
   "expected": "PASS",
-  "note": "Seven failure kinds at once on a new session: the same without the sweep (a sweep on a new session is finding F5). Left out, each with its own case that shows the violation here: Inv_DeletedRowQuiet (for example F13), Inv_StopHitsItsPrompt (for example F14).",
+  "note": "Seven failure kinds at once on a new session: the same without the sweep (a sweep on a new session is finding F5). Left out, each with its own case that shows the violation here: Inv_DeletedRowQuiet (for example F13), Inv_StopHitsItsPrompt (for example F14), Prop_HeadKeepsTurns (for example F5, F16).",
   "budget": {
    "Head0": "none",
    "DiskLoss": true,
@@ -1624,6 +1720,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -1651,7 +1749,6 @@
     "Inv_OrchWriteLands"
    ],
    "properties": [
-    "Prop_HeadKeepsTurns",
     "Prop_VersionGrows",
     "Prop_NoLegacyOverVersioned"
    ],
@@ -1706,6 +1803,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -1765,6 +1864,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -1773,6 +1874,67 @@
     "Inv_StopHitsItsPrompt"
    ],
    "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tc.all-new.breaks.headkeepsturns",
+  "module": "TurnConsistency",
+  "config": "tc.all-new.breaks.headkeepsturns.cfg",
+  "group": "left-out",
+  "expected": "safety",
+  "note": "The configuration of tc.all-new: Prop_HeadKeepsTurns is violated (for example by F5, F16).",
+  "budget": {
+   "Head0": "none",
+   "DiskLoss": true,
+   "BStore": 1,
+   "BLost": 1,
+   "BCrash": 1,
+   "BRt": 1,
+   "BStop": 1,
+   "BErr": 1,
+   "BDel": 1
+  },
+  "tlc": {
+   "comment": "tc.all-new.breaks.headkeepsturns: expected safety; left-out",
+   "spec": "Spec",
+   "constants": {
+    "MaxTurn": "2",
+    "MaxTry": "2",
+    "Head0": "\"none\"",
+    "Warm0": "FALSE",
+    "DiskLoss": "TRUE",
+    "BStore": "1",
+    "BLost": "1",
+    "BStale": "0",
+    "BCms": "0",
+    "BLock": "0",
+    "BCrash": "1",
+    "BRt": "1",
+    "BRefuse": "0",
+    "BSweep": "0",
+    "BStop": "1",
+    "BErr": "1",
+    "BDel": "1",
+    "BRead": "0",
+    "F317a": "TRUE",
+    "F317b": "TRUE",
+    "F317c": "FALSE",
+    "F376": "TRUE",
+    "F386": "TRUE",
+    "F329": "TRUE",
+    "F175": "TRUE",
+    "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
+    "OldB": "{}",
+    "Fault": "\"none\"",
+    "Fix": "{}"
+   },
+   "invariants": [],
+   "properties": [
+    "Prop_HeadKeepsTurns"
+   ],
    "deadlock": true
   }
  },
@@ -1820,6 +1982,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -1896,6 +2060,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -1951,6 +2117,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2006,6 +2174,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2061,6 +2231,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2078,7 +2250,7 @@
   "config": "tc.stale-probe-safe.cfg",
   "group": "promise",
   "expected": "PASS",
-  "note": "A stale probe answer and a failed store call. Left out, each with its own case that shows the violation here: Inv_RunSeesSavedTurns (for example F2, F6, F11), Inv_WarmOnlyOnHead (for example F2, F6, F11).",
+  "note": "A stale probe answer and a failed store call. Left out, each with its own case that shows the violation here: Inv_RunSeesSavedTurns (for example F6), Inv_WarmOnlyOnHead (for example F6).",
   "budget": {
    "Warm0": true,
    "BStale": 1,
@@ -2114,6 +2286,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2154,7 +2328,7 @@
   "config": "tc.stale-probe-safe.breaks.runseessavedturns.cfg",
   "group": "left-out",
   "expected": "safety",
-  "note": "The configuration of tc.stale-probe-safe: Inv_RunSeesSavedTurns is violated (for example by F2, F6, F11).",
+  "note": "The configuration of tc.stale-probe-safe: Inv_RunSeesSavedTurns is violated (for example by F6).",
   "budget": {
    "Warm0": true,
    "BStale": 1,
@@ -2190,6 +2364,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2207,7 +2383,7 @@
   "config": "tc.stale-probe-safe.breaks.warmonlyonhead.cfg",
   "group": "left-out",
   "expected": "safety",
-  "note": "The configuration of tc.stale-probe-safe: Inv_WarmOnlyOnHead is violated (for example by F2, F6, F11).",
+  "note": "The configuration of tc.stale-probe-safe: Inv_WarmOnlyOnHead is violated (for example by F6).",
   "budget": {
    "Warm0": true,
    "BStale": 1,
@@ -2243,6 +2419,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2260,7 +2438,7 @@
   "config": "tc.stale-attempt-safe.cfg",
   "group": "promise",
   "expected": "PASS",
-  "note": "Two lost locks on a saved session: what survives an attempt that goes on. Left out, each with its own case that shows the violation here: Inv_TurnOnce (for example F1, F7), Inv_TurnNotRunOnItself (for example F1, F7), Inv_StaleLeavesNewerRow (for example F4), Inv_StaleLeavesNewerHead (for example F1, F2, F7), Inv_CmsShowsRunningTurn (for example F4, F10b), Inv_CmsQuietAtEnd (for example F3, F4d).",
+  "note": "Two lost locks on a saved session: what survives an attempt that goes on. Left out, each with its own case that shows the violation here: Inv_TurnOnce (for example F1, F7), Inv_TurnNotRunOnItself (for example F1, F7), Inv_StaleLeavesNewerRow (for example F4), Inv_StaleLeavesNewerHead (for example F1, F7), Inv_CmsShowsRunningTurn (for example F4, F10b), Inv_CmsQuietAtEnd (for example F3, F4d).",
   "budget": {
    "BLock": 2
   },
@@ -2294,6 +2472,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2364,6 +2544,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2415,6 +2597,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2466,6 +2650,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2483,7 +2669,7 @@
   "config": "tc.stale-attempt-safe.breaks.staleleavesnewerhead.cfg",
   "group": "left-out",
   "expected": "safety",
-  "note": "The configuration of tc.stale-attempt-safe: Inv_StaleLeavesNewerHead is violated (for example by F1, F2, F7).",
+  "note": "The configuration of tc.stale-attempt-safe: Inv_StaleLeavesNewerHead is violated (for example by F1, F7).",
   "budget": {
    "BLock": 2
   },
@@ -2517,6 +2703,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2568,6 +2756,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2619,6 +2809,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2636,7 +2828,7 @@
   "config": "tc.stale-attempt-new-safe.cfg",
   "group": "promise",
   "expected": "PASS",
-  "note": "One lost lock and a crash on a new session. Left out, each with its own case that shows the violation here: Inv_TurnOnce (for example F1, F7), Inv_TurnNotRunOnItself (for example F1, F7), Inv_StaleLeavesNewerRow (for example F4), Inv_StaleLeavesNewerHead (for example F1, F2, F7), Inv_CmsShowsRunningTurn (for example F4, F10b), Inv_CmsQuietAtEnd (for example F3, F4d), Inv_SavedTurnKept (for example F2, F5, F11), Inv_RunSeesSavedTurns (for example F2, F6, F11), Inv_WarmOnlyOnHead (for example F2, F6, F11), Inv_UnsavedReplyRecorded (for example F2, F5, F9).",
+  "note": "One lost lock and a crash on a new session. Left out, each with its own case that shows the violation here: Inv_TurnOnce (for example F1, F7), Inv_TurnNotRunOnItself (for example F1, F7), Inv_StaleLeavesNewerRow (for example F4), Inv_StaleLeavesNewerHead (for example F1, F7), Inv_CmsShowsRunningTurn (for example F4, F10b), Inv_CmsQuietAtEnd (for example F3, F4d).",
   "budget": {
    "Head0": "none",
    "BLock": 1,
@@ -2672,19 +2864,25 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
    },
    "invariants": [
     "TypeOK",
+    "Inv_SavedTurnKept",
+    "Inv_RunSeesSavedTurns",
     "Inv_StoreClean",
     "Inv_RunStartsClean",
     "Inv_NoDeadWarmReuse",
     "Inv_StopHitsItsPrompt",
     "Inv_StoppedTurnNotSaved",
     "Inv_NoStaleStopClose",
+    "Inv_WarmOnlyOnHead",
     "Inv_MemoryIsDir",
+    "Inv_UnsavedReplyRecorded",
     "Inv_DeleteClosesControls",
     "Inv_DeletedRowQuiet",
     "Inv_FailureStaysVisible",
@@ -2740,6 +2938,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2793,6 +2993,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2846,6 +3048,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2863,7 +3067,7 @@
   "config": "tc.stale-attempt-new-safe.breaks.staleleavesnewerhead.cfg",
   "group": "left-out",
   "expected": "safety",
-  "note": "The configuration of tc.stale-attempt-new-safe: Inv_StaleLeavesNewerHead is violated (for example by F1, F2, F7).",
+  "note": "The configuration of tc.stale-attempt-new-safe: Inv_StaleLeavesNewerHead is violated (for example by F1, F7).",
   "budget": {
    "Head0": "none",
    "BLock": 1,
@@ -2899,6 +3103,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -2952,6 +3158,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -3005,6 +3213,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -3017,224 +3227,12 @@
   }
  },
  {
-  "id": "tc.stale-attempt-new-safe.breaks.savedturnkept",
-  "module": "TurnConsistency",
-  "config": "tc.stale-attempt-new-safe.breaks.savedturnkept.cfg",
-  "group": "left-out",
-  "expected": "safety",
-  "note": "The configuration of tc.stale-attempt-new-safe: Inv_SavedTurnKept is violated (for example by F2, F5, F11).",
-  "budget": {
-   "Head0": "none",
-   "BLock": 1,
-   "BCrash": 1
-  },
-  "tlc": {
-   "comment": "tc.stale-attempt-new-safe.breaks.savedturnkept: expected safety; left-out",
-   "spec": "Spec",
-   "constants": {
-    "MaxTurn": "2",
-    "MaxTry": "2",
-    "Head0": "\"none\"",
-    "Warm0": "FALSE",
-    "DiskLoss": "FALSE",
-    "BStore": "0",
-    "BLost": "0",
-    "BStale": "0",
-    "BCms": "0",
-    "BLock": "1",
-    "BCrash": "1",
-    "BRt": "0",
-    "BRefuse": "0",
-    "BSweep": "0",
-    "BStop": "0",
-    "BErr": "0",
-    "BDel": "0",
-    "BRead": "0",
-    "F317a": "TRUE",
-    "F317b": "TRUE",
-    "F317c": "FALSE",
-    "F376": "TRUE",
-    "F386": "TRUE",
-    "F329": "TRUE",
-    "F175": "TRUE",
-    "F466": "FALSE",
-    "OldB": "{}",
-    "Fault": "\"none\"",
-    "Fix": "{}"
-   },
-   "invariants": [
-    "Inv_SavedTurnKept"
-   ],
-   "properties": [],
-   "deadlock": true
-  }
- },
- {
-  "id": "tc.stale-attempt-new-safe.breaks.runseessavedturns",
-  "module": "TurnConsistency",
-  "config": "tc.stale-attempt-new-safe.breaks.runseessavedturns.cfg",
-  "group": "left-out",
-  "expected": "safety",
-  "note": "The configuration of tc.stale-attempt-new-safe: Inv_RunSeesSavedTurns is violated (for example by F2, F6, F11).",
-  "budget": {
-   "Head0": "none",
-   "BLock": 1,
-   "BCrash": 1
-  },
-  "tlc": {
-   "comment": "tc.stale-attempt-new-safe.breaks.runseessavedturns: expected safety; left-out",
-   "spec": "Spec",
-   "constants": {
-    "MaxTurn": "2",
-    "MaxTry": "2",
-    "Head0": "\"none\"",
-    "Warm0": "FALSE",
-    "DiskLoss": "FALSE",
-    "BStore": "0",
-    "BLost": "0",
-    "BStale": "0",
-    "BCms": "0",
-    "BLock": "1",
-    "BCrash": "1",
-    "BRt": "0",
-    "BRefuse": "0",
-    "BSweep": "0",
-    "BStop": "0",
-    "BErr": "0",
-    "BDel": "0",
-    "BRead": "0",
-    "F317a": "TRUE",
-    "F317b": "TRUE",
-    "F317c": "FALSE",
-    "F376": "TRUE",
-    "F386": "TRUE",
-    "F329": "TRUE",
-    "F175": "TRUE",
-    "F466": "FALSE",
-    "OldB": "{}",
-    "Fault": "\"none\"",
-    "Fix": "{}"
-   },
-   "invariants": [
-    "Inv_RunSeesSavedTurns"
-   ],
-   "properties": [],
-   "deadlock": true
-  }
- },
- {
-  "id": "tc.stale-attempt-new-safe.breaks.warmonlyonhead",
-  "module": "TurnConsistency",
-  "config": "tc.stale-attempt-new-safe.breaks.warmonlyonhead.cfg",
-  "group": "left-out",
-  "expected": "safety",
-  "note": "The configuration of tc.stale-attempt-new-safe: Inv_WarmOnlyOnHead is violated (for example by F2, F6, F11).",
-  "budget": {
-   "Head0": "none",
-   "BLock": 1,
-   "BCrash": 1
-  },
-  "tlc": {
-   "comment": "tc.stale-attempt-new-safe.breaks.warmonlyonhead: expected safety; left-out",
-   "spec": "Spec",
-   "constants": {
-    "MaxTurn": "2",
-    "MaxTry": "2",
-    "Head0": "\"none\"",
-    "Warm0": "FALSE",
-    "DiskLoss": "FALSE",
-    "BStore": "0",
-    "BLost": "0",
-    "BStale": "0",
-    "BCms": "0",
-    "BLock": "1",
-    "BCrash": "1",
-    "BRt": "0",
-    "BRefuse": "0",
-    "BSweep": "0",
-    "BStop": "0",
-    "BErr": "0",
-    "BDel": "0",
-    "BRead": "0",
-    "F317a": "TRUE",
-    "F317b": "TRUE",
-    "F317c": "FALSE",
-    "F376": "TRUE",
-    "F386": "TRUE",
-    "F329": "TRUE",
-    "F175": "TRUE",
-    "F466": "FALSE",
-    "OldB": "{}",
-    "Fault": "\"none\"",
-    "Fix": "{}"
-   },
-   "invariants": [
-    "Inv_WarmOnlyOnHead"
-   ],
-   "properties": [],
-   "deadlock": true
-  }
- },
- {
-  "id": "tc.stale-attempt-new-safe.breaks.unsavedreplyrecorded",
-  "module": "TurnConsistency",
-  "config": "tc.stale-attempt-new-safe.breaks.unsavedreplyrecorded.cfg",
-  "group": "left-out",
-  "expected": "safety",
-  "note": "The configuration of tc.stale-attempt-new-safe: Inv_UnsavedReplyRecorded is violated (for example by F2, F5, F9).",
-  "budget": {
-   "Head0": "none",
-   "BLock": 1,
-   "BCrash": 1
-  },
-  "tlc": {
-   "comment": "tc.stale-attempt-new-safe.breaks.unsavedreplyrecorded: expected safety; left-out",
-   "spec": "Spec",
-   "constants": {
-    "MaxTurn": "2",
-    "MaxTry": "2",
-    "Head0": "\"none\"",
-    "Warm0": "FALSE",
-    "DiskLoss": "FALSE",
-    "BStore": "0",
-    "BLost": "0",
-    "BStale": "0",
-    "BCms": "0",
-    "BLock": "1",
-    "BCrash": "1",
-    "BRt": "0",
-    "BRefuse": "0",
-    "BSweep": "0",
-    "BStop": "0",
-    "BErr": "0",
-    "BDel": "0",
-    "BRead": "0",
-    "F317a": "TRUE",
-    "F317b": "TRUE",
-    "F317c": "FALSE",
-    "F376": "TRUE",
-    "F386": "TRUE",
-    "F329": "TRUE",
-    "F175": "TRUE",
-    "F466": "FALSE",
-    "OldB": "{}",
-    "Fault": "\"none\"",
-    "Fix": "{}"
-   },
-   "invariants": [
-    "Inv_UnsavedReplyRecorded"
-   ],
-   "properties": [],
-   "deadlock": true
-  }
- },
- {
   "id": "tc.stale-attempt-mixed",
   "module": "TurnConsistency",
   "config": "tc.stale-attempt-mixed.cfg",
   "group": "promise",
   "expected": "PASS",
-  "note": "One lost lock beside a crash with folder loss, a failed store call, a runtime death and a sweep (a saved session that is warm on worker a). Long. Left out, each with its own case that shows the violation here: Inv_TurnOnce (for example F1, F7), Inv_TurnNotRunOnItself (for example F1, F7), Inv_StaleLeavesNewerRow (for example F4), Inv_StaleLeavesNewerHead (for example F1, F2, F7), Inv_CmsShowsRunningTurn (for example F4, F10b), Inv_CmsQuietAtEnd (for example F3, F4d), Inv_FailureStaysVisible (for example F4d, F10).",
+  "note": "One lost lock beside a crash with folder loss, a failed store call, a runtime death and a sweep (a saved session that is warm on worker a). Long. Left out, each with its own case that shows the violation here: Inv_TurnOnce (for example F1, F7), Inv_TurnNotRunOnItself (for example F1, F7), Inv_StaleLeavesNewerRow (for example F4), Inv_StaleLeavesNewerHead (for example F1, F7), Inv_CmsShowsRunningTurn (for example F4, F10b), Inv_CmsQuietAtEnd (for example F3, F4d), Inv_FailureStaysVisible (for example F4d, F10).",
   "budget": {
    "Warm0": true,
    "DiskLoss": true,
@@ -3274,6 +3272,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -3349,6 +3349,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -3406,6 +3408,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -3463,6 +3467,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -3480,7 +3486,7 @@
   "config": "tc.stale-attempt-mixed.breaks.staleleavesnewerhead.cfg",
   "group": "left-out",
   "expected": "safety",
-  "note": "The configuration of tc.stale-attempt-mixed: Inv_StaleLeavesNewerHead is violated (for example by F1, F2, F7).",
+  "note": "The configuration of tc.stale-attempt-mixed: Inv_StaleLeavesNewerHead is violated (for example by F1, F7).",
   "budget": {
    "Warm0": true,
    "DiskLoss": true,
@@ -3520,6 +3526,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -3577,6 +3585,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -3634,6 +3644,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -3691,6 +3703,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -3746,6 +3760,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -3799,6 +3815,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -3851,6 +3869,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -3904,6 +3924,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -3956,6 +3978,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -4011,6 +4035,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\"}"
@@ -4029,16 +4055,16 @@
   "id": "find.f2-first-turn-reset",
   "module": "TurnConsistency",
   "config": "find.f2-first-turn-reset.cfg",
-  "group": "finding",
-  "expected": "safety",
-  "note": "F2 on main: a new session, one lost lock. The first turn's stale attempt resets what exists and deletes the snapshot that the retry committed.",
+  "group": "fixed",
+  "expected": "PASS",
+  "note": "F2, fixed by issue 520: a new session, one lost lock. The first turn's stale attempt opens the session as a first turn after the retry committed; its reset keeps the stored snapshot, and its own commit adopts the retry's.",
   "budget": {
    "Head0": "none",
    "MaxTurn": 1,
    "BLock": 1
   },
   "tlc": {
-   "comment": "find.f2-first-turn-reset: expected safety; finding",
+   "comment": "find.f2-first-turn-reset: expected PASS; fixed",
    "spec": "Spec",
    "constants": {
     "MaxTurn": "1",
@@ -4067,6 +4093,67 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
+    "OldB": "{}",
+    "Fault": "\"none\"",
+    "Fix": "{}"
+   },
+   "invariants": [
+    "Inv_SavedTurnKept"
+   ],
+   "properties": [
+    "Prop_HeadKeepsTurns"
+   ],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "old.520-f2-first-turn-reset",
+  "module": "TurnConsistency",
+  "config": "old.520-f2-first-turn-reset.cfg",
+  "group": "known-bug",
+  "expected": "safety",
+  "note": "F2 before issue 520: the first turn's stale attempt resets what exists and deletes the snapshot that the retry committed.",
+  "budget": {
+   "Head0": "none",
+   "MaxTurn": 1,
+   "BLock": 1,
+   "F520a": false,
+   "F520b": false
+  },
+  "tlc": {
+   "comment": "old.520-f2-first-turn-reset: expected safety; known-bug",
+   "spec": "Spec",
+   "constants": {
+    "MaxTurn": "1",
+    "MaxTry": "2",
+    "Head0": "\"none\"",
+    "Warm0": "FALSE",
+    "DiskLoss": "FALSE",
+    "BStore": "0",
+    "BLost": "0",
+    "BStale": "0",
+    "BCms": "0",
+    "BLock": "1",
+    "BCrash": "0",
+    "BRt": "0",
+    "BRefuse": "0",
+    "BSweep": "0",
+    "BStop": "0",
+    "BErr": "0",
+    "BDel": "0",
+    "BRead": "0",
+    "F317a": "TRUE",
+    "F317b": "TRUE",
+    "F317c": "FALSE",
+    "F376": "TRUE",
+    "F386": "TRUE",
+    "F329": "TRUE",
+    "F175": "TRUE",
+    "F466": "FALSE",
+    "F520a": "FALSE",
+    "F520b": "FALSE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -4082,16 +4169,16 @@
   "id": "find.f2-reply-without-record",
   "module": "TurnConsistency",
   "config": "find.f2-reply-without-record.cfg",
-  "group": "finding",
-  "expected": "safety",
-  "note": "F2 on main, seen as P7: the retry's reply is delivered while the store holds nothing, and no record says so.",
+  "group": "fixed",
+  "expected": "PASS",
+  "note": "F2, fixed by issue 520, seen as P7: the retry's reply is delivered and the store still holds its turn.",
   "budget": {
    "Head0": "none",
    "MaxTurn": 1,
    "BLock": 1
   },
   "tlc": {
-   "comment": "find.f2-reply-without-record: expected safety; finding",
+   "comment": "find.f2-reply-without-record: expected PASS; fixed",
    "spec": "Spec",
    "constants": {
     "MaxTurn": "1",
@@ -4120,6 +4207,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -4132,23 +4221,21 @@
   }
  },
  {
-  "id": "fix.f2-first-reset",
+  "id": "old.520-f2-reply-without-record",
   "module": "TurnConsistency",
-  "config": "fix.f2-first-reset.cfg",
-  "group": "fix",
-  "expected": "PASS",
-  "note": "F2 with a reset that does not delete the stored snapshot.",
+  "config": "old.520-f2-reply-without-record.cfg",
+  "group": "known-bug",
+  "expected": "safety",
+  "note": "F2 before issue 520, seen as P7: the retry's reply is delivered while the store holds nothing, and no record says so.",
   "budget": {
    "Head0": "none",
    "MaxTurn": 1,
    "BLock": 1,
-   "Fix": [
-    "first-reset",
-    "hydrate-key"
-   ]
+   "F520a": false,
+   "F520b": false
   },
   "tlc": {
-   "comment": "fix.f2-first-reset: expected PASS; fix",
+   "comment": "old.520-f2-reply-without-record: expected safety; known-bug",
    "spec": "Spec",
    "constants": {
     "MaxTurn": "1",
@@ -4177,17 +4264,16 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "FALSE",
+    "F520b": "FALSE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{\"first-reset\", \"hydrate-key\"}"
+    "Fix": "{}"
    },
    "invariants": [
-    "Inv_SavedTurnKept",
     "Inv_UnsavedReplyRecorded"
    ],
-   "properties": [
-    "Prop_HeadKeepsTurns"
-   ],
+   "properties": [],
    "deadlock": true
   }
  },
@@ -4232,6 +4318,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -4287,6 +4375,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"end-state\"}"
@@ -4341,6 +4431,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -4393,6 +4485,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -4445,6 +4539,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -4502,6 +4598,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\", \"fence-end\", \"fence-run\"}"
@@ -4560,6 +4658,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\", \"fence-start\", \"fence-run\"}"
@@ -4619,6 +4719,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\", \"fence-start\", \"fence-run\"}"
@@ -4680,6 +4782,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{\"b\"}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\", \"fence-start\", \"fence-end\", \"fence-run\"}"
@@ -4737,6 +4841,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\", \"fence-start\", \"fence-end\"}"
@@ -4795,6 +4901,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}"
@@ -4881,6 +4989,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}"
@@ -4927,8 +5037,6 @@
    "BStop": 1,
    "Fix": [
     "hydrate-key",
-    "first-reset",
-    "lossy-guard",
     "end-state",
     "fence-start",
     "fence-end",
@@ -4965,9 +5073,11 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{\"hydrate-key\", \"first-reset\", \"lossy-guard\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}"
+    "Fix": "{\"hydrate-key\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}"
    },
    "invariants": [
     "TypeOK",
@@ -5043,6 +5153,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -5098,6 +5210,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -5156,6 +5270,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"cond-upload\"}"
@@ -5217,6 +5333,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -5271,6 +5389,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -5328,6 +5448,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"cond-upload\"}"
@@ -5405,6 +5527,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -5457,6 +5581,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -5513,6 +5639,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\"}"
@@ -5569,6 +5697,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\"}"
@@ -5625,6 +5755,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\"}"
@@ -5685,6 +5817,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}"
@@ -5745,6 +5879,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}"
@@ -5798,6 +5934,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -5858,6 +5996,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}"
@@ -5877,9 +6017,10 @@
   "expected": "safety",
   "note": "F4f (comparison, every proposed fence on): one of the two attempts is refused twice, and its lossy replay cannot recreate the session; its write of failed has no fence and names no attempt. Either the stale attempt writes failed over the state that the retry wrote, or the retry writes failed and the stale attempt's pre-turn update then replaces it with running.",
   "budget": {
-   "MaxTurn": 1,
+   "Head0": "none",
+   "BStop": 1,
+   "BCms": 1,
    "BLock": 1,
-   "BRefuse": 2,
    "BRt": 1,
    "Fix": [
     "hydrate-key",
@@ -5893,21 +6034,21 @@
    "comment": "find.f4f-stale-failed-write: expected safety; finding",
    "spec": "Spec",
    "constants": {
-    "MaxTurn": "1",
+    "MaxTurn": "2",
     "MaxTry": "2",
-    "Head0": "\"ver\"",
+    "Head0": "\"none\"",
     "Warm0": "FALSE",
     "DiskLoss": "FALSE",
     "BStore": "0",
     "BLost": "0",
     "BStale": "0",
-    "BCms": "0",
+    "BCms": "1",
     "BLock": "1",
     "BCrash": "0",
     "BRt": "1",
-    "BRefuse": "2",
+    "BRefuse": "0",
     "BSweep": "0",
-    "BStop": "0",
+    "BStop": "1",
     "BErr": "0",
     "BDel": "0",
     "BRead": "0",
@@ -5919,6 +6060,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}"
@@ -5980,6 +6123,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}"
@@ -6037,6 +6182,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\"}"
@@ -6090,6 +6237,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -6144,6 +6293,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "TRUE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -6197,6 +6348,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -6249,6 +6402,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -6302,6 +6457,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "TRUE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -6356,6 +6513,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "TRUE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -6412,6 +6571,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "TRUE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"read-cond\"}"
@@ -6452,15 +6613,15 @@
   "id": "find.f11-lossy-replay-delete",
   "module": "TurnConsistency",
   "config": "find.f11-lossy-replay-delete.cfg",
-  "group": "finding",
-  "expected": "safety",
-  "note": "F11 on main: no lost lock and no failed store call. The SDK refuses to resume the session; the activity restores the snapshot and the resume is refused again; the lossy replay resets the session and deletes the stored snapshot.",
+  "group": "fixed",
+  "expected": "PASS",
+  "note": "F11, fixed by issue 520: no lost lock and no failed store call. The SDK refuses to resume the session; the activity restores the snapshot and the resume is refused again; the attempt fails with the stored snapshot kept, and the orchestration retries it or gives up.",
   "budget": {
    "MaxTurn": 1,
    "BRefuse": 2
   },
   "tlc": {
-   "comment": "find.f11-lossy-replay-delete: expected safety; finding",
+   "comment": "find.f11-lossy-replay-delete: expected PASS; fixed",
    "spec": "Spec",
    "constants": {
     "MaxTurn": "1",
@@ -6489,6 +6650,64 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
+    "OldB": "{}",
+    "Fault": "\"none\"",
+    "Fix": "{}"
+   },
+   "invariants": [
+    "Inv_SavedTurnKept"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "old.520-f11-lossy-replay-delete",
+  "module": "TurnConsistency",
+  "config": "old.520-f11-lossy-replay-delete.cfg",
+  "group": "known-bug",
+  "expected": "safety",
+  "note": "F11 before issue 520: after the second refusal the lossy replay resets the session and deletes the stored snapshot.",
+  "budget": {
+   "MaxTurn": 1,
+   "BRefuse": 2,
+   "F520a": false,
+   "F520b": false
+  },
+  "tlc": {
+   "comment": "old.520-f11-lossy-replay-delete: expected safety; known-bug",
+   "spec": "Spec",
+   "constants": {
+    "MaxTurn": "1",
+    "MaxTry": "2",
+    "Head0": "\"ver\"",
+    "Warm0": "FALSE",
+    "DiskLoss": "FALSE",
+    "BStore": "0",
+    "BLost": "0",
+    "BStale": "0",
+    "BCms": "0",
+    "BLock": "0",
+    "BCrash": "0",
+    "BRt": "0",
+    "BRefuse": "2",
+    "BSweep": "0",
+    "BStop": "0",
+    "BErr": "0",
+    "BDel": "0",
+    "BRead": "0",
+    "F317a": "TRUE",
+    "F317b": "TRUE",
+    "F317c": "FALSE",
+    "F376": "TRUE",
+    "F386": "TRUE",
+    "F329": "TRUE",
+    "F175": "TRUE",
+    "F466": "FALSE",
+    "F520a": "FALSE",
+    "F520b": "FALSE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -6504,16 +6723,16 @@
   "id": "find.f11-recovery-fails",
   "module": "TurnConsistency",
   "config": "find.f11-recovery-fails.cfg",
-  "group": "finding",
-  "expected": "safety",
-  "note": "F11 on main, the second way in: one refused resume, and the store recovery fails on one store call.",
+  "group": "fixed",
+  "expected": "PASS",
+  "note": "F11, fixed by issue 520, the second way in: one refused resume, and the store recovery fails on one store call. The attempt fails; no lossy replay runs.",
   "budget": {
    "MaxTurn": 1,
    "BRefuse": 1,
    "BStore": 1
   },
   "tlc": {
-   "comment": "find.f11-recovery-fails: expected safety; finding",
+   "comment": "find.f11-recovery-fails: expected PASS; fixed",
    "spec": "Spec",
    "constants": {
     "MaxTurn": "1",
@@ -6542,6 +6761,65 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
+    "OldB": "{}",
+    "Fault": "\"none\"",
+    "Fix": "{}"
+   },
+   "invariants": [
+    "Inv_SavedTurnKept"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "old.520-f11-recovery-fails",
+  "module": "TurnConsistency",
+  "config": "old.520-f11-recovery-fails.cfg",
+  "group": "known-bug",
+  "expected": "safety",
+  "note": "F11 before issue 520, the second way in: the failed store recovery goes on to the lossy replay.",
+  "budget": {
+   "MaxTurn": 1,
+   "BRefuse": 1,
+   "BStore": 1,
+   "F520a": false,
+   "F520b": false
+  },
+  "tlc": {
+   "comment": "old.520-f11-recovery-fails: expected safety; known-bug",
+   "spec": "Spec",
+   "constants": {
+    "MaxTurn": "1",
+    "MaxTry": "2",
+    "Head0": "\"ver\"",
+    "Warm0": "FALSE",
+    "DiskLoss": "FALSE",
+    "BStore": "1",
+    "BLost": "0",
+    "BStale": "0",
+    "BCms": "0",
+    "BLock": "0",
+    "BCrash": "0",
+    "BRt": "0",
+    "BRefuse": "1",
+    "BSweep": "0",
+    "BStop": "0",
+    "BErr": "0",
+    "BDel": "0",
+    "BRead": "0",
+    "F317a": "TRUE",
+    "F317b": "TRUE",
+    "F317c": "FALSE",
+    "F376": "TRUE",
+    "F386": "TRUE",
+    "F329": "TRUE",
+    "F175": "TRUE",
+    "F466": "FALSE",
+    "F520a": "FALSE",
+    "F520b": "FALSE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -6557,16 +6835,16 @@
   "id": "find.f11-setup-fails",
   "module": "TurnConsistency",
   "config": "find.f11-setup-fails.cfg",
-  "group": "finding",
-  "expected": "safety",
-  "note": "F11 on main, the third way in: one refused resume; the recovery restores the snapshot; the second open fails for another reason (the session's setup).",
+  "group": "fixed",
+  "expected": "PASS",
+  "note": "F11, fixed by issue 520, the third way in: one refused resume; the recovery restores the snapshot; the second open fails for another reason (the session's setup). The attempt fails; no lossy replay runs.",
   "budget": {
    "MaxTurn": 1,
    "BRefuse": 1,
    "BRt": 1
   },
   "tlc": {
-   "comment": "find.f11-setup-fails: expected safety; finding",
+   "comment": "find.f11-setup-fails: expected PASS; fixed",
    "spec": "Spec",
    "constants": {
     "MaxTurn": "1",
@@ -6595,6 +6873,65 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
+    "OldB": "{}",
+    "Fault": "\"none\"",
+    "Fix": "{}"
+   },
+   "invariants": [
+    "Inv_SavedTurnKept"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "old.520-f11-setup-fails",
+  "module": "TurnConsistency",
+  "config": "old.520-f11-setup-fails.cfg",
+  "group": "known-bug",
+  "expected": "safety",
+  "note": "F11 before issue 520, the third way in: the failed second open goes on to the lossy replay.",
+  "budget": {
+   "MaxTurn": 1,
+   "BRefuse": 1,
+   "BRt": 1,
+   "F520a": false,
+   "F520b": false
+  },
+  "tlc": {
+   "comment": "old.520-f11-setup-fails: expected safety; known-bug",
+   "spec": "Spec",
+   "constants": {
+    "MaxTurn": "1",
+    "MaxTry": "2",
+    "Head0": "\"ver\"",
+    "Warm0": "FALSE",
+    "DiskLoss": "FALSE",
+    "BStore": "0",
+    "BLost": "0",
+    "BStale": "0",
+    "BCms": "0",
+    "BLock": "0",
+    "BCrash": "0",
+    "BRt": "1",
+    "BRefuse": "1",
+    "BSweep": "0",
+    "BStop": "0",
+    "BErr": "0",
+    "BDel": "0",
+    "BRead": "0",
+    "F317a": "TRUE",
+    "F317b": "TRUE",
+    "F317c": "FALSE",
+    "F376": "TRUE",
+    "F386": "TRUE",
+    "F329": "TRUE",
+    "F175": "TRUE",
+    "F466": "FALSE",
+    "F520a": "FALSE",
+    "F520b": "FALSE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -6610,14 +6947,14 @@
   "id": "find.f11-next-turn-blind",
   "module": "TurnConsistency",
   "config": "find.f11-next-turn-blind.cfg",
-  "group": "finding",
-  "expected": "safety",
-  "note": "F11 on main, what the model run sees: the replayed turn runs on an empty conversation, without the conversation that was saved before it.",
+  "group": "fixed",
+  "expected": "PASS",
+  "note": "F11, fixed by issue 520, what the model run sees: every run that starts after two refused resumes starts on the conversation that was saved before it.",
   "budget": {
    "BRefuse": 2
   },
   "tlc": {
-   "comment": "find.f11-next-turn-blind: expected safety; finding",
+   "comment": "find.f11-next-turn-blind: expected PASS; fixed",
    "spec": "Spec",
    "constants": {
     "MaxTurn": "2",
@@ -6646,6 +6983,63 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
+    "OldB": "{}",
+    "Fault": "\"none\"",
+    "Fix": "{}"
+   },
+   "invariants": [
+    "Inv_RunSeesSavedTurns"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "old.520-f11-next-turn-blind",
+  "module": "TurnConsistency",
+  "config": "old.520-f11-next-turn-blind.cfg",
+  "group": "known-bug",
+  "expected": "safety",
+  "note": "F11 before issue 520: the replayed turn runs on an empty conversation, without the conversation that was saved before it.",
+  "budget": {
+   "BRefuse": 2,
+   "F520a": false,
+   "F520b": false
+  },
+  "tlc": {
+   "comment": "old.520-f11-next-turn-blind: expected safety; known-bug",
+   "spec": "Spec",
+   "constants": {
+    "MaxTurn": "2",
+    "MaxTry": "2",
+    "Head0": "\"ver\"",
+    "Warm0": "FALSE",
+    "DiskLoss": "FALSE",
+    "BStore": "0",
+    "BLost": "0",
+    "BStale": "0",
+    "BCms": "0",
+    "BLock": "0",
+    "BCrash": "0",
+    "BRt": "0",
+    "BRefuse": "2",
+    "BSweep": "0",
+    "BStop": "0",
+    "BErr": "0",
+    "BDel": "0",
+    "BRead": "0",
+    "F317a": "TRUE",
+    "F317b": "TRUE",
+    "F317c": "FALSE",
+    "F376": "TRUE",
+    "F386": "TRUE",
+    "F329": "TRUE",
+    "F175": "TRUE",
+    "F466": "FALSE",
+    "F520a": "FALSE",
+    "F520b": "FALSE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -6661,16 +7055,16 @@
   "id": "find.f11-failed-delete-moves-back",
   "module": "TurnConsistency",
   "config": "find.f11-failed-delete-moves-back.cfg",
-  "group": "finding",
-  "expected": "safety",
-  "note": "F11 on main, when the reset's delete fails and the code drops the error: the old snapshot stays, the turn runs on an empty conversation, and its commit replaces the snapshot with a higher version that holds less.",
+  "group": "fixed",
+  "expected": "PASS",
+  "note": "F11, fixed by issue 520, with a failed store call beside two refusals: no reset deletes, no lossy replay runs over the stored snapshot, and the head keeps its turns.",
   "budget": {
    "MaxTurn": 1,
    "BRefuse": 2,
    "BStore": 1
   },
   "tlc": {
-   "comment": "find.f11-failed-delete-moves-back: expected safety; finding",
+   "comment": "find.f11-failed-delete-moves-back: expected PASS; fixed",
    "spec": "Spec",
    "constants": {
     "MaxTurn": "1",
@@ -6699,6 +7093,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -6711,22 +7107,76 @@
   }
  },
  {
-  "id": "fix.f11-lossy-guard",
+  "id": "old.520-f11-failed-delete-moves-back",
   "module": "TurnConsistency",
-  "config": "fix.f11-lossy-guard.cfg",
-  "group": "fix",
+  "config": "old.520-f11-failed-delete-moves-back.cfg",
+  "group": "known-bug",
+  "expected": "safety",
+  "note": "F11 before issue 520, when the reset's delete fails and the code drops the error: the old snapshot stays, the turn runs on an empty conversation, and its commit replaces the snapshot with a higher version that holds less.",
+  "budget": {
+   "MaxTurn": 1,
+   "BRefuse": 2,
+   "BStore": 1,
+   "F520a": false,
+   "F520b": false
+  },
+  "tlc": {
+   "comment": "old.520-f11-failed-delete-moves-back: expected safety; known-bug",
+   "spec": "Spec",
+   "constants": {
+    "MaxTurn": "1",
+    "MaxTry": "2",
+    "Head0": "\"ver\"",
+    "Warm0": "FALSE",
+    "DiskLoss": "FALSE",
+    "BStore": "1",
+    "BLost": "0",
+    "BStale": "0",
+    "BCms": "0",
+    "BLock": "0",
+    "BCrash": "0",
+    "BRt": "0",
+    "BRefuse": "2",
+    "BSweep": "0",
+    "BStop": "0",
+    "BErr": "0",
+    "BDel": "0",
+    "BRead": "0",
+    "F317a": "TRUE",
+    "F317b": "TRUE",
+    "F317c": "FALSE",
+    "F376": "TRUE",
+    "F386": "TRUE",
+    "F329": "TRUE",
+    "F175": "TRUE",
+    "F466": "FALSE",
+    "F520a": "FALSE",
+    "F520b": "FALSE",
+    "OldB": "{}",
+    "Fault": "\"none\"",
+    "Fix": "{}"
+   },
+   "invariants": [],
+   "properties": [
+    "Prop_HeadKeepsTurns"
+   ],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "tc.refuse-twice",
+  "module": "TurnConsistency",
+  "config": "tc.refuse-twice.cfg",
+  "group": "promise",
   "expected": "PASS",
-  "note": "F11 with a lossy replay that starts only after the recovery's probe answered that nothing is stored. No lost lock here.",
+  "note": "Issue 520's guard under its three ways in at once: two refused resumes, a failed store call and a failed setup. An attempt whose store recovery or second open fails throws with the stored snapshot kept; the orchestration retries it or gives up.",
   "budget": {
    "BRefuse": 2,
    "BStore": 1,
-   "BRt": 1,
-   "Fix": [
-    "lossy-guard"
-   ]
+   "BRt": 1
   },
   "tlc": {
-   "comment": "fix.f11-lossy-guard: expected PASS; fix",
+   "comment": "tc.refuse-twice: expected PASS; promise",
    "spec": "Spec",
    "constants": {
     "MaxTurn": "2",
@@ -6755,9 +7205,11 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{\"lossy-guard\"}"
+    "Fix": "{}"
    },
    "invariants": [
     "TypeOK",
@@ -6795,80 +7247,20 @@
   "id": "find.f11-stale-lossy-delete",
   "module": "TurnConsistency",
   "config": "find.f11-stale-lossy-delete.cfg",
-  "group": "finding",
-  "expected": "safety",
-  "note": "F11 (comparison, lossy-guard on): the guard is not enough beside a lost lock. The second prompt of a session that never saved a turn loses its lock. It has no proof that nothing was saved (one failed CMS call: the first turn's record is not written, or its read fails), so it goes to the store recovery, which finds nothing stored; the retry saves the turn; the stale attempt's lossy replay then deletes that snapshot.",
-  "budget": {
-   "Head0": "none",
-   "BStop": 1,
-   "BLock": 1,
-   "BCms": 1,
-   "Fix": [
-    "lossy-guard",
-    "hydrate-key"
-   ]
-  },
-  "tlc": {
-   "comment": "find.f11-stale-lossy-delete: expected safety; finding",
-   "spec": "Spec",
-   "constants": {
-    "MaxTurn": "2",
-    "MaxTry": "2",
-    "Head0": "\"none\"",
-    "Warm0": "FALSE",
-    "DiskLoss": "FALSE",
-    "BStore": "0",
-    "BLost": "0",
-    "BStale": "0",
-    "BCms": "1",
-    "BLock": "1",
-    "BCrash": "0",
-    "BRt": "0",
-    "BRefuse": "0",
-    "BSweep": "0",
-    "BStop": "1",
-    "BErr": "0",
-    "BDel": "0",
-    "BRead": "0",
-    "F317a": "TRUE",
-    "F317b": "TRUE",
-    "F317c": "FALSE",
-    "F376": "TRUE",
-    "F386": "TRUE",
-    "F329": "TRUE",
-    "F175": "TRUE",
-    "F466": "FALSE",
-    "OldB": "{}",
-    "Fault": "\"none\"",
-    "Fix": "{\"lossy-guard\", \"hydrate-key\"}"
-   },
-   "invariants": [
-    "Path_NoStaleLossyDelete"
-   ],
-   "properties": [],
-   "deadlock": true
-  }
- },
- {
-  "id": "fix.f11-guard-and-reset",
-  "module": "TurnConsistency",
-  "config": "fix.f11-guard-and-reset.cfg",
-  "group": "fix",
+  "group": "fixed",
   "expected": "PASS",
-  "note": "The same with a reset that does not delete the stored snapshot.",
+  "note": "F11 beside a lost lock, fixed by issue 520 (the key check of F1 is on, as in the comparison case): the second prompt of a session that never saved a turn loses its lock. It has no proof that nothing was saved (one failed CMS call), so it goes to the store recovery, which finds nothing stored; the retry saves the turn; the stale attempt's lossy replay then opens the session as a first turn and keeps that snapshot.",
   "budget": {
    "Head0": "none",
    "BStop": 1,
    "BLock": 1,
    "BCms": 1,
    "Fix": [
-    "lossy-guard",
-    "first-reset",
     "hydrate-key"
    ]
   },
   "tlc": {
-   "comment": "fix.f11-guard-and-reset: expected PASS; fix",
+   "comment": "find.f11-stale-lossy-delete: expected PASS; fixed",
    "spec": "Spec",
    "constants": {
     "MaxTurn": "2",
@@ -6897,9 +7289,11 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
-    "Fix": "{\"lossy-guard\", \"first-reset\", \"hydrate-key\"}"
+    "Fix": "{\"hydrate-key\"}"
    },
    "invariants": [
     "Inv_SavedTurnKept",
@@ -6912,12 +7306,181 @@
   }
  },
  {
+  "id": "old.520-guard-only-stale-lossy-delete",
+  "module": "TurnConsistency",
+  "config": "old.520-guard-only-stale-lossy-delete.cfg",
+  "group": "known-bug",
+  "expected": "safety",
+  "note": "Issue 520's guard alone (F520a on, F520b off) is not enough beside a lost lock: the stale attempt's lossy replay, which started after its recovery found nothing stored, deletes the snapshot that the retry saved.",
+  "budget": {
+   "Head0": "none",
+   "BStop": 1,
+   "BLock": 1,
+   "BCms": 1,
+   "Fix": [
+    "hydrate-key"
+   ],
+   "F520b": false
+  },
+  "tlc": {
+   "comment": "old.520-guard-only-stale-lossy-delete: expected safety; known-bug",
+   "spec": "Spec",
+   "constants": {
+    "MaxTurn": "2",
+    "MaxTry": "2",
+    "Head0": "\"none\"",
+    "Warm0": "FALSE",
+    "DiskLoss": "FALSE",
+    "BStore": "0",
+    "BLost": "0",
+    "BStale": "0",
+    "BCms": "1",
+    "BLock": "1",
+    "BCrash": "0",
+    "BRt": "0",
+    "BRefuse": "0",
+    "BSweep": "0",
+    "BStop": "1",
+    "BErr": "0",
+    "BDel": "0",
+    "BRead": "0",
+    "F317a": "TRUE",
+    "F317b": "TRUE",
+    "F317c": "FALSE",
+    "F376": "TRUE",
+    "F386": "TRUE",
+    "F329": "TRUE",
+    "F175": "TRUE",
+    "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "FALSE",
+    "OldB": "{}",
+    "Fault": "\"none\"",
+    "Fix": "{\"hydrate-key\"}"
+   },
+   "invariants": [
+    "Path_NoStaleLossyDelete"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "old.520-reset-only-next-turn-blind",
+  "module": "TurnConsistency",
+  "config": "old.520-reset-only-next-turn-blind.cfg",
+  "group": "known-bug",
+  "expected": "safety",
+  "note": "Issue 520's reset rule alone (F520b on, F520a off) is not enough: after two refused resumes the lossy replay still runs the turn on an empty conversation, beside the stored snapshot that it no longer deletes.",
+  "budget": {
+   "BRefuse": 2,
+   "F520a": false
+  },
+  "tlc": {
+   "comment": "old.520-reset-only-next-turn-blind: expected safety; known-bug",
+   "spec": "Spec",
+   "constants": {
+    "MaxTurn": "2",
+    "MaxTry": "2",
+    "Head0": "\"ver\"",
+    "Warm0": "FALSE",
+    "DiskLoss": "FALSE",
+    "BStore": "0",
+    "BLost": "0",
+    "BStale": "0",
+    "BCms": "0",
+    "BLock": "0",
+    "BCrash": "0",
+    "BRt": "0",
+    "BRefuse": "2",
+    "BSweep": "0",
+    "BStop": "0",
+    "BErr": "0",
+    "BDel": "0",
+    "BRead": "0",
+    "F317a": "TRUE",
+    "F317b": "TRUE",
+    "F317c": "FALSE",
+    "F376": "TRUE",
+    "F386": "TRUE",
+    "F329": "TRUE",
+    "F175": "TRUE",
+    "F466": "FALSE",
+    "F520a": "FALSE",
+    "F520b": "TRUE",
+    "OldB": "{}",
+    "Fault": "\"none\"",
+    "Fix": "{}"
+   },
+   "invariants": [
+    "Inv_RunSeesSavedTurns"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "old.520-reset-only-moves-back",
+  "module": "TurnConsistency",
+  "config": "old.520-reset-only-moves-back.cfg",
+  "group": "known-bug",
+  "expected": "safety",
+  "note": "The same, seen as P2: the replayed turn's commit replaces the stored snapshot with a higher version that holds less.",
+  "budget": {
+   "MaxTurn": 1,
+   "BRefuse": 2,
+   "F520a": false
+  },
+  "tlc": {
+   "comment": "old.520-reset-only-moves-back: expected safety; known-bug",
+   "spec": "Spec",
+   "constants": {
+    "MaxTurn": "1",
+    "MaxTry": "2",
+    "Head0": "\"ver\"",
+    "Warm0": "FALSE",
+    "DiskLoss": "FALSE",
+    "BStore": "0",
+    "BLost": "0",
+    "BStale": "0",
+    "BCms": "0",
+    "BLock": "0",
+    "BCrash": "0",
+    "BRt": "0",
+    "BRefuse": "2",
+    "BSweep": "0",
+    "BStop": "0",
+    "BErr": "0",
+    "BDel": "0",
+    "BRead": "0",
+    "F317a": "TRUE",
+    "F317b": "TRUE",
+    "F317c": "FALSE",
+    "F376": "TRUE",
+    "F386": "TRUE",
+    "F329": "TRUE",
+    "F175": "TRUE",
+    "F466": "FALSE",
+    "F520a": "FALSE",
+    "F520b": "TRUE",
+    "OldB": "{}",
+    "Fault": "\"none\"",
+    "Fix": "{}"
+   },
+   "invariants": [],
+   "properties": [
+    "Prop_HeadKeepsTurns"
+   ],
+   "deadlock": true
+  }
+ },
+ {
   "id": "find.f11-fatal-commit-moves-back",
   "module": "TurnConsistency",
   "config": "find.f11-fatal-commit-moves-back.cfg",
-  "group": "finding",
-  "expected": "safety",
-  "note": "F11 on main, when the replay's own session creation fails too: two refused resumes; the reset's delete fails (the error is dropped); the creation fails after the SDK made the folder; the activity's common end commits the fatal error as version 2 over the intact version 1.",
+  "group": "fixed",
+  "expected": "PASS",
+  "note": "F11, fixed by issue 520, when a setup fails too: no lossy replay starts while a snapshot is stored, so no fatal error is committed over one.",
   "budget": {
    "MaxTurn": 1,
    "BRefuse": 2,
@@ -6925,7 +7488,7 @@
    "BRt": 1
   },
   "tlc": {
-   "comment": "find.f11-fatal-commit-moves-back: expected safety; finding",
+   "comment": "find.f11-fatal-commit-moves-back: expected PASS; fixed",
    "spec": "Spec",
    "constants": {
     "MaxTurn": "1",
@@ -6954,6 +7517,66 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
+    "OldB": "{}",
+    "Fault": "\"none\"",
+    "Fix": "{}"
+   },
+   "invariants": [],
+   "properties": [
+    "Prop_Path_NoFatalOverSnapshot"
+   ],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "old.520-f11-fatal-commit-moves-back",
+  "module": "TurnConsistency",
+  "config": "old.520-f11-fatal-commit-moves-back.cfg",
+  "group": "known-bug",
+  "expected": "safety",
+  "note": "F11 before issue 520, when the replay's own session creation fails too: two refused resumes; the reset's delete fails (the error is dropped); the creation fails after the SDK made the folder; the activity's common end commits the fatal error as version 2 over the intact version 1.",
+  "budget": {
+   "MaxTurn": 1,
+   "BRefuse": 2,
+   "BStore": 1,
+   "BRt": 1,
+   "F520a": false,
+   "F520b": false
+  },
+  "tlc": {
+   "comment": "old.520-f11-fatal-commit-moves-back: expected safety; known-bug",
+   "spec": "Spec",
+   "constants": {
+    "MaxTurn": "1",
+    "MaxTry": "2",
+    "Head0": "\"ver\"",
+    "Warm0": "FALSE",
+    "DiskLoss": "FALSE",
+    "BStore": "1",
+    "BLost": "0",
+    "BStale": "0",
+    "BCms": "0",
+    "BLock": "0",
+    "BCrash": "0",
+    "BRt": "1",
+    "BRefuse": "2",
+    "BSweep": "0",
+    "BStop": "0",
+    "BErr": "0",
+    "BDel": "0",
+    "BRead": "0",
+    "F317a": "TRUE",
+    "F317b": "TRUE",
+    "F317c": "FALSE",
+    "F376": "TRUE",
+    "F386": "TRUE",
+    "F329": "TRUE",
+    "F175": "TRUE",
+    "F466": "FALSE",
+    "F520a": "FALSE",
+    "F520b": "FALSE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -7010,6 +7633,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\"}"
@@ -7065,6 +7690,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -7120,6 +7747,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"del-fence\"}"
@@ -7197,6 +7826,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -7252,6 +7883,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"giveup-index\"}"
@@ -7333,6 +7966,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"giveup-index\"}"
@@ -7365,6 +8000,173 @@
     "Prop_HeadKeepsTurns",
     "Prop_VersionGrows",
     "Prop_NoLegacyOverVersioned"
+   ],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "find.f16-reopen-drops-unheard-turn",
+  "module": "TurnConsistency",
+  "config": "find.f16-reopen-drops-unheard-turn.cfg",
+  "group": "finding",
+  "expected": "safety",
+  "note": "F16 on main: a new session. The first prompt's commit lands with its reply lost, the next store call fails, and the orchestration gives up with no result heard. The turn index stays at the first turn, so the next prompt starts a fresh conversation; its reset keeps the stored snapshot, and its commit replaces it with a higher version that does not hold the first prompt's turn.",
+  "budget": {
+   "Head0": "none",
+   "BStore": 2,
+   "BLost": 1
+  },
+  "tlc": {
+   "comment": "find.f16-reopen-drops-unheard-turn: expected safety; finding",
+   "spec": "Spec",
+   "constants": {
+    "MaxTurn": "2",
+    "MaxTry": "2",
+    "Head0": "\"none\"",
+    "Warm0": "FALSE",
+    "DiskLoss": "FALSE",
+    "BStore": "2",
+    "BLost": "1",
+    "BStale": "0",
+    "BCms": "0",
+    "BLock": "0",
+    "BCrash": "0",
+    "BRt": "0",
+    "BRefuse": "0",
+    "BSweep": "0",
+    "BStop": "0",
+    "BErr": "0",
+    "BDel": "0",
+    "BRead": "0",
+    "F317a": "TRUE",
+    "F317b": "TRUE",
+    "F317c": "FALSE",
+    "F376": "TRUE",
+    "F386": "TRUE",
+    "F329": "TRUE",
+    "F175": "TRUE",
+    "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
+    "OldB": "{}",
+    "Fault": "\"none\"",
+    "Fix": "{}"
+   },
+   "invariants": [],
+   "properties": [
+    "Prop_Path_NoUnheardTurnDropped"
+   ],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "find.f16-reopen-moves-back",
+  "module": "TurnConsistency",
+  "config": "find.f16-reopen-moves-back.cfg",
+  "group": "finding",
+  "expected": "safety",
+  "note": "F16 on main, seen as P2: the second prompt's commit replaces the head with a conversation that holds fewer completed turns.",
+  "budget": {
+   "Head0": "none",
+   "BStore": 2,
+   "BLost": 1
+  },
+  "tlc": {
+   "comment": "find.f16-reopen-moves-back: expected safety; finding",
+   "spec": "Spec",
+   "constants": {
+    "MaxTurn": "2",
+    "MaxTry": "2",
+    "Head0": "\"none\"",
+    "Warm0": "FALSE",
+    "DiskLoss": "FALSE",
+    "BStore": "2",
+    "BLost": "1",
+    "BStale": "0",
+    "BCms": "0",
+    "BLock": "0",
+    "BCrash": "0",
+    "BRt": "0",
+    "BRefuse": "0",
+    "BSweep": "0",
+    "BStop": "0",
+    "BErr": "0",
+    "BDel": "0",
+    "BRead": "0",
+    "F317a": "TRUE",
+    "F317b": "TRUE",
+    "F317c": "FALSE",
+    "F376": "TRUE",
+    "F386": "TRUE",
+    "F329": "TRUE",
+    "F175": "TRUE",
+    "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
+    "OldB": "{}",
+    "Fault": "\"none\"",
+    "Fix": "{}"
+   },
+   "invariants": [],
+   "properties": [
+    "Prop_HeadKeepsTurns"
+   ],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "find.f16-before-520-reset-deleted",
+  "module": "TurnConsistency",
+  "config": "find.f16-before-520-reset-deleted.cfg",
+  "group": "finding",
+  "expected": "safety",
+  "note": "F16 (comparison: the code before issue 520): the same configuration. The second prompt's first-turn reset deletes what the first prompt saved. The loss is the same; it was a delete, which P2 leaves to P1, and P1 counts only turns that were reported as saved.",
+  "budget": {
+   "Head0": "none",
+   "BStore": 2,
+   "BLost": 1,
+   "F520a": false,
+   "F520b": false
+  },
+  "tlc": {
+   "comment": "find.f16-before-520-reset-deleted: expected safety; finding",
+   "spec": "Spec",
+   "constants": {
+    "MaxTurn": "2",
+    "MaxTry": "2",
+    "Head0": "\"none\"",
+    "Warm0": "FALSE",
+    "DiskLoss": "FALSE",
+    "BStore": "2",
+    "BLost": "1",
+    "BStale": "0",
+    "BCms": "0",
+    "BLock": "0",
+    "BCrash": "0",
+    "BRt": "0",
+    "BRefuse": "0",
+    "BSweep": "0",
+    "BStop": "0",
+    "BErr": "0",
+    "BDel": "0",
+    "BRead": "0",
+    "F317a": "TRUE",
+    "F317b": "TRUE",
+    "F317c": "FALSE",
+    "F376": "TRUE",
+    "F386": "TRUE",
+    "F329": "TRUE",
+    "F175": "TRUE",
+    "F466": "FALSE",
+    "F520a": "FALSE",
+    "F520b": "FALSE",
+    "OldB": "{}",
+    "Fault": "\"none\"",
+    "Fix": "{}"
+   },
+   "invariants": [],
+   "properties": [
+    "Prop_Path_NoUnheardTurnDropped"
    ],
    "deadlock": true
   }
@@ -7414,6 +8216,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -7470,6 +8274,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -7529,6 +8335,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"legacy-swap\"}"
@@ -7587,6 +8395,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -7643,6 +8453,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -7700,6 +8512,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -7755,6 +8569,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -7808,6 +8624,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -7861,6 +8679,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -7915,6 +8735,8 @@
     "F329": "FALSE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -7969,6 +8791,8 @@
     "F329": "FALSE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -8023,6 +8847,8 @@
     "F329": "FALSE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -8077,6 +8903,8 @@
     "F329": "TRUE",
     "F175": "FALSE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -8130,6 +8958,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-adopt\"",
     "Fix": "{}"
@@ -8183,6 +9013,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-adopt\"",
     "Fix": "{}"
@@ -8236,6 +9068,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-adopt\"",
     "Fix": "{}"
@@ -8312,6 +9146,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-cas\"",
     "Fix": "{}"
@@ -8365,6 +9201,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-cas\"",
     "Fix": "{}"
@@ -8418,6 +9256,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-cas\"",
     "Fix": "{}"
@@ -8471,6 +9311,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-cas\"",
     "Fix": "{}"
@@ -8524,6 +9366,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-cas\"",
     "Fix": "{}"
@@ -8600,6 +9444,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-store-fence\"",
     "Fix": "{}"
@@ -8655,6 +9501,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-store-fence\"",
     "Fix": "{}"
@@ -8710,6 +9558,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-store-fence\"",
     "Fix": "{}"
@@ -8765,6 +9615,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-store-fence\"",
     "Fix": "{}"
@@ -8820,6 +9672,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-store-fence\"",
     "Fix": "{}"
@@ -8894,6 +9748,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"commit-stopped\"",
     "Fix": "{}"
@@ -8947,6 +9803,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"commit-stopped\"",
     "Fix": "{}"
@@ -9024,6 +9882,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-sentinel\"",
     "Fix": "{}"
@@ -9077,6 +9937,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-sentinel\"",
     "Fix": "{}"
@@ -9130,6 +9992,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-sentinel\"",
     "Fix": "{}"
@@ -9183,6 +10047,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-sentinel\"",
     "Fix": "{}"
@@ -9228,8 +10094,6 @@
    "BLock": 1,
    "Fix": [
     "hydrate-key",
-    "first-reset",
-    "lossy-guard",
     "end-state",
     "fence-start",
     "fence-end",
@@ -9266,9 +10130,11 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-wb-fence\"",
-    "Fix": "{\"hydrate-key\", \"first-reset\", \"lossy-guard\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}"
+    "Fix": "{\"hydrate-key\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}"
    },
    "invariants": [
     "Inv_CmsShowsRunningTurn"
@@ -9289,8 +10155,6 @@
    "BLock": 1,
    "Fix": [
     "hydrate-key",
-    "first-reset",
-    "lossy-guard",
     "end-state",
     "fence-start",
     "fence-end",
@@ -9327,9 +10191,11 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-wb-fence\"",
-    "Fix": "{\"hydrate-key\", \"first-reset\", \"lossy-guard\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}"
+    "Fix": "{\"hydrate-key\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}"
    },
    "invariants": [
     "Inv_StaleLeavesNewerRow"
@@ -9350,8 +10216,6 @@
    "BLock": 1,
    "Fix": [
     "hydrate-key",
-    "first-reset",
-    "lossy-guard",
     "end-state",
     "fence-start",
     "fence-end",
@@ -9388,9 +10252,11 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-wb-fence\"",
-    "Fix": "{\"hydrate-key\", \"first-reset\", \"lossy-guard\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}"
+    "Fix": "{\"hydrate-key\", \"end-state\", \"fence-start\", \"fence-end\", \"fence-run\"}"
    },
    "invariants": [
     "TypeOK",
@@ -9463,6 +10329,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"warm-no-compare\"",
     "Fix": "{}"
@@ -9515,6 +10383,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"warm-no-compare\"",
     "Fix": "{}"
@@ -9567,6 +10437,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"warm-no-compare\"",
     "Fix": "{}"
@@ -9642,6 +10514,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-drop-on-hydrate\"",
     "Fix": "{}"
@@ -9694,6 +10568,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-drop-on-hydrate\"",
     "Fix": "{}"
@@ -9746,6 +10622,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-drop-on-hydrate\"",
     "Fix": "{}"
@@ -9822,6 +10700,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-unpub-record\"",
     "Fix": "{}"
@@ -9875,6 +10755,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-unpub-record\"",
     "Fix": "{}"
@@ -9928,6 +10810,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-unpub-record\"",
     "Fix": "{}"
@@ -9981,6 +10865,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"no-unpub-record\"",
     "Fix": "{}"
@@ -10055,6 +10941,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -10107,6 +10995,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -10158,6 +11048,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -10214,6 +11106,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -10266,6 +11160,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -10318,6 +11214,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -10371,6 +11269,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -10423,6 +11323,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -10440,30 +11342,31 @@
   "config": "wit.lossy-replay.cfg",
   "group": "witness",
   "expected": "safety",
-  "note": "A turn runs after a lossy replay.",
+  "note": "A turn runs after a lossy replay: the second prompt of a session that never saved a turn, with no proof of that (one failed CMS call), finds nothing stored.",
   "budget": {
-   "MaxTurn": 1,
-   "BRefuse": 2
+   "Head0": "none",
+   "BStop": 1,
+   "BCms": 1
   },
   "tlc": {
    "comment": "wit.lossy-replay: expected safety; witness",
    "spec": "Spec",
    "constants": {
-    "MaxTurn": "1",
+    "MaxTurn": "2",
     "MaxTry": "2",
-    "Head0": "\"ver\"",
+    "Head0": "\"none\"",
     "Warm0": "FALSE",
     "DiskLoss": "FALSE",
     "BStore": "0",
     "BLost": "0",
     "BStale": "0",
-    "BCms": "0",
+    "BCms": "1",
     "BLock": "0",
     "BCrash": "0",
     "BRt": "0",
-    "BRefuse": "2",
+    "BRefuse": "0",
     "BSweep": "0",
-    "BStop": "0",
+    "BStop": "1",
     "BErr": "0",
     "BDel": "0",
     "BRead": "0",
@@ -10475,6 +11378,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -10528,6 +11433,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -10581,6 +11488,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -10634,6 +11543,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -10687,6 +11598,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -10704,31 +11617,32 @@
   "config": "wit.fatal.cfg",
   "group": "witness",
   "expected": "safety",
-  "note": "The lossy replay cannot recreate the session: the session is failed on purpose.",
+  "note": "The lossy replay cannot recreate the session: the session is failed on purpose. The replay starts where nothing is stored: the second prompt of a session that never saved a turn.",
   "budget": {
-   "MaxTurn": 1,
-   "BRefuse": 2,
+   "Head0": "none",
+   "BStop": 1,
+   "BCms": 1,
    "BRt": 1
   },
   "tlc": {
    "comment": "wit.fatal: expected safety; witness",
    "spec": "Spec",
    "constants": {
-    "MaxTurn": "1",
+    "MaxTurn": "2",
     "MaxTry": "2",
-    "Head0": "\"ver\"",
+    "Head0": "\"none\"",
     "Warm0": "FALSE",
     "DiskLoss": "FALSE",
     "BStore": "0",
     "BLost": "0",
     "BStale": "0",
-    "BCms": "0",
+    "BCms": "1",
     "BLock": "0",
     "BCrash": "0",
     "BRt": "1",
-    "BRefuse": "2",
+    "BRefuse": "0",
     "BSweep": "0",
-    "BStop": "0",
+    "BStop": "1",
     "BErr": "0",
     "BDel": "0",
     "BRead": "0",
@@ -10740,6 +11654,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -10793,6 +11709,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -10812,29 +11730,30 @@
   "expected": "safety",
   "note": "The lossy replay's failed creation leaves a folder, and the fatal error is committed as a snapshot.",
   "budget": {
-   "MaxTurn": 1,
-   "BRefuse": 2,
+   "Head0": "none",
+   "BStop": 1,
+   "BCms": 1,
    "BRt": 1
   },
   "tlc": {
    "comment": "wit.fatal-commit: expected safety; witness",
    "spec": "Spec",
    "constants": {
-    "MaxTurn": "1",
+    "MaxTurn": "2",
     "MaxTry": "2",
-    "Head0": "\"ver\"",
+    "Head0": "\"none\"",
     "Warm0": "FALSE",
     "DiskLoss": "FALSE",
     "BStore": "0",
     "BLost": "0",
     "BStale": "0",
-    "BCms": "0",
+    "BCms": "1",
     "BLock": "0",
     "BCrash": "0",
     "BRt": "1",
-    "BRefuse": "2",
+    "BRefuse": "0",
     "BSweep": "0",
-    "BStop": "0",
+    "BStop": "1",
     "BErr": "0",
     "BDel": "0",
     "BRead": "0",
@@ -10846,6 +11765,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"
@@ -10902,6 +11823,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"hydrate-key\"}"
@@ -10957,12 +11880,237 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{\"giveup-index\"}"
    },
    "invariants": [
     "W_NoLossyReplay"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.520-guard-throws",
+  "module": "TurnConsistency",
+  "config": "wit.520-guard-throws.cfg",
+  "group": "witness",
+  "expected": "safety",
+  "note": "Issue 520: two refused resumes of a saved session; the guard fails the attempt.",
+  "budget": {
+   "MaxTurn": 1,
+   "BRefuse": 2
+  },
+  "tlc": {
+   "comment": "wit.520-guard-throws: expected safety; witness",
+   "spec": "Spec",
+   "constants": {
+    "MaxTurn": "1",
+    "MaxTry": "2",
+    "Head0": "\"ver\"",
+    "Warm0": "FALSE",
+    "DiskLoss": "FALSE",
+    "BStore": "0",
+    "BLost": "0",
+    "BStale": "0",
+    "BCms": "0",
+    "BLock": "0",
+    "BCrash": "0",
+    "BRt": "0",
+    "BRefuse": "2",
+    "BSweep": "0",
+    "BStop": "0",
+    "BErr": "0",
+    "BDel": "0",
+    "BRead": "0",
+    "F317a": "TRUE",
+    "F317b": "TRUE",
+    "F317c": "FALSE",
+    "F376": "TRUE",
+    "F386": "TRUE",
+    "F329": "TRUE",
+    "F175": "TRUE",
+    "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
+    "OldB": "{}",
+    "Fault": "\"none\"",
+    "Fix": "{}"
+   },
+   "invariants": [
+    "W_NoGuardThrow"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.520-guard-gives-up",
+  "module": "TurnConsistency",
+  "config": "wit.520-guard-gives-up.cfg",
+  "group": "witness",
+  "expected": "safety",
+  "note": "Issue 520: the guard fails every attempt of a prompt (three refused resumes and a failed store call); the orchestration gives up, and the store still holds the whole saved conversation.",
+  "budget": {
+   "MaxTurn": 1,
+   "BRefuse": 3,
+   "BStore": 1
+  },
+  "tlc": {
+   "comment": "wit.520-guard-gives-up: expected safety; witness",
+   "spec": "Spec",
+   "constants": {
+    "MaxTurn": "1",
+    "MaxTry": "2",
+    "Head0": "\"ver\"",
+    "Warm0": "FALSE",
+    "DiskLoss": "FALSE",
+    "BStore": "1",
+    "BLost": "0",
+    "BStale": "0",
+    "BCms": "0",
+    "BLock": "0",
+    "BCrash": "0",
+    "BRt": "0",
+    "BRefuse": "3",
+    "BSweep": "0",
+    "BStop": "0",
+    "BErr": "0",
+    "BDel": "0",
+    "BRead": "0",
+    "F317a": "TRUE",
+    "F317b": "TRUE",
+    "F317c": "FALSE",
+    "F376": "TRUE",
+    "F386": "TRUE",
+    "F329": "TRUE",
+    "F175": "TRUE",
+    "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
+    "OldB": "{}",
+    "Fault": "\"none\"",
+    "Fix": "{}"
+   },
+   "invariants": [
+    "W_NoGuardGiveUp"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.520-reset-keeps",
+  "module": "TurnConsistency",
+  "config": "wit.520-reset-keeps.cfg",
+  "group": "witness",
+  "expected": "safety",
+  "note": "Issue 520: a first turn's stale attempt opens the session after the retry committed, and its reset keeps that snapshot.",
+  "budget": {
+   "Head0": "none",
+   "MaxTurn": 1,
+   "BLock": 1
+  },
+  "tlc": {
+   "comment": "wit.520-reset-keeps: expected safety; witness",
+   "spec": "Spec",
+   "constants": {
+    "MaxTurn": "1",
+    "MaxTry": "2",
+    "Head0": "\"none\"",
+    "Warm0": "FALSE",
+    "DiskLoss": "FALSE",
+    "BStore": "0",
+    "BLost": "0",
+    "BStale": "0",
+    "BCms": "0",
+    "BLock": "1",
+    "BCrash": "0",
+    "BRt": "0",
+    "BRefuse": "0",
+    "BSweep": "0",
+    "BStop": "0",
+    "BErr": "0",
+    "BDel": "0",
+    "BRead": "0",
+    "F317a": "TRUE",
+    "F317b": "TRUE",
+    "F317c": "FALSE",
+    "F376": "TRUE",
+    "F386": "TRUE",
+    "F329": "TRUE",
+    "F175": "TRUE",
+    "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
+    "OldB": "{}",
+    "Fault": "\"none\"",
+    "Fix": "{}"
+   },
+   "invariants": [
+    "W_NoResetKeeps"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.520-lossy-keeps",
+  "module": "TurnConsistency",
+  "config": "wit.520-lossy-keeps.cfg",
+  "group": "witness",
+  "expected": "safety",
+  "note": "Issue 520: a stale attempt's lossy replay, started after its recovery found nothing stored, finds the retry's snapshot at its open and keeps it.",
+  "budget": {
+   "Head0": "none",
+   "BStop": 1,
+   "BLock": 1,
+   "BCms": 1,
+   "Fix": [
+    "hydrate-key"
+   ]
+  },
+  "tlc": {
+   "comment": "wit.520-lossy-keeps: expected safety; witness",
+   "spec": "Spec",
+   "constants": {
+    "MaxTurn": "2",
+    "MaxTry": "2",
+    "Head0": "\"none\"",
+    "Warm0": "FALSE",
+    "DiskLoss": "FALSE",
+    "BStore": "0",
+    "BLost": "0",
+    "BStale": "0",
+    "BCms": "1",
+    "BLock": "1",
+    "BCrash": "0",
+    "BRt": "0",
+    "BRefuse": "0",
+    "BSweep": "0",
+    "BStop": "1",
+    "BErr": "0",
+    "BDel": "0",
+    "BRead": "0",
+    "F317a": "TRUE",
+    "F317b": "TRUE",
+    "F317c": "FALSE",
+    "F376": "TRUE",
+    "F386": "TRUE",
+    "F329": "TRUE",
+    "F175": "TRUE",
+    "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
+    "OldB": "{}",
+    "Fault": "\"none\"",
+    "Fix": "{\"hydrate-key\"}"
+   },
+   "invariants": [
+    "W_NoLossyKeeps"
    ],
    "properties": [],
    "deadlock": true
@@ -11009,6 +12157,8 @@
     "F329": "TRUE",
     "F175": "TRUE",
     "F466": "FALSE",
+    "F520a": "TRUE",
+    "F520b": "TRUE",
     "OldB": "{}",
     "Fault": "\"none\"",
     "Fix": "{}"

@@ -84,7 +84,9 @@
 (*                                                                         *)
 (* Code versions (mode flags). TRUE is the newer code; the comment says    *)
 (* what FALSE is. Main at e5785173 (after PR 505) is: F317a, F317b, F376,  *)
-(* F386, F329 and F175 TRUE; F317c and F466 FALSE.                         *)
+(* F386, F329 and F175 TRUE; F317c and F466 FALSE. The code that this      *)
+(* model is bound to is that main with issue 520's change: F520a and F520b *)
+(* TRUE too.                                                               *)
 (*   F317a   #317 item 1 (PR 505): a legacy upload stops when its probe    *)
 (*           fails (FALSE: before it, the upload goes on)                  *)
 (*   F317b   #317 item 2 (PR 505): only 404 BlobNotFound means absent      *)
@@ -102,6 +104,16 @@
 (*           controls (FALSE: before it)                                   *)
 (*   F466    #466, in progress: an exhausted retry keeps its error: a      *)
 (*           client's read no longer rewrites the row (FALSE: main)        *)
+(*   F520a   #520, the guard: the lossy replay starts only after the store *)
+(*           recovery's probe answered that nothing is stored; a failed    *)
+(*           recovery and a second open that fails (a refused resume, a    *)
+(*           failed setup) fail the attempt, which the orchestration       *)
+(*           retries under the same key (FALSE: before it, each of them    *)
+(*           went on to the lossy replay)                                  *)
+(*   F520b   #520, the reset: an open as a first turn (a first turn, and   *)
+(*           the lossy replay, which opens the session as one) keeps the   *)
+(*           stored snapshot (FALSE: before it, that reset deleted the     *)
+(*           stored snapshot with no condition)                            *)
 (*   OldB    the workers that run a build without the 0109 client          *)
 (*                                                                         *)
 (* Fault removes one protection of the code, to show that a promise can    *)
@@ -143,9 +155,10 @@
 (*  - builds older than 0.8.22 that save a cancelled attempt               *)
 (*    (TurnCut.tla, foreign_cancelled_winner);                             *)
 (*  - the inline rerun of a run that failed with "Session not found", the  *)
-(*    corrupted-transcript reset, and the legacy hydrateSession activity   *)
-(*    (reachable only from a carried input of a retired orchestration      *)
-(*    version);                                                            *)
+(*    corrupted-transcript reset (the explicit reset: after issue 520 it   *)
+(*    is the only step of an attempt that deletes the stored snapshot),    *)
+(*    and the legacy hydrateSession activity (reachable only from a        *)
+(*    carried input of a retired orchestration version);                   *)
 (*  - an unreadable commit file after a restore (the code then returns     *)
 (*    this attempt's own reply beside the winner's snapshot, or runs the   *)
 (*    turn again);                                                         *)
@@ -191,7 +204,7 @@ CONSTANTS
     Warm0,      \* worker "a" starts with the session warm on its committed folder (Head0 = "ver")
     DiskLoss,   \* a crash may lose the worker's folder
     BStore, BLost, BStale, BCms, BLock, BCrash, BRt, BRefuse, BSweep, BStop, BErr, BDel, BRead,
-    F317a, F317b, F317c, F376, F386, F329, F175, F466,
+    F317a, F317b, F317c, F376, F386, F329, F175, F466, F520a, F520b,
     OldB,
     Fault,
     Fix         \* proposed fixes that are NOT in the code (see Fixes); {} is the code
@@ -205,18 +218,13 @@ ASSUME MaxTurn \in 1..2 /\ MaxTry \in 1..3
 ASSUME Head0 \in {"none", "ver", "legacy"} /\ Warm0 \in BOOLEAN /\ DiskLoss \in BOOLEAN
 ASSUME Warm0 => Head0 = "ver"
 ASSUME {BStore, BLost, BStale, BCms, BLock, BCrash, BRt, BRefuse, BSweep, BStop, BErr, BDel, BRead} \subseteq 0..3
-ASSUME {F317a, F317b, F317c, F376, F386, F329, F175, F466} \subseteq BOOLEAN
+ASSUME {F317a, F317b, F317c, F376, F386, F329, F175, F466, F520a, F520b} \subseteq BOOLEAN
 (* Proposed fixes, one per finding, to show that the finding has exactly   *)
 (* that cause. None is in the code.                                        *)
 (*   "hydrate-key"  every restore (the preamble's, the store recovery's    *)
 (*                  and getOrCreate's legacy hydrate) that finds this      *)
 (*                  turn's own key in what it restored takes the           *)
 (*                  already-committed path                                 *)
-(*   "first-reset"  the reset of a first turn (and of the lossy replay)    *)
-(*                  does not delete the stored snapshot                    *)
-(*   "lossy-guard"  the lossy replay starts only after the recovery's      *)
-(*                  probe answered that nothing is stored; a failed        *)
-(*                  recovery or a second refused resume fails the attempt  *)
 (*   "end-state"    the turn end also writes the session state, unless a   *)
 (*                  newer turn started                                     *)
 (*   "fence-start", "fence-end", "fence-run"                               *)
@@ -236,7 +244,7 @@ ASSUME {F317a, F317b, F317c, F376, F386, F329, F175, F466} \subseteq BOOLEAN
 (*                  recorded for                                           *)
 (*   "legacy-swap"  getOrCreate's legacy hydrate extracts beside the       *)
 (*                  folder and swaps it in, as hydrateSnapshot does        *)
-Fixes == {"hydrate-key", "first-reset", "lossy-guard", "end-state", "fence-start", "fence-end", "fence-run",
+Fixes == {"hydrate-key", "end-state", "fence-start", "fence-end", "fence-run",
           "cond-upload", "read-cond", "del-fence", "giveup-index", "legacy-swap"}
 ASSUME OldB \subseteq W /\ Fault \in Faults /\ Fix \subseteq Fixes
 
@@ -574,8 +582,9 @@ FreshChain(a) == a.fr \in {"first", "design", "lossy"}
 Sent(dir, a, fresh) == [dir EXCEPT !.sn = TRUE, !.sk = KeyOf(a), !.sf = fresh]
 
 (* getOrCreate, then the turn sentinel.                                    *)
-(*  - A first turn resets anything that exists, the stored snapshot        *)
-(*    included (an unconditional delete).                                  *)
+(*  - A first turn resets what exists on the worker (the warm handle and   *)
+(*    the folder) and keeps the stored snapshot (F520b). Before issue 520  *)
+(*    the reset also deleted the stored snapshot, with no condition.       *)
 (*  - A later turn with proof that nothing was ever saved creates a fresh  *)
 (*    session and leaves the store alone.                                  *)
 (*  - With a folder, the warm handle is reused, a dead one is dropped      *)
@@ -591,10 +600,11 @@ Open(w) ==
     /\ LET a == at[w]
            dd == d[w]
            reuse == wm[w].st = "live" \/ (wm[w].st = "dead" /\ ~F329)
-           deletes == head.k # "none" /\ "first-reset" \notin Fix
+           deletes == head.k # "none" /\ ~F520b
        IN IF FirstTurn(a)
           THEN /\ \/ /\ IF deletes THEN SetHead(Gone(a)) ELSE UNCHANGED stoV
                      /\ gh' = gh \cup Flag("staleOverNewerHead", deletes /\ StaleOver(w, head.w))
+                                 \cup Flag("resetKept", head.k # "none" /\ F520b)
                      /\ UNCHANGED bud
                   \/ /\ deletes /\ Has("store") /\ Spend("store")   \* the delete fails; the reset drops the error
                      /\ UNCHANGED <<stoV, gh>>
@@ -640,18 +650,19 @@ Open(w) ==
 (* getOrCreate fails after the session's folder exists and before the turn *)
 (* sentinel is written (the runtime does not start, or a later step of the *)
 (* session's setup throws): the activity throws and leaves the folder with *)
-(* no sentinel. A first turn has done its reset by then and leaves a new,  *)
-(* empty folder with no marker; the legacy hydrate leaves what it restored *)
-(* with no marker.                                                         *)
+(* no sentinel. A first turn has done its reset by then (which keeps the   *)
+(* stored snapshot, F520b) and leaves a new, empty folder with no marker;  *)
+(* the legacy hydrate leaves what it restored with no marker.              *)
 OpenFail(w) ==
     /\ at[w].pc = "open"
     /\ Has("rt")
     /\ LET a == at[w]
            dd == d[w]
-           deletes == FirstTurn(a) /\ head.k # "none" /\ "first-reset" \notin Fix
+           deletes == FirstTurn(a) /\ head.k # "none" /\ ~F520b
        IN /\ ~(~FirstTurn(a) /\ a.fr # "design" /\ ~dd.ex /\ head.k = "none")    \* that case has no folder: Recov
           /\ \/ /\ IF deletes THEN SetHead(Gone(a)) ELSE UNCHANGED stoV
                 /\ gh' = gh \cup {"openFail"} \cup Flag("staleOverNewerHead", deletes /\ StaleOver(w, head.w))
+                            \cup Flag("resetKept", FirstTurn(a) /\ head.k # "none" /\ F520b)
                 /\ Spend("rt")
              \/ /\ deletes /\ Has("store") /\ Spend2("rt", "store")   \* the delete fails; the reset drops the error
                 /\ gh' = gh \cup {"openFail"}
@@ -665,15 +676,20 @@ OpenFail(w) ==
 
 (* Store recovery, after getOrCreate failed with a missing session state   *)
 (* or a refused resume: probe; if a snapshot is stored, restore it (with   *)
-(* its marker) and resume again. A failed recovery, a second open that     *)
-(* fails (a refused resume, or any other failure of the session's setup),  *)
-(* and "nothing stored" all go to the lossy replay.                        *)
+(* its marker) and resume again. Only "nothing stored" goes to the lossy   *)
+(* replay (F520a). A failed recovery and a second open that fails (a       *)
+(* refused resume, or any other failure of the session's setup) throw:     *)
+(* the attempt fails with the stored snapshot kept, and the orchestration  *)
+(* retries the prompt under the same key and index (Thrown). Before issue  *)
+(* 520 each of them went on to the lossy replay.                           *)
 Recov(w) ==
     /\ at[w].pc = "recov"
-    /\ LET guard == "lossy-guard" \in Fix
+    /\ LET guard == F520a
+           threw == IF guard THEN gh \cup {"guardThrew"} ELSE gh    \* ghost: the guard failed the attempt
        IN \/ /\ Has("store") /\ Spend("store")          \* the recovery's probe or download fails
              /\ IF guard THEN Thrown(w) ELSE at' = [at EXCEPT ![w].pc = "lossy"] /\ UNCHANGED orchV
-             /\ UNCHANGED <<d, wm, gh>>
+             /\ gh' = threw
+             /\ UNCHANGED <<d, wm>>
           \/ /\ head.k = "none"                           \* nothing is stored
              /\ at' = [at EXCEPT ![w].pc = "lossy"]
              /\ UNCHANGED <<orchV, d, wm, bud, gh>>
@@ -694,21 +710,23 @@ Recov(w) ==
              /\ d' = [d EXCEPT ![w] = Restored]
              /\ wm' = [wm EXCEPT ![w] = NoWarm]
              /\ IF guard THEN Thrown(w) ELSE at' = [at EXCEPT ![w].pc = "lossy"] /\ UNCHANGED orchV
-             /\ UNCHANGED gh
+             /\ gh' = threw
           \/ /\ head.k # "none" /\ Has("rt") /\ Spend("rt")     \* restored, and the session's setup fails
              /\ ~("hydrate-key" \in Fix /\ head.k = "ver" /\ head.key = KeyOf(at[w]))
              /\ d' = [d EXCEPT ![w] = Restored]
              /\ wm' = [wm EXCEPT ![w] = NoWarm]
              /\ IF guard THEN Thrown(w) ELSE at' = [at EXCEPT ![w].pc = "lossy"] /\ UNCHANGED orchV
-             /\ UNCHANGED gh
+             /\ gh' = threw
     /\ UNCHANGED <<sw, tch, stoV, cmsV>>
 
-(* The lossy replay: the session is opened again as a first turn. That     *)
-(* reset deletes the stored snapshot, if one is stored at that moment, and *)
-(* the turn runs on an empty conversation.                                 *)
-LossyReset(w) == head.k # "none" /\ "first-reset" \notin Fix
+(* The lossy replay: the session is opened again as a first turn and the   *)
+(* turn runs on an empty conversation. That reset keeps the stored         *)
+(* snapshot (F520b): one can be stored by now, saved after the recovery's  *)
+(* probe by another attempt. Before issue 520 the reset deleted it.        *)
+LossyReset(w) == head.k # "none" /\ ~F520b
 LossyFlags(w) == Flag("staleOverNewerHead", LossyReset(w) /\ StaleOver(w, head.w))
                  \cup Flag("staleLossyDelete", LossyReset(w) /\ StaleOver(w, head.w))
+                 \cup Flag("lossyKept", head.k # "none" /\ F520b)
 Lossy(w) ==
     /\ at[w].pc = "lossy"
     /\ \/ /\ IF LossyReset(w) THEN SetHead(Gone(at[w])) ELSE UNCHANGED stoV
@@ -1378,6 +1396,7 @@ Heads == [k : {"none", "legacy", "ver"}, v : 0..MaxV, key : Keys, c : Contents,
 GhostFlags == {"warmStale", "deadReuse", "tornReuse", "staleOverNewerRow", "staleOverNewerHead", "staleStopClose",
                "staleCommit", "fencedWb", "unsavedNoRecord", "blind317", "openFail", "handoff", "handoffThrown",
                "strayStop", "orchWriteFailed", "fatal", "staleLossyDelete", "stopClosedByStale", "ranPastStop",
+               "guardThrew", "resetKept", "lossyKept",
                "recovAdopt", "staleErrorText", "idleReadAfterGiveUp", "errorToIdleAsFiled"}
 TypeOK ==
     /\ oT \in 1..(MaxTurn + 1) /\ oG \in 0..MaxG /\ oIx \in 1..MaxIx /\ oTry \in 0..MaxTry
@@ -1430,8 +1449,9 @@ Inv_RunSeesSavedTurns ==
         /\ Head0 # "none" => wm[w].c.b
 
 (* P2. No write replaces the head by a conversation that holds fewer       *)
-(* completed turns (a delete is the reset of a first turn or of the lossy  *)
-(* replay: whether it loses a turn that was reported as saved is P1) ...   *)
+(* completed turns (a delete was, before issue 520, the reset of a first   *)
+(* turn or of the lossy replay: whether it loses a turn that was reported  *)
+(* as saved is P1) ...                                                     *)
 Prop_HeadKeepsTurns ==
     [][head'.k # "none" => /\ \A t \in Turns : HC(head').n[t] >= HC(head).n[t]
                            /\ HC(head).b => HC(head').b]_head
@@ -1537,6 +1557,14 @@ Path_NoStaleErrorText == "staleErrorText" \notin gh
 (* ("error") and the parked orchestration's status ("idle"), and its write *)
 (* resets the error to idle.                                               *)
 Path_NoErrorResetToIdle == "errorToIdleAsFiled" \notin gh
+(* P2, the reopen of a first turn (finding F16). A first prompt saved its   *)
+(* turn and then gave up with no result heard, so the next prompt is a     *)
+(* first turn again and starts a fresh conversation: what the first prompt *)
+(* saved leaves the store. Before issue 520 the first-turn reset deleted   *)
+(* it (a delete, which P2 leaves to P1); since issue 520 the reset keeps   *)
+(* it and the turn's commit replaces it (which Prop_HeadKeepsTurns sees).  *)
+Prop_Path_NoUnheardTurnDropped ==
+    [][\A t \in Turns : (rep[t] = "gaveup" /\ HC(head).n[t] >= 1) => HC(head').n[t] >= 1]_head
 (* P2, the lossy replay's failed creation commits its fatal error over a   *)
 (* snapshot that its reset could not delete.                               *)
 Prop_Path_NoFatalOverSnapshot ==
@@ -1579,4 +1607,13 @@ W_NoRecoveryAdoption == "recovAdopt" \notin gh
 (* The lossy replay's failed creation leaves a folder, and the activity's  *)
 (* common end commits the fatal error as a snapshot.                       *)
 W_NoFatalCommit == ~(head.k = "ver" /\ head.res = "fatal")
+(* Issue 520. The guard fails an attempt whose store recovery failed, or   *)
+(* whose second open failed, while a snapshot can be stored. An open as a  *)
+(* first turn finds a stored snapshot and keeps it; so does the open of a  *)
+(* lossy replay. The orchestration gives up on a prompt whose attempts the *)
+(* guard failed, and the stored conversation is whole.                     *)
+W_NoGuardThrow == "guardThrew" \notin gh
+W_NoResetKeeps == "resetKept" \notin gh
+W_NoLossyKeeps == "lossyKept" \notin gh
+W_NoGuardGiveUp == ~("guardThrew" \in gh /\ (\E t \in Turns : rep[t] = "gaveup") /\ HC(head).b)
 =============================================================================
