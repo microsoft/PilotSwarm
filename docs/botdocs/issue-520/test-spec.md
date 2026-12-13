@@ -4,7 +4,9 @@ Issue 520. Design: [design-spec.md](design-spec.md). Steps: [impl-spec.md](impl-
 
 ## Summary
 
-Six new regression tests fail before the fix and pass after it. Two new control tests pass before and after. Two existing promise tests of PR 514 change from `it.fails` to `it`. The formal model is run in full.
+Nineteen new regression tests fail before the fix and pass after it. Three new control tests pass before and after. Two existing promise tests of PR 514 change from `it.fails` to `it`. The formal model is run in full.
+
+"Before the fix" is the base commit `43f1fe2d1`. The second review round added R6, R7, D1 to D6, W1 and S1 to S5.
 
 ## Environment Setup
 
@@ -18,7 +20,7 @@ npm ci
 npm run build --workspace=packages/sdk
 ```
 
-The new tests and the findings tests need no database and no model. They use the real `runTurn` activity, the real `SessionManager` reset and the real filesystem store.
+The new tests and the findings tests need no database and no model. They use the real `runTurn` activity, the real `SessionManager` reset and the real filesystem store. The blob store tests use a fake container that enforces `If-Match`.
 
 ## New Regression Tests
 
@@ -28,12 +30,38 @@ Shared scenario: worker a saved turn 1 of a session as version 1. Then the `runT
 
 | Id | Test name | Scenario | Assertion | Before the fix |
 |---|---|---|---|---|
-| R1 | a resume refused twice fails the attempt and keeps the stored snapshot | Both opens throw `Session not found` | The activity rejects with "Could not resume session … from its stored snapshot (version 1)". The store holds version 1 with turn 1 once. No open has turn index 0. No `session.lossy_handoff` event. | Fails: the activity resolves after a lossy replay, and the store is empty |
+| R1 | a resume refused twice fails the attempt and keeps the stored snapshot | Both opens throw `Session not found` | The activity rejects with "Could not resume session … from its stored snapshot. The stored snapshot was kept". The store holds version 1 with turn 1 once. No open has turn index 0. No `session.lossy_handoff` event. | Fails: the activity resolves after a lossy replay, and the store is empty |
 | R2 | the retry of that turn runs on the saved conversation and saves the next version | After R1's failed attempt, the same turn key runs again and the open works | The result is `completed`. The store holds version 2 with turn 1 once and turn 2 once. | Fails: turn 1 is not in the store |
 | R3a | a failed recovery probe fails the attempt and keeps the stored snapshot | The first open is refused. The recovery's probe throws `store unavailable`. | The activity rejects with `store unavailable`. The store holds version 1. No open has turn index 0. | Fails: the activity resolves, and the store is empty |
 | R3b | a failed recovery download fails the attempt and keeps the stored snapshot | The first open is refused. The recovery's download throws `download failed`. | The same as R3a, with `download failed` | Fails the same way |
-| R4 | a second open that reports a missing state does not fail the session | The first open is refused. The second throws an error with the missing-state marker. | The activity rejects. The message names version 1 and does not hold the marker `SESSION_STATE_MISSING:`. The store holds version 1. | Fails: the activity resolves after a lossy replay |
+| R4 | a second open that reports a missing state does not fail the session | The first open is refused. The second throws an error with the missing-state marker. | The activity rejects. The message says that the snapshot was kept and does not hold the marker `SESSION_STATE_MISSING:`. The store holds version 1. | Fails: the activity resolves after a lossy replay |
+| R6 | the attempt's error is retried by the orchestration whatever the stored version is, and keeps its cause | The store recovery reports version 401. Both opens are refused. | The thrown text passes `isAuthFailureError` and `isCopilotConnectionClosedError` as `false`. It holds no `401`. The error's `cause` is the second open's error. | Fails: the activity resolves after a lossy replay |
+| R7 | a second open that fails with a package-tool binding error keeps its type: the turn is not retried | The first open is refused. The second throws `PackageToolBindingError`. | The activity returns a result of type `error` that is not retryable, as its outer catch does for that type. The store holds version 1. | Fails: the result is `completed`, after a lossy replay |
 | R5 | a lossy replay keeps a snapshot that another attempt saved after its probe | Nothing is stored. The first open reports a missing state. The recovery finds nothing. Before the replay's open, worker b saves version 1. The replay's open runs the real reset. | The store holds version 1 with turn 1 once | Fails: the reset deletes version 1 |
+
+First-turn tests in the same file. Shared scenario: an earlier use of the session id saved version 1 with key `old-1`. Then the `runTurn` activity runs turn index 0 with turn key `n1`.
+
+| Id | Test name | Scenario | Assertion | Before the fix |
+|---|---|---|---|---|
+| D1 | a first turn that saves nothing leaves no earlier snapshot for the next turn to restore | The open runs the real reset and then fails, so the turn saves nothing | The store holds nothing when the open starts and nothing at the end | Fails: the snapshot is still stored when the open starts. On the first review round's head it is stored at the end too. |
+| D2 | a first turn does not discard a snapshot that another attempt of the same turn saved after its preamble | Before this attempt's store call, worker b discards the earlier snapshot and saves this turn as version 1 | The store holds version 1 with this turn once and without the earlier turn | Fails: the open deletes version 1 |
+| D3 | a stale first attempt does not discard the save of a later turn | The session's row has turn high mark 1 | The store holds version 1 with the earlier turn once | Fails: the open deletes version 1 |
+| D4 | a first turn whose discard fails is not opened, and leaves no folder of the earlier use | The store's `discardSnapshot` throws `store unavailable` | The activity rejects with that error. No open ran. The session folder is gone before the store call. The store holds version 1. | Fails: the activity resolves |
+| D5 | a first turn on a clean folder of the earlier use discards the old-format snapshot that its probe found | The folder has the marker of version 1. The store holds an old-format upload, which that marker does not name. The open fails after its reset. | The store holds nothing at the end | Passes: the old reset deletes it. The test pins this corner for the new discard, which must use the probe's answer and not the folder's marker. |
+| D6 | a first turn that cannot read the session's row discards nothing, is not opened, and leaves no folder | The catalog's `getSession` throws `row read failed` | The activity rejects with that error. No open ran. The session folder is gone. The store holds version 1. | Fails: the activity resolves |
+| W1 | an open as a first turn of a warm session keeps the stored snapshot | The real manager holds a warm session. Worker b saves the turn as version 1. An open with turn index 0 follows. | The store holds version 1 with the turn once | Fails: the open deletes version 1 |
+
+W1 is the test of the warm call site of the reset rule. A mutation check confirmed it: with the option removed at that site, only W1 fails.
+
+Store tests in the same file.
+
+| Id | Test name | Assertion | Before the fix |
+|---|---|---|---|
+| S1 | filesystem store: deletes only the snapshot that the caller names | A wrong version and a wrong key return `false` and keep the snapshot. The right pair returns `true` and removes it. | Fails: no such method |
+| S2 | filesystem store: discards an old-format snapshot named as version 0 with no key | Returns `true`; the probe finds nothing | Fails: no such method |
+| S3 | blob store: deletes the named snapshot with If-Match on the ETag of its own HEAD | The delete carries the HEAD's ETag; the blob and its `meta.json` are gone | Fails: no such method |
+| S4 | blob store: a commit that lands between the HEAD and the delete is kept | The fake answers 412; the method returns `false`; the newer blob stays | Fails: no such method |
+| S5 | blob store: an old-format snapshot is version 0 with no key; another failure of the delete throws | Returns `true` for the old format. A status 503 of the delete throws and keeps the blob. | Fails: no such method |
 
 Control tests in the same file. They pass before and after the fix, and they pin what the fix must not change.
 
@@ -61,7 +89,8 @@ The two "reaches the scenario" tests of F2 and F11 are not edited and must still
 | `test/local/session-proxy-events.test.js` | The lossy replay without a store; the corrupted-transcript reset | Nothing |
 | `test/local/runtime-metrics-wiring.test.js` | The lossy replay's metric | Nothing |
 | `test/local/turn-lifecycle.test.js` | The preamble, the restore and the commit | Nothing |
-| `test/local/orchestration-composition-rebuild.test.js` | No reset and no store delete on later turns (spies on `_resetSessionState`) | Nothing |
+| `test/local/orchestration-composition-rebuild.test.js` | No reset and no store delete on later turns (spies on `_resetSessionState`); the exact result of the attempt's start | Nothing |
+| `test/local/snapshot-protocol-fs.test.js` | The filesystem store against the snapshot contract | Nothing |
 | `test/local/workflow-parent-context.test.js` | A turn index 0 reset of a warm session | PostgreSQL 16 for its last test |
 | `test/unit/copilot-runtime-idle-stop.test.mjs` | The reset's teardown order | Nothing |
 | `test/unit/teardown-deadlines-and-idle-residuals.test.mjs` | The public reset and the epoch reset | Nothing |
@@ -71,10 +100,12 @@ The two "reaches the scenario" tests of F2 and F11 are not edited and must still
 
 If the pod has no usable model provider, report the last two rows as not run, with the exact message.
 
+Not run: `test/local/snapshot-protocol-blob.test.js`. It needs an Azure storage account, and the pod has none. The blob store's new method is covered by S3 to S5 only.
+
 ## Exact Test Commands
 
 ```bash
-# 1. RED run, before the fix (new tests + the two flipped promise tests): expect R1-R5 and the two promise tests to fail.
+# 1. RED run, before the fix (new tests + the two flipped promise tests): expect the new regression tests and the two promise tests to fail.
 npm exec --workspace=packages/sdk -- vitest run test/local/refused-resume-keeps-snapshot.test.js test/local/turn-consistency-findings.test.js
 
 # 2. GREEN run, after the fix: the same command, 0 failures.
@@ -86,7 +117,7 @@ npm run build --workspace=packages/sdk
 # 4. Existing files that cover the touched code (no database, no model).
 npm exec --workspace=packages/sdk -- vitest run test/local/turn-control-run-turn.test.js test/local/session-proxy-events.test.js \
   test/local/runtime-metrics-wiring.test.js test/local/turn-lifecycle.test.js \
-  test/local/orchestration-composition-rebuild.test.js
+  test/local/orchestration-composition-rebuild.test.js test/local/snapshot-protocol-fs.test.js
 (cd packages/sdk && node --test test/unit/copilot-runtime-idle-stop.test.mjs \
   test/unit/teardown-deadlines-and-idle-residuals.test.mjs test/unit/session-agent-binding-lifecycle.test.mjs)
 
@@ -122,6 +153,8 @@ Pass rule for the model: every case of `cases.json` ends as its `expected` field
 | Every `find.f2-*` and `find.f11-*` case holds on the fixed code | Those cases have `expected` PASS and exit code 0 |
 | A comparison case still fails on the code before the fix | Each has an `old.520-*` twin with `F520a` and `F520b` off, exit code 12 |
 | The states are reachable | The witness cases for the lossy replay and the fatal failure still end in their violation |
+| The first-turn discard is checked on a reused session id | `tc.reuse`, `tc.reuse-legacy` and `tc.reuse-stale` pass with `Inv_NewSessionStartsFresh` |
+| That check can fail | `fault.no-first-discard` ends in a violation of `Inv_NewSessionStartsFresh` |
 | All cases match | A table of case, expected, exit code and distinct states in `README.md` |
 
 ## Source References
