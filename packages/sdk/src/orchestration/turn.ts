@@ -1386,7 +1386,7 @@ export function* handleTurnResult(
     // 1.0.80: who wrote the prompt and its images, so a gate can hold them.
     sender?: MessageSender,
     attachments?: PromptAttachmentRef[],
-    childListingVerified = true,
+    childListingVerified = false,
 ): Generator<any, void, any> {
     const { ctx, state, options } = runtime;
     result = coerceChildQuestionToWait(runtime, result);

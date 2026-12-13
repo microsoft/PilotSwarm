@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Proposed |
+| Status | Implemented |
 | Issue | microsoft/PilotSwarm#517 |
 | Base Branch | `waldemort/issue-515-spawn-agent-the-50-child-limit-counts-di` (`c9685df308`) |
 | Main Commit | `origin/main` (`e72cfe00e2`, ancestor of base) |
@@ -83,9 +83,10 @@ Classify runtime `[WORKFLOW_UPDATE ... type=ended]` notices as `interruptKind: "
 | Human user prompt interrupts a `wait` | Wait still resumes (`interruptKind: "user"`). | Session waits 20s on a timer; user asks "hey are you there?". |
 | User clicks Stop during an interrupting turn | Wait stays preserved (`stopped` does not drop). | Child update starts a turn; user stops it before completion. |
 | Model switch (`set_model`) interrupts a `wait` | Wait still resumes (`interruptKind` omitted). | Operator switches session model mid-wait. |
-| Non-ended Workflow intake interrupts a `wait` | Wait still resumes (`interruptKind` omitted). | Unrelated Workflow sends a `message` or `request` during a timer. |
+| Non-ended Workflow message or intake interrupts a `wait` | Wait still resumes (`"user"` for prompt messages, unset for durable intake). | Unrelated Workflow sends a `message` or `request` during a timer. |
 | Live child listing activity throws an error | Fail safe: wait resumes (`childListingVerified` is false). | Transient database timeout during post-turn child refresh. |
 | Session wants an extra wait after all children end | Model calls `wait()` explicitly in that turn. | Child finishes; model needs a 60s delay before polling an external API. |
+| Queued child/Workflow end notice releases an external `wait` | Wait drops silently without adding an interrupt note to the prompt. | A user turn arms an external `wait`, then a queued `ended` notice runs and settles all children. |
 
 ## Rejected alternatives
 
@@ -99,6 +100,7 @@ Classify runtime `[WORKFLOW_UPDATE ... type=ended]` notices as `interruptKind: "
 | Area | Assessment |
 |---|---|
 | Public API / SDK / Web / MCP / CLI | No surface, tool, or event schema changes. |
+| Empty reply on Workflow `ended` notice | No synthetic "I'm here. Resuming the timer." message is emitted (`interruptKind` is now `"child"`). |
 | Wire compatibility (`OrchestrationInput`) | Adds optional `interruptKind?: "child" \| "user"` to `types.ts` matching existing `state.ts`. |
 | Orchestration versioning | Modifies unreleased `1.0.88` in place; frozen `1.0.82`–`1.0.87` remain untouched. |
 | Stale-state risk | Mitigated by checking `childListingVerified` (true only when `refreshTrackedSubAgents` succeeded) and pending `spawn_agent` / `message_agent` / `wait_for_agents` actions. |

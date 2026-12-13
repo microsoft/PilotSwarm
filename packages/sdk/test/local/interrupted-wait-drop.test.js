@@ -366,7 +366,7 @@ describe("issue #517: drop resolved interrupted wait timers (1.0.88)", () => {
             ],
         });
 
-        // Batch window is 30s (atMs 35s), leaving 10s on the 45s wait.
+        // Batch window is 30s (atMs 35s), leaving 145s on the 180s wait.
         const outcome = runToHorizon(handler, h, {
             subAgents: [
                 { orchId: `session-${CHILD_A}`, sessionId: CHILD_A, task: "work A", status: "running" },
@@ -588,6 +588,74 @@ describe("issue #517: drop resolved interrupted wait timers (1.0.88)", () => {
         const outcome = runToHorizon(handler, h);
         expect(outcome.kind).toBe("idle");
         expect(h.turns).toHaveLength(3);
+        expect(waitCompletedEvents(h)).toHaveLength(1);
+    });
+
+    it("12. Interrupting turn that queues message_agent preserves the wait instead of dropping it", async () => {
+        const handler = await latestHandler();
+        const h = createHarness({
+            turnResults: [
+                { type: "wait", seconds: 45, reason: "Workflow run in progress", content: "Waiting." },
+                {
+                    type: "completed",
+                    content: "Re-tasking child agent.",
+                    queuedActions: [{ type: "message_agent", agentId: `session-${CHILD_A}`, message: "run step 2" }],
+                },
+                { type: "completed", content: "Child re-tasked." },
+                { type: "completed", content: "Resumed wait checked re-tasked child." },
+            ],
+            messages: [
+                { atMs: 0, payload: { prompt: "Run workflow." } },
+                {
+                    atMs: 10_000,
+                    payload: {
+                        prompt: workflowEndedNotice(WORKFLOW_A),
+                        sender: workflowRuntimeSender("ended"),
+                        clientMessageIds: [`workflow:${WORKFLOW_A}:run-1:terminal`],
+                    },
+                },
+            ],
+            childListing: (turnCount) => [
+                { orchId: `session-${WORKFLOW_A}`, sessionId: WORKFLOW_A, sessionKind: "workflow", status: "completed" },
+                { orchId: `session-${CHILD_A}`, sessionId: CHILD_A, sessionKind: "agent", status: turnCount >= 3 ? "running" : "idle" },
+            ],
+        });
+
+        const outcome = runToHorizon(handler, h, {
+            subAgents: [{ orchId: `session-${CHILD_A}`, sessionId: CHILD_A, task: "worker", status: "idle" }],
+        });
+        expect(outcome.kind).toBe("idle");
+        expect(waitCompletedEvents(h)).toHaveLength(1);
+    });
+
+    it("13. Queued user prompt alongside a Workflow ended notice keeps interruptKind user and resumes wait", async () => {
+        const handler = await latestHandler();
+        const h = createHarness({
+            turnResults: [
+                { type: "wait", seconds: 45, reason: "External timer", content: "Waiting." },
+                { type: "completed", content: "Answered user prompt." },
+                { type: "completed", content: "Handled workflow ended notice." },
+                { type: "completed", content: "Resumed external timer completed." },
+            ],
+            messages: [
+                { atMs: 0, payload: { prompt: "Start waiting.", bootstrap: true } },
+                {
+                    atMs: 0,
+                    payload: {
+                        prompt: workflowEndedNotice(WORKFLOW_A),
+                        sender: workflowRuntimeSender("ended"),
+                        clientMessageIds: [`workflow:${WORKFLOW_A}:run-1:terminal`],
+                    },
+                },
+                { atMs: 0, payload: { prompt: "hey are you there?", sender: { kind: "user", display: "Alice" } } },
+            ],
+            childListing: () => [
+                { orchId: `session-${WORKFLOW_A}`, sessionId: WORKFLOW_A, sessionKind: "workflow", status: "completed" },
+            ],
+        });
+
+        const outcome = runToHorizon(handler, h);
+        expect(outcome.kind).toBe("idle");
         expect(waitCompletedEvents(h)).toHaveLength(1);
     });
 });
