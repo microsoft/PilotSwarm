@@ -10,6 +10,35 @@ It ships its promises, 184 TLC cases, a code map, a plain-English version, a rev
 of its findings.
 Covered code carries `// TLA+:` comment lines. No product behavior changes.
 
+### Session snapshots: no legacy write over a versioned snapshot, no partial local folder
+
+The eviction sweep and both session stores close four ways to lose saved
+turns (Fixes #317). No setting, event or public signature changes.
+
+- `SessionManager.sweepIdleSessions()` skips a clean unmarked session when its
+  snapshot probe fails, and keeps the local folder. It no longer falls through
+  to a legacy dehydrate. `evictionProbeSkipCount()` counts the skips.
+- A legacy `checkpoint()` or `dehydrate()` writes only if the stored snapshot
+  is still the one that it probed. `SessionBlobStore` sends `If-Match` on the
+  probed ETag, or `If-None-Match: *`; `FilesystemSessionStore` checks under its
+  CAS lock, and stops when it cannot read the stored head. A write that loses
+  throws `stopped: the stored snapshot changed after it was probed` and keeps
+  the local files. The next attempt probes again.
+- Every delete or replace of a local session folder first moves the folder
+  away with one rename. This covers the turn preamble's discard, `dehydrate`,
+  `hydrate`, `hydrateSnapshot`, the sweep and a session reset, in both stores.
+  A delete that stops part-way leaves no partial folder that a later turn
+  trusts or the sweep uploads.
+- The sweep's reaper takes an old hydrate temp root by the same rename, and a
+  hydrate installs its temp root by one rename of the same folder entry, so
+  exactly one of the two succeeds. A hydrate whose root was reaped fails with
+  `temp root ... was removed while the hydrate ran` and is retried. It no
+  longer puts a damaged folder in place. A hydrate takes only its own
+  session's folder from an archive; an archive without that folder fails.
+
+`docs/formal/session-orchestration/SnapshotStore.tla` models these paths
+across two workers.
+
 ## 0.8.25 — 2026-12-12
 
 **Upgrade: stop every worker, deploy, then start them. Do not roll the

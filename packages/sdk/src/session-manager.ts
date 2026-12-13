@@ -39,7 +39,7 @@ import { ManagedSession, TASK_CANCEL_WAIT_MS, type LostRuntimeShells } from "./m
 import { killListedShells, listedShellTask, type ListedShell, type ProcessIdentity } from "./process-tree.js";
 import { isPinnedAgentPackageId, pinnedAgentPackageId } from "./agent-package-pins.js";
 import { readWorkflowPackagePins, refuseLostWorkflowTool, retryWorkflowPackageCheck, withoutWorkflowPackageCheck, workflowUnavailableToolMessages, WorkflowPackageCheckError, type WorkflowCapabilitySnapshot, type WorkflowToolLabels } from "./workflow/package-pins.js";
-import type { SessionStateStore } from "./session-store.js";
+import { discardLocalDir, removeLocalSessionDir, type SessionStateStore } from "./session-store.js";
 import { callChangesWorkingFolder, sameFolder, sameWorkingFolder, workingFolderOf } from "./workspace-check.js";
 import { workspaceReleaseReason, prepareWorkspace, prepareWorkspaceExtras,
     applyWorkspaceDefaults, readWorkflowWorkspace, workflowWorkspaceDefaults, workflowWorkspaceDefaultsSnapshot,
@@ -98,7 +98,7 @@ import { buildPromptLayersEventPayload, type PromptLayerDescriptor } from "./pro
 import { approvePermissionForSession } from "./permissions.js";
 import { workflowTestPermission } from "./workflow/test-agent-tools.js";
 import { createHash, randomUUID } from "node:crypto";
-import { readSnapshotMarker, readTurnSentinel, supportsVersionedSnapshots, writeSnapshotMarker } from "./snapshot-protocol.js";
+import { readSnapshotMarker, readTurnSentinel, supportsVersionedSnapshots, writeSnapshotMarker, type SnapshotProbe } from "./snapshot-protocol.js";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -1509,6 +1509,8 @@ export class SessionManager {
     private sessionLocks = new Map<string, Promise<void>>();
     /** Last local activity per session — feeds the autonomous eviction clock. */
     private sessionLastTouchedAt = new Map<string, number>();
+    /** Number of idle/drain eviction attempts skipped because snapshot probing failed (issue #317). */
+    private evictionProbeSkips = 0;
     private readonly adminScope: AdminScope;
 
     constructor(
@@ -2854,10 +2856,8 @@ export class SessionManager {
         this.sessionSdkVersions.delete(sessionId);
         this.sessionModelRoutings.delete(sessionId);
 
-        const sessionDir = path.join(this.sessionStateDir, sessionId);
-        if (fs.existsSync(sessionDir)) {
-            fs.rmSync(sessionDir, { recursive: true, force: true });
-        }
+        // Issue 317: one rename, then the delete (session-store.ts discardLocalDir).
+        await removeLocalSessionDir(this.sessionStateDir, sessionId);
 
         if (this.sessionStore) {
             try {
@@ -2889,10 +2889,8 @@ export class SessionManager {
         this.sessionSdkVersions.delete(sessionId);
         this.sessionModelRoutings.delete(sessionId);
 
-        const sessionDir = path.join(this.sessionStateDir, sessionId);
-        if (fs.existsSync(sessionDir)) {
-            fs.rmSync(sessionDir, { recursive: true, force: true });
-        }
+        // Issue 317: one rename, then the delete (session-store.ts discardLocalDir).
+        await removeLocalSessionDir(this.sessionStateDir, sessionId);
 
         if (this.sessionStore && epoch > 0) {
             try {
@@ -2983,6 +2981,7 @@ export class SessionManager {
      * Returns the number of sessions reclaimed.
      */
     // TLA+: docs/formal/session-consistency/TurnConsistency.tla Sweep
+    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla IdleSweepLocalDelete, IdleSweepProbe, DrainStart, SweepDecide, SweepDeleteTear, ReapRoot
     async sweepIdleSessions(evictAfterMs: number): Promise<number> {
         if (!(evictAfterMs > 0)) return 0;
         const now = Date.now();
@@ -3020,7 +3019,31 @@ export class SessionManager {
                     // workspace is released (which cancels its background shells), its handle destroyed and its dir
                     // deleted below, never published (_legacyPublishBlocker). Its mark is cleared only after that cleanup.
                     const dirExists = fs.existsSync(sessionDir);
+                    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla IdleSweepLocalDelete, IdleSweepProbe, DrainStart
                     const committedMarker = dirExists ? readSnapshotMarker(sessionDir) : null;
+                    const publishBlocker = dirExists && !committedMarker ? this._legacyPublishBlocker(sessionId) : null;
+                    let probedHead: SnapshotProbe | null = null;
+                    if (dirExists && !committedMarker && !publishBlocker && this.sessionStore && supportsVersionedSnapshots(this.sessionStore)) {
+                        // Fail closed on probe errors (issue #317): an unknown store head
+                        // must never fall through to legacy dehydrate or tear down local state.
+                        // A blocked (dirty or cut) unmarked dir never uploads, so it needs no probe.
+                        try {
+                            // TLA+: docs/formal/session-orchestration/SnapshotStore.tla IdleSweepProbe, DrainStart
+                            // TLA+: docs/formal/session-consistency/TurnConsistency.tla Sweep
+                            probedHead = await this.sessionStore.probeSnapshot(sessionId);
+                        } catch (probeErr: unknown) {
+                            // TLA+: docs/formal/session-orchestration/SnapshotStore.tla SweepDecide, FailClosedSweep
+                            this.evictionProbeSkips += 1;
+                            emitSessionManagerTrace(
+                                sessionId,
+                                `eviction skipped: snapshot probe failed (${normalizeError(probeErr).message}); keeping local cache`,
+                                { level: "warn" },
+                            );
+                            return;
+                        }
+                        // Drain may have started while the probe was in flight (review TH-10).
+                        if (this._drainKeepsCut(sessionId)) return;
+                    }
                     const existing = this.sessions.get(sessionId);
                     if (existing?.getWorkspaceState().workspace || this.workspaceHeld.has(sessionId)) {
                         // Session workspaces: the eviction clock is the backstop
@@ -3040,7 +3063,8 @@ export class SessionManager {
                     // TLA+: docs/formal/session-consistency/TurnConsistency.tla Sweep
                     if (committedMarker) {
                         // Committed snapshot in the store — pure local delete.
-                        fs.rmSync(sessionDir, { recursive: true, force: true });
+                        // TLA+: docs/formal/session-orchestration/SnapshotStore.tla IdleSweepLocalDelete, DrainStart, SweepDeleteTear
+                        await removeLocalSessionDir(this.sessionStateDir, sessionId);
                         emitSessionManagerTrace(sessionId, `evicted (committed at v${committedMarker.version}); local cache reclaimed`);
                     } else if (this.sessionStore) {
                         // Unmarked dir. If the store already holds a VERSIONED
@@ -3049,24 +3073,23 @@ export class SessionManager {
                         // dehydrate would destroy the CAS metadata and could
                         // roll the session back).
                         // TLA+: docs/formal/session-consistency/TurnConsistency.tla Sweep
-                        const versioned = supportsVersionedSnapshots(this.sessionStore)
-                            ? await this.sessionStore.probeSnapshot(sessionId).catch(() => null)
-                            : null;
-                        // TLA+: docs/formal/session-consistency/TurnConsistency.tla Sweep
-                        if (versioned?.exists && !versioned.legacy) {
-                            fs.rmSync(sessionDir, { recursive: true, force: true });
-                            emitSessionManagerTrace(sessionId, `evicted (store versioned at v${versioned.version}); stale unmarked cache reclaimed`);
-                        // TLA+: docs/formal/session-consistency/TurnConsistency.tla Sweep
-                        } else if (this._legacyPublishBlocker(sessionId)) {
+                        if (publishBlocker) {
                             // Reviews MF-1/MF-2 (#382), M1 (#376): the dir holds a turn that never committed (a dirty turn
                             // sentinel, for example a cut first turn whose retry's probe failed) or a cut turn's attempt.
                             // It is not the only copy of anything: the store keeps the last commit (or nothing), so the
-                            // dir is deleted, never archived over it.
-                            fs.rmSync(sessionDir, { recursive: true, force: true });
+                            // dir is deleted locally without probing or uploading.
+                            // TLA+: docs/formal/session-orchestration/SnapshotStore.tla IdleSweepLocalDelete, DrainStart, SweepDeleteTear
+                            await removeLocalSessionDir(this.sessionStateDir, sessionId);
                             emitSessionManagerTrace(sessionId, "evicted a dirty uncommitted turn dir; the store keeps its last commit", { level: "warn" });
+                        // TLA+: docs/formal/session-consistency/TurnConsistency.tla Sweep
+                        } else if (probedHead?.exists && !probedHead.legacy) {
+                            // TLA+: docs/formal/session-orchestration/SnapshotStore.tla SweepDecide
+                            await removeLocalSessionDir(this.sessionStateDir, sessionId);
+                            emitSessionManagerTrace(sessionId, `evicted (store versioned at v${probedHead.version}); stale unmarked cache reclaimed`);
                         } else {
                             // Legacy session: its local files may be the only copy.
                             // TLA+: docs/formal/session-consistency/TurnConsistency.tla Sweep, SweepProbe, SweepUpload
+                            // TLA+: docs/formal/session-orchestration/SnapshotStore.tla SweepDecide, LegacyProbe, LegacyStep, LegacyDelete
                             await this._dehydrateUnlocked(sessionId, "eviction");
                             emitSessionManagerTrace(sessionId, "evicted via legacy dehydrate (no committed marker)");
                         }
@@ -3092,14 +3115,23 @@ export class SessionManager {
         }));
 
         // Reap crash-orphaned hydrate temp roots (finally blocks don't run
-        // on SIGKILL). They are dot-prefixed and never legitimate sessions.
+        // on SIGKILL) and session folders that a delete moved away but did not
+        // finish deleting. They are dot-prefixed and never legitimate sessions.
+        // Issue 317: an old temp root may still belong to a running hydrate (in
+        // this process or in another one that shares the folder). The root is
+        // taken by one rename before it is deleted (discardLocalDir), never
+        // deleted in place. The hydrate installs its root by one rename of the
+        // same entry (swapInSessionDir), so exactly one of the two succeeds: a
+        // root that this reaper took is never put in place.
+        // TLA+: docs/formal/session-orchestration/SnapshotStore.tla ReapRoot
         try {
             for (const entry of fs.readdirSync(this.sessionStateDir, { withFileTypes: true })) {
-                if (!entry.isDirectory() || !entry.name.startsWith(".ps-hydrate-")) continue;
+                if (!entry.isDirectory()) continue;
+                if (!entry.name.startsWith(".ps-hydrate-") && !entry.name.startsWith(".ps-evict-")) continue;
                 const orphan = path.join(this.sessionStateDir, entry.name);
                 try {
                     if (now - fs.statSync(orphan).mtimeMs > 3_600_000) {
-                        fs.rmSync(orphan, { recursive: true, force: true });
+                        await discardLocalDir(orphan);
                     }
                 } catch {}
             }
@@ -4844,6 +4876,7 @@ export class SessionManager {
      *   4. If the post-disconnect snapshot is missing (which would indicate
      *      a future SDK regression), fall back to the pre-destroy checkpoint.
      */
+    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla LegacyProbe, LegacyStep, LegacyDelete
     async dehydrate(sessionId: string, reason: string, options?: { trace?: SessionTraceWriter; lockHeld?: boolean; onCheckpointFallback?: () => void }): Promise<{ unpublished: string } | void> {
         if (!options?.lockHeld) {
             return this._withSessionLock(
@@ -4865,12 +4898,14 @@ export class SessionManager {
      * nothing was committed). A versioned commit is never refused here: it clears the sentinel itself. Called under
      * the session lock, before any archive is built.
      */
+    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla LegacyProbe, IdleSweepLocalDelete, IdleSweepProbe, DrainStart, SweepDecide
     private _legacyPublishBlocker(sessionId: string): "dirty_turn" | "turn_cut" | null {
         if (readTurnSentinel(path.join(this.sessionStateDir, sessionId))) return "dirty_turn";
         return this.isTurnCut(sessionId) ? "turn_cut" : null;
     }
 
     // TLA+: docs/formal/session-consistency/TurnConsistency.tla SweepProbe, SweepUpload
+    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla LegacyProbe, LegacyStep, LegacyDelete, LegacyDeleteCrash
     private async _dehydrateUnlocked(sessionId: string, reason: string, options?: { trace?: SessionTraceWriter; onCheckpointFallback?: () => void }): Promise<{ unpublished: string } | void> {
         const DESTROY_MAX_RETRIES = 3;
         const trace = options?.trace;
@@ -4912,6 +4947,7 @@ export class SessionManager {
         if (this.sessionStore && sessionDirExistedPreDestroy) {
             try {
                 emitSessionManagerTrace(sessionId, "pre-dehydrate checkpoint start", { trace });
+                // TLA+: docs/formal/session-orchestration/SnapshotStore.tla LegacyProbe, LegacyStep
                 await this.sessionStore.checkpoint(sessionId);
                 checkpointPrepared = true;
                 emitSessionManagerTrace(sessionId, "pre-dehydrate checkpoint complete", { trace });
@@ -5064,6 +5100,7 @@ export class SessionManager {
                         `session-store dehydrate attempt ${attempt}/${DEHYDRATE_STORE_MAX_RETRIES} reason=${reason}`,
                         { trace },
                     );
+                    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla LegacyProbe, LegacyStep, LegacyDelete
                     await this.sessionStore.dehydrate(sessionId, { reason });
                     lastStoreError = undefined;
                     emitSessionManagerTrace(
@@ -5102,7 +5139,7 @@ export class SessionManager {
                     );
                     options?.onCheckpointFallback?.();
                     try {
-                        fs.rmSync(sessionDir, { recursive: true, force: true });
+                        await removeLocalSessionDir(this.sessionStateDir, sessionId);
                     } catch {}
                 } else {
                     const message = lastDestroyError
@@ -5143,6 +5180,7 @@ export class SessionManager {
      * Hydrate session state from the configured session store to local disk.
      * The next getOrCreate() will detect local files and resume.
      */
+    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla Hydrate, ExtractTear
     async hydrate(sessionId: string, options?: { trace?: SessionTraceWriter; lockHeld?: boolean }): Promise<void> {
         if (!options?.lockHeld) {
             return this._withSessionLock(
@@ -5504,6 +5542,7 @@ export class SessionManager {
      * Checkpoint session state without destroying the session or
      * releasing affinity. Used for crash resilience — session stays warm.
      */
+    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla LegacyProbe, LegacyStep
     async checkpoint(sessionId: string, options?: { lockHeld?: boolean }): Promise<{ unpublished: string } | void> {
         if (!options?.lockHeld) {
             return this._withSessionLock(sessionId, "checkpoint", () => this.checkpoint(sessionId, { lockHeld: true }));
@@ -5547,6 +5586,11 @@ export class SessionManager {
      */
     shutdownCount(): number {
         return this.shutdownsBegun;
+    }
+
+    /** Number of idle or drain eviction attempts skipped because snapshot probing failed (issue #317). */
+    evictionProbeSkipCount(): number {
+        return this.evictionProbeSkips;
     }
 
     /** A start of the worker: a new runtime generation, which is not draining and has no cut turn. */
