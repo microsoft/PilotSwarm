@@ -434,7 +434,7 @@ export class WebPilotSwarmSession {
         try {
             const events: SessionEvent[] = await this.api.call("getSessionEvents", {
                 sessionId: this.sessionId,
-                afterSeq: this.lastSeenSeq,
+                ...(this.lastSeenSeq > 0 ? { afterSeq: this.lastSeenSeq } : {}),
                 limit: EVENT_POLL_LIMIT,
             });
             for (const event of events || []) this._ingest(event);
