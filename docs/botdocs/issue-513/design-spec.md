@@ -64,7 +64,7 @@ The same scenario, with the fix. The step that differs is marked.
 | 3 | The model answers `I will review the schema.` | Events of `c1`: the `user.message`, then one `assistant.message` |
 | 4 | A person opens `c1` in the portal. | Row 1: `[10:02] agent-manager · task: first prompt`, collapsed. Row 2: the agent's answer. |
 
-Opening row 1 shows the full task text. The terminal UI draws the same row. A session dump prints the prompt under `First prompt (agent-manager · task)`.
+Opening row 1 shows the full task text. A session dump prints the prompt under `First prompt (agent-manager · task)`.
 
 ### Second path: a later attempt of the same prompt
 
