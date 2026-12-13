@@ -2,6 +2,113 @@
 
 ## Unreleased
 
+**Upgrade: stop every worker, deploy, then start them. Do not roll the
+workers.** New sessions start at session orchestration 1.0.88, and a worker of
+0.8.25 does not have it. Version 1.0.87 is frozen in `orchestration_1_0_87/`.
+Versions 1.0.82–1.0.87 stay registered for replay and upgrade at
+continue-as-new. A session that started at 1.0.88 does not run on 0.8.25.
+
+### Retry exhaustion keeps the session in `error` (orchestration 1.0.88)
+
+Froze session orchestration 1.0.87 and opened 1.0.88 (#466, Part of #402).
+When a turn fails `MAX_RETRIES` times, `handleGenericRetry` now sets
+`state.blockedError`, writes an error `latestResponse`, records one durable
+`session.error` event that carries `clientMessageIds`, and sends the parent
+session a failed `[CHILD_UPDATE]`. The session stays in `error` until the next
+accepted prompt or a turn that succeeds; it no longer parks as `idle`.
+`PilotSwarmClient._getSessionInfo` now uses `resolveStaleRunningRowRecovery`,
+so a read no longer rewrites an active `error` row.
+The parent remembers such a child as `failed`. When the child gets a prompt
+and works again, the parent's next listing of its children replaces the
+remembered `failed`, so the parent's waits and its child count hold the child
+again.
+
+### Session delete reports a failed delete (orchestration 1.0.88)
+
+The `deleteSession` worker activity now retries transient PostgreSQL errors
+with `cmsRetryCritical` (#193). In orchestration 1.0.88, `cancelSession`
+writes `"Session deleted"` only after the session's own delete step succeeds,
+and skips the cancel of its own instance. When the delete still fails, the
+command response is an error and the session's state is `failed`.
+
+### One limit of 100 children for `spawn_agent` and Workflow `Start`
+
+Raised the shared child limit of a session from 50 to 100
+(`WORKFLOW_CHILD_BUDGET_MAX`, and `MAX_SUB_AGENTS` in orchestration 1.0.88)
+(#515). `spawn_agent` inside a turn, the catalog's count, orchestration 1.0.88
+and Workflow `Start` now apply one rule with one refusal text. Every
+sub-agent that has not ended counts (`pending`, `running`, `waiting`, `idle`,
+`input_required`, `error`), and so does every Workflow with an active live run
+or a claimed `Start`. Before, the check inside a turn counted only `pending`
+and `running` children, so idle children passed the limit. When the count at
+creation refuses a spawn, orchestration 1.0.88 answers with the same refusal
+text. Existing children are never stopped or deleted on
+upgrade. A session that already holds 100 or more children that have not
+ended is refused at its next spawn or `Start` until it closes some. The
+query that lists such sessions is in `docs/botdocs/issue-515/design-spec.md`.
+
+### An interrupted `wait` is dropped when nothing is left to wait for (orchestration 1.0.88)
+
+After a final answer, orchestration 1.0.88 drops a `wait` timer that a child
+or a Workflow notice interrupted, when no active child, Workflow or child
+action remains (#517). Before, the wait was always resumed, and a finished
+session took one more turn and answered twice. A wait that a user prompt, a
+Stop or `set_model` interrupted, and a wait with an active child, still
+resume.
+
+### The chat pane shows a session's first prompt
+
+A session that an agent, an agent definition or a Workflow starts now records
+its first prompt as a `user.message` with its real sender and the marker
+`bootstrap: true` (#513). Before, the worker recorded no bootstrap prompt, and
+the transcript started at the agent's first answer. The portal and the
+terminal draw the first prompt as one collapsed row named after its sender,
+and the session dump prints it as `First prompt (<sender>)`. Orchestration
+1.0.88 keeps the bootstrap flag on a retry and on the fresh attempt after a
+lossy handoff, so every attempt of the first prompt leaves one record, and the
+worker reads no transcript. A kickoff that a budget or workspace gate holds is
+recorded with its sender and the marker. Sessions created before this release
+are unchanged: an opening prompt whose retry orchestration 1.0.87 or older
+built can miss its row or show twice. Runtime bootstrap prompts
+(`Continue on <model>.`, wake-ups) stay unrecorded.
+
+### Copilot SDK 2 keeps image attachments on a session's own GitHub token
+
+On Copilot SDK 2, a session that runs on a per-user or per-provider GitHub
+token now reads its model list with `client.rpc.models.list({ gitHubToken })`
+on the shared runtime, cached per token (#518). Before, the lookup asked the
+wrong account or failed, and images were dropped as `no_vision_support`. A model-list
+read that fails is logged and reported as `vision_check_failed`.
+
+### Session snapshots: no legacy write over a versioned snapshot, no partial local folder
+
+The eviction sweep and both session stores close four ways to lose saved
+turns (Fixes #317). No setting, event or public signature changes.
+
+- `SessionManager.sweepIdleSessions()` skips a clean unmarked session when its
+  snapshot probe fails, and keeps the local folder. It no longer falls through
+  to a legacy dehydrate. Each skip writes a warning trace.
+- A legacy `checkpoint()` or `dehydrate()` writes only if the stored snapshot
+  is still the one that it probed. `SessionBlobStore` sends `If-Match` on the
+  probed ETag, or `If-None-Match: *`; `FilesystemSessionStore` checks under its
+  CAS lock, and stops when it cannot read the stored head. A write that loses
+  throws `stopped: the stored snapshot changed after it was probed` and keeps
+  the local files. The next attempt probes again.
+- Every delete or replace of a local session folder first moves the folder
+  away with one rename. This covers the turn preamble's discard, `dehydrate`,
+  `hydrate`, `hydrateSnapshot`, the sweep and a session reset, in both stores.
+  A delete that stops part-way leaves no partial folder that a later turn
+  trusts or the sweep uploads.
+- The sweep's reaper takes an old hydrate temp root by the same rename, and a
+  hydrate installs its temp root by one rename of the same folder entry, so
+  exactly one of the two succeeds. A hydrate whose root was reaped fails with
+  `temp root ... was removed while the hydrate ran` and is retried. It no
+  longer puts a damaged folder in place. A hydrate takes only its own
+  session's folder from an archive; an archive without that folder fails.
+
+`docs/formal/session-orchestration/SnapshotStore.tla` models these paths
+across two workers.
+
 ### Turn consistency model (TLA+)
 
 Added `docs/formal/session-consistency/`: one TLA+ model of a session turn across runtime memory, worker disk, the

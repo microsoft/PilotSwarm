@@ -46,6 +46,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { faultPoint } from "./fault-injection.js";
 import { measureLifecycle } from "./runtime-metrics.js";
+import { removeLocalSessionDir } from "./session-store.js";
 import {
     SnapshotConflictError,
     clearTurnSentinel,
@@ -359,7 +360,10 @@ export async function runTurnPreamble(ctx: TurnLifecycleContext): Promise<TurnPr
             && Boolean(sentinel.turnKey) && sentinel.turnKey !== ctx.turnKey
             && localDirUsable && !epochMismatch && (marker?.version ?? 0) === 0;
         await ctx.dropWarmSession();
-        fs.rmSync(sessionDir, { recursive: true, force: true });
+        // Issue 317: the untrusted folder leaves the session's name by one rename before it is
+        // deleted, so a delete that stops part-way never leaves a partial folder that looks clean.
+        // TLA+: docs/formal/session-orchestration/SnapshotStore.tla StartTurn, DiscardTear
+        await removeLocalSessionDir(ctx.sessionStateDir, ctx.sessionId);
         return { kind: "fresh", baseVersion: 0, lossy, uncommittedDiscard };
     }
 

@@ -1,5 +1,5 @@
 import { COMPOSITION_TURN_ACTIVITY_NAMES, HANDOFF_ACTIVITY_NAMES, TURN_CONTROL_ACTIVITY_NAMES, WORKFLOW_INTAKE_TURN_ACTIVITY_NAMES, routeHandoffActivity, routedActivityName, registerHandoffActivity, registerTurnControlActivity, registerWorkflowIntakeTurnActivity, registerToolCompositionTurnActivity, routeToolCompositionActivity, routeTurnControlActivity, routeWorkflowRequestActivity, routeWorkspaceActivity, type ActivityRoutingContract } from "./activity-routing.js";
-import { agentSender, sessionIdOfInstance } from "./message-sender.js";
+import { agentSender, normalizeMessageSender, sessionIdOfInstance } from "./message-sender.js";
 import { spawnAgentAdmission, spawnAgentCreationBudget, WORKFLOW_CHILD_BUDGET_MAX } from "./child-budget.js";
 import { sessionSummaryTitlePrompt, sessionTitleChangedForRecord } from "./session-title.js";
 import { buildCopilotV2SessionModelConfig, createCopilotClient, sendCopilotPrompt, stopCopilotClient, textOnlyCopilotSessionOptions } from "./copilot-client.js";
@@ -853,6 +853,26 @@ export function isQuietSystemOnlyTurn(input: {
 }
 
 /**
+ * Issue 513: whether a bootstrap turn's prompt is a session's opening prompt, which the turn records as a message.
+ *
+ * A bootstrap prompt that somebody sent carries that sender: an agent definition's kickoff, a manager's opening
+ * message, a spawn's task, a Workflow session's kickoff, a regeneration distiller's seed. The bootstrap prompts the
+ * runtime makes for itself are nobody's words and stay out of the transcript: they carry no sender ("Continue on
+ * <model>.", a regeneration's grounding prompt), or they are the system-only turn's prompt (a wake-up after a budget
+ * or workspace hold, a turn that carries only a system note).
+ *
+ * Orchestration 1.0.88 keeps the bootstrap flag on every attempt of a prompt: a retry, and the fresh attempt after a
+ * lossy handoff. A later attempt that 1.0.87 or older built has no flag. It is an ordinary prompt for the worker,
+ * which reads no transcript to tell (the known limit in docs/botdocs/issue-513/design-spec.md).
+ */
+export function isSessionOpeningPrompt(input: { bootstrap?: boolean; sender?: unknown }, promptForRecord: string): boolean {
+    if (input.bootstrap !== true) return false;
+    if (normalizeMessageSender(input.sender) === undefined) return false;
+    const bare = promptForRecord.trim();
+    return bare.length > 0 && bare !== SYSTEM_ONLY_TURN_PROMPT;
+}
+
+/**
  * The workflow notices that say they need no answer: a send state's message (WORKFLOW_UPDATE type `message`, "Use it as
  * the user asked; it needs no answer"). The run's end asks for a report and a request for an answer, so neither is one.
  */
@@ -1232,7 +1252,7 @@ export function createSessionProxy(
             prompt: string,
             bootstrap?: boolean,
             turnIndex?: number,
-            turnMeta?: { parentSessionId?: string; nestingLevel?: number; requiredTool?: string; cycleOrigin?: "cron" | "cron_at"; retryCount?: number; clientMessageIds?: string[]; sender?: unknown; snapshot?: { expectedVersion?: number; turnKey: string }; attachments?: Array<{ filename: string; contentType: string; sizeBytes: number }>; transcriptEpoch?: number; epochStart?: boolean; stashedPrompts?: string[]; stashedAttachments?: Array<{ filename: string; contentType: string; sizeBytes: number }>; workspaceRevision?: number; workspaceNotice?: string; carriedSteers?: import("./types.js").LateSteer[]; intake?: IntakeTurnField },
+            turnMeta?: { parentSessionId?: string; nestingLevel?: number; requiredTool?: string; cycleOrigin?: "cron" | "cron_at"; retryCount?: number; clientMessageIds?: string[]; sender?: unknown; snapshot?: { expectedVersion?: number; turnKey: string }; attachments?: Array<{ filename: string; contentType: string; sizeBytes: number }>; transcriptEpoch?: number; epochStart?: boolean; stashedPrompts?: string[]; stashedAttachments?: Array<{ filename: string; contentType: string; sizeBytes: number }>; workspaceRevision?: number; workspaceNotice?: string; carriedSteers?: import("./types.js").LateSteer[]; intake?: IntakeTurnField; promptRecorded?: boolean },
         ) {
             // Workflow intake (1.0.83): turns run as runTurnV5 /
             // runTurnEpochV5, on the turn-control path, with the workflow-
@@ -1272,6 +1292,8 @@ export function createSessionProxy(
                     // activity input so the worker records it on the user.message
                     // event (session-proxy reads input.sender below).
                     ...(turnMeta?.sender ? { sender: turnMeta.sender } : {}),
+                    // Issue 513 (1.0.88): an earlier attempt of this prompt returned a result, so its record is written.
+                    ...(turnMeta?.promptRecorded ? { promptRecorded: true } : {}),
                     ...(turnMeta?.snapshot ? { snapshot: turnMeta.snapshot } : {}),
                     // Image attachment REFS only — the worker fetches bytes from
                     // the artifact store inside the activity (never on the wire).
@@ -1643,8 +1665,17 @@ export function createSessionManagerProxy(
             return ctx.scheduleActivity("cancelSession", { sessionId, reason });
         },
         /** Cancel a session's orchestration and delete it from CMS. */
-        deleteSession(sessionId: string, reason?: string) {
-            return ctx.scheduleActivity("deleteSession", { sessionId, reason });
+        deleteSession(sessionId: string, reason?: string, opts?: { skipOrchestrationCancel?: boolean }) {
+            const payload: { sessionId: string; reason?: string; skipOrchestrationCancel?: true } = {
+                sessionId,
+                reason,
+            };
+            // 1.0.88 self-delete: soft-delete CMS and descendants without
+            // cancelling this session's own orchestration so cancelSession can
+            // commit its "Session deleted" command response and return "deleted".
+            // Absent otherwise, so frozen versions replay unchanged.
+            if (opts?.skipOrchestrationCancel === true) payload.skipOrchestrationCancel = true;
+            return ctx.scheduleActivity("deleteSession", payload);
         },
         /** Update a session's CMS state (e.g. "rejected" for policy violations). */
         updateCmsState(sessionId: string, state: string, lastError?: string | null, waitReason?: string | null, opts?: { closeControls?: boolean }) {
@@ -2013,6 +2044,12 @@ export function registerActivities(
             requiredTool?: string;
             cycleOrigin?: "cron" | "cron_at";
             retryCount?: number;
+            /**
+             * Issue 513 (orchestration 1.0.88+): an earlier attempt of this prompt returned a result. That attempt ran
+             * its turn start, which wrote the prompt's record, so this attempt records no opening prompt. Absent
+             * otherwise.
+             */
+            promptRecorded?: boolean;
             /** Session lifecycle protocol (orchestration 1.0.57+). Absent → legacy behavior. */
             snapshot?: { expectedVersion?: number; turnKey: string };
             /** Image attachment refs (1.0.65+) — bytes are fetched from the artifact store below. */
@@ -4093,8 +4130,8 @@ export function registerActivities(
                         return spawnNestingRefusal(callerLevel, maxNestingLevel, insideWorkflow);
                     }
 
-                    // S2RT-F3: the shared budget's own count (sub-agents pending or running, and active Workflows), as Start
-                    // counts it; the creation below counts it again under the session's lock (child-budget.ts, spawnAgentAdmission).
+                    // S2RT-F3 / issue 515: the shared budget's own count (every sub-agent that has not ended, idle ones included,
+                    // and active Workflows), as Start counts it; the creation below counts it again under the session's lock.
                     const admission = await spawnAgentAdmission({ parentSessionId: input.sessionId, max: MAX_SUB_AGENTS,
                         countBudgetChildren: catalog?.countBudgetChildren ? id => catalog.countBudgetChildren!(id) : null,
                         directChildren: loadDirectChildSessions });
@@ -4413,6 +4450,9 @@ export function registerActivities(
                         `You can also use check_agents to poll status, ` +
                         `or message_agent to send instructions.]`;
                 } catch (err: any) {
+                    if (err?.code === "CHILD_LIMIT" && !createdChildSessionId) {
+                        return `[SYSTEM: spawn_agent failed — ${err.message}]`;
+                    }
                     return `[SYSTEM: spawn_agent failed: ${err?.message || String(err)}${createdChildSessionId
                         ? ` Child session ${createdChildSessionId} already exists; do not repeat this spawn. Rename it in the portal, then use message_agent with the original task, or use delete_agent before retrying.` : ""}]`;
                 }
@@ -5236,6 +5276,10 @@ export function registerActivities(
             // 1.0.81: a turn that only runs carried steers records nothing new;
             // the steers are already in the transcript.
             const isCarriedWake = promptForRecord === CARRIED_STEERS_WAKE_PROMPT;
+            // Issue 513: a bootstrap prompt is recorded when it is the session's opening prompt (somebody sent it: it
+            // carries a sender). Before, no bootstrap prompt was recorded, so a session that an agent, an agent
+            // definition or a Workflow started had a transcript that began at the agent's first answer.
+            const isOpeningPrompt = !isTimerPrompt && !isCarriedWake && isSessionOpeningPrompt(input as any, promptForRecord);
             // v1.0.47: when the orchestration tagged the turn with one or
             // more clientMessageIds (the UI-generated identities of the
             // contributing local outbox items), persist them on the durable
@@ -5279,8 +5323,20 @@ export function registerActivities(
                     });
                 }
             }
-            if (catalog && !isTimerPrompt && !input.bootstrap && !isCarriedWake && promptForRecord
-                && (!isRetryAttempt || (tc && incomingClientMessageIds.length > 0))) {
+            // Issue 513: which attempt records the prompt. No transcript is read.
+            //   - An opening prompt goes to turn start on every attempt, a retry and the fresh attempt after a lossy
+            //     handoff included (orchestration 1.0.88 keeps its bootstrap flag). Turn start writes a record without
+            //     ids on the turn's first start only, so every attempt at one turn index leaves one record: a thrown
+            //     attempt keeps the turn index. A returned error raises it, and the orchestration then says that the
+            //     record step ran (promptRecorded). Without turn control the first attempt alone records it.
+            //   - Any other prompt, as before: a first attempt records it, and a retry only with client message ids
+            //     under turn control. A later attempt that 1.0.87 or older built has no flag and follows this rule.
+            // TLA+: docs/formal/session-orchestration/OpeningPrompt.tla Attempt
+            const recordsPrompt = isOpeningPrompt
+                ? input.promptRecorded !== true && (!isRetryAttempt || Boolean(tc))
+                : !isRetryAttempt || (Boolean(tc) && incomingClientMessageIds.length > 0);
+            if (catalog && !isTimerPrompt && (!input.bootstrap || isOpeningPrompt) && !isCarriedWake && promptForRecord
+                && recordsPrompt) {
                 const eventData: Record<string, unknown> = { content: promptForRecord };
                 if (incomingClientMessageIds.length > 0) {
                     eventData.clientMessageIds = incomingClientMessageIds;
@@ -5311,6 +5367,9 @@ export function registerActivities(
                 if (eventAttachments.length > 0) {
                     eventData.attachments = eventAttachments;
                 }
+                // Issue 513: the marker tells a reader of the events (and the UI) the session's opening prompt
+                // from a later message of the same sender.
+                if (isOpeningPrompt) eventData.bootstrap = true;
                 promptRecords.push({
                     eventType: isInternalSystemPrompt(promptForRecord, stampedSender) ? "system.message" : "user.message",
                     data: eventData,
@@ -5538,6 +5597,7 @@ export function registerActivities(
             if (requestedAttachments.length > 0) {
                 const droppedAttachments: Array<{ filename: string; contentType: string; reason: string }> = [];
                 let visionInfo: Awaited<ReturnType<SessionManager["getModelVisionInfo"]>> | null = null;
+                let visionLookupError: string | undefined;
                 try {
                     // Consult the catalog on the session's OWN client — the
                     // same token the blobs will ride out on. Deployments that
@@ -5552,10 +5612,19 @@ export function registerActivities(
                         sessionId: input.sessionId,
                         ...(visionWorkspaceRoot ? { workspaceRoot: visionWorkspaceRoot } : {}),
                     });
+                    if (visionInfo?.lookupError) {
+                        visionLookupError = visionInfo.lookupError;
+                    }
                 } catch (err: any) {
-                    activityCtx.traceInfo(`[runTurn] vision-capability lookup failed: ${err?.message ?? err}`);
+                    visionLookupError = err?.message ?? String(err);
                 }
-                if (!visionInfo?.vision) {
+                if (visionLookupError) {
+                    const failedModel = visionInfo?.modelId || input.config.model || "current model";
+                    traceWarn(`[runTurn] vision-capability lookup failed for ${failedModel}: ${visionLookupError}`);
+                    for (const ref of requestedAttachments) {
+                        droppedAttachments.push({ filename: ref.filename, contentType: ref.contentType, reason: "vision_check_failed" });
+                    }
+                } else if (!visionInfo?.vision) {
                     for (const ref of requestedAttachments) {
                         droppedAttachments.push({ filename: ref.filename, contentType: ref.contentType, reason: "no_vision_support" });
                     }
@@ -5599,16 +5668,25 @@ export function registerActivities(
                 }
                 if (droppedAttachments.length > 0) {
                     const modelLabel = visionInfo?.modelId || input.config.model || "current model";
-                    const noteLines = droppedAttachments.map((d) => (d.reason === "no_vision_support"
-                        ? `[image attachment '${d.filename}' omitted — model '${modelLabel}' does not support image input]`
-                        : `[image attachment '${d.filename}' omitted — ${d.reason.replace(/_/g, " ")}]`));
+                    const noteLines = droppedAttachments.map((d) => {
+                        if (d.reason === "no_vision_support") {
+                            return `[image attachment '${d.filename}' omitted — model '${modelLabel}' does not support image input]`;
+                        }
+                        if (d.reason === "vision_check_failed") {
+                            return `[image attachment '${d.filename}' omitted — vision capability check failed for model '${modelLabel}']`;
+                        }
+                        return `[image attachment '${d.filename}' omitted — ${d.reason.replace(/_/g, " ")}]`;
+                    });
                     effectivePrompt = `${effectivePrompt}\n\n${noteLines.join("\n")}`;
                     if (catalog) {
                         trackEventWrite(cmsRetryBestEffort(
                             `runTurn.recordEvent attachment_dropped session=${input.sessionId}`,
                             () => catalog!.recordEvents(input.sessionId, droppedAttachments.map((d) => ({
                                 eventType: "runtime.attachment_dropped",
-                                data: { ...d, modelId: visionInfo?.modelId ?? null },
+                                data: {
+                                    ...d,
+                                    modelId: visionInfo?.modelId ?? null,
+                                },
                             })), workerNodeId),
                             (msg) => activityCtx.traceInfo(msg),
                         ));
@@ -7760,22 +7838,39 @@ export function registerActivities(
 
     // ── deleteSession ───────────────────────────────────────
     // Cancels a session's orchestration AND removes it from CMS.
+    // Critical: a transient PG error during soft-delete would otherwise leave
+    // the catalog row behind after shutdown, so retry transient PG errors hard.
     runtime.registerActivity("deleteSession", async (
         activityCtx: any,
-        input: { sessionId: string; reason?: string },
+        input: { sessionId: string; reason?: string; skipOrchestrationCancel?: boolean },
     ): Promise<void> => {
-        activityCtx.traceInfo(`[deleteSession] session=${input.sessionId} reason=${input.reason ?? "none"}`);
+        activityCtx.traceInfo(
+            `[deleteSession] session=${input.sessionId} reason=${input.reason ?? "none"}`
+            + `${input.skipOrchestrationCancel ? " skipOrchestrationCancel" : ""}`,
+        );
         if (!storeUrl) throw new Error("No storeUrl — cannot create PilotSwarmClient");
 
-        const sdkClient = new PilotSwarmClient(internalClientConfig());
-        try {
-            await startInternalClient(sdkClient);
-            // This does both: CMS soft-delete + duroxide cancel
-            await sdkClient.deleteSession(input.sessionId);
-            activityCtx.traceInfo(`[deleteSession] deleted session-${input.sessionId}`);
-        } finally {
-            await sdkClient.stop();
-        }
+        await cmsRetryCritical(
+            `deleteSession session=${input.sessionId}`,
+            async () => {
+                const sdkClient = new PilotSwarmClient(internalClientConfig());
+                try {
+                    await startInternalClient(sdkClient);
+                    // This does both: CMS soft-delete + duroxide cancel (skipping
+                    // self cancelInstance when this session's own orchestration
+                    // is completing a graceful delete in 1.0.88+).
+                    if (input.skipOrchestrationCancel === true) {
+                        await sdkClient._deleteSession(input.sessionId, { skipSelfOrchestrationCancel: true });
+                    } else {
+                        await sdkClient.deleteSession(input.sessionId);
+                    }
+                } finally {
+                    await sdkClient.stop();
+                }
+            },
+            (msg) => activityCtx.traceInfo(msg),
+        );
+        activityCtx.traceInfo(`[deleteSession] deleted session-${input.sessionId}`);
     });
 
     // ── updateCmsState ─────────────────────────────────────

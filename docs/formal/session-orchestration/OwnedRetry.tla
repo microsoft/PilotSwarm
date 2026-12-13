@@ -22,6 +22,16 @@
 (* a later turn succeeds while the report is still owed (its activity     *)
 (* failed so far): the report is dropped (d3230de4 handleTurnResult: no   *)
 (* report after a success).                                               *)
+(* ex1 (2026-12-12, 1.0.88, issues #466 and #402): on retry exhaustion in  *)
+(* `handleGenericRetry`, `ExhaustMode = "fix"` sets `state.blockedError`,  *)
+(* writes an error `latestResponse`, records one durable `session.error`   *)
+(* event, and notifies `parentSessionId` (`HasParent = TRUE`) with a       *)
+(* failed `[CHILD_UPDATE]`. `Park` (`drain`) keeps `customStatus`          *)
+(* at `"error"` while `blockedError` is set, `StatusRead` (`_getSessionInfo`*)
+(* via `resolveStaleRunningRowRecovery`) leaves `cmsState = "error"` alone *)
+(* while `customStatus = "error"`, and a later succeeding turn clears      *)
+(* `blockedError` while keeping the durable `session.error` event.         *)
+(* `ExhaustMode = "legacy"` models 1.0.87 before the fix.                  *)
 (***************************************************************************)
 EXTENDS Naturals
 
@@ -31,15 +41,23 @@ CONSTANTS
     AllowShutdown,  \* a graceful shutdown may be pending
     Mode,           \* "1.0.83" or "1.0.82" (comparison: the retry is the pending prompt; the key stays)
     Fault,          \* "none", "other-first", "drop-at-can", "agent-released", "fresh-with-key", "report-early",
-                    \* "drop-report-at-can"
-    AllowExhaust,   \* tf1: the retry may fail with its retries spent (a terminal failure)
+                    \* "drop-report-at-can", "omit-blocked-error", "client-wipes-error",
+                    \* "stale-blocked-after-success", "drop-blocked-at-can", "notify-parent-early",
+                    \* "omit-parent-notice", "omit-durable-event", "omit-latest-response"
+    AllowExhaust,   \* tf1/ex1: the retry may fail with its retries spent (a terminal failure)
     Report,         \* tf1: "none" (no report) or "fix" (a terminal failure of a Workflow visit's turn is reported)
-    AllowLaterSuccess \* tf1: a later turn succeeds while the report is owed; the report is dropped
+    AllowLaterSuccess, \* tf1/ex1: a later turn succeeds after exhaustion
+    ExhaustMode,    \* ex1: "legacy" (1.0.87) or "fix" (1.0.88)
+    HasParent       \* ex1: session is a spawned child with parentSessionId
 
 ASSUME TimerKind \in {"none", "wait", "agent"} /\ AllowHandoff \in BOOLEAN /\ AllowShutdown \in BOOLEAN
 ASSUME Mode \in {"1.0.83", "1.0.82"}
-ASSUME Fault \in {"none", "other-first", "drop-at-can", "agent-released", "fresh-with-key", "report-early", "drop-report-at-can"}
+ASSUME Fault \in {"none", "other-first", "drop-at-can", "agent-released", "fresh-with-key", "report-early",
+                  "drop-report-at-can", "omit-blocked-error", "client-wipes-error",
+                  "stale-blocked-after-success", "drop-blocked-at-can", "notify-parent-early",
+                  "omit-parent-notice", "omit-durable-event", "omit-latest-response"}
 ASSUME AllowExhaust \in BOOLEAN /\ Report \in {"none", "fix"} /\ AllowLaterSuccess \in BOOLEAN
+ASSUME ExhaustMode \in {"legacy", "fix"} /\ HasParent \in BOOLEAN
 
 VARIABLES
     owed,       \* the owned retry: "none", "fail" (with the thrown key), "fresh" (lossy hand-off)
@@ -50,17 +68,32 @@ VARIABLES
     failed,     \* the first turn has failed (once)
     cans, shutdown,
     owedCount, dispatched,
-    terminal,   \* tf1: the turn failed with its retries spent
+    terminal,   \* tf1/ex1: the turn failed with its retries spent
     rep,        \* tf1: the failure report: "none", "owed", "sent", "dropped"
     repCount,   \* tf1: reports sent
+    blockedError, \* ex1: state.blockedError is set
+    customStatus, \* ex1: Duroxide customStatus.status ("running", "error", "idle")
+    cmsState,     \* ex1: CMS sessions.state ("running", "error", "idle")
+    durableEvent, \* ex1: durable session.error event recorded in session_events
+    latestResp,   \* ex1: RESPONSE_LATEST_KEY ("none", "error", "completed")
+    parentNotified, \* ex1: [CHILD_UPDATE type=failed state=failed] sent to parent
+    parentCount,  \* ex1: count of failed child updates sent to parent
+    parked,       \* ex1: session reached the park in drain (queue.ts)
+    recovered,    \* ex1: a later turn succeeded after terminal exhaustion
     gh
-vars == <<owed, key, prompt, turn, timer, failed, cans, shutdown, owedCount, dispatched, terminal, rep, repCount, gh>>
+vars == <<owed, key, prompt, turn, timer, failed, cans, shutdown, owedCount, dispatched, terminal, rep, repCount,
+          blockedError, customStatus, cmsState, durableEvent, latestResp, parentNotified, parentCount, parked, recovered, gh>>
+
+exVars == <<blockedError, customStatus, cmsState, durableEvent, latestResp, parentNotified, parentCount, parked, recovered>>
 
 Init ==
     /\ owed = "none" /\ key = FALSE /\ prompt = FALSE /\ turn = "first"
     /\ timer = IF TimerKind = "none" THEN "none" ELSE "armed"
     /\ failed = FALSE /\ cans = 0 /\ shutdown = FALSE /\ owedCount = 0 /\ dispatched = 0 /\ gh = {}
     /\ terminal = FALSE /\ rep = "none" /\ repCount = 0
+    /\ blockedError = FALSE /\ customStatus = "running" /\ cmsState = "running"
+    /\ durableEvent = FALSE /\ latestResp = "none"
+    /\ parentNotified = FALSE /\ parentCount = 0 /\ parked = FALSE /\ recovered = FALSE
 
 (* The first turn fails: its retry is owed (a lossy hand-off: fresh).      *)
 TurnFails ==
@@ -70,61 +103,80 @@ TurnFails ==
          /\ key' = (~fresh \/ Fault = "fresh-with-key")
     /\ turn' = "none" /\ failed' = TRUE /\ owedCount' = owedCount + 1
     /\ rep' = IF Report = "fix" /\ Fault = "report-early" THEN "owed" ELSE rep
-    /\ UNCHANGED <<prompt, timer, cans, shutdown, dispatched, gh, terminal, repCount>>
+    /\ customStatus' = "error" /\ parked' = FALSE
+    /\ parentNotified' = IF HasParent /\ Fault = "notify-parent-early" THEN TRUE ELSE parentNotified
+    /\ parentCount' = IF HasParent /\ Fault = "notify-parent-early" THEN parentCount + 1 ELSE parentCount
+    /\ gh' = gh \cup (IF HasParent /\ Fault = "notify-parent-early" THEN {"earlyParentFail"} ELSE {})
+    /\ UNCHANGED <<prompt, timer, cans, shutdown, dispatched, terminal, repCount,
+                   blockedError, cmsState, durableEvent, latestResp, recovered>>
 
 FirstSucceeds ==
     /\ turn = "first" /\ turn' = "none"
-    /\ UNCHANGED <<owed, key, prompt, timer, failed, cans, shutdown, owedCount, dispatched, gh, terminal, rep, repCount>>
+    /\ customStatus' = "running" /\ cmsState' = "idle" /\ latestResp' = "completed"
+    /\ blockedError' = FALSE /\ parked' = FALSE
+    /\ UNCHANGED <<owed, key, prompt, timer, failed, cans, shutdown, owedCount, dispatched, gh, terminal, rep, repCount,
+                   durableEvent, parentNotified, parentCount, recovered>>
 
 PromptArrives ==
     /\ ~prompt /\ prompt' = TRUE
-    /\ UNCHANGED <<owed, key, turn, timer, failed, cans, shutdown, owedCount, dispatched, gh, terminal, rep, repCount>>
+    /\ UNCHANGED <<owed, key, turn, timer, failed, cans, shutdown, owedCount, dispatched, gh, terminal, rep, repCount, exVars>>
 
-(* Continue-as-new between turns carries the owned retry.                 *)
+(* Continue-as-new between turns carries the owned retry, owed report,     *)
+(* and blockedError (lifecycle.ts 626).                                    *)
 ContinueAsNew ==
-    /\ turn = "none" /\ cans < 1 /\ (owed # "none" \/ rep = "owed")
+    /\ turn = "none" /\ cans < 1 /\ (owed # "none" \/ rep = "owed" \/ (ExhaustMode = "fix" /\ blockedError))
     /\ cans' = cans + 1
     /\ owed' = IF Fault = "drop-at-can" THEN "none" ELSE owed
     /\ rep' = IF Fault = "drop-report-at-can" /\ rep = "owed" THEN "none" ELSE rep
-    /\ UNCHANGED <<key, prompt, turn, timer, failed, shutdown, owedCount, dispatched, gh, terminal, repCount>>
+    /\ blockedError' = IF Fault = "drop-blocked-at-can" THEN FALSE ELSE blockedError
+    /\ parked' = FALSE
+    /\ UNCHANGED <<key, prompt, turn, timer, failed, shutdown, owedCount, dispatched, gh, terminal, repCount,
+                   customStatus, cmsState, durableEvent, latestResp, parentNotified, parentCount, recovered>>
 
 BeginShutdown ==
     /\ AllowShutdown /\ ~shutdown /\ shutdown' = TRUE
-    /\ UNCHANGED <<owed, key, prompt, turn, timer, failed, cans, owedCount, dispatched, gh, terminal, rep, repCount>>
+    /\ UNCHANGED <<owed, key, prompt, turn, timer, failed, cans, owedCount, dispatched, gh, terminal, rep, repCount, exVars>>
 
 (* drain while a retry is owed: an armed wait is released for it; an agent *)
 (* wait is kept and its poll queued after the retry.                      *)
 DrainForRetry ==
     /\ Mode = "1.0.83" /\ owed # "none" /\ turn = "none" /\ timer = "armed"
     /\ timer' = IF TimerKind = "agent" /\ Fault # "agent-released" THEN "pollAfter" ELSE "released"
-    /\ UNCHANGED <<owed, key, prompt, turn, failed, cans, shutdown, owedCount, dispatched, gh, terminal, rep, repCount>>
+    /\ UNCHANGED <<owed, key, prompt, turn, failed, cans, shutdown, owedCount, dispatched, gh, terminal, rep, repCount, exVars>>
 
 (* decide: the owed retry first (not during a graceful shutdown).         *)
 DispatchRetry ==
     /\ Mode = "1.0.83" /\ owed # "none" /\ turn = "none" /\ ~shutdown
     /\ turn' = "retry" /\ owed' = "none" /\ dispatched' = dispatched + 1
+    /\ customStatus' = "running" /\ parked' = FALSE
     /\ gh' = gh \cup (IF owed = "fresh" /\ key THEN {"freshKey"} ELSE {})
-    /\ UNCHANGED <<key, prompt, timer, failed, cans, shutdown, owedCount, terminal, rep, repCount>>
+    /\ UNCHANGED <<key, prompt, timer, failed, cans, shutdown, owedCount, terminal, rep, repCount,
+                   blockedError, cmsState, durableEvent, latestResp, parentNotified, parentCount, recovered>>
 
 (* 1.0.82: the retry is the pending prompt, taken with any queued prompt;  *)
-(* (In 1.0.83 the key belongs to the owned-retry record; another turn      *)
-(* never sees it.)                                                         *)
 (* the thrown key stays in state for whichever turn runs next.            *)
 DispatchRetry82 ==
     /\ Mode = "1.0.82" /\ owed # "none" /\ turn = "none" /\ ~shutdown
     /\ turn' = "retry" /\ owed' = "none" /\ dispatched' = dispatched + 1
-    /\ UNCHANGED <<key, prompt, timer, failed, cans, shutdown, owedCount, gh, terminal, rep, repCount>>
+    /\ customStatus' = "running" /\ parked' = FALSE
+    /\ UNCHANGED <<key, prompt, timer, failed, cans, shutdown, owedCount, gh, terminal, rep, repCount,
+                   blockedError, cmsState, durableEvent, latestResp, parentNotified, parentCount, recovered>>
 
+(* Another prompt runs (either arriving after park or pre-queued in FIFO). *)
 DispatchOther ==
     /\ prompt /\ turn = "none"
     /\ (owed = "none" \/ shutdown \/ Fault = "other-first" \/ Mode = "1.0.82")
     /\ turn' = "other" /\ prompt' = FALSE
+    /\ customStatus' = "running" /\ parked' = FALSE
     /\ gh' = gh \cup (IF owed # "none" /\ ~shutdown /\ Mode = "1.0.83" THEN {"otherFirst"} ELSE {})
                 \cup (IF key /\ Mode = "1.0.82" THEN {"keyMisused"} ELSE {})
-    /\ UNCHANGED <<owed, key, timer, failed, cans, shutdown, owedCount, dispatched, terminal, rep, repCount>>
+    /\ UNCHANGED <<owed, key, timer, failed, cans, shutdown, owedCount, dispatched, terminal, rep, repCount,
+                   blockedError, cmsState, durableEvent, latestResp, parentNotified, parentCount, recovered>>
 
 (* A turn ends; the retry's key is spent; a released wait is armed again   *)
-(* (settleQueuedWorkAfterDecide) and a kept agent wait's poll runs.        *)
+(* (settleQueuedWorkAfterDecide) and a kept agent wait's poll runs.       *)
+(* In 1.0.88 (turn.ts 763-767), a non-error turn clears blockedError even  *)
+(* when the prompt was already queued in the FIFO before exhaustion.       *)
 FinishTurn ==
     /\ turn \in {"retry", "other"}
     /\ turn' = "none"
@@ -133,11 +185,16 @@ FinishTurn ==
                   [] timer = "released" /\ TimerKind = "agent" -> "lost"
                   [] timer = "pollAfter" /\ turn = "retry" -> "armed"
                   [] OTHER -> timer
-    /\ UNCHANGED <<owed, prompt, failed, cans, shutdown, owedCount, dispatched, gh, terminal, rep, repCount>>
+    /\ blockedError' = IF Fault = "stale-blocked-after-success" THEN blockedError ELSE FALSE
+    /\ cmsState' = "idle" /\ latestResp' = "completed" /\ parked' = FALSE
+    /\ recovered' = IF terminal THEN TRUE ELSE recovered
+    /\ UNCHANGED <<owed, prompt, failed, cans, shutdown, owedCount, dispatched, gh, terminal, rep, repCount,
+                   customStatus, durableEvent, parentNotified, parentCount>>
 
-(* tf1: the retry fails with its retries spent: the turn is terminal, the   *)
-(* session goes idle with an error; with the fix the failure is owed to    *)
-(* the store (the turn carries a Workflow visit).                          *)
+(* tf1/ex1: the retry fails with its retries spent: the turn is terminal.  *)
+(* In 1.0.88 (ExhaustMode = "fix"), handleGenericRetry sets blockedError,  *)
+(* writes latestResponse, updates CMS to error, records one durable        *)
+(* session.error event, and notifies parentSessionId if HasParent.         *)
 RetryExhausted ==
     /\ AllowExhaust /\ turn = "retry"
     /\ turn' = "none" /\ terminal' = TRUE
@@ -147,42 +204,82 @@ RetryExhausted ==
                   [] timer = "pollAfter" -> "armed"
                   [] OTHER -> timer
     /\ rep' = IF Report = "fix" /\ rep = "none" THEN "owed" ELSE rep
-    /\ UNCHANGED <<owed, prompt, failed, cans, shutdown, owedCount, dispatched, repCount, gh>>
+    /\ cmsState' = "error" /\ customStatus' = "error" /\ parked' = FALSE
+    /\ blockedError' = IF ExhaustMode = "fix" /\ Fault # "omit-blocked-error" THEN TRUE ELSE FALSE
+    /\ durableEvent' = IF ExhaustMode = "fix" /\ Fault # "omit-durable-event" THEN TRUE ELSE durableEvent
+    /\ latestResp' = IF ExhaustMode = "fix" /\ Fault # "omit-latest-response" THEN "error" ELSE latestResp
+    /\ parentNotified' = IF ExhaustMode = "fix" /\ HasParent /\ Fault # "omit-parent-notice" THEN TRUE ELSE parentNotified
+    /\ parentCount' = IF ExhaustMode = "fix" /\ HasParent /\ Fault # "omit-parent-notice" THEN parentCount + 1 ELSE parentCount
+    /\ UNCHANGED <<owed, prompt, failed, cans, shutdown, owedCount, dispatched, repCount, recovered, gh>>
 
-(* tf1: the report activity reaches the store (its own retries are        *)
+(* drain parks when no turn or queued prompt is ready (queue.ts            *)
+(* 988-998): publishes "error" iff blockedError is set, otherwise "idle".  *)
+Park ==
+    /\ turn = "none" /\ owed = "none" /\ ~prompt /\ ~parked
+    /\ customStatus' = IF blockedError THEN "error" ELSE "idle"
+    /\ parked' = TRUE
+    /\ UNCHANGED <<owed, key, prompt, turn, timer, failed, cans, shutdown, owedCount, dispatched, terminal, rep, repCount,
+                   blockedError, cmsState, durableEvent, latestResp, parentNotified, parentCount, recovered, gh>>
+
+(* _getSessionInfo in client.ts reads CMS + customStatus. With the fix     *)
+(* (resolveStaleRunningRowRecovery), cmsState = "error" is left untouched  *)
+(* while customStatus = "error". In legacy or Fault = "client-wipes-error",*)
+(* client.ts overwrites cmsState even when customStatus = "error".         *)
+StatusRead ==
+    /\ cmsState = "error" /\ (terminal \/ parked)
+    /\ LET nextCms ==
+             IF ExhaustMode = "fix" /\ Fault # "client-wipes-error"
+             THEN IF customStatus = "error" THEN "error" ELSE customStatus
+             ELSE IF customStatus = "error" THEN "running" ELSE customStatus
+       IN /\ nextCms # cmsState
+          /\ cmsState' = nextCms
+    /\ UNCHANGED <<owed, key, prompt, turn, timer, failed, cans, shutdown, owedCount, dispatched, terminal, rep, repCount,
+                   blockedError, customStatus, durableEvent, latestResp, parentNotified, parentCount, parked, recovered, gh>>
+
+(* tf1: the report activity reaches the store (its own retries are         *)
 (* transparent: one report per terminal failure).                          *)
 ReportSend ==
     /\ rep = "owed"
     /\ rep' = "sent" /\ repCount' = repCount + 1
     /\ gh' = gh \cup (IF ~terminal THEN {"earlyReport"} ELSE {})
-    /\ UNCHANGED <<owed, key, prompt, turn, timer, failed, cans, shutdown, owedCount, dispatched, terminal>>
+    /\ UNCHANGED <<owed, key, prompt, turn, timer, failed, cans, shutdown, owedCount, dispatched, terminal, exVars>>
 
-(* tf1: a later turn succeeds while the report is owed: it is dropped.     *)
+(* tf1/ex1: a later turn succeeds after exhaustion: drops an owed report   *)
+(* (d3230de4) and clears blockedError + CMS error while keeping the        *)
+(* durable session.error event.                                            *)
 LaterSuccess ==
-    /\ AllowLaterSuccess /\ terminal /\ rep = "owed" /\ turn = "none"
-    /\ rep' = "dropped"
-    /\ UNCHANGED <<owed, key, prompt, turn, timer, failed, cans, shutdown, owedCount, dispatched, terminal, repCount, gh>>
+    /\ AllowLaterSuccess /\ terminal /\ turn = "none"
+    /\ (rep = "owed" \/ (ExhaustMode = "fix" /\ ~recovered))
+    /\ rep' = IF rep = "owed" THEN "dropped" ELSE rep
+    /\ recovered' = TRUE
+    /\ blockedError' = IF Fault = "stale-blocked-after-success" THEN blockedError ELSE FALSE
+    /\ cmsState' = "idle" /\ latestResp' = "completed" /\ parked' = FALSE
+    /\ UNCHANGED <<owed, key, prompt, turn, timer, failed, cans, shutdown, owedCount, dispatched, terminal, repCount,
+                   customStatus, durableEvent, parentNotified, parentCount, gh>>
 
 TimerFires ==
     /\ timer = "armed" /\ turn = "none" /\ owed = "none"
     /\ timer' = "fired"
-    /\ UNCHANGED <<owed, key, prompt, turn, failed, cans, shutdown, owedCount, dispatched, gh, terminal, rep, repCount>>
+    /\ UNCHANGED <<owed, key, prompt, turn, failed, cans, shutdown, owedCount, dispatched, gh, terminal, rep, repCount, exVars>>
 
-Done == turn = "none" /\ rep # "owed" /\ (shutdown \/ (owed = "none" /\ ~prompt)) /\ UNCHANGED vars
+Done == turn = "none" /\ rep # "owed" /\ (shutdown \/ (owed = "none" /\ ~prompt /\ parked)) /\ UNCHANGED vars
 
 Next == TurnFails \/ FirstSucceeds \/ PromptArrives \/ ContinueAsNew \/ BeginShutdown \/ DrainForRetry
         \/ DispatchRetry \/ DispatchRetry82 \/ DispatchOther \/ FinishTurn \/ TimerFires \/ Done
-        \/ RetryExhausted \/ ReportSend \/ LaterSuccess
+        \/ RetryExhausted \/ Park \/ StatusRead \/ ReportSend \/ LaterSuccess
 Spec == Init /\ [][Next]_vars
 Fairness == WF_vars(TurnFails \/ FirstSucceeds) /\ WF_vars(DrainForRetry) /\ WF_vars(DispatchRetry) /\ WF_vars(DispatchRetry82)
-            /\ WF_vars(DispatchOther) /\ WF_vars(FinishTurn \/ RetryExhausted) /\ WF_vars(TimerFires) /\ WF_vars(ReportSend)
+            /\ WF_vars(DispatchOther) /\ WF_vars(FinishTurn \/ RetryExhausted) /\ WF_vars(Park) /\ WF_vars(TimerFires) /\ WF_vars(ReportSend)
 LiveSpec == Spec /\ Fairness
 
 -----------------------------------------------------------------------------
 TypeOK == /\ owed \in {"none", "fail", "fresh"} /\ turn \in {"none", "first", "retry", "other"}
           /\ timer \in {"none", "armed", "released", "pollAfter", "fired", "lost"}
-          /\ {key, prompt, failed, shutdown, terminal} \subseteq BOOLEAN /\ cans \in 0..1
+          /\ {key, prompt, failed, shutdown, terminal, blockedError, durableEvent, parentNotified, parked, recovered} \subseteq BOOLEAN
+          /\ cans \in 0..1
           /\ rep \in {"none", "owed", "sent", "dropped"} /\ repCount \in 0..2
+          /\ customStatus \in {"running", "error", "idle"} /\ cmsState \in {"running", "error", "idle"}
+          /\ latestResp \in {"none", "error", "completed"} /\ parentCount \in 0..2
 (* The owed retry runs before any other turn (outside a graceful shutdown). *)
 Inv_RetryFirst == "otherFirst" \notin gh
 (* Only the retry's own dispatch reuses the thrown attempt's key.          *)
@@ -206,8 +303,25 @@ Prop_TerminalSettled == terminal ~> (rep \in {"sent", "dropped"})
 Prop_RetryDispatched == (owed # "none") ~> (owed = "none" /\ dispatched = owedCount)
 Prop_WaitResumes == (timer = "released") ~> (timer \in {"armed", "fired"})
 
+(* ex1 (1.0.88, #466/#402): exhaustion keeps error status and CMS row      *)
+(* intact across park and status reads, records durable session.error and  *)
+(* latestResponse, notifies parent once, and clears blockedError on a      *)
+(* later success while retaining the durable session.error event.          *)
+Inv_ExhaustedKeepsError ==
+    (terminal /\ parked /\ ~recovered)
+        => (blockedError /\ customStatus = "error" /\ cmsState = "error" /\ durableEvent /\ latestResp = "error")
+Inv_ExhaustedNotifiesParent == (terminal /\ HasParent) => (parentNotified /\ parentCount <= 1)
+Inv_NoParentFailBeforeTerminal == "earlyParentFail" \notin gh /\ (~terminal => parentCount = 0)
+Inv_RecoveredClearsBlocked ==
+    (recovered /\ parked)
+        => (~blockedError /\ customStatus = "idle" /\ cmsState = "idle" /\ durableEvent)
+Prop_ExhaustedPersisted ==
+    (terminal /\ ~recovered) ~> ((parked /\ customStatus = "error" /\ cmsState = "error" /\ durableEvent) \/ recovered)
+
 W_NoRetry == dispatched = 0
 W_NoPollAfter == timer # "pollAfter"
 W_NoTerminalReport == rep # "sent"
 W_NoDroppedReport == rep # "dropped"
+W_NoExhaustedPark == ~(terminal /\ parked /\ ~recovered /\ customStatus = "error" /\ cmsState = "error" /\ durableEvent /\ latestResp = "error")
+W_NoRecoveredAfterExhaust == ~(terminal /\ recovered /\ parked /\ customStatus = "idle" /\ cmsState = "idle" /\ durableEvent)
 =============================================================================

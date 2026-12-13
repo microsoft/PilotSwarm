@@ -39,7 +39,7 @@ import { ManagedSession, TASK_CANCEL_WAIT_MS, type LostRuntimeShells } from "./m
 import { killListedShells, listedShellTask, type ListedShell, type ProcessIdentity } from "./process-tree.js";
 import { isPinnedAgentPackageId, pinnedAgentPackageId } from "./agent-package-pins.js";
 import { readWorkflowPackagePins, refuseLostWorkflowTool, retryWorkflowPackageCheck, withoutWorkflowPackageCheck, workflowUnavailableToolMessages, WorkflowPackageCheckError, type WorkflowCapabilitySnapshot, type WorkflowToolLabels } from "./workflow/package-pins.js";
-import type { SessionStateStore } from "./session-store.js";
+import { discardLocalDir, removeLocalSessionDir, type SessionStateStore } from "./session-store.js";
 import { callChangesWorkingFolder, sameFolder, sameWorkingFolder, workingFolderOf } from "./workspace-check.js";
 import { workspaceReleaseReason, prepareWorkspace, prepareWorkspaceExtras,
     applyWorkspaceDefaults, readWorkflowWorkspace, workflowWorkspaceDefaults, workflowWorkspaceDefaultsSnapshot,
@@ -98,7 +98,7 @@ import { buildPromptLayersEventPayload, type PromptLayerDescriptor } from "./pro
 import { approvePermissionForSession } from "./permissions.js";
 import { workflowTestPermission } from "./workflow/test-agent-tools.js";
 import { createHash, randomUUID } from "node:crypto";
-import { readSnapshotMarker, readTurnSentinel, supportsVersionedSnapshots, writeSnapshotMarker } from "./snapshot-protocol.js";
+import { readSnapshotMarker, readTurnSentinel, supportsVersionedSnapshots, writeSnapshotMarker, type SnapshotProbe } from "./snapshot-protocol.js";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -1509,6 +1509,8 @@ export class SessionManager {
     private sessionLocks = new Map<string, Promise<void>>();
     /** Last local activity per session — feeds the autonomous eviction clock. */
     private sessionLastTouchedAt = new Map<string, number>();
+    /** Number of idle/drain eviction attempts skipped because snapshot probing failed (issue #317). Read by tests only. */
+    private evictionProbeSkips = 0;
     private readonly adminScope: AdminScope;
 
     constructor(
@@ -1733,6 +1735,38 @@ export class SessionManager {
      * fetch failure, no usable client, …) — callers must treat that as "no
      * vision" and degrade gracefully rather than guessing.
      */
+    private async _resolveVisionGitHubToken(
+        sessionId: string | undefined,
+        normalizedRef: string,
+    ): Promise<string | undefined> {
+        let resolvedProvider: ReturnType<ModelProviderRegistry["resolve"]> | undefined;
+        try {
+            resolvedProvider = normalizedRef ? this.workerDefaults.modelProviders?.resolve(normalizedRef) : undefined;
+        } catch {
+            resolvedProvider = undefined;
+        }
+        if (resolvedProvider?.type === "github" && resolvedProvider.githubToken) {
+            return resolvedProvider.githubToken;
+        }
+        if (resolvedProvider && resolvedProvider.type !== "github") {
+            return undefined;
+        }
+        if (sessionId) {
+            const warmRouting = this.sessionModelRoutings.get(sessionId);
+            if (warmRouting?.github?.capi?.enabled) {
+                return warmRouting.github.token;
+            }
+            if (this.sessionCatalog && (resolvedProvider?.type === "github" || normalizedRef.startsWith("github-copilot:"))) {
+                try {
+                    return await this._resolveSessionGitHubToken(sessionId, {} as ManagedSessionConfig, normalizedRef);
+                } catch {
+                    return undefined;
+                }
+            }
+        }
+        return undefined;
+    }
+
     async getModelVisionInfo(modelRef?: string, opts?: { sessionId?: string; workspaceRoot?: string }): Promise<{
         modelId: string;
         known: boolean;
@@ -1740,12 +1774,15 @@ export class SessionManager {
         supportedMediaTypes?: string[];
         maxImages?: number;
         maxImageBytes?: number;
+        lookupError?: string;
     }> {
         let sdkModelName = String(modelRef || "").trim();
+        let normalizedRef = sdkModelName;
         // Hoisted out of the try: the declared-capability check below needs it.
         let descriptor: ReturnType<NonNullable<typeof this.workerDefaults.modelProviders>["getDescriptor"]> | undefined;
         try {
             const normalized = this.normalizeModelRef(modelRef || undefined);
+            if (normalized) normalizedRef = normalized;
             descriptor = this.workerDefaults.modelProviders?.getDescriptor(normalized);
             if (descriptor?.modelName) sdkModelName = descriptor.modelName;
             else if (normalized) sdkModelName = normalized.includes(":") ? normalized.split(":").slice(1).join(":") : normalized;
@@ -1787,10 +1824,22 @@ export class SessionManager {
         //    unnecessary runtime start when another workspace root is already up;
         // 4. otherwise create and start the client at the resolved key so
         //    getOrCreate reuses it.
-        // A session never falls back to a different credential's client: its
-        // token is the one the image blobs ride out on.
+        // On SDK 1, each GitHub token owns its own client. On SDK 2, sessions
+        // share one pooled client; a session with a token distinct from the
+        // worker default queries `client.rpc.models.list({ gitHubToken })` and
+        // caches under a digest of that token so accounts never mix.
         let client: CopilotClient | undefined;
-        let cacheKey = "";
+        let poolKey = "";
+        let resolvedSessionToken: string | undefined;
+        let sessionTokenResolved = false;
+        const getSessionToken = async (): Promise<string | undefined> => {
+            if (!sessionTokenResolved) {
+                resolvedSessionToken = await this._resolveVisionGitHubToken(opts?.sessionId, normalizedRef);
+                sessionTokenResolved = true;
+            }
+            return resolvedSessionToken;
+        };
+
         if (opts?.sessionId) {
             let key = this.sessionClientKeys.get(opts.sessionId);
             const warm = this.warmSessionClients.get(opts.sessionId);
@@ -1802,18 +1851,7 @@ export class SessionManager {
                 key = warmKey;
             }
             if (key == null || (!client && opts.workspaceRoot && !this._lookupPooledClient(key))) {
-                let normalizedRef = String(modelRef || "").trim();
-                try {
-                    normalizedRef = this.normalizeModelRef(modelRef || undefined) || normalizedRef;
-                } catch {
-                    // Keep the raw ref so legacy github-copilot:* refs still resolve the per-user key.
-                }
-                let token = "";
-                try {
-                    token = (await this._resolveSessionGitHubToken(opts.sessionId, {} as ManagedSessionConfig, normalizedRef)) || "";
-                } catch {
-                    token = "";
-                }
+                const token = (await getSessionToken()) || "";
                 let byokOpenAi = false;
                 try {
                     byokOpenAi = needsByokRequestCompatibility(this._resolveProviderConfig(normalizedRef).provider);
@@ -1821,34 +1859,35 @@ export class SessionManager {
                     byokOpenAi = false;
                 }
                 const workspaceRoot = opts.workspaceRoot || this._workspaceRootForSession(opts.sessionId);
-                const defaultToken = this._resolveDefaultGitHubToken() || "";
-                const hasDistinctUserToken = Boolean(token && token !== defaultToken);
-                const visionSdkVersion: CopilotSdkVersion = hasDistinctUserToken
-                    ? "v1"
-                    : await this.resolveSdkVersionForActivity(opts.sessionId);
+                const visionSdkVersion: CopilotSdkVersion = await this.resolveSdkVersionForActivity(opts.sessionId);
                 key = (visionSdkVersion === "v2" ? COPILOT_V2_CLIENT_PREFIX : "")
                     + (byokOpenAi ? BYOK_CLIENT_PREFIX : "")
                     + (visionSdkVersion === "v2" ? "" : token)
                     + (workspaceRoot ? WORKSPACE_ROOT_CLIENT_SEPARATOR + workspaceRoot : "");
             }
-            cacheKey = key;
+            poolKey = key;
             if (!client) {
                 const pooled = this._lookupPooledClient(key);
                 if (pooled) {
                     client = pooled;
-                    cacheKey = this._poolKeyOf(client, key) ?? key;
+                    poolKey = this._poolKeyOf(client, key) ?? key;
                 } else {
                     const sameCred = this._findStartedClientForCredential(key, Date.now());
                     if (sameCred) {
                         client = sameCred.client;
-                        cacheKey = sameCred.key;
+                        poolKey = sameCred.key;
                     } else {
                         try {
                             client = await this.ensureClientForKey(key);
                             while (this.retiringClients.has(client)) client = await this.ensureClientForKey(key);
-                            cacheKey = this._poolKeyOf(client, key) ?? key;
-                        } catch {
-                            client = undefined;
+                            poolKey = this._poolKeyOf(client, key) ?? key;
+                        } catch (err: unknown) {
+                            const message = err instanceof Error ? err.message : String(err);
+                            console.warn(
+                                `[SessionManager] getModelVisionInfo failed to prepare client for "${sdkModelName}"`
+                                + ` (session=${opts.sessionId}): ${message}`,
+                            );
+                            return { modelId: sdkModelName, known: false, vision: false, lookupError: message };
                         }
                     }
                 }
@@ -1856,7 +1895,23 @@ export class SessionManager {
         } else {
             client = this.client;
         }
-        if (!client) return { modelId: sdkModelName, known: false, vision: false };
+        if (!client) {
+            const message = "No Copilot client available to read model list";
+            console.warn(
+                `[SessionManager] getModelVisionInfo failed for "${sdkModelName}"`
+                + (opts?.sessionId ? ` (session=${opts.sessionId})` : "")
+                + `: ${message}`,
+            );
+            return { modelId: sdkModelName, known: false, vision: false, lookupError: message };
+        }
+
+        const isV2 = this._parsePoolKey(poolKey).sdkVersion === "v2" || isCopilotClientV2(client);
+        const defaultToken = this._resolveDefaultGitHubToken() || "";
+        const sessionToken = isV2 ? ((await getSessionToken()) || "") : "";
+        const hasDistinctSessionToken = Boolean(sessionToken && sessionToken !== defaultToken);
+        const cacheKey = isV2 && hasDistinctSessionToken
+            ? `${poolKey}\0tok:${createHash("sha256").update(sessionToken).digest("hex")}`
+            : poolKey;
 
         const now = Date.now();
         let cache = this.modelCatalogCaches.get(cacheKey);
@@ -1866,12 +1921,31 @@ export class SessionManager {
             try {
                 // A pooled client is started by its first use; this lookup may be that use.
                 await this._startClient(client);
-                const models = await client.listModels();
+                let models: unknown;
+                if (isV2 && hasDistinctSessionToken) {
+                    const rpcModels = (client as any).rpc?.models;
+                    if (typeof rpcModels?.list !== "function") {
+                        throw new Error("Copilot SDK v2 client does not expose rpc.models.list for per-session GitHub token");
+                    }
+                    const result = await rpcModels.list({ gitHubToken: sessionToken });
+                    models = result?.models;
+                } else {
+                    models = await client.listModels();
+                }
+                if (!Array.isArray(models)) {
+                    throw new Error("Model list response did not contain a models array");
+                }
                 cache = { fetchedAt: now, models: models as any[] };
                 this.modelCatalogCaches.set(cacheKey, cache);
-            } catch {
-                // Keep a stale cache if we have one; otherwise report unknown.
-                if (!cache) return { modelId: sdkModelName, known: false, vision: false };
+            } catch (err: unknown) {
+                const message = err instanceof Error ? err.message : String(err);
+                console.warn(
+                    `[SessionManager] getModelVisionInfo failed to read model list for "${sdkModelName}"`
+                    + (opts?.sessionId ? ` (session=${opts.sessionId})` : "")
+                    + `: ${message}`,
+                );
+                // Keep a stale cache if we have one; otherwise report lookup failure.
+                if (!cache) return { modelId: sdkModelName, known: false, vision: false, lookupError: message };
             } finally {
                 releaseClient();
             }
@@ -2790,10 +2864,8 @@ export class SessionManager {
         this.sessionSdkVersions.delete(sessionId);
         this.sessionModelRoutings.delete(sessionId);
 
-        const sessionDir = path.join(this.sessionStateDir, sessionId);
-        if (fs.existsSync(sessionDir)) {
-            fs.rmSync(sessionDir, { recursive: true, force: true });
-        }
+        // Issue 317: one rename, then the delete (session-store.ts discardLocalDir).
+        await removeLocalSessionDir(this.sessionStateDir, sessionId);
 
         if (this.sessionStore && !options?.keepStoredSnapshot) {
             try {
@@ -2824,10 +2896,8 @@ export class SessionManager {
         this.sessionSdkVersions.delete(sessionId);
         this.sessionModelRoutings.delete(sessionId);
 
-        const sessionDir = path.join(this.sessionStateDir, sessionId);
-        if (fs.existsSync(sessionDir)) {
-            fs.rmSync(sessionDir, { recursive: true, force: true });
-        }
+        // Issue 317: one rename, then the delete (session-store.ts discardLocalDir).
+        await removeLocalSessionDir(this.sessionStateDir, sessionId);
 
         if (this.sessionStore && epoch > 0) {
             try {
@@ -2918,6 +2988,7 @@ export class SessionManager {
      * Returns the number of sessions reclaimed.
      */
     // TLA+: docs/formal/session-consistency/TurnConsistency.tla Sweep
+    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla IdleSweepLocalDelete, IdleSweepProbe, DrainStart, SweepDecide, SweepDeleteTear, ReapRoot
     async sweepIdleSessions(evictAfterMs: number): Promise<number> {
         if (!(evictAfterMs > 0)) return 0;
         const now = Date.now();
@@ -2955,7 +3026,31 @@ export class SessionManager {
                     // workspace is released (which cancels its background shells), its handle destroyed and its dir
                     // deleted below, never published (_legacyPublishBlocker). Its mark is cleared only after that cleanup.
                     const dirExists = fs.existsSync(sessionDir);
+                    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla IdleSweepLocalDelete, IdleSweepProbe, DrainStart
                     const committedMarker = dirExists ? readSnapshotMarker(sessionDir) : null;
+                    const publishBlocker = dirExists && !committedMarker ? this._legacyPublishBlocker(sessionId) : null;
+                    let probedHead: SnapshotProbe | null = null;
+                    if (dirExists && !committedMarker && !publishBlocker && this.sessionStore && supportsVersionedSnapshots(this.sessionStore)) {
+                        // Fail closed on probe errors (issue #317): an unknown store head
+                        // must never fall through to legacy dehydrate or tear down local state.
+                        // A blocked (dirty or cut) unmarked dir never uploads, so it needs no probe.
+                        try {
+                            // TLA+: docs/formal/session-orchestration/SnapshotStore.tla IdleSweepProbe, DrainStart
+                            // TLA+: docs/formal/session-consistency/TurnConsistency.tla Sweep
+                            probedHead = await this.sessionStore.probeSnapshot(sessionId);
+                        } catch (probeErr: unknown) {
+                            // TLA+: docs/formal/session-orchestration/SnapshotStore.tla SweepDecide, FailClosedSweep
+                            this.evictionProbeSkips += 1;
+                            emitSessionManagerTrace(
+                                sessionId,
+                                `eviction skipped: snapshot probe failed (${normalizeError(probeErr).message}); keeping local cache`,
+                                { level: "warn" },
+                            );
+                            return;
+                        }
+                        // Drain may have started while the probe was in flight (review TH-10).
+                        if (this._drainKeepsCut(sessionId)) return;
+                    }
                     const existing = this.sessions.get(sessionId);
                     if (existing?.getWorkspaceState().workspace || this.workspaceHeld.has(sessionId)) {
                         // Session workspaces: the eviction clock is the backstop
@@ -2975,7 +3070,8 @@ export class SessionManager {
                     // TLA+: docs/formal/session-consistency/TurnConsistency.tla Sweep
                     if (committedMarker) {
                         // Committed snapshot in the store — pure local delete.
-                        fs.rmSync(sessionDir, { recursive: true, force: true });
+                        // TLA+: docs/formal/session-orchestration/SnapshotStore.tla IdleSweepLocalDelete, DrainStart, SweepDeleteTear
+                        await removeLocalSessionDir(this.sessionStateDir, sessionId);
                         emitSessionManagerTrace(sessionId, `evicted (committed at v${committedMarker.version}); local cache reclaimed`);
                     } else if (this.sessionStore) {
                         // Unmarked dir. If the store already holds a VERSIONED
@@ -2984,24 +3080,23 @@ export class SessionManager {
                         // dehydrate would destroy the CAS metadata and could
                         // roll the session back).
                         // TLA+: docs/formal/session-consistency/TurnConsistency.tla Sweep
-                        const versioned = supportsVersionedSnapshots(this.sessionStore)
-                            ? await this.sessionStore.probeSnapshot(sessionId).catch(() => null)
-                            : null;
-                        // TLA+: docs/formal/session-consistency/TurnConsistency.tla Sweep
-                        if (versioned?.exists && !versioned.legacy) {
-                            fs.rmSync(sessionDir, { recursive: true, force: true });
-                            emitSessionManagerTrace(sessionId, `evicted (store versioned at v${versioned.version}); stale unmarked cache reclaimed`);
-                        // TLA+: docs/formal/session-consistency/TurnConsistency.tla Sweep
-                        } else if (this._legacyPublishBlocker(sessionId)) {
+                        if (publishBlocker) {
                             // Reviews MF-1/MF-2 (#382), M1 (#376): the dir holds a turn that never committed (a dirty turn
                             // sentinel, for example a cut first turn whose retry's probe failed) or a cut turn's attempt.
                             // It is not the only copy of anything: the store keeps the last commit (or nothing), so the
-                            // dir is deleted, never archived over it.
-                            fs.rmSync(sessionDir, { recursive: true, force: true });
+                            // dir is deleted locally without probing or uploading.
+                            // TLA+: docs/formal/session-orchestration/SnapshotStore.tla IdleSweepLocalDelete, DrainStart, SweepDeleteTear
+                            await removeLocalSessionDir(this.sessionStateDir, sessionId);
                             emitSessionManagerTrace(sessionId, "evicted a dirty uncommitted turn dir; the store keeps its last commit", { level: "warn" });
+                        // TLA+: docs/formal/session-consistency/TurnConsistency.tla Sweep
+                        } else if (probedHead?.exists && !probedHead.legacy) {
+                            // TLA+: docs/formal/session-orchestration/SnapshotStore.tla SweepDecide
+                            await removeLocalSessionDir(this.sessionStateDir, sessionId);
+                            emitSessionManagerTrace(sessionId, `evicted (store versioned at v${probedHead.version}); stale unmarked cache reclaimed`);
                         } else {
                             // Legacy session: its local files may be the only copy.
                             // TLA+: docs/formal/session-consistency/TurnConsistency.tla Sweep, SweepProbe, SweepUpload
+                            // TLA+: docs/formal/session-orchestration/SnapshotStore.tla SweepDecide, LegacyProbe, LegacyStep, LegacyDelete
                             await this._dehydrateUnlocked(sessionId, "eviction");
                             emitSessionManagerTrace(sessionId, "evicted via legacy dehydrate (no committed marker)");
                         }
@@ -3027,14 +3122,23 @@ export class SessionManager {
         }));
 
         // Reap crash-orphaned hydrate temp roots (finally blocks don't run
-        // on SIGKILL). They are dot-prefixed and never legitimate sessions.
+        // on SIGKILL) and session folders that a delete moved away but did not
+        // finish deleting. They are dot-prefixed and never legitimate sessions.
+        // Issue 317: an old temp root may still belong to a running hydrate (in
+        // this process or in another one that shares the folder). The root is
+        // taken by one rename before it is deleted (discardLocalDir), never
+        // deleted in place. The hydrate installs its root by one rename of the
+        // same entry (swapInSessionDir), so exactly one of the two succeeds: a
+        // root that this reaper took is never put in place.
+        // TLA+: docs/formal/session-orchestration/SnapshotStore.tla ReapRoot
         try {
             for (const entry of fs.readdirSync(this.sessionStateDir, { withFileTypes: true })) {
-                if (!entry.isDirectory() || !entry.name.startsWith(".ps-hydrate-")) continue;
+                if (!entry.isDirectory()) continue;
+                if (!entry.name.startsWith(".ps-hydrate-") && !entry.name.startsWith(".ps-evict-")) continue;
                 const orphan = path.join(this.sessionStateDir, entry.name);
                 try {
                     if (now - fs.statSync(orphan).mtimeMs > 3_600_000) {
-                        fs.rmSync(orphan, { recursive: true, force: true });
+                        await discardLocalDir(orphan);
                     }
                 } catch {}
             }
@@ -4783,6 +4887,7 @@ export class SessionManager {
      *   4. If the post-disconnect snapshot is missing (which would indicate
      *      a future SDK regression), fall back to the pre-destroy checkpoint.
      */
+    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla LegacyProbe, LegacyStep, LegacyDelete
     async dehydrate(sessionId: string, reason: string, options?: { trace?: SessionTraceWriter; lockHeld?: boolean; onCheckpointFallback?: () => void }): Promise<{ unpublished: string } | void> {
         if (!options?.lockHeld) {
             return this._withSessionLock(
@@ -4804,12 +4909,14 @@ export class SessionManager {
      * nothing was committed). A versioned commit is never refused here: it clears the sentinel itself. Called under
      * the session lock, before any archive is built.
      */
+    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla LegacyProbe, IdleSweepLocalDelete, IdleSweepProbe, DrainStart, SweepDecide
     private _legacyPublishBlocker(sessionId: string): "dirty_turn" | "turn_cut" | null {
         if (readTurnSentinel(path.join(this.sessionStateDir, sessionId))) return "dirty_turn";
         return this.isTurnCut(sessionId) ? "turn_cut" : null;
     }
 
     // TLA+: docs/formal/session-consistency/TurnConsistency.tla SweepProbe, SweepUpload
+    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla LegacyProbe, LegacyStep, LegacyDelete, LegacyDeleteCrash
     private async _dehydrateUnlocked(sessionId: string, reason: string, options?: { trace?: SessionTraceWriter; onCheckpointFallback?: () => void }): Promise<{ unpublished: string } | void> {
         const DESTROY_MAX_RETRIES = 3;
         const trace = options?.trace;
@@ -4851,6 +4958,7 @@ export class SessionManager {
         if (this.sessionStore && sessionDirExistedPreDestroy) {
             try {
                 emitSessionManagerTrace(sessionId, "pre-dehydrate checkpoint start", { trace });
+                // TLA+: docs/formal/session-orchestration/SnapshotStore.tla LegacyProbe, LegacyStep
                 await this.sessionStore.checkpoint(sessionId);
                 checkpointPrepared = true;
                 emitSessionManagerTrace(sessionId, "pre-dehydrate checkpoint complete", { trace });
@@ -5003,6 +5111,7 @@ export class SessionManager {
                         `session-store dehydrate attempt ${attempt}/${DEHYDRATE_STORE_MAX_RETRIES} reason=${reason}`,
                         { trace },
                     );
+                    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla LegacyProbe, LegacyStep, LegacyDelete
                     await this.sessionStore.dehydrate(sessionId, { reason });
                     lastStoreError = undefined;
                     emitSessionManagerTrace(
@@ -5041,7 +5150,7 @@ export class SessionManager {
                     );
                     options?.onCheckpointFallback?.();
                     try {
-                        fs.rmSync(sessionDir, { recursive: true, force: true });
+                        await removeLocalSessionDir(this.sessionStateDir, sessionId);
                     } catch {}
                 } else {
                     const message = lastDestroyError
@@ -5082,6 +5191,7 @@ export class SessionManager {
      * Hydrate session state from the configured session store to local disk.
      * The next getOrCreate() will detect local files and resume.
      */
+    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla Hydrate, ExtractTear
     async hydrate(sessionId: string, options?: { trace?: SessionTraceWriter; lockHeld?: boolean }): Promise<void> {
         if (!options?.lockHeld) {
             return this._withSessionLock(
@@ -5443,6 +5553,7 @@ export class SessionManager {
      * Checkpoint session state without destroying the session or
      * releasing affinity. Used for crash resilience — session stays warm.
      */
+    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla LegacyProbe, LegacyStep
     async checkpoint(sessionId: string, options?: { lockHeld?: boolean }): Promise<{ unpublished: string } | void> {
         if (!options?.lockHeld) {
             return this._withSessionLock(sessionId, "checkpoint", () => this.checkpoint(sessionId, { lockHeld: true }));

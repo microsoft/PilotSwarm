@@ -76,8 +76,8 @@ In practice (effective levels in parentheses):
 - Level-2 Workflow: `person (0) -> W1 (0, free) -> W2 (1) -> W3 (2) -> agent step (2)`, or `person (0) -> sub (1) -> sub (2) -> W1 (2, free) -> agent step (2)` (Workflows nest three deep; a level-2 Workflow's agent step sits at level `2` and cannot delegate further).
 - Nothing inside a Workflow can save, change, or start a Workflow Definition
   (`WORKFLOW_DEFINITION_TOOLS_REFUSED`); declare child Workflows with `spawn` steps.
-- Width limits apply alongside depth: at most 50 running sub-agents and active
-  Workflows per session; 64 parallel branches (16 concurrent), 100 states, and
+- Width limits apply alongside depth: at most 100 sub-agents that have not ended
+  (idle ones included) and active Workflows per session; 64 parallel branches (16 concurrent), 100 states, and
   1,000 state visits by default (10,000 max) per Workflow.
 
 ## Continued agent sessions in parallel states
