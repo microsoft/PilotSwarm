@@ -14,6 +14,13 @@
  * still aborts. A whole getToken call is registered, and every awaited store step is followed by a check of its abort
  * signal, so an answer a read returns after the abort is neither delivered nor stored.
  *
+ * STOP-ACTIVE (admission): once a stop watcher is installed, no as-me call is admitted (userFetch or broker getToken)
+ * until its first read of the flag succeeds (the baseline), so a worker cannot miss a stop for calls it admitted before
+ * it could see one; the worker opens no MCP relay before then either. A userFetch call keeps one registration with the
+ * in-flight calls from admission through the broker's credential application, the dispatch check, the send and the body
+ * read, and each call is bound to the last-stop generation it was admitted under: the dispatch check refuses it with
+ * IDENTITY_TOKEN_STOPPED when a stop came since, even one that is already resumed.
+ *
  * Run (after npm run build): node --test test/unit/identity-token-stop.test.mjs
  */
 import test from "node:test";
@@ -580,7 +587,7 @@ test("ES-21 reads that fail or never answer past the limit end an active fake fe
     const { trackIdentityTokenCall, identityTokenCallsInFlight } = await loadStop();
     await drained();
     let clock = 1_000_000;
-    let mode = "fail";
+    let mode = "ok";
     const store = {
         getStop: () => (mode === "ok" ? Promise.resolve({ stopped: false, generation: 0, lastStopGeneration: 0 })
             : mode === "hang" ? new Promise(() => {})
@@ -589,6 +596,9 @@ test("ES-21 reads that fail or never answer past the limit end an active fake fe
     const { watcher, relays, lines } = await watcherFor(store, { pollMs: 1_000, readTimeoutMs: 5, now: () => clock });
     const unverified = (l) => l.includes("identity_token_stop_unverified");
     try {
+        // The first good read (the baseline) comes before any call is admitted; then the reads fail.
+        await bounded(watcher.poll());
+        mode = "fail";
         const first = await fetchInFlight();
         // Within the limit (3 s with a 1 s poll): logged, nothing aborted.
         clock += 1_000;
@@ -765,4 +775,235 @@ test("ES-26 the flag keeps the generation of the last stop: a stop sets it, a re
     assert.equal(store.state.lastStopGeneration, 4);
     assert.equal(createMemoryIdentityTokenStopStore({ generation: 7, lastStopGeneration: 5 }).state.lastStopGeneration, 5);
     assert.equal(createMemoryIdentityTokenStopStore({ stopped: true, generation: 7 }).state.lastStopGeneration, 7);
+});
+
+// ── STOP-ACTIVE (admission): the stop baseline comes first, and each call is bound to the stop it was admitted under ──
+
+const RUNNING_STATE = Object.freeze({ stopped: false, generation: 0, lastStopGeneration: 0, changedAt: null, changedBy: null, reason: null });
+
+/** A broker over a store with a live stored token, on the real clock (userFetch checks a token's expiry on the real clock). */
+async function liveCtx() {
+    const ctx = await setup({ options: { now: () => Date.now() } });
+    await ctx.store.putStoredToken({ rootSessionId: BROKER_TREE, resource: FIXTURE_RESOURCE_KEY, owner: OWNER,
+        envelope: await ctx.seal("cache", STORED), expiresAt: Date.now() + 3_600_000 });
+    return ctx;
+}
+
+/**
+ * The token store reads the stop from `stop`, and its dispatch check reads the stop row as the catalog store does:
+ * refused while stopped, and when the call's admission generation is not the row's last stop. Answers the leases checked.
+ */
+async function stopBacked(ctx, stop) {
+    const { identityTokenStoppedError } = await loadStop();
+    const leases = [];
+    const isCurrent = ctx.store.isCurrent.bind(ctx.store);
+    ctx.store.getStop = () => stop.getStop();
+    ctx.store.isCurrent = async (lease) => {
+        leases.push({ ...lease });
+        const state = await stop.getStop();
+        if (state.stopped !== false) throw identityTokenStoppedError();
+        if (Number.isSafeInteger(lease?.lastStopGeneration) && lease.lastStopGeneration !== state.lastStopGeneration) throw identityTokenStoppedError();
+        return isCurrent(lease);
+    };
+    return leases;
+}
+
+test("ES-27 no as-me call is admitted before the watcher's first good read (pending or failed): nothing is read, asked or sent; after it, a fresh call runs", async () => {
+    const { identityTokenCallsInFlight, identityTokenStopAdmissionOpen } = await loadStop();
+    for (const first of ["pending", "failed"]) {
+        await drained();
+        let mode = first;
+        let answer = null;
+        const watcherStore = {
+            getStop: () => (mode === "ok" ? Promise.resolve({ ...RUNNING_STATE })
+                : mode === "pending" ? new Promise((resolve) => { answer = resolve; })
+                    : Promise.reject(new Error("relation identity_token_stop at db-canary.internal refused"))),
+        };
+        // The read timeout never fires: a pending first read stays pending until the test answers it.
+        const { watcher } = await watcherFor(watcherStore, { setTimer: () => () => {} });
+        try {
+            const firstPoll = watcher.poll();
+            if (first === "failed") await bounded(firstPoll);
+            assert.equal(watcher.baselineReady(), false, first);
+            assert.equal(watcher.lastStopGeneration(), null, first);
+            assert.equal(identityTokenStopAdmissionOpen(), false, first);
+
+            const ctx = await liveCtx();
+            let stopReads = 0;
+            ctx.store.getStop = async () => { stopReads += 1; return { ...RUNNING_STATE }; };
+            const counts = countStore(ctx.store);
+            resetFixtureVault();
+            for (const extra of [{}, { deferApproval: true, deferApprovalUntil: Date.now() + 30_000 }]) {
+                const err = await bounded(ctx.broker.getToken({ ...REQ, ...extra }).then(() => null, (e) => e));
+                assert.equal(err?.code, UNAVAILABLE, `${first} getToken ${JSON.stringify(extra)}: ${err?.code}`);
+                assert.ok(!/canary|CANARY/.test(String(err?.message)), first);
+            }
+            const fetched = [];
+            const userFetch = await userFetchOver(ctx.broker, async (url) => { fetched.push(url); return new Response("{}"); });
+            const err = await bounded(userFetch({ audience: FIXTURE_RESOURCE }, URL_).then(() => null, (e) => e));
+            assert.equal(err?.code, UNAVAILABLE, `${first} userFetch: ${err?.code}`);
+            assert.match(err.message, /nothing was sent/);
+            assert.deepEqual(fetched, [], `${first}: nothing was sent`);
+            assert.deepEqual(counts, NO_CALLS, `${first}: no stored token read, handoff taken, request asked or token written`);
+            assert.equal(stopReads, 0, `${first}: the broker read nothing, not even the stop`);
+            assert.ok(!fixtureVault.calls.includes("unwrapkey"), `${first}: the stored token was not opened`);
+            assert.equal(ctx.store.requests.size, 0);
+            assert.equal(ctx.allEvents.length, 0);
+            assert.equal(identityTokenCallsInFlight(), 0);
+
+            // The first good read sets the baseline; then a fresh call runs (positive control).
+            if (first === "pending") answer({ ...RUNNING_STATE });
+            mode = "ok";
+            if (first === "failed") await bounded(watcher.poll());
+            await bounded(firstPoll);
+            await bounded(watcher.ready);
+            assert.equal(watcher.baselineReady(), true, first);
+            assert.equal(watcher.lastStopGeneration(), 0, first);
+            assert.equal(identityTokenStopAdmissionOpen(), true, first);
+            const res = await bounded(userFetch({ audience: FIXTURE_RESOURCE }, URL_));
+            assert.equal(res.status, 200, first);
+            assert.equal(fetched.length, 1, first);
+            assert.equal((await bounded(ctx.broker.getToken(REQ))).token.reveal(), STORED, first);
+        } finally {
+            watcher.stop();
+            await drained();
+        }
+        assert.equal(identityTokenStopAdmissionOpen(), true, "a stopped watcher gates nothing");
+    }
+});
+
+test("ES-28 a worker opens no MCP relay and admits no as-me call before its first stop read; start-up takes the baseline first", async () => {
+    const { afterIdentityTokenStopBaseline, identityTokenStopAdmissionOpen, assertIdentityTokenStopAdmission } = await loadStop();
+    await drained();
+    assert.equal(identityTokenStopAdmissionOpen(), true, "no watcher installed: nothing is gated (the portal, a broker alone)");
+    let created = 0;
+    const host = { closeAll() {} };
+    const relayHost = afterIdentityTokenStopBaseline(() => { created += 1; return host; });
+    let mode = "fail";
+    const { watcher } = await watcherFor({
+        getStop: async () => { if (mode !== "ok") throw new Error("down"); return { ...RUNNING_STATE }; },
+    });
+    try {
+        assert.equal(relayHost(), null, "no read yet: no relay host");
+        await bounded(watcher.poll());
+        assert.equal(relayHost(), null, "a failed first read: still none");
+        assert.equal(created, 0);
+        assert.throws(() => assertIdentityTokenStopAdmission(), code(UNAVAILABLE));
+        mode = "ok";
+        await bounded(watcher.poll());
+        assert.equal(relayHost(), host);
+        assert.equal(relayHost(), host);
+        assert.equal(created, 1, "created once, after the baseline");
+        assert.doesNotThrow(() => assertIdentityTokenStopAdmission());
+    } finally {
+        watcher.stop();
+    }
+
+    // The worker starts the watcher and awaits its first read (one bounded read) before it sets the delegation and
+    // attaches the as-me tools, and it creates the relay host only through the baseline gate.
+    const worker = readFileSync(fileURLToPath(new URL("../../src/worker.ts", import.meta.url)), "utf8");
+    const baseline = worker.indexOf("await this._identityTokenStopWatcher.poll();");
+    assert.ok(baseline > 0, "the worker awaits its first stop read");
+    assert.ok(worker.indexOf("startIdentityTokenStopWatcher(") < baseline, "the watcher starts before");
+    assert.ok(worker.indexOf("this._identityUserDelegation = stopSupport.delegation;") > baseline, "the delegation is set after the baseline");
+    assert.ok(worker.indexOf("attachIdentityToolDelegates(this.toolRegistry.values()") > baseline, "the tools are attached after the baseline");
+    assert.equal(worker.match(/createIdentityMcpRelayHost\(/g)?.length, 1);
+    assert.match(worker, /afterIdentityTokenStopBaseline\(\(\) =>[\s\S]{0,200}createIdentityMcpRelayHost\(/);
+    assert.match(worker, /identityMcpRelay: \(\) => this\._identityMcpRelayWhenReady\(\),/);
+});
+
+test("ES-29 a stop and resume while a call is inside the broker's stored-token read: refused and nothing sent, with or without a poll in between; a fresh call runs", async () => {
+    const { createMemoryIdentityTokenStopStore, identityTokenCallsInFlight } = await loadStop();
+    for (const polled of [true, false]) {
+        const label = polled ? "the watcher polled" : "no poll in between";
+        await drained();
+        const stop = createMemoryIdentityTokenStopStore();
+        const ctx = await liveCtx();
+        const leases = await stopBacked(ctx, stop);
+        const { watcher, relays } = await watcherFor(stop);
+        try {
+            await bounded(watcher.poll()); // the baseline: running, no stop yet
+            const fetched = [];
+            const userFetch = await userFetchOver(ctx.broker, async (url) => { fetched.push(url); return new Response("{}"); });
+            const blocked = blockCall(ctx.store, "getStoredToken");
+            const settled = userFetch({ audience: FIXTURE_RESOURCE }, URL_).then(() => null, (e) => e);
+            await bounded(blocked.entered);
+            assert.equal(identityTokenCallsInFlight(), 1, `${label}: one registration`);
+            await stop.setStop({ stopped: true, by: ADA, reason: "incident 62" });
+            await stop.setStop({ stopped: false, by: ADA });
+            const state = await stop.getStop();
+            assert.deepEqual([state.stopped, state.generation, state.lastStopGeneration], [false, 2, 1]);
+            if (polled) {
+                await bounded(watcher.poll());
+                assert.equal(relays.closed, 1, label);
+                assert.equal(identityTokenCallsInFlight(), 0, `${label}: the one registration was aborted`);
+            }
+            blocked.finish();
+            const err = await bounded(settled);
+            assert.equal(err?.code, STOPPED, `${label}: ${err?.code}`);
+            assert.ok(!String(err?.message).includes("CANARY"), label);
+            assert.deepEqual(fetched, [], `${label}: nothing was sent`);
+            assert.equal(identityTokenCallsInFlight(), 0, label);
+            if (!polled) {
+                // The dispatch check saw the call's admission generation (0) behind the row's last stop (1).
+                assert.equal(leases.length, 1, label);
+                assert.equal(leases[0].lastStopGeneration, 0, label);
+            }
+
+            // Positive control: a fresh call after the resume runs, bound to the stop it was admitted under.
+            const res = await bounded(userFetch({ audience: FIXTURE_RESOURCE }, URL_));
+            assert.equal(res.status, 200, label);
+            assert.equal(fetched.length, 1, label);
+            assert.equal(leases.at(-1)?.lastStopGeneration, 1, label);
+        } finally {
+            watcher.stop();
+            await drained();
+        }
+    }
+});
+
+test("ES-30 one userFetch call holds exactly one registration from admission until after the body read, and the broker gets its signal", async () => {
+    const { identityTokenCallsInFlight } = await loadStop();
+    await drained();
+    const seen = {};
+    const broker = {
+        async getToken(req) {
+            seen.credential = identityTokenCallsInFlight();
+            seen.brokerSignal = req?.signal;
+            return { token: STORED, credential: BEARER_CREDENTIAL, expiresAt: Date.now() + 3_600_000, lease: { id: "lease-1" } };
+        },
+        async assertCurrent() { seen.dispatch = identityTokenCallsInFlight(); },
+    };
+    const fetchImpl = async (_url, init) => {
+        seen.send = identityTokenCallsInFlight();
+        seen.fetchSignal = init.signal;
+        // highWaterMark 0: the body is pulled only while userFetch reads it.
+        const body = new ReadableStream({
+            pull(c) { seen.body = identityTokenCallsInFlight(); c.enqueue(new TextEncoder().encode("{}")); c.close(); },
+        }, { highWaterMark: 0 });
+        return new Response(body, { status: 200 });
+    };
+    const userFetch = await userFetchOver(broker, fetchImpl);
+    const res = await bounded(userFetch({ audience: FIXTURE_RESOURCE }, URL_));
+    assert.equal(res.status, 200);
+    assert.equal(await res.text(), "{}");
+    assert.deepEqual([seen.credential, seen.dispatch, seen.send, seen.body], [1, 1, 1, 1],
+        "one registration at credential application, at dispatch, at the send and during the body read");
+    assert.ok(seen.brokerSignal instanceof AbortSignal, "the broker gets the call's own signal");
+    assert.equal(seen.brokerSignal, seen.fetchSignal, "the same registration from admission through the send");
+    assert.equal(identityTokenCallsInFlight(), 0, "released after the body read");
+
+    // Over the real broker: still one registration inside its stored-token read and at dispatch, none after.
+    const ctx = await liveCtx();
+    const blocked = blockCall(ctx.store, "getStoredToken");
+    const isCurrent = ctx.store.isCurrent.bind(ctx.store);
+    ctx.store.isCurrent = async (lease) => { seen.realDispatch = identityTokenCallsInFlight(); return isCurrent(lease); };
+    const real = await userFetchOver(ctx.broker, async () => { seen.realSend = identityTokenCallsInFlight(); return new Response("{}"); });
+    const call = real({ audience: FIXTURE_RESOURCE }, URL_);
+    await bounded(blocked.entered);
+    assert.equal(identityTokenCallsInFlight(), 1, "inside the broker's stored-token read: one registration");
+    blocked.finish();
+    assert.equal((await bounded(call)).status, 200);
+    assert.deepEqual([seen.realDispatch, seen.realSend], [1, 1]);
+    assert.equal(identityTokenCallsInFlight(), 0);
 });

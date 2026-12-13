@@ -5,7 +5,9 @@
  * generation on with every change and records who, when and why; getStop reads it back. The dispatch check (isCurrent,
  * the same statement as the revoke generations) refuses with IDENTITY_TOKEN_STOPPED while the stop is on or the row is
  * missing, and so does the broker's assertCurrent; after a resume both accept again. The row keeps the generation of the
- * last stop (last_stop_generation): a stop sets it, a resume keeps it (STOP-ACTIVE). Synthetic values only.
+ * last stop (last_stop_generation): a stop sets it, a resume keeps it (STOP-ACTIVE). A lease that carries the last-stop
+ * generation its call was admitted under is refused by the same statement when the row's differs, even after a resume;
+ * a lease without one is checked as before. Synthetic values only.
  */
 import { describe, it, expect } from "vitest";
 import pg from "pg";
@@ -110,6 +112,44 @@ describe("migration 0112: identity_token_stop, the operator's emergency stop of 
             // Written again by a stop: the stop's generation is kept through the next resume.
             expect(await store.setStop({ stopped: true, by: ADA })).toMatchObject({ generation: 2, lastStopGeneration: 2 });
             expect(await store.setStop({ stopped: false, by: ADA })).toMatchObject({ generation: 3, lastStopGeneration: 2 });
+        } finally {
+            await pool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+            await pool.end();
+        }
+    });
+
+    it("the dispatch check refuses a call admitted before the last stop, even after a resume, and accepts one admitted after it", { timeout: 240000 }, async () => {
+        const pool = new pg.Pool({ connectionString: getEnv().store, max: 2 });
+        const schema = `itstopa_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
+        try {
+            await runMigrations(pool, schema, CMS_MIGRATIONS(schema), SEED);
+            const store = createPgIdentityTokenStore({ pool, schema });
+            const broker = createIdentityTokenBroker({ store, keyProvider: null, resources: {}, recordEvent: async () => {} });
+            const lease = { rootSessionId: `root-${randomUUID()}`, owner: ALICE, generation: 0, ownerGeneration: 0 };
+
+            // Admitted under the current last stop (0): accepted.
+            const admitted = { ...lease, lastStopGeneration: (await store.getStop()).lastStopGeneration };
+            expect(admitted.lastStopGeneration).toBe(0);
+            expect(await store.isCurrent(admitted)).toBe(true);
+            await expect(broker.assertCurrent(admitted)).resolves.toBeUndefined();
+
+            // A stop and a resume since: the old admission is refused, by the store and by the broker's dispatch check.
+            await store.setStop({ stopped: true, by: ADA, reason: "incident 62" });
+            await store.setStop({ stopped: false, by: ADA });
+            await expect(store.isCurrent(admitted)).rejects.toMatchObject({ code: "IDENTITY_TOKEN_STOPPED" });
+            await expect(broker.assertCurrent(admitted)).rejects.toMatchObject({ code: "IDENTITY_TOKEN_STOPPED" });
+
+            // A call admitted after the resume carries the row's last stop (1): accepted.
+            const fresh = { ...lease, lastStopGeneration: (await store.getStop()).lastStopGeneration };
+            expect(fresh.lastStopGeneration).toBe(1);
+            expect(await store.isCurrent(fresh)).toBe(true);
+            await expect(broker.assertCurrent(fresh)).resolves.toBeUndefined();
+            // The revoke generations still decide; a lease without an admission value is checked as before.
+            expect(await store.isCurrent({ ...fresh, generation: 1 })).toBe(false);
+            expect(await store.isCurrent(lease)).toBe(true);
+            // While stopped, every lease is refused, the current admission included.
+            await store.setStop({ stopped: true, by: ADA });
+            await expect(store.isCurrent({ ...lease, lastStopGeneration: 3 })).rejects.toMatchObject({ code: "IDENTITY_TOKEN_STOPPED" });
         } finally {
             await pool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
             await pool.end();
