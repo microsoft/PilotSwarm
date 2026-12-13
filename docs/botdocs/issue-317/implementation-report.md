@@ -285,8 +285,8 @@ All four items of issue `#317` are now done.
 | Gap | Fixed | How | Layer |
 |---|---|---|---|
 | F1b: the preamble's discard of an untrusted folder can leave a partial folder | Yes | The discard calls the one shared function that every local-folder discard now calls. The folder leaves its name by one rename. | `session-store.ts` (shared by both stores, the sweep and the preamble) |
-| F2 (item 4): a legacy upload after a stale probe replaces a versioned commit | Yes | The legacy upload carries the condition of its probe, from the function that a versioned commit uses. The filesystem store checks and writes under its CAS lock. | The store's write (`blob-store.ts`, `session-store.ts`) |
-| Reaper: the sweep reaps the temp root of a running hydrate, and the hydrate puts a damaged folder in place | Yes | The reaper takes the root by the same rename. The hydrate's move then fails, and the hydrate throws. | The reaper (`session-manager.ts`) and the swap (`session-store.ts`) |
+| F2 (item 4): a legacy upload after a stale probe replaces a versioned commit | Yes | The legacy upload carries the condition of its probe, from the function that a versioned commit uses. The filesystem store checks and writes under its CAS lock, and stops on a head that it cannot read. | The store's write (`blob-store.ts`, `session-store.ts`) |
+| Reaper: the sweep reaps the temp root of a running hydrate, and the hydrate puts a damaged folder in place | Yes | The reaper takes the root by the same rename. The hydrate installs its temp root by one rename of the same folder entry. Exactly one of the two succeeds. | The reaper (`session-manager.ts`) and the install (`session-store.ts`) |
 
 The design spec shows one repro of each gap as a step table, and the same repro with the fix.
 
@@ -294,22 +294,25 @@ The design spec shows one repro of each gap as a step table, and the same repro 
 
 | File | Change | Why |
 |---|---|---|
-| `packages/sdk/src/session-store.ts` | New shared functions `discardLocalDir`, `removeLocalSessionDir`, `swapInSessionDir`, `removeHydrateTempRoot` and `legacyWriteLostError`. The filesystem store uses them in `dehydrate`, `hydrate` and `hydrateSnapshot`. Its legacy `hydrate` extracts into a temp root. `writeLegacySnapshot` makes the legacy check and write one step under the CAS lock. 13 `// TLA+:` comments. | One rule for every discard (gap 1, and finding F1 in the filesystem store). Gap 2 in the filesystem store. Gap 3: `swapInSessionDir` fails when its temp root is gone. |
-| `packages/sdk/src/blob-store.ts` | The two private copies of the rename functions are removed; the shared ones are used. `probeConditions` gives the write condition for a probed head; `commitSnapshot` and the new `uploadLegacyTar` both call it. A lost legacy upload (HTTP 412 or 409) throws and keeps the local files. 22 `// TLA+:` comments. | Gap 2. One rule for the condition of a write. |
+| `packages/sdk/src/session-store.ts` | New shared functions `discardLocalDir`, `removeLocalSessionDir`, `swapInSessionDir`, `removeHydrateTempRoot` and `legacyWriteLostError`. A hydrate extracts only its session's folder from the archive into its temp root, and `swapInSessionDir` renames the temp root into place. The filesystem store uses these in `dehydrate`, `hydrate` and `hydrateSnapshot`. `writeLegacySnapshot` makes the legacy check and write under the CAS lock. `hasVersionedSnapshot` reads the head file once and fails closed on a head file that it cannot read. 15 `// TLA+:` comments. | One rule for every discard (gap 1, and finding F1 in the filesystem store). Gap 2 in the filesystem store. Gap 3: the install and the reap are renames of one entry. |
+| `packages/sdk/src/blob-store.ts` | The two private copies of the rename functions are removed; the shared ones are used. `probeConditions` gives the write condition for a probed head; `commitSnapshot` and the new `uploadLegacyTar` both call it. A lost legacy upload (HTTP 412 `ConditionNotMet` or 409 `BlobAlreadyExists`) throws and keeps the local files. 22 `// TLA+:` comments. | Gap 2. One rule for the condition of a write. |
 | `packages/sdk/src/session-lifecycle.ts` | The preamble's discard calls `removeLocalSessionDir`. 1 `// TLA+:` comment. | Gap 1. |
 | `packages/sdk/src/session-manager.ts` | The private `_removeLocalSessionDir` is removed; the sweep, the checkpoint fallback, `_resetSessionState` and `_resetSessionStateForEpoch` call the shared function. The reaper calls `discardLocalDir`. 16 `// TLA+:` comments. | One rule (gap 1). Gap 3. |
-| `packages/sdk/test/local/snapshot-hostile-environment.test.js` | The two skipped tests are active. Each store test runs on both stores. New tests for the reaper and for `dehydrate` under gap 2. 17 tests. | Red before, green after. This file was added by this PR; no test of main was edited. |
-| `docs/formal/session-orchestration/SnapshotStore.tla` | Mode `pass2`; `AtomicDiscard`, `CondLegacy`, `ReapByRename`; the probe's condition in `LegacyProbe` and `LegacyStep`; hostile kind `reap` with `ReapSwap` and `ReapExtract`; two deliberate faults; two witnesses. | Gate 1: the model covers the changed code. |
-| Packet files | 30 cases of batch ss3, `CORRESPONDENCE-ae9b7389-ss3.md`, README sections, `SHA256SUMS`. | Binding and results. |
+| `packages/sdk/test/local/snapshot-hostile-environment.test.js` | The two skipped tests are active. Each store test runs on both stores. New tests for the reaper, for `dehydrate` under gap 2, and for four review findings. 24 tests. | Red before, green after. This file was added by this PR; no test of main was edited. |
+| `docs/formal/session-orchestration/SnapshotStore.tla` | Mode `pass2`; `AtomicDiscard`, `CondLegacy`, `ReapByRename`; the probe's condition in `LegacyProbe` and `LegacyStep`; hostile kind `reap` with the steps `HydrateBegin`, `ReapRoot` and `HydrateInstall`; two deliberate faults; three witnesses. | Gate 1: the model covers the changed code. |
+| Packet files | 31 cases of batch ss3, `CORRESPONDENCE-c7a887ef-ss3.md`, README sections, `SHA256SUMS`. | Binding and results. |
 | `CHANGELOG.md` | An entry under "Unreleased". | The PR had no entry of its own. |
 
 Behavior that differs on purpose:
 
 | Before | After |
 |---|---|
-| A legacy `checkpoint` or `dehydrate` replaced a snapshot that changed after its probe. | It throws "wrote nothing: the stored snapshot changed after it was probed" and keeps the local files. |
+| A legacy `checkpoint` or `dehydrate` replaced a snapshot that changed after its probe. | It throws "stopped: the stored snapshot changed after it was probed" and keeps the local files. |
+| A filesystem legacy `checkpoint` or `dehydrate` wrote when it could not read the store's head file. | It throws the read error and writes nothing. |
 | The reaper deleted an old temp root in place, also when a hydrate still used it. | The reaper moves the root away first. A hydrate that still used it throws "temp root ... was removed while the hydrate ran". |
-| The filesystem store's legacy `hydrate` extracted into the session folder. | It extracts into a temp root and moves the result into place. |
+| The filesystem store's legacy `hydrate` extracted into the session folder. | It extracts into a temp root and renames the temp root into place. |
+| A hydrated session folder had the mode that the archive recorded. | It has the mode of a new temp folder (`0700`). The SDK creates session folders with that mode. |
+| A legacy `hydrate` of an archive without this session's folder reported success and put no session folder in place. | Every hydrate of such an archive throws and puts nothing in place. |
 
 ### What the Caller Does After a Lost Legacy Write
 
@@ -325,30 +328,34 @@ All commands ran in `/workspace/tasks/pr508-pass3` on builder pod `pse-devws6`, 
 
 | Command | Result | Detail |
 |---|---|---|
-| `vitest run test/local/snapshot-hostile-environment.test.js` at `a02714afe` (the second pass's code merged with main) with the new test file | `13 failed, 4 passed` | Gap 1: a partial folder stayed (both stores). Gap 2: the head's version was `0`, not `1` (both stores, `checkpoint` and `dehydrate`). Gap 3: the next preamble started warm on a folder without `session.db`; the legacy `hydrate` reported success on a damaged folder. F1 on the filesystem store: 3 failed. |
-| The same file at `ae9b73890` | `17 passed` | All gaps, both stores. |
+| `vitest run test/local/snapshot-hostile-environment.test.js` at `a02714afe` (the second pass's code merged with main) with the final test file | `20 failed, 4 passed` | Gap 1: a partial folder stayed (both stores). Gap 2: the head's version was `0`, not `1` (both stores, `checkpoint` and `dehydrate`). Gap 3: the next preamble started warm on a folder without `session.db`; the blob store's legacy `hydrate` reported success on a damaged folder. F1 on the filesystem store: 3 failed. The unreadable head: 4 failed. The archive of another session: 1 failed. One failure is a setup failure: the filesystem legacy `hydrate` had no temp root there. |
+| The same file at `80f71585a` (the third pass before its review) | `5 failed, 19 passed` | The reap during the installing rename (both stores): a folder without `session.db` was put in place. The unreadable head (`checkpoint`, `dehydrate`): the legacy write replaced version 1. The archive of another session was installed. |
+| The same file at `b60de7303` (after review round 1) | `3 failed, 21 passed` | The second read of the head inside the lock (`checkpoint`, `dehydrate`): the legacy write replaced version 1. The archive of another session was installed. |
+| The same file at `c7a887ef1` | `24 passed` | All gaps, both stores. |
+| Mutation control at `c7a887ef1`: the reaper put back to a delete in place, the six reaper tests run | `4 failed, 2 passed` | The four reaped-root tests fail. The two tests of the reap during the installing rename pass: they do the reaper's steps by hand. The mutation was reverted. |
 | `npm run build && npm run lint` | Passed | Both exited `0`. |
-| `node scripts/check-repository-privacy.mjs` | Passed | `3,372` indexed files; `0` findings. |
+| `node scripts/check-repository-privacy.mjs` | Passed | `3,372` indexed files, `0` findings. |
 | `npm run test:unit --workspace=pilotswarm-sdk` | Passed | `3,339` tests: `3,338` passed, `1` skipped, `0` failed. |
 | `npm run test:api --workspace=pilotswarm-sdk` | Passed | `64` passed, `0` failed. |
-| The 13 local Vitest files of the test spec (command 3 of its third-pass section) | Passed | `214 passed, 1 skipped` in 13 files. The skipped test is the live Azure Blob conformance suite, which needs a storage account. |
+| The 13 local Vitest files of the test spec (command 3 of its third-pass section) | Passed | `221 passed, 1 skipped` in 13 files. The skipped test is the live Azure Blob conformance suite, which needs a storage account. |
 | The blob conformance suite and four gap 2 tests on the real `@azure/storage-blob` client, against the Azurite 3.38.0 emulator | Passed | `15 passed`. A stale probe of an empty store sent `If-None-Match: *` and got HTTP 409. A stale probe of a legacy blob sent `If-Match` and got HTTP 412. Both kept version 1. Not run against live Azure Storage. |
-| `./docs/formal/session-orchestration/check-packet.sh` | Passed | `OK: 324 cases; SHA256SUMS OK`. |
+| `./docs/formal/session-orchestration/check-packet.sh` | Passed | `OK: 325 cases; SHA256SUMS OK`. |
 | `check-spec-style.mjs` on `design-spec.md`, `test-spec.md` and `implementation-report.md` | Passed | `0` findings. |
 
-### TLC Results of the Third Pass (All 88 `SnapshotStore` Cases)
+### TLC Results of the Third Pass (All 89 `SnapshotStore` Cases)
 
-The run used a copy of the folder cut to the 88 `SnapshotStore` cases, with the model and the case table of this commit.
-Every run was exhaustive: `48` cases ended with `Model checking completed. No error has been found.`, and `40` stopped at their expected violation.
-No case was a simulation, a depth-bounded run, or a timeout. Result: 88 of 88 as expected, 0 PARTIAL, 0 VOID.
-The tool was TLC 2.19 (`tla2tools.jar` v1.7.4, Java 21, `-workers 2 -Xmx2g`), with a 900 s limit per case.
-The longest case ran 334 s (`ss.hostile-everything-legacy`, 23,093,895 distinct states); the 88 cases ran 1,157 s in total.
+The run used three copies of the folder that ran side by side. Together they hold the 89 `SnapshotStore` cases, with the model and the case table of this commit.
+`48` cases ended with `Model checking completed. No error has been found.`; those runs are exhaustive.
+`41` cases stopped at their expected violation, as a case that must fail does.
+No case was a simulation, a depth-bounded run, or a timeout. Result: 89 of 89 as expected, 0 PARTIAL, 0 VOID.
+The tool was TLC 2.19 (`tla2tools.jar` v1.7.4, Java 21, `-workers 2 -Xmx2g`), with a 2,400 s limit per case.
+The longest case ran 807 s (`ss.hostile-everything-legacy`, 37,732,727 distinct states). The 89 cases ran 2,468 s in total.
 
 | What the instruction asked | Result |
 |---|---|
 | The cases that failed on purpose because of the gaps now pass on the fixed code's model | `ss.hostile-stale-probe-legacy`, `ss.hostile-stale-probe-local-only`, `ss.hostile-tear-discard-none` (it also takes the place of `-published`) and `ss.hostile-tear-discard-local-only` pass in mode `fix`. |
 | A comparison case still fails on the old behavior | The seven `comparison.ss-pass2-*` cases fail in mode `pass2`: five are the old open cases, two are the reaper. |
-| The reaper step is in the model | `ReapSwap` and `ReapExtract`, hostile kind `reap`. |
+| The reaper step is in the model | `ReapRoot`, between `HydrateBegin` and `HydrateInstall` (hostile kind `reap`). |
 | Each new guard breaks its own promise when it is removed | `fault.ss-legacy-no-condition`, `fault.ss-reap-in-place` and `fault.ss-torn-discard` fail; their `ss.iso-*` cases pass. |
 
 | Case | Expected | Exit | Generated States | Distinct States | Result |
@@ -358,15 +365,15 @@ The longest case ran 334 s (`ss.hostile-everything-legacy`, 23,093,895 distinct 
 | `ss.safety-versioned` | `PASS` | `0` | 115,494 | 38,410 | Passed (0 errors) |
 | `ss.outage-safe` | `PASS` | `0` | 433 | 153 | Passed (0 errors) |
 | `ss.drain-survives-exit` | `PASS` | `0` | 732,783 | 298,132 | Passed (0 errors) |
-| `comparison.ss-main-overwrite` | `safety` | `12` | 2,896 | 1,553 | Expected violation: `Inv_VersionedNeverReplaced` |
-| `comparison.ss-main-sweep-overwrite` | `safety` | `12` | 67,575 | 33,670 | Expected violation: `Inv_NoSweepOverwrite` |
+| `comparison.ss-main-overwrite` | `safety` | `12` | 2,186 | 1,204 | Expected violation: `Inv_VersionedNeverReplaced` |
+| `comparison.ss-main-sweep-overwrite` | `safety` | `12` | 58,314 | 29,548 | Expected violation: `Inv_NoSweepOverwrite` |
 | `comparison.ss-pr499-store-safe` | `PASS` | `0` | 1,484,562 | 615,141 | Passed (0 errors) |
-| `comparison.ss-pr499-sweep-swallows` | `safety` | `12` | 140 | 75 | Expected violation: `Inv_SweepSkipsFailedProbe` |
-| `fault.ss-fail-open-dehydrate` | `safety` | `12` | 61 | 39 | Expected violation: `Inv_NoDehydrateUploadAfterFail` |
+| `comparison.ss-pr499-sweep-swallows` | `safety` | `12` | 106 | 58 | Expected violation: `Inv_SweepSkipsFailedProbe` |
+| `fault.ss-fail-open-dehydrate` | `safety` | `12` | 133 | 72 | Expected violation: `Inv_NoDehydrateUploadAfterFail` |
 | `fault.ss-fail-open-checkpoint` | `safety` | `12` | 55 | 37 | Expected violation: `Inv_NoCheckpointUploadAfterFail` |
 | `fault.ss-any-404-absent` | `safety` | `12` | 8 | 5 | Expected violation: `Inv_NoOther404Absent` |
-| `fault.ss-swallow-sweep-probe` | `safety` | `12` | 115 | 57 | Expected violation: `Inv_SweepSkipsFailedProbe` |
-| `fault.ss-no-cas-condition` | `safety` | `12` | 562 | 311 | Expected violation: `Inv_CasProtectsVersionedHead` |
+| `fault.ss-swallow-sweep-probe` | `safety` | `12` | 138 | 71 | Expected violation: `Inv_SweepSkipsFailedProbe` |
+| `fault.ss-no-cas-condition` | `safety` | `12` | 602 | 320 | Expected violation: `Inv_CasProtectsVersionedHead` |
 | `fault.ss-hydrate-uncommitted` | `safety` | `12` | 36 | 28 | Expected violation: `Inv_HydrateOnlyCommitted` |
 | `ss.iso-fail-open-dehydrate` | `PASS` | `0` | 816,569 | 326,131 | Passed (0 errors) |
 | `ss.iso-fail-open-checkpoint` | `PASS` | `0` | 820,239 | 318,789 | Passed (0 errors) |
@@ -374,11 +381,11 @@ The longest case ran 334 s (`ss.hostile-everything-legacy`, 23,093,895 distinct 
 | `ss.iso-swallow-sweep-probe` | `PASS` | `0` | 57,565 | 19,810 | Passed (0 errors) |
 | `ss.iso-no-cas-condition` | `PASS` | `0` | 10,757 | 3,471 | Passed (0 errors) |
 | `ss.iso-hydrate-uncommitted` | `PASS` | `0` | 2,473 | 1,051 | Passed (0 errors) |
-| `wit.ss-stale-unmarked-skipped` | `safety` | `12` | 3,824 | 1,811 | Expected violation: `W_NoStaleUnmarkedSkipped` |
-| `wit.ss-cas-rejected` | `safety` | `12` | 559 | 310 | Expected violation: `W_NoCasRejected` |
-| `wit.ss-hydrated-committed` | `safety` | `12` | 47 | 33 | Expected violation: `W_NoHydratedCommitted` |
+| `wit.ss-stale-unmarked-skipped` | `safety` | `12` | 4,006 | 1,923 | Expected violation: `W_NoStaleUnmarkedSkipped` |
+| `wit.ss-cas-rejected` | `safety` | `12` | 491 | 274 | Expected violation: `W_NoCasRejected` |
+| `wit.ss-hydrated-committed` | `safety` | `12` | 45 | 32 | Expected violation: `W_NoHydratedCommitted` |
 | `wit.ss-outage-no-publish` | `safety` | `12` | 2 | 2 | Expected violation: `W_NoOutageBlock` |
-| `wit.ss-drain-legacy-lost` | `safety` | `12` | 546 | 283 | Expected violation: `W_NoDrainLegacyLoss` |
+| `wit.ss-drain-legacy-lost` | `safety` | `12` | 457 | 246 | Expected violation: `W_NoDrainLegacyLoss` |
 | `ss.hostile-reply-lost-none` | `PASS` | `0` | 435,861 | 131,647 | Passed (0 errors) |
 | `ss.hostile-reply-lost-legacy` | `PASS` | `0` | 2,959,906 | 1,092,195 | Passed (0 errors) |
 | `ss.hostile-reply-lost-versioned` | `PASS` | `0` | 283,900 | 88,212 | Passed (0 errors) |
@@ -391,65 +398,108 @@ The longest case ran 334 s (`ss.hostile-everything-legacy`, 23,093,895 distinct 
 | `ss.hostile-tear-legacy` | `PASS` | `0` | 1,140,322 | 437,932 | Passed (0 errors) |
 | `ss.hostile-tear-versioned` | `PASS` | `0` | 122,049 | 38,410 | Passed (0 errors) |
 | `ss.hostile-tear-local-only` | `PASS` | `0` | 799,730 | 307,480 | Passed (0 errors) |
-| `ss.hostile-all-none` | `PASS` | `0` | 14,786,526 | 4,186,983 | Passed (0 errors) |
-| `ss.hostile-all-legacy` | `PASS` | `0` | 41,343,201 | 13,587,574 | Passed (0 errors) |
-| `ss.hostile-all-versioned` | `PASS` | `0` | 4,467,840 | 1,226,892 | Passed (0 errors) |
-| `ss.hostile-all-local-only` | `PASS` | `0` | 25,855,271 | 8,399,561 | Passed (0 errors) |
+| `ss.hostile-all-none` | `PASS` | `0` | 29,857,848 | 8,852,987 | Passed (0 errors) |
+| `ss.hostile-all-legacy` | `PASS` | `0` | 67,071,150 | 22,796,760 | Passed (0 errors) |
+| `ss.hostile-all-versioned` | `PASS` | `0` | 9,045,084 | 2,662,505 | Passed (0 errors) |
+| `ss.hostile-all-local-only` | `PASS` | `0` | 42,706,106 | 14,443,194 | Passed (0 errors) |
 | `ss.hostile-stale-probe-versioned` | `PASS` | `0` | 161,379 | 38,410 | Passed (0 errors) |
 | `ss.hostile-stale-probe-legacy` | `PASS` | `0` | 2,481,760 | 730,996 | Passed (0 errors) |
 | `ss.hostile-stale-probe-local-only` | `PASS` | `0` | 1,562,947 | 464,868 | Passed (0 errors) |
 | `ss.hostile-tear-discard-none` | `PASS` | `0` | 140,199 | 45,149 | Passed (0 errors) |
 | `ss.hostile-tear-discard-local-only` | `PASS` | `0` | 706,848 | 285,313 | Passed (0 errors) |
-| `comparison.ss-item3-tear-swap` | `safety` | `12` | 2,425 | 1,139 | Expected violation: `Inv_TurnBaseSaved` |
-| `comparison.ss-item3-tear-extract` | `safety` | `12` | 118 | 79 | Expected violation: `Inv_TurnBaseSaved` |
-| `comparison.ss-item3-tear-delete` | `safety` | `12` | 683 | 345 | Expected violation: `Inv_TurnBaseSaved` |
-| `comparison.ss-item3-tear-sweep` | `safety` | `12` | 227 | 117 | Expected violation: `Inv_TurnBaseSaved` |
-| `fault.ss-torn-local-replace` | `safety` | `12` | 137 | 89 | Expected violation: `Inv_TurnBaseSaved` |
+| `comparison.ss-item3-tear-swap` | `safety` | `12` | 2,827 | 1,327 | Expected violation: `Inv_TurnBaseSaved` |
+| `comparison.ss-item3-tear-extract` | `safety` | `12` | 164 | 99 | Expected violation: `Inv_TurnBaseSaved` |
+| `comparison.ss-item3-tear-delete` | `safety` | `12` | 879 | 434 | Expected violation: `Inv_TurnBaseSaved` |
+| `comparison.ss-item3-tear-sweep` | `safety` | `12` | 179 | 89 | Expected violation: `Inv_TurnBaseSaved` |
+| `fault.ss-torn-local-replace` | `safety` | `12` | 165 | 99 | Expected violation: `Inv_TurnBaseSaved` |
 | `ss.iso-torn-local-replace` | `PASS` | `0` | 33,265,333 | 12,583,896 | Passed (0 errors) |
-| `wit.ss-commit-reply-lost` | `safety` | `12` | 81 | 41 | Expected violation: `W_NoCommitReplyLost` |
-| `wit.ss-recovered-by-turn-key` | `safety` | `12` | 224 | 105 | Expected violation: `W_NoRecoveredCommitted` |
-| `wit.ss-legacy-reply-lost` | `safety` | `12` | 94 | 59 | Expected violation: `W_NoLegacyReplyLost` |
-| `wit.ss-crash-after-marker` | `safety` | `12` | 73 | 40 | Expected violation: `W_NoCrashAfterMarker` |
-| `wit.ss-crash-before-local-delete` | `safety` | `12` | 324 | 177 | Expected violation: `W_NoCrashBeforeLocalDelete` |
+| `wit.ss-commit-reply-lost` | `safety` | `12` | 86 | 44 | Expected violation: `W_NoCommitReplyLost` |
+| `wit.ss-recovered-by-turn-key` | `safety` | `12` | 201 | 99 | Expected violation: `W_NoRecoveredCommitted` |
+| `wit.ss-legacy-reply-lost` | `safety` | `12` | 61 | 43 | Expected violation: `W_NoLegacyReplyLost` |
+| `wit.ss-crash-after-marker` | `safety` | `12` | 59 | 32 | Expected violation: `W_NoCrashAfterMarker` |
+| `wit.ss-crash-before-local-delete` | `safety` | `12` | 338 | 184 | Expected violation: `W_NoCrashBeforeLocalDelete` |
 | `wit.ss-crash-before-marker` | `safety` | `12` | 30 | 21 | Expected violation: `W_NoCrashBeforeMarker` |
-| `wit.ss-torn-left` | `safety` | `12` | 35 | 23 | Expected violation: `W_NoTornLeft` |
-| `wit.ss-store-wins-over-local` | `safety` | `12` | 1,171 | 580 | Expected violation: `Inv_NoCopyDeletedEver` |
-| `wit.ss-legacy-upload-under-fresh-turn` | `safety` | `12` | 2,346 | 1,140 | Expected violation: `Inv_SavedTurnsKept` |
+| `wit.ss-torn-left` | `safety` | `12` | 45 | 27 | Expected violation: `W_NoTornLeft` |
+| `wit.ss-store-wins-over-local` | `safety` | `12` | 1,241 | 605 | Expected violation: `Inv_NoCopyDeletedEver` |
+| `wit.ss-legacy-upload-under-fresh-turn` | `safety` | `12` | 2,380 | 1,171 | Expected violation: `Inv_SavedTurnsKept` |
 | `ss.hostile-stale-probe-none` | `PASS` | `0` | 195,135 | 45,149 | Passed (0 errors) |
-| `ss.hostile-reap-none` | `PASS` | `0` | 303,403 | 89,645 | Passed (0 errors) |
-| `ss.hostile-reap-legacy` | `PASS` | `0` | 2,207,105 | 830,739 | Passed (0 errors) |
-| `ss.hostile-reap-versioned` | `PASS` | `0` | 252,173 | 77,610 | Passed (0 errors) |
-| `ss.hostile-reap-local-only` | `PASS` | `0` | 1,563,743 | 584,014 | Passed (0 errors) |
-| `ss.hostile-pass3-none` | `PASS` | `0` | 429,529 | 89,645 | Passed (0 errors) |
-| `ss.hostile-pass3-legacy` | `PASS` | `0` | 5,404,673 | 1,475,081 | Passed (0 errors) |
-| `ss.hostile-pass3-versioned` | `PASS` | `0` | 357,467 | 77,610 | Passed (0 errors) |
-| `ss.hostile-pass3-local-only` | `PASS` | `0` | 3,460,667 | 945,628 | Passed (0 errors) |
-| `ss.hostile-everything-legacy` | `PASS` | `0` | 90,797,227 | 23,093,895 | Passed (0 errors) |
-| `ss.hostile-everything-versioned` | `PASS` | `0` | 5,823,912 | 1,226,892 | Passed (0 errors) |
-| `comparison.ss-pass2-stale-probe-legacy` | `safety` | `12` | 28,968 | 10,904 | Expected violation: `Inv_NoSweepOverwrite` |
-| `comparison.ss-pass2-stale-probe-local-only` | `safety` | `12` | 1,789 | 775 | Expected violation: `Inv_VersionedNeverReplaced` |
-| `comparison.ss-pass2-tear-discard-none` | `safety` | `12` | 188 | 93 | Expected violation: `Inv_TurnBaseSaved` |
-| `comparison.ss-pass2-tear-discard-published` | `safety` | `12` | 478 | 235 | Expected violation: `Inv_StoreNeverTorn` |
-| `comparison.ss-pass2-tear-discard-local-only` | `safety` | `12` | 365 | 206 | Expected violation: `Inv_TurnBaseSaved` |
-| `comparison.ss-pass2-reap-swap` | `safety` | `12` | 695 | 354 | Expected violation: `Inv_TurnBaseSaved` |
-| `comparison.ss-pass2-reap-extract` | `safety` | `12` | 140 | 85 | Expected violation: `Inv_TurnBaseSaved` |
-| `fault.ss-legacy-no-condition` | `safety` | `12` | 4,463 | 1,815 | Expected violation: `Inv_VersionedNeverReplaced` |
+| `ss.hostile-reap-none` | `PASS` | `0` | 1,476,603 | 491,385 | Passed (0 errors) |
+| `ss.hostile-reap-legacy` | `PASS` | `0` | 4,443,870 | 1,722,326 | Passed (0 errors) |
+| `ss.hostile-reap-versioned` | `PASS` | `0` | 699,887 | 232,744 | Passed (0 errors) |
+| `ss.hostile-reap-local-only` | `PASS` | `0` | 3,068,091 | 1,186,485 | Passed (0 errors) |
+| `ss.hostile-pass3-none` | `PASS` | `0` | 2,043,911 | 491,385 | Passed (0 errors) |
+| `ss.hostile-pass3-legacy` | `PASS` | `0` | 10,250,946 | 2,933,106 | Passed (0 errors) |
+| `ss.hostile-pass3-versioned` | `PASS` | `0` | 959,202 | 232,744 | Passed (0 errors) |
+| `ss.hostile-pass3-local-only` | `PASS` | `0` | 6,448,454 | 1,857,066 | Passed (0 errors) |
+| `ss.hostile-everything-legacy` | `PASS` | `0` | 141,910,804 | 37,732,727 | Passed (0 errors) |
+| `ss.hostile-everything-versioned` | `PASS` | `0` | 11,582,190 | 2,662,505 | Passed (0 errors) |
+| `comparison.ss-pass2-stale-probe-legacy` | `safety` | `12` | 26,907 | 10,366 | Expected violation: `Inv_NoSweepOverwrite` |
+| `comparison.ss-pass2-stale-probe-local-only` | `safety` | `12` | 1,705 | 738 | Expected violation: `Inv_VersionedNeverReplaced` |
+| `comparison.ss-pass2-tear-discard-none` | `safety` | `12` | 217 | 116 | Expected violation: `Inv_TurnBaseSaved` |
+| `comparison.ss-pass2-tear-discard-published` | `safety` | `12` | 468 | 229 | Expected violation: `Inv_StoreNeverTorn` |
+| `comparison.ss-pass2-tear-discard-local-only` | `safety` | `12` | 390 | 215 | Expected violation: `Inv_TurnBaseSaved` |
+| `comparison.ss-pass2-reap-swap` | `safety` | `12` | 1,757 | 856 | Expected violation: `Inv_TurnBaseSaved` |
+| `comparison.ss-pass2-reap-extract` | `safety` | `12` | 654 | 330 | Expected violation: `Inv_TurnBaseSaved` |
+| `fault.ss-legacy-no-condition` | `safety` | `12` | 4,543 | 1,819 | Expected violation: `Inv_VersionedNeverReplaced` |
 | `ss.iso-legacy-no-condition` | `PASS` | `0` | 3,720,543 | 1,224,616 | Passed (0 errors) |
-| `fault.ss-reap-in-place` | `safety` | `12` | 149 | 89 | Expected violation: `Inv_TurnBaseSaved` |
-| `ss.iso-reap-in-place` | `PASS` | `0` | 17,957,538 | 7,185,078 | Passed (0 errors) |
-| `fault.ss-torn-discard` | `safety` | `12` | 210 | 102 | Expected violation: `Inv_TurnBaseSaved` |
+| `fault.ss-reap-in-place` | `safety` | `12` | 930 | 525 | Expected violation: `Inv_TurnBaseSaved` |
+| `ss.iso-reap-in-place` | `PASS` | `0` | 17,299,490 | 6,924,761 | Passed (0 errors) |
+| `fault.ss-torn-discard` | `safety` | `12` | 162 | 77 | Expected violation: `Inv_TurnBaseSaved` |
 | `ss.iso-torn-discard` | `PASS` | `0` | 15,707,599 | 5,905,241 | Passed (0 errors) |
-| `wit.ss-legacy-condition-lost` | `safety` | `12` | 4,913 | 1,957 | Expected violation: `W_NoLegacyCondLost` |
-| `wit.ss-reaped-hydrate-failed` | `safety` | `12` | 24 | 18 | Expected violation: `W_NoReapedHydrateFailed` |
+| `wit.ss-legacy-condition-lost` | `safety` | `12` | 4,620 | 1,823 | Expected violation: `W_NoLegacyCondLost` |
+| `wit.ss-reaped-hydrate-failed` | `safety` | `12` | 790 | 407 | Expected violation: `W_NoReapedHydrateFailed` |
+| `wit.ss-slow-hydrate-installed` | `safety` | `12` | 150 | 85 | Expected violation: `W_NoSlowHydrateInstalled` |
+
+### Review of the Third Pass
+
+A reviewer from another model family (GPT-6.2 Sol, high reasoning) got the sealed diff of the whole PR against main.
+It also got the files at the head, the test receipts and every TLC log. It did not get the author's reasoning.
+
+Round 1 reviewed head `80f71585a`. Its verdict was "changes required", with 11 findings.
+
+| # | Reviewer's finding (its grade) | Disposition |
+|---|---|---|
+| R1 | Critical. The reaper renamed the temp root and the install renamed a folder inside it. A reaper in another process could still lose to an install whose rename was in flight. | Fixed. The temp root is the session folder itself, and the install is one rename of the entry that the reaper takes. Test 10 of the test spec failed before the fix. |
+| R2 | Critical. The filesystem store's CAS lock is taken over after 60 seconds. A holder that stalls longer can write after another worker's commit. | Not fixed. The lock is older than this PR, and the store's versioned commit has the same limit. The legacy write is as safe as that commit. Recorded as not modelled; proposed as a follow-up. |
+| R3 | Critical. The filesystem store's legacy write treated a head file that it could not read as "no snapshot". | Fixed. Only a missing file means "no snapshot". Test 11 of the test spec failed before the fix. |
+| R4 | Critical. Two processes that share one local session folder have no ownership rule. A marker can be written by path onto another process's folder. | Not fixed. It is older than this PR and is not one of the three gaps. Each worker normally has its own folder. Recorded as not modelled; proposed as a follow-up. |
+| R5 | Critical. A filesystem legacy write is two renames, so a crash between them leaves a new archive under old metadata. A reset does not stop a write or a hydrate that is in flight. | Not fixed. Both are older than this PR. The wording that called the write "one step" is corrected. Recorded; proposed as a follow-up. |
+| R6 | Important. The lost-write error said "wrote nothing" for every HTTP 409 or 412. | Fixed in part. The error now says "stopped: the stored snapshot changed after it was probed", and the log carries the service's error code. The status codes are those that `commitSnapshot` uses. |
+| R7 | Important. The discard's rename had no retry, so the filesystem hydrate lost its retry on Windows. | Fixed. `discardLocalDir` uses the bounded rename retry. The swallowed error in the checkpoint fallback and the leftover temp metadata file are older and unchanged. |
+| R8 | Critical. The model made the reap and the install one step with a fixed outcome. It also has no filesystem steps and no legacy copies that differ. | Fixed for the reaper: a slow hydrate is `HydrateBegin`, other steps, `HydrateInstall`, with `ReapRoot` between. Promise P2 now fails on a hydrate that reports success on a damaged folder. The other points are recorded as not modelled. |
+| R9 | Important. One red control failed in its setup. No test ran the reap during the install. The filesystem item 4 test copied files in. | Fixed. The item 4 tests run a real commit of a second worker against the same store. Test 10 runs the reap during the installing rename. The setup failure is stated in the red table. The extract gate is released in `finally`. |
+| R10 | Minor. A count said 299 cases; "every run was exhaustive" was wrong for the runs that stop at a violation. | Fixed in the documents. |
+| R11 | Critical. Two legacy operations of one session on one host share one temp archive path. | Not fixed. It is older than this PR and needs two workers on one host that archive the same session at once. Proposed as a follow-up. |
+
+Round 2 reviewed `b60de7303` and its fixes as a delta. Its verdict was "changes required", with 6 findings.
+It found no interleaving that defeats the one-entry rename of finding R1.
+
+| # | Reviewer's finding (its grade) | Disposition |
+|---|---|---|
+| S1 | Critical. The filesystem check inside the lock read the head file twice. A second read that failed made version 1 look absent. | Fixed. The check reads the file once and classifies that read. Test 12 of the test spec failed before the fix. One part is unchanged: a head file that names a version while its archive is missing still reads as absent. The store's probe has done so since before this PR. |
+| S2 | Critical. The filesystem lock is taken over after 60 seconds, also from a live holder. A legacy write that stalls after its check can then replace version 1. | Open. The lock is older than this PR, and the store's versioned commit has the same limit. Closing it needs another lock or a fenced write, which changes that commit too. See open decision OD-1. |
+| S3 | Critical. The extract dropped the archive's top-level name, so an archive of another session was installed. An empty session folder was refused. The folder's mode changed. | Fixed. The extract takes only this session's folder from the archive. An archive without it fails, and an empty folder is installed. Test 13 failed before the fix. The mode stays `0700`, which is the mode of a session folder that the SDK creates. |
+| S4 | Important. The model gave a taken root one outcome and set a hydrate's flags at its start. It let the other worker run without a lock loss. | Fixed in the model: both outcomes, and flags at the return. The lock point is recorded as a simplification that checks more interleavings. All 89 cases ran again. |
+| S5 | Important. Every HTTP 409 or 412 counted as a lost condition. | Fixed. Only the service codes `BlobAlreadyExists` (409) and `ConditionNotMet` (412) count, by the function that the artifact store already uses. Any other error goes to the caller. |
+| S6 | Important. No test failed the read inside the lock or took the lock over. The reap during the rename is an emulation. | Fixed in part. Tests 12 and 13 are new, and the mutation control above ran. No takeover test exists, because S2 is open. The in-flight rename stays an emulation. |
+
+The fixes after round 2 were not reviewed again, because the task allowed two rounds.
+
+| ID | Open decision | Option A (recommended) | Option B |
+|---|---|---|---|
+| OD-1 | The filesystem store's lock can be taken from a live holder after 60 seconds (finding S2). | Accept this limit in this PR and file a follow-up. The blob store has no such lock: its condition is checked by the storage service. | Replace the lock in this PR with one that a live holder cannot lose, or fence the write. This also changes the store's versioned commit. |
 
 ### Not Modelled After the Third Pass
 
 | Not modelled | Why |
 |---|---|
 | Liveness of a hydrate that needs more than the reap age | The model has no clock. Such a hydrate fails each time; it never puts a damaged folder in place. |
-| Two legacy writers | Last writer wins in both stores. Neither copy is versioned. |
-| The filesystem store's own steps | It calls the same local-folder functions. Its legacy check and write are one step under its lock. |
-| A session reset or delete | It discards the folder by the same function; the model has no reset step. |
+| Two legacy copies with different content | Last writer wins in both stores. Neither copy is versioned. |
+| Two processes that share one local session folder and run the same session at once | Each worker has its own folder in the model. Only the reaper reaches into another process's temp root. |
+| The filesystem store's own steps, its lock's 60 second takeover, a crash between its two renames | It calls the same local-folder functions. Its lock and its two-rename write are older than this change. The takeover is open review finding S2. |
+| A filesystem head file that names a version while its archive is missing | The store's probe calls that head absent, as before this change. A legacy write then goes on. |
+| The orchestration lock during a slow hydrate | The model lets the other worker run turns meanwhile without a counted lock loss. It checks more interleavings than the code allows. |
+| A session reset or delete during a write or a hydrate | It discards the folder by the same function; the model has no reset step. |
 | A reaper of an older build that shares the folder | It still deletes in place. |
 | Epoch chains above 0, more than one session, eviction timers, the in-place retry loops | As in the second pass. |
 | Whether the Copilot runtime resumes a partial folder | The model assumes that it does. No test starts a real runtime on one. |
@@ -512,5 +562,10 @@ It lists the sweep's fail-closed probe, the conditional legacy write, the one re
 
 ## Follow-ups
 
-1. Optionally narrow the `try` block in `SessionBlobStore.dehydrate` so a local delete failure logs as a local-release error.
-2. Optionally test a real Copilot runtime on a partial folder, to confirm the harm that the model assumes.
+These are proposals. None is filed as an issue.
+
+1. Give two processes that share one local session folder one ownership rule, and stage the marker with the hydrated files (review finding R4).
+2. Make the filesystem store's CAS lock safe against a stalled holder, and its legacy write one metadata rename (review findings R2, S2 and R5). This is open decision OD-1.
+3. Give each legacy blob operation its own temp archive path (review finding R11).
+4. Decide what a session reset does to a legacy write or a hydrate that is in flight (review finding R5).
+5. Optionally test a real Copilot runtime on a partial folder, to confirm the harm that the model assumes.

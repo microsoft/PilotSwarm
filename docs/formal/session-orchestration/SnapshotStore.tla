@@ -34,8 +34,8 @@
 (*    checkpoint and dehydrate carries the condition of the probe that     *)
 (*    allowed it (If-Match on the probed ETag, or If-None-Match "*").      *)
 (*    (3) The sweep's reaper takes an old hydrate temp root by one rename  *)
-(*    before it deletes it, and the hydrate's swap fails when its root is  *)
-(*    gone.                                                                *)
+(*    before it deletes it, and a hydrate installs its temp root by one    *)
+(*    rename of the same directory entry, so exactly one of the two wins.  *)
 (*                                                                         *)
 (* Second pass (hostile environment). Hostile names the transitions that   *)
 (* a case turns on; MaxEnvFaults bounds how many times they fire:          *)
@@ -57,12 +57,14 @@
 (*    and the upload that the probe guarded (item 4 of #317). Without it   *)
 (*    the probe and its upload are one step, as in the first pass. In mode *)
 (*    "fix" the upload's condition fails when the head changed in between. *)
-(*  - "reap": a hydrate outlives the sweep's reap age (one hour) and the   *)
-(*    sweep's reaper takes the hydrate's temp root while the hydrate still *)
-(*    runs (ReapSwap: hydrateSnapshot; ReapExtract: the legacy hydrate).   *)
-(*    Before mode "fix" the reaper deletes inside the root in place, its   *)
-(*    delete can stop part-way, and the hydrate puts the damaged folder in *)
-(*    place. In mode "fix" the hydrate fails and puts nothing in place.    *)
+(*  - "reap": a hydrate outlives the sweep's reap age (one hour). The      *)
+(*    hydrate is then three steps: HydrateBegin (download and extract into *)
+(*    a temp root), any steps of the other worker, and HydrateInstall. The *)
+(*    sweep's reaper may take the temp root in between (ReapRoot). Before  *)
+(*    mode "fix" the reaper deletes inside the root in place, its delete   *)
+(*    can stop part-way, and the hydrate puts the damaged folder in place. *)
+(*    In mode "fix" the reap and the install are renames of one entry: if  *)
+(*    the reap was first, the install fails and puts nothing in place.     *)
 (*                                                                         *)
 (* A local folder is trusted by the turn preamble when it has no turn      *)
 (* sentinel and has the layout anchor (workspace.yaml). A partial folder   *)
@@ -73,8 +75,11 @@
 (* probe and TurnCommit assumption of the snapshot-store CAS contract.     *)
 (*                                                                         *)
 (* Not modelled: epoch >= 1 blobs (versioned-only); multi-session          *)
-(* interference; wall-clock eviction timers (the reap age is a step that   *)
-(* may fire, not a clock); the in-place retry loops (commitSnapshot's CAS  *)
+(* interference; two processes that share one local session folder (each   *)
+(* worker has its own folder; only the reaper reaches into another         *)
+(* process's temp root); wall-clock eviction timers (the reap age is a     *)
+(* step that may fire, not a clock); two legacy copies with different      *)
+(* content (last writer wins); the in-place retry loops (commitSnapshot's CAS  *)
 (* loop, _dehydrateUnlocked's store retries: a later step probes again);   *)
 (* a session reset or delete (it discards the folder by the same rule);    *)
 (* turns of builds before the lifecycle protocol (a legacy blob            *)
@@ -180,6 +185,11 @@ VARIABLES
     wCondEtag,          \* [Workers -> 0..MaxEtag]
     wNextVer,           \* [Workers -> 0..MaxVer]
     lastHydrated,       \* [Workers -> 0..MaxContent]
+    \* a slow hydrate's temp root (hostile "reap")
+    hydRoot,            \* [Workers -> {"none", "live", "taken", "damaged"}]
+    hydContent,         \* [Workers -> 0..MaxContent] (the head's content that was downloaded)
+    hydVer,             \* [Workers -> 0..MaxVer] (the head's version that was downloaded; 0 = legacy)
+    hydTorn,            \* [Workers -> BOOLEAN] (the downloaded blob was built from a partial folder)
     \* orchestration and bounds
     lockOwner,          \* Workers \cup {"none"}
     nextTurn,           \* 1..(MaxCommits + 1)
@@ -203,19 +213,21 @@ local == <<localDir, localContent, localMarker, localHash, localDirty, localTorn
 commitCtx == <<wBaseVer, wTurnKey, wCondKind, wCondEtag, wNextVer>>
 counters == <<lockLosses, turnStarts, legacyOps, sweepCount, envFaults>>
 history == <<committedContents, saved, everVersioned, maxCommittedVer, maxCommittedContent, basis, landedKeys>>
+hydr == <<hydRoot, hydContent, hydVer, hydTorn>>
 
 vars == <<
-    store, wPhase, wProbeRes, wDraining, local, commitCtx, lastHydrated,
+    store, wPhase, wProbeRes, wDraining, local, commitCtx, lastHydrated, hydr,
     lockOwner, nextTurn, counters, history, gh
 >>
 
 ProbedPhases == {"ckpt_probed", "deh_probed", "sweep_ckpt_probed", "sweep_deh_probed"}
 DeletePhases == {"deh_delete", "sweep_deh_delete"}
+HydPhases == {"hyd_swap", "hyd_extract"}
 Phases == {
     "idle", "turn_running", "commit_probed",
     "sweep_probed", "sweep_ckpt", "sweep_deh",
     "draining", "exited"
-} \cup ProbedPhases \cup DeletePhases
+} \cup ProbedPhases \cup DeletePhases \cup HydPhases
 ProbeResults == {"none", "versioned", "legacy", "absent", "failed", "other404"}
 
 KnownProbe(h) ==
@@ -321,6 +333,10 @@ Init ==
     /\ wCondEtag = [w \in Workers |-> 0]
     /\ wNextVer = [w \in Workers |-> 0]
     /\ lastHydrated = [w \in Workers |-> 0]
+    /\ hydRoot = [w \in Workers |-> "none"]
+    /\ hydContent = [w \in Workers |-> 0]
+    /\ hydVer = [w \in Workers |-> 0]
+    /\ hydTorn = [w \in Workers |-> FALSE]
     /\ lockOwner = "none"
     /\ nextTurn = 1
     /\ lockLosses = 0
@@ -877,63 +893,102 @@ DiscardTear(w) ==
     /\ Bump(0, 0, 0, 0, 1)
     /\ UNCHANGED <<store, wPhase, wProbeRes, wDraining, commitCtx, lastHydrated, lockOwner, nextTurn, history>>
 
-(* A turn preamble's hydrate (hydrateSnapshot) outlives the sweep's reap    *)
-(* age: the sweep's reaper (session-manager.ts sweepIdleSessions) takes    *)
-(* the hydrate's temp root while the hydrate still extracts into it.       *)
-(* Before the third pass the reaper deletes inside the root in place; the  *)
-(* delete can stop part-way while the extract writes, the extract ends,    *)
-(* and the hydrate puts the damaged folder in place, then writes the       *)
-(* marker and clears the sentinel: a partial copy of the head that looks   *)
-(* clean. With the third pass the reaper first moves the root away with    *)
-(* one rename; the hydrate finds no root under the root's name and fails.  *)
-(* The old folder stays as it was (the root was taken before the swap's    *)
-(* first rename) or no folder stays (the old folder was already moved into *)
-(* the root).                                                              *)
-ReapSwap(w) ==
-    /\ wPhase[w] = "idle" /\ lockOwner = "none" /\ nextTurn <= MaxCommits
+(* A hydrate that outlives the sweep's reap age (hostile "reap"). It is not *)
+(* one step: it downloads the head and extracts it into a temp root next   *)
+(* to the session folder (HydrateBegin), and it installs the root later    *)
+(* (HydrateInstall). Other steps run in between, and the sweep's reaper    *)
+(* may take the root (ReapRoot).                                           *)
+(* kind "swap": a turn preamble's hydrate (hydrateSnapshot). kind          *)
+(* "extract": the legacy hydrate (blob-store.ts hydrate), which removes    *)
+(* the stale local folder first; it extracts into a temp root since the    *)
+(* second pass.                                                            *)
+(* The model does not hold the orchestration lock for a slow preamble's    *)
+(* hydrate: the other worker may run turns meanwhile, without a counted    *)
+(* lock loss. This allows more interleavings than the code does.           *)
+HydrateBegin(w, kind) ==
+    /\ wPhase[w] = "idle" /\ HostileOn("reap")
     /\ storeHead # "none" /\ ~PermanentOutage
-    /\ (~Warm(w, KnownProbe(storeHead)) \/ (storeHead = "versioned" /\ storeTurnKey = nextTurn))
-    /\ HostileOn("reap")
-    /\ IF ReapByRename THEN
-           \/ /\ gh' = gh \cup {"reapedHydrateFailed"}
-              /\ UNCHANGED local
-           \/ /\ localDir[w]
-              /\ ClearLocal(w)
-              /\ gh' = gh \cup {"reapedHydrateFailed"} \cup DeleteFlags(w)
+    /\ IF kind = "swap" THEN
+           /\ lockOwner = "none" /\ nextTurn <= MaxCommits
+           /\ (~Warm(w, KnownProbe(storeHead)) \/ (storeHead = "versioned" /\ storeTurnKey = nextTurn))
+           /\ wPhase' = [wPhase EXCEPT ![w] = "hyd_swap"]
+           /\ UNCHANGED <<local, gh>>
        ELSE
-           /\ localDir' = [localDir EXCEPT ![w] = TRUE]
-           /\ localContent' = [localContent EXCEPT ![w] = storeContent]
-           /\ localMarker' = [localMarker EXCEPT ![w] = IF storeHead = "versioned" THEN storeVer ELSE 0]
-           /\ localHash' = [localHash EXCEPT ![w] = IF storeHead = "versioned" THEN storeContent ELSE 0]
-           /\ localDirty' = [localDirty EXCEPT ![w] = FALSE]
-           /\ \E a \in {"anchor", "noanchor"} : localTorn' = [localTorn EXCEPT ![w] = a]
-           /\ gh' = gh \cup {"reapedSwappedIn"} \cup DeleteFlags(w)
-    /\ Bump(0, 0, 0, 0, 1)
-    /\ UNCHANGED <<store, wPhase, wProbeRes, wDraining, commitCtx, lastHydrated, lockOwner, nextTurn, history>>
-
-(* The same for the legacy hydrate (blob-store.ts hydrate), which extracts *)
-(* into a temp root since the second pass. It removes the stale local      *)
-(* folder first. Before the third pass the damaged folder goes in place,   *)
-(* with no sentinel and no marker. With it the hydrate fails and no folder *)
-(* stays.                                                                  *)
-ReapExtract(w) ==
-    /\ wPhase[w] = "idle" /\ lockOwner # w
-    /\ storeHead # "none" /\ ~PermanentOutage
-    /\ Mode \in {"pass2", "fix"}
-    /\ HostileOn("reap")
-    /\ IF ReapByRename THEN
+           /\ lockOwner # w /\ Mode \in {"pass2", "fix"}
+           /\ wPhase' = [wPhase EXCEPT ![w] = "hyd_extract"]
            /\ ClearLocal(w)
-           /\ gh' = gh \cup {"reapedHydrateFailed"} \cup DeleteFlags(w)
-       ELSE
-           /\ localDir' = [localDir EXCEPT ![w] = TRUE]
-           /\ localContent' = [localContent EXCEPT ![w] = storeContent]
-           /\ localMarker' = [localMarker EXCEPT ![w] = 0]
-           /\ localHash' = [localHash EXCEPT ![w] = 0]
-           /\ localDirty' = [localDirty EXCEPT ![w] = FALSE]
-           /\ \E a \in {"anchor", "noanchor"} : localTorn' = [localTorn EXCEPT ![w] = a]
-           /\ gh' = gh \cup {"reapedSwappedIn"} \cup DeleteFlags(w)
+           /\ gh' = gh \cup DeleteFlags(w)
+    /\ hydRoot' = [hydRoot EXCEPT ![w] = "live"]
+    /\ hydContent' = [hydContent EXCEPT ![w] = storeContent]
+    /\ hydVer' = [hydVer EXCEPT ![w] = IF storeHead = "versioned" THEN storeVer ELSE 0]
+    /\ hydTorn' = [hydTorn EXCEPT ![w] = storeTorn]
     /\ Bump(0, 0, 0, 0, 1)
-    /\ UNCHANGED <<store, wPhase, wProbeRes, wDraining, commitCtx, lastHydrated, lockOwner, nextTurn, history>>
+    /\ UNCHANGED <<store, wProbeRes, wDraining, commitCtx, lastHydrated, lockOwner, nextTurn, history>>
+
+(* The sweep's reaper (session-manager.ts sweepIdleSessions, in this       *)
+(* process or in another one that shares the folder) takes a temp root     *)
+(* that is older than the reap age while its hydrate still runs. With the  *)
+(* third pass it moves the root away with one rename (discardLocalDir):    *)
+(* the root's name is gone. Before, it deleted inside the root in place:   *)
+(* the delete stops part-way while the extract writes (the root stays,     *)
+(* damaged), or it removes the root.                                       *)
+ReapRoot(w) ==
+    /\ wPhase[w] \in HydPhases /\ hydRoot[w] = "live"
+    /\ IF ReapByRename
+       THEN hydRoot' = [hydRoot EXCEPT ![w] = "taken"]
+       ELSE \E r \in {"damaged", "taken"} : hydRoot' = [hydRoot EXCEPT ![w] = r]
+    /\ UNCHANGED <<store, wPhase, wProbeRes, wDraining, local, commitCtx, lastHydrated, hydContent, hydVer, hydTorn,
+                   lockOwner, nextTurn, counters, history, gh>>
+
+(* The hydrate installs its temp root (session-store.ts swapInSessionDir). *)
+(* With the third pass the old folder leaves the session's name, then the  *)
+(* root is renamed into place: one rename of the entry that the reaper     *)
+(* takes. A root that the reaper took is not there: the install fails.     *)
+(* The old folder stays when the hydrate sees the missing root before it   *)
+(* moves the old folder away, and no folder stays when the reaper took the *)
+(* root after that. Before the third pass the hydrate moved a folder out   *)
+(* of the root: a damaged root gave a damaged session folder that the      *)
+(* hydrate reported as good. A preamble's hydrate then writes the marker   *)
+(* and clears the sentinel; the legacy hydrate writes neither. The flags   *)
+(* of a hydrate (HydrateFlags) are set only when the hydrate returns, from *)
+(* what it downloaded.                                                     *)
+HydrateInstall(w) ==
+    /\ wPhase[w] \in HydPhases
+    /\ LET swap == wPhase[w] = "hyd_swap"
+           m == IF swap THEN hydVer[w] ELSE 0
+           h == IF swap /\ hydVer[w] > 0 THEN hydContent[w] ELSE 0
+           returned ==
+                (IF hydContent[w] \notin committedContents THEN {"hydratedUncommitted"}
+                 ELSE IF hydVer[w] > 0 THEN {"hydratedCommitted"} ELSE {})
+                \cup (IF hydTorn[w] THEN {"hydratedTorn"} ELSE {})
+       IN
+       /\ wPhase' = [wPhase EXCEPT ![w] = "idle"]
+       /\ hydRoot' = [hydRoot EXCEPT ![w] = "none"]
+       /\ hydContent' = [hydContent EXCEPT ![w] = 0]
+       /\ hydVer' = [hydVer EXCEPT ![w] = 0]
+       /\ hydTorn' = [hydTorn EXCEPT ![w] = FALSE]
+       /\ CASE hydRoot[w] = "live" ->
+                /\ SetLocal(w, hydContent[w], m, h, FALSE)
+                /\ lastHydrated' = [lastHydrated EXCEPT ![w] = hydContent[w]]
+                /\ gh' = gh \cup returned \cup {"slowHydrateInstalled"} \cup DeleteFlags(w)
+            [] hydRoot[w] = "damaged" ->
+                /\ localDir' = [localDir EXCEPT ![w] = TRUE]
+                /\ localContent' = [localContent EXCEPT ![w] = hydContent[w]]
+                /\ localMarker' = [localMarker EXCEPT ![w] = m]
+                /\ localHash' = [localHash EXCEPT ![w] = h]
+                /\ localDirty' = [localDirty EXCEPT ![w] = FALSE]
+                /\ \E a \in {"anchor", "noanchor"} : localTorn' = [localTorn EXCEPT ![w] = a]
+                /\ lastHydrated' = [lastHydrated EXCEPT ![w] = hydContent[w]]
+                /\ gh' = gh \cup returned \cup {"hydratedDamaged"} \cup DeleteFlags(w)
+            [] OTHER ->
+                \* The root is gone: the hydrate fails.
+                /\ \/ /\ UNCHANGED local
+                      /\ gh' = gh \cup {"reapedHydrateFailed"}
+                   \/ /\ ReapByRename /\ localDir[w]
+                      /\ ClearLocal(w)
+                      /\ gh' = gh \cup {"reapedHydrateFailed"} \cup DeleteFlags(w)
+                /\ UNCHANGED lastHydrated
+    /\ UNCHANGED <<store, wProbeRes, wDraining, commitCtx, lockOwner, nextTurn, counters, history>>
 
 (* Clean terminal stuttering: only enabled when no worker is stuck mid-op. *)
 Done ==
@@ -950,32 +1005,36 @@ InGap(w) ==
 
 Next ==
     IF \E w \in Workers : InGap(w) THEN
-        \E w \in Workers : InGap(w) /\ (LegacyStep(w) \/ LegacyDelete(w))
+        /\ \E w \in Workers : InGap(w) /\ (LegacyStep(w) \/ LegacyDelete(w))
+        /\ UNCHANGED hydr
     ELSE
+        \/ /\ \E w \in Workers :
+                \/ Hydrate(w)
+                \/ StartTurn(w)
+                \/ LockLoss(w)
+                \/ CommitProbe(w)
+                \/ CommitWrite(w)
+                \/ \E kind \in {"ckpt", "deh", "sweep_ckpt", "sweep_deh"} : LegacyProbe(w, kind)
+                \/ LegacyStep(w)
+                \/ LegacyDelete(w)
+                \/ LegacyDeleteCrash(w)
+                \/ LegacyDeleteTear(w)
+                \/ IdleSweepLocalDelete(w)
+                \/ SweepDeleteTear(w)
+                \/ IdleSweepProbe(w)
+                \/ DrainStart(w)
+                \/ SweepDecide(w)
+                \/ WorkerExit(w)
+                \/ SwapTear(w)
+                \/ SwapCrashUnmarked(w)
+                \/ SwapCrashAbsent(w)
+                \/ ExtractTear(w)
+                \/ DiscardTear(w)
+           /\ UNCHANGED hydr
         \/ \E w \in Workers :
-            \/ Hydrate(w)
-            \/ StartTurn(w)
-            \/ LockLoss(w)
-            \/ CommitProbe(w)
-            \/ CommitWrite(w)
-            \/ \E kind \in {"ckpt", "deh", "sweep_ckpt", "sweep_deh"} : LegacyProbe(w, kind)
-            \/ LegacyStep(w)
-            \/ LegacyDelete(w)
-            \/ LegacyDeleteCrash(w)
-            \/ LegacyDeleteTear(w)
-            \/ IdleSweepLocalDelete(w)
-            \/ SweepDeleteTear(w)
-            \/ IdleSweepProbe(w)
-            \/ DrainStart(w)
-            \/ SweepDecide(w)
-            \/ WorkerExit(w)
-            \/ SwapTear(w)
-            \/ SwapCrashUnmarked(w)
-            \/ SwapCrashAbsent(w)
-            \/ ExtractTear(w)
-            \/ DiscardTear(w)
-            \/ ReapSwap(w)
-            \/ ReapExtract(w)
+            \/ \E kind \in {"swap", "extract"} : HydrateBegin(w, kind)
+            \/ ReapRoot(w)
+            \/ HydrateInstall(w)
         \/ Done
 
 Spec == Init /\ [][Next]_vars
@@ -1003,6 +1062,10 @@ TypeOK ==
     /\ wCondEtag \in [Workers -> 0..MaxEtag]
     /\ wNextVer \in [Workers -> 0..MaxVer]
     /\ lastHydrated \in [Workers -> 0..MaxContent]
+    /\ hydRoot \in [Workers -> {"none", "live", "taken", "damaged"}]
+    /\ hydContent \in [Workers -> 0..MaxContent]
+    /\ hydVer \in [Workers -> 0..MaxVer]
+    /\ hydTorn \in [Workers -> BOOLEAN]
     /\ lockOwner \in Workers \cup {"none"}
     /\ nextTurn \in 1..(MaxCommits + 1)
     /\ lockLosses \in 0..1
@@ -1027,12 +1090,14 @@ Inv_SavedTurnsKept ==
     \A c \in saved : storeHead # "none" /\ ~storeTorn /\ c \in basis[storeContent]
 
 (* P2. A turn starts only from saved content (or from nothing): never from *)
-(*     a partial folder, never from a turn that was not saved; and a       *)
-(*     hydrate never returns a blob built from a partial folder.           *)
+(*     a partial folder, never from a turn that was not saved; a hydrate   *)
+(*     never returns a blob built from a partial folder; and a hydrate     *)
+(*     that reports success leaves a whole copy of what it downloaded.     *)
 Inv_TurnBaseSaved ==
     /\ "turnOnTorn" \notin gh
     /\ "turnOnUnsaved" \notin gh
     /\ "hydratedTorn" \notin gh
+    /\ "hydratedDamaged" \notin gh
 
 (* P3. No write replaces the store's content with content that does not    *)
 (*     build on it.                                                        *)
@@ -1116,4 +1181,5 @@ W_NoTornLeft == "tornLeft" \notin gh
 W_NoStaleCopyDeleted == "staleCopyDeleted" \notin gh
 W_NoLegacyCondLost == "legacyCondLost" \notin gh
 W_NoReapedHydrateFailed == "reapedHydrateFailed" \notin gh
+W_NoSlowHydrateInstalled == "slowHydrateInstalled" \notin gh
 =============================================================================

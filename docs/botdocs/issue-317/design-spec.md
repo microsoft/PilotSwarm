@@ -203,7 +203,7 @@ Each limit has a witness case, and neither needs a hostile transition.
 
 | Left out | Why |
 |---|---|
-| The filesystem session store's own steps | It has the same contract on a local disk and no network outcomes. Since the third pass it uses the same local-folder rule, and its legacy write and check are one step under its lock. |
+| The filesystem session store's own steps | It has the same contract on a local disk and no network outcomes. Since the third pass it uses the same local-folder rule, and its legacy write and check run under its lock. |
 | Epoch chains above 0, more than one session, eviction timers | As in the first pass. |
 | Whether the Copilot runtime resumes a partial folder | The model assumes that it does. |
 | The sweep's candidate list after a restart | The model lets the sweep run at once. In the code, a turn must touch the session first. |
@@ -217,7 +217,7 @@ The third pass closes all three, in both session stores, and adds no flag, setti
 |---|---|---|
 | F1b: the preamble's discard leaves a partial folder | A folder that is being discarded first leaves its name by one rename. | One shared function, `discardLocalDir`, that every discard calls |
 | F2: a legacy upload replaces a versioned commit | A legacy write carries the condition of the probe that allowed it. | `uploadLegacyTar` in the blob store; the CAS lock in the filesystem store |
-| Reaper: a reaped temp root is put in place | The reaper takes a temp root by the same rename. A hydrate whose root is gone fails. | `discardLocalDir` in the reaper; `swapInSessionDir` in the hydrate |
+| Reaper: a reaped temp root is put in place | The reaper takes a temp root by the same rename. The hydrate installs its temp root by one rename of the same folder entry. Exactly one of the two succeeds. | `discardLocalDir` in the reaper; `swapInSessionDir` in the hydrate |
 
 ### One Rule for a Discarded Folder
 
@@ -228,7 +228,7 @@ The third pass keeps one copy, `discardLocalDir`, in the module that both stores
 |---|---|
 | Turn preamble (store empty, folder not trusted) | The session folder. This is finding F1b. |
 | Blob store and filesystem store: `dehydrate`, legacy `hydrate` | The session folder |
-| Blob store and filesystem store: `hydrateSnapshot`, legacy `hydrate` (through `swapInSessionDir`) | The old session folder, which moves into the hydrate's temp root |
+| Blob store and filesystem store: `hydrateSnapshot`, legacy `hydrate` (through `swapInSessionDir`) | The old session folder, before the new one is renamed into place |
 | Idle sweep and drain sweep | The session folder |
 | Session reset and epoch reset | The session folder |
 | The sweep's reaper | A hydrate temp root older than one hour. This is the reaper gap. |
@@ -284,7 +284,7 @@ A versioned commit uses the same rule, from the same function.
 | 2 | The checkpoint's probe sees the legacy blob and keeps its ETag `e1`. | Legacy blob, `e1` | Legacy copy |
 | 3 | Worker B commits turn 1 as version 1. | Version 1 (turn 1), `e2` | Legacy copy |
 | 4 | **Changed:** Worker A's checkpoint uploads with `If-Match: e1`. The store answers HTTP 412. Nothing is written. | Version 1 (turn 1), `e2` | Legacy copy, kept |
-| 5 | The checkpoint throws "wrote nothing: the stored snapshot changed after it was probed". The dehydrate logs it and goes on to its own probe. | Version 1 | Legacy copy |
+| 5 | The checkpoint throws "stopped: the stored snapshot changed after it was probed". The dehydrate logs it and goes on to its own probe. | Version 1 | Legacy copy |
 | 6 | That probe sees version 1. The dehydrate uploads nothing and releases the local files: the store wins. | Version 1 | Absent |
 
 | Who gets the lost write | What it does next |
@@ -295,8 +295,14 @@ A versioned commit uses the same rule, from the same function.
 | A later probe that sees a legacy head | It uploads with that head's ETag. Two legacy writers stay last-writer-wins, as before. |
 
 The filesystem store has no ETag.
-Its legacy write now makes the check and the write as one step under the CAS lock that its commit holds.
+Its legacy write now makes the check and the write under the CAS lock that its commit holds.
 If the check finds a versioned snapshot there, the write throws the same error and keeps the local files.
+The check reads the head file once.
+If the store cannot read that file, the head is unknown: the legacy write throws and writes nothing.
+Only a missing head file means "no snapshot".
+The lock gives the legacy write the same exclusion as a versioned commit in that store, and the same limits.
+One limit is open: another worker takes the lock over after 60 seconds, also from a holder that still runs.
+"What the Fix Does Not Cover" gives the trace, and open decision OD-1 gives the two options.
 
 ### Gap 3: The Reaper Takes the Temp Root of a Running Hydrate
 
@@ -314,17 +320,34 @@ The sweep cannot tell a crashed hydrate from a slow one.
 
 The user loses conversation history without an error, which breaks promises P1 and P2.
 
-With the fix, the reaper never deletes under a temp root's own name.
+With the fix, the reaper and the hydrate each make one rename of the same folder entry.
+The hydrate extracts the session files into the temp root itself, so the temp root is the new session folder.
+It takes only this session's folder from the archive; an archive without that folder fails.
+The reaper renames the temp root to a `.ps-evict-` name, then deletes it there.
+The hydrate renames the temp root to the session's name.
+Both renames act on one entry of one parent folder, so exactly one succeeds, also between two processes.
 
 | Step | What happens with the fix | Temp root | Session folder |
 |---|---|---|---|
 | 2 | **Changed:** the reaper moves the temp root to a `.ps-evict-` name with one rename, then deletes it there. | No folder under the root's name | Unsaved turn 2, sentinel |
-| 3 | The extract ends. The hydrate finds no root under the root's name. It throws "temp root was removed while the hydrate ran" and moves nothing. | None | Unsaved turn 2, sentinel |
-| 4 | The activity fails and is retried. The retry's preamble hydrates version 1 into a new temp root. | New root | Turn 1, marker at version 1 |
+| 3 | The extract ends. The hydrate finds no root under the root's name. It throws "temp root was removed while the hydrate ran" and puts nothing in place. | None | Unsaved turn 2, sentinel |
+| 4 | The activity fails and is retried. The retry's preamble hydrates version 1 into a new temp root and renames it into place. | Became the session folder | Turn 1, marker at version 1 |
 
-The rename and the hydrate's move cannot both succeed on the same folder.
-If the hydrate's move is first, the reaper takes a root that holds only the old folder.
-If the reaper's rename is first, the hydrate's move fails, because its source path no longer exists.
+The other order is safe too:
+
+| Order | Result |
+|---|---|
+| The reaper's rename is first | The hydrate's rename finds no entry and fails. No folder is put in place. |
+| The hydrate's rename is first | The reaper's rename finds no entry and does nothing. The session folder is whole. |
+
+The first form of this fix was not enough, and the review of the third pass found it.
+In that form the reaper renamed the temp root, and the hydrate renamed a folder inside the temp root.
+Those are two different entries.
+A rename finds the parent folder of its source first, and looks the source up afterwards.
+A reaper in another process could move the root and delete files between those two points.
+The hydrate's rename then still succeeded, on a damaged folder.
+One rename of one entry in both has no such point.
+
 The reap age stays at one hour.
 A hydrate that runs for more than one hour now fails and is retried; it never puts a damaged folder in place.
 
@@ -335,12 +358,18 @@ A hydrate that runs for more than one hour now fails and is retried; it never pu
 | Mode `pass2` | The second pass's code. Mode `fix` is now the third pass's code. |
 | Gap 1 | `DiscardTear` cannot fire in mode `fix`. |
 | Gap 2 | `LegacyProbe` records the condition. `LegacyStep` writes only if the condition holds; otherwise it reports the lost write and keeps the folder. |
-| Gap 3 | New hostile kind `reap` with `ReapSwap` and `ReapExtract`. Before mode `fix` they put a partial folder in place. In mode `fix` the hydrate fails. |
+| Gap 3 | New hostile kind `reap`. A slow hydrate is three steps: `HydrateBegin`, any steps of the other worker, `HydrateInstall`. `ReapRoot` may take the temp root in between. Before mode `fix` the install puts a partial folder in place. In mode `fix` the install fails; the old folder stays, or no folder stays. |
 | Deliberate faults | `legacy-no-condition` and `reap-in-place` turn one guard off each. `torn-local-replace` now also covers the preamble's discard. |
 
-No promise changed.
+No promise changed. Promise P2 now also says that a hydrate that reports success leaves a whole copy.
 The five cases that failed on purpose in the second pass now pass in mode `fix`.
 The same cases in mode `pass2` still fail, so the model can still show each defect.
+
+### Open Decision
+
+| ID | Open decision | Option A (recommended) | Option B |
+|---|---|---|---|
+| OD-1 | The filesystem store's lock can be taken from a live holder after 60 seconds. A stalled legacy write can then replace a versioned commit. | Accept this limit in this PR and file a follow-up. The blob store has no such lock: the storage service checks its condition. | Replace the lock in this PR with one that a live holder cannot lose, or fence the write. This also changes the store's versioned commit. |
 
 ## What the Fix Does Not Cover
 
@@ -348,6 +377,12 @@ The same cases in mode `pass2` still fail, so the model can still show each defe
 |---|---|---|
 | A hydrate that runs longer than the reap age | A hydrate extracts for more than one hour. The reaper takes its temp root; the hydrate fails and is retried. | Safe, but that hydrate does not complete while its extract needs more than one hour. |
 | Two legacy writers | Worker A and Worker B each upload a legacy copy of the same session. | Last writer wins, as before. Neither blob is versioned, so no promise names a winner. |
+| Two processes that share one local session folder and run the same session at once | Process A installs version 1 while process B, which installed version 2, writes its marker by path. The folder then holds version 1 under a version 2 marker. | Older than this change, found by the review of the third pass. Each worker normally has its own folder. Proposed as a follow-up. |
+| The filesystem store's lock (open decision OD-1) | Worker A's legacy write checks the head under the lock, then stalls for more than 60 seconds. Worker B takes the lock over and commits version 1. Worker A resumes and replaces version 1. | Open; review finding S2. Older than this change; the filesystem store only. That store's versioned commit has the same limit. |
+| The filesystem store's two-rename legacy write | The process dies between the rename of the archive and the rename of its metadata. | Older than this change; the filesystem store only. Proposed as a follow-up. |
+| A filesystem head file that names a version while its archive is missing | The head file says version 1 and the archive cannot be seen. The store's probe calls the head absent, and a legacy write goes on. | Older than this change. Proposed as a follow-up with OD-1. |
+| A session reset during a legacy write or a hydrate | The reset deletes the stored snapshot. A legacy write that probed before the reset then writes pre-reset files. | Older than this change. A reset is not a versioned commit, so no promise of this change covers it. Proposed as a follow-up. |
+| Two legacy operations of one session on one host | Both write their archive to the same temp file before the upload. | Older than this change. Proposed as a follow-up. |
 | A worker of an older build that shares the folder | An older reaper still deletes inside a temp root in place. | Out of scope: the rule holds only between builds that have it. |
 | Permanent storage outage (design limit) | Every probe fails forever. No commit and no legacy upload lands while storage is down; clean unmarked folders remain on disk. | Intentional fail-closed design limit; verified with `ss.outage-safe` and witness `wit.ss-outage-no-publish`. |
 | Legacy-only folder during worker drain with failed probes (design limit) | A legacy folder has no blob copy or newer local files than an older legacy blob. Its drain probe fails during `gracefulShutdown`, and the pod exits with ephemeral disk. | Intentional fail-closed trade-off to protect versioned snapshots; verified with witness `wit.ss-drain-legacy-lost` and control `ss.drain-survives-exit`. |
@@ -364,7 +399,7 @@ The same cases in mode `pass2` still fail, so the model can still show each defe
 | Keep a list of the temp roots that live hydrates own, and make the reaper skip them | It is new shared state, and it does not cover a second process that shares the folder. The rename is safe for both. |
 | Fix the preamble's discard with its own rename | It would be a fifth copy of the rule. One shared function gives one rule. |
 | Retry inside the store when a legacy write loses its condition | The callers already probe again on their next attempt. A loop in the store would hide the lost write. |
-| Give the filesystem store an ETag for legacy writes | Its CAS lock already makes the check and the write one step. |
+| Give the filesystem store an ETag for legacy writes | Its CAS lock already puts the check and the write in one locked step. The lock's own limit is open decision OD-1. |
 | Keep `probeSnapshot(...).catch(() => null)` in `sweepIdleSessions` and rely only on `blob-store.ts` | Still disconnects warm handles, releases workspaces, triggers redundant failing `checkpoint` and `dehydrate` probes, and fails open on custom stores without the blob fence. |
 | Probe before checking `_legacyPublishBlocker` in `sweepIdleSessions` | Holds dirty or cut first-turn folders, warm handles, workspaces, and background shells during a storage outage even though both branches delete them without upload. Checking `_legacyPublishBlocker` first preserves `#376` and `#382` reclaim behavior. |
 | Change `sweepIdleSessions` return type to `{ reclaimed, skipped }` | Breaks existing callers and tests expecting `Promise<number>`. Adding a read-only `evictionProbeSkipCount()` method preserves compatibility. |
@@ -385,7 +420,10 @@ The same cases in mode `pass2` still fail, so the model can still show each defe
 - During a storage outage, clean unmarked idle sessions remain on disk (with warm handles and workspaces untouched) until a later sweep succeeds. Marked folders and dirty or cut unmarked folders (`_legacyPublishBlocker`) still reclaim locally and release workspaces with zero storage probes.
 - During `gracefulShutdown` (`sweepIdleSessions(1)`), a failed probe leaves a clean unmarked folder on disk. If disk is ephemeral and no up-to-date legacy blob exists, that local state is lost on exit.
 - Re-checking `_drainKeepsCut` after the probe preserves cut-session protection when a drain starts mid-probe.
-- Third pass: a legacy `checkpoint` or `dehydrate` can now throw "wrote nothing: the stored snapshot changed after it was probed". Before, it replaced the snapshot.
+- Third pass: a legacy `checkpoint` or `dehydrate` can now throw "stopped: the stored snapshot changed after it was probed". Before, it replaced the snapshot.
+- Third pass: a filesystem legacy `checkpoint` or `dehydrate` throws when the store's head file exists and cannot be read or parsed. Before, it wrote.
+- Third pass: a hydrated session folder is the hydrate's temp root, renamed. Its mode is `0700`, as for a folder that the SDK creates, not the mode in the archive.
+- Third pass: a hydrate of an archive that does not hold this session's folder throws. Before, the legacy `hydrate` reported success without a session folder.
 - Third pass: the legacy upload passes `conditions` to `uploadFile`. A fake blob client that ignores `conditions` keeps its old behavior.
 - Third pass: the filesystem store's legacy `hydrate` extracts into a temp root, as its `hydrateSnapshot` does. The folder under the session's name is whole or absent.
 - Third pass: no flag, environment variable, config key, tool or event type is added.
@@ -419,3 +457,12 @@ The same cases in mode `pass2` still fail, so the model can still show each defe
 | Design limit: a legacy head counts as version 0 at commit | `pilotswarm` | `packages/sdk/src/blob-store.ts:765-774` | `07da727c3287c3bf15081e71349c9a38c4f35eb8` |
 | Regression tests of the second pass | `pilotswarm` | `packages/sdk/test/local/snapshot-hostile-environment.test.js` | `07da727c3287c3bf15081e71349c9a38c4f35eb8` |
 | Model binding of the second pass | `pilotswarm` | `docs/formal/session-orchestration/CORRESPONDENCE-07da727c-ss2.md` | `07da727c3287c3bf15081e71349c9a38c4f35eb8` |
+| Third pass: the one discard rule, the install by one rename, the lost-write error | `pilotswarm` | `packages/sdk/src/session-store.ts:60-83`, `packages/sdk/src/session-store.ts:87-89`, `packages/sdk/src/session-store.ts:105-119`, `packages/sdk/src/session-store.ts:144-149` | `c7a887ef1b7f8ad15830c54da8050b5f1ce43d04` |
+| Third pass: the extract of this session's folder only | `pilotswarm` | `packages/sdk/src/session-store.ts:578-601` | `c7a887ef1b7f8ad15830c54da8050b5f1ce43d04` |
+| Third pass: the condition of a write and the conditional legacy upload | `pilotswarm` | `packages/sdk/src/blob-store.ts:485-487`, `packages/sdk/src/blob-store.ts:496-518`, `packages/sdk/src/blob-store.ts:310`, `packages/sdk/src/blob-store.ts:454` | `c7a887ef1b7f8ad15830c54da8050b5f1ce43d04` |
+| Third pass: the filesystem store's check, its legacy write, and its lock | `pilotswarm` | `packages/sdk/src/session-store.ts:1011-1024`, `packages/sdk/src/session-store.ts:1083-1096`, `packages/sdk/src/session-store.ts:748-789` | `c7a887ef1b7f8ad15830c54da8050b5f1ce43d04` |
+| Third pass: the preamble's discard | `pilotswarm` | `packages/sdk/src/session-lifecycle.ts:343` | `c7a887ef1b7f8ad15830c54da8050b5f1ce43d04` |
+| Third pass: the sweep's reaper | `pilotswarm` | `packages/sdk/src/session-manager.ts:3035-3056` | `c7a887ef1b7f8ad15830c54da8050b5f1ce43d04` |
+| Third pass: the hydrates that install a temp root | `pilotswarm` | `packages/sdk/src/blob-store.ts:378-385`, `packages/sdk/src/blob-store.ts:852-860`, `packages/sdk/src/session-store.ts:977-985`, `packages/sdk/src/session-store.ts:1118-1125` | `c7a887ef1b7f8ad15830c54da8050b5f1ce43d04` |
+| Regression tests of the third pass | `pilotswarm` | `packages/sdk/test/local/snapshot-hostile-environment.test.js` | `c7a887ef1b7f8ad15830c54da8050b5f1ce43d04` |
+| Model binding of the third pass | `pilotswarm` | `docs/formal/session-orchestration/CORRESPONDENCE-c7a887ef-ss3.md` | `c7a887ef1b7f8ad15830c54da8050b5f1ce43d04` |

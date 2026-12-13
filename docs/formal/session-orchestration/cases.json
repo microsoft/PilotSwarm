@@ -12328,10 +12328,10 @@
   ],
   "properties": [],
   "deadlock": true,
-  "note": "Reaper race closed. Mode fix (none start): the sweep's reaper takes the temp root of a hydrate that still runs; the hydrate fails and puts nothing in place, so every promise holds.",
+  "note": "Reaper race closed. Mode fix (none start): a hydrate in three steps (download and extract, other steps, install); the sweep's reaper may take its temp root in between. The install and the reap are renames of one entry, so a reaped root is never put in place and every promise holds.",
   "batch": "ss3",
   "tlc": {
-   "comment": "ss.hostile-reap-none (ss3; expected PASS): Reaper race closed. Mode fix (none start): the sweep's reaper takes the temp root of a hydrate that still runs; the hydrate fails and puts nothing in place, so every promise holds.",
+   "comment": "ss.hostile-reap-none (ss3; expected PASS): Reaper race closed. Mode fix (none start): a hydrate in three steps (download and extract, other steps, install); the sweep's reaper may take its temp root in between. The install and the reap are renames of one entry, so a reaped root is never put in place and every promise holds.",
    "spec": "Spec",
    "constants": {
     "InitialHead": "\"none\"",
@@ -12392,10 +12392,10 @@
   ],
   "properties": [],
   "deadlock": true,
-  "note": "Reaper race closed. Mode fix (legacy start): the sweep's reaper takes the temp root of a hydrate that still runs; the hydrate fails and puts nothing in place, so every promise holds.",
+  "note": "Reaper race closed. Mode fix (legacy start): a hydrate in three steps (download and extract, other steps, install); the sweep's reaper may take its temp root in between. The install and the reap are renames of one entry, so a reaped root is never put in place and every promise holds.",
   "batch": "ss3",
   "tlc": {
-   "comment": "ss.hostile-reap-legacy (ss3; expected PASS): Reaper race closed. Mode fix (legacy start): the sweep's reaper takes the temp root of a hydrate that still runs; the hydrate fails and puts nothing in place, so every promise holds.",
+   "comment": "ss.hostile-reap-legacy (ss3; expected PASS): Reaper race closed. Mode fix (legacy start): a hydrate in three steps (download and extract, other steps, install); the sweep's reaper may take its temp root in between. The install and the reap are renames of one entry, so a reaped root is never put in place and every promise holds.",
    "spec": "Spec",
    "constants": {
     "InitialHead": "\"legacy\"",
@@ -12456,10 +12456,10 @@
   ],
   "properties": [],
   "deadlock": true,
-  "note": "Reaper race closed. Mode fix (versioned start): the sweep's reaper takes the temp root of a hydrate that still runs; the hydrate fails and puts nothing in place, so every promise holds.",
+  "note": "Reaper race closed. Mode fix (versioned start): a hydrate in three steps (download and extract, other steps, install); the sweep's reaper may take its temp root in between. The install and the reap are renames of one entry, so a reaped root is never put in place and every promise holds.",
   "batch": "ss3",
   "tlc": {
-   "comment": "ss.hostile-reap-versioned (ss3; expected PASS): Reaper race closed. Mode fix (versioned start): the sweep's reaper takes the temp root of a hydrate that still runs; the hydrate fails and puts nothing in place, so every promise holds.",
+   "comment": "ss.hostile-reap-versioned (ss3; expected PASS): Reaper race closed. Mode fix (versioned start): a hydrate in three steps (download and extract, other steps, install); the sweep's reaper may take its temp root in between. The install and the reap are renames of one entry, so a reaped root is never put in place and every promise holds.",
    "spec": "Spec",
    "constants": {
     "InitialHead": "\"versioned\"",
@@ -12518,10 +12518,10 @@
   ],
   "properties": [],
   "deadlock": true,
-  "note": "Reaper race closed. Mode fix (local-only start): the sweep's reaper takes the temp root of a hydrate that still runs; the hydrate fails and puts nothing in place, so every promise holds.",
+  "note": "Reaper race closed. Mode fix (local-only start): a hydrate in three steps (download and extract, other steps, install); the sweep's reaper may take its temp root in between. The install and the reap are renames of one entry, so a reaped root is never put in place and every promise holds.",
   "batch": "ss3",
   "tlc": {
-   "comment": "ss.hostile-reap-local-only (ss3; expected PASS): Reaper race closed. Mode fix (local-only start): the sweep's reaper takes the temp root of a hydrate that still runs; the hydrate fails and puts nothing in place, so every promise holds.",
+   "comment": "ss.hostile-reap-local-only (ss3; expected PASS): Reaper race closed. Mode fix (local-only start): a hydrate in three steps (download and extract, other steps, install); the sweep's reaper may take its temp root in between. The install and the reap are renames of one entry, so a reaped root is never put in place and every promise holds.",
    "spec": "Spec",
    "constants": {
     "InitialHead": "\"none\"",
@@ -13150,10 +13150,10 @@
   ],
   "properties": [],
   "deadlock": true,
-  "note": "The reaper race on the second pass's code: the sweep deletes inside the temp root of a running hydrateSnapshot, the delete stops part-way, and the hydrate puts the damaged folder in place with its marker; the next turn starts warm on it.",
+  "note": "The reaper race on the second pass's code: the sweep deletes inside the temp root of a running hydrateSnapshot, the delete stops part-way, and the hydrate puts the damaged folder in place with its marker and reports success.",
   "batch": "ss3",
   "tlc": {
-   "comment": "comparison.ss-pass2-reap-swap (ss3; expected safety): The reaper race on the second pass's code: the sweep deletes inside the temp root of a running hydrateSnapshot, the delete stops part-way, and the hydrate puts the damaged folder in place with its marker; the next turn starts warm on it.",
+   "comment": "comparison.ss-pass2-reap-swap (ss3; expected safety): The reaper race on the second pass's code: the sweep deletes inside the temp root of a running hydrateSnapshot, the delete stops part-way, and the hydrate puts the damaged folder in place with its marker and reports success.",
    "spec": "Spec",
    "constants": {
     "InitialHead": "\"none\"",
@@ -13214,10 +13214,10 @@
   ],
   "properties": [],
   "deadlock": true,
-  "note": "The reaper race on the second pass's code, legacy hydrate: the damaged folder goes in place without a sentinel; the next turn starts warm on it.",
+  "note": "The reaper race on the second pass's code, legacy hydrate: the damaged folder goes in place without a sentinel and the hydrate reports success.",
   "batch": "ss3",
   "tlc": {
-   "comment": "comparison.ss-pass2-reap-extract (ss3; expected safety): The reaper race on the second pass's code, legacy hydrate: the damaged folder goes in place without a sentinel; the next turn starts warm on it.",
+   "comment": "comparison.ss-pass2-reap-extract (ss3; expected safety): The reaper race on the second pass's code, legacy hydrate: the damaged folder goes in place without a sentinel and the hydrate reports success.",
    "spec": "Spec",
    "constants": {
     "InitialHead": "\"legacy\"",
@@ -13587,10 +13587,10 @@
   ],
   "properties": [],
   "deadlock": true,
-  "note": "Witness: the reaper takes a running hydrate's temp root and the hydrate fails.",
+  "note": "Witness: the reaper takes a running hydrate's temp root and the hydrate's install fails.",
   "batch": "ss3",
   "tlc": {
-   "comment": "wit.ss-reaped-hydrate-failed (ss3; expected safety): Witness: the reaper takes a running hydrate's temp root and the hydrate fails.",
+   "comment": "wit.ss-reaped-hydrate-failed (ss3; expected safety): Witness: the reaper takes a running hydrate's temp root and the hydrate's install fails.",
    "spec": "Spec",
    "constants": {
     "InitialHead": "\"legacy\"",
@@ -13607,6 +13607,44 @@
    },
    "invariants": [
     "W_NoReapedHydrateFailed"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.ss-slow-hydrate-installed",
+  "module": "SnapshotStore",
+  "config": "wit.ss-slow-hydrate-installed.cfg",
+  "mode": "impl",
+  "meaning": "witness",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_NoSlowHydrateInstalled"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Witness: a slow hydrate whose temp root the reaper did not take installs it, with other steps between its download and its install.",
+  "batch": "ss3",
+  "tlc": {
+   "comment": "wit.ss-slow-hydrate-installed (ss3; expected safety): Witness: a slow hydrate whose temp root the reaper did not take installs it, with other steps between its download and its install.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"legacy\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"reap\"}",
+    "MaxEnvFaults": "1"
+   },
+   "invariants": [
+    "W_NoSlowHydrateInstalled"
    ],
    "properties": [],
    "deadlock": true

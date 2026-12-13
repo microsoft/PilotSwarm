@@ -322,3 +322,4 @@ fault.ss-torn-discard	fault.ss-torn-discard.cfg	SnapshotStore
 ss.iso-torn-discard	ss.iso-torn-discard.cfg	SnapshotStore
 wit.ss-legacy-condition-lost	wit.ss-legacy-condition-lost.cfg	SnapshotStore
 wit.ss-reaped-hydrate-failed	wit.ss-reaped-hydrate-failed.cfg	SnapshotStore
+wit.ss-slow-hydrate-installed	wit.ss-slow-hydrate-installed.cfg	SnapshotStore

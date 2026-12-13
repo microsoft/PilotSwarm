@@ -59,7 +59,7 @@ checked exhaustively with TLC on `Attempts = {"a1","a2","a3"}` (safety) and
 `session-orchestration/SnapshotStore.tla` models one session's blob snapshot across two workers: the versioned commit
 with its conditional write, the turn preamble's warm, hydrated or fresh start, `hydrate`, the legacy `dehydrate` and
 `checkpoint`, the idle and drain sweeps (`packages/sdk/src/blob-store.ts`, `session-manager.ts`, `session-lifecycle.ts`,
-bound to `ae9b7389` by `session-orchestration/CORRESPONDENCE-ae9b7389-ss3.md`). Batch ss1 reproduced issue #317 on the code
+bound to `c7a887ef` by `session-orchestration/CORRESPONDENCE-c7a887ef-ss3.md`). Batch ss1 reproduced issue #317 on the code
 before its fix. Batch ss2 states six promises to the user as invariants and adds a hostile environment: an upload that
 lands while its reply is lost, a crash between two steps, a local delete or extract that stops part-way, and steps
 between a legacy path's probe and its upload. All 63 cases ran exhaustively with TLC: 63 of 63 as expected (30 PASS,
@@ -68,12 +68,13 @@ local folder that the next turn trusts or the sweep uploads (fixed at four sites
 a legacy upload after a stale probe (item 4 of the issue, open). The covered code carries `// TLA+:` comments; see
 "Code annotations" in the folder's README.
 
-Batch ss3 (third pass, 2026-12-12, bound to `ae9b7389` by `session-orchestration/CORRESPONDENCE-ae9b7389-ss3.md`) closes
+Batch ss3 (third pass, 2026-12-12, bound to `c7a887ef` by `session-orchestration/CORRESPONDENCE-c7a887ef-ss3.md`) closes
 the two open findings and a third gap: one discard rule for every local folder (`session-store.ts` `discardLocalDir`),
-a condition on the legacy upload, and a reaper that takes a hydrate's temp root by one rename (new hostile kind `reap`).
-The model has 88 cases: 88 of 88 as expected (48 PASS, 40 expected safety violations, 0 PARTIAL, 0 VOID; the largest
-case has 23,093,895 distinct states). The five cases that failed on purpose in batch ss2 pass on the third pass's
-code, and the same cases on the second pass's code (Mode `pass2`) still fail.
+a condition on the legacy upload, and a reaper and an install that are renames of one directory entry (new hostile kind
+`reap`: a slow hydrate is three steps, and the reaper may take its temp root in between). The model has 89 cases: 89 of
+89 as expected (48 PASS, 41 expected safety violations, 0 PARTIAL, 0 VOID; the largest case has 37,732,727 distinct
+states). The five cases that failed on purpose in batch ss2 pass on the third pass's code, and the same cases on the
+second pass's code (Mode `pass2`) still fail.
 
 ### Workflow custom-tool callback lifetime (2026-12-07)
 

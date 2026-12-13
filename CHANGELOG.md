@@ -13,17 +13,20 @@ turns (Fixes #317). No setting, event or public signature changes.
 - A legacy `checkpoint()` or `dehydrate()` writes only if the stored snapshot
   is still the one that it probed. `SessionBlobStore` sends `If-Match` on the
   probed ETag, or `If-None-Match: *`; `FilesystemSessionStore` checks under its
-  CAS lock. A write that loses throws `wrote nothing: the stored snapshot
-  changed after it was probed` and keeps the local files. The next attempt
-  probes again.
+  CAS lock, and stops when it cannot read the stored head. A write that loses
+  throws `stopped: the stored snapshot changed after it was probed` and keeps
+  the local files. The next attempt probes again.
 - Every delete or replace of a local session folder first moves the folder
   away with one rename. This covers the turn preamble's discard, `dehydrate`,
   `hydrate`, `hydrateSnapshot`, the sweep and a session reset, in both stores.
   A delete that stops part-way leaves no partial folder that a later turn
   trusts or the sweep uploads.
-- The sweep's reaper takes an old hydrate temp root by the same rename. A
-  hydrate that still runs then fails with `temp root ... was removed while the
-  hydrate ran` and is retried. It no longer puts a damaged folder in place.
+- The sweep's reaper takes an old hydrate temp root by the same rename, and a
+  hydrate installs its temp root by one rename of the same folder entry, so
+  exactly one of the two succeeds. A hydrate whose root was reaped fails with
+  `temp root ... was removed while the hydrate ran` and is retried. It no
+  longer puts a damaged folder in place. A hydrate takes only its own
+  session's folder from an archive; an archive without that folder fails.
 
 `docs/formal/session-orchestration/SnapshotStore.tla` models these paths
 across two workers.
