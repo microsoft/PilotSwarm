@@ -14,12 +14,15 @@ Three new test files prove the fix. Each regression case fails on the base and p
 
 ## Environment
 
-All commands run on the dev pod, in the worktree `/workspace/tasks/pilotswarm-issue-513`. No test needs PostgreSQL, a model or a browser.
+All commands run on the dev pod, in the worktree `/workspace/tasks/pilotswarm-issue-513`. No test needs a model or a browser.
+
+The new tests need no database. Three existing cases start a real worker and need PostgreSQL. They are in `empty-system-turn.test.js` and `workflow-agent-initial-tool.test.js`. A disposable PostgreSQL 16 serves them. It runs under `/workspace/pg/pilotswarm-issue-513` on port 55613, with trust authentication on the loopback address only.
 
 ```bash
 source /workspace/env.sh
 unset PGHOST PGPORT PGUSER PGPASSWORD PGDATABASE PGSSLMODE AZURE_CLIENT_ID AZURE_TENANT_ID AZURE_FEDERATED_TOKEN_FILE
 cd /workspace/tasks/pilotswarm-issue-513
+export DATABASE_URL=postgresql://postgres@127.0.0.1:55613/postgres
 ```
 
 ## New tests: the worker records the opening prompt
@@ -40,6 +43,7 @@ cd packages/sdk && node ../../node_modules/vitest/vitest.mjs run test/local/open
 | A retry adds nothing when a marked record exists | Guard | `retryCount: 1`, the catalog returns a marked record | No record | Passes |
 | A retry adds nothing when a held copy exists | Guard | `retryCount: 1`, the catalog returns a `budgetQueued` record with equal content | No record | Passes |
 | A retry adds nothing when the read fails | Guard | `retryCount: 1`, the read throws | No record; the turn still runs | Passes |
+| A first attempt reads nothing | Regression | First attempt, a catalog whose read is counted | One record; the read is never called | Fails: no record |
 | Runtime bootstrap prompts stay out | Guard | `Continue on gpt-5.` with no sender; the internal wake-up text with a system sender; the carried-steers wake | No prompt record | Passes |
 | A held session's wake-up records nothing | Guard | The internal wake-up text, `stashedPrompts` holding the kickoff, a system sender | No prompt record | Passes |
 | A person's prompt has no marker | Guard | No `bootstrap`, a person's sender | One record without a `bootstrap` key | Passes |
@@ -60,8 +64,8 @@ cd packages/app && node --test ui/core/test/opening-prompt-row.test.mjs
 | The row names the sender and opens to the full text | Regression | The same history | The line text holds `agent-manager · task: first prompt`; the body holds the second line of the task | Fails |
 | The terminal names the sender | Regression | The same history, terminal mode | The first row holds `agent-manager · task`, and no line holds `You` | Fails: labelled `You` |
 | Live append agrees with bulk load | Regression | The same events appended one by one | The same lines as the bulk load | Fails: a `chatCall` line |
-| A later agent message is still a call row | Guard | An agent `user.message` without the marker after the opening prompt | One `chatCall` line for it | Passes |
-| A system kickoff looks as before | Guard | Marker, system sender `dobby kickoff` | `systemNotice` holding `dobby kickoff: opening instruction` | Passes |
+| A later agent message is still a call row | Regression | An agent `user.message` without the marker after the opening prompt | One `systemNotice` row for the opening prompt and one `chatCall` line for the later message | Fails: two `chatCall` lines |
+| A system kickoff looks as before | Guard | System sender `dobby kickoff`, with the marker and as a held copy | `systemNotice` holding `dobby kickoff: opening instruction` | Passes |
 | A person's marked message stays a message | Guard | Marker with a person's sender | An ordinary message row, no `systemNotice` | Passes |
 | The predicates | Regression | `isOpeningPromptMessage` on six message shapes; `isAgentKickoffMessage` on the agent shape | As in the implementation spec; `isAgentKickoffMessage` stays false for an agent | Fails: the predicate does not exist |
 
@@ -83,6 +87,11 @@ cd packages/sdk && node --test test/unit/session-dumper-opening-prompt.test.mjs
 ## Existing tests that cover the touched code
 
 These files run unchanged. The first run is on the base, the second on the fix. Both must pass with the same counts.
+
+| Run | `test/local`, five files | `test/unit`, six files | `npm run test:ui` |
+|---|---|---|---|
+| Base `e72cfe00e` | 132 passed | 41 passed | 2,142 passed |
+| Fix | 132 passed, plus the 15 new cases | 41 passed, plus the 3 new cases | 2,142 passed, plus the 9 new cases |
 
 ```bash
 cd packages/sdk && node ../../node_modules/vitest/vitest.mjs run \

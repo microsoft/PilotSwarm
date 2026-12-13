@@ -1,5 +1,5 @@
 import { COMPOSITION_TURN_ACTIVITY_NAMES, HANDOFF_ACTIVITY_NAMES, TURN_CONTROL_ACTIVITY_NAMES, WORKFLOW_INTAKE_TURN_ACTIVITY_NAMES, routeHandoffActivity, routedActivityName, registerHandoffActivity, registerTurnControlActivity, registerWorkflowIntakeTurnActivity, registerToolCompositionTurnActivity, routeToolCompositionActivity, routeTurnControlActivity, routeWorkflowRequestActivity, routeWorkspaceActivity, type ActivityRoutingContract } from "./activity-routing.js";
-import { agentSender, sessionIdOfInstance } from "./message-sender.js";
+import { agentSender, normalizeMessageSender, sessionIdOfInstance } from "./message-sender.js";
 import { spawnAgentAdmission, spawnAgentCreationBudget, WORKFLOW_CHILD_BUDGET_MAX } from "./child-budget.js";
 import { sessionSummaryTitlePrompt, sessionTitleChangedForRecord } from "./session-title.js";
 import { buildCopilotV2SessionModelConfig, createCopilotClient, sendCopilotPrompt, stopCopilotClient, textOnlyCopilotSessionOptions } from "./copilot-client.js";
@@ -851,6 +851,25 @@ export function isQuietSystemOnlyTurn(input: {
         && input.intake !== true
         && (input.attachments ?? 0) === 0;
 }
+
+/**
+ * Issue 513: whether a bootstrap turn's prompt is a session's opening prompt, which the turn records as a message.
+ *
+ * A bootstrap prompt that somebody sent carries that sender: an agent definition's kickoff, a manager's opening
+ * message, a spawn's task, a Workflow session's kickoff, a regeneration distiller's seed. The bootstrap prompts the
+ * runtime makes for itself are nobody's words and stay out of the transcript: they carry no sender ("Continue on
+ * <model>.", a regeneration's grounding prompt), or they are the system-only turn's prompt (a wake-up after a budget
+ * or workspace hold, a turn that carries only a system note).
+ */
+export function isSessionOpeningPrompt(input: { bootstrap?: boolean; sender?: unknown }, promptForRecord: string): boolean {
+    if (input.bootstrap !== true) return false;
+    if (normalizeMessageSender(input.sender) === undefined) return false;
+    const bare = promptForRecord.trim();
+    return bare.length > 0 && bare !== SYSTEM_ONLY_TURN_PROMPT;
+}
+
+/** Issue 513: how many of a session's first prompt records a retry reads to see whether its opening prompt is there. */
+const OPENING_PROMPT_SCAN_LIMIT = 20;
 
 /**
  * The workflow notices that say they need no answer: a send state's message (WORKFLOW_UPDATE type `message`, "Use it as
@@ -5167,6 +5186,10 @@ export function registerActivities(
             // 1.0.81: a turn that only runs carried steers records nothing new;
             // the steers are already in the transcript.
             const isCarriedWake = promptForRecord === CARRIED_STEERS_WAKE_PROMPT;
+            // Issue 513: a bootstrap prompt is recorded when it is the session's opening prompt (somebody sent it: it
+            // carries a sender). Before, no bootstrap prompt was recorded, so a session that an agent, an agent
+            // definition or a Workflow started had a transcript that began at the agent's first answer.
+            const isOpeningPrompt = !isTimerPrompt && !isCarriedWake && isSessionOpeningPrompt(input as any, promptForRecord);
             // v1.0.47: when the orchestration tagged the turn with one or
             // more clientMessageIds (the UI-generated identities of the
             // contributing local outbox items), persist them on the durable
@@ -5210,8 +5233,26 @@ export function registerActivities(
                     });
                 }
             }
-            if (catalog && !isTimerPrompt && !input.bootstrap && !isCarriedWake && promptForRecord
-                && (!isRetryAttempt || (tc && incomingClientMessageIds.length > 0))) {
+            // Issue 513: an opening prompt has no client message id, so turn start cannot tell whether an earlier
+            // attempt recorded it. A retry therefore reads the session's first prompt records, and records the prompt
+            // only when none of them is an opening prompt (the marker) or holds the same text (the copy the budget or
+            // workspace hold recorded). An earlier attempt that failed before turn start recorded nothing, and its
+            // retry repairs that. A read that fails records nothing: the prompt is never shown twice.
+            let openingPromptOwed = false;
+            if (catalog && isOpeningPrompt && isRetryAttempt && !(tc && incomingClientMessageIds.length > 0)) {
+                try {
+                    const first = await catalog.getSessionEvents(
+                        input.sessionId, undefined, OPENING_PROMPT_SCAN_LIMIT, ["user.message", "system.message"]);
+                    openingPromptOwed = !first.some((event: any) =>
+                        event?.data?.bootstrap === true || event?.data?.content === promptForRecord);
+                } catch (error: any) {
+                    activityCtx.traceInfo(
+                        `[runTurn] could not read the first prompt records of ${input.sessionId}; `
+                        + `this retry does not record the opening prompt: ${error?.message ?? error}`);
+                }
+            }
+            if (catalog && !isTimerPrompt && (!input.bootstrap || isOpeningPrompt) && !isCarriedWake && promptForRecord
+                && (!isRetryAttempt || (tc && incomingClientMessageIds.length > 0) || openingPromptOwed)) {
                 const eventData: Record<string, unknown> = { content: promptForRecord };
                 if (incomingClientMessageIds.length > 0) {
                     eventData.clientMessageIds = incomingClientMessageIds;
@@ -5242,6 +5283,9 @@ export function registerActivities(
                 if (eventAttachments.length > 0) {
                     eventData.attachments = eventAttachments;
                 }
+                // Issue 513: the marker tells a reader of the events (and the UI) the session's opening prompt
+                // from a later message of the same sender.
+                if (isOpeningPrompt) eventData.bootstrap = true;
                 promptRecords.push({
                     eventType: isInternalSystemPrompt(promptForRecord, stampedSender) ? "system.message" : "user.message",
                     data: eventData,

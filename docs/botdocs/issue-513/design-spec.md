@@ -106,6 +106,7 @@ When the read on a retry fails, the worker adds nothing. A missing row is the sm
 | Sessions created before the change | A child spawned on 0.8.24 | No record exists. The pane starts at the first answer, as before. |
 | A held session's sender | A session held by the budget gate at creation | The hold path labels the prompt `agent kickoff`, not the real sender. That code is orchestration code and stays as it is. |
 | First attempt recorded, retry held by the budget gate | Attempt 1 fails after the record; the budget runs out before attempt 2 | The hold path writes a second record. The orchestration writes it, so this change cannot stop it. |
+| First attempt failed early, retry held by the workspace gate | Attempt 1 fails before the record step; the folder is gone at attempt 2 | The hold path skips its record for a retry. No record exists. This gap exists today for every prompt. |
 | System agents | The sweeper's `initialPrompt` | It starts through the orchestration input with no sender. It is not recorded. |
 | A kickoff wrapped whole in `[SYSTEM: ...]` | A definition whose `initialPrompt` is `[SYSTEM: Start.]` | The orchestration moves it into the turn's system note. It is recorded as `system.message`, as today. |
 
