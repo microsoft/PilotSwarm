@@ -136,3 +136,40 @@ On the `delete` command path (`cancelSession` with `deleteAfterCancel = true`):
 - The parent notice is one step that always succeeds. In the code a failed `sendToSession` is caught and logged (`turn.ts` 368-378), so the parent is not told. `Inv_ExhaustedNotifiesParent` does not cover that failure.
 - `RetryExhausted` is one atomic step. The code makes separate durable calls in this order: `writeLatestResponse`, `updateCmsState`, `recordSessionEvent`, `sendToSession`. A status read between two of them is not modelled; `StatusRead` is enabled only after the whole step.
 - `OwnedRetry.tla` allows at most one retry exhaustion per trace, so `parentCount <= 1` in `Inv_ExhaustedNotifiesParent` bounds single-exhaustion traces (in code, each exhausted turn notifies `parentSessionId` once, so a later follow-up turn that also exhausts sends a second notice).
+
+## Additional 1.0.88 change: drop resolved interrupted wait timers (issue #517)
+
+When a child update digest (`processPendingChildDigest`) or a runtime child Workflow
+end notice (`[WORKFLOW_UPDATE ... type=ended]` with `workflowRuntimeSender("ended")`)
+interrupts an active `wait` timer:
+
+1. `queue.ts` (`drain`, `releaseTimerForQueuedWork`, `processPendingChildDigest`,
+   tagged `// TLA+: docs/formal/session-orchestration/TimerInterrupt.tla Handle`)
+   classifies child digests and runtime child Workflow `ended` notices as
+   `interruptKind: "child"`. User prompts, answers, and forged prompts keep
+   `interruptKind: "user"`; non-interactive queued work (such as workflow intake
+   messages/requests or queued timers) omits `interruptKind`.
+2. `turn.ts` (`schedulePostTurnContinuation`, tagged
+   `// TLA+: docs/formal/session-orchestration/TimerInterrupt.tla FinishReply`)
+   drops `state.interruptedWaitTimer` on `result.type === "completed"` when
+   `interruptKind === "child"`, the post-turn `refreshTrackedSubAgents` call
+   succeeded (`childListing !== null`), and `hasActiveChildrenOrWorkflows(state)`
+   is false (no `waitingForAgentIds`, no pending `spawn_agent`/`message_agent`/
+   `wait_for_agents` action, and every tracked child/Workflow satisfies
+   `isAgentWaitSettledStatus`).
+3. `case "stopped"`, user prompts, `set_model`, non-ended workflow intake, and
+   failed child-listing refreshes preserve the resumed wait.
+
+### TLC verification summary (issue #517, `TimerInterrupt` + `TimerHandoff`)
+
+Ran SANY + TLC 2.19 (`tla2tools.jar` v1.7.4, OpenJDK 21, `-workers 2`, `-Xmx2g`)
+on all 15 `TimerInterrupt` cases and both `TimerHandoff` cases:
+
+| Group | Cases | Result |
+|---|---|---|
+| Existing `TimerHandoff` (`timer.handoff`, `fault.no-timer-restore`) | 2 | 2 of 2 matched expected verdict (1 PASS: 800 distinct states; 1 safety: `NoStrandedTimer`) |
+| Existing `TimerInterrupt` near-deadline cases | 5 | 5 of 5 matched expected verdict (3 PASS, 2 safety: `NoLostTimer`) |
+| New 1.0.88 fix (`timer.wait-drop-resolved-child`) | 1 | PASS (8,266 states generated, 7,831 distinct states, 0 errors across all 7 invariants) |
+| New 1.0.87 comparison (`comparison.wait-1-0-87-always-resume`) | 1 | Expected safety violation (`NoDuplicateTurnAfterResolvedChild`) |
+| New deliberate faults (`fault.wait-drop-{user,active,unverified,on-stop,pending-action}`) | 5 | 5 of 5 expected safety violations, each tripping its own guard invariant |
+| New non-vacuity witnesses (`wit.wait-drop-resolved-workflow`, `wit.wait-keep-active-child`, `wit.wait-keep-user-interrupt`) | 3 | 3 of 3 expected reachability counterexamples |
