@@ -163,16 +163,19 @@ Migration `0110` and the paging tests pass on both providers.
 
 ### Failures of the full run
 
-Of the 18 failures, 17 have a known cause or pass on a re-run of the same commit.
+Of the 18 failures, 3 have a known cause and 14 pass on a re-run of the same commit.
 The last one is a live-model answer. A probe shows that this change does not alter what the model is shown.
 A second full run of the batch branch used the same model pool during this run.
 
 | Tests | Provider | Cause | Evidence |
 |---|---|---|---|
-| `model-catalog-truth.test.js` (1) and `model-selection.test.js` (2) | PostgreSQL | Not from any change. The model catalog of the dev workspace has no `claude-sonnet-5`. | The error text is the one in the batch's report. The same 3 tests fail on `origin/main` and in every run of the batch. |
-| 13 tests in 10 files that call a live model | PostgreSQL | The test environment. The model pool refused calls with a token rate limit. | The log holds `MODEL_HTTP_429` and "exceeded token rate limit". A re-run of the 10 files on the same commit passed: 53 of 53 tests. |
+| `model-catalog-truth.test.js` (1) and `model-selection.test.js` (2) | PostgreSQL | Not from any change. The model catalog of the dev workspace has no `claude-sonnet-5`. | The error names the missing model. The catalog file on the pod lists two other models. The batch's report shows the same 3 failures on `origin/main`. |
+| 13 tests in 10 files that call a live model | PostgreSQL | Not reproducible on the same commit. A token rate limit of the model pool is shown for 4 of the 13. For the other 9 it is likely, and not traced per test. | A re-run of the 10 files on the same commit passed: 53 of 53 tests. The failure text or the file's log names the rate limit for 4 tests. The PostgreSQL phase logged 64 rate-limit lines. |
 | `sweeper-final-check.test.js`, case T4 (cleanup) | HorizonDB | The test environment. The test saw an index build of another test file wait on a lock in the shared database. | A re-run on the same commit passed: 18 of 18. The batch branch's run failed the sister case T4 (prune) in the same window. |
 | `contracts.test.js`, "LLM Sees Exact Always-On Toolset" | HorizonDB | The answer of a live model. It must repeat all 78 tool names. It left names out or returned an empty list. | The model is shown the same input with and without this change (next table). The test fails on both commits: 3 of 5 runs here, 2 of 4 on the batch head. The run counts are too small to compare the two rates. |
+
+The 4 tests with a logged rate limit are in `workflow-default-worker-agent-real-model` (1), `workflow-notice-empty-answer-real-model` (1) and `workflow-release-features-real-model` (2).
+One more session, in `cms-seq-nodemap`, recorded a failed model call of an unknown kind.
 
 The 10 files of the second row, with their failed tests in brackets:
 `cms-seq-nodemap` (1), `durability` (1), `fault-injection-live` (1), `turn-control` (2), `wait-affinity` (1),
