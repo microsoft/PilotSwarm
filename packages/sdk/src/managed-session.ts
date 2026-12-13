@@ -1861,6 +1861,7 @@ export class ManagedSession {
      * and applied to error unwinds so a forced settle/disconnect is not
      * misclassified as a retryable error.
      */
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla RunOk, RunErr, RunStop, RunDead
     async runTurn(prompt: string, opts?: TurnOptions): Promise<TurnResult> {
         this.nativeFeatureRevoked = false;
         this.nativeAdmissionFence = null;
@@ -1919,6 +1920,7 @@ export class ManagedSession {
                 }
             }
             // A stop can arrive DURING cleanup. Classify only after it settles.
+            // TLA+: docs/formal/session-consistency/TurnConsistency.tla RunStop
             if (this.stopRequest) {
                 return {
                     type: "stopped",
@@ -1930,6 +1932,7 @@ export class ManagedSession {
             // never an activity failure (review S3: also when stdio closed before the process's exit event).
             if (failed) {
                 const lost = lostBy ?? await this.transportLossOf(turnError);
+                // TLA+: docs/formal/session-consistency/TurnConsistency.tla RunDead
                 if (lost) return { type: "error", message: lost, transportLoss: true };
                 throw turnError;
             }
@@ -2186,6 +2189,7 @@ export class ManagedSession {
     }
 
     /** Issue 329: this session's runtime process exited, so the session can never run again. */
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla RunDead, Open
     get runtimeLost(): boolean {
         return Boolean(this.runtimeWatch?.exit());
     }

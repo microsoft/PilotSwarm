@@ -234,6 +234,7 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
      * Dehydrate a session: tar, upload, remove local files.
      * Frees the worker slot for another session.
      */
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla SweepProbe, SweepUpload
     async dehydrate(sessionId: string, meta?: Record<string, unknown>, epoch?: number): Promise<void> {
         const sessionDir = path.join(this.sessionStateDir, sessionId);
         logBlobStore("info", sessionId, "dehydrate start", {
@@ -247,6 +248,7 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
         // legacy Put would replace both content and the CAS metadata
         // (psver/psturnkey/pssha). Degrade to release: free local files.
         try {
+            // TLA+: docs/formal/session-consistency/TurnConsistency.tla SweepProbe
             const head = await this.headSnapshot(sessionId, epoch);
             if (head.exists && !head.legacy) {
                 logBlobStore("warn", sessionId, "dehydrate skipped upload: versioned snapshot exists; releasing local files only", {
@@ -261,6 +263,7 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
                 container: this.containerName,
                 error: errorMessage(probeErr),
             });
+            // TLA+: docs/formal/session-consistency/TurnConsistency.tla SweepProbe
             throw probeErr;
         }
         // Epoch chains are versioned-only: the Put below writes the legacy
@@ -298,6 +301,7 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
                 tarSizeBytes,
                 codec,
             });
+            // TLA+: docs/formal/session-consistency/TurnConsistency.tla SweepUpload
             await tarBlob.uploadFile(tarPath, { metadata: { pscodec: codec, psraw: String(rawSizeBytes) } });
 
             // Upload metadata
@@ -350,6 +354,7 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
 
         // Always download from blob — overwrite any stale local files
         if (fs.existsSync(sessionDir)) {
+            // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open, RestoreCrash
             fs.rmSync(sessionDir, { recursive: true, force: true });
         }
 
@@ -384,6 +389,7 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
      * Checkpoint: upload current session state to blob without removing local files.
      * Used for crash resilience — the session stays warm in memory.
      */
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla SweepProbe, SweepUpload
     async checkpoint(sessionId: string, epoch?: number): Promise<void> {
         const sessionDir = path.join(this.sessionStateDir, sessionId);
         if (!fs.existsSync(sessionDir)) {
@@ -535,6 +541,7 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
     }
 
     /** Delete a dehydrated session from blob storage (epoch >= 1: only that epoch's chain). */
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open
     async delete(sessionId: string, epoch?: number): Promise<void> {
         logBlobStore("info", sessionId, "delete start", {
             container: this.containerName,
@@ -623,22 +630,26 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
         };
     }
 
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Probe, Cas, Sweep, SweepProbe
     private async headSnapshot(sessionId: string, epoch?: number): Promise<SnapshotProbe & { etag?: string }> {
         const blob = this.containerClient.getBlockBlobClient(this.snapshotBlobName(sessionId, epoch));
         try {
             const props = await blob.getProperties();
             return this.probeFromMetadata(props.metadata as Record<string, string> | undefined, props.etag);
         } catch (error: any) {
+            // TLA+: docs/formal/session-consistency/TurnConsistency.tla Probe, Sweep, SweepProbe
             if (isBlobNotFound(error)) return { exists: false, version: 0 };
             throw error;
         }
     }
 
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Probe, Sweep
     async probeSnapshot(sessionId: string, epoch?: number): Promise<SnapshotProbe> {
         const { etag: _etag, ...probe } = await this.headSnapshot(sessionId, epoch);
         return probe;
     }
 
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Cas
     async commitSnapshot(sessionId: string, input: SnapshotCommitInput, epoch?: number): Promise<SnapshotCommitResult> {
         const sessionDir = path.join(this.sessionStateDir, sessionId);
         const snapshot = await waitForSessionSnapshot(this.sessionStateDir, sessionId);
@@ -765,6 +776,7 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
         }
     }
 
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Hyd, Rec, Adopt
     async hydrateSnapshot(sessionId: string, epoch?: number): Promise<SnapshotHydrateResult> {
         const sessionDir = path.join(this.sessionStateDir, sessionId);
         const blob = this.containerClient.getBlockBlobClient(this.snapshotBlobName(sessionId, epoch));
@@ -789,6 +801,7 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
                 }
                 faultPoint("store.hydrate.before-swap");
                 fs.rmSync(sessionDir, { recursive: true, force: true });
+                // TLA+: docs/formal/session-consistency/TurnConsistency.tla RestoreCrash
                 fs.renameSync(extracted, sessionDir);
             } finally {
                 fs.rmSync(tempRoot, { recursive: true, force: true });

@@ -717,11 +717,13 @@ export class FilesystemSessionStore implements SessionStateStore, VersionedSnaps
         };
     }
 
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Probe, Sweep
     async probeSnapshot(sessionId: string, epoch?: number): Promise<SnapshotProbe> {
         const { meta: _meta, ...probe } = this.probeUnlocked(sessionId, epoch);
         return probe;
     }
 
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Cas
     async commitSnapshot(sessionId: string, input: SnapshotCommitInput, epoch?: number): Promise<SnapshotCommitResult> {
         const sessionDir = path.join(this.sessionStateDir, sessionId);
         const snapshot = await waitForSessionSnapshot(this.sessionStateDir, sessionId);
@@ -817,6 +819,7 @@ export class FilesystemSessionStore implements SessionStateStore, VersionedSnaps
         }
     }
 
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Hyd, Rec, Adopt
     async hydrateSnapshot(sessionId: string, epoch?: number): Promise<SnapshotHydrateResult> {
         // Read tar + meta as one consistent unit vs. concurrent commits.
         const { stagedTar, meta } = await this.withCasLock(sessionId, () => {
@@ -893,6 +896,7 @@ export class FilesystemSessionStore implements SessionStateStore, VersionedSnaps
         return probe.exists && !probe.legacy;
     }
 
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla SweepProbe, SweepUpload
     async dehydrate(sessionId: string, meta?: Record<string, unknown>, epoch?: number): Promise<void> {
         const sessionDir = path.join(this.sessionStateDir, sessionId);
         if (this.hasVersionedSnapshot(sessionId, epoch)) {
@@ -1015,6 +1019,7 @@ export class FilesystemSessionStore implements SessionStateStore, VersionedSnaps
         return fs.existsSync(this.currentTarPath(sessionId, this.readStoredMeta(sessionId)));
     }
 
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open
     async delete(sessionId: string, epoch?: number): Promise<void> {
         if (!isLegacyEpoch(epoch)) {
             this.deleteEpochObjects(sessionId, epoch);

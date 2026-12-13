@@ -753,6 +753,7 @@ export class PilotSwarmClient {
         this.nestingLevels.delete(sessionId);
 
         // CMS: soft-delete (source of truth)
+        // TLA+: docs/formal/session-consistency/TurnConsistency.tla Delete
         await this._catalog.softDeleteSession(sessionId);
         this.sessionEventHandles.get(sessionId)?._closeEventSubscriptions();
         this.sessionEventHandles.delete(sessionId);
@@ -1431,6 +1432,7 @@ export class PilotSwarmClient {
 
     /** @internal */
     async _getSessionInfo(sessionId: string, options?: { includeResultSource?: boolean }): Promise<PilotSwarmSessionInfo> {
+        // TLA+: docs/formal/session-consistency/TurnConsistency.tla ClientReadRow
         const cmsRow = await this._catalog.getSession(sessionId);
 
         // Merge with live customStatus for real-time fields
@@ -1440,6 +1442,7 @@ export class PilotSwarmClient {
 
         if (this.duroxideClient) {
             try {
+                // TLA+: docs/formal/session-consistency/TurnConsistency.tla ClientReadStatus
                 orchStatus = await this.duroxideClient.getStatus(orchestrationId);
                 if (orchStatus.customStatus) {
                     try {
@@ -1519,6 +1522,7 @@ export class PilotSwarmClient {
             await store?.recordControllerFailed({ workflowSessionId: sessionId, message }).catch(() => {});
         } else if (cmsRow) {
             // TLA+: docs/formal/session-orchestration/OwnedRetry.tla StatusRead
+            // TLA+: docs/formal/session-consistency/TurnConsistency.tla ClientReadStatus
             const recoveredState = resolveStaleRunningRowRecovery({
                 rowState: cmsRow.state,
                 status: customStatus?.status,
@@ -1526,6 +1530,7 @@ export class PilotSwarmClient {
                 sessionKind: cmsRow.sessionKind,
             });
             if (recoveredState) {
+                // TLA+: docs/formal/session-consistency/TurnConsistency.tla ClientWrite
                 await this._catalog.updateSession(sessionId, {
                     state: recoveredState,
                     lastError: null,
