@@ -5710,7 +5710,6 @@ export function registerActivities(
                                 data: {
                                     ...d,
                                     modelId: visionInfo?.modelId ?? null,
-                                    ...(d.reason === "vision_check_failed" && visionLookupError ? { error: visionLookupError } : {}),
                                 },
                             })), workerNodeId),
                             (msg) => activityCtx.traceInfo(msg),

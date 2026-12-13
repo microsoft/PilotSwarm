@@ -614,7 +614,9 @@ for (const sdkVersion of ["v1", "v2"]) {
         assert.equal(drops.length, 1);
         assert.equal(drops[0].data.reason, "vision_check_failed");
         assert.notEqual(drops[0].data.reason, "no_vision_support");
-        assert.equal(drops[0].data.error, "CAPI 503 service unavailable");
+        // The upstream error text stays in the trace. The stored event does not carry it.
+        assert.deepEqual(Object.keys(drops[0].data).sort(), ["contentType", "filename", "modelId", "reason"]);
+        assert.ok(!JSON.stringify(drops[0].data).includes("CAPI 503"));
 
         // Prompt note says the check failed, NOT that the model does not support image input.
         const sent = h.sendsBySession.get("s-fail")[0];

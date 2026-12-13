@@ -13,7 +13,7 @@ This change fixes Copilot SDK 2 image attachment drops for sessions using their 
 | File | Summary of change | Why |
 |---|---|---|
 | `packages/sdk/src/session-manager.ts` | Added `_resolveVisionGitHubToken` and updated `getModelVisionInfo` for SDK 2 token-scoped lookups. Distinct session tokens call `client.rpc.models.list({ gitHubToken })` with SHA-256 cache keys; default tokens keep `client.listModels()`. Catalog failures log via `console.warn` and return `lookupError`. | SDK 2 warm and cold lookups previously queried the worker default account via `client.listModels()`, cached under token-less `v2:`, and silently turned errors into `known: false, vision: false`. |
-| `packages/sdk/src/session-proxy.ts` | Updated the `runTurn` image gate to log `lookupError` or thrown errors via `traceWarn`. Failed checks now emit `runtime.attachment_dropped` with `vision_check_failed` plus `error` and tell the model the check failed. | Previously, failed catalog reads were indistinguishable from non-vision models and told the model it could not read images. |
+| `packages/sdk/src/session-proxy.ts` | Updated the `runTurn` image gate to log `lookupError` or thrown errors via `traceWarn`. Failed checks now emit `runtime.attachment_dropped` with `vision_check_failed` and tell the model the check failed. The event carries no error text. | Previously, failed catalog reads were indistinguishable from non-vision models and told the model it could not read images. |
 | `packages/sdk/test/unit/copilot-sdk-v2-vision-attachments.test.mjs` | Added 17 regression tests covering all eight owner-requested scenarios across SDK 1 and SDK 2, plus default-token `client.listModels()` verification and missing-RPC fail-closed checks. | Guards per-token SDK 2 vision resolution, cache isolation, full `runTurn` blob pass-through on turns 0 and 1, failed-read reporting, and image count limits. |
 | `packages/sdk/test/unit/teardown-deadlines-and-idle-residuals.test.mjs` | Under owner-approved `existing-test-edit` relaxation, added SDK 2 branches to the two named issue-396 vision tests while leaving all SDK 1 assertions unchanged. | On SDK 2, per-user lookups now stay on the one shared runtime via `rpc.models.list({ gitHubToken })` instead of starting a second runtime. |
 | `docs/botdocs/issue-518/` | Added `design-spec.md`, `impl-spec.md`, `test-spec.md`, and this report. | Documents root cause, design, test coverage, relaxed-rule audit, and review outcomes. |
@@ -63,7 +63,7 @@ Zero blockers were found. The reviewer verified all tests independently under bo
 
 ## Compatibility
 
-No existing public or internal surface was removed, renamed, or broken. `getModelVisionInfo` adds only optional `lookupError?: string`, and `runtime.attachment_dropped` adds only the new reason `vision_check_failed` with optional `error` for failed checks. No SQL migration, orchestration version, feature flag, environment variable, or config key was added.
+No existing public or internal surface was removed, renamed, or broken. `getModelVisionInfo` adds only optional `lookupError?: string`, and `runtime.attachment_dropped` adds only the new reason `vision_check_failed` for failed checks. The event's fields are unchanged. No SQL migration, orchestration version, feature flag, environment variable, or config key was added.
 
 ### Rules relaxed for this change
 

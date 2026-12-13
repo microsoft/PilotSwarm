@@ -64,7 +64,7 @@ Suppose `tok-alice` is temporarily rejected with `HTTP 401` and no cached entry 
 | Step | What happens | State after step |
 |---|---|---|
 | 1 | `client.rpc.models.list({ gitHubToken: "tok-alice" })` throws `HTTP 401`. | `getModelVisionInfo` logs the error via `console.warn` and returns `{ modelId, known: false, vision: false, lookupError: "HTTP 401" }`. |
-| 2 | The attachment gate sees `visionInfo.lookupError` and logs a warning on the activity trace. | `runtime.attachment_dropped` records `reason: "vision_check_failed"` and `error: "HTTP 401"`. |
+| 2 | The attachment gate sees `visionInfo.lookupError` and logs a warning on the activity trace. | `runtime.attachment_dropped` records `reason: "vision_check_failed"`. The error text `HTTP 401` stays in the trace. |
 | 3 | The attachment gate appends the omission note to the prompt. | Prompt says `[image attachment 'chart.png' omitted — vision capability check failed for model 'claude-sonnet-5']`, not `does not support image input`. |
 
 ## What the fix does not cover
