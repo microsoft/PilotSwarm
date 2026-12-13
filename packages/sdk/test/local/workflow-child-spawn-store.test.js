@@ -191,13 +191,13 @@ describe("Child Workflows store & Start function (C5, C1 race, A2, B1)", () => {
             }), "WORKFLOW_INPUT_INVALID");
             expect((await h.q("SELECT count(*)::int AS c FROM SCHEMA.workflow_definitions WHERE parent_session_id = $1", [parentWf.workflowId]))[0].c).toBe(beforeBad);
 
-            // T7c: Budget limit at 50 running children -> CHILD_LIMIT, no child row.
+            // T7c: Budget limit at 100 non-ended children -> CHILD_LIMIT, no child row.
             for (let i = 0; i < WORKFLOW_START_MAX_RUNNING_CHILDREN - 2; i += 1) {
                 const sub = randomUUID();
                 await h.catalog.createSession(sub, { parentSessionId: parentWf.workflowId, owner: OWNER });
                 await h.q("UPDATE SCHEMA.sessions SET state = 'running' WHERE session_id = $1", [sub]);
             }
-            expect(await h.store.sessionDefinitions.runningChildren(parentWf.workflowId)).toBe(50);
+            expect(await h.store.sessionDefinitions.runningChildren(parentWf.workflowId)).toBe(100);
             const nxOver = await admitSpawnVisit(parentWf.runId, 5);
             await refused(startSessionWorkflowDefinition(host, {
                 ownerSessionId: chat, parentSessionId: parentWf.workflowId, spawn: { nodeExecutionId: nxOver },

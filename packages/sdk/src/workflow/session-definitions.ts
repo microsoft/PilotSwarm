@@ -21,7 +21,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { systemChildAgentUUID } from "../agent-loader.js";
-import { WORKFLOW_CHILD_BUDGET_MAX } from "../child-budget.js";
+import { childBudgetWords, WORKFLOW_CHILD_BUDGET_MAX } from "../child-budget.js";
 import type { SessionOwnerInfo, SessionWorkspace, WorkflowWorkspace, WorkspaceDefaultsRecord } from "../types.js";
 import { readWorkflowWorkspace, sameDefaultsRecord, workflowWorkspaceSnapshot } from "../workspace.js";
 import { sameWorkspace, validateWorkspaceText } from "../workspace-check.js";
@@ -100,9 +100,8 @@ export async function requireWorkflowStartLimits(host: Pick<WorkflowHost, "store
         ? await host.store.sessionDefinitions.runningChildren(ownerSessionId, options.claimedWorkflowSessionId)
         : await host.store.sessionDefinitions.runningChildren(ownerSessionId);
     if (running >= WORKFLOW_START_MAX_RUNNING_CHILDREN) {
-        throw new WorkflowStoreError("CHILD_LIMIT", `This session already has ${running} running sub-agents and Workflows (max `
-            + `${WORKFLOW_START_MAX_RUNNING_CHILDREN}). Wait for some to end before starting another. Nothing was started.`,
-        { running, max: WORKFLOW_START_MAX_RUNNING_CHILDREN });
+        throw new WorkflowStoreError("CHILD_LIMIT", `${childBudgetWords(running, WORKFLOW_START_MAX_RUNNING_CHILDREN)} Nothing was started.`,
+            { running, max: WORKFLOW_START_MAX_RUNNING_CHILDREN });
     }
 }
 

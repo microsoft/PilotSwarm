@@ -1,3 +1,4 @@
+import { spawnAgentBudgetRefusal } from "../child-budget.js";
 import { formatSessionTimestamp } from "../session-list-timestamps.js";
 import { applySessionWorkspaceSelection } from "../workspace.js";
 import type {
@@ -869,9 +870,7 @@ export function* handleSubAgentAction(
             const activeCount = state.subAgents.filter(a => !isSubAgentTerminalStatus(a.status)).length;
             if (activeCount >= MAX_SUB_AGENTS) {
                 ctx.traceInfo(`[orch] spawn_agent denied: ${activeCount}/${MAX_SUB_AGENTS} agents not ended`);
-                queueFollowup(runtime,
-                    `[SYSTEM: spawn_agent failed — you already have ${activeCount} sub-agents that have not ended, idle ones included (max ${MAX_SUB_AGENTS}). ` +
-                    `Complete, cancel or delete finished sub-agents before spawning more.]`);
+                queueFollowup(runtime, spawnAgentBudgetRefusal(activeCount, MAX_SUB_AGENTS));
                 return true;
             }
 

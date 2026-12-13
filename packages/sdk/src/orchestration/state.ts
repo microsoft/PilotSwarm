@@ -1,3 +1,4 @@
+import { WORKFLOW_CHILD_BUDGET_MAX } from "../child-budget.js";
 import { sanitizePromptAttachmentRefs } from "../types.js";
 import { normalizeMessageSender, type MessageSender } from "../message-sender.js";
 import type { PromptAttachmentRef } from "../types.js";
@@ -578,7 +579,7 @@ export function workspaceRetryDelayMs(step: number, retryAfterMs: unknown, sched
 }
 
 export const MAX_RETRIES = 3;
-export const MAX_SUB_AGENTS = 50;
+export const MAX_SUB_AGENTS = WORKFLOW_CHILD_BUDGET_MAX;
 export const MAX_NESTING_LEVEL = 2;
 export const CHILD_UPDATE_BATCH_MS = 30_000;
 

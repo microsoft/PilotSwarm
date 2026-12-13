@@ -748,7 +748,7 @@ Sub-agents are first-class orchestration state. The parent tracks them in
 
 | Action | Effect |
 |---|---|
-| `spawn_agent` | enforce nesting cap (`MAX_NESTING_LEVEL = 2`) and count cap (`MAX_SUB_AGENTS = 50`); resolve agent definition if `agentName` given; build child config (model / tools / system message); `manager.spawnChildSession`; push entry; queueFollowup `[SYSTEM: Sub-agent spawned…]` |
+| `spawn_agent` | enforce nesting cap (`MAX_NESTING_LEVEL = 2`) and count cap (`MAX_SUB_AGENTS = 100`); resolve agent definition if `agentName` given; build child config (model / tools / system message); `manager.spawnChildSession`; push entry; queueFollowup `[SYSTEM: Sub-agent spawned…]` |
 | `message_agent` | `manager.sendToSession(child, msg)` |
 | `check_agents` | poll `getSessionStatus` for each tracked agent, update local status, return summary as followup |
 | `list_sessions` | `manager.listSessions(filters)` and return as followup |
