@@ -25,6 +25,7 @@ These points need a decision or a look from @affandar. None of them blocks the b
 | 4 | Issue `#518` edits two existing tests | The owner allowed the edit and asked to review it. | Listed both tests in "Existing tests changed (for owner review)". |
 | 5 | The blob store tests against real Azure storage did not run | The dev workspace has no Azure storage account for tests. The conditional old-format upload of `#508` ran against an in-memory container that enforces the same conditions. | Listed `npm run test:local:snapshot-blob` as not run. Nothing was faked. |
 | 6 | The turn consistency model describes main, not the merged code | The model of `#507` has switches for three changes of this batch. Its default cases keep those switches off. | Ran all 184 cases as written. The re-bind to the merged code is a follow-up, see "Formal models". |
+| 7 | The audit of the combined change did not finish | One audit round started. The auditor's model was rate-limited and gave no verdict. It reported no finding. | Published without that audit, as the batch workflow decided. Each merged pull request passed its own review rounds before this batch. |
 
 ## Upgrade
 
@@ -223,7 +224,7 @@ The table below lists the tests that the owner's instructions name.
 
 Findings F2 and F11 are the two that issue `#520` fixes. Their tests stay `it.fails`, as pull request `#514` wrote them.
 
-The full all-providers run (local PostgreSQL 16 and live HorizonDB) follows after the audit. Its report will be `all-providers-report.md` in this folder.
+The full all-providers run (local PostgreSQL 16 and live HorizonDB) starts after this pull request is opened. Its report will be `all-providers-report.md` in this folder.
 
 ## Excluded pull requests
 
