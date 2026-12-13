@@ -1,5 +1,5 @@
 import { COMPOSITION_TURN_ACTIVITY_NAMES, HANDOFF_ACTIVITY_NAMES, TURN_CONTROL_ACTIVITY_NAMES, WORKFLOW_INTAKE_TURN_ACTIVITY_NAMES, routeHandoffActivity, routedActivityName, registerHandoffActivity, registerTurnControlActivity, registerWorkflowIntakeTurnActivity, registerToolCompositionTurnActivity, routeToolCompositionActivity, routeTurnControlActivity, routeWorkflowRequestActivity, routeWorkspaceActivity, type ActivityRoutingContract } from "./activity-routing.js";
-import { agentSender, sessionIdOfInstance } from "./message-sender.js";
+import { agentSender, normalizeMessageSender, sessionIdOfInstance } from "./message-sender.js";
 import { spawnAgentAdmission, spawnAgentCreationBudget, WORKFLOW_CHILD_BUDGET_MAX } from "./child-budget.js";
 import { sessionSummaryTitlePrompt, sessionTitleChangedForRecord } from "./session-title.js";
 import { buildCopilotV2SessionModelConfig, createCopilotClient, sendCopilotPrompt, stopCopilotClient, textOnlyCopilotSessionOptions } from "./copilot-client.js";
@@ -850,6 +850,105 @@ export function isQuietSystemOnlyTurn(input: {
         && input.foldedText !== true
         && input.intake !== true
         && (input.attachments ?? 0) === 0;
+}
+
+/**
+ * Issue 513: whether a bootstrap turn's prompt is a session's opening prompt, which the turn records as a message.
+ *
+ * A bootstrap prompt that somebody sent carries that sender: an agent definition's kickoff, a manager's opening
+ * message, a spawn's task, a Workflow session's kickoff, a regeneration distiller's seed. The bootstrap prompts the
+ * runtime makes for itself are nobody's words and stay out of the transcript: they carry no sender ("Continue on
+ * <model>.", a regeneration's grounding prompt), or they are the system-only turn's prompt (a wake-up after a budget
+ * or workspace hold, a turn that carries only a system note).
+ *
+ * The orchestration gives the bootstrap flag to the first attempt only. A later attempt of the same prompt (a retry,
+ * or the fresh attempt after a lossy handoff) is recognised from the transcript: see openingPromptRerunState.
+ */
+export function isSessionOpeningPrompt(input: { bootstrap?: boolean; sender?: unknown }, promptForRecord: string): boolean {
+    if (input.bootstrap !== true) return false;
+    if (normalizeMessageSender(input.sender) === undefined) return false;
+    const bare = promptForRecord.trim();
+    return bare.length > 0 && bare !== SYSTEM_ONLY_TURN_PROMPT;
+}
+
+/**
+ * Issue 513: whether a turn without the bootstrap flag may be a later attempt of a session's opening prompt. Such an
+ * attempt has the opening prompt's shape without its flag: an agent's or the system's sender, no client message id,
+ * and a prompt of its own (not the system-only turn's prompt, the carried-steers wake or a wait's sentence, and not a
+ * runtime notice, which is recorded as a system message). An ordinary message from an agent has the same shape, so
+ * the transcript decides (openingPromptRerunState).
+ */
+export function mayRerunOpeningPrompt(
+    input: { bootstrap?: boolean; sender?: unknown; clientMessageIds?: unknown },
+    promptForRecord: string,
+): boolean {
+    if (input.bootstrap === true) return false;
+    const sender = normalizeMessageSender(input.sender);
+    if (!sender || (sender.kind !== "agent" && sender.kind !== "system")) return false;
+    if (Array.isArray(input.clientMessageIds) && input.clientMessageIds.some((id) => typeof id === "string" && id)) return false;
+    const bare = promptForRecord.trim();
+    if (!bare || bare === SYSTEM_ONLY_TURN_PROMPT || bare === CARRIED_STEERS_WAKE_PROMPT) return false;
+    if (/^The \d+ second wait is now complete\./i.test(bare)) return false;
+    return !isInternalSystemPrompt(promptForRecord, input.sender);
+}
+
+/** Issue 513: how many of a session's newest user messages and lossy handoffs a turn reads to place a prompt. */
+const OPENING_PROMPT_SCAN_LIMIT = 10;
+
+/**
+ * Issue 513: the `nextStep` of the session orchestration's lossy handoff event (orchestration/turn.ts, the same in
+ * every registered version). The worker's own lossy replays write the same event type with `recoveryMode` and another
+ * `nextStep`; they start no fresh attempt of the prompt and do not count here.
+ */
+const ORCHESTRATION_LOSSY_HANDOFF_NEXT_STEP = "release_affinity_and_resume_on_any_worker";
+
+/**
+ * Issue 513: what the transcript says about a prompt that may be a later attempt of the session's opening prompt.
+ *
+ *   - "empty": the transcript holds no message: no user message, no answer, and no prompt recorded as a system
+ *     message. No attempt recorded the prompt (each failed before its turn start), and it is the first message of
+ *     the session: this attempt records it as the opening prompt, on a retry too.
+ *   - "recorded" (never for a retry, which records nothing anyway): the session's newest user message is the opening
+ *     prompt (the marker) with the same text and sender, the session orchestration made a lossy handoff after it, and
+ *     no turn started or ended since that handoff. This attempt is the handoff's fresh attempt of the same prompt,
+ *     and it records nothing. Without the handoff the same text from the same sender is a new message: a sender may
+ *     repeat its first message, and each one is recorded.
+ *   - "other": neither. The prompt is recorded as before (a first attempt records it, a retry does not).
+ *
+ * A read that fails throws, and the caller keeps the earlier rule. A retry then records nothing. A first attempt
+ * then records the prompt, so a failed read at the fresh attempt after a lossy handoff leaves a second copy.
+ */
+export async function openingPromptRerunState(
+    catalog: Pick<SessionCatalog, "getSessionEventsBefore">,
+    sessionId: string,
+    promptForRecord: string,
+    sender: unknown,
+    isRetry: boolean,
+): Promise<"recorded" | "empty" | "other"> {
+    const newest = (limit: number, types: string[]) => catalog.getSessionEventsBefore(sessionId, Number.MAX_SAFE_INTEGER, limit, types);
+    const users = await newest(OPENING_PROMPT_SCAN_LIMIT, ["user.message"]);
+    if (users.length === 0) {
+        // A first prompt can be recorded as a system message (a Workflow agent step's task, a runtime notice): it
+        // carries its sender or its client message ids, which the runtime's own notes of a turn do not.
+        const others = await newest(OPENING_PROMPT_SCAN_LIMIT, ["assistant.message", "system.message"]);
+        const isMessage = (event: any) => event?.eventType === "assistant.message"
+            || (event?.data?.sender !== null && typeof event?.data?.sender === "object")
+            || (Array.isArray(event?.data?.clientMessageIds) && event.data.clientMessageIds.length > 0);
+        return others.some(isMessage) ? "other" : "empty";
+    }
+    if (isRetry) return "other";
+    const last: any = users[users.length - 1];
+    const own = normalizeMessageSender(sender);
+    const recorded = normalizeMessageSender(last?.data?.sender);
+    const isOpeningRecord = last?.data?.bootstrap === true && last.data.content === promptForRecord
+        && !!own && !!recorded && recorded.kind === own.kind
+        && (recorded.sessionId ?? null) === (own.sessionId ?? null) && (recorded.display ?? null) === (own.display ?? null);
+    if (!isOpeningRecord) return "other";
+    const handoffs = await newest(OPENING_PROMPT_SCAN_LIMIT, ["session.lossy_handoff"]);
+    const handoff: any = handoffs.filter((event: any) => event?.data?.nextStep === ORCHESTRATION_LOSSY_HANDOFF_NEXT_STEP).pop();
+    if (!handoff || !(Number(handoff.seq) > Number(last.seq))) return "other";
+    const [turn]: any[] = await newest(1, ["session.turn_started", "session.turn_completed"]);
+    return turn && Number(turn.seq) > Number(handoff.seq) ? "other" : "recorded";
 }
 
 /**
@@ -5191,6 +5290,10 @@ export function registerActivities(
             // 1.0.81: a turn that only runs carried steers records nothing new;
             // the steers are already in the transcript.
             const isCarriedWake = promptForRecord === CARRIED_STEERS_WAKE_PROMPT;
+            // Issue 513: a bootstrap prompt is recorded when it is the session's opening prompt (somebody sent it: it
+            // carries a sender). Before, no bootstrap prompt was recorded, so a session that an agent, an agent
+            // definition or a Workflow started had a transcript that began at the agent's first answer.
+            const flaggedOpeningPrompt = !isTimerPrompt && !isCarriedWake && isSessionOpeningPrompt(input as any, promptForRecord);
             // v1.0.47: when the orchestration tagged the turn with one or
             // more clientMessageIds (the UI-generated identities of the
             // contributing local outbox items), persist them on the durable
@@ -5234,8 +5337,27 @@ export function registerActivities(
                     });
                 }
             }
-            if (catalog && !isTimerPrompt && !input.bootstrap && !isCarriedWake && promptForRecord
-                && (!isRetryAttempt || (tc && incomingClientMessageIds.length > 0))) {
+            // Issue 513: the orchestration keeps the bootstrap flag on the first attempt only. A retry of the opening
+            // prompt, and the fresh attempt after a lossy handoff, arrive with its sender and no flag, as an ordinary
+            // message from an agent does. The transcript tells them apart (openingPromptRerunState): the first message
+            // of an empty transcript is recorded as the opening prompt, on a retry too (its earlier attempts failed
+            // before their turn start), and the fresh attempt after a lossy handoff of the recorded opening prompt
+            // records nothing. A read that fails keeps the earlier rule: a retry records nothing, a first attempt
+            // records the prompt.
+            let rerunState: "recorded" | "empty" | "other" | "unknown" | null = null;
+            if (catalog && !flaggedOpeningPrompt && mayRerunOpeningPrompt(input as any, promptForRecord)) {
+                try {
+                    rerunState = await openingPromptRerunState(catalog, input.sessionId, promptForRecord, (input as any).sender, isRetryAttempt);
+                } catch (error: any) {
+                    rerunState = "unknown";
+                    activityCtx.traceInfo(
+                        `[runTurn] could not read the transcript of ${input.sessionId} to find its opening prompt: ${error?.message ?? error}`);
+                }
+            }
+            const isOpeningPrompt = flaggedOpeningPrompt || rerunState === "empty";
+            if (catalog && !isTimerPrompt && (!input.bootstrap || isOpeningPrompt) && !isCarriedWake && promptForRecord
+                && rerunState !== "recorded"
+                && (!isRetryAttempt || (tc && incomingClientMessageIds.length > 0) || rerunState === "empty")) {
                 const eventData: Record<string, unknown> = { content: promptForRecord };
                 if (incomingClientMessageIds.length > 0) {
                     eventData.clientMessageIds = incomingClientMessageIds;
@@ -5266,6 +5388,9 @@ export function registerActivities(
                 if (eventAttachments.length > 0) {
                     eventData.attachments = eventAttachments;
                 }
+                // Issue 513: the marker tells a reader of the events (and the UI) the session's opening prompt
+                // from a later message of the same sender.
+                if (isOpeningPrompt) eventData.bootstrap = true;
                 promptRecords.push({
                     eventType: isInternalSystemPrompt(promptForRecord, stampedSender) ? "system.message" : "user.message",
                     data: eventData,
