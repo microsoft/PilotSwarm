@@ -173,3 +173,76 @@ on all 15 `TimerInterrupt` cases and both `TimerHandoff` cases:
 | New 1.0.87 comparison (`comparison.wait-1-0-87-always-resume`) | 1 | Expected safety violation (`NoDuplicateTurnAfterResolvedChild`) |
 | New deliberate faults (`fault.wait-drop-{user,active,unverified,on-stop,pending-action}`) | 5 | 5 of 5 expected safety violations, each tripping its own guard invariant |
 | New non-vacuity witnesses (`wit.wait-drop-resolved-workflow`, `wit.wait-keep-active-child`, `wit.wait-keep-user-interrupt`) | 3 | 3 of 3 expected reachability counterexamples |
+
+## Audit fix of 2026-12-13: a child that used up its retries and works again
+
+Finding 5 of the audit of the batch 3 pull request. The model's `activeChildren` is the truth: a child or a
+Workflow is still at work. The code decides on `state.subAgents`, as the post-turn `refreshTrackedSubAgents`
+left it. `SeenActive(ac, rw)` stands for that list. `reworkedChild` marks the one kind of child for which the
+list and the truth differed.
+
+| Model | Code | `TLA+:` comment | What it says |
+|---|---|---|---|
+| `reworkedChild` | A child that sent `[CHILD_UPDATE ... type=failed ... state=failed]` (`turn.ts` `handleGenericRetry` or `projectNonRetryableTurnFailure`) and then ran a later prompt | none | The child parked in state `error`. The parent remembers it as `failed`. Its next prompt runs it again. |
+| `SeenActive` with `DropMode = "drop_resolved_child"` | `orchestration/agents.ts` `refreshTrackedSubAgents`, `worksAgain` | `agents.ts`, above `const worksAgain` | A listing that shows that child as `running`, `waiting`, `idle` or `input_required` replaces the remembered `failed`. The list equals the truth. |
+| `SeenActive` with `DropMode = "stale_failed_child"` | The same function at `9f31fc9b`, before the fix | none (earlier code) | The remembered `failed` wins over every listing. A reworked child is not seen as active. |
+
+`FinishReply` now takes `SeenActive(ac, rw)` where it took `ac`. The invariants still read `activeChildren`, the truth.
+
+| Case | Mode | Result |
+|---|---|---|
+| `comparison.wait-1-0-88-stale-failed-child` | 1.0.88 before the fix | Expected safety violation: `ActiveChildKeepsWait`. The trace ends with `source = "child_update"`, `activeChildren = TRUE`, `reworkedChild = TRUE` and `outcome = "dropped"`. |
+| `wit.wait-keep-reworked-child` | The fix | Expected reachability counterexample: a wait with a reworked child reaches `outcome = "resumed"`. |
+| `timer.wait-drop-resolved-child` | The fix | PASS on all 7 invariants: 11,866 states generated, 11,431 distinct states (7,831 before `reworkedChild`). |
+
+The repository test is `packages/sdk/test/local/retry-exhausted-child-parent.test.js`. It drives the real
+1.0.88 orchestration through the fixed path. On the code before the fix, the same test fails with the trace of
+the comparison case.
+
+Model limits of this change:
+
+- The listing is the child's state at the moment of the read. A listing that is older than the child's state is not modelled.
+- A child in a retry backoff reads `error`, as a parked child does. The model has one `reworkedChild` flag and no backoff step.
+- `wait_for_agents` and the count for the 100-child limit read the same list. The model covers only the interrupted wait.
+
+## Audit fix of 2026-12-13: the opening prompt is recorded once (issue #513)
+
+Finding 1 of the same audit. `OpeningPrompt.tla` is a new directed model. No other model of the folder covers
+which prompt records a turn writes. One action, `Attempt`, is one attempt of the opening prompt together with
+the orchestration's step after it. Five code comments name it.
+
+| Model | Code | `TLA+:` comment | What it says |
+|---|---|---|---|
+| The attempt's input: `mark`, `retry`, `told` | `orchestration/turn.ts` `processPrompt`, the `runTurn` input (`bootstrap`, `retryCount`, `promptRecorded`) | `turn.ts`, at the field `promptRecorded` | An attempt carries the prompt's bootstrap flag, its retry count, and whether an earlier attempt returned. |
+| `Push` and `Opening`, Mode `"fix"` | `session-proxy.ts` `runTurn`, `recordsPrompt`; `isSessionOpeningPrompt` | `session-proxy.ts`, above `recordsPrompt` | An opening prompt gives its record to turn start unless `promptRecorded` is set. Any other prompt gives it on a first attempt. |
+| `wrote`, `high'` | Migration 0109, `cms_turn_start`: `p_turn > v_high`, then `turn_high = p_turn` | none (SQL of release 0.8.25) | One transaction writes a record without ids only on the turn's first start. `high = 0` stands for `turn_high = -1`. |
+| `mark' = mark` | `orchestration/turn.ts` `retryContinueOverrides`: `bootstrapPrompt: true` on both phases | `turn.ts`, above the function | A retry keeps its prompt's flag. |
+| `told'` after `out = "error"`, and `idx' = idx + 1` | `orchestration/turn.ts` `handleTurnResult`, case `error`: `promptRecorded` in the retry context, set for a bootstrap prompt with a sender | `turn.ts`, at that field | An attempt that returned ran its turn start, and its retry has the next turn index. The model's prompt has the flag and a sender. Any other prompt never gets the field. |
+| `next = "handoff"`: `retry' = 0`, `mark` and `told` kept | `orchestration/turn.ts` `handleConnectionClosedRetry`: `ownedRetryOverrides(..., true, rc.promptRecorded)` with `retryCount: 0` | `turn.ts`, at that call | The fresh attempt after a lossy handoff keeps the flag and `promptRecorded`. |
+| `told` across a continue-as-new | `orchestration/state.ts` `OwnedRetry.promptRecorded`, `restoreOwnedRetry`, `ownedRetryOverrides`; `queue.ts`, the dispatch of the owed retry | none | The model has one execution. The carry is covered by the native test. |
+| `Repeat` | A new message with the same text and sender: the same worker rule, with no flag | none | It is a first attempt at a new turn index. |
+| Mode `"transcript"` | `session-proxy.ts` at `9f31fc9b`: `mayRerunOpeningPrompt`, `openingPromptRerunState` | none (removed code) | Only the first attempt has the flag. The worker reads the transcript: empty, recorded, or other. |
+| Mode `"first_only"` | `orchestration_1_0_87/turn.ts` `retryContinueOverrides` with the worker of the fix | none (frozen code) | A later attempt has no flag and no `promptRecorded`. |
+
+| Case | Mode and fault | Result |
+|---|---|---|
+| `op.fix` | `fix` | PASS on `AtMostOnce`, `RecordedWhenStarted`, `OpeningMarked` and `RepeatRecorded`: 954 states generated, 562 distinct states. |
+| `comparison.op-transcript-records-once` | `transcript`, reads work | PASS on `AtMostOnce`, `RecordedWhenStarted` and `OpeningMarked`. |
+| `comparison.op-transcript-foreign-handoff` | `transcript`, another prompt's lossy handoff | Expected violation of `RepeatRecorded`: audit finding 1, first case. |
+| `comparison.op-transcript-own-handoff` | `transcript` | Expected violation of `RepeatRecorded`. A trace that TLC found beside the audit's: the opening prompt's own handoff, after which no attempt starts a turn. |
+| `comparison.op-transcript-read-fails` | `transcript`, a read can fail | Expected violation of `AtMostOnce`: audit finding 1, second case. |
+| `comparison.op-first-only-missing-row` | `first_only` | Expected violation of `RecordedWhenStarted`: the known limit. |
+| `comparison.op-first-only-second-copy` | `first_only` | Expected violation of `AtMostOnce`: the known limit. |
+| `fault.op-no-recorded` | `fix`, the orchestration never sends `promptRecorded` | Expected violation of `AtMostOnce`. |
+| `fault.op-retry-never-records` | `fix`, the worker records on a first attempt only | Expected violation of `RecordedWhenStarted`. |
+| `wit.op-retry-records`, `wit.op-fresh-attempt-skips`, `wit.op-repeat-after-foreign-handoff` | `fix` | 3 of 3 expected reachability counterexamples. |
+
+Repository tests: `packages/sdk/test/local/opening-prompt-record.test.js` runs the worker's rule on each kind of
+attempt, with the two cases of the audit. `opening-prompt-native.test.js` reads the attempts' inputs from the
+real orchestration, on 1.0.88 and on the frozen 1.0.83.
+
+Model limits of this change:
+
+- `RecordedWhenStarted` rests on one fact of the worker: every result that `runTurn` returns comes after its turn start. The model has no attempt that returns before it.
+- Four things are not modelled: an opening prompt with client message ids, and the activity name without turn control. Also a gate that holds the prompt, and more than one lossy handoff.
+- The model has one session and one opening prompt. Another prompt appears only as its lossy handoff event (`ForeignHandoffStep`).
