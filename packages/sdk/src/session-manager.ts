@@ -2767,8 +2767,10 @@ export class SessionManager {
     /**
      * Discard a session's live and local Copilot state: the warm handle, the SDK's registration of the id and the
      * local folder. The explicit reset (resetSessionState) also deletes the stored snapshot. An open as a first turn
-     * (turn index 0, which the lossy replay uses too) keeps it (issue 520): the stored snapshot can be a save of this
-     * very turn by another attempt, and the turn's own save replaces an older one under the store's version check.
+     * (turn index 0, which the lossy replay uses too) keeps it (issue 520): this delete has no condition, and a
+     * snapshot stored at that moment can be a save of this very turn by another attempt. The snapshot of an earlier
+     * use of the session id is discarded before a first turn's open, by the runTurn activity, with a delete that is
+     * conditional on the snapshot its preamble found (session-lifecycle discardSnapshotOfEarlierUse).
      */
     private async _resetSessionState(sessionId: string, options?: { keepStoredSnapshot?: boolean }): Promise<void> {
         const deadline = Date.now() + WORKSPACE_RELEASE_DEADLINE_MS;
@@ -4431,12 +4433,13 @@ export class SessionManager {
         // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open, OpenFail, Lossy, LossyFail
         if (turnIndex === 0) {
             if (localExists || storedExists) {
-                // Issue 520: the reset is local. A stored snapshot stays until this turn's save, which replaces it
-                // under the store's version check, or adopts it when it is a save of this same turn.
+                // Issue 520: the reset is local. The runTurn activity has discarded the snapshot of an earlier use of
+                // this id before this open; a snapshot stored now was saved since (by another attempt of this turn,
+                // or after a lossy replay's probe), and this turn's save adopts it or yields to it.
                 console.warn(
                     `[SessionManager] stale persisted Copilot session found for turn 0 (${sessionId}); ` +
                     `discarding its local state and creating a fresh session` +
-                    (storedExists ? "; the stored snapshot is kept until this turn is saved." : "."),
+                    (storedExists ? "; the stored snapshot is kept." : "."),
                 );
                 await this._resetSessionState(sessionId, { keepStoredSnapshot: true });
                 this.sessionClientKeys.set(sessionId, desiredClientKey);

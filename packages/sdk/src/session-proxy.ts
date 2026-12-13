@@ -78,7 +78,7 @@ import os from "node:os";
 import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
-import { attemptStoreRecovery, runTurnCommit, runTurnPreamble, savedControlCursor, savedTurnVisitFence, type TurnLifecycleContext } from "./session-lifecycle.js";
+import { attemptStoreRecovery, discardSnapshotOfEarlierUse, removeFolderOfEarlierUse, runTurnCommit, runTurnPreamble, savedControlCursor, savedTurnVisitFence, type TurnLifecycleContext } from "./session-lifecycle.js";
 import { readTurnCommitFile, supportsVersionedSnapshots, writeTurnSentinel } from "./snapshot-protocol.js";
 import { LiveTurnControl } from "./turn-control.js";
 import { workflowVisitOfStopRequestId, type WorkflowAgentMemoryLossReason, type WorkflowLineage, type WorkflowStore, type WorkflowTurnVisit } from "./workflow/store.js";
@@ -986,12 +986,14 @@ function buildLossyReplayMessage(sessionId: string, detail: string): string {
 }
 
 /**
- * Issue 520: the store holds a snapshot (`version`) that this attempt restored and could not resume. The attempt fails
- * with this text and the orchestration retries it; the snapshot stays. The text never carries the missing-state
- * marker: the state is not missing, and that marker makes the orchestration fail the session for good.
+ * Issue 520: the store holds a snapshot that this attempt restored and could not resume. The attempt fails with this
+ * text and the orchestration retries it; the snapshot stays. The orchestration classifies a thrown attempt by its
+ * text, so the text adds nothing that a classifier reads: no missing-state marker (the state is not missing, and that
+ * marker fails the session for good) and no number of its own (a stored version 401 would read as a credential
+ * failure). The cause's own wording is kept, so a cause that is a credential or a connection failure stays one.
  */
-function buildStoredSnapshotResumeFailureMessage(sessionId: string, version: number, detail: string): string {
-    return `Could not resume session ${sessionId} from its stored snapshot (version ${version}). ` +
+function buildStoredSnapshotResumeFailureMessage(sessionId: string, detail: string): string {
+    return `Could not resume session ${sessionId} from its stored snapshot. ` +
         `The stored snapshot was kept and this turn was not run. Cause: ${stripMissingSessionStatePrefix(detail)}`;
 }
 
@@ -3174,6 +3176,34 @@ export function registerActivities(
         }
         // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open
         const epochCreate = (input.epochStart === true && (!lifecycle || lifecyclePreambleFresh)) || emptyByDesign;
+        // Issue 520: a first turn starts a fresh conversation. A snapshot that its preamble found belongs to an earlier
+        // use of this session id, or to an earlier prompt that gave up unheard: discard exactly that snapshot, so that
+        // no later turn restores it. The open below no longer deletes anything in the store (its delete had no
+        // condition, and removed a save that another attempt of this same turn had made).
+        //
+        // A stale first attempt can find a later turn's save instead. A later turn starts (the row's turn high mark
+        // grows) before it saves, so the row is read after the preamble: when a later turn has started, or the session
+        // is deleted, nothing is discarded. An error here fails the attempt, which is retried.
+        if (lifecycle?.foundSnapshot && input.turnIndex === 0) {
+            // The folder goes first (the open below would remove it): the preamble may have restored the earlier
+            // use's conversation into it, and once nothing is stored a later turn would trust a clean folder.
+            await removeFolderOfEarlierUse(lifecycle);
+            const row = catalog
+                ? await cmsRetryCritical(
+                    `runTurn.firstTurnDiscard getSession session=${input.sessionId}`,
+                    () => catalog!.getSession(input.sessionId),
+                    (msg) => activityCtx.traceInfo(msg),
+                )
+                : null;
+            const laterTurnStarted = typeof row?.turnHigh === "number" && row.turnHigh > 0;
+            const deleted = catalog != null && (!row || row.deletedAt != null);
+            if (laterTurnStarted || deleted) {
+                trace(`session=${input.sessionId} first turn: ${deleted ? "the session is deleted" : "a later turn has started"}; no stored snapshot is discarded`);
+            } else {
+                // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open, OpenFail, DiscardFail
+                await discardSnapshotOfEarlierUse(lifecycle);
+            }
+        }
         try {
             // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open, OpenFail
             session = await sessionManager.getOrCreate(input.sessionId, runConfig, {
@@ -3228,10 +3258,14 @@ export function registerActivities(
                                 ...(workflowAgentTools ? { workflowAgentTools } : {}),
                             });
                         } catch (resumeErr: any) {
+                            // The activity's own catch handles these by type: keep the type.
+                            if (resumeErr instanceof PackageToolBindingError
+                                || resumeErr instanceof BoundAgentPackageUnavailableError
+                                || isSessionLockAcquireTimeoutError(resumeErr)) throw resumeErr;
                             const failure = buildStoredSnapshotResumeFailureMessage(
-                                input.sessionId, recoveredVersion, resumeErr?.message || String(resumeErr));
-                            trace(`session=${input.sessionId} ${failure}`);
-                            throw new Error(failure);
+                                input.sessionId, resumeErr?.message || String(resumeErr));
+                            trace(`session=${input.sessionId} snapshot v${recoveredVersion}: ${failure}`);
+                            throw new Error(failure, { cause: resumeErr });
                         }
                         activeSession = session;
                         lifecycleBaseVersion = recoveredVersion;

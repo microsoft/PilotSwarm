@@ -23,6 +23,8 @@ import {
     type SnapshotHydrateResult,
     type SnapshotProbe,
     type VersionedSnapshotStore,
+    isSameStoredSnapshot,
+    type StoredSnapshotRef,
 } from "./snapshot-protocol.js";
 
 const DEFAULT_SESSION_STATE_DIR = path.join(os.homedir(), ".copilot", "session-state");
@@ -1028,6 +1030,23 @@ export class FilesystemSessionStore implements SessionStateStore, VersionedSnaps
         try { fs.unlinkSync(this.currentTarPath(sessionId, meta)); } catch {}
         try { fs.unlinkSync(this.tarPath(sessionId)); } catch {}
         try { fs.unlinkSync(this.metaPath(sessionId)); } catch {}
+    }
+
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open, OpenFail
+    async discardSnapshot(sessionId: string, expected: StoredSnapshotRef, epoch?: number): Promise<boolean> {
+        // Under the commit lock: the compare and the delete are one step against a concurrent commit.
+        return await this.withCasLock(sessionId, () => {
+            const probe = this.probeUnlocked(sessionId, epoch);
+            if (!isSameStoredSnapshot(probe, expected)) return false;
+            if (!isLegacyEpoch(epoch)) {
+                this.deleteEpochObjects(sessionId, epoch);
+                return true;
+            }
+            try { fs.unlinkSync(this.currentTarPath(sessionId, probe.meta)); } catch {}
+            try { fs.unlinkSync(this.tarPath(sessionId)); } catch {}
+            try { fs.unlinkSync(this.metaPath(sessionId)); } catch {}
+            return true;
+        });
     }
 
     async deleteAllEpochs(sessionId: string): Promise<void> {

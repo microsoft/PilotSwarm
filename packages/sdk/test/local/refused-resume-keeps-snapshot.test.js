@@ -4,7 +4,9 @@
  * Two rules (docs/botdocs/issue-520/design-spec.md):
  *   - the guard: the lossy replay starts only after the store recovery's probe answered "nothing stored". A failed
  *     recovery, or a second open that fails, fails the attempt, and the orchestration retries it;
- *   - the reset: an open as a first turn (turn index 0, which the lossy replay uses too) keeps the stored snapshot.
+ *   - the reset: an open as a first turn (turn index 0, which the lossy replay uses too) deletes nothing in the store.
+ *     A real first turn discards the snapshot that its preamble found (an earlier use of the session id left it), with
+ *     a delete that is conditional on that snapshot, before it opens the session.
  *
  * The `runTurn` activity, the lifecycle preamble and commit, the SessionManager reset and the filesystem store are
  * real. The session manager that the activity calls is a fake that decides what each open does; where a test needs
@@ -17,7 +19,9 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { FilesystemSessionStore } from "../../src/session-store.ts";
-import { SessionManager } from "../../src/session-manager.ts";
+import { SessionBlobStore } from "../../src/blob-store.ts";
+import { PackageToolBindingError, SessionManager } from "../../src/session-manager.ts";
+import { isAuthFailureError, isCopilotConnectionClosedError } from "../../src/orchestration/utils.ts";
 import { ModelProviderRegistry } from "../../src/model-providers.ts";
 import { runTurnCommit, runTurnPreamble } from "../../src/session-lifecycle.ts";
 import { writeTurnSentinel } from "../../src/snapshot-protocol.ts";
@@ -101,9 +105,10 @@ const openAsFirstTurn = (manager, w) =>
 
 /**
  * The runTurn activity of worker a. `open(options, h)` is the session manager's getOrCreate: it throws, or returns
- * the session. `store` replaces the activity's snapshot store (a store that fails one call).
+ * the session. `store` replaces the activity's snapshot store (a store that fails one call). `catalog` adds to the
+ * fake session catalog.
  */
-function activity(w, { open, store = w.a.store, turn } = {}) {
+function activity(w, { open, store = w.a.store, turn, catalog = {} } = {}) {
     const opens = [];
     const h = makeRunTurnHarness({
         sessionStore: store,
@@ -113,6 +118,7 @@ function activity(w, { open, store = w.a.store, turn } = {}) {
             turnStart: vi.fn(async () => ({ stopped: false, controls: [] })),
             completeTurnWriteback: vi.fn(async () => false),
             turnEnd: vi.fn(async () => ({ stopped: false, late: [] })),
+            ...catalog,
         },
         managerExtras: {
             getOrCreate: vi.fn(async (_sessionId, _config, options) => {
@@ -168,7 +174,7 @@ describe("issue 520: a refused resume with a stored snapshot fails the attempt a
         });
 
         await expect(run.runTurn2()).rejects.toThrow(
-            `Could not resume session ${w.sessionId} from its stored snapshot (version 1)`);
+            `Could not resume session ${w.sessionId} from its stored snapshot. The stored snapshot was kept`);
 
         // The first open, then the open after the store recovery. No open as a first turn: no lossy replay.
         expect(run.opens).toEqual([1, 1]);
@@ -252,8 +258,60 @@ describe("issue 520: a refused resume with a stored snapshot fails the attempt a
         // An error with the missing-state marker makes the orchestration fail the session for good. The store holds
         // a snapshot, so the state is not missing: the attempt's error must not carry the marker.
         expect(failure).toBeInstanceOf(Error);
-        expect(failure.message).toContain("from its stored snapshot (version 1)");
+        expect(failure.message).toContain("from its stored snapshot. The stored snapshot was kept");
         expect(failure.message).not.toContain(SESSION_STATE_MISSING_PREFIX);
+        expect(run.opens).toEqual([1, 1]);
+        expect((await stored(w)).version).toBe(1);
+    });
+
+    it("the attempt's error is retried by the orchestration whatever the stored version is, and keeps its cause", async () => {
+        const { w, manager } = await savedSession();
+        // The store recovery restores version 401. The orchestration reads the word 401 in a thrown attempt's text
+        // as a credential failure, which is not retried.
+        const store = new Proxy(w.a.store, {
+            get(target, prop) {
+                const value = target[prop];
+                if (prop === "hydrateSnapshot") return async (...args) => ({ ...(await value.apply(target, args)), version: 401 });
+                return typeof value === "function" ? value.bind(target) : value;
+            },
+        });
+        const run = activity(w, {
+            store,
+            open: async (options, h) => {
+                if (options?.turnIndex !== 0) throw refused(w);
+                await openAsFirstTurn(manager, w);
+                return h.session;
+            },
+        });
+
+        const failure = await run.runTurn2().then(() => null, (error) => error);
+
+        expect(failure).toBeInstanceOf(Error);
+        expect(failure.message).toContain("from its stored snapshot");
+        // The classifiers of the orchestration's catch (orchestration/turn.ts): neither matches, so the generic
+        // retry runs (3 attempts, then state error).
+        expect(isAuthFailureError(failure.message)).toBe(false);
+        expect(isCopilotConnectionClosedError(failure.message)).toBe(false);
+        expect(failure.cause?.message).toBe(`Session not found: ${w.sessionId}`);
+    });
+
+    it("a second open that fails with a package-tool binding error keeps its type: the turn is not retried", async () => {
+        const { w, manager } = await savedSession();
+        const run = activity(w, {
+            open: async (options, h) => {
+                if (options?.turnIndex === 0) {
+                    await openAsFirstTurn(manager, w);
+                    return h.session;
+                }
+                throw run.opens.length === 1 ? refused(w) : new PackageToolBindingError("fixture_tool");
+            },
+        });
+
+        // The activity's own catch turns this error type into a result that the orchestration does not retry.
+        const result = await run.runTurn2();
+
+        expect(result.type).toBe("error");
+        expect(result.retryable).toBe(false);
         expect(run.opens).toEqual([1, 1]);
         expect((await stored(w)).version).toBe(1);
     });
@@ -312,5 +370,281 @@ describe("issue 520: an open as a first turn keeps the stored snapshot", () => {
 
         expect((await w.a.store.probeSnapshot(w.sessionId)).exists).toBe(false);
         expect(fs.existsSync(w.a.sessionDir)).toBe(false);
+    });
+});
+
+describe("issue 520: a first turn discards the snapshot of an earlier use of the session id", () => {
+    /** An earlier use of the session id saved version 1; then the session starts again with turn index 0. */
+    async function reusedId() {
+        const w = twoWorkers();
+        await saveTurn(w.a, w.sessionId, "old-1", "old-turn");
+        // The earlier use is over: worker a has no folder of it any more.
+        fs.rmSync(w.a.sessionDir, { recursive: true, force: true });
+        return { w, manager: realManager(w) };
+    }
+    const firstTurn = (run, w) => run.h.runTurn(w.sessionId, { turnIndex: 0, snapshot: { turnKey: "n1" } }, "runTurnV4");
+
+    it("a first turn that saves nothing leaves no earlier snapshot for the next turn to restore", async () => {
+        const { w, manager } = await reusedId();
+        const storedAtOpen = [];
+        const run = activity(w, {
+            open: async () => {
+                storedAtOpen.push((await w.a.store.probeSnapshot(w.sessionId)).exists);
+                await openAsFirstTurn(manager, w);
+                // The first turn saves nothing: its setup fails after the open (as a Stop or a lost runtime would
+                // leave it unsaved too).
+                throw new Error("setup failed");
+            },
+        });
+
+        await expect(firstTurn(run, w)).rejects.toThrow("setup failed");
+
+        // The discard came before the open, and the store holds nothing that a later turn could restore.
+        expect(storedAtOpen).toEqual([false]);
+        expect((await w.a.store.probeSnapshot(w.sessionId)).exists).toBe(false);
+    });
+
+    it("a first turn on a clean folder of the earlier use discards the old-format snapshot that its probe found", async () => {
+        // The earlier use left a clean folder on worker a, with the marker of its version 1. The store holds an
+        // old-format upload of that conversation (no version, no key): the folder's marker does not name it.
+        const w = twoWorkers();
+        await saveTurn(w.a, w.sessionId, "old-1", "old-turn");
+        await w.a.store.delete(w.sessionId);
+        await w.a.store.checkpoint(w.sessionId);
+        expect(await w.a.store.probeSnapshot(w.sessionId)).toMatchObject({ exists: true, legacy: true });
+        const manager = realManager(w);
+        const run = activity(w, {
+            open: async () => {
+                await openAsFirstTurn(manager, w);
+                throw new Error("setup failed");
+            },
+        });
+
+        await expect(firstTurn(run, w)).rejects.toThrow("setup failed");
+
+        expect((await w.a.store.probeSnapshot(w.sessionId)).exists).toBe(false);
+    });
+
+    it("a first turn does not discard a snapshot that another attempt of the same turn saved after its preamble", async () => {
+        const { w, manager } = await reusedId();
+        // Between this attempt's preamble and its discard, the retry of the same turn (worker b, the same key)
+        // discards the earlier snapshot itself, runs the turn and saves it.
+        const store = new Proxy(w.a.store, {
+            get(target, prop) {
+                const value = target[prop];
+                if (prop === "discardSnapshot") {
+                    return async (...args) => {
+                        expect(await w.b.store.discardSnapshot(w.sessionId, { version: 1, turnKey: "old-1" })).toBe(true);
+                        await saveTurn(w.b, w.sessionId, "n1", "new-turn");
+                        return await value.apply(target, args);
+                    };
+                }
+                return typeof value === "function" ? value.bind(target) : value;
+            },
+        });
+        const run = activity(w, {
+            store,
+            open: async () => {
+                await openAsFirstTurn(manager, w);
+                throw new Error("setup failed");
+            },
+        });
+
+        await firstTurn(run, w).catch(() => {});
+
+        const after = await stored(w);
+        expect(after.version).toBe(1);
+        expect(after.runs("new-turn")).toBe(1);
+        expect(after.runs("old-turn")).toBe(0);
+    });
+
+    it("a stale first attempt does not discard the save of a later turn", async () => {
+        // The store holds what a later turn of this session saved. The row's turn high mark says that a later turn
+        // has started: this first-turn attempt is stale.
+        const { w, manager } = await reusedId();
+        const run = activity(w, {
+            catalog: { getSession: vi.fn(async (sessionId) => ({ sessionId, owner: null, deletedAt: null, turnHigh: 1 })) },
+            open: async () => {
+                await openAsFirstTurn(manager, w);
+                throw new Error("setup failed");
+            },
+        });
+
+        await expect(firstTurn(run, w)).rejects.toThrow("setup failed");
+
+        const after = await stored(w);
+        expect(after.version).toBe(1);
+        expect(after.runs("old-turn")).toBe(1);
+    });
+
+    it("a first turn whose discard fails is not opened, and leaves no folder of the earlier use", async () => {
+        const { w } = await reusedId();
+        const folderAtDiscard = [];
+        const store = new Proxy(w.a.store, {
+            get(target, prop) {
+                const value = target[prop];
+                if (prop === "discardSnapshot") {
+                    return async () => {
+                        folderAtDiscard.push(fs.existsSync(w.a.sessionDir));
+                        throw new Error("store unavailable");
+                    };
+                }
+                return typeof value === "function" ? value.bind(target) : value;
+            },
+        });
+        const run = activity(w, { store, open: async (_options, h) => h.session });
+
+        await expect(firstTurn(run, w)).rejects.toThrow("store unavailable");
+
+        expect(run.opens).toEqual([]);
+        // The preamble restored the earlier use's conversation into the folder. It is gone before the store call: a
+        // worker that dies after the delete leaves no clean folder for a later turn to trust.
+        expect(folderAtDiscard).toEqual([false]);
+        expect(fs.existsSync(w.a.sessionDir)).toBe(false);
+        expect((await stored(w)).version).toBe(1);
+    });
+
+    it("a first turn that cannot read the session's row discards nothing, is not opened, and leaves no folder", async () => {
+        const { w } = await reusedId();
+        const run = activity(w, {
+            catalog: { getSession: vi.fn(async () => { throw new Error("row read failed"); }) },
+            open: async (_options, h) => h.session,
+        });
+
+        await expect(firstTurn(run, w)).rejects.toThrow("row read failed");
+
+        expect(run.opens).toEqual([]);
+        expect(fs.existsSync(w.a.sessionDir)).toBe(false);
+        expect((await stored(w)).version).toBe(1);
+    });
+
+    it("an open as a first turn of a warm session keeps the stored snapshot", async () => {
+        const w = twoWorkers();
+        const manager = realManager(w);
+        // The session is warm on worker a (a first open), and another attempt saved the turn meanwhile.
+        await openAsFirstTurn(manager, w);
+        await saveTurn(w.b, w.sessionId, "n1", "new-turn");
+
+        await openAsFirstTurn(manager, w);
+
+        const after = await stored(w);
+        expect(after.version).toBe(1);
+        expect(after.runs("new-turn")).toBe(1);
+    });
+});
+
+describe("issue 520: the conditional discard of the snapshot stores", () => {
+    it("filesystem store: deletes only the snapshot that the caller names", async () => {
+        const w = twoWorkers();
+        await saveTurn(w.a, w.sessionId, "k1", "turn-1");
+
+        // Another key, another version: nothing is deleted.
+        expect(await w.a.store.discardSnapshot(w.sessionId, { version: 1, turnKey: "other" })).toBe(false);
+        expect(await w.a.store.discardSnapshot(w.sessionId, { version: 2, turnKey: "k1" })).toBe(false);
+        expect(await w.a.store.discardSnapshot(w.sessionId, { version: 0 })).toBe(false);
+        expect((await w.a.store.probeSnapshot(w.sessionId)).version).toBe(1);
+
+        expect(await w.a.store.discardSnapshot(w.sessionId, { version: 1, turnKey: "k1" })).toBe(true);
+        expect((await w.a.store.probeSnapshot(w.sessionId)).exists).toBe(false);
+        // Nothing stored: nothing to discard.
+        expect(await w.a.store.discardSnapshot(w.sessionId, { version: 1, turnKey: "k1" })).toBe(false);
+    });
+
+    it("filesystem store: discards an old-format snapshot named as version 0 with no key", async () => {
+        const w = twoWorkers();
+        makeSessionLayout(w.a.sessionStateDir, w.sessionId);
+        await w.a.store.checkpoint(w.sessionId);
+        expect(await w.a.store.probeSnapshot(w.sessionId)).toMatchObject({ exists: true, legacy: true, version: 0 });
+
+        expect(await w.a.store.discardSnapshot(w.sessionId, { version: 1, turnKey: "k1" })).toBe(false);
+        expect(await w.a.store.discardSnapshot(w.sessionId, { version: 0 })).toBe(true);
+        expect((await w.a.store.probeSnapshot(w.sessionId)).exists).toBe(false);
+    });
+
+    /** A SessionBlobStore on a fake container that enforces If-Match on delete, as Azure Blob Storage does. */
+    function blobStore() {
+        const accountKey = Buffer.from("pilotswarm-test-key").toString("base64");
+        const connectionString = ["DefaultEndpointsProtocol=https", "AccountName=pilotswarmtest", `AccountKey=${accountKey}`,
+            "EndpointSuffix=core.windows.net"].join(";");
+        const root = fs.mkdtempSync(path.join(os.tmpdir(), "ps-discard-blob-"));
+        roots.push(root);
+        const store = new SessionBlobStore(connectionString, "test-container", root);
+        const blobs = new Map();
+        const calls = [];
+        const notFound = () => Object.assign(new Error("BlobNotFound"), { statusCode: 404, code: "BlobNotFound" });
+        const hooks = { afterHead: null, deleteError: null };
+        store.containerClient = {
+            getBlockBlobClient(name) {
+                return {
+                    async getProperties() {
+                        const blob = blobs.get(name);
+                        if (!blob) throw notFound();
+                        const answer = { metadata: { ...blob.metadata }, etag: blob.etag };
+                        hooks.afterHead?.(name);
+                        return answer;
+                    },
+                    async delete(options) {
+                        calls.push({ op: "delete", name, ifMatch: options?.conditions?.ifMatch });
+                        if (hooks.deleteError) throw hooks.deleteError;
+                        const blob = blobs.get(name);
+                        if (!blob) throw notFound();
+                        if (options?.conditions?.ifMatch !== blob.etag) {
+                            throw Object.assign(new Error("ConditionNotMet"), { statusCode: 412, code: "ConditionNotMet" });
+                        }
+                        blobs.delete(name);
+                    },
+                    async deleteIfExists() {
+                        calls.push({ op: "deleteIfExists", name });
+                        blobs.delete(name);
+                    },
+                };
+            },
+        };
+        const put = (name, version, turnKey, etag) => blobs.set(name, {
+            etag, metadata: version > 0 ? { psver: String(version), psturnkey: turnKey } : {},
+        });
+        return { store, blobs, calls, hooks, put };
+    }
+
+    it("blob store: deletes the named snapshot with If-Match on the ETag of its own HEAD", async () => {
+        const b = blobStore();
+        b.put("s1.tar.gz", 3, "k3", "etag-3");
+        b.put("s1.meta.json", 0, "", "etag-m");
+
+        expect(await b.store.discardSnapshot("s1", { version: 3, turnKey: "other" })).toBe(false);
+        expect(await b.store.discardSnapshot("s1", { version: 2, turnKey: "k3" })).toBe(false);
+        expect(b.calls).toEqual([]);
+
+        expect(await b.store.discardSnapshot("s1", { version: 3, turnKey: "k3" })).toBe(true);
+        expect(b.calls).toEqual([
+            { op: "delete", name: "s1.tar.gz", ifMatch: "etag-3" },
+            { op: "deleteIfExists", name: "s1.meta.json" },
+        ]);
+        expect(b.blobs.has("s1.tar.gz")).toBe(false);
+        expect(await b.store.discardSnapshot("s1", { version: 3, turnKey: "k3" })).toBe(false);
+    });
+
+    it("blob store: a commit that lands between the HEAD and the delete is kept", async () => {
+        const b = blobStore();
+        b.put("s1.tar.gz", 3, "k3", "etag-3");
+        // After the HEAD answered version 3, a commit replaces the blob: a new ETag.
+        b.hooks.afterHead = () => { b.put("s1.tar.gz", 4, "k4", "etag-4"); b.hooks.afterHead = null; };
+
+        expect(await b.store.discardSnapshot("s1", { version: 3, turnKey: "k3" })).toBe(false);
+
+        expect(b.calls).toEqual([{ op: "delete", name: "s1.tar.gz", ifMatch: "etag-3" }]);
+        expect(b.blobs.get("s1.tar.gz").metadata.psver).toBe("4");
+    });
+
+    it("blob store: an old-format snapshot is version 0 with no key; another failure of the delete throws", async () => {
+        const b = blobStore();
+        b.put("s1.tar.gz", 0, "", "etag-l");
+        b.hooks.deleteError = Object.assign(new Error("ServerBusy"), { statusCode: 503 });
+        await expect(b.store.discardSnapshot("s1", { version: 0 })).rejects.toThrow("ServerBusy");
+        expect(b.blobs.has("s1.tar.gz")).toBe(true);
+
+        b.hooks.deleteError = null;
+        expect(await b.store.discardSnapshot("s1", { version: 0 })).toBe(true);
+        expect(b.blobs.has("s1.tar.gz")).toBe(false);
     });
 });
