@@ -24,10 +24,18 @@
 (*    dirs reclaim locally without probing, and skips clean unmarked dirs  *)
 (*    on probe failure without legacy dehydrate). The code of the first    *)
 (*    pass.                                                                *)
-(*  - "fix": plus the second pass: every replace or delete of the local    *)
-(*    session folder in blob-store.ts and session-manager.ts first moves   *)
-(*    the folder away with one rename, so a delete that stops part-way     *)
-(*    never leaves a partial folder under the session's name.              *)
+(*  - "pass2": plus the second pass: the replace or delete of the local    *)
+(*    session folder at four sites in blob-store.ts and session-manager.ts *)
+(*    first moves the folder away with one rename, so a delete that stops  *)
+(*    part-way never leaves a partial folder under the session's name.     *)
+(*  - "fix": plus the third pass. (1) One rule for every local folder that *)
+(*    is discarded (session-store.ts discardLocalDir): the turn preamble's *)
+(*    discard uses it too. (2) Item 4 of #317: the legacy upload of        *)
+(*    checkpoint and dehydrate carries the condition of the probe that     *)
+(*    allowed it (If-Match on the probed ETag, or If-None-Match "*").      *)
+(*    (3) The sweep's reaper takes an old hydrate temp root by one rename  *)
+(*    before it deletes it, and the hydrate's swap fails when its root is  *)
+(*    gone.                                                                *)
 (*                                                                         *)
 (* Second pass (hostile environment). Hostile names the transitions that   *)
 (* a case turns on; MaxEnvFaults bounds how many times they fire:          *)
@@ -40,13 +48,21 @@
 (*    recursive delete or an in-place extract of the local folder stops    *)
 (*    part-way, at one code site each (SwapTear: hydrateSnapshot;          *)
 (*    ExtractTear: the legacy hydrate; LegacyDeleteTear: dehydrate;        *)
-(*    SweepDeleteTear: sweepIdleSessions). Mode "fix" closes these four.   *)
+(*    SweepDeleteTear: sweepIdleSessions). Modes "pass2" and "fix" close   *)
+(*    these four.                                                          *)
 (*  - "tear-discard": the same for the turn preamble's discard of an       *)
 (*    untrusted folder when the store is empty (DiscardTear,               *)
-(*    session-lifecycle.ts). Open in every mode.                           *)
+(*    session-lifecycle.ts). Mode "fix" closes it.                         *)
 (*  - "stale-probe": other steps may run between a legacy path's probe     *)
 (*    and the upload that the probe guarded (item 4 of #317). Without it   *)
-(*    the probe and its upload are one step, as in the first pass.         *)
+(*    the probe and its upload are one step, as in the first pass. In mode *)
+(*    "fix" the upload's condition fails when the head changed in between. *)
+(*  - "reap": a hydrate outlives the sweep's reap age (one hour) and the   *)
+(*    sweep's reaper takes the hydrate's temp root while the hydrate still *)
+(*    runs (ReapSwap: hydrateSnapshot; ReapExtract: the legacy hydrate).   *)
+(*    Before mode "fix" the reaper deletes inside the root in place, its   *)
+(*    delete can stop part-way, and the hydrate puts the damaged folder in *)
+(*    place. In mode "fix" the hydrate fails and puts nothing in place.    *)
 (*                                                                         *)
 (* A local folder is trusted by the turn preamble when it has no turn      *)
 (* sentinel and has the layout anchor (workspace.yaml). A partial folder   *)
@@ -56,9 +72,12 @@
 (* Discharges RuntimeLoss assumption that the store head is known on every *)
 (* probe and TurnCommit assumption of the snapshot-store CAS contract.     *)
 (*                                                                         *)
-(* Not modelled: a fix for item 4 (conditional legacy uploads); epoch >= 1 *)
-(* blobs (versioned-only); multi-session interference; wall-clock eviction *)
-(* timers; turns of builds before the lifecycle protocol (a legacy blob    *)
+(* Not modelled: epoch >= 1 blobs (versioned-only); multi-session          *)
+(* interference; wall-clock eviction timers (the reap age is a step that   *)
+(* may fire, not a clock); the in-place retry loops (commitSnapshot's CAS  *)
+(* loop, _dehydrateUnlocked's store retries: a later step probes again);   *)
+(* a session reset or delete (it discards the folder by the same rule);    *)
+(* turns of builds before the lifecycle protocol (a legacy blob            *)
 (* changes only by a legacy upload of a local folder); a partial folder    *)
 (* left by the restore of a turn's own commit (CommitProbe idempotent      *)
 (* branch) or by the sweep's delete of a stale unmarked folder (its        *)
@@ -67,7 +86,10 @@
 (* the sweep's candidate list after a restart (the model lets the sweep    *)
 (* run at once; in the code a turn's run-turn lock must touch the session  *)
 (* first, and a failed preamble probe after that touch gives this state);  *)
-(* the FilesystemSessionStore (same contract, no network outcomes).        *)
+(* the FilesystemSessionStore's own steps (same contract, same local-      *)
+(* folder rule; no network outcomes; its legacy write and the check that   *)
+(* allows it are one step under its CAS lock, where the blob store uses a  *)
+(* condition; two legacy writers there are last-writer-wins).              *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
@@ -79,27 +101,29 @@ CONSTANTS
     AllowStorageFault,  \* TRUE: probes may return "failed" or "other404"
     PermanentOutage,    \* TRUE: every probe returns "failed" or "other404"
     LocalSurvivesExit,  \* TRUE: worker-local folder survives process exit after drain
-    Mode,               \* "main", "pr499", "item3", "fix"
+    Mode,               \* "main", "pr499", "item3", "pass2", "fix"
     Fault,              \* "none", "fail-open-dehydrate", "fail-open-checkpoint",
                         \* "any-404-absent", "swallow-sweep-probe",
                         \* "no-cas-condition", "hydrate-uncommitted",
-                        \* "torn-local-replace"
+                        \* "torn-local-replace", "legacy-no-condition",
+                        \* "reap-in-place"
     Hostile,            \* subset of HostileKinds
     MaxEnvFaults        \* 0..2: how many hostile transitions may fire
 
 TearKinds == {"tear-swap", "tear-extract", "tear-delete", "tear-sweep"}
-HostileKinds == {"reply-lost", "crash", "tear-discard", "stale-probe"} \cup TearKinds
+HostileKinds == {"reply-lost", "crash", "tear-discard", "stale-probe", "reap"} \cup TearKinds
 
 ASSUME InitialHead \in {"none", "legacy", "versioned"}
 ASSUME InitialLegacyLocal \in BOOLEAN
 ASSUME MaxCommits \in 1..2
 ASSUME AllowLockLoss \in BOOLEAN /\ AllowStorageFault \in BOOLEAN
 ASSUME PermanentOutage \in BOOLEAN /\ LocalSurvivesExit \in BOOLEAN
-ASSUME Mode \in {"main", "pr499", "item3", "fix"}
+ASSUME Mode \in {"main", "pr499", "item3", "pass2", "fix"}
 ASSUME Fault \in {
     "none", "fail-open-dehydrate", "fail-open-checkpoint",
     "any-404-absent", "swallow-sweep-probe",
-    "no-cas-condition", "hydrate-uncommitted", "torn-local-replace"
+    "no-cas-condition", "hydrate-uncommitted", "torn-local-replace",
+    "legacy-no-condition", "reap-in-place"
 }
 ASSUME Hostile \subseteq HostileKinds
 ASSUME MaxEnvFaults \in 0..2
@@ -115,14 +139,20 @@ MaxLegacyOps == 1
 MaxSweeps == 2
 MaxEtag == InitEtag + MaxStarts + MaxLegacyOps + (2 * MaxSweeps) + 2 + MaxEnvFaults
 
-AfterPr499 == Mode \in {"pr499", "item3", "fix"}
+AfterPr499 == Mode \in {"pr499", "item3", "pass2", "fix"}
 FailClosedDehydrate == AfterPr499 /\ Fault # "fail-open-dehydrate"
 FailClosedCheckpoint == AfterPr499 /\ Fault # "fail-open-checkpoint"
 Strict404 == AfterPr499 /\ Fault # "any-404-absent"
-FailClosedSweep == Mode \in {"item3", "fix"} /\ Fault # "swallow-sweep-probe"
+FailClosedSweep == Mode \in {"item3", "pass2", "fix"} /\ Fault # "swallow-sweep-probe"
 CasEnabled == Fault # "no-cas-condition"
-\* Second pass: the local folder is replaced or deleted through one rename.
-AtomicLocal == Mode = "fix" /\ Fault # "torn-local-replace"
+\* Second pass: the local folder is replaced or deleted through one rename (four sites).
+AtomicLocal == Mode \in {"pass2", "fix"} /\ Fault # "torn-local-replace"
+\* Third pass: the turn preamble's discard goes through the same rename (one helper for all sites).
+AtomicDiscard == Mode = "fix" /\ Fault # "torn-local-replace"
+\* Third pass, item 4: a legacy upload carries the condition of its probe.
+CondLegacy == Mode = "fix" /\ Fault # "legacy-no-condition"
+\* Third pass: the reaper takes a hydrate temp root by one rename before it deletes it.
+ReapByRename == Mode = "fix" /\ Fault # "reap-in-place"
 
 VARIABLES
     \* store
@@ -146,7 +176,7 @@ VARIABLES
     \* a turn's commit context
     wBaseVer,           \* [Workers -> 0..MaxVer]
     wTurnKey,           \* [Workers -> 0..MaxCommits]
-    wCondKind,          \* [Workers -> {"none", "ifNoneMatch", "ifMatch"}]
+    wCondKind,          \* [Workers -> {"none", "ifNoneMatch", "ifMatch"}] (also the condition of a legacy path's probe)
     wCondEtag,          \* [Workers -> 0..MaxEtag]
     wNextVer,           \* [Workers -> 0..MaxVer]
     lastHydrated,       \* [Workers -> 0..MaxContent]
@@ -527,7 +557,10 @@ CommitWrite(w) ==
 (* dehydrate call headSnapshot first). kind names the path: a direct       *)
 (* checkpoint or dehydrate of an idle worker with a clean local folder     *)
 (* (session-manager.ts checkpoint, dehydrate), or the two steps of         *)
-(* _dehydrateUnlocked that the sweep entered.                              *)
+(* _dehydrateUnlocked that the sweep entered. The probe also fixes the     *)
+(* condition that the upload will carry (blob-store.ts probeConditions):   *)
+(* If-None-Match "*" for an absent head, If-Match on the ETag for a legacy *)
+(* head. A versioned or failed probe uploads nothing.                      *)
 LegacyProbe(w, kind) ==
     /\ CASE kind = "ckpt" -> wPhase[w] = "idle" /\ lockOwner # w /\ localDir[w] /\ ~localDirty[w] /\ legacyOps < MaxLegacyOps
          [] kind = "deh" -> wPhase[w] = "idle" /\ lockOwner # w /\ localDir[w] /\ ~localDirty[w] /\ legacyOps < MaxLegacyOps
@@ -540,14 +573,22 @@ LegacyProbe(w, kind) ==
                   [] kind = "deh" -> "deh_probed"
                   [] kind = "sweep_ckpt" -> "sweep_ckpt_probed"
                   [] kind = "sweep_deh" -> "sweep_deh_probed"]
+        /\ wCondKind' = [wCondKind EXCEPT ![w] =
+                IF ProbeThrows(p) \/ ResolvedProbe(p) = "versioned" THEN "none"
+                ELSE IF ResolvedProbe(p) = "absent" THEN "ifNoneMatch" ELSE "ifMatch"]
+        /\ wCondEtag' = [wCondEtag EXCEPT ![w] =
+                IF ~ProbeThrows(p) /\ ResolvedProbe(p) = "legacy" THEN storeEtag ELSE 0]
     /\ IF kind \in {"ckpt", "deh"} THEN Bump(0, 0, 1, 0, 0) ELSE UNCHANGED counters
-    /\ UNCHANGED <<store, wDraining, local, commitCtx, lastHydrated, lockOwner, nextTurn, history, gh>>
+    /\ UNCHANGED <<store, wDraining, local, wBaseVer, wTurnKey, wNextVer, lastHydrated, lockOwner, nextTurn, history, gh>>
 
 (* The step after a legacy path's probe: act on the probe result that the  *)
 (* worker holds (not on the head as it is now). A checkpoint uploads and   *)
 (* keeps the folder. A dehydrate uploads, then deletes the folder in       *)
 (* LegacyDelete. A failed probe uploads nothing when the path fails        *)
 (* closed. A versioned probe uploads nothing; a dehydrate still deletes.   *)
+(* Third pass (item 4): the upload carries the probe's condition. When the *)
+(* head changed after the probe, the condition fails (409 or 412): nothing *)
+(* is written, the folder stays, the path reports the lost write.          *)
 LegacyStep(w) ==
     /\ wPhase[w] \in ProbedPhases
     /\ LET ph == wPhase[w]
@@ -566,8 +607,13 @@ LegacyStep(w) ==
                        THEN {"versionedReplacedByLegacy"} \cup (IF isSweep THEN {"sweepOverwroteVersioned"} ELSE {})
                        ELSE {}
            failFlag == IF isCkpt THEN "checkpointUploadAfterFail" ELSE "dehydrateUploadAfterFail"
+           condOK ==
+                \/ (wCondKind[w] = "ifNoneMatch" /\ storeHead = "none")
+                \/ (wCondKind[w] = "ifMatch" /\ storeHead # "none" /\ storeEtag = wCondEtag[w])
        IN
        /\ wProbeRes' = [wProbeRes EXCEPT ![w] = "none"]
+       /\ wCondKind' = [wCondKind EXCEPT ![w] = "none"]
+       /\ wCondEtag' = [wCondEtag EXCEPT ![w] = 0]
        /\ IF ProbeThrows(p) /\ failClosed THEN
               \* Fail closed: keep local dir, no upload.
               /\ wPhase' = [wPhase EXCEPT ![w] = IF isCkpt THEN afterCkpt ELSE afterDehFail]
@@ -592,8 +638,16 @@ LegacyStep(w) ==
                  \/ (isSweep /\ wPhase' = [wPhase EXCEPT ![w] = delPhase])
               /\ gh' = gh \cup Add404(p)
               /\ UNCHANGED <<store, local, counters, history>>
+          ELSE IF CondLegacy /\ ~condOK THEN
+              \* Item 4: the head changed after the probe; the upload's condition fails (409/412).
+              \* Nothing is written and the folder stays. _dehydrateUnlocked logs a lost checkpoint
+              \* and goes on to its dehydrate, which probes again; a lost dehydrate throws.
+              /\ wPhase' = [wPhase EXCEPT ![w] = IF isCkpt THEN afterCkpt ELSE afterDehFail]
+              /\ gh' = gh \cup Add404(p) \cup {"legacyCondLost"}
+              /\ UNCHANGED <<store, local, counters, history>>
           ELSE
-              \* Absent or legacy probe (or other404 misread as absent): unconditional legacy upload.
+              \* Absent or legacy probe (or other404 misread as absent): the legacy upload. Before
+              \* the third pass it is unconditional; with it, the probe's condition holds here.
               /\ PutLegacy(localContent[w], torn)
               /\ committedContents' = IF storeHead # "versioned" /\ localContent[w] > 0 /\ ~torn
                                       THEN committedContents \cup {localContent[w]}
@@ -609,7 +663,7 @@ LegacyStep(w) ==
                     /\ wPhase' = [wPhase EXCEPT ![w] = afterDehFail]
                     /\ gh' = gh \cup Add404(p) \cup replaced \cup WentBack(upBasis) \cup {"legacyReplyLost"}
                     /\ Bump(0, 0, 0, 0, 1)
-    /\ UNCHANGED <<wDraining, commitCtx, lastHydrated, lockOwner, nextTurn>>
+    /\ UNCHANGED <<wDraining, wBaseVer, wTurnKey, wNextVer, lastHydrated, lockOwner, nextTurn>>
 
 (* dehydrate's last step: delete the local folder (blob-store.ts           *)
 (* dehydrate, after the upload or after a versioned probe).                *)
@@ -812,13 +866,72 @@ ExtractTear(w) ==
 
 (* The turn preamble finds the store empty and an untrusted local folder,  *)
 (* and discards the folder (session-lifecycle.ts runTurnPreamble). The     *)
-(* delete stops part-way. Not closed by the second pass.                   *)
+(* delete stops part-way. The second pass did not close it; the third pass *)
+(* does (the discard uses the same rename as the four other sites).        *)
 DiscardTear(w) ==
     /\ wPhase[w] = "idle" /\ lockOwner = "none" /\ nextTurn <= MaxCommits
     /\ localDir[w] /\ ~Trusted(w) /\ storeHead = "none" /\ ~PermanentOutage
-    /\ HostileOn("tear-discard")
+    /\ HostileOn("tear-discard") /\ ~AtomicDiscard
     /\ TearLocal(w)
     /\ gh' = gh \cup {"tornLeft"}
+    /\ Bump(0, 0, 0, 0, 1)
+    /\ UNCHANGED <<store, wPhase, wProbeRes, wDraining, commitCtx, lastHydrated, lockOwner, nextTurn, history>>
+
+(* A turn preamble's hydrate (hydrateSnapshot) outlives the sweep's reap    *)
+(* age: the sweep's reaper (session-manager.ts sweepIdleSessions) takes    *)
+(* the hydrate's temp root while the hydrate still extracts into it.       *)
+(* Before the third pass the reaper deletes inside the root in place; the  *)
+(* delete can stop part-way while the extract writes, the extract ends,    *)
+(* and the hydrate puts the damaged folder in place, then writes the       *)
+(* marker and clears the sentinel: a partial copy of the head that looks   *)
+(* clean. With the third pass the reaper first moves the root away with    *)
+(* one rename; the hydrate finds no root under the root's name and fails.  *)
+(* The old folder stays as it was (the root was taken before the swap's    *)
+(* first rename) or no folder stays (the old folder was already moved into *)
+(* the root).                                                              *)
+ReapSwap(w) ==
+    /\ wPhase[w] = "idle" /\ lockOwner = "none" /\ nextTurn <= MaxCommits
+    /\ storeHead # "none" /\ ~PermanentOutage
+    /\ (~Warm(w, KnownProbe(storeHead)) \/ (storeHead = "versioned" /\ storeTurnKey = nextTurn))
+    /\ HostileOn("reap")
+    /\ IF ReapByRename THEN
+           \/ /\ gh' = gh \cup {"reapedHydrateFailed"}
+              /\ UNCHANGED local
+           \/ /\ localDir[w]
+              /\ ClearLocal(w)
+              /\ gh' = gh \cup {"reapedHydrateFailed"} \cup DeleteFlags(w)
+       ELSE
+           /\ localDir' = [localDir EXCEPT ![w] = TRUE]
+           /\ localContent' = [localContent EXCEPT ![w] = storeContent]
+           /\ localMarker' = [localMarker EXCEPT ![w] = IF storeHead = "versioned" THEN storeVer ELSE 0]
+           /\ localHash' = [localHash EXCEPT ![w] = IF storeHead = "versioned" THEN storeContent ELSE 0]
+           /\ localDirty' = [localDirty EXCEPT ![w] = FALSE]
+           /\ \E a \in {"anchor", "noanchor"} : localTorn' = [localTorn EXCEPT ![w] = a]
+           /\ gh' = gh \cup {"reapedSwappedIn"} \cup DeleteFlags(w)
+    /\ Bump(0, 0, 0, 0, 1)
+    /\ UNCHANGED <<store, wPhase, wProbeRes, wDraining, commitCtx, lastHydrated, lockOwner, nextTurn, history>>
+
+(* The same for the legacy hydrate (blob-store.ts hydrate), which extracts *)
+(* into a temp root since the second pass. It removes the stale local      *)
+(* folder first. Before the third pass the damaged folder goes in place,   *)
+(* with no sentinel and no marker. With it the hydrate fails and no folder *)
+(* stays.                                                                  *)
+ReapExtract(w) ==
+    /\ wPhase[w] = "idle" /\ lockOwner # w
+    /\ storeHead # "none" /\ ~PermanentOutage
+    /\ Mode \in {"pass2", "fix"}
+    /\ HostileOn("reap")
+    /\ IF ReapByRename THEN
+           /\ ClearLocal(w)
+           /\ gh' = gh \cup {"reapedHydrateFailed"} \cup DeleteFlags(w)
+       ELSE
+           /\ localDir' = [localDir EXCEPT ![w] = TRUE]
+           /\ localContent' = [localContent EXCEPT ![w] = storeContent]
+           /\ localMarker' = [localMarker EXCEPT ![w] = 0]
+           /\ localHash' = [localHash EXCEPT ![w] = 0]
+           /\ localDirty' = [localDirty EXCEPT ![w] = FALSE]
+           /\ \E a \in {"anchor", "noanchor"} : localTorn' = [localTorn EXCEPT ![w] = a]
+           /\ gh' = gh \cup {"reapedSwappedIn"} \cup DeleteFlags(w)
     /\ Bump(0, 0, 0, 0, 1)
     /\ UNCHANGED <<store, wPhase, wProbeRes, wDraining, commitCtx, lastHydrated, lockOwner, nextTurn, history>>
 
@@ -861,6 +974,8 @@ Next ==
             \/ SwapCrashAbsent(w)
             \/ ExtractTear(w)
             \/ DiscardTear(w)
+            \/ ReapSwap(w)
+            \/ ReapExtract(w)
         \/ Done
 
 Spec == Init /\ [][Next]_vars
@@ -999,4 +1114,6 @@ W_NoCrashBeforeLocalDelete == "crashBeforeLocalDelete" \notin gh
 W_NoCrashBeforeMarker == "crashBeforeMarker" \notin gh
 W_NoTornLeft == "tornLeft" \notin gh
 W_NoStaleCopyDeleted == "staleCopyDeleted" \notin gh
+W_NoLegacyCondLost == "legacyCondLost" \notin gh
+W_NoReapedHydrateFailed == "reapedHydrateFailed" \notin gh
 =============================================================================

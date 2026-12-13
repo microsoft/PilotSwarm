@@ -1,6 +1,6 @@
 # Test Spec: Fail-Closed Snapshot Probe, Eviction Sweep, and Formal Model
 
-Status: Implemented · PR `#505` is merged; this branch includes main at `e5785173a` · Issue: Fixes `#317`
+Status: Implemented · PR `#505` is merged; this branch includes main at `e72cfe00e` (release 0.8.25) · Issue: Fixes `#317`
 
 ## Summary
 
@@ -9,6 +9,7 @@ It runs targeted Vitest and SDK unit tests, TypeScript build and lint, and the p
 It also runs packet checks and exhaustive TLC verification on all 26 `SnapshotStore` cases.
 Every new regression test must fail before its product fix and pass after it.
 The second pass (a hostile environment, 37 more cases, one more test file) has its own section below.
+The third pass (three gaps closed in both stores, 88 cases, 17 tests in that file) has its own section after it.
 
 ## Environment Setup
 
@@ -70,6 +71,7 @@ All 26 `SnapshotStore` cases in `docs/formal/session-orchestration/cases.tsv` ru
 The second pass adds one test file and 37 model cases, and it runs all 63 `SnapshotStore` cases again.
 Each active test failed on the first pass's code (`368ceb329`) and passes with the fix.
 Each skipped test fails when its skip is removed; it holds the repro of an open finding.
+The third pass fixed both open findings and made the two skipped tests active.
 
 ### Regression Tests (`packages/sdk/test/local/snapshot-hostile-environment.test.js`)
 
@@ -116,6 +118,84 @@ P=/workspace/runs/ss2/final/packet && mkdir -p $P && cp docs/formal/session-orch
 (cd $P && rm -f *.cfg && awk -F'\t' '$3=="SnapshotStore"' cases.tsv > cases.cut && mv cases.cut cases.tsv && \
   sha256sum $(awk '{print $2}' SHA256SUMS) > SHA256SUMS && \
   TLA_TOOLS=/workspace/toolchains/tla-1.7.4 TLC_CASE_SECONDS=900 ./run-tlc.sh /workspace/runs/ss2/final/out)
+```
+
+## Third Pass: The Three Gaps
+
+The third pass closes finding F1b, finding F2 (item 4) and the reaper race, in the blob store and the filesystem store.
+The test file now has 17 tests, and the model has 88 `SnapshotStore` cases.
+Thirteen of the 17 tests failed on the second pass's code merged with main (`a02714afe`); all 17 pass with the fix.
+
+### Regression Tests of the Third Pass
+
+Each store test runs twice: on `SessionBlobStore` with an in-memory container, and on `FilesystemSessionStore`.
+The in-memory container now checks Put Blob conditions on `uploadFile` too.
+
+| # | Test Name | Stores | Setup | Before the Fix (Red) | After the Fix (Green) |
+|---|---|---|---|---|---|
+| 1 | `hydrateSnapshot: a failed replace of a dirty folder leaves nothing that the next turn trusts` | Both | As test 1 of the second pass. | Blob: passed. Filesystem: failed, `events.jsonl` held `unsaved turn t2`. | Passes on both. |
+| 2 | `dehydrate: a failed local delete after the upload leaves no partial folder under the session's name` | Both | As test 3 of the second pass. | Blob: passed. Filesystem: failed, the partial folder existed. | Passes on both. |
+| 3 | `hydrate (legacy): an extract that stops part-way leaves no partial folder under the session's name` | Both | A legacy archive cut to half its bytes. | Blob: passed. Filesystem: failed, the partial folder existed. | Passes on both. |
+| 4 | `preamble: a discard on an empty store that stops part-way leaves nothing; the next turn starts fresh` | Both | Gap 1. An unsaved first turn under its sentinel, and an empty store. The preamble's delete removes the sentinel and `session.db`, then fails. | Failed on both: a partial folder stayed under the session's name. | Passes: no folder stays, and the next preamble returns `fresh`. |
+| 5 | `sweepIdleSessions: a failed delete of a committed folder leaves nothing that the next turn trusts` | Blob | As test 2 of the second pass. | Passed. | Passes. |
+| 6 | `checkpoint: a versioned commit that lands between the probe and the write is kept` | Both | Gap 2. Another worker commits version 1 after this worker's probe and before its write. | Failed on both: the head was a legacy snapshot at version 0. | Passes: the head is version 1 with turn key `t1`; the call rejects with "changed after it was probed"; the local files stay; a second call writes nothing. |
+| 7 | `dehydrate: a versioned commit that lands between the probe and the write is kept` | Both | Gap 2, on `dehydrate`. | Failed on both, as test 6. | Passes, as test 6. |
+| 8 | `hydrateSnapshot: a reaped temp root is not put in place; the next turn runs on the saved turn` | Both | Gap 3. The retry's hydrate is held at the end of its extract. The temp root is aged by two hours. The sweep's reaper deletes `events.jsonl` and `session.db` from it, then fails. | Failed on both: the next preamble started warm on a folder without `session.db`. | Passes: the hydrate rejects with "temp root ... was removed while the hydrate ran"; the next preamble hydrates version 1 whole. |
+| 9 | `hydrate (legacy): a reaped temp root is not put in place` | Both | Gap 3, on the legacy `hydrate`. | Failed on both: a damaged folder was in place and the call reported success. | Passes: the call rejects and no folder exists. |
+
+How the tests reach each race without timing:
+
+| Race | How the test forces it |
+|---|---|
+| Gap 2, blob store | The in-memory container runs the other worker's `commitSnapshot` at the start of the legacy `uploadFile` call. |
+| Gap 2, filesystem store | A real commit runs in a second store folder first. The test copies its two files in when the legacy path takes the CAS lock or renames its archive. |
+| Gap 3 | The archive's bytes are delivered and the end of the stream is held back, so the extract has written every file and still runs. |
+
+### Model Cases of the Third Pass (Batch ss3)
+
+| Case Group | Count | Purpose | Expected TLC Outcome |
+|---|---:|---|---|
+| `ss.hostile-stale-probe-legacy`, `-local-only`, `-none` | 3 | Gap 2 in mode `fix`. The first two were `open.ss-stale-probe-*` and failed on purpose in the second pass. | `PASS`. |
+| `ss.hostile-tear-discard-none`, `-local-only` | 2 | Gap 1 in mode `fix`. They were `open.ss-tear-discard-*`; `-published` is merged into `-none`, which checks every promise. | `PASS`. |
+| `ss.hostile-reap-*` | 4 | Gap 3 in mode `fix`, from four starting states. | `PASS`. |
+| `ss.hostile-pass3-*` | 4 | The three transitions of the third pass together. | `PASS`. |
+| `ss.hostile-everything-*` | 2 | Every hostile kind turned on, two hostile transitions. | `PASS`. |
+| `ss.hostile-all-*` (changed) | 4 | Now also turn on the preamble's discard tear and the reaper. | `PASS`. |
+| `comparison.ss-pass2-stale-probe-*` | 2 | Gap 2 on the second pass's code (mode `pass2`). | `safety` violation of `Inv_NoSweepOverwrite` or `Inv_VersionedNeverReplaced`. |
+| `comparison.ss-pass2-tear-discard-*` | 3 | Gap 1 on the second pass's code. | `safety` violation of `Inv_TurnBaseSaved` or `Inv_StoreNeverTorn`. |
+| `comparison.ss-pass2-reap-swap`, `-reap-extract` | 2 | Gap 3 on the second pass's code. | `safety` violation of `Inv_TurnBaseSaved`. |
+| `fault.ss-legacy-no-condition`, `fault.ss-reap-in-place`, `fault.ss-torn-discard` | 3 | Each guard of the third pass removed on purpose. | `safety` violation of the guard's own promise. |
+| `ss.iso-legacy-no-condition`, `ss.iso-reap-in-place`, `ss.iso-torn-discard` | 3 | The same fault breaks no other guard invariant. | `PASS`. |
+| `wit.ss-legacy-condition-lost`, `wit.ss-reaped-hydrate-failed` | 2 | The new guards are reached in mode `fix`. | `safety` violation of a `W_...` predicate. |
+| `wit.ss-torn-left` (changed) | 1 | Now on mode `pass2`: mode `fix` leaves no partial folder to witness. | `safety` violation. |
+
+### Commands of the Third Pass
+
+```bash
+# 1. Build, lint, privacy
+npm run build && npm run lint && node scripts/check-repository-privacy.mjs
+
+# 2. SDK unit and API suites
+npm run test:unit --workspace=pilotswarm-sdk && npm run test:api --workspace=pilotswarm-sdk
+
+# 3. The hostile-environment file with the suites of the touched code
+(cd packages/sdk && node --env-file=../../.env ../../node_modules/vitest/vitest.mjs run \
+  test/local/snapshot-hostile-environment.test.js test/local/blob-store.test.js test/local/turn-lifecycle.test.js \
+  test/local/snapshot-protocol-blob.test.js test/local/snapshot-protocol-fs.test.js test/local/session-store-layout.test.js \
+  test/local/runtime-metrics-wiring.test.js test/local/turn-control-run-turn.test.js test/local/lost-lock-shell-cancel.test.js \
+  test/local/copilot-runtime-idle-stop.test.js test/local/workflow-memory-loss-foreign-cancelled.test.js \
+  test/local/workflow-simplified-turn-fence.test.js test/local/artifacts-binary.test.js)
+
+# 4. Formal packet integrity check (324 cases)
+./docs/formal/session-orchestration/check-packet.sh
+
+# 5. SANY and exhaustive TLC on all 88 SnapshotStore cases, from a copy of the folder cut to those cases
+P=/workspace/runs/pr508-pass3/ror/packet/session-orchestration && mkdir -p $P
+cp docs/formal/session-orchestration/* $P/ && cp docs/formal/tlc_cases.py $P/../
+(cd $P && rm -f *.cfg && awk -F'\t' '$3=="SnapshotStore"' cases.tsv > cases.cut && mv cases.cut cases.tsv && \
+  sha256sum $(awk '{print $2}' SHA256SUMS) > SHA256SUMS.new && mv SHA256SUMS.new SHA256SUMS && \
+  TLA_TOOLS=/workspace/toolchains/tla JAVA=/workspace/toolchains/tla/jdk21/bin/java TLC_CASE_SECONDS=900 \
+  ./run-tlc.sh /workspace/runs/pr508-pass3/ror/out)
 ```
 
 ## Exact Commands
