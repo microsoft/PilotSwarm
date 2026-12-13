@@ -96,21 +96,29 @@ describe("issue 513: the first attempt records a session's opening prompt", () =
 
 /**
  * A fake CMS that keeps a session's events as the real one does for these cases: turn start writes a record that has
- * no client message id only for a turn above the highest one started (cms_turn_start), and the read returns the
- * newest events of the asked types, oldest first (cms_get_session_events_before).
+ * no client message id only for a turn above the highest one started (cms_turn_start); the activity's own event
+ * writes land (session.turn_started); the end-of-turn write adds session.turn_completed
+ * (cms_complete_turn_writeback); and the read returns the newest events of the asked types, oldest first
+ * (cms_get_session_events_before). `push` adds an event as another writer does (the orchestration's lossy handoff).
  */
 function transcriptCatalog(seed = []) {
-    const events = seed.map((event, index) => ({ sessionId: "child-1", seq: index + 1, ...event }));
+    const events = [];
+    const push = (event, sessionId = "child-1") => { events.push({ sessionId, seq: events.length + 1, ...event }); };
+    seed.forEach((event) => push(event));
     let turnHigh = -1;
     const reads = [];
     const extras = {
         setActiveTurnIndex: vi.fn(async () => {}),
+        recordEvents: vi.fn(async (sessionId, recorded) => { for (const event of recorded) push(event, sessionId); }),
         turnStart: vi.fn(async (sessionId, turn, records) => {
-            if (turn > turnHigh) for (const record of records) events.push({ sessionId, seq: events.length + 1, ...record });
+            if (turn > turnHigh) for (const record of records) push(record, sessionId);
             turnHigh = Math.max(turnHigh, turn);
             return { stopped: false, controls: [] };
         }),
-        completeTurnWriteback: vi.fn(async () => false),
+        completeTurnWriteback: vi.fn(async (input) => {
+            push({ eventType: "session.turn_completed", data: { iteration: input.turnIndex, resultType: input.resultType } }, input.sessionId);
+            return false;
+        }),
         turnEnd: vi.fn(async () => ({ stopped: false, late: [] })),
         getSessionEventsBefore: vi.fn(async (_sessionId, _before, limit, types) => {
             reads.push(types);
@@ -118,10 +126,29 @@ function transcriptCatalog(seed = []) {
         }),
     };
     const userMessages = () => events.filter((event) => event.eventType === "user.message").map((event) => event.data);
-    /** The reads this change makes: of user messages, then (an empty result only) of answers. */
-    const transcriptReads = () => reads.filter((types) => types?.length === 1 && (types[0] === "user.message" || types[0] === "assistant.message"));
-    return { extras, events, userMessages, transcriptReads };
+    /** The reads this change makes, by their first type: of user messages, then of what the answer to that needs. */
+    const transcriptReads = () => reads
+        .filter((types) => ["user.message", "assistant.message", "session.lossy_handoff", "session.turn_started"].includes(types?.[0]))
+        .map((types) => types[0]);
+    return { extras, events, push, userMessages, transcriptReads };
 }
+
+/** The session orchestration's lossy handoff event, as orchestration/turn.ts writes it before the fresh attempt. */
+const LOSSY_HANDOFF = {
+    eventType: "session.lossy_handoff",
+    data: {
+        message: "Live Copilot connection stayed unavailable after 3 retries.", error: "Connection is closed", phase: "turn.result.error",
+        retries: 3, retryDelaySeconds: 15, nextStep: "release_affinity_and_resume_on_any_worker",
+    },
+};
+/** The worker's own lossy replay event (a session whose resumable state is missing): no handoff of a prompt. */
+const WORKER_LOSSY_REPLAY = {
+    eventType: "session.lossy_handoff",
+    data: {
+        cause: "missing_resumable_state_before_run_turn", message: "replaying", recoveryMode: "fresh_session_replay",
+        nextStep: "replay_pending_turn_with_recreated_copilot_session", iteration: 1,
+    },
+};
 
 /** One runTurnV4 attempt against a transcript catalog. */
 async function attempt(cms, input) {
@@ -161,9 +188,33 @@ describe("issue 513: every later attempt of the opening prompt leaves it recorde
         const cms = transcriptCatalog();
         await attempt(cms, FIRST);
         for (const [turn, count] of [[1, 1], [2, 2], [3, 3]]) await attempt(cms, retryOf(turn, count));
+        cms.push(LOSSY_HANDOFF);
         // Retry count 0, no flag, a turn index above every started turn: turn start would write its record.
         await attempt(cms, freshOf(4));
         expect(cms.userMessages()).toEqual([MARKED]);
+        // The same sender sends the same text again after that attempt ran: a new message, recorded.
+        await attempt(cms, freshOf(5));
+        expect(cms.userMessages()).toEqual([MARKED, { content: TASK, sender: SPAWN_SENDER }]);
+    });
+
+    it("without a lossy handoff, the same text from the same sender is a new message and is recorded", async () => {
+        const cms = transcriptCatalog();
+        await attempt(cms, FIRST);
+        await attempt(cms, freshOf(1));
+        await attempt(cms, freshOf(2));
+        expect(cms.userMessages()).toEqual([MARKED, { content: TASK, sender: SPAWN_SENDER }, { content: TASK, sender: SPAWN_SENDER }]);
+    });
+
+    it("a lossy handoff older than the record, and the worker's own lossy replay, are no evidence of a fresh attempt", async () => {
+        const older = transcriptCatalog([LOSSY_HANDOFF]);
+        await attempt(older, FIRST);
+        await attempt(older, freshOf(1));
+        expect(older.userMessages()).toEqual([MARKED, { content: TASK, sender: SPAWN_SENDER }]);
+        const replay = transcriptCatalog();
+        await attempt(replay, FIRST);
+        replay.push(WORKER_LOSSY_REPLAY);
+        await attempt(replay, freshOf(1));
+        expect(replay.userMessages()).toEqual([MARKED, { content: TASK, sender: SPAWN_SENDER }]);
     });
 
     it("the fresh attempt after a lossy handoff records it, marked, when no attempt reached its turn start", async () => {
@@ -216,7 +267,7 @@ describe("issue 513: an ordinary message from an agent is not taken for the open
     it("a message that repeats the opening prompt's text, from another sender stamp, is recorded", async () => {
         const cms = transcriptCatalog();
         await attempt(cms, FIRST);
-        // message_agent stamps "parent agent"; only the kickoff carries the kickoff's stamp.
+        // message_agent stamps "parent agent", a spawn's task "<agent> · task".
         await attempt(cms, { prompt: TASK, sender: PARENT, turnIndex: 1 });
         expect(cms.userMessages()).toEqual([MARKED, { content: TASK, sender: PARENT }]);
     });
@@ -232,6 +283,32 @@ describe("issue 513: an ordinary message from an agent is not taken for the open
         const cms = transcriptCatalog();
         await attempt(cms, { prompt: "Start polling train M66.", sender: PARENT, turnIndex: 0 });
         expect(cms.userMessages()).toEqual([{ content: "Start polling train M66.", sender: PARENT, bootstrap: true }]);
+    });
+
+    it("an agent that repeats its first message has every one recorded: the first with the marker, the later ones without", async () => {
+        // An agent or a scheduler that sends one fixed instruction each cycle, into a session with no message yet.
+        const AGENT = { kind: "agent", sessionId: "mgr-1", display: "agent mgr-1" };
+        const cms = transcriptCatalog();
+        for (const turnIndex of [0, 1, 2]) await attempt(cms, { prompt: "Run the next cycle.", sender: AGENT, turnIndex });
+        expect(cms.userMessages()).toEqual([
+            { content: "Run the next cycle.", sender: AGENT, bootstrap: true },
+            { content: "Run the next cycle.", sender: AGENT },
+            { content: "Run the next cycle.", sender: AGENT },
+        ]);
+    });
+
+    it("a transcript whose first prompt was recorded as a system message is not empty; the runtime's own notes do not count", async () => {
+        // A Workflow agent step's task is recorded as a system message with its sender and client message id.
+        const visit = { eventType: "system.message", data: {
+            content: "[SYSTEM: WORKFLOW NODE INVOCATION. Do the step.]", clientMessageIds: ["workflow:w1:agent:nx-1"],
+            sender: { kind: "agent", sessionId: "w1", display: "workflow" } } };
+        const step = transcriptCatalog([visit]);
+        await attempt(step, { prompt: "Stop and report.", sender: PARENT, turnIndex: 1 });
+        expect(step.userMessages()).toEqual([{ content: "Stop and report.", sender: PARENT }]);
+        // A note the worker wrote before the turn started (a workspace notice) is nobody's message.
+        const noted = transcriptCatalog([{ eventType: "system.message", data: { content: "The working directory is /ws/x.", workspaceNotice: true } }]);
+        await attempt(noted, { prompt: "Start polling train M66.", sender: PARENT, turnIndex: 0 });
+        expect(noted.userMessages()).toEqual([{ content: "Start polling train M66.", sender: PARENT, bootstrap: true }]);
     });
 
     it("a runtime notice, a message with a client message id and a person's prompt are recorded as before, with no read", async () => {
@@ -334,23 +411,42 @@ describe("issue 513: mayRerunOpeningPrompt and openingPromptRerunState", () => {
         expect(mayRerunOpeningPrompt({ sender: SPAWN_SENDER }, "  ")).toBe(false);
     });
 
-    it("the transcript says recorded, empty or other, and reads answers only when it holds no user message", async () => {
+    it("the transcript says empty, recorded or other, and makes each further read only when the one before asks for it", async () => {
         const { openingPromptRerunState } = sessionProxy;
         expect(typeof openingPromptRerunState).toBe("function");
-        const stateOf = async (seed, sender = SPAWN_SENDER) => {
+        const stateOf = async (seed, { sender = SPAWN_SENDER, isRetry = false } = {}) => {
             const cms = transcriptCatalog(seed);
-            return [await openingPromptRerunState(cms.extras, "child-1", TASK, sender), cms.transcriptReads().map((types) => types[0])];
+            return [await openingPromptRerunState(cms.extras, "child-1", TASK, sender, isRetry), cms.transcriptReads()];
         };
         const user = (data) => ({ eventType: "user.message", data });
-        expect(await stateOf([])).toEqual(["empty", ["user.message", "assistant.message"]]);
-        expect(await stateOf([user(MARKED)])).toEqual(["recorded", ["user.message"]]);
-        // The marker with another text, another sender stamp, or no marker: not this prompt's record.
-        expect(await stateOf([user({ ...MARKED, content: "another task" })])).toEqual(["other", ["user.message"]]);
-        expect(await stateOf([user(MARKED)], { ...SPAWN_SENDER, display: "parent agent" })).toEqual(["other", ["user.message"]]);
-        expect(await stateOf([user({ content: TASK, sender: SPAWN_SENDER })])).toEqual(["other", ["user.message"]]);
-        expect(await stateOf([{ eventType: "assistant.message", data: { content: "an answer" } }]))
-            .toEqual(["other", ["user.message", "assistant.message"]]);
-        // The record is found among the newest user messages, behind a held copy.
-        expect(await stateOf([user(MARKED), user({ content: TASK, budgetQueued: true, sender: SPAWN_SENDER })])).toEqual(["recorded", ["user.message"]]);
+        const answer = { eventType: "assistant.message", data: { content: "an answer" } };
+        const started = { eventType: "session.turn_started", data: { iteration: 4 } };
+        const ended = { eventType: "session.turn_completed", data: { iteration: 4, resultType: "completed" } };
+        const U = "user.message", A = "assistant.message", L = "session.lossy_handoff", T = "session.turn_started";
+
+        // Empty: no user message, no answer, no prompt recorded as a system message. The same for a retry.
+        expect(await stateOf([])).toEqual(["empty", [U, A]]);
+        expect(await stateOf([], { isRetry: true })).toEqual(["empty", [U, A]]);
+        expect(await stateOf([{ eventType: "system.message", data: { content: "a workspace notice", workspaceNotice: true } }])).toEqual(["empty", [U, A]]);
+        expect(await stateOf([answer])).toEqual(["other", [U, A]]);
+        expect(await stateOf([{ eventType: "system.message", data: { content: "a task", clientMessageIds: ["workflow:w1:agent:nx-1"] } }])).toEqual(["other", [U, A]]);
+        expect(await stateOf([{ eventType: "system.message", data: { content: "a notice", sender: { kind: "workflow", display: "workflow w1" } } }])).toEqual(["other", [U, A]]);
+
+        // Recorded: the newest user message is this prompt's marked record, a lossy handoff follows it, no turn since.
+        expect(await stateOf([user(MARKED), LOSSY_HANDOFF])).toEqual(["recorded", [U, L, T]]);
+        expect(await stateOf([user(MARKED), started, ended, LOSSY_HANDOFF])).toEqual(["recorded", [U, L, T]]);
+        // A retry never needs it: it records nothing anyway.
+        expect(await stateOf([user(MARKED), LOSSY_HANDOFF], { isRetry: true })).toEqual(["other", [U]]);
+        // No handoff, a handoff before the record, the worker's own replay, or a turn since the handoff: a new message.
+        expect(await stateOf([user(MARKED)])).toEqual(["other", [U, L]]);
+        expect(await stateOf([LOSSY_HANDOFF, user(MARKED)])).toEqual(["other", [U, L]]);
+        expect(await stateOf([user(MARKED), WORKER_LOSSY_REPLAY])).toEqual(["other", [U, L]]);
+        expect(await stateOf([user(MARKED), LOSSY_HANDOFF, started])).toEqual(["other", [U, L, T]]);
+        expect(await stateOf([user(MARKED), LOSSY_HANDOFF, ended])).toEqual(["other", [U, L, T]]);
+        // The marker with another text or another sender stamp, no marker, or a newer user message: not this prompt's record.
+        expect(await stateOf([user({ ...MARKED, content: "another task" }), LOSSY_HANDOFF])).toEqual(["other", [U]]);
+        expect(await stateOf([user(MARKED), LOSSY_HANDOFF], { sender: { ...SPAWN_SENDER, display: "parent agent" } })).toEqual(["other", [U]]);
+        expect(await stateOf([user({ content: TASK, sender: SPAWN_SENDER }), LOSSY_HANDOFF])).toEqual(["other", [U]]);
+        expect(await stateOf([user(MARKED), user({ content: TASK, sender: SPAWN_SENDER }), LOSSY_HANDOFF])).toEqual(["other", [U]]);
     });
 });

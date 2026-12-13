@@ -892,41 +892,63 @@ export function mayRerunOpeningPrompt(
     return !isInternalSystemPrompt(promptForRecord, input.sender);
 }
 
-/** Issue 513: how many of a session's newest user messages a turn reads to find its recorded opening prompt. */
+/** Issue 513: how many of a session's newest user messages and lossy handoffs a turn reads to place a prompt. */
 const OPENING_PROMPT_SCAN_LIMIT = 10;
+
+/**
+ * Issue 513: the `nextStep` of the session orchestration's lossy handoff event (orchestration/turn.ts, the same in
+ * every registered version). The worker's own lossy replays write the same event type with `recoveryMode` and another
+ * `nextStep`; they start no fresh attempt of the prompt and do not count here.
+ */
+const ORCHESTRATION_LOSSY_HANDOFF_NEXT_STEP = "release_affinity_and_resume_on_any_worker";
 
 /**
  * Issue 513: what the transcript says about a prompt that may be a later attempt of the session's opening prompt.
  *
- *   - "recorded": one of the session's newest user messages is the opening prompt (the marker) with the same text
- *     and sender. An earlier attempt recorded it, and this attempt records nothing. No other turn runs between the
- *     attempts of one prompt, so that record is among the newest few.
- *   - "empty": the transcript holds no user message and no answer. No attempt recorded the prompt (each failed
- *     before its turn start), and it is the first message of the session: this attempt records it as the opening
- *     prompt.
- *   - "other": neither. The prompt is an ordinary message, recorded as before.
+ *   - "empty": the transcript holds no message: no user message, no answer, and no prompt recorded as a system
+ *     message. No attempt recorded the prompt (each failed before its turn start), and it is the first message of
+ *     the session: this attempt records it as the opening prompt, on a retry too.
+ *   - "recorded" (never for a retry, which records nothing anyway): the session's newest user message is the opening
+ *     prompt (the marker) with the same text and sender, the session orchestration made a lossy handoff after it, and
+ *     no turn started or ended since that handoff. This attempt is the handoff's fresh attempt of the same prompt,
+ *     and it records nothing. Without the handoff the same text from the same sender is a new message: a sender may
+ *     repeat its first message, and each one is recorded.
+ *   - "other": neither. The prompt is recorded as before (a first attempt records it, a retry does not).
  *
- * A read that fails throws; the caller then keeps the earlier rule and never records a prompt twice.
+ * A read that fails throws, and the caller keeps the earlier rule. A retry then records nothing. A first attempt
+ * then records the prompt, so a failed read at the fresh attempt after a lossy handoff leaves a second copy.
  */
 export async function openingPromptRerunState(
     catalog: Pick<SessionCatalog, "getSessionEventsBefore">,
     sessionId: string,
     promptForRecord: string,
     sender: unknown,
+    isRetry: boolean,
 ): Promise<"recorded" | "empty" | "other"> {
-    const own = normalizeMessageSender(sender);
-    const sameSender = (other: unknown): boolean => {
-        const recorded = normalizeMessageSender(other);
-        return !!own && !!recorded && recorded.kind === own.kind
-            && (recorded.sessionId ?? null) === (own.sessionId ?? null) && (recorded.display ?? null) === (own.display ?? null);
-    };
-    const users = await catalog.getSessionEventsBefore(sessionId, Number.MAX_SAFE_INTEGER, OPENING_PROMPT_SCAN_LIMIT, ["user.message"]);
-    if (users.some((event: any) => event?.data?.bootstrap === true && event.data.content === promptForRecord && sameSender(event.data.sender))) {
-        return "recorded";
+    const newest = (limit: number, types: string[]) => catalog.getSessionEventsBefore(sessionId, Number.MAX_SAFE_INTEGER, limit, types);
+    const users = await newest(OPENING_PROMPT_SCAN_LIMIT, ["user.message"]);
+    if (users.length === 0) {
+        // A first prompt can be recorded as a system message (a Workflow agent step's task, a runtime notice): it
+        // carries its sender or its client message ids, which the runtime's own notes of a turn do not.
+        const others = await newest(OPENING_PROMPT_SCAN_LIMIT, ["assistant.message", "system.message"]);
+        const isMessage = (event: any) => event?.eventType === "assistant.message"
+            || (event?.data?.sender !== null && typeof event?.data?.sender === "object")
+            || (Array.isArray(event?.data?.clientMessageIds) && event.data.clientMessageIds.length > 0);
+        return others.some(isMessage) ? "other" : "empty";
     }
-    if (users.length > 0) return "other";
-    const answers = await catalog.getSessionEventsBefore(sessionId, Number.MAX_SAFE_INTEGER, 1, ["assistant.message"]);
-    return answers.length === 0 ? "empty" : "other";
+    if (isRetry) return "other";
+    const last: any = users[users.length - 1];
+    const own = normalizeMessageSender(sender);
+    const recorded = normalizeMessageSender(last?.data?.sender);
+    const isOpeningRecord = last?.data?.bootstrap === true && last.data.content === promptForRecord
+        && !!own && !!recorded && recorded.kind === own.kind
+        && (recorded.sessionId ?? null) === (own.sessionId ?? null) && (recorded.display ?? null) === (own.display ?? null);
+    if (!isOpeningRecord) return "other";
+    const handoffs = await newest(OPENING_PROMPT_SCAN_LIMIT, ["session.lossy_handoff"]);
+    const handoff: any = handoffs.filter((event: any) => event?.data?.nextStep === ORCHESTRATION_LOSSY_HANDOFF_NEXT_STEP).pop();
+    if (!handoff || !(Number(handoff.seq) > Number(last.seq))) return "other";
+    const [turn]: any[] = await newest(1, ["session.turn_started", "session.turn_completed"]);
+    return turn && Number(turn.seq) > Number(handoff.seq) ? "other" : "recorded";
 }
 
 /**
@@ -5293,14 +5315,15 @@ export function registerActivities(
             }
             // Issue 513: the orchestration keeps the bootstrap flag on the first attempt only. A retry of the opening
             // prompt, and the fresh attempt after a lossy handoff, arrive with its sender and no flag, as an ordinary
-            // message from an agent does. The transcript tells them apart (openingPromptRerunState): a prompt already
-            // recorded as the opening prompt is not recorded again, and the first message of an empty transcript is
-            // recorded as the opening prompt, on a retry too (its earlier attempts failed before their turn start).
-            // A read that fails keeps the earlier rule: a retry records nothing, a first attempt records the prompt.
+            // message from an agent does. The transcript tells them apart (openingPromptRerunState): the first message
+            // of an empty transcript is recorded as the opening prompt, on a retry too (its earlier attempts failed
+            // before their turn start), and the fresh attempt after a lossy handoff of the recorded opening prompt
+            // records nothing. A read that fails keeps the earlier rule: a retry records nothing, a first attempt
+            // records the prompt.
             let rerunState: "recorded" | "empty" | "other" | "unknown" | null = null;
             if (catalog && !flaggedOpeningPrompt && mayRerunOpeningPrompt(input as any, promptForRecord)) {
                 try {
-                    rerunState = await openingPromptRerunState(catalog, input.sessionId, promptForRecord, (input as any).sender);
+                    rerunState = await openingPromptRerunState(catalog, input.sessionId, promptForRecord, (input as any).sender, isRetryAttempt);
                 } catch (error: any) {
                     rerunState = "unknown";
                     activityCtx.traceInfo(

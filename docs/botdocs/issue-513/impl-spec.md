@@ -70,18 +70,26 @@ The orchestration gives the flag to the first attempt only. A later attempt keep
 
 ### 1c: what the transcript says
 
-`openingPromptRerunState(catalog, sessionId, promptForRecord, sender)` returns one of three values. It reads with `getSessionEventsBefore`, which returns the newest events of the given types.
+`openingPromptRerunState(catalog, sessionId, promptForRecord, sender, isRetry)` returns one of three values. It reads with `getSessionEventsBefore`, which returns the newest events of the given types, oldest first.
 
-| Read | Result |
-|---|---|
-| The newest 10 `user.message` events hold a record with `bootstrap: true`, the same `content`, and a sender with the same kind, session id and display | `"recorded"` |
-| That read returns one or more events, none of them such a record | `"other"` |
-| That read returns none, and the newest `assistant.message` read returns none | `"empty"` |
-| That read returns none, and one answer exists | `"other"` |
+| Order | Read | Result |
+|---|---|---|
+| 1 | The newest 10 `user.message` events. None exist. | Go to read 2 |
+| 2 | The newest 10 `assistant.message` and `system.message` events. One is an answer, or a system message with a sender or a client message id. | `"other"` |
+| 2 | The same read finds none of those | `"empty"` |
+| 1 | User messages exist, and `isRetry` is true | `"other"`, with no further read |
+| 1 | The newest user message is not this prompt's marked record | `"other"`, with no further read |
+| 3 | The newest 10 `session.lossy_handoff` events. None is the orchestration's with a sequence number above the record's. | `"other"` |
+| 4 | The newest `session.turn_started` or `session.turn_completed` event. Its sequence number is above the handoff's. | `"other"` |
+| 4 | No such event after the handoff | `"recorded"` |
+
+"This prompt's marked record" has `bootstrap: true`, the same `content`, and a sender with the same kind, session id and display.
+
+The orchestration's handoff event has `nextStep: "release_affinity_and_resume_on_any_worker"`. The worker writes the same event type for its own replays, with `recoveryMode` and another `nextStep`. Those do not count. The constant `ORCHESTRATION_LOSSY_HANDOFF_NEXT_STEP` holds the text.
+
+A runtime note is a `system.message` with no sender and no client message id. The worker can write one before turn start, so it must not count as a message.
 
 A failed read throws. The caller catches it.
-
-The limit of 10 is enough. No other turn of the session runs between the attempts of one prompt. So the only user messages after the marked record are copies that a gate held.
 
 ## Step 2: the record step of `runTurn`
 
@@ -105,9 +113,10 @@ if (catalog && !isTimerPrompt && (!input.bootstrap || isOpeningPrompt) && !isCar
 | Attempt | Flag | `rerunState` | Record added |
 |---|---|---|---|
 | First attempt of a kickoff | yes | null, no read | Yes, marked. Turn start writes it once for the turn. |
-| Retry of a kickoff, an earlier attempt recorded it | no | `"recorded"` | No |
+| Retry of a kickoff, an earlier attempt recorded it | no | `"other"` | No, as today |
 | Retry of a kickoff, nothing recorded | no | `"empty"` | Yes, marked |
 | Fresh attempt of a kickoff, an earlier attempt recorded it | no | `"recorded"` | No |
+| The same sender repeats its marked first message, no handoff | no | `"other"` | Yes, no marker, as today |
 | Fresh attempt of a kickoff, nothing recorded | no | `"empty"` | Yes, marked |
 | An agent's ordinary message, first attempt | no | `"other"` | Yes, no marker, as today |
 | An agent's ordinary message, retry | no | `"other"` | No, as today |

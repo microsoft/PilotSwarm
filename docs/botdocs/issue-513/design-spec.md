@@ -79,10 +79,20 @@ An ordinary message from an agent has the same shape as the fresh attempt. So th
 
 | The transcript holds | Meaning | The worker |
 |---|---|---|
-| A marked record with the same text and sender, among the newest 10 user messages | An earlier attempt recorded the opening prompt | Records nothing |
-| No user message and no answer | No attempt recorded anything. This prompt is the first message of the session. | Records it with the marker, on a retry too |
-| Anything else | An ordinary message | Acts as before: a first attempt records it, a retry does not |
+| No message: no user message, no answer, no prompt recorded as a system message | No attempt recorded anything. This prompt is the first message of the session. | Records it with the marker, on a retry too |
+| All three proofs of a fresh attempt, and the retry count is 0 | The orchestration handed this same prompt off after it was recorded | Records nothing |
+| Anything else | An ordinary message, or a retry | Acts as before: a first attempt records it, a retry does not |
 | Unknown, because the read failed | | Acts as before |
+
+The three proofs of a fresh attempt must all hold.
+
+| Proof | Why it is needed |
+|---|---|
+| The session's newest user message has the marker, the same text and the same sender | The prompt is the recorded opening prompt, and no other message came after it |
+| A lossy handoff event of the orchestration is newer than that record | The orchestration writes this event just before the fresh attempt |
+| No turn started or ended after that handoff | The fresh attempt is the first turn after the handoff. A later message is not. |
+
+Without the handoff, the same text from the same sender is a new message. An agent may send one fixed instruction every cycle. Each one is recorded; only the first has the marker.
 
 The same scenario again, with a first attempt that fails before turn start.
 
@@ -99,12 +109,12 @@ Every way a kickoff can run, and the number of records it leaves:
 | Case | What happens | Records of the prompt |
 |---|---|---|
 | The budget or the workspace gate holds the session at creation | The gate refuses before the record step. The hold path writes the prompt, as today. The later wake-up turn runs on the runtime's wake-up text, which is never recorded. | 1 |
-| Attempt 1 recorded the prompt, then failed; a retry runs | The retry finds the marked record and adds nothing. | 1 |
+| Attempt 1 recorded the prompt, then failed; a retry runs | The transcript is not empty, so the retry adds nothing, as before. | 1 |
 | Attempt 1 failed before turn start; a retry runs | The retry finds an empty transcript and adds the marked record. | 1 |
-| Attempt 1 recorded the prompt; four lost connections; the fresh attempt runs | The fresh attempt finds the marked record and adds nothing. Without the read, turn start would write a second record. | 1 |
+| Attempt 1 recorded the prompt; four lost connections; the fresh attempt runs | The fresh attempt finds the three proofs and adds nothing. Without the read, turn start would write a second record. | 1 |
 | Four lost connections before any turn start; the fresh attempt runs | The fresh attempt finds an empty transcript and adds the marked record. | 1 |
 
-The read costs one indexed query on a turn whose prompt is an agent's or the system's plain message with no client message id. A second query runs only when the session has no user message yet. A runtime notice, a message with a client message id and a person's prompt cause no read.
+The read costs one indexed query on a turn whose prompt is an agent's or the system's plain message with no client message id. A second query runs only when the session has no user message yet. Two more run only when the newest user message is this prompt's marked record. A runtime notice, a message with a client message id and a person's prompt cause no read.
 
 One more prompt gets the marker under this rule. An agent's plain message that is the first message of an empty session is that session's first prompt. It is recorded with the marker and drawn as the first-prompt row.
 
@@ -142,6 +152,10 @@ A later attempt of a recorded kind carries no flag. The second path handles it.
 | First attempt recorded, retry held by the budget gate | Attempt 1 fails after the record; the budget runs out before attempt 2 | The hold path writes a second record, with the real sender and no marker. An agent's copy shows as a call row. The orchestration writes it, so this change cannot stop it. |
 | First attempt failed early, retry held by the budget gate | Attempt 1 fails before turn start; the budget runs out before attempt 2 | The hold path writes the only record, with the real sender and no marker. An agent's kickoff shows as a call row. |
 | First attempt failed early, retry held by the workspace gate | Attempt 1 fails before the record step; the folder is gone at attempt 2 | The hold path skips its record for a retry. No record exists. This gap exists today for every prompt. |
+| A Workflow message recorded between the record and a lossy handoff | A parent session's kickoff is recorded; a Workflow's message is recorded during a retry; four lost connections follow | The marked record is not the newest user message. The fresh attempt records the prompt a second time, without the marker. |
+| A failed read at the fresh attempt | The database read fails at the attempt after a lossy handoff | The worker acts as before and records a second copy. |
+| A repeat right after another prompt's lossy handoff | The first message is marked. The next prompt fails before any record, is handed off, and fails again before any turn starts. Then the first sender repeats its first message. | The repeat finds the three proofs and is not recorded. Its turn runs. |
+| A kickoff wrapped whole in `[SYSTEM: ...]`, with no answer yet | Its first turn fails. Then an agent sends a plain message. | The kickoff is recorded as a turn note, which does not count as a message. The agent's message gets the first-prompt label. |
 | Workers of two versions during a rollout | Attempt 1 runs on an old worker and writes an answer, then fails; the retry runs on a new worker | The transcript has an answer and no prompt. The retry records nothing, as before. |
 | System agents | The sweeper's `initialPrompt` | It starts through the orchestration input with no sender. It is not recorded. |
 | A kickoff wrapped whole in `[SYSTEM: ...]` | A definition whose `initialPrompt` is `[SYSTEM: Start.]` | The orchestration moves it into the turn's system note. It is recorded as `system.message`, as today. |
@@ -155,6 +169,8 @@ A later attempt of a recorded kind carries no flag. The second path handles it.
 | Record every bootstrap prompt | It would put `Continue on <model>.` and the regeneration grounding prompt into transcripts. |
 | Record only on turn index 0 | A model switch before the first prompt moves the opening prompt to turn 1. |
 | Leave retries alone and document the gap | A first attempt that fails before turn start would leave no prompt, and a lossy handoff would leave two. The issue asks for one in both cases. |
+| Skip a first attempt for any marked record with the same text and sender | An agent that repeats its first message would lose every repeat. The sender stamp of an ordinary message is the same on every message. |
+| Take "no turn completed since the record" as the proof | A first message whose turn failed for good would hide every repeat until one turn succeeds. |
 | Recognise a later attempt by the sender's display text | The display texts are set in five places. A match on them breaks when one changes. |
 | Keep the agent sender's call row and stop folding the first one | The fold is done in the portal by row kind. A row of its own needs a different kind. |
 | Pass a new flag from the orchestration | It needs a new orchestration version and a frozen copy. |
@@ -177,8 +193,8 @@ The change is additive.
 | Risk | Mitigation |
 |---|---|
 | A runtime prompt gets recorded as a first prompt | The rule needs a sender and excludes the internal wake-up text. Tests cover each internal prompt. |
-| The record appears twice | First attempts rely on turn start's once-per-turn rule. A later attempt reads first. It adds nothing when it finds the record, and a retry adds nothing when the read fails. |
-| A real message from an agent is dropped | A later attempt is skipped only for a marked record with the same text and the same sender stamp. Only the kickoff carries the kickoff's stamp. A failed read on a first attempt records the message. |
+| The record appears twice | First attempts rely on turn start's once-per-turn rule. The fresh attempt reads first and adds nothing when it finds the three proofs. A retry adds a record only to an empty transcript. |
+| A real message from an agent is dropped | A first attempt is skipped only with the three proofs of a fresh attempt. The same text from the same sender without a lossy handoff is recorded. A failed read on a first attempt records the message. |
 | Two stale comments | Comments in `orchestration/queue.ts` and `orchestration/turn.ts` still say the worker never records a bootstrap prompt. They change with the next orchestration version. |
 
 Formal models: no model under `docs/formal` covers which prompt records a turn writes. No queue, lock, lease or orchestration step changes. No model update is needed.
@@ -209,3 +225,8 @@ All paths are at base `e72cfe00e`.
 | S14 | The fresh attempt after a lossy handoff has retry count 0 | `packages/sdk/src/orchestration/turn.ts:195-199` |
 | S15 | A returned error raises the turn index; a thrown one does not | `packages/sdk/src/orchestration/turn.ts:785`, `packages/sdk/src/orchestration/turn.ts:658-700` |
 | S16 | The read that returns the newest events of given types | `packages/sdk/src/cms.ts:3320-3331` |
+| S17 | The orchestration's lossy handoff event and its `nextStep` | `packages/sdk/src/orchestration/turn.ts:174-185` |
+| S18 | The worker's own lossy replay events, with `recoveryMode` | `packages/sdk/src/session-proxy.ts:3217-3229`, `packages/sdk/src/session-proxy.ts:5895-5908` |
+| S19 | Each attempt that reaches the model run records `session.turn_started` | `packages/sdk/src/session-proxy.ts:5440-5448` |
+| S20 | The end-of-turn write records `session.turn_completed` | `packages/sdk/src/migrations/turn-control-attempt-fence-0109.ts:179-183` |
+| S21 | Runtime notes are recorded with no sender and no client message id | `packages/sdk/src/session-proxy.ts:3026-3029`, `packages/sdk/src/session-proxy.ts:5188-5191` |

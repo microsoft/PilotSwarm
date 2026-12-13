@@ -16,6 +16,10 @@
  * Each case reads the inputs the orchestration gave the attempts (the first carries the bootstrap flag; no later one
  * does) and the session's user messages: exactly one, with the sender and the marker `bootstrap: true`.
  *
+ * One more case is no kickoff: an agent sends the same plain message twice into a session with no message yet, with
+ * an answer between. Both are recorded, the first with the marker. The second has the shape of the fresh attempt
+ * after a lossy handoff (retry count 0, the same text and sender), and only a lossy handoff makes the worker skip it.
+ *
  * Limits: the model is scripted, so no answer is recorded; the snapshot store of the lossy case is the filesystem one.
  */
 import { describe, expect, it } from "vitest";
@@ -103,17 +107,35 @@ describe.each(INTAKE_NATIVE_VARIANTS)("issue 513: a kickoff's opening prompt on 
             expect(await userMessages(h)).toEqual([MARKED]);
         });
     });
-});
 
-const LIVE = INTAKE_NATIVE_VARIANTS[INTAKE_NATIVE_VARIANTS.length - 1];
+    it("an agent that sends the same message twice into an empty session has both recorded: the first marked, the second not", { timeout: INTAKE_NATIVE_TIMEOUT }, async () => {
+        const CYCLE = "Run the next cycle.";
+        const AGENT = { kind: "agent", sessionId: "mgr-1", display: "agent mgr-1" };
+        // As message_agent_session queues it: the prompt and the sender, no flag and no client message id.
+        const send = h => h.client.enqueueEvent(h.instanceId, "messages", JSON.stringify({ prompt: CYCLE, sender: AGENT }));
+        await intakeNativeCase(getEnv(), "issue 513: the same message twice", answers, {}, async h => {
+            await h.start();
+            await h.until(waiting, "the session waits for its messages");
+            await send(h);
+            await h.until(completed(h, 1), "the first message's turn completes");
+            await send(h);
+            await h.until(completed(h, 2), "the second message's turn completes");
+            // The two attempts differ only in their turn index: nothing in the input says the second is a new message.
+            expect(turnsOf(h).map(shapeOf)).toEqual([
+                { bootstrap: false, retryCount: 0, turnIndex: 0, sender: AGENT, ids: 0 },
+                { bootstrap: false, retryCount: 0, turnIndex: 1, sender: AGENT, ids: 0 },
+            ]);
+            expect(h.prompts).toHaveLength(2);
+            expect(await userMessages(h)).toEqual([{ content: CYCLE, sender: AGENT, bootstrap: true }, { content: CYCLE, sender: AGENT }]);
+        });
+    });
 
-describe(`issue 513: a kickoff's lossy handoff on the live session orchestration ${LIVE.version} (${LIVE.turnName})`, () => {
     it("four attempts end in a lost connection: the fresh attempt has retry count 0 and no flag, and the prompt stays recorded once", { timeout: 240_000 }, async () => {
         // The first attempt records the prompt at turn start; it and the three retries return a connection loss.
         const script = async (call, prompt, opts) => (call <= 4
             ? { type: "error", message: "Connection is closed", events: [] }
             : answers(call, prompt, opts));
-        await LIVE.intakeNativeCase(getEnv(), "issue 513: lossy handoff of the kickoff", script, { snapshots: true }, async h => {
+        await intakeNativeCase(getEnv(), "issue 513: lossy handoff of the kickoff", script, { snapshots: true }, async h => {
             await h.start({ blobEnabled: true });
             await h.until(waiting, "the session waits for its messages");
             await kickoff(h);
@@ -127,9 +149,16 @@ describe(`issue 513: a kickoff's lossy handoff on the live session orchestration
             const fresh = shapeOf(turns[4]);
             expect(fresh).toMatchObject({ bootstrap: false, retryCount: 0, sender: SPAWN_SENDER, ids: 0 });
             expect(fresh.turnIndex).toBeGreaterThan(shapeOf(turns[3]).turnIndex);
+            // The orchestration's handoff event is the worker's evidence that the fresh attempt runs the same prompt.
             const events = await h.catalog.getSessionEvents(h.sessionId, 0, 1000);
-            expect(events.filter(event => event.eventType === "session.lossy_handoff")).toHaveLength(1);
+            const handoffs = events.filter(event => event.eventType === "session.lossy_handoff");
+            expect(handoffs.map(event => event.data.nextStep)).toEqual(["release_affinity_and_resume_on_any_worker"]);
             expect(await userMessages(h)).toEqual([MARKED]);
+
+            // The same sender sends the same text again, after the fresh attempt ran: a new message, recorded.
+            await h.client.enqueueEvent(h.instanceId, "messages", JSON.stringify({ prompt: TASK, sender: SPAWN_SENDER }));
+            await h.until(completed(h, 6), "the repeated message's turn completes");
+            expect(await userMessages(h)).toEqual([MARKED, { content: TASK, sender: SPAWN_SENDER }]);
         });
     });
 });

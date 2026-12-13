@@ -38,7 +38,7 @@ The later-attempt inputs are the shapes the real orchestration sends. The native
 cd packages/sdk && node ../../node_modules/vitest/vitest.mjs run test/local/opening-prompt-record.test.js
 ```
 
-"Round 1" is the head of the first review, `f6cb6f266`.
+"Round 1" is the head of the first review, `f6cb6f266`. "Round 2" is the head of the second review, `d7a3110c4`.
 
 | Case | Kind | Input | Expected | Base | Round 1 |
 |---|---|---|---|---|---|
@@ -48,7 +48,7 @@ cd packages/sdk && node ../../node_modules/vitest/vitest.mjs run test/local/open
 | The older activity name writes it too | Regression | The same input on `runTurnV3` | The harness catalog receives the marked record | Fails | Passes |
 | A retry records it when attempt 1 failed before turn start | Regression | Sender, `retryCount: 1`, turn 0, no flag; empty transcript | One marked record | Fails | Fails |
 | A retry records nothing when attempt 1 recorded it | Regression | Attempt 1, then retries at turns 1 and 2 | One marked record in all | Fails | Passes |
-| The fresh attempt records nothing when an attempt recorded it | Regression | Attempt 1, three retries, then retry count 0 at turn 4 | One marked record in all | Fails | Fails: two records |
+| The fresh attempt records nothing when an attempt recorded it | Regression | Attempt 1, three retries, the orchestration's lossy handoff event, then retry count 0 at turn 4 | One marked record in all | Fails | Fails: two records |
 | The fresh attempt records it when no attempt reached turn start | Regression | Retry count 0, turn 0, no flag; empty transcript | One marked record | Fails | Fails: no marker |
 | A retry records nothing in a session with answers and no prompt | Guard | A retry; the transcript holds one answer | No record | Passes | Passes |
 | A failed read keeps the earlier rule | Guard | The read throws; a retry, then a first attempt | Retry: no record. First attempt: one record without the marker. | Passes | Passes |
@@ -63,11 +63,22 @@ cd packages/sdk && node ../../node_modules/vitest/vitest.mjs run test/local/open
 | A person's prompt has no marker | Guard | No `bootstrap`, a person's sender | One record without a `bootstrap` key | Passes | Passes |
 | The helpers' truth tables | Regression | The tables of steps 1a, 1b and 1c of the implementation spec | As listed | Fails | Fails for 1b and 1c |
 
+The third review found that a repeated first message was not recorded. These cases were added for it. Each fails on the round 2 head.
+
+| Case | Input | Expected | Round 2 |
+|---|---|---|---|
+| A repeat after the fresh attempt ran is recorded | The lossy case above, then the same text and sender at turn 5 | The marked record, then one record without the marker | Fails: one record |
+| Without a lossy handoff the same text is a new message | Attempt 1, then the same text and sender at turns 1 and 2, retry count 0 | The marked record, then two records without the marker | Fails: one record |
+| An older handoff and the worker's own replay are no proof | A handoff event before the record; a worker replay event after it | The repeat is recorded in both | Fails: one record |
+| An agent repeats its first message | `Run the next cycle.` three times from `agent mgr-1` into an empty session | Three records; only the first has the marker | Fails: one record |
+| A first prompt recorded as a system message | A Workflow step's task as `system.message` with a sender and an id; then an agent's plain message | One record without the marker. A runtime note alone leaves the transcript empty. | Fails: the marker |
+| The transcript state table | The table of step 1c, with the reads each row makes | As listed | Fails |
+
 ## New tests: the real orchestration sends the later attempts
 
 File `packages/sdk/test/local/opening-prompt-native.test.js`. It queues a kickoff as its senders do and runs it on the native fixture. Each case reads two things. The first is the input the orchestration gave each attempt. The second is the session's `user.message` events in the CMS.
 
-The first three cases run on the frozen orchestration 1.0.83 and on the live version. The lossy handoff runs on the live version with a real snapshot store.
+Every case runs on the frozen orchestration 1.0.83 and on the live version. The lossy handoff uses a real snapshot store.
 
 ```bash
 cd packages/sdk && node ../../node_modules/vitest/vitest.mjs run test/local/opening-prompt-native.test.js
@@ -78,7 +89,14 @@ cd packages/sdk && node ../../node_modules/vitest/vitest.mjs run test/local/open
 | The kickoff runs at once | Attempt 1: flag, sender, turn 0 | One marked `user.message` | Fails: none | Passes |
 | Attempt 1 throws before turn start | Retry: no flag, `retryCount: 1`, turn 0, the sender, no ids | One marked `user.message` | Fails: none | Fails: none |
 | Attempt 1 records, then the model run returns an error | Retry: no flag, `retryCount: 1`, turn 1 | One marked `user.message` | Fails: none | Passes |
-| Four attempts return a lost connection | Retry counts 0, 1, 2, 3, then 0; only attempt 1 has the flag; the fresh attempt has the highest turn index | One marked `user.message`; one `session.lossy_handoff` | Fails: one record, no marker | Fails: two records |
+| Four attempts return a lost connection | Retry counts 0, 1, 2, 3, then 0; only attempt 1 has the flag; the fresh attempt has the highest turn index | One marked `user.message`; one `session.lossy_handoff` with the orchestration's `nextStep` | Fails: one record, no marker | Fails: two records |
+
+Two checks were added for the third review. Both fail on the round 2 head, on both versions.
+
+| Case | Steps | Expected events | Round 2 |
+|---|---|---|---|
+| The same message twice | An agent's plain message into an empty session; the turn completes; the same message again | Two `user.message` events; only the first has the marker | Fails: one event |
+| A repeat after the lossy handoff's fresh attempt | The lossy case, then the same text and sender again | The marked event, then one without the marker | Fails: one event |
 
 ## New tests: a full worker starts the sessions
 
