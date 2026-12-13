@@ -5,7 +5,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createMcpServer } from "../../dist/src/server.js";
 
-test("MCP get_session_events documents 0 vs omitted and forward-pages a multi-page session from 0 to end", async () => {
+test("MCP get_session_events documents 0 vs omitted and forwards cursors through multi-page paging", async () => {
     const SID = randomUUID();
     const allEvents = Array.from({ length: 100 }, (_, i) => ({
         seq: i + 1,

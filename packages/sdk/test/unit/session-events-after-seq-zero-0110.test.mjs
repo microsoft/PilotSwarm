@@ -1,35 +1,24 @@
 /**
- * Unit tests for CMS migration 0110 (session_events_after_seq_zero) and
- * initial-cursor behavior in WebPilotSwarmSession and PilotSwarmSession.
- * Pure, no database.
+ * Unit tests for initial-cursor behavior in WebPilotSwarmSession._catchUp and
+ * PilotSwarmSession._poll (pure, no database).
+ * Migration 0110 shape assertions live in test/unit/cms-migrations-shape.test.mjs.
  *
  * Run: node --test packages/sdk/test/unit/session-events-after-seq-zero-0110.test.mjs
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { CMS_MIGRATIONS } from "../../dist/cms-migrations.js";
 import { WebPilotSwarmSession } from "../../dist/web/web-client.js";
 import { PilotSwarmSession } from "../../dist/client.js";
 
-test("migration 0110 is registered after 0109, escapes quoted schemas, and replaces both cms_get_session_events overloads", () => {
-    const migrations = CMS_MIGRATIONS("pilot\"swarm");
-    const versions = migrations.map((m) => m.version);
-    const m0110 = migrations.find((m) => m.version === "0110");
-    assert.ok(m0110, "migration 0110 must be registered");
-    assert.equal(m0110.name, "session_events_after_seq_zero");
-    assert.equal(versions.indexOf("0110"), versions.indexOf("0109") + 1, "0110 must directly follow 0109");
-
-    const sql = m0110.sql ?? m0110.steps?.join("\n") ?? "";
-    assert.ok(sql.includes("\"pilot\"\"swarm\"."), "0110 must escape double quotes in schema names");
-    assert.ok(!sql.includes("\"pilot\"swarm\""), "0110 must not leave schema names unescaped");
-
-    // Both 3-arg and 4-arg overloads must use CREATE OR REPLACE with p_after_seq >= 0
-    assert.match(sql, /CREATE OR REPLACE FUNCTION "pilot""swarm"\.cms_get_session_events\(\s*p_session_id\s+TEXT,\s*p_after_seq\s+BIGINT,\s*p_limit\s+INT\s*\)\s*RETURNS SETOF "pilot""swarm"\.session_events/i);
-    assert.match(sql, /CREATE OR REPLACE FUNCTION "pilot""swarm"\.cms_get_session_events\(\s*p_session_id\s+TEXT,\s*p_after_seq\s+BIGINT,\s*p_limit\s+INT,\s*p_event_types\s+TEXT\[\]\s*\)\s*RETURNS SETOF "pilot""swarm"\.session_events/i);
-    const geMatches = sql.match(/IF\s+p_after_seq\s+IS\s+NOT\s+NULL\s+AND\s+p_after_seq\s*>=\s*0\s+THEN/gi) || [];
-    assert.equal(geMatches.length, 2, "both 3-arg and 4-arg overloads must check p_after_seq >= 0");
-    assert.doesNotMatch(sql, /DROP FUNCTION/i, "0110 must preserve signatures without dropping functions");
-});
+async function waitFor(predicate, timeoutMs = 2_000) {
+    const deadline = Date.now() + timeoutMs;
+    while (!predicate()) {
+        if (Date.now() >= deadline) {
+            throw new Error(`waitFor timed out after ${timeoutMs}ms`);
+        }
+        await new Promise((r) => setTimeout(r, 5));
+    }
+}
 
 test("WebPilotSwarmSession._catchUp omits afterSeq on first connect (lastSeenSeq = 0) and sends afterSeq on reconnect", async () => {
     const calls = [];
@@ -56,8 +45,7 @@ test("WebPilotSwarmSession._catchUp omits afterSeq on first connect (lastSeenSeq
     const session = new WebPilotSwarmSession("s-web", api);
     const seen = [];
     const off = session.on((ev) => seen.push(ev.seq));
-    // Allow initial _catchUp() to complete
-    await new Promise((r) => setTimeout(r, 20));
+    await waitFor(() => seen.length >= 2);
 
     assert.equal(calls.length, 1, "first connect must perform initial catch-up");
     assert.equal(calls[0].op, "getSessionEvents");
@@ -66,7 +54,7 @@ test("WebPilotSwarmSession._catchUp omits afterSeq on first connect (lastSeenSeq
 
     // Trigger reconnect catch-up now that lastSeenSeq = 100
     reconnectHandler();
-    await new Promise((r) => setTimeout(r, 20));
+    await waitFor(() => seen.length >= 3);
 
     assert.equal(calls.length, 2, "reconnect must perform delta catch-up");
     assert.equal(calls[1].params.afterSeq, 100, "reconnect catch-up must send positive lastSeenSeq");
@@ -100,7 +88,7 @@ test("PilotSwarmSession._poll passes undefined on first poll (lastSeenSeq = 0) a
     const session = new PilotSwarmSession("s-direct", fakeClient);
     const seen = [];
     const off = session.on((ev) => seen.push(ev.seq));
-    await new Promise((r) => setTimeout(r, 20));
+    await waitFor(() => seen.length >= 2);
 
     assert.equal(calls.length, 1, "first poll must run on subscribe");
     assert.equal(calls[0].afterSeq, undefined, "initial poll must pass undefined instead of 0");
@@ -108,7 +96,7 @@ test("PilotSwarmSession._poll passes undefined on first poll (lastSeenSeq = 0) a
 
     // Trigger a wake for seq 83
     session._wake(83);
-    await new Promise((r) => setTimeout(r, 20));
+    await waitFor(() => seen.length >= 3);
 
     assert.equal(calls.length, 2, "subsequent wake must poll forward");
     assert.equal(calls[1].afterSeq, 82, "subsequent poll must pass positive lastSeenSeq");

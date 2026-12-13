@@ -139,8 +139,8 @@ describe("CMS migration 0110 — getSessionEvents after_seq = 0 forward paging",
     it("upgrades 0109 to 0110 idempotently and escapes quote-bearing schema names", async () => {
         const env = getEnv();
         const pool = new pg.Pool({ connectionString: env.store, max: 2 });
-        const schema = `ps_mig0110_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
-        const quotedSchema = `ps_q"0110_${randomUUID().replaceAll("-", "").slice(0, 8)}`;
+        const schema = `ps_test_mig0110_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
+        const quotedSchema = `ps_test_q"0110_${randomUUID().replaceAll("-", "").slice(0, 8)}`;
 
         try {
             // Apply through 0109 first

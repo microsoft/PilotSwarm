@@ -124,10 +124,10 @@ If migration `0110` runs while an older portal or worker stays online, callers s
 | Older caller still sending `0` | What it gets after migration `0110` | User-visible impact during rollout |
 |---|---|---|
 | `PilotSwarmSession._poll()` | First `200` events (`1..200`), then loops in `200`-row pages until reaching the head. | Replays full history from sequence `1` to live subscribers on first subscribe. |
-| `WebPilotSwarmSession._catchUp()` | First `200` events (`1..200`), advancing `lastSeenSeq` to `200`. | On sessions longer than `200` events, intermediate events between `200` and live WebSocket pushes are skipped until reload. |
+| `WebPilotSwarmSession._catchUp()` | First `200` events (`1..200`), dispatched to handlers as new and advancing `lastSeenSeq` to `200`. | External apps on an older `pilotswarm-sdk` skip events between `200` and live pushes on every connect until upgraded. |
 | `PilotSwarmUiController.syncSessionEvents()` | First `200` events (`1..200`) only if an empty loaded history (`lastSeq = 0`) had more than `200` events arrive before first sync. | Brief stale window until next full history reload. |
 
-**Upgrade note:** Roll out updated portal and worker binaries together with (or before) applying migration `0110`. If portals upgrade after workers, no schema errors occur; refreshing an open browser tab after the portal upgrades restores latest-page initial catch-up.
+**Upgrade note:** `PgSessionCatalogProvider.initialize()` runs CMS migrations automatically at startup, so the first upgraded portal or worker applies `0110`. Upgrade portals first or roll portals and workers together to minimize mixed-version overlap. External apps using an older `pilotswarm-sdk` (`WebPilotSwarmSession` or direct `PilotSwarmSession`) keep sending `0` on every connect until they upgrade the SDK.
 
 **Regeneration worker improvement:** `regen-worker.ts` already passes `afterSeq = 0` to read opening messages from the start of the epoch. Migration `0110` makes that read return the true opening exchange instead of the recent tail.
 
