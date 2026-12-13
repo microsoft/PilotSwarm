@@ -62,14 +62,14 @@ The two "reaches the scenario" tests of F2 and F11 are not edited and must still
 | `test/local/runtime-metrics-wiring.test.js` | The lossy replay's metric | Nothing |
 | `test/local/turn-lifecycle.test.js` | The preamble, the restore and the commit | Nothing |
 | `test/local/orchestration-composition-rebuild.test.js` | No reset and no store delete on later turns (spies on `_resetSessionState`) | Nothing |
-| `test/local/workflow-parent-context.test.js` | A turn index 0 reset of a warm session | Nothing |
+| `test/local/workflow-parent-context.test.js` | A turn index 0 reset of a warm session | PostgreSQL 16 for its last test |
 | `test/unit/copilot-runtime-idle-stop.test.mjs` | The reset's teardown order | Nothing |
 | `test/unit/teardown-deadlines-and-idle-residuals.test.mjs` | The public reset and the epoch reset | Nothing |
 | `test/unit/session-agent-binding-lifecycle.test.mjs` | Opens with a stored snapshot | Nothing |
 | `test/local/multi-worker.test.js`, tests "Turn 0 Resets Stale Stored Session" and "Turn 1+ Uses Lossy Replay Without Stored Session" | A first turn over an old stored snapshot; the lossy replay on a real worker | PostgreSQL 16 and a model provider |
 | `test/local/session-failures.test.js`, test "recovers missing resumable-state sessions via lossy replay" | The lossy replay on a real worker | PostgreSQL 16 and a model provider |
 
-If a file of the first nine rows turns out to need a database, run it against the local PostgreSQL 16 of this task. If the pod has no usable model provider, report the last two rows as not run, with the exact message.
+If the pod has no usable model provider, report the last two rows as not run, with the exact message.
 
 ## Exact Test Commands
 
@@ -86,11 +86,15 @@ npm run build --workspace=packages/sdk
 # 4. Existing files that cover the touched code (no database, no model).
 npm exec --workspace=packages/sdk -- vitest run test/local/turn-control-run-turn.test.js test/local/session-proxy-events.test.js \
   test/local/runtime-metrics-wiring.test.js test/local/turn-lifecycle.test.js \
-  test/local/orchestration-composition-rebuild.test.js test/local/workflow-parent-context.test.js
+  test/local/orchestration-composition-rebuild.test.js
 (cd packages/sdk && node --test test/unit/copilot-runtime-idle-stop.test.mjs \
   test/unit/teardown-deadlines-and-idle-residuals.test.mjs test/unit/session-agent-binding-lifecycle.test.mjs)
 
-# 5. Live tests on a disposable PostgreSQL 16 under /workspace/pg/pilotswarm-issue-520 (port 55520).
+# 5. Tests on a real worker: a disposable PostgreSQL 16 under /workspace/pg/pilotswarm-issue-520 (port 5520), and for
+#    the last two commands a model provider (the pod's Foundry provider file).
+export PS_TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5520/pilotswarm
+npm exec --workspace=packages/sdk -- vitest run test/local/workflow-parent-context.test.js
+export PS_MODEL_PROVIDERS_PATH=/workspace/private-config/.pilotswarm-foundry-providers-v1.json
 npm exec --workspace=packages/sdk -- vitest run test/local/multi-worker.test.js -t "Turn 0 Resets Stale Stored Session|Turn 1\\+ Uses Lossy Replay Without Stored Session"
 npm exec --workspace=packages/sdk -- vitest run test/local/session-failures.test.js -t "recovers missing resumable-state sessions via lossy replay"
 

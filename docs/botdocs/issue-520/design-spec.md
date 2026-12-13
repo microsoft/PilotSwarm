@@ -113,6 +113,7 @@ The same holds when the stale attempt is a lossy replay. Its recovery probe foun
 | The explicit reset after a corrupted transcript | The model run fails with "tool_calls must be followed by tool messages" | That recovery still deletes the stored snapshot and replays. It is a different path with its own cause. |
 | A lost session during the model run | The run itself returns `Session not found` | Unchanged. The activity resumes once more. If that fails, it fails the session. |
 | A snapshot that exists before the first turn, when the first turn saves nothing | A client reuses a session id whose old snapshot is still stored, and the user stops the first prompt | The old snapshot stays. The next turn resumes it. Today the first turn deletes it. A first turn that saves replaces it, as today. |
+| A first prompt that saved its turn and then gave up | The first prompt's save lands, its reply is lost, later store calls fail, and the orchestration gives up. The next prompt has turn index 0 again. | It starts fresh, as today. Its save then replaces the first prompt's snapshot. Today the open deletes that snapshot. The loss is the same; the model records it as finding F16. |
 | A session without a snapshot store | A worker with no blob store | Unchanged. Nothing is stored, so the lossy replay runs as before. |
 | The other findings of the turn consistency model | F1, F3 to F10, F12 to F15 | Unchanged. |
 
@@ -120,7 +121,7 @@ The same holds when the stale attempt is a lossy replay. Its recovery probe foun
 
 | Alternative | Why not |
 |---|---|
-| The guard only | A stale attempt's lossy replay still deletes the snapshot that the retry saved. The model case `old.520-guard-only` shows it. |
+| The guard only | A stale attempt's lossy replay still deletes the snapshot that the retry saved. The model case `old.520-guard-only-stale-lossy-delete` shows it. |
 | The reset rule only | The lossy replay still runs on an empty conversation. Its save replaces version 4 with a version 5 that holds less. |
 | A conditional delete in the reset | It needs a new store call. It would still delete an intact snapshot that the probe saw. |
 | Return an error result instead of failing the attempt | A returned error moves the turn index and the turn key. Nothing ran, so the retry must be the same turn. |
@@ -158,6 +159,8 @@ The change is covered by `docs/formal/session-consistency/TurnConsistency.tla`. 
 | `F520b` | An open as a first turn keeps the stored snapshot | It deletes the stored snapshot |
 
 Every `find.f2-*` and `find.f11-*` case must pass with both flags on. An `old.520-*` case for each must still show the violation with the flags off. All cases of the model are run again.
+
+The full run found one side effect of the reset rule, finding F16 (the row above). Before this change the first-turn reset deleted the unheard snapshot. The promise "the store never moves back" does not count a delete. Now the turn's save replaces that snapshot, and the promise counts it. The cases `find.f16-reopen-drops-unheard-turn` and `find.f16-before-520-reset-deleted` show the same loss on both codes.
 
 ## Source References
 

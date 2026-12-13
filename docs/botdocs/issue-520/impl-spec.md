@@ -117,6 +117,8 @@ Folder `docs/formal/session-consistency/`.
 
 Then run all cases and compare each result with its expectation. Run `check-annotations.py`.
 
+If a promise case fails after the move, read its counterexample. Record a real trace as a finding with its own case, and leave the check out of that promise case with a `.breaks.` case. The first full run did this for finding F16 (design spec, "What the Fix Does Not Cover").
+
 ## Step 7: Commit Order
 
 | Commit | Content |
