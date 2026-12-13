@@ -67,7 +67,7 @@ async function fillWorkflows(host, session, definitionId, count) {
     for (let index = 0; index < count; index += 1) await start(host, session, definitionId);
 }
 
-describe("stage 2 review: a Start is receipt-first, and the budget of running children is one atomic rule", () => {
+describe("stage 2 review: a Start is receipt-first, and the budget of non-ended children is one atomic rule", () => {
     it("S2RT-F5: the same Start after a changed-YAML save and after an identical-YAML save answers its revision-1 Workflow; another revision is refused", { timeout: TIMEOUT }, async () => {
         const { h, host, session } = await harness();
         try {
