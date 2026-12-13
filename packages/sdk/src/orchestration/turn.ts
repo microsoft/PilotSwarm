@@ -15,6 +15,7 @@ import {
     getChildResultFromStatus,
     getStillRunningAgentIds,
     handleSubAgentAction,
+    isAgentWaitSettledStatus,
     isSubAgentTerminalStatus,
     maybeResolveAgentWaitCompletion,
     lookUpDeferredChildStatuses,
@@ -55,6 +56,7 @@ import {
     workspaceRetryDelayMs,
     ownedRetryOverrides,
     type DurableSessionRuntime,
+    type DurableSessionState,
 } from "./state.js";
 import {
     AUTH_FAILURE_USER_HINT,
@@ -843,7 +845,7 @@ export function* processPrompt(
     }
     yield* drainLeadingQueuedScheduleActions(runtime, prompt);
 
-    yield* handleTurnResult(runtime, result, prompt, cycleOrigin, clientMessageIds, promptIsBootstrap, requiredTool, sender, attachments);
+    yield* handleTurnResult(runtime, result, prompt, cycleOrigin, clientMessageIds, promptIsBootstrap, requiredTool, sender, attachments, childListing !== null);
 }
 
 // ─── Post-turn continuation: resume timers / re-arm schedules / go idle ───
@@ -853,7 +855,19 @@ export function* processPrompt(
 // not silently kill a recurring session's cron loop or a resumable wait
 // (stop-turn plan, edge E9).
 
-function* schedulePostTurnContinuation(runtime: DurableSessionRuntime): Generator<any, void, any> {
+function hasActiveChildrenOrWorkflows(state: DurableSessionState): boolean {
+    if (state.waitingForAgentIds && state.waitingForAgentIds.length > 0) return true;
+    if (state.pendingToolActions.some((action: any) =>
+        action?.type === "spawn_agent" || action?.type === "message_agent" || action?.type === "wait_for_agents")) {
+        return true;
+    }
+    return state.subAgents.some((agent) => !isAgentWaitSettledStatus(agent.status));
+}
+
+function* schedulePostTurnContinuation(
+    runtime: DurableSessionRuntime,
+    continuationOptions?: { dropResolvedChildWait?: boolean },
+): Generator<any, void, any> {
     const { ctx, state, options } = runtime;
 
     // A PROVIDER BUDGET pause is never re-armed. Every other wait is the
@@ -870,6 +884,22 @@ function* schedulePostTurnContinuation(runtime: DurableSessionRuntime): Generato
     if (timerGate(state.interruptedWaitTimer)) {
         ctx.traceInfo(`[orch] dropping interrupted ${timerGate(state.interruptedWaitTimer)} wait — the gate decides afresh each turn`);
         state.interruptedWaitTimer = null;
+    }
+
+    // 1.0.88 (issue #517): a wait interrupted by a child update or child
+    // workflow end notice is dropped once the interrupting turn finishes with
+    // a final answer and no active child, workflow, or queued child action
+    // remains. Stop, user prompts, model switches, and failed child refreshes
+    // keep the resumed wait.
+    // TLA+: docs/formal/session-orchestration/TimerInterrupt.tla FinishReply
+    if (
+        continuationOptions?.dropResolvedChildWait
+        && state.interruptedWaitTimer?.interruptKind === "child"
+        && !hasActiveChildrenOrWorkflows(state)
+    ) {
+        const dropped = state.interruptedWaitTimer;
+        state.interruptedWaitTimer = null;
+        ctx.traceInfo(`[orch] dropping interrupted wait (${dropped.remainingSec}s, "${dropped.reason}") — all children and workflows have settled`);
     }
 
     if (state.interruptedWaitTimer && state.interruptedWaitTimer.remainingSec > 0) {
@@ -1363,6 +1393,7 @@ export function* handleTurnResult(
     // 1.0.80: who wrote the prompt and its images, so a gate can hold them.
     sender?: MessageSender,
     attachments?: PromptAttachmentRef[],
+    childListingVerified = false,
 ): Generator<any, void, any> {
     const { ctx, state, options } = runtime;
     result = coerceChildQuestionToWait(runtime, result);
@@ -1423,7 +1454,7 @@ export function* handleTurnResult(
             // Read the timer the scheduler actually armed (including resumed
             // waits and exhausted cron_at schedules), not a second clock.
             if (!(options.parentSessionId && runtime.input.isSystem && !state.cronSchedule && !state.cronAtSchedule)) {
-                yield* schedulePostTurnContinuation(runtime);
+                yield* schedulePostTurnContinuation(runtime, { dropResolvedChildWait: childListingVerified });
             }
             if (options.parentSessionId) {
                 const timer = state.activeTimer;

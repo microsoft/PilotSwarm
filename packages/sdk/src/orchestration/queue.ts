@@ -1,6 +1,7 @@
 import type { CommandMessage, OrchestrationInput, TurnResult } from "../types.js";
 import { sanitizePromptAttachmentRefs, ATTACHMENTS_MAX_COUNT } from "../types.js";
 import { messageSenderKey, normalizeMessageSender } from "../message-sender.js";
+import { isWorkflowRuntimeSender, parseWorkflowUpdateHeader } from "../workflow/parent-messages.js";
 import { CARRIED_STEERS_WAKE_PROMPT } from "../turn-control-contract.js";
 import {
     applyChildUpdate,
@@ -227,6 +228,11 @@ function popFifoItem(runtime: DurableSessionRuntime): any | null {
 
 function isInteractiveFifoItem(item: any): boolean {
     return item?.kind === "prompt" || item?.kind === "answer";
+}
+
+function isChildWorkflowEndedPrompt(prompt: unknown, sender: unknown): boolean {
+    const header = parseWorkflowUpdateHeader(prompt);
+    return header?.type === "ended" && isWorkflowRuntimeSender(sender, "ended");
 }
 
 /**
@@ -705,12 +711,22 @@ function* releaseTimerForQueuedWork(runtime: DurableSessionRuntime, stash: any[]
         waitingForAgentIds: state.waitingForAgentIds,
     };
     if (!due && timer.type === "wait") {
+        // TLA+: docs/formal/session-orchestration/TimerInterrupt.tla Handle
+        const interactiveItems = [...stash, ...queuedFifoItems(runtime)].filter(isInteractiveFifoItem);
+        const hasUserInteractive = interactiveItems.some(
+            (item) => item?.kind === "answer" || !isChildWorkflowEndedPrompt(item?.prompt, item?.sender),
+        );
+        const interruptKind = hasUserInteractive
+            ? "user"
+            : interactiveItems.length > 0
+                ? "child"
+                : undefined;
         state.interruptedWaitTimer = {
             remainingSec: Math.round(remainingMs / 1000),
             reason: timer.reason,
             shouldRehydrate: timer.shouldRehydrate ?? false,
             waitPlan: timer.waitPlan,
-            interruptKind: interactive ? "user" : "child",
+            ...(interruptKind ? { interruptKind } : {}),
             budget: timer.budget === true,
             ...(timerGate(timer) ? { gate: timerGate(timer) } : {}),
         };
@@ -1187,37 +1203,46 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
             const priorWaitingForAgentIds = state.waitingForAgentIds;
 
             if (state.activeTimer?.type === "wait") {
+                // TLA+: docs/formal/session-orchestration/TimerInterrupt.tla Handle
                 const now: number = yield ctx.utcNow();
                 const remainingMs = Math.max(0, state.activeTimer.deadlineMs - now);
                 const remainingSec = Math.round(remainingMs / 1000);
                 const elapsedMs = state.activeTimer.originalDurationMs - remainingMs;
                 const elapsedSec = Math.round(elapsedMs / 1000);
                 const totalSec = Math.round(state.activeTimer.originalDurationMs / 1000);
-                ctx.traceInfo(`[drain] user prompt interrupted wait timer, ${remainingSec}s remain — orchestration will auto-resume`);
+                const childWorkflowEnded = isChildWorkflowEndedPrompt(msg.prompt, msg.sender);
+                ctx.traceInfo(
+                    childWorkflowEnded
+                        ? `[drain] child workflow ended notice interrupted wait timer, ${remainingSec}s remain`
+                        : `[drain] user prompt interrupted wait timer, ${remainingSec}s remain — orchestration will auto-resume`,
+                );
 
                 state.interruptedWaitTimer = {
                     remainingSec,
                     reason: state.activeTimer.reason,
                     shouldRehydrate: state.activeTimer.shouldRehydrate ?? false,
                     waitPlan: state.activeTimer.waitPlan,
-                    interruptKind: "user",
+                    interruptKind: childWorkflowEnded ? "child" : "user",
                     budget: state.activeTimer.budget === true,
                     ...(timerGate(state.activeTimer) ? { gate: timerGate(state.activeTimer) } : {}),
                 };
 
+                const resumeClause = childWorkflowEnded
+                    ? `The remaining wait will resume automatically only if other children or workflows are still active.`
+                    : `Reply to the message. The timer will be automatically resumed after your reply.`;
                 if (state.activeTimer.shouldRehydrate && userPrompt) {
                     userPrompt = wrapWithResumeContext(
                         runtime,
                         userPrompt,
                         `Your ${totalSec}s timer (reason: "${state.activeTimer.reason}") was interrupted by the above message. ` +
                         `${elapsedSec}s elapsed, ${remainingSec}s remain. ` +
-                        `Reply to the message. The timer will be automatically resumed after your reply.`,
+                        resumeClause,
                     );
                 } else if (userPrompt) {
                     userPrompt = `${userPrompt}\n\n` +
                         `[SYSTEM: The above is a message that interrupted your ${totalSec}s timer (reason: "${state.activeTimer.reason}"). ` +
                         `${elapsedSec}s elapsed, ${remainingSec}s remain. ` +
-                        `Reply to the message. The timer will be automatically resumed after your reply.]`;
+                        `${resumeClause}]`;
                 }
                 state.activeTimer = null;
             } else if (state.activeTimer?.type === "cron") {
@@ -1903,6 +1928,7 @@ function* processPendingChildDigest(runtime: DurableSessionRuntime): Generator<a
     // 1.0.83 (design 5.5): every path below starts the digest's turn; a child update is a message from a session.
     runtime.intakeStimulus = "message";
     if (state.activeTimer?.type === "wait") {
+        // TLA+: docs/formal/session-orchestration/TimerInterrupt.tla Handle
         const now: number = yield ctx.utcNow();
         const remainingMs = Math.max(0, state.activeTimer.deadlineMs - now);
         const remainingSec = Math.round(remainingMs / 1000);
@@ -1923,7 +1949,7 @@ function* processPendingChildDigest(runtime: DurableSessionRuntime): Generator<a
             runtime,
             `[SYSTEM: Buffered child updates interrupted your ${totalSec}s timer (reason: "${state.interruptedWaitTimer.reason}"). ` +
                 `${elapsedSec}s elapsed, ${remainingSec}s remain. ` +
-                `Review the updates and continue your task now. The remaining wait will be resumed automatically after this turn completes.\n\n${digestPrompt}]`,
+                `Review the updates and continue your task now. The remaining wait will resume automatically only if other children or workflows are still active.\n\n${digestPrompt}]`,
             true,
         );
         return;

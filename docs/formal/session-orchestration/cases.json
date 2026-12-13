@@ -326,7 +326,9 @@
   "constants": {
    "Kind": "\"wait\"",
    "Rule": "\"prompt\"",
-   "MaxDelay": "2"
+   "MaxDelay": "2",
+   "InterruptSources": "{\"user\"}",
+   "DropMode": "\"always_resume\""
   },
   "invariants": [
    "TypeOK",
@@ -339,7 +341,9 @@
    "constants": {
     "Kind": "\"wait\"",
     "Rule": "\"prompt\"",
-    "MaxDelay": "2"
+    "MaxDelay": "2",
+    "InterruptSources": "{\"user\"}",
+    "DropMode": "\"always_resume\""
    },
    "invariants": [
     "TypeOK",
@@ -360,7 +364,9 @@
   "constants": {
    "Kind": "\"wait\"",
    "Rule": "\"release\"",
-   "MaxDelay": "2"
+   "MaxDelay": "2",
+   "InterruptSources": "{\"user\"}",
+   "DropMode": "\"always_resume\""
   },
   "invariants": [
    "TypeOK",
@@ -373,7 +379,9 @@
    "constants": {
     "Kind": "\"wait\"",
     "Rule": "\"release\"",
-    "MaxDelay": "2"
+    "MaxDelay": "2",
+    "InterruptSources": "{\"user\"}",
+    "DropMode": "\"always_resume\""
    },
    "invariants": [
     "TypeOK",
@@ -394,7 +402,9 @@
   "constants": {
    "Kind": "\"wait\"",
    "Rule": "\"atLeastOne\"",
-   "MaxDelay": "2"
+   "MaxDelay": "2",
+   "InterruptSources": "{\"user\"}",
+   "DropMode": "\"always_resume\""
   },
   "invariants": [
    "TypeOK",
@@ -407,7 +417,9 @@
    "constants": {
     "Kind": "\"wait\"",
     "Rule": "\"atLeastOne\"",
-    "MaxDelay": "2"
+    "MaxDelay": "2",
+    "InterruptSources": "{\"user\"}",
+    "DropMode": "\"always_resume\""
    },
    "invariants": [
     "TypeOK",
@@ -428,7 +440,9 @@
   "constants": {
    "Kind": "\"cron\"",
    "Rule": "\"prompt\"",
-   "MaxDelay": "2"
+   "MaxDelay": "2",
+   "InterruptSources": "{\"user\"}",
+   "DropMode": "\"always_resume\""
   },
   "invariants": [
    "TypeOK",
@@ -441,7 +455,9 @@
    "constants": {
     "Kind": "\"cron\"",
     "Rule": "\"prompt\"",
-    "MaxDelay": "2"
+    "MaxDelay": "2",
+    "InterruptSources": "{\"user\"}",
+    "DropMode": "\"always_resume\""
    },
    "invariants": [
     "TypeOK",
@@ -462,7 +478,9 @@
   "constants": {
    "Kind": "\"cron\"",
    "Rule": "\"release\"",
-   "MaxDelay": "2"
+   "MaxDelay": "2",
+   "InterruptSources": "{\"user\"}",
+   "DropMode": "\"always_resume\""
   },
   "invariants": [
    "TypeOK",
@@ -475,7 +493,9 @@
    "constants": {
     "Kind": "\"cron\"",
     "Rule": "\"release\"",
-    "MaxDelay": "2"
+    "MaxDelay": "2",
+    "InterruptSources": "{\"user\"}",
+    "DropMode": "\"always_resume\""
    },
    "invariants": [
     "TypeOK",
@@ -9657,6 +9677,396 @@
    },
    "invariants": [
     "Inv_ExhaustedKeepsError"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "timer.wait-drop-resolved-child",
+  "module": "TimerInterrupt",
+  "config": "timer.wait-drop-resolved-child.cfg",
+  "mode": "reviewed",
+  "expected": "PASS",
+  "meaning": "confirmed",
+  "note": "1.0.88 issue #517 fix: drops resolved child/workflow wait and keeps wait on active child, pending action, failed listing, Stop, or user/other interrupt",
+  "constants": {
+   "Kind": "\"wait\"",
+   "Rule": "\"release\"",
+   "MaxDelay": "2",
+   "InterruptSources": "{\"user\", \"child_update\", \"workflow_ended\", \"workflow_other\", \"model_switch\"}",
+   "DropMode": "\"drop_resolved_child\""
+  },
+  "invariants": [
+   "TypeOK",
+   "NoDuplicateTurnAfterResolvedChild",
+   "ActiveChildKeepsWait",
+   "PendingActionKeepsWait",
+   "FailedListingKeepsWait",
+   "UserOrOtherInterruptKeepsWait",
+   "StopKeepsWait"
+  ],
+  "properties": [],
+  "section": "scenario-timer-interrupt-drop",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Kind": "\"wait\"",
+    "Rule": "\"release\"",
+    "MaxDelay": "2",
+    "InterruptSources": "{\"user\", \"child_update\", \"workflow_ended\", \"workflow_other\", \"model_switch\"}",
+    "DropMode": "\"drop_resolved_child\""
+   },
+   "invariants": [
+    "TypeOK",
+    "NoDuplicateTurnAfterResolvedChild",
+    "ActiveChildKeepsWait",
+    "PendingActionKeepsWait",
+    "FailedListingKeepsWait",
+    "UserOrOtherInterruptKeepsWait",
+    "StopKeepsWait"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "comparison.wait-1-0-87-always-resume",
+  "module": "TimerInterrupt",
+  "config": "comparison.wait-1-0-87-always-resume.cfg",
+  "mode": "comparison",
+  "expected": "safety",
+  "meaning": "reference-earlier-code",
+  "note": "1.0.87 behavior reproduces issue #517: violates NoDuplicateTurnAfterResolvedChild",
+  "constants": {
+   "Kind": "\"wait\"",
+   "Rule": "\"release\"",
+   "MaxDelay": "2",
+   "InterruptSources": "{\"user\", \"child_update\", \"workflow_ended\", \"workflow_other\", \"model_switch\"}",
+   "DropMode": "\"always_resume\""
+  },
+  "invariants": [
+   "TypeOK",
+   "NoDuplicateTurnAfterResolvedChild"
+  ],
+  "properties": [],
+  "section": "scenario-timer-interrupt-drop",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Kind": "\"wait\"",
+    "Rule": "\"release\"",
+    "MaxDelay": "2",
+    "InterruptSources": "{\"user\", \"child_update\", \"workflow_ended\", \"workflow_other\", \"model_switch\"}",
+    "DropMode": "\"always_resume\""
+   },
+   "invariants": [
+    "TypeOK",
+    "NoDuplicateTurnAfterResolvedChild"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.wait-drop-user",
+  "module": "TimerInterrupt",
+  "config": "fault.wait-drop-user.cfg",
+  "mode": "deliberate",
+  "expected": "safety",
+  "meaning": "deliberate",
+  "note": "deliberate fault omitting interruptKind == child guard: trips UserOrOtherInterruptKeepsWait",
+  "constants": {
+   "Kind": "\"wait\"",
+   "Rule": "\"release\"",
+   "MaxDelay": "2",
+   "InterruptSources": "{\"user\", \"child_update\", \"workflow_ended\", \"workflow_other\", \"model_switch\"}",
+   "DropMode": "\"fault_drop_user\""
+  },
+  "invariants": [
+   "TypeOK",
+   "UserOrOtherInterruptKeepsWait"
+  ],
+  "properties": [],
+  "section": "scenario-timer-interrupt-drop",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Kind": "\"wait\"",
+    "Rule": "\"release\"",
+    "MaxDelay": "2",
+    "InterruptSources": "{\"user\", \"child_update\", \"workflow_ended\", \"workflow_other\", \"model_switch\"}",
+    "DropMode": "\"fault_drop_user\""
+   },
+   "invariants": [
+    "TypeOK",
+    "UserOrOtherInterruptKeepsWait"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.wait-drop-active",
+  "module": "TimerInterrupt",
+  "config": "fault.wait-drop-active.cfg",
+  "mode": "deliberate",
+  "expected": "safety",
+  "meaning": "deliberate",
+  "note": "deliberate fault omitting active-children check: trips ActiveChildKeepsWait",
+  "constants": {
+   "Kind": "\"wait\"",
+   "Rule": "\"release\"",
+   "MaxDelay": "2",
+   "InterruptSources": "{\"user\", \"child_update\", \"workflow_ended\", \"workflow_other\", \"model_switch\"}",
+   "DropMode": "\"fault_drop_active\""
+  },
+  "invariants": [
+   "TypeOK",
+   "ActiveChildKeepsWait"
+  ],
+  "properties": [],
+  "section": "scenario-timer-interrupt-drop",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Kind": "\"wait\"",
+    "Rule": "\"release\"",
+    "MaxDelay": "2",
+    "InterruptSources": "{\"user\", \"child_update\", \"workflow_ended\", \"workflow_other\", \"model_switch\"}",
+    "DropMode": "\"fault_drop_active\""
+   },
+   "invariants": [
+    "TypeOK",
+    "ActiveChildKeepsWait"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.wait-drop-unverified",
+  "module": "TimerInterrupt",
+  "config": "fault.wait-drop-unverified.cfg",
+  "mode": "deliberate",
+  "expected": "safety",
+  "meaning": "deliberate",
+  "note": "deliberate fault omitting childListingVerified check: trips FailedListingKeepsWait",
+  "constants": {
+   "Kind": "\"wait\"",
+   "Rule": "\"release\"",
+   "MaxDelay": "2",
+   "InterruptSources": "{\"user\", \"child_update\", \"workflow_ended\", \"workflow_other\", \"model_switch\"}",
+   "DropMode": "\"fault_drop_unverified\""
+  },
+  "invariants": [
+   "TypeOK",
+   "FailedListingKeepsWait"
+  ],
+  "properties": [],
+  "section": "scenario-timer-interrupt-drop",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Kind": "\"wait\"",
+    "Rule": "\"release\"",
+    "MaxDelay": "2",
+    "InterruptSources": "{\"user\", \"child_update\", \"workflow_ended\", \"workflow_other\", \"model_switch\"}",
+    "DropMode": "\"fault_drop_unverified\""
+   },
+   "invariants": [
+    "TypeOK",
+    "FailedListingKeepsWait"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.wait-drop-on-stop",
+  "module": "TimerInterrupt",
+  "config": "fault.wait-drop-on-stop.cfg",
+  "mode": "deliberate",
+  "expected": "safety",
+  "meaning": "deliberate",
+  "note": "deliberate fault dropping wait on Stop: trips StopKeepsWait",
+  "constants": {
+   "Kind": "\"wait\"",
+   "Rule": "\"release\"",
+   "MaxDelay": "2",
+   "InterruptSources": "{\"user\", \"child_update\", \"workflow_ended\", \"workflow_other\", \"model_switch\"}",
+   "DropMode": "\"fault_drop_on_stop\""
+  },
+  "invariants": [
+   "TypeOK",
+   "StopKeepsWait"
+  ],
+  "properties": [],
+  "section": "scenario-timer-interrupt-drop",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Kind": "\"wait\"",
+    "Rule": "\"release\"",
+    "MaxDelay": "2",
+    "InterruptSources": "{\"user\", \"child_update\", \"workflow_ended\", \"workflow_other\", \"model_switch\"}",
+    "DropMode": "\"fault_drop_on_stop\""
+   },
+   "invariants": [
+    "TypeOK",
+    "StopKeepsWait"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.wait-drop-pending-action",
+  "module": "TimerInterrupt",
+  "config": "fault.wait-drop-pending-action.cfg",
+  "mode": "deliberate",
+  "expected": "safety",
+  "meaning": "deliberate",
+  "note": "deliberate fault omitting pending child-action check: trips PendingActionKeepsWait",
+  "constants": {
+   "Kind": "\"wait\"",
+   "Rule": "\"release\"",
+   "MaxDelay": "2",
+   "InterruptSources": "{\"user\", \"child_update\", \"workflow_ended\", \"workflow_other\", \"model_switch\"}",
+   "DropMode": "\"fault_drop_pending_action\""
+  },
+  "invariants": [
+   "TypeOK",
+   "PendingActionKeepsWait"
+  ],
+  "properties": [],
+  "section": "scenario-timer-interrupt-drop",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Kind": "\"wait\"",
+    "Rule": "\"release\"",
+    "MaxDelay": "2",
+    "InterruptSources": "{\"user\", \"child_update\", \"workflow_ended\", \"workflow_other\", \"model_switch\"}",
+    "DropMode": "\"fault_drop_pending_action\""
+   },
+   "invariants": [
+    "TypeOK",
+    "PendingActionKeepsWait"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "wit.wait-drop-resolved-workflow",
+  "module": "TimerInterrupt",
+  "config": "wit.wait-drop-resolved-workflow.cfg",
+  "mode": "witness",
+  "expected": "safety",
+  "meaning": "witness",
+  "note": "non-vacuity witness: workflow_ended wait reaches outcome=dropped",
+  "constants": {
+   "Kind": "\"wait\"",
+   "Rule": "\"release\"",
+   "MaxDelay": "2",
+   "InterruptSources": "{\"user\", \"child_update\", \"workflow_ended\", \"workflow_other\", \"model_switch\"}",
+   "DropMode": "\"drop_resolved_child\""
+  },
+  "invariants": [
+   "TypeOK",
+   "Wit_ResolvedChildDrops"
+  ],
+  "properties": [],
+  "section": "scenario-timer-interrupt-drop",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Kind": "\"wait\"",
+    "Rule": "\"release\"",
+    "MaxDelay": "2",
+    "InterruptSources": "{\"user\", \"child_update\", \"workflow_ended\", \"workflow_other\", \"model_switch\"}",
+    "DropMode": "\"drop_resolved_child\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Wit_ResolvedChildDrops"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "wit.wait-keep-active-child",
+  "module": "TimerInterrupt",
+  "config": "wit.wait-keep-active-child.cfg",
+  "mode": "witness",
+  "expected": "safety",
+  "meaning": "witness",
+  "note": "non-vacuity witness: workflow_ended wait with activeChildren=TRUE reaches outcome=resumed",
+  "constants": {
+   "Kind": "\"wait\"",
+   "Rule": "\"release\"",
+   "MaxDelay": "2",
+   "InterruptSources": "{\"user\", \"child_update\", \"workflow_ended\", \"workflow_other\", \"model_switch\"}",
+   "DropMode": "\"drop_resolved_child\""
+  },
+  "invariants": [
+   "TypeOK",
+   "Wit_ActiveChildResumes"
+  ],
+  "properties": [],
+  "section": "scenario-timer-interrupt-drop",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Kind": "\"wait\"",
+    "Rule": "\"release\"",
+    "MaxDelay": "2",
+    "InterruptSources": "{\"user\", \"child_update\", \"workflow_ended\", \"workflow_other\", \"model_switch\"}",
+    "DropMode": "\"drop_resolved_child\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Wit_ActiveChildResumes"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "wit.wait-keep-user-interrupt",
+  "module": "TimerInterrupt",
+  "config": "wit.wait-keep-user-interrupt.cfg",
+  "mode": "witness",
+  "expected": "safety",
+  "meaning": "witness",
+  "note": "non-vacuity witness: user interrupt with activeChildren=FALSE reaches outcome=resumed",
+  "constants": {
+   "Kind": "\"wait\"",
+   "Rule": "\"release\"",
+   "MaxDelay": "2",
+   "InterruptSources": "{\"user\", \"child_update\", \"workflow_ended\", \"workflow_other\", \"model_switch\"}",
+   "DropMode": "\"drop_resolved_child\""
+  },
+  "invariants": [
+   "TypeOK",
+   "Wit_UserInterruptResumes"
+  ],
+  "properties": [],
+  "section": "scenario-timer-interrupt-drop",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Kind": "\"wait\"",
+    "Rule": "\"release\"",
+    "MaxDelay": "2",
+    "InterruptSources": "{\"user\", \"child_update\", \"workflow_ended\", \"workflow_other\", \"model_switch\"}",
+    "DropMode": "\"drop_resolved_child\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Wit_UserInterruptResumes"
    ],
    "properties": [],
    "deadlock": false
