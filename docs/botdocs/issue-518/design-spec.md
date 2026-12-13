@@ -91,6 +91,7 @@ Suppose `tok-alice` is temporarily rejected with `HTTP 401` and no cached entry 
 ## Compatibility and risks
 
 - **Public and internal contracts:** `getModelVisionInfo` keeps its signature and existing fields, adding only optional `lookupError?: string`. Existing `runtime.attachment_dropped` reasons (`no_vision_support`, `too_many_images`, `type_rejected`, `store_unavailable`, `size_exceeded`, `fetch_failed`) and their prompt notes remain unchanged.
+- **Open point for the owner:** A failed image-support check is now stored with the reason `vision_check_failed`. Before, it was stored as `no_vision_support`, which was not true. This is a new value of an existing event field. Not yet approved by the owner.
 - **Secret hygiene:** Token-scoped cache keys store `sha256(token)` rather than raw GitHub tokens. Log messages never print token strings.
 - **SDK 2 experimental RPC risk:** `ModelsListRequest.gitHubToken` is marked `@experimental` in `@microsoft/copilot-sdk` 2.0.6. If a future SDK removes `rpc.models.list`, the code detects the missing method and fails closed with a logged `vision_check_failed` error.
 - **Minimal diff scope:** `_getOrCreateUnlocked` and `runConfig.model` handling remain untouched. Only `getModelVisionInfo`, its token helper, and the `runTurn` attachment gate change in product code.
