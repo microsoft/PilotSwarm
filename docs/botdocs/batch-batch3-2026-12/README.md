@@ -9,7 +9,7 @@
 | Pull requests left out | 2: `#525` (issue `#520`) and `#519` (issue `#516`), see "Excluded pull requests" |
 | How to merge | As a squash commit. The branch holds a revert of pull request `#519`. |
 | Release note | Stop every worker, deploy, then start them, because of orchestration 1.0.88. |
-| Full test run | No test fails because of the batch. 4 tests fail on PostgreSQL for other reasons, none on HorizonDB. See [all-providers-report.md](all-providers-report.md). |
+| Full test run | No test fails because of the batch. In the final run, 5 tests fail on PostgreSQL and 1 on HorizonDB, for other reasons. See [all-providers-report.md](all-providers-report.md). |
 
 This batch combines eight pull requests into one. Each pull request fixes one GitHub issue.
 Every merged pull request keeps its behavior, its tests and its documents.
@@ -456,6 +456,39 @@ Follow-up: bind the `TurnConsistency` model to the merged code. Turn these switc
 All tests ran on the dev workspace pod, on Node 24.22.1 and local PostgreSQL 16.15.
 The full all-providers run also uses the live HorizonDB test cluster. Its report is [all-providers-report.md](all-providers-report.md).
 
+### Full all-providers run 4 (head `dafe988f`, the final code): no failure from the batch
+
+| Provider | Tests | Pass | Fail | Skipped |
+| --- | --- | --- | --- | --- |
+| Local PostgreSQL 16 | 5,135 | 5,103 | 5 | 27 |
+| Live HorizonDB | 2,398 | 2,390 | 1 | 7 |
+
+The run took 99 minutes. Its exit code is 1, because of the 6 failures. None comes from the batch.
+
+| Failing tests | Provider | Cause | Evidence |
+| --- | --- | --- | --- |
+| `model-catalog-truth.test.js` (1 test) and `model-selection.test.js` (2 tests) | PostgreSQL | Fails on main too | The dev workspace's model catalog has no `claude-sonnet-5`. The same 3 tests fail with the same errors on a clean `origin/main`. |
+| `workflow-notice-empty-answer-real-model.test.js`, 1 test | PostgreSQL | The test environment | The live model answered with a rate-limit error. The batch does not edit the file. It passes two times alone on the same commit. |
+| `tool-name-collisions.test.js`, 1 test | PostgreSQL | The test environment | No model reply in 60 seconds. The batch does not edit the file. It passes two times alone on the same commit. |
+| `contracts.test.js`, 1 test | HorizonDB | The test environment | A live model listed its tools wrongly. The batch does not edit the file. It passes three times alone against HorizonDB on the same commit. |
+
+The other suites of the run passed with 0 failures. The report has the command, the counts of every suite, the evidence and the skipped tests with their reasons.
+
+### Full all-providers run 3 (head `1dd04397`, with the audit fixes): no failure from the batch
+
+| Provider | Tests | Pass | Fail | Skipped |
+| --- | --- | --- | --- | --- |
+| Local PostgreSQL 16 | 5,106 | 5,070 | 9 | 27 |
+| Live HorizonDB | 2,369 | 2,358 | 4 | 7 |
+
+The run took 106 minutes. The second dev workspace ran tests and the model checker at that time, with the same model pool.
+
+| Failing tests | Provider | Cause | Evidence |
+| --- | --- | --- | --- |
+| `model-catalog-truth.test.js` (1 test) and `model-selection.test.js` (2 tests) | PostgreSQL | Fails on main too | As in run 4. |
+| Six files, 1 test each: `cms-seq-nodemap`, `session-regen`, `workflow-notice-empty-answer-real-model`, and three files of `sub-agents` | PostgreSQL | The test environment | The batch edits none of these files. Alone on the same commit, the 6 files pass with 9 of 9 tests. All six pass in run 4. |
+| `cms-seq-nodemap` (1 test), `contracts` (2 tests), `sweeper-final-check` (1 test) | HorizonDB | The test environment | The batch edits none of these files. Alone against HorizonDB on the same commit, the 3 files pass with 38 of 38 tests. |
+
 ### Checks after the audit fixes (head `ea435651b`)
 
 | Step | Command | Result |
@@ -507,7 +540,7 @@ The run took 98 minutes. Its exit code is 1, because of the 4 failures on Postgr
 | `model-catalog-truth.test.js` (1 test) and `model-selection.test.js` (2 tests) | PostgreSQL | Fails on main too | The dev workspace's model catalog has no `claude-sonnet-5`. The same 3 tests fail with the same errors on a clean `origin/main`. |
 | `cms-event-type-filter.test.js`, 1 test | PostgreSQL | The test environment | `could not open relation with OID ...`. A read of `pg_indexes` met an index drop of a parallel test. The file equals main and passes on three re-runs. |
 
-The report has the command, the counts of every suite, the evidence and the skipped tests with their reasons.
+The report now covers run 4. This section is the record of run 2.
 
 ### Full all-providers run 1 (head `c2919e6f`, with pull request `#519`): red
 
