@@ -108,20 +108,66 @@ cd packages/sdk && node ../../node_modules/vitest/vitest.mjs run test/local/open
 
 On `9f31fc9b` the 1.0.88 cases fail on the attempt inputs: only attempt 1 has the flag, and no attempt has `promptRecorded`.
 
-## New tests: the hold path's record
+## New tests: the hold path and the turn's result
 
-File `packages/sdk/test/local/opening-prompt-held.test.js`. It drives the real turn end, `handleTurnResult`, with a gate refusal as the worker returns one. It needs no database and no model.
+File `packages/sdk/test/local/opening-prompt-held.test.js`, 21 cases. It needs no database and no model.
+The first two groups drive the real turn end, `handleTurnResult`, with a result as the worker returns one.
+The last two groups run the real `runTurn` activity on a fake catalog, and give its result to the real turn end.
+The fake catalog keeps turn start's rule and the session row's highest started turn.
 
 ```bash
 cd packages/sdk && node ../../node_modules/vitest/vitest.mjs run test/local/opening-prompt-held.test.js
 ```
 
+"Before" is the result on `1dd04397`, the head before the review of the delta.
+
 | Case | Input | Expected | Before |
 |---|---|---|---|
-| The budget gate holds a kickoff | A budget refusal; a bootstrap prompt with an agent sender | One record with `budgetQueued`, the sender and `bootstrap: true` | Fails: the label `agent kickoff`, no marker |
-| The workspace gate holds a kickoff | A workspace refusal; the same prompt | One record with `workspaceQueued`, the sender and `bootstrap: true` | Fails: the label, no marker |
+| The budget gate holds a kickoff | A budget refusal; a bootstrap prompt with an agent sender | One record with `budgetQueued`, the sender and `bootstrap: true` | Passes |
+| The workspace gate holds a kickoff | A workspace refusal; the same prompt | One record with `workspaceQueued`, the sender and `bootstrap: true` | Passes |
 | A bootstrap prompt with no sender | A budget refusal; no sender | The label `agent kickoff`, no marker | Passes |
 | A person's held prompt | A budget refusal; a person's sender, no flag | The person's sender, no marker | Passes |
+| A kickoff whose record exists, held by either gate (2 cases) | A refusal with `promptRecorded: true` | No record; the prompt is in the stash | Fails: a second record |
+| Only an opening prompt reads the bit | A budget refusal with the bit; a person's prompt | One record, as before | Passes |
+| An error result with no record | An error result without the bit; a kickoff | The owed retry has no `promptRecorded` | Fails: the retry has it |
+| An error result that says the record exists | An error result with the bit | The owed retry has `promptRecorded: true` | Passes |
+
+| Case (the real activity) | Input | Expected | Before |
+|---|---|---|---|
+| An error before turn start: the admission read fails | The budget store's read throws | An error result without the bit; no turn start | Passes |
+| An error before turn start: the session lock is not acquired | The lock throws its timeout error | An error result without the bit; no turn start | Passes |
+| An error after turn start | The model run returns an error, two times | Both results have the bit; one marked record | Fails: no result has the bit |
+| An error before turn start on a retry of a turn that started | Attempt 1 throws after turn start; the retry's lock times out; a second retry runs | The retry's result has the bit; one marked record | Fails: no result has the bit |
+| A completed turn | A kickoff that runs | No bit in the result; one marked record | Passes |
+
+| Case (the activity, then the turn end) | Attempts | Expected | Before |
+|---|---|---|---|
+| An error before turn start, then a retry (2 cases: the admission read, the session lock) | Attempt 1 returns the error; the retry runs at the next turn number | One marked record | Passes here; fails on the real orchestration, see the next section |
+| The budget gate holds the first attempt | A refusal at turn 0 | One marked record with `budgetQueued` | Passes |
+| The budget gate holds a retry; attempt 1 recorded and returned an error | Attempt 1; a refused retry with the bit | One marked record | Fails: two records |
+| The budget gate holds a retry; attempt 1 recorded and threw | Attempt 1 throws after turn start; a refused retry at the same turn | One marked record | Fails: two records |
+| The budget gate holds a retry; attempt 1 threw before turn start | A refused retry; no turn started | One marked record with `budgetQueued` | Passes |
+| A refused attempt whose session-row read fails | The read throws | The attempt throws; no record | Fails: the attempt returns the refusal |
+
+On `1dd04397`, 7 of the first 20 cases fail. The case in the second table's fourth row came later, with the trace that the model found.
+
+## New tests: early errors and the workspace gate on the real orchestration
+
+File `packages/sdk/test/local/opening-prompt-gates.test.js`, 5 cases on orchestration 1.0.88.
+It uses the same fixture as `opening-prompt-native.test.js`: the real orchestration, the native runtime, the real worker activities and the real CMS.
+The fixture hides the provider budget store, so the budget gate is in the file above.
+
+```bash
+cd packages/sdk && node ../../node_modules/vitest/vitest.mjs run test/local/opening-prompt-gates.test.js
+```
+
+| Case | What happens | Expected | Before |
+|---|---|---|---|
+| An error before turn start | Attempt 1 cannot get the session lock and returns an error. The retry runs. | The retry has no `promptRecorded`. One marked `user.message`. | Fails: the retry has the bit, and no record exists |
+| A record, a throw, then an error before turn start | Attempt 1 records the prompt, and its completion is lost. The retry cannot get the lock. A second retry runs. | The retry's result has the bit. One marked `user.message`. | Not run on `1dd04397`. The model found this trace on the first form of the fix. |
+| The workspace gate holds a retry; attempt 1 threw before turn start | Attempt 1 throws before its handler runs. The folder is gone for the retry. A person's message then starts a turn. | One marked `user.message` with `workspaceQueued`. The model gets the held prompt. No second record. | Fails: no record |
+| The workspace gate holds a retry; attempt 1 recorded and threw | Attempt 1's completion is lost. The folder is gone for the retry. | The refused attempt's result has the bit. One marked `user.message`. | Fails: the result has no bit |
+| The workspace gate holds the fresh attempt after a lossy handoff | Four attempts lose the connection. The folder is gone for the fresh attempt. | Every attempt after the first has the bit. One marked `user.message`. | Fails: the first result has no bit. The model's comparison case shows the second record. |
 
 ## New tests: a full worker starts the sessions
 

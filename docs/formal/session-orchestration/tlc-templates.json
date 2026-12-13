@@ -286,7 +286,9 @@
       "Fault",
       "MaxRetry",
       "ReadCanFail",
-      "ForeignHandoff"
+      "ForeignHandoff",
+      "EarlyError",
+      "Gates"
     ],
     "lists": "block",
     "deadlockFirst": true

@@ -18,7 +18,8 @@ A session runs turns. A worker runs each turn and writes the turn's prompt into 
 | `user.message` | The event that holds one recorded prompt. The chat pane draws one item for each. |
 | Call row | A one-line row for an agent's message. The portal folds consecutive call rows into an "N activities" bar. |
 | Turn start | The database step that starts a turn. It writes the turn's prompt records in the same transaction. |
-| `promptRecorded` | A field of a turn's input, new in orchestration 1.0.88. It says that an earlier attempt of the same prompt ran its record step. |
+| Hold path | The orchestration's step for a turn that a gate refused. It records the refused prompt and holds it for a later turn. |
+| `promptRecorded` | A field of a turn's input and of its result, new in orchestration 1.0.88. It says that a record step confirmed the opening prompt's record. |
 
 A turn that fails is run again. Each run is an attempt. Before this change, only the first attempt of a prompt carried the `bootstrap` flag. Orchestration 1.0.88 keeps the flag on every attempt.
 
@@ -77,16 +78,43 @@ The prompt must appear once, also when its first turn is retried. Orchestration 
 | Retry | 15 seconds or more after a failed attempt | The prompt, the flag, the sender, a retry count above 0 |
 | Fresh attempt | After four lost connections in a row (a lossy handoff) | The prompt, the flag, the sender, retry count 0 |
 
-Two facts decide whether an attempt writes the record.
+Two facts decide whether turn start writes the record.
 
 | Fact | Where it holds | Reference |
 |---|---|---|
 | Turn start writes a record that has no client message id only on a turn's first start. | The database, in one transaction with the start of the turn | S7 |
-| A thrown attempt keeps the turn number. A returned error raises it. | The orchestration | S15 |
+| A thrown attempt keeps the turn number. A returned error raises it. A gate's refusal keeps it. | The orchestration | S15 |
 
-So the worker gives the opening prompt's record to turn start on every attempt. Attempts at one turn number leave one record.
+Two steps can write the record of an opening prompt.
 
-After a returned error the turn number is higher, and turn start would write the record again. The orchestration knows that case: an attempt that returned ran its turn start. It sets `promptRecorded` on every later attempt of that prompt, when the prompt has the flag and a sender. The worker then gives turn start no prompt record. Any other prompt never gets the field, so its retry input is unchanged.
+| Record step | When it runs | What it writes |
+|---|---|---|
+| Turn start | An attempt passes the gates and starts its turn | The marked record, on the turn's first start only |
+| The hold path | The budget gate or the workspace gate refuses an attempt before its turn start | The marked record, with the gate's `budgetQueued` or `workspaceQueued` field. It then holds the prompt for a later turn. |
+
+One bit, `promptRecorded`, says that a record step confirmed the record. It is never set because an attempt returned.
+
+| Who | What it does with the bit |
+|---|---|
+| The worker, at turn start | An attempt without the bit gives the marked record to turn start. An attempt with the bit gives no prompt record. |
+| The worker, in the attempt's result | An error result and a gate's wait carry `promptRecorded: true` when the record exists. |
+| The orchestration, after an error result | It gives the result's bit to every later attempt of that prompt. The owed retry carries it across continue-as-new. |
+| The orchestration, in the hold path | It writes the record only when the refused attempt's result does not carry the bit. |
+
+The worker says that the record exists in three cases.
+
+| Case | Why the record exists |
+|---|---|
+| The attempt's input has the bit | An earlier record step confirmed the record. |
+| This attempt's turn start took the record | Turn start wrote it, or the turn had started before and that start wrote it. |
+| The attempt ended before its turn start, and the session row shows that its turn number already started | An earlier attempt at this turn number started the turn and then threw. The orchestration got no result from it. |
+
+The third case is one read of the session row. It runs only when an opening prompt's attempt ends before its turn start: a gate's wait or an early error.
+A read that fails makes the attempt throw. The orchestration then retries it at the same turn number.
+
+An attempt can return an error before its turn start. Two causes exist: the provider admission read fails, or the session lock is not acquired in time.
+Such a result carries the bit only when the session row shows that the turn started.
+The returned error raises the turn number, so the retry's turn start writes the record when none exists.
 
 | The attempt's input | The worker | Turn start |
 |---|---|---|
@@ -94,7 +122,8 @@ After a returned error the turn number is higher, and turn start would write the
 | The flag, a sender, `promptRecorded` | Gives no prompt record | Writes nothing |
 | No flag (an ordinary message) | Acts as before: a first attempt gives the record, a retry does not | Acts as before |
 
-`promptRecorded` is the one new field of the turn's input. The orchestration keeps it in the owed retry, so it survives continue-as-new.
+`promptRecorded` is one new optional field of the turn's input and of the turn's result. Only an attempt of an opening prompt gets it.
+Any other prompt's retry input and result are unchanged.
 
 The same scenario again, with a first attempt that fails before turn start.
 
@@ -110,12 +139,21 @@ Every way a kickoff can run, and the number of records it leaves:
 
 | Case | What happens | Records of the prompt |
 |---|---|---|
-| The budget or the workspace gate holds the session at creation | The gate refuses before the record step. The hold path writes the prompt, with its sender and the marker. The later wake-up turn runs on the runtime's wake-up text, which is never recorded. | 1 |
+| The budget or the workspace gate holds the session at creation | The gate refuses before the record step. The hold path writes the prompt, with its sender and the marker. | 1 |
 | Attempt 1 recorded the prompt, then threw; a retry runs | The retry has the same turn number. Turn start writes nothing. | 1 |
-| Attempt 1 recorded the prompt, then returned an error; a retry runs | The retry carries `promptRecorded`. The worker gives no prompt record. | 1 |
-| Attempt 1 failed before turn start; a retry runs | The retry's turn start is the turn's first start. It writes the marked record. | 1 |
-| Attempt 1 recorded the prompt; four lost connections; the fresh attempt runs | The fresh attempt carries `promptRecorded`. The worker gives no prompt record. | 1 |
+| Attempt 1 recorded the prompt, then returned an error; a retry runs | The result carries the bit, and so does the retry. The worker gives no prompt record. | 1 |
+| Attempt 1 threw before turn start; a retry runs | The retry's turn start is the turn's first start. It writes the marked record. | 1 |
+| Attempt 1 returned an error before turn start; a retry runs | The result has no bit. The retry has the next turn number, and its turn start writes the marked record. | 1 |
+| Attempt 1 recorded the prompt and threw; the retry returned an error before turn start; a second retry runs | The retry reads that its turn already started, and its result carries the bit. The second retry gives no prompt record. | 1 |
+| Attempt 1 recorded the prompt; four lost connections; the fresh attempt runs | The fresh attempt carries the bit. The worker gives no prompt record. | 1 |
 | Four attempts throw before any turn start; the fresh attempt runs | The fresh attempt has the same turn number. Its turn start writes the marked record. | 1 |
+| Attempt 1 threw before turn start; a gate holds the retry | The refused attempt's result has no bit. The hold path writes the marked record. | 1 |
+| Attempt 1 recorded the prompt and threw; a gate holds the retry | The refused attempt reads that its turn already started. Its result carries the bit, and the hold path writes nothing. | 1 |
+| Attempt 1 recorded the prompt and returned an error; a gate holds the retry | The retry carries the bit, and so does its result. The hold path writes nothing. | 1 |
+| Attempt 1 recorded the prompt; four lost connections; a gate holds the fresh attempt | The fresh attempt carries the bit, and so does its result. The hold path writes nothing. | 1 |
+
+After a hold, the prompt is in the orchestration's stash. A later turn gives the stash to the model, and no step records the prompt again.
+That turn runs on the runtime's wake-up text, which is never recorded.
 
 A later message with the same text from the same sender is a new message. It has no flag, and it is recorded with no marker. No lossy handoff of any prompt changes that.
 
@@ -164,8 +202,8 @@ In 1.0.88 a later attempt of each kind keeps its flag. The second path covers it
 |---|---|---|
 | Sessions created before the change | A child spawned on 0.8.24 | No record exists. The pane starts at the first answer, as before. |
 | Sessions on orchestration 1.0.87 or older | An opening prompt whose first attempt ran before the upgrade | See "Sessions that started before the upgrade (known limit)". |
-| First attempt recorded, retry held by the budget gate | Attempt 1 fails after the record; the budget runs out before attempt 2 | The hold path writes a second record, with the sender and the marker. It does not know that a thrown attempt recorded the prompt. It is a follow-up. |
-| First attempt failed early, retry held by the workspace gate | Attempt 1 fails before the record step; the folder is gone at attempt 2 | The hold path skips its record for a retry. No record exists. This gap exists today for every prompt. |
+| The hold path's write runs twice | The activity that writes the held record completes, its reply is lost, and it runs again | The record is written twice. This holds for every held prompt and is older than this change. It is a follow-up. |
+| A late turn start of an abandoned attempt | A worker that lost its session lock starts the turn after a gate refused the retry | The hold path wrote the record, and the late turn start writes a second one. The model does not cover it. |
 | An agent's plain first message | An agent sends `Start polling the train.` to a session that has no message yet | It is recorded as an ordinary message and drawn as a call row. Only a kickoff gets the first-prompt row. |
 | Workers of two versions during a rollout | Attempt 1 runs on an old worker and writes an answer, then fails; the retry runs on a new worker | The retry has no flag and records nothing, as before. The release note asks for a stop of every worker. |
 | System agents | The sweeper's `initialPrompt` | It starts through the orchestration input with no sender. It is not recorded. |
@@ -184,6 +222,8 @@ In 1.0.88 a later attempt of each kind keeps its flag. The second path covers it
 | Keep the agent sender's call row and stop folding the first one | The fold is done in the portal by row kind. A row of its own needs a different kind. |
 | Read the transcript to place a later attempt (the first version of this change) | An audit found two faults. After another prompt's lossy handoff, a real repeat of the opening prompt was not recorded. A failed read let the fresh attempt record the prompt twice. The owner chose the fix in the orchestration. |
 | Send no `promptRecorded`, and rely on turn start alone | A returned error raises the turn number. Turn start would write the record again. |
+| Set the bit whenever an attempt returned an error (the first version of the orchestration fix) | An attempt can return an error before its turn start. Its retry then recorded nothing. A review of the change found it. |
+| Let the hold path keep its own rules (a retry is recorded; the budget hold always writes) | A gate on a later attempt then lost the record or wrote it twice. The same review found it. |
 | Derive "already recorded" from the turn number | A model switch before the first prompt moves the opening prompt to turn 1. |
 
 ## Compatibility and risks
@@ -194,9 +234,10 @@ The change is additive.
 |---|---|
 | Event types | No new type. One more `user.message` (or `system.message`) at the start of an agent-started session. |
 | Event payload | One new optional field, `bootstrap: true`, only on a session's opening prompt. Existing fields keep their meaning. |
-| Database reads | None added. The worker reads no transcript to place a prompt. |
+| Database reads | One read of the session row, only when an opening prompt's attempt ends before its turn start. The worker reads no transcript to place a prompt. |
 | Turn activity input | One new optional field, `promptRecorded: true`. An input from 1.0.87 or older does not have it. |
-| Orchestration | Version 1.0.88 changes in place: a retry keeps its prompt's `bootstrap` flag, and the owed retry carries `promptRecorded`. The hold path's record of a kickoff has its sender and the marker. No frozen version changes. There is no 1.0.89. |
+| Turn activity result | One new optional field, `promptRecorded: true`. Only an error result or a gate's wait of an opening prompt's attempt has it. |
+| Orchestration | Version 1.0.88 changes in place. A retry keeps its prompt's `bootstrap` flag, and the owed retry carries `promptRecorded`. The hold path records a kickoff with its sender and the marker, and only when no record exists. No frozen version changes. There is no 1.0.89. |
 | SQL | No migration. Turn start's existing rule writes the record once for each turn. |
 | SDK, Web API, MCP, CLI | No export, route, tool, flag or setting changes. |
 | Sessions started by a person | Unchanged. Their first prompt is not a bootstrap prompt. |
@@ -205,17 +246,30 @@ The change is additive.
 | Risk | Mitigation |
 |---|---|
 | A runtime prompt gets recorded as a first prompt | The rule needs a sender and excludes the internal wake-up text. Tests cover each internal prompt. |
-| The record appears twice | Attempts at one turn number rely on turn start's rule: one record without ids for each turn. After a returned error the orchestration sends `promptRecorded`, and the worker gives no record. |
+| The record appears twice | Attempts at one turn number rely on turn start's rule: one record without ids for each turn. After a result, the bit says whether a record step confirmed the record. The hold path reads the same bit. |
 | A real message from an agent is dropped | The worker has no rule that skips a first attempt of a message without the flag. |
-| An attempt returns before its record step | Every result that the turn activity returns comes after its turn start. An earlier failure is thrown, and a thrown attempt keeps the turn number. |
+| An attempt returns before its record step | Its result carries the bit only when the session row shows that the turn started. Otherwise the retry or the hold path records the prompt. |
 
-Formal models: `docs/formal/session-orchestration/OpeningPrompt.tla` models the attempts of an opening prompt, turn start's rule and a later repeat. Its promises are "never twice", "recorded once its turn started", "marked" and "a repeat is recorded". The earlier transcript rule breaks two of them in the model. The known limit for 1.0.87 or older is two expected violations.
+Formal models: `docs/formal/session-orchestration/OpeningPrompt.tla` models the attempts of an opening prompt, turn start's rule and a later repeat.
+Its attempts include an error before turn start and a refusal by either gate, on a first and on a later attempt.
+
+| Promise in the model | Meaning |
+|---|---|
+| `AtMostOnce` | The opening prompt is never in the transcript twice. |
+| `RecordedWhenStarted` | Once a turn started for the prompt, the transcript holds it. |
+| `Delivered` | Once an attempt completed or a gate held the prompt, the transcript holds it exactly once. |
+| `OpeningMarked` | The record has the marker. |
+| `RepeatRecorded` | A later message with the same text is recorded. |
+
+The earlier transcript rule breaks two promises in the model. The first orchestration fix (`1dd04397`) breaks `Delivered` and `AtMostOnce`.
+The model also found one more trace, and the fix covers it: a record, a throw, then an error before turn start.
+The known limit for 1.0.87 or older is two expected violations.
 
 ## Rules relaxed for this change
 
 | Rule | Why | Exactly what was touched | Approval |
 |---|---|---|---|
-| `orchestration-version` | The lasting fix needs the orchestration to keep the flag on a later attempt. The audit of the batch 3 pull request found two faults in the transcript rule. | Orchestration 1.0.88, in place. `orchestration/turn.ts`: `RetryContext`, `retryContinueOverrides`, the turn input of `processPrompt`, the retry of a returned error, and the hold path's record. `orchestration/state.ts`: `OwnedRetry.promptRecorded`. `orchestration/queue.ts`: the dispatch of the owed retry, and one comment. No frozen version changes. There is no 1.0.89. | Affan Dar, 2026-12-13 08:14 PST |
+| `orchestration-version` | The lasting fix needs the orchestration to keep the flag on a later attempt. The audit of the batch 3 pull request found two faults in the transcript rule. | Orchestration 1.0.88, in place. `orchestration/turn.ts`: `RetryContext`, `retryContinueOverrides`, the turn input of `processPrompt`, the retry of a returned error, and the hold path. The hold path is `holdForWorkspace`, the budget hold, `heldPromptRecorded` and the record in `stashBudgetRefusedPrompt`. `orchestration/state.ts`: `OwnedRetry.promptRecorded`. `orchestration/queue.ts`: the dispatch of the owed retry, and one comment. No frozen version changes. There is no 1.0.89. | Affan Dar, 2026-12-13 08:14 PST |
 
 ## Source References
 
@@ -242,3 +296,6 @@ Paths S1 to S15 are at base `e72cfe00e`. Paths S16 to S19 name the code of this 
 | S17 | The owed retry carries `promptRecorded` across continue-as-new | `packages/sdk/src/orchestration/state.ts`, `OwnedRetry`, `restoreOwnedRetry`, `ownedRetryOverrides` |
 | S18 | The worker's rule for the prompt record | `packages/sdk/src/session-proxy.ts`, `recordsPrompt` in the `promptRecords` block of `runTurn` |
 | S19 | The hold path's record of a kickoff | `packages/sdk/src/orchestration/turn.ts`, `stashBudgetRefusedPrompt` |
+| S20 | The turn's result says whether the record exists | `packages/sdk/src/session-proxy.ts`, `withOpeningRecord` and `isOpeningPromptAttempt`; `packages/sdk/src/types.ts`, `PromptRecordedCarrier` |
+| S21 | The hold path writes the record only when none exists | `packages/sdk/src/orchestration/turn.ts`, `heldPromptRecorded`, `holdForWorkspace` and the budget hold in `handleTurnResult` |
+| S22 | Errors that the turn activity returns before its turn start | `packages/sdk/src/session-proxy.ts`, the provider admission check and the session-lock catch of `runTurn` |

@@ -14,7 +14,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { applyChildUpdate, handleSubAgentAction, parseChildUpdate, refreshTrackedSubAgents } from '../../src/orchestration/agents.ts';
 import { createInitialState, deriveOptions, MAX_SUB_AGENTS } from '../../src/orchestration/state.ts';
 import { handleTurnResult } from '../../src/orchestration/turn.ts';
-import { childBudgetWords, spawnAgentAdmission, spawnAgentBudgetRefusal, WORKFLOW_CHILD_BUDGET_MAX } from '../../src/child-budget.ts';
+import {
+    CHILD_BUDGET_AGENT_STATES, CHILD_BUDGET_RUN_STATUSES, childBudgetWords, spawnAgentAdmission, spawnAgentBudgetRefusal,
+    WORKFLOW_CHILD_BUDGET_MAX,
+} from '../../src/child-budget.ts';
 
 let mockSession;
 let mockManager;
@@ -30,6 +33,14 @@ const CHILD_ORCH = `session-${CHILD}`;
 const activityError = (activity, message) => `Activity '${activity}' JS execution failed: GenericFailure, Error: ${message}`;
 /** queueFollowup stores a `[SYSTEM: ...]` prompt without its wrapper. */
 const unwrapped = (systemPrompt) => systemPrompt.slice('[SYSTEM: '.length, -1);
+/**
+ * The session catalog's count of a parent's children (child-budget.ts childBudgetCountSql), over the rows a test
+ * gives: a sub-agent `{ state }` counts while its state has not ended, a Workflow `{ kind: 'workflow', liveRun }`
+ * while its live run is active.
+ */
+const catalogCount = (rows) => rows.filter(row => row.kind === 'workflow'
+    ? CHILD_BUDGET_RUN_STATUSES.includes(row.liveRun)
+    : CHILD_BUDGET_AGENT_STATES.includes(row.state)).length;
 
 // ─── Function-level fixture: one session's runtime, with its effects answered by the test ───
 
@@ -65,10 +76,15 @@ function fixture(overrides = {}, effects = {}) {
                 case 'status': answer = JSON.stringify(effects.status ?? {}); break;
                 case 'send': sent.push(e); break;
                 case 'tools': answer = {}; break;
-                case 'create':
-                    if (effects.createError) { next = generator.throw(new Error(effects.createError)); continue; }
+                case 'create': {
+                    // The creation counts the catalog's rows under the session's lock and refuses a full session.
+                    const counted = effects.catalog ? catalogCount(effects.catalog) : 0;
+                    const refusal = effects.createError ?? (counted >= WORKFLOW_CHILD_BUDGET_MAX
+                        ? activityError('spawnChildSession', childBudgetWords(counted, WORKFLOW_CHILD_BUDGET_MAX)) : null);
+                    if (refusal) { next = generator.throw(new Error(refusal)); continue; }
                     created.push(e.args); answer = 'new-child';
                     break;
+                }
                 default: break;
             }
             next = generator.next(answer);
@@ -96,10 +112,10 @@ const listed = (agents, childStatus) => [
 ];
 
 /** A parent that tracks `siblings` and the child, after it received the child's exhaustion notice. */
-function parentAfterNotice({ siblings = [], createError } = {}) {
+function parentAfterNotice({ siblings = [], createError, catalog } = {}) {
     const parent = fixture({ sessionId: 'parent', parentSessionId: undefined,
         subAgents: [...siblings, { sessionId: CHILD, orchId: CHILD_ORCH, task: 'work', status: 'running' }] },
-    { createError });
+    { createError, catalog });
     parent.drive(applyChildUpdate(parent.runtime, parseChildUpdate(exhaustionNotice()), { lookupStatus: true }));
     return parent;
 }
@@ -178,6 +194,58 @@ describe('a child that exhausted its retries is not ended (issues 466, 515, 517)
         });
         expect(admission.count).toBe(100);
         expect(admission.refusal).toBe(spawnAgentBudgetRefusal(100, 100));
+    });
+});
+
+// ─── The limit on the orchestration path against the catalog's count (issue 515; ruling R5, part a) ───
+
+describe('the 100-child limit on the orchestration path against the catalog\'s count (issue 515)', () => {
+    beforeEach(() => { mockSession = null; mockManager = null; });
+
+    /** The in-turn path's answer for the same catalog rows (session-proxy.ts asks the catalog's count). */
+    const inTurn = (catalog) => spawnAgentAdmission({ parentSessionId: 'parent', max: WORKFLOW_CHILD_BUDGET_MAX,
+        countBudgetChildren: async () => catalogCount(catalog), directChildren: async () => [] });
+
+    it('99 children at work and one parked in error: the spawn is refused, with the in-turn path\'s words', async () => {
+        const siblings = others(MAX_SUB_AGENTS - 1);
+        const catalog = [...siblings.map(() => ({ state: 'running' })), { state: 'error' }];
+        const parent = parentAfterNotice({ siblings, catalog });
+        expect(refresh(parent, siblings, 'error').status, 'the parent remembers the parked child as failed').toBe('failed');
+        parent.drive(handleSubAgentAction(parent.runtime, { type: 'spawn_agent', task: 'one more' }));
+        const admission = await inTurn(catalog);
+        expect(admission.count, 'the catalog counts the parked child').toBe(100);
+        expect(parent.created, 'no child is created').toHaveLength(0);
+        expect(parent.runtime.state.pendingPrompt).toBe(unwrapped(admission.refusal));
+        expect(parent.runtime.state.pendingPrompt).toBe(unwrapped(spawnAgentBudgetRefusal(100, 100)));
+        expect(parent.runtime.state.subAgents).toHaveLength(MAX_SUB_AGENTS);
+    });
+
+    // The orchestration path refuses from the parent's own list before it asks anything. Its list holds every listed
+    // child that is not a system session. The catalog counts a Workflow only while its live run is active, so a
+    // Workflow draft with a test run in progress is in the list (its status shows the test run) and not in the count.
+    //
+    // Open (ruling R5, part a). Two smaller changes were tried and do not hold:
+    // - Without the refusal from the own list, the creation's count decides. Six cases of
+    //   child-lifecycle-parent-view.test.js (a file of main) and two of unit/spawn-agent-child-budget.test.mjs
+    //   require a refusal from the own list, before captureSpawnTools and with no creation.
+    // - No activity of today returns the catalog's count. The listing has no live-run status, and those cases
+    //   answer the listing with no child while the own list holds 100.
+    // What is left is a new activity for the catalog's count, with the own list as its fallback.
+    it.fails('OPEN, needs an activity for the catalog\'s count: an own-list entry that the catalog does not count (a Workflow draft under test) must not refuse the spawn', async () => {
+        const siblings = others(MAX_SUB_AGENTS - 1);
+        const draft = { sessionId: 'wf-draft', orchId: 'session-wf-draft', task: 'a Workflow draft', status: 'running' };
+        const catalog = [...siblings.map(() => ({ state: 'running' })), { kind: 'workflow', state: 'running', liveRun: null }];
+        const parent = fixture({ sessionId: 'parent', parentSessionId: undefined, subAgents: [...siblings, draft] }, { catalog });
+        parent.effects.children = [...siblings, draft].map(agent => ({ orchId: agent.orchId, sessionId: agent.sessionId,
+            sessionKind: agent === draft ? 'workflow' : 'agent', status: 'running' }));
+        parent.drive(refreshTrackedSubAgents(parent.runtime));
+        expect(parent.runtime.state.subAgents.filter(agent => agent.status === 'running'), 'the own list holds 100').toHaveLength(100);
+        const admission = await inTurn(catalog);
+        expect(admission.count, 'the catalog counts 99').toBe(99);
+        expect(admission.refusal, 'the in-turn path lets the spawn pass').toBeNull();
+        parent.drive(handleSubAgentAction(parent.runtime, { type: 'spawn_agent', task: 'one more' }));
+        expect(parent.created, 'the orchestration path creates the child').toHaveLength(1);
+        expect(parent.runtime.state.pendingPrompt).toMatch(/^Sub-agent spawned successfully\./);
     });
 });
 
@@ -321,10 +389,13 @@ describe('a parent wait that a retry-exhausted child interrupted (issue 517, orc
         expect(h.turns[2].prompt).toMatch(/The \d+ second wait is now complete\./);
     });
 
-    it('drops the wait while the child stays parked in error, as for an idle child', async () => {
+    // A listing that shows error does not say whether the child is parked or in a retry backoff after a new prompt.
+    // A child in a backoff retries by itself, so the wait is not known to be done with (ruling R5, part b).
+    it('keeps the wait while the listing shows the child in error, parked or in a retry backoff, as 1.0.87 keeps it', async () => {
         const h = scenario('error');
         expect(await runParent(h)).toBe('idle');
-        expect(h.turns).toHaveLength(2);
-        expect(waitsCompleted(h)).toHaveLength(0);
+        expect(h.turns, 'the wait resumes and fires').toHaveLength(3);
+        expect(waitsCompleted(h)).toHaveLength(1);
+        expect(h.turns[2].prompt).toMatch(/The \d+ second wait is now complete\./);
     });
 });

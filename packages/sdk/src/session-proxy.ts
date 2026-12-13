@@ -872,6 +872,13 @@ export function isSessionOpeningPrompt(input: { bootstrap?: boolean; sender?: un
     return bare.length > 0 && bare !== SYSTEM_ONLY_TURN_PROMPT;
 }
 
+/** Issue 513: whether this attempt's prompt is the session's opening prompt. The record step and a gate's return ask the same. */
+function isOpeningPromptAttempt(input: { prompt: string; bootstrap?: boolean; sender?: unknown; config?: { systemContextInPrompt?: boolean } }): boolean {
+    const bare = input.config?.systemContextInPrompt ? splitSystemContextBlock(input.prompt).prompt : input.prompt;
+    return !/^The \d+ second wait is now complete\./i.test(bare) && bare !== CARRIED_STEERS_WAKE_PROMPT
+        && isSessionOpeningPrompt(input, bare);
+}
+
 /**
  * The workflow notices that say they need no answer: a send state's message (WORKFLOW_UPDATE type `message`, "Use it as
  * the user asked; it needs no answer"). The run's end asks for a report and a request for an answer, so neither is one.
@@ -2033,8 +2040,8 @@ export function registerActivities(
             cycleOrigin?: "cron" | "cron_at";
             retryCount?: number;
             /**
-             * Issue 513 (orchestration 1.0.88+): an earlier attempt of this prompt returned a result. That attempt ran
-             * its turn start, which wrote the prompt's record, so this attempt records no opening prompt. Absent
+             * Issue 513 (orchestration 1.0.88+): the record of this opening prompt exists. A record step of an earlier
+             * attempt confirmed it (TurnResult.promptRecorded), so this attempt records no opening prompt. Absent
              * otherwise.
              */
             promptRecorded?: boolean;
@@ -2564,6 +2571,31 @@ export function registerActivities(
                     .catch((err: any) => traceWarn(`[runTurn] session=${input.sessionId}: the reply's stop failed: ${err?.message ?? err}`));
             }, WORKFLOW_AGENT_REPLY_SETTLE.ms);
             (replySettleTimer as any).unref?.();
+        };
+
+        // Issue 513: whether the record of this attempt's opening prompt exists. Only a record step says so, never a
+        // return: the orchestration's word that an earlier step confirmed it (input.promptRecorded), or this
+        // attempt's own turn start. An attempt that ends before its turn start (a gate refuses it, or it returns an
+        // error) asks the session row: this turn index already started, in an earlier attempt that threw after its
+        // turn start (the orchestration got no result from that one). The result of an error or of a gate's wait
+        // carries the answer, so the retry and the hold path record the prompt only when no record exists.
+        const openingAttempt = isOpeningPromptAttempt(input);
+        let openingRecordOffered = false;
+        let openingRecorded = openingAttempt && input.promptRecorded === true;
+        // TLA+: docs/formal/session-orchestration/OpeningPrompt.tla Attempt, Hold
+        const withOpeningRecord = async (result: TurnResult): Promise<TurnResult> => {
+            const gateWait = result.type === "wait" && ((result as any).gate !== undefined || (result as any).budget === true);
+            if (!openingAttempt || (result.type !== "error" && !gateWait)) return result;
+            if (!openingRecorded && tc && !tc.started && catalog) {
+                // A read that fails fails the attempt (it is retried at the same turn index): no guess.
+                const row = await cmsRetryCritical(
+                    `runTurn.openingPrompt turnHigh session=${input.sessionId}`,
+                    () => catalog!.getSession(input.sessionId),
+                    (msg) => activityCtx.traceInfo(msg),
+                );
+                openingRecorded = typeof row?.turnHigh === "number" && row.turnHigh >= tc.turn;
+            }
+            return openingRecorded ? { ...result, promptRecorded: true } as TurnResult : result;
         };
 
         try {
@@ -5225,7 +5257,7 @@ export function registerActivities(
             // Issue 513: a bootstrap prompt is recorded when it is the session's opening prompt (somebody sent it: it
             // carries a sender). Before, no bootstrap prompt was recorded, so a session that an agent, an agent
             // definition or a Workflow started had a transcript that began at the agent's first answer.
-            const isOpeningPrompt = !isTimerPrompt && !isCarriedWake && isSessionOpeningPrompt(input as any, promptForRecord);
+            const isOpeningPrompt = openingAttempt;
             // v1.0.47: when the orchestration tagged the turn with one or
             // more clientMessageIds (the UI-generated identities of the
             // contributing local outbox items), persist them on the durable
@@ -5273,8 +5305,10 @@ export function registerActivities(
             //   - An opening prompt goes to turn start on every attempt, a retry and the fresh attempt after a lossy
             //     handoff included (orchestration 1.0.88 keeps its bootstrap flag). Turn start writes a record without
             //     ids on the turn's first start only, so every attempt at one turn index leaves one record: a thrown
-            //     attempt keeps the turn index. A returned error raises it, and the orchestration then says that the
-            //     record step ran (promptRecorded). Without turn control the first attempt alone records it.
+            //     attempt keeps the turn index. A returned result raises it. The result says whether a record step
+            //     confirmed the record, and the orchestration gives that to the next attempt (promptRecorded): an
+            //     attempt that returned before its turn start leaves it unset, and the retry records the prompt.
+            //     Without turn control the first attempt alone records it.
             //   - Any other prompt, as before: a first attempt records it, and a retry only with client message ids
             //     under turn control. A later attempt that 1.0.87 or older built has no flag and follows this rule.
             // TLA+: docs/formal/session-orchestration/OpeningPrompt.tla Attempt
@@ -5315,7 +5349,10 @@ export function registerActivities(
                 }
                 // Issue 513: the marker tells a reader of the events (and the UI) the session's opening prompt
                 // from a later message of the same sender.
-                if (isOpeningPrompt) eventData.bootstrap = true;
+                if (isOpeningPrompt) {
+                    eventData.bootstrap = true;
+                    openingRecordOffered = true;
+                }
                 promptRecords.push({
                     eventType: isInternalSystemPrompt(promptForRecord, stampedSender) ? "system.message" : "user.message",
                     data: eventData,
@@ -5329,6 +5366,8 @@ export function registerActivities(
                         (msg) => activityCtx.traceInfo(msg),
                     ));
                 }
+                // Issue 513: without turn control the write above is the record step.
+                if (openingRecordOffered) openingRecorded = true;
             }
 
             // Mark session as "running" in CMS before the turn, and publish the
@@ -5411,6 +5450,10 @@ export function registerActivities(
                 );
                 if (started === null) return { type: "cancelled" } as TurnResult;
                 tc.started = true;
+                // Issue 513: turn start took the opening prompt's record. It wrote it, or this turn index had started
+                // before, and that start wrote it.
+                // TLA+: docs/formal/session-orchestration/OpeningPrompt.tla Attempt
+                if (openingRecordOffered) openingRecorded = true;
                 await faultPointAsync("turn.control.after-start", { sessionId: input.sessionId });
                 // TLA+: docs/formal/session-consistency/TurnConsistency.tla TStart
                 if ("stale" in started) {
@@ -6468,7 +6511,7 @@ export function registerActivities(
             if (!finalTurnResult) {
                 throw new Error("runTurn completed without a turn result");
             }
-            finalTurnResult = withIntakeWitness(finalTurnResult);
+            finalTurnResult = await withOpeningRecord(withIntakeWitness(finalTurnResult));
             // Stage 2.1 (F3): the notes this turn read are consumed with its success.
             const readNotes = sessionNotes.read?.ids ?? [];
             if (readNotes.length && !["error", "cancelled", "stopped"].includes(finalTurnResult.type) && catalog?.workflowStore) {
@@ -6506,7 +6549,8 @@ export function registerActivities(
                         (msg) => activityCtx.traceInfo(msg),
                     );
                 }
-                finalTurnResult = withIntakeWitness({ type: "error", message } as TurnResult);
+                // Issue 513: a lock that is not acquired ran no record step; the result says only what the input said.
+                finalTurnResult = await withOpeningRecord(withIntakeWitness({ type: "error", message } as TurnResult));
                 return finalTurnResult;
             }
             turnSpan.recordException(err);
