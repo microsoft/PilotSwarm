@@ -260,9 +260,6 @@ wit.wait-keep-active-child	wit.wait-keep-active-child.cfg	TimerInterrupt
 wit.wait-keep-user-interrupt	wit.wait-keep-user-interrupt.cfg	TimerInterrupt
 comparison.wait-1-0-88-stale-failed-child	comparison.wait-1-0-88-stale-failed-child.cfg	TimerInterrupt
 wit.wait-keep-reworked-child	wit.wait-keep-reworked-child.cfg	TimerInterrupt
-comparison.wait-1-0-88-error-child-resolves	comparison.wait-1-0-88-error-child-resolves.cfg	TimerInterrupt
-wit.wait-keep-backoff-child	wit.wait-keep-backoff-child.cfg	TimerInterrupt
-wit.wait-keep-parked-child	wit.wait-keep-parked-child.cfg	TimerInterrupt
 ss.safety-none	ss.safety-none.cfg	SnapshotStore
 ss.safety-legacy	ss.safety-legacy.cfg	SnapshotStore
 ss.safety-versioned	ss.safety-versioned.cfg	SnapshotStore

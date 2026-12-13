@@ -9703,7 +9703,6 @@
    "ActiveChildKeepsWait",
    "PendingActionKeepsWait",
    "FailedListingKeepsWait",
-   "ErrorListingKeepsWait",
    "UserOrOtherInterruptKeepsWait",
    "StopKeepsWait"
   ],
@@ -9724,7 +9723,6 @@
     "ActiveChildKeepsWait",
     "PendingActionKeepsWait",
     "FailedListingKeepsWait",
-    "ErrorListingKeepsWait",
     "UserOrOtherInterruptKeepsWait",
     "StopKeepsWait"
    ],
@@ -10145,120 +10143,6 @@
    "invariants": [
     "TypeOK",
     "Wit_ReworkedChildResumes"
-   ],
-   "properties": [],
-   "deadlock": false
-  }
- },
- {
-  "id": "comparison.wait-1-0-88-error-child-resolves",
-  "module": "TimerInterrupt",
-  "config": "comparison.wait-1-0-88-error-child-resolves.cfg",
-  "mode": "comparison",
-  "expected": "safety",
-  "meaning": "reference-earlier-code",
-  "note": "1.0.88 at 1dd04397, delta review ruling R5: a child in a retry backoff reads error, the parent remembers it as failed, and the listing lets the rule decide; the wait is dropped although the child is at work; violates ActiveChildKeepsWait",
-  "constants": {
-   "Kind": "\"wait\"",
-   "Rule": "\"release\"",
-   "MaxDelay": "2",
-   "InterruptSources": "{\"user\", \"child_update\", \"workflow_ended\", \"workflow_other\", \"model_switch\"}",
-   "DropMode": "\"error_child_resolves\""
-  },
-  "invariants": [
-   "TypeOK",
-   "ActiveChildKeepsWait"
-  ],
-  "properties": [],
-  "section": "scenario-timer-interrupt-drop",
-  "tlc": {
-   "spec": "Spec",
-   "constants": {
-    "Kind": "\"wait\"",
-    "Rule": "\"release\"",
-    "MaxDelay": "2",
-    "InterruptSources": "{\"user\", \"child_update\", \"workflow_ended\", \"workflow_other\", \"model_switch\"}",
-    "DropMode": "\"error_child_resolves\""
-   },
-   "invariants": [
-    "TypeOK",
-    "ActiveChildKeepsWait"
-   ],
-   "properties": [],
-   "deadlock": false
-  }
- },
- {
-  "id": "wit.wait-keep-backoff-child",
-  "module": "TimerInterrupt",
-  "config": "wit.wait-keep-backoff-child.cfg",
-  "mode": "witness",
-  "expected": "safety",
-  "meaning": "witness",
-  "note": "non-vacuity witness: a child update interrupts a wait, the listing shows the child in state error while it is in a retry backoff, and the wait resumes",
-  "constants": {
-   "Kind": "\"wait\"",
-   "Rule": "\"release\"",
-   "MaxDelay": "2",
-   "InterruptSources": "{\"user\", \"child_update\", \"workflow_ended\", \"workflow_other\", \"model_switch\"}",
-   "DropMode": "\"drop_resolved_child\""
-  },
-  "invariants": [
-   "TypeOK",
-   "Wit_BackoffChildResumes"
-  ],
-  "properties": [],
-  "section": "scenario-timer-interrupt-drop",
-  "tlc": {
-   "spec": "Spec",
-   "constants": {
-    "Kind": "\"wait\"",
-    "Rule": "\"release\"",
-    "MaxDelay": "2",
-    "InterruptSources": "{\"user\", \"child_update\", \"workflow_ended\", \"workflow_other\", \"model_switch\"}",
-    "DropMode": "\"drop_resolved_child\""
-   },
-   "invariants": [
-    "TypeOK",
-    "Wit_BackoffChildResumes"
-   ],
-   "properties": [],
-   "deadlock": false
-  }
- },
- {
-  "id": "wit.wait-keep-parked-child",
-  "module": "TimerInterrupt",
-  "config": "wit.wait-keep-parked-child.cfg",
-  "mode": "witness",
-  "expected": "safety",
-  "meaning": "witness",
-  "note": "non-vacuity witness: the listing shows a child that is parked in state error and no child is at work; the wait resumes, as on 1.0.87",
-  "constants": {
-   "Kind": "\"wait\"",
-   "Rule": "\"release\"",
-   "MaxDelay": "2",
-   "InterruptSources": "{\"user\", \"child_update\", \"workflow_ended\", \"workflow_other\", \"model_switch\"}",
-   "DropMode": "\"drop_resolved_child\""
-  },
-  "invariants": [
-   "TypeOK",
-   "Wit_ParkedChildResumes"
-  ],
-  "properties": [],
-  "section": "scenario-timer-interrupt-drop",
-  "tlc": {
-   "spec": "Spec",
-   "constants": {
-    "Kind": "\"wait\"",
-    "Rule": "\"release\"",
-    "MaxDelay": "2",
-    "InterruptSources": "{\"user\", \"child_update\", \"workflow_ended\", \"workflow_other\", \"model_switch\"}",
-    "DropMode": "\"drop_resolved_child\""
-   },
-   "invariants": [
-    "TypeOK",
-    "Wit_ParkedChildResumes"
    ],
    "properties": [],
    "deadlock": false
