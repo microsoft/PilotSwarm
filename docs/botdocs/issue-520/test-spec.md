@@ -6,6 +6,8 @@ Issue 520. Design: [design-spec.md](design-spec.md). Steps: [impl-spec.md](impl-
 
 Nineteen new regression tests fail before the fix and pass after it. Three new control tests pass before and after. Two existing promise tests of PR 514 change from `it.fails` to `it`. The formal model is run in full.
 
+The rebuild on PR 526 adds one regression test (D7) and one more edit of an existing test: one expected value in `workflow-intake-adoption.test.js`.
+
 "Before the fix" is the base commit `43f1fe2d1`. The second review round added R6, R7, D1 to D6, W1 and S1 to S5.
 
 ## Environment Setup
@@ -49,6 +51,7 @@ First-turn tests in the same file. Shared scenario: an earlier use of the sessio
 | D4 | a first turn whose discard fails is not opened, and leaves no folder of the earlier use | The store's `discardSnapshot` throws `store unavailable` | The activity rejects with that error. No open ran. The session folder is gone before the store call. The store holds version 1. | Fails: the activity resolves |
 | D5 | a first turn on a clean folder of the earlier use discards the old-format snapshot that its probe found | The folder has the marker of version 1. The store holds an old-format upload, which that marker does not name. The open fails after its reset. | The store holds nothing at the end | Passes: the old reset deletes it. The test pins this corner for the new discard, which must use the probe's answer and not the folder's marker. |
 | D6 | a first turn that cannot read the session's row discards nothing, is not opened, and leaves no folder | The catalog's `getSession` throws `row read failed` | The activity rejects with that error. No open ran. The session folder is gone. The store holds version 1. | Fails: the activity resolves |
+| D7 | a first turn whose delete of the earlier use's folder stops part-way leaves no partial folder under the session's name | The recursive delete of the restored folder removes one file and then fails with `ENOTEMPTY` | The attempt goes on. The session's name holds no folder when the store call runs. The store holds nothing at the end. | Fails on the merge commit `b6fcf5a93`: the delete runs under the session's name, and the activity rejects with `ENOTEMPTY`. Added with the rebuild on PR 526. |
 | W1 | an open as a first turn of a warm session keeps the stored snapshot | The real manager holds a warm session. Worker b saves the turn as version 1. An open with turn index 0 follows. | The store holds version 1 with the turn once | Fails: the open deletes version 1 |
 
 W1 is the test of the warm call site of the reset rule. A mutation check confirmed it: with the option removed at that site, only W1 fails.
@@ -80,6 +83,14 @@ File `packages/sdk/test/local/turn-consistency-findings.test.js`. Rule relaxed: 
 | F11, "promise P1: the saved turn 1 is still in the store after turn 2" | `it.fails(…)` | `it(…)`, same assertion `expect(seen.turn1RunsInStore).toBe(1)` | As `it`: fails, 0 runs in the store |
 
 The two "reaches the scenario" tests of F2 and F11 are not edited and must still pass. The F1 and F3 tests stay as they are.
+
+File `packages/sdk/test/local/workflow-intake-adoption.test.js`. Rule relaxed: `existing-test-edit` (Affan Dar, 2026-12-13 08:14 PST).
+
+| Test | Old | New | Reason |
+|---|---|---|---|
+| "lossy-fresh control", the last check of `h.snapshots.modelRuns()` | `toEqual([1, 2])` | `toEqual([2])`, with a two-line comment | The check reads the model runs in the local session folder. The fresh attempt is a first turn. The turn activity now removes the folder that the lost attempts left. The fixture's session-manager double has an empty `resetSessionState`, so the folder stayed before. The real session manager removes it at a first turn, before and after this change. |
+
+The case runs two times, on orchestration 1.0.83 and on 1.0.88. Both use the same line. The fixture `test/helpers/workflow-intake-native-fixture.js` is not edited.
 
 ## Existing Test Files Covering Touched Code
 

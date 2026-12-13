@@ -209,3 +209,9 @@ wit.520-guard-gives-up	wit.520-guard-gives-up.cfg	TurnConsistency
 wit.520-reset-keeps	wit.520-reset-keeps.cfg	TurnConsistency
 wit.520-lossy-keeps	wit.520-lossy-keeps.cfg	TurnConsistency
 wit.fresh-by-design	wit.fresh-by-design.cfg	TurnConsistency
+on526.guard-gives-up-read	on526.guard-gives-up-read.cfg	TurnConsistency
+on526.guard-gives-up-read.without-f466	on526.guard-gives-up-read.without-f466.cfg	TurnConsistency
+on526.reuse-sweep	on526.reuse-sweep.cfg	TurnConsistency
+on526.reuse-upload	on526.reuse-upload.cfg	TurnConsistency
+on526.reuse-upload.without-cond-upload	on526.reuse-upload.without-cond-upload.cfg	TurnConsistency
+on526.reuse-upload-legacy	on526.reuse-upload-legacy.cfg	TurnConsistency

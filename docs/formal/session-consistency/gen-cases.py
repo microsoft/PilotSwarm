@@ -9,6 +9,8 @@ Edit the tables below and run this script; then regenerate SHA256SUMS. Each case
   group "fixed"     a finding that the code has fixed since (issue 520: F2 and F11): its configuration, on the code,
                     keeps the promise (PASS); its "old.520-" twin, with the fix's mode flags off, shows the violation
   group "fault"     one protection removed on purpose: its own promise is violated, the others hold
+  group "merged"    issue 520's checks with the switches of the code that PR 526 merges turned on (section 12)
+  group "merged-twin" a merged case with one of those switches off: the named violation shows that the switch acts
   group "witness"   a scenario must be reachable: the W_ predicate is violated
   group "liveness"  progress under fairness
 """
@@ -720,6 +722,45 @@ witness("wit.520-lossy-keeps", "W_NoLossyKeeps",
 witness("wit.fresh-by-design", "W_NoFreshByDesign",
         "A later turn of a session that never saved a turn creates a fresh session and leaves the store alone.",
         Head0="none", BStop=1)
+
+# ── 5. Issue 520's checks on the code that PR 526 (batch 3) merges ───────────────────────────────────────────────
+# PR 526 merges issue 466 and the rest of issue 317. In this model those are two mode flags and two proposed fixes.
+# The cases above keep them off: they describe 9c9f6f01. These cases run issue 520's checks with all four on. A case
+# that names a switch has a twin with only that switch off, which expects the named violation: the switch acts there.
+ON526 = dict(F317c=True, F466=True, Fix=["cond-upload", "legacy-swap"])
+
+
+def merged(cid, checks, note, needs=None, **over):
+    case(cid, "merged", "PASS", checks, note + " With the four switches of PR 526 on.", **over, **ON526)
+    if needs:
+        switch, check, why = needs
+        twin = dict(over, **ON526)
+        if switch in twin["Fix"]:
+            twin["Fix"] = [x for x in twin["Fix"] if x != switch]
+        else:
+            twin[switch] = False
+        case(f"{cid}.without-{switch.lower()}", "merged-twin", "safety", [check],
+             f"The configuration of {cid} with {switch} off: {check} is violated ({why}).", **twin)
+
+
+merged("on526.guard-gives-up-read", ALL,
+       "The guard fails every attempt of a prompt (refused resumes and a failed store call) and the orchestration "
+       "gives up, beside a client's read: the stored snapshot is kept and the final error stays visible.",
+       needs=("F466", "Inv_FailureStaysVisible", "the read hides the final error, finding F10"),
+       MaxTurn=1, BRefuse=3, BStore=1, BRead=1)
+merged("on526.reuse-sweep", ALL + [FRESH],
+       "A reused session id with a saved snapshot of the earlier use, a Stop, an eviction sweep and a failed store "
+       "call: the first turn's conditional discard beside a sweep that skips a session whose probe failed (F317c).",
+       BStop=1, BSweep=1, BStore=1, **REUSE)
+merged("on526.reuse-upload", ALL + [FRESH],
+       "A reused session id, a failed setup that leaves a clean folder with no marker, and an eviction sweep that "
+       "uploads it in the old format: the first turn's conditional discard beside the conditional old-format upload. "
+       "An upload whose probe saw another head than the store holds writes nothing.",
+       needs=("cond-upload", "Prop_HeadKeepsTurns", "the old-format upload replaces a saved turn, finding F5"),
+       BRt=1, BSweep=1, **REUSE)
+merged("on526.reuse-upload-legacy", ALL + [FRESH],
+       "The same with an old-format snapshot of the earlier use.",
+       Head0="legacy", BRt=1, BSweep=1, **REUSE)
 
 
 def tla(value):

@@ -109,6 +109,28 @@ turns (Fixes #317). No setting, event or public signature changes.
 `docs/formal/session-orchestration/SnapshotStore.tla` models these paths
 across two workers.
 
+### A refused resume keeps the session's stored snapshot
+
+When the Copilot SDK refuses to resume a session and the snapshot store still
+holds its snapshot, the turn's attempt now fails with the snapshot kept, and
+the orchestration retries it: 3 attempts, then state `error` (Fixes #520).
+Before, the turn fell back to a lossy replay that deleted the intact snapshot,
+and the session went on without its earlier turns. The lossy replay runs only
+when nothing is stored.
+
+The open of a session's first turn no longer deletes the stored snapshot
+without a condition. A first turn discards only the snapshot that its own
+start found, when that is not a save of the same turn, the session's row shows
+no later turn and the store still holds a snapshot of that version and turn
+key. A stale first attempt can no longer delete the snapshot that a retry
+under the same turn key saved. Both session stores have a conditional delete
+for this (`discardSnapshot`, internal): `SessionBlobStore` sends `If-Match` on
+the ETag of its own HEAD, and `FilesystemSessionStore` compares under its CAS
+lock. No setting, event, public signature or orchestration code changes.
+
+`docs/formal/session-consistency/` follows the fixed code: its findings F2 and
+F11 are fixed, and their regression tests are ordinary tests now.
+
 ### Turn consistency model (TLA+)
 
 Added `docs/formal/session-consistency/`: one TLA+ model of a session turn across runtime memory, worker disk, the

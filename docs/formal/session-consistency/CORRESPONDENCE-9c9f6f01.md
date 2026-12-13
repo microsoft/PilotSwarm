@@ -17,6 +17,22 @@ Issue 520 changed the code of six files. Their later lines moved down:
 | `session-store.ts` | 1 to 25 | 2 lines from 26; 18 lines from 1027 (`discardSnapshot`) |
 | `snapshot-protocol.ts` | 1 to 103 | 14 lines from 104; 21 lines from 144 |
 
+## After the merge with PR 526 (batch 3)
+
+The branch of issue 520 now follows PR 526, which merges eight other fixes. The rows below still describe `9c9f6f01`,
+and their line numbers are the lines of that commit. On the merged code the lines moved.
+`check-annotations.py` without `--lines` is the check there: the same files and the same actions.
+
+| What the merge changed under this model | Where | In the model |
+|---|---|---|
+| A session folder that is discarded leaves its name by one rename and is deleted there (issue 317) | Every `rmSync` of a session folder that a row names is `removeLocalSessionDir` now (`session-store.ts` `discardLocalDir`). That includes `removeFolderOfEarlierUse`, the folder removal before the first-turn discard. | No change: the folder becomes `NoDir` in one step, as the rows say |
+| An old-format restore swaps the folder in (issue 317) | `blob-store.ts` and `session-store.ts` `hydrate` | Proposed fix `legacy-swap` |
+| An old-format upload is conditional on the head that its probe saw (issue 317) | `blob-store.ts` `uploadLegacyTar`, `session-store.ts` `writeLegacySnapshot` | Proposed fix `cond-upload` |
+| The idle cleanup skips a session whose probe failed (issue 317 item 3) | `session-manager.ts` `sweepIdleSessions` | Flag `F317c` |
+| A read no longer hides a final error (issue 466) | `client.ts` | Flag `F466` |
+
+The default cases keep these four switches off, as they do on PR 526. Section 12 of the README lists the cases that run issue 520's checks with all four on, and says which switch acts in each.
+
 ## How to read it
 
 - **Model** is the action, guard or definition in the model.

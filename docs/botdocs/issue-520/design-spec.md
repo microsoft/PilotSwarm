@@ -2,6 +2,8 @@
 
 Status: **IMPLEMENTED** (2026-12-13 PST, approved in the second review round). Issue 520. Stacked on PR 514, branch `waldemort/issue-507-turn-consistency-model`, commit `43f1fe2d1`. Main is `e72cfe00e`.
 
+Rebuilt on 2026-12-13 on top of PR 526, branch `waldemort/batch3-2026-12`, which holds PR 514. The [implementation report](implementation-report.md) describes the merge.
+
 ## Summary
 
 A session can lose its whole saved conversation when the Copilot SDK refuses to resume it. The worker then starts the session again from nothing and deletes the saved copy, although that copy is intact.
@@ -190,6 +192,7 @@ A late first attempt is the reason for the second condition.
 | Wrapped error of the second open | It keeps its cause. A package-tool binding error, an unavailable bound agent package and a session lock timeout pass through with their own type. |
 | Fatal classification | The new error never carries the missing-state marker. So the orchestration retries it and does not fail the session. |
 | Credential classification | The new error text holds no number of its own. A test passes it through the orchestration's two classifiers. |
+| The folder of an earlier use | The first-turn discard removes it by the rule of issue 317 for a discarded session folder: one rename, then the delete. A delete that stops part-way leaves no partial folder under the session's name. |
 | Blob store discard | Tested with a fake container that enforces the `If-Match` condition. The pod has no Azure storage account for the conformance suite. |
 | Risk: a session that cannot resume stays in `error` | Accepted. The data is kept, and the first row of "What the Fix Does Not Cover" names it as a follow-up. |
 
@@ -198,6 +201,9 @@ A late first attempt is the reason for the second condition.
 | Rule | Why the fix needs it | What it touched | Approval |
 |---|---|---|---|
 | `existing-test-edit` | PR 514 wrote the promise tests of F2 and F11 with `it.fails`. They fail once the promise holds. | File `packages/sdk/test/local/turn-consistency-findings.test.js`, two tests. F2: "promise P1: the turn that was reported as saved is still in the store". F11: "promise P1: the saved turn 1 is still in the store after turn 2". Each changes from `it.fails(` to `it(`. The assertions do not change: `expect(seen.storedVersion).toBe(1)` and `expect(seen.turn1RunsInStore).toBe(1)`. The file's header comment gains two lines that say so. | Affan Dar, 2026-12-12 21:50 PST, for issue 520 only |
+| `existing-test-edit` | The test's session-manager double does no first-turn reset, so the folder of the lost attempts stayed. The fix moves the removal of that folder into the turn activity, which the test runs for real. | File `packages/sdk/test/local/workflow-intake-adoption.test.js`, case "lossy-fresh control", the last check of `h.snapshots.modelRuns()`. One expected value changes. Old: `[1, 2]`. New: `[2]`. A two-line comment above it says why. The fixture is not edited. | Affan Dar, 2026-12-13 08:14 PST, for issue 520 only |
+
+The second row was found by the full local test run on top of PR 526. The real session manager already removes that folder at a first turn, so production behavior does not change.
 
 No other existing test is edited.
 

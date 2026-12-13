@@ -9,8 +9,9 @@ In this file "main" means the bound code: main at `e5785173` with issue 520's ch
 | Item | Value |
 |---|---|
 | Code the model is bound to | `9c9f6f01`: issue 520's change on main `e5785173` (after PR 505 and PR 455; orchestration 1.0.87). Release 0.8.25 (`e72cfe00`) has the source files of `e5785173`. |
-| Last full TLC run | 2026-12-13 (PST), TLC 2.19 (`tla2tools.jar` v1.7.4), `-workers 2 -Xmx2g` |
-| Result | 211 cases: 211 of 211 as expected (65 pass, 146 expected violations), 0 timeouts |
+| The branch follows PR 526 (batch 3) | Section 12: what the merge changed under the model, and six cases that run with the switches of PR 526 on |
+| Last full TLC run | 2026-12-13, started 13:28 PST, on the merge with PR 526, TLC 2.19 (`tla2tools.jar` v1.7.4), `-workers 2 -Xmx2g` |
+| Result | 217 cases: 217 of 217 as expected (69 pass, 148 expected violations), 0 timeouts. The 211 earlier cases end as in the run before: the same exit code, the same violated check, and the same state count for each pass. |
 | Plain-English version | [TurnConsistency.plain.md](TurnConsistency.plain.md) |
 | Promises, written first | [promises.md](promises.md) |
 | Code map | [CORRESPONDENCE-9c9f6f01.md](CORRESPONDENCE-9c9f6f01.md) |
@@ -398,11 +399,18 @@ A passing case explored its whole state space. For a violation the count stops a
 | `wit.520-reset-keeps` | witness | Head0 none, MaxTurn 1, BLock 1 | violation | violation of `W_NoResetKeeps` | 308 (to the counterexample) | 1 | as expected |
 | `wit.520-lossy-keeps` | witness | Head0 none, BStop 1, BLock 1, BCms 1, Fix hydrate-key | violation | violation of `W_NoLossyKeeps` | 217,465 (to the counterexample) | 5 | as expected |
 | `wit.fresh-by-design` | witness | Head0 none, BStop 1 | violation | violation of `W_NoFreshByDesign` | 162 (to the counterexample) | 1 | as expected |
+| `on526.guard-gives-up-read` | merged | MaxTurn 1, BRefuse 3, BStore 1, BRead 1, F317c, F466, Fix cond-upload and legacy-swap | passes | passes | 507 | 1 | as expected |
+| `on526.guard-gives-up-read.without-f466` | merged-twin | MaxTurn 1, BRefuse 3, BStore 1, BRead 1, F317c, Fix cond-upload and legacy-swap | violation | violation of `Inv_FailureStaysVisible` | 135 (to the counterexample) | 1 | as expected |
+| `on526.reuse-sweep` | merged | BStop 1, BSweep 1, BStore 1, Reuse0, F317c, F466, Fix cond-upload and legacy-swap | passes | passes | 3,770 | 2 | as expected |
+| `on526.reuse-upload` | merged | BRt 1, BSweep 1, Reuse0, F317c, F466, Fix cond-upload and legacy-swap | passes | passes | 1,872 | 2 | as expected |
+| `on526.reuse-upload.without-cond-upload` | merged-twin | BRt 1, BSweep 1, Reuse0, F317c, F466, Fix legacy-swap | violation | violation of `Prop_HeadKeepsTurns` | 397 (to the counterexample) | 1 | as expected |
+| `on526.reuse-upload-legacy` | merged | Head0 legacy, BRt 1, BSweep 1, Reuse0, F317c, F466, Fix cond-upload and legacy-swap | passes | passes | 1,850 | 2 | as expected |
 
 Groups: `promise` is main under a failure budget. `fix` adds a proposed fix that is not in the code.
 `fixed` is a finding that the code fixed since (issue 520). Its configuration passes. Its `old.520-` twin, a `known-bug` case with the fix's flags off, still shows the violation.
 `finding` and `known-bug` expect a violation. `left-out` shows that a check which a promise case leaves out is violated there.
 `fault` removes one protection on purpose. `witness` shows that a scenario is reachable. `liveness` checks progress under fairness on the code's own steps.
+`merged` runs issue 520's checks with the four switches of PR 526 on (section 12). `merged-twin` turns one of them off again and expects the violation.
 A `finding` case whose note says "(comparison)" turns other proposed fixes on, to remove other paths to the same check.
 TLC stops at the first violation it finds, so a promise check alone does not prove which path a counterexample took.
 Seven groups of cases therefore use a path check: a promise check narrowed to one path, named `Path_...` in the model.
@@ -1038,3 +1046,39 @@ While a session keeps one SDK version and one model, it changes no step of this 
 Both versions use the same session folder and the same runtime monitor. A version change drops the warm handle.
 The model does not have that rebind: section 10 lists it as a code path that is not modelled.
 `CORRESPONDENCE-9c9f6f01.md` gives the code lines.
+
+## 12. After the merge with PR 526 (batch 3)
+
+The branch of issue 520 follows PR 526 now. PR 526 merges issue 466 and the rest of issue 317.
+In this model those are four switches: the flags `F466` and `F317c`, and the proposed fixes `cond-upload` and `legacy-swap`.
+The cases of sections 4 to 8 keep the four off, as they do on PR 526: they describe `9c9f6f01`.
+Each switch already runs beside issue 520's rules in one of those cases, alone: `fix.f5-cond-upload`, `fix.f15-legacy-swap`, `tc.sweep-probe-next` and the `F466` cases of finding F10.
+Four cases of group `merged` turn all four on together, around issue 520's guard and its first-turn discard.
+
+| Case | Failures | Checks | The switch that acts | Evidence that it acts |
+|---|---|---|---|---|
+| `on526.guard-gives-up-read` | MaxTurn 1, BRefuse 3, BStore 1, BRead 1 | all 25 | `F466` | Twin `.without-f466`: `Inv_FailureStaysVisible` is violated (finding F10) |
+| `on526.reuse-sweep` | Reuse0, BStop 1, BSweep 1, BStore 1 | all 25, and the reused-id check | `F317c` | 3,770 distinct states; 3,742 with `F317c` off. Both pass. |
+| `on526.reuse-upload` | Reuse0, BRt 1, BSweep 1 | all 25, and the reused-id check | `cond-upload` | Twin `.without-cond-upload`: `Prop_HeadKeepsTurns` is violated (finding F5) |
+| `on526.reuse-upload-legacy` | Head0 legacy, Reuse0, BRt 1, BSweep 1 | all 25, and the reused-id check | `cond-upload` | The same configuration with `cond-upload` off breaks `Prop_HeadKeepsTurns` (run once, not a case) |
+
+`on526.reuse-upload` is the case where both changes meet. A first turn on a reused session id discards the earlier snapshot.
+Its setup fails and leaves a clean folder with no marker. The idle cleanup uploads that folder in the old format, while the retry saves the turn.
+With the conditional upload of issue 317 the saved turn stays. Without it the upload replaces the saved turn.
+
+What these cases do not show:
+
+- `legacy-swap` is on in each of them, and none reaches it. It acts only when a worker dies inside an old-format restore.
+- The model's `cond-upload` compares the kind of head that the probe saw: none, old-format or versioned. It does not tell one old-format upload from another. The code's blob store compares the ETag.
+- `on526.guard-gives-up-read` has the model's give-up limit of two failed attempts (`MaxTry`), as every case has. The code gives up after three.
+
+The code under the model changed in one more place. The folder removal before the first-turn discard (`removeFolderOfEarlierUse`) deleted in place.
+It now uses the rule of issue 317 for a discarded folder: one rename, then the delete. The model's step is the same: the folder becomes `NoDir`.
+`SnapshotStore.tla` (`docs/formal/session-orchestration`) models that rule and a delete that stops part-way.
+
+Not done here: the default cases are not bound to the merged code. That needs the four switches on in every case, new left-out lists and new line numbers in the code map.
+
+One more trace was seen while these cases were chosen. It is finding F17, reached through the idle cleanup.
+Take a reused session id and add a worker crash. A restore of the earlier use dies and leaves its folder.
+The first turn discards the stored snapshot. Then the idle cleanup uploads the leftover folder in the old format.
+The trace is the same with the four switches on and off, so no case was added for it.
