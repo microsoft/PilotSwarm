@@ -2,13 +2,88 @@
 
 ## Unreleased
 
-### Turn consistency model (TLA+)
+**Upgrade: stop every worker, deploy, then start them. Do not roll the
+workers.** New sessions start at session orchestration 1.0.88, and a worker of
+0.8.25 does not have it. Version 1.0.87 is frozen in `orchestration_1_0_87/`.
+Versions 1.0.82–1.0.87 stay registered for replay and upgrade at
+continue-as-new. CMS migration 0110 (`session_events_after_seq_zero`) runs when
+the first new worker starts. It keeps both `cms_get_session_events`
+signatures. Upgrade the portal with the workers or before them, and upgrade
+external `pilotswarm-sdk` consumers: a client of 0.8.25 that sends
+`after_seq: 0` now gets the first page. A session that started at 1.0.88 does
+not run on 0.8.25.
 
-Added `docs/formal/session-consistency/`: one TLA+ model of a session turn across runtime memory, worker disk, the
-snapshot store, the CMS row and the orchestration history, under store, CMS, lock, worker and runtime failures (#507).
-It ships its promises, 184 TLC cases, a code map, a plain-English version, a review log and regression tests for four
-of its findings.
-Covered code carries `// TLA+:` comment lines. No product behavior changes.
+### Retry exhaustion keeps the session in `error` (orchestration 1.0.88)
+
+Froze session orchestration 1.0.87 and opened 1.0.88 (#466, Part of #402).
+When a turn fails `MAX_RETRIES` times, `handleGenericRetry` now sets
+`state.blockedError`, writes an error `latestResponse`, records one durable
+`session.error` event that carries `clientMessageIds`, and sends the parent
+session a failed `[CHILD_UPDATE]`. The session stays in `error` until the next
+accepted prompt or a turn that succeeds; it no longer parks as `idle`.
+`PilotSwarmClient._getSessionInfo` now uses `resolveStaleRunningRowRecovery`,
+so a read no longer rewrites an active `error` row.
+
+### Session delete reports a failed delete (orchestration 1.0.88)
+
+The `deleteSession` worker activity now retries transient PostgreSQL errors
+with `cmsRetryCritical` (#193). In orchestration 1.0.88, `cancelSession`
+writes `"Session deleted"` only after the session's own delete step succeeds,
+and skips the cancel of its own instance. When the delete still fails, the
+command response is an error and the session's state is `failed`.
+
+### One limit of 100 children for `spawn_agent` and Workflow `Start`
+
+Raised the shared child limit of a session from 50 to 100
+(`WORKFLOW_CHILD_BUDGET_MAX`, and `MAX_SUB_AGENTS` in orchestration 1.0.88)
+(#515). `spawn_agent` inside a turn, the catalog's count, orchestration 1.0.88
+and Workflow `Start` now apply one rule with one refusal text. Every
+sub-agent that has not ended counts (`pending`, `running`, `waiting`, `idle`,
+`input_required`, `error`), and so does every Workflow with an active live run
+or a claimed `Start`. Before, the check inside a turn counted only `pending`
+and `running` children, so idle children passed the limit. Existing children are never stopped or deleted on
+upgrade. A session that already holds 100 or more children that have not
+ended is refused at its next spawn or `Start` until it closes some. The
+query that lists such sessions is in `docs/botdocs/issue-515/design-spec.md`.
+
+### An interrupted `wait` is dropped when nothing is left to wait for (orchestration 1.0.88)
+
+After a final answer, orchestration 1.0.88 drops a `wait` timer that a child
+or a Workflow notice interrupted, when no active child, Workflow or child
+action remains (#517). Before, the wait was always resumed, and a finished
+session took one more turn and answered twice. A wait that a user prompt, a
+Stop or `set_model` interrupted, and a wait with an active child, still
+resume.
+
+### `getSessionEvents` with `after_seq: 0` returns the first page (migration 0110)
+
+Added CMS migration `0110` (`session_events_after_seq_zero`). It replaces both
+overloads of `cms_get_session_events` (#516). `after_seq: 0` (`afterSeq: 0`)
+now returns the first page, oldest first. Leaving `after_seq` out still
+returns the newest page. `WebPilotSwarmSession`, `PilotSwarmSession` and
+`PilotSwarmUiController` now leave `afterSeq` out while their last seen
+sequence is 0.
+
+### The chat pane shows a session's first prompt
+
+A session that an agent, an agent definition or a Workflow starts now records
+its first prompt as a `user.message` with its real sender and the marker
+`bootstrap: true` (#513). Before, the worker recorded no bootstrap prompt, and
+the transcript started at the agent's first answer. The portal and the
+terminal draw the first prompt as one collapsed row named after its sender,
+and the session dump prints it as `First prompt (<sender>)`. A retried first
+turn and a lossy handoff leave one record. The same rule gives the marker to
+an agent's plain message that is the first message of an empty session.
+Sessions created before this release are unchanged. Runtime bootstrap prompts
+(`Continue on <model>.`, wake-ups) stay unrecorded.
+
+### Copilot SDK 2 keeps image attachments on a session's own GitHub token
+
+On Copilot SDK 2, a session that runs on a per-user or per-provider GitHub
+token now reads its model list with `client.rpc.models.list({ gitHubToken })`
+on the shared runtime, cached per token (#518). Before, the lookup asked the
+wrong account or failed, and images were dropped as `no_vision_support`. A model-list
+read that fails is logged and reported as `vision_check_failed`.
 
 ### Session snapshots: no legacy write over a versioned snapshot, no partial local folder
 
@@ -38,6 +113,14 @@ turns (Fixes #317). No setting, event or public signature changes.
 
 `docs/formal/session-orchestration/SnapshotStore.tla` models these paths
 across two workers.
+
+### Turn consistency model (TLA+)
+
+Added `docs/formal/session-consistency/`: one TLA+ model of a session turn across runtime memory, worker disk, the
+snapshot store, the CMS row and the orchestration history, under store, CMS, lock, worker and runtime failures (#507).
+It ships its promises, 184 TLC cases, a code map, a plain-English version, a review log and regression tests for four
+of its findings.
+Covered code carries `// TLA+:` comment lines. No product behavior changes.
 
 ## 0.8.25 — 2026-12-12
 
