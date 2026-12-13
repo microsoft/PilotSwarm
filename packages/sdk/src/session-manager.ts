@@ -39,7 +39,7 @@ import { ManagedSession, TASK_CANCEL_WAIT_MS, type LostRuntimeShells } from "./m
 import { killListedShells, listedShellTask, type ListedShell, type ProcessIdentity } from "./process-tree.js";
 import { isPinnedAgentPackageId, pinnedAgentPackageId } from "./agent-package-pins.js";
 import { readWorkflowPackagePins, refuseLostWorkflowTool, retryWorkflowPackageCheck, withoutWorkflowPackageCheck, workflowUnavailableToolMessages, WorkflowPackageCheckError, type WorkflowCapabilitySnapshot, type WorkflowToolLabels } from "./workflow/package-pins.js";
-import type { SessionStateStore } from "./session-store.js";
+import { discardLocalDir, removeLocalSessionDir, type SessionStateStore } from "./session-store.js";
 import { callChangesWorkingFolder, sameFolder, sameWorkingFolder, workingFolderOf } from "./workspace-check.js";
 import { workspaceReleaseReason, prepareWorkspace, prepareWorkspaceExtras,
     applyWorkspaceDefaults, readWorkflowWorkspace, workflowWorkspaceDefaults, workflowWorkspaceDefaultsSnapshot,
@@ -2783,10 +2783,8 @@ export class SessionManager {
         this.sessionSdkVersions.delete(sessionId);
         this.sessionModelRoutings.delete(sessionId);
 
-        const sessionDir = path.join(this.sessionStateDir, sessionId);
-        if (fs.existsSync(sessionDir)) {
-            fs.rmSync(sessionDir, { recursive: true, force: true });
-        }
+        // Issue 317: one rename, then the delete (session-store.ts discardLocalDir).
+        removeLocalSessionDir(this.sessionStateDir, sessionId);
 
         if (this.sessionStore) {
             try {
@@ -2817,10 +2815,8 @@ export class SessionManager {
         this.sessionSdkVersions.delete(sessionId);
         this.sessionModelRoutings.delete(sessionId);
 
-        const sessionDir = path.join(this.sessionStateDir, sessionId);
-        if (fs.existsSync(sessionDir)) {
-            fs.rmSync(sessionDir, { recursive: true, force: true });
-        }
+        // Issue 317: one rename, then the delete (session-store.ts discardLocalDir).
+        removeLocalSessionDir(this.sessionStateDir, sessionId);
 
         if (this.sessionStore && epoch > 0) {
             try {
@@ -2901,38 +2897,6 @@ export class SessionManager {
     }
 
     /**
-     * Issue 317, second pass: delete a session's local folder through one rename. A recursive
-     * delete can stop part-way (a process crash, or an error such as ENOTEMPTY), and the files
-     * that decide whether a folder is trusted (the turn sentinel, the snapshot marker,
-     * workspace.yaml) are inside it. The rename moves the whole folder to a dot-prefixed name
-     * that no session uses, so no partial folder stays under the session's name. The sweep
-     * reaps a copy that was not fully deleted.
-     */
-    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla IdleSweepLocalDelete, SweepDecide, SweepDeleteTear
-    private _removeLocalSessionDir(sessionId: string): void {
-        const sessionDir = path.join(this.sessionStateDir, sessionId);
-        const detached = path.join(
-            this.sessionStateDir,
-            `.ps-evict-${sessionId}-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`,
-        );
-        try {
-            fs.renameSync(sessionDir, detached);
-        } catch (error: any) {
-            if (error?.code === "ENOENT") return;
-            throw error;
-        }
-        try {
-            fs.rmSync(detached, { recursive: true, force: true });
-        } catch (error: unknown) {
-            emitSessionManagerTrace(
-                sessionId,
-                `detached local session dir not fully deleted (${normalizeError(error).message}); the next sweep reaps it`,
-                { level: "warn" },
-            );
-        }
-    }
-
-    /**
      * Autonomous eviction sweep (lifecycle protocol §3.4): local session
      * state is a cache. A session idle past `evictAfterMs` is reclaimed
      * without telling anyone — sessions with a committed snapshot marker
@@ -2941,7 +2905,7 @@ export class SessionManager {
      * sessions are dehydrated the old way so their only copy is preserved.
      * Returns the number of sessions reclaimed.
      */
-    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla IdleSweepLocalDelete, IdleSweepProbe, DrainStart, SweepDecide, SweepDeleteTear
+    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla IdleSweepLocalDelete, IdleSweepProbe, DrainStart, SweepDecide, SweepDeleteTear, ReapSwap, ReapExtract
     async sweepIdleSessions(evictAfterMs: number): Promise<number> {
         if (!(evictAfterMs > 0)) return 0;
         const now = Date.now();
@@ -3021,7 +2985,7 @@ export class SessionManager {
                     if (committedMarker) {
                         // Committed snapshot in the store — pure local delete.
                         // TLA+: docs/formal/session-orchestration/SnapshotStore.tla IdleSweepLocalDelete, DrainStart, SweepDeleteTear
-                        this._removeLocalSessionDir(sessionId);
+                        removeLocalSessionDir(this.sessionStateDir, sessionId);
                         emitSessionManagerTrace(sessionId, `evicted (committed at v${committedMarker.version}); local cache reclaimed`);
                     } else if (this.sessionStore) {
                         // Unmarked dir. If the store already holds a VERSIONED
@@ -3035,11 +2999,11 @@ export class SessionManager {
                             // It is not the only copy of anything: the store keeps the last commit (or nothing), so the
                             // dir is deleted locally without probing or uploading.
                             // TLA+: docs/formal/session-orchestration/SnapshotStore.tla IdleSweepLocalDelete, DrainStart, SweepDeleteTear
-                            this._removeLocalSessionDir(sessionId);
+                            removeLocalSessionDir(this.sessionStateDir, sessionId);
                             emitSessionManagerTrace(sessionId, "evicted a dirty uncommitted turn dir; the store keeps its last commit", { level: "warn" });
                         } else if (probedHead?.exists && !probedHead.legacy) {
                             // TLA+: docs/formal/session-orchestration/SnapshotStore.tla SweepDecide
-                            this._removeLocalSessionDir(sessionId);
+                            removeLocalSessionDir(this.sessionStateDir, sessionId);
                             emitSessionManagerTrace(sessionId, `evicted (store versioned at v${probedHead.version}); stale unmarked cache reclaimed`);
                         } else {
                             // Legacy session: its local files may be the only copy.
@@ -3071,6 +3035,12 @@ export class SessionManager {
         // Reap crash-orphaned hydrate temp roots (finally blocks don't run
         // on SIGKILL) and session folders that a delete moved away but did not
         // finish deleting. They are dot-prefixed and never legitimate sessions.
+        // Issue 317: an old temp root may still belong to a running hydrate (in
+        // this process or in another one that shares the folder). The root is
+        // taken by one rename before it is deleted (discardLocalDir), never
+        // deleted in place: the hydrate then finds no root under the root's name
+        // and fails (swapInSessionDir) instead of putting a damaged folder in place.
+        // TLA+: docs/formal/session-orchestration/SnapshotStore.tla ReapSwap, ReapExtract
         try {
             for (const entry of fs.readdirSync(this.sessionStateDir, { withFileTypes: true })) {
                 if (!entry.isDirectory()) continue;
@@ -3078,7 +3048,7 @@ export class SessionManager {
                 const orphan = path.join(this.sessionStateDir, entry.name);
                 try {
                     if (now - fs.statSync(orphan).mtimeMs > 3_600_000) {
-                        fs.rmSync(orphan, { recursive: true, force: true });
+                        discardLocalDir(orphan);
                     }
                 } catch {}
             }
@@ -5078,7 +5048,7 @@ export class SessionManager {
                     );
                     options?.onCheckpointFallback?.();
                     try {
-                        this._removeLocalSessionDir(sessionId);
+                        removeLocalSessionDir(this.sessionStateDir, sessionId);
                     } catch {}
                 } else {
                     const message = lastDestroyError

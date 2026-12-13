@@ -6,15 +6,22 @@
  *     (a process crash, or an error such as ENOTEMPTY) left a partial folder under the
  *     session's name. The folder kept workspace.yaml and lost its turn sentinel, so the
  *     next turn preamble trusted it, or the sweep's legacy path uploaded it.
- * F1b (open): the same for the preamble's own discard in session-lifecycle.ts.
- * F2 (open): item 4 of issue 317, a legacy upload after a stale probe.
+ * F1b: the same for the preamble's own discard in session-lifecycle.ts.
+ * F2: item 4 of issue 317, a legacy upload after a stale probe replaced a versioned commit.
+ * Reaper: the sweep deleted a hydrate's temp root while the hydrate still used it, and the
+ *     hydrate put the damaged folder in place.
+ *
+ * Third pass: one rule closes F1, F1b and the reaper race in both stores (a folder leaves its
+ * name by one rename before it is deleted), and a condition on the legacy upload closes F2.
  */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto, { randomUUID } from "node:crypto";
+import { Readable } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SessionBlobStore } from "../../src/blob-store.ts";
+import { FilesystemSessionStore } from "../../src/session-store.ts";
 import { SessionManager } from "../../src/session-manager.ts";
 import { runTurnCommit, runTurnPreamble } from "../../src/session-lifecycle.ts";
 import { readSnapshotMarker, readTurnSentinel, writeTurnSentinel } from "../../src/snapshot-protocol.ts";
@@ -37,6 +44,14 @@ function makeMemoryContainer() {
         statusCode: 404,
         details: { errorCode: "BlobNotFound" },
     });
+    // Put Blob conditions, as Azure checks them: If-None-Match "*" and If-Match <etag>.
+    const checkConditions = (name, conditions = {}) => {
+        const current = blobs.get(name);
+        if (conditions.ifNoneMatch === "*" && current) throw Object.assign(new Error("BlobAlreadyExists"), { statusCode: 409 });
+        if (conditions.ifMatch && (!current || current.etag !== conditions.ifMatch)) {
+            throw Object.assign(new Error("ConditionNotMet"), { statusCode: 412 });
+        }
+    };
     const put = (name, body, metadata) => {
         blobs.set(name, { body: Buffer.from(body), metadata: { ...(metadata ?? {}) }, etag: `"e${++etagCounter}"` });
     };
@@ -50,16 +65,12 @@ function makeMemoryContainer() {
                     return { metadata: { ...blob.metadata }, etag: blob.etag, contentLength: blob.body.length };
                 },
                 async upload(body, _length, options = {}) {
-                    const current = blobs.get(name);
-                    const conditions = options.conditions ?? {};
-                    if (conditions.ifNoneMatch === "*" && current) throw Object.assign(new Error("BlobAlreadyExists"), { statusCode: 409 });
-                    if (conditions.ifMatch && (!current || current.etag !== conditions.ifMatch)) {
-                        throw Object.assign(new Error("ConditionNotMet"), { statusCode: 412 });
-                    }
+                    checkConditions(name, options.conditions);
                     put(name, body, options.metadata);
                 },
                 async uploadFile(filePath, options = {}) {
                     if (hooks.beforeUploadFile) await hooks.beforeUploadFile(name);
+                    checkConditions(name, options.conditions);
                     put(name, fs.readFileSync(filePath), options.metadata);
                 },
                 async downloadToFile(filePath) {
@@ -77,19 +88,23 @@ function makeMemoryContainer() {
     return { containerClient, blobs, hooks };
 }
 
-function makeHarness() {
+/** The two session stores. Each test runs on both: the rules are the same for both. */
+const STORE_KINDS = ["blob", "filesystem"];
+
+function makeHarness(kind = "blob") {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "ps-hostile-"));
     roots.push(root);
     const sessionStateDir = path.join(root, "session-state");
     fs.mkdirSync(sessionStateDir, { recursive: true });
+    const storeDir = path.join(root, "store");
     const memory = makeMemoryContainer();
-    const store = new SessionBlobStore({
-        containerClient: memory.containerClient,
-        containerName: "test-container",
-        sessionStateDir,
-    });
+    const makeStore = (stateDir) => kind === "blob"
+        ? new SessionBlobStore({ containerClient: memory.containerClient, containerName: "test-container", sessionStateDir: stateDir })
+        : new FilesystemSessionStore(storeDir, stateDir);
+    const store = makeStore(sessionStateDir);
     const sessionId = `hostile-${randomUUID()}`;
     const sessionDir = path.join(sessionStateDir, sessionId);
+    const legacyTar = path.join(storeDir, `${sessionId}.tar.gz`);
     const ctxFor = (turnKey) => ({
         store,
         sessionStateDir,
@@ -100,7 +115,60 @@ function makeHarness() {
         dropWarmSession: async () => {},
         trace: () => {},
     });
-    return { root, sessionStateDir, sessionId, sessionDir, store, memory, ctxFor, tarBlob: `${sessionId}.tar.gz` };
+
+    /** The stored legacy archive is cut to half its length. */
+    const truncateStoredLegacy = () => {
+        if (kind === "blob") {
+            const blob = memory.blobs.get(`${sessionId}.tar.gz`);
+            blob.body = blob.body.subarray(0, Math.floor(blob.body.length / 2));
+        } else {
+            fs.truncateSync(legacyTar, Math.floor(fs.statSync(legacyTar).size / 2));
+        }
+    };
+    const hasStoredLegacy = () => (kind === "blob" ? memory.blobs.has(`${sessionId}.tar.gz`) : fs.existsSync(legacyTar));
+
+    /**
+     * Another worker commits version 1 (turn key "t1") after this worker's legacy path has
+     * probed the store and before it writes. Blob: the commit runs at the start of the legacy
+     * upload call. Filesystem: the commit's two files, made by a real commit in a second store
+     * folder, are copied in when the legacy path reaches its write (its lock, or its rename).
+     */
+    const commitFromOtherWorkerBeforeLegacyWrite = async () => {
+        const otherStateDir = path.join(root, "other-session-state");
+        fs.mkdirSync(otherStateDir, { recursive: true });
+        makeSessionLayout(otherStateDir, sessionId, "other-worker");
+        if (kind === "blob") {
+            memory.hooks.beforeUploadFile = async (name) => {
+                if (name !== `${sessionId}.tar.gz`) return;
+                memory.hooks.beforeUploadFile = null;
+                await makeStore(otherStateDir).commitSnapshot(sessionId, { baseVersion: 0, turnKey: "t1" });
+            };
+            return;
+        }
+        const otherStoreDir = path.join(root, "other-store");
+        await new FilesystemSessionStore(otherStoreDir, otherStateDir).commitSnapshot(sessionId, { baseVersion: 0, turnKey: "t1" });
+        let landed = false;
+        const land = () => {
+            if (landed) return;
+            landed = true;
+            for (const name of fs.readdirSync(otherStoreDir)) fs.copyFileSync(path.join(otherStoreDir, name), path.join(storeDir, name));
+        };
+        const realMkdir = fs.mkdirSync.bind(fs);
+        const realRename = fs.renameSync.bind(fs);
+        vi.spyOn(fs, "mkdirSync").mockImplementation((p, options) => {
+            if (path.resolve(String(p)) === path.join(storeDir, `${sessionId}.cas.lock`)) land();
+            return realMkdir(p, options);
+        });
+        vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+            if (path.resolve(String(to)) === legacyTar) land();
+            return realRename(from, to);
+        });
+    };
+
+    return {
+        kind, root, sessionStateDir, sessionId, sessionDir, store, memory, ctxFor,
+        truncateStoredLegacy, hasStoredLegacy, commitFromOtherWorkerBeforeLegacyWrite,
+    };
 }
 
 /** One saved turn: preamble, sentinel, a change, commit. */
@@ -148,9 +216,74 @@ function tearNextDeleteOf(target, victims) {
     return () => torn;
 }
 
-describe("issue 317 second pass: a local delete that stops part-way (F1)", () => {
+/**
+ * Hold a hydrate at the end of its extract: the archive's bytes are delivered, the end of the
+ * stream is held back. tar has written every file and waits for the end, as an extract that is
+ * still running does. `release()` lets the extract end.
+ */
+function holdExtractOpen(sessionId) {
+    const realCreateReadStream = fs.createReadStream.bind(fs);
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    let reached;
+    const delivered = new Promise((resolve) => { reached = resolve; });
+    vi.spyOn(fs, "createReadStream").mockImplementation((p, options) => {
+        if (!String(p).includes(sessionId)) return realCreateReadStream(p, options);
+        const body = fs.readFileSync(p);
+        return Readable.from((async function* () {
+            yield body;
+            reached();
+            await gate;
+        })());
+    });
+    return { delivered, release };
+}
+
+/** The hydrate's temp root, once every file in `names` is extracted under it. */
+async function extractedTempRoot(sessionStateDir, sessionId, names) {
+    const deadline = Date.now() + 15_000;
+    for (;;) {
+        const root = fs.readdirSync(sessionStateDir).find((name) => name.startsWith(`.ps-hydrate-${sessionId}-`));
+        if (root && names.every((name) => fs.existsSync(path.join(sessionStateDir, root, sessionId, name)))) {
+            return path.join(sessionStateDir, root);
+        }
+        if (Date.now() > deadline) throw new Error(`the hydrate did not extract ${names.join(", ")} into a temp root`);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+}
+
+/**
+ * The sweep's reaper deletes the temp root of a hydrate that is still running (the root is
+ * older than the reap age). Its delete removes `victims` from the extracted folder, then
+ * stops, as a delete does while a writer adds files. The delete is caught wherever the root
+ * is at that time: under its own name (the code before the fix) or moved to a `.ps-evict-`
+ * name (the code with the fix).
+ */
+async function reapTempRootPartWay(h, tempRoot, victims) {
+    const twoHoursAgo = new Date(Date.now() - 2 * 3_600_000);
+    fs.utimesSync(tempRoot, twoHoursAgo, twoHoursAgo);
+    const realRm = fs.rmSync.bind(fs);
+    const rootName = path.basename(tempRoot);
+    let torn = 0;
+    vi.spyOn(fs, "rmSync").mockImplementation((p, options) => {
+        const resolved = path.resolve(String(p));
+        if (torn === 0 && path.dirname(resolved) === h.sessionStateDir && path.basename(resolved).includes(rootName)) {
+            torn++;
+            for (const victim of victims) realRm(path.join(resolved, h.sessionId, victim), { recursive: true, force: true });
+            throw Object.assign(new Error(`ENOTEMPTY: directory not empty, rmdir '${resolved}'`), { code: "ENOTEMPTY" });
+        }
+        return realRm(p, options);
+    });
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const manager = new SessionManager(undefined, h.store, {}, h.sessionStateDir);
+    await manager.sweepIdleSessions(1_000);
+    warnSpy.mockRestore();
+    return torn;
+}
+
+describe.each(STORE_KINDS)("issue 317: a local delete or extract that stops part-way (F1, F1b), %s store", (kind) => {
     it("hydrateSnapshot: a failed replace of a dirty folder leaves nothing that the next turn trusts", async () => {
-        const h = makeHarness();
+        const h = makeHarness(kind);
         makeSessionLayout(h.sessionStateDir, h.sessionId, "golden");
         await runSavedTurn(h, "t1");
         const savedEvents = fs.readFileSync(path.join(h.sessionDir, "events.jsonl"), "utf8");
@@ -174,6 +307,56 @@ describe("issue 317 second pass: a local delete that stops part-way (F1)", () =>
         expect(readTurnSentinel(h.sessionDir)).toBeNull();
     });
 
+    it("dehydrate: a failed local delete after the upload leaves no partial folder under the session's name", async () => {
+        const h = makeHarness(kind);
+        makeSessionLayout(h.sessionStateDir, h.sessionId, "legacy-only");
+
+        const tornCount = tearNextDeleteOf(h.sessionDir, ["events.jsonl", "session.db", "files"]);
+        await h.store.dehydrate(h.sessionId, { reason: "eviction" }).catch(() => undefined);
+        expect(tornCount()).toBe(1);
+        vi.restoreAllMocks();
+
+        expect(h.hasStoredLegacy()).toBe(true);
+        expect(fs.existsSync(h.sessionDir)).toBe(false);
+    });
+
+    it("hydrate (legacy): an extract that stops part-way leaves no partial folder under the session's name", async () => {
+        const h = makeHarness(kind);
+        makeSessionLayout(h.sessionStateDir, h.sessionId, "legacy-only");
+        // A file that does not compress, so that half of the archive holds only part of the folder.
+        fs.writeFileSync(path.join(h.sessionDir, "files", "big.bin"), crypto.randomBytes(2 * 1024 * 1024));
+        await h.store.checkpoint(h.sessionId);
+        fs.rmSync(h.sessionDir, { recursive: true, force: true });
+        h.truncateStoredLegacy();
+
+        await expect(h.store.hydrate(h.sessionId)).rejects.toThrow();
+        expect(fs.existsSync(h.sessionDir)).toBe(false);
+    });
+
+    // Finding F1b. The turn preamble discards an untrusted folder when the store is empty.
+    it("preamble: a discard on an empty store that stops part-way leaves nothing; the next turn starts fresh", async () => {
+        const h = makeHarness(kind);
+        makeSessionLayout(h.sessionStateDir, h.sessionId, "first-turn");
+        // A first turn that was stopped: nothing is saved, the sentinel is dirty.
+        writeTurnSentinel(h.sessionDir, "t1", { freshChain: true });
+        fs.writeFileSync(path.join(h.sessionDir, "events.jsonl"), "unsaved turn t1\n");
+
+        const tornCount = tearNextDeleteOf(h.sessionDir, [".ps-turn-inprogress", "session.db"]);
+        const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+        await runTurnPreamble(h.ctxFor("t2")).catch(() => undefined);
+        expect(tornCount()).toBe(1);
+        vi.restoreAllMocks();
+        warnSpy.mockRestore();
+
+        // No folder under the session's name for the sweep to upload or a turn to trust.
+        expect(fs.existsSync(h.sessionDir)).toBe(false);
+        const pre = await runTurnPreamble(h.ctxFor("t2"));
+        expect(pre.kind).toBe("fresh");
+        expect(fs.existsSync(h.sessionDir)).toBe(false);
+    });
+});
+
+describe("issue 317: the sweep's local delete stops part-way (F1)", () => {
     it("sweepIdleSessions: a failed delete of a committed folder leaves nothing that the next turn trusts", async () => {
         const h = makeHarness();
         makeSessionLayout(h.sessionStateDir, h.sessionId, "golden");
@@ -197,81 +380,87 @@ describe("issue 317 second pass: a local delete that stops part-way (F1)", () =>
         expect(fs.readFileSync(path.join(h.sessionDir, "events.jsonl"), "utf8")).toBe(savedEvents);
         expect(fs.existsSync(path.join(h.sessionDir, "session.db"))).toBe(true);
     });
+});
 
-    it("dehydrate: a failed local delete after the upload leaves no partial folder under the session's name", async () => {
-        const h = makeHarness();
-        makeSessionLayout(h.sessionStateDir, h.sessionId, "legacy-only");
+// Finding F2: item 4 of issue 317. A legacy write that follows a stale probe must not
+// replace a versioned commit. The write loses, the local files stay, the error says why.
+describe.each(STORE_KINDS)("issue 317 item 4: a legacy write after a stale probe (F2), %s store", (kind) => {
+    for (const op of ["checkpoint", "dehydrate"]) {
+        it(`${op}: a versioned commit that lands between the probe and the write is kept`, async () => {
+            const h = makeHarness(kind);
+            makeSessionLayout(h.sessionStateDir, h.sessionId, "legacy-only");
+            const localEvents = fs.readFileSync(path.join(h.sessionDir, "events.jsonl"), "utf8");
+            vi.spyOn(console, "warn").mockImplementation(() => {});
 
-        const tornCount = tearNextDeleteOf(h.sessionDir, ["events.jsonl", "session.db", "files"]);
-        await h.store.dehydrate(h.sessionId, { reason: "eviction" }).catch(() => undefined);
-        expect(tornCount()).toBe(1);
+            // Another worker commits version 1 after this worker's probe saw an empty store.
+            await h.commitFromOtherWorkerBeforeLegacyWrite();
+            const outcome = await h.store[op](h.sessionId).then(() => "written", (error) => error);
+            vi.restoreAllMocks();
+
+            const head = await h.store.probeSnapshot(h.sessionId);
+            expect(head.version).toBe(1);
+            expect(head.turnKey).toBe("t1");
+            // The lost write reports itself and keeps the local files.
+            expect(outcome).toBeInstanceOf(Error);
+            expect(outcome.message).toMatch(/changed after it was probed/);
+            expect(fs.readFileSync(path.join(h.sessionDir, "events.jsonl"), "utf8")).toBe(localEvents);
+
+            // The caller's next attempt probes again, sees the commit, and writes nothing.
+            await h.store[op](h.sessionId);
+            expect((await h.store.probeSnapshot(h.sessionId)).version).toBe(1);
+        });
+    }
+});
+
+// Review finding 1 of the second pass. The sweep reaps hydrate temp roots older than one hour.
+// A hydrate that is still extracting after that hour must never put a damaged folder in place.
+describe.each(STORE_KINDS)("issue 317: the sweep reaps the temp root of a running hydrate, %s store", (kind) => {
+    it("hydrateSnapshot: a reaped temp root is not put in place; the next turn runs on the saved turn", async () => {
+        const h = makeHarness(kind);
+        makeSessionLayout(h.sessionStateDir, h.sessionId, "golden");
+        await runSavedTurn(h, "t1");
+        const savedEvents = fs.readFileSync(path.join(h.sessionDir, "events.jsonl"), "utf8");
+        // Turn t2 starts and is stopped, so its retry hydrates version 1.
+        writeTurnSentinel(h.sessionDir, "t2");
+        fs.writeFileSync(path.join(h.sessionDir, "events.jsonl"), "unsaved turn t2\n");
+
+        const hold = holdExtractOpen(h.sessionId);
+        const attempt = runTurnPreamble(h.ctxFor("t2")).then(() => "hydrated", (error) => error);
+        await hold.delivered;
+        const tempRoot = await extractedTempRoot(h.sessionStateDir, h.sessionId, ["events.jsonl", "session.db", "workspace.yaml"]);
+        // The sweep's reaper takes the root. Its delete removes the conversation files, then stops.
+        expect(await reapTempRootPartWay(h, tempRoot, ["events.jsonl", "session.db"])).toBe(1);
+        hold.release();
+        const outcome = await attempt;
         vi.restoreAllMocks();
 
-        expect(h.memory.blobs.has(h.tarBlob)).toBe(true);
-        expect(fs.existsSync(h.sessionDir)).toBe(false);
+        // The hydrate did not put the damaged folder in place: the next attempt runs on turn t1.
+        const pre = await runTurnPreamble(h.ctxFor("t2"));
+        expect(pre.baseVersion).toBe(1);
+        expect(fs.existsSync(path.join(h.sessionDir, "session.db"))).toBe(true);
+        expect(fs.readFileSync(path.join(h.sessionDir, "events.jsonl"), "utf8")).toBe(savedEvents);
+        // The reaped hydrate failed and said why.
+        expect(outcome).toBeInstanceOf(Error);
+        expect(outcome.message).toMatch(/temp root .* was removed while the hydrate ran/);
     });
 
-    it("hydrate (legacy): an extract that stops part-way leaves no partial folder under the session's name", async () => {
-        const h = makeHarness();
+    it("hydrate (legacy): a reaped temp root is not put in place", async () => {
+        const h = makeHarness(kind);
         makeSessionLayout(h.sessionStateDir, h.sessionId, "legacy-only");
-        // A file that does not compress, so that half of the blob holds only part of the folder.
-        fs.writeFileSync(path.join(h.sessionDir, "files", "big.bin"), crypto.randomBytes(2 * 1024 * 1024));
         await h.store.checkpoint(h.sessionId);
         fs.rmSync(h.sessionDir, { recursive: true, force: true });
 
-        const blob = h.memory.blobs.get(h.tarBlob);
-        blob.body = blob.body.subarray(0, Math.floor(blob.body.length / 2));
-
-        await expect(h.store.hydrate(h.sessionId)).rejects.toThrow();
-        expect(fs.existsSync(h.sessionDir)).toBe(false);
-    });
-});
-
-describe("issue 317 second pass: open findings (not fixed in this change)", () => {
-    // OPEN, finding F1b. The preamble's own discard of an untrusted folder, when the store is
-    // empty, is a recursive delete in session-lifecycle.ts. The fix for it is outside
-    // blob-store.ts and session-manager.ts, so this change does not make it.
-    it.skip("OPEN F1b: the preamble's discard on an empty store stops part-way; the next turn must start fresh", async () => {
-        const h = makeHarness();
-        makeSessionLayout(h.sessionStateDir, h.sessionId, "first-turn");
-        // A first turn that was stopped: nothing is saved, the sentinel is dirty.
-        writeTurnSentinel(h.sessionDir, "t1", { freshChain: true });
-        fs.writeFileSync(path.join(h.sessionDir, "events.jsonl"), "unsaved turn t1\n");
-
-        tearNextDeleteOf(h.sessionDir, [".ps-turn-inprogress", "session.db"]);
-        await runTurnPreamble(h.ctxFor("t2")).catch(() => undefined);
+        const hold = holdExtractOpen(h.sessionId);
+        const attempt = h.store.hydrate(h.sessionId).then(() => "hydrated", (error) => error);
+        await hold.delivered;
+        const tempRoot = await extractedTempRoot(h.sessionStateDir, h.sessionId, ["events.jsonl", "session.db", "workspace.yaml"]);
+        expect(await reapTempRootPartWay(h, tempRoot, ["events.jsonl", "session.db"])).toBe(1);
+        hold.release();
+        const outcome = await attempt;
         vi.restoreAllMocks();
 
-        const pre = await runTurnPreamble(h.ctxFor("t2"));
-        expect(pre.kind).toBe("fresh");
         expect(fs.existsSync(h.sessionDir)).toBe(false);
-    });
-
-    // OPEN, finding F2: item 4 of issue 317. The legacy upload is unconditional, so a
-    // versioned commit that lands between checkpoint's probe and its upload is replaced.
-    // The owner's instruction for this pass: model it and report it, do not fix it.
-    it.skip("OPEN F2 (item 4): a versioned commit that lands between checkpoint's probe and its upload is kept", async () => {
-        const h = makeHarness();
-        makeSessionLayout(h.sessionStateDir, h.sessionId, "legacy-only");
-
-        // Another worker commits version 1 after this worker's probe saw an empty store.
-        const other = makeHarness();
-        h.memory.hooks.beforeUploadFile = async (name) => {
-            if (name !== h.tarBlob) return;
-            h.memory.hooks.beforeUploadFile = null;
-            const otherStore = new SessionBlobStore({
-                containerClient: h.memory.containerClient,
-                containerName: "test-container",
-                sessionStateDir: other.sessionStateDir,
-            });
-            makeSessionLayout(other.sessionStateDir, h.sessionId, "other-worker");
-            await otherStore.commitSnapshot(h.sessionId, { baseVersion: 0, turnKey: "t1" });
-        };
-
-        await h.store.checkpoint(h.sessionId).catch(() => undefined);
-
-        const head = await h.store.probeSnapshot(h.sessionId);
-        expect(head.version).toBe(1);
-        expect(head.turnKey).toBe("t1");
+        expect(outcome).toBeInstanceOf(Error);
+        expect(outcome.message).toMatch(/temp root .* was removed while the hydrate ran/);
     });
 });

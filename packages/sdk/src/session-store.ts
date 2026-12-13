@@ -28,6 +28,8 @@ import {
 const DEFAULT_SESSION_STATE_DIR = path.join(os.homedir(), ".copilot", "session-state");
 const DEFAULT_FILESYSTEM_STORE_DIR = path.join(os.homedir(), ".copilot", "session-store");
 const TRANSIENT_DIRECTORY_RENAME_CODES = new Set(["EACCES", "EBUSY", "ENOTEMPTY", "EPERM"]);
+/** Name prefix of a local folder that was moved away to be deleted. */
+const DISCARDED_DIR_PREFIX = ".ps-evict-";
 
 /** Windows can briefly retain directory handles after recursive removal. */
 export async function renameDirectoryWithRetry(source: string, destination: string): Promise<void> {
@@ -41,6 +43,111 @@ export async function renameDirectoryWithRetry(source: string, destination: stri
             await new Promise((resolve) => setTimeout(resolve, attempt * 20));
         }
     }
+}
+
+/**
+ * Issue 317: the one rule for a local folder that is being discarded. The folder first leaves
+ * its name through one rename to a dot-prefixed name that no session and no hydrate uses, and
+ * is deleted there. A recursive delete can stop part-way (a process crash, or an error such as
+ * ENOTEMPTY while a writer adds a file). The files that decide whether a session folder is
+ * trusted (the turn sentinel, the snapshot marker, workspace.yaml) are inside the folder and go
+ * in any order, so a delete under the folder's own name can leave a partial folder that looks
+ * clean. With the rename, the name holds the whole folder or no folder. Every delete of a
+ * session folder goes through here, and so does the eviction sweep's delete of an old hydrate
+ * temp root; the sweep reaps a leftover copy that was not fully deleted.
+ */
+// TLA+: docs/formal/session-orchestration/SnapshotStore.tla LegacyDelete, LegacyDeleteTear, IdleSweepLocalDelete, SweepDeleteTear, SweepDecide, DrainStart, StartTurn, DiscardTear, ReapSwap, ReapExtract
+export function discardLocalDir(dir: string): void {
+    const name = path.basename(dir);
+    let detached = dir;
+    if (!name.startsWith(DISCARDED_DIR_PREFIX)) {
+        detached = path.join(
+            path.dirname(dir),
+            `${DISCARDED_DIR_PREFIX}${name}-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+        );
+        try {
+            fs.renameSync(dir, detached);
+        } catch (error: any) {
+            if (error?.code === "ENOENT") return;
+            throw error;
+        }
+    }
+    try {
+        fs.rmSync(detached, { recursive: true, force: true });
+    } catch (error: unknown) {
+        console.warn(
+            `[session-store] discarded local dir ${detached} not fully deleted ` +
+            `(${error instanceof Error ? error.message : String(error)}); the eviction sweep reaps it`,
+        );
+    }
+}
+
+/** Discard a session's local folder (see {@link discardLocalDir}). */
+// TLA+: docs/formal/session-orchestration/SnapshotStore.tla LegacyDelete, LegacyDeleteTear, IdleSweepLocalDelete, SweepDeleteTear, SweepDecide, DrainStart, StartTurn, DiscardTear
+export function removeLocalSessionDir(sessionStateDir: string, sessionId: string): void {
+    discardLocalDir(path.join(sessionStateDir, sessionId));
+}
+
+/**
+ * Issue 317: put the session folder that a hydrate extracted into its temp root in place of
+ * the session folder, with two renames. The old folder moves into the temp root (deleted with
+ * it), so a stop between the two steps leaves no folder under the session's name, never a
+ * partial one. Returns false when the archive held no session folder.
+ *
+ * The eviction sweep takes a temp root older than its reap age through {@link discardLocalDir}:
+ * one rename, then the delete. A hydrate that still runs then no longer finds its root under
+ * the root's name. It fails here and puts nothing in place, so a folder that the sweep has
+ * started to delete never becomes the session folder.
+ */
+// TLA+: docs/formal/session-orchestration/SnapshotStore.tla Hydrate, StartTurn, SwapTear, SwapCrashAbsent, ExtractTear, ReapSwap, ReapExtract
+export async function swapInSessionDir(tempRoot: string, sessionId: string, sessionDir: string): Promise<boolean> {
+    const rootRemoved = () => new Error(
+        `Hydrate temp root ${tempRoot} was removed while the hydrate ran ` +
+        `(the eviction sweep reaps temp roots older than its reap age); nothing was put in place for ${sessionId}`,
+    );
+    if (!fs.existsSync(tempRoot)) throw rootRemoved();
+    const extracted = path.join(tempRoot, sessionId);
+    if (!fs.existsSync(extracted)) return false;
+    try {
+        await renameDirectoryWithRetry(sessionDir, path.join(tempRoot, ".replaced"));
+    } catch (error: any) {
+        if (error?.code !== "ENOENT") throw error;
+    }
+    try {
+        await renameDirectoryWithRetry(extracted, sessionDir);
+    } catch (error: any) {
+        if (error?.code === "ENOENT" && !fs.existsSync(tempRoot)) throw rootRemoved();
+        throw error;
+    }
+    return true;
+}
+
+/**
+ * A hydrate deletes its own temp root when it ends. Nothing reads the root after that, so it is
+ * deleted in place. A leftover (its replaced folder had a late writer) is reaped by the eviction sweep.
+ */
+export function removeHydrateTempRoot(tempRoot: string): void {
+    try {
+        fs.rmSync(tempRoot, { recursive: true, force: true });
+    } catch (error: unknown) {
+        console.warn(
+            `[session-store] hydrate temp root ${tempRoot} not fully deleted ` +
+            `(${error instanceof Error ? error.message : String(error)}); the eviction sweep reaps it`,
+        );
+    }
+}
+
+/**
+ * Issue 317 item 4: a legacy write (checkpoint or dehydrate) found that the stored snapshot
+ * changed after its probe. Nothing was written and the local files are kept. The caller's next
+ * attempt probes again: a versioned snapshot then wins, and a legacy one is written over.
+ */
+// TLA+: docs/formal/session-orchestration/SnapshotStore.tla LegacyStep
+export function legacyWriteLostError(sessionId: string, operation: "checkpoint" | "dehydrate"): Error {
+    return new Error(
+        `${operation}(${sessionId}) wrote nothing: the stored snapshot changed after it was probed. ` +
+        `The local files are kept; the next attempt probes again.`,
+    );
 }
 
 export interface SessionMetadata {
@@ -817,6 +924,7 @@ export class FilesystemSessionStore implements SessionStateStore, VersionedSnaps
         }
     }
 
+    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla Hydrate, StartTurn, SwapTear, SwapCrashAbsent, SwapCrashUnmarked, ReapSwap
     async hydrateSnapshot(sessionId: string, epoch?: number): Promise<SnapshotHydrateResult> {
         // Read tar + meta as one consistent unit vs. concurrent commits.
         const { stagedTar, meta } = await this.withCasLock(sessionId, () => {
@@ -846,23 +954,21 @@ export class FilesystemSessionStore implements SessionStateStore, VersionedSnaps
                 }
             }
 
-            // Atomic replace: extract into a temp root, then swap dirs. A
-            // crash mid-extract leaves only the temp root; a crash between
-            // rm and rename leaves the dir ABSENT (self-healing: the next
-            // preamble re-hydrates) — never a plausible-looking partial.
+            // Atomic replace: extract into a temp root, then swap dirs with
+            // two renames. A crash mid-extract leaves only the temp root; a
+            // crash between the renames leaves the dir ABSENT (self-healing:
+            // the next preamble re-hydrates) — never a plausible-looking partial.
             fs.mkdirSync(this.sessionStateDir, { recursive: true });
             const tempRoot = fs.mkdtempSync(path.join(this.sessionStateDir, `.ps-hydrate-${sessionId}-`));
             try {
                 await extractSessionArchive(tempRoot, stagedTar, codec);
-                const extracted = path.join(tempRoot, sessionId);
-                if (!fs.existsSync(extracted)) {
+                faultPoint("store.hydrate.before-swap");
+                // TLA+: docs/formal/session-orchestration/SnapshotStore.tla SwapTear, SwapCrashAbsent, ReapSwap
+                if (!(await swapInSessionDir(tempRoot, sessionId, sessionDir))) {
                     throw new Error(`Snapshot archive for ${sessionId} did not contain the session directory`);
                 }
-                faultPoint("store.hydrate.before-swap");
-                fs.rmSync(sessionDir, { recursive: true, force: true, maxRetries: 4, retryDelay: 20 });
-                await renameDirectoryWithRetry(extracted, sessionDir);
             } finally {
-                fs.rmSync(tempRoot, { recursive: true, force: true });
+                removeHydrateTempRoot(tempRoot);
             }
         } finally {
             try { fs.unlinkSync(stagedTar); } catch {}
@@ -893,6 +999,7 @@ export class FilesystemSessionStore implements SessionStateStore, VersionedSnaps
         return probe.exists && !probe.legacy;
     }
 
+    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla LegacyProbe, LegacyStep, LegacyDelete, LegacyDeleteCrash
     async dehydrate(sessionId: string, meta?: Record<string, unknown>, epoch?: number): Promise<void> {
         const sessionDir = path.join(this.sessionStateDir, sessionId);
         if (this.hasVersionedSnapshot(sessionId, epoch)) {
@@ -902,7 +1009,8 @@ export class FilesystemSessionStore implements SessionStateStore, VersionedSnaps
             console.warn(
                 `[FilesystemSessionStore] dehydrate(${sessionId}) skipped upload: a versioned snapshot exists; releasing local files only`,
             );
-            fs.rmSync(sessionDir, { recursive: true, force: true });
+            // TLA+: docs/formal/session-orchestration/SnapshotStore.tla LegacyDelete
+            removeLocalSessionDir(this.sessionStateDir, sessionId);
             return;
         }
         // Epoch chains are versioned-only: the write below produces the
@@ -924,20 +1032,44 @@ export class FilesystemSessionStore implements SessionStateStore, VersionedSnaps
         // Fixed `.tar.gz` filename is retained for legacy compatibility; the
         // codec recorded in meta is authoritative (this write is brotli).
         const codec = DEFAULT_SNAPSHOT_CODEC;
-        const tarPath = this.tarPath(sessionId);
-        const staged = `${tarPath}.staging-${process.pid}-${Date.now()}`;
-        const { rawSizeBytes } = await archiveSessionDir(this.sessionStateDir, sessionId, staged, codec);
-        if (!fs.existsSync(staged)) {
-            throw new Error(`Session archive was not created during dehydrate: ${sessionId} (${staged})`);
+        const staged = `${this.tarPath(sessionId)}.staging-${process.pid}-${Date.now()}`;
+        try {
+            const { rawSizeBytes } = await archiveSessionDir(this.sessionStateDir, sessionId, staged, codec);
+            if (!fs.existsSync(staged)) {
+                throw new Error(`Session archive was not created during dehydrate: ${sessionId} (${staged})`);
+            }
+            const metadata = buildMetadata(staged, sessionId, { ...meta, codec, rawSizeBytes });
+            await this.writeLegacySnapshot(sessionId, "dehydrate", staged, metadata);
+        } finally {
+            try { fs.unlinkSync(staged); } catch {}
         }
-        const metadata = buildMetadata(staged, sessionId, { ...meta, codec, rawSizeBytes });
-        fs.renameSync(staged, tarPath);
-        const tmpMeta = `${this.metaPath(sessionId)}.tmp-${process.pid}-${Date.now()}`;
-        fs.writeFileSync(tmpMeta, JSON.stringify(metadata));
-        fs.renameSync(tmpMeta, this.metaPath(sessionId));
-        fs.rmSync(sessionDir, { recursive: true, force: true });
+        // TLA+: docs/formal/session-orchestration/SnapshotStore.tla LegacyDelete, LegacyDeleteCrash
+        removeLocalSessionDir(this.sessionStateDir, sessionId);
     }
 
+    /**
+     * Issue 317 item 4: the legacy write and the check that allows it are one step under the
+     * CAS lock that commitSnapshot holds for its own check and write. The archive is built
+     * before the lock, so a versioned commit can land after the caller's first check; the
+     * check is made again here, and the write is refused when a versioned snapshot is found.
+     */
+    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla LegacyStep
+    private async writeLegacySnapshot(
+        sessionId: string,
+        operation: "checkpoint" | "dehydrate",
+        staged: string,
+        metadata: SessionMetadata,
+    ): Promise<void> {
+        await this.withCasLock(sessionId, () => {
+            if (this.hasVersionedSnapshot(sessionId)) throw legacyWriteLostError(sessionId, operation);
+            fs.renameSync(staged, this.tarPath(sessionId));
+            const tmpMeta = `${this.metaPath(sessionId)}.tmp-${process.pid}-${Date.now()}`;
+            fs.writeFileSync(tmpMeta, JSON.stringify(metadata));
+            fs.renameSync(tmpMeta, this.metaPath(sessionId));
+        });
+    }
+
+    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla Hydrate, ExtractTear, ReapExtract
     async hydrate(sessionId: string, epoch?: number): Promise<void> {
         // Legacy whole-dir restore; epoch chains hydrate via hydrateSnapshot
         // (atomic swap + integrity check), so this path never sees them.
@@ -952,12 +1084,22 @@ export class FilesystemSessionStore implements SessionStateStore, VersionedSnaps
         if (!fs.existsSync(tarPath)) {
             throw new Error(`Session archive not found: ${sessionId}`);
         }
-        if (fs.existsSync(sessionDir)) {
-            fs.rmSync(sessionDir, { recursive: true, force: true });
+        // The archive replaces the local session files: they go first, through one rename. The
+        // archive is extracted into a temp root and renamed into place (issue 317), so an
+        // extract that stops part-way leaves no local folder.
+        removeLocalSessionDir(this.sessionStateDir, sessionId);
+        fs.mkdirSync(this.sessionStateDir, { recursive: true });
+        const tempRoot = fs.mkdtempSync(path.join(this.sessionStateDir, `.ps-hydrate-${sessionId}-`));
+        try {
+            await extractSessionArchive(tempRoot, tarPath, this.storedCodec(meta));
+            // TLA+: docs/formal/session-orchestration/SnapshotStore.tla Hydrate, ExtractTear, ReapExtract
+            await swapInSessionDir(tempRoot, sessionId, sessionDir);
+        } finally {
+            removeHydrateTempRoot(tempRoot);
         }
-        await extractSessionArchive(this.sessionStateDir, tarPath, this.storedCodec(meta));
     }
 
+    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla LegacyProbe, LegacyStep
     async checkpoint(sessionId: string, epoch?: number): Promise<void> {
         const sessionDir = path.join(this.sessionStateDir, sessionId);
         if (!fs.existsSync(sessionDir)) return;
@@ -977,14 +1119,14 @@ export class FilesystemSessionStore implements SessionStateStore, VersionedSnaps
         }
 
         const codec = DEFAULT_SNAPSHOT_CODEC;
-        const tarPath = this.tarPath(sessionId);
-        const staged = `${tarPath}.staging-${process.pid}-${Date.now()}`;
-        const { rawSizeBytes } = await archiveSessionDir(this.sessionStateDir, sessionId, staged, codec);
-        const metadata = buildMetadata(staged, sessionId, { reason: "checkpoint", codec, rawSizeBytes });
-        fs.renameSync(staged, tarPath);
-        const tmpMeta = `${this.metaPath(sessionId)}.tmp-${process.pid}-${Date.now()}`;
-        fs.writeFileSync(tmpMeta, JSON.stringify(metadata));
-        fs.renameSync(tmpMeta, this.metaPath(sessionId));
+        const staged = `${this.tarPath(sessionId)}.staging-${process.pid}-${Date.now()}`;
+        try {
+            const { rawSizeBytes } = await archiveSessionDir(this.sessionStateDir, sessionId, staged, codec);
+            const metadata = buildMetadata(staged, sessionId, { reason: "checkpoint", codec, rawSizeBytes });
+            await this.writeLegacySnapshot(sessionId, "checkpoint", staged, metadata);
+        } finally {
+            try { fs.unlinkSync(staged); } catch {}
+        }
     }
     async getSnapshotSizeBytes(sessionId: string, epoch?: number): Promise<number | undefined> {
         try {
