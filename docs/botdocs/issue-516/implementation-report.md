@@ -4,6 +4,7 @@
 **Repository:** `microsoft/PilotSwarm`
 **Branch:** `waldemort/issue-516-getsessionevents-after-seq-0-returns-the`
 **Base SHA (`origin/main`):** `e72cfe00e24789d31ffe01a3d436da98e38e20dc`
+**Stacked on:** PR `#526`, branch `waldemort/batch3-2026-12` at `dafe988f4a0cc545a35807114f8388f390fa4de2`
 **Issue:** [microsoft/PilotSwarm#516](https://github.com/microsoft/PilotSwarm/issues/516)
 
 ---
@@ -45,6 +46,150 @@ All tests ran on `pse-devws4-builder-0` with Node `24.22.1`, ambient `PG*` and `
 
 ---
 
+## Rebuild on the Batch Branch
+
+On 2026-12-13 this branch moved onto the batch branch `waldemort/batch3-2026-12` of PR `#526`.
+The change of this pull request alone is now the diff against that branch.
+Merge this pull request after PR `#526`.
+
+| Step | What was done | Result |
+|---|---|---|
+| 1 | Merged the batch branch at `1dd043977` into this branch at `79eefa18a`. Merge commit: `4e52af568`. | No conflict. The merge removed all 25 files of this change. |
+| 2 | Reverted the batch's revert commit `10c4e0790` on this branch. Commit: `4aa00623d`. | All 25 files came back with no conflict. |
+| 3 | Compared the diff against the batch branch with the diff of `79eefa18a` against `origin/main`. | Both diffs have the same patch id and the same changed lines. |
+| 4 | Changed one expected value in `client-session-subscription.test.js`. Commit: `b8a1ff4b5`. | Both cases of that test pass on both providers. |
+| 5 | Merged the batch branch again at `dafe988f4`, after it gained six commits. Merge commit: `34a1d4bac`. | No conflict. The diff against the batch branch holds only this change: 26 files. |
+
+**Why step 1 removed the change.** The batch branch holds the old merge of this pull request (`0e378be9a`) and the revert of that merge.
+Git reads the change as merged and then taken out, so a plain merge keeps it out.
+
+**Migration number.** The newest migration on `origin/main` and on the batch branch is `0109`. Migration `0110` is still the next number.
+
+### Event readers checked after the merge
+
+The batch changes `client.ts`, `session-dumper.ts` and the chat selectors of the portal. It adds no event read that sends a position.
+The rule for every reader: position `0` gives the first page, and no position gives the newest page.
+
+| Reader | Position it sends | Page it gets |
+|---|---|---|
+| `PilotSwarmSession._poll` (SDK client) | None while its last seen sequence is `0`. After that, the last seen sequence. | The newest page, then forward pages. |
+| `WebPilotSwarmSession._catchUp` (Web client) | None while its last seen sequence is `0`. After that, the last seen sequence. | The newest page, then forward pages. |
+| `PilotSwarmUiController.syncSessionEvents` (portal) | None while the loaded history has no sequence. After that, its last sequence. | The newest page, then forward pages. |
+| `PilotSwarmUiController.catchUpSessionHistory` (portal) | The last loaded sequence. Its caller runs it only for a sequence above `0`. | A forward page. |
+| Portal first load and "load more" | None. | The newest page. The first-prompt row of issue 513 is drawn from these loaded events. |
+| `getMessages` of both clients, the session dump, the title summary, the graph-search reads, the MCP resources and the MCP debug tool | None. | The newest page. |
+| `PilotSwarmManagementClient._waitForStopOutcome` | The sequence of the Stop control, which is above `0`. | A forward page. |
+| Both management clients, the HTTP and Node transports, the Web API operation and the MCP tool `get_session_events` | The caller's value, unchanged. | Position `0`: the first page. No position: the newest page. |
+| `regen-worker.ts`, opening messages | `0`. | The first page, as that code intended. |
+| `scripts/smoke-durable-filesystem.mjs` and `scripts/smoke-native-filesystem.mjs` | `0`, with limit `1000`. | The first page. |
+
+### Checks on the merged head
+
+All checks ran on the dev workspace pod with Node `24.22.1`, on commit `34a1d4bac`.
+Every `PG*` and `AZURE_*` variable was unset first.
+The HorizonDB part used the documented settings file and one random schema per test file.
+
+| Check | Result |
+|---|---|
+| `npm run build` and `npm run lint` | Pass. |
+| `node scripts/check-repository-privacy.mjs` | Pass: `3454` indexed files, `0` findings. |
+| SDK unit tests | `3386` tests: `3385` pass, `0` fail, `1` skipped. |
+| SDK API tests | `64` of `64` pass. |
+| App tests | Host `28`, CLI `19`, web `352`, UI core `2154`, MCP server `4`: all pass. |
+| 17 affected database files on local PostgreSQL `16.15` | `172` of `172` tests pass. |
+| The same 17 files on live HorizonDB | `172` of `172` tests pass. |
+| TLC on `docs/formal/SessionEventWake.tla`, safety configuration | No error: `35,012` distinct states, `190,360` generated, depth `20`. |
+| TLC on the same model, witness configuration | The expected trace of 11 states. |
+
+The 17 files are the paging and migration tests, the edited test, and the tests that the batch's six new commits add or change.
+The model covers `PilotSwarmSession._wake` and `_poll`. Its behavior did not change: a subscriber with no seen event still reads the newest page.
+TLC ran on commit `b8a1ff4b5`. The model files and `client.ts` are identical on `34a1d4bac`.
+
+### Full all-providers run
+
+The run used the command and settings of the batch's report, `docs/botdocs/batch-batch3-2026-12/all-providers-report.md`.
+
+```bash
+HORIZONDB_ENV_FILE=<HorizonDB settings file in /dev/shm> \
+PS_TEST_SKIP_STALE_CLEANUP=1 \
+PS_TEST_MAX_WORKERS=5 \
+PILOTSWARM_TEST_RESULTS_DIR=<log folder>/results \
+./scripts/run-tests.sh --all-providers
+```
+
+| Item | Value |
+|---|---|
+| Code under test | Commit `b8a1ff4b5be714cb86ee0f378d0c9fe611808a36`, the head after the first merge |
+| Run | 2026-12-13, 09:59 to 11:58 PST, 119 minutes |
+| Providers | Local PostgreSQL `16.15`, then the live HorizonDB test cluster (PostgreSQL `17.11`) |
+| HorizonDB data | Database `postgres`, one random schema per test file, stale cleanup off |
+| Exit code | `1`: 18 failed tests, none from this change (see the next section) |
+
+| Provider | Suite | Tests | Pass | Fail | Skipped |
+|---|---|---|---|---|---|
+| Local PostgreSQL 16 | SDK integration tests (497 files) | 5,108 | 5,065 | 16 | 27 |
+| Live HorizonDB | SDK integration tests (223 files) | 2,371 | 2,362 | 2 | 7 |
+| Live HorizonDB | HorizonDB store integration tests | 149 | 149 | 0 | 0 |
+
+The pass count on PostgreSQL includes the 4 tests that are written to fail, as in the batch's report.
+The skipped tests are the same files and reasons as in the batch's report.
+
+The suites that do not depend on the provider ran one time, and each passed.
+
+| Suite | Tests | Pass | Fail | Skipped |
+|---|---|---|---|---|
+| Deploy script tests | 448 | 405 | 0 | 43 |
+| SDK unit and API tests | 3,450 | 3,449 | 0 | 1 |
+| HorizonDB store unit tests | 42 | 42 | 0 | 0 |
+| App tests: host | 28 | 28 | 0 | 0 |
+| App tests: CLI | 19 | 19 | 0 | 0 |
+| App tests: web | 352 | 352 | 0 | 0 |
+| App tests: UI core | 2,154 | 2,154 | 0 | 0 |
+| MCP server unit tests | 4 | 4 | 0 | 0 |
+
+The batch branch gained its six commits while this run was in progress.
+They change the session orchestration and its tests. They change no event read and no file of this change.
+The batch's own runs test them, and the checks of the section above ran on the new head.
+
+Migration `0110` and the paging tests pass on both providers.
+
+| Test file | PostgreSQL 16 | HorizonDB |
+|---|---|---|
+| `cms-events-after-seq-zero.test.js` (new; includes the upgrade from `0109`) | 2 of 2 | 2 of 2 |
+| `pg-migrator.test.js` and `pg-migrator-session.test.js` | 4 of 4 | 4 of 4 |
+| `tool-composition-historical.test.js` (the migration pin) | 2 of 2 | 2 of 2 |
+| `client-session-subscription.test.js` (the edited test) | 2 of 2 | 2 of 2 |
+| `session-event-wake.test.js` | 8 of 8 | 8 of 8 |
+
+### Failures of the full run
+
+No failure comes from this change. A second full run of the batch branch used the same model pool during this run.
+
+| Tests | Provider | Cause | Evidence |
+|---|---|---|---|
+| `model-catalog-truth.test.js` (1) and `model-selection.test.js` (2) | PostgreSQL | Not from any change. The model catalog of the dev workspace has no `claude-sonnet-5`. | The error text is the one in the batch's report. The same 3 tests fail on `origin/main` and in every run of the batch. |
+| 13 tests in 10 files that call a live model | PostgreSQL | The test environment. The model pool refused calls with a token rate limit. | The log holds `MODEL_HTTP_429` and "exceeded token rate limit". A re-run of the 10 files on the same commit passed: 53 of 53 tests. |
+| `sweeper-final-check.test.js`, case T4 (cleanup) | HorizonDB | The test environment. The test saw an index build of another test file wait on a lock in the shared database. | A re-run on the same commit passed: 18 of 18. The batch branch's run failed the sister case T4 (prune) in the same window. |
+| `contracts.test.js`, "LLM Sees Exact Always-On Toolset" | HorizonDB | The test environment: the answer of a live model. The model must repeat all 78 tool names, and it left out 2. | The test fails on the batch head too, without this change: 1 of 3 runs there, 3 of 4 runs here. The tools left out differ from run to run. This change does not touch the tool list. |
+
+The 10 files of the second row, with their failed tests in brackets:
+`cms-seq-nodemap` (1), `durability` (1), `fault-injection-live` (1), `turn-control` (2), `wait-affinity` (1),
+`workflow-default-worker-agent-real-model` (1), `workflow-definition-delete-real-model` (2),
+`workflow-notice-empty-answer-real-model` (1), `workflow-release-features-real-model` (2) and
+`workflow-session-definitions-real-model` (1).
+
+The batch branch's own full run in the same window, on commit `1dd043977` without this change, shows the same pattern.
+It failed 6 live-model tests on PostgreSQL and 4 tests on HorizonDB, next to the 3 known tests.
+
+| Evidence | Location on the dev workspace pod |
+|---|---|
+| Full log and result files of the run | `/workspace/tasks/pilotswarm-issue-516-rebuild-logs/run-1/` |
+| Re-runs on the same commit | `/workspace/tasks/pilotswarm-issue-516-rebuild-logs/triage-1/` |
+| Runs of the tool-list test on this branch and on the batch head | `/workspace/tasks/pilotswarm-issue-516-rebuild-logs/triage-2/` |
+| TLC output | `/workspace/tasks/pilotswarm-issue-516-rebuild-logs/tlc/` |
+
+---
+
 ## Review Rounds
 
 ### Round 1 — Approved (`0` blockers, `4` important, `5` minor)
@@ -65,7 +210,7 @@ All tests ran on `pse-devws4-builder-0` with Node `24.22.1`, ambient `PG*` and `
 
 ## Compatibility
 
-No existing public surface was removed or renamed, and no existing test assertion was weakened or deleted. Two owner-approved rules were relaxed for this issue only.
+No existing public surface was removed or renamed. The owner relaxed three rules for this issue only. One existing test assertion changed its expected value, in the third row.
 
 ### Rules Relaxed for This Change
 
@@ -73,15 +218,16 @@ No existing public surface was removed or renamed, and no existing test assertio
 |---|---|---|---|
 | `sql-migration` | The bug lives in PostgreSQL function `cms_get_session_events` (`p_after_seq > 0`). Fixing it at the right layer without hacks requires replacing both overloads in a new CMS migration. | Added CMS migration `0110` (`session_events_after_seq_zero`) in `packages/sdk/src/migrations/session-events-after-seq-zero-0110.ts`, registered in `packages/sdk/src/cms-migrations.ts`, with diff note `packages/sdk/src/migrations/0110_diff.md`. Replaces 3-arg `cms_get_session_events(TEXT, BIGINT, INT)` and 4-arg `cms_get_session_events(TEXT, BIGINT, INT, TEXT[])` with `p_after_seq >= 0`. | Owner approval (Affan Dar, 2026-12-12 21:09 PST) for issue 516 only. |
 | `existing-test-edit` | `packages/sdk/test/local/tool-composition-historical.test.js` pins the exact file list and SHA-1 blob hashes of `src/cms-migrations.ts` and `src/migrations/*` in `composition-migrations.json`. Adding migration `0110` requires updating that pin file. | Updated `packages/sdk/test/fixtures/composition-migrations.json`: updated blob hash for `src/cms-migrations.ts` (`4b2d5c05...` -> `581a9207...`) and added entries for `src/migrations/0110_diff.md` (`1f63ed2b...`) and `src/migrations/session-events-after-seq-zero-0110.ts` (`00df5142...`). Appended one additive test to `packages/sdk/test/unit/cms-migrations-shape.test.mjs` with zero existing lines modified. | Owner approval (Affan Dar, 2026-12-12 21:09 PST) for issue 516 only. |
+| `existing-test-edit` | `packages/sdk/test/local/client-session-subscription.test.js` pinned the position of a subscriber's first poll as `0`. Position `0` now means the first page. A subscriber that has seen no event sends no position and gets the newest page. | Both cases of "shares one poll and cursor for ... subscribers, including reconnect" share line 28. Old expected value: `[0]`. New expected value: `[undefined]`. A two-line comment gives the reason. Nothing else in that file changed. | Owner approval (Affan Dar, 2026-12-13 08:14 PST) for issue 516 only. |
 
 ### Audit Commands Verified
 
 ```bash
-git diff --stat origin/main...HEAD
-git diff origin/main...HEAD -- packages/sdk/test packages/app/ui/core/test packages/app/mcp/test
+git diff --stat origin/waldemort/batch3-2026-12..HEAD
+git diff origin/waldemort/batch3-2026-12..HEAD -- packages/sdk/test packages/app/ui/core/test packages/app/mcp/test
 ```
 
-Only `packages/sdk/test/fixtures/composition-migrations.json` had an existing line changed (`src/cms-migrations.ts` blob SHA-1 plus two added entries). All other test changes are purely additive (`cms-migrations-shape.test.mjs` append plus four new test files).
+Two existing test files had a line changed. `packages/sdk/test/fixtures/composition-migrations.json` has a new blob hash for `src/cms-migrations.ts` and two added entries. `packages/sdk/test/local/client-session-subscription.test.js` has the one expected value of the third row. All other test changes add lines: one test appended to `cms-migrations-shape.test.mjs` and four new test files.
 
 ---
 
@@ -93,4 +239,9 @@ Only `packages/sdk/test/fixtures/composition-migrations.json` had an existing li
 
 ## Follow-ups
 
-- Run the targeted CMS migration and event-paging tests (`cms-events-after-seq-zero.test.js`, `pg-migrator.test.js`, `tool-composition-historical.test.js`, `cms-event-type-filter.test.js`, `cms-read-bounds.integration.test.js`) against live HorizonDB (`--all-providers`) in the release/provider qualification stage.
+| # | Follow-up |
+|---|---|
+| 1 | Release order: upgrade the portal with the workers or before them. After migration `0110`, a client of `0.8.25` that sends position `0` gets the first page. |
+| 2 | Two full test runs at the same time share one model pool and one HorizonDB cluster. Run them one after the other, or give each run its own model deployment. |
+| 3 | The tool-list test asks a live model to repeat 78 tool names with no error. It needs a tolerance, or a recorded model answer. |
+| 4 | `sweeper-final-check.test.js` case T4 reads lock waits of the whole database. It must filter the read to its own schema. |
