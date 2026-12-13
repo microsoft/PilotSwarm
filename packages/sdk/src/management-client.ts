@@ -4477,9 +4477,10 @@ export class PilotSwarmManagementClient {
     // ─── Session Events ──────────────────────────────────────
 
     /**
-     * Get a provider-capped page of CMS events for a session, ordered by seq.
-     * Without afterSeq this returns the latest page; with afterSeq it returns the next forward page.
-     * Use getSessionEventsBefore() paging to drain complete history.
+     * Get a provider-capped page of CMS events for a session, ordered ascending by seq.
+     * Omit afterSeq (or pass undefined) for the latest page; pass 0 for the first page
+     * (oldest events first) or a positive sequence number for the next forward page.
+     * Use forward paging from 0 or getSessionEventsBefore() backward paging to drain complete history.
      * eventTypes narrows the page to those event types server-side (e.g. chat
      * message types for transcript paging); omit for the full stream.
      */
