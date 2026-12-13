@@ -188,9 +188,11 @@ export interface IdentityTokenStore {
     /**
      * The dispatch check: true only when the tree and owner revoke generations still equal the ones a token was read
      * under. One statement, two primary-key reads and the stop flag; no decrypt and no vault call. While the operator's
-     * stop is on (or its row is missing) it throws IDENTITY_TOKEN_STOPPED.
+     * stop is on (or its row is missing) it throws IDENTITY_TOKEN_STOPPED. With `lastStopGeneration` (the last stop the
+     * call was admitted under) it also throws IDENTITY_TOKEN_STOPPED when the row's last stop differs: a stop came since
+     * the call was admitted, even if it is already resumed. Without it the check is as before.
      */
-    isCurrent(lease: { rootSessionId: string; owner: IdentityTokenOwner; generation: number; ownerGeneration: number }): Promise<boolean>;
+    isCurrent(lease: { rootSessionId: string; owner: IdentityTokenOwner; generation: number; ownerGeneration: number; lastStopGeneration?: number }): Promise<boolean>;
     /** Stamp "last served": the broker calls it only after it served the live stored token. */
     markStoredTokenServed(rootSessionId: string, resource: string, owner: IdentityTokenOwner): Promise<void>;
     revokeStoredToken(rootSessionId: string, resource: string, owner: IdentityTokenOwner): Promise<boolean>;
@@ -572,13 +574,17 @@ function createStore(options: { pool: any; schema: string }): IdentityTokenStore
             const owner = requireOwner(lease?.owner);
             if (typeof lease.rootSessionId !== "string" || !lease.rootSessionId
                 || !Number.isSafeInteger(lease.generation) || !Number.isSafeInteger(lease.ownerGeneration)) return false;
-            // The stop flag rides the same statement; a missing row reads as stopped.
+            // The stop flag and its last stop ride the same statement; a missing row reads as stopped.
             const { rows } = await query(
                 `SELECT (${GEN(s, "$1")} = $2::bigint AND ${OGEN(s, "$3", "$4")} = $5::bigint) AS current,
-                        COALESCE((SELECT st.stopped FROM ${s}.identity_token_stop st WHERE st.id = 1), true) AS stopped`,
+                        COALESCE((SELECT st.stopped FROM ${s}.identity_token_stop st WHERE st.id = 1), true) AS stopped,
+                        (SELECT st.last_stop_generation FROM ${s}.identity_token_stop st WHERE st.id = 1) AS last_stop_generation`,
                 [lease.rootSessionId, lease.generation, owner.provider, owner.subject, lease.ownerGeneration],
             );
             if (rows[0]?.stopped !== false) throw identityTokenStoppedError();
+            // A call admitted before the last stop is refused, even when that stop is already resumed.
+            const admitted = lease.lastStopGeneration;
+            if (Number.isSafeInteger(admitted) && Number(rows[0]?.last_stop_generation) !== admitted) throw identityTokenStoppedError();
             return rows[0]?.current === true;
         },
 

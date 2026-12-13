@@ -1284,6 +1284,17 @@ While the stop is on:
   stop and resume between two reads still aborts the work it had admitted
   before the stop.
 
+A worker admits no call made as a user before its first read of the flag: at
+start-up it reads the flag once (bounded like every read, at most 10 s) before
+it turns on delegation. Until a read succeeds, every such call is refused with
+`IDENTITY_TOKEN_STOP_UNAVAILABLE` before anything is read or sent, and no MCP
+relay opens. Each call is also bound to the last stop it was admitted under
+(read when its token is requested): the last check before it is sent refuses
+it with `IDENTITY_TOKEN_STOPPED` when a stop came since, even one that was
+already lifted again. One registration covers the call from its admission,
+through the token request, to the end of the response, so the worker's abort
+reaches it at every step.
+
 Those calls answer `IDENTITY_TOKEN_STOPPED` (503, "Calls made as users are
 stopped by an administrator."). A flag that cannot be read refuses the call
 (`IDENTITY_TOKEN_STORE_UNAVAILABLE` in the worker,

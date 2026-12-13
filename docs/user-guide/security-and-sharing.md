@@ -349,8 +349,10 @@ released for a call, a wait for your
 approval ends, and each worker aborts the calls made as you that are in flight
 within `PILOTSWARM_IDENTITY_TOKEN_STOP_POLL_MS` (15 s by default). Those calls
 fail with `IDENTITY_TOKEN_STOPPED`. A worker still aborts them if the stop was
-lifted again before it next looked. A request that had already been sent may
-still have reached the service.
+lifted again before it next looked, and a call that started before a stop is
+refused before it is sent even if the stop was lifted meanwhile: ask again. A
+worker that has just started makes no call as you until it has read the stop
+once. A request that had already been sent may still have reached the service.
 
 A worker that cannot check the stop, because the catalog does not answer, ends
 the calls made as you that it is running once it has gone

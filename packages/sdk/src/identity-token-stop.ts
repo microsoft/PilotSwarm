@@ -11,7 +11,11 @@
  *   generation of the last stop, so a stop and resume between two reads is acted on too;
  * - a worker that cannot verify the flag (failed or slow reads, each bounded) for longer than
  *   PILOTSWARM_IDENTITY_TOKEN_STOP_UNVERIFIED_MS (default three polls) ends the same work with
- *   IDENTITY_TOKEN_STOP_UNAVAILABLE until a read succeeds again.
+ *   IDENTITY_TOKEN_STOP_UNAVAILABLE until a read succeeds again;
+ * - once a watcher is installed, no call made as a user is admitted (and the worker opens no MCP relay) until its first
+ *   read succeeds (the baseline): before that every admission refuses with IDENTITY_TOKEN_STOP_UNAVAILABLE;
+ * - each admitted call is bound to the last-stop generation it was admitted under, and the dispatch check refuses it
+ *   with IDENTITY_TOKEN_STOPPED when the row's last stop has moved on since, even when that stop is already resumed.
  * Resume clears the flag. A stop deletes and revokes nothing: stored tokens stay as they are.
  *
  * Stop support is mandatory: a token store or portal transport that cannot read the flag serves no user token and takes
@@ -188,6 +192,43 @@ export function createMemoryIdentityTokenStopStore(initial: Partial<IdentityToke
 // The user-token calls and broker calls in flight in this process. A stop aborts them all.
 const inFlight = new Set<AbortController>();
 
+// One entry per stop watcher running in this process: ready once its first read of the flag succeeded (the baseline).
+// Admission is open while every watcher has a baseline, so a process without a watcher (the portal, a broker alone) is
+// not gated. A stopped watcher's entry is removed.
+const admissionGates = new Set<{ ready: boolean }>();
+
+/** True unless a stop watcher is installed in this process and has not read the flag successfully yet. */
+export function identityTokenStopAdmissionOpen(): boolean {
+    for (const gate of admissionGates) if (!gate.ready) return false;
+    return true;
+}
+
+/**
+ * The admission gate of every call made as a user (userFetch, broker getToken): while an installed stop watcher has no
+ * baseline, the call is refused with IDENTITY_TOKEN_STOP_UNAVAILABLE before any credential read, handoff take, request
+ * or send.
+ */
+export function assertIdentityTokenStopAdmission(): void {
+    if (!identityTokenStopAdmissionOpen()) throw identityTokenStopUnavailableError();
+}
+
+/**
+ * A getter that creates its value with `create` the first time it is asked while admission is open (the stop baseline
+ * exists), and answers null whenever admission is closed. The worker creates its MCP relay host through it.
+ */
+export function afterIdentityTokenStopBaseline<T>(create: () => T): () => T | null {
+    let created = false;
+    let value: T | null = null;
+    return () => {
+        if (!identityTokenStopAdmissionOpen()) return null;
+        if (!created) {
+            value = create();
+            created = true;
+        }
+        return value;
+    };
+}
+
 /** Register one call's controller until the returned release runs. */
 export function trackIdentityTokenCall(controller: AbortController): () => void {
     inFlight.add(controller);
@@ -197,6 +238,13 @@ export function trackIdentityTokenCall(controller: AbortController): () => void 
 /** How many calls and waits are registered now. */
 export function identityTokenCallsInFlight(): number {
     return inFlight.size;
+}
+
+/** True when `signal` belongs to a call registered now (so a stop aborts it). */
+export function identityTokenCallTracked(signal: AbortSignal | null | undefined): boolean {
+    if (!signal) return false;
+    for (const controller of inFlight) if (controller.signal === signal) return true;
+    return false;
 }
 
 /**
@@ -233,6 +281,12 @@ export interface IdentityTokenStopWatcher {
     readonly readTimeoutMs: number;
     /** One read of the flag, applied. Never throws, and settles within the read timeout. */
     poll(): Promise<void>;
+    /** True once a read of the flag has succeeded (the baseline); until then this process admits no call made as a user. */
+    baselineReady(): boolean;
+    /** Settles when the first read succeeds; never rejects. */
+    readonly ready: Promise<void>;
+    /** The last-stop generation this watcher has handled; null before the baseline. */
+    lastStopGeneration(): number | null;
     /** End the polling. */
     stop(): void;
 }
@@ -242,7 +296,8 @@ export interface IdentityTokenStopWatcher {
  * - a stop with a generation this watcher has not acted on yet, or a last-stop generation above the one it has acted
  *   on (a stop and resume between two reads): abort every registered call and wait with IDENTITY_TOKEN_STOPPED and
  *   close the MCP relays. The first successful read takes the last stop as already handled, so a worker that starts
- *   after a stop is over aborts nothing for it;
+ *   after a stop is over aborts nothing for it; that read is also the baseline: until it, this process admits no call
+ *   made as a user (assertIdentityTokenStopAdmission), so no call can predate it;
  * - a read that fails or does not answer within the read timeout is logged without its cause. Once no read has
  *   succeeded for the unverified limit (since the last good read, or since the start), every poll aborts the registered
  *   calls and waits with IDENTITY_TOKEN_STOP_UNAVAILABLE and closes the relays, until a read succeeds again. Each change
@@ -300,6 +355,11 @@ export function startIdentityTokenStopWatcher(options: {
     let unverified = false;
     let running: Promise<void> | null = null;
     let ended = false;
+    // No call made as a user is admitted in this process until this watcher's first good read.
+    const gate = { ready: false };
+    admissionGates.add(gate);
+    let markReady = () => {};
+    const ready = new Promise<void>((resolve) => { markReady = () => resolve(); });
 
     const closeRelays = (): boolean => {
         try {
@@ -341,6 +401,11 @@ export function startIdentityTokenStopWatcher(options: {
             return;
         }
         lastVerified = startedAt;
+        if (!gate.ready) {
+            // The baseline: admission opens. The state is applied below in the same step, with nothing awaited between.
+            gate.ready = true;
+            markReady();
+        }
         if (unverified) {
             unverified = false;
             log(JSON.stringify({ event: "identity_token_stop_verified", stopped: state.stopped }));
@@ -382,8 +447,12 @@ export function startIdentityTokenStopWatcher(options: {
         unverifiedMs,
         readTimeoutMs,
         poll,
+        baselineReady: () => gate.ready,
+        ready,
+        lastStopGeneration: () => appliedLastStop,
         stop() {
             ended = true;
+            admissionGates.delete(gate);
             cancel();
         },
     };
