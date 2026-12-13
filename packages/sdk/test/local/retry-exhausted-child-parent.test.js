@@ -1,6 +1,6 @@
 /**
  * What a parent sees of a child that exhausted its retries (issues 466, 515 and 517 together; audit finding 5
- * on the batch pull request).
+ * on the batch pull request, and finding 7 for the refusal's words).
  *
  * A child whose prompt fails three times parks in state error. It has not ended: its next prompt runs it again.
  * It tells its parent `type=failed verdict=failed state=failed`, so the parent remembers it as failed.
@@ -14,7 +14,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { applyChildUpdate, handleSubAgentAction, parseChildUpdate, refreshTrackedSubAgents } from '../../src/orchestration/agents.ts';
 import { createInitialState, deriveOptions, MAX_SUB_AGENTS } from '../../src/orchestration/state.ts';
 import { handleTurnResult } from '../../src/orchestration/turn.ts';
-import { spawnAgentAdmission, spawnAgentBudgetRefusal, WORKFLOW_CHILD_BUDGET_MAX } from '../../src/child-budget.ts';
+import { childBudgetWords, spawnAgentAdmission, spawnAgentBudgetRefusal, WORKFLOW_CHILD_BUDGET_MAX } from '../../src/child-budget.ts';
 
 let mockSession;
 let mockManager;
@@ -26,6 +26,8 @@ vi.mock('../../src/session-proxy.js', () => ({
 
 const CHILD = 'cccc0000-0000-4000-8000-000000000001';
 const CHILD_ORCH = `session-${CHILD}`;
+/** The text of a thrown activity error as the orchestration receives it (measured on duroxide 2026-12-13). */
+const activityError = (activity, message) => `Activity '${activity}' JS execution failed: GenericFailure, Error: ${message}`;
 /** queueFollowup stores a `[SYSTEM: ...]` prompt without its wrapper. */
 const unwrapped = (systemPrompt) => systemPrompt.slice('[SYSTEM: '.length, -1);
 
@@ -147,6 +149,25 @@ describe('a child that exhausted its retries is not ended (issues 466, 515, 517)
         parent.drive(handleSubAgentAction(parent.runtime, { type: 'spawn_agent', task: 'one more' }));
         expect(parent.created, 'no creation is tried').toHaveLength(0);
         expect(parent.runtime.state.pendingPrompt).toBe(unwrapped(spawnAgentBudgetRefusal(100, 100)));
+    });
+
+    it('limit, orchestration path: while it is parked in error the creation counts it, and the refusal has the limit\'s words', () => {
+        // The session catalog counts a child in state error (child-budget.ts). The parent remembers it as failed, so
+        // its own count is 99 and the creation is tried. The creation refuses with code CHILD_LIMIT; the
+        // orchestration receives the activity's error text.
+        const siblings = others(MAX_SUB_AGENTS - 1);
+        const parent = parentAfterNotice({ siblings, createError: activityError('spawnChildSession', childBudgetWords(100, 100)) });
+        refresh(parent, siblings, 'error');
+        parent.drive(handleSubAgentAction(parent.runtime, { type: 'spawn_agent', task: 'one more' }));
+        expect(parent.runtime.state.pendingPrompt).toBe(unwrapped(spawnAgentBudgetRefusal(100, 100)));
+        expect(parent.runtime.state.subAgents).toHaveLength(MAX_SUB_AGENTS);
+    });
+
+    it('limit, orchestration path: another failed creation keeps its own text', () => {
+        const parent = parentAfterNotice({ createError: activityError('spawnChildSession', 'WORKSPACE_BUSY: the folder is in use') });
+        parent.drive(handleSubAgentAction(parent.runtime, { type: 'spawn_agent', task: 'one more' }));
+        expect(parent.runtime.state.pendingPrompt).toBe(
+            `spawn_agent failed: ${activityError('spawnChildSession', 'WORKSPACE_BUSY: the folder is in use')}`);
     });
 
     it.each(['error', 'running'])('limit, in-turn path: a child in state %s counts, with the same refusal as the orchestration path', async (status) => {

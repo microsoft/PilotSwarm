@@ -1058,7 +1058,15 @@ export function* handleSubAgentAction(
                 );
             } catch (err: any) {
                 ctx.traceInfo(`[orch] spawnChildSession failed: ${err.message}`);
-                queueFollowup(runtime, `[SYSTEM: spawn_agent failed: ${err.message}]`);
+                // Issue 515: the creation counts the children again, under the session's lock. It can refuse a spawn
+                // that passed the count above: another child took the last slot, or a child that this session
+                // remembers as failed is parked in state error and still holds its slot. The refusal arrives inside
+                // the activity's error text. Answer with its words, as the count above does (a literal, as there).
+                const limitWords = /This session already has \d+ sub-agents and active Workflows that have not ended, idle ones included \(max \d+\)\. Complete, cancel, or delete finished or failed sub-agents, or wait for Workflows to end, before starting more\./
+                    .exec(String(err.message));
+                queueFollowup(runtime, limitWords
+                    ? `[SYSTEM: spawn_agent failed — ${limitWords[0]}]`
+                    : `[SYSTEM: spawn_agent failed: ${err.message}]`);
                 return true;
             }
 
