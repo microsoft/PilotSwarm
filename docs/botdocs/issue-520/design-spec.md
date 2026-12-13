@@ -1,6 +1,6 @@
 # Design Spec: A Refused Resume Keeps the Stored Snapshot
 
-Status: **PROPOSED** (2026-12-13 PST, second review round). Issue 520. Stacked on PR 514, branch `waldemort/issue-507-turn-consistency-model`, commit `43f1fe2d1`. Main is `e72cfe00e`.
+Status: **IMPLEMENTED** (2026-12-13 PST, approved in the second review round). Issue 520. Stacked on PR 514, branch `waldemort/issue-507-turn-consistency-model`, commit `43f1fe2d1`. Main is `e72cfe00e`.
 
 ## Summary
 
@@ -58,7 +58,7 @@ Three rules. The first two are the issue's proposal. The third keeps the one use
 | Rule | What it does |
 |---|---|
 | Guard | The lossy replay starts only when the recovery's probe answered "nothing stored". If the recovery fails, or the second open fails, the attempt fails. The orchestration then retries it. |
-| Reset | An open as a first turn does not delete in the store. It still removes the warm session, the SDK's record of the session and the folder. This covers a real first turn and the lossy replay. |
+| Reset | An open as a first turn does not delete in the store. It resets when a warm session, a folder or a stored snapshot exists. The reset still removes the warm session, the SDK's record of the session and the folder. This covers a real first turn and the lossy replay. |
 | First-turn discard | A real first turn deletes the snapshot that its own start found in the store, when the three conditions below hold. The lossy replay never does. |
 
 The first-turn discard runs in the `runTurn` activity, before the open. The attempt's start has already probed the store, and it records which snapshot it found: the version and the turn key.
@@ -129,7 +129,7 @@ A restarted system session keeps its session id. Session delete and restart do n
 | 1 | System session `S9` has version 40 stored. An admin restarts it. The new `S9` starts at turn index 0. | Version 40 (the earlier use) |
 | 2 | The first prompt's attempt starts. It finds version 40 under another turn key and restores it to the folder. | Version 40 |
 | 3 | The attempt removes the folder. The row says that no later turn has started. **The attempt deletes version 40, on a match of version and key.** | Nothing |
-| 4 | The open removes the folder and starts an empty conversation. | Nothing |
+| 4 | The open finds no folder and nothing stored. It starts an empty conversation, with no reset. | Nothing |
 | 5 | The user stops the first prompt. Nothing is saved, and the turn counts. | Nothing |
 | 6 | The second prompt finds nothing stored and starts a new conversation. | Nothing |
 
@@ -186,6 +186,7 @@ A late first attempt is the reason for the second condition.
 | First turn, a stale attempt | Before: its open deleted the save of the retry or of a later turn. After: it deletes neither. |
 | Reused session id whose first turn saves nothing | Same result as before the change: the earlier snapshot is gone, and the next turn starts fresh. A test pins it. |
 | One more read of the session's row | Only in a first turn whose start found a stored snapshot. |
+| First turn after a discard | The open's reset does not run: the activity already removed the warm session and the folder, and nothing is stored. So the reset's delete of the SDK's record of the session does not run on that worker. A first-turn retry on the same worker already opens this way. |
 | Wrapped error of the second open | It keeps its cause. A package-tool binding error, an unavailable bound agent package and a session lock timeout pass through with their own type. |
 | Fatal classification | The new error never carries the missing-state marker. So the orchestration retries it and does not fail the session. |
 | Credential classification | The new error text holds no number of its own. A test passes it through the orchestration's two classifiers. |

@@ -100,7 +100,9 @@ The two "reaches the scenario" tests of F2 and F11 are not edited and must still
 
 If the pod has no usable model provider, report the last two rows as not run, with the exact message.
 
-Not run: `test/local/snapshot-protocol-blob.test.js`. It needs an Azure storage account, and the pod has none. The blob store's new method is covered by S3 to S5 only.
+The shared conformance helper `test/helpers/snapshot-conformance.js` has one added case for `discardSnapshot` (added lines only, after the second review). It runs for the filesystem store in `snapshot-protocol-fs.test.js`.
+
+Not run: `test/local/snapshot-protocol-blob.test.js`, which runs the same case against Azure Blob Storage. It needs a storage account, and the pod has none. On the pod the blob store's new method is covered by S3 to S5 only.
 
 ## Exact Test Commands
 
