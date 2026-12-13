@@ -163,20 +163,42 @@ Migration `0110` and the paging tests pass on both providers.
 
 ### Failures of the full run
 
-No failure comes from this change. A second full run of the batch branch used the same model pool during this run.
+Of the 18 failures, 17 have a known cause or pass on a re-run of the same commit.
+The last one is a live-model answer. A probe shows that this change does not alter what the model is shown.
+A second full run of the batch branch used the same model pool during this run.
 
 | Tests | Provider | Cause | Evidence |
 |---|---|---|---|
 | `model-catalog-truth.test.js` (1) and `model-selection.test.js` (2) | PostgreSQL | Not from any change. The model catalog of the dev workspace has no `claude-sonnet-5`. | The error text is the one in the batch's report. The same 3 tests fail on `origin/main` and in every run of the batch. |
 | 13 tests in 10 files that call a live model | PostgreSQL | The test environment. The model pool refused calls with a token rate limit. | The log holds `MODEL_HTTP_429` and "exceeded token rate limit". A re-run of the 10 files on the same commit passed: 53 of 53 tests. |
 | `sweeper-final-check.test.js`, case T4 (cleanup) | HorizonDB | The test environment. The test saw an index build of another test file wait on a lock in the shared database. | A re-run on the same commit passed: 18 of 18. The batch branch's run failed the sister case T4 (prune) in the same window. |
-| `contracts.test.js`, "LLM Sees Exact Always-On Toolset" | HorizonDB | The test environment: the answer of a live model. The model must repeat all 78 tool names, and it left out 2. | The test fails on the batch head too, without this change: 1 of 3 runs there, 3 of 4 runs here. The tools left out differ from run to run. This change does not touch the tool list. |
+| `contracts.test.js`, "LLM Sees Exact Always-On Toolset" | HorizonDB | The answer of a live model. It must repeat all 78 tool names. It left names out or returned an empty list. | The model is shown the same input with and without this change (next table). The test fails on both commits: 3 of 5 runs here, 2 of 4 on the batch head. The run counts are too small to compare the two rates. |
 
 The 10 files of the second row, with their failed tests in brackets:
 `cms-seq-nodemap` (1), `durability` (1), `fault-injection-live` (1), `turn-control` (2), `wait-affinity` (1),
 `workflow-default-worker-agent-real-model` (1), `workflow-definition-delete-real-model` (2),
 `workflow-notice-empty-answer-real-model` (1), `workflow-release-features-real-model` (2) and
 `workflow-session-definitions-real-model` (1).
+
+**The tool-list test.** A probe ran the test's session on HorizonDB at the batch head `1dd043977` and at this branch's tested head `b8a1ff4b5`.
+It recorded what the model is shown.
+
+| Compared | Batch head | This branch | Same |
+|---|---|---|---|
+| Number of tools | 78 | 78 | Yes |
+| Tool names in their raw order | 78 names | 78 names | Yes |
+| Hash of every tool entry (name, description, parameters) | `e48aa2d4...` | `e48aa2d4...` | Yes |
+| Prompt layers event | 1 event | 1 event | Yes |
+| Prompt sections events | `536670c7...` | `536670c7...` | Yes |
+| Model resolution event | 1 event | 1 event | Yes |
+
+| Commit | Runs on HorizonDB | Failed | What the model returned in the failed runs |
+|---|---|---|---|
+| This branch, `b8a1ff4b5` | 5 | 3 | 2 names left out; 2 left out and 1 added; an empty list |
+| Batch head, `1dd043977` | 4 | 2 | 1 name left out; an empty list |
+
+The source diff between the two commits holds only this change's 12 source files. None builds the tool list or the prompt.
+Limit of this evidence: nine runs do not show that the two failure rates are equal.
 
 The batch branch's own full run in the same window, on commit `1dd043977` without this change, shows the same pattern.
 It failed 6 live-model tests on PostgreSQL and 4 tests on HorizonDB, next to the 3 known tests.
@@ -186,6 +208,7 @@ It failed 6 live-model tests on PostgreSQL and 4 tests on HorizonDB, next to the
 | Full log and result files of the run | `/workspace/tasks/pilotswarm-issue-516-rebuild-logs/run-1/` |
 | Re-runs on the same commit | `/workspace/tasks/pilotswarm-issue-516-rebuild-logs/triage-1/` |
 | Runs of the tool-list test on this branch and on the batch head | `/workspace/tasks/pilotswarm-issue-516-rebuild-logs/triage-2/` |
+| Dumps of the model-facing input on both commits | `/workspace/tasks/pilotswarm-issue-516-rebuild-logs/triage-3/` |
 | TLC output | `/workspace/tasks/pilotswarm-issue-516-rebuild-logs/tlc/` |
 
 ---
@@ -243,5 +266,5 @@ Two existing test files had a line changed. `packages/sdk/test/fixtures/composit
 |---|---|
 | 1 | Release order: upgrade the portal with the workers or before them. After migration `0110`, a client of `0.8.25` that sends position `0` gets the first page. |
 | 2 | Two full test runs at the same time share one model pool and one HorizonDB cluster. Run them one after the other, or give each run its own model deployment. |
-| 3 | The tool-list test asks a live model to repeat 78 tool names with no error. It needs a tolerance, or a recorded model answer. |
+| 3 | The tool-list test asks a live model to repeat 78 tool names with no error. It failed in 5 of 9 runs on HorizonDB. It needs a tolerance, or a recorded model answer. |
 | 4 | `sweeper-final-check.test.js` case T4 reads lock waits of the whole database. It must filter the read to its own schema. |
