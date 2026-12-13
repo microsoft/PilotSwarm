@@ -1,6 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.8.25 — 2026-12-12
+
+**Upgrade: stop every worker, deploy, then start them. Do not roll the
+workers.** New sessions start at session orchestration 1.0.87, and a worker of
+0.8.24 does not have it. Versions 1.0.82–1.0.86 stay registered for replay and
+upgrade at continue-as-new. CMS migrations 0106–0109 run when the first new
+worker starts. They keep the earlier procedure signatures callable; keep them
+in place on rollback. A session that started at 1.0.87 does not run on 0.8.24.
+The Workflow controller stays 1.3.0. Copilot SDK 2 stays off until
+`copilot.sdk_v2` is set.
 
 ### Session soft delete closes open turn controls (migration 0107)
 
