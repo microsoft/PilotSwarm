@@ -14,7 +14,7 @@ It also delivers the standalone TLA+ model `SnapshotStore.tla` with 26 TLC cases
 |---|---|---|
 | `packages/sdk/src/blob-store.ts` | Product fix (items 1 and 2, landed in base via PR `#499`) | Added `isBlobNotFound(error)`; narrowed `headSnapshot` 404 check; rethrew probe errors in `dehydrate` and `checkpoint`. No further edits here. |
 | `packages/sdk/test/local/blob-store.test.js` | Tests and relaxed stubs (landed in base via PR `#499`) | Added `getProperties` 404 `BlobNotFound` stubs to three existing fake clients; appended four fail-closed regression tests. |
-| `packages/sdk/src/session-manager.ts` | Product fix (item 3, this PR) | Add `evictionProbeSkips` and `evictionProbeSkipCount()`; check `_legacyPublishBlocker` before probing; fail closed on `probeSnapshot` errors in `sweepIdleSessions`. |
+| `packages/sdk/src/session-manager.ts` | Product fix (item 3, this PR) | Add the private counter `evictionProbeSkips`; check `_legacyPublishBlocker` before probing; fail closed on `probeSnapshot` errors in `sweepIdleSessions`. |
 | `packages/sdk/test/local/turn-lifecycle.test.js` | New regression tests (item 3, this PR) | Append five tests covering probe rejection, skip counting, tracing, versioned and legacy recovery, bare 404 end-to-end, and dirty-dir reclaim without probing. |
 | `docs/formal/session-orchestration/SnapshotStore.tla` | New TLA+ model (this PR) | Directed model of blob session storage across two workers covering `commitSnapshot` CAS, `hydrate`, `dehydrate`, `checkpoint`, sweeps, worker exit, and lock loss. |
 | `docs/formal/session-orchestration/tlc-templates.json` | Packet template (this PR) | Register `SnapshotStore` constant order and formatting template. |
@@ -47,7 +47,7 @@ function isBlobNotFound(error: any): boolean {
 
 Append a `describe("issue 317: sweepIdleSessions fails closed on snapshot probe errors", ...)` block to `packages/sdk/test/local/turn-lifecycle.test.js`:
 
-1. Unmarked folder with HTTP 503 probe failure: `sweepIdleSessions` returns `0` with no `checkpoint` or `dehydrate`. Local folder and candidate entry stay, `evictionProbeSkipCount()` is `1`, and a warning trace fires.
+1. Unmarked folder with HTTP 503 probe failure: `sweepIdleSessions` returns `0` with no `checkpoint` or `dehydrate`. Local folder and candidate entry stay, `evictionProbeSkips` is `1`, and a warning trace fires.
 2. Recovery as versioned head: sweep 2 probes a versioned head and returns `1`. It deletes the stale unmarked folder with zero uploads and removes the candidate entry.
 3. Recovery as legacy-only folder: sweep 1 fails the probe and skips with count `1`. Sweep 2 probes `{ exists: false, version: 0 }`, runs legacy dehydrate, and returns `1`.
 4. End-to-end with `SessionBlobStore`: a bare HTTP 404 rejects `probeSnapshot`. `sweepIdleSessions` returns `0`, uploads nothing, keeps the local folder, counts `1` skip, and traces a warning.
@@ -58,7 +58,7 @@ Append a `describe("issue 317: sweepIdleSessions fails closed on snapshot probe 
 Edit `packages/sdk/src/session-manager.ts`:
 
 1. Import `type SnapshotProbe` from `./snapshot-protocol.js`.
-2. Add `private evictionProbeSkips = 0;` and public `evictionProbeSkipCount(): number`.
+2. Add `private evictionProbeSkips = 0;`. It has no public accessor: the tests read the field.
 3. In `sweepIdleSessions`, compute `publishBlocker` before probing so blocked dirty/cut unmarked folders still delete locally without probing.
 4. For clean unmarked folders on a versioned-capable store, probe inside `try`/`catch`; on error increment `evictionProbeSkips`, trace a warning, and `return`.
 5. Re-check `this._drainKeepsCut(sessionId)` after the probe and reuse `probedHead` below.
@@ -101,7 +101,6 @@ if (dirExists && !committedMarker && !publishBlocker && this.sessionStore && sup
 | Target | Location | Commit |
 |---|---|---|
 | `SessionManager.sweepIdleSessions` | `packages/sdk/src/session-manager.ts:2689-2795` | `c953b0eb996ba73319e79bfc1d63e6531ce73349` |
-| `SessionManager.evictionProbeSkipCount` | `packages/sdk/src/session-manager.ts:5176-5178` | `c953b0eb996ba73319e79bfc1d63e6531ce73349` |
 | `SessionManager` legacy publish paths | `packages/sdk/src/session-manager.ts:4495-4764`, `packages/sdk/src/session-manager.ts:5130-5144` | `c953b0eb996ba73319e79bfc1d63e6531ce73349` |
 | `SessionBlobStore` fail-closed methods (PR `#499`) | `packages/sdk/src/blob-store.ts:237-454`, `packages/sdk/src/blob-store.ts:626-766`, `packages/sdk/src/blob-store.ts:1250-1253` | `c953b0eb996ba73319e79bfc1d63e6531ce73349` |
 | Formal packet runner and checker | `docs/formal/session-orchestration/run-tlc.sh`, `docs/formal/session-orchestration/check-packet.sh` | `c953b0eb996ba73319e79bfc1d63e6531ce73349` |

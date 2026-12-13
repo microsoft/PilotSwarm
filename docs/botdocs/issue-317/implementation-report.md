@@ -16,7 +16,7 @@ A third pass closed all three in both session stores; the model has 88 cases. Se
 |---|---|---|
 | `packages/sdk/src/blob-store.ts` (PR `#499`, in base) | Added `isBlobNotFound(error)`; narrowed `headSnapshot` 404 check; rethrew probe errors in `dehydrate` and `checkpoint`. | Stops transient HEAD failures and non-`BlobNotFound` 404s from overwriting a versioned epoch-0 snapshot. |
 | `packages/sdk/test/local/blob-store.test.js` (PR `#499`, in base) | Added four fail-closed regression tests and `getProperties` 404 `BlobNotFound` stubs on three existing fake blob clients. | Verifies items 1 and 2 under 503, timeout, non-`BlobNotFound` 404, and recovery without changing any assertion. |
-| `packages/sdk/src/session-manager.ts` (this PR) | Checked `_legacyPublishBlocker` before probing; removed `.catch(() => null)` on `probeSnapshot` in `sweepIdleSessions`; skip clean unmarked sessions before teardown on probe error; increment `evictionProbeSkips` (`evictionProbeSkipCount()`); emit warning trace. | Stops idle and drain sweeps from entering legacy dehydrate on probe failure while preserving dirty/cut reclaim and workspace release during outages. |
+| `packages/sdk/src/session-manager.ts` (this PR) | Checked `_legacyPublishBlocker` before probing; removed `.catch(() => null)` on `probeSnapshot` in `sweepIdleSessions`; skip clean unmarked sessions before teardown on probe error; increment the private counter `evictionProbeSkips`; emit warning trace. | Stops idle and drain sweeps from entering legacy dehydrate on probe failure while preserving dirty/cut reclaim and workspace release during outages. |
 | `packages/sdk/test/local/turn-lifecycle.test.js` (this PR) | Appended five new regression tests for `sweepIdleSessions` probe failures, skip counting, tracing, versioned and legacy recovery, bare 404 end-to-end, and dirty-dir reclaim without probing. | Verifies item 3 with zero edits to existing tests. |
 | `docs/formal/session-orchestration/SnapshotStore.tla` + packet files (this PR) | Added standalone `SnapshotStore.tla`, `tlc-templates.json` entry, 26 cases in `cases.json` and `cases.tsv`, `CORRESPONDENCE-c953b0eb-ss1.md`, `README.md` rows and assumption-discharge line, and refreshed `SHA256SUMS`. | Formally verifies the two-worker blob storage protocol and fault isolation across `main`, `pr499`, and `fix`. |
 | `docs/botdocs/issue-317/*.md` (this PR) | Rewrote all four docs preserving PR `#499` facts and covering item 3, the formal model, and review rounds. | Documents the complete issue `#317` solution, compatibility, tests, and TLC receipts. |
@@ -515,7 +515,7 @@ The fixes after round 2 were not reviewed again, because the task allowed two ro
 ## Compatibility
 
 - No public SDK export, method signature, `sweepIdleSessions` return type, event shape, blob name, metadata format, SQL migration, or orchestration version changed.
-- `SessionManager.evictionProbeSkipCount()` is purely additive.
+- `SessionManager` gains no public member. The skip counter `evictionProbeSkips` is private, and only tests read it.
 - `CHANGELOG.md` has an entry under "Unreleased" since the third pass.
 - Third pass: a legacy `checkpoint` or `dehydrate` can throw the lost-write error; a hydrate can throw the removed-root error. Both keep the local state safe.
 - Existing models `RuntimeLoss.tla`, `WorkerShutdown.tla`, `SnapshotWarmDrop.tla`, and `TurnCommit.tla` were not edited.

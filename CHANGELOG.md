@@ -78,7 +78,7 @@ turns (Fixes #317). No setting, event or public signature changes.
 
 - `SessionManager.sweepIdleSessions()` skips a clean unmarked session when its
   snapshot probe fails, and keeps the local folder. It no longer falls through
-  to a legacy dehydrate. `evictionProbeSkipCount()` counts the skips.
+  to a legacy dehydrate. Each skip writes a warning trace.
 - A legacy `checkpoint()` or `dehydrate()` writes only if the stored snapshot
   is still the one that it probed. `SessionBlobStore` sends `If-Match` on the
   probed ETag, or `If-None-Match: *`; `FilesystemSessionStore` checks under its

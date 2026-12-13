@@ -1509,7 +1509,7 @@ export class SessionManager {
     private sessionLocks = new Map<string, Promise<void>>();
     /** Last local activity per session — feeds the autonomous eviction clock. */
     private sessionLastTouchedAt = new Map<string, number>();
-    /** Number of idle/drain eviction attempts skipped because snapshot probing failed (issue #317). */
+    /** Number of idle/drain eviction attempts skipped because snapshot probing failed (issue #317). Read by tests only. */
     private evictionProbeSkips = 0;
     private readonly adminScope: AdminScope;
 
@@ -5586,11 +5586,6 @@ export class SessionManager {
      */
     shutdownCount(): number {
         return this.shutdownsBegun;
-    }
-
-    /** Number of idle or drain eviction attempts skipped because snapshot probing failed (issue #317). */
-    evictionProbeSkipCount(): number {
-        return this.evictionProbeSkips;
     }
 
     /** A start of the worker: a new runtime generation, which is not draining and has no cut turn. */

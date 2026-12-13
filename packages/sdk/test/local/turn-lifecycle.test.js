@@ -840,7 +840,7 @@ describe("issue 317: sweepIdleSessions fails closed on snapshot probe errors", (
             expect(store.dehydrate).not.toHaveBeenCalled();
             expect(fs.existsSync(h.sessionDir)).toBe(true);
             expect(manager.sessionLastTouchedAt.has(h.sessionId)).toBe(true);
-            expect(manager.evictionProbeSkipCount()).toBe(1);
+            expect(manager.evictionProbeSkips).toBe(1);
             expect(warnSpy.mock.calls.some((args) =>
                 String(args[0]).includes(`session=${h.sessionId}`) && String(args[0]).includes("eviction skipped: snapshot probe failed")
             )).toBe(true);
@@ -872,13 +872,13 @@ describe("issue 317: sweepIdleSessions fails closed on snapshot probe errors", (
             manager.sessionLastTouchedAt.set(h.sessionId, Date.now() - 60_000);
 
             expect(await manager.sweepIdleSessions(1_000)).toBe(0);
-            expect(manager.evictionProbeSkipCount()).toBe(1);
+            expect(manager.evictionProbeSkips).toBe(1);
             expect(fs.existsSync(h.sessionDir)).toBe(true);
             expect(store.checkpoint).not.toHaveBeenCalled();
             expect(store.dehydrate).not.toHaveBeenCalled();
 
             expect(await manager.sweepIdleSessions(1_000)).toBe(1);
-            expect(manager.evictionProbeSkipCount()).toBe(1);
+            expect(manager.evictionProbeSkips).toBe(1);
             expect(fs.existsSync(h.sessionDir)).toBe(false);
             expect(manager.sessionLastTouchedAt.has(h.sessionId)).toBe(false);
             expect(store.checkpoint).not.toHaveBeenCalled();
@@ -912,7 +912,7 @@ describe("issue 317: sweepIdleSessions fails closed on snapshot probe errors", (
             manager.sessionLastTouchedAt.set(h.sessionId, Date.now() - 60_000);
 
             expect(await manager.sweepIdleSessions(1_000)).toBe(0);
-            expect(manager.evictionProbeSkipCount()).toBe(1);
+            expect(manager.evictionProbeSkips).toBe(1);
             expect(fs.existsSync(h.sessionDir)).toBe(true);
             expect(checkpointSpy).not.toHaveBeenCalled();
             expect(dehydrateSpy).not.toHaveBeenCalled();
@@ -958,7 +958,7 @@ describe("issue 317: sweepIdleSessions fails closed on snapshot probe errors", (
             expect(uploads).toEqual([]);
             expect(fs.existsSync(h.sessionDir)).toBe(true);
             expect(manager.sessionLastTouchedAt.has(h.sessionId)).toBe(true);
-            expect(manager.evictionProbeSkipCount()).toBe(1);
+            expect(manager.evictionProbeSkips).toBe(1);
             expect(warnSpy.mock.calls.some((args) =>
                 String(args[0]).includes(`session=${h.sessionId}`) && String(args[0]).includes("eviction skipped: snapshot probe failed")
             )).toBe(true);
@@ -991,6 +991,6 @@ describe("issue 317: sweepIdleSessions fails closed on snapshot probe errors", (
         expect(store.dehydrate).not.toHaveBeenCalled();
         expect(fs.existsSync(h.sessionDir)).toBe(false);
         expect(manager.sessionLastTouchedAt.has(h.sessionId)).toBe(false);
-        expect(manager.evictionProbeSkipCount()).toBe(0);
+        expect(manager.evictionProbeSkips).toBe(0);
     });
 });

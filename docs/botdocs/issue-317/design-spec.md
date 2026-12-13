@@ -72,7 +72,7 @@ If `probeSnapshot` throws for a clean unmarked folder, the sweep skips that sess
 |---|---|---|---|
 | Earlier | Worker B commits turn 1 (`t1`) as version 1. | Versioned (`psver=1`, `t1`) | Stale, unmarked copy |
 | 1 | Worker A runs `sweepIdleSessions`. `probeSnapshot("s-317")` rejects with HTTP 503. | Versioned (`psver=1`, `t1`) | Stale, unmarked copy |
-| 2 | **Changed:** The sweep catches the 503, increments `evictionProbeSkipCount()`, logs a warning trace, and returns. Neither `checkpoint` nor `dehydrate` runs. | Versioned (`psver=1`, `t1`) | Preserved; stays a candidate |
+| 2 | **Changed:** The sweep catches the 503, increments the private counter `evictionProbeSkips`, logs a warning trace, and returns. Neither `checkpoint` nor `dehydrate` runs. | Versioned (`psver=1`, `t1`) | Preserved; stays a candidate |
 | 3 | Worker B finishes turn 2 (`baseVersion=1`) and commits version 2 (`t2`). | Versioned (`psver=2`, `t2`) | Stale, unmarked copy |
 | 4 | Later, storage recovers. Worker A runs `sweepIdleSessions`, probes version 2, and deletes its stale unmarked folder without uploading. | Versioned (`psver=2`, `t2`) | Reclaimed safely |
 
@@ -82,7 +82,7 @@ If `probeSnapshot` throws for a clean unmarked folder, the sweep skips that sess
 |---|---|---|---|
 | 1 | Worker A runs `sweepIdleSessions` on a clean unmarked folder. A gateway returns HTTP 404 with no error code (or `ContainerNotFound`). | Versioned (`psver=1`, `t1`) | Stale, unmarked copy |
 | 2 | **Changed:** `headSnapshot` checks `isBlobNotFound(error)`, sees `false`, and rethrows the 404 error. | Versioned (`psver=1`, `t1`) | Stale, unmarked copy |
-| 3 | **Changed:** `sweepIdleSessions` skips the session, increments `evictionProbeSkipCount()`, emits a warning trace, and makes no legacy upload. | Versioned (`psver=1`, `t1`) | Preserved; stays a candidate |
+| 3 | **Changed:** `sweepIdleSessions` skips the session, increments the private counter `evictionProbeSkips`, emits a warning trace, and makes no legacy upload. | Versioned (`psver=1`, `t1`) | Preserved; stays a candidate |
 
 ### Formal Model Overview (Plain English)
 
@@ -402,19 +402,19 @@ The same cases in mode `pass2` still fail, so the model can still show each defe
 | Give the filesystem store an ETag for legacy writes | Its CAS lock already puts the check and the write in one locked step. The lock's own limit is open decision OD-1. |
 | Keep `probeSnapshot(...).catch(() => null)` in `sweepIdleSessions` and rely only on `blob-store.ts` | Still disconnects warm handles, releases workspaces, triggers redundant failing `checkpoint` and `dehydrate` probes, and fails open on custom stores without the blob fence. |
 | Probe before checking `_legacyPublishBlocker` in `sweepIdleSessions` | Holds dirty or cut first-turn folders, warm handles, workspaces, and background shells during a storage outage even though both branches delete them without upload. Checking `_legacyPublishBlocker` first preserves `#376` and `#382` reclaim behavior. |
-| Change `sweepIdleSessions` return type to `{ reclaimed, skipped }` | Breaks existing callers and tests expecting `Promise<number>`. Adding a read-only `evictionProbeSkipCount()` method preserves compatibility. |
+| Change `sweepIdleSessions` return type to `{ reclaimed, skipped }` | Breaks existing callers and tests expecting `Promise<number>`. A private counter, `evictionProbeSkips`, keeps the return type. Only tests read it. |
 | Fold storage probe modeling into `RuntimeLoss.tla` or `TurnCommit.tla` | Explodes existing model state spaces and violates the directed-model architecture of `docs/formal/session-orchestration/`. |
 
 ## Compatibility and Risks
 
 | Surface | Compatibility |
 |---|---|
-| SDK exports, `sweepIdleSessions` return type, event shapes, blob keys, metadata | Unchanged (`evictionProbeSkipCount()` is purely additive). |
+| SDK exports, `sweepIdleSessions` return type, event shapes, blob keys, metadata | Unchanged. The skip counter is a private field, with no public accessor. |
 | Live Azure Storage Blob and test fakes | Live Azure returns 404 with `details.errorCode: "BlobNotFound"`; fakes without `getProperties` throw `TypeError` (updated in PR `#499`). |
 | Outage and drain behavior | Clean unmarked folders wait on disk; marked and blocked dirty/cut folders still reclaim locally without probing. |
 
 - Public SDK exports, method signatures, `sweepIdleSessions` return type (`Promise<number>`), event types, blob naming, and stored metadata formats stay unchanged.
-- `SessionManager.evictionProbeSkipCount()` is purely additive.
+- `SessionManager` gains no public member. The skip counter `evictionProbeSkips` is private.
 - Live Azure Storage Blob returns HTTP 404 with `details.errorCode: "BlobNotFound"` for missing blobs, so empty-store behavior is preserved.
 - Any unit test fake `containerClient` that omits `getProperties` throws `TypeError` instead of falling through to legacy upload. All three such fakes in this repository were updated in PR `#499` under the owner relaxation below.
 - During a storage outage, clean unmarked idle sessions remain on disk (with warm handles and workspaces untouched) until a later sweep succeeds. Marked folders and dirty or cut unmarked folders (`_legacyPublishBlocker`) still reclaim locally and release workspaces with zero storage probes.
