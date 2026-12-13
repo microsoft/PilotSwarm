@@ -49,7 +49,7 @@ Exact file and line citations appear in the Source References table at the botto
 
 ## The fix
 
-Raise `WORKFLOW_CHILD_BUDGET_MAX` to `100` and export `MAX_SUB_AGENTS = WORKFLOW_CHILD_BUDGET_MAX` in orchestration `1.0.88`. Count every non-ended sub-agent state (`pending`, `running`, `waiting`, `idle`, `input_required`, `error`) plus every active or claimed Workflow on every path. Format every refusal through `childBudgetWords` and `spawnAgentBudgetRefusal`.
+Raise `WORKFLOW_CHILD_BUDGET_MAX` to `100` and update `MAX_SUB_AGENTS` to literal `100` in orchestration `1.0.88`. Count every non-ended sub-agent state (`pending`, `running`, `waiting`, `idle`, `input_required`, `error`) plus every active or claimed Workflow on every path. Format every refusal identically through `childBudgetWords`, `spawnAgentBudgetRefusal`, and matching literal text in orchestration `1.0.88` (pinned by unit test so freezing `1.0.88` stays replay-safe).
 
 ### Same repro with the fix
 
@@ -58,7 +58,7 @@ Raise `WORKFLOW_CHILD_BUDGET_MAX` to `100` and export `MAX_SUB_AGENTS = WORKFLOW
 | 1 | `P` spawns 100 sub-agents that each finish one turn and go `idle`. | 100 | 100 |
 | 2 | `P` calls `spawn_agent` for child 101 inside a turn. | 100 | 100 (same rule) |
 | 3 | **Differs:** `spawnAgentAdmission` runs `childBudgetCountSql`, which now includes `idle`. | 100 (refused) | 100 (refused) |
-| 4 | `spawn_agent` returns `[SYSTEM: spawn_agent failed — This session already has 100 sub-agents and active Workflows that have not ended, idle ones included (max 100). Complete, cancel, or delete finished sub-agents, or wait for Workflows to end, before starting more.]`. | 100 | 100 |
+| 4 | `spawn_agent` returns `[SYSTEM: spawn_agent failed — This session already has 100 sub-agents and active Workflows that have not ended, idle ones included (max 100). Complete, cancel, or delete finished or failed sub-agents, or wait for Workflows to end, before starting more.]`. | 100 | 100 |
 | 5 | No child session row is created. Both paths give the same answer and exact text. | 100 (right) | 100 (right) |
 
 ### Second path: parent already over 100 on upgrade
@@ -68,7 +68,7 @@ Suppose a long-lived parent `P` already holds 137 non-ended idle children when a
 | Step | What happens | Non-ended child count | Caller result |
 |---|---|---|---|
 | 1 | Deployment upgrades. Existing 137 idle children stay untouched and continue working normally. | 137 | no interruption |
-| 2 | `P` calls `spawn_agent` or starts a Workflow. | 137 | refused with `CHILD_LIMIT` stating `137` and `(max 100)` |
+| 2 | `P` calls `spawn_agent` in-turn or starts a Workflow. | 137 | `spawn_agent` returns the `[SYSTEM: spawn_agent failed — ...]` text; Workflow `Start` and atomic creation throw `CHILD_LIMIT` naming `137` and `(max 100)`. |
 | 3 | `P` (or the user) completes, cancels, or deletes 38 finished children. | 99 | slots freed |
 | 4 | `P` calls `spawn_agent` or starts a Workflow again. | 100 | accepted |
 
@@ -78,9 +78,9 @@ Suppose a long-lived parent `P` already holds 137 non-ended idle children when a
 
 | Path | Refusal text |
 |---|---|
-| `spawnAgentAdmission` (catalog or fallback) | `[SYSTEM: spawn_agent failed — This session already has <N> sub-agents and active Workflows that have not ended, idle ones included (max <M>). Complete, cancel, or delete finished sub-agents, or wait for Workflows to end, before starting more.]` |
-| `handleSubAgentAction` (orchestration `1.0.88`) | Identical to `spawnAgentAdmission` via `spawnAgentBudgetRefusal`. |
-| `PgSessionCatalog.requireChildBudgetLocked` | `This session already has <N> sub-agents and active Workflows that have not ended, idle ones included (max <M>). Complete, cancel, or delete finished sub-agents, or wait for Workflows to end, before starting more.` (error code `CHILD_LIMIT`). |
+| `spawnAgentAdmission` (catalog or fallback) | `[SYSTEM: spawn_agent failed — This session already has <N> sub-agents and active Workflows that have not ended, idle ones included (max <M>). Complete, cancel, or delete finished or failed sub-agents, or wait for Workflows to end, before starting more.]` |
+| `handleSubAgentAction` (orchestration `1.0.88`) | Identical literal text, pinned against `spawnAgentBudgetRefusal` in `spawn-agent-child-budget.test.mjs`. |
+| `PgSessionCatalog.requireChildBudgetLocked` | `This session already has <N> sub-agents and active Workflows that have not ended, idle ones included (max <M>). Complete, cancel, or delete finished or failed sub-agents, or wait for Workflows to end, before starting more.` (error code `CHILD_LIMIT`). |
 | `requireWorkflowStartLimits` and `SessionDefinitionStore.requireChildBudgetLocked` | Same `childBudgetWords` sentence followed by ` Nothing was started.` (error code `CHILD_LIMIT`). |
 
 ## What the fix does not cover
@@ -90,7 +90,8 @@ Suppose a long-lived parent `P` already holds 137 non-ended idle children when a
 | Frozen orchestration `1.0.87` and earlier | Frozen versions stay byte-identical and keep `MAX_SUB_AGENTS = 50` until an instance continues as new onto `1.0.88`. On normal workers, the in-turn bridge already runs the updated 100-child rule. |
 | System, service, and soft-deleted sessions | System agents (`is_system = TRUE`), service sessions such as Workflow test benches (`service_kind IS NOT NULL`), and soft-deleted rows (`deleted_at IS NOT NULL`) never count. |
 | Ended Workflows | Workflows whose live run ended (`completed`, `failed`, `cancelled`, `stopped`) do not count. Only live runs in `admitted`, `running`, or `paused` and un-admitted claims with a non-deleted definition count. |
-| Child in `error` state after retry exhaustion | In `1.0.88`, retry exhaustion leaves CMS `state = 'error'` (not ended) while notifying the parent with `type=failed`. CMS counts the child until the parent closes it; `state.subAgents` marks it `failed`. Normal deployments use the CMS count. |
+| Child in `error` state after retry exhaustion | In `1.0.88`, retry exhaustion leaves CMS `state = 'error'` while notifying the parent with `type=failed ... state=failed`. `applyChildUpdate` marks that child `failed` in `state.subAgents`, so a parent may think it finished while CMS still counts its slot until closed. On the orchestration path, if `activeCount` passes, `spawnChildSession` still enforces the atomic CMS cap and returns `[SYSTEM: spawn_agent failed: ...]` instead of `spawnAgentBudgetRefusal`. The refusal text explicitly names finished or failed sub-agents so parents know to close them. |
+| Workflow sessions as parents | Agent-step sessions are children of their Workflow session (`parent_session_id = workflowSessionId`), and `spawn` steps count `runningChildren(workflowSessionId)`. A `session: continue` agent step stays `idle` until the run ends, so it now counts toward the Workflow's 100-child cap. The cap doubled from 50 to 100. This only restricts Workflows holding over 50 idle continued agent sessions plus child Workflows totaling 100 or more. |
 | `list_sessions` row limit | `list_sessions` caps results at `limit <= 100`. For parents holding more than 100 children, use `check_agents` or the operator SQL query below. |
 
 ## Rejected alternatives
@@ -100,6 +101,7 @@ Suppose a long-lived parent `P` already holds 137 non-ended idle children when a
 | Count only `pending` and `running` everywhere | Owner directed keeping the 0.8.25 intent: idle children stay alive and must count until closed. |
 | Add a flag, env var, or config knob for the cap | Owner values forbid adding new primitives when a fixed limit at the right layer solves the problem. |
 | Open orchestration `1.0.89` | Base branch PR #511 already opened unreleased `1.0.88` and froze `1.0.87`. Updating `1.0.88` in place avoids an extra unused version. |
+| Import `WORKFLOW_CHILD_BUDGET_MAX` or `spawnAgentBudgetRefusal` inside `orchestration/` | If `1.0.88` is later frozen, importing mutable shared constants would allow future edits to alter replayed history. Keeping literals in `orchestration/` plus a unit parity pin keeps freezes replay-safe. |
 | Use `c.state NOT IN (...)` without updating `CHILD_BUDGET_AGENT_STATES` | Leaves the exported `CHILD_BUDGET_AGENT_STATES` constant out of sync with SQL and the catalog-less fallback. |
 
 ## Compatibility and risks
@@ -110,17 +112,17 @@ This branch stacks on PR #511 (`waldemort/issue-193-session-delete-reports-sessi
 
 ### Upgrade note
 
-Upgrading from 0.8.25 raises the cap from 50 to 100. The in-turn path now counts every non-ended sub-agent, including `idle`, `waiting`, `input_required`, and `error`. Existing children are never stopped or deleted on upgrade. A parent already holding 100 or more non-ended children gets `CHILD_LIMIT` on its next spawn or Workflow `Start`. It must close enough children to drop below 100 before starting more.
+Upgrading from 0.8.25 raises the cap from 50 to 100. The in-turn path now counts every non-ended sub-agent, including `idle`, `waiting`, `input_required`, and `error`. Existing children are never stopped or deleted on upgrade. A parent already holding 100 or more non-ended children is refused on its next spawn or Workflow `Start`. It must close enough children to drop below 100 first. Workflow sessions acting as parents now also count their idle `session: continue` agent-step sessions against the 100-child cap.
 
 ### How a person sees the count
 
 No new tool or flag is needed. Three existing surfaces show the count before and after upgrade:
 
-1. **Operator pre-upgrade SQL check (PostgreSQL CMS):** run the exact budget query grouped by parent to list every parent at or above 100 before upgrading.
+1. **Operator pre-upgrade SQL check (PostgreSQL CMS):** this is `childBudgetCountSql` grouped by `parent_session_id`. It uses the default CMS schema `copilot_sessions` (`DEFAULT_CMS_SCHEMA`). Substitute your configured `PILOTSWARM_CMS_SCHEMA` if overridden; Workflow tables live in the same schema.
 
 ```sql
 SELECT c.parent_session_id, count(*)::int AS active_children
-FROM pilotswarm.sessions c
+FROM copilot_sessions.sessions c
 WHERE c.parent_session_id IS NOT NULL
   AND c.deleted_at IS NULL
   AND c.is_system IS NOT TRUE
@@ -130,15 +132,15 @@ WHERE c.parent_session_id IS NOT NULL
       AND c.state IN ('pending', 'running', 'waiting', 'idle', 'input_required', 'error'))
     OR (c.session_kind = 'workflow' AND (
       EXISTS (
-        SELECT 1 FROM pilotswarm.workflow_runs r
+        SELECT 1 FROM copilot_sessions.workflow_runs r
         WHERE r.workflow_session_id = c.session_id
           AND r.mode = 'live'
           AND r.status IN ('admitted', 'running', 'paused')
       )
       OR (c.creation_config -> 'workflow' ? 'sessionPin'
-          AND NOT EXISTS (SELECT 1 FROM pilotswarm.workflow_runs r WHERE r.workflow_session_id = c.session_id)
+          AND NOT EXISTS (SELECT 1 FROM copilot_sessions.workflow_runs r WHERE r.workflow_session_id = c.session_id)
           AND NOT EXISTS (
-            SELECT 1 FROM pilotswarm.session_workflow_definitions sd
+            SELECT 1 FROM copilot_sessions.session_workflow_definitions sd
             WHERE sd.definition_id = c.creation_config -> 'workflow' -> 'sessionPin' ->> 'definitionId'
               AND sd.deleted_at IS NOT NULL
           ))
@@ -152,6 +154,10 @@ ORDER BY active_children DESC;
 2. **Inside a session:** call `check_agents` with `full: true` to list every direct sub-agent and its status without a 100-row cap, or call `list_sessions(parent_session_id="<parent-id>", include_children=true, limit=100)`.
 3. **Portal, MCP, and SDK:** open the parent's session tree in the Portal, call MCP `list_agents(parent_session_id="<parent-id>")`, or filter `mgmt.listSessions()` by `parentSessionId` and non-ended status.
 
+### Release note plan
+
+Per batch rules, `CHANGELOG.md` is not edited in this PR. The proposed changelog entry goes in `implementation-report.md` during publish. It covers the 100-child limit, the unified non-ended rule on all paths, the upgrade note, and the 0.8.25 wording correction.
+
 ### Formal verification check
 
 No existing TLA+ model in `docs/formal/` covers `child-budget.ts`, `spawnAgentAdmission`, or the `MAX_SUB_AGENTS` check in `handleSubAgentAction`. This change updates only the limit constant, state set, and refusal string; it does not alter transaction locks, lock ordering, or orchestration yield sequences.
@@ -160,8 +166,8 @@ No existing TLA+ model in `docs/formal/` covers `child-budget.ts`, `spawnAgentAd
 
 | Rule | Why needed | Exact files, values, and assertions touched | Owner approval |
 |---|---|---|---|
-| `orchestration-version` | Orchestration `1.0.88` must raise `MAX_SUB_AGENTS` from 50 to 100 and align its refusal text with `child-budget.ts`. | `packages/sdk/src/orchestration/state.ts` (`MAX_SUB_AGENTS`: `50` -> `WORKFLOW_CHILD_BUDGET_MAX` = `100`); `packages/sdk/src/orchestration/agents.ts` (use `spawnAgentBudgetRefusal`). All frozen versions (`1.0.87` and earlier) are untouched. | Affan Dar (2026-12-12 21:09 PST): change unreleased `1.0.88` in place from base PR #511; do not open a new version. |
-| `existing-test-edit` | Five existing test files assert the old limit `50`, the old `["pending", "running"]` filter, or the old refusal wording. | `packages/sdk/test/unit/workflow-child-budget.test.mjs` (`50`->`100`, `49`->`99`, `CHILD_BUDGET_AGENT_STATES`, refusal text, fallback count); `packages/sdk/test/unit/workflow-scripts-gate.test.mjs` (`50`->`100`, `49`->`99`, refusal regex); `packages/sdk/test/local/child-lifecycle-parent-view.test.js` (`49/50`->`99/100`, `MAX_SUB_AGENTS` `50`->`100`, refusal regex); `packages/sdk/test/local/workflow-start-limits.test.js` (`idle` now counted, `49/50`->`99/100`, refusal regex); `packages/sdk/test/local/workflow-child-spawn-store.test.js` (`50`->`100`). | Affan Dar (2026-12-12 21:09 PST): edit existing tests asserting `50`, old refusal text, or pending/running-only count. |
+| `orchestration-version` | Orchestration `1.0.88` must raise `MAX_SUB_AGENTS` from 50 to 100 and align its refusal text with `child-budget.ts`. | `packages/sdk/src/orchestration/state.ts` (literal `MAX_SUB_AGENTS`: `50` -> `100`); `packages/sdk/src/orchestration/agents.ts` (literal refusal text matching `spawnAgentBudgetRefusal`). Both stay literals for freeze replay safety. All frozen versions (`1.0.87` and earlier) are untouched. | Affan Dar (2026-12-12 21:09 PST): change unreleased `1.0.88` in place from base PR #511; do not open a new version. |
+| `existing-test-edit` | Six existing test files assert or document the old limit `50`, the old `["pending", "running"]` filter, or the old refusal wording. | `packages/sdk/test/unit/workflow-child-budget.test.mjs` (`50`->`100`, `49`->`99`, `CHILD_BUDGET_AGENT_STATES`, refusal text, fallback count); `packages/sdk/test/unit/workflow-scripts-gate.test.mjs` (`50`->`100`, `49`->`99`, test title, refusal regex); `packages/sdk/test/local/child-lifecycle-parent-view.test.js` (`49/50`->`99/100`, `MAX_SUB_AGENTS` `50`->`100`, refusal regex); `packages/sdk/test/local/workflow-start-limits.test.js` (header comment, `idle` counted, `49/50`->`99/100`, refusal regex); `packages/sdk/test/local/workflow-child-spawn-store.test.js` (header comment, `50`->`100`); `packages/sdk/test/local/workflow-start-review.test.js` (header, title, and comments `49/50`->`99/100`). | Affan Dar (2026-12-12 21:09 PST): edit existing tests asserting `50`, old refusal text, or pending/running-only count. |
 | `documented-limit` | Docs and workflow skills state the old cap `50` and old "running only" wording. | `docs/user-guide/workflows.md` (50->100, non-ended rule); `docs/architecture/system.md` (50->100); `docs/architecture/orchestration/design.md` (`MAX_SUB_AGENTS = 50`->`100`); `packages/sdk/plugins/workflow/skills/workflow-limits/SKILL.md` (50->100, non-ended rule); `packages/sdk/plugins/workflow/skills/workflow-patterns/SKILL.md` (`max 50`->`max 100`). Proposed changelog entry goes in `implementation-report.md` (not `CHANGELOG.md`). | Affan Dar (2026-12-12 21:09 PST): update every documented place from 50 to 100 and the one rule. |
 
 ## Source References
@@ -169,6 +175,7 @@ No existing TLA+ model in `docs/formal/` covers `child-budget.ts`, `spawnAgentAd
 | Claim | File and Line | Commit |
 |---|---|---|
 | Shared budget constant, state list, SQL, refusal text, and `spawnAgentAdmission` | `packages/sdk/src/child-budget.ts:15-81` | `c04e176c4` |
+| Default CMS schema `copilot_sessions` and `PILOTSWARM_CMS_SCHEMA` | `packages/sdk/src/storage-config.ts:6`, `packages/sdk/src/storage-config.ts:205` | `c04e176c4` |
 | Orchestration `1.0.88` `MAX_SUB_AGENTS` constant | `packages/sdk/src/orchestration/state.ts:581` | `c04e176c4` |
 | Orchestration `1.0.88` `handleSubAgentAction` cap check and refusal | `packages/sdk/src/orchestration/agents.ts:866-876` | `c04e176c4` |
 | Orchestration `1.0.88` `isSubAgentTerminalStatus` | `packages/sdk/src/orchestration/agents.ts:30-32` | `c04e176c4` |

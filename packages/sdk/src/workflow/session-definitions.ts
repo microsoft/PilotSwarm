@@ -62,8 +62,8 @@ import {
 /**
  * Stage 2.4 / I9: Start keeps spawn_agent's depth and child-budget limits under one effectiveLevel rule.
  * Nothing goes past WORKFLOW_START_MAX_NESTING_LEVEL (2): the first Workflow in a chain is free (+0), each later
- * Workflow adds +1, and an agent step sits at its Workflow's level (+0). A session's running sub-agents and active
- * Workflows share one budget of WORKFLOW_START_MAX_RUNNING_CHILDREN.
+ * Workflow adds +1, and an agent step sits at its Workflow's level (+0). A session's sub-agents that have not ended
+ * (idle ones included) and active Workflows share one budget of WORKFLOW_START_MAX_RUNNING_CHILDREN.
  */
 export const WORKFLOW_START_MAX_NESTING_LEVEL = SESSION_MAX_NESTING_LEVEL;
 export const WORKFLOW_START_MAX_RUNNING_CHILDREN = WORKFLOW_CHILD_BUDGET_MAX;

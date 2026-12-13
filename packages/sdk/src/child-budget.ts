@@ -49,7 +49,7 @@ export function childBudgetCountSql(s: string): string {
 
 /** The refusal's words, the same for spawn_agent (in-turn and orchestrated) and Workflow Start. */
 export function childBudgetWords(count: number, max: number = WORKFLOW_CHILD_BUDGET_MAX): string {
-    return `This session already has ${count} sub-agents and active Workflows that have not ended, idle ones included (max ${max}). Complete, cancel, or delete finished sub-agents, or wait for Workflows to end, before starting more.`;
+    return `This session already has ${count} sub-agents and active Workflows that have not ended, idle ones included (max ${max}). Complete, cancel, or delete finished or failed sub-agents, or wait for Workflows to end, before starting more.`;
 }
 
 /** The refusal's words for spawn_agent, shared by spawnAgentAdmission and handleSubAgentAction. */

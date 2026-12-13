@@ -1,4 +1,3 @@
-import { spawnAgentBudgetRefusal } from "../child-budget.js";
 import { formatSessionTimestamp } from "../session-list-timestamps.js";
 import { applySessionWorkspaceSelection } from "../workspace.js";
 import type {
@@ -870,7 +869,11 @@ export function* handleSubAgentAction(
             const activeCount = state.subAgents.filter(a => !isSubAgentTerminalStatus(a.status)).length;
             if (activeCount >= MAX_SUB_AGENTS) {
                 ctx.traceInfo(`[orch] spawn_agent denied: ${activeCount}/${MAX_SUB_AGENTS} agents not ended`);
-                queueFollowup(runtime, spawnAgentBudgetRefusal(activeCount, MAX_SUB_AGENTS));
+                // Kept as a literal (not imported from child-budget.ts) so freezing 1.0.88 pins its replay text;
+                // exact parity with spawnAgentBudgetRefusal is asserted in test/unit/spawn-agent-child-budget.test.mjs.
+                queueFollowup(runtime,
+                    `[SYSTEM: spawn_agent failed — This session already has ${activeCount} sub-agents and active Workflows that have not ended, idle ones included (max ${MAX_SUB_AGENTS}). ` +
+                    `Complete, cancel, or delete finished or failed sub-agents, or wait for Workflows to end, before starting more.]`);
                 return true;
             }
 

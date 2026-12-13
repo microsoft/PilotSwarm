@@ -1,7 +1,7 @@
 /**
- * Stage 2.4 (PR 235 2b893906), on PostgreSQL: Start keeps spawn_agent's budget of running children. The session's running
- * children are its running sub-agents and its Workflows whose live run is active; not its idle or ended sub-agents, its
- * system or service sessions (an agent's test benches) or its deleted ones. At 50, Start is refused (CHILD_LIMIT) and
+ * Stage 2.4 (PR 235 2b893906; issue 515), on PostgreSQL: Start keeps spawn_agent's budget of non-ended children. Counted
+ * children are sub-agents that have not ended (idle ones included) and Workflows whose live run is active; not ended sub-agents,
+ * system or service sessions (an agent's test benches) or deleted ones. At 100, Start is refused (CHILD_LIMIT) and
  * nothing is made; the depth limit refuses a session at the deepest level (WORKFLOW_NESTING_LIMIT).
  * No model, no controller: a started run stays admitted (a recording duroxide client stands in for the dispatch).
  */

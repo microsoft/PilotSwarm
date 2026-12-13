@@ -3,7 +3,7 @@
  * - T5: Start with a Workflow parent (internal spawn mode) writes parent_session_id, session_definition_id,
  *       session_revision, sessionPin.ownerSessionId, start_operation_id ("spawn:<nx>"), and increments parent budget.
  * - T6: Same spawn key twice replays the same child; same key with different inputs throws OPERATION_CONFLICT.
- * - T7: Spawn at 50 running children (CHILD_LIMIT), from level-2 Workflow (WORKFLOW_NESTING_LIMIT), and invalid inputs
+ * - T7: Spawn at 100 non-ended children (CHILD_LIMIT), from level-2 Workflow (WORKFLOW_NESTING_LIMIT), and invalid inputs
  *       (WORKFLOW_INPUT_INVALID) all refuse and leave no child rows.
  * - C1 true race: claim child session -> end parent by real recordSessionCommand("cancel") -> run store.createDefinition
  *       -> refused (RUN_ENDED), zero child definition/run rows; replay of an earlier committed spawn still succeeds.

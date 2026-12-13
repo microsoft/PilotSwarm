@@ -228,9 +228,9 @@ test("d52e5ed2: a session definition's Start gates the revision it would start b
 });
 
 // Stage 2.4 (PR 235 2b893906): Start keeps spawn_agent's limits, after the scripts gate and before the binding is captured or
-// anything is made: a session at the deepest level starts no Workflow, and a session with 50 running children (sub-agents and
-// active Workflows) starts no more. A repeat of a start that made its Workflow is not refused by it.
-test("stage 2.4: Start keeps spawn_agent's depth limit and its budget of 50 running children", async () => {
+// anything is made: a session at the deepest level starts no Workflow, and a session with 100 non-ended children (sub-agents
+// and active Workflows) starts no more. A repeat of a start that made its Workflow is not refused by it.
+test("stage 2.4: Start keeps spawn_agent's depth limit and its budget of 100 non-ended children", async () => {
     const compiled = compileWorkflow(WAIT_YAML);
     let running = 0;
     let made = null;

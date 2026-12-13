@@ -34,7 +34,7 @@ test("the count: non-ended sub-agents, Workflows with an active live run or a St
         "c.state IN ('pending', 'running', 'waiting', 'idle', 'input_required', 'error')", "r.mode = 'live' AND r.status IN ('admitted', 'running', 'paused')", "c.creation_config -> 'workflow' ? 'sessionPin'"]) {
         assert.ok(sql.includes(part), part);
     }
-    assert.equal(childBudgetWords(100), "This session already has 100 sub-agents and active Workflows that have not ended, idle ones included (max 100). Complete, cancel, or delete finished sub-agents, or wait for Workflows to end, before starting more.");
+    assert.equal(childBudgetWords(100), "This session already has 100 sub-agents and active Workflows that have not ended, idle ones included (max 100). Complete, cancel, or delete finished or failed sub-agents, or wait for Workflows to end, before starting more.");
 });
 
 test("spawn_agent's creation (the catalog): the session locked, then counted; a full budget refuses; a retry is not counted", async () => {
@@ -90,7 +90,7 @@ test("spawn_agent: the shared budget's count, and the creation counts it again u
     const children = [{ status: "running" }, { status: "running", isSystem: true }, { status: "pending" }, { status: "idle" }, { status: "completed" }];
     const plain = await spawnAgentAdmission({ parentSessionId: "chat", max: 3, directChildren: async () => children });
     assert.equal(plain.count, 3);
-    assert.equal(plain.refusal, "[SYSTEM: spawn_agent failed — This session already has 3 sub-agents and active Workflows that have not ended, idle ones included (max 3). Complete, cancel, or delete finished sub-agents, or wait for Workflows to end, before starting more.]");
+    assert.equal(plain.refusal, "[SYSTEM: spawn_agent failed — This session already has 3 sub-agents and active Workflows that have not ended, idle ones included (max 3). Complete, cancel, or delete finished or failed sub-agents, or wait for Workflows to end, before starting more.]");
     // Both spawn paths pass the budget.
     const proxy = readFileSync(fileURLToPath(new URL("../../src/session-proxy.ts", import.meta.url)), "utf8");
     assert.match(proxy, /\.\.\.spawnAgentCreationBudget\(agentIsSystem, MAX_SUB_AGENTS\)/);

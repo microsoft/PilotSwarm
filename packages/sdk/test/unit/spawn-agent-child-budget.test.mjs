@@ -7,10 +7,13 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import {
     CHILD_BUDGET_AGENT_STATES,
     childBudgetWords,
     spawnAgentAdmission,
+    spawnAgentBudgetRefusal,
     WORKFLOW_CHILD_BUDGET_MAX,
 } from "../../dist/child-budget.js";
 import { WORKFLOW_START_MAX_RUNNING_CHILDREN } from "../../dist/workflow/session-definitions.js";
@@ -87,13 +90,16 @@ test("in-turn spawnAgentAdmission fallback counts every non-ended state includin
             { status: "idle" },
             { status: "input_required" },
             { status: "error" },
+            { status: undefined },
+            {},
             { status: "completed" },
             { status: "cancelled" },
             { status: "failed" },
             { status: "running", isSystem: true },
+            { status: undefined, isSystem: true },
         ],
     });
-    assert.equal(mixed.count, 6);
+    assert.equal(mixed.count, 8);
     assert.equal(mixed.refusal, null);
 });
 
@@ -143,4 +149,18 @@ test("in-turn spawnAgentAdmission and orchestration 1.0.88 produce the exact sam
         })),
     ]);
     assert.equal(recoveredOrch.refused, false);
+});
+
+test("replay-safety pin and session-proxy atomic CHILD_LIMIT catch formatting", () => {
+    const stateSrc = readFileSync(fileURLToPath(new URL("../../src/orchestration/state.ts", import.meta.url)), "utf8");
+    const agentsSrc = readFileSync(fileURLToPath(new URL("../../src/orchestration/agents.ts", import.meta.url)), "utf8");
+    assert.doesNotMatch(stateSrc, /from\s+["'][^"']*child-budget/, "1.0.88 state.ts must not import child-budget.ts");
+    assert.doesNotMatch(agentsSrc, /from\s+["'][^"']*child-budget/, "1.0.88 agents.ts must not import child-budget.ts");
+    assert.match(stateSrc, /^export const MAX_SUB_AGENTS = 100;$/m);
+
+    const proxySrc = readFileSync(fileURLToPath(new URL("../../src/session-proxy.ts", import.meta.url)), "utf8");
+    const expectedSnippet = `if (err?.code === "CHILD_LIMIT" && !createdChildSessionId) {`;
+    assert.ok(proxySrc.includes(expectedSnippet), "session-proxy checks err.code === CHILD_LIMIT before fallback error formatting");
+    assert.ok(proxySrc.includes("return `[SYSTEM: spawn_agent failed — ${err.message}]`;"), "session-proxy formats atomic CHILD_LIMIT with em-dash");
+    assert.equal(`[SYSTEM: spawn_agent failed — ${childBudgetWords(100, 100)}]`, spawnAgentBudgetRefusal(100, 100));
 });
