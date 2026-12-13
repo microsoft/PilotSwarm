@@ -4147,8 +4147,8 @@ export function registerActivities(
                         return spawnNestingRefusal(callerLevel, maxNestingLevel, insideWorkflow);
                     }
 
-                    // S2RT-F3: the shared budget's own count (sub-agents pending or running, and active Workflows), as Start
-                    // counts it; the creation below counts it again under the session's lock (child-budget.ts, spawnAgentAdmission).
+                    // S2RT-F3 / issue 515: the shared budget's own count (every sub-agent that has not ended, idle ones included,
+                    // and active Workflows), as Start counts it; the creation below counts it again under the session's lock.
                     const admission = await spawnAgentAdmission({ parentSessionId: input.sessionId, max: MAX_SUB_AGENTS,
                         countBudgetChildren: catalog?.countBudgetChildren ? id => catalog.countBudgetChildren!(id) : null,
                         directChildren: loadDirectChildSessions });
@@ -4467,6 +4467,9 @@ export function registerActivities(
                         `You can also use check_agents to poll status, ` +
                         `or message_agent to send instructions.]`;
                 } catch (err: any) {
+                    if (err?.code === "CHILD_LIMIT" && !createdChildSessionId) {
+                        return `[SYSTEM: spawn_agent failed — ${err.message}]`;
+                    }
                     return `[SYSTEM: spawn_agent failed: ${err?.message || String(err)}${createdChildSessionId
                         ? ` Child session ${createdChildSessionId} already exists; do not repeat this spawn. Rename it in the portal, then use message_agent with the original task, or use delete_agent before retrying.` : ""}]`;
                 }

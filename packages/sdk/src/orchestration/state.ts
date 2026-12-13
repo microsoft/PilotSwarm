@@ -578,7 +578,9 @@ export function workspaceRetryDelayMs(step: number, retryAfterMs: unknown, sched
 }
 
 export const MAX_RETRIES = 3;
-export const MAX_SUB_AGENTS = 50;
+// Kept as a literal (not imported from child-budget.ts) so freezing 1.0.88 pins its replay-sensitive cap;
+// parity with WORKFLOW_CHILD_BUDGET_MAX is asserted in test/unit/spawn-agent-child-budget.test.mjs.
+export const MAX_SUB_AGENTS = 100;
 export const MAX_NESTING_LEVEL = 2;
 export const CHILD_UPDATE_BATCH_MS = 30_000;
 
