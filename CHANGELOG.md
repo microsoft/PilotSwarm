@@ -63,14 +63,18 @@ its first prompt as a `user.message` with its real sender and the marker
 `bootstrap: true` (#513). Before, the worker recorded no bootstrap prompt, and
 the transcript started at the agent's first answer. The portal and the
 terminal draw the first prompt as one collapsed row named after its sender,
-and the session dump prints it as `First prompt (<sender>)`. Orchestration
-1.0.88 keeps the bootstrap flag on a retry and on the fresh attempt after a
-lossy handoff, so every attempt of the first prompt leaves one record, and the
-worker reads no transcript. A kickoff that a budget or workspace gate holds is
-recorded with its sender and the marker. Sessions created before this release
-are unchanged: an opening prompt whose retry orchestration 1.0.87 or older
-built can miss its row or show twice. Runtime bootstrap prompts
-(`Continue on <model>.`, wake-ups) stay unrecorded.
+and the session dump prints it as `First prompt (<sender>)`. The first prompt
+has one record, however many attempts its turn takes, except in three cases of
+a prompt that a budget or workspace gate holds. The design document
+(`docs/botdocs/issue-513/design-spec.md`) names them. Orchestration 1.0.88
+keeps the bootstrap flag on a retry and on the fresh attempt after a lossy
+handoff, and the worker reads no transcript. One bit, `promptRecorded`, says
+that a record step wrote the record: the turn activity's result sets it, and
+the next attempt carries it. A budget or workspace gate that holds a kickoff
+records it with its sender and the marker, and only when no record exists.
+Sessions created before this release are unchanged: an opening prompt whose
+retry orchestration 1.0.87 or older built can miss its row or show twice.
+Runtime bootstrap prompts (`Continue on <model>.`, wake-ups) stay unrecorded.
 
 ### Copilot SDK 2 keeps image attachments on a session's own GitHub token
 

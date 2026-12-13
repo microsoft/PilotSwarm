@@ -205,44 +205,98 @@ Model limits of this change:
 - A child in a retry backoff reads `error`, as a parked child does. The model has one `reworkedChild` flag and no backoff step.
 - `wait_for_agents` and the count for the 100-child limit read the same list. The model covers only the interrupted wait.
 
-## Audit fix of 2026-12-13: the opening prompt is recorded once (issue #513)
+## Delta review of 2026-12-13: a listing that shows a child in state error (ruling R5)
 
-Finding 1 of the same audit. `OpeningPrompt.tla` is a new directed model. No other model of the folder covers
-which prompt records a turn writes. One action, `Attempt`, is one attempt of the opening prompt together with
-the orchestration's step after it. Five code comments name it.
+A child that used up its retries is parked in state `error`. A child whose turn failed after a new prompt is in a
+retry backoff, and it reads `error` too: it retries by itself. The parent remembers both as `failed`
+(`SeenActive` is false for them). At `1dd04397` the parent dropped the rest of an interrupted wait for a child in a backoff.
+Orchestration 1.0.87 has no such rule and keeps the wait.
 
 | Model | Code | `TLA+:` comment | What it says |
 |---|---|---|---|
-| The attempt's input: `mark`, `retry`, `told` | `orchestration/turn.ts` `processPrompt`, the `runTurn` input (`bootstrap`, `retryCount`, `promptRecorded`) | `turn.ts`, at the field `promptRecorded` | An attempt carries the prompt's bootstrap flag, its retry count, and whether an earlier attempt returned. |
-| `Push` and `Opening`, Mode `"fix"` | `session-proxy.ts` `runTurn`, `recordsPrompt`; `isSessionOpeningPrompt` | `session-proxy.ts`, above `recordsPrompt` | An opening prompt gives its record to turn start unless `promptRecorded` is set. Any other prompt gives it on a first attempt. |
-| `wrote`, `high'` | Migration 0109, `cms_turn_start`: `p_turn > v_high`, then `turn_high = p_turn` | none (SQL of release 0.8.25) | One transaction writes a record without ids only on the turn's first start. `high = 0` stands for `turn_high = -1`. |
-| `mark' = mark` | `orchestration/turn.ts` `retryContinueOverrides`: `bootstrapPrompt: true` on both phases | `turn.ts`, above the function | A retry keeps its prompt's flag. |
-| `told'` after `out = "error"`, and `idx' = idx + 1` | `orchestration/turn.ts` `handleTurnResult`, case `error`: `promptRecorded` in the retry context, set for a bootstrap prompt with a sender | `turn.ts`, at that field | An attempt that returned ran its turn start, and its retry has the next turn index. The model's prompt has the flag and a sender. Any other prompt never gets the field. |
-| `next = "handoff"`: `retry' = 0`, `mark` and `told` kept | `orchestration/turn.ts` `handleConnectionClosedRetry`: `ownedRetryOverrides(..., true, rc.promptRecorded)` with `retryCount: 0` | `turn.ts`, at that call | The fresh attempt after a lossy handoff keeps the flag and `promptRecorded`. |
-| `told` across a continue-as-new | `orchestration/state.ts` `OwnedRetry.promptRecorded`, `restoreOwnedRetry`, `ownedRetryOverrides`; `queue.ts`, the dispatch of the owed retry | none | The model has one execution. The carry is covered by the native test. |
-| `Repeat` | A new message with the same text and sender: the same worker rule, with no flag | none | It is a first attempt at a new turn index. |
-| Mode `"transcript"` | `session-proxy.ts` at `9f31fc9b`: `mayRerunOpeningPrompt`, `openingPromptRerunState` | none (removed code) | Only the first attempt has the flag. The worker reads the transcript: empty, recorded, or other. |
-| Mode `"first_only"` | `orchestration_1_0_87/turn.ts` `retryContinueOverrides` with the worker of the fix | none (frozen code) | A later attempt has no flag and no `promptRecorded`. |
+| `backoffChild`, `parkedChild`, `ErrorListed` | The post-turn listing of `refreshTrackedSubAgents`: a child whose `status` is `error` | none | The listing shows a child in state `error`. It cannot say whether the child is parked or retries by itself. |
+| `ListingResolves`, DropMode `"drop_resolved_child"` | `orchestration/turn.ts` `childListingResolvesWait`; `processPrompt` passes it to `handleTurnResult` as `childListingVerified` | `turn.ts`, in `childListingResolvesWait` (`FinishReply`) | The listing lets the rule decide only when it was read and shows no child in state `error`. |
+| `ListingResolves`, DropMode `"error_child_resolves"` | The same call at `1dd04397`: `childListing !== null` | none (earlier code) | Every listing that was read lets the rule decide. |
+| `SeenActive(ac, rw, bk)` | `orchestration/agents.ts` `refreshTrackedSubAgents`, `worksAgain` | `agents.ts`, above `const worksAgain` (`SeenActive`) | Unchanged code. A listing that shows `error` keeps the remembered `failed`, so the list never shows a child in a backoff as active. |
 
-| Case | Mode and fault | Result |
+| Case | Mode | Result |
 |---|---|---|
-| `op.fix` | `fix` | PASS on `AtMostOnce`, `RecordedWhenStarted`, `OpeningMarked` and `RepeatRecorded`: 954 states generated, 562 distinct states. |
+| `timer.wait-drop-resolved-child` | The fix | PASS on all 8 invariants, with the new `ErrorListingKeepsWait`: 29,866 states generated, 29,431 distinct states. |
+| `comparison.wait-1-0-88-error-child-resolves` | 1.0.88 at `1dd04397` | Expected safety violation: `ActiveChildKeepsWait`. The trace ends with a child in a backoff and `outcome = "dropped"`. |
+| `wit.wait-keep-backoff-child` | The fix | Expected reachability counterexample: a wait with a child in a backoff reaches `outcome = "resumed"`. |
+| `wit.wait-keep-parked-child` | The fix | Expected reachability counterexample: a wait with only a parked child reaches `outcome = "resumed"`. |
+
+`NoDuplicateTurnAfterResolvedChild` now requires a listing with no child in state `error`. A parked child keeps the wait, as on 1.0.87.
+The repository test is `packages/sdk/test/local/child-retry-backoff-parent.test.js`, on the real 1.0.88 orchestration.
+
+Model limits of this change:
+
+- One flag stands for the kind of the one child that is at work. A reworked child and a child in a backoff at the same time are not modelled.
+- `wait_for_agents` and the count for the 100-child limit read the parent's list. The model covers only the interrupted wait.
+
+## Audit fix and delta review of 2026-12-13: the opening prompt is recorded once (issue #513)
+
+Finding 1 of the same audit, and rulings R1 to R3 of the review of the audit-fix delta (head `1dd04397`).
+`OpeningPrompt.tla` is a directed model. No other model of the folder covers which prompt records a turn writes.
+`Attempt` is one attempt of the opening prompt that no gate refuses, together with the orchestration's step after it.
+`Hold` is one attempt that a gate refuses, together with the hold path. Code comments name both.
+
+| Model | Code | `TLA+:` comment | What it says |
+|---|---|---|---|
+| The attempt's input: `mark`, `retry`, `told` | `orchestration/turn.ts` `processPrompt`, the `runTurn` input (`bootstrap`, `retryCount`, `promptRecorded`) | `turn.ts`, at the field `promptRecorded` (`Attempt`) | An attempt carries the prompt's bootstrap flag, its retry count, and the bit. |
+| `Push` and `Opening`, Mode `"fix"` | `session-proxy.ts` `runTurn`, `recordsPrompt`; `isSessionOpeningPrompt` | `session-proxy.ts`, above `recordsPrompt` (`Attempt`) | An opening prompt gives its record to turn start unless the bit is set. Any other prompt gives it on a first attempt. |
+| `wrote`, `high'` | Migration 0109, `cms_turn_start`: `p_turn > v_high`, then `turn_high = p_turn` | none (SQL of release 0.8.25) | One transaction writes a record without ids only on the turn's first start. `high = 0` stands for `turn_high = -1`. |
+| `confirmed` | `session-proxy.ts` `runTurn`: `openingRecordOffered`, and `openingRecorded` after `tc.started = true` | `session-proxy.ts`, after `tc.started = true` (`Attempt`) | Turn start took the record: it wrote it, or the turn index had started before. |
+| `RowKnows` | `session-proxy.ts` `withOpeningRecord`: the read of the session row, `turnHigh >= tc.turn`, when the attempt did not start its turn | `session-proxy.ts`, above `withOpeningRecord` (`Attempt, Hold`) | An attempt that ends before its turn start learns that its turn index already started. |
+| `mark' = mark` | `orchestration/turn.ts` `retryContinueOverrides`: `bootstrapPrompt: true` on both phases | `turn.ts`, above the function (`Attempt`) | A retry keeps its prompt's flag. |
+| `ToldAfter`, Mode `"fix"` | `orchestration/turn.ts` `handleTurnResult`, case `error`: `promptRecorded: result.promptRecorded === true` | `turn.ts`, at that field (`Attempt`) | The retry gets the result's bit. An error before turn start sets it only when the session row says so. A throw gives no result and keeps the bit. |
+| `idx' = idx + 1` for `"error"` and `"error_before"` | `orchestration/turn.ts` `processPrompt`: `state.iteration++` for every result that is no gate refusal | none | A returned error raises the turn index, also one returned before turn start. |
+| `next = "handoff"`: `retry' = 0`, `mark` and `told` kept | `orchestration/turn.ts` `handleConnectionClosedRetry`: `ownedRetryOverrides(..., true, rc.promptRecorded)` with `retryCount: 0` | `turn.ts`, at that call (`Attempt`) | The fresh attempt after a lossy handoff keeps the flag and the bit. |
+| `told` across a continue-as-new | `orchestration/state.ts` `OwnedRetry.promptRecorded`, `restoreOwnedRetry`, `ownedRetryOverrides`; `queue.ts`, the dispatch of the owed retry | none | The model has one execution. The carry is covered by the native tests. |
+| `Hold`, `HoldKnows`, Mode `"fix"` | `orchestration/turn.ts` `heldPromptRecorded`, `holdForWorkspace`, the budget hold in `handleTurnResult`, and `if (!alreadyRecorded)` in `stashBudgetRefusedPrompt` | `turn.ts`, above `if (!alreadyRecorded)` (`Hold`) | The hold path writes the record only when the refused attempt's result has no bit. The result has it when the input had it, or when the session row says so. |
+| `phase' = "done"` after `Hold` | `orchestration/turn.ts` `stashBudgetRefusedPrompt`: the prompt goes to `state.budgetStash`; `processPrompt` sends it as `stashedPrompts` | none | A later turn gives the held prompt to the model. No step records it again. |
+| `Repeat` | A new message with the same text and sender: the same worker rule, with no flag | none | It is a first attempt at a new turn index. |
+| Mode `"returned"` | The code at `1dd04397`: `promptRecorded: isBootstrap === true && sender !== undefined` in the error case; `state.retryCount > 0` in `holdForWorkspace`; no rule in the budget hold | none (earlier code) | Every returned error sets the bit. The workspace hold takes a retry for recorded. The budget hold always writes. |
+| Mode `"transcript"` | `session-proxy.ts` at `9f31fc9b`: `mayRerunOpeningPrompt`, `openingPromptRerunState` | none (removed code) | Only the first attempt has the flag. The worker reads the transcript: empty, recorded, or other. |
+| Mode `"first_only"` | `orchestration_1_0_87/turn.ts` `retryContinueOverrides` with the worker of the fix | none (frozen code) | A later attempt has no flag and no bit. |
+
+| Case | Mode and environment | Result |
+|---|---|---|
+| `op.fix` | `fix`, with early returned errors and both gates | PASS on `AtMostOnce`, `RecordedWhenStarted`, `Delivered`, `OpeningMarked` and `RepeatRecorded`: 12,044 states generated, 7,793 distinct states. |
+| `comparison.op-returned-records-once` | `returned`, no early error, no gate | PASS on the same five promises. |
+| `comparison.op-returned-early-error` | `returned`, early returned errors | Expected violation of `Delivered`: an error before turn start, and the retry that completes records nothing. |
+| `comparison.op-returned-workspace-hold-lost` | `returned`, the workspace gate | Expected violation of `Delivered`: a throw before turn start, and the hold on the retry writes nothing. |
+| `comparison.op-returned-workspace-hold-twice` | `returned`, the workspace gate | Expected violation of `AtMostOnce`: the hold on the fresh attempt after a lossy handoff writes a second record. |
+| `comparison.op-returned-budget-hold-twice` | `returned`, the budget gate | Expected violation of `AtMostOnce`: the hold on a later attempt writes a second record. |
 | `comparison.op-transcript-records-once` | `transcript`, reads work | PASS on `AtMostOnce`, `RecordedWhenStarted` and `OpeningMarked`. |
 | `comparison.op-transcript-foreign-handoff` | `transcript`, another prompt's lossy handoff | Expected violation of `RepeatRecorded`: audit finding 1, first case. |
 | `comparison.op-transcript-own-handoff` | `transcript` | Expected violation of `RepeatRecorded`. A trace that TLC found beside the audit's: the opening prompt's own handoff, after which no attempt starts a turn. |
 | `comparison.op-transcript-read-fails` | `transcript`, a read can fail | Expected violation of `AtMostOnce`: audit finding 1, second case. |
 | `comparison.op-first-only-missing-row` | `first_only` | Expected violation of `RecordedWhenStarted`: the known limit. |
 | `comparison.op-first-only-second-copy` | `first_only` | Expected violation of `AtMostOnce`: the known limit. |
-| `fault.op-no-recorded` | `fix`, the orchestration never sends `promptRecorded` | Expected violation of `AtMostOnce`. |
+| `fault.op-no-recorded` | `fix`, the orchestration never sends the bit | Expected violation of `AtMostOnce`. |
 | `fault.op-retry-never-records` | `fix`, the worker records on a first attempt only | Expected violation of `RecordedWhenStarted`. |
-| `wit.op-retry-records`, `wit.op-fresh-attempt-skips`, `wit.op-repeat-after-foreign-handoff` | `fix` | 3 of 3 expected reachability counterexamples. |
+| `fault.op-bit-on-return` | `fix`, every returned error sets the bit | Expected violation of `Delivered`. |
+| `fault.op-ignores-row` | `fix`, no read of the session row | Expected violation of `AtMostOnce`. |
+| `fault.op-hold-ignores-bit` | `fix`, the hold path reads only the session row | Expected violation of `AtMostOnce`. |
+| The 8 `wit.op-*` cases | `fix`, with early returned errors and both gates | 8 of 8 expected reachability counterexamples. |
 
-Repository tests: `packages/sdk/test/local/opening-prompt-record.test.js` runs the worker's rule on each kind of
-attempt, with the two cases of the audit. `opening-prompt-native.test.js` reads the attempts' inputs from the
-real orchestration, on 1.0.88 and on the frozen 1.0.83.
+The witnesses reach these states: a retry writes the record; the fresh attempt after a lossy handoff starts its turn and writes nothing;
+a repeat after another prompt's handoff is recorded; an attempt after an early returned error writes the record;
+an early returned error learns from the session row; the hold path writes for a later attempt; it skips by the bit; it skips by the row.
+
+TLC found one trace on the first form of the fix. An attempt writes the record and throws. The retry returns an error before turn start,
+and the next attempt writes a second record. That form read the session row only for a gate's wait. The read now runs on every early end.
+`fault.op-ignores-row` keeps the trace.
+
+Repository tests: `packages/sdk/test/local/opening-prompt-record.test.js` runs the worker's rule on each kind of attempt.
+`opening-prompt-native.test.js` reads the attempts' inputs from the real orchestration, on 1.0.88 and on the frozen 1.0.83.
+`opening-prompt-gates.test.js` runs the early error, the trace above and the workspace gate on the real orchestration.
+`opening-prompt-held.test.js` runs the budget gate and the admission read with the real activity and the real turn end.
 
 Model limits of this change:
 
-- `RecordedWhenStarted` rests on one fact of the worker: every result that `runTurn` returns comes after its turn start. The model has no attempt that returns before it.
-- Four things are not modelled: an opening prompt with client message ids, and the activity name without turn control. Also a gate that holds the prompt, and more than one lossy handoff.
+- The hold path's write is one activity that runs once. A write whose reply is lost, and that runs again, is not modelled. It is the same for every held prompt.
+- An earlier attempt can still run on a worker that lost its lock. A turn that it starts after a later attempt was refused is not modelled.
+- Four more things are not modelled: an opening prompt with client message ids, and the activity name without turn control. Also more than one lossy handoff, and the turn that gives a held prompt to the model.
 - The model has one session and one opening prompt. Another prompt appears only as its lossy handoff event (`ForeignHandoffStep`).

@@ -300,10 +300,10 @@ export interface DurableSessionState {
  * handoff, whose retry never adopts (its count 0 and no key).
  *
  * Issue 513 (1.0.88): `bootstrap` is the prompt's own flag, kept by every
- * attempt of the prompt. `promptRecorded` is set once an attempt of a bootstrap
- * prompt with a sender returned a result: that attempt ran its turn start,
- * which wrote the prompt's record. It is absent otherwise (so the owed retry
- * of any other prompt keeps its shape), and in an input that 1.0.87 or older
+ * attempt of the prompt. `promptRecorded` is set once a record step confirmed
+ * the record of a session's opening prompt (a bootstrap prompt with a
+ * sender): the turn activity's result says so. It is absent otherwise (so the
+ * owed retry of any other prompt keeps its shape), and in an input that 1.0.87 or older
  * wrote.
  */
 export interface OwnedRetry {
@@ -370,8 +370,8 @@ export function restoreOwnedRetry(raw: unknown, path = "$.ownedRetry"): OwnedRet
  * thrown turn, the thrown attempt's key. The pending prompt's own fields are
  * not read: they stay the follow-ups', and the input carries them as any
  * continue-as-new does. `fresh`, a lossy handoff's retry, has count 0 and no
- * key, so it never adopts a saved turn. `promptRecorded` (issue 513): an
- * attempt of the prompt returned a result, so the prompt's record is written.
+ * key, so it never adopts a saved turn. `promptRecorded` (issue 513): a
+ * record step confirmed the opening prompt's record.
  */
 export function ownedRetryOverrides(retry: Partial<OrchestrationInput>, fresh = false, promptRecorded = false): Partial<OrchestrationInput> {
     const { prompt, bootstrapPrompt, requiredTool, cycleOrigin, clientMessageIds, sender, attachments, retryCount, thrownTurnKey, ...rest } = retry;
