@@ -389,10 +389,13 @@ describe('a parent wait that a retry-exhausted child interrupted (issue 517, orc
         expect(h.turns[2].prompt).toMatch(/The \d+ second wait is now complete\./);
     });
 
-    it('drops the wait while the child stays parked in error, as for an idle child', async () => {
+    // A listing that shows error does not say whether the child is parked or in a retry backoff after a new prompt.
+    // A child in a backoff retries by itself, so the wait is not known to be done with (ruling R5, part b).
+    it('keeps the wait while the listing shows the child in error, parked or in a retry backoff, as 1.0.87 keeps it', async () => {
         const h = scenario('error');
         expect(await runParent(h)).toBe('idle');
-        expect(h.turns).toHaveLength(2);
-        expect(waitsCompleted(h)).toHaveLength(0);
+        expect(h.turns, 'the wait resumes and fires').toHaveLength(3);
+        expect(waitsCompleted(h)).toHaveLength(1);
+        expect(h.turns[2].prompt).toMatch(/The \d+ second wait is now complete\./);
     });
 });
