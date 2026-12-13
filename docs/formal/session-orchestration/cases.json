@@ -10073,6 +10073,82 @@
   }
  },
  {
+  "id": "comparison.wait-1-0-88-stale-failed-child",
+  "module": "TimerInterrupt",
+  "config": "comparison.wait-1-0-88-stale-failed-child.cfg",
+  "mode": "comparison",
+  "expected": "safety",
+  "meaning": "reference-earlier-code",
+  "note": "1.0.88 before the audit fix of 2026-12-13: a child remembered as failed that works again is not seen as active; violates ActiveChildKeepsWait",
+  "constants": {
+   "Kind": "\"wait\"",
+   "Rule": "\"release\"",
+   "MaxDelay": "2",
+   "InterruptSources": "{\"user\", \"child_update\", \"workflow_ended\", \"workflow_other\", \"model_switch\"}",
+   "DropMode": "\"stale_failed_child\""
+  },
+  "invariants": [
+   "TypeOK",
+   "ActiveChildKeepsWait"
+  ],
+  "properties": [],
+  "section": "scenario-timer-interrupt-drop",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Kind": "\"wait\"",
+    "Rule": "\"release\"",
+    "MaxDelay": "2",
+    "InterruptSources": "{\"user\", \"child_update\", \"workflow_ended\", \"workflow_other\", \"model_switch\"}",
+    "DropMode": "\"stale_failed_child\""
+   },
+   "invariants": [
+    "TypeOK",
+    "ActiveChildKeepsWait"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "wit.wait-keep-reworked-child",
+  "module": "TimerInterrupt",
+  "config": "wit.wait-keep-reworked-child.cfg",
+  "mode": "witness",
+  "expected": "safety",
+  "meaning": "witness",
+  "note": "non-vacuity witness: child_update wait with reworkedChild=TRUE reaches outcome=resumed",
+  "constants": {
+   "Kind": "\"wait\"",
+   "Rule": "\"release\"",
+   "MaxDelay": "2",
+   "InterruptSources": "{\"user\", \"child_update\", \"workflow_ended\", \"workflow_other\", \"model_switch\"}",
+   "DropMode": "\"drop_resolved_child\""
+  },
+  "invariants": [
+   "TypeOK",
+   "Wit_ReworkedChildResumes"
+  ],
+  "properties": [],
+  "section": "scenario-timer-interrupt-drop",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Kind": "\"wait\"",
+    "Rule": "\"release\"",
+    "MaxDelay": "2",
+    "InterruptSources": "{\"user\", \"child_update\", \"workflow_ended\", \"workflow_other\", \"model_switch\"}",
+    "DropMode": "\"drop_resolved_child\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Wit_ReworkedChildResumes"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
   "id": "ss.safety-none",
   "module": "SnapshotStore",
   "config": "ss.safety-none.cfg",
