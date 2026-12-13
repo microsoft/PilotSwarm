@@ -21,7 +21,6 @@ import {
     lookUpDeferredChildStatuses,
     refreshTrackedSubAgents,
     settleDeferredChildStatusLookups,
-    type ChildListingEntry,
 } from "./agents.js";
 import {
     applyAgentWorkspaceExtrasChange,
@@ -871,7 +870,7 @@ export function* processPrompt(
     }
     yield* drainLeadingQueuedScheduleActions(runtime, prompt);
 
-    yield* handleTurnResult(runtime, result, prompt, cycleOrigin, clientMessageIds, promptIsBootstrap, requiredTool, sender, attachments, childListingResolvesWait(childListing));
+    yield* handleTurnResult(runtime, result, prompt, cycleOrigin, clientMessageIds, promptIsBootstrap, requiredTool, sender, attachments, childListing !== null);
 }
 
 // ─── Post-turn continuation: resume timers / re-arm schedules / go idle ───
@@ -880,16 +879,6 @@ export function* processPrompt(
 // stop-turn path shares identical scheduling semantics: stopping a turn must
 // not silently kill a recurring session's cron loop or a resumable wait
 // (stop-turn plan, edge E9).
-
-/**
- * Whether the listing that was read after the turn lets the leftover-wait rule below decide (issue 517). It does
- * not when the read failed, or when it shows a child in state error. That child is parked after its retries or in a
- * retry backoff. The listing cannot say which, and a child in a backoff retries by itself. The wait then resumes.
- */
-function childListingResolvesWait(childListing: ChildListingEntry[] | null): boolean {
-    // TLA+: docs/formal/session-orchestration/TimerInterrupt.tla FinishReply
-    return childListing !== null && !childListing.some((child) => !child.isSystem && child.status === "error");
-}
 
 function hasActiveChildrenOrWorkflows(state: DurableSessionState): boolean {
     if (state.waitingForAgentIds && state.waitingForAgentIds.length > 0) return true;
@@ -925,8 +914,8 @@ function* schedulePostTurnContinuation(
     // 1.0.88 (issue #517): a wait interrupted by a child update or child
     // workflow end notice is dropped once the interrupting turn finishes with
     // a final answer and no active child, workflow, or queued child action
-    // remains. Stop, user prompts, model switches, failed child refreshes, and
-    // a child that the refresh shows in state error keep the resumed wait.
+    // remains. Stop, user prompts, model switches, and failed child refreshes
+    // keep the resumed wait.
     // TLA+: docs/formal/session-orchestration/TimerInterrupt.tla FinishReply
     if (
         continuationOptions?.dropResolvedChildWait
