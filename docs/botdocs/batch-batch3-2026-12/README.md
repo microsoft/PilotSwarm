@@ -30,9 +30,9 @@ These points need a decision or a look from @affandar. None of them blocks the b
 | 4 | Issue `#518` edits two existing tests | The owner allowed the edit and asked to review it. | Listed both tests in "Existing tests changed (for owner review)". |
 | 5 | The blob store tests against real Azure storage did not run | The dev workspace has no Azure storage account for tests. The conditional old-format upload of `#508` ran against an in-memory container that enforces the same conditions. | Listed `npm run test:local:snapshot-blob` as not run. Nothing was faked. |
 | 6 | The turn consistency model describes main, not the merged code | The model of `#507` has switches for three changes of this batch. Its default cases keep those switches off. | Ran all 184 cases as written. The re-bind to the merged code is a follow-up, see "Formal models". |
-| 7 | An independent audit reported eight findings | The batch workflow's own audit did not finish: its model was rate-limited. A separate read-only audit then ran on head `02f91ea5`. | Five findings are fixed, each with tests. One is a follow-up. The owner accepted one (point 3). One waits for the owner: point 8. See "Audit findings and what was done". |
+| 7 | An independent audit reported eight findings | The batch workflow's own audit did not finish: its model was rate-limited. A separate read-only audit then ran on head `02f91ea5`. | Five findings are fixed, each with tests. One is a follow-up. The owner accepted one (point 3). One waits for the owner: point 8. A second review then read the fixes, and its findings are handled too. See "Audit findings and what was done" and "Review of the audit fixes". |
 | 8 | Issue `#513`: the recorded first message has one new field | The stored `user.message` event of a first prompt carries `bootstrap: true`. Event readers receive that added field. The audit asks for the owner's approval. | Kept the field. No code changed. |
-| 9 | Issue `#518`: a failed image check has a new reason value | The stored event `runtime.attachment_dropped` can carry the reason `vision_check_failed`. Before, a failed check was stored as `no_vision_support`. | Kept the reason value, as instructed. The event no longer carries the upstream error text. |
+| 9 | Issue `#518`: a failed image check has a new reason value | A failed image-support check is now stored with the reason `vision_check_failed`. Before, it was stored as `no_vision_support`, which was not true. This is a new value of an existing event field. Not yet approved by the owner. | Kept the value, by the coordinator's ruling. The event no longer carries the upstream error text. The vision lookup keeps its internal `lookupError`. |
 
 ## Audit findings and what was done
 
@@ -42,7 +42,7 @@ Findings 5 to 8 were also checked with tests or against main.
 
 | # | Severity | Issue | Finding | Status | What was done |
 | --- | --- | --- | --- | --- | --- |
-| 1 | Blocker | `#513` | The worker reads the transcript to detect a first prompt that runs again. A handoff can hide a real repeat of the first prompt. A failed transcript read can record the first prompt twice. | Fixed | The orchestration keeps the mark in 1.0.88, and the worker no longer reads the transcript. The owner chose this fix on 2026-12-13. See "Finding 1" below. |
+| 1 | Blocker | `#513` | The worker reads the transcript to detect a first prompt that runs again. A handoff can hide a real repeat of the first prompt. A failed transcript read can record the first prompt twice. | Fixed | The orchestration keeps the mark in 1.0.88, and the worker no longer reads the transcript. The owner chose this fix on 2026-12-13. See "Finding 1" below, and "Review of the audit fixes" for its second round. |
 | 2 | Blocker | `#317` | Filesystem store only: a stalled writer can replace a newer snapshot after another worker took its lock. | Accepted by the owner; follow-up `#527` | No change. It is open point 3 and decision OD-1 of the issue's design document. The lock is older than this batch. |
 | 3 | Blocker | `#513` | The recorded first message carries the new field `bootstrap: true`. | Kept for the owner | No change. It is open point 8. |
 | 4 | Blocker | `#518` | A failed image check stores a new reason value and the raw error text of the upstream service. | Fixed | The stored event no longer carries the error text. The warn trace keeps it. The reason value `vision_check_failed` stays, see open point 9. |
@@ -53,7 +53,7 @@ Findings 5 to 8 were also checked with tests or against main.
 
 | # | Commit | Test |
 | --- | --- | --- |
-| 1 | `ea435651b` | `opening-prompt-record.test.js` (30 cases, the two audit cases among them), `opening-prompt-native.test.js` (10 cases on the real orchestration) and `opening-prompt-held.test.js` (4 cases). Ten record cases fail on the commit before the fix. |
+| 1 | `ea435651b`, then `15a2d5d0a` | `opening-prompt-record.test.js` (30 cases, the two audit cases among them) and `opening-prompt-native.test.js` (10 cases on the real orchestration). Ten record cases fail on the commit before the first fix. The second round adds `opening-prompt-gates.test.js` (5 cases on the real orchestration) and makes `opening-prompt-held.test.js` 21 cases. |
 | 4 | `001898a08` | `copilot-sdk-v2-vision-attachments.test.mjs`, the two "failed model list read" cases: they pin the event's fields. |
 | 5 | `13a8fdee1` | `retry-exhausted-child-parent.test.js`, 11 cases. Six of them fail on the commit before the fix. |
 | 7 | `eabc5a962` | `retry-exhausted-child-parent.test.js`, two more cases. One of them fails on the commit before the fix. |
@@ -87,10 +87,10 @@ With the fix, the worker decides from the turn's input alone.
 | What changed | Where |
 | --- | --- |
 | Every attempt of a prompt keeps its bootstrap flag: a retry, and the fresh attempt after a lossy handoff | Orchestration 1.0.88, `orchestration/turn.ts` |
-| After an attempt returned an error, every later attempt of that prompt carries `promptRecorded` | Orchestration 1.0.88: the owed retry in `orchestration/state.ts` keeps it across continue-as-new |
+| Once a record step confirmed the record, every later attempt of that prompt carries the bit `promptRecorded` | Orchestration 1.0.88: the owed retry in `orchestration/state.ts` keeps it across continue-as-new |
 | The worker gives the first prompt's record to turn start on every attempt, unless `promptRecorded` is set | `session-proxy.ts`. The transcript helpers are removed. |
 | The record of a kickoff that a gate holds has its sender and the marker | Orchestration 1.0.88, the hold path in `orchestration/turn.ts` |
-| A new model of the attempts, `OpeningPrompt`, with 12 cases | `docs/formal/session-orchestration` |
+| A new model of the attempts, `OpeningPrompt` | `docs/formal/session-orchestration`: 12 cases, and 25 after the second round |
 
 "Recorded once" rests on two facts. Turn start writes a record without client ids only on a turn's first start.
 A thrown attempt keeps the turn number, and a returned error raises it.
@@ -98,12 +98,13 @@ So attempts at one turn number leave one record, and `promptRecorded` covers the
 
 `promptRecorded` is one new optional field on the input of the existing turn activity.
 The fix could not keep "recorded once" without it: after a returned error, turn start would write the record again.
+The first form of this fix set the bit whenever an attempt returned an error. "Review of the audit fixes" says why that was wrong, and what sets the bit now.
 
 | Known limit | What happens |
 | --- | --- |
 | A later attempt that orchestration 1.0.87 or older built | It has no flag, and the worker reads no transcript. A retry after a first attempt that failed before the record leaves no row. A fresh attempt after a lossy handoff is recorded as a second copy. |
 | A plain first message of an agent | It no longer gets the marker. Only a kickoff has it. |
-| A retry that a gate holds after an earlier attempt recorded the prompt | The hold path records it again. It is follow-up 3. |
+| The hold path's write runs again when its reply is lost | The held record is written twice. This holds for every held prompt, on main too. It is follow-up 3. |
 
 The issue's design document has the full rule and the relaxed rule: [design](../issue-513/design-spec.md).
 
@@ -147,9 +148,9 @@ A listing that shows `error` or `failed` keeps the remembered `failed`.
 
 | Case that the fix does not change | What happens |
 | --- | --- |
-| The child is parked in `error` and gets no prompt | The parent's list says `failed`, as issue `#466` specified. A wait on the child is settled, as for an idle child. |
+| The child is parked in `error` and gets no prompt | The parent's list says `failed`, as issue `#466` specified. A `wait_for_agents` on the child is settled, as for an idle child. The rest of an interrupted wait is kept, as on 1.0.87 (ruling R5). |
 | The limit while the child is parked | The parent's own count leaves the child out. The count at creation holds it, and the refusal has the limit's words. |
-| The child is in a retry backoff after a new prompt | Its status reads `error`, as for a parked child. The parent keeps `failed` until the child runs or reports. |
+| The child is in a retry backoff after a new prompt | Its status reads `error`, as for a parked child. The parent keeps `failed` until the child runs or reports. The rest of an interrupted wait is kept (ruling R5). A `wait_for_agents` is answered at once, as on main. |
 | The parent's list has no status of its own for a parked child | A new status value in the list and in the notice would give one. That is a wider change, see follow-up 1. |
 
 ### Finding 6: the parent's cleanup record and the delete
@@ -170,7 +171,108 @@ The parent's record is written before the delete on main too, so the batch does 
 | --- | --- |
 | 1 | Give the parent's list its own status for a child that is parked in `error`. Then the parent's own count holds the child while it is parked. |
 | 2 | Issue `#193`: write the parent's record `session.child_cleanup_completed` after the database delete, or correct it when the delete fails. |
-| 3 | Issue `#513`: skip the hold path's record when an earlier attempt recorded the kickoff. The orchestration does not know that a thrown attempt recorded it. |
+| 3 | Issue `#513`: let the catalog deduplicate the hold path's write. An activity whose reply is lost runs again and writes the held record twice. This holds for every held prompt. |
+| 4 | Issue `#515`: let the orchestration path ask the catalog for the child count before it refuses a spawn. No activity of today returns that count. See ruling R5 (a). |
+| 5 | Tell a parked child from a child in a retry backoff, for `wait_for_agents` and for the parent's own count. The listing's status reads `error` for both. See ruling R5 (b). |
+
+## Review of the audit fixes
+
+A second independent review read the audit fixes at head `1dd04397`. It read the code and ran no test.
+It confirmed three things: no existing test was edited, no frozen version changed, and findings 7 and 8 are fixed.
+It reported three blockers, two important findings and one minor finding. The coordinator ruled on each, as R1 to R6.
+
+| Ruling | Issue | Finding of the review | Status | What was done |
+| --- | --- | --- | --- | --- |
+| R1 | `#513` | An attempt that returned an error set the bit `promptRecorded`. An error before turn start then lost the first prompt. | Fixed | The bit now comes from a record step. Commit `15a2d5d0a`. |
+| R2 | `#513` | A gate that held a later attempt lost the record, or wrote it twice. | Fixed | The hold path reads the same bit. Commit `15a2d5d0a`. |
+| R3 | `#513` | The model assumed that an error follows turn start. It had no gate. | Fixed | `OpeningPrompt` has both, in 25 cases. It found one more trace, and the fix covers it. |
+| R4 | `#518` | The reason value `vision_check_failed` is a contract change without the owner's approval. | Kept for the owner | Open point 9 and the issue's design document say that it is not yet approved. Commit `a121b5929`. |
+| R5 (a) | `#515` | The orchestration path can refuse a spawn from the parent's own list, without the catalog's count. | Open | A test shows it, as an expected failure. A fix needs a new activity. Commit `32c838555`. |
+| R5 (b) | `#466`, `#517` | A child in a retry backoff reads `error`. The parent dropped the rest of a wait for it. | Fixed | A listing that shows a child in `error` keeps the wait. Commit `8221eca59`, model commit `3bb8fae3a`. |
+| R6 | `#513` | The changelog and two documents overstated "recorded once". | Fixed | They say one record for each first prompt. Commit `15a2d5d0a`. |
+
+### R1 and R2: the first prompt's record after an early error or a gate
+
+A turn that fails runs again, and each run is an attempt. Turn start is the database step that starts a turn and writes its prompt record.
+At `1dd04397` the orchestration took every returned error as proof that turn start had run.
+
+| Step | What happens at `1dd04397` | Records of the first prompt |
+| --- | --- | --- |
+| 1 | A manager starts child C with the task T. Attempt 1 cannot get the session lock, and returns an error before its turn start. | 0 |
+| 2 | The orchestration sets `promptRecorded` for the retry. | 0 |
+| 3 | The retry runs with the bit. The worker gives turn start no prompt record. The model answers. | 0 (wrong: the first prompt is missing) |
+
+With the fix, the bit means that a record step confirmed the record.
+
+| Step | What happens with the fix | Records of the first prompt |
+| --- | --- | --- |
+| 1 | As above. The result of attempt 1 does not say that a record exists. | 0 |
+| 2 | **The orchestration sets no bit.** | 0 |
+| 3 | The retry runs without the bit. Turn start writes the marked record. The model answers. | 1 |
+
+Two steps can write the record: turn start, and the hold path when a gate refuses an attempt. Both read the same bit.
+
+| Who | What it does |
+| --- | --- |
+| The worker, in an attempt's result | An error result and a gate's wait say whether the record exists. |
+| The worker, when an attempt ends before its turn start | It reads the session row: did this turn number already start? An earlier attempt may have started it and then thrown. |
+| The orchestration, after an error result | It gives the result's bit to every later attempt. It never sets a bit of its own. |
+| The orchestration, in the hold path | It writes the record only when the refused attempt's result has no bit. |
+
+| Case of a gate on a later attempt | At `1dd04397` | With the fix |
+| --- | --- | --- |
+| Attempt 1 throws before turn start. The workspace gate holds the retry. | No record | 1 record, written by the hold path |
+| Attempt 1 records the prompt and throws. A gate holds the retry. | The budget gate wrote a second record | 1 record |
+| Attempt 1 records the prompt and returns an error. The budget gate holds the retry. | 2 records | 1 record |
+| Four attempts lose the connection. The workspace gate holds the fresh attempt. | 2 records | 1 record |
+
+The model found one more trace on the first form of this fix: a record, a throw, then an error before turn start.
+That form read the session row only when a gate refused. The read now runs whenever an attempt ends before its turn start.
+
+| New in this round | Where |
+| --- | --- |
+| One optional field of the turn activity's result, `promptRecorded` | Only an error result or a gate's wait of a first prompt's attempt has it. |
+| One read of the session row | Only when a first prompt's attempt ends before its turn start. |
+
+| Case that stays open | Why |
+| --- | --- |
+| The hold path's write runs again when its reply is lost | The record is written twice. This holds for every held prompt, on main too. It is follow-up 3. |
+| An abandoned attempt starts its turn after a gate refused the retry | It needs a worker that lost its session lock and still runs. The model does not cover it. |
+
+Tests: `opening-prompt-gates.test.js` has 5 cases on the real orchestration and the real database. The 4 cases written first fail at `1dd04397`.
+`opening-prompt-held.test.js` has 21 cases with the real turn activity and the real turn end. At `1dd04397`, 7 of the first 20 fail.
+
+### R5: the child limit and the wait, for a child in state `error`
+
+Part (a) is the limit on the orchestration path. Two cases were tested on the real orchestration code.
+
+| Case | Result at `1dd04397` | Decision |
+| --- | --- | --- |
+| 99 children at work and one parked in `error`; a spawn on the orchestration path | Refused, with the limit's words. The parent's own list counts 99, and the count at creation counts 100. | Right. The test stays as a passing test. |
+| The parent's own list holds 100 entries, and the catalog counts fewer | Refused from the own list, before the catalog is asked | Open. The test stays as an expected failure. |
+
+The second case is not fixed, because no small fix exists.
+
+| Option | Why not |
+| --- | --- |
+| Remove the refusal from the parent's own list | Existing tests in two files require that refusal before any other step. No existing test may be edited. |
+| Ask the catalog for the count before the refusal | No activity of today returns that count. A new activity is a new primitive. It is follow-up 4. |
+
+Part (b) is a child in a retry backoff. Such a child retries by itself, and its status reads `error`, as for a parked child.
+The same test ran on the batch head and on main.
+
+| Effect on a child that the parent remembers as `failed` | Main | Batch at `1dd04397` | Decision |
+| --- | --- | --- | --- |
+| A `wait_for_agents` on the child | Answered at once, with the old failure | The same | No change. It is follow-up 5. |
+| The rest of an interrupted wait | Kept. It fires after the remaining time. | Dropped | Fixed |
+
+The rule of issue `#517` drops the rest of a wait when it sees no active child.
+It now leaves the wait alone when the listing shows a child in state `error`, as it does when the listing failed.
+A parked child keeps the wait too, as on main. The listing cannot tell a parked child from one in a backoff.
+
+Tests: `child-retry-backoff-parent.test.js` is new, with 5 cases. Two of its cases fail at `1dd04397`.
+`retry-exhausted-child-parent.test.js` now has 15 cases, one of them the expected failure of part (a).
+The `TimerInterrupt` model has the new rule, 3 more cases and a new promise, `ErrorListingKeepsWait`.
 
 ## Upgrade
 
@@ -295,12 +397,12 @@ The branch starts at `origin/main` and merges each pull request branch with `git
 
 The batch touches two model folders. Every case of both folders ran with TLC 2.19.
 Each case has a limit of 2,400 seconds. A case counts only when it ends as its case list expects.
-The last run is on commit `ea435651b`, which holds every code change of the audit fixes.
+The last run is after the review of the audit fixes. It holds every code change of both rounds.
 
 | Model folder | Cases | As expected | PASS | Expected violations | Timeouts | Longest case |
 | --- | --- | --- | --- | --- | --- | --- |
-| `docs/formal/session-orchestration` (23 models) | 363 | 363 | 143 | 220 | 0 | 614 seconds |
-| `docs/formal/session-consistency` (`TurnConsistency`) | 184 | 184 | 53 | 131 | 0 | 716 seconds |
+| `docs/formal/session-orchestration` (23 models), on `3bb8fae3a` | 379 | 379 | 144 | 235 | 0 | 598 seconds |
+| `docs/formal/session-consistency` (`TurnConsistency`), on `a121b5929` | 184 | 184 | 53 | 131 | 0 | 715 seconds |
 
 The models that the owner's instructions name:
 
@@ -308,21 +410,24 @@ The models that the owner's instructions name:
 | --- | --- | --- | --- | --- | --- |
 | `SnapshotStore` (issue `#317`) | `session-orchestration` | 89 | 89 | 48 | 41 |
 | `OwnedRetry` (issue `#466`) | `session-orchestration` | 35 | 35 | 12 | 23 |
-| `TimerInterrupt` (issue `#517`, audit finding 5) | `session-orchestration` | 17 | 17 | 4 | 13 |
-| `OpeningPrompt` (issue `#513`, audit finding 1, new) | `session-orchestration` | 12 | 12 | 2 | 10 |
+| `TimerInterrupt` (issue `#517`, audit finding 5, ruling R5) | `session-orchestration` | 20 | 20 | 4 | 16 |
+| `OpeningPrompt` (issue `#513`, audit finding 1, rulings R1 to R3, new) | `session-orchestration` | 25 | 25 | 3 | 22 |
 | The 19 other models of the folder | `session-orchestration` | 210 | 210 | 77 | 133 |
 | `TurnConsistency` (issue `#507`) | `session-consistency` | 184 | 184 | 53 | 131 |
 
 The `session-orchestration` folder holds the cases of both merged lines: 260 cases of the 1.0.88 chain and the 89 `SnapshotStore` cases.
 The audit fixes add 14 cases: 2 in `TimerInterrupt` and the 12 of the new `OpeningPrompt` model.
+The review of the audit fixes adds 16 more: 13 in `OpeningPrompt` and 3 in `TimerInterrupt`.
 
 | Run | Code | `session-orchestration` | `session-consistency` |
 | --- | --- | --- | --- |
 | First run | Merge commit `4298b88b` | 349 of 349 as expected | 184 of 184 as expected |
 | After the audit fixes of findings 4, 5, 7 and 8 | `eabc5a962` | 351 of 351 as expected | 184 of 184 as expected |
 | After the fix of finding 1 | `ea435651b` | 363 of 363 as expected | 184 of 184 as expected |
+| After the review of the audit fixes | `3bb8fae3a` and `a121b5929` | 379 of 379 as expected | 184 of 184 as expected |
 
-Later commits change documents only. The annotation checks ran again on `ea435651b`.
+The `TurnConsistency` run is on `a121b5929`. The two code commits after it change no code that this model covers.
+Its annotation check ran again on `3bb8fae3a`. Later commits change documents only.
 
 | Check | Result |
 | --- | --- |
@@ -330,6 +435,7 @@ Later commits change documents only. The annotation checks ran again on `ea43565
 | `SnapshotStore` comments against the branch of `#508` | 54 comments in 5 files. Same actions, same lines. |
 | `OwnedRetry` and `TimerInterrupt` comments against the branch of `#517` | 3 and 4 comments. Same actions, same lines. |
 | The same comments after the audit fixes, against `9f31fc9b` | `SnapshotStore` 54, `OwnedRetry` 3 and `TurnConsistency` 118: same actions, same lines. `TimerInterrupt` has one more, `SeenActive`. `OpeningPrompt` has 5 new comments, all `Attempt`. |
+| The same comments after the review of the audit fixes, against `1dd04397` | `SnapshotStore` 54, `OwnedRetry` 3 and `TurnConsistency` 118: same actions, same lines. `TimerInterrupt` has one more, `FinishReply`. `OpeningPrompt` has 3 more: two `Attempt` and one `Hold`. |
 | `TurnConsistency` comments against the branch of `#507` | 118 comments in 10 files. Same actions. Nine comments sit on the lines that replaced their old lines. |
 | `check-packet.sh` in both folders | Passes: the case lists generate, and `SHA256SUMS` matches. |
 
@@ -369,6 +475,23 @@ One existing test showed a fault of the first draft of the fix for finding 1, an
 The draft added `promptRecorded` to every owed retry after a returned error.
 The fix now adds it only for a bootstrap prompt with a sender, which is the one prompt that the worker reads it for.
 The test passes unchanged.
+
+### Checks after the review of the audit fixes (head `3bb8fae3a`)
+
+| Step | Command | Result |
+| --- | --- | --- |
+| Build, type check, privacy check | `npm run build`, `npm run lint`, `node scripts/check-repository-privacy.mjs` | Pass. |
+| SDK unit tests | `npm run test:unit --workspace=pilotswarm-sdk` | 3,383 tests: 3,382 pass, 1 skipped, 0 fail. |
+| SDK API tests | `npm run test:api --workspace=pilotswarm-sdk` | 64 tests: 64 pass. |
+| App tests (host, CLI, web, UI, MCP) | `npm test --workspace=pilotswarm` | 2,555 tests: 2,533 pass, 22 skipped, 0 fail. |
+| Targeted local tests on PostgreSQL, 109 files of `packages/sdk/test/local` | `vitest run` | 107 files pass, 1 file skipped, 1 file with one failure. 1,768 tests: 1,761 pass, 5 expected failures, 1 skipped, 1 fail. |
+
+The 109 files are the 108 files of the earlier targeted run and `opening-prompt-gates.test.js`.
+These checks ran on the second dev workspace, beside the model run. The first dev workspace ran full run 3 at that time.
+
+The one failure is a live-CLI test in `turn-control.test.js`: "a steer held before the initial send is delivered right after it".
+It timed out after 180 seconds while it waited for a model reply. The same file then passed two times alone, with 15 of 15 tests each.
+The new file `child-retry-backoff-parent.test.js` joined the branch after the list was made. It ran alone: 5 of 5 tests pass.
 
 ### Full all-providers run 2 (head `02f91ea5`, before the audit fixes): no failure from the batch
 
