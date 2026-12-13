@@ -12,24 +12,30 @@ This spec lists the exact changes, in order. Each step is small and can be check
 | Marker | The field `bootstrap: true` on the recorded event and on the chat message built from it |
 | Opening row | The collapsed one-line row the UI draws for a marked message from an agent or the system |
 | Retry | A turn attempt whose `retryCount` is above 0 |
+| Fresh attempt | The attempt after a lossy handoff: `retryCount` 0, the same prompt and sender, no flag |
+| Later attempt | A retry or a fresh attempt of a prompt |
 
 ## File Ownership
 
 | File | Change |
 |---|---|
-| `packages/sdk/src/session-proxy.ts` | New helper `isSessionOpeningPrompt`; the record step of `runTurn` |
+| `packages/sdk/src/session-proxy.ts` | New helpers `isSessionOpeningPrompt`, `mayRerunOpeningPrompt` and `openingPromptRerunState`; the record step of `runTurn` |
 | `packages/sdk/src/types.ts` | Comment of `TurnOptions.bootstrap` |
 | `packages/sdk/src/session-dumper.ts` | Label of a marked `user.message` |
 | `packages/app/ui/core/src/history.js` | `buildChatMessage` copies the marker |
 | `packages/app/ui/core/src/selectors.js` | New predicate `isOpeningPromptMessage`; the opening row; the header label |
 | `docs/user-guide/portal.md` | One sentence in the sub-agent walk-through |
 | `packages/sdk/test/local/opening-prompt-record.test.js` | New test file |
+| `packages/sdk/test/local/opening-prompt-native.test.js` | New test file |
+| `packages/sdk/test/local/opening-prompt-worker.test.js` | New test file |
 | `packages/sdk/test/unit/session-dumper-opening-prompt.test.mjs` | New test file |
 | `packages/app/ui/core/test/opening-prompt-row.test.mjs` | New test file |
 
-## Step 1: the helper that names an opening prompt
+## Step 1: the helpers
 
-File `packages/sdk/src/session-proxy.ts`, after `isQuietSystemOnlyTurn`.
+File `packages/sdk/src/session-proxy.ts`, after `isQuietSystemOnlyTurn`. Add `normalizeMessageSender` to the existing import from `./message-sender.js`.
+
+### 1a: the first attempt
 
 ```ts
 export function isSessionOpeningPrompt(
@@ -41,8 +47,6 @@ export function isSessionOpeningPrompt(
     const bare = promptForRecord.trim();
     return bare.length > 0 && bare !== SYSTEM_ONLY_TURN_PROMPT;
 }
-
-const OPENING_PROMPT_SCAN_LIMIT = 20;
 ```
 
 | Input | Result | Reason |
@@ -52,45 +56,70 @@ const OPENING_PROMPT_SCAN_LIMIT = 20;
 | `bootstrap: true`, system sender, the internal wake-up text | `false` | A wake-up or a system-only turn |
 | No `bootstrap`, a person's sender, `hello` | `false` | An ordinary prompt; the existing path records it |
 
-Add `normalizeMessageSender` to the existing import from `./message-sender.js`.
+### 1b: the shape of a later attempt
+
+The orchestration gives the flag to the first attempt only. A later attempt keeps the sender and loses the flag. `mayRerunOpeningPrompt(input, promptForRecord)` says whether a turn has that shape.
+
+| Condition | Why |
+|---|---|
+| `input.bootstrap` is not true | A flagged prompt is decided by step 1a |
+| The sender is an agent's or the system's | A person's prompt is never an opening prompt of this kind |
+| No client message id | A prompt with an id is deduplicated by turn start already |
+| The text is not the internal wake-up text, the carried-steers wake or a wait's sentence | Those are never recorded |
+| `isInternalSystemPrompt` does not match | A runtime notice is recorded as `system.message` |
+
+### 1c: what the transcript says
+
+`openingPromptRerunState(catalog, sessionId, promptForRecord, sender)` returns one of three values. It reads with `getSessionEventsBefore`, which returns the newest events of the given types.
+
+| Read | Result |
+|---|---|
+| The newest 10 `user.message` events hold a record with `bootstrap: true`, the same `content`, and a sender with the same kind, session id and display | `"recorded"` |
+| That read returns one or more events, none of them such a record | `"other"` |
+| That read returns none, and the newest `assistant.message` read returns none | `"empty"` |
+| That read returns none, and one answer exists | `"other"` |
+
+A failed read throws. The caller catches it.
+
+The limit of 10 is enough. No other turn of the session runs between the attempts of one prompt. So the only user messages after the marked record are copies that a gate held.
 
 ## Step 2: the record step of `runTurn`
 
 File `packages/sdk/src/session-proxy.ts`, the block that fills `promptRecords`.
 
-1. After `isCarriedWake`, compute `isOpeningPrompt`. It is `isSessionOpeningPrompt(input, promptForRecord)`, and false for a timer prompt or a carried wake.
-2. Before the record condition, compute `openingPromptOwed` for a retry. It is true when the session's first prompt records hold no opening prompt.
-3. Replace `!input.bootstrap` in the condition with `(!input.bootstrap || isOpeningPrompt)`.
-4. Extend the retry clause with `|| openingPromptOwed`.
-5. When `isOpeningPrompt` is true, set `eventData.bootstrap = true`.
+1. After `isCarriedWake`, compute `flaggedOpeningPrompt`. It is `isSessionOpeningPrompt(input, promptForRecord)`, and false for a timer prompt or a carried wake.
+2. Before the record condition, compute `rerunState`. It is null unless `mayRerunOpeningPrompt` is true. Then it is the result of `openingPromptRerunState`, or `"unknown"` when the read throws.
+3. `isOpeningPrompt` is `flaggedOpeningPrompt || rerunState === "empty"`.
+4. In the condition, replace `!input.bootstrap` with `(!input.bootstrap || isOpeningPrompt)`.
+5. Add `rerunState !== "recorded"` to the condition.
+6. Extend the retry clause with `|| rerunState === "empty"`.
+7. When `isOpeningPrompt` is true, set `eventData.bootstrap = true`.
 
 ```ts
-const isOpeningPrompt = !isTimerPrompt && !isCarriedWake
-    && isSessionOpeningPrompt(input as any, promptForRecord);
-let openingPromptOwed = false;
-if (catalog && isOpeningPrompt && isRetryAttempt && !(tc && incomingClientMessageIds.length > 0)) {
-    try {
-        const first = await catalog.getSessionEvents(
-            input.sessionId, undefined, OPENING_PROMPT_SCAN_LIMIT, ["user.message", "system.message"]);
-        openingPromptOwed = !first.some((event: any) =>
-            event?.data?.bootstrap === true || event?.data?.content === promptForRecord);
-    } catch (error: any) {
-        activityCtx.traceInfo(`[runTurn] ... not recorded again: ${error?.message ?? error}`);
-    }
-}
+const isOpeningPrompt = flaggedOpeningPrompt || rerunState === "empty";
+if (catalog && !isTimerPrompt && (!input.bootstrap || isOpeningPrompt) && !isCarriedWake && promptForRecord
+    && rerunState !== "recorded"
+    && (!isRetryAttempt || (tc && incomingClientMessageIds.length > 0) || rerunState === "empty")) {
 ```
 
-| Attempt | `isOpeningPrompt` | Read | Record added |
+| Attempt | Flag | `rerunState` | Record added |
 |---|---|---|---|
-| First attempt, opening prompt | true | none | Yes. Turn start writes it once for the turn. |
-| Retry, an earlier attempt recorded it | true | finds the marker | No |
-| Retry, a held copy exists with the same text | true | finds equal content | No |
-| Retry, nothing recorded | true | finds none | Yes |
-| Retry, the read throws | true | fails | No |
-| Any attempt, runtime bootstrap prompt | false | none | No, as today |
-| Any attempt, a person's prompt | false | none | As today |
+| First attempt of a kickoff | yes | null, no read | Yes, marked. Turn start writes it once for the turn. |
+| Retry of a kickoff, an earlier attempt recorded it | no | `"recorded"` | No |
+| Retry of a kickoff, nothing recorded | no | `"empty"` | Yes, marked |
+| Fresh attempt of a kickoff, an earlier attempt recorded it | no | `"recorded"` | No |
+| Fresh attempt of a kickoff, nothing recorded | no | `"empty"` | Yes, marked |
+| An agent's ordinary message, first attempt | no | `"other"` | Yes, no marker, as today |
+| An agent's ordinary message, retry | no | `"other"` | No, as today |
+| An agent's message into an empty session, first attempt | no | `"empty"` | Yes, marked |
+| A retry in a session with answers and no user message | no | `"other"` | No, as today |
+| Any later attempt, the read throws | no | `"unknown"` | Retry: no. First attempt: yes, no marker. Both as today. |
+| A runtime bootstrap prompt | yes, no sender | null, no read | No, as today |
+| A runtime notice, a prompt with ids, a person's prompt | no | null, no read | As today |
 
 The event type keeps its existing rule. A text that `isInternalSystemPrompt` matches is recorded as `system.message`; every other text as `user.message`. The sender, attachments and client message ids are copied as today.
+
+Turn start decides whether a record without ids is written: only for a turn index above the highest started one. A thrown attempt keeps its turn index, and a returned error raises it. Both cases were run on the real orchestration; see [test-spec.md](test-spec.md).
 
 ## Step 3: the comment of `TurnOptions.bootstrap`
 
@@ -137,8 +166,8 @@ File `docs/user-guide/portal.md`, section "What just happened" of the sub-agent 
 
 | Order | Work | Check |
 |---|---|---|
-| 1 | Write the three new test files | Each regression case fails on the base |
-| 2 | Steps 1 to 3 | `opening-prompt-record.test.js` passes |
+| 1 | Write the five new test files | Each regression case fails on the base |
+| 2 | Steps 1 to 3 | `opening-prompt-record.test.js`, `opening-prompt-native.test.js` and `opening-prompt-worker.test.js` pass |
 | 3 | Step 4 | `session-dumper-opening-prompt.test.mjs` passes |
 | 4 | Steps 5 and 6 | `opening-prompt-row.test.mjs` passes |
 | 5 | Step 7 | Read the rendered sentence |

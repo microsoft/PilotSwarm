@@ -2,7 +2,7 @@
 
 **Repo:** `microsoft/PilotSwarm`. **Base:** `e72cfe00e24789d31ffe01a3d436da98e38e20dc`. **Issue:** [#513](https://github.com/microsoft/PilotSwarm/issues/513). **Design:** [design-spec.md](design-spec.md).
 
-Three new test files prove the fix. Each regression case fails on the base and passes with the fix. The existing test files that cover the touched code run unchanged. No existing test, fixture or snapshot is edited.
+Five new test files prove the fix. Each regression case fails on the base and passes with the fix. The existing test files that cover the touched code run unchanged. No existing test, fixture or snapshot is edited.
 
 ## Terms
 
@@ -11,12 +11,15 @@ Three new test files prove the fix. Each regression case fails on the base and p
 | Regression case | A new case that fails on the base, for the stated reason |
 | Guard case | A new case that passes on the base and with the fix. It pins behavior that must not change. |
 | Harness | `makeRunTurnHarness`: the real `runTurn` activity with a fake model session and a fake catalog. It needs no database and no model. |
+| Native fixture | `intakeNativeCase`: the session orchestration on the native duroxide runtime, the real worker activities and the real CMS. Only the model session and the session manager are doubles. |
+| Scripted worker | `withScriptedModel`: a full worker with PostgreSQL, duroxide and the Copilot CLI. Only the model's answers are scripted. |
+| Later attempt | A retry, or the fresh attempt after a lossy handoff. It carries the sender and no `bootstrap` flag. |
 
 ## Environment
 
 All commands run on the dev pod, in the worktree `/workspace/tasks/pilotswarm-issue-513`. No test needs a model or a browser.
 
-The new tests need no database. Three existing cases start a real worker and need PostgreSQL. They are in `empty-system-turn.test.js` and `workflow-agent-initial-tool.test.js`. A disposable PostgreSQL 16 serves them. It runs under `/workspace/pg/pilotswarm-issue-513` on port 55613, with trust authentication on the loopback address only.
+The harness, UI and dump tests need no database. The native-fixture and scripted-worker tests, and some existing cases, need PostgreSQL. A disposable PostgreSQL 16 serves them. It runs under `/workspace/pg/pilotswarm-issue-513` on port 55613, with trust authentication on the loopback address only.
 
 ```bash
 source /workspace/env.sh
@@ -27,27 +30,69 @@ export DATABASE_URL=postgresql://postgres@127.0.0.1:55613/postgres
 
 ## New tests: the worker records the opening prompt
 
-File `packages/sdk/test/local/opening-prompt-record.test.js`. It drives the real `runTurn` activity through the harness and reads the records passed to turn start.
+File `packages/sdk/test/local/opening-prompt-record.test.js`. It drives the real `runTurn` activity through the harness. The first-attempt cases read the records passed to turn start. The later-attempt cases use a fake catalog that keeps events as the real one does. Its turn start writes a record without ids only for a turn above the highest started one.
+
+The later-attempt inputs are the shapes the real orchestration sends. The native-fixture test below proves those shapes.
 
 ```bash
 cd packages/sdk && node ../../node_modules/vitest/vitest.mjs run test/local/opening-prompt-record.test.js
 ```
 
-| Case | Kind | Input | Expected | Base result |
+"Round 1" is the head of the first review, `f6cb6f266`.
+
+| Case | Kind | Input | Expected | Base | Round 1 |
+|---|---|---|---|---|---|
+| A spawn's task is recorded | Regression | `bootstrap: true`, agent sender, `Review the schema for races.` | One `user.message` record with the content, the sender and `bootstrap: true` | Fails | Passes |
+| Each start path's sender is recorded | Regression | The senders of the four start paths and the distiller seed | One marked record each, with that sender | Fails | Passes |
+| The system note stays first | Regression | An opening prompt with a turn system note | `system.message`, then the marked `user.message` | Fails | Passes |
+| The older activity name writes it too | Regression | The same input on `runTurnV3` | The harness catalog receives the marked record | Fails | Passes |
+| A retry records it when attempt 1 failed before turn start | Regression | Sender, `retryCount: 1`, turn 0, no flag; empty transcript | One marked record | Fails | Fails |
+| A retry records nothing when attempt 1 recorded it | Regression | Attempt 1, then retries at turns 1 and 2 | One marked record in all | Fails | Passes |
+| The fresh attempt records nothing when an attempt recorded it | Regression | Attempt 1, three retries, then retry count 0 at turn 4 | One marked record in all | Fails | Fails: two records |
+| The fresh attempt records it when no attempt reached turn start | Regression | Retry count 0, turn 0, no flag; empty transcript | One marked record | Fails | Fails: no marker |
+| A retry records nothing in a session with answers and no prompt | Guard | A retry; the transcript holds one answer | No record | Passes | Passes |
+| A failed read keeps the earlier rule | Guard | The read throws; a retry, then a first attempt | Retry: no record. First attempt: one record without the marker. | Passes | Passes |
+| A flagged first attempt reads nothing | Regression | Attempt 1 on the counting catalog | One marked record; no transcript read | Fails | Passes |
+| A later agent message is recorded as before | Regression | Attempt 1, then `Also check the indexes.` from `parent agent` | The marked record, then one record without the marker | Fails | Passes |
+| The same text from another sender stamp is recorded | Regression | Attempt 1, then the task text from `parent agent` | Two records; the second has no marker | Fails | Passes |
+| An agent message's retry records nothing | Regression | Attempt 1, then a retry of an agent's message | One marked record in all | Fails | Passes |
+| The first message of an empty session gets the marker | Regression | An agent's plain message, turn 0, empty transcript | One marked record | Fails | Fails |
+| Notices, prompts with ids and a person's prompt cause no read | Guard | A session message, a child update, a prompt with an id, a person's prompt, a prompt with no sender | One record each, no marker, no transcript read | Passes | Passes |
+| Runtime bootstrap prompts stay out | Guard | `Continue on gpt-5.` with no sender; the internal wake-up text with a system sender; the carried-steers wake | No prompt record | Passes | Passes |
+| A held session's wake-up records nothing | Guard | The internal wake-up text, `stashedPrompts` holding the kickoff, a system sender | No prompt record | Passes | Passes |
+| A person's prompt has no marker | Guard | No `bootstrap`, a person's sender | One record without a `bootstrap` key | Passes | Passes |
+| The helpers' truth tables | Regression | The tables of steps 1a, 1b and 1c of the implementation spec | As listed | Fails | Fails for 1b and 1c |
+
+## New tests: the real orchestration sends the later attempts
+
+File `packages/sdk/test/local/opening-prompt-native.test.js`. It queues a kickoff as its senders do and runs it on the native fixture. Each case reads two things. The first is the input the orchestration gave each attempt. The second is the session's `user.message` events in the CMS.
+
+The first three cases run on the frozen orchestration 1.0.83 and on the live version. The lossy handoff runs on the live version with a real snapshot store.
+
+```bash
+cd packages/sdk && node ../../node_modules/vitest/vitest.mjs run test/local/opening-prompt-native.test.js
+```
+
+| Case | Attempt inputs proven | Expected events | Base | Round 1 |
 |---|---|---|---|---|
-| A spawn's task is recorded | Regression | `bootstrap: true`, agent sender, `Review the schema for races.` | One `user.message` record with the content, the sender and `bootstrap: true` | Fails: no record |
-| Each start path's sender is recorded | Regression | The senders of the four start paths and the distiller seed | One marked record each, with that sender | Fails: no record |
-| The system note stays first | Regression | An opening prompt with a turn system note | `system.message`, then the marked `user.message` | Fails: only the note |
-| The older activity name writes it too | Regression | The same input on `runTurnV3` | The harness catalog receives the marked record | Fails: no record |
-| A retry adds the record when none exists | Regression | `retryCount: 1`, the catalog returns no prompt records | One marked record | Fails: no record |
-| A retry adds nothing when a marked record exists | Guard | `retryCount: 1`, the catalog returns a marked record | No record | Passes |
-| A retry adds nothing when a held copy exists | Guard | `retryCount: 1`, the catalog returns a `budgetQueued` record with equal content | No record | Passes |
-| A retry adds nothing when the read fails | Guard | `retryCount: 1`, the read throws | No record; the turn still runs | Passes |
-| A first attempt reads nothing | Regression | First attempt, a catalog whose read is counted | One record; the read is never called | Fails: no record |
-| Runtime bootstrap prompts stay out | Guard | `Continue on gpt-5.` with no sender; the internal wake-up text with a system sender; the carried-steers wake | No prompt record | Passes |
-| A held session's wake-up records nothing | Guard | The internal wake-up text, `stashedPrompts` holding the kickoff, a system sender | No prompt record | Passes |
-| A person's prompt has no marker | Guard | No `bootstrap`, a person's sender | One record without a `bootstrap` key | Passes |
-| The helper's truth table | Regression | The four rows of the helper table in the implementation spec | As listed | Fails: the helper does not exist |
+| The kickoff runs at once | Attempt 1: flag, sender, turn 0 | One marked `user.message` | Fails: none | Passes |
+| Attempt 1 throws before turn start | Retry: no flag, `retryCount: 1`, turn 0, the sender, no ids | One marked `user.message` | Fails: none | Fails: none |
+| Attempt 1 records, then the model run returns an error | Retry: no flag, `retryCount: 1`, turn 1 | One marked `user.message` | Fails: none | Passes |
+| Four attempts return a lost connection | Retry counts 0, 1, 2, 3, then 0; only attempt 1 has the flag; the fresh attempt has the highest turn index | One marked `user.message`; one `session.lossy_handoff` | Fails: one record, no marker | Fails: two records |
+
+## New tests: a full worker starts the sessions
+
+File `packages/sdk/test/local/opening-prompt-worker.test.js`. It runs a scripted worker, so the senders, the queue, the orchestration, the activity and the CMS are the real ones.
+
+```bash
+cd packages/sdk && node ../../node_modules/vitest/vitest.mjs run test/local/opening-prompt-worker.test.js
+```
+
+| Case | Kind | Steps | Expected | Base |
+|---|---|---|---|---|
+| A spawned child's task | Regression | A root session calls `spawn_agent` with a task | The child's first message is one marked `user.message` with the task, sender kind `agent`, the root's session id, display ending in `· task`. It comes before the first answer. The dump prints `First prompt (… · task)`. | Fails: the child has no `user.message` |
+| A person's prompt is unchanged | Guard, in the same case | The root's own prompt | Its `user.message` has no `bootstrap` key; the dump prints `User:` | Passes |
+| An agent definition's kickoff | Regression | `session.send(kickoff, { bootstrap: true, sender })` with the system sender `dobby kickoff` | The first message is one `user.message` with exactly the content, the sender and `bootstrap: true` | Fails: no `user.message` |
 
 ## New tests: the UI draws the opening row
 
@@ -88,19 +133,21 @@ cd packages/sdk && node --test test/unit/session-dumper-opening-prompt.test.mjs
 
 These files run unchanged. The first run is on the base, the second on the fix. Both must pass with the same counts.
 
-| Run | `test/local`, five files | `test/unit`, six files | `npm run test:ui` |
-|---|---|---|---|
-| Base `e72cfe00e` | 132 passed | 41 passed | 2,142 passed |
-| Fix | 132 passed, plus the 15 new cases | 41 passed, plus the 3 new cases | 2,142 passed, plus the 9 new cases |
-
 ```bash
 cd packages/sdk && node ../../node_modules/vitest/vitest.mjs run \
   test/local/turn-control-run-turn.test.js test/local/workflow-intake-turn.test.js \
   test/local/workflow-intake-quiet.test.js test/local/empty-system-turn.test.js \
   test/local/workflow-agent-initial-tool.test.js
+cd packages/sdk && node ../../node_modules/vitest/vitest.mjs run \
+  test/local/tool-composition-worker-spawn.test.js test/local/turn-control-parent.test.js \
+  test/local/workflow-full-engine-sessions.test.js test/local/workflow-agent-e2e.test.js \
+  test/local/workflow-agent-node-e2e.test.js test/local/session-title-tools.test.js \
+  test/local/system-agent-bootstrap.test.js test/local/workflow-intake-adoption.test.js \
+  test/local/workflow-notice-empty-answer.test.js
 cd packages/sdk && node --test test/unit/fu9-sender-stamps.test.mjs test/unit/session-title.test.mjs \
   test/unit/turn-control-contract.test.mjs test/unit/regen-opening.test.mjs \
-  test/unit/distiller-tools-gate.test.mjs test/unit/summarize-deleted-session.test.mjs
+  test/unit/distiller-tools-gate.test.mjs test/unit/distiller-fence.test.mjs \
+  test/unit/summarize-deleted-session.test.mjs
 npm run test:ui --workspace=pilotswarm
 npm run lint --workspace=packages/sdk
 node scripts/check-repository-privacy.mjs
@@ -108,18 +155,22 @@ node scripts/check-repository-privacy.mjs
 
 | Command | Covers | Why it matters here |
 |---|---|---|
-| The five `test/local` files | The `runTurn` record step with a fake catalog | They pin the exact records of ordinary, system-only, carried and Workflow turns |
-| The six `test/unit` files | Source pins on `session-proxy.ts`, the turn input wire shape, regeneration and title readers | They read text or events near the changed code |
+| The first five `test/local` files | The `runTurn` record step with a fake catalog | They pin the exact records of ordinary, system-only, carried and Workflow turns |
+| The nine further `test/local` files | Sessions that an agent or a Workflow starts, on a scripted worker or the native fixture; titles; retries and a lossy handoff of a person's prompt | Every agent-started session now gets one more event, and some turns make one more read |
+| The seven `test/unit` files | Source pins on `session-proxy.ts`, the turn input wire shape, regeneration, the distiller and title readers | They read text or events near the changed code |
 | `npm run test:ui` | Every `ui/core` test, including `agent-kickoff-attribution` and `chat-activity` | They pin kickoff rows, call rows and strict message shapes |
-| `npm run lint` | `tsc --noEmit` on the SDK | The new helper and the changed block type-check |
+| `npm run lint` | `tsc --noEmit` on the SDK | The new helpers and the changed block type-check |
 | `check-repository-privacy.mjs` | Tracked files | New files hold no private names |
 
-## Not run, by the task's rules
+The counts of both runs are in the implementation report.
+
+## Not run
 
 | Suite | Reason |
 |---|---|
-| The full local suite, `--all-providers`, HorizonDB | No storage or migration change |
-| Browser end-to-end tests and a deployed test portal | Excluded for this batch; the row is covered at the line-model level |
+| `test/local/sub-agents/*.test.js`, `session-regen.test.js`, `transcript-selection.test.js` | They call a live model through GitHub Copilot. The dev pod has no GitHub token. The scripted-worker and native-fixture files above cover the same paths without a model. The pull request's CI runs these suites. |
+| The full local suite, `--all-providers`, HorizonDB | Excluded by the task's rules. No storage or migration change. |
+| Browser end-to-end tests and a deployed test portal | Excluded by the task's rules; the row is covered at the line-model level. |
 | Live model tests | No prompt, skill or adapter change |
 
 ## Source References
@@ -129,5 +180,8 @@ node scripts/check-repository-privacy.mjs
 | The harness and its fake catalog | `packages/sdk/test/helpers/run-turn-activity-harness.mjs:18-88` |
 | How existing cases read turn start's records | `packages/sdk/test/local/turn-control-run-turn.test.js:422-455` |
 | How existing UI cases read chat lines | `packages/app/ui/core/test/chat-activity.test.mjs:5-12` |
+| The native fixture and what in it is real | `packages/sdk/test/helpers/workflow-intake-native-fixture.js:92-102`, `packages/sdk/test/helpers/workflow-intake-native-fixture.js:246-262` |
+| The scripted worker | `packages/sdk/test/helpers/scripted-workers.js:84-135` |
+| An existing lossy-handoff case on the native fixture | `packages/sdk/test/local/workflow-intake-adoption.test.js:265-300` |
 | The UI unit command | `packages/app/package.json:65` |
 | The SDK unit tests import the built package | `packages/sdk/test/unit/summarize-deleted-session.test.mjs:12` |

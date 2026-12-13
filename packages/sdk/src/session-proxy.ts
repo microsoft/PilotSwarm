@@ -860,6 +860,9 @@ export function isQuietSystemOnlyTurn(input: {
  * runtime makes for itself are nobody's words and stay out of the transcript: they carry no sender ("Continue on
  * <model>.", a regeneration's grounding prompt), or they are the system-only turn's prompt (a wake-up after a budget
  * or workspace hold, a turn that carries only a system note).
+ *
+ * The orchestration gives the bootstrap flag to the first attempt only. A later attempt of the same prompt (a retry,
+ * or the fresh attempt after a lossy handoff) is recognised from the transcript: see openingPromptRerunState.
  */
 export function isSessionOpeningPrompt(input: { bootstrap?: boolean; sender?: unknown }, promptForRecord: string): boolean {
     if (input.bootstrap !== true) return false;
@@ -868,8 +871,63 @@ export function isSessionOpeningPrompt(input: { bootstrap?: boolean; sender?: un
     return bare.length > 0 && bare !== SYSTEM_ONLY_TURN_PROMPT;
 }
 
-/** Issue 513: how many of a session's first prompt records a retry reads to see whether its opening prompt is there. */
-const OPENING_PROMPT_SCAN_LIMIT = 20;
+/**
+ * Issue 513: whether a turn without the bootstrap flag may be a later attempt of a session's opening prompt. Such an
+ * attempt has the opening prompt's shape without its flag: an agent's or the system's sender, no client message id,
+ * and a prompt of its own (not the system-only turn's prompt, the carried-steers wake or a wait's sentence, and not a
+ * runtime notice, which is recorded as a system message). An ordinary message from an agent has the same shape, so
+ * the transcript decides (openingPromptRerunState).
+ */
+export function mayRerunOpeningPrompt(
+    input: { bootstrap?: boolean; sender?: unknown; clientMessageIds?: unknown },
+    promptForRecord: string,
+): boolean {
+    if (input.bootstrap === true) return false;
+    const sender = normalizeMessageSender(input.sender);
+    if (!sender || (sender.kind !== "agent" && sender.kind !== "system")) return false;
+    if (Array.isArray(input.clientMessageIds) && input.clientMessageIds.some((id) => typeof id === "string" && id)) return false;
+    const bare = promptForRecord.trim();
+    if (!bare || bare === SYSTEM_ONLY_TURN_PROMPT || bare === CARRIED_STEERS_WAKE_PROMPT) return false;
+    if (/^The \d+ second wait is now complete\./i.test(bare)) return false;
+    return !isInternalSystemPrompt(promptForRecord, input.sender);
+}
+
+/** Issue 513: how many of a session's newest user messages a turn reads to find its recorded opening prompt. */
+const OPENING_PROMPT_SCAN_LIMIT = 10;
+
+/**
+ * Issue 513: what the transcript says about a prompt that may be a later attempt of the session's opening prompt.
+ *
+ *   - "recorded": one of the session's newest user messages is the opening prompt (the marker) with the same text
+ *     and sender. An earlier attempt recorded it, and this attempt records nothing. No other turn runs between the
+ *     attempts of one prompt, so that record is among the newest few.
+ *   - "empty": the transcript holds no user message and no answer. No attempt recorded the prompt (each failed
+ *     before its turn start), and it is the first message of the session: this attempt records it as the opening
+ *     prompt.
+ *   - "other": neither. The prompt is an ordinary message, recorded as before.
+ *
+ * A read that fails throws; the caller then keeps the earlier rule and never records a prompt twice.
+ */
+export async function openingPromptRerunState(
+    catalog: Pick<SessionCatalog, "getSessionEventsBefore">,
+    sessionId: string,
+    promptForRecord: string,
+    sender: unknown,
+): Promise<"recorded" | "empty" | "other"> {
+    const own = normalizeMessageSender(sender);
+    const sameSender = (other: unknown): boolean => {
+        const recorded = normalizeMessageSender(other);
+        return !!own && !!recorded && recorded.kind === own.kind
+            && (recorded.sessionId ?? null) === (own.sessionId ?? null) && (recorded.display ?? null) === (own.display ?? null);
+    };
+    const users = await catalog.getSessionEventsBefore(sessionId, Number.MAX_SAFE_INTEGER, OPENING_PROMPT_SCAN_LIMIT, ["user.message"]);
+    if (users.some((event: any) => event?.data?.bootstrap === true && event.data.content === promptForRecord && sameSender(event.data.sender))) {
+        return "recorded";
+    }
+    if (users.length > 0) return "other";
+    const answers = await catalog.getSessionEventsBefore(sessionId, Number.MAX_SAFE_INTEGER, 1, ["assistant.message"]);
+    return answers.length === 0 ? "empty" : "other";
+}
 
 /**
  * The workflow notices that say they need no answer: a send state's message (WORKFLOW_UPDATE type `message`, "Use it as
@@ -5189,7 +5247,7 @@ export function registerActivities(
             // Issue 513: a bootstrap prompt is recorded when it is the session's opening prompt (somebody sent it: it
             // carries a sender). Before, no bootstrap prompt was recorded, so a session that an agent, an agent
             // definition or a Workflow started had a transcript that began at the agent's first answer.
-            const isOpeningPrompt = !isTimerPrompt && !isCarriedWake && isSessionOpeningPrompt(input as any, promptForRecord);
+            const flaggedOpeningPrompt = !isTimerPrompt && !isCarriedWake && isSessionOpeningPrompt(input as any, promptForRecord);
             // v1.0.47: when the orchestration tagged the turn with one or
             // more clientMessageIds (the UI-generated identities of the
             // contributing local outbox items), persist them on the durable
@@ -5233,26 +5291,26 @@ export function registerActivities(
                     });
                 }
             }
-            // Issue 513: an opening prompt has no client message id, so turn start cannot tell whether an earlier
-            // attempt recorded it. A retry therefore reads the session's first prompt records, and records the prompt
-            // only when none of them is an opening prompt (the marker) or holds the same text (the copy the budget or
-            // workspace hold recorded). An earlier attempt that failed before turn start recorded nothing, and its
-            // retry repairs that. A read that fails records nothing: the prompt is never shown twice.
-            let openingPromptOwed = false;
-            if (catalog && isOpeningPrompt && isRetryAttempt && !(tc && incomingClientMessageIds.length > 0)) {
+            // Issue 513: the orchestration keeps the bootstrap flag on the first attempt only. A retry of the opening
+            // prompt, and the fresh attempt after a lossy handoff, arrive with its sender and no flag, as an ordinary
+            // message from an agent does. The transcript tells them apart (openingPromptRerunState): a prompt already
+            // recorded as the opening prompt is not recorded again, and the first message of an empty transcript is
+            // recorded as the opening prompt, on a retry too (its earlier attempts failed before their turn start).
+            // A read that fails keeps the earlier rule: a retry records nothing, a first attempt records the prompt.
+            let rerunState: "recorded" | "empty" | "other" | "unknown" | null = null;
+            if (catalog && !flaggedOpeningPrompt && mayRerunOpeningPrompt(input as any, promptForRecord)) {
                 try {
-                    const first = await catalog.getSessionEvents(
-                        input.sessionId, undefined, OPENING_PROMPT_SCAN_LIMIT, ["user.message", "system.message"]);
-                    openingPromptOwed = !first.some((event: any) =>
-                        event?.data?.bootstrap === true || event?.data?.content === promptForRecord);
+                    rerunState = await openingPromptRerunState(catalog, input.sessionId, promptForRecord, (input as any).sender);
                 } catch (error: any) {
+                    rerunState = "unknown";
                     activityCtx.traceInfo(
-                        `[runTurn] could not read the first prompt records of ${input.sessionId}; `
-                        + `this retry does not record the opening prompt: ${error?.message ?? error}`);
+                        `[runTurn] could not read the transcript of ${input.sessionId} to find its opening prompt: ${error?.message ?? error}`);
                 }
             }
+            const isOpeningPrompt = flaggedOpeningPrompt || rerunState === "empty";
             if (catalog && !isTimerPrompt && (!input.bootstrap || isOpeningPrompt) && !isCarriedWake && promptForRecord
-                && (!isRetryAttempt || (tc && incomingClientMessageIds.length > 0) || openingPromptOwed)) {
+                && rerunState !== "recorded"
+                && (!isRetryAttempt || (tc && incomingClientMessageIds.length > 0) || rerunState === "empty")) {
                 const eventData: Record<string, unknown> = { content: promptForRecord };
                 if (incomingClientMessageIds.length > 0) {
                     eventData.clientMessageIds = incomingClientMessageIds;
