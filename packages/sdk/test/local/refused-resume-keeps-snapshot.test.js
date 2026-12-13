@@ -504,6 +504,61 @@ describe("issue 520: a first turn discards the snapshot of an earlier use of the
         expect((await stored(w)).version).toBe(1);
     });
 
+    it("a first turn whose delete of the earlier use's folder stops part-way leaves no partial folder under the session's name", async () => {
+        const { w, manager } = await reusedId();
+        // The recursive delete of the folder that the preamble restored stops part-way, as a delete does when a writer
+        // adds a file under it. It is caught wherever the folder is then: under the session's name, or moved to a
+        // `.ps-evict-` name (issue 317's one rule for a discarded session folder).
+        const realRm = fs.rmSync.bind(fs);
+        let torn = 0;
+        const rmSpy = vi.spyOn(fs, "rmSync").mockImplementation((p, options) => {
+            const resolved = path.resolve(String(p));
+            const isFolder = resolved === path.resolve(w.a.sessionDir)
+                || (path.dirname(resolved) === path.resolve(w.a.sessionStateDir)
+                    && path.basename(resolved).startsWith(`.ps-evict-${w.sessionId}-`));
+            if (torn === 0 && isFolder) {
+                torn += 1;
+                realRm(path.join(resolved, "events.jsonl"), { force: true });
+                throw Object.assign(new Error(`ENOTEMPTY: directory not empty, rmdir '${resolved}'`), { code: "ENOTEMPTY" });
+            }
+            return realRm(p, options);
+        });
+        const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+        const folderAtDiscard = [];
+        const store = new Proxy(w.a.store, {
+            get(target, prop) {
+                const value = target[prop];
+                if (prop === "discardSnapshot") {
+                    return async (...args) => {
+                        folderAtDiscard.push(fs.existsSync(w.a.sessionDir));
+                        return await value.apply(target, args);
+                    };
+                }
+                return typeof value === "function" ? value.bind(target) : value;
+            },
+        });
+        const run = activity(w, {
+            store,
+            open: async () => {
+                await openAsFirstTurn(manager, w);
+                throw new Error("setup failed");
+            },
+        });
+
+        try {
+            await expect(firstTurn(run, w)).rejects.toThrow("setup failed");
+        } finally {
+            rmSpy.mockRestore();
+            warnSpy.mockRestore();
+        }
+
+        // The folder left the session's name whole, by one rename, before its delete stopped. The discard then ran
+        // with no folder under that name, and the store holds nothing of the earlier use.
+        expect(torn).toBe(1);
+        expect(folderAtDiscard).toEqual([false]);
+        expect((await w.a.store.probeSnapshot(w.sessionId)).exists).toBe(false);
+    });
+
     it("a first turn that cannot read the session's row discards nothing, is not opened, and leaves no folder", async () => {
         const { w } = await reusedId();
         const run = activity(w, {

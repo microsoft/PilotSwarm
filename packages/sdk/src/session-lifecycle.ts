@@ -441,11 +441,14 @@ export async function discardSnapshotOfEarlierUse(ctx: TurnLifecycleContext): Pr
  * once nothing is stored a later turn would trust a clean folder. The first
  * turn's open removes the folder anyway; this only moves it before the read
  * of the row and the delete, so that an attempt that fails or dies there
- * leaves no such folder.
+ * leaves no such folder. The folder goes by the one rule for a discarded
+ * session folder (issue 317, session-store.ts discardLocalDir): one rename,
+ * then the delete, so a delete that stops part-way leaves no partial folder
+ * under the session's name.
  */
 export async function removeFolderOfEarlierUse(ctx: TurnLifecycleContext): Promise<void> {
     await ctx.dropWarmSession();
-    fs.rmSync(sessionDirOf(ctx), { recursive: true, force: true });
+    await removeLocalSessionDir(ctx.sessionStateDir, ctx.sessionId);
 }
 
 /**
