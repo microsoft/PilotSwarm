@@ -8623,7 +8623,7 @@ export class PilotSwarmUiController {
             const afterSeq = Number(existing.lastSeq || 0);
             let events = null;
             try {
-                events = await this.transport.getSessionEvents(sessionId, afterSeq, SYNC_PAGE);
+                events = await this.transport.getSessionEvents(sessionId, afterSeq > 0 ? afterSeq : undefined, SYNC_PAGE);
             } catch (error) {
                 if (isSessionGoneError(error)) {
                     this.handleSessionGone(sessionId);
