@@ -14783,18 +14783,21 @@
   "mode": "reviewed",
   "expected": "PASS",
   "meaning": "confirmed",
-  "note": "1.0.88 issue #513: every attempt keeps the bootstrap flag, promptRecorded follows a returned error, the worker reads no transcript; the opening prompt is recorded once, marked, and a real repeat is recorded",
+  "note": "1.0.88 issue #513: every attempt keeps the bootstrap flag; promptRecorded says that a record step confirmed the record (an error after turn start, never an error before it); a gate's hold writes the record only when none exists; the worker reads no transcript. With early returned errors and both gates: the opening prompt is recorded exactly once, marked, and a real repeat is recorded",
   "constants": {
    "Mode": "\"fix\"",
    "Fault": "\"none\"",
    "MaxRetry": "3",
    "ReadCanFail": "FALSE",
-   "ForeignHandoff": "TRUE"
+   "ForeignHandoff": "TRUE",
+   "EarlyError": "TRUE",
+   "Gates": "{\"workspace\", \"budget\"}"
   },
   "invariants": [
    "TypeOK",
    "AtMostOnce",
    "RecordedWhenStarted",
+   "Delivered",
    "OpeningMarked",
    "RepeatRecorded"
   ],
@@ -14807,12 +14810,15 @@
     "Fault": "\"none\"",
     "MaxRetry": "3",
     "ReadCanFail": "FALSE",
-    "ForeignHandoff": "TRUE"
+    "ForeignHandoff": "TRUE",
+    "EarlyError": "TRUE",
+    "Gates": "{\"workspace\", \"budget\"}"
    },
    "invariants": [
     "TypeOK",
     "AtMostOnce",
     "RecordedWhenStarted",
+    "Delivered",
     "OpeningMarked",
     "RepeatRecorded"
    ],
@@ -14833,7 +14839,9 @@
    "Fault": "\"none\"",
    "MaxRetry": "3",
    "ReadCanFail": "FALSE",
-   "ForeignHandoff": "FALSE"
+   "ForeignHandoff": "FALSE",
+   "EarlyError": "FALSE",
+   "Gates": "{}"
   },
   "invariants": [
    "TypeOK",
@@ -14850,7 +14858,9 @@
     "Fault": "\"none\"",
     "MaxRetry": "3",
     "ReadCanFail": "FALSE",
-    "ForeignHandoff": "FALSE"
+    "ForeignHandoff": "FALSE",
+    "EarlyError": "FALSE",
+    "Gates": "{}"
    },
    "invariants": [
     "TypeOK",
@@ -14875,7 +14885,9 @@
    "Fault": "\"none\"",
    "MaxRetry": "3",
    "ReadCanFail": "FALSE",
-   "ForeignHandoff": "FALSE"
+   "ForeignHandoff": "FALSE",
+   "EarlyError": "FALSE",
+   "Gates": "{}"
   },
   "invariants": [
    "TypeOK",
@@ -14890,7 +14902,9 @@
     "Fault": "\"none\"",
     "MaxRetry": "3",
     "ReadCanFail": "FALSE",
-    "ForeignHandoff": "FALSE"
+    "ForeignHandoff": "FALSE",
+    "EarlyError": "FALSE",
+    "Gates": "{}"
    },
    "invariants": [
     "TypeOK",
@@ -14913,7 +14927,9 @@
    "Fault": "\"none\"",
    "MaxRetry": "3",
    "ReadCanFail": "FALSE",
-   "ForeignHandoff": "TRUE"
+   "ForeignHandoff": "TRUE",
+   "EarlyError": "FALSE",
+   "Gates": "{}"
   },
   "invariants": [
    "TypeOK",
@@ -14928,7 +14944,9 @@
     "Fault": "\"none\"",
     "MaxRetry": "3",
     "ReadCanFail": "FALSE",
-    "ForeignHandoff": "TRUE"
+    "ForeignHandoff": "TRUE",
+    "EarlyError": "FALSE",
+    "Gates": "{}"
    },
    "invariants": [
     "TypeOK",
@@ -14951,7 +14969,9 @@
    "Fault": "\"none\"",
    "MaxRetry": "3",
    "ReadCanFail": "TRUE",
-   "ForeignHandoff": "FALSE"
+   "ForeignHandoff": "FALSE",
+   "EarlyError": "FALSE",
+   "Gates": "{}"
   },
   "invariants": [
    "TypeOK",
@@ -14966,7 +14986,9 @@
     "Fault": "\"none\"",
     "MaxRetry": "3",
     "ReadCanFail": "TRUE",
-    "ForeignHandoff": "FALSE"
+    "ForeignHandoff": "FALSE",
+    "EarlyError": "FALSE",
+    "Gates": "{}"
    },
    "invariants": [
     "TypeOK",
@@ -14989,7 +15011,9 @@
    "Fault": "\"none\"",
    "MaxRetry": "3",
    "ReadCanFail": "FALSE",
-   "ForeignHandoff": "FALSE"
+   "ForeignHandoff": "FALSE",
+   "EarlyError": "FALSE",
+   "Gates": "{}"
   },
   "invariants": [
    "TypeOK",
@@ -15004,7 +15028,9 @@
     "Fault": "\"none\"",
     "MaxRetry": "3",
     "ReadCanFail": "FALSE",
-    "ForeignHandoff": "FALSE"
+    "ForeignHandoff": "FALSE",
+    "EarlyError": "FALSE",
+    "Gates": "{}"
    },
    "invariants": [
     "TypeOK",
@@ -15027,7 +15053,9 @@
    "Fault": "\"none\"",
    "MaxRetry": "3",
    "ReadCanFail": "FALSE",
-   "ForeignHandoff": "FALSE"
+   "ForeignHandoff": "FALSE",
+   "EarlyError": "FALSE",
+   "Gates": "{}"
   },
   "invariants": [
    "TypeOK",
@@ -15042,7 +15070,9 @@
     "Fault": "\"none\"",
     "MaxRetry": "3",
     "ReadCanFail": "FALSE",
-    "ForeignHandoff": "FALSE"
+    "ForeignHandoff": "FALSE",
+    "EarlyError": "FALSE",
+    "Gates": "{}"
    },
    "invariants": [
     "TypeOK",
@@ -15065,7 +15095,9 @@
    "Fault": "\"no_recorded\"",
    "MaxRetry": "3",
    "ReadCanFail": "FALSE",
-   "ForeignHandoff": "FALSE"
+   "ForeignHandoff": "FALSE",
+   "EarlyError": "FALSE",
+   "Gates": "{}"
   },
   "invariants": [
    "TypeOK",
@@ -15080,7 +15112,9 @@
     "Fault": "\"no_recorded\"",
     "MaxRetry": "3",
     "ReadCanFail": "FALSE",
-    "ForeignHandoff": "FALSE"
+    "ForeignHandoff": "FALSE",
+    "EarlyError": "FALSE",
+    "Gates": "{}"
    },
    "invariants": [
     "TypeOK",
@@ -15103,7 +15137,9 @@
    "Fault": "\"retry_never_records\"",
    "MaxRetry": "3",
    "ReadCanFail": "FALSE",
-   "ForeignHandoff": "FALSE"
+   "ForeignHandoff": "FALSE",
+   "EarlyError": "FALSE",
+   "Gates": "{}"
   },
   "invariants": [
    "TypeOK",
@@ -15118,7 +15154,9 @@
     "Fault": "\"retry_never_records\"",
     "MaxRetry": "3",
     "ReadCanFail": "FALSE",
-    "ForeignHandoff": "FALSE"
+    "ForeignHandoff": "FALSE",
+    "EarlyError": "FALSE",
+    "Gates": "{}"
    },
    "invariants": [
     "TypeOK",
@@ -15141,7 +15179,9 @@
    "Fault": "\"none\"",
    "MaxRetry": "3",
    "ReadCanFail": "FALSE",
-   "ForeignHandoff": "TRUE"
+   "ForeignHandoff": "TRUE",
+   "EarlyError": "TRUE",
+   "Gates": "{\"workspace\", \"budget\"}"
   },
   "invariants": [
    "TypeOK",
@@ -15156,7 +15196,9 @@
     "Fault": "\"none\"",
     "MaxRetry": "3",
     "ReadCanFail": "FALSE",
-    "ForeignHandoff": "TRUE"
+    "ForeignHandoff": "TRUE",
+    "EarlyError": "TRUE",
+    "Gates": "{\"workspace\", \"budget\"}"
    },
    "invariants": [
     "TypeOK",
@@ -15173,13 +15215,15 @@
   "mode": "witness",
   "expected": "safety",
   "meaning": "witness",
-  "note": "non-vacuity witness: the fresh attempt after a lossy handoff carries promptRecorded and the prompt stays recorded once",
+  "note": "non-vacuity witness: the fresh attempt after a lossy handoff carries promptRecorded, starts its turn and writes nothing; the prompt stays recorded once",
   "constants": {
    "Mode": "\"fix\"",
    "Fault": "\"none\"",
    "MaxRetry": "3",
    "ReadCanFail": "FALSE",
-   "ForeignHandoff": "TRUE"
+   "ForeignHandoff": "TRUE",
+   "EarlyError": "TRUE",
+   "Gates": "{\"workspace\", \"budget\"}"
   },
   "invariants": [
    "TypeOK",
@@ -15194,7 +15238,9 @@
     "Fault": "\"none\"",
     "MaxRetry": "3",
     "ReadCanFail": "FALSE",
-    "ForeignHandoff": "TRUE"
+    "ForeignHandoff": "TRUE",
+    "EarlyError": "TRUE",
+    "Gates": "{\"workspace\", \"budget\"}"
    },
    "invariants": [
     "TypeOK",
@@ -15217,7 +15263,9 @@
    "Fault": "\"none\"",
    "MaxRetry": "3",
    "ReadCanFail": "FALSE",
-   "ForeignHandoff": "TRUE"
+   "ForeignHandoff": "TRUE",
+   "EarlyError": "TRUE",
+   "Gates": "{\"workspace\", \"budget\"}"
   },
   "invariants": [
    "TypeOK",
@@ -15232,11 +15280,567 @@
     "Fault": "\"none\"",
     "MaxRetry": "3",
     "ReadCanFail": "FALSE",
-    "ForeignHandoff": "TRUE"
+    "ForeignHandoff": "TRUE",
+    "EarlyError": "TRUE",
+    "Gates": "{\"workspace\", \"budget\"}"
    },
    "invariants": [
     "TypeOK",
     "Wit_RepeatAfterForeignHandoff"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "comparison.op-returned-records-once",
+  "module": "OpeningPrompt",
+  "config": "comparison.op-returned-records-once.cfg",
+  "mode": "comparison",
+  "expected": "PASS",
+  "meaning": "reference-earlier-code",
+  "note": "the batch head at 1dd04397, with no early returned error and no gate: the opening prompt is recorded once, marked, and a real repeat is recorded",
+  "constants": {
+   "Mode": "\"returned\"",
+   "Fault": "\"none\"",
+   "MaxRetry": "3",
+   "ReadCanFail": "FALSE",
+   "ForeignHandoff": "TRUE",
+   "EarlyError": "FALSE",
+   "Gates": "{}"
+  },
+  "invariants": [
+   "TypeOK",
+   "AtMostOnce",
+   "RecordedWhenStarted",
+   "Delivered",
+   "OpeningMarked",
+   "RepeatRecorded"
+  ],
+  "properties": [],
+  "section": "scenario-opening-prompt",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"returned\"",
+    "Fault": "\"none\"",
+    "MaxRetry": "3",
+    "ReadCanFail": "FALSE",
+    "ForeignHandoff": "TRUE",
+    "EarlyError": "FALSE",
+    "Gates": "{}"
+   },
+   "invariants": [
+    "TypeOK",
+    "AtMostOnce",
+    "RecordedWhenStarted",
+    "Delivered",
+    "OpeningMarked",
+    "RepeatRecorded"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "comparison.op-returned-early-error",
+  "module": "OpeningPrompt",
+  "config": "comparison.op-returned-early-error.cfg",
+  "mode": "comparison",
+  "expected": "safety",
+  "meaning": "reference-earlier-code",
+  "note": "the batch head at 1dd04397, delta review blocker 1: an error returned before turn start sets promptRecorded, and the retry that completes records nothing; violates Delivered",
+  "constants": {
+   "Mode": "\"returned\"",
+   "Fault": "\"none\"",
+   "MaxRetry": "3",
+   "ReadCanFail": "FALSE",
+   "ForeignHandoff": "FALSE",
+   "EarlyError": "TRUE",
+   "Gates": "{}"
+  },
+  "invariants": [
+   "TypeOK",
+   "Delivered"
+  ],
+  "properties": [],
+  "section": "scenario-opening-prompt",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"returned\"",
+    "Fault": "\"none\"",
+    "MaxRetry": "3",
+    "ReadCanFail": "FALSE",
+    "ForeignHandoff": "FALSE",
+    "EarlyError": "TRUE",
+    "Gates": "{}"
+   },
+   "invariants": [
+    "TypeOK",
+    "Delivered"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "comparison.op-returned-workspace-hold-lost",
+  "module": "OpeningPrompt",
+  "config": "comparison.op-returned-workspace-hold-lost.cfg",
+  "mode": "comparison",
+  "expected": "safety",
+  "meaning": "reference-earlier-code",
+  "note": "the batch head at 1dd04397, delta review blocker 2: the workspace gate holds a retry whose first attempt threw before turn start, and the hold path takes the retry for recorded; violates Delivered",
+  "constants": {
+   "Mode": "\"returned\"",
+   "Fault": "\"none\"",
+   "MaxRetry": "3",
+   "ReadCanFail": "FALSE",
+   "ForeignHandoff": "FALSE",
+   "EarlyError": "FALSE",
+   "Gates": "{\"workspace\"}"
+  },
+  "invariants": [
+   "TypeOK",
+   "Delivered"
+  ],
+  "properties": [],
+  "section": "scenario-opening-prompt",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"returned\"",
+    "Fault": "\"none\"",
+    "MaxRetry": "3",
+    "ReadCanFail": "FALSE",
+    "ForeignHandoff": "FALSE",
+    "EarlyError": "FALSE",
+    "Gates": "{\"workspace\"}"
+   },
+   "invariants": [
+    "TypeOK",
+    "Delivered"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "comparison.op-returned-workspace-hold-twice",
+  "module": "OpeningPrompt",
+  "config": "comparison.op-returned-workspace-hold-twice.cfg",
+  "mode": "comparison",
+  "expected": "safety",
+  "meaning": "reference-earlier-code",
+  "note": "the batch head at 1dd04397, delta review blocker 2: the workspace gate holds the fresh attempt after a lossy handoff (retry count 0) whose prompt is recorded, and the hold path writes a second record; violates AtMostOnce",
+  "constants": {
+   "Mode": "\"returned\"",
+   "Fault": "\"none\"",
+   "MaxRetry": "3",
+   "ReadCanFail": "FALSE",
+   "ForeignHandoff": "FALSE",
+   "EarlyError": "FALSE",
+   "Gates": "{\"workspace\"}"
+  },
+  "invariants": [
+   "TypeOK",
+   "AtMostOnce"
+  ],
+  "properties": [],
+  "section": "scenario-opening-prompt",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"returned\"",
+    "Fault": "\"none\"",
+    "MaxRetry": "3",
+    "ReadCanFail": "FALSE",
+    "ForeignHandoff": "FALSE",
+    "EarlyError": "FALSE",
+    "Gates": "{\"workspace\"}"
+   },
+   "invariants": [
+    "TypeOK",
+    "AtMostOnce"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "comparison.op-returned-budget-hold-twice",
+  "module": "OpeningPrompt",
+  "config": "comparison.op-returned-budget-hold-twice.cfg",
+  "mode": "comparison",
+  "expected": "safety",
+  "meaning": "reference-earlier-code",
+  "note": "the batch head at 1dd04397, delta review blocker 2: the budget gate holds a later attempt whose prompt is recorded, and the hold path writes a second record; violates AtMostOnce",
+  "constants": {
+   "Mode": "\"returned\"",
+   "Fault": "\"none\"",
+   "MaxRetry": "3",
+   "ReadCanFail": "FALSE",
+   "ForeignHandoff": "FALSE",
+   "EarlyError": "FALSE",
+   "Gates": "{\"budget\"}"
+  },
+  "invariants": [
+   "TypeOK",
+   "AtMostOnce"
+  ],
+  "properties": [],
+  "section": "scenario-opening-prompt",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"returned\"",
+    "Fault": "\"none\"",
+    "MaxRetry": "3",
+    "ReadCanFail": "FALSE",
+    "ForeignHandoff": "FALSE",
+    "EarlyError": "FALSE",
+    "Gates": "{\"budget\"}"
+   },
+   "invariants": [
+    "TypeOK",
+    "AtMostOnce"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.op-bit-on-return",
+  "module": "OpeningPrompt",
+  "config": "fault.op-bit-on-return.cfg",
+  "mode": "deliberate",
+  "expected": "safety",
+  "meaning": "deliberate",
+  "note": "deliberate fault: every returned error sets promptRecorded; an error before turn start then loses the record; trips Delivered",
+  "constants": {
+   "Mode": "\"fix\"",
+   "Fault": "\"bit_on_return\"",
+   "MaxRetry": "3",
+   "ReadCanFail": "FALSE",
+   "ForeignHandoff": "FALSE",
+   "EarlyError": "TRUE",
+   "Gates": "{}"
+  },
+  "invariants": [
+   "TypeOK",
+   "Delivered"
+  ],
+  "properties": [],
+  "section": "scenario-opening-prompt",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"fix\"",
+    "Fault": "\"bit_on_return\"",
+    "MaxRetry": "3",
+    "ReadCanFail": "FALSE",
+    "ForeignHandoff": "FALSE",
+    "EarlyError": "TRUE",
+    "Gates": "{}"
+   },
+   "invariants": [
+    "TypeOK",
+    "Delivered"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.op-ignores-row",
+  "module": "OpeningPrompt",
+  "config": "fault.op-ignores-row.cfg",
+  "mode": "deliberate",
+  "expected": "safety",
+  "meaning": "deliberate",
+  "note": "deliberate fault: an attempt that ends before its turn start does not read the session row; after an attempt that threw after its turn start, a hold or an early returned error leads to a second record; trips AtMostOnce",
+  "constants": {
+   "Mode": "\"fix\"",
+   "Fault": "\"ignores_row\"",
+   "MaxRetry": "3",
+   "ReadCanFail": "FALSE",
+   "ForeignHandoff": "FALSE",
+   "EarlyError": "TRUE",
+   "Gates": "{\"workspace\", \"budget\"}"
+  },
+  "invariants": [
+   "TypeOK",
+   "AtMostOnce"
+  ],
+  "properties": [],
+  "section": "scenario-opening-prompt",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"fix\"",
+    "Fault": "\"ignores_row\"",
+    "MaxRetry": "3",
+    "ReadCanFail": "FALSE",
+    "ForeignHandoff": "FALSE",
+    "EarlyError": "TRUE",
+    "Gates": "{\"workspace\", \"budget\"}"
+   },
+   "invariants": [
+    "TypeOK",
+    "AtMostOnce"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.op-hold-ignores-bit",
+  "module": "OpeningPrompt",
+  "config": "fault.op-hold-ignores-bit.cfg",
+  "mode": "deliberate",
+  "expected": "safety",
+  "meaning": "deliberate",
+  "note": "deliberate fault: the hold path reads only the session row; a hold after an error that raised the turn index writes a second record; trips AtMostOnce",
+  "constants": {
+   "Mode": "\"fix\"",
+   "Fault": "\"hold_ignores_bit\"",
+   "MaxRetry": "3",
+   "ReadCanFail": "FALSE",
+   "ForeignHandoff": "FALSE",
+   "EarlyError": "TRUE",
+   "Gates": "{\"workspace\", \"budget\"}"
+  },
+  "invariants": [
+   "TypeOK",
+   "AtMostOnce"
+  ],
+  "properties": [],
+  "section": "scenario-opening-prompt",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"fix\"",
+    "Fault": "\"hold_ignores_bit\"",
+    "MaxRetry": "3",
+    "ReadCanFail": "FALSE",
+    "ForeignHandoff": "FALSE",
+    "EarlyError": "TRUE",
+    "Gates": "{\"workspace\", \"budget\"}"
+   },
+   "invariants": [
+    "TypeOK",
+    "AtMostOnce"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "wit.op-early-error-retry-records",
+  "module": "OpeningPrompt",
+  "config": "wit.op-early-error-retry-records.cfg",
+  "mode": "witness",
+  "expected": "safety",
+  "meaning": "witness",
+  "note": "non-vacuity witness: after an error returned before turn start, a later attempt writes the record and completes",
+  "constants": {
+   "Mode": "\"fix\"",
+   "Fault": "\"none\"",
+   "MaxRetry": "3",
+   "ReadCanFail": "FALSE",
+   "ForeignHandoff": "TRUE",
+   "EarlyError": "TRUE",
+   "Gates": "{\"workspace\", \"budget\"}"
+  },
+  "invariants": [
+   "TypeOK",
+   "Wit_EarlyErrorRetryRecords"
+  ],
+  "properties": [],
+  "section": "scenario-opening-prompt",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "MaxRetry": "3",
+    "ReadCanFail": "FALSE",
+    "ForeignHandoff": "TRUE",
+    "EarlyError": "TRUE",
+    "Gates": "{\"workspace\", \"budget\"}"
+   },
+   "invariants": [
+    "TypeOK",
+    "Wit_EarlyErrorRetryRecords"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "wit.op-early-error-knows-by-row",
+  "module": "OpeningPrompt",
+  "config": "wit.op-early-error-knows-by-row.cfg",
+  "mode": "witness",
+  "expected": "safety",
+  "meaning": "witness",
+  "note": "non-vacuity witness: an attempt records the prompt and throws, its retry returns an error before turn start and learns from the session row that the record exists; a later attempt completes and writes nothing",
+  "constants": {
+   "Mode": "\"fix\"",
+   "Fault": "\"none\"",
+   "MaxRetry": "3",
+   "ReadCanFail": "FALSE",
+   "ForeignHandoff": "TRUE",
+   "EarlyError": "TRUE",
+   "Gates": "{\"workspace\", \"budget\"}"
+  },
+  "invariants": [
+   "TypeOK",
+   "Wit_EarlyErrorKnowsByRow"
+  ],
+  "properties": [],
+  "section": "scenario-opening-prompt",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "MaxRetry": "3",
+    "ReadCanFail": "FALSE",
+    "ForeignHandoff": "TRUE",
+    "EarlyError": "TRUE",
+    "Gates": "{\"workspace\", \"budget\"}"
+   },
+   "invariants": [
+    "TypeOK",
+    "Wit_EarlyErrorKnowsByRow"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "wit.op-hold-records-later-attempt",
+  "module": "OpeningPrompt",
+  "config": "wit.op-hold-records-later-attempt.cfg",
+  "mode": "witness",
+  "expected": "safety",
+  "meaning": "witness",
+  "note": "non-vacuity witness: a gate holds a later attempt whose prompt has no record, and the hold path writes it",
+  "constants": {
+   "Mode": "\"fix\"",
+   "Fault": "\"none\"",
+   "MaxRetry": "3",
+   "ReadCanFail": "FALSE",
+   "ForeignHandoff": "TRUE",
+   "EarlyError": "TRUE",
+   "Gates": "{\"workspace\", \"budget\"}"
+  },
+  "invariants": [
+   "TypeOK",
+   "Wit_HoldRecordsLaterAttempt"
+  ],
+  "properties": [],
+  "section": "scenario-opening-prompt",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "MaxRetry": "3",
+    "ReadCanFail": "FALSE",
+    "ForeignHandoff": "TRUE",
+    "EarlyError": "TRUE",
+    "Gates": "{\"workspace\", \"budget\"}"
+   },
+   "invariants": [
+    "TypeOK",
+    "Wit_HoldRecordsLaterAttempt"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "wit.op-hold-skips-by-bit",
+  "module": "OpeningPrompt",
+  "config": "wit.op-hold-skips-by-bit.cfg",
+  "mode": "witness",
+  "expected": "safety",
+  "meaning": "witness",
+  "note": "non-vacuity witness: a gate holds an attempt that carries promptRecorded, and the hold path writes nothing",
+  "constants": {
+   "Mode": "\"fix\"",
+   "Fault": "\"none\"",
+   "MaxRetry": "3",
+   "ReadCanFail": "FALSE",
+   "ForeignHandoff": "TRUE",
+   "EarlyError": "TRUE",
+   "Gates": "{\"workspace\", \"budget\"}"
+  },
+  "invariants": [
+   "TypeOK",
+   "Wit_HoldSkipsByBit"
+  ],
+  "properties": [],
+  "section": "scenario-opening-prompt",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "MaxRetry": "3",
+    "ReadCanFail": "FALSE",
+    "ForeignHandoff": "TRUE",
+    "EarlyError": "TRUE",
+    "Gates": "{\"workspace\", \"budget\"}"
+   },
+   "invariants": [
+    "TypeOK",
+    "Wit_HoldSkipsByBit"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "wit.op-hold-skips-by-row",
+  "module": "OpeningPrompt",
+  "config": "wit.op-hold-skips-by-row.cfg",
+  "mode": "witness",
+  "expected": "safety",
+  "meaning": "witness",
+  "note": "non-vacuity witness: a gate holds a retry of an attempt that threw after its turn start; the session row says the turn started, and the hold path writes nothing",
+  "constants": {
+   "Mode": "\"fix\"",
+   "Fault": "\"none\"",
+   "MaxRetry": "3",
+   "ReadCanFail": "FALSE",
+   "ForeignHandoff": "TRUE",
+   "EarlyError": "TRUE",
+   "Gates": "{\"workspace\", \"budget\"}"
+  },
+  "invariants": [
+   "TypeOK",
+   "Wit_HoldSkipsByRow"
+  ],
+  "properties": [],
+  "section": "scenario-opening-prompt",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "MaxRetry": "3",
+    "ReadCanFail": "FALSE",
+    "ForeignHandoff": "TRUE",
+    "EarlyError": "TRUE",
+    "Gates": "{\"workspace\", \"budget\"}"
+   },
+   "invariants": [
+    "TypeOK",
+    "Wit_HoldSkipsByRow"
    ],
    "properties": [],
    "deadlock": false

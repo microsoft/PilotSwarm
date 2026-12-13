@@ -361,3 +361,16 @@ fault.op-retry-never-records	fault.op-retry-never-records.cfg	OpeningPrompt
 wit.op-retry-records	wit.op-retry-records.cfg	OpeningPrompt
 wit.op-fresh-attempt-skips	wit.op-fresh-attempt-skips.cfg	OpeningPrompt
 wit.op-repeat-after-foreign-handoff	wit.op-repeat-after-foreign-handoff.cfg	OpeningPrompt
+comparison.op-returned-records-once	comparison.op-returned-records-once.cfg	OpeningPrompt
+comparison.op-returned-early-error	comparison.op-returned-early-error.cfg	OpeningPrompt
+comparison.op-returned-workspace-hold-lost	comparison.op-returned-workspace-hold-lost.cfg	OpeningPrompt
+comparison.op-returned-workspace-hold-twice	comparison.op-returned-workspace-hold-twice.cfg	OpeningPrompt
+comparison.op-returned-budget-hold-twice	comparison.op-returned-budget-hold-twice.cfg	OpeningPrompt
+fault.op-bit-on-return	fault.op-bit-on-return.cfg	OpeningPrompt
+fault.op-ignores-row	fault.op-ignores-row.cfg	OpeningPrompt
+fault.op-hold-ignores-bit	fault.op-hold-ignores-bit.cfg	OpeningPrompt
+wit.op-early-error-retry-records	wit.op-early-error-retry-records.cfg	OpeningPrompt
+wit.op-early-error-knows-by-row	wit.op-early-error-knows-by-row.cfg	OpeningPrompt
+wit.op-hold-records-later-attempt	wit.op-hold-records-later-attempt.cfg	OpeningPrompt
+wit.op-hold-skips-by-bit	wit.op-hold-skips-by-bit.cfg	OpeningPrompt
+wit.op-hold-skips-by-row	wit.op-hold-skips-by-row.cfg	OpeningPrompt

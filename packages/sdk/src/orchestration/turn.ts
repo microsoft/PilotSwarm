@@ -92,9 +92,9 @@ interface RetryContext {
     /** Issue 513 (1.0.88): the prompt's bootstrap flag. Every attempt of a prompt keeps it. */
     bootstrap: boolean;
     /**
-     * Issue 513 (1.0.88): an attempt of this prompt returned a result, and the prompt has the bootstrap flag and a
-     * sender (it can be a session's opening prompt). That attempt ran its turn start, which wrote the prompt's
-     * record, and it raised the turn index. A thrown attempt leaves both as they were. Never set for another prompt.
+     * Issue 513 (1.0.88): the record of this opening prompt exists. A record step confirmed it, and the turn
+     * activity's result said so (TurnResult.promptRecorded). A thrown attempt gives no result: it leaves the bit
+     * as it was. Never set because an attempt returned, and never set for a prompt that is no opening prompt.
      */
     promptRecorded: boolean;
 }
@@ -435,8 +435,8 @@ export function* processPrompt(
     cycleOrigin?: "cron" | "cron_at",
     sender?: MessageSender,
     attachments?: PromptAttachmentRef[],
-    // Issue 513 (1.0.88): set by decide's dispatch of the owed retry, when an earlier attempt of this prompt
-    // returned a result (OwnedRetry.promptRecorded).
+    // Issue 513 (1.0.88): set by decide's dispatch of the owed retry, when a record step of an earlier attempt
+    // confirmed this opening prompt's record (OwnedRetry.promptRecorded).
     promptRecorded = false,
 ): Generator<any, void, any> {
     const { ctx, state } = runtime;
@@ -657,7 +657,7 @@ export function* processPrompt(
                 : {}),
             ...(sender ? { sender } : {}),
             ...(attachments && attachments.length > 0 ? { attachments } : {}),
-            // Issue 513: an earlier attempt of this prompt ran its record step; this one records no prompt.
+            // Issue 513: the record of this opening prompt exists; this attempt records no prompt.
             // TLA+: docs/formal/session-orchestration/OpeningPrompt.tla Attempt
             ...(promptRecorded ? { promptRecorded: true } : {}),
             // Store-wins (1.0.59): send only the turnKey. expectedVersion is
@@ -1148,6 +1148,8 @@ function* stashBudgetRefusedPrompt(
     // Session workspaces: a retried prompt was recorded by its first
     // attempt, and the worker does not record a retry again. Recording it
     // here as well put it in the transcript twice (review F4).
+    // Issue 513: for an opening prompt, the refused attempt's own word that
+    // the record exists (heldPromptRecorded).
     alreadyRecorded = false,
 ): Generator<any, void, any> {
     const { state } = runtime;
@@ -1203,6 +1205,7 @@ function* stashBudgetRefusedPrompt(
     // folds a system-sender one into a collapsed row), and the reader can
     // still see what the session was told to do while it sits paused.
     const heldAttachments = sanitizePromptAttachmentRefs(attachments);
+    // TLA+: docs/formal/session-orchestration/OpeningPrompt.tla Hold
     if (!alreadyRecorded) {
         yield runtime.manager.recordSessionEvent(runtime.input.sessionId, [{
             eventType: "user.message",
@@ -1308,6 +1311,18 @@ function holdRefusedTurnNote(runtime: DurableSessionRuntime, sourcePrompt: strin
 }
 
 /**
+ * Issue 513 (1.0.88): whether the hold path must leave a refused prompt's record alone. The hold path and turn
+ * start are the two steps that record a session's opening prompt (a bootstrap prompt with a sender), and one bit
+ * says that either did: the refused attempt's result carries it (TurnResult.promptRecorded: the orchestration's
+ * own bit, or a turn start of this turn index that the session row shows). So a gate that refuses a later attempt
+ * records the prompt when no record exists, and never a second time. After the hold the prompt is in the stash,
+ * which no step records again. `otherwise` is the rule for any other prompt.
+ */
+function heldPromptRecorded(result: TurnResult, isBootstrap: boolean | undefined, sender: MessageSender | undefined, otherwise: boolean): boolean {
+    return isBootstrap === true && sender !== undefined ? result.promptRecorded === true : otherwise;
+}
+
+/**
  * Session workspaces (1.0.80): the attach or the path check failed, so the
  * model was not called. Hold the prompt, pick the next attempt from the
  * schedule, and let another worker try after two failures in a row on one
@@ -1331,7 +1346,7 @@ function* holdForWorkspace(
     if (timerGate(state.interruptedWaitTimer)) state.interruptedWaitTimer = null;
     yield* stashBudgetRefusedPrompt(
         runtime, sourcePrompt, clientMessageIds, isBootstrap, requiredTool, "workspace", sender, attachments,
-        state.retryCount > 0,
+        heldPromptRecorded(result, isBootstrap, sender, state.retryCount > 0),
     );
     holdRefusedTurnNote(runtime, sourcePrompt);
 
@@ -1568,7 +1583,8 @@ export function* handleTurnResult(
             // So: record it durably NOW (the ✓ becomes true), stash it, and
             // let it ride into every retry until a turn actually runs.
             if (budgetRefusal) {
-                yield* stashBudgetRefusedPrompt(runtime, sourcePrompt, clientMessageIds, isBootstrap, requiredTool, "budget", sender, attachments);
+                yield* stashBudgetRefusedPrompt(runtime, sourcePrompt, clientMessageIds, isBootstrap, requiredTool, "budget", sender, attachments,
+                    heldPromptRecorded(result, isBootstrap, sender, false));
             }
 
             ctx.traceInfo(`[orch] durable timer: ${result.seconds}s (${result.reason})`);
@@ -1794,12 +1810,13 @@ export function* handleTurnResult(
                 attachments,
                 phase: "turn.result.error",
                 bootstrap: isBootstrap === true,
-                // This attempt returned: it ran its turn start, which wrote the prompt's record. Carried for a
-                // bootstrap prompt with a sender only: the worker reads it for a session's opening prompt alone
-                // (session-proxy.ts isSessionOpeningPrompt), and the owed retry of any other prompt, a
-                // system-only turn's too, keeps the shape it had.
+                // The turn activity's word that the opening prompt's record exists: a record step confirmed it. An
+                // attempt that returned before its turn start (a failed admission read, a session lock that was
+                // not acquired) wrote no record and does not say so, and its retry records the prompt. The worker
+                // says it for a session's opening prompt alone (session-proxy.ts withOpeningRecord), so the owed
+                // retry of any other prompt, a system-only turn's too, keeps the shape it had.
                 // TLA+: docs/formal/session-orchestration/OpeningPrompt.tla Attempt
-                promptRecorded: isBootstrap === true && sender !== undefined,
+                promptRecorded: result.promptRecorded === true,
             };
 
             if (isCopilotConnectionClosedError(result.message)) {
