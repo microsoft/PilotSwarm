@@ -47,9 +47,11 @@ function makeMemoryContainer() {
     // Put Blob conditions, as Azure checks them: If-None-Match "*" and If-Match <etag>.
     const checkConditions = (name, conditions = {}) => {
         const current = blobs.get(name);
-        if (conditions.ifNoneMatch === "*" && current) throw Object.assign(new Error("BlobAlreadyExists"), { statusCode: 409 });
+        if (conditions.ifNoneMatch === "*" && current) {
+            throw Object.assign(new Error("BlobAlreadyExists"), { statusCode: 409, code: "BlobAlreadyExists" });
+        }
         if (conditions.ifMatch && (!current || current.etag !== conditions.ifMatch)) {
-            throw Object.assign(new Error("ConditionNotMet"), { statusCode: 412 });
+            throw Object.assign(new Error("ConditionNotMet"), { statusCode: 412, code: "ConditionNotMet" });
         }
     };
     const put = (name, body, metadata) => {
@@ -479,7 +481,60 @@ describe("issue 317: a legacy write on a head that cannot be read, filesystem st
             expect(outcome.code).toBe("EACCES");
             expect(fs.existsSync(path.join(h.sessionDir, "workspace.yaml"))).toBe(true);
         });
+
+        it(`${op}: a read of the head that fails after the check has read it does not make the head absent`, async () => {
+            const h = makeHarness("filesystem");
+            makeSessionLayout(h.sessionStateDir, h.sessionId, "legacy-only");
+            vi.spyOn(console, "warn").mockImplementation(() => {});
+
+            // The legacy path probes an empty store and archives. A second worker commits
+            // version 1. From then on, each check may read the head file once; a second read
+            // of it fails, as a disk does that fails now and then.
+            const metaFile = path.join(h.storeDir, `${h.sessionId}.meta.json`);
+            const realReadFile = fs.readFileSync.bind(fs);
+            const hold = h.holdLegacyArchive();
+            const attempt = h.store[op](h.sessionId).then(() => "written", (error) => error);
+            try {
+                await hold.started;
+                await h.otherWorkerStore().commitSnapshot(h.sessionId, { baseVersion: 0, turnKey: "t1" });
+                let reads = 0;
+                vi.spyOn(fs, "readFileSync").mockImplementation((p, options) => {
+                    if (path.resolve(String(p)) === metaFile && ++reads > 1) {
+                        throw Object.assign(new Error(`EIO: i/o error, read '${metaFile}'`), { code: "EIO" });
+                    }
+                    return realReadFile(p, options);
+                });
+            } finally {
+                hold.release();
+            }
+            const outcome = await attempt;
+            vi.restoreAllMocks();
+
+            const head = await h.store.probeSnapshot(h.sessionId);
+            expect(head.version).toBe(1);
+            expect(head.turnKey).toBe("t1");
+            expect(outcome).toBeInstanceOf(Error);
+            expect(fs.existsSync(path.join(h.sessionDir, "workspace.yaml"))).toBe(true);
+        });
     }
+});
+
+// A hydrate extracts only this session's folder from the archive (the temp root becomes the
+// session folder). An archive that holds another session's folder must not be installed.
+describe("issue 317: an archive that holds another session's folder, blob store", () => {
+    it("hydrateSnapshot and hydrate (legacy): the archive is refused and no folder is put in place", async () => {
+        const h = makeHarness("blob");
+        const otherId = `other-${randomUUID()}`;
+        makeSessionLayout(h.sessionStateDir, otherId, "other-session");
+        await h.store.commitSnapshot(otherId, { baseVersion: 0, turnKey: "t1" });
+        h.memory.blobs.set(`${h.sessionId}.tar.gz`, h.memory.blobs.get(`${otherId}.tar.gz`));
+        vi.spyOn(console, "warn").mockImplementation(() => {});
+
+        await expect(h.store.hydrateSnapshot(h.sessionId)).rejects.toThrow();
+        expect(fs.existsSync(h.sessionDir)).toBe(false);
+        await expect(h.store.hydrate(h.sessionId)).rejects.toThrow();
+        expect(fs.existsSync(h.sessionDir)).toBe(false);
+    });
 });
 
 // Review finding 1 of the second pass. The sweep reaps hydrate temp roots older than one hour.

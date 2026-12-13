@@ -90,11 +90,10 @@ export async function removeLocalSessionDir(sessionStateDir: string, sessionId: 
 
 /**
  * Issue 317: put the session folder that a hydrate extracted in place of the session folder.
- * The hydrate's temp root is the new session folder itself (the archive is extracted into it
- * without the archive's top-level folder name), so the install is one rename of the temp root.
- * The old folder leaves the session's name first ({@link discardLocalDir}), so a stop between
- * the two steps leaves no folder under the session's name, never a partial one. Returns false
- * when the archive held no session files.
+ * The hydrate's temp root is the new session folder itself (the archive's session folder is
+ * extracted into it, see {@link extractSessionArchive}), so the install is one rename of the
+ * temp root. The old folder leaves the session's name first ({@link discardLocalDir}), so a
+ * stop between the two steps leaves no folder under the session's name, never a partial one.
  *
  * The eviction sweep takes a temp root older than its reap age through {@link discardLocalDir}:
  * one rename of the same directory entry, then the delete. The install and the reap are two
@@ -103,19 +102,13 @@ export async function removeLocalSessionDir(sessionStateDir: string, sessionId: 
  * fails here: a folder that the sweep has started to delete never becomes the session folder.
  */
 // TLA+: docs/formal/session-orchestration/SnapshotStore.tla Hydrate, StartTurn, SwapTear, SwapCrashAbsent, ExtractTear, HydrateInstall
-export async function swapInSessionDir(tempRoot: string, sessionId: string, sessionDir: string): Promise<boolean> {
+export async function swapInSessionDir(tempRoot: string, sessionId: string, sessionDir: string): Promise<void> {
     const rootRemoved = () => new Error(
         `Hydrate temp root ${tempRoot} was removed while the hydrate ran ` +
         `(the eviction sweep reaps temp roots older than its reap age); nothing was put in place for ${sessionId}`,
     );
-    let extracted: string[];
-    try {
-        extracted = fs.readdirSync(tempRoot);
-    } catch (error: any) {
-        if (error?.code === "ENOENT") throw rootRemoved();
-        throw error;
-    }
-    if (extracted.length === 0) return false;
+    // A root that is already gone fails before the old folder is touched.
+    if (!fs.existsSync(tempRoot)) throw rootRemoved();
     await discardLocalDir(sessionDir);
     try {
         await renameDirectoryWithRetry(tempRoot, sessionDir);
@@ -123,7 +116,6 @@ export async function swapInSessionDir(tempRoot: string, sessionId: string, sess
         if (error?.code === "ENOENT") throw rootRemoved();
         throw error;
     }
-    return true;
 }
 
 /**
@@ -578,14 +570,16 @@ async function archiveSessionDir(
 
 /**
  * Extract a session archive into `sessionStateDir`, as `<sessionStateDir>/<sessionId>/...`.
- * With `intoSessionFolder`, `sessionStateDir` is the session folder itself: the archive's
- * top-level folder name is left out (a hydrate's temp root, see {@link swapInSessionDir}).
+ * With `sessionFolder` (a session id), `sessionStateDir` is that session's folder itself: only
+ * the archive's `<sessionFolder>/` tree is extracted, without that top-level name (a hydrate's
+ * temp root, see {@link swapInSessionDir}). An archive that does not hold that folder fails.
  */
+// TLA+: docs/formal/session-orchestration/SnapshotStore.tla Hydrate, StartTurn, HydrateBegin
 async function extractSessionArchive(
     sessionStateDir: string,
     tarPath: string,
     codec: SnapshotCodec = "gzip",
-    intoSessionFolder = false,
+    sessionFolder?: string,
 ): Promise<void> {
     fs.mkdirSync(sessionStateDir, { recursive: true });
     const input = fs.createReadStream(tarPath);
@@ -594,8 +588,9 @@ async function extractSessionArchive(
     // EPIPE/ERR_STREAM_PREMATURE_CLOSE and hiding compression trailer errors.
     const tar = spawn("tar", [
         "--ignore-zeros",
-        ...(intoSessionFolder ? ["--strip-components=1"] : []),
+        ...(sessionFolder ? ["--strip-components=1"] : []),
         "-xf", "-", "-C", sessionStateDir,
+        ...(sessionFolder ? [sessionFolder] : []),
     ]);
     const [pipeResult, procResult] = await Promise.allSettled([
         pipeline(input, makeDecompressor(codec), tar.stdin!),
@@ -814,8 +809,11 @@ export class FilesystemSessionStore implements SessionStateStore, VersionedSnaps
         return this.tarPath(sessionId);
     }
 
-    private probeUnlocked(sessionId: string, epoch?: number): SnapshotProbe & { meta: ReturnType<FilesystemSessionStore["readStoredMeta"]> } {
-        const meta = this.readStoredMeta(sessionId, epoch);
+    private probeUnlocked(
+        sessionId: string,
+        epoch?: number,
+        meta: ReturnType<FilesystemSessionStore["readStoredMeta"]> = this.readStoredMeta(sessionId, epoch),
+    ): SnapshotProbe & { meta: ReturnType<FilesystemSessionStore["readStoredMeta"]> } {
         // Epoch chains (>= 1) are always versioned and always tarFile-named;
         // there is no fixed-name fallback inside an epoch, so any other meta
         // shape reads as an absent chain.
@@ -978,12 +976,10 @@ export class FilesystemSessionStore implements SessionStateStore, VersionedSnaps
             fs.mkdirSync(this.sessionStateDir, { recursive: true });
             const tempRoot = fs.mkdtempSync(path.join(this.sessionStateDir, `.ps-hydrate-${sessionId}-`));
             try {
-                await extractSessionArchive(tempRoot, stagedTar, codec, true);
+                await extractSessionArchive(tempRoot, stagedTar, codec, sessionId);
                 faultPoint("store.hydrate.before-swap");
                 // TLA+: docs/formal/session-orchestration/SnapshotStore.tla SwapTear, SwapCrashAbsent, HydrateInstall
-                if (!(await swapInSessionDir(tempRoot, sessionId, sessionDir))) {
-                    throw new Error(`Snapshot archive for ${sessionId} did not contain the session directory`);
-                }
+                await swapInSessionDir(tempRoot, sessionId, sessionDir);
             } finally {
                 removeHydrateTempRoot(tempRoot);
             }
@@ -1013,15 +1009,17 @@ export class FilesystemSessionStore implements SessionStateStore, VersionedSnaps
      */
     // TLA+: docs/formal/session-orchestration/SnapshotStore.tla LegacyProbe, FailClosedDehydrate, FailClosedCheckpoint
     private hasVersionedSnapshot(sessionId: string, epoch?: number): boolean {
-        // Issue 317: fail closed. Only a missing meta file means "no snapshot". A meta file
-        // that cannot be read or parsed is an unknown head, and a legacy write over an unknown
-        // head could replace a versioned snapshot.
+        // Issue 317: fail closed. The meta file is read once, and the head is classified from
+        // that read. Only a missing meta file means "no snapshot". A meta file that cannot be
+        // read or parsed is an unknown head, and a legacy write over an unknown head could
+        // replace a versioned snapshot.
+        let meta: ReturnType<FilesystemSessionStore["readStoredMeta"]> = null;
         try {
-            JSON.parse(fs.readFileSync(this.metaPath(sessionId, epoch), "utf8"));
+            meta = JSON.parse(fs.readFileSync(this.metaPath(sessionId, epoch), "utf8"));
         } catch (error: any) {
             if (error?.code !== "ENOENT") throw error;
         }
-        const probe = this.probeUnlocked(sessionId, epoch);
+        const probe = this.probeUnlocked(sessionId, epoch, meta);
         return probe.exists && !probe.legacy;
     }
 
@@ -1119,7 +1117,7 @@ export class FilesystemSessionStore implements SessionStateStore, VersionedSnaps
         fs.mkdirSync(this.sessionStateDir, { recursive: true });
         const tempRoot = fs.mkdtempSync(path.join(this.sessionStateDir, `.ps-hydrate-${sessionId}-`));
         try {
-            await extractSessionArchive(tempRoot, tarPath, this.storedCodec(meta), true);
+            await extractSessionArchive(tempRoot, tarPath, this.storedCodec(meta), sessionId);
             // TLA+: docs/formal/session-orchestration/SnapshotStore.tla Hydrate, ExtractTear, HydrateInstall
             await swapInSessionDir(tempRoot, sessionId, sessionDir);
         } finally {

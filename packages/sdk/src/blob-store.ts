@@ -377,7 +377,7 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
             fs.mkdirSync(this.sessionStateDir, { recursive: true });
             const tempRoot = fs.mkdtempSync(path.join(this.sessionStateDir, `.ps-hydrate-${sessionId}-`));
             try {
-                await extractSessionArchive(tempRoot, tarPath, codec, true);
+                await extractSessionArchive(tempRoot, tarPath, codec, sessionId);
                 // TLA+: docs/formal/session-orchestration/SnapshotStore.tla Hydrate, ExtractTear, HydrateInstall
                 await swapInSessionDir(tempRoot, sessionId, sessionDir);
             } finally {
@@ -478,7 +478,8 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
     /**
      * The Put Blob condition that binds a write to the head its probe saw: `If-Match` on the
      * probed ETag, or `If-None-Match: *` when the probe found no blob. A write whose condition
-     * fails (HTTP 412 or 409) changes nothing: the head moved after the probe.
+     * fails (HTTP 412 `ConditionNotMet` or 409 `BlobAlreadyExists`) changes nothing: the head
+     * moved after the probe.
      */
     // TLA+: docs/formal/session-orchestration/SnapshotStore.tla CommitProbe, LegacyProbe
     private static probeConditions(head: SnapshotProbe & { etag?: string }): { ifMatch: string } | { ifNoneMatch: string } {
@@ -503,11 +504,12 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
         try {
             await tarBlob.uploadFile(tarPath, { conditions: SessionBlobStore.probeConditions(head), metadata });
         } catch (error: any) {
-            if (error?.statusCode === 412 || error?.statusCode === 409) {
+            // Only the service's own condition failures mean a changed head; any other error
+            // (another 409 or 412 included) goes to the caller as it is.
+            if (isArtifactCreateConflict(error)) {
                 logBlobStore("warn", sessionId, `${operation} upload lost its condition: the snapshot changed after the probe; keeping local files`, {
                     container: this.containerName,
                     status: error.statusCode,
-                    code: error?.details?.errorCode ?? error?.code,
                 });
                 throw legacyWriteLostError(sessionId, operation);
             }
@@ -849,12 +851,10 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
             fs.mkdirSync(this.sessionStateDir, { recursive: true });
             const tempRoot = fs.mkdtempSync(path.join(this.sessionStateDir, `.ps-hydrate-${sessionId}-`));
             try {
-                await extractSessionArchive(tempRoot, tarPath, codec, true);
+                await extractSessionArchive(tempRoot, tarPath, codec, sessionId);
                 faultPoint("store.hydrate.before-swap");
                 // TLA+: docs/formal/session-orchestration/SnapshotStore.tla SwapTear, SwapCrashAbsent, HydrateInstall
-                if (!(await swapInSessionDir(tempRoot, sessionId, sessionDir))) {
-                    throw new Error(`Snapshot archive for ${sessionId} did not contain the session directory`);
-                }
+                await swapInSessionDir(tempRoot, sessionId, sessionDir);
             } finally {
                 removeHydrateTempRoot(tempRoot);
             }
