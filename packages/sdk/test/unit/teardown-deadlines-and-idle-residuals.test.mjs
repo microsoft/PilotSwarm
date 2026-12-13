@@ -453,11 +453,36 @@ test("#396: cold vision lookup without workspaceRoot reuses a started same-crede
     assert.equal(h.runtimes.length, 1, "reused the already-started same-credential runtime");
     assert.equal(h.manager.clients.size, 1, "no bare-credential runtime created");
 
-    // Cold lookup for a session with a distinct per-user token must NOT reuse runtime1.
-    const userInfo = await h.manager.getModelVisionInfo("github-copilot:vision-model", { sessionId: "user-session" });
-    assert.deepEqual([userInfo.known, userInfo.vision], [true, true]);
-    assert.equal(h.runtimes.length, 2, "per-user credential stays isolated on its own runtime");
-    assert.equal(h.log.at(-1), "listModels:runtime2");
+    // Cold lookup for a session with a distinct per-user token stays isolated from runtime1's default account.
+    if (h.runtimes[0].client instanceof CopilotClientV2) {
+        const rpcCalls = [];
+        Object.defineProperty(h.runtimes[0].client, "rpc", {
+            configurable: true,
+            value: {
+                models: {
+                    list: async (params) => {
+                        rpcCalls.push(params);
+                        return {
+                            models: params?.gitHubToken === "user-secret-token"
+                                ? [{ id: "vision-model", capabilities: { supports: { vision: false } } }]
+                                : [VISION_MODEL],
+                        };
+                    },
+                },
+            },
+        });
+        const userInfo = await h.manager.getModelVisionInfo("github-copilot:vision-model", { sessionId: "user-session" });
+        assert.deepEqual([userInfo.known, userInfo.vision], [true, false], "per-user token receives its own account list instead of worker-default cache");
+        assert.equal(h.runtimes.length, 1, "SDK 2 reuses the shared runtime with the session token");
+        assert.deepEqual(rpcCalls, [{ gitHubToken: "user-secret-token" }]);
+        const sameCredAfter = await h.manager.getModelVisionInfo("github-copilot:vision-model", { sessionId: "cold-same-cred" });
+        assert.deepEqual([sameCredAfter.known, sameCredAfter.vision], [true, true]);
+    } else {
+        const userInfo = await h.manager.getModelVisionInfo("github-copilot:vision-model", { sessionId: "user-session" });
+        assert.deepEqual([userInfo.known, userInfo.vision], [true, true]);
+        assert.equal(h.runtimes.length, 2, "per-user credential stays isolated on its own runtime");
+        assert.equal(h.log.at(-1), "listModels:runtime2");
+    }
 });
 
 test("#396 (review R1 blocker): dehydrate retry resume disconnects a late-resumed handle when the deadline fires after resumeSession", async (t) => {
@@ -607,8 +632,34 @@ test("#396 (review R1): getOrCreate runtime-loss teardown bounds hung disconnect
     assert.equal(u.runtimes.length, 1);
 
     u.hooks.listModels = () => [{ id: "legacy-vision-model", capabilities: { supports: { vision: true } } }];
-    const info = await u.manager.getModelVisionInfo("github-copilot:legacy-vision-model", { sessionId: "legacy-user-session" });
-    assert.deepEqual([info.known, info.vision], [true, true]);
-    assert.equal(u.runtimes.length, 2, "per-user token was preserved even though _resolveProviderConfig threw");
-    assert.equal(u.log.at(-1), "listModels:runtime2");
+    if (u.runtimes[0].client instanceof CopilotClientV2) {
+        u.hooks.listModels = () => [{ id: "legacy-vision-model", capabilities: { supports: { vision: false } } }];
+        const defaultInfo = await u.manager.getModelVisionInfo("github-copilot:legacy-vision-model", { sessionId: "default-session" });
+        assert.deepEqual([defaultInfo.known, defaultInfo.vision], [true, false]);
+        const rpcCalls = [];
+        Object.defineProperty(u.runtimes[0].client, "rpc", {
+            configurable: true,
+            value: {
+                models: {
+                    list: async (params) => {
+                        rpcCalls.push(params);
+                        return {
+                            models: params?.gitHubToken === "user-legacy-token"
+                                ? [{ id: "legacy-vision-model", capabilities: { supports: { vision: true } } }]
+                                : [{ id: "legacy-vision-model", capabilities: { supports: { vision: false } } }],
+                        };
+                    },
+                },
+            },
+        });
+        const info = await u.manager.getModelVisionInfo("github-copilot:legacy-vision-model", { sessionId: "legacy-user-session" });
+        assert.deepEqual([info.known, info.vision], [true, true]);
+        assert.equal(u.runtimes.length, 1, "SDK 2 reuses the shared runtime while preserving per-user token after _resolveProviderConfig threw");
+        assert.deepEqual(rpcCalls, [{ gitHubToken: "user-legacy-token" }]);
+    } else {
+        const info = await u.manager.getModelVisionInfo("github-copilot:legacy-vision-model", { sessionId: "legacy-user-session" });
+        assert.deepEqual([info.known, info.vision], [true, true]);
+        assert.equal(u.runtimes.length, 2, "per-user token was preserved even though _resolveProviderConfig threw");
+        assert.equal(u.log.at(-1), "listModels:runtime2");
+    }
 });

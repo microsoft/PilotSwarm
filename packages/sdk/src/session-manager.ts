@@ -1733,6 +1733,38 @@ export class SessionManager {
      * fetch failure, no usable client, …) — callers must treat that as "no
      * vision" and degrade gracefully rather than guessing.
      */
+    private async _resolveVisionGitHubToken(
+        sessionId: string | undefined,
+        normalizedRef: string,
+    ): Promise<string | undefined> {
+        let resolvedProvider: ReturnType<ModelProviderRegistry["resolve"]> | undefined;
+        try {
+            resolvedProvider = normalizedRef ? this.workerDefaults.modelProviders?.resolve(normalizedRef) : undefined;
+        } catch {
+            resolvedProvider = undefined;
+        }
+        if (resolvedProvider?.type === "github" && resolvedProvider.githubToken) {
+            return resolvedProvider.githubToken;
+        }
+        if (resolvedProvider && resolvedProvider.type !== "github") {
+            return undefined;
+        }
+        if (sessionId) {
+            const warmRouting = this.sessionModelRoutings.get(sessionId);
+            if (warmRouting?.github?.capi?.enabled) {
+                return warmRouting.github.token;
+            }
+            if (this.sessionCatalog && (resolvedProvider?.type === "github" || normalizedRef.startsWith("github-copilot:"))) {
+                try {
+                    return await this._resolveSessionGitHubToken(sessionId, {} as ManagedSessionConfig, normalizedRef);
+                } catch {
+                    return undefined;
+                }
+            }
+        }
+        return undefined;
+    }
+
     async getModelVisionInfo(modelRef?: string, opts?: { sessionId?: string; workspaceRoot?: string }): Promise<{
         modelId: string;
         known: boolean;
@@ -1740,12 +1772,15 @@ export class SessionManager {
         supportedMediaTypes?: string[];
         maxImages?: number;
         maxImageBytes?: number;
+        lookupError?: string;
     }> {
         let sdkModelName = String(modelRef || "").trim();
+        let normalizedRef = sdkModelName;
         // Hoisted out of the try: the declared-capability check below needs it.
         let descriptor: ReturnType<NonNullable<typeof this.workerDefaults.modelProviders>["getDescriptor"]> | undefined;
         try {
             const normalized = this.normalizeModelRef(modelRef || undefined);
+            if (normalized) normalizedRef = normalized;
             descriptor = this.workerDefaults.modelProviders?.getDescriptor(normalized);
             if (descriptor?.modelName) sdkModelName = descriptor.modelName;
             else if (normalized) sdkModelName = normalized.includes(":") ? normalized.split(":").slice(1).join(":") : normalized;
@@ -1787,10 +1822,22 @@ export class SessionManager {
         //    unnecessary runtime start when another workspace root is already up;
         // 4. otherwise create and start the client at the resolved key so
         //    getOrCreate reuses it.
-        // A session never falls back to a different credential's client: its
-        // token is the one the image blobs ride out on.
+        // On SDK 1, each GitHub token owns its own client. On SDK 2, sessions
+        // share one pooled client; a session with a token distinct from the
+        // worker default queries `client.rpc.models.list({ gitHubToken })` and
+        // caches under a digest of that token so accounts never mix.
         let client: CopilotClient | undefined;
-        let cacheKey = "";
+        let poolKey = "";
+        let resolvedSessionToken: string | undefined;
+        let sessionTokenResolved = false;
+        const getSessionToken = async (): Promise<string | undefined> => {
+            if (!sessionTokenResolved) {
+                resolvedSessionToken = await this._resolveVisionGitHubToken(opts?.sessionId, normalizedRef);
+                sessionTokenResolved = true;
+            }
+            return resolvedSessionToken;
+        };
+
         if (opts?.sessionId) {
             let key = this.sessionClientKeys.get(opts.sessionId);
             const warm = this.warmSessionClients.get(opts.sessionId);
@@ -1802,18 +1849,7 @@ export class SessionManager {
                 key = warmKey;
             }
             if (key == null || (!client && opts.workspaceRoot && !this._lookupPooledClient(key))) {
-                let normalizedRef = String(modelRef || "").trim();
-                try {
-                    normalizedRef = this.normalizeModelRef(modelRef || undefined) || normalizedRef;
-                } catch {
-                    // Keep the raw ref so legacy github-copilot:* refs still resolve the per-user key.
-                }
-                let token = "";
-                try {
-                    token = (await this._resolveSessionGitHubToken(opts.sessionId, {} as ManagedSessionConfig, normalizedRef)) || "";
-                } catch {
-                    token = "";
-                }
+                const token = (await getSessionToken()) || "";
                 let byokOpenAi = false;
                 try {
                     byokOpenAi = needsByokRequestCompatibility(this._resolveProviderConfig(normalizedRef).provider);
@@ -1821,34 +1857,35 @@ export class SessionManager {
                     byokOpenAi = false;
                 }
                 const workspaceRoot = opts.workspaceRoot || this._workspaceRootForSession(opts.sessionId);
-                const defaultToken = this._resolveDefaultGitHubToken() || "";
-                const hasDistinctUserToken = Boolean(token && token !== defaultToken);
-                const visionSdkVersion: CopilotSdkVersion = hasDistinctUserToken
-                    ? "v1"
-                    : await this.resolveSdkVersionForActivity(opts.sessionId);
+                const visionSdkVersion: CopilotSdkVersion = await this.resolveSdkVersionForActivity(opts.sessionId);
                 key = (visionSdkVersion === "v2" ? COPILOT_V2_CLIENT_PREFIX : "")
                     + (byokOpenAi ? BYOK_CLIENT_PREFIX : "")
                     + (visionSdkVersion === "v2" ? "" : token)
                     + (workspaceRoot ? WORKSPACE_ROOT_CLIENT_SEPARATOR + workspaceRoot : "");
             }
-            cacheKey = key;
+            poolKey = key;
             if (!client) {
                 const pooled = this._lookupPooledClient(key);
                 if (pooled) {
                     client = pooled;
-                    cacheKey = this._poolKeyOf(client, key) ?? key;
+                    poolKey = this._poolKeyOf(client, key) ?? key;
                 } else {
                     const sameCred = this._findStartedClientForCredential(key, Date.now());
                     if (sameCred) {
                         client = sameCred.client;
-                        cacheKey = sameCred.key;
+                        poolKey = sameCred.key;
                     } else {
                         try {
                             client = await this.ensureClientForKey(key);
                             while (this.retiringClients.has(client)) client = await this.ensureClientForKey(key);
-                            cacheKey = this._poolKeyOf(client, key) ?? key;
-                        } catch {
-                            client = undefined;
+                            poolKey = this._poolKeyOf(client, key) ?? key;
+                        } catch (err: unknown) {
+                            const message = err instanceof Error ? err.message : String(err);
+                            console.warn(
+                                `[SessionManager] getModelVisionInfo failed to prepare client for "${sdkModelName}"`
+                                + ` (session=${opts.sessionId}): ${message}`,
+                            );
+                            return { modelId: sdkModelName, known: false, vision: false, lookupError: message };
                         }
                     }
                 }
@@ -1856,7 +1893,23 @@ export class SessionManager {
         } else {
             client = this.client;
         }
-        if (!client) return { modelId: sdkModelName, known: false, vision: false };
+        if (!client) {
+            const message = "No Copilot client available to read model list";
+            console.warn(
+                `[SessionManager] getModelVisionInfo failed for "${sdkModelName}"`
+                + (opts?.sessionId ? ` (session=${opts.sessionId})` : "")
+                + `: ${message}`,
+            );
+            return { modelId: sdkModelName, known: false, vision: false, lookupError: message };
+        }
+
+        const isV2 = this._parsePoolKey(poolKey).sdkVersion === "v2" || isCopilotClientV2(client);
+        const defaultToken = this._resolveDefaultGitHubToken() || "";
+        const sessionToken = isV2 ? ((await getSessionToken()) || "") : "";
+        const hasDistinctSessionToken = Boolean(sessionToken && sessionToken !== defaultToken);
+        const cacheKey = isV2 && hasDistinctSessionToken
+            ? `${poolKey}\0tok:${createHash("sha256").update(sessionToken).digest("hex")}`
+            : poolKey;
 
         const now = Date.now();
         let cache = this.modelCatalogCaches.get(cacheKey);
@@ -1866,12 +1919,31 @@ export class SessionManager {
             try {
                 // A pooled client is started by its first use; this lookup may be that use.
                 await this._startClient(client);
-                const models = await client.listModels();
+                let models: unknown;
+                if (isV2 && hasDistinctSessionToken) {
+                    const rpcModels = (client as any).rpc?.models;
+                    if (typeof rpcModels?.list !== "function") {
+                        throw new Error("Copilot SDK v2 client does not expose rpc.models.list for per-session GitHub token");
+                    }
+                    const result = await rpcModels.list({ gitHubToken: sessionToken });
+                    models = result?.models;
+                } else {
+                    models = await client.listModels();
+                }
+                if (!Array.isArray(models)) {
+                    throw new Error("Model list response did not contain a models array");
+                }
                 cache = { fetchedAt: now, models: models as any[] };
                 this.modelCatalogCaches.set(cacheKey, cache);
-            } catch {
-                // Keep a stale cache if we have one; otherwise report unknown.
-                if (!cache) return { modelId: sdkModelName, known: false, vision: false };
+            } catch (err: unknown) {
+                const message = err instanceof Error ? err.message : String(err);
+                console.warn(
+                    `[SessionManager] getModelVisionInfo failed to read model list for "${sdkModelName}"`
+                    + (opts?.sessionId ? ` (session=${opts.sessionId})` : "")
+                    + `: ${message}`,
+                );
+                // Keep a stale cache if we have one; otherwise report lookup failure.
+                if (!cache) return { modelId: sdkModelName, known: false, vision: false, lookupError: message };
             } finally {
                 releaseClient();
             }

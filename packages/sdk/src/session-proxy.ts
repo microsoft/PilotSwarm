@@ -5621,6 +5621,7 @@ export function registerActivities(
             if (requestedAttachments.length > 0) {
                 const droppedAttachments: Array<{ filename: string; contentType: string; reason: string }> = [];
                 let visionInfo: Awaited<ReturnType<SessionManager["getModelVisionInfo"]>> | null = null;
+                let visionLookupError: string | undefined;
                 try {
                     // Consult the catalog on the session's OWN client — the
                     // same token the blobs will ride out on. Deployments that
@@ -5635,10 +5636,19 @@ export function registerActivities(
                         sessionId: input.sessionId,
                         ...(visionWorkspaceRoot ? { workspaceRoot: visionWorkspaceRoot } : {}),
                     });
+                    if (visionInfo?.lookupError) {
+                        visionLookupError = visionInfo.lookupError;
+                    }
                 } catch (err: any) {
-                    activityCtx.traceInfo(`[runTurn] vision-capability lookup failed: ${err?.message ?? err}`);
+                    visionLookupError = err?.message ?? String(err);
                 }
-                if (!visionInfo?.vision) {
+                if (visionLookupError) {
+                    const failedModel = visionInfo?.modelId || input.config.model || "current model";
+                    traceWarn(`[runTurn] vision-capability lookup failed for ${failedModel}: ${visionLookupError}`);
+                    for (const ref of requestedAttachments) {
+                        droppedAttachments.push({ filename: ref.filename, contentType: ref.contentType, reason: "vision_check_failed" });
+                    }
+                } else if (!visionInfo?.vision) {
                     for (const ref of requestedAttachments) {
                         droppedAttachments.push({ filename: ref.filename, contentType: ref.contentType, reason: "no_vision_support" });
                     }
@@ -5682,16 +5692,26 @@ export function registerActivities(
                 }
                 if (droppedAttachments.length > 0) {
                     const modelLabel = visionInfo?.modelId || input.config.model || "current model";
-                    const noteLines = droppedAttachments.map((d) => (d.reason === "no_vision_support"
-                        ? `[image attachment '${d.filename}' omitted — model '${modelLabel}' does not support image input]`
-                        : `[image attachment '${d.filename}' omitted — ${d.reason.replace(/_/g, " ")}]`));
+                    const noteLines = droppedAttachments.map((d) => {
+                        if (d.reason === "no_vision_support") {
+                            return `[image attachment '${d.filename}' omitted — model '${modelLabel}' does not support image input]`;
+                        }
+                        if (d.reason === "vision_check_failed") {
+                            return `[image attachment '${d.filename}' omitted — vision capability check failed for model '${modelLabel}']`;
+                        }
+                        return `[image attachment '${d.filename}' omitted — ${d.reason.replace(/_/g, " ")}]`;
+                    });
                     effectivePrompt = `${effectivePrompt}\n\n${noteLines.join("\n")}`;
                     if (catalog) {
                         trackEventWrite(cmsRetryBestEffort(
                             `runTurn.recordEvent attachment_dropped session=${input.sessionId}`,
                             () => catalog!.recordEvents(input.sessionId, droppedAttachments.map((d) => ({
                                 eventType: "runtime.attachment_dropped",
-                                data: { ...d, modelId: visionInfo?.modelId ?? null },
+                                data: {
+                                    ...d,
+                                    modelId: visionInfo?.modelId ?? null,
+                                    ...(d.reason === "vision_check_failed" && visionLookupError ? { error: visionLookupError } : {}),
+                                },
                             })), workerNodeId),
                             (msg) => activityCtx.traceInfo(msg),
                         ));
