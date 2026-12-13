@@ -6,12 +6,7 @@
 workers.** New sessions start at session orchestration 1.0.88, and a worker of
 0.8.25 does not have it. Version 1.0.87 is frozen in `orchestration_1_0_87/`.
 Versions 1.0.82–1.0.87 stay registered for replay and upgrade at
-continue-as-new. CMS migration 0110 (`session_events_after_seq_zero`) runs when
-the first new worker starts. It keeps both `cms_get_session_events`
-signatures. Upgrade the portal with the workers or before them, and upgrade
-external `pilotswarm-sdk` consumers: a client of 0.8.25 that sends
-`after_seq: 0` now gets the first page. A session that started at 1.0.88 does
-not run on 0.8.25.
+continue-as-new. A session that started at 1.0.88 does not run on 0.8.25.
 
 ### Retry exhaustion keeps the session in `error` (orchestration 1.0.88)
 
@@ -54,15 +49,6 @@ action remains (#517). Before, the wait was always resumed, and a finished
 session took one more turn and answered twice. A wait that a user prompt, a
 Stop or `set_model` interrupted, and a wait with an active child, still
 resume.
-
-### `getSessionEvents` with `after_seq: 0` returns the first page (migration 0110)
-
-Added CMS migration `0110` (`session_events_after_seq_zero`). It replaces both
-overloads of `cms_get_session_events` (#516). `after_seq: 0` (`afterSeq: 0`)
-now returns the first page, oldest first. Leaving `after_seq` out still
-returns the newest page. `WebPilotSwarmSession`, `PilotSwarmSession` and
-`PilotSwarmUiController` now leave `afterSeq` out while their last seen
-sequence is 0.
 
 ### The chat pane shows a session's first prompt
 
