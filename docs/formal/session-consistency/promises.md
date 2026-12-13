@@ -1,6 +1,6 @@
 # Promises of one session turn
 
-Status: written on 2026-12-12 (PST) against `bb54dcfc2`, before the fixes were read. The model that checks them is bound to `efef00dd`, which is issue 520's change on `e5785173`.
+Status: written on 2026-12-12 (PST) against `bb54dcfc2`, before the fixes were read. The model that checks them is bound to `9c9f6f01`, which is issue 520's change on `e5785173`.
 
 These are the promises that a user of a session relies on. Each one is stated from the user's side.
 `TurnConsistency.tla` checks each promise as an invariant or an action property.
@@ -53,9 +53,10 @@ The promises above were not reworded. The review showed that six of them were ch
 | P8 | `Inv_DeletedRowQuiet`: when nothing runs any more, a deleted row names no active turn. | Migration 0107 clears the active turn. No check read it. |
 | P9 | The check now holds for every prompt, from its give-up until the next prompt is taken. | It looked only at the last prompt. |
 
-Four more statements about the limits of the promises:
+Five more statements about the limits of the promises:
 
 - The lossy replay is a deliberate reset only when nothing is stored that could be restored. Finding F11 is a replay on an intact snapshot. P1 counts it as a loss. Issue 520 fixed it: the replay starts only when nothing is stored.
+- A session's first turn starts a new conversation. A snapshot that an earlier use of the session id left in the store is not part of it, and the first turn discards it (issue 520). P1 does not count that snapshot. The reused-id check of the model, `Inv_NewSessionStartsFresh`, says that no run of the new session sees it.
 - P6 is a promise about the decision at the probe. The store can move after the probe. P2 and P7 cover that.
 - Progress is checked beside the promises as `Prop_TurnsEnd`: every prompt ends. It is not a numbered promise.
 - The checks on the row at the end leave a failed orchestration out. A client's read shows that session as failed. Finding F12 is that failure.

@@ -20,13 +20,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 import tlc_cases  # noqa: E402
 
-ORDER = ["MaxTurn", "MaxTry", "Head0", "Warm0", "DiskLoss",
+ORDER = ["MaxTurn", "MaxTry", "Head0", "Reuse0", "Warm0", "DiskLoss",
          "BStore", "BLost", "BStale", "BCms", "BLock", "BCrash", "BRt", "BRefuse", "BSweep", "BStop", "BErr", "BDel",
          "BRead",
          "F317a", "F317b", "F317c", "F376", "F386", "F329", "F175", "F466", "F520a", "F520b", "OldB", "Fault", "Fix"]
 # The bound code: main with PR 505 (317 items 1 and 2, 386, 175) and issue 520's change (the lossy replay's guard and
 # the first-turn reset that keeps the stored snapshot); 317 item 3 and 466 are not in it.
-MAIN = dict(MaxTurn=2, MaxTry=2, Head0="ver", Warm0=False, DiskLoss=False,
+MAIN = dict(MaxTurn=2, MaxTry=2, Head0="ver", Reuse0=False, Warm0=False, DiskLoss=False,
             BStore=0, BLost=0, BStale=0, BCms=0, BLock=0, BCrash=0, BRt=0, BRefuse=0, BSweep=0, BStop=0, BErr=0, BDel=0,
             BRead=0,
             F317a=True, F317b=True, F317c=False, F376=True, F386=True, F329=True, F175=True, F466=False,
@@ -49,6 +49,9 @@ PROG = ["Inv_OrchWriteLands"]     # the safety form of "every prompt ends" (find
 ALL = ["TypeOK"] + P1 + P2 + P3 + P4 + P5 + P6 + P7 + P8 + P9 + PROG
 FENCES = ["fence-start", "fence-end", "fence-run"]
 ALLFIX = ["hydrate-key", "end-state"] + FENCES
+# The check of a reused session id (Reuse0). It is not one of the nine promises and not in ALL: the cases that start
+# with a reused id add it.
+FRESH = "Inv_NewSessionStartsFresh"
 # Findings that are known to break each check (for the notes). They are examples: the counterexample in a case's
 # log is the evidence for that configuration, and it may take another path.
 WHY = {
@@ -109,8 +112,8 @@ promise("tc.calm-warm", "No failure; a saved session that is warm on worker a.",
 promise("tc.store", "Store calls fail twice and one write loses its reply.", Warm0=True, BStore=2, BLost=1)
 promise("tc.store-new",
         "The same on a new session. A first prompt that gives up with no result heard leaves the turn index at the "
-        "first turn, so the next prompt starts a fresh conversation again (finding F16).",
-        ["Prop_HeadKeepsTurns"],
+        "first turn, so the next prompt starts a fresh conversation again and discards what the first prompt saved "
+        "(finding F16).",
         Head0="none", BStore=2, BLost=1)
 promise("tc.crash", "Two worker crashes; a crash may lose the folder.", Warm0=True, BCrash=2, DiskLoss=True)
 promise("tc.crash-new", "Two crashes and a failed store call on a new session.",
@@ -151,7 +154,8 @@ promise("tc.all",
         Warm0=True, DiskLoss=True, BStore=1, BLost=1, BCrash=1, BRt=1, BSweep=1, BStop=1, BErr=1, BDel=1)
 promise("tc.all-new",
         "Seven failure kinds at once on a new session: the same without the sweep (a sweep on a new session is "
-        "finding F5).",
+        "finding F5). A first turn of a session that is deleted meanwhile discards nothing, so its save replaces "
+        "what a given-up first prompt saved (finding F16, seen by P2 here).",
         TC_ALL_NEW,
         Head0="none", DiskLoss=True, BStore=1, BLost=1, BCrash=1, BRt=1, BStop=1, BErr=1, BDel=1)
 promise("tc.cms-safe", "Two failed CMS calls beside a Stop, a model error and a delete.",
@@ -429,6 +433,30 @@ promise("tc.refuse-twice",
         "setup. An attempt whose store recovery or second open fails throws with the stored snapshot kept; the "
         "orchestration retries it or gives up.",
         BRefuse=2, BStore=1, BRt=1)
+REUSE = dict(Reuse0=True)
+TC_REUSE = dict(BStop=1, BRt=1, BStore=1, **REUSE)
+case("tc.reuse", "promise", "PASS", without(["Inv_StopHitsItsPrompt"]) + [FRESH],
+     "A reused session id (a restarted system session keeps its id): the store holds what the earlier use saved, "
+     "and the session starts again at its first turn. The first turn discards that snapshot before its open, also "
+     "when it then saves nothing (a Stop, a lost runtime or a failed setup); a failed discard fails the attempt. "
+     "24 of the 25 checks and the reused-id check (Inv_NewSessionStartsFresh). Left out, with its own case that "
+     "shows the violation here: Inv_StopHitsItsPrompt (for example F14).",
+     **TC_REUSE)
+case("tc.reuse.breaks.stophitsitsprompt", "left-out", "safety", ["Inv_StopHitsItsPrompt"],
+     "The configuration of tc.reuse: Inv_StopHitsItsPrompt is violated (for example by F14).", **TC_REUSE)
+case("tc.reuse-legacy", "promise", "PASS", ALL + [FRESH],
+     "The same with an old-format snapshot of the earlier use, a Stop and a failed store call. All 25 checks and "
+     "the reused-id check.",
+     Head0="legacy", BStop=1, BStore=1, **REUSE)
+fixed("find.f2-reused-id-stale-first-attempt",
+      ["Inv_SavedTurnKept", "Inv_UnsavedReplyRecorded", "Prop_HeadKeepsTurns", "Inv_StoreClean", FRESH],
+      "F2 on a reused session id, fixed by issue 520: one lost lock in the first prompt. The stale attempt's discard "
+      "is conditional on the snapshot that its own preamble found, so it never deletes what the retry saved; the "
+      "earlier use's snapshot is discarded, and no run sees it.",
+      "old.520-f2-reused-id-stale-first-attempt", ["Inv_SavedTurnKept"],
+      "F2 on a reused session id before issue 520: the stale first attempt's reset deletes the snapshot that the "
+      "retry saved.",
+      MaxTurn=1, BLock=1, **REUSE)
 fixed("find.f11-stale-lossy-delete", ["Inv_SavedTurnKept", "Prop_HeadKeepsTurns", "Path_NoStaleLossyDelete"],
       "F11 beside a lost lock, fixed by issue 520 (the key check of F1 is on, as in the comparison case): the second "
       "prompt of a session that never saved a turn loses its lock. It has no proof that nothing was saved (one "
@@ -479,18 +507,44 @@ fix("fix.f14-giveup-index-new", ALL,
 finding("find.f16-reopen-drops-unheard-turn", ["Prop_Path_NoUnheardTurnDropped"],
         "F16 on main: a new session. The first prompt's commit lands with its reply lost, the next store call fails, "
         "and the orchestration gives up with no result heard. The turn index stays at the first turn, so the next "
-        "prompt starts a fresh conversation; its reset keeps the stored snapshot, and its commit replaces it with a "
-        "higher version that does not hold the first prompt's turn.",
-        Head0="none", BStore=2, BLost=1)
-finding("find.f16-reopen-moves-back", ["Prop_HeadKeepsTurns"],
-        "F16 on main, seen as P2: the second prompt's commit replaces the head with a conversation that holds fewer "
-        "completed turns.",
+        "prompt starts a fresh conversation, and its first-turn discard deletes what the first prompt saved.",
         Head0="none", BStore=2, BLost=1)
 finding("find.f16-before-520-reset-deleted", ["Prop_Path_NoUnheardTurnDropped"],
         "F16 (comparison: the code before issue 520): the same configuration. The second prompt's first-turn reset "
-        "deletes what the first prompt saved. The loss is the same; it was a delete, which P2 leaves to P1, and P1 "
+        "deletes what the first prompt saved. The loss is the same on both codes; a delete is left to P1, and P1 "
         "counts only turns that were reported as saved.",
         Head0="none", BStore=2, BLost=1, **OLD520)
+finding("find.f16-deleted-session-moves-back", ["Prop_HeadKeepsTurns"],
+        "F16 on a session that is deleted while the second prompt's attempt runs: a first turn of a deleted session "
+        "discards nothing, so its commit replaces what the first prompt saved with a version that holds less.",
+        Head0="none", BStore=2, BLost=1, BDel=1)
+fix("fix.f16-giveup-index", ["Prop_Path_NoUnheardTurnDropped"] + P2,
+    "F16 with a give-up that grows the turn index: the next prompt is no first turn, restores what the first "
+    "prompt saved and goes on from it.",
+    Head0="none", BStore=2, BLost=1, Fix=["giveup-index"])
+F17 = dict(Reuse0=True, BCrash=1, BStop=1)
+finding("find.f17-leftover-folder-of-earlier-use", [FRESH],
+        "F17 on main: a reused session id. The worker dies inside the first attempt's restore of the earlier use's "
+        "snapshot, between the folder's rename and the marker. The retry runs on the other worker: it discards the "
+        "snapshot, starts fresh, and is stopped, so nothing is saved. The next turn on the first worker finds "
+        "nothing stored and a folder with no sentinel, trusts it, and runs on the earlier use's conversation.",
+        **F17)
+finding("find.f17-before-520", [FRESH],
+        "F17 (comparison: the code before issue 520): the same configuration and the same end; there the retry's "
+        "first-turn reset deletes the snapshot.",
+        **F17, **OLD520)
+F18 = dict(Head0="none", MaxTurn=1, BLock=1, BRt=3)
+finding("find.f18-stale-first-attempt-after-handoff", ["Inv_SavedTurnKept"],
+        "F18 on main: an attempt of a new session's first prompt loses its lock before its probe. The prompt's "
+        "attempts throw three times (a failed setup or a lost runtime), so the lossy handoff sends a new key at the "
+        "same turn index; that attempt saves the turn, and its result is heard. The stale attempt goes on: its "
+        "preamble finds that snapshot under another key, the row shows no later turn, and its first-turn discard "
+        "deletes the saved turn.",
+        **F18)
+finding("find.f18-before-520", ["Inv_SavedTurnKept"],
+        "F18 (comparison: the code before issue 520): the same configuration; there the stale attempt's first-turn "
+        "reset deletes the saved turn, with no condition.",
+        **F18, **OLD520)
 F15 = dict(Head0="none", BStop=1, BRt=1, BSweep=1, BCrash=1, BCms=1)
 finding("find.f15-partial-legacy-restore", ["Inv_RunStartsClean"],
         "F15 on main: a later turn on a worker with no folder has no proof that nothing was saved (one failed CMS "
@@ -577,6 +631,10 @@ FAULTS = [
     ("no-unpub-record", "P7", "Inv_UnsavedReplyRecorded", ["Inv_RunSeesSavedTurns", "Inv_WarmOnlyOnHead"],
      dict(Warm0=True, BStale=1),
      "No record of an unpublished snapshot. The stale probe is the way in."),
+    ("no-first-discard", "the reused-id check", FRESH, ["Prop_HeadKeepsTurns"], dict(Reuse0=True, BStop=1),
+     "A first turn keeps the snapshot that its preamble found (the first design of issue 520's reset rule: no reset "
+     "deletes, and nothing discards). On a reused session id the first turn is stopped and saves nothing; the next "
+     "turn restores the earlier use's snapshot and runs on its conversation."),
 ]
 for fault, promise_name, own, also, budget, note in FAULTS:
     case(f"fault.{fault}", "fault", "safety", [own], f"Deliberate fault, breaks {promise_name}. {note}",
@@ -584,7 +642,7 @@ for fault, promise_name, own, also, budget, note in FAULTS:
     for x in also:
         case(f"fault.{fault}.breaks.{short(x)}", "fault", "safety", [x],
              f"The same fault in the same configuration also violates {x}.", Fault=fault, **budget)
-    case(f"fault.{fault}-others", "fault", "PASS", without([own], also),
+    case(f"fault.{fault}-others", "fault", "PASS", without([own], also) + ([FRESH] if own != FRESH and budget.get("Reuse0") else []),
          "The same fault: every check passes except " + ", ".join([own] + also) + ", which have their own cases.",
          Fault=fault, **budget)
 
@@ -641,6 +699,9 @@ witness("wit.giveup-index-lossy-replay", "W_NoLossyReplay",
         "With the proposed give-up that grows the turn index, the next prompt of a new session runs after a lossy "
         "replay.",
         Head0="none", BStore=2, Fix=["giveup-index"])
+witness("wit.520-first-turn-discards", "W_NoFirstDiscard",
+        "Issue 520: on a reused session id the first turn discards the snapshot of the earlier use.",
+        MaxTurn=1, Reuse0=True)
 witness("wit.520-guard-throws", "W_NoGuardThrow",
         "Issue 520: two refused resumes of a saved session; the guard fails the attempt.",
         MaxTurn=1, BRefuse=2)

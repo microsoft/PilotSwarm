@@ -6,7 +6,7 @@ It follows the model action by action. Section 9 pairs every step here with its 
 
 | Item | Value |
 |---|---|
-| Code | `microsoft/PilotSwarm` at `efef00dd`: issue 520's change on main `e5785173` (after PR 505 and PR 455) |
+| Code | `microsoft/PilotSwarm` at `9c9f6f01`: issue 520's change on main `e5785173` (after PR 505 and PR 455) |
 | Model | `docs/formal/session-consistency/TurnConsistency.tla` |
 | Checked by | TLC, a tool that tries every order of the steps within small bounds |
 | A pass means | No order of steps within the bounds breaks the promise. It is not a proof. |
@@ -37,7 +37,7 @@ It follows the model action by action. Section 9 pairs every step here with its 
 |---|---|---|---|
 | Runtime memory | The Copilot runtime child of one worker | The warm session: the conversation in memory | The model run |
 | Worker disk | The session folder on one worker | The conversation files, the marker and the sentinel | The model run, a restore, the commit |
-| Snapshot store | Blob storage, or a shared folder | One head per session | The commit and the legacy upload. Before issue 520 also the first-turn reset and the lossy replay, which deleted. |
+| Snapshot store | Blob storage, or a shared folder | One head per session | The commit, the legacy upload and the first-turn discard, which deletes with conditions. Before issue 520 the first-turn reset and the lossy replay deleted, with no condition. |
 | CMS | The `sessions` row and its control rows | The state, the active turn, the turn high mark, the attempt id, one Stop | The activity, the orchestration, a client |
 | Orchestration history | The durable orchestration | Which turn is current, its turn index, which attempt holds the lock, how many attempts failed | The orchestration |
 
@@ -57,12 +57,12 @@ The store is the only copy that every worker reads. The model treats it as the t
 | 3 | Restore | The attempt drops the warm session, downloads the head and replaces the folder. It writes the marker and removes the sentinel. | Memory, disk |
 | 4 | Recover a saved turn | The attempt restores the head. If it is this turn's commit, the attempt takes the saved result and goes to step 13. If the head moved on, the turn runs on what was restored. | Memory, disk |
 | 5 | Open the session | The attempt reuses the warm session or resumes from the folder. It drops a warm session whose runtime died. It writes the sentinel, with the turn's key and a mark for a conversation that was created fresh. | Memory, disk |
-| 5a | First-turn reset | On a session's first turn (turn index 0), the attempt discards what exists on the worker: the warm session and the folder. It keeps the stored snapshot. Before issue 520 it deleted the stored snapshot too. | Memory, disk |
+| 5a | First-turn discard and reset | On a session's first turn (turn index 0), a snapshot that the preamble found is not this session's conversation: an earlier use of the session id left it. The attempt deletes it in the store if three conditions hold. It is not a save of this turn's key. The row shows no later turn and no delete. The store still holds exactly that snapshot. The attempt removes the folder before it reads the row. A failed read of the row or a failed delete fails the attempt. Then the open discards what exists on the worker: the warm session and the folder. The open deletes nothing in the store. Before issue 520 the open deleted the stored snapshot, with no condition. | Memory, disk, store |
 | 5b | Open with no folder | With no folder and a stored snapshot, the attempt first restores the snapshot. That restore extracts in place and writes no marker. | Memory, disk |
 | 5c | Fresh by design | A later turn with proof that the session never saved a turn creates a fresh session. It leaves the store alone. | Memory, disk |
 | 5d | Refused resume | The Copilot SDK refuses to resume the folder. Or there is no folder and nothing stored. The attempt goes to step 5e. | Memory |
 | 5e | Store recovery | The attempt probes the store, restores the snapshot with its marker and opens the session again. If nothing is stored, the attempt goes to step 5f. If the recovery fails, or if that second open fails, the attempt fails with the snapshot kept, and the orchestration retries the prompt. Before issue 520 both failures went to step 5f. | Memory, disk |
-| 5f | Lossy replay | The attempt opens the session as a first turn. The turn runs on an empty conversation. That reset keeps the stored snapshot: another attempt can have saved one since the recovery's probe. Before issue 520 the reset deleted it. | Memory, disk |
+| 5f | Lossy replay | The attempt opens the session as a first turn. The turn runs on an empty conversation. That reset deletes nothing in the store: another attempt can have saved a snapshot since the recovery's probe. The replay is no first turn, so it never runs the first-turn discard. Before issue 520 the reset deleted the stored snapshot. | Memory, disk |
 | 5g | Lossy replay: no session | The replay cannot create the session, after its reset. The failure comes before the SDK made the folder, or after. | Disk |
 | 5h | Record the lost session | The attempt writes state `failed` to the row, best effort, and returns a fatal error. That write has no fence. If the folder exists, step 11 still commits the fatal error as a snapshot. No turn started, so steps 10 and 13 do not run. | CMS, store |
 | 6 | Pre-turn update | The attempt writes state `running` to the row. A failure does not stop the turn. | CMS |
@@ -288,7 +288,7 @@ Finding F10c shows a read during step 3 whose write lands after step 4. Issue 46
 A finding is an order of steps that breaks a promise on main. The README gives every trace and the code lines.
 Four findings have a regression test that runs the real code: F1, F2, F3 and F11.
 Issue 520 fixed F2 and F11. Their rows and step lists below describe the code before that fix.
-F5, F14, F15 and F16 need no lost lock. F15 needs one failed CMS call.
+F5, F14, F15, F16 and F17 need no lost lock. F15 needs one failed CMS call.
 
 | Id | What goes wrong | Verdict |
 |---|---|---|
@@ -309,7 +309,9 @@ F5, F14, F15 and F16 need no lost lock. F15 needs one failed CMS call.
 | F13 | A turn start after the delete names an active turn on the deleted row | Real defect, low |
 | F14 | The Stop of a prompt that gave up stops the next prompt. Both have the same turn index when every attempt threw. | Real defect, low |
 | F15 | A crash inside the legacy restore of step 5b leaves part of the files. The next attempt trusts that folder beside an old-format head. The way in needs one failed CMS call: without proof from step 2e the attempt looks at the store. A bad run also needs the SDK to accept the partial folder. | Real defect in the trust decision, low |
-| F16 | A first prompt saves its turn and then gives up with no result heard. The next prompt is a first turn again and starts fresh. What the first prompt saved leaves the store: before issue 520 by the reset's delete, since then by the turn's commit. | Design limit, low; an older loss that P2 sees since issue 520 |
+| F16 | A first prompt saves its turn and then gives up with no result heard. The next prompt is a first turn again and starts fresh. What the first prompt saved leaves the store: before issue 520 by the reset's delete, since then by the first-turn discard. | Design limit, low; the same loss before and since issue 520 |
+| F17 | A reused session id. A worker dies inside the first turn's restore of the earlier use's snapshot and leaves a clean folder. The first turn saves nothing. The next turn on that worker finds nothing stored, trusts the folder, and runs on the earlier use's conversation. | Real defect in the trust decision, low; the same before and since issue 520 |
+| F18 | A stale first attempt finds a turn that was saved under a new key at the same turn index (after three thrown attempts). The row shows no later turn, and its first-turn discard deletes the saved turn. Before issue 520 its reset deleted that turn at any moment. | Real defect, low; narrower since issue 520 |
 
 ### F11 in steps
 
@@ -351,7 +353,7 @@ If the SDK refuses every attempt, the orchestration gives up after its limit and
 
 ### F2 in steps
 
-These are the steps of the code before issue 520. With issue 520, step 4 keeps the stored snapshot, and attempt 1's own commit then adopts version 1.
+These are the steps of the code before issue 520. With issue 520, step 4 deletes nothing: attempt 1's preamble found nothing stored, so it has nothing to discard. Attempt 1's own commit then adopts version 1.
 
 | Step | What happens | Memory | Disk | Store | CMS row | Orchestration |
 |---|---|---|---|---|---|---|
@@ -407,7 +409,7 @@ Each switch is the code before or after one change. With the old code, TLC must 
 | Switch | The change | With the old code TLC finds |
 |---|---|---|
 | `F520a` | Issue 520, the guard: the lossy replay starts only when the store recovery found nothing stored | The lossy replay over an intact stored snapshot (finding F11) |
-| `F520b` | Issue 520, the reset: an open as a first turn keeps the stored snapshot | The delete of a snapshot that another attempt of the same turn saved (finding F2), also by a stale lossy replay |
+| `F520b` | Issue 520, the reset: an open as a first turn deletes nothing in the store. A real first turn discards the snapshot that its preamble found, with conditions (step 5a). | The delete of a snapshot that another attempt of the same turn saved (finding F2), also by a stale lossy replay |
 | `F317a`, `F317b` | Issue 317 items 1 and 2 (PR 505): a failed probe stops the upload; only "not found" means absent | An old-format upload over a versioned head |
 | `F317c` | Issue 317 item 3, in progress: the sweep skips a session whose probe failed | Nothing at these bounds: the store's own probe stops the upload |
 | `F376` | A folder with a sentinel is never uploaded | The upload of a dirty folder after two failed probes, as issue 317 was filed |
@@ -425,7 +427,7 @@ Each switch is the code before or after one change. With the old code, TLC must 
 | 2e Proof that nothing was saved | The definition `Decide` (the folder's sentinel) and `ProofRead` (the record) |
 | 3 Restore | `Hyd` |
 | 4 Recover a saved turn | `Rec` |
-| 5 Open the session, 5a first-turn reset, 5b open with no folder, 5c fresh by design, 5d refused resume | `Open` |
+| 5 Open the session, 5a first-turn discard and reset, 5b open with no folder, 5c fresh by design, 5d refused resume | `Open`, `DiscardFail` |
 | 5e Store recovery | `Recov` |
 | 5f Lossy replay | `Lossy` |
 | 5g Lossy replay: no session | `LossyFail` |

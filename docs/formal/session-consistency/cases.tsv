@@ -2,7 +2,6 @@ tc.calm-new	tc.calm-new.cfg	TurnConsistency
 tc.calm-warm	tc.calm-warm.cfg	TurnConsistency
 tc.store	tc.store.cfg	TurnConsistency
 tc.store-new	tc.store-new.cfg	TurnConsistency
-tc.store-new.breaks.headkeepsturns	tc.store-new.breaks.headkeepsturns.cfg	TurnConsistency
 tc.crash	tc.crash.cfg	TurnConsistency
 tc.crash-new	tc.crash-new.cfg	TurnConsistency
 tc.runtime	tc.runtime.cfg	TurnConsistency
@@ -113,6 +112,11 @@ old.520-f11-next-turn-blind	old.520-f11-next-turn-blind.cfg	TurnConsistency
 find.f11-failed-delete-moves-back	find.f11-failed-delete-moves-back.cfg	TurnConsistency
 old.520-f11-failed-delete-moves-back	old.520-f11-failed-delete-moves-back.cfg	TurnConsistency
 tc.refuse-twice	tc.refuse-twice.cfg	TurnConsistency
+tc.reuse	tc.reuse.cfg	TurnConsistency
+tc.reuse.breaks.stophitsitsprompt	tc.reuse.breaks.stophitsitsprompt.cfg	TurnConsistency
+tc.reuse-legacy	tc.reuse-legacy.cfg	TurnConsistency
+find.f2-reused-id-stale-first-attempt	find.f2-reused-id-stale-first-attempt.cfg	TurnConsistency
+old.520-f2-reused-id-stale-first-attempt	old.520-f2-reused-id-stale-first-attempt.cfg	TurnConsistency
 find.f11-stale-lossy-delete	find.f11-stale-lossy-delete.cfg	TurnConsistency
 old.520-guard-only-stale-lossy-delete	old.520-guard-only-stale-lossy-delete.cfg	TurnConsistency
 old.520-reset-only-next-turn-blind	old.520-reset-only-next-turn-blind.cfg	TurnConsistency
@@ -126,8 +130,13 @@ find.f14-stray-stop	find.f14-stray-stop.cfg	TurnConsistency
 fix.f14-giveup-index	fix.f14-giveup-index.cfg	TurnConsistency
 fix.f14-giveup-index-new	fix.f14-giveup-index-new.cfg	TurnConsistency
 find.f16-reopen-drops-unheard-turn	find.f16-reopen-drops-unheard-turn.cfg	TurnConsistency
-find.f16-reopen-moves-back	find.f16-reopen-moves-back.cfg	TurnConsistency
 find.f16-before-520-reset-deleted	find.f16-before-520-reset-deleted.cfg	TurnConsistency
+find.f16-deleted-session-moves-back	find.f16-deleted-session-moves-back.cfg	TurnConsistency
+fix.f16-giveup-index	fix.f16-giveup-index.cfg	TurnConsistency
+find.f17-leftover-folder-of-earlier-use	find.f17-leftover-folder-of-earlier-use.cfg	TurnConsistency
+find.f17-before-520	find.f17-before-520.cfg	TurnConsistency
+find.f18-stale-first-attempt-after-handoff	find.f18-stale-first-attempt-after-handoff.cfg	TurnConsistency
+find.f18-before-520	find.f18-before-520.cfg	TurnConsistency
 find.f15-partial-legacy-restore	find.f15-partial-legacy-restore.cfg	TurnConsistency
 find.f15-junk-stored	find.f15-junk-stored.cfg	TurnConsistency
 fix.f15-legacy-swap	fix.f15-legacy-swap.cfg	TurnConsistency
@@ -173,6 +182,9 @@ fault.no-unpub-record	fault.no-unpub-record.cfg	TurnConsistency
 fault.no-unpub-record.breaks.runseessavedturns	fault.no-unpub-record.breaks.runseessavedturns.cfg	TurnConsistency
 fault.no-unpub-record.breaks.warmonlyonhead	fault.no-unpub-record.breaks.warmonlyonhead.cfg	TurnConsistency
 fault.no-unpub-record-others	fault.no-unpub-record-others.cfg	TurnConsistency
+fault.no-first-discard	fault.no-first-discard.cfg	TurnConsistency
+fault.no-first-discard.breaks.headkeepsturns	fault.no-first-discard.breaks.headkeepsturns.cfg	TurnConsistency
+fault.no-first-discard-others	fault.no-first-discard-others.cfg	TurnConsistency
 wit.stale-commit	wit.stale-commit.cfg	TurnConsistency
 wit.adoption	wit.adoption.cfg	TurnConsistency
 wit.warm-turn	wit.warm-turn.cfg	TurnConsistency
@@ -191,6 +203,7 @@ wit.orch-failure	wit.orch-failure.cfg	TurnConsistency
 wit.fatal-commit	wit.fatal-commit.cfg	TurnConsistency
 wit.recovery-adopts	wit.recovery-adopts.cfg	TurnConsistency
 wit.giveup-index-lossy-replay	wit.giveup-index-lossy-replay.cfg	TurnConsistency
+wit.520-first-turn-discards	wit.520-first-turn-discards.cfg	TurnConsistency
 wit.520-guard-throws	wit.520-guard-throws.cfg	TurnConsistency
 wit.520-guard-gives-up	wit.520-guard-gives-up.cfg	TurnConsistency
 wit.520-reset-keeps	wit.520-reset-keeps.cfg	TurnConsistency

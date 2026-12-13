@@ -5,6 +5,7 @@
       "MaxTurn",
       "MaxTry",
       "Head0",
+      "Reuse0",
       "Warm0",
       "DiskLoss",
       "BStore",
