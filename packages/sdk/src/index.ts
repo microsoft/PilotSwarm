@@ -460,6 +460,8 @@ export { loadSkills, loadSkillsSync, composeDeclaredSkillsPrompt } from "./skill
 export { loadAgentFiles, systemAgentUUID, systemChildAgentUUID, listBundledAgentNames, agentSupportsDirectStart } from "./agent-loader.js";
 export { loadMcpConfig, mcpAllowlistAdmits, listRestrictedMcpServerNames, listDeploymentMcpServerNames } from "./mcp-loader.js";
 export { runAsMeAdmittingPaths } from "./identity-mcp-paths.js";
+export { runAsMeEligibility, staticRunAsMeSupport, runAsMeBlockerSummary } from "./identity-eligibility.js";
+export type { RunAsMeAgentDef, RunAsMeBlocker, RunAsMeCatalogEntry, RunAsMeEligibility, RunAsMeEligibilityFlags, RunAsMeEligibilityOptions, RunAsMeSupport, RunAsMeSupportSource } from "./identity-eligibility.js";
 export type { RunAsMeAdmission, RunAsMeAgent, RunAsMeCatalogServer, RunAsMePath, RunAsMePathKind, RunAsMeSettings } from "./identity-mcp-paths.js";
 export {
     readCanvasKv, writeCanvasKv, validateCanvasKvKey, canvasKvGlobMatches, resolveCanvasKvViewer, decideCanvasKvWrite,
