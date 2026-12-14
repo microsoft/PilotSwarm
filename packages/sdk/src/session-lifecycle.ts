@@ -321,6 +321,7 @@ export async function runTurnPreamble(ctx: TurnLifecycleContext): Promise<TurnPr
     // for nothing here except the lossy-replay observability flag.
     // TLA+: docs/formal/session-consistency/TurnConsistency.tla Probe
     const probe = await ctx.store.probeSnapshot(ctx.sessionId, ctx.transcriptEpoch);
+    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtProbe
     ctx.foundSnapshot = probe.exists ? storedRef(probe) : undefined;
 
     if (sentinel) {
@@ -422,6 +423,7 @@ export async function runTurnPreamble(ctx: TurnLifecycleContext): Promise<TurnPr
  * retried. The caller removes the folder first (removeFolderOfEarlierUse).
  */
 // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open, OpenFail, DiscardFail
+// TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtDiscardHead, FtDiscardDelete, FtDiscardFs
 export async function discardSnapshotOfEarlierUse(ctx: TurnLifecycleContext): Promise<boolean> {
     const found = ctx.foundSnapshot;
     if (!found || typeof ctx.store.discardSnapshot !== "function") return false;
@@ -446,6 +448,7 @@ export async function discardSnapshotOfEarlierUse(ctx: TurnLifecycleContext): Pr
  * then the delete, so a delete that stops part-way leaves no partial folder
  * under the session's name.
  */
+// TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtRow
 export async function removeFolderOfEarlierUse(ctx: TurnLifecycleContext): Promise<void> {
     await ctx.dropWarmSession();
     await removeLocalSessionDir(ctx.sessionStateDir, ctx.sessionId);

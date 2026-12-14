@@ -847,6 +847,7 @@ export class FilesystemSessionStore implements SessionStateStore, VersionedSnaps
     }
 
     // TLA+: docs/formal/session-consistency/TurnConsistency.tla Cas
+    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla CommitProbe, CommitWrite, InGap
     async commitSnapshot(sessionId: string, input: SnapshotCommitInput, epoch?: number): Promise<SnapshotCommitResult> {
         const sessionDir = path.join(this.sessionStateDir, sessionId);
         const snapshot = await waitForSessionSnapshot(this.sessionStateDir, sessionId);
@@ -1201,18 +1202,30 @@ export class FilesystemSessionStore implements SessionStateStore, VersionedSnaps
     }
 
     // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open, OpenFail
+    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtDiscardFs, FtDiscardDelete, SameAsFound
     async discardSnapshot(sessionId: string, expected: StoredSnapshotRef, epoch?: number): Promise<boolean> {
         // Under the commit lock: the compare and the delete are one step against a concurrent commit.
         return await this.withCasLock(sessionId, () => {
             const probe = this.probeUnlocked(sessionId, epoch);
             if (!isSameStoredSnapshot(probe, expected)) return false;
-            if (!isLegacyEpoch(epoch)) {
-                this.deleteEpochObjects(sessionId, epoch);
-                return true;
+            // The stored snapshot is the archive that the meta file names, and the meta file (and, outside an epoch
+            // chain, the fixed-name archive of the old format). A file that is not there is deleted. Any other error
+            // throws: a discard never reports a delete that it could not make (the caller's attempt fails and is
+            // retried, as with the blob store).
+            const files = [
+                this.currentTarPath(sessionId, probe.meta),
+                ...(isLegacyEpoch(epoch) ? [this.tarPath(sessionId)] : []),
+                this.metaPath(sessionId, epoch),
+            ];
+            for (const file of files) {
+                try {
+                    fs.unlinkSync(file);
+                } catch (error: any) {
+                    if (error?.code !== "ENOENT") throw error;
+                }
             }
-            try { fs.unlinkSync(this.currentTarPath(sessionId, probe.meta)); } catch {}
-            try { fs.unlinkSync(this.tarPath(sessionId)); } catch {}
-            try { fs.unlinkSync(this.metaPath(sessionId)); } catch {}
+            // Other leftovers of the epoch's chain: best effort, as before.
+            if (!isLegacyEpoch(epoch)) this.deleteEpochObjects(sessionId, epoch);
             return true;
         });
     }

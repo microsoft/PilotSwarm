@@ -123,8 +123,14 @@ for this (`discardSnapshot`, internal): `SessionBlobStore` sends `If-Match` on
 the ETag of its own HEAD, and `FilesystemSessionStore` compares under its CAS
 lock. No setting, event, public signature or orchestration code changes.
 
+The filesystem store's discard fails when it cannot delete the stored files;
+it no longer reports a delete that it did not make.
+
 `docs/formal/session-consistency/` follows the fixed code: its findings F2 and
 F11 are fixed, and their regression tests are ordinary tests now.
+`docs/formal/session-orchestration/SnapshotStore.tla` models the conditional
+delete in both stores (batch ss4). It found the defect of the paragraph above.
+Its open findings are `find.*` cases there.
 
 ### Turn consistency model (TLA+)
 

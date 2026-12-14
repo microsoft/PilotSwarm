@@ -3253,6 +3253,7 @@ export function registerActivities(
         // A stale first attempt can find a later turn's save instead. A later turn starts (the row's turn high mark
         // grows) before it saves, so the row is read after the preamble: when a later turn has started, or the session
         // is deleted, nothing is discarded. An error here fails the attempt, which is retried.
+        // TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtRow
         if (lifecycle?.foundSnapshot && input.turnIndex === 0) {
             // The folder goes first (the open below would remove it): the preamble may have restored the earlier
             // use's conversation into it, and once nothing is stored a later turn would trust a clean folder.
@@ -3270,6 +3271,7 @@ export function registerActivities(
                 trace(`session=${input.sessionId} first turn: ${deleted ? "the session is deleted" : "a later turn has started"}; no stored snapshot is discarded`);
             } else {
                 // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open, OpenFail, DiscardFail
+                // TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtDiscardHead, FtDiscardDelete, FtDiscardFs
                 await discardSnapshotOfEarlierUse(lifecycle);
             }
         }
@@ -5497,6 +5499,7 @@ export function registerActivities(
                     `runTurn.preTurn turnStart session=${input.sessionId} turn=${tc.turn}`,
                     () => {
                         // TLA+: docs/formal/session-consistency/TurnConsistency.tla TStart
+                        // TLA+: docs/formal/session-orchestration/SnapshotStore.tla StartTurn, FtEnter
                         if (lockCut()) return Promise.resolve(null);
                         return catalog!.turnStart(input.sessionId, tc.turn, promptRecords, workerNodeId, tc.attemptId);
                     },

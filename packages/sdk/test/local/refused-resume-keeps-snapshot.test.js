@@ -17,7 +17,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { afterAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { FilesystemSessionStore } from "../../src/session-store.ts";
 import { SessionBlobStore } from "../../src/blob-store.ts";
 import { PackageToolBindingError, SessionManager } from "../../src/session-manager.ts";
@@ -588,6 +588,52 @@ describe("issue 520: a first turn discards the snapshot of an earlier use of the
     });
 });
 
+/**
+ * An open finding of the storage model (docs/formal/session-orchestration, cases find.ss-d520-stale-base and
+ * find.ss-d520-stale-base-loop). It exists on main too. The convention is that of turn-consistency-findings.test.js:
+ * the scenario runs once in beforeAll, one test shows that it is reached, and the promise is written with `it.fails`
+ * with one assertion. When a fix lands, vitest reports that test as failed, and the fix changes `it.fails` to `it`.
+ */
+describe("storage model finding: a first turn keeps the version of the snapshot it discarded as its save base", () => {
+    const seen = {};
+    beforeAll(async () => {
+        // The earlier use saved version 1. Attempt A of the new first turn (worker a) discards it.
+        const w = twoWorkers();
+        await saveTurn(w.a, w.sessionId, "old-1", "old-turn");
+        fs.rmSync(w.a.sessionDir, { recursive: true, force: true });
+        const manager = realManager(w);
+        const run = activity(w, {
+            open: async (_options, h) => {
+                seen.storedAtOpen = (await w.a.store.probeSnapshot(w.sessionId)).exists;
+                await openAsFirstTurn(manager, w);
+                // The SDK's new session folder.
+                makeSessionLayout(w.a.sessionStateDir, w.sessionId, "attempt-a");
+                return h.session;
+            },
+            // During A's model run, the retry of the same turn (worker b, the same key) finds nothing stored, runs
+            // the turn and saves it: version 1 of the new conversation.
+            turn: async () => {
+                seen.savedByB = (await saveTurn(w.b, w.sessionId, "n1", "new-turn-b")).version;
+                fs.appendFileSync(path.join(w.a.sessionDir, "events.jsonl"), '{"m":"new-turn-a"}\n');
+                return { type: "completed", content: "did new-turn-a", events: [] };
+            },
+        });
+        await run.h.runTurn(w.sessionId, { turnIndex: 0, snapshot: { turnKey: "n1" } }, "runTurnV4").catch(() => {});
+        const after = await stored(w);
+        seen.version = after.version;
+        seen.runsOfB = after.runs("new-turn-b");
+    });
+
+    it("reaches the scenario: A discarded the earlier snapshot, and B saved the turn as version 1 during A's run", () => {
+        expect(seen.storedAtOpen).toBe(false);
+        expect(seen.savedByB).toBe(1);
+    });
+
+    it.fails("promise: the store still holds the turn that B saved", () => {
+        expect(seen.runsOfB).toBe(1);
+    });
+});
+
 describe("issue 520: the conditional discard of the snapshot stores", () => {
     it("filesystem store: deletes only the snapshot that the caller names", async () => {
         const w = twoWorkers();
@@ -614,6 +660,35 @@ describe("issue 520: the conditional discard of the snapshot stores", () => {
         expect(await w.a.store.discardSnapshot(w.sessionId, { version: 1, turnKey: "k1" })).toBe(false);
         expect(await w.a.store.discardSnapshot(w.sessionId, { version: 0 })).toBe(true);
         expect((await w.a.store.probeSnapshot(w.sessionId)).exists).toBe(false);
+    });
+
+    it("filesystem store: a discard that cannot delete the stored snapshot throws, and never reports a delete", async () => {
+        const w = twoWorkers();
+        makeSessionLayout(w.a.sessionStateDir, w.sessionId);
+        await w.a.store.checkpoint(w.sessionId);
+        // The stored archive cannot be unlinked: a folder stands in its place.
+        const storeDir = path.join(w.root, "session-store");
+        const archive = path.join(storeDir, fs.readdirSync(storeDir).find((name) => name.endsWith(".tar.gz")));
+        fs.rmSync(archive);
+        fs.mkdirSync(path.join(archive, "held"), { recursive: true });
+        expect(await w.a.store.probeSnapshot(w.sessionId)).toMatchObject({ exists: true, legacy: true });
+
+        await expect(w.a.store.discardSnapshot(w.sessionId, { version: 0 })).rejects.toThrow();
+
+        // The snapshot is still stored, as the error says.
+        expect(await w.a.store.probeSnapshot(w.sessionId)).toMatchObject({ exists: true, legacy: true });
+
+        // The same for the chain of an epoch: its archive cannot be unlinked.
+        const epochId = `rr-${randomUUID()}`;
+        makeSessionLayout(w.a.sessionStateDir, epochId);
+        const saved = await w.a.store.commitSnapshot(epochId, { baseVersion: 0, turnKey: "e1" }, 1);
+        const epochArchive = path.join(storeDir, `${epochId}.e1.v${saved.version}.tar.br`);
+        fs.rmSync(epochArchive);
+        fs.mkdirSync(path.join(epochArchive, "held"), { recursive: true });
+
+        await expect(w.a.store.discardSnapshot(epochId, { version: saved.version, turnKey: "e1" }, 1)).rejects.toThrow();
+
+        expect(await w.a.store.probeSnapshot(epochId, 1)).toMatchObject({ exists: true, version: saved.version });
     });
 
     /** A SessionBlobStore on a fake container that enforces If-Match on delete, as Azure Blob Storage does. */

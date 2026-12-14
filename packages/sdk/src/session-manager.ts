@@ -4535,6 +4535,7 @@ export class SessionManager {
         );
 
         // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open, OpenFail, Lossy, LossyFail
+        // TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtEnter
         if (turnIndex === 0) {
             if (localExists || storedExists) {
                 // Issue 520: the reset is local. The runTurn activity has discarded the snapshot of an earlier use of

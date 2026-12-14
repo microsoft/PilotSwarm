@@ -110,6 +110,7 @@ export interface StoredSnapshotRef {
 }
 
 /** Whether a probe's answer is exactly the snapshot `expected` names. */
+// TLA+: docs/formal/session-orchestration/SnapshotStore.tla SameAsFound
 export function isSameStoredSnapshot(probe: SnapshotProbe, expected: StoredSnapshotRef): boolean {
     return probe.exists && probe.version === expected.version && (probe.turnKey ?? "") === (expected.turnKey ?? "");
 }
