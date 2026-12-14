@@ -6,7 +6,20 @@ the turn loop and its queue, the commit of a turn across retries, the timers
 delivery of child updates, and the identity of delivered prompts. A TLC pass is
 a bounded check, not a proof. A FAIL is a model counterexample.
 
-## Status: 1.0.87 is the latest version; 1.0.86 is frozen
+## Status: 1.0.88 is the latest version; 1.0.87 is frozen
+
+1.0.87 is frozen in `orchestration_1_0_87/`; 1.0.88 is the live
+`orchestration/`. `CORRESPONDENCE-latest-1088.md` records the `ex1` changes to
+`OwnedRetry.tla` for retry exhaustion (issues #466 and part of #402):
+preserving `state.blockedError`, `latestResponse`, durable `session.error`,
+parent failure notification, and `client.ts` stale-row recovery. All 35
+`OwnedRetry` cases (21 existing + 14 new `ex1` cases) were checked with TLC
+2.19 on 2026-12-12 and matched their expected verdicts. The covered 1.0.88
+code carries `TLA+:` comments, listed in that file. After they were added, all
+250 cases of the folder were re-run on 2026-12-12: 250 of 250 as expected (92
+PASS, 148 expected safety and 10 expected liveness violations).
+
+## Earlier status: 1.0.87 is the latest version; 1.0.86 is frozen
 
 1.0.86 is frozen in `orchestration_1_0_86/`; 1.0.87 is the live
 `orchestration/`. No model in this folder changed for 1.0.87 and no TLC run
@@ -54,6 +67,14 @@ continue-as-new. Models and batches below name the paths of the commit they were
 | Batch rl2 (2026-11-24, `dd1029c6`; re-run at `0b338528` on main `1f6af957`) | 8 more cases of `RuntimeLoss` for review M1 of #376 (the store's head before the turn, the eviction sweep and the legacy publish guard): 23 of 23 as expected with rl1; the sweep that published a lost first turn's dirty dir is reproduced on the code before the guard and holds with it |
 | Batch tc2 (2026-11-24, `63024c6c`) | `TurnCut` (a turn cut by a drain, a lost activity lock or a terminal cancel), with the review of #382; it replaced tc1 (`f9b958c1`): 26 of 26 as expected (5 PASS, 21 expected violations) |
 | Batch tc3 and both fixes (2026-11-30, `e4cc41b7`: #382 with main #410 and its second review) | 3 more `TurnCut` cases: an exit that reads the cancel poll's last sample, the code before the review (`e028109f`), releases, adopts or publishes a cut turn; every case of the folder: 236 of 236 as expected (89 PASS, 147 expected violations), 0 PARTIAL, 0 VOID |
+| Batch ex1 (2026-12-12, 1.0.88, #466 / #402) | 14 new `OwnedRetry` cases (35 total `OwnedRetry` cases run with TLC 2.19): 35 of 35 as expected (3 new PASS, 1 comparison on 1.0.87, 8 faults, 2 witnesses), 0 PARTIAL, 0 VOID |
+| Batch ss1 (2026-12-12, `c953b0eb`: issue #317 stacked on PR #505 `80526dcd`) | 26 cases of `SnapshotStore` (blob session storage across two workers, fail-closed probes in `blob-store.ts` and `sweepIdleSessions`, CAS commit, drain exit, and encoded fault-isolation checks): 26 of 26 as expected (12 PASS, 14 expected safety violations), 0 PARTIAL, 0 VOID |
+| Batch ss2 (2026-12-12, `07da727c`: issue #317, second pass, on main `e5785173`) | `SnapshotStore` widened with a hostile environment (an upload that lands while its reply is lost, a crash between steps, a local delete or extract that stops part-way, a stale probe) and six promise invariants; 37 more cases. Every `SnapshotStore` case: 63 of 63 as expected (30 PASS, 33 expected safety violations), 0 PARTIAL, 0 VOID. Findings: a partial local folder that the next turn trusts or the sweep uploads (fixed at four sites in `blob-store.ts` and `session-manager.ts`; open at the preamble's discard in `session-lifecycle.ts`), and item 4 of #317 (a legacy upload after a stale probe, open) |
+| Batch ss3 (2026-12-12, `c7a887ef`: issue #317, third pass, on main `e72cfe00`) | `SnapshotStore` with the three gaps of batch ss2 closed in the code and in Mode `fix`: one discard rule for every local folder (finding F1b), a condition on the legacy upload (finding F2, item 4 of #317), and a reaper and an install that are renames of one directory entry (new hostile kind `reap`: a slow hydrate is the steps `HydrateBegin`, `ReapRoot`, `HydrateInstall`). Mode `pass2` is the second pass's code. 26 more cases (27 added, 1 merged). Every `SnapshotStore` case: 89 of 89 as expected (48 PASS, 41 expected safety violations), 0 PARTIAL, 0 VOID. The five cases that failed on purpose in ss2 pass in Mode `fix`; the same cases in Mode `pass2` still fail |
+| Batch 3 combination (2026-12-13, `4298b88b`: the merge of the 1.0.88 pull requests `#510`, `#511`, `#522` and `#524` with pull request `#508`) | Every case of the folder, after the case lists of the two lines were merged (260 cases and the 89 `SnapshotStore` cases): 349 of 349 as expected (141 PASS, 198 expected safety and 10 expected liveness violations), 0 PARTIAL, 0 VOID. TLC 2.19, two workers, 2,400 s per case, the longest case 600 s. The run included 10 `TimerInterrupt` cases of pull request `#524`, which the batch no longer holds |
+| Batch 3 audit fixes (2026-12-13, `ea435651`: finding 1 of the audit of the batch 3 pull request) | The new `OpeningPrompt` models the attempts of a session's opening prompt (issue #513): 12 cases. The transcript rule of the batch head before the fix breaks `RepeatRecorded` on two traces and `AtMostOnce` on one. The known limit for a later attempt that 1.0.87 or older built is two expected violations. Every case of the folder ran again: 363 of 363 as expected, 0 PARTIAL, 0 VOID. They are 143 PASS, 210 expected safety violations and 10 expected liveness violations. TLC 2.19, two workers, 2,400 s per case, the longest case 614 s. The run included 12 `TimerInterrupt` cases that the batch no longer holds |
+| Batch 3 delta review (2026-12-13, `3bb8fae3`: rulings R1 to R3 of the review of the audit-fix delta) | `OpeningPrompt` (issue #513) gets the paths that the review named. An attempt can return an error before its turn start. A gate (workspace or budget) can refuse a first or a later attempt, and the hold path then writes the record or leaves it. The new promise `Delivered` says: exactly one record once an attempt completed or a gate held the prompt. Mode `returned` is the head `1dd04397`: it breaks `Delivered` and `AtMostOnce` in four comparison cases. TLC found one more trace on the first form of the fix: a record, a throw, then an error before turn start. The fix covers it. 13 more cases, 25 in the model. Every case of the folder ran again: 379 of 379 as expected, 0 PARTIAL, 0 VOID. They are 144 PASS, 225 expected safety violations and 10 expected liveness violations. TLC 2.19, two workers, 2,400 s per case, the longest case 598 s. The run included 15 `TimerInterrupt` cases that the batch no longer holds |
+| Batch 3 without issue #517 (2026-12-13, `45a8509b`: the owner dropped the change for issue #517) | An interrupted wait always resumes, by design. `TimerInterrupt` is the model of main again, with its 5 cases. The 15 cases of the dropped rule are removed. Every case of the folder ran again: 364 of 364 as expected, 0 PARTIAL, 0 VOID. They are 143 PASS, 211 expected safety violations and 10 expected liveness violations. TLC 2.19, two workers, 2,400 s per case, the longest case 599 s |
 
 1.0.83 (`src/orchestration/`, the durable Workflow intake) is the latest
 version: new sessions start at it, and every continue-as-new targets it. 1.0.82
@@ -83,12 +104,13 @@ by `RehydrationNotice` and `SnapshotWarmDrop`, bound to `e76a6133`
 | `TimerGeneration.tla` | A due timer that waits behind a prompt, when the prompt's turn replaces or cancels the schedule: the old fire and the new schedule | 7 (including 2 comparisons) |
 | `TimerHandoff.tla` | Release of an active timer for queued work and its restore when no turn runs (wait, cron, cron_at, budget and workspace gates) | 2 (1 hold, 1 fault) |
 | `TimerInterrupt.tla` | A prompt that interrupts a wait or a cron or cron_at timer: the remaining time, `Math.round` to seconds, the release rule, a handling delay | 5 (including 3 comparisons) |
+| `OpeningPrompt.tla` | Issue #513: the attempts of a session's opening prompt. An attempt can throw or return an error, before or after turn start. A gate can refuse it, and it can end in a lossy handoff. The model has two record steps: turn start's rule for a record without ids, and the hold path. It also has the bit `promptRecorded`, the session row's highest started turn, and a later repeat of the same text. Modes: `fix` (1.0.88), `returned` (the head `1dd04397`), `transcript` (the batch head before the first fix) and `first_only` (a later attempt that 1.0.87 or older built) | 25 (including 11 comparisons, 5 faults, 8 witnesses) |
 | `TimerStarvation.tla` | People run before timers: progress with finite input, with gaps and with a continuous backlog | 4 (including 1 comparison) |
 | `ChildDelivery.tla` | The pending digest of child updates: first report, rank of final and terminal updates, a cancelled carrier, the digest owner | 7 (including 1 fault and 2 comparisons) |
 | `DeliveryIdentity.tla` | Client message ids and the 20-id recent window: duplicates, recency refresh, eviction, a session retry | 5 |
 | `RehydrationNotice.tla` | The rehydration notice of a lossy hand-off: taken by a `shouldRehydrate` timer or an interrupting prompt, given back when its prompt is not queued in the same drain pass, carried across continue-as-new; a compact timer item keeps `shouldRehydrate`; in 1.0.83 a given-up hydration records an intake attempt and sends nothing | 11 (including 2 cases for the late-cancel fix) |
 | `SnapshotWarmDrop.tla` | One turn's snapshot step: after a model run aborted following an unsettled turn-control failure, the warm session is dropped before the snapshot commit; a failed drop fails the attempt, which saves nothing and is retried | 7 |
-| `OwnedRetry.tla` | 1.0.83: a failed turn's retry is owned apart from the pending prompt; it runs before any other turn, alone reuses the thrown attempt's key and is carried by every continue-as-new; a lossy hand-off's retry is fresh (no key); while it is owed an armed wait is released and an agent wait is kept, its poll queued after the retry | 12 (including 4 faults and 1 comparison) |
+| `OwnedRetry.tla` | 1.0.83–1.0.88: owned retry dispatch and thrown-key isolation, Workflow terminal failure reporting (`tf1`), and 1.0.88 retry exhaustion persistence (`ex1`: `blockedError`, durable `session.error`, parent failure notice, client status read, and later-success recovery) | 35 (including 14 faults, 2 comparisons, and 6 witnesses) |
 | `IntakeDrain.tla` | 1.0.83: no continue-as-new while an intake write is due; one intake call per wake; the arrival flag is carried; a refused continue-as-new at the history cap fails the execution; no continue-as-new to an older version; 1.0.83 turns only on workers with the intake routing | 15 (including 5 faults, 1 comparison; 3 with 1.0.83 as the latest version) |
 | `CarriedGiveBack.tla` | 1.0.83: a queued prompt that took the child digest and the rehydration notice carries them as markers; a cancel that drops it at dispatch, or in the same drain pass, gives them back: child entries merged by observation time and rank, nothing a later queued prompt carries, the notice only once; a `set_model` in the pre-dispatch sweep keeps the prompt queued | 33 (including 5 faults, 10 references to earlier code, 3 design limits) |
 | `VersionHandoff.tla` | A live 1.0.82 session continues as new into 1.0.83: the KV FIFO prompt (no give-back markers), the pending prompt (plain, a returned error's retry, a thrown turn's retry with its key, a lossy hand-off with its notice), unread queue messages (prompts and a `set_model`; duroxide carries at most 100), the child digest, the notice and the cron schedule; an in-flight 1.0.82 history replays on its recorded version | 19 (including 6 faults, 3 design limits) |
@@ -99,6 +121,9 @@ by `RehydrationNotice` and `SnapshotWarmDrop`, bound to `e76a6133`
 | `WorkerShutdown.tla` | Every worker: graceful shutdown under one deadline (drain, workspace release, release sweep, close). As written, each step is started even after the deadline, with a zero budget, and only its wait is abandoned, so later steps can overlap a still-running one and the close can cut a legacy upload; the sweep deletes only marked (committed) sessions' local copies and dehydrates unmarked legacy ones | 11 (including 2 faults, 1 comparison and 4 witnesses) |
 | `RuntimeLoss.tla` | Issue #329: the Copilot runtime child behind a pooled client dies during a turn or between turns. The turn settles at the child's exit, not at the inactivity watchdog; the lost turn's local dir is not committed and its turn sentinel stays dirty, so the retry hydrates the last commit; the dead warm session and the dead client are dropped, so the retry starts a fresh runtime, on this worker or on another one; the turn commits when there are fewer deaths than attempts. Batch rl2 adds the store's head before the turn (none, legacy or versioned), the eviction sweep and the legacy publish paths (dehydrate and checkpoint) with the guard that refuses to publish a dir whose turn sentinel is dirty | 23 (including 4 faults, 7 comparisons and 5 witnesses) |
 | `TurnCut.tla` | A runTurn attempt cut by a drain, a lost activity lock or a terminal cancel, and its retry under the same turnKey on any worker. The cut attempt is never saved; the retry never adopts a saved cancelled result (from an earlier release either) and runs from the last commit; a graceful shutdown keeps a cut session's workspace and dir; no legacy dehydrate, checkpoint or sweep publishes the cut files; a live worker reclaims a cut session whose retry ran elsewhere; a session that ends clears its mark. Modes: v0.6.0-0.8.15, 0.8.16/0.8.17, the branch before its review, and upgrades from either release | 26 (including 11 faults, 6 comparisons, 5 witnesses) |
+| `SnapshotStore.tla` | Issue #317: one session across two workers against the shared epoch-0 blob (`none`, `legacy`, or `versioned` with version and ETag). Models `commitSnapshot` (`ifMatch` / `ifNoneMatch`), the turn preamble's choice of a warm, hydrated or fresh start, `hydrate`, `dehydrate`, `checkpoint`, idle sweep, drain sweep plus worker exit, and bounded lock loss under `known`, `absent` (404 `BlobNotFound`), and `failed` (error or non-`BlobNotFound` 404) probes across modes `main`, `pr499`, `item3` (the first pass), `pass2` (the second pass) and `fix` (the third pass). Batch ss2 adds a hostile environment (`Hostile`, `MaxEnvFaults`): an upload that lands while its reply is lost, a crash between two steps, a local delete or in-place extract that stops part-way (five code sites), and steps between a legacy path's probe and its upload; a local folder can be partial, with or without its sentinel, its marker and `workspace.yaml`; and six promises (`Inv_SavedTurnsKept`, `Inv_TurnBaseSaved`, `Inv_StoreNeverGoesBack`, `Inv_OnlyCopyNotDeleted`, `Inv_StoreNeverTorn`, `Inv_TurnSavedOnce`) Batch ss3 adds the hostile kind `reap` (a hydrate in three steps, `HydrateBegin`, `ReapRoot` and `HydrateInstall`: the sweep's reaper may take the temp root of a hydrate that still runs), the condition of a legacy upload (`CondLegacy`), and Mode `pass2`; in Mode `fix` the preamble's discard, a stale legacy probe and the reaper break no promise | 89 (37 holds, 10 fault-isolation holds, 15 comparisons, 10 deliberate faults, 13 witnesses, 4 design-limit witnesses) |
+
+`SnapshotStore.tla` discharges `RuntimeLoss`'s assumption that the store head is known on every probe and `TurnCommit`'s assumption of the snapshot-store CAS and idempotency contract.
 
 ## 2. The code these models are bound to
 
@@ -114,6 +139,7 @@ implementation is in `packages/sdk/src/orchestration/` and is selected by
 | `TimerGeneration` | `queue.ts` `nextTimerCandidate` 433-474, `releaseTimerForQueuedWork` 529-580; `turn.ts` `processTimer` 1648; `lifecycle.ts` timer state (`activeTimer` 713, 1146-1167) |
 | `TimerHandoff` | `queue.ts` `releaseTimerForQueuedWork` 529-580 and `settleQueuedWorkAfterDecide` 618-652 (the restore of `interruptedWaitTimer` at 641) |
 | `TimerInterrupt` | `queue.ts` 975-1060 (a prompt interrupts a wait, cron or cron_at timer; `interruptedWaitTimer`, `Math.round`); `lifecycle.ts` 1146-1167 |
+| `OpeningPrompt` | `turn.ts` `retryContinueOverrides`, the turn input of `processPrompt`, the retry context of a returned error in `handleTurnResult`, the lossy handoff in `handleConnectionClosedRetry`, and the hold path (`heldPromptRecorded`, `holdForWorkspace`, the budget hold, the record in `stashBudgetRefusedPrompt`); `state.ts` `OwnedRetry.promptRecorded`; `session-proxy.ts` `recordsPrompt` in the prompt record step of `runTurn`, and `withOpeningRecord`; migration 0109, `cms_turn_start` |
 | `TimerStarvation` | `queue.ts` `shouldRunQueuedWorkNow` 503-528 and `decide` 1387-1552 (people before timers) |
 | `ChildDelivery` | `lifecycle.ts` 442-470 (the pending child digest); `agents.ts` 349-352 (the digest becomes ready); `queue.ts` `processPendingChildDigest` 1553 and `hasReadyPendingChildDigest` 475 |
 | `DeliveryIdentity` | `state.ts` `RECENT_CLIENT_MESSAGE_ID_LIMIT = 20` 440, `touchRecentClientMessageIds` 485; `queue.ts` `duplicateClientMessageIds` 398-432 and the duplicate check in `drain` 933-945 |
@@ -169,9 +195,17 @@ branch before its review, is `f9b958c1` (`CORRESPONDENCE-f9b958c1-tc1.md`).
 | `RuntimeLoss` | `session-manager.ts` `ensureClient` 1879, `_startClient` 1971-2008, `_evictClient` 2011, `_onRuntimeLost` 2025, `ensureClientForKey` 2312, `sweepIdleSessions` 2493 (`sweepOne` 2509; the cut skip only while draining 2514 and 2524; the committed marker 2546-2549 and the versioned probe 2550-2561 delete a cache; the guard deletes a dirty dir 2562-2568; otherwise the legacy dehydrate 2569-2573), the warm-session drop 3879-3890, `_legacyPublishBlocker` 4239-4242, `_dehydrateUnlocked` 4244 (the guard 4258-4280), `checkpoint` 4813 (the guard 4818-4824); `managed-session.ts` the exit race 4733-4741 and its catch 5110-5126; `session-proxy.ts` the transport-loss drop 5779-5789, `runBody` 6061-6096, `snapshot_unpublished` 6148-6196; `session-lifecycle.ts` `runTurnPreamble` 275-374 and `runTurnCommit` 403 (the transport-loss skip 463-475) |
 | `TurnCut` | `session-lifecycle.ts` `runTurnCommit` 440-452 (the cancelled skip), `recoverAlreadyCommitted` 199-231 and `commitTurnSnapshot` 481-533 (`foreign_cancelled_winner` 512-533); `session-proxy.ts` `latchCancelled` 2198-2202 and `lockCut` 2206-2213 (read at every exit), `clearTurnCut` 2504 and 2527 (after the preamble), the drain cut 2023-2032 and 6069-6072, `turnSaved` 6140-6146; `session-manager.ts` `markTurnCut`/`clearTurnCut`/`isTurnCut`/`_drainKeepsCut` 4892-4918, `_legacyPublishBlocker` 4239-4242, the sweep's drain skip 2514 and 2524 and its clears 2542 and 2580, `releaseIdleWorkspaces` 4713, `destroySession` 4726 (its clear 4742); `worker.ts` 1323, 1448, 1516 and 1536 |
 
+Bound to `c7a887ef` (`CORRESPONDENCE-c7a887ef-ss3.md`, on main `e72cfe00`; mode `"main"` is bound to `03c00d0d`, mode
+`"pr499"` to `80526dcd`, mode `"item3"` to `368ceb32`, the first pass, whose own binding is `CORRESPONDENCE-c953b0eb-ss1.md`,
+and mode `"pass2"` to `07da727c`, the second pass, whose own binding is `CORRESPONDENCE-07da727c-ss2.md`):
+
+| Module | Code at `c7a887ef` (`packages/sdk/src/`) |
+|---|---|
+| `SnapshotStore` | `session-store.ts` `discardLocalDir` 60-83 (rename 69, delete 76), `removeLocalSessionDir` 87-89, `swapInSessionDir` 105-119 (old folder discarded 112, the root renamed into place 114), `legacyWriteLostError` 144-149, `extractSessionArchive` 578-601, and the `FilesystemSessionStore` steps `hydrateSnapshot` 942-1000, `hasVersionedSnapshot` 1011-1024, `dehydrate` 1027-1072, `writeLegacySnapshot` 1083-1096, `hydrate` 1099-1126, `checkpoint` 1129-1156; `blob-store.ts` `dehydrate` 242-341 (probe 256, fail-closed catch 266-273, layout check 282-293, upload 310, local delete 263 and 326), `hydrate` 350-400 (stale folder removed 366, temp root and swap 378-385), `checkpoint` 407-476 (probe 420, fail-closed catch 428-435, upload 454), `probeConditions` 485-487, `uploadLegacyTar` 496-518 (conditional `uploadFile` 505, lost write 507-516), `snapshotBlobName` 665-667, `headSnapshot` 691-700 (`isBlobNotFound` 1316-1319), `probeSnapshot` 703-706, `commitSnapshot` 709-834 (probe 738, conditions 759, upload 763-773, 409/412 retry 812-828), `hydrateSnapshot` 837-879 (swap 857); `session-manager.ts` `sweepIdleSessions` 2909-3058 (marker and `_legacyPublishBlocker` 2946-2947, fail-closed probe skip 2948-2967, local deletes 2988, 3002 and 3006, legacy dehydrate 3011, reaper 3035-3056 with `discardLocalDir` 3052), `dehydrate` 4791-4801, `_legacyPublishBlocker` 4813-4816, `_dehydrateUnlocked` 4819-5087 (pre-dehydrate checkpoint 4861, store dehydrate 5014), `hydrate` 5094-5104, `checkpoint` 5455-5469; `session-lifecycle.ts` `hasUsableSessionLayout` 173-175, `recoverAlreadyCommitted` 200-233, `resolveFromStore` 235-263, `runTurnPreamble` 276-378 (trust 299, probe 304, discard 343, warm rule 368-372) and `commitTurnSnapshot` 485-605 (marker 551-556, sentinel 558, transient retry 568-601); `snapshot-protocol.ts` marker and sentinel 196-240; `worker.ts` idle sweep 1366 and drain sweep 1579 |
+
 ## 3. Case taxonomy and expected results
 
-`cases.tsv` lists all 236 cases with their module; `cases.json` gives each case
+`cases.tsv` lists all 364 cases with their module; `cases.json` gives each case
 its `mode`, expected result, `meaning`, constants, invariants and properties.
 `expected` is `PASS`, or `safety` or `liveness` when a violation is expected.
 
@@ -227,6 +261,39 @@ lost lock or a terminal cancel it had not yet seen left the session unmarked. Ea
 the cut files (`Inv_ShutdownKeepsCut`), a fatal exit's saved error is adopted (`Inv_TurnNotDropped`), or a live sweep
 publishes the cut files (`Inv_NoAbortedHandOff`). The fix reads the cancellation at every exit, so `tc.safety` and
 `tc.live` cover it.
+
+The 26 `SnapshotStore` cases (batch ss1) follow the packet taxonomy: five `ss.*` holds (`impl`/`confirmed`, PASS,
+covering empty, legacy, and versioned initial heads, permanent storage outage, and drain with surviving local disk),
+six `ss.iso-*` fault-isolation holds (`impl`/`confirmed`, PASS, proving each fault breaks no other guard invariant),
+four `comparison.ss-*` cases (two `code-main` reproducing direct and two-worker sweep overwrites; two `code-before-fix`
+for PR #499 holding store safety while still swallowing sweep probe failures), six `fault.ss-*` deliberate faults
+(`deliberate`/`deliberate`, safety), three `wit.ss-*` non-vacuity witnesses (`impl`/`witness`, safety), and two
+`wit.ss-*` design-limit witnesses (`impl`/`design-limit`, safety).
+
+Batch ss2 adds 37 `SnapshotStore` cases. Seventeen `ss.hostile-*` holds (`impl`/`confirmed`, PASS): Mode `fix` under a
+lost reply, a crash, the four closed tear sites, and two hostile transitions at once, each from an empty store, a
+legacy head, a versioned head with a stale unmarked folder, and an empty store with a local-only legacy folder; and a
+stale probe on a versioned head. Five `open.ss-*` cases (`impl`/`candidate-defect`, safety) reproduce the two open
+findings in Mode `fix`: a legacy upload after a stale probe, and the preamble's discard that stops part-way. Four
+`comparison.ss-item3-tear-*` cases (`comparison`/`code-before-fix`, safety) reproduce the fixed finding on the first
+pass's code, one per code site. `fault.ss-torn-local-replace` (`deliberate`, safety) with its isolation hold
+`ss.iso-torn-local-replace` (PASS) removes the fix. Seven `wit.ss-*` witnesses (`impl`/`witness`, safety) reach each
+hostile transition in Mode `fix`, and two more `wit.ss-*` design-limit witnesses (`impl`/`design-limit`, safety) show
+that the store wins over an unmarked local folder and that a commit replaces a legacy blob that appeared during its
+turn. The five ss1 holds also check the six promises now (`ss.drain-survives-exit` without `Inv_SavedTurnsKept` and
+`Inv_StoreNeverGoesBack`, which are the two design limits of its starting state).
+
+Batch ss3 has 31 `SnapshotStore` cases (27 added; 4 of the five `open.ss-*` cases of ss2 renamed, and the fifth,
+`open.ss-tear-discard-published`, merged into `ss.hostile-tear-discard-none`). Fifteen `ss.hostile-*` holds
+(`impl`/`confirmed`, PASS) in Mode `fix`: `ss.hostile-stale-probe-legacy`, `-local-only` and `-none` (a legacy upload after a
+stale probe), `ss.hostile-tear-discard-none` and `-local-only` (the preamble's discard), four `ss.hostile-reap-*` (the
+reaper), four `ss.hostile-pass3-*` (the three together) and two `ss.hostile-everything-*` (every hostile kind, two
+hostile transitions). Seven `comparison.ss-pass2-*` cases (`comparison`/`code-before-fix`, safety) reproduce each gap
+on the second pass's code. Three deliberate faults (`fault.ss-legacy-no-condition`, `fault.ss-reap-in-place`,
+`fault.ss-torn-discard`; safety), each with its `ss.iso-*` isolation hold (PASS), remove one guard of the third pass
+each. Three `wit.ss-*` witnesses (safety) reach a legacy upload that loses its condition, a reaped hydrate that
+fails, and a slow hydrate that installs. Two ss2 groups changed: the four `ss.hostile-all-*` holds also turn on `tear-discard` and `reap`, and
+`wit.ss-torn-left` runs on Mode `pass2`, because Mode `fix` leaves no partial folder to witness.
 
 ## 4. Results
 
@@ -517,6 +584,95 @@ cancellation (no model has a client pool or tool shells); the witness filter of 
 the lost-conversation record of a cancelled Workflow attempt (TH-5), which tests cover. A release cut from main
 before #382 lands is not a mode of `TurnCut`.
 
+### `SnapshotStore` (batch ss1, bound to `c953b0eb`, 2026-12-12)
+
+Issue #317: fail-closed snapshot probing across `SessionBlobStore` (`dehydrate`, `checkpoint`, `headSnapshot`
+`BlobNotFound`) and `SessionManager.sweepIdleSessions` (checking `_legacyPublishBlocker` before probing so dirty/cut
+unmarked dirs reclaim locally without probing), plus versioned `commitSnapshot` conditional writes (`ifMatch` /
+`ifNoneMatch`), `hydrate`, drain sweep with worker exit, and bounded lock loss across two workers.
+
+Run (TLC 2.19, tla2tools v1.7.4, Java 21, `-workers 2 -Xmx2g`, 180 s per case, every case under 9 s): SANY accepted
+`SnapshotStore.tla`; 26 of 26 as expected. 12 PASS (`ss.safety-none` 21,587 distinct states; `ss.safety-legacy`
+255,829; `ss.safety-versioned` 30,711; `ss.outage-safe` 105; `ss.drain-survives-exit` 101,755;
+`comparison.ss-pr499-store-safe` 380,890; and all six `ss.iso-*` fault-isolation cases up to 754,984 distinct states)
+and 14 expected safety violations (`comparison.ss-main-overwrite` `Inv_VersionedNeverReplaced`;
+`comparison.ss-main-sweep-overwrite` `Inv_NoSweepOverwrite`; `comparison.ss-pr499-sweep-swallows`
+`Inv_SweepSkipsFailedProbe`; six `fault.ss-*` deliberate faults each breaking its own guard invariant; three `wit.ss-*`
+non-vacuity witnesses; and two `wit.ss-*` design-limit witnesses). 0 unexpected, 0 PARTIAL, 0 VOID.
+
+Bounds: one session, two workers, `MaxCommits` 1 (2 from empty store), `MaxStarts = MaxCommits + 1`, `MaxLegacyOps = 1`,
+`MaxSweeps = 2`, at most one bounded lock loss. Not covered: optional item 4 conditional legacy uploads, epoch `>= 1`
+chains (versioned-only), multi-session interference, and wall-clock eviction timers.
+
+### `SnapshotStore` (batch ss2, bound to `07da727c`, 2026-12-12): the hostile environment
+
+Issue #317, second pass. The ss1 model was built from the issue's repro. Batch ss2 states six promises to the user as
+invariants (a saved turn is never lost; a turn starts only from saved content; no write replaces the store's content
+with content that does not build on it; the only copy is not deleted; the store never holds a copy of a partial folder;
+a turn is saved at most once) and adds the transitions that the repro did not need. `CORRESPONDENCE-07da727c-ss2.md`
+maps each action to the code.
+
+Run (TLC 2.19, tla2tools v1.7.4, Java 21, `-workers 2 -Xmx2g`, 900 s per case, the longest case 112 s): SANY accepted
+`SnapshotStore.tla`; 63 of 63 as expected, the 26 ss1 cases included. 30 PASS (`ss.safety-none` 45,149 distinct states;
+`ss.safety-legacy` 410,580; `ss.safety-versioned` 38,410; `ss.outage-safe` 153; `ss.drain-survives-exit` 298,132;
+`comparison.ss-pr499-store-safe` 615,141; the seven `ss.iso-*` cases up to 12,583,896; the seventeen `ss.hostile-*`
+cases up to 10,144,787 in `ss.hostile-all-legacy`) and 33 expected safety violations. 0 unexpected, 0 PARTIAL, 0 VOID.
+The ss1 counts changed because the model has more history variables and one more step between a legacy probe and its upload.
+
+| Transition | Result |
+|---|---|
+| An upload lands and its reply is lost (the versioned commit, the legacy dehydrate) | No promise breaks: `ss.hostile-reply-lost-*` PASS. The retry, or the next attempt, finds its own turn key in the store (`wit.ss-recovered-by-turn-key`) |
+| A crash after the commit landed (before or after the marker), after a dehydrate's upload, or inside a hydrate's replace | No promise breaks: `ss.hostile-crash-*` PASS |
+| A local delete or in-place extract that stops part-way | Finding F1. On the first pass's code each of four sites fails `Inv_TurnBaseSaved` (`comparison.ss-item3-tear-swap`, `-tear-extract`, `-tear-delete`, `-tear-sweep`): the partial folder has no sentinel and still has `workspace.yaml`, so the next turn starts warm on it. With the rename-first delete, `ss.hostile-tear-*` and `ss.hostile-all-*` PASS. The fifth site, the preamble's discard in `session-lifecycle.ts`, is open (F1b): `open.ss-tear-discard-none`, `-local-only` (`Inv_TurnBaseSaved`) and `-published` (`Inv_StoreNeverTorn`) |
+| Steps between a legacy path's probe and its upload | Finding F2, item 4 of #317, open: `open.ss-stale-probe-legacy` fails `Inv_NoSweepOverwrite` on the sweep's path, and `-local-only` fails `Inv_VersionedNeverReplaced`. A probe that saw a versioned head never uploads (`ss.hostile-stale-probe-versioned` PASS) |
+
+Design limits found without a hostile transition: `wit.ss-store-wins-over-local` and
+`wit.ss-legacy-upload-under-fresh-turn`. A model error of this pass, corrected before this run: the warm rule first
+compared the folder's content with the head; the code compares the marker's hash, so `comparison.ss-item3-tear-swap`
+passed where it had to fail. `localHash` corrected it.
+
+Bounds: as ss1, and `MaxEnvFaults` 1 per hostile case (2 in `ss.hostile-all-*`). Not covered: a fix for item 4;
+`FilesystemSessionStore`; epoch `>= 1` chains; more than one session; eviction timers; whether the Copilot runtime
+resumes a partial folder (the model assumes that it does).
+
+### `SnapshotStore` (batch ss3, bound to `c7a887ef`, 2026-12-12): the three gaps
+
+Issue #317, third pass. Batch ss2 left two findings open (F1b: the preamble's discard; F2: item 4, a legacy upload after
+a stale probe) and one code risk that its model-to-code review found (the sweep's reaper against a hydrate that still
+runs). The third pass fixes all three in the code and in Mode `fix`; Mode `pass2` keeps the second pass's code, so each
+gap is still reproduced. No promise changed; `Inv_TurnBaseSaved` also says now that a hydrate that reports success leaves
+a whole copy. `CORRESPONDENCE-c7a887ef-ss3.md` maps each action to the code.
+
+A slow hydrate is three steps in the model: `HydrateBegin` (download and extract into a temp root), any steps of the
+other worker, and `HydrateInstall`. `ReapRoot` may take the root in between. The first form of this batch made the reap
+and the install one step with a fixed outcome; the review of the third pass (round 1, on `80f71585`) found that this hid
+a race in the code, where the reaper and the install renamed two different directory entries. The code now renames one
+entry in both, and the model has the steps. Round 2 of that review changed two details: a root that was taken has both
+outcomes of the code (the old folder stays, or no folder stays), and the flags of a hydrate are set when it returns.
+
+Run (TLC 2.19, tla2tools v1.7.4, Java 21, `-workers 2 -Xmx2g`, 2,400 s per case, the longest case 807 s): SANY accepted
+`SnapshotStore.tla`; 89 of 89 as expected, the 58 cases of ss1 and ss2 included. 48 PASS (`ss.safety-none` 45,149 distinct states; `ss.safety-legacy` 410,580; `ss.safety-versioned` 38,410; the ten
+`ss.iso-*` cases up to 12,583,896; the 32 `ss.hostile-*` cases up to 37,732,727 in `ss.hostile-everything-legacy`, with
+`ss.hostile-all-legacy` at 22,796,760, `ss.hostile-stale-probe-legacy` at 730,996, `ss.hostile-reap-legacy` at 1,722,326
+and `ss.hostile-tear-discard-none` at 45,149) and 41 expected
+safety violations. 0 unexpected, 0 PARTIAL, 0 VOID. The 48 passing runs are exhaustive; a run that is expected to fail
+stops at its counterexample.
+
+| Gap | Result |
+|---|---|
+| F1b: the preamble's discard of an untrusted folder stops part-way | Mode `pass2`: `comparison.ss-pass2-tear-discard-none` and `-local-only` fail `Inv_TurnBaseSaved`, `-published` fails `Inv_StoreNeverTorn`. Mode `fix`: the discard moves the folder away with one rename (`AtomicDiscard`), `DiscardTear` cannot fire, and `ss.hostile-tear-discard-*` PASS. `fault.ss-torn-discard` removes the guard and fails `Inv_TurnBaseSaved` |
+| F2 (item 4): steps between a legacy path's probe and its upload | Mode `pass2`: `comparison.ss-pass2-stale-probe-legacy` fails `Inv_NoSweepOverwrite`, `-local-only` fails `Inv_VersionedNeverReplaced`. Mode `fix`: the upload carries the probe's condition (`CondLegacy`); a head that changed makes it fail and nothing is written (`wit.ss-legacy-condition-lost`); `ss.hostile-stale-probe-*` PASS. `fault.ss-legacy-no-condition` removes the condition and fails `Inv_VersionedNeverReplaced` |
+| The reaper takes the temp root of a hydrate that still runs (hostile `reap`) | Mode `pass2`: the reaper deletes inside the root in place and the hydrate installs a partial folder and reports success; `comparison.ss-pass2-reap-swap` and `-reap-extract` fail `Inv_TurnBaseSaved`. Mode `fix`: the reap and the install are renames of one entry (`ReapByRename`); a root that was taken makes the install fail (`wit.ss-reaped-hydrate-failed`), and a root that was not taken installs whole (`wit.ss-slow-hydrate-installed`); `ss.hostile-reap-*` PASS. `fault.ss-reap-in-place` removes the guard and fails `Inv_TurnBaseSaved` |
+| All together | `ss.hostile-pass3-*` (the three kinds of this pass), `ss.hostile-all-*` (every kind but `stale-probe`, two hostile transitions) and `ss.hostile-everything-*` (every kind, two hostile transitions) PASS |
+
+Bounds: as ss2; `MaxEnvFaults` 0 for the `stale-probe` cases, 1 per other hostile case, 2 in `ss.hostile-all-*` and
+`ss.hostile-everything-*`. Not covered: liveness of a hydrate that needs more than the reap age (it fails and is
+retried); two legacy copies with different content (last writer wins); two processes that share one local session
+folder and run the same session at once; the `FilesystemSessionStore`'s own steps (it uses the same local-folder
+functions, its legacy write runs under its CAS lock, and the limits of that lock are not modelled); a session reset;
+epoch `>= 1` chains; more than one session; eviction timers; whether the Copilot runtime resumes a partial folder (the
+model assumes that it does).
+
 ## 5. How to run
 
 Java 17 or later is required.
@@ -539,3 +695,14 @@ deadlock there is a model error. The recorded run above used one worker; the
 runner uses two, which can change the state counts of cases that stop at a
 violation but not the verdicts. `SHA256SUMS` pins every file named above. The settings files are generated from `cases.json` and
 `tlc-templates.json` (`../tlc_cases.py`) and are not committed.
+
+## 6. Code annotations
+
+A comment `// TLA+: docs/formal/session-orchestration/<Model>.tla <Action>[, <Action>]` in the code marks a function, a
+guard or a statement that a model action or definition stands for. The comments equal the model's correspondence file.
+`SnapshotStore.tla` has them in `packages/sdk/src/blob-store.ts`, `packages/sdk/src/session-manager.ts`,
+`packages/sdk/src/session-store.ts` and `packages/sdk/src/session-lifecycle.ts`.
+
+The rule: a `// TLA+:` comment near a line that you edit means that the model must be updated and every one of its
+cases run again, before the change ships. Update the correspondence file to the new head, and keep the comment true:
+change the action names when the code's step changes, and remove the comment only with the code it marks.

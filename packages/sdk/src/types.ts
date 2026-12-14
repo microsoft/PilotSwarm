@@ -158,8 +158,21 @@ type IntakeDispatchCarrier = {
     intakeDispatch?: IntakeDispatchWitness;
 };
 
+/**
+ * Issue 513 (orchestration 1.0.88): the record of the session's opening prompt exists. Only an attempt of an opening
+ * prompt (a bootstrap prompt with a sender) sets it, and only on a result after which that prompt gets another
+ * attempt or is held: an error result and a gate's wait. It is true when a record step confirmed the record: an
+ * earlier one (the input said so), this attempt's turn start, or, for an attempt that ended before its turn start, a
+ * turn start of this turn index that the session row shows. An attempt that returned before any record step does not
+ * set it.
+ */
+type PromptRecordedCarrier = {
+    promptRecorded?: true;
+};
+
 export type TurnResult = TurnResultVariant & SnapshotCommitCarrier & WorkspaceAttachCarrier
-    & LateSteersCarrier & ControlCursorCarrier & CarriedSteersConsumedCarrier & IntakeDispatchCarrier;
+    & LateSteersCarrier & ControlCursorCarrier & CarriedSteersConsumedCarrier & IntakeDispatchCarrier
+    & PromptRecordedCarrier;
 
 type TurnResultVariant =
     | ({ type: "completed"; content: string; forceContinuePrompt?: string; events?: CapturedEvent[]; cycleReport?: CycleReport } & QueuedTurnActionCarrier)
@@ -309,7 +322,10 @@ export interface TurnOptions {
     mayStillSend?: () => boolean;
     /** Model summary text for the list_available_models tool. */
     modelSummary?: string;
-    /** Internal: startup/bootstrap turn that should not be recorded as a user message. */
+    /**
+     * Internal: startup/bootstrap turn. Its prompt is recorded as a message only when it is a session's opening prompt
+     * (it carries a sender; issue 513); the runtime's own bootstrap prompts are not recorded.
+     */
     bootstrap?: boolean;
     /**
      * F-C3: the turn of a ROOT session whose prompt is only the runtime's own words (the internal system-only prompt of a
