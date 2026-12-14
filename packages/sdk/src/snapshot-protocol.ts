@@ -101,21 +101,6 @@ export interface SnapshotHydrateResult {
 }
 
 /**
- * Which stored snapshot a caller means: the version and the turn key that a
- * probe or a restore reported. A legacy snapshot is version 0 with no key.
- */
-export interface StoredSnapshotRef {
-    version: number;
-    turnKey?: string;
-}
-
-/** Whether a probe's answer is exactly the snapshot `expected` names. */
-// TLA+: docs/formal/session-orchestration/SnapshotStore.tla SameAsFound
-export function isSameStoredSnapshot(probe: SnapshotProbe, expected: StoredSnapshotRef): boolean {
-    return probe.exists && probe.version === expected.version && (probe.turnKey ?? "") === (expected.turnKey ?? "");
-}
-
-/**
  * Foreign writer advanced the session past the caller's base — split-brain
  * fence. Loud by design: the activity fails and re-validates via retry.
  */
@@ -156,14 +141,6 @@ export interface VersionedSnapshotStore {
      * lifecycle layer does, so marker semantics live in one place.
      */
     hydrateSnapshot(sessionId: string, epoch?: number): Promise<SnapshotHydrateResult>;
-    /**
-     * Delete the stored snapshot iff it is still exactly `expected` (the same
-     * version and turn key), as one step against concurrent commits: a commit
-     * that lands first is never deleted. Returns whether it deleted. Optional:
-     * without it, the first-turn conditional discard does not run and
-     * SessionManager's turn-0 reset runs main's unconditional delete.
-     */
-    discardSnapshot?(sessionId: string, expected: StoredSnapshotRef, epoch?: number): Promise<boolean>;
 }
 
 /**

@@ -223,39 +223,5 @@ export function registerSnapshotConformanceSuite(label, makeContext, { timeout =
             expect(fs.existsSync(path.join(dir, ".ps-turn-inprogress"))).toBe(false);
             expect(fs.existsSync(path.join(dir, ".ps-turn-commit.json"))).toBe(true);
         });
-
-        it("discards exactly the snapshot the caller names, and never a commit that landed since (issue 520)", { timeout }, async () => {
-            const ctx = await makeContext();
-            const id = ctx.newSessionId();
-            makeSessionLayout(ctx.sessionStateDir, id, "discard");
-            const first = await ctx.store.commitSnapshot(id, { baseVersion: 0, turnKey: "t1" });
-            expect(first.version).toBe(1);
-
-            // Another key, another version or the old format names another snapshot: nothing is deleted.
-            expect(await ctx.store.discardSnapshot(id, { version: 1, turnKey: "other" })).toBe(false);
-            expect(await ctx.store.discardSnapshot(id, { version: 2, turnKey: "t1" })).toBe(false);
-            expect(await ctx.store.discardSnapshot(id, { version: 0 })).toBe(false);
-            expect((await ctx.store.probeSnapshot(id)).version).toBe(1);
-
-            // A commit lands after a caller found version 1: that caller's discard deletes nothing.
-            const second = await ctx.store.commitSnapshot(id, { baseVersion: 1, turnKey: "t2" });
-            expect(second.version).toBe(2);
-            expect(await ctx.store.discardSnapshot(id, { version: 1, turnKey: "t1" })).toBe(false);
-            const kept = await ctx.store.probeSnapshot(id);
-            expect(kept.version).toBe(2);
-            expect(kept.turnKey).toBe("t2");
-
-            // The exact snapshot is deleted, once.
-            expect(await ctx.store.discardSnapshot(id, { version: 2, turnKey: "t2" })).toBe(true);
-            expect((await ctx.store.probeSnapshot(id)).exists).toBe(false);
-            expect(await ctx.store.discardSnapshot(id, { version: 2, turnKey: "t2" })).toBe(false);
-
-            // An old-format snapshot is version 0 with no key.
-            await ctx.writeLegacySnapshot(id);
-            expect((await ctx.store.probeSnapshot(id)).legacy).toBe(true);
-            expect(await ctx.store.discardSnapshot(id, { version: 1, turnKey: "t1" })).toBe(false);
-            expect(await ctx.store.discardSnapshot(id, { version: 0 })).toBe(true);
-            expect((await ctx.store.probeSnapshot(id)).exists).toBe(false);
-        });
     });
 }

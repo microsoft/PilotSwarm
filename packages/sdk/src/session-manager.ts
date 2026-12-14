@@ -2838,15 +2838,7 @@ export class SessionManager {
         }
     }
 
-    /**
-     * Discard a session's live and local Copilot state: the warm handle, the SDK's registration of the id and the
-     * local folder. The explicit reset (resetSessionState) also deletes the stored snapshot. An open as a first turn
-     * (turn index 0, which the lossy replay uses too) keeps it (issue 520): this delete has no condition, and a
-     * snapshot stored at that moment can be a save of this very turn by another attempt. The snapshot of an earlier
-     * use of the session id is discarded before a first turn's open, by the runTurn activity, with a delete that is
-     * conditional on the snapshot its preamble found (session-lifecycle discardSnapshotOfEarlierUse).
-     */
-    private async _resetSessionState(sessionId: string, options?: { keepStoredSnapshot?: boolean }): Promise<void> {
+    private async _resetSessionState(sessionId: string): Promise<void> {
         const deadline = Date.now() + WORKSPACE_RELEASE_DEADLINE_MS;
         const existing = this.sessions.get(sessionId);
         const warmClient = this.warmSessionClients.get(sessionId);
@@ -2867,8 +2859,9 @@ export class SessionManager {
         // Issue 317: one rename, then the delete (session-store.ts discardLocalDir).
         await removeLocalSessionDir(this.sessionStateDir, sessionId);
 
-        if (this.sessionStore && !options?.keepStoredSnapshot) {
+        if (this.sessionStore) {
             try {
+                // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open, OpenFail, Lossy, LossyFail
                 await this.sessionStore.delete(sessionId);
             } catch {}
         }
@@ -3247,7 +3240,7 @@ export class SessionManager {
         sessionId: string,
         serializableConfig: SerializableSessionConfig,
         options?: { turnIndex?: number; trace?: SessionTraceWriter; lockHeld?: boolean; transcriptEpoch?: number; epochStart?: boolean; workflowTools?: WorkflowToolBinding;
-            workflowAgentTools?: WorkflowAgentToolContext; keepStoredSnapshot?: boolean },
+            workflowAgentTools?: WorkflowAgentToolContext },
     ): Promise<ManagedSession> {
         const open = async () => {
             // Leases on the client being opened, released once it is warm (or the open failed).
@@ -3276,7 +3269,7 @@ export class SessionManager {
         sessionId: string,
         serializableConfig: SerializableSessionConfig,
         options?: { turnIndex?: number; trace?: SessionTraceWriter; lockHeld?: boolean; transcriptEpoch?: number; epochStart?: boolean; workflowTools?: WorkflowToolBinding;
-            workflowAgentTools?: WorkflowAgentToolContext; keepStoredSnapshot?: boolean },
+            workflowAgentTools?: WorkflowAgentToolContext },
         leases?: Array<() => void>,
     ): Promise<ManagedSession> {
         this.sessionLastTouchedAt.set(sessionId, Date.now());
@@ -4480,9 +4473,7 @@ export class SessionManager {
                     `[SessionManager] stale in-memory Copilot session found for turn 0 (${sessionId}); ` +
                     `discarding it and creating a fresh session.`,
                 );
-                const keepStoredSnapshot = options?.keepStoredSnapshot
-                    ?? (supportsVersionedSnapshots(this.sessionStore) && typeof this.sessionStore.discardSnapshot === "function");
-                await this._resetSessionState(sessionId, { keepStoredSnapshot });
+                await this._resetSessionState(sessionId);
                 // The reset forgets the client binding; this turn still runs on `client`.
                 this.sessionClientKeys.set(sessionId, desiredClientKey);
             } else if (epochStart) {
@@ -4537,20 +4528,13 @@ export class SessionManager {
         );
 
         // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open, OpenFail, Lossy, LossyFail
-        // TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtOpen, FtOpenRetry, FtLossyOpen
         if (turnIndex === 0) {
             if (localExists || storedExists) {
-                // Issue 520: keep the stored snapshot only when this attempt is on the conditional-discard path
-                // (versioned store with discardSnapshot and snapshot coordinates). Every other path runs main's
-                // best-effort turn-0 reset delete here.
-                const keepStoredSnapshot = options?.keepStoredSnapshot
-                    ?? (supportsVersionedSnapshots(this.sessionStore) && typeof this.sessionStore.discardSnapshot === "function");
                 console.warn(
                     `[SessionManager] stale persisted Copilot session found for turn 0 (${sessionId}); ` +
-                    `discarding its local state and creating a fresh session` +
-                    (storedExists && keepStoredSnapshot ? "; the stored snapshot is kept." : "."),
+                    `discarding it and creating a fresh session.`,
                 );
-                await this._resetSessionState(sessionId, { keepStoredSnapshot });
+                await this._resetSessionState(sessionId);
                 this.sessionClientKeys.set(sessionId, desiredClientKey);
             }
 

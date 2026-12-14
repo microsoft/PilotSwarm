@@ -57,7 +57,6 @@ import {
     writeTurnCommitFile,
     type SnapshotHydrateResult,
     type VersionedSnapshotStore,
-    type StoredSnapshotRef,
 } from "./snapshot-protocol.js";
 
 export type TurnPreambleOutcome =
@@ -150,12 +149,6 @@ export interface TurnLifecycleContext {
     /** Destroy the in-memory ManagedSession only — disk untouched. */
     dropWarmSession: () => Promise<void>;
     trace: (message: string) => void;
-    /**
-     * Written by runTurnPreamble: the stored snapshot that this attempt found
-     * (what its probe reported, or what it restored). Absent: it found nothing
-     * stored. discardSnapshotOfEarlierUse reads it.
-     */
-    foundSnapshot?: StoredSnapshotRef;
 }
 
 const COMMIT_TRANSIENT_RETRIES = 3;
@@ -203,19 +196,12 @@ function markerFromHydrate(ctx: TurnLifecycleContext, sessionDir: string, hydrat
     });
 }
 
-/** Which stored snapshot a probe or a restore reported. */
-function storedRef(snapshot: { version: number; turnKey?: string }): StoredSnapshotRef {
-    return { version: snapshot.version, ...(snapshot.turnKey ? { turnKey: snapshot.turnKey } : {}) };
-}
-
 /** Restore the committed snapshot and return the stored result (§3.2 r1–r3). */
 // TLA+: docs/formal/session-consistency/TurnConsistency.tla Rec
-// TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtRestore
 async function recoverAlreadyCommitted(ctx: TurnLifecycleContext): Promise<TurnPreambleOutcome> {
     const sessionDir = sessionDirOf(ctx);
     await ctx.dropWarmSession();
     const hydrated = await measureLifecycle("hydration", () => ctx.store.hydrateSnapshot(ctx.sessionId, ctx.transcriptEpoch));
-    ctx.foundSnapshot = storedRef(hydrated);
     markerFromHydrate(ctx, sessionDir, hydrated);
     clearTurnSentinel(sessionDir);
     const commitFile = readTurnCommitFile(sessionDir);
@@ -248,7 +234,6 @@ async function recoverAlreadyCommitted(ctx: TurnLifecycleContext): Promise<TurnP
 }
 
 // TLA+: docs/formal/session-consistency/TurnConsistency.tla Hyd
-// TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtRestore
 async function resolveFromStore(
     ctx: TurnLifecycleContext,
     regressed?: { markerVersion: number; storeVersion: number },
@@ -256,7 +241,6 @@ async function resolveFromStore(
     const sessionDir = sessionDirOf(ctx);
     await ctx.dropWarmSession();
     const hydrated = await measureLifecycle("hydration", () => ctx.store.hydrateSnapshot(ctx.sessionId, ctx.transcriptEpoch));
-    ctx.foundSnapshot = storedRef(hydrated);
     markerFromHydrate(ctx, sessionDir, hydrated);
     clearTurnSentinel(sessionDir);
     const storeBehindExpected = hydrated.version < ctx.expectedVersion;
@@ -323,8 +307,6 @@ export async function runTurnPreamble(ctx: TurnLifecycleContext): Promise<TurnPr
     // for nothing here except the lossy-replay observability flag.
     // TLA+: docs/formal/session-consistency/TurnConsistency.tla Probe
     const probe = await ctx.store.probeSnapshot(ctx.sessionId, ctx.transcriptEpoch);
-    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtProbe
-    ctx.foundSnapshot = probe.exists ? storedRef(probe) : undefined;
 
     if (sentinel) {
         ctx.trace(
@@ -407,56 +389,6 @@ export async function runTurnPreamble(ctx: TurnLifecycleContext): Promise<TurnPr
 }
 
 /**
- * Issue 520. A first turn (turn index 0) starts a fresh conversation, so a
- * snapshot that its preamble found under the session's id is not this
- * session's conversation: an earlier use of the id left it (a restarted
- * system session keeps its id; a client can reuse one), or an earlier prompt
- * saved it and then gave up with no result heard. Discard exactly that
- * snapshot (ctx.foundSnapshot), so that no later turn restores it.
- *
- * The delete is conditional on that version and key, so a save that another
- * attempt of this same turn made since is never deleted (the unconditional
- * delete of the first-turn reset did that). A snapshot under this turn's own
- * key is never discarded. The caller must first know that no later turn of
- * the session has started: a stale first attempt can find a later turn's
- * save.
- *
- * Returns whether it deleted. A store error throws: the attempt fails and is
- * retried. The caller removes the folder first (removeFolderOfEarlierUse).
- */
-// TLA+: docs/formal/session-consistency/TurnConsistency.tla Open, OpenFail, DiscardFail
-// TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtDiscardHead, FtDiscardDelete, FtDiscardFsProbe, FtDiscardFsUnlink
-export async function discardSnapshotOfEarlierUse(ctx: TurnLifecycleContext): Promise<boolean> {
-    const found = ctx.foundSnapshot;
-    if (!found || typeof ctx.store.discardSnapshot !== "function") return false;
-    if (found.turnKey && found.turnKey === ctx.turnKey) return false;
-    const discarded = await ctx.store.discardSnapshot(ctx.sessionId, found, ctx.transcriptEpoch);
-    ctx.trace(
-        discarded
-            ? `session=${ctx.sessionId} first turn: discarded the stored snapshot v${found.version} of an earlier use of this session id`
-            : `session=${ctx.sessionId} first turn: the store no longer holds the snapshot v${found.version} that the preamble found; nothing discarded`,
-    );
-    return discarded;
-}
-
-/**
- * Before a first turn decides on the stored snapshot of an earlier use, its
- * folder goes: the preamble may have restored that conversation into it, and
- * once nothing is stored a later turn would trust a clean folder. The first
- * turn's open removes the folder anyway; this only moves it before the read
- * of the row and the delete, so that an attempt that fails or dies there
- * leaves no such folder. The folder goes by the one rule for a discarded
- * session folder (issue 317, session-store.ts discardLocalDir): one rename,
- * then the delete, so a delete that stops part-way leaves no partial folder
- * under the session's name.
- */
-// TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtRemoveDir
-export async function removeFolderOfEarlierUse(ctx: TurnLifecycleContext): Promise<void> {
-    await ctx.dropWarmSession();
-    await removeLocalSessionDir(ctx.sessionStateDir, ctx.sessionId);
-}
-
-/**
  * Last-resort recovery when getOrCreate fails on missing/lost local state
  * DESPITE the preamble's resolution (e.g. the SDK refused to resume from
  * intact-looking files): restore the committed snapshot if one exists.
@@ -466,7 +398,6 @@ export async function removeFolderOfEarlierUse(ctx: TurnLifecycleContext): Promi
  * the error fail the attempt, so that a stored snapshot is never replayed over.
  */
 // TLA+: docs/formal/session-consistency/TurnConsistency.tla Recov
-// TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtOpenRecoverProbe, FtOpenRecoverHydrate
 export async function attemptStoreRecovery(ctx: TurnLifecycleContext): Promise<number | null> {
     const probe = await ctx.store.probeSnapshot(ctx.sessionId, ctx.transcriptEpoch);
     if (!probe.exists) return null;

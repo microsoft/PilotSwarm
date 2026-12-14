@@ -115,36 +115,20 @@ across two workers.
 
 ### A refused resume keeps the session's stored snapshot
 
-When the Copilot SDK refuses to resume a session and the snapshot store still
-holds its snapshot, the turn's attempt now fails with the snapshot kept, and
-the orchestration retries it: 3 attempts, then state `error` (Fixes #520).
-Before, the turn fell back to a lossy replay that deleted the intact snapshot,
-and the session went on without its earlier turns. The lossy replay runs only
-when nothing is stored.
+When the Copilot SDK refuses to resume a session on the versioned snapshot
+protocol and the snapshot store holds a snapshot, the turn attempt now fails
+with the stored snapshot kept, and the orchestration retries it: 3 attempts
+(15 s and 30 s delays, releasing worker affinity on blob-backed stamps), then
+state `error` (Fixes #520). Before, a failed store recovery or a second refused
+open fell through to a lossy replay that deleted the intact snapshot, and the
+session continued on an empty conversation. The lossy replay now runs only when
+the recovery probe answers "nothing stored". No setting, event, public
+signature, store method, or orchestration code changes.
 
-The open of a session's first turn no longer deletes the stored snapshot
-without a condition. A first turn discards only the snapshot that its own
-start found, when that is not a save of the same turn, the session's row shows
-no later turn and the store still holds a snapshot of that version and turn
-key. A stale first attempt can no longer delete the snapshot that a retry
-under the same turn key saved. Both session stores have a conditional delete
-for this (`discardSnapshot`, internal): `SessionBlobStore` sends `If-Match` on
-the ETag of its own HEAD, and `FilesystemSessionStore` compares under its CAS
-lock. No setting, event, public signature or orchestration code changes.
-
-For snapshots whose metadata names a `tarFile` (all versioned snapshots), the
-filesystem store's discard removes any leftover fixed-name archive first, then
-`meta.json`, then the versioned archive, and fails on non-ENOENT unlink errors.
-Fixed-name legacy snapshots (no `tarFile`) keep main's two-file window. The
-refused-open guard and conditional first-turn discard apply to versioned stores
-with `discardSnapshot` and payloads with snapshot coordinates; every other path
-keeps main's turn-0 reset behavior at `getOrCreate`, with no new public surface.
-
-`docs/formal/session-consistency/` follows the fixed code: its findings F2 and
-F11 are fixed, and their regression tests are ordinary tests now.
-`docs/formal/session-orchestration/SnapshotStore.tla` models the conditional
-delete, split steps, physical filesystem files and compatibility paths (batches
-ss4 to ss6). Its open findings are `find.*` cases there.
+`docs/formal/session-consistency/` follows the fixed code (`F520`): the six
+non-stale-lock F11 cases pass on shipped code, their `old.520-*` comparison
+twins reproduce the loss with the guard off, and F11's regression test is an
+ordinary test now. The first-turn reset and F2 remain unchanged.
 
 ### Turn consistency model (TLA+)
 

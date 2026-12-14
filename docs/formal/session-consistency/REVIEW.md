@@ -213,22 +213,8 @@ No fourth round was run. The table lists what a reader must not take as reviewed
 | A warm start on a saved error beside an absent head (Astra B06) | The check flags it. No case shows it alone. |
 | The proof of "nothing was saved" | Modelled without transcript epochs and without the record of a cancelled attempt. |
 
+## Issue 520 guard-only update (`b48d49b6`, 2026-12-14)
 
-## Issue 520: the model moved to the fixed code
-
-Issue 520 fixed findings F2 and F11 in the code. The three review rounds above were on the code before that fix.
-This section lists what changed in the packet and what no reviewer of those rounds has seen.
-
-| Item | Change |
-|---|---|
-| The model | The proposed fixes `lossy-guard` and `first-reset` became the mode flags `F520a` and `F520b`, TRUE on the bound code. Four ghost marks and five witnesses show that the new paths are reached. |
-| The cases | Every `find.f2-` and `find.f11-` case expects a pass now (group `fixed`). Each has an `old.520-` twin with the flags off that expects the violation. Three more twins turn one flag off. |
-| The cases that needed the old behavior | `wit.lossy-replay`, `wit.fatal`, `wit.fatal-commit` and `find.f4f-stale-failed-write` got configurations where nothing is stored, because the lossy replay starts only there now. |
-| The left-out checks | Derived again by runs. Each check that a promise case leaves out still has its own case that shows the violation. |
-| New findings | F16: a first-turn reopen drops what a given-up first prompt saved. F17: a folder that a crashed restore left is trusted on a reused session id. F18: a stale first attempt deletes a turn saved under a new key at the same turn index. Each is older than issue 520 and has a comparison case on the code before it. |
-| The code map | Re-bound to the commit of issue 520's code. The rows of `Open`, `OpenFail`, `DiscardFail`, `Recov`, `Lossy` and `LossyFail` were written again; the other rows moved by the line shifts. |
-| The review of the pull request, round 1 | It found that the reset rule alone left the snapshot of an earlier use of a session id in the store (a restarted system session keeps its id). A first turn that saved nothing then let the next turn resume that conversation. The model could not see it: no configuration had a stored snapshot at a first turn. |
-| The answer | The code got the first-turn discard (README, section F2). The model got the constant `Reuse0`, the action `DiscardFail`, the check `Inv_NewSessionStartsFresh`, the cases `tc.reuse`, `tc.reuse-legacy` and `find.f2-reused-id-stale-first-attempt`, the fault `no-first-discard` and the witness `wit.520-first-turn-discards`. The fault shows that the new check sees the reviewer's path. |
-| What the runs then showed | A first design of the discard had no condition on the row. TLC found that a stale first attempt then deleted a later turn's save (`Inv_SavedTurnKept` in `tc.stale-attempt-new-safe`). The condition `Current` closed it. F17 and F18 are what remains, and both exist on the code before issue 520. |
-
-The review of this change is the review of the pull request of issue 520. Its findings and answers are in `docs/botdocs/issue-520/implementation-report.md`.
+Promoted proposed fix `lossy-guard` into shipped mode flag `F520` (`TRUE` by default; `FALSE` reproduces pre-520 losses in six `old.520-f11-*` comparison twins) and added two guard witnesses (`wit.520-guard-throws`, `wit.520-guard-gives-up`).
+Kept `first-reset` as an unshipped proposed fix, `find.f2-*` and `find.f11-stale-lossy-delete` as open findings, and updated `CORRESPONDENCE-b48d49b6.md`.
+Directed TLC run covered all 39 new, edited, or syntactically `Recov`-guard-reachable cases (39 of 39 as expected, 0 timeouts); the remaining 153 cases have identical configurations aside from `F520 = TRUE` and cannot reach any `F520`-guarded branch.
