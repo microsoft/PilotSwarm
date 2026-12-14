@@ -1432,8 +1432,9 @@ export interface SessionCatalog {
 
     /**
      * Get a provider-capped page of events for a session, ordered ascending by seq.
-     * Without afterSeq this returns the latest page; with afterSeq it returns the next forward page.
-     * Use getSessionEventsBefore() paging to drain complete history.
+     * Omit afterSeq (or pass undefined) for the latest page; pass 0 for the first page
+     * (oldest events first) or a positive sequence number for the next forward page.
+     * Use forward paging from 0 or getSessionEventsBefore() backward paging to drain complete history.
      */
     getSessionEvents(sessionId: string, afterSeq?: number, limit?: number, eventTypes?: string[]): Promise<SessionEvent[]>;
 
