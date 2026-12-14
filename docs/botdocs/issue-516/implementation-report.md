@@ -4,7 +4,7 @@
 **Repository:** `microsoft/PilotSwarm`
 **Branch:** `waldemort/issue-516-getsessionevents-after-seq-0-returns-the`
 **Base SHA (`origin/main`):** `e72cfe00e24789d31ffe01a3d436da98e38e20dc`
-**Stacked on:** PR `#526`, branch `waldemort/batch3-2026-12`, merged in at `dde0f176a90ad3c7ebdec3fbc6e7176ebf6b85f9`
+**Stacked on:** PR `#526`, branch `waldemort/batch3-2026-12`, merged in at `45a8509bd7477d4f16a0db9f5e745e5dc1ed5dbd`
 **Issue:** [microsoft/PilotSwarm#516](https://github.com/microsoft/PilotSwarm/issues/516)
 
 ---
@@ -60,13 +60,14 @@ Merge this pull request after PR `#526`.
 | 4 | Changed one expected value in `client-session-subscription.test.js`. Commit: `b8a1ff4b5`. | Both cases of that test pass on both providers. |
 | 5 | Merged the batch branch again at `dafe988f4`, after it gained six commits. Merge commit: `34a1d4bac`. | No conflict. The diff against the batch branch holds only this change: 26 files. |
 | 6 | Merged the batch branch again at `dde0f176a`, which adds documents only. Merge commit: `fdb5cd017`. | No file under `packages/` differs from `34a1d4bac`. The diff against the batch branch is still the 26 files. |
+| 7 | Merged the batch branch at `45a8509bd`, the final code of PR `#526`. Merge commit: `a2f813c60`. | No conflict. The merge changes no file of this change. The diff against the batch branch is the same 26 files. |
 
 **Why step 1 removed the change.** The batch branch holds the old merge of this pull request (`0e378be9a`) and the revert of that merge.
 Git reads the change as merged and then taken out, so a plain merge keeps it out.
 
-**The batch branch after step 6.** On 2026-12-13 at 14:22 PST the owner decided to remove issue 517 from PR `#526`.
-The batch branch then gained commits that revert that change. At the time of this report its head is `45a8509bd`.
-This branch does not hold those commits yet. One more merge follows when the batch branch is final.
+**Issue 517.** Issue 517 is not part of PR `#526` any more. The owner decided that on 2026-12-13 at 14:22 PST, by design.
+The batch branch reverted that change, and its code is final at `45a8509bd`. Step 7 merged that commit.
+Full run 2 ran before step 7, on a base that still held issue 517.
 
 **Migration number.** The newest migration on `origin/main` and on the batch branch is `0109`. Migration `0110` is still the next number.
 
@@ -88,7 +89,26 @@ The rule for every reader: position `0` gives the first page, and no position gi
 | `regen-worker.ts`, opening messages | `0`. | The first page, as that code intended. |
 | `scripts/smoke-durable-filesystem.mjs` and `scripts/smoke-native-filesystem.mjs` | `0`, with limit `1000`. | The first page. |
 
-### Checks on the merged head
+### Checks after the last merge, on commit `a2f813c60`
+
+These checks ran on 2026-12-13 from 18:07 to 18:20 PST, on the dev workspace pod with Node `24.22.1`.
+Every `PG*` and `AZURE_*` variable was unset first. The HorizonDB part used the documented settings file.
+
+| Check | Result |
+|---|---|
+| `npm ci`, `npm run build` and `npm run lint` | Pass. |
+| `node scripts/check-repository-privacy.mjs` | Pass: `3449` indexed files, `0` findings. |
+| SDK unit tests | `3386` tests: `3385` pass, `0` fail, `1` skipped. |
+| SDK API tests | `64` of `64` pass. |
+| App tests | Host `28`, CLI `19`, web `352`, UI core `2154`, MCP server `4`: all pass. |
+| 17 affected database files on local PostgreSQL `16.15` | `167` of `167` tests pass. |
+| The same 17 files on live HorizonDB | `167` of `167` tests pass, on the first try. No index build stalled. |
+
+The batch deleted `child-retry-backoff-parent.test.js` with issue 517. The list holds the batch's new `interrupted-wait-always-resumes.test.js` in its place.
+No full run followed step 7. The merge of step 7 changes 8 files under `packages/`, and none is a file of this change.
+`client.ts` and the `SessionEventWake` model files are identical to the commit of the TLC run.
+
+### Earlier checks, on commit `34a1d4bac`
 
 All checks ran on the dev workspace pod with Node `24.22.1`, on commit `34a1d4bac`.
 Every `PG*` and `AZURE_*` variable was unset first.
@@ -161,12 +181,12 @@ No test that calls a live model failed in run 2. The log holds no rate-limit ref
 
 ### Failures of run 2
 
-No failure of run 2 was traced to this change. The proof is not equally strong for all 13.
+No failure of run 2 comes from this change, as far as the evidence shows. The proof is not equally strong for all 13.
 
 | Tests | Provider | Cause | Evidence |
 |---|---|---|---|
 | `model-catalog-truth.test.js` (1) and `model-selection.test.js` (2) | PostgreSQL | Not from any change. The model catalog of the dev workspace has no `claude-sonnet-5`. | The error names the missing model, as in run 1. |
-| 10 tests in 4 files | HorizonDB | Not reproduced. The 4 files stalled for 14 to 18 minutes at the start of the phase. The cause of the stall was not found. | Each file passed alone on the same commit, two times: 144 of 144 tests. The stall did not return in 2 runs of the 4 files together. |
+| 10 tests in 4 files | HorizonDB | The test environment. The 4 files stalled for 14 to 18 minutes at the start of the phase. Index builds of the tests wait on transactions of the cluster's own `pg_durable` worker. | Each file passed alone on the same commit, two times: 144 of 144 tests. This task observed the wait itself, for up to 35 seconds. The transaction of more than 12 minutes was observed by another run, not by this task. |
 
 The 4 files and their failed tests:
 
@@ -190,7 +210,7 @@ What is known about the stall:
 
 One helper of `session-resurrection-guard.test.js` reads events from position `0` with limit `1000`. Its sessions hold far fewer events, so the page is the same before and after this change.
 
-A likely cause, not proven: an index build of one test file waits until the open transactions of other test files end.
+The four files then ran together, to try to reproduce the stall.
 The four files ran together 4 times on HorizonDB after the run, 2 times on this head and 2 times on the batch head `dde0f176a`.
 
 | Commit | Run | Result |
@@ -200,14 +220,41 @@ The four files ran together 4 times on HorizonDB after the run, 2 times on this 
 | This head, `fdb5cd017` | 2 | 72 of 72 |
 | Batch head, `dde0f176a` | 2 | 72 of 72. Three of the 4 files ran about 100 seconds longer than in the other runs. |
 
-The one failure in these runs shows the wait of an index build behind another file's transaction. It lasted seconds, not minutes.
-Limit of this evidence: the long stall of run 2 was not reproduced, so its cause stays open.
+The one failure in these runs shows the wait of an index build behind another transaction. It lasted seconds, not minutes.
+
+**The cause of the stall.** The HorizonDB test cluster runs its own `pg_durable` worker in the database that the tests use.
+`CREATE INDEX CONCURRENTLY` waits until every transaction that is older than the index build has ended.
+The setup of each test file builds indexes this way. While the worker holds one transaction open, every setup step waits.
+
+The coordinator of this work reported the long transaction from the full run 5 of PR `#526`:
+the worker holds one transaction for more than 12 minutes while it deletes old instances.
+That run has failures of the same kind in files that it does not edit.
+
+This task checked the cluster with read-only queries on `pg_stat_activity`, `pg_locks` and `pg_class`.
+It took 31 samples, one every 30 seconds, on 2026-12-13 from 18:07 to 18:22 PST.
+
+| Observation of this task | Value |
+|---|---|
+| Size of the worker's history table, `_duroxide.history` | About 33,950,000 rows and 215 GB |
+| Index builds of test files that wait on a transaction of the worker | 8 index builds, at 2 of the 31 sample times |
+| Application name of the transaction they wait on | `pg_durable:worker:duroxide` |
+| Statement of that transaction | `SELECT * FROM _duroxide.get_system_metrics()`, which counts the worker's tables |
+| Longest wait of an index build in the samples | 35 seconds |
+| Longest transaction of the worker in the samples | 69 seconds |
+| A transaction of the worker of more than 12 minutes | Not seen in these 15 minutes |
+| The delete of old instances | Not seen in these 15 minutes |
+
+What this task confirms: index builds of the tests wait on the worker's transactions, and the worker's tables are large.
+What it does not confirm by its own observation: that the worker held a transaction for 14 to 18 minutes during run 2.
+The check at 15:20 PST found no long transaction, but the stall had ended at about 14:58 PST.
 
 | Evidence | Location on the dev workspace pod |
 |---|---|
 | Full log and result files of run 2 | `/workspace/tasks/pilotswarm-issue-516-rebuild-logs/run-2/` |
 | The 4 files alone, two times each | `/workspace/tasks/pilotswarm-issue-516-rebuild-logs/triage-5/` |
 | The 4 files together, on both commits | `/workspace/tasks/pilotswarm-issue-516-rebuild-logs/triage-6/` |
+| Read-only samples of the cluster, 18:07 to 18:22 PST | `/workspace/tasks/pilotswarm-issue-516-rebuild-logs/triage-7/` |
+| Checks after the last merge | `/workspace/tasks/pilotswarm-issue-516-rebuild-logs/targeted-3/` |
 | HorizonDB activity at 15:20 PST | `/workspace/tasks/pilotswarm-issue-516-rebuild-logs/triage-4/` |
 
 ### Full all-providers run 1 (history)
@@ -372,8 +419,7 @@ Two existing test files had a line changed. `packages/sdk/test/fixtures/composit
 | # | Follow-up |
 |---|---|
 | 1 | Release order: upgrade the portal with the workers or before them. After migration `0110`, a client of `0.8.25` that sends position `0` gets the first page. |
-| 2 | Two full test runs at the same time share one model pool and one HorizonDB cluster. Run them one after the other, or give each run its own model deployment. |
-| 5 | Run 2 stalled 4 test files on HorizonDB for 14 to 18 minutes, with no other full run in progress. Find which statements wait: record the lock waiters of the test database during a full run. |
-| 6 | After the batch branch is final: merge it once more and repeat the 17 affected files on both providers. |
-| 3 | The tool-list test asks a live model to repeat 78 tool names with no error. It failed in 5 of 9 runs on HorizonDB. It needs a tolerance, or a recorded model answer. |
-| 4 | `sweeper-final-check.test.js` case T4 reads lock waits of the whole database. It must filter the read to its own schema. |
+| 2 | The `pg_durable` worker of the HorizonDB test cluster holds long transactions over a history table of about 34 million rows. Clean that table, or give the tests a database without that worker. |
+| 3 | Two full test runs at the same time share one model pool and one HorizonDB cluster. Run them one after the other, or give each run its own model deployment. |
+| 4 | The tool-list test asks a live model to repeat 78 tool names with no error. It failed in 5 of 9 runs on HorizonDB. It needs a tolerance, or a recorded model answer. |
+| 5 | `sweeper-final-check.test.js` case T4 reads lock waits of the whole database. It must filter the read to its own schema. |
