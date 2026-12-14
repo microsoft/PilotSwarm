@@ -218,3 +218,10 @@ No fourth round was run. The table lists what a reader must not take as reviewed
 Promoted proposed fix `lossy-guard` into shipped mode flag `F520` (`TRUE` by default; `FALSE` reproduces pre-520 losses in six `old.520-f11-*` comparison twins) and added two guard witnesses (`wit.520-guard-throws`, `wit.520-guard-gives-up`).
 Kept `first-reset` as an unshipped proposed fix, `find.f2-*` and `find.f11-stale-lossy-delete` as open findings, and updated `CORRESPONDENCE-b48d49b6.md`.
 Directed TLC run covered all 39 new, edited, or syntactically `Recov`-guard-reachable cases (39 of 39 as expected, 0 timeouts); the remaining 153 cases have identical configurations aside from `F520 = TRUE` and cannot reach any `F520`-guarded branch.
+
+## Issue 520 guard fix round 1 (`6951613a`, 2026-12-14)
+
+Aligned code and model so every non-typed guard failure throws one constant sentence (`STORED_SNAPSHOT_RESUME_FAILURE_MESSAGE`), matching the single bounded `Thrown(w)` transition in `Recov(w)`.
+Documented the collapsed `Recov` outcome boundary (probe, download, and second open in one step) and the three unmodelled typed second-open errors across `README.md`, `TurnConsistency.plain.md`, and `CORRESPONDENCE-6951613a.md`, and fixed the stale `attemptStoreRecovery` and typed-error correspondence rows.
+Tightened `wit.520-guard-gives-up` (`MaxTry = 3`, requiring `guardTry1..guardTry3` on prompt 1 with version-1 head intact), labelled `find.f11-stale-lossy-delete` as isolated with unshipped `hydrate-key`, added shipped-settings witness `wit.520-stale-lossy-delete` (`Fix = {}`), and linked historical F11 rows to `old.520-*`.
+Directed TLC run covered 22 edited/new/`BRefuse > 0` cases (`22/22` as expected, `0` timeouts); the other `171` cases are unaffected (unchanged `.cfg` aside from `F520 = TRUE`, and new ghost flags `guardTry1..3` are only added inside `Recov` and read only by `W_NoGuardGiveUp` and `TypeOK`).

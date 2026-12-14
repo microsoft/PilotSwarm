@@ -6,12 +6,12 @@ TLC checks nine promises on it. A TLC pass is a bounded check, not a proof.
 
 | Item | Value |
 |---|---|
-| Code the model is bound to | `b48d49b6` (issue 520 guard-only on top of `498c7bf0`; orchestration 1.0.88). |
-| Last TLC run | 2026-12-14 (PST), directed run of 39 reachable/edited/new cases at `b48d49b6` (153 unchanged, syntactically unreachable cases carried from the 2026-12-12 full run at `e5785173`), TLC 2.19 (`tla2tools.jar` v1.7.4), `-workers 2 -Xmx2g` |
-| Result | 192 cases: 39 of 39 directed cases as expected on `b48d49b6` (153 unchanged unreachable cases as expected from `e5785173`; total 59 pass, 133 expected violations), 0 timeouts |
+| Code the model is bound to | `6951613a` (issue 520 guard-only with fixed constant guard message on top of `498c7bf0`; orchestration 1.0.88). |
+| Last TLC run | 2026-12-14 (PST), directed run of 22 edited/new/`BRefuse > 0` cases at `6951613a` (plus 17 unchanged `Head0 = none` / `Fix` directed cases verified at `b48d49b6` and 154 unchanged unreachable cases carried from `e5785173` / `b48d49b6`), TLC 2.19 (`tla2tools.jar` v1.7.4), `-workers 2 -Xmx2g` |
+| Result | 193 cases: 22 of 22 directed cases as expected on `6951613a` (total 59 pass, 134 expected violations), 0 timeouts |
 | Plain-English version | [TurnConsistency.plain.md](TurnConsistency.plain.md) |
 | Promises, written first | [promises.md](promises.md) |
-| Code map | [CORRESPONDENCE-b48d49b6.md](CORRESPONDENCE-b48d49b6.md) |
+| Code map | [CORRESPONDENCE-6951613a.md](CORRESPONDENCE-6951613a.md) |
 | Review log | [REVIEW.md](REVIEW.md) |
 
 ## 1. What the model covers
@@ -70,7 +70,7 @@ The module header lists what is assumed and what is not modelled. Section 10 rep
 | `cases.json`, `cases.tsv`, `tlc-templates.json` | The cases and their TLC settings |
 | `run-tlc.sh`, `check-packet.sh` | The runner and the packet check, as in `session-orchestration/` |
 | `SHA256SUMS` | Checksums of the committed inputs |
-| `CORRESPONDENCE-b48d49b6.md` | Every action and guard, mapped to a code line |
+| `CORRESPONDENCE-6951613a.md` | Every action and guard, mapped to a code line |
 | `check-annotations.py` | Compares the `// TLA+:` comments in the code with the correspondence file |
 | `TurnConsistency.plain.md` | The model in plain English, action by action |
 | `REVIEW.md` | The adversarial review rounds and the answer to each finding |
@@ -291,7 +291,7 @@ A passing case explored its whole state space. For a violation the count stops a
 | `old.520-f11-next-turn-blind` | known-bug | BRefuse 2, F520 FALSE | violation | violation of `Inv_RunSeesSavedTurns` | 38 (to the counterexample) | 1 | as expected |
 | `find.f11-failed-delete-moves-back` | promise | MaxTurn 1, BRefuse 2, BStore 1 | passes | passes | 379 | 1 | as expected |
 | `old.520-f11-failed-delete-moves-back` | known-bug | MaxTurn 1, BRefuse 2, BStore 1, F520 FALSE | violation | violation of `Prop_HeadKeepsTurns` | 195 (to the counterexample) | 1 | as expected |
-| `find.f11-stale-lossy-delete` | finding | Head0 none, BStop 1, BLock 1, BCms 1, Fix hydrate-key | violation | violation of `Path_NoStaleLossyDelete` | 248,353 (to the counterexample) | 4 | as expected |
+| `find.f11-stale-lossy-delete` | finding | Head0 none, BStop 1, BLock 1, BCms 1, Fix hydrate-key (isolated) | violation | violation of `Path_NoStaleLossyDelete` | 230,392 (to the counterexample) | 4 | as expected |
 | `fix.f11-guard-and-reset` | fix | Head0 none, BStop 1, BLock 1, BCms 1, Fix first-reset+hydrate-key | passes | passes | 423,003 | 9 | as expected |
 | `find.f11-fatal-commit-moves-back` | promise | MaxTurn 1, BRefuse 2, BStore 1, BRt 1 | passes | passes | 3,521 | 1 | as expected |
 | `old.520-f11-fatal-commit-moves-back` | known-bug | MaxTurn 1, BRefuse 2, BStore 1, BRt 1, F520 FALSE | violation | violation of `Prop_Path_NoFatalOverSnapshot` | 277 (to the counterexample) | 1 | as expected |
@@ -363,7 +363,8 @@ A passing case explored its whole state space. For a violation the count stops a
 | `wit.orch-failure` | witness | MaxTurn 1, BCms 1, BErr 2 | violation | violation of `W_NoOrchFailure` | 420 (to the counterexample) | 1 | as expected |
 | `wit.fatal-commit` | witness | Head0 none, BStop 1, BCms 1, BRt 1 | violation | violation of `W_NoFatalCommit` | 8,817 (to the counterexample) | 1 | as expected |
 | `wit.520-guard-throws` | witness | MaxTurn 1, BRefuse 2 | violation | violation of `W_NoGuardThrow` | 19 (to the counterexample) | 1 | as expected |
-| `wit.520-guard-gives-up` | witness | MaxTurn 1, BRefuse 3, BStore 1 | violation | violation of `W_NoGuardGiveUp` | 57 (to the counterexample) | 1 | as expected |
+| `wit.520-guard-gives-up` | witness | MaxTurn 1, MaxTry 3, BRefuse 3, BStore 3 | violation | violation of `W_NoGuardGiveUp` | 830 (to the counterexample) | 1 | as expected |
+| `wit.520-stale-lossy-delete` | witness | Head0 none, BStop 1, BLock 1, BCms 1 | violation | violation of `Path_NoStaleLossyDelete` | 246,336 (to the counterexample) | 5 | as expected |
 | `wit.recovery-adopts` | witness | MaxTurn 1, BLock 1, BRefuse 1, Fix hydrate-key | violation | violation of `W_NoRecoveryAdoption` | 1,086 (to the counterexample) | 1 | as expected |
 | `wit.giveup-index-lossy-replay` | witness | Head0 none, BStore 2, Fix giveup-index | violation | violation of `W_NoLossyReplay` | 155 (to the counterexample) | 1 | as expected |
 | `wit.fresh-by-design` | witness | Head0 none, BStop 1 | violation | violation of `W_NoFreshByDesign` | 174 (to the counterexample) | 0 | as expected |
@@ -644,36 +645,37 @@ Proposed fix `read-cond`: the update applies only to the row version that the cl
 
 ### F11. The lossy replay deletes an intact stored snapshot
 
-Case `find.f11-lossy-replay-delete`. A saved session. No lost lock and no failed store call.
+Historical pre-520 scenario (`old.520-f11-lossy-replay-delete`, `F520 = FALSE`). A saved session. No lost lock and no failed store call.
 
 1. Worker b takes a prompt. It restores version 1, which holds the saved conversation.
 2. The Copilot SDK refuses to resume the session from the folder ("Session not found").
 3. The activity tries the store. It restores version 1 again and resumes again.
-4. The SDK refuses again. The activity's `catch` reads that as "not recovered".
-5. The activity starts the lossy replay. It opens the session as a first turn, with turn index 0.
-6. The first-turn reset finds a stored snapshot and deletes it.
-7. The turn runs on an empty conversation and commits it as version 2.
+4. Before issue 520, the SDK refused again and the activity's `catch` read that as "not recovered".
+5. The activity started the lossy replay by opening the session as a first turn, with turn index 0.
+6. The first-turn reset found a stored snapshot and deleted it.
+7. The turn ran on an empty conversation and committed it as version 2.
 
-The user loses every earlier turn. The reply to this prompt is written without them (`find.f11-next-turn-blind`).
-A comment in the activity says that the replay's delete is safe because nothing is stored. No path checks that.
+Before issue 520, the user lost every earlier turn (`old.520-f11-next-turn-blind`).
 
-| Case | Way into the lossy replay | What breaks |
-|---|---|---|
-| `find.f11-lossy-replay-delete` | Two refused resumes | P1: the snapshot is deleted |
-| `find.f11-recovery-fails` | One refusal, then the recovery's probe or download fails | P1 |
-| `find.f11-setup-fails` | One refusal, then the second open fails for another reason | P1 |
-| `find.f11-failed-delete-moves-back` | Two refusals, and the reset's delete fails; the code drops that error | P2: the old snapshot is replaced by a higher version that holds less |
-| `find.f11-fatal-commit-moves-back` | Two refusals, the reset's delete fails, and the replay's own session creation fails after the SDK made the folder | P2: the activity's common end commits the fatal error as version 2 over the intact version 1 |
-| `wit.fatal`, `wit.fatal-commit` | The replay's own session creation fails after its reset | The session is failed for good and its snapshot is deleted; with a folder, the fatal error is committed as a snapshot |
+| Pre-520 Twin (`F520 = FALSE`) | Shipped Case (`F520 = TRUE`, passes) | Way into the lossy replay (pre-520) | What broke before issue 520 |
+|---|---|---|---|
+| `old.520-f11-lossy-replay-delete` | `find.f11-lossy-replay-delete` | Two refused resumes | P1: the snapshot was deleted |
+| `old.520-f11-recovery-fails` | `find.f11-recovery-fails` | One refusal, then the recovery's probe or download failed | P1 |
+| `old.520-f11-setup-fails` | `find.f11-setup-fails` | One refusal, then the second open failed for another reason | P1 |
+| `old.520-f11-next-turn-blind` | `find.f11-next-turn-blind` | Two refused resumes | P1: next turn ran on an empty conversation |
+| `old.520-f11-failed-delete-moves-back` | `find.f11-failed-delete-moves-back` | Two refusals, and the reset's delete failed (error dropped) | P2: the old snapshot was replaced by a higher version holding less |
+| `old.520-f11-fatal-commit-moves-back` | `find.f11-fatal-commit-moves-back` | Two refusals, the reset's delete failed, and replay creation failed after making the folder | P2: common end committed the fatal error as version 2 over intact version 1 |
+| `wit.fatal`, `wit.fatal-commit` | (unchanged: nothing stored) | Replay creation fails when nothing is stored (`Head0 = none`) | The session is failed for good; with a folder, the fatal error is committed as a snapshot |
 
 After a failed creation the activity writes state `failed` (best effort) and returns a fatal error (`LossyFail`, `FailWrite`).
 The orchestration then writes `failed` itself and ends on purpose. Either write can fail; the second one fails the orchestration (F12).
 If the commit of the fatal error throws a store error, the orchestration hears an ordinary failure and retries the prompt.
 
-Shipped fix `F520` (issue 520, bound at `b48d49b6`): the replay starts only after the recovery's probe answered "nothing stored".
-Otherwise the attempt fails and the orchestration retries it (witnesses `wit.520-guard-throws` and `wit.520-guard-gives-up`).
-The six non-stale-lock F11 cases above and `tc.refuse-twice` now pass on shipped code; their `old.520-*` twins reproduce the loss with `F520 = FALSE`.
-The guard is not enough beside a lost lock (`find.f11-stale-lossy-delete`, still open).
+Shipped fix `F520` (issue 520, bound at `6951613a`): the replay starts only after the recovery's probe answered "nothing stored".
+Every non-typed guard failure throws one fixed constant sentence (`STORED_SNAPSHOT_RESUME_FAILURE_MESSAGE`) with the original error in `cause`, so it always takes the generic bounded retry path (`Thrown(w)` in `Recov(w)`): 3 attempts, then state `error` with the stored snapshot kept (`wit.520-guard-throws`, and `wit.520-guard-gives-up` requiring all three attempts of prompt 1 to throw through the guard).
+The six non-stale-lock F11 cases above and `tc.refuse-twice` now pass on shipped code; their `old.520-*` twins reproduce the pre-520 loss with `F520 = FALSE`.
+**`Recov` scope:** `Recov(w)` collapses probe, download, and second open into one transition (giving no coverage of races between those three steps), and does not model the three typed second-open errors (`PackageToolBindingError` and `BoundAgentPackageUnavailableError` return non-retryable `{ type: "error", retryable: false }`; `SessionLockAcquireTimeoutError` records `session.error` with `session_lock_timeout`, updates CMS `error`, and returns `{ type: "error" }`).
+The guard is not enough beside a lost lock: `wit.520-stale-lossy-delete` reaches the stale lossy delete directly on shipped settings (`Fix = {}`), and `find.f11-stale-lossy-delete` isolates the same loss with the unshipped `hydrate-key` proposed fix. Proposed fix `first-reset` remains unshipped.
 There the second prompt of a session that never saved a turn loses its lock.
 It has no proof that nothing was saved: the first turn's record was not written, or its read fails.
 With no proof it goes to the store recovery, which finds nothing stored, so the guard lets it pass.
@@ -897,4 +899,4 @@ PR 455 lets one worker run sessions on Copilot SDK 1.0.34 and 2.0.6.
 While a session keeps one SDK version and one model, it changes no step of this model.
 Both versions use the same session folder and the same runtime monitor. A version change drops the warm handle.
 The model does not have that rebind: section 10 lists it as a code path that is not modelled.
-`CORRESPONDENCE-b48d49b6.md` gives the code lines.
+`CORRESPONDENCE-6951613a.md` gives the code lines.

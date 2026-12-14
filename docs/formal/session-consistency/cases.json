@@ -7177,7 +7177,7 @@
   "config": "find.f11-stale-lossy-delete.cfg",
   "group": "finding",
   "expected": "safety",
-  "note": "F11 beside a lost lock (still open on shipped code): the guard is not enough beside a lost lock. The second prompt of a session that never saved a turn loses its lock. It has no proof that nothing was saved (one failed CMS call: the first turn's record is not written, or its read fails), so it goes to the store recovery, which finds nothing stored; the retry saves the turn; the stale attempt's lossy replay then deletes that snapshot.",
+  "note": "F11 beside a lost lock (isolated with the unshipped hydrate-key fix; still open on shipped code, see wit.520-stale-lossy-delete): the guard is not enough beside a lost lock. The second prompt of a session that never saved a turn loses its lock. It has no proof that nothing was saved (one failed CMS call: the first turn's record is not written, or its read fails), so it goes to the store recovery, which finds nothing stored; the retry saves the turn; the stale attempt's lossy replay then deletes that snapshot.",
   "budget": {
    "Head0": "none",
    "BStop": 1,
@@ -11420,22 +11420,23 @@
   "config": "wit.520-guard-gives-up.cfg",
   "group": "witness",
   "expected": "safety",
-  "note": "Issue 520: repeated refused resumes hit the guard until the orchestration gives up and parks in error with the stored snapshot intact.",
+  "note": "Issue 520: three consecutive guarded recovery failures of prompt 1 (MaxTry=3) exhaust the generic retry budget and park in error with the version-1 stored snapshot intact.",
   "budget": {
    "MaxTurn": 1,
+   "MaxTry": 3,
    "BRefuse": 3,
-   "BStore": 1
+   "BStore": 3
   },
   "tlc": {
    "comment": "wit.520-guard-gives-up: expected safety; witness",
    "spec": "Spec",
    "constants": {
     "MaxTurn": "1",
-    "MaxTry": "2",
+    "MaxTry": "3",
     "Head0": "\"ver\"",
     "Warm0": "FALSE",
     "DiskLoss": "FALSE",
-    "BStore": "1",
+    "BStore": "3",
     "BLost": "0",
     "BStale": "0",
     "BCms": "0",
@@ -11463,6 +11464,61 @@
    },
    "invariants": [
     "W_NoGuardGiveUp"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.520-stale-lossy-delete",
+  "module": "TurnConsistency",
+  "config": "wit.520-stale-lossy-delete.cfg",
+  "group": "witness",
+  "expected": "safety",
+  "note": "Issue 520 (shipped settings, Fix={}): on a session that never saved a turn, a stale later-turn attempt whose recovery probe saw nothing stored still deletes the retry's saved snapshot when its lossy replay runs.",
+  "budget": {
+   "Head0": "none",
+   "BStop": 1,
+   "BLock": 1,
+   "BCms": 1
+  },
+  "tlc": {
+   "comment": "wit.520-stale-lossy-delete: expected safety; witness",
+   "spec": "Spec",
+   "constants": {
+    "MaxTurn": "2",
+    "MaxTry": "2",
+    "Head0": "\"none\"",
+    "Warm0": "FALSE",
+    "DiskLoss": "FALSE",
+    "BStore": "0",
+    "BLost": "0",
+    "BStale": "0",
+    "BCms": "1",
+    "BLock": "1",
+    "BCrash": "0",
+    "BRt": "0",
+    "BRefuse": "0",
+    "BSweep": "0",
+    "BStop": "1",
+    "BErr": "0",
+    "BDel": "0",
+    "BRead": "0",
+    "F317a": "TRUE",
+    "F317b": "TRUE",
+    "F317c": "FALSE",
+    "F376": "TRUE",
+    "F386": "TRUE",
+    "F329": "TRUE",
+    "F175": "TRUE",
+    "F466": "FALSE",
+    "F520": "TRUE",
+    "OldB": "{}",
+    "Fault": "\"none\"",
+    "Fix": "{}"
+   },
+   "invariants": [
+    "Path_NoStaleLossyDelete"
    ],
    "properties": [],
    "deadlock": true
