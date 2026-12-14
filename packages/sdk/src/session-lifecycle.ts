@@ -392,9 +392,10 @@ export async function runTurnPreamble(ctx: TurnLifecycleContext): Promise<TurnPr
  * Last-resort recovery when getOrCreate fails on missing/lost local state
  * DESPITE the preamble's resolution (e.g. the SDK refused to resume from
  * intact-looking files): restore the committed snapshot if one exists.
- * Returns the hydrated version, or null when the store holds nothing —
- * only then may the caller fall back to the lossy fresh replay, whose
- * store-deleting reset is a no-op against an empty store.
+ * Returns the hydrated version, or null when the probe found nothing stored:
+ * only then may the caller fall back to the lossy fresh replay (issue 520).
+ * A probe or a download that throws is not "nothing stored": the caller lets
+ * the error fail the attempt, so that a stored snapshot is never replayed over.
  */
 // TLA+: docs/formal/session-consistency/TurnConsistency.tla Recov
 export async function attemptStoreRecovery(ctx: TurnLifecycleContext): Promise<number | null> {

@@ -1012,6 +1012,16 @@ function buildLossyReplayMessage(sessionId: string, detail: string): string {
         `Some very recent work may be missing or partially executed. ${detail}`.trim();
 }
 
+/**
+ * Issue 520: fixed message thrown when the refused-resume guard fails an attempt (a recovery probe/download error or a
+ * second open failure after restore). It states only what happened: recovery failed and no fresh replay ran (a failed
+ * probe does not know whether a snapshot exists). It holds no session id, version, digits, cause text, or classifier
+ * tokens (missing-state prefix, connection-closed phrase, or credential phrases), so every non-typed guard failure
+ * takes the bounded generic retry path; the original error stays in `cause` and is logged in the worker trace.
+ */
+const STORED_SNAPSHOT_RESUME_FAILURE_MESSAGE =
+    "Could not recover session state. No fresh replay was attempted.";
+
 function normalizeEventData(eventData?: Record<string, unknown>): Record<string, unknown> | null {
     return eventData && typeof eventData === "object" ? eventData : null;
 }
@@ -3255,18 +3265,30 @@ export function registerActivities(
                 // ── Lifecycle store recovery BEFORE lossy replay ─────────
                 // The store may hold a perfect committed snapshot (e.g. the
                 // SDK refused to resume from locally damaged files). Restore
-                // it and retry — lossy replay (whose turn-0 reset DELETES
-                // the store snapshot) is only reachable when the store is
-                // empty, making that delete a no-op.
+                // it and resume again.
+                //
+                // Issue 520: the lossy replay below runs on an empty
+                // conversation, so it starts only when the recovery's probe
+                // answered "nothing stored" (null). A probe or a download
+                // that fails, and a second open that fails, are not that
+                // answer: the attempt fails, the stored snapshot stays, and
+                // the orchestration retries the turn under the same key.
                 if (lifecycle) {
-                    try {
-                        // TLA+: docs/formal/session-consistency/TurnConsistency.tla Recov
-                        const recoveredVersion = await attemptStoreRecovery(lifecycle);
-                        if (recoveredVersion != null) {
-                            trace(
-                                `session=${input.sessionId} restored committed snapshot v${recoveredVersion} ` +
-                                `after getOrCreate failure (${detail.slice(0, 120)}); retrying resume`,
-                            );
+                    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Recov
+                    const recoveredVersion = await attemptStoreRecovery(lifecycle).catch((storeRecoveryErr: any) => {
+                        trace(
+                            `session=${input.sessionId} snapshot-store recovery failed: ` +
+                            `${storeRecoveryErr?.message ?? storeRecoveryErr}; failing the attempt ` +
+                            "(no lossy replay while a snapshot may be stored)",
+                        );
+                        throw new Error(STORED_SNAPSHOT_RESUME_FAILURE_MESSAGE, { cause: storeRecoveryErr });
+                    });
+                    if (recoveredVersion != null) {
+                        trace(
+                            `session=${input.sessionId} restored committed snapshot v${recoveredVersion} ` +
+                            `after getOrCreate failure (${detail.slice(0, 120)}); retrying resume`,
+                        );
+                        try {
                             // TLA+: docs/formal/session-consistency/TurnConsistency.tla Recov
                             session = await sessionManager.getOrCreate(input.sessionId, runConfig, {
                                 turnIndex: input.turnIndex,
@@ -3274,17 +3296,20 @@ export function registerActivities(
                                 lockHeld: true,
                                 ...(workflowAgentTools ? { workflowAgentTools } : {}),
                             });
-                            activeSession = session;
-                            lifecycleBaseVersion = recoveredVersion;
-                            lifecycleRehydrated = true;
+                        } catch (resumeErr: any) {
+                            // The activity's own catch handles these by type: keep the type.
+                            if (resumeErr instanceof PackageToolBindingError
+                                || resumeErr instanceof BoundAgentPackageUnavailableError
+                                || isSessionLockAcquireTimeoutError(resumeErr)) throw resumeErr;
+                            trace(
+                                `session=${input.sessionId} snapshot v${recoveredVersion} second open failed: ` +
+                                `${resumeErr?.message ?? resumeErr}; failing the attempt with stored snapshot kept`,
+                            );
+                            throw new Error(STORED_SNAPSHOT_RESUME_FAILURE_MESSAGE, { cause: resumeErr });
                         }
-                    } catch (storeRecoveryErr: any) {
-                        trace(
-                            `session=${input.sessionId} snapshot-store recovery failed: ` +
-                            `${storeRecoveryErr?.message ?? storeRecoveryErr}; falling back to lossy replay`,
-                        );
-                        session = null;
-                        activeSession = null;
+                        activeSession = session;
+                        lifecycleBaseVersion = recoveredVersion;
+                        lifecycleRehydrated = true;
                     }
                 }
                 if (session) {

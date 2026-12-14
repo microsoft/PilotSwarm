@@ -6,7 +6,7 @@ It follows the model action by action. Section 9 pairs every step here with its 
 
 | Item | Value |
 |---|---|
-| Code | `microsoft/PilotSwarm` at `e5785173` (main after PR 505 and PR 455) |
+| Code | `microsoft/PilotSwarm` at `6951613a` (issue 520 guard-only with fixed guard message on top of `498c7bf0`) |
 | Model | `docs/formal/session-consistency/TurnConsistency.tla` |
 | Checked by | TLC, a tool that tries every order of the steps within small bounds |
 | A pass means | No order of steps within the bounds breaks the promise. It is not a proof. |
@@ -286,7 +286,7 @@ Finding F10c shows a read during step 3 whose write lands after step 4. Issue 46
 ## 6. The findings
 
 A finding is an order of steps that breaks a promise on main. The README gives every trace and the code lines.
-Four findings have a regression test that runs the real code: F1, F2, F3 and F11. This change fixes none of them.
+Four findings have a regression test that runs the real code: F1, F2, F3 and F11. Issue 520 fixed F11 without a lost lock (its test now passes); F1, F2, F3 and the stale-lock form of F11 remain open.
 F5, F11, F14 and F15 need no lost lock. F15 needs one failed CMS call.
 
 | Id | What goes wrong | Verdict |
@@ -303,7 +303,7 @@ F5, F11, F14 and F15 need no lost lock. F15 needs one failed CMS call.
 | F10 | A client read hides a final error. It writes `idle`, as issue 466 was filed, or on main `running`. | Known, issue 466 |
 | F10b | The same client's write lands after the next prompt started and clears its active turn. Issue 466's change does not stop it. | Real defect, low |
 | F10c | With issue 466's change, a read during a retry still hides the final failure | Real defect in the pending change, low |
-| F11 | The lossy replay deletes a stored snapshot that was never missing. The session loses its saved conversation. If the delete fails, the snapshot is replaced by a higher version that holds less. That version is the replayed turn, or the fatal error of a replay that could not create the session. | Real defect, high impact, low likelihood |
+| F11 | Before issue 520, the lossy replay deleted a stored snapshot that was never missing (`old.520-f11-*`). Issue 520 shipped the guard (`F520`) with one fixed constant failure sentence so every non-typed guard failure takes the generic bounded retry path, closing all six non-stale-lock cases. `Recov` collapses probe, download, and second open into one transition (no race coverage between them) and omits the three typed second-open errors (`PackageToolBindingError`, `BoundAgentPackageUnavailableError`, `SessionLockAcquireTimeoutError`). The stale-lock form remains open on shipped settings (`wit.520-stale-lossy-delete`; isolated by `find.f11-stale-lossy-delete` with unshipped `hydrate-key`). | Fixed without lost lock (issue 520); stale-lock form open |
 | F12 | A failed CMS write of the orchestration fails the orchestration. No later prompt runs. | Real defect, low |
 | F13 | A turn start after the delete names an active turn on the deleted row | Real defect, low |
 | F14 | The Stop of a prompt that gave up stops the next prompt. Both have the same turn index when every attempt threw. | Real defect, low |
