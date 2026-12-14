@@ -108,8 +108,8 @@ across two workers.
 
 When the Copilot SDK refuses to resume a session on the versioned snapshot
 protocol and the store recovery fails or the second open fails, the guarded
-fallback deletes nothing and fails the attempt with one fixed constant message
-(Fixes #520). Every non-typed guard failure keeps the original error in `cause`
+fallback deletes nothing and fails the attempt with `Could not recover session
+state. No fresh replay was attempted.` (Fixes #520). Every non-typed guard failure keeps the original error in `cause`
 and worker trace and enters the generic bounded retry path: on current
 orchestration `1.0.88`, 3 attempts (15 s and 30 s delays, releasing worker
 affinity when durable storage is enabled), then state `error` with the stored

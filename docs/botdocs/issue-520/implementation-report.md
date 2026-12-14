@@ -3,7 +3,7 @@
 **Status:** Complete on branch `waldemort/issue-520-a-refused-resume-ends-in-a-lossy-replay` (product commit `6951613a`, model commit `098751f2`).
 
 PR 525 ships only the refused-resume lossy-replay guard on the versioned snapshot protocol.
-Every non-typed guard failure throws one fixed constant message (`STORED_SNAPSHOT_RESUME_FAILURE_MESSAGE`), keeping the original error in `cause` and worker trace.
+Every non-typed guard failure throws `Could not recover session state. No fresh replay was attempted.`, keeping the original error in `cause` and worker trace.
 
 ## Round History
 

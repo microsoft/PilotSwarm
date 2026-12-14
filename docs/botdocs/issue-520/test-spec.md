@@ -7,8 +7,8 @@ The five new classifier-isolation tests fail on `c5c9a625` specifically on the r
 
 ## Real Code vs Test Doubles
 
-Every test uses the real `FilesystemSessionStore`, real `runTurnPreamble` and `runTurnCommit`, and real `isAuthFailureError` / `isCopilotConnectionClosedError`.
-What else is real or doubled varies by test group.
+All 18 tests use the real `FilesystemSessionStore`, and real `runTurnPreamble` / `runTurnCommit` wherever a snapshot is saved.
+The 10 thrown-error guard tests call the real `isAuthFailureError` and `isCopilotConnectionClosedError` classifiers; the retry and typed-result tests do not call classifiers, and the two reset controls do not run `runTurn`.
 
 | Test Group | Real Code Executed | Test Doubles |
 |---|---|---|
