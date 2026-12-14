@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Sub-agents can call their MCP servers again
+
+Copilot runtime 1.0.112 names an MCP tool `<server>-<method>` in its
+permission request. The permission check of a spawned agent, a named agent
+that declares an MCP server, and a Workflow agent step compared that name with
+bare method names, so it refused every MCP call with `The MCP method is outside
+the declared server's tools.` or `The MCP method is outside this session's
+pinned grant.` Top-level sessions that attach a server with `use_package` were
+not affected. The check now reads the bare method from the runtime's prompt
+request, or else removes the `<server>-` prefix, for the grant, the declared
+server's tools, the tool ceiling and the Workflow-definition MCP refusal. A
+method that is not granted or declared is still refused. No setting, event,
+public signature or orchestration change.
+
 ## 0.8.26 — 2026-12-14
 
 **Upgrade: stop every worker, deploy, then start them. Do not roll the
