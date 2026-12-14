@@ -1049,6 +1049,23 @@ export default function App() {
     const shellStyle = appViewport
         ? { "--ps-app-height": `${appViewport.height}px`, "--ps-app-top": `${appViewport.top}px` }
         : undefined;
+    // Mirror visual-viewport variables onto :root so overlays portalled to
+    // document.body track the same visible rectangle as .portal-app-shell.
+    React.useLayoutEffect(() => {
+        if (typeof document === "undefined") return undefined;
+        const rootStyle = document.documentElement.style;
+        if (appViewport) {
+            rootStyle.setProperty("--ps-app-height", `${appViewport.height}px`);
+            rootStyle.setProperty("--ps-app-top", `${appViewport.top}px`);
+        } else {
+            rootStyle.removeProperty("--ps-app-height");
+            rootStyle.removeProperty("--ps-app-top");
+        }
+        return () => {
+            rootStyle.removeProperty("--ps-app-height");
+            rootStyle.removeProperty("--ps-app-top");
+        };
+    }, [appViewport]);
 
     // "Anyone with link": the token IS the identity. Render the read-only
     // viewer with none of the auth gating — a bearer needs no account, and
