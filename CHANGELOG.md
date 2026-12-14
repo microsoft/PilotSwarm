@@ -20,8 +20,8 @@ accepted prompt or a turn that succeeds; it no longer parks as `idle`.
 so a read no longer rewrites an active `error` row.
 The parent remembers such a child as `failed`. When the child gets a prompt
 and works again, the parent's next listing of its children replaces the
-remembered `failed`, so the parent's waits and its child count hold the child
-again.
+remembered `failed`, so a `wait_for_agents` and the parent's child count hold
+the child again.
 
 ### Session delete reports a failed delete (orchestration 1.0.88)
 
@@ -46,15 +46,6 @@ text. Existing children are never stopped or deleted on
 upgrade. A session that already holds 100 or more children that have not
 ended is refused at its next spawn or `Start` until it closes some. The
 query that lists such sessions is in `docs/botdocs/issue-515/design-spec.md`.
-
-### An interrupted `wait` is dropped when nothing is left to wait for (orchestration 1.0.88)
-
-After a final answer, orchestration 1.0.88 drops a `wait` timer that a child
-or a Workflow notice interrupted, when no active child, Workflow or child
-action remains (#517). Before, the wait was always resumed, and a finished
-session took one more turn and answered twice. A wait that a user prompt, a
-Stop or `set_model` interrupted, and a wait with an active child, still
-resume.
 
 ### The chat pane shows a session's first prompt
 
