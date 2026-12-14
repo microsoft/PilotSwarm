@@ -135,6 +135,15 @@ reproduce the pre-520 loss, and F11's regression test is an ordinary test now.
 The first-turn reset (F2), stale lossy delete (`wit.520-stale-lossy-delete`),
 and other existing resets remain unchanged.
 
+### Phone: the Manage session dialog opens fully in view
+
+On a phone, the Manage session dialog could open with its title and Close
+button hidden under the portal header and toolbar (#529). The Manage session
+and Link copied dialogs now mount on `document.body`, above the Master of
+Agents dialog layer. On phones the overlay follows the visible viewport
+(`--ps-app-top` and `--ps-app-height`, now also set on `:root`) and keeps the
+top safe-area inset. Tested on Chromium phone emulation. Not run on WebKit.
+
 ### Turn consistency model (TLA+)
 
 Added `docs/formal/session-consistency/`: one TLA+ model of a session turn across runtime memory, worker disk, the
