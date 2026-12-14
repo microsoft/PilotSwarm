@@ -1303,6 +1303,9 @@ function buildChatMessage(event, role, { neutral = false } = {}) {
         createdAt: event.createdAt instanceof Date ? event.createdAt.getTime() : new Date(event.createdAt).getTime(),
         ...(clientMessageIds.length > 0 ? { clientMessageIds } : {}),
         ...(sender ? { sender } : {}),
+        // Issue 513: the session's opening prompt, recorded with this marker. The chat selector draws it as a row
+        // of its own. A message without the marker gets no key.
+        ...(event?.data?.bootstrap === true ? { bootstrap: true } : {}),
         ...(attachments.length > 0 ? { attachments } : {}),
         ...(messageId ? { messageId } : {}),
         ...(chatRole === "assistant" ? (isAssistantCommentary ? {

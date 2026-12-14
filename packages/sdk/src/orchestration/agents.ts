@@ -472,7 +472,12 @@ export function* refreshTrackedSubAgents(
                 const existing = runtime.state.subAgents.find(agent => agent.sessionId === child.sessionId || agent.orchId === child.orchId);
                 const contract = (child as any).contract ?? existing?.contract;
                 const localStatus = existing?.status;
-                if (preserveTerminalTaskStatus && localStatus && isSubAgentTerminalStatus(localStatus)) {
+                // A child whose turn failed for good reports "failed" and parks in state error (issues 466, 515).
+                // It has not ended: its next prompt runs it again. A listing that shows it at work again replaces
+                // the remembered "failed". A listing that shows error or failed keeps it.
+                const worksAgain = localStatus === "failed"
+                    && (child.status === "running" || child.status === "waiting" || child.status === "idle" || child.status === "input_required");
+                if (preserveTerminalTaskStatus && localStatus && isSubAgentTerminalStatus(localStatus) && !worksAgain) {
                     return {
                         orchId: child.orchId,
                         sessionId: child.sessionId,
@@ -603,18 +608,6 @@ export function* cancelSession(
         yield runtime.session.destroy();
     } catch {}
 
-    if (commandId) {
-        const resp: CommandResponse = {
-            id: commandId,
-            cmd: commandName,
-            result: {
-                ok: true,
-                message: deleteAfterCancel ? "Session deleted" : "Session cancelled",
-            },
-        };
-        yield* writeCommandResponse(runtime, resp);
-    }
-
     if (deleteAfterCancel) {
         const deleteReason = reason || "Deleted by user";
         let descendants: string[] = [];
@@ -633,12 +626,59 @@ export function* cancelSession(
         }
 
         try {
-            yield runtime.manager.deleteSession(runtime.input.sessionId, deleteReason);
+            yield runtime.manager.deleteSession(runtime.input.sessionId, deleteReason, { skipOrchestrationCancel: true });
         } catch (err: any) {
-            runtime.ctx.traceInfo(`[orch] delete: failed to delete ${runtime.input.sessionId}: ${err.message}`);
+            const rawDetail = err instanceof Error
+                ? err.message
+                : typeof err?.message === "string"
+                    ? err.message
+                    : String(err ?? "");
+            const detail = rawDetail.trim() || "Unknown error";
+            const errorMessage = `Failed to delete session: ${detail}`;
+            runtime.ctx.traceInfo(`[orch] delete: failed to delete ${runtime.input.sessionId}: ${detail}`);
+            if (commandId) {
+                const resp: CommandResponse = {
+                    id: commandId,
+                    cmd: commandName,
+                    error: errorMessage,
+                };
+                yield* writeCommandResponse(runtime, resp);
+            }
+            publishStatus(runtime, "failed", { error: errorMessage });
+            try {
+                yield runtime.manager.updateCmsState(runtime.input.sessionId, "failed", errorMessage, null);
+            } catch (cmsErr: any) {
+                runtime.ctx.traceInfo(`[orch] delete: failed to update CMS state for ${runtime.input.sessionId}: ${cmsErr?.message ?? cmsErr}`);
+            }
+            runtime.state.orchestrationResult = "failed";
+            return;
+        }
+
+        if (commandId) {
+            const resp: CommandResponse = {
+                id: commandId,
+                cmd: commandName,
+                result: {
+                    ok: true,
+                    message: "Session deleted",
+                },
+            };
+            yield* writeCommandResponse(runtime, resp);
         }
         runtime.state.orchestrationResult = "deleted";
         return;
+    }
+
+    if (commandId) {
+        const resp: CommandResponse = {
+            id: commandId,
+            cmd: commandName,
+            result: {
+                ok: true,
+                message: "Session cancelled",
+            },
+        };
+        yield* writeCommandResponse(runtime, resp);
     }
 
     runtime.state.orchestrationResult = "cancelled";
@@ -834,9 +874,11 @@ export function* handleSubAgentAction(
             const activeCount = state.subAgents.filter(a => !isSubAgentTerminalStatus(a.status)).length;
             if (activeCount >= MAX_SUB_AGENTS) {
                 ctx.traceInfo(`[orch] spawn_agent denied: ${activeCount}/${MAX_SUB_AGENTS} agents not ended`);
+                // Kept as a literal (not imported from child-budget.ts) so freezing 1.0.88 pins its replay text;
+                // exact parity with spawnAgentBudgetRefusal is asserted in test/unit/spawn-agent-child-budget.test.mjs.
                 queueFollowup(runtime,
-                    `[SYSTEM: spawn_agent failed — you already have ${activeCount} sub-agents that have not ended, idle ones included (max ${MAX_SUB_AGENTS}). ` +
-                    `Complete, cancel or delete finished sub-agents before spawning more.]`);
+                    `[SYSTEM: spawn_agent failed — This session already has ${activeCount} sub-agents and active Workflows that have not ended, idle ones included (max ${MAX_SUB_AGENTS}). ` +
+                    `Complete, cancel, or delete finished or failed sub-agents, or wait for Workflows to end, before starting more.]`);
                 return true;
             }
 
@@ -1015,7 +1057,15 @@ export function* handleSubAgentAction(
                 );
             } catch (err: any) {
                 ctx.traceInfo(`[orch] spawnChildSession failed: ${err.message}`);
-                queueFollowup(runtime, `[SYSTEM: spawn_agent failed: ${err.message}]`);
+                // Issue 515: the creation counts the children again, under the session's lock. It can refuse a spawn
+                // that passed the count above: another child took the last slot, or a child that this session
+                // remembers as failed is parked in state error and still holds its slot. The refusal arrives inside
+                // the activity's error text. Answer with its words, as the count above does (a literal, as there).
+                const limitWords = /This session already has \d+ sub-agents and active Workflows that have not ended, idle ones included \(max \d+\)\. Complete, cancel, or delete finished or failed sub-agents, or wait for Workflows to end, before starting more\./
+                    .exec(String(err.message));
+                queueFollowup(runtime, limitWords
+                    ? `[SYSTEM: spawn_agent failed — ${limitWords[0]}]`
+                    : `[SYSTEM: spawn_agent failed: ${err.message}]`);
                 return true;
             }
 

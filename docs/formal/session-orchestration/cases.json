@@ -2189,7 +2189,9 @@
     "Fault": "\"none\"",
     "AllowExhaust": "FALSE",
     "Report": "\"none\"",
-    "AllowLaterSuccess": "FALSE"
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE"
    },
    "invariants": [
     "TypeOK",
@@ -2235,7 +2237,9 @@
     "Fault": "\"none\"",
     "AllowExhaust": "FALSE",
     "Report": "\"none\"",
-    "AllowLaterSuccess": "FALSE"
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE"
    },
    "invariants": [
     "TypeOK",
@@ -2281,7 +2285,9 @@
     "Fault": "\"none\"",
     "AllowExhaust": "FALSE",
     "Report": "\"none\"",
-    "AllowLaterSuccess": "FALSE"
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE"
    },
    "invariants": [
     "TypeOK",
@@ -2330,7 +2336,9 @@
     "Fault": "\"none\"",
     "AllowExhaust": "FALSE",
     "Report": "\"none\"",
-    "AllowLaterSuccess": "FALSE"
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE"
    },
    "invariants": [
     "TypeOK",
@@ -2381,7 +2389,9 @@
     "Fault": "\"none\"",
     "AllowExhaust": "FALSE",
     "Report": "\"none\"",
-    "AllowLaterSuccess": "FALSE"
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE"
    },
    "invariants": [
     "TypeOK",
@@ -2424,7 +2434,9 @@
     "Fault": "\"none\"",
     "AllowExhaust": "FALSE",
     "Report": "\"none\"",
-    "AllowLaterSuccess": "FALSE"
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE"
    },
    "invariants": [
     "Inv_KeyOnlyForRetry"
@@ -2460,7 +2472,9 @@
     "Fault": "\"other-first\"",
     "AllowExhaust": "FALSE",
     "Report": "\"none\"",
-    "AllowLaterSuccess": "FALSE"
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE"
    },
    "invariants": [
     "Inv_RetryFirst"
@@ -2496,7 +2510,9 @@
     "Fault": "\"drop-at-can\"",
     "AllowExhaust": "FALSE",
     "Report": "\"none\"",
-    "AllowLaterSuccess": "FALSE"
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE"
    },
    "invariants": [
     "Inv_RetryNotLost"
@@ -2532,7 +2548,9 @@
     "Fault": "\"agent-released\"",
     "AllowExhaust": "FALSE",
     "Report": "\"none\"",
-    "AllowLaterSuccess": "FALSE"
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE"
    },
    "invariants": [
     "Inv_AgentWaitKept"
@@ -2568,7 +2586,9 @@
     "Fault": "\"fresh-with-key\"",
     "AllowExhaust": "FALSE",
     "Report": "\"none\"",
-    "AllowLaterSuccess": "FALSE"
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE"
    },
    "invariants": [
     "Inv_FreshNoKey"
@@ -2604,7 +2624,9 @@
     "Fault": "\"none\"",
     "AllowExhaust": "FALSE",
     "Report": "\"none\"",
-    "AllowLaterSuccess": "FALSE"
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE"
    },
    "invariants": [
     "W_NoRetry"
@@ -2640,7 +2662,9 @@
     "Fault": "\"none\"",
     "AllowExhaust": "FALSE",
     "Report": "\"none\"",
-    "AllowLaterSuccess": "FALSE"
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE"
    },
    "invariants": [
     "W_NoPollAfter"
@@ -6905,7 +6929,9 @@
     "Fault": "\"none\"",
     "AllowExhaust": "TRUE",
     "Report": "\"none\"",
-    "AllowLaterSuccess": "FALSE"
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE"
    },
    "invariants": [
     "TypeOK",
@@ -6959,7 +6985,9 @@
     "Fault": "\"none\"",
     "AllowExhaust": "TRUE",
     "Report": "\"fix\"",
-    "AllowLaterSuccess": "FALSE"
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE"
    },
    "invariants": [
     "TypeOK",
@@ -7014,7 +7042,9 @@
     "Fault": "\"none\"",
     "AllowExhaust": "TRUE",
     "Report": "\"fix\"",
-    "AllowLaterSuccess": "FALSE"
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE"
    },
    "invariants": [
     "TypeOK",
@@ -7066,7 +7096,9 @@
     "Fault": "\"none\"",
     "AllowExhaust": "TRUE",
     "Report": "\"fix\"",
-    "AllowLaterSuccess": "FALSE"
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE"
    },
    "invariants": [
     "TypeOK",
@@ -7110,7 +7142,9 @@
     "Fault": "\"report-early\"",
     "AllowExhaust": "TRUE",
     "Report": "\"fix\"",
-    "AllowLaterSuccess": "FALSE"
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE"
    },
    "invariants": [
     "Inv_NoReportBeforeTerminal"
@@ -7146,7 +7180,9 @@
     "Fault": "\"drop-report-at-can\"",
     "AllowExhaust": "TRUE",
     "Report": "\"fix\"",
-    "AllowLaterSuccess": "FALSE"
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE"
    },
    "invariants": [
     "Inv_ReportNotLost"
@@ -7182,7 +7218,9 @@
     "Fault": "\"none\"",
     "AllowExhaust": "TRUE",
     "Report": "\"fix\"",
-    "AllowLaterSuccess": "FALSE"
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE"
    },
    "invariants": [
     "W_NoTerminalReport"
@@ -7229,7 +7267,9 @@
     "Fault": "\"none\"",
     "AllowExhaust": "TRUE",
     "Report": "\"fix\"",
-    "AllowLaterSuccess": "TRUE"
+    "AllowLaterSuccess": "TRUE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE"
    },
    "invariants": [
     "TypeOK",
@@ -7276,7 +7316,9 @@
     "Fault": "\"none\"",
     "AllowExhaust": "TRUE",
     "Report": "\"fix\"",
-    "AllowLaterSuccess": "TRUE"
+    "AllowLaterSuccess": "TRUE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "FALSE"
    },
    "invariants": [
     "W_NoDroppedReport"
@@ -9020,6 +9062,6302 @@
    ],
    "properties": [],
    "deadlock": true
+  }
+ },
+ {
+  "id": "or.exhaust-safety-child",
+  "module": "OwnedRetry",
+  "config": "or.exhaust-safety-child.cfg",
+  "mode": "reviewed",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_RetryFirst",
+   "Inv_KeyOnlyForRetry",
+   "Inv_FreshNoKey",
+   "Inv_RetryNotLost",
+   "Inv_AgentWaitKept",
+   "Inv_ExhaustedKeepsError",
+   "Inv_ExhaustedNotifiesParent",
+   "Inv_NoParentFailBeforeTerminal",
+   "Inv_RecoveredClearsBlocked"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "rows": "ex1",
+  "note": "1.0.88 fix on a child session: exhaustion keeps blockedError, error customStatus/CMS row across park and status reads, durable session.error, latestResponse, parent notice, and clears blockedError on later success.",
+  "batch": "ex1",
+  "tlc": {
+   "comment": "or.exhaust-safety-child (ex1; expected PASS): 1.0.88 fix on a child session: exhaustion keeps blockedError, error customStatus/CMS row across park and status reads, durable session.error, latestResponse, parent notice, and clears blockedError on later success.",
+   "spec": "Spec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "TRUE",
+    "AllowShutdown": "TRUE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"none\"",
+    "AllowExhaust": "TRUE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "TRUE",
+    "ExhaustMode": "\"fix\"",
+    "HasParent": "TRUE"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_RetryFirst",
+    "Inv_KeyOnlyForRetry",
+    "Inv_FreshNoKey",
+    "Inv_RetryNotLost",
+    "Inv_AgentWaitKept",
+    "Inv_ExhaustedKeepsError",
+    "Inv_ExhaustedNotifiesParent",
+    "Inv_NoParentFailBeforeTerminal",
+    "Inv_RecoveredClearsBlocked"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "or.exhaust-safety-root",
+  "module": "OwnedRetry",
+  "config": "or.exhaust-safety-root.cfg",
+  "mode": "reviewed",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_RetryFirst",
+   "Inv_KeyOnlyForRetry",
+   "Inv_FreshNoKey",
+   "Inv_RetryNotLost",
+   "Inv_AgentWaitKept",
+   "Inv_ExhaustedKeepsError",
+   "Inv_ExhaustedNotifiesParent",
+   "Inv_NoParentFailBeforeTerminal",
+   "Inv_RecoveredClearsBlocked",
+   "Inv_NoReportBeforeTerminal",
+   "Inv_ReportNotLost",
+   "Inv_ReportOnce"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "rows": "ex1",
+  "note": "1.0.88 fix on a root/Workflow agent session with failure reporting and later success enabled.",
+  "batch": "ex1",
+  "tlc": {
+   "comment": "or.exhaust-safety-root (ex1; expected PASS): 1.0.88 fix on a root/Workflow agent session with failure reporting and later success enabled.",
+   "spec": "Spec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "TRUE",
+    "AllowShutdown": "TRUE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"none\"",
+    "AllowExhaust": "TRUE",
+    "Report": "\"fix\"",
+    "AllowLaterSuccess": "TRUE",
+    "ExhaustMode": "\"fix\"",
+    "HasParent": "FALSE"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_RetryFirst",
+    "Inv_KeyOnlyForRetry",
+    "Inv_FreshNoKey",
+    "Inv_RetryNotLost",
+    "Inv_AgentWaitKept",
+    "Inv_ExhaustedKeepsError",
+    "Inv_ExhaustedNotifiesParent",
+    "Inv_NoParentFailBeforeTerminal",
+    "Inv_RecoveredClearsBlocked",
+    "Inv_NoReportBeforeTerminal",
+    "Inv_ReportNotLost",
+    "Inv_ReportOnce"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "or.exhaust-live-child",
+  "module": "OwnedRetry",
+  "config": "or.exhaust-live-child.cfg",
+  "mode": "reviewed",
+  "meaning": "confirmed",
+  "spec": "LiveSpec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_RetryFirst",
+   "Inv_KeyOnlyForRetry",
+   "Inv_FreshNoKey",
+   "Inv_RetryNotLost",
+   "Inv_AgentWaitKept",
+   "Inv_ExhaustedKeepsError",
+   "Inv_ExhaustedNotifiesParent",
+   "Inv_NoParentFailBeforeTerminal",
+   "Inv_RecoveredClearsBlocked"
+  ],
+  "properties": [
+   "Prop_RetryDispatched",
+   "Prop_ExhaustedPersisted"
+  ],
+  "deadlock": true,
+  "rows": "ex1",
+  "note": "1.0.88 liveness: an exhausted child reaches parked error state with CMS error and durable session.error intact.",
+  "batch": "ex1",
+  "tlc": {
+   "comment": "or.exhaust-live-child (ex1; expected PASS): 1.0.88 liveness: an exhausted child reaches parked error state with CMS error and durable session.error intact.",
+   "spec": "LiveSpec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "TRUE",
+    "AllowShutdown": "FALSE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"none\"",
+    "AllowExhaust": "TRUE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"fix\"",
+    "HasParent": "TRUE"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_RetryFirst",
+    "Inv_KeyOnlyForRetry",
+    "Inv_FreshNoKey",
+    "Inv_RetryNotLost",
+    "Inv_AgentWaitKept",
+    "Inv_ExhaustedKeepsError",
+    "Inv_ExhaustedNotifiesParent",
+    "Inv_NoParentFailBeforeTerminal",
+    "Inv_RecoveredClearsBlocked"
+   ],
+   "properties": [
+    "Prop_RetryDispatched",
+    "Prop_ExhaustedPersisted"
+   ],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "comparison.or-1-0-87-exhaust",
+  "module": "OwnedRetry",
+  "config": "comparison.or-1-0-87-exhaust.cfg",
+  "mode": "comparison",
+  "meaning": "code-1.0.87",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_ExhaustedKeepsError"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "rows": "ex1",
+  "note": "1.0.87 before #466 fix: exhaustion omits blockedError, park flips customStatus to idle, and status read wipes CMS error.",
+  "batch": "ex1",
+  "tlc": {
+   "comment": "comparison.or-1-0-87-exhaust (ex1; expected safety): 1.0.87 before #466 fix: exhaustion omits blockedError, park flips customStatus to idle, and status read wipes CMS error.",
+   "spec": "Spec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "TRUE",
+    "AllowShutdown": "TRUE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"none\"",
+    "AllowExhaust": "TRUE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"legacy\"",
+    "HasParent": "TRUE"
+   },
+   "invariants": [
+    "Inv_ExhaustedKeepsError"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.or-omit-blocked-error",
+  "module": "OwnedRetry",
+  "config": "fault.or-omit-blocked-error.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_ExhaustedKeepsError"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "rows": "ex1",
+  "note": "handleGenericRetry omits state.blockedError on exhaustion.",
+  "batch": "ex1",
+  "tlc": {
+   "comment": "fault.or-omit-blocked-error (ex1; expected safety): handleGenericRetry omits state.blockedError on exhaustion.",
+   "spec": "Spec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "TRUE",
+    "AllowShutdown": "TRUE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"omit-blocked-error\"",
+    "AllowExhaust": "TRUE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"fix\"",
+    "HasParent": "TRUE"
+   },
+   "invariants": [
+    "Inv_ExhaustedKeepsError"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.or-client-wipes-error",
+  "module": "OwnedRetry",
+  "config": "fault.or-client-wipes-error.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_ExhaustedKeepsError"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "rows": "ex1",
+  "note": "PilotSwarmClient._getSessionInfo bypasses resolveStaleRunningRowRecovery and wipes CMS error while customStatus is error.",
+  "batch": "ex1",
+  "tlc": {
+   "comment": "fault.or-client-wipes-error (ex1; expected safety): PilotSwarmClient._getSessionInfo bypasses resolveStaleRunningRowRecovery and wipes CMS error while customStatus is error.",
+   "spec": "Spec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "TRUE",
+    "AllowShutdown": "TRUE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"client-wipes-error\"",
+    "AllowExhaust": "TRUE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"fix\"",
+    "HasParent": "TRUE"
+   },
+   "invariants": [
+    "Inv_ExhaustedKeepsError"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.or-stale-blocked-after-success",
+  "module": "OwnedRetry",
+  "config": "fault.or-stale-blocked-after-success.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_RecoveredClearsBlocked"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "rows": "ex1",
+  "note": "A later succeeding turn leaves state.blockedError set and re-parks in error.",
+  "batch": "ex1",
+  "tlc": {
+   "comment": "fault.or-stale-blocked-after-success (ex1; expected safety): A later succeeding turn leaves state.blockedError set and re-parks in error.",
+   "spec": "Spec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "TRUE",
+    "AllowShutdown": "TRUE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"stale-blocked-after-success\"",
+    "AllowExhaust": "TRUE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "TRUE",
+    "ExhaustMode": "\"fix\"",
+    "HasParent": "TRUE"
+   },
+   "invariants": [
+    "Inv_RecoveredClearsBlocked"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.or-drop-blocked-at-can",
+  "module": "OwnedRetry",
+  "config": "fault.or-drop-blocked-at-can.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_ExhaustedKeepsError"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "rows": "ex1",
+  "note": "Continue-as-new drops state.blockedError.",
+  "batch": "ex1",
+  "tlc": {
+   "comment": "fault.or-drop-blocked-at-can (ex1; expected safety): Continue-as-new drops state.blockedError.",
+   "spec": "Spec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "TRUE",
+    "AllowShutdown": "TRUE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"drop-blocked-at-can\"",
+    "AllowExhaust": "TRUE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"fix\"",
+    "HasParent": "TRUE"
+   },
+   "invariants": [
+    "Inv_ExhaustedKeepsError"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.or-notify-parent-early",
+  "module": "OwnedRetry",
+  "config": "fault.or-notify-parent-early.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_NoParentFailBeforeTerminal"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "rows": "ex1",
+  "note": "Child sends failed CHILD_UPDATE on attempt 1 before retries exhaust.",
+  "batch": "ex1",
+  "tlc": {
+   "comment": "fault.or-notify-parent-early (ex1; expected safety): Child sends failed CHILD_UPDATE on attempt 1 before retries exhaust.",
+   "spec": "Spec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "TRUE",
+    "AllowShutdown": "TRUE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"notify-parent-early\"",
+    "AllowExhaust": "TRUE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"fix\"",
+    "HasParent": "TRUE"
+   },
+   "invariants": [
+    "Inv_NoParentFailBeforeTerminal"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "wit.or-exhausted-park",
+  "module": "OwnedRetry",
+  "config": "wit.or-exhausted-park.cfg",
+  "mode": "reviewed",
+  "meaning": "witness",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_NoExhaustedPark"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "rows": "ex1",
+  "note": "Witness: the 1.0.88 exhausted parked error state with durable session.error and CMS error intact is reachable.",
+  "batch": "ex1",
+  "tlc": {
+   "comment": "wit.or-exhausted-park (ex1; expected safety): Witness: the 1.0.88 exhausted parked error state with durable session.error and CMS error intact is reachable.",
+   "spec": "Spec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "TRUE",
+    "AllowShutdown": "TRUE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"none\"",
+    "AllowExhaust": "TRUE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"fix\"",
+    "HasParent": "TRUE"
+   },
+   "invariants": [
+    "W_NoExhaustedPark"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.or-recovered-after-exhaust",
+  "module": "OwnedRetry",
+  "config": "wit.or-recovered-after-exhaust.cfg",
+  "mode": "reviewed",
+  "meaning": "witness",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_NoRecoveredAfterExhaust"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "rows": "ex1",
+  "note": "Witness: recovery to idle after exhaustion while retaining durable session.error is reachable.",
+  "batch": "ex1",
+  "tlc": {
+   "comment": "wit.or-recovered-after-exhaust (ex1; expected safety): Witness: recovery to idle after exhaustion while retaining durable session.error is reachable.",
+   "spec": "Spec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "TRUE",
+    "AllowShutdown": "TRUE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"none\"",
+    "AllowExhaust": "TRUE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "TRUE",
+    "ExhaustMode": "\"fix\"",
+    "HasParent": "TRUE"
+   },
+   "invariants": [
+    "W_NoRecoveredAfterExhaust"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "fault.or-omit-parent-notice",
+  "module": "OwnedRetry",
+  "config": "fault.or-omit-parent-notice.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_ExhaustedNotifiesParent"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "rows": "ex1",
+  "note": "handleGenericRetry omits parent CHILD_UPDATE on exhaustion.",
+  "batch": "ex1",
+  "tlc": {
+   "comment": "fault.or-omit-parent-notice (ex1; expected safety): handleGenericRetry omits parent CHILD_UPDATE on exhaustion.",
+   "spec": "Spec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "TRUE",
+    "AllowShutdown": "TRUE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"omit-parent-notice\"",
+    "AllowExhaust": "TRUE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"fix\"",
+    "HasParent": "TRUE"
+   },
+   "invariants": [
+    "Inv_ExhaustedNotifiesParent"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.or-omit-durable-event",
+  "module": "OwnedRetry",
+  "config": "fault.or-omit-durable-event.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_ExhaustedKeepsError"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "rows": "ex1",
+  "note": "handleGenericRetry omits durable session.error on exhaustion.",
+  "batch": "ex1",
+  "tlc": {
+   "comment": "fault.or-omit-durable-event (ex1; expected safety): handleGenericRetry omits durable session.error on exhaustion.",
+   "spec": "Spec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "TRUE",
+    "AllowShutdown": "TRUE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"omit-durable-event\"",
+    "AllowExhaust": "TRUE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"fix\"",
+    "HasParent": "TRUE"
+   },
+   "invariants": [
+    "Inv_ExhaustedKeepsError"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.or-omit-latest-response",
+  "module": "OwnedRetry",
+  "config": "fault.or-omit-latest-response.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_ExhaustedKeepsError"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "rows": "ex1",
+  "note": "handleGenericRetry omits writeLatestResponse on exhaustion.",
+  "batch": "ex1",
+  "tlc": {
+   "comment": "fault.or-omit-latest-response (ex1; expected safety): handleGenericRetry omits writeLatestResponse on exhaustion.",
+   "spec": "Spec",
+   "constants": {
+    "TimerKind": "\"wait\"",
+    "AllowHandoff": "TRUE",
+    "AllowShutdown": "TRUE",
+    "Mode": "\"1.0.83\"",
+    "Fault": "\"omit-latest-response\"",
+    "AllowExhaust": "TRUE",
+    "Report": "\"none\"",
+    "AllowLaterSuccess": "FALSE",
+    "ExhaustMode": "\"fix\"",
+    "HasParent": "TRUE"
+   },
+   "invariants": [
+    "Inv_ExhaustedKeepsError"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "ss.safety-none",
+  "module": "SnapshotStore",
+  "config": "ss.safety-none.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_HydrateOnlyCommitted",
+   "Inv_NoUploadAfterFailedProbe",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_NoSweepOverwrite",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_SavedTurnsKept",
+   "Inv_TurnBaseSaved",
+   "Inv_StoreNeverGoesBack",
+   "Inv_OnlyCopyNotDeleted",
+   "Inv_StoreNeverTorn",
+   "Inv_TurnSavedOnce"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Mode fix from empty store with two commits, lock loss, storage faults, and drain exit: all safety invariants hold.",
+  "batch": "ss1",
+  "tlc": {
+   "comment": "ss.safety-none (ss1; expected PASS): Mode fix from empty store with two commits, lock loss, storage faults, and drain exit: all safety invariants hold.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"none\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "2",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{}",
+    "MaxEnvFaults": "0"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_HydrateOnlyCommitted",
+    "Inv_NoUploadAfterFailedProbe",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_NoSweepOverwrite",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_SavedTurnsKept",
+    "Inv_TurnBaseSaved",
+    "Inv_StoreNeverGoesBack",
+    "Inv_OnlyCopyNotDeleted",
+    "Inv_StoreNeverTorn",
+    "Inv_TurnSavedOnce"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.safety-legacy",
+  "module": "SnapshotStore",
+  "config": "ss.safety-legacy.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_HydrateOnlyCommitted",
+   "Inv_NoUploadAfterFailedProbe",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_NoSweepOverwrite",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_SavedTurnsKept",
+   "Inv_TurnBaseSaved",
+   "Inv_StoreNeverGoesBack",
+   "Inv_OnlyCopyNotDeleted",
+   "Inv_StoreNeverTorn",
+   "Inv_TurnSavedOnce"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Mode fix from legacy head with upgrade to versioned commit, lock loss, storage faults, and drain exit: all safety invariants hold.",
+  "batch": "ss1",
+  "tlc": {
+   "comment": "ss.safety-legacy (ss1; expected PASS): Mode fix from legacy head with upgrade to versioned commit, lock loss, storage faults, and drain exit: all safety invariants hold.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"legacy\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{}",
+    "MaxEnvFaults": "0"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_HydrateOnlyCommitted",
+    "Inv_NoUploadAfterFailedProbe",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_NoSweepOverwrite",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_SavedTurnsKept",
+    "Inv_TurnBaseSaved",
+    "Inv_StoreNeverGoesBack",
+    "Inv_OnlyCopyNotDeleted",
+    "Inv_StoreNeverTorn",
+    "Inv_TurnSavedOnce"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.safety-versioned",
+  "module": "SnapshotStore",
+  "config": "ss.safety-versioned.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_HydrateOnlyCommitted",
+   "Inv_NoUploadAfterFailedProbe",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_NoSweepOverwrite",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_SavedTurnsKept",
+   "Inv_TurnBaseSaved",
+   "Inv_StoreNeverGoesBack",
+   "Inv_OnlyCopyNotDeleted",
+   "Inv_StoreNeverTorn",
+   "Inv_TurnSavedOnce"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Mode fix with versioned head plus stale unmarked local folder on w1: all safety invariants hold.",
+  "batch": "ss1",
+  "tlc": {
+   "comment": "ss.safety-versioned (ss1; expected PASS): Mode fix with versioned head plus stale unmarked local folder on w1: all safety invariants hold.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"versioned\"",
+    "InitialLegacyLocal": "TRUE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{}",
+    "MaxEnvFaults": "0"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_HydrateOnlyCommitted",
+    "Inv_NoUploadAfterFailedProbe",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_NoSweepOverwrite",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_SavedTurnsKept",
+    "Inv_TurnBaseSaved",
+    "Inv_StoreNeverGoesBack",
+    "Inv_OnlyCopyNotDeleted",
+    "Inv_StoreNeverTorn",
+    "Inv_TurnSavedOnce"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.outage-safe",
+  "module": "SnapshotStore",
+  "config": "ss.outage-safe.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_HydrateOnlyCommitted",
+   "Inv_NoUploadAfterFailedProbe",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_NoSweepOverwrite",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_SavedTurnsKept",
+   "Inv_TurnBaseSaved",
+   "Inv_StoreNeverGoesBack",
+   "Inv_OnlyCopyNotDeleted",
+   "Inv_StoreNeverTorn",
+   "Inv_TurnSavedOnce",
+   "Inv_NothingPublishedInOutage"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Design-limit hold (permanent storage outage): all safety invariants hold and nothing is published while storage is down.",
+  "batch": "ss1",
+  "tlc": {
+   "comment": "ss.outage-safe (ss1; expected PASS): Design-limit hold (permanent storage outage): all safety invariants hold and nothing is published while storage is down.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"versioned\"",
+    "InitialLegacyLocal": "TRUE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "TRUE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{}",
+    "MaxEnvFaults": "0"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_HydrateOnlyCommitted",
+    "Inv_NoUploadAfterFailedProbe",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_NoSweepOverwrite",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_SavedTurnsKept",
+    "Inv_TurnBaseSaved",
+    "Inv_StoreNeverGoesBack",
+    "Inv_OnlyCopyNotDeleted",
+    "Inv_StoreNeverTorn",
+    "Inv_TurnSavedOnce",
+    "Inv_NothingPublishedInOutage"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.drain-survives-exit",
+  "module": "SnapshotStore",
+  "config": "ss.drain-survives-exit.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_HydrateOnlyCommitted",
+   "Inv_NoUploadAfterFailedProbe",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_NoSweepOverwrite",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_TurnBaseSaved",
+   "Inv_OnlyCopyNotDeleted",
+   "Inv_StoreNeverTorn",
+   "Inv_TurnSavedOnce",
+   "Inv_LegacySurvivesWhenDiskSurvives"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Control for drain exit: when the worker local folder survives exit, failed drain probes never lose a legacy-only folder.",
+  "batch": "ss1",
+  "tlc": {
+   "comment": "ss.drain-survives-exit (ss1; expected PASS): Control for drain exit: when the worker local folder survives exit, failed drain probes never lose a legacy-only folder.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"none\"",
+    "InitialLegacyLocal": "TRUE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "TRUE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{}",
+    "MaxEnvFaults": "0"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_HydrateOnlyCommitted",
+    "Inv_NoUploadAfterFailedProbe",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_NoSweepOverwrite",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_TurnBaseSaved",
+    "Inv_OnlyCopyNotDeleted",
+    "Inv_StoreNeverTorn",
+    "Inv_TurnSavedOnce",
+    "Inv_LegacySurvivesWhenDiskSurvives"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "comparison.ss-main-overwrite",
+  "module": "SnapshotStore",
+  "config": "comparison.ss-main-overwrite.cfg",
+  "mode": "comparison",
+  "meaning": "code-main",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Mode main (before PR 499): direct legacy Checkpoint fails its probe over a versioned head and overwrites it with a legacy blob (frozen legacy checkpoint-activity path).",
+  "batch": "ss1",
+  "tlc": {
+   "comment": "comparison.ss-main-overwrite (ss1; expected safety): Mode main (before PR 499): direct legacy Checkpoint fails its probe over a versioned head and overwrites it with a legacy blob (frozen legacy checkpoint-activity path).",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"legacy\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"main\"",
+    "Fault": "\"none\"",
+    "Hostile": "{}",
+    "MaxEnvFaults": "0"
+   },
+   "invariants": [
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "comparison.ss-main-sweep-overwrite",
+  "module": "SnapshotStore",
+  "config": "comparison.ss-main-sweep-overwrite.cfg",
+  "mode": "comparison",
+  "meaning": "code-main",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_NoSweepOverwrite"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Mode main (before PR 499): two-worker idle sweep on a stale unmarked folder overwrites the other worker versioned head with stale legacy content when its checkpoint probe fails.",
+  "batch": "ss1",
+  "tlc": {
+   "comment": "comparison.ss-main-sweep-overwrite (ss1; expected safety): Mode main (before PR 499): two-worker idle sweep on a stale unmarked folder overwrites the other worker versioned head with stale legacy content when its checkpoint probe fails.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"legacy\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"main\"",
+    "Fault": "\"none\"",
+    "Hostile": "{}",
+    "MaxEnvFaults": "0"
+   },
+   "invariants": [
+    "Inv_NoSweepOverwrite"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "comparison.ss-pr499-store-safe",
+  "module": "SnapshotStore",
+  "config": "comparison.ss-pr499-store-safe.cfg",
+  "mode": "comparison",
+  "meaning": "code-before-fix",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_HydrateOnlyCommitted",
+   "Inv_NoUploadAfterFailedProbe",
+   "Inv_NoSweepOverwrite",
+   "Inv_CasProtectsVersionedHead"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Mode pr499 (items 1 and 2): blob-store fail-closed fences keep the store head safe even before item 3.",
+  "batch": "ss1",
+  "tlc": {
+   "comment": "comparison.ss-pr499-store-safe (ss1; expected PASS): Mode pr499 (items 1 and 2): blob-store fail-closed fences keep the store head safe even before item 3.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"legacy\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"pr499\"",
+    "Fault": "\"none\"",
+    "Hostile": "{}",
+    "MaxEnvFaults": "0"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_HydrateOnlyCommitted",
+    "Inv_NoUploadAfterFailedProbe",
+    "Inv_NoSweepOverwrite",
+    "Inv_CasProtectsVersionedHead"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "comparison.ss-pr499-sweep-swallows",
+  "module": "SnapshotStore",
+  "config": "comparison.ss-pr499-sweep-swallows.cfg",
+  "mode": "comparison",
+  "meaning": "code-before-fix",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_SweepSkipsFailedProbe"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Mode pr499 (items 1 and 2 only): sweepIdleSessions still swallows probeSnapshot failure and enters legacy dehydrate.",
+  "batch": "ss1",
+  "tlc": {
+   "comment": "comparison.ss-pr499-sweep-swallows (ss1; expected safety): Mode pr499 (items 1 and 2 only): sweepIdleSessions still swallows probeSnapshot failure and enters legacy dehydrate.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"legacy\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"pr499\"",
+    "Fault": "\"none\"",
+    "Hostile": "{}",
+    "MaxEnvFaults": "0"
+   },
+   "invariants": [
+    "Inv_SweepSkipsFailedProbe"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "fault.ss-fail-open-dehydrate",
+  "module": "SnapshotStore",
+  "config": "fault.ss-fail-open-dehydrate.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_NoDehydrateUploadAfterFail"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Fault fail-open-dehydrate: dehydrate uploads after a failed probe, breaking Inv_NoDehydrateUploadAfterFail.",
+  "batch": "ss1",
+  "tlc": {
+   "comment": "fault.ss-fail-open-dehydrate (ss1; expected safety): Fault fail-open-dehydrate: dehydrate uploads after a failed probe, breaking Inv_NoDehydrateUploadAfterFail.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"versioned\"",
+    "InitialLegacyLocal": "TRUE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"fail-open-dehydrate\"",
+    "Hostile": "{}",
+    "MaxEnvFaults": "0"
+   },
+   "invariants": [
+    "Inv_NoDehydrateUploadAfterFail"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "fault.ss-fail-open-checkpoint",
+  "module": "SnapshotStore",
+  "config": "fault.ss-fail-open-checkpoint.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_NoCheckpointUploadAfterFail"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Fault fail-open-checkpoint: checkpoint uploads after a failed probe, breaking Inv_NoCheckpointUploadAfterFail.",
+  "batch": "ss1",
+  "tlc": {
+   "comment": "fault.ss-fail-open-checkpoint (ss1; expected safety): Fault fail-open-checkpoint: checkpoint uploads after a failed probe, breaking Inv_NoCheckpointUploadAfterFail.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"versioned\"",
+    "InitialLegacyLocal": "TRUE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"fail-open-checkpoint\"",
+    "Hostile": "{}",
+    "MaxEnvFaults": "0"
+   },
+   "invariants": [
+    "Inv_NoCheckpointUploadAfterFail"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "fault.ss-any-404-absent",
+  "module": "SnapshotStore",
+  "config": "fault.ss-any-404-absent.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_NoOther404Absent"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Fault any-404-absent: non-BlobNotFound 404 treated as absent, breaking Inv_NoOther404Absent.",
+  "batch": "ss1",
+  "tlc": {
+   "comment": "fault.ss-any-404-absent (ss1; expected safety): Fault any-404-absent: non-BlobNotFound 404 treated as absent, breaking Inv_NoOther404Absent.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"versioned\"",
+    "InitialLegacyLocal": "TRUE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"any-404-absent\"",
+    "Hostile": "{}",
+    "MaxEnvFaults": "0"
+   },
+   "invariants": [
+    "Inv_NoOther404Absent"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "fault.ss-swallow-sweep-probe",
+  "module": "SnapshotStore",
+  "config": "fault.ss-swallow-sweep-probe.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_SweepSkipsFailedProbe"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Fault swallow-sweep-probe: sweep swallows probe failure and enters legacy dehydrate, breaking Inv_SweepSkipsFailedProbe.",
+  "batch": "ss1",
+  "tlc": {
+   "comment": "fault.ss-swallow-sweep-probe (ss1; expected safety): Fault swallow-sweep-probe: sweep swallows probe failure and enters legacy dehydrate, breaking Inv_SweepSkipsFailedProbe.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"versioned\"",
+    "InitialLegacyLocal": "TRUE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"swallow-sweep-probe\"",
+    "Hostile": "{}",
+    "MaxEnvFaults": "0"
+   },
+   "invariants": [
+    "Inv_SweepSkipsFailedProbe"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "fault.ss-no-cas-condition",
+  "module": "SnapshotStore",
+  "config": "fault.ss-no-cas-condition.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_CasProtectsVersionedHead",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Fault no-cas-condition: unconditional commitSnapshot overwrites a concurrent commit after lock loss.",
+  "batch": "ss1",
+  "tlc": {
+   "comment": "fault.ss-no-cas-condition (ss1; expected safety): Fault no-cas-condition: unconditional commitSnapshot overwrites a concurrent commit after lock loss.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"none\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "FALSE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"no-cas-condition\"",
+    "Hostile": "{}",
+    "MaxEnvFaults": "0"
+   },
+   "invariants": [
+    "Inv_CasProtectsVersionedHead",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "fault.ss-hydrate-uncommitted",
+  "module": "SnapshotStore",
+  "config": "fault.ss-hydrate-uncommitted.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_HydrateOnlyCommitted"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Fault hydrate-uncommitted: hydrate returns uncommitted local turn content, breaking Inv_HydrateOnlyCommitted.",
+  "batch": "ss1",
+  "tlc": {
+   "comment": "fault.ss-hydrate-uncommitted (ss1; expected safety): Fault hydrate-uncommitted: hydrate returns uncommitted local turn content, breaking Inv_HydrateOnlyCommitted.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"none\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "FALSE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"hydrate-uncommitted\"",
+    "Hostile": "{}",
+    "MaxEnvFaults": "0"
+   },
+   "invariants": [
+    "Inv_HydrateOnlyCommitted"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.iso-fail-open-dehydrate",
+  "module": "SnapshotStore",
+  "config": "ss.iso-fail-open-dehydrate.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_NoCheckpointUploadAfterFail",
+   "Inv_NoOther404Absent",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_HydrateOnlyCommitted"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Fault isolation: fail-open-dehydrate breaks no other guard invariant.",
+  "batch": "ss1",
+  "tlc": {
+   "comment": "ss.iso-fail-open-dehydrate (ss1; expected PASS): Fault isolation: fail-open-dehydrate breaks no other guard invariant.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"versioned\"",
+    "InitialLegacyLocal": "TRUE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"fail-open-dehydrate\"",
+    "Hostile": "{}",
+    "MaxEnvFaults": "0"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_NoCheckpointUploadAfterFail",
+    "Inv_NoOther404Absent",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_HydrateOnlyCommitted"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.iso-fail-open-checkpoint",
+  "module": "SnapshotStore",
+  "config": "ss.iso-fail-open-checkpoint.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_NoDehydrateUploadAfterFail",
+   "Inv_NoOther404Absent",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_HydrateOnlyCommitted"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Fault isolation: fail-open-checkpoint breaks no other guard invariant.",
+  "batch": "ss1",
+  "tlc": {
+   "comment": "ss.iso-fail-open-checkpoint (ss1; expected PASS): Fault isolation: fail-open-checkpoint breaks no other guard invariant.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"versioned\"",
+    "InitialLegacyLocal": "TRUE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"fail-open-checkpoint\"",
+    "Hostile": "{}",
+    "MaxEnvFaults": "0"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_NoDehydrateUploadAfterFail",
+    "Inv_NoOther404Absent",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_HydrateOnlyCommitted"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.iso-any-404-absent",
+  "module": "SnapshotStore",
+  "config": "ss.iso-any-404-absent.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_NoDehydrateUploadAfterFail",
+   "Inv_NoCheckpointUploadAfterFail",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_HydrateOnlyCommitted"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Fault isolation: any-404-absent breaks no other guard invariant.",
+  "batch": "ss1",
+  "tlc": {
+   "comment": "ss.iso-any-404-absent (ss1; expected PASS): Fault isolation: any-404-absent breaks no other guard invariant.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"versioned\"",
+    "InitialLegacyLocal": "TRUE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"any-404-absent\"",
+    "Hostile": "{}",
+    "MaxEnvFaults": "0"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_NoDehydrateUploadAfterFail",
+    "Inv_NoCheckpointUploadAfterFail",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_HydrateOnlyCommitted"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.iso-swallow-sweep-probe",
+  "module": "SnapshotStore",
+  "config": "ss.iso-swallow-sweep-probe.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_NoDehydrateUploadAfterFail",
+   "Inv_NoCheckpointUploadAfterFail",
+   "Inv_NoOther404Absent",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_HydrateOnlyCommitted",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_NoSweepOverwrite"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Fault isolation: swallow-sweep-probe breaks no other guard or store safety invariant.",
+  "batch": "ss1",
+  "tlc": {
+   "comment": "ss.iso-swallow-sweep-probe (ss1; expected PASS): Fault isolation: swallow-sweep-probe breaks no other guard or store safety invariant.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"versioned\"",
+    "InitialLegacyLocal": "TRUE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"swallow-sweep-probe\"",
+    "Hostile": "{}",
+    "MaxEnvFaults": "0"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_NoDehydrateUploadAfterFail",
+    "Inv_NoCheckpointUploadAfterFail",
+    "Inv_NoOther404Absent",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_HydrateOnlyCommitted",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_NoSweepOverwrite"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.iso-no-cas-condition",
+  "module": "SnapshotStore",
+  "config": "ss.iso-no-cas-condition.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_NoDehydrateUploadAfterFail",
+   "Inv_NoCheckpointUploadAfterFail",
+   "Inv_NoOther404Absent",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_HydrateOnlyCommitted"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Fault isolation: no-cas-condition breaks no other guard invariant.",
+  "batch": "ss1",
+  "tlc": {
+   "comment": "ss.iso-no-cas-condition (ss1; expected PASS): Fault isolation: no-cas-condition breaks no other guard invariant.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"none\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "FALSE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"no-cas-condition\"",
+    "Hostile": "{}",
+    "MaxEnvFaults": "0"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_NoDehydrateUploadAfterFail",
+    "Inv_NoCheckpointUploadAfterFail",
+    "Inv_NoOther404Absent",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_HydrateOnlyCommitted"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.iso-hydrate-uncommitted",
+  "module": "SnapshotStore",
+  "config": "ss.iso-hydrate-uncommitted.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_NoDehydrateUploadAfterFail",
+   "Inv_NoCheckpointUploadAfterFail",
+   "Inv_NoOther404Absent",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_NoSweepOverwrite"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Fault isolation: hydrate-uncommitted breaks no other guard or store safety invariant.",
+  "batch": "ss1",
+  "tlc": {
+   "comment": "ss.iso-hydrate-uncommitted (ss1; expected PASS): Fault isolation: hydrate-uncommitted breaks no other guard or store safety invariant.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"none\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "FALSE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"hydrate-uncommitted\"",
+    "Hostile": "{}",
+    "MaxEnvFaults": "0"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_NoDehydrateUploadAfterFail",
+    "Inv_NoCheckpointUploadAfterFail",
+    "Inv_NoOther404Absent",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_NoSweepOverwrite"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.ss-stale-unmarked-skipped",
+  "module": "SnapshotStore",
+  "config": "wit.ss-stale-unmarked-skipped.cfg",
+  "mode": "impl",
+  "meaning": "witness",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_NoStaleUnmarkedSkipped"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Non-vacuity witness: stale unmarked folder over a versioned head is skipped on a failed sweep probe.",
+  "batch": "ss1",
+  "tlc": {
+   "comment": "wit.ss-stale-unmarked-skipped (ss1; expected safety): Non-vacuity witness: stale unmarked folder over a versioned head is skipped on a failed sweep probe.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"legacy\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{}",
+    "MaxEnvFaults": "0"
+   },
+   "invariants": [
+    "W_NoStaleUnmarkedSkipped"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.ss-cas-rejected",
+  "module": "SnapshotStore",
+  "config": "wit.ss-cas-rejected.cfg",
+  "mode": "impl",
+  "meaning": "witness",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_NoCasRejected"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Non-vacuity witness: bounded lock loss triggers a two-worker commit race rejected cleanly by CAS.",
+  "batch": "ss1",
+  "tlc": {
+   "comment": "wit.ss-cas-rejected (ss1; expected safety): Non-vacuity witness: bounded lock loss triggers a two-worker commit race rejected cleanly by CAS.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"none\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "FALSE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{}",
+    "MaxEnvFaults": "0"
+   },
+   "invariants": [
+    "W_NoCasRejected"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.ss-hydrated-committed",
+  "module": "SnapshotStore",
+  "config": "wit.ss-hydrated-committed.cfg",
+  "mode": "impl",
+  "meaning": "witness",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_NoHydratedCommitted"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Non-vacuity witness: hydrate returns committed versioned snapshot content on a second worker.",
+  "batch": "ss1",
+  "tlc": {
+   "comment": "wit.ss-hydrated-committed (ss1; expected safety): Non-vacuity witness: hydrate returns committed versioned snapshot content on a second worker.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"none\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "FALSE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{}",
+    "MaxEnvFaults": "0"
+   },
+   "invariants": [
+    "W_NoHydratedCommitted"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.ss-outage-no-publish",
+  "module": "SnapshotStore",
+  "config": "wit.ss-outage-no-publish.cfg",
+  "mode": "impl",
+  "meaning": "design-limit",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_NoOutageBlock"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Design-limit witness: permanent storage outage exercises and blocks publish/sweep paths without writing.",
+  "batch": "ss1",
+  "tlc": {
+   "comment": "wit.ss-outage-no-publish (ss1; expected safety): Design-limit witness: permanent storage outage exercises and blocks publish/sweep paths without writing.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"versioned\"",
+    "InitialLegacyLocal": "TRUE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "TRUE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{}",
+    "MaxEnvFaults": "0"
+   },
+   "invariants": [
+    "W_NoOutageBlock"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.ss-drain-legacy-lost",
+  "module": "SnapshotStore",
+  "config": "wit.ss-drain-legacy-lost.cfg",
+  "mode": "impl",
+  "meaning": "design-limit",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_NoDrainLegacyLoss"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Design-limit witness: legacy-only folder whose probes fail during drain is lost when local disk does not survive exit.",
+  "batch": "ss1",
+  "tlc": {
+   "comment": "wit.ss-drain-legacy-lost (ss1; expected safety): Design-limit witness: legacy-only folder whose probes fail during drain is lost when local disk does not survive exit.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"none\"",
+    "InitialLegacyLocal": "TRUE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{}",
+    "MaxEnvFaults": "0"
+   },
+   "invariants": [
+    "W_NoDrainLegacyLoss"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.hostile-reply-lost-none",
+  "module": "SnapshotStore",
+  "config": "ss.hostile-reply-lost-none.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_HydrateOnlyCommitted",
+   "Inv_NoUploadAfterFailedProbe",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_NoSweepOverwrite",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_SavedTurnsKept",
+   "Inv_TurnBaseSaved",
+   "Inv_StoreNeverGoesBack",
+   "Inv_OnlyCopyNotDeleted",
+   "Inv_StoreNeverTorn",
+   "Inv_TurnSavedOnce"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Mode fix from an empty store with an upload that lands while its reply is lost (the versioned commit and the legacy dehydrate): every promise and first-pass invariant holds.",
+  "batch": "ss2",
+  "tlc": {
+   "comment": "ss.hostile-reply-lost-none (ss2; expected PASS): Mode fix from an empty store with an upload that lands while its reply is lost (the versioned commit and the legacy dehydrate): every promise and first-pass invariant holds.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"none\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "2",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"reply-lost\"}",
+    "MaxEnvFaults": "1"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_HydrateOnlyCommitted",
+    "Inv_NoUploadAfterFailedProbe",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_NoSweepOverwrite",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_SavedTurnsKept",
+    "Inv_TurnBaseSaved",
+    "Inv_StoreNeverGoesBack",
+    "Inv_OnlyCopyNotDeleted",
+    "Inv_StoreNeverTorn",
+    "Inv_TurnSavedOnce"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.hostile-reply-lost-legacy",
+  "module": "SnapshotStore",
+  "config": "ss.hostile-reply-lost-legacy.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_HydrateOnlyCommitted",
+   "Inv_NoUploadAfterFailedProbe",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_NoSweepOverwrite",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_SavedTurnsKept",
+   "Inv_TurnBaseSaved",
+   "Inv_StoreNeverGoesBack",
+   "Inv_OnlyCopyNotDeleted",
+   "Inv_StoreNeverTorn",
+   "Inv_TurnSavedOnce"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Mode fix from a legacy head with an upload that lands while its reply is lost (the versioned commit and the legacy dehydrate): every promise and first-pass invariant holds.",
+  "batch": "ss2",
+  "tlc": {
+   "comment": "ss.hostile-reply-lost-legacy (ss2; expected PASS): Mode fix from a legacy head with an upload that lands while its reply is lost (the versioned commit and the legacy dehydrate): every promise and first-pass invariant holds.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"legacy\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"reply-lost\"}",
+    "MaxEnvFaults": "1"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_HydrateOnlyCommitted",
+    "Inv_NoUploadAfterFailedProbe",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_NoSweepOverwrite",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_SavedTurnsKept",
+    "Inv_TurnBaseSaved",
+    "Inv_StoreNeverGoesBack",
+    "Inv_OnlyCopyNotDeleted",
+    "Inv_StoreNeverTorn",
+    "Inv_TurnSavedOnce"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.hostile-reply-lost-versioned",
+  "module": "SnapshotStore",
+  "config": "ss.hostile-reply-lost-versioned.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_HydrateOnlyCommitted",
+   "Inv_NoUploadAfterFailedProbe",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_NoSweepOverwrite",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_SavedTurnsKept",
+   "Inv_TurnBaseSaved",
+   "Inv_StoreNeverGoesBack",
+   "Inv_OnlyCopyNotDeleted",
+   "Inv_StoreNeverTorn",
+   "Inv_TurnSavedOnce"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Mode fix from a versioned head and a stale unmarked local folder with an upload that lands while its reply is lost (the versioned commit and the legacy dehydrate): every promise and first-pass invariant holds.",
+  "batch": "ss2",
+  "tlc": {
+   "comment": "ss.hostile-reply-lost-versioned (ss2; expected PASS): Mode fix from a versioned head and a stale unmarked local folder with an upload that lands while its reply is lost (the versioned commit and the legacy dehydrate): every promise and first-pass invariant holds.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"versioned\"",
+    "InitialLegacyLocal": "TRUE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"reply-lost\"}",
+    "MaxEnvFaults": "1"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_HydrateOnlyCommitted",
+    "Inv_NoUploadAfterFailedProbe",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_NoSweepOverwrite",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_SavedTurnsKept",
+    "Inv_TurnBaseSaved",
+    "Inv_StoreNeverGoesBack",
+    "Inv_OnlyCopyNotDeleted",
+    "Inv_StoreNeverTorn",
+    "Inv_TurnSavedOnce"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.hostile-reply-lost-local-only",
+  "module": "SnapshotStore",
+  "config": "ss.hostile-reply-lost-local-only.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_HydrateOnlyCommitted",
+   "Inv_NoUploadAfterFailedProbe",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_NoSweepOverwrite",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_TurnBaseSaved",
+   "Inv_OnlyCopyNotDeleted",
+   "Inv_StoreNeverTorn",
+   "Inv_TurnSavedOnce"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Mode fix from an empty store and a local-only legacy folder with an upload that lands while its reply is lost (the versioned commit and the legacy dehydrate): every promise and first-pass invariant holds.",
+  "batch": "ss2",
+  "tlc": {
+   "comment": "ss.hostile-reply-lost-local-only (ss2; expected PASS): Mode fix from an empty store and a local-only legacy folder with an upload that lands while its reply is lost (the versioned commit and the legacy dehydrate): every promise and first-pass invariant holds.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"none\"",
+    "InitialLegacyLocal": "TRUE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"reply-lost\"}",
+    "MaxEnvFaults": "1"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_HydrateOnlyCommitted",
+    "Inv_NoUploadAfterFailedProbe",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_NoSweepOverwrite",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_TurnBaseSaved",
+    "Inv_OnlyCopyNotDeleted",
+    "Inv_StoreNeverTorn",
+    "Inv_TurnSavedOnce"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.hostile-crash-none",
+  "module": "SnapshotStore",
+  "config": "ss.hostile-crash-none.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_HydrateOnlyCommitted",
+   "Inv_NoUploadAfterFailedProbe",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_NoSweepOverwrite",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_SavedTurnsKept",
+   "Inv_TurnBaseSaved",
+   "Inv_StoreNeverGoesBack",
+   "Inv_OnlyCopyNotDeleted",
+   "Inv_StoreNeverTorn",
+   "Inv_TurnSavedOnce"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Mode fix from an empty store with a process crash after a commit landed (before or after the marker), after a dehydrate's upload, or inside a hydrate's replace: every promise and first-pass invariant holds.",
+  "batch": "ss2",
+  "tlc": {
+   "comment": "ss.hostile-crash-none (ss2; expected PASS): Mode fix from an empty store with a process crash after a commit landed (before or after the marker), after a dehydrate's upload, or inside a hydrate's replace: every promise and first-pass invariant holds.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"none\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "2",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"crash\"}",
+    "MaxEnvFaults": "1"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_HydrateOnlyCommitted",
+    "Inv_NoUploadAfterFailedProbe",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_NoSweepOverwrite",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_SavedTurnsKept",
+    "Inv_TurnBaseSaved",
+    "Inv_StoreNeverGoesBack",
+    "Inv_OnlyCopyNotDeleted",
+    "Inv_StoreNeverTorn",
+    "Inv_TurnSavedOnce"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.hostile-crash-legacy",
+  "module": "SnapshotStore",
+  "config": "ss.hostile-crash-legacy.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_HydrateOnlyCommitted",
+   "Inv_NoUploadAfterFailedProbe",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_NoSweepOverwrite",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_SavedTurnsKept",
+   "Inv_TurnBaseSaved",
+   "Inv_StoreNeverGoesBack",
+   "Inv_OnlyCopyNotDeleted",
+   "Inv_StoreNeverTorn",
+   "Inv_TurnSavedOnce"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Mode fix from a legacy head with a process crash after a commit landed (before or after the marker), after a dehydrate's upload, or inside a hydrate's replace: every promise and first-pass invariant holds.",
+  "batch": "ss2",
+  "tlc": {
+   "comment": "ss.hostile-crash-legacy (ss2; expected PASS): Mode fix from a legacy head with a process crash after a commit landed (before or after the marker), after a dehydrate's upload, or inside a hydrate's replace: every promise and first-pass invariant holds.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"legacy\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"crash\"}",
+    "MaxEnvFaults": "1"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_HydrateOnlyCommitted",
+    "Inv_NoUploadAfterFailedProbe",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_NoSweepOverwrite",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_SavedTurnsKept",
+    "Inv_TurnBaseSaved",
+    "Inv_StoreNeverGoesBack",
+    "Inv_OnlyCopyNotDeleted",
+    "Inv_StoreNeverTorn",
+    "Inv_TurnSavedOnce"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.hostile-crash-versioned",
+  "module": "SnapshotStore",
+  "config": "ss.hostile-crash-versioned.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_HydrateOnlyCommitted",
+   "Inv_NoUploadAfterFailedProbe",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_NoSweepOverwrite",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_SavedTurnsKept",
+   "Inv_TurnBaseSaved",
+   "Inv_StoreNeverGoesBack",
+   "Inv_OnlyCopyNotDeleted",
+   "Inv_StoreNeverTorn",
+   "Inv_TurnSavedOnce"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Mode fix from a versioned head and a stale unmarked local folder with a process crash after a commit landed (before or after the marker), after a dehydrate's upload, or inside a hydrate's replace: every promise and first-pass invariant holds.",
+  "batch": "ss2",
+  "tlc": {
+   "comment": "ss.hostile-crash-versioned (ss2; expected PASS): Mode fix from a versioned head and a stale unmarked local folder with a process crash after a commit landed (before or after the marker), after a dehydrate's upload, or inside a hydrate's replace: every promise and first-pass invariant holds.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"versioned\"",
+    "InitialLegacyLocal": "TRUE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"crash\"}",
+    "MaxEnvFaults": "1"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_HydrateOnlyCommitted",
+    "Inv_NoUploadAfterFailedProbe",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_NoSweepOverwrite",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_SavedTurnsKept",
+    "Inv_TurnBaseSaved",
+    "Inv_StoreNeverGoesBack",
+    "Inv_OnlyCopyNotDeleted",
+    "Inv_StoreNeverTorn",
+    "Inv_TurnSavedOnce"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.hostile-crash-local-only",
+  "module": "SnapshotStore",
+  "config": "ss.hostile-crash-local-only.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_HydrateOnlyCommitted",
+   "Inv_NoUploadAfterFailedProbe",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_NoSweepOverwrite",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_TurnBaseSaved",
+   "Inv_OnlyCopyNotDeleted",
+   "Inv_StoreNeverTorn",
+   "Inv_TurnSavedOnce"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Mode fix from an empty store and a local-only legacy folder with a process crash after a commit landed (before or after the marker), after a dehydrate's upload, or inside a hydrate's replace: every promise and first-pass invariant holds.",
+  "batch": "ss2",
+  "tlc": {
+   "comment": "ss.hostile-crash-local-only (ss2; expected PASS): Mode fix from an empty store and a local-only legacy folder with a process crash after a commit landed (before or after the marker), after a dehydrate's upload, or inside a hydrate's replace: every promise and first-pass invariant holds.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"none\"",
+    "InitialLegacyLocal": "TRUE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"crash\"}",
+    "MaxEnvFaults": "1"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_HydrateOnlyCommitted",
+    "Inv_NoUploadAfterFailedProbe",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_NoSweepOverwrite",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_TurnBaseSaved",
+    "Inv_OnlyCopyNotDeleted",
+    "Inv_StoreNeverTorn",
+    "Inv_TurnSavedOnce"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.hostile-tear-none",
+  "module": "SnapshotStore",
+  "config": "ss.hostile-tear-none.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_HydrateOnlyCommitted",
+   "Inv_NoUploadAfterFailedProbe",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_NoSweepOverwrite",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_SavedTurnsKept",
+   "Inv_TurnBaseSaved",
+   "Inv_StoreNeverGoesBack",
+   "Inv_OnlyCopyNotDeleted",
+   "Inv_StoreNeverTorn",
+   "Inv_TurnSavedOnce"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Mode fix from an empty store with a local delete or extract that stops part-way at the four sites that the second pass closed: every promise and first-pass invariant holds.",
+  "batch": "ss2",
+  "tlc": {
+   "comment": "ss.hostile-tear-none (ss2; expected PASS): Mode fix from an empty store with a local delete or extract that stops part-way at the four sites that the second pass closed: every promise and first-pass invariant holds.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"none\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "2",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"tear-swap\", \"tear-extract\", \"tear-delete\", \"tear-sweep\"}",
+    "MaxEnvFaults": "1"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_HydrateOnlyCommitted",
+    "Inv_NoUploadAfterFailedProbe",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_NoSweepOverwrite",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_SavedTurnsKept",
+    "Inv_TurnBaseSaved",
+    "Inv_StoreNeverGoesBack",
+    "Inv_OnlyCopyNotDeleted",
+    "Inv_StoreNeverTorn",
+    "Inv_TurnSavedOnce"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.hostile-tear-legacy",
+  "module": "SnapshotStore",
+  "config": "ss.hostile-tear-legacy.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_HydrateOnlyCommitted",
+   "Inv_NoUploadAfterFailedProbe",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_NoSweepOverwrite",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_SavedTurnsKept",
+   "Inv_TurnBaseSaved",
+   "Inv_StoreNeverGoesBack",
+   "Inv_OnlyCopyNotDeleted",
+   "Inv_StoreNeverTorn",
+   "Inv_TurnSavedOnce"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Mode fix from a legacy head with a local delete or extract that stops part-way at the four sites that the second pass closed: every promise and first-pass invariant holds.",
+  "batch": "ss2",
+  "tlc": {
+   "comment": "ss.hostile-tear-legacy (ss2; expected PASS): Mode fix from a legacy head with a local delete or extract that stops part-way at the four sites that the second pass closed: every promise and first-pass invariant holds.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"legacy\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"tear-swap\", \"tear-extract\", \"tear-delete\", \"tear-sweep\"}",
+    "MaxEnvFaults": "1"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_HydrateOnlyCommitted",
+    "Inv_NoUploadAfterFailedProbe",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_NoSweepOverwrite",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_SavedTurnsKept",
+    "Inv_TurnBaseSaved",
+    "Inv_StoreNeverGoesBack",
+    "Inv_OnlyCopyNotDeleted",
+    "Inv_StoreNeverTorn",
+    "Inv_TurnSavedOnce"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.hostile-tear-versioned",
+  "module": "SnapshotStore",
+  "config": "ss.hostile-tear-versioned.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_HydrateOnlyCommitted",
+   "Inv_NoUploadAfterFailedProbe",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_NoSweepOverwrite",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_SavedTurnsKept",
+   "Inv_TurnBaseSaved",
+   "Inv_StoreNeverGoesBack",
+   "Inv_OnlyCopyNotDeleted",
+   "Inv_StoreNeverTorn",
+   "Inv_TurnSavedOnce"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Mode fix from a versioned head and a stale unmarked local folder with a local delete or extract that stops part-way at the four sites that the second pass closed: every promise and first-pass invariant holds.",
+  "batch": "ss2",
+  "tlc": {
+   "comment": "ss.hostile-tear-versioned (ss2; expected PASS): Mode fix from a versioned head and a stale unmarked local folder with a local delete or extract that stops part-way at the four sites that the second pass closed: every promise and first-pass invariant holds.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"versioned\"",
+    "InitialLegacyLocal": "TRUE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"tear-swap\", \"tear-extract\", \"tear-delete\", \"tear-sweep\"}",
+    "MaxEnvFaults": "1"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_HydrateOnlyCommitted",
+    "Inv_NoUploadAfterFailedProbe",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_NoSweepOverwrite",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_SavedTurnsKept",
+    "Inv_TurnBaseSaved",
+    "Inv_StoreNeverGoesBack",
+    "Inv_OnlyCopyNotDeleted",
+    "Inv_StoreNeverTorn",
+    "Inv_TurnSavedOnce"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.hostile-tear-local-only",
+  "module": "SnapshotStore",
+  "config": "ss.hostile-tear-local-only.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_HydrateOnlyCommitted",
+   "Inv_NoUploadAfterFailedProbe",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_NoSweepOverwrite",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_TurnBaseSaved",
+   "Inv_OnlyCopyNotDeleted",
+   "Inv_StoreNeverTorn",
+   "Inv_TurnSavedOnce"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Mode fix from an empty store and a local-only legacy folder with a local delete or extract that stops part-way at the four sites that the second pass closed: every promise and first-pass invariant holds.",
+  "batch": "ss2",
+  "tlc": {
+   "comment": "ss.hostile-tear-local-only (ss2; expected PASS): Mode fix from an empty store and a local-only legacy folder with a local delete or extract that stops part-way at the four sites that the second pass closed: every promise and first-pass invariant holds.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"none\"",
+    "InitialLegacyLocal": "TRUE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"tear-swap\", \"tear-extract\", \"tear-delete\", \"tear-sweep\"}",
+    "MaxEnvFaults": "1"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_HydrateOnlyCommitted",
+    "Inv_NoUploadAfterFailedProbe",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_NoSweepOverwrite",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_TurnBaseSaved",
+    "Inv_OnlyCopyNotDeleted",
+    "Inv_StoreNeverTorn",
+    "Inv_TurnSavedOnce"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.hostile-all-none",
+  "module": "SnapshotStore",
+  "config": "ss.hostile-all-none.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_HydrateOnlyCommitted",
+   "Inv_NoUploadAfterFailedProbe",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_NoSweepOverwrite",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_SavedTurnsKept",
+   "Inv_TurnBaseSaved",
+   "Inv_StoreNeverGoesBack",
+   "Inv_OnlyCopyNotDeleted",
+   "Inv_StoreNeverTorn",
+   "Inv_TurnSavedOnce"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Mode fix from an empty store with two hostile transitions among reply lost, crash and the five tear sites and the reaper: every promise and first-pass invariant holds.",
+  "batch": "ss2",
+  "tlc": {
+   "comment": "ss.hostile-all-none (ss2; expected PASS): Mode fix from an empty store with two hostile transitions among reply lost, crash and the five tear sites and the reaper: every promise and first-pass invariant holds.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"none\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "2",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"reply-lost\", \"crash\", \"tear-swap\", \"tear-extract\", \"tear-delete\", \"tear-sweep\", \"tear-discard\", \"reap\"}",
+    "MaxEnvFaults": "2"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_HydrateOnlyCommitted",
+    "Inv_NoUploadAfterFailedProbe",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_NoSweepOverwrite",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_SavedTurnsKept",
+    "Inv_TurnBaseSaved",
+    "Inv_StoreNeverGoesBack",
+    "Inv_OnlyCopyNotDeleted",
+    "Inv_StoreNeverTorn",
+    "Inv_TurnSavedOnce"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.hostile-all-legacy",
+  "module": "SnapshotStore",
+  "config": "ss.hostile-all-legacy.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_HydrateOnlyCommitted",
+   "Inv_NoUploadAfterFailedProbe",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_NoSweepOverwrite",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_SavedTurnsKept",
+   "Inv_TurnBaseSaved",
+   "Inv_StoreNeverGoesBack",
+   "Inv_OnlyCopyNotDeleted",
+   "Inv_StoreNeverTorn",
+   "Inv_TurnSavedOnce"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Mode fix from a legacy head with two hostile transitions among reply lost, crash and the five tear sites and the reaper: every promise and first-pass invariant holds.",
+  "batch": "ss2",
+  "tlc": {
+   "comment": "ss.hostile-all-legacy (ss2; expected PASS): Mode fix from a legacy head with two hostile transitions among reply lost, crash and the five tear sites and the reaper: every promise and first-pass invariant holds.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"legacy\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"reply-lost\", \"crash\", \"tear-swap\", \"tear-extract\", \"tear-delete\", \"tear-sweep\", \"tear-discard\", \"reap\"}",
+    "MaxEnvFaults": "2"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_HydrateOnlyCommitted",
+    "Inv_NoUploadAfterFailedProbe",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_NoSweepOverwrite",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_SavedTurnsKept",
+    "Inv_TurnBaseSaved",
+    "Inv_StoreNeverGoesBack",
+    "Inv_OnlyCopyNotDeleted",
+    "Inv_StoreNeverTorn",
+    "Inv_TurnSavedOnce"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.hostile-all-versioned",
+  "module": "SnapshotStore",
+  "config": "ss.hostile-all-versioned.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_HydrateOnlyCommitted",
+   "Inv_NoUploadAfterFailedProbe",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_NoSweepOverwrite",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_SavedTurnsKept",
+   "Inv_TurnBaseSaved",
+   "Inv_StoreNeverGoesBack",
+   "Inv_OnlyCopyNotDeleted",
+   "Inv_StoreNeverTorn",
+   "Inv_TurnSavedOnce"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Mode fix from a versioned head and a stale unmarked local folder with two hostile transitions among reply lost, crash and the five tear sites and the reaper: every promise and first-pass invariant holds.",
+  "batch": "ss2",
+  "tlc": {
+   "comment": "ss.hostile-all-versioned (ss2; expected PASS): Mode fix from a versioned head and a stale unmarked local folder with two hostile transitions among reply lost, crash and the five tear sites and the reaper: every promise and first-pass invariant holds.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"versioned\"",
+    "InitialLegacyLocal": "TRUE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"reply-lost\", \"crash\", \"tear-swap\", \"tear-extract\", \"tear-delete\", \"tear-sweep\", \"tear-discard\", \"reap\"}",
+    "MaxEnvFaults": "2"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_HydrateOnlyCommitted",
+    "Inv_NoUploadAfterFailedProbe",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_NoSweepOverwrite",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_SavedTurnsKept",
+    "Inv_TurnBaseSaved",
+    "Inv_StoreNeverGoesBack",
+    "Inv_OnlyCopyNotDeleted",
+    "Inv_StoreNeverTorn",
+    "Inv_TurnSavedOnce"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.hostile-all-local-only",
+  "module": "SnapshotStore",
+  "config": "ss.hostile-all-local-only.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_HydrateOnlyCommitted",
+   "Inv_NoUploadAfterFailedProbe",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_NoSweepOverwrite",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_TurnBaseSaved",
+   "Inv_OnlyCopyNotDeleted",
+   "Inv_StoreNeverTorn",
+   "Inv_TurnSavedOnce"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Mode fix from an empty store and a local-only legacy folder with two hostile transitions among reply lost, crash and the five tear sites and the reaper: every promise and first-pass invariant holds.",
+  "batch": "ss2",
+  "tlc": {
+   "comment": "ss.hostile-all-local-only (ss2; expected PASS): Mode fix from an empty store and a local-only legacy folder with two hostile transitions among reply lost, crash and the five tear sites and the reaper: every promise and first-pass invariant holds.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"none\"",
+    "InitialLegacyLocal": "TRUE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"reply-lost\", \"crash\", \"tear-swap\", \"tear-extract\", \"tear-delete\", \"tear-sweep\", \"tear-discard\", \"reap\"}",
+    "MaxEnvFaults": "2"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_HydrateOnlyCommitted",
+    "Inv_NoUploadAfterFailedProbe",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_NoSweepOverwrite",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_TurnBaseSaved",
+    "Inv_OnlyCopyNotDeleted",
+    "Inv_StoreNeverTorn",
+    "Inv_TurnSavedOnce"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.hostile-stale-probe-versioned",
+  "module": "SnapshotStore",
+  "config": "ss.hostile-stale-probe-versioned.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_HydrateOnlyCommitted",
+   "Inv_NoUploadAfterFailedProbe",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_NoSweepOverwrite",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_SavedTurnsKept",
+   "Inv_TurnBaseSaved",
+   "Inv_StoreNeverGoesBack",
+   "Inv_OnlyCopyNotDeleted",
+   "Inv_StoreNeverTorn",
+   "Inv_TurnSavedOnce"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Mode fix from a versioned head with steps allowed between a legacy path's probe and its upload: a probe that saw the versioned head never uploads, so every promise holds.",
+  "batch": "ss2",
+  "tlc": {
+   "comment": "ss.hostile-stale-probe-versioned (ss2; expected PASS): Mode fix from a versioned head with steps allowed between a legacy path's probe and its upload: a probe that saw the versioned head never uploads, so every promise holds.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"versioned\"",
+    "InitialLegacyLocal": "TRUE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"stale-probe\"}",
+    "MaxEnvFaults": "0"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_HydrateOnlyCommitted",
+    "Inv_NoUploadAfterFailedProbe",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_NoSweepOverwrite",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_SavedTurnsKept",
+    "Inv_TurnBaseSaved",
+    "Inv_StoreNeverGoesBack",
+    "Inv_OnlyCopyNotDeleted",
+    "Inv_StoreNeverTorn",
+    "Inv_TurnSavedOnce"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.hostile-stale-probe-legacy",
+  "module": "SnapshotStore",
+  "config": "ss.hostile-stale-probe-legacy.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_HydrateOnlyCommitted",
+   "Inv_NoUploadAfterFailedProbe",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_NoSweepOverwrite",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_SavedTurnsKept",
+   "Inv_TurnBaseSaved",
+   "Inv_StoreNeverGoesBack",
+   "Inv_OnlyCopyNotDeleted",
+   "Inv_StoreNeverTorn",
+   "Inv_TurnSavedOnce"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Finding F2 (item 4 of #317) closed. Mode fix from a legacy head with steps allowed between a legacy path's probe and its upload: the upload carries the probe's condition, so a versioned commit that lands in between is kept and every promise holds.",
+  "batch": "ss3",
+  "tlc": {
+   "comment": "ss.hostile-stale-probe-legacy (ss3; expected PASS): Finding F2 (item 4 of #317) closed. Mode fix from a legacy head with steps allowed between a legacy path's probe and its upload: the upload carries the probe's condition, so a versioned commit that lands in between is kept and every promise holds.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"legacy\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"stale-probe\"}",
+    "MaxEnvFaults": "0"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_HydrateOnlyCommitted",
+    "Inv_NoUploadAfterFailedProbe",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_NoSweepOverwrite",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_SavedTurnsKept",
+    "Inv_TurnBaseSaved",
+    "Inv_StoreNeverGoesBack",
+    "Inv_OnlyCopyNotDeleted",
+    "Inv_StoreNeverTorn",
+    "Inv_TurnSavedOnce"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.hostile-stale-probe-local-only",
+  "module": "SnapshotStore",
+  "config": "ss.hostile-stale-probe-local-only.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_HydrateOnlyCommitted",
+   "Inv_NoUploadAfterFailedProbe",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_NoSweepOverwrite",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_TurnBaseSaved",
+   "Inv_OnlyCopyNotDeleted",
+   "Inv_StoreNeverTorn",
+   "Inv_TurnSavedOnce"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Finding F2 closed, from an empty store beside a local-only legacy folder: the probe saw no blob, a first versioned commit lands, and the legacy upload's If-None-Match condition fails.",
+  "batch": "ss3",
+  "tlc": {
+   "comment": "ss.hostile-stale-probe-local-only (ss3; expected PASS): Finding F2 closed, from an empty store beside a local-only legacy folder: the probe saw no blob, a first versioned commit lands, and the legacy upload's If-None-Match condition fails.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"none\"",
+    "InitialLegacyLocal": "TRUE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"stale-probe\"}",
+    "MaxEnvFaults": "0"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_HydrateOnlyCommitted",
+    "Inv_NoUploadAfterFailedProbe",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_NoSweepOverwrite",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_TurnBaseSaved",
+    "Inv_OnlyCopyNotDeleted",
+    "Inv_StoreNeverTorn",
+    "Inv_TurnSavedOnce"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.hostile-tear-discard-none",
+  "module": "SnapshotStore",
+  "config": "ss.hostile-tear-discard-none.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_HydrateOnlyCommitted",
+   "Inv_NoUploadAfterFailedProbe",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_NoSweepOverwrite",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_SavedTurnsKept",
+   "Inv_TurnBaseSaved",
+   "Inv_StoreNeverGoesBack",
+   "Inv_OnlyCopyNotDeleted",
+   "Inv_StoreNeverTorn",
+   "Inv_TurnSavedOnce"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Finding F1b closed. Mode fix from an empty store: the preamble's discard of an untrusted folder moves the folder away with one rename, so no partial folder stays for a turn to trust or for the sweep to upload (this case also takes the place of open.ss-tear-discard-published).",
+  "batch": "ss3",
+  "tlc": {
+   "comment": "ss.hostile-tear-discard-none (ss3; expected PASS): Finding F1b closed. Mode fix from an empty store: the preamble's discard of an untrusted folder moves the folder away with one rename, so no partial folder stays for a turn to trust or for the sweep to upload (this case also takes the place of open.ss-tear-discard-published).",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"none\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "2",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"tear-discard\"}",
+    "MaxEnvFaults": "1"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_HydrateOnlyCommitted",
+    "Inv_NoUploadAfterFailedProbe",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_NoSweepOverwrite",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_SavedTurnsKept",
+    "Inv_TurnBaseSaved",
+    "Inv_StoreNeverGoesBack",
+    "Inv_OnlyCopyNotDeleted",
+    "Inv_StoreNeverTorn",
+    "Inv_TurnSavedOnce"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.hostile-tear-discard-local-only",
+  "module": "SnapshotStore",
+  "config": "ss.hostile-tear-discard-local-only.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_HydrateOnlyCommitted",
+   "Inv_NoUploadAfterFailedProbe",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_NoSweepOverwrite",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_TurnBaseSaved",
+   "Inv_OnlyCopyNotDeleted",
+   "Inv_StoreNeverTorn",
+   "Inv_TurnSavedOnce"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Finding F1b closed, with a second worker beside a local-only legacy folder.",
+  "batch": "ss3",
+  "tlc": {
+   "comment": "ss.hostile-tear-discard-local-only (ss3; expected PASS): Finding F1b closed, with a second worker beside a local-only legacy folder.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"none\"",
+    "InitialLegacyLocal": "TRUE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"tear-discard\"}",
+    "MaxEnvFaults": "1"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_HydrateOnlyCommitted",
+    "Inv_NoUploadAfterFailedProbe",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_NoSweepOverwrite",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_TurnBaseSaved",
+    "Inv_OnlyCopyNotDeleted",
+    "Inv_StoreNeverTorn",
+    "Inv_TurnSavedOnce"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "comparison.ss-item3-tear-swap",
+  "module": "SnapshotStore",
+  "config": "comparison.ss-item3-tear-swap.cfg",
+  "mode": "comparison",
+  "meaning": "code-before-fix",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "TypeOK",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_HydrateOnlyCommitted",
+   "Inv_NoUploadAfterFailedProbe",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_NoSweepOverwrite",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_SavedTurnsKept",
+   "Inv_TurnBaseSaved",
+   "Inv_StoreNeverGoesBack",
+   "Inv_OnlyCopyNotDeleted",
+   "Inv_StoreNeverTorn",
+   "Inv_TurnSavedOnce"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Finding F1 on the first pass's code (Mode item3): hydrateSnapshot's delete of the old folder stops part-way; a partial folder stays under the session's name.",
+  "batch": "ss2",
+  "tlc": {
+   "comment": "comparison.ss-item3-tear-swap (ss2; expected safety): Finding F1 on the first pass's code (Mode item3): hydrateSnapshot's delete of the old folder stops part-way; a partial folder stays under the session's name.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"none\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "2",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"item3\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"tear-swap\"}",
+    "MaxEnvFaults": "1"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_HydrateOnlyCommitted",
+    "Inv_NoUploadAfterFailedProbe",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_NoSweepOverwrite",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_SavedTurnsKept",
+    "Inv_TurnBaseSaved",
+    "Inv_StoreNeverGoesBack",
+    "Inv_OnlyCopyNotDeleted",
+    "Inv_StoreNeverTorn",
+    "Inv_TurnSavedOnce"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "comparison.ss-item3-tear-extract",
+  "module": "SnapshotStore",
+  "config": "comparison.ss-item3-tear-extract.cfg",
+  "mode": "comparison",
+  "meaning": "code-before-fix",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "TypeOK",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_HydrateOnlyCommitted",
+   "Inv_NoUploadAfterFailedProbe",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_NoSweepOverwrite",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_SavedTurnsKept",
+   "Inv_TurnBaseSaved",
+   "Inv_StoreNeverGoesBack",
+   "Inv_OnlyCopyNotDeleted",
+   "Inv_StoreNeverTorn",
+   "Inv_TurnSavedOnce"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Finding F1 on the first pass's code (Mode item3): the legacy hydrate's in-place extract stops part-way; a partial folder stays under the session's name.",
+  "batch": "ss2",
+  "tlc": {
+   "comment": "comparison.ss-item3-tear-extract (ss2; expected safety): Finding F1 on the first pass's code (Mode item3): the legacy hydrate's in-place extract stops part-way; a partial folder stays under the session's name.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"legacy\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"item3\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"tear-extract\"}",
+    "MaxEnvFaults": "1"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_HydrateOnlyCommitted",
+    "Inv_NoUploadAfterFailedProbe",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_NoSweepOverwrite",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_SavedTurnsKept",
+    "Inv_TurnBaseSaved",
+    "Inv_StoreNeverGoesBack",
+    "Inv_OnlyCopyNotDeleted",
+    "Inv_StoreNeverTorn",
+    "Inv_TurnSavedOnce"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "comparison.ss-item3-tear-delete",
+  "module": "SnapshotStore",
+  "config": "comparison.ss-item3-tear-delete.cfg",
+  "mode": "comparison",
+  "meaning": "code-before-fix",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "TypeOK",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_HydrateOnlyCommitted",
+   "Inv_NoUploadAfterFailedProbe",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_NoSweepOverwrite",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_TurnBaseSaved",
+   "Inv_OnlyCopyNotDeleted",
+   "Inv_StoreNeverTorn",
+   "Inv_TurnSavedOnce"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Finding F1 on the first pass's code (Mode item3): dehydrate's local delete stops part-way after the upload; a partial folder stays under the session's name.",
+  "batch": "ss2",
+  "tlc": {
+   "comment": "comparison.ss-item3-tear-delete (ss2; expected safety): Finding F1 on the first pass's code (Mode item3): dehydrate's local delete stops part-way after the upload; a partial folder stays under the session's name.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"none\"",
+    "InitialLegacyLocal": "TRUE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"item3\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"tear-delete\"}",
+    "MaxEnvFaults": "1"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_HydrateOnlyCommitted",
+    "Inv_NoUploadAfterFailedProbe",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_NoSweepOverwrite",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_TurnBaseSaved",
+    "Inv_OnlyCopyNotDeleted",
+    "Inv_StoreNeverTorn",
+    "Inv_TurnSavedOnce"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "comparison.ss-item3-tear-sweep",
+  "module": "SnapshotStore",
+  "config": "comparison.ss-item3-tear-sweep.cfg",
+  "mode": "comparison",
+  "meaning": "code-before-fix",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "TypeOK",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_HydrateOnlyCommitted",
+   "Inv_NoUploadAfterFailedProbe",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_NoSweepOverwrite",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_SavedTurnsKept",
+   "Inv_TurnBaseSaved",
+   "Inv_StoreNeverGoesBack",
+   "Inv_OnlyCopyNotDeleted",
+   "Inv_StoreNeverTorn",
+   "Inv_TurnSavedOnce"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Finding F1 on the first pass's code (Mode item3): the sweep's local delete stops part-way; a partial folder stays under the session's name.",
+  "batch": "ss2",
+  "tlc": {
+   "comment": "comparison.ss-item3-tear-sweep (ss2; expected safety): Finding F1 on the first pass's code (Mode item3): the sweep's local delete stops part-way; a partial folder stays under the session's name.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"none\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "2",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"item3\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"tear-sweep\"}",
+    "MaxEnvFaults": "1"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_HydrateOnlyCommitted",
+    "Inv_NoUploadAfterFailedProbe",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_NoSweepOverwrite",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_SavedTurnsKept",
+    "Inv_TurnBaseSaved",
+    "Inv_StoreNeverGoesBack",
+    "Inv_OnlyCopyNotDeleted",
+    "Inv_StoreNeverTorn",
+    "Inv_TurnSavedOnce"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "fault.ss-torn-local-replace",
+  "module": "SnapshotStore",
+  "config": "fault.ss-torn-local-replace.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_TurnBaseSaved"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Fault torn-local-replace: the local folder is deleted in place again, breaking Inv_TurnBaseSaved.",
+  "batch": "ss2",
+  "tlc": {
+   "comment": "fault.ss-torn-local-replace (ss2; expected safety): Fault torn-local-replace: the local folder is deleted in place again, breaking Inv_TurnBaseSaved.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"legacy\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"torn-local-replace\"",
+    "Hostile": "{\"tear-swap\", \"tear-extract\", \"tear-delete\", \"tear-sweep\"}",
+    "MaxEnvFaults": "1"
+   },
+   "invariants": [
+    "Inv_TurnBaseSaved"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.iso-torn-local-replace",
+  "module": "SnapshotStore",
+  "config": "ss.iso-torn-local-replace.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_NoDehydrateUploadAfterFail",
+   "Inv_NoCheckpointUploadAfterFail",
+   "Inv_NoOther404Absent",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_NoSweepOverwrite",
+   "Inv_TurnSavedOnce"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Fault torn-local-replace breaks no other guard invariant.",
+  "batch": "ss2",
+  "tlc": {
+   "comment": "ss.iso-torn-local-replace (ss2; expected PASS): Fault torn-local-replace breaks no other guard invariant.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"legacy\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"torn-local-replace\"",
+    "Hostile": "{\"tear-swap\", \"tear-extract\", \"tear-delete\", \"tear-sweep\"}",
+    "MaxEnvFaults": "1"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_NoDehydrateUploadAfterFail",
+    "Inv_NoCheckpointUploadAfterFail",
+    "Inv_NoOther404Absent",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_NoSweepOverwrite",
+    "Inv_TurnSavedOnce"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.ss-commit-reply-lost",
+  "module": "SnapshotStore",
+  "config": "wit.ss-commit-reply-lost.cfg",
+  "mode": "impl",
+  "meaning": "witness",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_NoCommitReplyLost"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Witness: a versioned commit lands and its reply is lost.",
+  "batch": "ss2",
+  "tlc": {
+   "comment": "wit.ss-commit-reply-lost (ss2; expected safety): Witness: a versioned commit lands and its reply is lost.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"none\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "2",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"reply-lost\"}",
+    "MaxEnvFaults": "1"
+   },
+   "invariants": [
+    "W_NoCommitReplyLost"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.ss-recovered-by-turn-key",
+  "module": "SnapshotStore",
+  "config": "wit.ss-recovered-by-turn-key.cfg",
+  "mode": "impl",
+  "meaning": "witness",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_NoRecoveredCommitted"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Witness: after a lost reply the next attempt finds its own turn key in the store and restores that commit without a second run.",
+  "batch": "ss2",
+  "tlc": {
+   "comment": "wit.ss-recovered-by-turn-key (ss2; expected safety): Witness: after a lost reply the next attempt finds its own turn key in the store and restores that commit without a second run.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"none\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "2",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"reply-lost\"}",
+    "MaxEnvFaults": "1"
+   },
+   "invariants": [
+    "W_NoRecoveredCommitted"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.ss-legacy-reply-lost",
+  "module": "SnapshotStore",
+  "config": "wit.ss-legacy-reply-lost.cfg",
+  "mode": "impl",
+  "meaning": "witness",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_NoLegacyReplyLost"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Witness: a legacy dehydrate's upload lands and its reply is lost; the folder stays.",
+  "batch": "ss2",
+  "tlc": {
+   "comment": "wit.ss-legacy-reply-lost (ss2; expected safety): Witness: a legacy dehydrate's upload lands and its reply is lost; the folder stays.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"none\"",
+    "InitialLegacyLocal": "TRUE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"reply-lost\"}",
+    "MaxEnvFaults": "1"
+   },
+   "invariants": [
+    "W_NoLegacyReplyLost"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.ss-crash-after-marker",
+  "module": "SnapshotStore",
+  "config": "wit.ss-crash-after-marker.cfg",
+  "mode": "impl",
+  "meaning": "witness",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_NoCrashAfterMarker"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Witness: the process dies after the marker is written and before the sentinel is cleared.",
+  "batch": "ss2",
+  "tlc": {
+   "comment": "wit.ss-crash-after-marker (ss2; expected safety): Witness: the process dies after the marker is written and before the sentinel is cleared.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"none\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "2",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"crash\"}",
+    "MaxEnvFaults": "1"
+   },
+   "invariants": [
+    "W_NoCrashAfterMarker"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.ss-crash-before-local-delete",
+  "module": "SnapshotStore",
+  "config": "wit.ss-crash-before-local-delete.cfg",
+  "mode": "impl",
+  "meaning": "witness",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_NoCrashBeforeLocalDelete"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Witness: the process dies after a dehydrate's upload and before its local delete.",
+  "batch": "ss2",
+  "tlc": {
+   "comment": "wit.ss-crash-before-local-delete (ss2; expected safety): Witness: the process dies after a dehydrate's upload and before its local delete.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"none\"",
+    "InitialLegacyLocal": "TRUE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"crash\"}",
+    "MaxEnvFaults": "1"
+   },
+   "invariants": [
+    "W_NoCrashBeforeLocalDelete"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.ss-crash-before-marker",
+  "module": "SnapshotStore",
+  "config": "wit.ss-crash-before-marker.cfg",
+  "mode": "impl",
+  "meaning": "witness",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_NoCrashBeforeMarker"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Witness: a hydrate dies after the new folder is in place and before the marker is written.",
+  "batch": "ss2",
+  "tlc": {
+   "comment": "wit.ss-crash-before-marker (ss2; expected safety): Witness: a hydrate dies after the new folder is in place and before the marker is written.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"legacy\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"crash\"}",
+    "MaxEnvFaults": "1"
+   },
+   "invariants": [
+    "W_NoCrashBeforeMarker"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.ss-torn-left",
+  "module": "SnapshotStore",
+  "config": "wit.ss-torn-left.cfg",
+  "mode": "impl",
+  "meaning": "witness",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_NoTornLeft"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Witness: on the second pass's code (Mode pass2) the preamble's discard leaves a partial folder, so the tear transitions are reachable in the model. Mode fix leaves none.",
+  "batch": "ss2",
+  "tlc": {
+   "comment": "wit.ss-torn-left (ss2; expected safety): Witness: on the second pass's code (Mode pass2) the preamble's discard leaves a partial folder, so the tear transitions are reachable in the model. Mode fix leaves none.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"none\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "2",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"pass2\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"tear-discard\"}",
+    "MaxEnvFaults": "1"
+   },
+   "invariants": [
+    "W_NoTornLeft"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.ss-store-wins-over-local",
+  "module": "SnapshotStore",
+  "config": "wit.ss-store-wins-over-local.cfg",
+  "mode": "impl",
+  "meaning": "design-limit",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_NoCopyDeletedEver"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Design limit: a turn on another worker starts a new versioned chain while the only copy of a legacy conversation is an unmarked local folder; the store wins and the folder is replaced or deleted.",
+  "batch": "ss2",
+  "tlc": {
+   "comment": "wit.ss-store-wins-over-local (ss2; expected safety): Design limit: a turn on another worker starts a new versioned chain while the only copy of a legacy conversation is an unmarked local folder; the store wins and the folder is replaced or deleted.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"none\"",
+    "InitialLegacyLocal": "TRUE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{}",
+    "MaxEnvFaults": "0"
+   },
+   "invariants": [
+    "Inv_NoCopyDeletedEver"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.ss-legacy-upload-under-fresh-turn",
+  "module": "SnapshotStore",
+  "config": "wit.ss-legacy-upload-under-fresh-turn.cfg",
+  "mode": "impl",
+  "meaning": "design-limit",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_SavedTurnsKept"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Design limit: a legacy upload of a local-only folder lands while a turn that started on the empty store runs; the commit sees a legacy head at version 0, which equals its base, and replaces it.",
+  "batch": "ss2",
+  "tlc": {
+   "comment": "wit.ss-legacy-upload-under-fresh-turn (ss2; expected safety): Design limit: a legacy upload of a local-only folder lands while a turn that started on the empty store runs; the commit sees a legacy head at version 0, which equals its base, and replaces it.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"none\"",
+    "InitialLegacyLocal": "TRUE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{}",
+    "MaxEnvFaults": "0"
+   },
+   "invariants": [
+    "Inv_SavedTurnsKept"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.hostile-stale-probe-none",
+  "module": "SnapshotStore",
+  "config": "ss.hostile-stale-probe-none.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_HydrateOnlyCommitted",
+   "Inv_NoUploadAfterFailedProbe",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_NoSweepOverwrite",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_SavedTurnsKept",
+   "Inv_TurnBaseSaved",
+   "Inv_StoreNeverGoesBack",
+   "Inv_OnlyCopyNotDeleted",
+   "Inv_StoreNeverTorn",
+   "Inv_TurnSavedOnce"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Mode fix from an empty store with two commits and steps allowed between a legacy path's probe and its upload: every promise holds.",
+  "batch": "ss3",
+  "tlc": {
+   "comment": "ss.hostile-stale-probe-none (ss3; expected PASS): Mode fix from an empty store with two commits and steps allowed between a legacy path's probe and its upload: every promise holds.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"none\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "2",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"stale-probe\"}",
+    "MaxEnvFaults": "0"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_HydrateOnlyCommitted",
+    "Inv_NoUploadAfterFailedProbe",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_NoSweepOverwrite",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_SavedTurnsKept",
+    "Inv_TurnBaseSaved",
+    "Inv_StoreNeverGoesBack",
+    "Inv_OnlyCopyNotDeleted",
+    "Inv_StoreNeverTorn",
+    "Inv_TurnSavedOnce"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.hostile-reap-none",
+  "module": "SnapshotStore",
+  "config": "ss.hostile-reap-none.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_HydrateOnlyCommitted",
+   "Inv_NoUploadAfterFailedProbe",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_NoSweepOverwrite",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_SavedTurnsKept",
+   "Inv_TurnBaseSaved",
+   "Inv_StoreNeverGoesBack",
+   "Inv_OnlyCopyNotDeleted",
+   "Inv_StoreNeverTorn",
+   "Inv_TurnSavedOnce"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Reaper race closed. Mode fix (none start): a hydrate in three steps (download and extract, other steps, install); the sweep's reaper may take its temp root in between. The install and the reap are renames of one entry, so a reaped root is never put in place and every promise holds.",
+  "batch": "ss3",
+  "tlc": {
+   "comment": "ss.hostile-reap-none (ss3; expected PASS): Reaper race closed. Mode fix (none start): a hydrate in three steps (download and extract, other steps, install); the sweep's reaper may take its temp root in between. The install and the reap are renames of one entry, so a reaped root is never put in place and every promise holds.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"none\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "2",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"reap\"}",
+    "MaxEnvFaults": "1"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_HydrateOnlyCommitted",
+    "Inv_NoUploadAfterFailedProbe",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_NoSweepOverwrite",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_SavedTurnsKept",
+    "Inv_TurnBaseSaved",
+    "Inv_StoreNeverGoesBack",
+    "Inv_OnlyCopyNotDeleted",
+    "Inv_StoreNeverTorn",
+    "Inv_TurnSavedOnce"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.hostile-reap-legacy",
+  "module": "SnapshotStore",
+  "config": "ss.hostile-reap-legacy.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_HydrateOnlyCommitted",
+   "Inv_NoUploadAfterFailedProbe",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_NoSweepOverwrite",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_SavedTurnsKept",
+   "Inv_TurnBaseSaved",
+   "Inv_StoreNeverGoesBack",
+   "Inv_OnlyCopyNotDeleted",
+   "Inv_StoreNeverTorn",
+   "Inv_TurnSavedOnce"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Reaper race closed. Mode fix (legacy start): a hydrate in three steps (download and extract, other steps, install); the sweep's reaper may take its temp root in between. The install and the reap are renames of one entry, so a reaped root is never put in place and every promise holds.",
+  "batch": "ss3",
+  "tlc": {
+   "comment": "ss.hostile-reap-legacy (ss3; expected PASS): Reaper race closed. Mode fix (legacy start): a hydrate in three steps (download and extract, other steps, install); the sweep's reaper may take its temp root in between. The install and the reap are renames of one entry, so a reaped root is never put in place and every promise holds.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"legacy\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"reap\"}",
+    "MaxEnvFaults": "1"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_HydrateOnlyCommitted",
+    "Inv_NoUploadAfterFailedProbe",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_NoSweepOverwrite",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_SavedTurnsKept",
+    "Inv_TurnBaseSaved",
+    "Inv_StoreNeverGoesBack",
+    "Inv_OnlyCopyNotDeleted",
+    "Inv_StoreNeverTorn",
+    "Inv_TurnSavedOnce"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.hostile-reap-versioned",
+  "module": "SnapshotStore",
+  "config": "ss.hostile-reap-versioned.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_HydrateOnlyCommitted",
+   "Inv_NoUploadAfterFailedProbe",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_NoSweepOverwrite",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_SavedTurnsKept",
+   "Inv_TurnBaseSaved",
+   "Inv_StoreNeverGoesBack",
+   "Inv_OnlyCopyNotDeleted",
+   "Inv_StoreNeverTorn",
+   "Inv_TurnSavedOnce"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Reaper race closed. Mode fix (versioned start): a hydrate in three steps (download and extract, other steps, install); the sweep's reaper may take its temp root in between. The install and the reap are renames of one entry, so a reaped root is never put in place and every promise holds.",
+  "batch": "ss3",
+  "tlc": {
+   "comment": "ss.hostile-reap-versioned (ss3; expected PASS): Reaper race closed. Mode fix (versioned start): a hydrate in three steps (download and extract, other steps, install); the sweep's reaper may take its temp root in between. The install and the reap are renames of one entry, so a reaped root is never put in place and every promise holds.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"versioned\"",
+    "InitialLegacyLocal": "TRUE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"reap\"}",
+    "MaxEnvFaults": "1"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_HydrateOnlyCommitted",
+    "Inv_NoUploadAfterFailedProbe",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_NoSweepOverwrite",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_SavedTurnsKept",
+    "Inv_TurnBaseSaved",
+    "Inv_StoreNeverGoesBack",
+    "Inv_OnlyCopyNotDeleted",
+    "Inv_StoreNeverTorn",
+    "Inv_TurnSavedOnce"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.hostile-reap-local-only",
+  "module": "SnapshotStore",
+  "config": "ss.hostile-reap-local-only.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_HydrateOnlyCommitted",
+   "Inv_NoUploadAfterFailedProbe",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_NoSweepOverwrite",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_TurnBaseSaved",
+   "Inv_OnlyCopyNotDeleted",
+   "Inv_StoreNeverTorn",
+   "Inv_TurnSavedOnce"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Reaper race closed. Mode fix (local-only start): a hydrate in three steps (download and extract, other steps, install); the sweep's reaper may take its temp root in between. The install and the reap are renames of one entry, so a reaped root is never put in place and every promise holds.",
+  "batch": "ss3",
+  "tlc": {
+   "comment": "ss.hostile-reap-local-only (ss3; expected PASS): Reaper race closed. Mode fix (local-only start): a hydrate in three steps (download and extract, other steps, install); the sweep's reaper may take its temp root in between. The install and the reap are renames of one entry, so a reaped root is never put in place and every promise holds.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"none\"",
+    "InitialLegacyLocal": "TRUE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"reap\"}",
+    "MaxEnvFaults": "1"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_HydrateOnlyCommitted",
+    "Inv_NoUploadAfterFailedProbe",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_NoSweepOverwrite",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_TurnBaseSaved",
+    "Inv_OnlyCopyNotDeleted",
+    "Inv_StoreNeverTorn",
+    "Inv_TurnSavedOnce"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.hostile-pass3-none",
+  "module": "SnapshotStore",
+  "config": "ss.hostile-pass3-none.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_HydrateOnlyCommitted",
+   "Inv_NoUploadAfterFailedProbe",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_NoSweepOverwrite",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_SavedTurnsKept",
+   "Inv_TurnBaseSaved",
+   "Inv_StoreNeverGoesBack",
+   "Inv_OnlyCopyNotDeleted",
+   "Inv_StoreNeverTorn",
+   "Inv_TurnSavedOnce"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Mode fix (none start) with the three transitions of the third pass together (the preamble's discard tear, a stale legacy probe, the reaper): every promise holds.",
+  "batch": "ss3",
+  "tlc": {
+   "comment": "ss.hostile-pass3-none (ss3; expected PASS): Mode fix (none start) with the three transitions of the third pass together (the preamble's discard tear, a stale legacy probe, the reaper): every promise holds.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"none\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "2",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"tear-discard\", \"stale-probe\", \"reap\"}",
+    "MaxEnvFaults": "1"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_HydrateOnlyCommitted",
+    "Inv_NoUploadAfterFailedProbe",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_NoSweepOverwrite",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_SavedTurnsKept",
+    "Inv_TurnBaseSaved",
+    "Inv_StoreNeverGoesBack",
+    "Inv_OnlyCopyNotDeleted",
+    "Inv_StoreNeverTorn",
+    "Inv_TurnSavedOnce"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.hostile-pass3-legacy",
+  "module": "SnapshotStore",
+  "config": "ss.hostile-pass3-legacy.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_HydrateOnlyCommitted",
+   "Inv_NoUploadAfterFailedProbe",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_NoSweepOverwrite",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_SavedTurnsKept",
+   "Inv_TurnBaseSaved",
+   "Inv_StoreNeverGoesBack",
+   "Inv_OnlyCopyNotDeleted",
+   "Inv_StoreNeverTorn",
+   "Inv_TurnSavedOnce"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Mode fix (legacy start) with the three transitions of the third pass together (the preamble's discard tear, a stale legacy probe, the reaper): every promise holds.",
+  "batch": "ss3",
+  "tlc": {
+   "comment": "ss.hostile-pass3-legacy (ss3; expected PASS): Mode fix (legacy start) with the three transitions of the third pass together (the preamble's discard tear, a stale legacy probe, the reaper): every promise holds.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"legacy\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"tear-discard\", \"stale-probe\", \"reap\"}",
+    "MaxEnvFaults": "1"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_HydrateOnlyCommitted",
+    "Inv_NoUploadAfterFailedProbe",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_NoSweepOverwrite",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_SavedTurnsKept",
+    "Inv_TurnBaseSaved",
+    "Inv_StoreNeverGoesBack",
+    "Inv_OnlyCopyNotDeleted",
+    "Inv_StoreNeverTorn",
+    "Inv_TurnSavedOnce"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.hostile-pass3-versioned",
+  "module": "SnapshotStore",
+  "config": "ss.hostile-pass3-versioned.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_HydrateOnlyCommitted",
+   "Inv_NoUploadAfterFailedProbe",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_NoSweepOverwrite",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_SavedTurnsKept",
+   "Inv_TurnBaseSaved",
+   "Inv_StoreNeverGoesBack",
+   "Inv_OnlyCopyNotDeleted",
+   "Inv_StoreNeverTorn",
+   "Inv_TurnSavedOnce"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Mode fix (versioned start) with the three transitions of the third pass together (the preamble's discard tear, a stale legacy probe, the reaper): every promise holds.",
+  "batch": "ss3",
+  "tlc": {
+   "comment": "ss.hostile-pass3-versioned (ss3; expected PASS): Mode fix (versioned start) with the three transitions of the third pass together (the preamble's discard tear, a stale legacy probe, the reaper): every promise holds.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"versioned\"",
+    "InitialLegacyLocal": "TRUE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"tear-discard\", \"stale-probe\", \"reap\"}",
+    "MaxEnvFaults": "1"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_HydrateOnlyCommitted",
+    "Inv_NoUploadAfterFailedProbe",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_NoSweepOverwrite",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_SavedTurnsKept",
+    "Inv_TurnBaseSaved",
+    "Inv_StoreNeverGoesBack",
+    "Inv_OnlyCopyNotDeleted",
+    "Inv_StoreNeverTorn",
+    "Inv_TurnSavedOnce"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.hostile-pass3-local-only",
+  "module": "SnapshotStore",
+  "config": "ss.hostile-pass3-local-only.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_HydrateOnlyCommitted",
+   "Inv_NoUploadAfterFailedProbe",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_NoSweepOverwrite",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_TurnBaseSaved",
+   "Inv_OnlyCopyNotDeleted",
+   "Inv_StoreNeverTorn",
+   "Inv_TurnSavedOnce"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Mode fix (local-only start) with the three transitions of the third pass together (the preamble's discard tear, a stale legacy probe, the reaper): every promise holds.",
+  "batch": "ss3",
+  "tlc": {
+   "comment": "ss.hostile-pass3-local-only (ss3; expected PASS): Mode fix (local-only start) with the three transitions of the third pass together (the preamble's discard tear, a stale legacy probe, the reaper): every promise holds.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"none\"",
+    "InitialLegacyLocal": "TRUE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"tear-discard\", \"stale-probe\", \"reap\"}",
+    "MaxEnvFaults": "1"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_HydrateOnlyCommitted",
+    "Inv_NoUploadAfterFailedProbe",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_NoSweepOverwrite",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_TurnBaseSaved",
+    "Inv_OnlyCopyNotDeleted",
+    "Inv_StoreNeverTorn",
+    "Inv_TurnSavedOnce"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.hostile-everything-legacy",
+  "module": "SnapshotStore",
+  "config": "ss.hostile-everything-legacy.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_HydrateOnlyCommitted",
+   "Inv_NoUploadAfterFailedProbe",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_NoSweepOverwrite",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_SavedTurnsKept",
+   "Inv_TurnBaseSaved",
+   "Inv_StoreNeverGoesBack",
+   "Inv_OnlyCopyNotDeleted",
+   "Inv_StoreNeverTorn",
+   "Inv_TurnSavedOnce"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Mode fix (legacy start) with every hostile kind turned on and two hostile transitions: every promise and first-pass invariant holds.",
+  "batch": "ss3",
+  "tlc": {
+   "comment": "ss.hostile-everything-legacy (ss3; expected PASS): Mode fix (legacy start) with every hostile kind turned on and two hostile transitions: every promise and first-pass invariant holds.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"legacy\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"reply-lost\", \"crash\", \"tear-swap\", \"tear-extract\", \"tear-delete\", \"tear-sweep\", \"tear-discard\", \"reap\", \"stale-probe\"}",
+    "MaxEnvFaults": "2"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_HydrateOnlyCommitted",
+    "Inv_NoUploadAfterFailedProbe",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_NoSweepOverwrite",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_SavedTurnsKept",
+    "Inv_TurnBaseSaved",
+    "Inv_StoreNeverGoesBack",
+    "Inv_OnlyCopyNotDeleted",
+    "Inv_StoreNeverTorn",
+    "Inv_TurnSavedOnce"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.hostile-everything-versioned",
+  "module": "SnapshotStore",
+  "config": "ss.hostile-everything-versioned.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_HydrateOnlyCommitted",
+   "Inv_NoUploadAfterFailedProbe",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_NoSweepOverwrite",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_SavedTurnsKept",
+   "Inv_TurnBaseSaved",
+   "Inv_StoreNeverGoesBack",
+   "Inv_OnlyCopyNotDeleted",
+   "Inv_StoreNeverTorn",
+   "Inv_TurnSavedOnce"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Mode fix (versioned start) with every hostile kind turned on and two hostile transitions: every promise and first-pass invariant holds.",
+  "batch": "ss3",
+  "tlc": {
+   "comment": "ss.hostile-everything-versioned (ss3; expected PASS): Mode fix (versioned start) with every hostile kind turned on and two hostile transitions: every promise and first-pass invariant holds.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"versioned\"",
+    "InitialLegacyLocal": "TRUE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"reply-lost\", \"crash\", \"tear-swap\", \"tear-extract\", \"tear-delete\", \"tear-sweep\", \"tear-discard\", \"reap\", \"stale-probe\"}",
+    "MaxEnvFaults": "2"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_HydrateOnlyCommitted",
+    "Inv_NoUploadAfterFailedProbe",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_NoSweepOverwrite",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_SavedTurnsKept",
+    "Inv_TurnBaseSaved",
+    "Inv_StoreNeverGoesBack",
+    "Inv_OnlyCopyNotDeleted",
+    "Inv_StoreNeverTorn",
+    "Inv_TurnSavedOnce"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "comparison.ss-pass2-stale-probe-legacy",
+  "module": "SnapshotStore",
+  "config": "comparison.ss-pass2-stale-probe-legacy.cfg",
+  "mode": "comparison",
+  "meaning": "code-before-fix",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_NoSweepOverwrite"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Finding F2 on the second pass's code (Mode pass2), on the sweep's path: a versioned commit lands between the probe of the sweep's legacy checkpoint or dehydrate and its unconditional upload; the upload replaces the versioned head.",
+  "batch": "ss3",
+  "tlc": {
+   "comment": "comparison.ss-pass2-stale-probe-legacy (ss3; expected safety): Finding F2 on the second pass's code (Mode pass2), on the sweep's path: a versioned commit lands between the probe of the sweep's legacy checkpoint or dehydrate and its unconditional upload; the upload replaces the versioned head.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"legacy\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"pass2\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"stale-probe\"}",
+    "MaxEnvFaults": "0"
+   },
+   "invariants": [
+    "Inv_NoSweepOverwrite"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "comparison.ss-pass2-stale-probe-local-only",
+  "module": "SnapshotStore",
+  "config": "comparison.ss-pass2-stale-probe-local-only.cfg",
+  "mode": "comparison",
+  "meaning": "code-before-fix",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_VersionedNeverReplaced"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Finding F2 on the second pass's code, from an empty store: the probe saw no blob, a first versioned commit lands, the unconditional legacy upload replaces it.",
+  "batch": "ss3",
+  "tlc": {
+   "comment": "comparison.ss-pass2-stale-probe-local-only (ss3; expected safety): Finding F2 on the second pass's code, from an empty store: the probe saw no blob, a first versioned commit lands, the unconditional legacy upload replaces it.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"none\"",
+    "InitialLegacyLocal": "TRUE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"pass2\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"stale-probe\"}",
+    "MaxEnvFaults": "0"
+   },
+   "invariants": [
+    "Inv_VersionedNeverReplaced"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "comparison.ss-pass2-tear-discard-none",
+  "module": "SnapshotStore",
+  "config": "comparison.ss-pass2-tear-discard-none.cfg",
+  "mode": "comparison",
+  "meaning": "code-before-fix",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_TurnBaseSaved"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Finding F1b on the second pass's code: the preamble's discard of an unsaved first turn's folder stops part-way; the sentinel is gone, workspace.yaml stays, and the next turn starts warm on the remainder.",
+  "batch": "ss3",
+  "tlc": {
+   "comment": "comparison.ss-pass2-tear-discard-none (ss3; expected safety): Finding F1b on the second pass's code: the preamble's discard of an unsaved first turn's folder stops part-way; the sentinel is gone, workspace.yaml stays, and the next turn starts warm on the remainder.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"none\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "2",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"pass2\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"tear-discard\"}",
+    "MaxEnvFaults": "1"
+   },
+   "invariants": [
+    "Inv_TurnBaseSaved"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "comparison.ss-pass2-tear-discard-published",
+  "module": "SnapshotStore",
+  "config": "comparison.ss-pass2-tear-discard-published.cfg",
+  "mode": "comparison",
+  "meaning": "code-before-fix",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_StoreNeverTorn"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Finding F1b on the second pass's code, second consequence: the sweep finds the remainder clean and unmarked, the store is empty, and its legacy checkpoint uploads the partial folder.",
+  "batch": "ss3",
+  "tlc": {
+   "comment": "comparison.ss-pass2-tear-discard-published (ss3; expected safety): Finding F1b on the second pass's code, second consequence: the sweep finds the remainder clean and unmarked, the store is empty, and its legacy checkpoint uploads the partial folder.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"none\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "2",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"pass2\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"tear-discard\"}",
+    "MaxEnvFaults": "1"
+   },
+   "invariants": [
+    "Inv_StoreNeverTorn"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "comparison.ss-pass2-tear-discard-local-only",
+  "module": "SnapshotStore",
+  "config": "comparison.ss-pass2-tear-discard-local-only.cfg",
+  "mode": "comparison",
+  "meaning": "code-before-fix",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_TurnBaseSaved"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Finding F1b on the second pass's code with a second worker beside a local-only legacy folder.",
+  "batch": "ss3",
+  "tlc": {
+   "comment": "comparison.ss-pass2-tear-discard-local-only (ss3; expected safety): Finding F1b on the second pass's code with a second worker beside a local-only legacy folder.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"none\"",
+    "InitialLegacyLocal": "TRUE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"pass2\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"tear-discard\"}",
+    "MaxEnvFaults": "1"
+   },
+   "invariants": [
+    "Inv_TurnBaseSaved"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "comparison.ss-pass2-reap-swap",
+  "module": "SnapshotStore",
+  "config": "comparison.ss-pass2-reap-swap.cfg",
+  "mode": "comparison",
+  "meaning": "code-before-fix",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "TypeOK",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_HydrateOnlyCommitted",
+   "Inv_NoUploadAfterFailedProbe",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_NoSweepOverwrite",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_SavedTurnsKept",
+   "Inv_TurnBaseSaved",
+   "Inv_StoreNeverGoesBack",
+   "Inv_OnlyCopyNotDeleted",
+   "Inv_StoreNeverTorn",
+   "Inv_TurnSavedOnce"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "The reaper race on the second pass's code: the sweep deletes inside the temp root of a running hydrateSnapshot, the delete stops part-way, and the hydrate puts the damaged folder in place with its marker and reports success.",
+  "batch": "ss3",
+  "tlc": {
+   "comment": "comparison.ss-pass2-reap-swap (ss3; expected safety): The reaper race on the second pass's code: the sweep deletes inside the temp root of a running hydrateSnapshot, the delete stops part-way, and the hydrate puts the damaged folder in place with its marker and reports success.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"none\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "2",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"pass2\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"reap\"}",
+    "MaxEnvFaults": "1"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_HydrateOnlyCommitted",
+    "Inv_NoUploadAfterFailedProbe",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_NoSweepOverwrite",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_SavedTurnsKept",
+    "Inv_TurnBaseSaved",
+    "Inv_StoreNeverGoesBack",
+    "Inv_OnlyCopyNotDeleted",
+    "Inv_StoreNeverTorn",
+    "Inv_TurnSavedOnce"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "comparison.ss-pass2-reap-extract",
+  "module": "SnapshotStore",
+  "config": "comparison.ss-pass2-reap-extract.cfg",
+  "mode": "comparison",
+  "meaning": "code-before-fix",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "TypeOK",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_HydrateOnlyCommitted",
+   "Inv_NoUploadAfterFailedProbe",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_NoSweepOverwrite",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_SavedTurnsKept",
+   "Inv_TurnBaseSaved",
+   "Inv_StoreNeverGoesBack",
+   "Inv_OnlyCopyNotDeleted",
+   "Inv_StoreNeverTorn",
+   "Inv_TurnSavedOnce"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "The reaper race on the second pass's code, legacy hydrate: the damaged folder goes in place without a sentinel and the hydrate reports success.",
+  "batch": "ss3",
+  "tlc": {
+   "comment": "comparison.ss-pass2-reap-extract (ss3; expected safety): The reaper race on the second pass's code, legacy hydrate: the damaged folder goes in place without a sentinel and the hydrate reports success.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"legacy\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"pass2\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"reap\"}",
+    "MaxEnvFaults": "1"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_HydrateOnlyCommitted",
+    "Inv_NoUploadAfterFailedProbe",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_NoSweepOverwrite",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_SavedTurnsKept",
+    "Inv_TurnBaseSaved",
+    "Inv_StoreNeverGoesBack",
+    "Inv_OnlyCopyNotDeleted",
+    "Inv_StoreNeverTorn",
+    "Inv_TurnSavedOnce"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "fault.ss-legacy-no-condition",
+  "module": "SnapshotStore",
+  "config": "fault.ss-legacy-no-condition.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_VersionedNeverReplaced"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Fault legacy-no-condition: the legacy upload is unconditional again; after a stale probe it replaces a versioned commit, breaking Inv_VersionedNeverReplaced.",
+  "batch": "ss3",
+  "tlc": {
+   "comment": "fault.ss-legacy-no-condition (ss3; expected safety): Fault legacy-no-condition: the legacy upload is unconditional again; after a stale probe it replaces a versioned commit, breaking Inv_VersionedNeverReplaced.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"legacy\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"legacy-no-condition\"",
+    "Hostile": "{\"stale-probe\"}",
+    "MaxEnvFaults": "0"
+   },
+   "invariants": [
+    "Inv_VersionedNeverReplaced"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.iso-legacy-no-condition",
+  "module": "SnapshotStore",
+  "config": "ss.iso-legacy-no-condition.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_NoDehydrateUploadAfterFail",
+   "Inv_NoCheckpointUploadAfterFail",
+   "Inv_NoOther404Absent",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_HydrateOnlyCommitted",
+   "Inv_TurnBaseSaved",
+   "Inv_StoreNeverTorn",
+   "Inv_TurnSavedOnce"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Fault legacy-no-condition breaks no other guard invariant (the promises that a replaced versioned head breaks are left out).",
+  "batch": "ss3",
+  "tlc": {
+   "comment": "ss.iso-legacy-no-condition (ss3; expected PASS): Fault legacy-no-condition breaks no other guard invariant (the promises that a replaced versioned head breaks are left out).",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"legacy\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"legacy-no-condition\"",
+    "Hostile": "{\"stale-probe\"}",
+    "MaxEnvFaults": "0"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_NoDehydrateUploadAfterFail",
+    "Inv_NoCheckpointUploadAfterFail",
+    "Inv_NoOther404Absent",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_HydrateOnlyCommitted",
+    "Inv_TurnBaseSaved",
+    "Inv_StoreNeverTorn",
+    "Inv_TurnSavedOnce"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "fault.ss-reap-in-place",
+  "module": "SnapshotStore",
+  "config": "fault.ss-reap-in-place.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_TurnBaseSaved"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Fault reap-in-place: the reaper deletes inside a running hydrate's temp root again and the hydrate puts the damaged folder in place, breaking Inv_TurnBaseSaved.",
+  "batch": "ss3",
+  "tlc": {
+   "comment": "fault.ss-reap-in-place (ss3; expected safety): Fault reap-in-place: the reaper deletes inside a running hydrate's temp root again and the hydrate puts the damaged folder in place, breaking Inv_TurnBaseSaved.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"legacy\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"reap-in-place\"",
+    "Hostile": "{\"reap\"}",
+    "MaxEnvFaults": "1"
+   },
+   "invariants": [
+    "Inv_TurnBaseSaved"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.iso-reap-in-place",
+  "module": "SnapshotStore",
+  "config": "ss.iso-reap-in-place.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_NoDehydrateUploadAfterFail",
+   "Inv_NoCheckpointUploadAfterFail",
+   "Inv_NoOther404Absent",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_NoSweepOverwrite",
+   "Inv_HydrateOnlyCommitted",
+   "Inv_TurnSavedOnce"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Fault reap-in-place breaks no other guard invariant (the promises that a turn on a partial folder breaks are left out).",
+  "batch": "ss3",
+  "tlc": {
+   "comment": "ss.iso-reap-in-place (ss3; expected PASS): Fault reap-in-place breaks no other guard invariant (the promises that a turn on a partial folder breaks are left out).",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"legacy\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"reap-in-place\"",
+    "Hostile": "{\"reap\"}",
+    "MaxEnvFaults": "1"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_NoDehydrateUploadAfterFail",
+    "Inv_NoCheckpointUploadAfterFail",
+    "Inv_NoOther404Absent",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_NoSweepOverwrite",
+    "Inv_HydrateOnlyCommitted",
+    "Inv_TurnSavedOnce"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "fault.ss-torn-discard",
+  "module": "SnapshotStore",
+  "config": "fault.ss-torn-discard.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_TurnBaseSaved"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Fault torn-local-replace at the preamble's discard (the same helper as the four other sites): the folder is deleted in place again, breaking Inv_TurnBaseSaved.",
+  "batch": "ss3",
+  "tlc": {
+   "comment": "fault.ss-torn-discard (ss3; expected safety): Fault torn-local-replace at the preamble's discard (the same helper as the four other sites): the folder is deleted in place again, breaking Inv_TurnBaseSaved.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"none\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "2",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"torn-local-replace\"",
+    "Hostile": "{\"tear-discard\"}",
+    "MaxEnvFaults": "1"
+   },
+   "invariants": [
+    "Inv_TurnBaseSaved"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.iso-torn-discard",
+  "module": "SnapshotStore",
+  "config": "ss.iso-torn-discard.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_NoDehydrateUploadAfterFail",
+   "Inv_NoCheckpointUploadAfterFail",
+   "Inv_NoOther404Absent",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_NoSweepOverwrite",
+   "Inv_TurnSavedOnce"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Fault torn-local-replace at the preamble's discard breaks no other guard invariant.",
+  "batch": "ss3",
+  "tlc": {
+   "comment": "ss.iso-torn-discard (ss3; expected PASS): Fault torn-local-replace at the preamble's discard breaks no other guard invariant.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"none\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "2",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"torn-local-replace\"",
+    "Hostile": "{\"tear-discard\"}",
+    "MaxEnvFaults": "1"
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_NoDehydrateUploadAfterFail",
+    "Inv_NoCheckpointUploadAfterFail",
+    "Inv_NoOther404Absent",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_NoSweepOverwrite",
+    "Inv_TurnSavedOnce"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.ss-legacy-condition-lost",
+  "module": "SnapshotStore",
+  "config": "wit.ss-legacy-condition-lost.cfg",
+  "mode": "impl",
+  "meaning": "witness",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_NoLegacyCondLost"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Witness: a legacy upload loses its condition (the head changed after the probe) and writes nothing.",
+  "batch": "ss3",
+  "tlc": {
+   "comment": "wit.ss-legacy-condition-lost (ss3; expected safety): Witness: a legacy upload loses its condition (the head changed after the probe) and writes nothing.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"legacy\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"stale-probe\"}",
+    "MaxEnvFaults": "0"
+   },
+   "invariants": [
+    "W_NoLegacyCondLost"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.ss-reaped-hydrate-failed",
+  "module": "SnapshotStore",
+  "config": "wit.ss-reaped-hydrate-failed.cfg",
+  "mode": "impl",
+  "meaning": "witness",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_NoReapedHydrateFailed"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Witness: the reaper takes a running hydrate's temp root and the hydrate's install fails.",
+  "batch": "ss3",
+  "tlc": {
+   "comment": "wit.ss-reaped-hydrate-failed (ss3; expected safety): Witness: the reaper takes a running hydrate's temp root and the hydrate's install fails.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"legacy\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"reap\"}",
+    "MaxEnvFaults": "1"
+   },
+   "invariants": [
+    "W_NoReapedHydrateFailed"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.ss-slow-hydrate-installed",
+  "module": "SnapshotStore",
+  "config": "wit.ss-slow-hydrate-installed.cfg",
+  "mode": "impl",
+  "meaning": "witness",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_NoSlowHydrateInstalled"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Witness: a slow hydrate whose temp root the reaper did not take installs it, with other steps between its download and its install.",
+  "batch": "ss3",
+  "tlc": {
+   "comment": "wit.ss-slow-hydrate-installed (ss3; expected safety): Witness: a slow hydrate whose temp root the reaper did not take installs it, with other steps between its download and its install.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"legacy\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "TRUE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"reap\"}",
+    "MaxEnvFaults": "1"
+   },
+   "invariants": [
+    "W_NoSlowHydrateInstalled"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "op.fix",
+  "module": "OpeningPrompt",
+  "config": "op.fix.cfg",
+  "mode": "reviewed",
+  "expected": "PASS",
+  "meaning": "confirmed",
+  "note": "1.0.88 issue #513: every attempt keeps the bootstrap flag; promptRecorded says that a record step confirmed the record (an error after turn start, never an error before it); a gate's hold writes the record only when none exists; the worker reads no transcript. With early returned errors and both gates: the opening prompt is recorded exactly once, marked, and a real repeat is recorded",
+  "constants": {
+   "Mode": "\"fix\"",
+   "Fault": "\"none\"",
+   "MaxRetry": "3",
+   "ReadCanFail": "FALSE",
+   "ForeignHandoff": "TRUE",
+   "EarlyError": "TRUE",
+   "Gates": "{\"workspace\", \"budget\"}"
+  },
+  "invariants": [
+   "TypeOK",
+   "AtMostOnce",
+   "RecordedWhenStarted",
+   "Delivered",
+   "OpeningMarked",
+   "RepeatRecorded"
+  ],
+  "properties": [],
+  "section": "scenario-opening-prompt",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "MaxRetry": "3",
+    "ReadCanFail": "FALSE",
+    "ForeignHandoff": "TRUE",
+    "EarlyError": "TRUE",
+    "Gates": "{\"workspace\", \"budget\"}"
+   },
+   "invariants": [
+    "TypeOK",
+    "AtMostOnce",
+    "RecordedWhenStarted",
+    "Delivered",
+    "OpeningMarked",
+    "RepeatRecorded"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "comparison.op-transcript-records-once",
+  "module": "OpeningPrompt",
+  "config": "comparison.op-transcript-records-once.cfg",
+  "mode": "comparison",
+  "expected": "PASS",
+  "meaning": "reference-earlier-code",
+  "note": "the batch head before the fix (9f31fc9b), with a transcript read that works: the opening prompt is recorded once, marked, whenever its turn started",
+  "constants": {
+   "Mode": "\"transcript\"",
+   "Fault": "\"none\"",
+   "MaxRetry": "3",
+   "ReadCanFail": "FALSE",
+   "ForeignHandoff": "FALSE",
+   "EarlyError": "FALSE",
+   "Gates": "{}"
+  },
+  "invariants": [
+   "TypeOK",
+   "AtMostOnce",
+   "RecordedWhenStarted",
+   "OpeningMarked"
+  ],
+  "properties": [],
+  "section": "scenario-opening-prompt",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"transcript\"",
+    "Fault": "\"none\"",
+    "MaxRetry": "3",
+    "ReadCanFail": "FALSE",
+    "ForeignHandoff": "FALSE",
+    "EarlyError": "FALSE",
+    "Gates": "{}"
+   },
+   "invariants": [
+    "TypeOK",
+    "AtMostOnce",
+    "RecordedWhenStarted",
+    "OpeningMarked"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "comparison.op-transcript-own-handoff",
+  "module": "OpeningPrompt",
+  "config": "comparison.op-transcript-own-handoff.cfg",
+  "mode": "comparison",
+  "expected": "safety",
+  "meaning": "reference-earlier-code",
+  "note": "the batch head before the fix, a further trace: the opening prompt's own lossy handoff, whose fresh attempt and retries never start a turn, makes the worker skip a real repeat; violates RepeatRecorded",
+  "constants": {
+   "Mode": "\"transcript\"",
+   "Fault": "\"none\"",
+   "MaxRetry": "3",
+   "ReadCanFail": "FALSE",
+   "ForeignHandoff": "FALSE",
+   "EarlyError": "FALSE",
+   "Gates": "{}"
+  },
+  "invariants": [
+   "TypeOK",
+   "RepeatRecorded"
+  ],
+  "properties": [],
+  "section": "scenario-opening-prompt",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"transcript\"",
+    "Fault": "\"none\"",
+    "MaxRetry": "3",
+    "ReadCanFail": "FALSE",
+    "ForeignHandoff": "FALSE",
+    "EarlyError": "FALSE",
+    "Gates": "{}"
+   },
+   "invariants": [
+    "TypeOK",
+    "RepeatRecorded"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "comparison.op-transcript-foreign-handoff",
+  "module": "OpeningPrompt",
+  "config": "comparison.op-transcript-foreign-handoff.cfg",
+  "mode": "comparison",
+  "expected": "safety",
+  "meaning": "reference-earlier-code",
+  "note": "the batch head before the fix, audit finding 1: after another prompt's lossy handoff a real repeat of the opening prompt is skipped; violates RepeatRecorded",
+  "constants": {
+   "Mode": "\"transcript\"",
+   "Fault": "\"none\"",
+   "MaxRetry": "3",
+   "ReadCanFail": "FALSE",
+   "ForeignHandoff": "TRUE",
+   "EarlyError": "FALSE",
+   "Gates": "{}"
+  },
+  "invariants": [
+   "TypeOK",
+   "RepeatRecorded"
+  ],
+  "properties": [],
+  "section": "scenario-opening-prompt",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"transcript\"",
+    "Fault": "\"none\"",
+    "MaxRetry": "3",
+    "ReadCanFail": "FALSE",
+    "ForeignHandoff": "TRUE",
+    "EarlyError": "FALSE",
+    "Gates": "{}"
+   },
+   "invariants": [
+    "TypeOK",
+    "RepeatRecorded"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "comparison.op-transcript-read-fails",
+  "module": "OpeningPrompt",
+  "config": "comparison.op-transcript-read-fails.cfg",
+  "mode": "comparison",
+  "expected": "safety",
+  "meaning": "reference-earlier-code",
+  "note": "the batch head before the fix, audit finding 1: a transcript read that fails lets the fresh attempt after a lossy handoff record the opening prompt again; violates AtMostOnce",
+  "constants": {
+   "Mode": "\"transcript\"",
+   "Fault": "\"none\"",
+   "MaxRetry": "3",
+   "ReadCanFail": "TRUE",
+   "ForeignHandoff": "FALSE",
+   "EarlyError": "FALSE",
+   "Gates": "{}"
+  },
+  "invariants": [
+   "TypeOK",
+   "AtMostOnce"
+  ],
+  "properties": [],
+  "section": "scenario-opening-prompt",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"transcript\"",
+    "Fault": "\"none\"",
+    "MaxRetry": "3",
+    "ReadCanFail": "TRUE",
+    "ForeignHandoff": "FALSE",
+    "EarlyError": "FALSE",
+    "Gates": "{}"
+   },
+   "invariants": [
+    "TypeOK",
+    "AtMostOnce"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "comparison.op-first-only-missing-row",
+  "module": "OpeningPrompt",
+  "config": "comparison.op-first-only-missing-row.cfg",
+  "mode": "comparison",
+  "expected": "safety",
+  "meaning": "reference-earlier-code",
+  "note": "known limit: a retry that 1.0.87 or older built has no flag, so a first attempt that failed before its record leaves no row; violates RecordedWhenStarted",
+  "constants": {
+   "Mode": "\"first_only\"",
+   "Fault": "\"none\"",
+   "MaxRetry": "3",
+   "ReadCanFail": "FALSE",
+   "ForeignHandoff": "FALSE",
+   "EarlyError": "FALSE",
+   "Gates": "{}"
+  },
+  "invariants": [
+   "TypeOK",
+   "RecordedWhenStarted"
+  ],
+  "properties": [],
+  "section": "scenario-opening-prompt",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"first_only\"",
+    "Fault": "\"none\"",
+    "MaxRetry": "3",
+    "ReadCanFail": "FALSE",
+    "ForeignHandoff": "FALSE",
+    "EarlyError": "FALSE",
+    "Gates": "{}"
+   },
+   "invariants": [
+    "TypeOK",
+    "RecordedWhenStarted"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "comparison.op-first-only-second-copy",
+  "module": "OpeningPrompt",
+  "config": "comparison.op-first-only-second-copy.cfg",
+  "mode": "comparison",
+  "expected": "safety",
+  "meaning": "reference-earlier-code",
+  "note": "known limit: a fresh attempt after a lossy handoff that 1.0.87 or older built is recorded as an ordinary message; violates AtMostOnce",
+  "constants": {
+   "Mode": "\"first_only\"",
+   "Fault": "\"none\"",
+   "MaxRetry": "3",
+   "ReadCanFail": "FALSE",
+   "ForeignHandoff": "FALSE",
+   "EarlyError": "FALSE",
+   "Gates": "{}"
+  },
+  "invariants": [
+   "TypeOK",
+   "AtMostOnce"
+  ],
+  "properties": [],
+  "section": "scenario-opening-prompt",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"first_only\"",
+    "Fault": "\"none\"",
+    "MaxRetry": "3",
+    "ReadCanFail": "FALSE",
+    "ForeignHandoff": "FALSE",
+    "EarlyError": "FALSE",
+    "Gates": "{}"
+   },
+   "invariants": [
+    "TypeOK",
+    "AtMostOnce"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.op-no-recorded",
+  "module": "OpeningPrompt",
+  "config": "fault.op-no-recorded.cfg",
+  "mode": "deliberate",
+  "expected": "safety",
+  "meaning": "deliberate",
+  "note": "deliberate fault: the orchestration never sends promptRecorded; trips AtMostOnce",
+  "constants": {
+   "Mode": "\"fix\"",
+   "Fault": "\"no_recorded\"",
+   "MaxRetry": "3",
+   "ReadCanFail": "FALSE",
+   "ForeignHandoff": "FALSE",
+   "EarlyError": "FALSE",
+   "Gates": "{}"
+  },
+  "invariants": [
+   "TypeOK",
+   "AtMostOnce"
+  ],
+  "properties": [],
+  "section": "scenario-opening-prompt",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"fix\"",
+    "Fault": "\"no_recorded\"",
+    "MaxRetry": "3",
+    "ReadCanFail": "FALSE",
+    "ForeignHandoff": "FALSE",
+    "EarlyError": "FALSE",
+    "Gates": "{}"
+   },
+   "invariants": [
+    "TypeOK",
+    "AtMostOnce"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.op-retry-never-records",
+  "module": "OpeningPrompt",
+  "config": "fault.op-retry-never-records.cfg",
+  "mode": "deliberate",
+  "expected": "safety",
+  "meaning": "deliberate",
+  "note": "deliberate fault: the worker gives the opening prompt's record to turn start on a first attempt only; trips RecordedWhenStarted",
+  "constants": {
+   "Mode": "\"fix\"",
+   "Fault": "\"retry_never_records\"",
+   "MaxRetry": "3",
+   "ReadCanFail": "FALSE",
+   "ForeignHandoff": "FALSE",
+   "EarlyError": "FALSE",
+   "Gates": "{}"
+  },
+  "invariants": [
+   "TypeOK",
+   "RecordedWhenStarted"
+  ],
+  "properties": [],
+  "section": "scenario-opening-prompt",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"fix\"",
+    "Fault": "\"retry_never_records\"",
+    "MaxRetry": "3",
+    "ReadCanFail": "FALSE",
+    "ForeignHandoff": "FALSE",
+    "EarlyError": "FALSE",
+    "Gates": "{}"
+   },
+   "invariants": [
+    "TypeOK",
+    "RecordedWhenStarted"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "wit.op-retry-records",
+  "module": "OpeningPrompt",
+  "config": "wit.op-retry-records.cfg",
+  "mode": "witness",
+  "expected": "safety",
+  "meaning": "witness",
+  "note": "non-vacuity witness: a retry of the opening prompt writes its record",
+  "constants": {
+   "Mode": "\"fix\"",
+   "Fault": "\"none\"",
+   "MaxRetry": "3",
+   "ReadCanFail": "FALSE",
+   "ForeignHandoff": "TRUE",
+   "EarlyError": "TRUE",
+   "Gates": "{\"workspace\", \"budget\"}"
+  },
+  "invariants": [
+   "TypeOK",
+   "Wit_RetryRecords"
+  ],
+  "properties": [],
+  "section": "scenario-opening-prompt",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "MaxRetry": "3",
+    "ReadCanFail": "FALSE",
+    "ForeignHandoff": "TRUE",
+    "EarlyError": "TRUE",
+    "Gates": "{\"workspace\", \"budget\"}"
+   },
+   "invariants": [
+    "TypeOK",
+    "Wit_RetryRecords"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "wit.op-fresh-attempt-skips",
+  "module": "OpeningPrompt",
+  "config": "wit.op-fresh-attempt-skips.cfg",
+  "mode": "witness",
+  "expected": "safety",
+  "meaning": "witness",
+  "note": "non-vacuity witness: the fresh attempt after a lossy handoff carries promptRecorded, starts its turn and writes nothing; the prompt stays recorded once",
+  "constants": {
+   "Mode": "\"fix\"",
+   "Fault": "\"none\"",
+   "MaxRetry": "3",
+   "ReadCanFail": "FALSE",
+   "ForeignHandoff": "TRUE",
+   "EarlyError": "TRUE",
+   "Gates": "{\"workspace\", \"budget\"}"
+  },
+  "invariants": [
+   "TypeOK",
+   "Wit_FreshAttemptSkips"
+  ],
+  "properties": [],
+  "section": "scenario-opening-prompt",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "MaxRetry": "3",
+    "ReadCanFail": "FALSE",
+    "ForeignHandoff": "TRUE",
+    "EarlyError": "TRUE",
+    "Gates": "{\"workspace\", \"budget\"}"
+   },
+   "invariants": [
+    "TypeOK",
+    "Wit_FreshAttemptSkips"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "wit.op-repeat-after-foreign-handoff",
+  "module": "OpeningPrompt",
+  "config": "wit.op-repeat-after-foreign-handoff.cfg",
+  "mode": "witness",
+  "expected": "safety",
+  "meaning": "witness",
+  "note": "non-vacuity witness: a real repeat after another prompt's lossy handoff is recorded",
+  "constants": {
+   "Mode": "\"fix\"",
+   "Fault": "\"none\"",
+   "MaxRetry": "3",
+   "ReadCanFail": "FALSE",
+   "ForeignHandoff": "TRUE",
+   "EarlyError": "TRUE",
+   "Gates": "{\"workspace\", \"budget\"}"
+  },
+  "invariants": [
+   "TypeOK",
+   "Wit_RepeatAfterForeignHandoff"
+  ],
+  "properties": [],
+  "section": "scenario-opening-prompt",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "MaxRetry": "3",
+    "ReadCanFail": "FALSE",
+    "ForeignHandoff": "TRUE",
+    "EarlyError": "TRUE",
+    "Gates": "{\"workspace\", \"budget\"}"
+   },
+   "invariants": [
+    "TypeOK",
+    "Wit_RepeatAfterForeignHandoff"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "comparison.op-returned-records-once",
+  "module": "OpeningPrompt",
+  "config": "comparison.op-returned-records-once.cfg",
+  "mode": "comparison",
+  "expected": "PASS",
+  "meaning": "reference-earlier-code",
+  "note": "the batch head at 1dd04397, with no early returned error and no gate: the opening prompt is recorded once, marked, and a real repeat is recorded",
+  "constants": {
+   "Mode": "\"returned\"",
+   "Fault": "\"none\"",
+   "MaxRetry": "3",
+   "ReadCanFail": "FALSE",
+   "ForeignHandoff": "TRUE",
+   "EarlyError": "FALSE",
+   "Gates": "{}"
+  },
+  "invariants": [
+   "TypeOK",
+   "AtMostOnce",
+   "RecordedWhenStarted",
+   "Delivered",
+   "OpeningMarked",
+   "RepeatRecorded"
+  ],
+  "properties": [],
+  "section": "scenario-opening-prompt",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"returned\"",
+    "Fault": "\"none\"",
+    "MaxRetry": "3",
+    "ReadCanFail": "FALSE",
+    "ForeignHandoff": "TRUE",
+    "EarlyError": "FALSE",
+    "Gates": "{}"
+   },
+   "invariants": [
+    "TypeOK",
+    "AtMostOnce",
+    "RecordedWhenStarted",
+    "Delivered",
+    "OpeningMarked",
+    "RepeatRecorded"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "comparison.op-returned-early-error",
+  "module": "OpeningPrompt",
+  "config": "comparison.op-returned-early-error.cfg",
+  "mode": "comparison",
+  "expected": "safety",
+  "meaning": "reference-earlier-code",
+  "note": "the batch head at 1dd04397, delta review blocker 1: an error returned before turn start sets promptRecorded, and the retry that completes records nothing; violates Delivered",
+  "constants": {
+   "Mode": "\"returned\"",
+   "Fault": "\"none\"",
+   "MaxRetry": "3",
+   "ReadCanFail": "FALSE",
+   "ForeignHandoff": "FALSE",
+   "EarlyError": "TRUE",
+   "Gates": "{}"
+  },
+  "invariants": [
+   "TypeOK",
+   "Delivered"
+  ],
+  "properties": [],
+  "section": "scenario-opening-prompt",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"returned\"",
+    "Fault": "\"none\"",
+    "MaxRetry": "3",
+    "ReadCanFail": "FALSE",
+    "ForeignHandoff": "FALSE",
+    "EarlyError": "TRUE",
+    "Gates": "{}"
+   },
+   "invariants": [
+    "TypeOK",
+    "Delivered"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "comparison.op-returned-workspace-hold-lost",
+  "module": "OpeningPrompt",
+  "config": "comparison.op-returned-workspace-hold-lost.cfg",
+  "mode": "comparison",
+  "expected": "safety",
+  "meaning": "reference-earlier-code",
+  "note": "the batch head at 1dd04397, delta review blocker 2: the workspace gate holds a retry whose first attempt threw before turn start, and the hold path takes the retry for recorded; violates Delivered",
+  "constants": {
+   "Mode": "\"returned\"",
+   "Fault": "\"none\"",
+   "MaxRetry": "3",
+   "ReadCanFail": "FALSE",
+   "ForeignHandoff": "FALSE",
+   "EarlyError": "FALSE",
+   "Gates": "{\"workspace\"}"
+  },
+  "invariants": [
+   "TypeOK",
+   "Delivered"
+  ],
+  "properties": [],
+  "section": "scenario-opening-prompt",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"returned\"",
+    "Fault": "\"none\"",
+    "MaxRetry": "3",
+    "ReadCanFail": "FALSE",
+    "ForeignHandoff": "FALSE",
+    "EarlyError": "FALSE",
+    "Gates": "{\"workspace\"}"
+   },
+   "invariants": [
+    "TypeOK",
+    "Delivered"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "comparison.op-returned-workspace-hold-twice",
+  "module": "OpeningPrompt",
+  "config": "comparison.op-returned-workspace-hold-twice.cfg",
+  "mode": "comparison",
+  "expected": "safety",
+  "meaning": "reference-earlier-code",
+  "note": "the batch head at 1dd04397, delta review blocker 2: the workspace gate holds the fresh attempt after a lossy handoff (retry count 0) whose prompt is recorded, and the hold path writes a second record; violates AtMostOnce",
+  "constants": {
+   "Mode": "\"returned\"",
+   "Fault": "\"none\"",
+   "MaxRetry": "3",
+   "ReadCanFail": "FALSE",
+   "ForeignHandoff": "FALSE",
+   "EarlyError": "FALSE",
+   "Gates": "{\"workspace\"}"
+  },
+  "invariants": [
+   "TypeOK",
+   "AtMostOnce"
+  ],
+  "properties": [],
+  "section": "scenario-opening-prompt",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"returned\"",
+    "Fault": "\"none\"",
+    "MaxRetry": "3",
+    "ReadCanFail": "FALSE",
+    "ForeignHandoff": "FALSE",
+    "EarlyError": "FALSE",
+    "Gates": "{\"workspace\"}"
+   },
+   "invariants": [
+    "TypeOK",
+    "AtMostOnce"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "comparison.op-returned-budget-hold-twice",
+  "module": "OpeningPrompt",
+  "config": "comparison.op-returned-budget-hold-twice.cfg",
+  "mode": "comparison",
+  "expected": "safety",
+  "meaning": "reference-earlier-code",
+  "note": "the batch head at 1dd04397, delta review blocker 2: the budget gate holds a later attempt whose prompt is recorded, and the hold path writes a second record; violates AtMostOnce",
+  "constants": {
+   "Mode": "\"returned\"",
+   "Fault": "\"none\"",
+   "MaxRetry": "3",
+   "ReadCanFail": "FALSE",
+   "ForeignHandoff": "FALSE",
+   "EarlyError": "FALSE",
+   "Gates": "{\"budget\"}"
+  },
+  "invariants": [
+   "TypeOK",
+   "AtMostOnce"
+  ],
+  "properties": [],
+  "section": "scenario-opening-prompt",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"returned\"",
+    "Fault": "\"none\"",
+    "MaxRetry": "3",
+    "ReadCanFail": "FALSE",
+    "ForeignHandoff": "FALSE",
+    "EarlyError": "FALSE",
+    "Gates": "{\"budget\"}"
+   },
+   "invariants": [
+    "TypeOK",
+    "AtMostOnce"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.op-bit-on-return",
+  "module": "OpeningPrompt",
+  "config": "fault.op-bit-on-return.cfg",
+  "mode": "deliberate",
+  "expected": "safety",
+  "meaning": "deliberate",
+  "note": "deliberate fault: every returned error sets promptRecorded; an error before turn start then loses the record; trips Delivered",
+  "constants": {
+   "Mode": "\"fix\"",
+   "Fault": "\"bit_on_return\"",
+   "MaxRetry": "3",
+   "ReadCanFail": "FALSE",
+   "ForeignHandoff": "FALSE",
+   "EarlyError": "TRUE",
+   "Gates": "{}"
+  },
+  "invariants": [
+   "TypeOK",
+   "Delivered"
+  ],
+  "properties": [],
+  "section": "scenario-opening-prompt",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"fix\"",
+    "Fault": "\"bit_on_return\"",
+    "MaxRetry": "3",
+    "ReadCanFail": "FALSE",
+    "ForeignHandoff": "FALSE",
+    "EarlyError": "TRUE",
+    "Gates": "{}"
+   },
+   "invariants": [
+    "TypeOK",
+    "Delivered"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.op-ignores-row",
+  "module": "OpeningPrompt",
+  "config": "fault.op-ignores-row.cfg",
+  "mode": "deliberate",
+  "expected": "safety",
+  "meaning": "deliberate",
+  "note": "deliberate fault: an attempt that ends before its turn start does not read the session row; after an attempt that threw after its turn start, a hold or an early returned error leads to a second record; trips AtMostOnce",
+  "constants": {
+   "Mode": "\"fix\"",
+   "Fault": "\"ignores_row\"",
+   "MaxRetry": "3",
+   "ReadCanFail": "FALSE",
+   "ForeignHandoff": "FALSE",
+   "EarlyError": "TRUE",
+   "Gates": "{\"workspace\", \"budget\"}"
+  },
+  "invariants": [
+   "TypeOK",
+   "AtMostOnce"
+  ],
+  "properties": [],
+  "section": "scenario-opening-prompt",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"fix\"",
+    "Fault": "\"ignores_row\"",
+    "MaxRetry": "3",
+    "ReadCanFail": "FALSE",
+    "ForeignHandoff": "FALSE",
+    "EarlyError": "TRUE",
+    "Gates": "{\"workspace\", \"budget\"}"
+   },
+   "invariants": [
+    "TypeOK",
+    "AtMostOnce"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "fault.op-hold-ignores-bit",
+  "module": "OpeningPrompt",
+  "config": "fault.op-hold-ignores-bit.cfg",
+  "mode": "deliberate",
+  "expected": "safety",
+  "meaning": "deliberate",
+  "note": "deliberate fault: the hold path reads only the session row; a hold after an error that raised the turn index writes a second record; trips AtMostOnce",
+  "constants": {
+   "Mode": "\"fix\"",
+   "Fault": "\"hold_ignores_bit\"",
+   "MaxRetry": "3",
+   "ReadCanFail": "FALSE",
+   "ForeignHandoff": "FALSE",
+   "EarlyError": "TRUE",
+   "Gates": "{\"workspace\", \"budget\"}"
+  },
+  "invariants": [
+   "TypeOK",
+   "AtMostOnce"
+  ],
+  "properties": [],
+  "section": "scenario-opening-prompt",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"fix\"",
+    "Fault": "\"hold_ignores_bit\"",
+    "MaxRetry": "3",
+    "ReadCanFail": "FALSE",
+    "ForeignHandoff": "FALSE",
+    "EarlyError": "TRUE",
+    "Gates": "{\"workspace\", \"budget\"}"
+   },
+   "invariants": [
+    "TypeOK",
+    "AtMostOnce"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "wit.op-early-error-retry-records",
+  "module": "OpeningPrompt",
+  "config": "wit.op-early-error-retry-records.cfg",
+  "mode": "witness",
+  "expected": "safety",
+  "meaning": "witness",
+  "note": "non-vacuity witness: after an error returned before turn start, a later attempt writes the record and completes",
+  "constants": {
+   "Mode": "\"fix\"",
+   "Fault": "\"none\"",
+   "MaxRetry": "3",
+   "ReadCanFail": "FALSE",
+   "ForeignHandoff": "TRUE",
+   "EarlyError": "TRUE",
+   "Gates": "{\"workspace\", \"budget\"}"
+  },
+  "invariants": [
+   "TypeOK",
+   "Wit_EarlyErrorRetryRecords"
+  ],
+  "properties": [],
+  "section": "scenario-opening-prompt",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "MaxRetry": "3",
+    "ReadCanFail": "FALSE",
+    "ForeignHandoff": "TRUE",
+    "EarlyError": "TRUE",
+    "Gates": "{\"workspace\", \"budget\"}"
+   },
+   "invariants": [
+    "TypeOK",
+    "Wit_EarlyErrorRetryRecords"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "wit.op-early-error-knows-by-row",
+  "module": "OpeningPrompt",
+  "config": "wit.op-early-error-knows-by-row.cfg",
+  "mode": "witness",
+  "expected": "safety",
+  "meaning": "witness",
+  "note": "non-vacuity witness: an attempt records the prompt and throws, its retry returns an error before turn start and learns from the session row that the record exists; a later attempt completes and writes nothing",
+  "constants": {
+   "Mode": "\"fix\"",
+   "Fault": "\"none\"",
+   "MaxRetry": "3",
+   "ReadCanFail": "FALSE",
+   "ForeignHandoff": "TRUE",
+   "EarlyError": "TRUE",
+   "Gates": "{\"workspace\", \"budget\"}"
+  },
+  "invariants": [
+   "TypeOK",
+   "Wit_EarlyErrorKnowsByRow"
+  ],
+  "properties": [],
+  "section": "scenario-opening-prompt",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "MaxRetry": "3",
+    "ReadCanFail": "FALSE",
+    "ForeignHandoff": "TRUE",
+    "EarlyError": "TRUE",
+    "Gates": "{\"workspace\", \"budget\"}"
+   },
+   "invariants": [
+    "TypeOK",
+    "Wit_EarlyErrorKnowsByRow"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "wit.op-hold-records-later-attempt",
+  "module": "OpeningPrompt",
+  "config": "wit.op-hold-records-later-attempt.cfg",
+  "mode": "witness",
+  "expected": "safety",
+  "meaning": "witness",
+  "note": "non-vacuity witness: a gate holds a later attempt whose prompt has no record, and the hold path writes it",
+  "constants": {
+   "Mode": "\"fix\"",
+   "Fault": "\"none\"",
+   "MaxRetry": "3",
+   "ReadCanFail": "FALSE",
+   "ForeignHandoff": "TRUE",
+   "EarlyError": "TRUE",
+   "Gates": "{\"workspace\", \"budget\"}"
+  },
+  "invariants": [
+   "TypeOK",
+   "Wit_HoldRecordsLaterAttempt"
+  ],
+  "properties": [],
+  "section": "scenario-opening-prompt",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "MaxRetry": "3",
+    "ReadCanFail": "FALSE",
+    "ForeignHandoff": "TRUE",
+    "EarlyError": "TRUE",
+    "Gates": "{\"workspace\", \"budget\"}"
+   },
+   "invariants": [
+    "TypeOK",
+    "Wit_HoldRecordsLaterAttempt"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "wit.op-hold-skips-by-bit",
+  "module": "OpeningPrompt",
+  "config": "wit.op-hold-skips-by-bit.cfg",
+  "mode": "witness",
+  "expected": "safety",
+  "meaning": "witness",
+  "note": "non-vacuity witness: a gate holds an attempt that carries promptRecorded, and the hold path writes nothing",
+  "constants": {
+   "Mode": "\"fix\"",
+   "Fault": "\"none\"",
+   "MaxRetry": "3",
+   "ReadCanFail": "FALSE",
+   "ForeignHandoff": "TRUE",
+   "EarlyError": "TRUE",
+   "Gates": "{\"workspace\", \"budget\"}"
+  },
+  "invariants": [
+   "TypeOK",
+   "Wit_HoldSkipsByBit"
+  ],
+  "properties": [],
+  "section": "scenario-opening-prompt",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "MaxRetry": "3",
+    "ReadCanFail": "FALSE",
+    "ForeignHandoff": "TRUE",
+    "EarlyError": "TRUE",
+    "Gates": "{\"workspace\", \"budget\"}"
+   },
+   "invariants": [
+    "TypeOK",
+    "Wit_HoldSkipsByBit"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "wit.op-hold-skips-by-row",
+  "module": "OpeningPrompt",
+  "config": "wit.op-hold-skips-by-row.cfg",
+  "mode": "witness",
+  "expected": "safety",
+  "meaning": "witness",
+  "note": "non-vacuity witness: a gate holds a retry of an attempt that threw after its turn start; the session row says the turn started, and the hold path writes nothing",
+  "constants": {
+   "Mode": "\"fix\"",
+   "Fault": "\"none\"",
+   "MaxRetry": "3",
+   "ReadCanFail": "FALSE",
+   "ForeignHandoff": "TRUE",
+   "EarlyError": "TRUE",
+   "Gates": "{\"workspace\", \"budget\"}"
+  },
+  "invariants": [
+   "TypeOK",
+   "Wit_HoldSkipsByRow"
+  ],
+  "properties": [],
+  "section": "scenario-opening-prompt",
+  "tlc": {
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"fix\"",
+    "Fault": "\"none\"",
+    "MaxRetry": "3",
+    "ReadCanFail": "FALSE",
+    "ForeignHandoff": "TRUE",
+    "EarlyError": "TRUE",
+    "Gates": "{\"workspace\", \"budget\"}"
+   },
+   "invariants": [
+    "TypeOK",
+    "Wit_HoldSkipsByRow"
+   ],
+   "properties": [],
+   "deadlock": false
   }
  }
 ]

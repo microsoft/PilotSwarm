@@ -1363,6 +1363,7 @@ export class PilotSwarmWorker {
         const evictAfterMs = Number.isFinite(rawEvictMs) ? rawEvictMs : 2_100_000; // 35 min
         if (evictAfterMs > 0 && this.sessionStore) {
             this._evictionTimer = setInterval(() => {
+                // TLA+: docs/formal/session-consistency/TurnConsistency.tla Sweep
                 void this.sessionManager.sweepIdleSessions(evictAfterMs)
                     .then((count) => {
                         if (count > 0) {
@@ -1485,6 +1486,7 @@ export class PilotSwarmWorker {
      * so the caller exits whatever the database does. The configuration and
      * heartbeat timer stops once the runtime has drained.
      */
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Sweep, Crash
     async gracefulShutdown(): Promise<void> {
         this._stopRequested = true;
         // Before the runtime drain: a turn the drain cancels from here on is cut, not saved (session-proxy runTurn).

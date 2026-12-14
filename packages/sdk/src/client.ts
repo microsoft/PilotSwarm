@@ -37,7 +37,7 @@ import type { FactStore } from "./facts-store.js";
 import { resolveStorageConfig } from "./storage-config.js";
 import { getDuroxideStorageProvider, getRuntimeStorageProvider } from "./storage-providers.js";
 import {
-    resolvePendingQuestion, deriveStatusFromCmsAndRuntime, shouldRecordWorkflowControllerFailed, shouldSyncCompletedStatus, shouldSyncFailedStatus,
+    resolvePendingQuestion, resolveStaleRunningRowRecovery, deriveStatusFromCmsAndRuntime, shouldRecordWorkflowControllerFailed, shouldSyncCompletedStatus, shouldSyncFailedStatus,
 } from "./session-status.js";
 import { assertUnambiguousProvider, isWebOptions, type PilotSwarmWebOptions } from "./web/api-connection.js";
 import { WebPilotSwarmClient } from "./web/web-client.js";
@@ -690,6 +690,21 @@ export class PilotSwarmClient {
     }
 
     async deleteSession(sessionId: string): Promise<void> {
+        return this._deleteSession(sessionId);
+    }
+
+    /**
+     * @internal
+     * Delete a session and its descendants. When `skipSelfOrchestrationCancel`
+     * is true (used by a session's own orchestration delete activity in 1.0.88+),
+     * descendants are still cancelled via Duroxide, while the target session's
+     * own orchestration is left to commit its command response and return
+     * `"deleted"` itself.
+     */
+    async _deleteSession(
+        sessionId: string,
+        opts?: { skipSelfOrchestrationCancel?: boolean },
+    ): Promise<void> {
         // Guard: refuse to delete system sessions (CMS will also throw)
         const session = await this._catalog.getSession(sessionId);
         if (session?.isSystem) {
@@ -716,7 +731,7 @@ export class PilotSwarmClient {
             }
         }
 
-        await this._deleteOneSession(sessionId, visited);
+        await this._deleteOneSession(sessionId, visited, opts?.skipSelfOrchestrationCancel === true);
     }
 
     /**
@@ -725,7 +740,11 @@ export class PilotSwarmClient {
      * (blocking any in-flight spawn) and scans direct child Workflows and bare
      * claims before cancelling the controller.
      */
-    private async _deleteOneSession(sessionId: string, visited: Set<string> = new Set()): Promise<void> {
+    private async _deleteOneSession(
+        sessionId: string,
+        visited: Set<string> = new Set(),
+        skipOrchestrationCancel = false,
+    ): Promise<void> {
         if (visited.has(sessionId)) return;
         visited.add(sessionId);
         const existing = await this._catalog.getSession(sessionId);
@@ -734,6 +753,7 @@ export class PilotSwarmClient {
         this.nestingLevels.delete(sessionId);
 
         // CMS: soft-delete (source of truth)
+        // TLA+: docs/formal/session-consistency/TurnConsistency.tla Delete
         await this._catalog.softDeleteSession(sessionId);
         this.sessionEventHandles.get(sessionId)?._closeEventSubscriptions();
         this.sessionEventHandles.delete(sessionId);
@@ -761,9 +781,10 @@ export class PilotSwarmClient {
             }
         }
 
-        // Duroxide: cancel orchestration (best effort)
+        // Duroxide: cancel orchestration (best effort), unless this session's
+        // own orchestration is completing a graceful delete.
         const orchestrationId = `session-${sessionId}`;
-        if (this.duroxideClient) {
+        if (!skipOrchestrationCancel && this.duroxideClient) {
             try {
                 await this.duroxideClient.cancelInstance(orchestrationId, "Session deleted");
             } catch {}
@@ -1411,6 +1432,7 @@ export class PilotSwarmClient {
 
     /** @internal */
     async _getSessionInfo(sessionId: string, options?: { includeResultSource?: boolean }): Promise<PilotSwarmSessionInfo> {
+        // TLA+: docs/formal/session-consistency/TurnConsistency.tla ClientReadRow
         const cmsRow = await this._catalog.getSession(sessionId);
 
         // Merge with live customStatus for real-time fields
@@ -1420,6 +1442,7 @@ export class PilotSwarmClient {
 
         if (this.duroxideClient) {
             try {
+                // TLA+: docs/formal/session-consistency/TurnConsistency.tla ClientReadStatus
                 orchStatus = await this.duroxideClient.getStatus(orchestrationId);
                 if (orchStatus.customStatus) {
                     try {
@@ -1497,31 +1520,29 @@ export class PilotSwarmClient {
             const message = typeof customStatus?.error === "string" && customStatus.error.trim() ? customStatus.error.trim() : null;
             const store = this._catalog?.workflowStore?.() ?? null;
             await store?.recordControllerFailed({ workflowSessionId: sessionId, message }).catch(() => {});
-        } else if (
-            cmsRow
-            // A workflow's row is written by the workflow store; a failed one is its run's end (F-C2, see
-            // resolveStaleRunningRowRecovery).
-            && cmsRow.sessionKind !== "workflow"
-            && orchStatus.status === "Running"
-            && (cmsRow.state === "error" || cmsRow.state === "failed")
-        ) {
-            const recoveredState =
-                typeof customStatus?.status === "string"
-                    && customStatus.status !== "error"
-                    && customStatus.status !== "failed"
-                    ? customStatus.status
-                    : "running";
-            await this._catalog.updateSession(sessionId, {
-                state: recoveredState,
-                lastError: null,
-                ...(recoveredState === "waiting" || recoveredState === "input_required"
-                    ? {}
-                    : { waitReason: null }),
-            }).catch(() => {});
+        } else if (cmsRow) {
+            // TLA+: docs/formal/session-orchestration/OwnedRetry.tla StatusRead
+            // TLA+: docs/formal/session-consistency/TurnConsistency.tla ClientReadStatus
+            const recoveredState = resolveStaleRunningRowRecovery({
+                rowState: cmsRow.state,
+                status: customStatus?.status,
+                orchestrationStatus: orchStatus.status,
+                sessionKind: cmsRow.sessionKind,
+            });
+            if (recoveredState) {
+                // TLA+: docs/formal/session-consistency/TurnConsistency.tla ClientWrite
+                await this._catalog.updateSession(sessionId, {
+                    state: recoveredState,
+                    lastError: null,
+                    ...(recoveredState === "waiting" || recoveredState === "input_required"
+                        ? {}
+                        : { waitReason: null }),
+                }).catch(() => {});
+            }
         }
 
         const effectiveError = (status === "error" || status === "failed")
-            ? (orchStatus.status === "Failed" ? orchStatus.error : (cmsRow?.lastError ?? undefined))
+            ? (orchStatus.status === "Failed" ? orchStatus.error : (customStatus?.error ?? cmsRow?.lastError ?? undefined))
             : undefined;
         const completedResponse = customStatus.turnResult?.type === "completed"
             ? customStatus.turnResult

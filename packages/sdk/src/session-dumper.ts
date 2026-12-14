@@ -208,6 +208,15 @@ export class SessionDumper {
                             lines.push(``);
                             lines.push(`> ${escapeContent(body.trim()).split("\n").join("\n> ")}`);
                         }
+                    } else if (data?.bootstrap === true) {
+                        // Issue 513: the session's opening prompt, sent by an agent, an agent definition or a
+                        // Workflow. It is named after its sender, never printed as a person's message.
+                        const from = typeof data?.sender?.display === "string" && data.sender.display.trim()
+                            ? ` (${data.sender.display.trim()}):`
+                            : "";
+                        lines.push(from ? `**\`${t}\`** 🚩 **First prompt**${from}` : `**\`${t}\`** 🚩 **First prompt:**`);
+                        lines.push(``);
+                        lines.push(`> ${escapeContent(clean).split("\n").join("\n> ")}`);
                     } else {
                         lines.push(`**\`${t}\`** 👤 **User:**`);
                         lines.push(``);

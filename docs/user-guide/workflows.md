@@ -330,8 +330,8 @@ not clean definition test benches as ordinary finished Workflows.
 
 **What just happened:** every save made a new revision, and each Workflow ran
 the revision it was started from. You can start any valid revision again, and
-a definition can have many Workflows running at once. A session can run up to
-50 sub-agents and Workflows at the same time.
+a definition can have many Workflows running at once. A session can hold up to
+100 sub-agents that have not ended (idle ones included) and active Workflows at the same time.
 
 **On a phone** the Workflow panel replaces the session, with the same header,
 graph, timeline and panels:
@@ -547,7 +547,7 @@ and an agent step sits at its Workflow's level.
    *Why:* delegating must not be a way around the limits that the Workflow's
    author set.
 7. **Width is limited too:**
-   - at most 50 sub-agents and Workflows running at once per session;
+   - at most 100 sub-agents that have not ended (idle ones included) and active Workflows per session;
    - per Workflow: 64 branches in one parallel step with 16 running at once,
      100 steps, and 1,000 step visits by default (10,000 at most).
 
@@ -882,7 +882,7 @@ Errors to fix and retry: `DEFINITION_INVALID` (the revision cannot start),
 (someone saved since you read), `DEFINITION_LOCKED` (a package definition),
 `DEFINITION_IN_USE` (an active Workflow runs the definition or names it in a `spawn` state; ask the person — they stop or cancel it first, or wait for it to end),
 `WORKFLOW_SCRIPTS_DISABLED` (this deployment runs no scripts) and
-`CHILD_LIMIT` (the session runs 50 sub-agents and Workflows already).
+`CHILD_LIMIT` (the session already has 100 sub-agents that have not ended and active Workflows).
 Copying a package definition is a person's action. Deleting one of this
 session's own definitions works from `workflow_definition` `delete` or from the
 Workflow tab; finished Workflows keep their pinned revision copies.

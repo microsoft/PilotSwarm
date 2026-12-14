@@ -21,7 +21,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { systemChildAgentUUID } from "../agent-loader.js";
-import { WORKFLOW_CHILD_BUDGET_MAX } from "../child-budget.js";
+import { childBudgetWords, WORKFLOW_CHILD_BUDGET_MAX } from "../child-budget.js";
 import type { SessionOwnerInfo, SessionWorkspace, WorkflowWorkspace, WorkspaceDefaultsRecord } from "../types.js";
 import { readWorkflowWorkspace, sameDefaultsRecord, workflowWorkspaceSnapshot } from "../workspace.js";
 import { sameWorkspace, validateWorkspaceText } from "../workspace-check.js";
@@ -62,8 +62,8 @@ import {
 /**
  * Stage 2.4 / I9: Start keeps spawn_agent's depth and child-budget limits under one effectiveLevel rule.
  * Nothing goes past WORKFLOW_START_MAX_NESTING_LEVEL (2): the first Workflow in a chain is free (+0), each later
- * Workflow adds +1, and an agent step sits at its Workflow's level (+0). A session's running sub-agents and active
- * Workflows share one budget of WORKFLOW_START_MAX_RUNNING_CHILDREN.
+ * Workflow adds +1, and an agent step sits at its Workflow's level (+0). A session's sub-agents that have not ended
+ * (idle ones included) and active Workflows share one budget of WORKFLOW_START_MAX_RUNNING_CHILDREN.
  */
 export const WORKFLOW_START_MAX_NESTING_LEVEL = SESSION_MAX_NESTING_LEVEL;
 export const WORKFLOW_START_MAX_RUNNING_CHILDREN = WORKFLOW_CHILD_BUDGET_MAX;
@@ -100,9 +100,8 @@ export async function requireWorkflowStartLimits(host: Pick<WorkflowHost, "store
         ? await host.store.sessionDefinitions.runningChildren(ownerSessionId, options.claimedWorkflowSessionId)
         : await host.store.sessionDefinitions.runningChildren(ownerSessionId);
     if (running >= WORKFLOW_START_MAX_RUNNING_CHILDREN) {
-        throw new WorkflowStoreError("CHILD_LIMIT", `This session already has ${running} running sub-agents and Workflows (max `
-            + `${WORKFLOW_START_MAX_RUNNING_CHILDREN}). Wait for some to end before starting another. Nothing was started.`,
-        { running, max: WORKFLOW_START_MAX_RUNNING_CHILDREN });
+        throw new WorkflowStoreError("CHILD_LIMIT", `${childBudgetWords(running, WORKFLOW_START_MAX_RUNNING_CHILDREN)} Nothing was started.`,
+            { running, max: WORKFLOW_START_MAX_RUNNING_CHILDREN });
     }
 }
 

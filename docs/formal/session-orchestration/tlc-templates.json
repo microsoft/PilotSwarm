@@ -99,7 +99,9 @@
       "Fault",
       "AllowExhaust",
       "Report",
-      "AllowLaterSuccess"
+      "AllowLaterSuccess",
+      "ExhaustMode",
+      "HasParent"
     ],
     "lists": "block",
     "deadlockFirst": false
@@ -256,5 +258,37 @@
     ],
     "lists": "block",
     "deadlockFirst": false
+  },
+  "SnapshotStore": {
+    "indent": 4,
+    "constants": [
+      "InitialHead",
+      "InitialLegacyLocal",
+      "MaxCommits",
+      "AllowLockLoss",
+      "AllowStorageFault",
+      "PermanentOutage",
+      "LocalSurvivesExit",
+      "Mode",
+      "Fault",
+      "Hostile",
+      "MaxEnvFaults"
+    ],
+    "lists": "block",
+    "deadlockFirst": false
+  },
+  "OpeningPrompt": {
+    "indent": 2,
+    "constants": [
+      "Mode",
+      "Fault",
+      "MaxRetry",
+      "ReadCanFail",
+      "ForeignHandoff",
+      "EarlyError",
+      "Gates"
+    ],
+    "lists": "block",
+    "deadlockFirst": true
   }
 }
