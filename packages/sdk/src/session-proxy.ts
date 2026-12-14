@@ -8,6 +8,7 @@ import type { ResponseSchema } from "@microsoft/copilot-sdk";
 import { isCopilotTransportLossMessage, transportLossMessage } from "./copilot-runtime-monitor.js";
 import { assertControlBridgeOpen } from "./control-bridge-fence.js";
 import {
+    AgentPlacementError,
     BoundAgentPackageUnavailableError,
     cancelBackgroundTasksWithin,
     isSessionLockAcquireTimeoutError,
@@ -568,6 +569,7 @@ export async function resolveAgentDefinitionForCaller(opts: {
         creatable: agent.creatable ?? !agent.system,
         packageId: agent.packageId ?? undefined,
         packageScope: agent.packageScope ?? undefined,
+        ...(agent.rootOnly === true ? { rootOnly: true } : {}),
     };
 }
 
@@ -7353,6 +7355,25 @@ export function registerActivities(
         }
         if (input.lockTitle === true && !input.title?.trim()) {
             throw new Error("lockTitle=true requires a nonempty title.");
+        }
+        // A root-only agent is never anyone's child: refused before the child session exists.
+        const spawnBoundName = input.config.boundAgentName ?? input.agentId;
+        if (spawnBoundName) {
+            const pinnedPackage = input.config.boundAgentPackageId;
+            const boundCopies = (agents?: any[]) => pinnedPackage
+                ? agents?.filter(a => a.packageId === pinnedPackage)
+                : input.config.boundAgentSource === "deployment"
+                    ? agents?.filter(a => !a.packageId && a.packageScope == null)
+                    : unpinnedAgents(agents);
+            const bound = await resolveAgentDefinitionForCaller({
+                agentName: spawnBoundName,
+                userAgents: boundCopies(userAgents),
+                systemAgents: boundCopies(systemAgents),
+                getCallerOwnerKey: () => resolveCallerAgentOwnerKey(catalog, input.parentSessionId),
+            });
+            if (bound?.rootOnly === true) {
+                throw new AgentPlacementError(`The agent ${spawnBoundName} runs only as a top-level session, not as a sub-agent.`);
+            }
         }
         const startedAt = Date.now();
         const trace = (message: string) => {

@@ -4587,6 +4587,8 @@ export class SessionManager {
         const agentToolAllowlist = agentCeiling
             ? agentCeilingToolAllowlist(agentCeiling, sessionToolAllowlist, Object.keys(effectiveMcpServers), workflowToolAllowlist)
             : sessionToolAllowlist;
+        // The handlers the turn registers are cut to the same list (ManagedSession, every turn, warm or new).
+        config.agentToolCeilingAllowlist = agentCeiling ? [...agentToolAllowlist!] : undefined;
         const nativeLimit = nativeWorkflowToolLimit(config.workflowToolLimit);
         const bindingFingerprint = bindingFingerprintDigest(buildBindingFingerprintInput({
             capabilityFingerprint: config.capabilityFingerprint,

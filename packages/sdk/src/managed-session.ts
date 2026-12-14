@@ -4483,7 +4483,9 @@ export class ManagedSession {
         // handler-refresh API exists.
         // An identity session dispatches only allowlisted tools, whatever was declared.
         // Owner hard rule: any other tool's handler refuses at execution time, so no stamp-credential tool runs.
-        const turnTools = this.config.identityRestricted === true ? guardIdentitySessionToolHandlers(allTools, { durableSessionId: this.sessionId, treeCanvasEnabled: this.config.identityTreeCanvas === true, treeWorkflowsEnabled: this.config.identityTreeWorkflows === true }, this.config.workflowAgentChild === true ? "workflow-agent-step" : "root") : allTools;
+        const identityTurnTools = this.config.identityRestricted === true ? guardIdentitySessionToolHandlers(allTools, { durableSessionId: this.sessionId, treeCanvasEnabled: this.config.identityTreeCanvas === true, treeWorkflowsEnabled: this.config.identityTreeWorkflows === true }, this.config.workflowAgentChild === true ? "workflow-agent-step" : "root") : allTools;
+        // An agent's tool ceiling holds at dispatch too: a handler outside it refuses, whatever was registered before.
+        const turnTools = guardAgentCeilingToolHandlers(identityTurnTools, this.config.agentToolCeilingAllowlist);
         (this.copilotSession as any).registerTools(this.config.nativeSubagents === "sync"
             ? guardNativeExternalTools(turnTools, this.copilotSession.sessionId, this.config.nativeTaskAccess) : turnTools);
 
@@ -6281,6 +6283,7 @@ export class ManagedSession {
 
     updateConfig(config: Partial<ManagedSessionConfig>): void {
         this.config.capabilityServices = config.capabilityServices;
+        this.config.agentToolCeilingAllowlist = config.agentToolCeilingAllowlist;
         this.config.capabilityFingerprint = config.capabilityFingerprint;
         if (config.baseAgentPolicy !== undefined) this.config.baseAgentPolicy = config.baseAgentPolicy;
         if (config.nativeFeatureAllowed !== undefined) this.config.nativeFeatureAllowed = config.nativeFeatureAllowed;
@@ -6403,4 +6406,17 @@ class SteerTurnState {
         this.settle = null;
         settle();
     }
+}
+
+/**
+ * The turn's handlers under an agent's tool ceiling: a tool the ceiling's allowlist does not name keeps its declaration
+ * slot but its handler refuses, so no callback outside the ceiling runs. No allowlist: the tools unchanged.
+ */
+export function guardAgentCeilingToolHandlers<T extends { name: string; handler?: any }>(tools: T[], allowlist: readonly string[] | undefined): T[] {
+    if (!Array.isArray(allowlist)) return tools;
+    const offered = new Set(allowlist);
+    return tools.map((tool) => offered.has(tool.name) || offered.has(`custom:${tool.name}`) ? tool : {
+        ...tool,
+        handler: async () => { throw new Error(`AGENT_TOOL_CEILING: ${tool.name} is outside this agent's tools.`); },
+    });
 }

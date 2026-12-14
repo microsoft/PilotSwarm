@@ -958,6 +958,8 @@ export interface ManagedSessionConfig extends SerializableSessionConfig {
     nativeSubagents?: "off" | "sync";
     /** Runtime-only: an identity session, whose turn handlers are cut to the identity tool allowlist. */
     identityRestricted?: boolean;
+    /** Runtime-only: the tools a session bound to an agent with a tool ceiling is offered; every other handler refuses. */
+    agentToolCeilingAllowlist?: string[];
     /** Runtime-only: the signed-in user a Run-as-me session acts as (display name and UPN only), for its session notice. */
     identityPrincipal?: { displayName?: string | null; email?: string | null };
     /** @internal Run-as-me tree with display-only canvases on its own sessions: draw, update, read and show canvas. */

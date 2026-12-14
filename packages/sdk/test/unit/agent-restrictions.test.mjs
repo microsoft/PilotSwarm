@@ -19,6 +19,7 @@ import path from "node:path";
 import { loadAgentFiles } from "../../dist/agent-loader.js";
 import { PilotSwarmWorker } from "../../dist/worker.js";
 import { AgentPlacementError, agentCeilingToolAllowlist } from "../../dist/session-manager.js";
+import { registerActivities, resolveAgentDefinitionForCaller } from "../../dist/session-proxy.js";
 
 const tmp = (prefix) => fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 const quiet = (t) => {
@@ -115,10 +116,12 @@ function fixture(t, { rows = {} } = {}) {
     };
     manager.workerDefaults.identityMcpRelay = () => relay;
     manager.setFactStore({ readFacts: async () => ({ count: 0, facts: [] }), storeFact: async () => ({ stored: true }), deleteFact: async () => ({ deleted: true }) });
+    const plans = new Map();
+    const results = [];
     const open = (c) => {
         configs.push(c);
         fs.mkdirSync(path.join(stateDir, c.sessionId), { recursive: true });
-        return { disconnect: async () => {}, rpc: { tasks: { list: async () => ({ tasks: [] }), cancel: async () => ({ cancelled: true }) } } };
+        return fakeCopilotSession(c, plans, results);
     };
     manager.ensureClient = async () => ({ createSession: async (c) => open(c), resumeSession: async (_id, c) => open(c), deleteSession: async () => {} });
     const ROWS = { "id-root": { mode: "user" }, "m-root": { mode: "managed" }, "id-child": { mode: "user", parent: "id-root" },
@@ -132,7 +135,41 @@ function fixture(t, { rows = {} } = {}) {
         recordEvents: async () => {},
     });
     t.after(async () => { for (const id of [...manager.sessions.keys()]) await manager.dropWarmSession(id); });
-    return { worker, manager, configs, opened, state };
+    return { worker, manager, configs, opened, state, plans, results };
+}
+
+/** A Copilot session stand-in whose send() calls the turn's registered handlers for the planned tool names. */
+function fakeCopilotSession(config, plans, results) {
+    const listeners = [];
+    let registered = new Map();
+    const emit = (event) => { for (const l of [...listeners]) if (!l.type || l.type === event.type) l.fn(event); };
+    return {
+        sessionId: config.sessionId,
+        registerTools(tools) { registered = new Map(tools.map((tool) => [tool.name, tool])); },
+        on(typeOrFn, fn) {
+            const entry = typeof typeOrFn === "function" ? { fn: typeOrFn } : { type: typeOrFn, fn };
+            listeners.push(entry);
+            return () => { const i = listeners.indexOf(entry); if (i >= 0) listeners.splice(i, 1); };
+        },
+        async send() {
+            const plan = plans.get(config.sessionId) ?? [];
+            setImmediate(async () => {
+                for (const name of plan) {
+                    const tool = registered.get(name);
+                    let threw = null;
+                    try { if (tool) await tool.handler({}, { sessionId: `cli-${config.sessionId}`, toolCallId: `call-${name}` }); }
+                    catch (error) { threw = error; }
+                    results.push({ sessionId: config.sessionId, tool: name, offered: Boolean(tool), threw });
+                }
+                emit({ type: "assistant.message", data: { content: "done", messageId: "m1" } });
+                emit({ type: "session.idle", data: {} });
+            });
+            return "msg-1";
+        },
+        abort: async () => {}, disconnect: async () => {}, getMessages: async () => [],
+        rpc: { tasks: { list: async () => ({ tasks: [] }), cancel: async () => ({ cancelled: true }) },
+            tools: { initializeAndValidate: async () => ({}), getCurrentMetadata: async () => ({ tools: [] }) } },
+    };
 }
 
 const toolNames = (config) => (config.tools ?? []).map((tool) => tool.name).sort();
@@ -224,4 +261,50 @@ test("an agent without the fields is unchanged: base map, its servers, no ceilin
     await manager.getOrCreate("m-child", { toolNames: [], boundAgentName: "legacy" }, { turnIndex: 0 });
     assert.deepEqual(mcpNames(configs.at(-1)), ["common", "wiki"], "it may run as a child");
     assert.equal(opened.length, 0);
+});
+
+test("at dispatch: handlers outside the ceiling refuse and ask_user runs, on a new and a warm session, as you and managed", async (t) => {
+    const { manager, plans, results } = fixture(t);
+    const EXCLUDED = ["spawn_agent", "send_session_message", "use_package", "store_fact", "draw_canvas", "wait"];
+    for (const [id, agent] of [["id-root", "reader-a"], ["m-root", "ceiling-only"]]) {
+        for (const turnIndex of [0, 1]) {
+            const session = await manager.getOrCreate(id, { toolNames: [], boundAgentName: agent }, { turnIndex });
+            plans.set(id, ["ask_user", ...EXCLUDED]);
+            results.length = 0;
+            await session.runTurn("Call every tool once.");
+            const byTool = new Map(results.map((r) => [r.tool, r]));
+            assert.ok(byTool.get("ask_user")?.offered, `${agent} turn ${turnIndex}: ask_user has a handler`);
+            assert.doesNotMatch(String(byTool.get("ask_user").threw?.message ?? ""), /AGENT_TOOL_CEILING/, "ask_user runs");
+            for (const name of EXCLUDED) {
+                const call = byTool.get(name);
+                assert.ok(!call?.offered || /AGENT_TOOL_CEILING/.test(String(call.threw?.message)),
+                    `${agent} turn ${turnIndex}: ${name} never runs (${call?.threw?.message ?? "ran"})`);
+            }
+            const refused = EXCLUDED.filter((name) => /AGENT_TOOL_CEILING/.test(String(byTool.get(name)?.threw?.message)));
+            assert.ok(refused.includes("spawn_agent") && refused.includes("send_session_message"),
+                `${agent} turn ${turnIndex}: the registered handlers themselves refuse (${refused})`);
+        }
+    }
+});
+
+test("spawn: the resolver keeps rootOnly, and the durable spawn activity refuses a root-only agent before any child exists", async (t) => {
+    const { worker } = fixture(t);
+    const userAgents = worker._loadedAgents;
+    const def = await resolveAgentDefinitionForCaller({ agentName: "reader-a", userAgents, systemAgents: [], getCallerOwnerKey: async () => null });
+    assert.equal(def?.rootOnly, true, "spawn_agent's resolver carries rootOnly to its pre-create check");
+    const legacy = await resolveAgentDefinitionForCaller({ agentName: "legacy", userAgents, systemAgents: [], getCallerOwnerKey: async () => null });
+    assert.equal("rootOnly" in legacy, false);
+
+    const activities = new Map();
+    // No store URL: an activity that gets past the root-only check fails at its first client step, so nothing is created.
+    registerActivities({ registerActivity: (name, fn) => activities.set(name, fn) }, worker.sessionManager, null, undefined, null, undefined,
+        undefined, undefined, {}, [], null, userAgents.map((a) => a.name), userAgents);
+    const spawn = activities.get("spawnChildSession");
+    const ctx = { traceInfo() {}, instanceId: "session-id-root" };
+    await assert.rejects(spawn(ctx, { parentSessionId: "id-root", config: { boundAgentName: "reader-a" }, task: "t" }),
+        (err) => err instanceof AgentPlacementError && err.code === "AGENT_ROOT_ONLY");
+    await assert.rejects(spawn(ctx, { parentSessionId: "id-root", config: {}, agentId: "reader-b", task: "t" }),
+        (err) => err instanceof AgentPlacementError);
+    await assert.rejects(spawn(ctx, { parentSessionId: "id-root", config: { boundAgentName: "legacy" }, task: "t" }),
+        (err) => !(err instanceof AgentPlacementError) && /No storeUrl/.test(err.message), "positive control: a legacy agent passes the check");
 });
