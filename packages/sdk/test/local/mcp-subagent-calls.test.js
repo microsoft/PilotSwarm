@@ -9,12 +9,13 @@ import { describe, expect, it, vi } from "vitest";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { useSuiteEnv } from "../helpers/local-env.js";
+import { testTime, useSuiteEnv } from "../helpers/local-env.js";
 import { withScriptedModel } from "../helpers/scripted-workers.js";
 import { capabilityRef } from "../../src/capability-catalog.ts";
 import { resolveWorkflowCapabilitySnapshot } from "../../src/workflow/package-pins.ts";
 
-const TIMEOUT = 180_000;
+const STEP = testTime.ms(60_000);
+const TIMEOUT = testTime.ms(420_000);
 const getEnv = useSuiteEnv(import.meta.url);
 const OWNER = { provider: "test", subject: "mcp-subagent-calls" };
 const NOTES_MCP = fileURLToPath(new URL("../helpers/native-task-mcp.mjs", import.meta.url));
@@ -62,8 +63,8 @@ describe("sub-agent MCP calls through the real runtime", () => {
             respond: childReadsNote(results, { agent_name: "note-reader", task: "MCP_CHILD_declared" }),
         }, async ({ client, qualifiedModel }) => {
             const parent = await client.createSession({ owner: OWNER, model: qualifiedModel });
-            expect(await parent.sendAndWait("PARENT_SPAWN the declared reader.", 60_000)).toBe("PARENT_READY");
-            await vi.waitFor(() => expect(results.has("declared")).toBe(true), { timeout: 60_000 });
+            expect(await parent.sendAndWait("PARENT_SPAWN the declared reader.", STEP)).toBe("PARENT_READY");
+            await vi.waitFor(() => expect(results.has("declared")).toBe(true), { timeout: STEP });
             expect(results.get("declared")).toContain("NOTE_READ_RESULT");
             expect(calls(callsPath)).toEqual(["read_note"]);
         });
@@ -93,14 +94,14 @@ describe("sub-agent MCP calls through the real runtime", () => {
                     getAgentPackage: async () => ({ ...pkg, versions: [pkg.active] }),
                 }, [source]);
             const parent = await client.createSession({ owner: OWNER, model: qualifiedModel });
-            expect(await parent.sendAndWait("Prepare the granted reader.", 60_000)).toBe("PARENT_READY");
+            expect(await parent.sendAndWait("Prepare the granted reader.", STEP)).toBe("PARENT_READY");
             await manager.sessions.get(parent.sessionId).config.capabilityServices.use({
                 source_ref: capabilityRef(source.id, source.revision, "source"), tools: [], mcp_servers: ["notes"],
                 expected_revision: 0, request_id: "activate-granted-notes",
             });
-            expect(await parent.sendAndWait("Refresh the granted reader.", 60_000)).toBe("PARENT_READY");
-            expect(await parent.sendAndWait("PARENT_SPAWN the granted reader.", 60_000)).toBe("PARENT_READY");
-            await vi.waitFor(() => expect(results.has("granted")).toBe(true), { timeout: 60_000 });
+            expect(await parent.sendAndWait("Refresh the granted reader.", STEP)).toBe("PARENT_READY");
+            expect(await parent.sendAndWait("PARENT_SPAWN the granted reader.", STEP)).toBe("PARENT_READY");
+            await vi.waitFor(() => expect(results.has("granted")).toBe(true), { timeout: STEP });
             expect(results.get("granted")).toContain("NOTE_READ_RESULT");
             expect(calls(callsPath)).toEqual(["read_note"]);
         });

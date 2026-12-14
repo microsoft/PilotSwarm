@@ -440,6 +440,10 @@ describe("delegated tool authority read budgets", () => {
         await expect(permission({ kind: "mcp", serverName: "lookup", toolName: "lookup-write" },
             { promptRequest: { kind: "mcp", serverName: "lookup", toolName: "write" } }))
             .resolves.toEqual({ kind: "reject", feedback: "The MCP method is outside the declared server's tools." });
+        // A method literally named `lookup-read` is not the declared `read`: the prompt keeps its whole name.
+        await expect(permission({ kind: "mcp", serverName: "lookup", toolName: "lookup-read" },
+            { promptRequest: { kind: "mcp", serverName: "lookup", toolName: "lookup-read" } }))
+            .resolves.toEqual({ kind: "reject", feedback: "The MCP method is outside the declared server's tools." });
     });
 
     it("MCP admits the runtime's server-prefixed name of a method granted without a declaration", async () => {
