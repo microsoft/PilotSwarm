@@ -525,3 +525,31 @@ test("without a token, a relay request answers sign-in pending at once, with the
     assert.equal(sent.length, 0, "nothing reached the service");
     c.close();
 });
+
+// A user-only server limited to one named agent reaches a Run-as-me
+// tree only through that agent: a Generic root never gets it, a child bound to the agent does, through the relay.
+test("a user-only server limited to a named agent reaches a Run-as-me tree only through that agent's child", async (t) => {
+    const { manager, configs, opened } = managerFixture(t);
+    const USER_API = { type: "stdio", command: "node", args: ["./userapi-proxy.mjs"], tools: ["fetch"] };
+    const d = manager.workerDefaults;
+    d.mcpIdentityContexts.set("userapi", new Set(["me"]));
+    d.mcpCredentialTargets.set("userapi", "userapi");
+    d.agentMcpServers = { assistant: { userapi: USER_API } };
+    d.agentPromptLookup = { assistant: { prompt: "assistant", kind: "app-agent", toolNames: [], descriptor: { name: "assistant" } } };
+    manager.sessionCatalog.recordEvents = async () => {};
+    ROWS["id-child"] = "user";
+    ROWS["m-child"] = "managed";
+    t.after(() => { delete ROWS["id-child"]; delete ROWS["m-child"]; });
+
+    await manager.getOrCreate("id-root", { toolNames: [] }, { turnIndex: 0 });
+    assert.equal(Object.hasOwn(configs.at(-1).mcpServers ?? {}, "userapi"), false, "a Generic Run-as-me root has no user server");
+
+    await manager.getOrCreate("id-child", { toolNames: [], boundAgentName: "assistant" }, { turnIndex: 0 });
+    const relayed = configs.at(-1).mcpServers?.userapi;
+    assert.ok(relayed, "the agent's child in a Run-as-me tree keeps the user server");
+    assert.ok(relayed.env?.PILOTSWARM_IDENTITY_RELAY_TICKET, "and runs it through the relay");
+    assert.ok(opened.some((o) => o.sessionId === "id-child" && o.server === "userapi" && o.credentialTarget === "userapi"));
+
+    await manager.getOrCreate("m-child", { toolNames: [], boundAgentName: "assistant" }, { turnIndex: 0 });
+    assert.equal(Object.hasOwn(configs.at(-1).mcpServers ?? {}, "userapi"), false, "a managed child of the same agent does not");
+});
