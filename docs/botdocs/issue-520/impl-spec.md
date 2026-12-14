@@ -11,7 +11,7 @@ Only `session-proxy.ts` changes runtime behavior; `session-lifecycle.ts` updates
 
 | File | Hunk | Why the Guard Needs It |
 |---|---|---|
-| `packages/sdk/src/session-proxy.ts` | Add private constant `STORED_SNAPSHOT_RESUME_FAILURE_MESSAGE` | One fixed sentence with no session ID, version, digits, cause text, or classifier tokens so every guard throw takes the bounded generic retry path. |
+| `packages/sdk/src/session-proxy.ts` | Add private constant `STORED_SNAPSHOT_RESUME_FAILURE_MESSAGE` | Fixed text (`Could not recover session state. No fresh replay was attempted.`) with no ID, digits, cause text, or classifier tokens for bounded retry. |
 | `packages/sdk/src/session-proxy.ts` | Replace swallowing `try / catch` in `if (lifecycle)` refused-resume recovery | Traces and throws `STORED_SNAPSHOT_RESUME_FAILURE_MESSAGE` with `{ cause }` on probe/download errors or non-typed second-open errors; preserves the three typed second-open errors unchanged. |
 | `packages/sdk/src/session-lifecycle.ts` | Update `attemptStoreRecovery` JSDoc comment | Replaces the stale comment that assumed every failure ended against an empty store. |
 

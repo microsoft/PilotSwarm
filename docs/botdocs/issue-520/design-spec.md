@@ -14,8 +14,8 @@ When the underlying cause is a real credential or connection failure, the user s
 
 | Stage (Current Orchestration `1.0.88`) | Delay | Worker Handoff | Session State and User View |
 |---|---|---|---|
-| Attempt 1 fails | 15 s | Releases worker affinity when durable storage is enabled | Status `error`: `<guard message> (retry 1/3 in 15s)`. This fallback deletes nothing. |
-| Attempt 2 fails | 30 s | Releases worker affinity when durable storage is enabled | Status `error`: `<guard message> (retry 2/3 in 30s)`. This fallback deletes nothing. |
+| Attempt 1 fails | 15 s | Releases worker affinity when durable storage is enabled | Status `error`: `Could not recover session state. No fresh replay was attempted. (retry 1/3 in 15s)`. Deletes nothing. |
+| Attempt 2 fails | 30 s | Releases worker affinity when durable storage is enabled | Status `error`: `Could not recover session state. No fresh replay was attempted. (retry 2/3 in 30s)`. Deletes nothing. |
 | Attempt 3 fails | None (exhausted) | None | Sets `blockedError`, writes `latestResponse` (`error`), updates CMS to `error` (`closeControls: true`), records one `session.error`. Clears steers and key, resets `retryCount = 0`, notifies parent. Failed prompt is not re-queued. |
 | Next accepted prompt | Immediate | Runs normally | Clears `blockedError` and starts a fresh 3-attempt budget (`retryCount = 0`). |
 
@@ -33,7 +33,7 @@ When the Copilot SDK refuses to resume a session, `runTurn` runs one store recov
 | `attemptStoreRecovery` | Last-resort recovery helper. Probes the store, restores the snapshot if one exists, or returns `null` when nothing is stored. |
 | Lossy replay | Fallback that opens the session with `turnIndex: 0`, resets stored state, and runs the turn on an empty conversation. |
 | Versioned snapshot protocol | Path active when the worker holds a versioned `SessionStateStore` and the payload carries snapshot coordinates (`lifecycle != null`). |
-| `STORED_SNAPSHOT_RESUME_FAILURE_MESSAGE` | Private constant sentence thrown for every non-typed guard failure so no orchestration text classifier fires. |
+| `STORED_SNAPSHOT_RESUME_FAILURE_MESSAGE` | Private constant (`Could not recover session state. No fresh replay was attempted.`) thrown for every non-typed guard failure. |
 
 ## Repro
 

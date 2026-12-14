@@ -1014,13 +1014,13 @@ function buildLossyReplayMessage(sessionId: string, detail: string): string {
 
 /**
  * Issue 520: fixed message thrown when the refused-resume guard fails an attempt (a recovery probe/download error or a
- * second open failure after restore). The orchestration classifies a thrown activity error by its message text, so this
- * sentence intentionally contains no session id, no snapshot version, no digits, none of the cause's wording, and no
- * classifier tokens (missing-state prefix, connection-closed phrase, or credential phrases). Every guard failure thus
+ * second open failure after restore). It states only what happened: recovery failed and no fresh replay ran (a failed
+ * probe does not know whether a snapshot exists). It holds no session id, version, digits, cause text, or classifier
+ * tokens (missing-state prefix, connection-closed phrase, or credential phrases), so every non-typed guard failure
  * takes the bounded generic retry path; the original error stays in `cause` and is logged in the worker trace.
  */
 const STORED_SNAPSHOT_RESUME_FAILURE_MESSAGE =
-    "Could not resume this session from its stored snapshot; the stored snapshot was kept and this turn was not run.";
+    "Could not recover session state. No fresh replay was attempted.";
 
 function normalizeEventData(eventData?: Record<string, unknown>): Record<string, unknown> | null {
     return eventData && typeof eventData === "object" ? eventData : null;

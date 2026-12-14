@@ -31,7 +31,7 @@ import { makeSessionLayout } from "../helpers/snapshot-conformance.js";
 import { makeRunTurnHarness } from "../helpers/run-turn-activity-harness.mjs";
 
 const GUARD_MESSAGE =
-    "Could not resume this session from its stored snapshot; the stored snapshot was kept and this turn was not run.";
+    "Could not recover session state. No fresh replay was attempted.";
 
 const roots = [];
 afterAll(() => {
