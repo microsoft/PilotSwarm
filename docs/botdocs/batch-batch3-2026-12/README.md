@@ -1,22 +1,23 @@
-# Batch 3 (`batch3-2026-12`): eight fixes in one pull request
+# Batch 3 (`batch3-2026-12`): seven fixes in one pull request
 
 | Item | Value |
 | --- | --- |
 | Repository | `microsoft/PilotSwarm` |
 | Combined branch | `waldemort/batch3-2026-12` |
 | Base (`origin/main`) | `e72cfe00e24789d31ffe01a3d436da98e38e20dc` (0.8.25) |
-| Pull requests merged | 8: `#510`, `#511`, `#514`, `#523`, `#522`, `#524`, `#521`, `#508` |
-| Pull requests left out | 2: `#525` (issue `#520`) and `#519` (issue `#516`), see "Excluded pull requests" |
-| How to merge | As a squash commit. The branch holds a revert of pull request `#519`. |
+| Pull requests in the batch | 7: `#510`, `#511`, `#514`, `#523`, `#522`, `#521`, `#508` |
+| Pull requests left out | 3: `#525` (issue `#520`), `#519` (issue `#516`) and `#524` (issue `#517`), see "Excluded pull requests" |
+| How to merge | As a squash commit. The branch holds reverts of pull requests `#519` and `#524`. |
 | Release note | Stop every worker, deploy, then start them, because of orchestration 1.0.88. |
-| Full test run | No test fails because of the batch. In the final run, 5 tests fail on PostgreSQL and 1 on HorizonDB, for other reasons. See [all-providers-report.md](all-providers-report.md). |
+| Full test run | No test fails because of the batch. In the final run (run 5), 5 tests fail on PostgreSQL and 30 on HorizonDB, for other reasons. See [all-providers-report.md](all-providers-report.md). |
 
-This batch combines eight pull requests into one. Each pull request fixes one GitHub issue.
-Every merged pull request keeps its behavior, its tests and its documents.
-Two pull requests, `#525` and `#519`, are left out. Each of them makes one existing test fail.
+This batch combines seven pull requests into one. Each pull request fixes one GitHub issue.
+Every pull request of the batch keeps its behavior, its tests and its documents.
+Three pull requests are left out. `#525` and `#519` each make one existing test fail.
+The owner dropped `#524` (issue `#517`) on 2026-12-13: an interrupted wait always resumes, by design.
 
-Merge the batch pull request as a squash commit. The branch holds a revert of pull request `#519`.
-A merge commit would need a revert of that revert before `#519` can merge later.
+Merge the batch pull request as a squash commit. The branch holds reverts of pull requests `#519` and `#524`.
+A merge commit would need a revert of the first revert before `#519` can merge later.
 
 ## Open points for the owner
 
@@ -30,7 +31,7 @@ These points need a decision or a look from @affandar. None of them blocks the b
 | 4 | Issue `#518` edits two existing tests | The owner allowed the edit and asked to review it. | Listed both tests in "Existing tests changed (for owner review)". |
 | 5 | The blob store tests against real Azure storage did not run | The dev workspace has no Azure storage account for tests. The conditional old-format upload of `#508` ran against an in-memory container that enforces the same conditions. | Listed `npm run test:local:snapshot-blob` as not run. Nothing was faked. |
 | 6 | The turn consistency model describes main, not the merged code | The model of `#507` has switches for three changes of this batch. Its default cases keep those switches off. | Ran all 184 cases as written. The re-bind to the merged code is a follow-up, see "Formal models". |
-| 7 | An independent audit reported eight findings | The batch workflow's own audit did not finish: its model was rate-limited. A separate read-only audit then ran on head `02f91ea5`. | Five findings are fixed, each with tests. One is a follow-up. The owner accepted one (point 3). One waits for the owner: point 8. A second review then read the fixes, and its findings are handled too. See "Audit findings and what was done" and "Review of the audit fixes". |
+| 7 | An independent audit reported eight findings | The batch workflow's own audit did not finish: its model was rate-limited. A separate read-only audit then ran on head `02f91ea5`. | Five findings are fixed, each with tests. One is a follow-up. The owner accepted one (point 3). One waits for the owner: point 8. A second review then read the fixes, and its findings are handled too. The wait part of finding 5 and ruling R5 (b) no longer apply: `#517` is removed. See "Audit findings and what was done" and "Review of the audit fixes". |
 | 8 | Issue `#513`: the recorded first message has one new field | The stored `user.message` event of a first prompt carries `bootstrap: true`. Event readers receive that added field. The audit asks for the owner's approval. | Kept the field. No code changed. |
 | 9 | Issue `#518`: a failed image check has a new reason value | A failed image-support check is now stored with the reason `vision_check_failed`. Before, it was stored as `no_vision_support`, which was not true. This is a new value of an existing event field. Not yet approved by the owner. | Kept the value, by the coordinator's ruling. The event no longer carries the upstream error text. The vision lookup keeps its internal `lookupError`. |
 
@@ -46,7 +47,7 @@ Findings 5 to 8 were also checked with tests or against main.
 | 2 | Blocker | `#317` | Filesystem store only: a stalled writer can replace a newer snapshot after another worker took its lock. | Accepted by the owner; follow-up `#527` | No change. It is open point 3 and decision OD-1 of the issue's design document. The lock is older than this batch. |
 | 3 | Blocker | `#513` | The recorded first message carries the new field `bootstrap: true`. | Kept for the owner | No change. It is open point 8. |
 | 4 | Blocker | `#518` | A failed image check stores a new reason value and the raw error text of the upstream service. | Fixed | The stored event no longer carries the error text. The warn trace keeps it. The reason value `vision_check_failed` stays, see open point 9. |
-| 5 | Important | `#466`, `#515`, `#517` | A child that used up its retries is recoverable, but its parent treats it as ended. | Fixed | Proven with tests, then fixed in orchestration 1.0.88. See the next section. |
+| 5 | Important | `#466`, `#515` | A child that used up its retries is recoverable, but its parent treats it as ended. | Fixed for `wait_for_agents` and the child count | Proven with tests, then fixed in orchestration 1.0.88. The part about an interrupted wait no longer applies: `#517` is removed. See the next section. |
 | 6 | Important | `#193` | On a delete that a parent asked for, the parent's record `session.child_cleanup_completed` is written before the database delete. | Follow-up | No change. Main has the same order, see "Finding 6" below. |
 | 7 | Important | `#515` | When the count at creation refuses a spawn, the orchestration path answers with a generic failure text. | Fixed | Orchestration 1.0.88 answers with the limit's words, as the in-turn path does. |
 | 8 | Important | `#317` | `SessionManager` gains a public accessor for the idle-sweep skip counter. | Fixed | The accessor is removed. The counter is a private field, and the tests of the issue read the field. |
@@ -55,7 +56,7 @@ Findings 5 to 8 were also checked with tests or against main.
 | --- | --- | --- |
 | 1 | `ea435651b`, then `15a2d5d0a` | `opening-prompt-record.test.js` (30 cases, the two audit cases among them) and `opening-prompt-native.test.js` (10 cases on the real orchestration). Ten record cases fail on the commit before the first fix. The second round adds `opening-prompt-gates.test.js` (5 cases on the real orchestration) and makes `opening-prompt-held.test.js` 21 cases. |
 | 4 | `001898a08` | `copilot-sdk-v2-vision-attachments.test.mjs`, the two "failed model list read" cases: they pin the event's fields. |
-| 5 | `13a8fdee1` | `retry-exhausted-child-parent.test.js`, 11 cases. Six of them fail on the commit before the fix. |
+| 5 | `13a8fdee1` | `retry-exhausted-child-parent.test.js`: the cases for the listing refresh, `wait_for_agents` and the child count. Its two cases for an interrupted wait left the branch with `#517`. |
 | 7 | `eabc5a962` | `retry-exhausted-child-parent.test.js`, two more cases. One of them fails on the commit before the fix. |
 | 8 | `093c58207` | `turn-lifecycle.test.js`, the six cases of issue `#317`: the same counts, read from the private field. |
 
@@ -118,13 +119,13 @@ Before the fix, the parent kept the remembered `failed` over every later listing
 
 | Step | What happens | The parent's status for the child |
 | --- | --- | --- |
-| 1 | The parent waits 180 seconds for child C. | `running` |
+| 1 | The parent starts child C and tracks it. | `running` |
 | 2 | C fails its prompt three times and parks in `error`. It sends the failure notice. | `failed` |
-| 3 | The notice interrupts the wait. The parent's turn sends C the task again, and C runs. | `failed` |
+| 3 | The parent's next turn sends C the task again, and C runs. | `failed` |
 | 4 | The parent's turn ends. The listing shows C as `running`. The parent keeps `failed`. | `failed` (wrong) |
-| 5 | The parent sees no active child and drops the rest of its wait. | The wait is lost. |
+| 5 | The parent calls `wait_for_agents` on C. | The call is answered at once, with the old failure. |
 
-The wrong status had two more effects. A `wait_for_agents` on C answered at once, with the old failure.
+The wrong status had one more effect.
 On the orchestration path, the parent's own count for the 100-child limit left C out.
 
 With the fix, the same steps end in the right result.
@@ -133,7 +134,10 @@ With the fix, the same steps end in the right result.
 | --- | --- | --- |
 | 1 to 3 | As above. | `failed` |
 | 4 | The parent's turn ends. The listing shows C as `running`. **The parent takes the listing.** | `running` |
-| 5 | The parent sees an active child and resumes its wait. The wait fires after the remaining time. | The wait is kept. |
+| 5 | The parent calls `wait_for_agents` on C. | The parent waits for C. |
+
+The audit named a third effect, on an interrupted wait. It existed only with the rule of issue `#517`.
+That part no longer applies: `#517` is removed, and an interrupted wait always resumes.
 
 The fix is in the parent's handling, not in the child's message.
 
@@ -148,9 +152,9 @@ A listing that shows `error` or `failed` keeps the remembered `failed`.
 
 | Case that the fix does not change | What happens |
 | --- | --- |
-| The child is parked in `error` and gets no prompt | The parent's list says `failed`, as issue `#466` specified. A `wait_for_agents` on the child is settled, as for an idle child. The rest of an interrupted wait is kept, as on 1.0.87 (ruling R5). |
+| The child is parked in `error` and gets no prompt | The parent's list says `failed`, as issue `#466` specified. A `wait_for_agents` on the child is settled, as for an idle child. |
 | The limit while the child is parked | The parent's own count leaves the child out. The count at creation holds it, and the refusal has the limit's words. |
-| The child is in a retry backoff after a new prompt | Its status reads `error`, as for a parked child. The parent keeps `failed` until the child runs or reports. The rest of an interrupted wait is kept (ruling R5). A `wait_for_agents` is answered at once, as on main. |
+| The child is in a retry backoff after a new prompt | Its status reads `error`, as for a parked child. The parent keeps `failed` until the child runs or reports. A `wait_for_agents` is answered at once, as on main. |
 | The parent's list has no status of its own for a parked child | A new status value in the list and in the notice would give one. That is a wider change, see follow-up 1. |
 
 ### Finding 6: the parent's cleanup record and the delete
@@ -188,7 +192,7 @@ It reported three blockers, two important findings and one minor finding. The co
 | R3 | `#513` | The model assumed that an error follows turn start. It had no gate. | Fixed | `OpeningPrompt` has both, in 25 cases. It found one more trace, and the fix covers it. |
 | R4 | `#518` | The reason value `vision_check_failed` is a contract change without the owner's approval. | Kept for the owner | Open point 9 and the issue's design document say that it is not yet approved. Commit `a121b5929`. |
 | R5 (a) | `#515` | The orchestration path can refuse a spawn from the parent's own list, without the catalog's count. | Open | A test shows it, as an expected failure. A fix needs a new activity. Commit `32c838555`. |
-| R5 (b) | `#466`, `#517` | A child in a retry backoff reads `error`. The parent dropped the rest of a wait for it. | Fixed | A listing that shows a child in `error` keeps the wait. Commit `8221eca59`, model commit `3bb8fae3a`. |
+| R5 (b) | `#466` | A child in a retry backoff reads `error`. The parent dropped the rest of a wait for it. | No longer applies: `#517` is removed | An interrupted wait always resumes. Commits `8221eca59` and `3bb8fae3a` are reverted with the rule. The `wait_for_agents` part is follow-up 5. |
 | R6 | `#513` | The changelog and two documents overstated "recorded once". | Fixed | They say one record for each first prompt. Commit `15a2d5d0a`. |
 
 ### R1 and R2: the first prompt's record after an early error or a gate
@@ -273,18 +277,15 @@ The second case is not fixed, because no small fix exists.
 Part (b) is a child in a retry backoff. Such a child retries by itself, and its status reads `error`, as for a parked child.
 The same test ran on the batch head and on main.
 
-| Effect on a child that the parent remembers as `failed` | Main | Batch at `1dd04397` | Decision |
+| Effect on a child that the parent remembers as `failed` | Main | Batch | Decision |
 | --- | --- | --- | --- |
 | A `wait_for_agents` on the child | Answered at once, with the old failure | The same | No change. It is follow-up 5. |
-| The rest of an interrupted wait | Kept. It fires after the remaining time. | Dropped | Fixed |
+| The rest of an interrupted wait | Kept. It fires after the remaining time. | The same | No longer applies: `#517` is removed. |
 
-The rule of issue `#517` drops the rest of a wait when it sees no active child.
-It now leaves the wait alone when the listing shows a child in state `error`, as it does when the listing failed.
-A parked child keeps the wait too, as on main. The listing cannot tell a parked child from one in a backoff.
+At `1dd04397` the rule of issue `#517` dropped the rest of the wait for such a child.
+A fix followed in commits `8221eca59` and `3bb8fae3a`. Both commits are reverted with the rule.
 
-Tests: `child-retry-backoff-parent.test.js` is new, with 5 cases. Two of its cases fail at `1dd04397`.
-`retry-exhausted-child-parent.test.js` now has 15 cases, one of them the expected failure of part (a).
-The `TimerInterrupt` model has the new rule, 3 more cases and a new promise, `ErrorListingKeepsWait`.
+Tests: `retry-exhausted-child-parent.test.js` has 13 cases, one of them the expected failure of part (a).
 
 ## Upgrade
 
@@ -295,7 +296,7 @@ The `TimerInterrupt` model has the new rule, 3 more cases and a new promise, `Er
 | Session orchestration 1.0.88 | New sessions start at 1.0.88. A worker of 0.8.25 does not have it. Version 1.0.87 is frozen and stays registered for replay. |
 | Child limit of 100 | No child is stopped or deleted. A session that already holds 100 or more children that have not ended is refused at its next spawn. |
 
-Issues `#466`, `#193`, `#513`, `#515` and `#517` change the orchestration. They share one new version, 1.0.88. There is no 1.0.89.
+Issues `#466`, `#193`, `#513` and `#515` change the orchestration. They share one new version, 1.0.88. There is no 1.0.89.
 
 ## Key terms
 
@@ -319,7 +320,6 @@ Issues `#466`, `#193`, `#513`, `#515` and `#517` change the orchestration. They 
 | `#507` | Build one comprehensive TLA+ model of turn consistency across runtime memory, worker disk, blob store and CMS under network and worker failures | `#514` | [model guide](../../formal/session-consistency/README.md) · [promises](../../formal/session-consistency/promises.md) · [plain-English version](../../formal/session-consistency/TurnConsistency.plain.md) · [code map](../../formal/session-consistency/CORRESPONDENCE-e5785173.md) · [review log](../../formal/session-consistency/REVIEW.md) | A TLA+ model with its promises, 184 TLC cases, a code map and tests for four findings. No product behavior changes. |
 | `#513` | Chat pane: always show a session's first prompt (bootstrap prompts are never recorded) | `#523` | [design](../issue-513/design-spec.md) · [impl](../issue-513/impl-spec.md) · [test](../issue-513/test-spec.md) · [report](../issue-513/implementation-report.md) | The first prompt of a session that an agent or a Workflow starts is recorded once and shown as the first row. Orchestration 1.0.88 keeps the bootstrap flag on every attempt of a prompt. |
 | `#515` | spawn_agent: the 50-child limit counts different children in the orchestration and inside the turn | `#522` | [design](../issue-515/design-spec.md) · [impl](../issue-515/impl-spec.md) · [test](../issue-515/test-spec.md) · [report](../issue-515/implementation-report.md) | One rule counts every child that has not ended. The limit goes from 50 to 100. |
-| `#517` | An interrupted wait is always resumed, so a finished session takes one more turn and answers twice | `#524` | [design](../issue-517/design-spec.md) · [impl](../issue-517/impl-spec.md) · [test](../issue-517/test-spec.md) · [report](../issue-517/implementation-report.md) | Orchestration 1.0.88 drops a leftover wait when no child and no Workflow is left to wait for. |
 | `#518` | Copilot SDK 2: image attachments are dropped as no_vision_support when a session runs on its own GitHub token | `#521` | [design](../issue-518/design-spec.md) · [impl](../issue-518/impl-spec.md) · [test](../issue-518/test-spec.md) · [report](../issue-518/implementation-report.md) | On Copilot SDK 2 the image check asks with the session's own token. A failed check is reported as a failed check. |
 
 Pull request `#514` has no `docs/botdocs` folder. Its documents are the model's own files, linked above.
@@ -335,13 +335,12 @@ Pull requests `#508` and `#514` were written by Blackfinger child sessions, not 
 | `#507` | No single model checked that the five copies of a session's state stay consistent when calls fail and workers die. | The batch adds that model, its cases and tests for four of its findings. Product behavior does not change. |
 | `#513` | When an agent or a Workflow started a session, the chat pane did not show what the session was asked to do. | The first prompt is recorded once, with its real sender, and shown as the first row. |
 | `#515` | A session could pass its child limit, because idle children did not count inside a turn. | Every child that has not ended counts, on every path, with one refusal text. The limit is 100. |
-| `#517` | A session that had given its final answer took one more turn later and answered twice. | The leftover wait is dropped when nothing is left to wait for. |
 | `#518` | With Copilot SDK 2, a session on its own GitHub token lost every image attachment. | The image check uses the session's own token. A check that fails is reported as failed, not as "no image support". |
 
 ## Rules relaxed
 
 The owner, Affan Dar, relaxed these rules for these issues only (dates in PST). Every other rule stays strict.
-Issues `#317` and `#507` relaxed no rule. Issue `#517` was allowed an existing-test edit and used none.
+Issues `#317` and `#507` relaxed no rule.
 
 | Issue | Rule | Exactly what was touched | Approval |
 | --- | --- | --- | --- |
@@ -353,7 +352,6 @@ Issues `#317` and `#507` relaxed no rule. Issue `#517` was allowed an existing-t
 | `#515` | `orchestration-version` | Changes 1.0.88 in place: `MAX_SUB_AGENTS` from 50 to 100 in `orchestration/state.ts`, and the refusal text in `orchestration/agents.ts`. No frozen version is touched. | 2026-12-12 21:09 |
 | `#515` | `existing-test-edit` | Six files: `workflow-child-budget.test.mjs`, `workflow-scripts-gate.test.mjs`, `child-lifecycle-parent-view.test.js`, `workflow-start-limits.test.js`, `workflow-child-spawn-store.test.js`, `workflow-start-review.test.js`. The edits are the limit (50 to 100, 49 to 99), the counted child states and the refusal text. | 2026-12-12 21:09 |
 | `#515` | `documented-limit` | The child limit goes from 50 to 100 in `docs/user-guide/workflows.md`, `docs/architecture/system.md`, `docs/architecture/orchestration/design.md` and the Workflow skills `workflow-limits` and `workflow-patterns`. | 2026-12-12 21:09 |
-| `#517` | `orchestration-version` | Changes 1.0.88 in place: `orchestration/queue.ts`, `orchestration/turn.ts` and `types.ts`. No frozen version is touched. | 2026-12-12 21:09 |
 | `#518` | `existing-test-edit` | Exactly two tests in `packages/sdk/test/unit/teardown-deadlines-and-idle-residuals.test.mjs`. See the next section. | 2026-12-12 22:09 |
 
 ## Existing tests changed (for owner review)
@@ -393,10 +391,11 @@ The branch starts at `origin/main` and merges each pull request branch with `git
 | 4 | `#523` | `#513` | Clean merge. |
 | 5 | `#522` | `#515` | Clean merge. |
 | 6 | `#519` | `#516` | Clean merge. Reverted in step 10. |
-| 7 | `#524` | `#517` | Clean merge. |
+| 7 | `#524` | `#517` | Clean merge. Reverted in step 11. |
 | 8 | `#521` | `#518` | Clean merge. |
 | 9 | `#508` | `#317` | Merged last, as instructed. Conflicts in eight files, resolved. |
 | 10 | `#519` | `#516` | The merge of step 6 is reverted with `git revert -m 1`, after all-providers run 1. The revert had no conflict. |
+| 11 | `#524` | `#517` | The merge of step 7 is reverted with `git revert -m 1`, after the owner's decision of 2026-12-13. Two later commits that narrowed its rule are reverted first. The model files had conflicts, resolved by hand. |
 
 | Conflict | Files | How it was resolved |
 | --- | --- | --- |
@@ -409,11 +408,11 @@ The branch starts at `origin/main` and merges each pull request branch with `git
 
 The batch touches two model folders. Every case of both folders ran with TLC 2.19.
 Each case has a limit of 2,400 seconds. A case counts only when it ends as its case list expects.
-The last run is after the review of the audit fixes. It holds every code change of both rounds.
+The last run of `session-orchestration` is after the removal of issue `#517`. It holds every code change of the batch.
 
 | Model folder | Cases | As expected | PASS | Expected violations | Timeouts | Longest case |
 | --- | --- | --- | --- | --- | --- | --- |
-| `docs/formal/session-orchestration` (23 models), on `3bb8fae3a` | 379 | 379 | 144 | 235 | 0 | 598 seconds |
+| `docs/formal/session-orchestration` (23 models), on `45a8509bd` | 364 | 364 | 143 | 221 | 0 | 599 seconds |
 | `docs/formal/session-consistency` (`TurnConsistency`), on `a121b5929` | 184 | 184 | 53 | 131 | 0 | 715 seconds |
 
 The models that the owner's instructions name:
@@ -422,14 +421,15 @@ The models that the owner's instructions name:
 | --- | --- | --- | --- | --- | --- |
 | `SnapshotStore` (issue `#317`) | `session-orchestration` | 89 | 89 | 48 | 41 |
 | `OwnedRetry` (issue `#466`) | `session-orchestration` | 35 | 35 | 12 | 23 |
-| `TimerInterrupt` (issue `#517`, audit finding 5, ruling R5) | `session-orchestration` | 20 | 20 | 4 | 16 |
+| `TimerInterrupt` (the model of main; the cases of issue `#517` are removed) | `session-orchestration` | 5 | 5 | 3 | 2 |
 | `OpeningPrompt` (issue `#513`, audit finding 1, rulings R1 to R3, new) | `session-orchestration` | 25 | 25 | 3 | 22 |
 | The 19 other models of the folder | `session-orchestration` | 210 | 210 | 77 | 133 |
 | `TurnConsistency` (issue `#507`) | `session-consistency` | 184 | 184 | 53 | 131 |
 
 The `session-orchestration` folder holds the cases of both merged lines: 260 cases of the 1.0.88 chain and the 89 `SnapshotStore` cases.
-The audit fixes add 14 cases: 2 in `TimerInterrupt` and the 12 of the new `OpeningPrompt` model.
-The review of the audit fixes adds 16 more: 13 in `OpeningPrompt` and 3 in `TimerInterrupt`.
+The audit fixes add the 12 cases of the new `OpeningPrompt` model. The review of the audit fixes adds 13 more.
+The chain's 260 cases held 10 `TimerInterrupt` cases of issue `#517`, and the two rounds added 5 more.
+The removal of `#517` takes those 15 away: 349 + 25 - 10 = 364.
 
 | Run | Code | `session-orchestration` | `session-consistency` |
 | --- | --- | --- | --- |
@@ -437,9 +437,11 @@ The review of the audit fixes adds 16 more: 13 in `OpeningPrompt` and 3 in `Time
 | After the audit fixes of findings 4, 5, 7 and 8 | `eabc5a962` | 351 of 351 as expected | 184 of 184 as expected |
 | After the fix of finding 1 | `ea435651b` | 363 of 363 as expected | 184 of 184 as expected |
 | After the review of the audit fixes | `3bb8fae3a` and `a121b5929` | 379 of 379 as expected | 184 of 184 as expected |
+| After the removal of `#517` | `45a8509bd` | 364 of 364 as expected | Not run again: no input of the model changed |
 
-The `TurnConsistency` run is on `a121b5929`. The two code commits after it change no code that this model covers.
-Its annotation check ran again on `3bb8fae3a`. Later commits change documents only.
+The first four runs of `session-orchestration` held the cases of issue `#517`: 10, 12, 12 and 15 of them.
+The `TurnConsistency` run is on `a121b5929`. The code commits after it change no code that this model covers.
+Its annotation check ran again on `45a8509bd`. Later commits change documents only.
 
 | Check | Result |
 | --- | --- |
@@ -448,6 +450,7 @@ Its annotation check ran again on `3bb8fae3a`. Later commits change documents on
 | `OwnedRetry` and `TimerInterrupt` comments against the branch of `#517` | 3 and 4 comments. Same actions, same lines. |
 | The same comments after the audit fixes, against `9f31fc9b` | `SnapshotStore` 54, `OwnedRetry` 3 and `TurnConsistency` 118: same actions, same lines. `TimerInterrupt` has one more, `SeenActive`. `OpeningPrompt` has 5 new comments, all `Attempt`. |
 | The same comments after the review of the audit fixes, against `1dd04397` | `SnapshotStore` 54, `OwnedRetry` 3 and `TurnConsistency` 118: same actions, same lines. `TimerInterrupt` has one more, `FinishReply`. `OpeningPrompt` has 3 more: two `Attempt` and one `Hold`. |
+| The same comments after the removal of `#517`, against `16d5b97d5` | `SnapshotStore` 54, `OwnedRetry` 3, `OpeningPrompt` 8 and `TurnConsistency` 118: same actions, same lines. `TimerInterrupt` has no comment left: its 6 comments named actions of the removed rule. |
 | `TurnConsistency` comments against the branch of `#507` | 118 comments in 10 files. Same actions. Nine comments sit on the lines that replaced their old lines. |
 | `check-packet.sh` in both folders | Passes: the case lists generate, and `SHA256SUMS` matches. |
 
@@ -468,7 +471,46 @@ Follow-up: bind the `TurnConsistency` model to the merged code. Turn these switc
 All tests ran on the dev workspace pod, on Node 24.22.1 and local PostgreSQL 16.15.
 The full all-providers run also uses the live HorizonDB test cluster. Its report is [all-providers-report.md](all-providers-report.md).
 
-### Full all-providers run 4 (head `dafe988f`, the final code): no failure from the batch
+### Full all-providers run 5 (head `45a8509bd`, the final code, without `#517`): no failure from the batch
+
+| Provider | Tests | Pass | Fail | Skipped |
+| --- | --- | --- | --- | --- |
+| Local PostgreSQL 16 | 5,117 | 5,085 | 5 | 27 |
+| Live HorizonDB | 2,380 | 2,336 | 30 | 14 |
+
+The run took 149 minutes. Its exit code is 1, because of the 35 failures. None comes from the batch.
+The batch edits none of the failing test files. Later commits change documents only.
+
+| Failing tests | Provider | Cause | Evidence |
+| --- | --- | --- | --- |
+| `model-catalog-truth.test.js` (1 test) and `model-selection.test.js` (2 tests) | PostgreSQL | Fails on main too | The dev workspace's model catalog has no `claude-sonnet-5`. The same 3 tests fail with the same errors on a clean `origin/main`. |
+| `workflow-migration-0089.test.js`, 1 test | PostgreSQL | The test environment; fails on main too | `could not resize shared memory segment ... No space left on device`. The pod's shared memory is full with segments of other tasks' databases. The test fails the same way on `origin/main` at the same time. |
+| `workflow-session-definitions-real-model.test.js`, 1 test | PostgreSQL | The test environment | A live model did not start the Workflow in that run. The test passes two times alone on the same commit. |
+| 30 tests in 16 files, all time limits | HorizonDB | The test environment | The cluster's own `pg_durable` worker held transactions of up to 12 minutes. Every concurrent index build of the migrations waited for them. The 16 files, and a 17th whose setup timed out, pass two times alone on the same commit: 128 of 128 tests. |
+
+The 14 skipped tests on HorizonDB are the usual 7 and the 7 tests of the file whose setup timed out.
+The other suites of the run passed with 0 failures. The report has the command, the counts, the cluster snapshots and the list of the 16 files.
+
+### Checks after the removal of `#517` (head `45a8509bd`)
+
+| Step | Command | Result |
+| --- | --- | --- |
+| Build, type check, privacy check | `npm run build`, `npm run lint`, `node scripts/check-repository-privacy.mjs` | Pass. |
+| SDK unit tests | `npm run test:unit --workspace=pilotswarm-sdk` | 3,383 tests: 3,382 pass, 1 skipped, 0 fail. |
+| SDK API tests | `npm run test:api --workspace=pilotswarm-sdk` | 64 tests: 64 pass. |
+| App tests (host, CLI, web, UI, MCP) | `npm test --workspace=pilotswarm` | 2,555 tests: 2,533 pass, 22 skipped, 0 fail. |
+| Targeted local tests on PostgreSQL, 109 files of `packages/sdk/test/local` | `vitest run` | 108 files pass, 1 file skipped. 1,755 tests: 1,749 pass, 5 expected failures, 1 skipped, 0 fail. |
+
+The 109 files are the list of the earlier targeted run with one change.
+`interrupted-wait-drop.test.js` left the list, and the new `interrupted-wait-always-resumes.test.js` joined it.
+
+| Run of `interrupted-wait-always-resumes.test.js` | Result |
+| --- | --- |
+| The head `45a8509bd` | 2 of 2 tests pass. |
+| `origin/main` at `e72cfe00` | 2 of 2 tests pass. |
+| The head before the removal, `16d5b97d5` | 2 of 2 tests fail: the wait does not resume. |
+
+### Full all-providers run 4 (head `dafe988f`, with `#517`): no failure from the batch
 
 | Provider | Tests | Pass | Fail | Skipped |
 | --- | --- | --- | --- | --- |
@@ -486,7 +528,7 @@ The run took 99 minutes. Its exit code is 1, because of the 6 failures. None com
 
 The other suites of the run passed with 0 failures. The report has the command, the counts of every suite, the evidence and the skipped tests with their reasons.
 
-### Full all-providers run 3 (head `1dd04397`, with the audit fixes): no failure from the batch
+### Full all-providers run 3 (head `1dd04397`, with the audit fixes and `#517`): no failure from the batch
 
 | Provider | Tests | Pass | Fail | Skipped |
 | --- | --- | --- | --- | --- |
@@ -537,8 +579,9 @@ These checks ran on the second dev workspace, beside the model run. The first de
 The one failure is a live-CLI test in `turn-control.test.js`: "a steer held before the initial send is delivered right after it".
 It timed out after 180 seconds while it waited for a model reply. The same file then passed two times alone, with 15 of 15 tests each.
 The new file `child-retry-backoff-parent.test.js` joined the branch after the list was made. It ran alone: 5 of 5 tests pass.
+That file left the branch with `#517`.
 
-### Full all-providers run 2 (head `02f91ea5`, before the audit fixes): no failure from the batch
+### Full all-providers run 2 (head `02f91ea5`, before the audit fixes, with `#517`): no failure from the batch
 
 | Provider | Tests | Pass | Fail | Skipped |
 | --- | --- | --- | --- | --- |
@@ -552,9 +595,9 @@ The run took 98 minutes. Its exit code is 1, because of the 4 failures on Postgr
 | `model-catalog-truth.test.js` (1 test) and `model-selection.test.js` (2 tests) | PostgreSQL | Fails on main too | The dev workspace's model catalog has no `claude-sonnet-5`. The same 3 tests fail with the same errors on a clean `origin/main`. |
 | `cms-event-type-filter.test.js`, 1 test | PostgreSQL | The test environment | `could not open relation with OID ...`. A read of `pg_indexes` met an index drop of a parallel test. The file equals main and passes on three re-runs. |
 
-The report now covers run 4. This section is the record of run 2.
+The report now covers run 5. This section is the record of run 2.
 
-### Full all-providers run 1 (head `c2919e6f`, with pull request `#519`): red
+### Full all-providers run 1 (head `c2919e6f`, with pull requests `#519` and `#524`): red
 
 | Provider | Tests | Pass | Fail | Skipped |
 | --- | --- | --- | --- | --- |
@@ -612,6 +655,7 @@ Findings F2 and F11 are the two that issue `#520` fixes. Their tests stay `it.fa
 | --- | --- | --- |
 | `#525` | `#520` A refused resume ends in a lossy replay that deletes the session's intact stored snapshot | PR 525 makes one existing test fail (`workflow-intake-adoption.test.js`, case `lossy-fresh control`, line 298: expects model runs `[1, 2]`, gets `[2]`). The owner has not approved a change to that test. From reading the code, production behavior is the same; the test's session-manager double did not reset the folder on a first turn. |
 | `#519` | `#516` getSessionEvents: after_seq 0 returns the newest page, not the first page | PR 519 makes one existing test fail (`client-session-subscription.test.js`, both cases of "shares one poll and cursor for ... subscribers, including reconnect", line 28: expects the first poll's position to be `[0]`, gets `[undefined]`). The owner has not approved a change to that test. The fix makes position 0 mean "the first page", so it changed the clients to send no position at the start. The test pins the old call. Migration 0110 of the session catalog (CMS) leaves the batch with it. |
+| `#524` | `#517` An interrupted wait is always resumed, so a finished session takes one more turn and answers twice | Dropped by the owner's decision on 2026-12-13. By design: an interrupted wait always resumes; one more turn and a repeated answer are accepted, a wait that is cancelled by a guess is not. Issue #517 is closed as by design. |
 
 The evidence for `#525` is three runs of its test file.
 
@@ -636,6 +680,17 @@ The evidence for `#519` is four runs of its test file on local PostgreSQL 16.
 After the revert nothing of `#519` is left: no migration 0110, no `docs/botdocs/issue-516` folder, and the three clients send the position as on main.
 Pull request `#519` stays open and unchanged.
 
+Pull request `#524` was merged in step 7 and ran in all-providers runs 1 to 4. The owner then dropped it.
+Its rule cancelled the rest of a wait after a child update or a Workflow "ended" notice, when it saw no active child.
+
+| What is left of `#524` after the revert | State |
+| --- | --- |
+| `orchestration/queue.ts`, `orchestration/turn.ts`, `types.ts` | No line of the pull request is left. The wait code equals main. |
+| The note to the model when a notice interrupts a wait | The words of main: the remaining wait resumes. |
+| `docs/botdocs/issue-517`, `interrupted-wait-drop.test.js`, `child-retry-backoff-parent.test.js` | Removed. |
+| `TimerInterrupt` model | The file and the 5 cases of main. The 15 cases of the rule are removed. |
+| New test `interrupted-wait-always-resumes.test.js` | It holds the by-design behavior. It passes on main too, and fails with the rule. |
+
 ## Issues not included
 
 | Issue | Reason |
@@ -643,3 +698,4 @@ Pull request `#519` stays open and unchanged.
 | `#402` Direct user turns can exhaust empty-response retries and appear idle without a reply | Part of `#402` is in pull request `#510`. The issue stays open: this batch says "Part of #402", not "Fixes". |
 | `#520` | See "Excluded pull requests". |
 | `#516` | See "Excluded pull requests". |
+| `#517` | See "Excluded pull requests". The issue is closed as by design. |
