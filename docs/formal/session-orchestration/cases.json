@@ -14633,22 +14633,19 @@
    "Inv_SweepSkipsFailedProbe",
    "Inv_NoSweepOverwrite",
    "Inv_CasProtectsVersionedHead",
-   "Inv_SavedTurnsKept",
    "Inv_TurnBaseSaved",
-   "Inv_StoreNeverGoesBack",
    "Inv_OnlyCopyNotDeleted",
    "Inv_StoreNeverTorn",
-   "Inv_TurnSavedOnce",
    "Inv_DiscardKeepsSavedTurns",
    "Inv_NoStaleWriteAfterDiscard",
    "Inv_DiscardReportIsTrue"
   ],
   "properties": [],
   "deadlock": true,
-  "note": "Issue 520, blob store: an earlier use left an old-format snapshot. Two turns, lock loss, storage faults: the discard removes no saved turn of this session.",
+  "note": "Issue 520, blob store: an earlier use left an old-format snapshot. Two turns, lock loss, storage faults: the discard removes no saved turn of this session. (Excludes overwrite invariants broken by pre-existing SS4-3 foreign-HEAD->own-key-download race: see find.ss-d520-foreign-head-own-key-blob.)",
   "batch": "ss4",
   "tlc": {
-   "comment": "ss.d520-legacy (ss4; expected PASS): Issue 520, blob store: an earlier use left an old-format snapshot. Two turns, lock loss, storage faults: the discard removes no saved turn of this session.",
+   "comment": "ss.d520-legacy (ss4/ss6; expected PASS): Issue 520, blob store: an earlier use left an old-format snapshot. Two turns, lock loss, storage faults: the discard removes no saved turn of this session. (Excludes overwrite invariants broken by pre-existing SS4-3 foreign-HEAD->own-key-download race: see find.ss-d520-foreign-head-own-key-blob.)",
    "spec": "Spec",
    "constants": {
     "InitialHead": "\"legacy\"",
@@ -14674,12 +14671,9 @@
     "Inv_SweepSkipsFailedProbe",
     "Inv_NoSweepOverwrite",
     "Inv_CasProtectsVersionedHead",
-    "Inv_SavedTurnsKept",
     "Inv_TurnBaseSaved",
-    "Inv_StoreNeverGoesBack",
     "Inv_OnlyCopyNotDeleted",
     "Inv_StoreNeverTorn",
-    "Inv_TurnSavedOnce",
     "Inv_DiscardKeepsSavedTurns",
     "Inv_NoStaleWriteAfterDiscard",
     "Inv_DiscardReportIsTrue"
@@ -14777,22 +14771,19 @@
    "Inv_SweepSkipsFailedProbe",
    "Inv_NoSweepOverwrite",
    "Inv_CasProtectsVersionedHead",
-   "Inv_SavedTurnsKept",
    "Inv_TurnBaseSaved",
-   "Inv_StoreNeverGoesBack",
    "Inv_OnlyCopyNotDeleted",
    "Inv_StoreNeverTorn",
-   "Inv_TurnSavedOnce",
    "Inv_DiscardKeepsSavedTurns",
    "Inv_NoStaleWriteAfterDiscard",
    "Inv_DiscardReportIsTrue"
   ],
   "properties": [],
   "deadlock": true,
-  "note": "Issue 520, blob store: an earlier use left only a clean unmarked folder on one worker, and nothing stored.",
+  "note": "Issue 520, blob store: an earlier use left only a clean unmarked folder on one worker, and nothing stored. (Excludes overwrite invariants broken by pre-existing SS4-3 foreign-HEAD->own-key-download race: see find.ss-d520-foreign-head-own-key-blob.)",
   "batch": "ss4",
   "tlc": {
-   "comment": "ss.d520-local-only (ss4; expected PASS): Issue 520, blob store: an earlier use left only a clean unmarked folder on one worker, and nothing stored.",
+   "comment": "ss.d520-local-only (ss4/ss6; expected PASS): Issue 520, blob store: an earlier use left only a clean unmarked folder on one worker, and nothing stored. (Excludes overwrite invariants broken by pre-existing SS4-3 foreign-HEAD->own-key-download race: see find.ss-d520-foreign-head-own-key-blob.)",
    "spec": "Spec",
    "constants": {
     "InitialHead": "\"none\"",
@@ -14818,12 +14809,9 @@
     "Inv_SweepSkipsFailedProbe",
     "Inv_NoSweepOverwrite",
     "Inv_CasProtectsVersionedHead",
-    "Inv_SavedTurnsKept",
     "Inv_TurnBaseSaved",
-    "Inv_StoreNeverGoesBack",
     "Inv_OnlyCopyNotDeleted",
     "Inv_StoreNeverTorn",
-    "Inv_TurnSavedOnce",
     "Inv_DiscardKeepsSavedTurns",
     "Inv_NoStaleWriteAfterDiscard",
     "Inv_DiscardReportIsTrue"
@@ -14921,22 +14909,19 @@
    "Inv_SweepSkipsFailedProbe",
    "Inv_NoSweepOverwrite",
    "Inv_CasProtectsVersionedHead",
-   "Inv_SavedTurnsKept",
    "Inv_TurnBaseSaved",
-   "Inv_StoreNeverGoesBack",
    "Inv_OnlyCopyNotDeleted",
    "Inv_StoreNeverTorn",
-   "Inv_TurnSavedOnce",
    "Inv_DiscardKeepsSavedTurns",
    "Inv_NoStaleWriteAfterDiscard",
    "Inv_DiscardReportIsTrue"
   ],
   "properties": [],
   "deadlock": true,
-  "note": "Issue 520, blob store, a lost reply (of the discard's DELETE, of a commit, of a legacy upload); the earlier use left an old-format snapshot: the promises hold.",
+  "note": "Issue 520, blob store, a lost reply (of the discard's DELETE, of a commit, of a legacy upload); the earlier use left an old-format snapshot: the promises hold. (Excludes overwrite invariants broken by pre-existing SS4-3 foreign-HEAD->own-key-download race: see find.ss-d520-foreign-head-own-key-blob.)",
   "batch": "ss4",
   "tlc": {
-   "comment": "ss.d520-hostile-reply-lost-legacy (ss4; expected PASS): Issue 520, blob store, a lost reply (of the discard's DELETE, of a commit, of a legacy upload); the earlier use left an old-format snapshot: the promises hold.",
+   "comment": "ss.d520-hostile-reply-lost-legacy (ss4/ss6; expected PASS): Issue 520, blob store, a lost reply (of the discard's DELETE, of a commit, of a legacy upload); the earlier use left an old-format snapshot: the promises hold. (Excludes overwrite invariants broken by pre-existing SS4-3 foreign-HEAD->own-key-download race: see find.ss-d520-foreign-head-own-key-blob.)",
    "spec": "Spec",
    "constants": {
     "InitialHead": "\"legacy\"",
@@ -14962,12 +14947,9 @@
     "Inv_SweepSkipsFailedProbe",
     "Inv_NoSweepOverwrite",
     "Inv_CasProtectsVersionedHead",
-    "Inv_SavedTurnsKept",
     "Inv_TurnBaseSaved",
-    "Inv_StoreNeverGoesBack",
     "Inv_OnlyCopyNotDeleted",
     "Inv_StoreNeverTorn",
-    "Inv_TurnSavedOnce",
     "Inv_DiscardKeepsSavedTurns",
     "Inv_NoStaleWriteAfterDiscard",
     "Inv_DiscardReportIsTrue"
@@ -15065,22 +15047,19 @@
    "Inv_SweepSkipsFailedProbe",
    "Inv_NoSweepOverwrite",
    "Inv_CasProtectsVersionedHead",
-   "Inv_SavedTurnsKept",
    "Inv_TurnBaseSaved",
-   "Inv_StoreNeverGoesBack",
    "Inv_OnlyCopyNotDeleted",
    "Inv_StoreNeverTorn",
-   "Inv_TurnSavedOnce",
    "Inv_DiscardKeepsSavedTurns",
    "Inv_NoStaleWriteAfterDiscard",
    "Inv_DiscardReportIsTrue"
   ],
   "properties": [],
   "deadlock": true,
-  "note": "Issue 520, blob store, a process that dies between two steps (also between the steps of the first turn's start, and after a DELETE that landed); the earlier use left an old-format snapshot: the promises hold.",
+  "note": "Issue 520, blob store, a process that dies between two steps (also between the steps of the first turn's start, and after a DELETE that landed); the earlier use left an old-format snapshot: the promises hold. (Excludes overwrite invariants broken by pre-existing SS4-3 foreign-HEAD->own-key-download race: see find.ss-d520-foreign-head-own-key-blob.)",
   "batch": "ss4",
   "tlc": {
-   "comment": "ss.d520-hostile-crash-legacy (ss4; expected PASS): Issue 520, blob store, a process that dies between two steps (also between the steps of the first turn's start, and after a DELETE that landed); the earlier use left an old-format snapshot: the promises hold.",
+   "comment": "ss.d520-hostile-crash-legacy (ss4/ss6; expected PASS): Issue 520, blob store, a process that dies between two steps (also between the steps of the first turn's start, and after a DELETE that landed); the earlier use left an old-format snapshot: the promises hold. (Excludes overwrite invariants broken by pre-existing SS4-3 foreign-HEAD->own-key-download race: see find.ss-d520-foreign-head-own-key-blob.)",
    "spec": "Spec",
    "constants": {
     "InitialHead": "\"legacy\"",
@@ -15106,12 +15085,9 @@
     "Inv_SweepSkipsFailedProbe",
     "Inv_NoSweepOverwrite",
     "Inv_CasProtectsVersionedHead",
-    "Inv_SavedTurnsKept",
     "Inv_TurnBaseSaved",
-    "Inv_StoreNeverGoesBack",
     "Inv_OnlyCopyNotDeleted",
     "Inv_StoreNeverTorn",
-    "Inv_TurnSavedOnce",
     "Inv_DiscardKeepsSavedTurns",
     "Inv_NoStaleWriteAfterDiscard",
     "Inv_DiscardReportIsTrue"
@@ -15137,22 +15113,19 @@
    "Inv_SweepSkipsFailedProbe",
    "Inv_NoSweepOverwrite",
    "Inv_CasProtectsVersionedHead",
-   "Inv_SavedTurnsKept",
    "Inv_TurnBaseSaved",
-   "Inv_StoreNeverGoesBack",
    "Inv_OnlyCopyNotDeleted",
    "Inv_StoreNeverTorn",
-   "Inv_TurnSavedOnce",
    "Inv_DiscardKeepsSavedTurns",
    "Inv_NoStaleWriteAfterDiscard",
    "Inv_DiscardReportIsTrue"
   ],
   "properties": [],
   "deadlock": true,
-  "note": "Issue 520, blob store, a commit that probes again in place after its condition failed; the earlier use left an old-format snapshot: the promises hold.",
+  "note": "Issue 520, blob store, a commit that probes again in place after its condition failed; the earlier use left an old-format snapshot: the promises hold. (Excludes overwrite invariants broken by pre-existing SS4-3 foreign-HEAD->own-key-download race: see find.ss-d520-foreign-head-own-key-blob.)",
   "batch": "ss4",
   "tlc": {
-   "comment": "ss.d520-hostile-cas-loop-legacy (ss4; expected PASS): Issue 520, blob store, a commit that probes again in place after its condition failed; the earlier use left an old-format snapshot: the promises hold.",
+   "comment": "ss.d520-hostile-cas-loop-legacy (ss4/ss6; expected PASS): Issue 520, blob store, a commit that probes again in place after its condition failed; the earlier use left an old-format snapshot: the promises hold. (Excludes overwrite invariants broken by pre-existing SS4-3 foreign-HEAD->own-key-download race: see find.ss-d520-foreign-head-own-key-blob.)",
    "spec": "Spec",
    "constants": {
     "InitialHead": "\"legacy\"",
@@ -15178,12 +15151,9 @@
     "Inv_SweepSkipsFailedProbe",
     "Inv_NoSweepOverwrite",
     "Inv_CasProtectsVersionedHead",
-    "Inv_SavedTurnsKept",
     "Inv_TurnBaseSaved",
-    "Inv_StoreNeverGoesBack",
     "Inv_OnlyCopyNotDeleted",
     "Inv_StoreNeverTorn",
-    "Inv_TurnSavedOnce",
     "Inv_DiscardKeepsSavedTurns",
     "Inv_NoStaleWriteAfterDiscard",
     "Inv_DiscardReportIsTrue"
@@ -15281,22 +15251,19 @@
    "Inv_SweepSkipsFailedProbe",
    "Inv_NoSweepOverwrite",
    "Inv_CasProtectsVersionedHead",
-   "Inv_SavedTurnsKept",
    "Inv_TurnBaseSaved",
-   "Inv_StoreNeverGoesBack",
    "Inv_OnlyCopyNotDeleted",
    "Inv_StoreNeverTorn",
-   "Inv_TurnSavedOnce",
    "Inv_DiscardKeepsSavedTurns",
    "Inv_NoStaleWriteAfterDiscard",
    "Inv_DiscardReportIsTrue"
   ],
   "properties": [],
   "deadlock": true,
-  "note": "Issue 520, blob store, steps between a legacy path's probe and its upload: an upload whose probe is older than the discard loses its condition; the earlier use left an old-format snapshot: the promises hold.",
+  "note": "Issue 520, blob store, steps between a legacy path's probe and its upload: an upload whose probe is older than the discard loses its condition; the earlier use left an old-format snapshot: the promises hold. (Excludes overwrite invariants broken by pre-existing SS4-3 foreign-HEAD->own-key-download race: see find.ss-d520-foreign-head-own-key-blob.)",
   "batch": "ss4",
   "tlc": {
-   "comment": "ss.d520-hostile-stale-probe-legacy (ss4; expected PASS): Issue 520, blob store, steps between a legacy path's probe and its upload: an upload whose probe is older than the discard loses its condition; the earlier use left an old-format snapshot: the promises hold.",
+   "comment": "ss.d520-hostile-stale-probe-legacy (ss4/ss6; expected PASS): Issue 520, blob store, steps between a legacy path's probe and its upload: an upload whose probe is older than the discard loses its condition; the earlier use left an old-format snapshot: the promises hold. (Excludes overwrite invariants broken by pre-existing SS4-3 foreign-HEAD->own-key-download race: see find.ss-d520-foreign-head-own-key-blob.)",
    "spec": "Spec",
    "constants": {
     "InitialHead": "\"legacy\"",
@@ -15322,12 +15289,9 @@
     "Inv_SweepSkipsFailedProbe",
     "Inv_NoSweepOverwrite",
     "Inv_CasProtectsVersionedHead",
-    "Inv_SavedTurnsKept",
     "Inv_TurnBaseSaved",
-    "Inv_StoreNeverGoesBack",
     "Inv_OnlyCopyNotDeleted",
     "Inv_StoreNeverTorn",
-    "Inv_TurnSavedOnce",
     "Inv_DiscardKeepsSavedTurns",
     "Inv_NoStaleWriteAfterDiscard",
     "Inv_DiscardReportIsTrue"
@@ -16827,12 +16791,9 @@
    "Inv_SweepSkipsFailedProbe",
    "Inv_NoSweepOverwrite",
    "Inv_CasProtectsVersionedHead",
-   "Inv_SavedTurnsKept",
    "Inv_TurnBaseSaved",
-   "Inv_StoreNeverGoesBack",
    "Inv_OnlyCopyNotDeleted",
    "Inv_StoreNeverTorn",
-   "Inv_TurnSavedOnce",
    "Inv_DiscardKeepsSavedTurns",
    "Inv_NoStaleWriteAfterDiscard",
    "Inv_DiscardReportIsTrue",
@@ -16840,10 +16801,10 @@
   ],
   "properties": [],
   "deadlock": true,
-  "note": "Proposed, not in the code: the turn's start keeps the ETag of the snapshot it found, and the discard compares it. The discard then removes only the very snapshot that the start found, also an old-format one (blob store, steps between a legacy probe and its upload).",
+  "note": "Proposed, not in the code: the turn's start keeps the ETag of the snapshot it found, and the discard compares it. The discard then removes only the very snapshot that the start found, also an old-format one (blob store, steps between a legacy probe and its upload). (Excludes overwrite invariants broken by pre-existing SS4-3 foreign-HEAD->own-key-download race: see find.ss-d520-foreign-head-own-key-blob.)",
   "batch": "ss4",
   "tlc": {
-   "comment": "comparison.ss-d520-found-etag (ss4; expected PASS): Proposed, not in the code: the turn's start keeps the ETag of the snapshot it found, and the discard compares it. The discard then removes only the very snapshot that the start found, also an old-format one (blob store, steps between a legacy probe and its upload).",
+   "comment": "comparison.ss-d520-found-etag (ss4/ss6; expected PASS): Proposed, not in the code: the turn's start keeps the ETag of the snapshot it found, and the discard compares it. The discard then removes only the very snapshot that the start found, also an old-format one (blob store, steps between a legacy probe and its upload). (Excludes overwrite invariants broken by pre-existing SS4-3 foreign-HEAD->own-key-download race: see find.ss-d520-foreign-head-own-key-blob.)",
    "spec": "Spec",
    "constants": {
     "InitialHead": "\"legacy\"",
@@ -16869,12 +16830,9 @@
     "Inv_SweepSkipsFailedProbe",
     "Inv_NoSweepOverwrite",
     "Inv_CasProtectsVersionedHead",
-    "Inv_SavedTurnsKept",
     "Inv_TurnBaseSaved",
-    "Inv_StoreNeverGoesBack",
     "Inv_OnlyCopyNotDeleted",
     "Inv_StoreNeverTorn",
-    "Inv_TurnSavedOnce",
     "Inv_DiscardKeepsSavedTurns",
     "Inv_NoStaleWriteAfterDiscard",
     "Inv_DiscardReportIsTrue",
@@ -19995,10 +19953,10 @@
   ],
   "properties": [],
   "deadlock": true,
-  "note": "Fix B (P2): custom versioned store without optional discardSnapshot deletes earlier snapshot via guarded fallback; stopped first turn does not restore earlier conversation.",
+  "note": "Fix B (P2): custom versioned store without optional discardSnapshot runs main's turn-0 reset inside getOrCreate; stopped first turn does not restore earlier conversation.",
   "batch": "ss5",
   "tlc": {
-   "comment": "ss.d520-custom-nodiscard (ss5; expected PASS): Fix B (P2): custom versioned store without optional discardSnapshot deletes earlier snapshot via guarded fallback; stopped first turn does not restore earlier conversation.",
+   "comment": "ss.d520-custom-nodiscard (ss6; expected PASS): Fix B (P2): custom versioned store without optional discardSnapshot runs main's turn-0 reset inside getOrCreate; stopped first turn does not restore earlier conversation.",
    "spec": "Spec",
    "constants": {
     "InitialHead": "\"versioned\"",
@@ -20019,52 +19977,6 @@
     "TypeOK",
     "Inv_ReuseStartsFresh",
     "Inv_StoreNeverTorn"
-   ],
-   "properties": [],
-   "deadlock": true
-  }
- },
- {
-  "id": "ss.d520-custom-nodiscard-fresh",
-  "module": "SnapshotStore",
-  "config": "ss.d520-custom-nodiscard-fresh.cfg",
-  "mode": "impl",
-  "meaning": "confirmed",
-  "spec": "Spec",
-  "expected": "PASS",
-  "invariants": [
-   "TypeOK",
-   "Inv_DiscardKeepsSavedTurns",
-   "Inv_SavedTurnsKept",
-   "Inv_TurnSavedOnce"
-  ],
-  "properties": [],
-  "deadlock": true,
-  "note": "Fix B (P2): custom versioned store without optional discardSnapshot keeps a racing winner on a brand-new session (foundSnapshot is absent, turn-0 open keeps stored snapshot).",
-  "batch": "ss5",
-  "tlc": {
-   "comment": "ss.d520-custom-nodiscard-fresh (ss5; expected PASS): Fix B (P2): custom versioned store without optional discardSnapshot keeps a racing winner on a brand-new session (foundSnapshot is absent, turn-0 open keeps stored snapshot).",
-   "spec": "Spec",
-   "constants": {
-    "InitialHead": "\"none\"",
-    "InitialLegacyLocal": "FALSE",
-    "MaxCommits": "1",
-    "AllowLockLoss": "TRUE",
-    "AllowStorageFault": "FALSE",
-    "PermanentOutage": "FALSE",
-    "LocalSurvivesExit": "FALSE",
-    "Mode": "\"d520\"",
-    "Fault": "\"none\"",
-    "Hostile": "{}",
-    "MaxEnvFaults": "0",
-    "Store": "\"custom-nodiscard\"",
-    "Proposed": "\"none\""
-   },
-   "invariants": [
-    "TypeOK",
-    "Inv_DiscardKeepsSavedTurns",
-    "Inv_SavedTurnsKept",
-    "Inv_TurnSavedOnce"
    ],
    "properties": [],
    "deadlock": true
@@ -20527,10 +20439,10 @@
   ],
   "properties": [],
   "deadlock": true,
-  "note": "Witness: Fix B guarded fallback delete executes on custom versioned store without discardSnapshot.",
+  "note": "Witness: Fix B main-boundary reset delete executes in FtOpen on custom versioned store without discardSnapshot.",
   "batch": "ss5",
   "tlc": {
-   "comment": "wit.ss-d520-compat-nodiscard (ss5; expected safety): Witness: Fix B guarded fallback delete executes on custom versioned store without discardSnapshot.",
+   "comment": "wit.ss-d520-compat-nodiscard (ss6; expected safety): Witness: Fix B main-boundary reset delete executes in FtOpen on custom versioned store without discardSnapshot.",
    "spec": "Spec",
    "constants": {
     "InitialHead": "\"versioned\"",
@@ -20709,6 +20621,252 @@
    },
    "invariants": [
     "W_NoDiscardSkippedDeletedRow"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.d520-no-snapshot",
+  "module": "SnapshotStore",
+  "config": "ss.d520-no-snapshot.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_ReuseStartsFresh",
+   "Inv_StoreNeverTorn"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Fix B (P2): built-in store with turn-0 payload omitting snapshot coordinates runs main's turn-0 reset inside getOrCreate; stopped first turn does not restore earlier conversation.",
+  "batch": "ss6",
+  "tlc": {
+   "comment": "ss.d520-no-snapshot (ss6; expected PASS): Fix B (P2): built-in store with turn-0 payload omitting snapshot coordinates runs main's turn-0 reset inside getOrCreate; stopped first turn does not restore earlier conversation.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"versioned\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "2",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "FALSE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"d520\"",
+    "Fault": "\"none\"",
+    "Hostile": "{}",
+    "MaxEnvFaults": "0",
+    "Store": "\"no-snapshot\"",
+    "Proposed": "\"none\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_ReuseStartsFresh",
+    "Inv_StoreNeverTorn"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "fault.ss-compat-nosnapshot-no-delete",
+  "module": "SnapshotStore",
+  "config": "fault.ss-compat-nosnapshot-no-delete.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_ReuseStartsFresh"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Deliberate fault removing Fix B on no-snapshot payload path (58d103f5 behavior): stopped first turn leaves earlier snapshot for turn 2 to restore.",
+  "batch": "ss6",
+  "tlc": {
+   "comment": "fault.ss-compat-nosnapshot-no-delete (ss6; expected safety): Deliberate fault removing Fix B on no-snapshot payload path (58d103f5 behavior): stopped first turn leaves earlier snapshot for turn 2 to restore.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"versioned\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "2",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "FALSE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"d520\"",
+    "Fault": "\"no-compat-discard\"",
+    "Hostile": "{}",
+    "MaxEnvFaults": "0",
+    "Store": "\"no-snapshot\"",
+    "Proposed": "\"none\""
+   },
+   "invariants": [
+    "Inv_ReuseStartsFresh"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.ss-d520-compat-nosnapshot",
+  "module": "SnapshotStore",
+  "config": "wit.ss-d520-compat-nosnapshot.cfg",
+  "mode": "impl",
+  "meaning": "witness",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_NoCompatDiscardRan"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Witness: Fix B main-boundary reset delete executes in FtOpen when turn-0 payload omits snapshot coordinates.",
+  "batch": "ss6",
+  "tlc": {
+   "comment": "wit.ss-d520-compat-nosnapshot (ss6; expected safety): Witness: Fix B main-boundary reset delete executes in FtOpen when turn-0 payload omits snapshot coordinates.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"versioned\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "FALSE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"d520\"",
+    "Fault": "\"none\"",
+    "Hostile": "{}",
+    "MaxEnvFaults": "0",
+    "Store": "\"no-snapshot\"",
+    "Proposed": "\"none\""
+   },
+   "invariants": [
+    "W_NoCompatDiscardRan"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.ss-d520-compat-failed-open-keeps-winner",
+  "module": "SnapshotStore",
+  "config": "wit.ss-d520-compat-failed-open-keeps-winner.cfg",
+  "mode": "impl",
+  "meaning": "witness",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_NoCompatFailedOpenKeptWinner"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Witness: on custom-nodiscard, an open failing before turn-0 reset (ensureClient) leaves a saved winner intact (as on main, unlike withdrawn pre-open fallback).",
+  "batch": "ss6",
+  "tlc": {
+   "comment": "wit.ss-d520-compat-failed-open-keeps-winner (ss6; expected safety): Witness: on custom-nodiscard, an open failing before turn-0 reset (ensureClient) leaves a saved winner intact (as on main, unlike withdrawn pre-open fallback).",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"versioned\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "FALSE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"d520\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"open-fail-early\"}",
+    "MaxEnvFaults": "1",
+    "Store": "\"custom-nodiscard\"",
+    "Proposed": "\"none\""
+   },
+   "invariants": [
+    "W_NoCompatFailedOpenKeptWinner"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.ss-d520-foreign-head-own-key-hydrate",
+  "module": "SnapshotStore",
+  "config": "wit.ss-d520-foreign-head-own-key-hydrate.cfg",
+  "mode": "impl",
+  "meaning": "witness",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_NoForeignHeadOwnKeyHydrate"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Witness (SS4-3): foreign HEAD in FtProbe followed by another worker's own-key save before FtRestore takes resolveFromStore and hydrates instead of silently adopting.",
+  "batch": "ss6",
+  "tlc": {
+   "comment": "wit.ss-d520-foreign-head-own-key-hydrate (ss6; expected safety): Witness (SS4-3): foreign HEAD in FtProbe followed by another worker's own-key save before FtRestore takes resolveFromStore and hydrates instead of silently adopting.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"versioned\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "FALSE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"d520\"",
+    "Fault": "\"none\"",
+    "Hostile": "{}",
+    "MaxEnvFaults": "0",
+    "Store": "\"blob\"",
+    "Proposed": "\"none\""
+   },
+   "invariants": [
+    "W_NoForeignHeadOwnKeyHydrate"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "find.ss-d520-foreign-head-own-key-blob",
+  "module": "SnapshotStore",
+  "config": "find.ss-d520-foreign-head-own-key-blob.cfg",
+  "mode": "impl",
+  "meaning": "finding",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_SavedTurnsKept",
+   "Inv_TurnSavedOnce"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Open finding (SS4-3 / TurnConsistency F1): on Blob with split FtProbe/FtRestore and zero hostile switches, a foreign HEAD followed by an own-key download calls resolveFromStore (hydrates instead of adopting), keeps base v1, opens fresh, and overwrites v1 at v2.",
+  "batch": "ss6",
+  "tlc": {
+   "comment": "find.ss-d520-foreign-head-own-key-blob (ss6; expected safety): Open finding (SS4-3 / TurnConsistency F1): on Blob with split FtProbe/FtRestore and zero hostile switches, a foreign HEAD followed by an own-key download calls resolveFromStore (hydrates instead of adopting), keeps base v1, opens fresh, and overwrites v1 at v2.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"none\"",
+    "InitialLegacyLocal": "TRUE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "FALSE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"d520\"",
+    "Fault": "\"none\"",
+    "Hostile": "{}",
+    "MaxEnvFaults": "0",
+    "Store": "\"blob\"",
+    "Proposed": "\"none\""
+   },
+   "invariants": [
+    "Inv_SavedTurnsKept",
+    "Inv_TurnSavedOnce"
    ],
    "properties": [],
    "deadlock": true

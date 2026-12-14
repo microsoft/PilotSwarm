@@ -444,7 +444,6 @@ fault.ss-discard-archive-first-legacy-torn	fault.ss-discard-archive-first-legacy
 ss.iso-discard-archive-first	ss.iso-discard-archive-first.cfg	SnapshotStore
 ss.d520-custom-legacy	ss.d520-custom-legacy.cfg	SnapshotStore
 ss.d520-custom-nodiscard	ss.d520-custom-nodiscard.cfg	SnapshotStore
-ss.d520-custom-nodiscard-fresh	ss.d520-custom-nodiscard-fresh.cfg	SnapshotStore
 fault.ss-compat-legacy-no-delete	fault.ss-compat-legacy-no-delete.cfg	SnapshotStore
 fault.ss-compat-nodiscard-no-delete	fault.ss-compat-nodiscard-no-delete.cfg	SnapshotStore
 find.ss-d520-absence-aba-blob	find.ss-d520-absence-aba-blob.cfg	SnapshotStore
@@ -461,3 +460,9 @@ wit.ss-d520-hydrate-span-across-discard	wit.ss-d520-hydrate-span-across-discard.
 wit.ss-d520-dehydrate-lost-after-discard	wit.ss-d520-dehydrate-lost-after-discard.cfg	SnapshotStore
 wit.ss-d520-missing-etag	wit.ss-d520-missing-etag.cfg	SnapshotStore
 wit.ss-d520-deleted-row	wit.ss-d520-deleted-row.cfg	SnapshotStore
+ss.d520-no-snapshot	ss.d520-no-snapshot.cfg	SnapshotStore
+fault.ss-compat-nosnapshot-no-delete	fault.ss-compat-nosnapshot-no-delete.cfg	SnapshotStore
+wit.ss-d520-compat-nosnapshot	wit.ss-d520-compat-nosnapshot.cfg	SnapshotStore
+wit.ss-d520-compat-failed-open-keeps-winner	wit.ss-d520-compat-failed-open-keeps-winner.cfg	SnapshotStore
+wit.ss-d520-foreign-head-own-key-hydrate	wit.ss-d520-foreign-head-own-key-hydrate.cfg	SnapshotStore
+find.ss-d520-foreign-head-own-key-blob	find.ss-d520-foreign-head-own-key-blob.cfg	SnapshotStore
