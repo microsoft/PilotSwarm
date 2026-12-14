@@ -137,102 +137,17 @@ On the `delete` command path (`cancelSession` with `deleteAfterCancel = true`):
 - `RetryExhausted` is one atomic step. The code makes separate durable calls in this order: `writeLatestResponse`, `updateCmsState`, `recordSessionEvent`, `sendToSession`. A status read between two of them is not modelled; `StatusRead` is enabled only after the whole step.
 - `OwnedRetry.tla` allows at most one retry exhaustion per trace, so `parentCount <= 1` in `Inv_ExhaustedNotifiesParent` bounds single-exhaustion traces (in code, each exhausted turn notifies `parentSessionId` once, so a later follow-up turn that also exhausts sends a second notice).
 
-## Additional 1.0.88 change: drop resolved interrupted wait timers (issue #517)
+## Additional 1.0.88 change: a child that used up its retries and works again
 
-When a child update digest (`processPendingChildDigest`) or a runtime child Workflow
-end notice (`[WORKFLOW_UPDATE ... type=ended]` with `workflowRuntimeSender("ended")`)
-interrupts an active `wait` timer:
+Finding 5 of the audit of the batch 3 pull request (issues #466 and #515).
+A child whose prompt fails three times parks in state `error` and tells its parent `state=failed`.
+The child has not ended: its next prompt runs it again.
 
-1. `queue.ts` (`drain`, `releaseTimerForQueuedWork`, `processPendingChildDigest`,
-   tagged `// TLA+: docs/formal/session-orchestration/TimerInterrupt.tla Handle`)
-   classifies child digests and runtime child Workflow `ended` notices as
-   `interruptKind: "child"`. User prompts, answers, and forged prompts keep
-   `interruptKind: "user"`; non-interactive queued work (such as workflow intake
-   messages/requests or queued timers) omits `interruptKind`.
-2. `turn.ts` (`schedulePostTurnContinuation`, tagged
-   `// TLA+: docs/formal/session-orchestration/TimerInterrupt.tla FinishReply`)
-   drops `state.interruptedWaitTimer` on `result.type === "completed"` when
-   `interruptKind === "child"`, the post-turn `refreshTrackedSubAgents` call
-   succeeded (`childListing !== null`), and `hasActiveChildrenOrWorkflows(state)`
-   is false (no `waitingForAgentIds`, no pending `spawn_agent`/`message_agent`/
-   `wait_for_agents` action, and every tracked child/Workflow satisfies
-   `isAgentWaitSettledStatus`).
-3. `case "stopped"`, user prompts, `set_model`, non-ended workflow intake, and
-   failed child-listing refreshes preserve the resumed wait.
-
-### TLC verification summary (issue #517, `TimerInterrupt` + `TimerHandoff`)
-
-Ran SANY + TLC 2.19 (`tla2tools.jar` v1.7.4, OpenJDK 21, `-workers 2`, `-Xmx2g`)
-on all 15 `TimerInterrupt` cases and both `TimerHandoff` cases:
-
-| Group | Cases | Result |
-|---|---|---|
-| Existing `TimerHandoff` (`timer.handoff`, `fault.no-timer-restore`) | 2 | 2 of 2 matched expected verdict (1 PASS: 800 distinct states; 1 safety: `NoStrandedTimer`) |
-| Existing `TimerInterrupt` near-deadline cases | 5 | 5 of 5 matched expected verdict (3 PASS, 2 safety: `NoLostTimer`) |
-| New 1.0.88 fix (`timer.wait-drop-resolved-child`) | 1 | PASS (8,266 states generated, 7,831 distinct states, 0 errors across all 7 invariants) |
-| New 1.0.87 comparison (`comparison.wait-1-0-87-always-resume`) | 1 | Expected safety violation (`NoDuplicateTurnAfterResolvedChild`) |
-| New deliberate faults (`fault.wait-drop-{user,active,unverified,on-stop,pending-action}`) | 5 | 5 of 5 expected safety violations, each tripping its own guard invariant |
-| New non-vacuity witnesses (`wit.wait-drop-resolved-workflow`, `wit.wait-keep-active-child`, `wit.wait-keep-user-interrupt`) | 3 | 3 of 3 expected reachability counterexamples |
-
-## Audit fix of 2026-12-13: a child that used up its retries and works again
-
-Finding 5 of the audit of the batch 3 pull request. The model's `activeChildren` is the truth: a child or a
-Workflow is still at work. The code decides on `state.subAgents`, as the post-turn `refreshTrackedSubAgents`
-left it. `SeenActive(ac, rw)` stands for that list. `reworkedChild` marks the one kind of child for which the
-list and the truth differed.
-
-| Model | Code | `TLA+:` comment | What it says |
-|---|---|---|---|
-| `reworkedChild` | A child that sent `[CHILD_UPDATE ... type=failed ... state=failed]` (`turn.ts` `handleGenericRetry` or `projectNonRetryableTurnFailure`) and then ran a later prompt | none | The child parked in state `error`. The parent remembers it as `failed`. Its next prompt runs it again. |
-| `SeenActive` with `DropMode = "drop_resolved_child"` | `orchestration/agents.ts` `refreshTrackedSubAgents`, `worksAgain` | `agents.ts`, above `const worksAgain` | A listing that shows that child as `running`, `waiting`, `idle` or `input_required` replaces the remembered `failed`. The list equals the truth. |
-| `SeenActive` with `DropMode = "stale_failed_child"` | The same function at `9f31fc9b`, before the fix | none (earlier code) | The remembered `failed` wins over every listing. A reworked child is not seen as active. |
-
-`FinishReply` now takes `SeenActive(ac, rw)` where it took `ac`. The invariants still read `activeChildren`, the truth.
-
-| Case | Mode | Result |
-|---|---|---|
-| `comparison.wait-1-0-88-stale-failed-child` | 1.0.88 before the fix | Expected safety violation: `ActiveChildKeepsWait`. The trace ends with `source = "child_update"`, `activeChildren = TRUE`, `reworkedChild = TRUE` and `outcome = "dropped"`. |
-| `wit.wait-keep-reworked-child` | The fix | Expected reachability counterexample: a wait with a reworked child reaches `outcome = "resumed"`. |
-| `timer.wait-drop-resolved-child` | The fix | PASS on all 7 invariants: 11,866 states generated, 11,431 distinct states (7,831 before `reworkedChild`). |
-
-The repository test is `packages/sdk/test/local/retry-exhausted-child-parent.test.js`. It drives the real
-1.0.88 orchestration through the fixed path. On the code before the fix, the same test fails with the trace of
-the comparison case.
-
-Model limits of this change:
-
-- The listing is the child's state at the moment of the read. A listing that is older than the child's state is not modelled.
-- A child in a retry backoff reads `error`, as a parked child does. The model has one `reworkedChild` flag and no backoff step.
-- `wait_for_agents` and the count for the 100-child limit read the same list. The model covers only the interrupted wait.
-
-## Delta review of 2026-12-13: a listing that shows a child in state error (ruling R5)
-
-A child that used up its retries is parked in state `error`. A child whose turn failed after a new prompt is in a
-retry backoff, and it reads `error` too: it retries by itself. The parent remembers both as `failed`
-(`SeenActive` is false for them). At `1dd04397` the parent dropped the rest of an interrupted wait for a child in a backoff.
-Orchestration 1.0.87 has no such rule and keeps the wait.
-
-| Model | Code | `TLA+:` comment | What it says |
-|---|---|---|---|
-| `backoffChild`, `parkedChild`, `ErrorListed` | The post-turn listing of `refreshTrackedSubAgents`: a child whose `status` is `error` | none | The listing shows a child in state `error`. It cannot say whether the child is parked or retries by itself. |
-| `ListingResolves`, DropMode `"drop_resolved_child"` | `orchestration/turn.ts` `childListingResolvesWait`; `processPrompt` passes it to `handleTurnResult` as `childListingVerified` | `turn.ts`, in `childListingResolvesWait` (`FinishReply`) | The listing lets the rule decide only when it was read and shows no child in state `error`. |
-| `ListingResolves`, DropMode `"error_child_resolves"` | The same call at `1dd04397`: `childListing !== null` | none (earlier code) | Every listing that was read lets the rule decide. |
-| `SeenActive(ac, rw, bk)` | `orchestration/agents.ts` `refreshTrackedSubAgents`, `worksAgain` | `agents.ts`, above `const worksAgain` (`SeenActive`) | Unchanged code. A listing that shows `error` keeps the remembered `failed`, so the list never shows a child in a backoff as active. |
-
-| Case | Mode | Result |
-|---|---|---|
-| `timer.wait-drop-resolved-child` | The fix | PASS on all 8 invariants, with the new `ErrorListingKeepsWait`: 29,866 states generated, 29,431 distinct states. |
-| `comparison.wait-1-0-88-error-child-resolves` | 1.0.88 at `1dd04397` | Expected safety violation: `ActiveChildKeepsWait`. The trace ends with a child in a backoff and `outcome = "dropped"`. |
-| `wit.wait-keep-backoff-child` | The fix | Expected reachability counterexample: a wait with a child in a backoff reaches `outcome = "resumed"`. |
-| `wit.wait-keep-parked-child` | The fix | Expected reachability counterexample: a wait with only a parked child reaches `outcome = "resumed"`. |
-
-`NoDuplicateTurnAfterResolvedChild` now requires a listing with no child in state `error`. A parked child keeps the wait, as on 1.0.87.
-The repository test is `packages/sdk/test/local/child-retry-backoff-parent.test.js`, on the real 1.0.88 orchestration.
-
-Model limits of this change:
-
-- One flag stands for the kind of the one child that is at work. A reworked child and a child in a backoff at the same time are not modelled.
-- `wait_for_agents` and the count for the 100-child limit read the parent's list. The model covers only the interrupted wait.
+1. `orchestration/agents.ts` `refreshTrackedSubAgents` (`worksAgain`) takes the listing when it shows that child as `running`, `waiting`, `idle` or `input_required`.
+2. A listing that shows `error` or `failed` keeps the remembered `failed`.
+3. `wait_for_agents` and the count for the 100-child limit read that list.
+4. No TLA+ model in `docs/formal/` covers the parent's list of its children. That code carries no `TLA+:` comment.
+5. The repository test is `packages/sdk/test/local/retry-exhausted-child-parent.test.js`.
 
 ## Audit fix and delta review of 2026-12-13: the opening prompt is recorded once (issue #513)
 

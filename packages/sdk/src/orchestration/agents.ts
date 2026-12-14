@@ -472,10 +472,9 @@ export function* refreshTrackedSubAgents(
                 const existing = runtime.state.subAgents.find(agent => agent.sessionId === child.sessionId || agent.orchId === child.orchId);
                 const contract = (child as any).contract ?? existing?.contract;
                 const localStatus = existing?.status;
-                // A child whose turn failed for good reports "failed" and parks in state error (issues 466, 515, 517).
+                // A child whose turn failed for good reports "failed" and parks in state error (issues 466, 515).
                 // It has not ended: its next prompt runs it again. A listing that shows it at work again replaces
                 // the remembered "failed". A listing that shows error or failed keeps it.
-                // TLA+: docs/formal/session-orchestration/TimerInterrupt.tla SeenActive
                 const worksAgain = localStatus === "failed"
                     && (child.status === "running" || child.status === "waiting" || child.status === "idle" || child.status === "input_required");
                 if (preserveTerminalTaskStatus && localStatus && isSubAgentTerminalStatus(localStatus) && !worksAgain) {
