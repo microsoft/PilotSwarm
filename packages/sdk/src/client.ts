@@ -2061,7 +2061,7 @@ export class PilotSwarmSession {
                 if (this.handlers.size === 0) break;
                 const events = await catalog.getSessionEvents(
                     this.sessionId,
-                    this.lastSeenSeq,
+                    this.lastSeenSeq > 0 ? this.lastSeenSeq : undefined,
                     PilotSwarmSession.PAGE_SIZE,
                 );
                 for (const event of events) {

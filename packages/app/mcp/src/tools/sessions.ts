@@ -858,12 +858,12 @@ export function registerSessionTools(server: McpServer, ctx: ServerContext) {
         {
             title: "Get Session Events",
             description:
-                "Read the CMS event stream for a session. Supports forward pagination with after_seq, backward " +
-                "history paging with before_seq, server-side event_types filtering, and long-polling " +
-                "with wait=true to block until new events or a status change arrives.",
+                "Read the CMS event stream for a session. Omit after_seq and before_seq for the latest page; pass " +
+                "after_seq=0 for the first page (oldest first) or after_seq>0 for forward pagination, before_seq for " +
+                "backward history paging, event_types for server-side filtering, or wait=true to long-poll.",
             inputSchema: {
                 session_id: sessionIdShape().describe("The session to read events for"),
-                after_seq: z.number().optional().describe("Return events after this CMS sequence number (forward paging)"),
+                after_seq: z.number().optional().describe("Forward paging cursor: omit for the latest page; pass 0 for the first page (oldest events first) or >0 for events after this CMS sequence number"),
                 before_seq: z.number().optional().describe("Return events BEFORE this sequence number (backward history paging; mutually exclusive with after_seq/wait)"),
                 event_types: z.array(z.string()).optional().describe("Server-side filter to these event types (e.g. chat transcript paging)"),
                 limit: z.number().optional().describe("Max events to return (default 50)"),

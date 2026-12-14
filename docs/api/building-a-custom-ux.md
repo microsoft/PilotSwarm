@@ -84,8 +84,12 @@ const unsubscribe = api.subscribeSession(
   apply,
   // Fires after EVERY reconnect — this is where correctness happens:
   async () => {
+    // Omit afterSeq before any event is seen so the server returns the latest page;
+    // passing afterSeq: 0 asks for the oldest events from the start of the session.
     const missed = await api.call("getSessionEvents", {
-      sessionId: session.sessionId, afterSeq: lastSeq, limit: 500,
+      sessionId: session.sessionId,
+      ...(lastSeq > 0 ? { afterSeq: lastSeq } : {}),
+      limit: 500,
     });
     for (const event of missed) apply(event);
   },
