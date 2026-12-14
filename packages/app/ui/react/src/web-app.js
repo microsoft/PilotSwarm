@@ -7363,6 +7363,16 @@ function SessionPane({ controller, actions = null, panelClassName = "", structur
         : null);
 }
 
+// Mount .ps-share-overlay dialogs on document.body so pane stacking contexts
+// (.ps-mobile-session-slideover z-index: 31, .ps-chat-focus-overlay z-index: 6)
+// and ancestor overflow:hidden clips (.ps-workspace / .ps-mobile-workspace,
+// WebKit bug 160953) cannot trap or crop viewport dialogs.
+function portalShareOverlay(overlay) {
+    return typeof document !== "undefined" && document.body
+        ? createPortal(overlay, document.body)
+        : overlay;
+}
+
 // Compact confirmation dialog for the Copy link button: shows the copied URL
 // (selectable), confirms the copy, and warns when the link points at a private
 // session no one else can open yet.
@@ -7378,7 +7388,7 @@ function SessionLinkModal({ url, warn, onCopyAgain, onClose }) {
         window.setTimeout(() => setCopied(""), 1500);
     }, [multi, onCopyAgain]);
     const stop = (e) => e.stopPropagation();
-    return React.createElement("div", { className: "ps-share-overlay", onClick: onClose },
+    const overlay = React.createElement("div", { className: "ps-share-overlay", onClick: onClose },
         React.createElement("div", { className: "ps-link-modal", onClick: stop },
             React.createElement("div", { className: "ps-share-modal-head" },
                 React.createElement("span", null, multi ? "Session links copied" : "Link copied"),
@@ -7392,6 +7402,7 @@ function SessionLinkModal({ url, warn, onCopyAgain, onClose }) {
             warn
                 ? React.createElement("div", { className: "ps-link-warn" }, SESSION_LINK_PRIVATE_WARNING)
                 : null)));
+    return portalShareOverlay(overlay);
 }
 
 const VISIBILITY_META = {
@@ -7977,7 +7988,7 @@ function SessionModifyModal({ controller, sessionId, initialTitle, titlePrefix =
     // than in the terminal picker. Service sessions (⚗ machinery) never regen.
     const canRegenerate = typeof controller.transport?.regenerateSession === "function";
     const stop = (e) => e.stopPropagation();
-    return React.createElement("div", { className: "ps-share-overlay", onClick: onClose },
+    const overlay = React.createElement("div", { className: "ps-share-overlay", onClick: onClose },
         React.createElement("div", { className: "ps-share-modal", onClick: stop },
             React.createElement("div", { className: "ps-share-modal-head" },
                 React.createElement("span", null, "Manage session"),
@@ -8149,6 +8160,7 @@ function SessionModifyModal({ controller, sessionId, initialTitle, titlePrefix =
                     }, "Apply"))
                 : null,
             error ? React.createElement("div", { className: "ps-share-error" }, error) : null));
+    return portalShareOverlay(overlay);
 }
 
 /**

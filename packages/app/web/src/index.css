@@ -5813,7 +5813,8 @@ select.ps-workflow-input option { background: var(--ps-background); color: var(-
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 1000;
+  /* Above .ps-moa-backdrop (10050) when opened from MoA, below .ps-icon-tooltip (100000). */
+  z-index: 10100;
   padding: 24px;
 }
 
@@ -5851,7 +5852,11 @@ select.ps-workflow-input option { background: var(--ps-background); color: var(-
    looking correct in the source. */
 @media (max-width: 920px), (orientation: landscape) and (max-height: 500px) and (max-width: 1000px) and (pointer: coarse) {
   .ps-share-overlay {
+    top: var(--ps-app-top, 0px);
+    bottom: auto;
+    height: var(--ps-app-height, 100%);
     padding: 12px;
+    padding-top: max(12px, env(safe-area-inset-top));
     /* The home-indicator strip is not part of svh on iOS. */
     padding-bottom: max(12px, env(safe-area-inset-bottom));
   }
