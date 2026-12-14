@@ -1,12 +1,21 @@
 # Changelog
 
-## Unreleased
+## 0.8.26 — 2026-12-14
 
 **Upgrade: stop every worker, deploy, then start them. Do not roll the
-workers.** New sessions start at session orchestration 1.0.88, and a worker of
-0.8.25 does not have it. Version 1.0.87 is frozen in `orchestration_1_0_87/`.
-Versions 1.0.82–1.0.87 stay registered for replay and upgrade at
-continue-as-new. A session that started at 1.0.88 does not run on 0.8.25.
+workers, and upgrade the portal and workers together.** New sessions start at
+session orchestration 1.0.88, and a worker of 0.8.25 does not have it. Version
+1.0.87 is frozen in `orchestration_1_0_87/`. Versions 1.0.82–1.0.87 stay
+registered for replay and upgrade at continue-as-new. CMS migration 0110 runs
+when the first new worker or portal starts and changes `after_seq = 0` on
+`cms_get_session_events` to return the first page instead of the latest page:
+an older portal or `pilotswarm-sdk` client that still sends `0` for "no cursor"
+gets the first page until upgraded. Migration 0110 keeps both procedure
+signatures callable and makes no table or data changes; keep it in place on
+rollback if clients are already upgraded (rolling back to 0.8.25 portals or
+clients requires restoring the prior `> 0` check for `after_seq = 0`). A
+session that started at 1.0.88 does not run on 0.8.25. The Workflow controller
+stays 1.3.0. Copilot SDK 2 stays off until `copilot.sdk_v2` is set.
 
 ### Retry exhaustion keeps the session in `error` (orchestration 1.0.88)
 
