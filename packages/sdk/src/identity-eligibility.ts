@@ -14,6 +14,7 @@
  */
 
 import { IDENTITY_DENIED_TOOLS, identityToolRoute, type IdentityToolFlags, type IdentityToolPolicyContext } from "./identity-tool-policy.js";
+import { createHash } from "node:crypto";
 import { mcpAllowlistAdmits, type McpAllowlistAgent } from "./mcp-loader.js";
 
 export interface RunAsMeAgentDef extends McpAllowlistAgent {
@@ -37,10 +38,18 @@ export interface RunAsMeEligibilityFlags extends IdentityToolFlags {
 
 export type RunAsMeSupport = { ok: true } | { ok: false; reason: string };
 
-/** The one place that answers whether a tool or MCP server is supported as you, for an agent. */
+export interface RunAsMeToolContext {
+    agent: RunAsMeAgentDef;
+    context: Exclude<IdentityToolPolicyContext, "script-step">;
+}
+
+/**
+ * The one place that answers whether a tool or MCP server is supported as you, for an agent. Callers inject it;
+ * staticRunAsMeSupport is the default.
+ */
 export interface RunAsMeSupportSource {
-    tool(name: string, agent: RunAsMeAgentDef): RunAsMeSupport;
-    mcp(server: string, agent: RunAsMeAgentDef): RunAsMeSupport;
+    toolSupported(name: string, ctx: RunAsMeToolContext): RunAsMeSupport;
+    mcpSupported(server: string, agent: RunAsMeAgentDef): RunAsMeSupport;
 }
 
 export interface RunAsMeBlocker {
@@ -68,10 +77,9 @@ const OK: RunAsMeSupport = { ok: true };
 
 /** Today's answer: the identity tool route and the deployment MCP catalog. */
 export function staticRunAsMeSupport(opts: Omit<RunAsMeEligibilityOptions, "source">): RunAsMeSupportSource {
-    const context = opts.context ?? "root";
     return {
-        tool(name) {
-            const route = identityToolRoute(name, context, opts.flags);
+        toolSupported(name, ctx) {
+            const route = identityToolRoute(name, ctx.context, opts.flags);
             switch (route) {
                 case "run": return OK;
                 case "delegated": return opts.flags.delegatedApp ? OK : { ok: false, reason: "acts as you, but user tokens are off on this deployment" };
@@ -83,7 +91,7 @@ export function staticRunAsMeSupport(opts: Omit<RunAsMeEligibilityOptions, "sour
                 default: return { ok: false, reason: "not supported as you" };
             }
         },
-        mcp(server, agent) {
+        mcpSupported(server, agent) {
             const cfg = opts.catalog[server];
             if (!(cfg?.identityContexts ?? []).includes("me")) return { ok: false, reason: "serves the cluster identity only" };
             if (cfg!.allowedAgents && !mcpAllowlistAdmits(cfg!.allowedAgents, agent)) return { ok: false, reason: "restricted to other agents" };
@@ -97,11 +105,12 @@ export function staticRunAsMeSupport(opts: Omit<RunAsMeEligibilityOptions, "sour
 export function runAsMeEligibility(agent: RunAsMeAgentDef | null, opts: RunAsMeEligibilityOptions): RunAsMeEligibility {
     if (!agent) return { eligible: true, blockers: [], warnings: [] };
     const source = opts.source ?? staticRunAsMeSupport(opts);
+    const ctx: RunAsMeToolContext = { agent, context: opts.context ?? "root" };
     const blockers: RunAsMeBlocker[] = [];
     const warnings: string[] = [];
     for (const name of new Set(agent.tools ?? [])) {
         if (typeof name !== "string" || !name) continue;
-        const answer = source.tool(name, agent);
+        const answer = source.toolSupported(name, ctx);
         if (!answer.ok) blockers.push({ kind: "tool", name, reason: answer.reason });
     }
     const servers = new Set<string>((agent.mcpServers ?? []).filter((s): s is string => typeof s === "string" && s.length > 0));
@@ -110,7 +119,7 @@ export function runAsMeEligibility(agent: RunAsMeAgentDef | null, opts: RunAsMeE
     }
     for (const server of servers) {
         if (!Object.hasOwn(opts.catalog, server)) { warnings.push(`MCP server ${server} is not in the deployment catalog`); continue; }
-        const answer = source.mcp(server, agent);
+        const answer = source.mcpSupported(server, agent);
         if (!answer.ok) blockers.push({ kind: "mcp", name: server, reason: answer.reason });
     }
     return { eligible: blockers.length === 0, blockers, warnings };
@@ -121,4 +130,84 @@ export function runAsMeBlockerSummary(blockers: readonly RunAsMeBlocker[], limit
     const shown = blockers.slice(0, limit).map(b => `${b.name} (${b.reason})`);
     const more = blockers.length - shown.length;
     return `Off as you: ${shown.join(", ")}${more > 0 ? `, and ${more} more` : ""}`;
+}
+
+export const RUN_AS_ME_SNAPSHOT_SCHEMA = 1;
+
+export interface RunAsMeAgentEligibility {
+    eligible: boolean;
+    unsupported: RunAsMeBlocker[];
+}
+
+/**
+ * One worker's view of every named agent's eligibility, written as a whole document so a reader never mixes two
+ * catalogs. The last writer wins; each worker re-checks when it binds an agent.
+ */
+export interface RunAsMeEligibilitySnapshot {
+    schema: typeof RUN_AS_ME_SNAPSHOT_SCHEMA;
+    catalogHash: string;
+    workerVersion: string;
+    computedAt: string;
+    /** By agent name, as the portal's picker and create call name it. */
+    agents: Record<string, RunAsMeAgentEligibility>;
+}
+
+function canonical(value: unknown): unknown {
+    if (Array.isArray(value)) return value.map(canonical);
+    if (value && typeof value === "object") {
+        return Object.fromEntries(Object.keys(value as object).sort().map(k => [k, canonical((value as any)[k])]));
+    }
+    return value;
+}
+
+/**
+ * The snapshot for `agents`. Several copies of one name (a deployment agent and package copies) are eligible only
+ * if every copy is; their blockers are merged.
+ */
+export function buildRunAsMeEligibilitySnapshot(
+    agents: readonly RunAsMeAgentDef[],
+    opts: RunAsMeEligibilityOptions,
+    meta: { workerVersion: string; computedAt: string },
+): RunAsMeEligibilitySnapshot {
+    const out: Record<string, RunAsMeAgentEligibility> = {};
+    for (const agent of agents) {
+        if (!agent?.name) continue;
+        const result = runAsMeEligibility(agent, opts);
+        const prev = out[agent.name];
+        const unsupported = [...(prev?.unsupported ?? [])];
+        for (const b of result.blockers) {
+            if (!unsupported.some(u => u.kind === b.kind && u.name === b.name)) unsupported.push(b);
+        }
+        out[agent.name] = { eligible: (prev ? prev.eligible : true) && result.eligible, unsupported };
+    }
+    const inputs = canonical({
+        agents: agents.map(a => ({ name: a.name, namespace: a.namespace ?? null, packageId: a.packageId ?? null, packageScope: a.packageScope ?? null,
+            tools: [...(a.tools ?? [])].sort(), mcpServers: [...(a.mcpServers ?? [])].sort(), inherit: a.inheritDefaultMcpServers === true }))
+            .sort((x, y) => JSON.stringify(x).localeCompare(JSON.stringify(y))),
+        catalog: opts.catalog, flags: opts.flags, context: opts.context ?? "root",
+    });
+    return {
+        schema: RUN_AS_ME_SNAPSHOT_SCHEMA,
+        catalogHash: createHash("sha256").update(JSON.stringify(inputs)).digest("hex"),
+        workerVersion: meta.workerVersion,
+        computedAt: meta.computedAt,
+        agents: out,
+    };
+}
+
+/**
+ * One agent's eligibility as a published snapshot records it. Fails closed: a missing or unreadable snapshot, or an
+ * agent it does not list, is not eligible.
+ */
+export function runAsMeEligibilityFromSnapshot(snapshot: unknown, agentName: string): RunAsMeAgentEligibility & { reason: string | null } {
+    const snap = snapshot as Partial<RunAsMeEligibilitySnapshot> | null | undefined;
+    if (!snap || snap.schema !== RUN_AS_ME_SNAPSHOT_SCHEMA || !snap.agents || typeof snap.agents !== "object") {
+        return { eligible: false, unsupported: [], reason: "Run as me availability for agents is not published on this deployment yet" };
+    }
+    const entry = Object.hasOwn(snap.agents, agentName) ? snap.agents[agentName] : undefined;
+    if (!entry || typeof entry.eligible !== "boolean" || !Array.isArray(entry.unsupported)) {
+        return { eligible: false, unsupported: [], reason: `Run as me availability is not known for ${agentName}` };
+    }
+    if (entry.eligible) return { eligible: true, unsupported: [], reason: null };
+    return { eligible: false, unsupported: entry.unsupported, reason: entry.unsupported.length > 0 ? runAsMeBlockerSummary(entry.unsupported) : "Not available as you" };
 }

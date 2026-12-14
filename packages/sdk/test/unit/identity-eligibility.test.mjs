@@ -5,7 +5,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { runAsMeEligibility, runAsMeBlockerSummary } from "../../dist/identity-eligibility.js";
+import { runAsMeEligibility, runAsMeBlockerSummary, buildRunAsMeEligibilitySnapshot, runAsMeEligibilityFromSnapshot } from "../../dist/identity-eligibility.js";
 import { registerDelegatedTool } from "../../dist/identity-tool-policy.js";
 
 registerDelegatedTool("example_rest_as_user");
@@ -66,10 +66,34 @@ test("inherited default servers count; deployment flags open canvases and Workfl
 test("a replacement source decides instead of the static one", () => {
     const calls = [];
     const source = {
-        tool: (name, agent) => { calls.push(["tool", name, agent.name]); return name === "create_work_pod" ? { ok: true } : { ok: false, reason: "not granted to you" }; },
-        mcp: (server) => { calls.push(["mcp", server]); return { ok: true }; },
+        toolSupported: (name, ctx) => { calls.push(["tool", name, ctx.agent.name, ctx.context]); return name === "create_work_pod" ? { ok: true } : { ok: false, reason: "not granted to you" }; },
+        mcpSupported: (server) => { calls.push(["mcp", server]); return { ok: true }; },
     };
     const out = runAsMeEligibility({ name: "assistant", tools: ["create_work_pod", "load_skill"], mcpServers: ["clusterOnly"] }, opts({ source }));
     assert.deepEqual(out.blockers, [{ kind: "tool", name: "load_skill", reason: "not granted to you" }]);
-    assert.deepEqual(calls, [["tool", "create_work_pod", "assistant"], ["tool", "load_skill", "assistant"], ["mcp", "clusterOnly"]]);
+    assert.deepEqual(calls, [["tool", "create_work_pod", "assistant", "root"], ["tool", "load_skill", "assistant", "root"], ["mcp", "clusterOnly"]]);
+});
+
+test("the snapshot holds every agent by name; a name with an ineligible copy is ineligible; the hash follows the inputs", () => {
+    const meta = { workerVersion: "0.0.0-test", computedAt: "2026-12-14T00:00:00.000Z" };
+    const agents = [{ name: "reader", mcpServers: ["wiki"] }, { name: "assistant", tools: ["create_work_pod"] },
+        { name: "reader", packageId: "p1", packageScope: "shared", tools: ["read_facts"] }];
+    const snap = buildRunAsMeEligibilitySnapshot(agents, opts(), meta);
+    assert.equal(snap.schema, 1);
+    assert.deepEqual(Object.keys(snap.agents).sort(), ["assistant", "reader"]);
+    assert.deepEqual(snap.agents.reader, { eligible: false, unsupported: [{ kind: "tool", name: "read_facts", reason: "the fact store is off as you" }] });
+    assert.equal(snap.catalogHash, buildRunAsMeEligibilitySnapshot([...agents].reverse(), opts(), meta).catalogHash, "order does not change the hash");
+    assert.notEqual(snap.catalogHash, buildRunAsMeEligibilitySnapshot(agents, opts({ flags: { ...FLAGS, facts: true } }), meta).catalogHash);
+});
+
+test("reading the snapshot fails closed: no snapshot, a bad one, or an unlisted agent is not eligible", () => {
+    const snap = buildRunAsMeEligibilitySnapshot([{ name: "reader", mcpServers: ["wiki"] }, { name: "assistant", tools: ["create_work_pod"] }],
+        opts(), { workerVersion: "t", computedAt: "t" });
+    assert.deepEqual(runAsMeEligibilityFromSnapshot(snap, "reader"), { eligible: true, unsupported: [], reason: null });
+    const blocked = runAsMeEligibilityFromSnapshot(snap, "assistant");
+    assert.equal(blocked.eligible, false);
+    assert.equal(blocked.reason, "Off as you: create_work_pod (uses the cluster identity)");
+    for (const bad of [null, undefined, {}, { schema: 2, agents: {} }, "x"]) assert.equal(runAsMeEligibilityFromSnapshot(bad, "reader").eligible, false);
+    assert.equal(runAsMeEligibilityFromSnapshot(snap, "unknown").eligible, false);
+    assert.equal(runAsMeEligibilityFromSnapshot(snap, "__proto__").eligible, false);
 });
