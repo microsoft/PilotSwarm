@@ -846,7 +846,7 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
     }
 
     // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open, OpenFail
-    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtDiscardHead, FtDiscardDelete
+    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtDiscardHead, FtDiscardDelete, InflightDeleteLand
     async discardSnapshot(sessionId: string, expected: StoredSnapshotRef, epoch?: number): Promise<boolean> {
         // TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtDiscardHead, SameAsFound
         const head = await this.headSnapshot(sessionId, epoch);
@@ -855,7 +855,7 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
         const blob = this.containerClient.getBlockBlobClient(this.snapshotBlobName(sessionId, epoch));
         try {
             // If-Match binds the delete to the HEAD above: a commit that landed since changed the ETag.
-            // TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtDiscardDelete
+            // TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtDiscardDelete, InflightDeleteLand
             await blob.delete({ conditions: { ifMatch: head.etag } });
         } catch (error: any) {
             if (error?.statusCode === 412 || isBlobNotFound(error)) {

@@ -160,7 +160,8 @@ export interface VersionedSnapshotStore {
      * Delete the stored snapshot iff it is still exactly `expected` (the same
      * version and turn key), as one step against concurrent commits: a commit
      * that lands first is never deleted. Returns whether it deleted. Optional:
-     * a store without it never discards, and the caller keeps the snapshot.
+     * a store without it falls back to SessionStateStore.delete on a first turn
+     * that found an earlier snapshot (after the own-key and turn-high-mark checks).
      */
     discardSnapshot?(sessionId: string, expected: StoredSnapshotRef, epoch?: number): Promise<boolean>;
 }

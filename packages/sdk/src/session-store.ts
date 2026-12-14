@@ -847,7 +847,7 @@ export class FilesystemSessionStore implements SessionStateStore, VersionedSnaps
     }
 
     // TLA+: docs/formal/session-consistency/TurnConsistency.tla Cas
-    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla CommitProbe, CommitWrite, InGap
+    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla FsCommitRenameTar, FsCommitRenameMeta
     async commitSnapshot(sessionId: string, input: SnapshotCommitInput, epoch?: number): Promise<SnapshotCommitResult> {
         const sessionDir = path.join(this.sessionStateDir, sessionId);
         const snapshot = await waitForSessionSnapshot(this.sessionStateDir, sessionId);
@@ -1202,21 +1202,29 @@ export class FilesystemSessionStore implements SessionStateStore, VersionedSnaps
     }
 
     // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open, OpenFail
-    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtDiscardFs, FtDiscardDelete, SameAsFound
+    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtDiscardFsProbe, FsLockReap, FtDiscardFsUnlink, SameAsFound
     async discardSnapshot(sessionId: string, expected: StoredSnapshotRef, epoch?: number): Promise<boolean> {
         // Under the commit lock: the compare and the delete are one step against a concurrent commit.
         return await this.withCasLock(sessionId, () => {
             const probe = this.probeUnlocked(sessionId, epoch);
             if (!isSameStoredSnapshot(probe, expected)) return false;
-            // The stored snapshot is the archive that the meta file names, and the meta file (and, outside an epoch
-            // chain, the fixed-name archive of the old format). A file that is not there is deleted. Any other error
-            // throws: a discard never reports a delete that it could not make (the caller's attempt fails and is
-            // retried, as with the blob store).
-            const files = [
-                this.currentTarPath(sessionId, probe.meta),
-                ...(isLegacyEpoch(epoch) ? [this.tarPath(sessionId)] : []),
-                this.metaPath(sessionId, epoch),
-            ];
+            // When metadata names an archive (tarFile — every versioned snapshot at epoch 0 or >= 1), meta.json is
+            // the single commit/delete point. Remove any leftover epoch-0 fixed-name archive first (so unlinking
+            // meta.json cannot expose it as a legacy snapshot), then unlink meta.json (atomically making the snapshot
+            // absent with no stale pointer), then unlink the now-unreferenced archive. For a fixed-name legacy
+            // snapshot (no tarFile pointer; meta.json holds its declared codec), unlink the fixed-name archive first
+            // so a failed archive unlink leaves the snapshot readable on retry, then unlink meta.json. Any error other
+            // than ENOENT throws: a discard never reports a delete that it could not make.
+            const currentTar = this.currentTarPath(sessionId, probe.meta);
+            const legacyTar = this.tarPath(sessionId);
+            const metaFile = this.metaPath(sessionId, epoch);
+            const files = probe.meta?.tarFile
+                ? [
+                    ...(isLegacyEpoch(epoch) && legacyTar !== currentTar ? [legacyTar] : []),
+                    metaFile,
+                    currentTar,
+                ]
+                : [currentTar, metaFile];
             for (const file of files) {
                 try {
                     fs.unlinkSync(file);

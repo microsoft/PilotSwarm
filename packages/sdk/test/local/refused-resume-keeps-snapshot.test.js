@@ -678,16 +678,25 @@ describe("issue 520: the conditional discard of the snapshot stores", () => {
         // The snapshot is still stored, as the error says.
         expect(await w.a.store.probeSnapshot(w.sessionId)).toMatchObject({ exists: true, legacy: true });
 
-        // The same for the chain of an epoch: its archive cannot be unlinked.
+        // The same for the chain of an epoch: its metadata (the authoritative pointer) cannot be unlinked.
         const epochId = `rr-${randomUUID()}`;
         makeSessionLayout(w.a.sessionStateDir, epochId);
         const saved = await w.a.store.commitSnapshot(epochId, { baseVersion: 0, turnKey: "e1" }, 1);
-        const epochArchive = path.join(storeDir, `${epochId}.e1.v${saved.version}.tar.br`);
-        fs.rmSync(epochArchive);
-        fs.mkdirSync(path.join(epochArchive, "held"), { recursive: true });
-
-        await expect(w.a.store.discardSnapshot(epochId, { version: saved.version, turnKey: "e1" }, 1)).rejects.toThrow();
-
+        const epochMeta = path.join(storeDir, `${epochId}.e1.meta.json`);
+        const metaBytes = fs.readFileSync(epochMeta, "utf8");
+        const realUnlink = fs.unlinkSync.bind(fs);
+        const spy = vi.spyOn(fs, "unlinkSync").mockImplementation((target) => {
+            if (path.resolve(String(target)) === path.resolve(epochMeta)) {
+                throw Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" });
+            }
+            return realUnlink(target);
+        });
+        try {
+            await expect(w.a.store.discardSnapshot(epochId, { version: saved.version, turnKey: "e1" }, 1)).rejects.toThrow("EPERM");
+        } finally {
+            spy.mockRestore();
+        }
+        expect(fs.readFileSync(epochMeta, "utf8")).toBe(metaBytes);
         expect(await w.a.store.probeSnapshot(epochId, 1)).toMatchObject({ exists: true, version: saved.version });
     });
 
@@ -776,5 +785,282 @@ describe("issue 520: the conditional discard of the snapshot stores", () => {
         b.hooks.deleteError = null;
         expect(await b.store.discardSnapshot("s1", { version: 0 })).toBe(true);
         expect(b.blobs.has("s1.tar.gz")).toBe(false);
+    });
+});
+
+describe("issue 520 fix2 (P1): partial filesystem discard leaves no stale metadata pointing at a missing or replaced archive", () => {
+    /** Run a commit interrupted right after tar rename and before meta rename. */
+    async function interruptedSave(store, sessionId, turnKey, epoch) {
+        const prev = process.env.PILOTSWARM_FAULT_INJECT;
+        process.env.PILOTSWARM_FAULT_INJECT = "store.commit.tar-renamed:throw";
+        try {
+            await expect(store.commitSnapshot(sessionId, { baseVersion: 0, turnKey }, epoch))
+                .rejects.toThrow("fault-injection: store.commit.tar-renamed");
+        } finally {
+            if (prev === undefined) delete process.env.PILOTSWARM_FAULT_INJECT;
+            else process.env.PILOTSWARM_FAULT_INJECT = prev;
+        }
+    }
+
+    it("epoch 0: a failed unlink of a leftover fixed-name archive leaves no stale metadata over a reused archive name", async () => {
+        const w = twoWorkers();
+        await saveTurn(w.a, w.sessionId, "old-1", "old-turn");
+        const storeDir = path.join(w.root, "session-store");
+        // Put a non-empty directory at the fixed-name legacy archive so unlinking it fails with EISDIR/EPERM.
+        const fixedArchive = path.join(storeDir, `${w.sessionId}.tar.gz`);
+        fs.mkdirSync(path.join(fixedArchive, "held"), { recursive: true });
+
+        await expect(w.a.store.discardSnapshot(w.sessionId, { version: 1, turnKey: "old-1" })).rejects.toThrow();
+
+        // Clear the transient blocker and check what a retry sees.
+        fs.rmSync(fixedArchive, { recursive: true, force: true });
+        const afterPartial = await w.a.store.probeSnapshot(w.sessionId);
+        if (!afterPartial.exists) {
+            // If the store probes absent, a retry uses base 0 and reuses the v1 archive name.
+            // Interrupting the commit before meta rename must NEVER expose stale metadata over new bytes.
+            makeSessionLayout(w.b.sessionStateDir, w.sessionId, "new-turn");
+            await interruptedSave(w.b.store, w.sessionId, "new-1", 0);
+            expect((await w.b.store.probeSnapshot(w.sessionId)).exists).toBe(false);
+        } else {
+            // Otherwise the original snapshot must still be intact and readable, and a retry discards it cleanly.
+            expect(afterPartial).toMatchObject({ exists: true, version: 1, turnKey: "old-1" });
+            await expect(w.b.store.hydrateSnapshot(w.sessionId)).resolves.toMatchObject({ version: 1, turnKey: "old-1" });
+            expect(await w.a.store.discardSnapshot(w.sessionId, { version: 1, turnKey: "old-1" })).toBe(true);
+            expect((await w.a.store.probeSnapshot(w.sessionId)).exists).toBe(false);
+        }
+    });
+
+    it.each([
+        ["epoch 0", 0],
+        ["epoch 1", 1],
+    ])("%s: a late unlink failure on meta.json followed by archive-name reuse and an interrupted save never exposes a torn snapshot", async (_label, epoch) => {
+        const w = twoWorkers();
+        const storeDir = path.join(w.root, "session-store");
+        makeSessionLayout(w.a.sessionStateDir, w.sessionId, "old-turn");
+        const saved = await w.a.store.commitSnapshot(w.sessionId, { baseVersion: 0, turnKey: "old-1" }, epoch || undefined);
+        expect(saved.version).toBe(1);
+
+        const metaPath = path.join(storeDir, epoch ? `${w.sessionId}.e${epoch}.meta.json` : `${w.sessionId}.meta.json`);
+        const realUnlink = fs.unlinkSync.bind(fs);
+        let failedOnce = false;
+        const spy = vi.spyOn(fs, "unlinkSync").mockImplementation((target) => {
+            if (!failedOnce && path.resolve(String(target)) === path.resolve(metaPath)) {
+                failedOnce = true;
+                throw Object.assign(new Error("EBUSY: resource busy"), { code: "EBUSY" });
+            }
+            return realUnlink(target);
+        });
+        try {
+            await expect(
+                w.a.store.discardSnapshot(w.sessionId, { version: 1, turnKey: "old-1" }, epoch || undefined),
+            ).rejects.toThrow("EBUSY");
+        } finally {
+            spy.mockRestore();
+        }
+        expect(failedOnce).toBe(true);
+
+        const afterPartial = await w.a.store.probeSnapshot(w.sessionId, epoch || undefined);
+        if (!afterPartial.exists) {
+            // No metadata may remain pointing at the reused v1 archive name.
+            makeSessionLayout(w.b.sessionStateDir, w.sessionId, "new-turn");
+            await interruptedSave(w.b.store, w.sessionId, "new-1", epoch || undefined);
+            expect((await w.b.store.probeSnapshot(w.sessionId, epoch || undefined)).exists).toBe(false);
+        } else {
+            expect(afterPartial).toMatchObject({ exists: true, version: 1, turnKey: "old-1" });
+            await expect(w.b.store.hydrateSnapshot(w.sessionId, epoch || undefined))
+                .resolves.toMatchObject({ version: 1, turnKey: "old-1" });
+            expect(await w.a.store.discardSnapshot(w.sessionId, { version: 1, turnKey: "old-1" }, epoch || undefined)).toBe(true);
+            expect((await w.a.store.probeSnapshot(w.sessionId, epoch || undefined)).exists).toBe(false);
+        }
+    });
+
+    it.each([
+        ["epoch 0", 0],
+        ["epoch 1", 1],
+    ])("%s: a late unlink failure on the versioned archive after meta.json removal throws and leaves retry safe across name reuse and an interrupted save", async (_label, epoch) => {
+        const w = twoWorkers();
+        const storeDir = path.join(w.root, "session-store");
+        makeSessionLayout(w.a.sessionStateDir, w.sessionId, "old-turn");
+        const saved = await w.a.store.commitSnapshot(w.sessionId, { baseVersion: 0, turnKey: "old-1" }, epoch || undefined);
+        expect(saved.version).toBe(1);
+
+        const archivePath = path.join(
+            storeDir,
+            epoch ? `${w.sessionId}.e${epoch}.v1.tar.br` : `${w.sessionId}.v1.tar.br`,
+        );
+        const metaPath = path.join(storeDir, epoch ? `${w.sessionId}.e${epoch}.meta.json` : `${w.sessionId}.meta.json`);
+        const realUnlink = fs.unlinkSync.bind(fs);
+        let failedOnce = false;
+        const spy = vi.spyOn(fs, "unlinkSync").mockImplementation((target) => {
+            if (!failedOnce && path.resolve(String(target)) === path.resolve(archivePath)) {
+                failedOnce = true;
+                throw Object.assign(new Error("EBUSY: resource busy"), { code: "EBUSY" });
+            }
+            return realUnlink(target);
+        });
+        try {
+            await expect(
+                w.a.store.discardSnapshot(w.sessionId, { version: 1, turnKey: "old-1" }, epoch || undefined),
+            ).rejects.toThrow("EBUSY");
+        } finally {
+            spy.mockRestore();
+        }
+        expect(failedOnce).toBe(true);
+        // meta.json is already gone, so no metadata points at the orphan archive.
+        expect(fs.existsSync(metaPath)).toBe(false);
+        expect((await w.a.store.probeSnapshot(w.sessionId, epoch || undefined)).exists).toBe(false);
+
+        // Retry reuses the v1 archive name and is interrupted before meta.json rename: still absent, never torn.
+        makeSessionLayout(w.b.sessionStateDir, w.sessionId, "new-turn");
+        await interruptedSave(w.b.store, w.sessionId, "new-1", epoch || undefined);
+        expect(fs.existsSync(metaPath)).toBe(false);
+        expect((await w.b.store.probeSnapshot(w.sessionId, epoch || undefined)).exists).toBe(false);
+
+        // A clean retry save publishes v1 with new-1 and hydrates cleanly.
+        const committed = await w.b.store.commitSnapshot(w.sessionId, { baseVersion: 0, turnKey: "new-1" }, epoch || undefined);
+        expect(committed).toMatchObject({ version: 1, alreadyCommitted: false });
+        expect(await w.a.store.hydrateSnapshot(w.sessionId, epoch || undefined)).toMatchObject({ version: 1, turnKey: "new-1" });
+    });
+});
+
+describe("issue 520 fix2 (P2): stores without conditional discard and payloads without snapshot coordinates match main on reused session ids", () => {
+    /** Custom legacy SessionStateStore double (no versioned methods, no discardSnapshot). */
+    function customLegacyStore() {
+        const stored = new Map();
+        const calls = [];
+        return {
+            calls,
+            stored,
+            async dehydrate(sessionId) { calls.push(["dehydrate", sessionId]); stored.set(sessionId, "saved"); },
+            async hydrate(sessionId) { calls.push(["hydrate", sessionId]); if (!stored.has(sessionId)) throw new Error("not found"); },
+            async checkpoint(sessionId) { calls.push(["checkpoint", sessionId]); stored.set(sessionId, "saved"); },
+            async getSnapshotSizeBytes(sessionId) { return stored.has(sessionId) ? 42 : undefined; },
+            async exists(sessionId) { calls.push(["exists", sessionId]); return stored.has(sessionId); },
+            async delete(sessionId) { calls.push(["delete", sessionId]); stored.delete(sessionId); },
+            async deleteAllEpochs(sessionId) { calls.push(["deleteAllEpochs", sessionId]); stored.delete(sessionId); },
+        };
+    }
+
+    /** Custom versioned store double that omits the optional discardSnapshot method. */
+    function customVersionedStoreWithoutDiscard(backing) {
+        return {
+            dehydrate: (...args) => backing.dehydrate(...args),
+            hydrate: (...args) => backing.hydrate(...args),
+            checkpoint: (...args) => backing.checkpoint(...args),
+            getSnapshotSizeBytes: (...args) => backing.getSnapshotSizeBytes(...args),
+            exists: (...args) => backing.exists(...args),
+            delete: (...args) => backing.delete(...args),
+            deleteAllEpochs: (...args) => backing.deleteAllEpochs(...args),
+            probeSnapshot: (...args) => backing.probeSnapshot(...args),
+            commitSnapshot: (...args) => backing.commitSnapshot(...args),
+            hydrateSnapshot: (...args) => backing.hydrateSnapshot(...args),
+        };
+    }
+
+    it("custom legacy SessionStateStore: reused session id whose first turn saves nothing does not keep the earlier conversation", async () => {
+        const w = twoWorkers();
+        const legacyStore = customLegacyStore();
+        legacyStore.stored.set(w.sessionId, "earlier-conversation");
+
+        // Real SessionManager wired to the custom legacy SessionStateStore.
+        const manager = new SessionManager(undefined, legacyStore, {
+            nativeSubagents: "off",
+            modelProviders: new ModelProviderRegistry({ providers: [{
+                id: "fixture", type: "openai", baseUrl: "http://127.0.0.1:9/v1", apiKey: "synthetic",
+                models: [{ name: "gpt-5.6-terra" }],
+            }] }),
+        }, w.a.sessionStateDir);
+        manager.setToolRegistry(new Map(), { staticNames: new Set() });
+        manager.setFactStore({ readFacts: async () => ({ count: 0, facts: [] }) });
+        const sdkSession = () => ({ disconnect: async () => {}, on() {}, rpc: { tools: { initializeAndValidate: async () => {} } } });
+        manager.ensureClient = async () => ({ createSession: async () => sdkSession(), resumeSession: async () => sdkSession() });
+
+        const run = activity(w, {
+            store: legacyStore,
+            open: async (options, h) => {
+                await manager.getOrCreate(w.sessionId, { model: "fixture:gpt-5.6-terra", workingDirectory: w.root }, options);
+                return h.session;
+            },
+            // User stops the fresh first turn before it saves anything.
+            turn: async () => ({ type: "cancelled", content: "", events: [] }),
+        });
+
+        await run.h.runTurn(w.sessionId, { turnIndex: 0, snapshot: { turnKey: "new-1" } }, "runTurnV4");
+
+        expect(await legacyStore.exists(w.sessionId)).toBe(false);
+        expect(legacyStore.calls.some(([op]) => op === "delete")).toBe(true);
+    });
+
+    it("custom versioned store without optional discardSnapshot: reused session id whose first turn saves nothing removes the earlier snapshot", async () => {
+        const w = twoWorkers();
+        await saveTurn(w.a, w.sessionId, "old-1", "old-turn");
+        fs.rmSync(w.a.sessionDir, { recursive: true, force: true });
+
+        const storeWithoutDiscard = customVersionedStoreWithoutDiscard(w.a.store);
+        const manager = realManager(w);
+        const run = activity(w, {
+            store: storeWithoutDiscard,
+            open: async (_options, h) => {
+                await openAsFirstTurn(manager, w);
+                return h.session;
+            },
+            turn: async () => ({ type: "cancelled", content: "", events: [] }),
+        });
+
+        await run.h.runTurn(w.sessionId, { turnIndex: 0, snapshot: { turnKey: "new-1" } }, "runTurnV4");
+
+        expect((await w.a.store.probeSnapshot(w.sessionId)).exists).toBe(false);
+    });
+
+    it("payload without snapshot coordinates on a built-in store: reused session id whose first turn saves nothing removes the earlier snapshot", async () => {
+        const w = twoWorkers();
+        await saveTurn(w.a, w.sessionId, "old-1", "old-turn");
+        fs.rmSync(w.a.sessionDir, { recursive: true, force: true });
+
+        const manager = realManager(w);
+        const run = activity(w, {
+            open: async (_options, h) => {
+                await openAsFirstTurn(manager, w);
+                return h.session;
+            },
+            turn: async () => ({ type: "cancelled", content: "", events: [] }),
+        });
+
+        // No snapshot field on the runTurn payload.
+        await run.h.runTurn(w.sessionId, { turnIndex: 0 }, "runTurnV4");
+
+        expect((await w.a.store.probeSnapshot(w.sessionId)).exists).toBe(false);
+    });
+
+    it("custom versioned store without optional discardSnapshot still keeps a racing winner on a fresh session and a later turn", async () => {
+        const w = twoWorkers();
+        const storeWithoutDiscard = customVersionedStoreWithoutDiscard(w.a.store);
+        const manager = realManager(w);
+
+        // 1. Fresh session: preamble finds nothing stored; worker b saves v1 before worker a opens turn 0.
+        const freshRun = activity(w, {
+            store: storeWithoutDiscard,
+            open: async (_options, h) => {
+                await saveTurn(w.b, w.sessionId, "n1", "winner-turn-1");
+                await openAsFirstTurn(manager, w);
+                return h.session;
+            },
+            turn: async () => ({ type: "cancelled", content: "", events: [] }),
+        });
+        await freshRun.h.runTurn(w.sessionId, { turnIndex: 0, snapshot: { turnKey: "n1" } }, "runTurnV4");
+        expect((await stored(w)).runs("winner-turn-1")).toBe(1);
+
+        // 2. Stale first attempt after turn 1 started (turnHigh === 1): row check prevents delete.
+        const staleRun = activity(w, {
+            store: storeWithoutDiscard,
+            catalog: { getSession: vi.fn(async () => ({ sessionId: w.sessionId, turnHigh: 1 })) },
+            open: async (_options, h) => {
+                await openAsFirstTurn(manager, w);
+                return h.session;
+            },
+            turn: async () => ({ type: "cancelled", content: "", events: [] }),
+        });
+        await staleRun.h.runTurn(w.sessionId, { turnIndex: 0, snapshot: { turnKey: "other-first-key" } }, "runTurnV4");
+        expect((await stored(w)).runs("winner-turn-1")).toBe(1);
     });
 });

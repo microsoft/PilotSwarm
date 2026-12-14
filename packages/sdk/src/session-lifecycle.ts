@@ -46,7 +46,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { faultPoint } from "./fault-injection.js";
 import { measureLifecycle } from "./runtime-metrics.js";
-import { removeLocalSessionDir } from "./session-store.js";
+import { removeLocalSessionDir, type SessionStateStore } from "./session-store.js";
 import {
     SnapshotConflictError,
     clearTurnSentinel,
@@ -210,6 +210,7 @@ function storedRef(snapshot: { version: number; turnKey?: string }): StoredSnaps
 
 /** Restore the committed snapshot and return the stored result (§3.2 r1–r3). */
 // TLA+: docs/formal/session-consistency/TurnConsistency.tla Rec
+// TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtRestore
 async function recoverAlreadyCommitted(ctx: TurnLifecycleContext): Promise<TurnPreambleOutcome> {
     const sessionDir = sessionDirOf(ctx);
     await ctx.dropWarmSession();
@@ -247,6 +248,7 @@ async function recoverAlreadyCommitted(ctx: TurnLifecycleContext): Promise<TurnP
 }
 
 // TLA+: docs/formal/session-consistency/TurnConsistency.tla Hyd
+// TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtRestore
 async function resolveFromStore(
     ctx: TurnLifecycleContext,
     regressed?: { markerVersion: number; storeVersion: number },
@@ -423,11 +425,24 @@ export async function runTurnPreamble(ctx: TurnLifecycleContext): Promise<TurnPr
  * retried. The caller removes the folder first (removeFolderOfEarlierUse).
  */
 // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open, OpenFail, DiscardFail
-// TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtDiscardHead, FtDiscardDelete, FtDiscardFs
+// TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtDiscardHead, FtDiscardDelete, FtDiscardFsProbe, FtDiscardFsUnlink, FtDiscardFallback
 export async function discardSnapshotOfEarlierUse(ctx: TurnLifecycleContext): Promise<boolean> {
     const found = ctx.foundSnapshot;
-    if (!found || typeof ctx.store.discardSnapshot !== "function") return false;
+    if (!found) return false;
     if (found.turnKey && found.turnKey === ctx.turnKey) return false;
+    if (typeof ctx.store.discardSnapshot !== "function") {
+        // Compatibility path for a versioned store without the optional conditional discardSnapshot:
+        // remove the earlier snapshot with SessionStateStore.delete, matching main on a reused session id
+        // while keeping the foundSnapshot, own-key and turn-high-mark guards.
+        const deletable = ctx.store as Partial<Pick<SessionStateStore, "delete">>;
+        if (typeof deletable.delete !== "function") return false;
+        await deletable.delete(ctx.sessionId, ctx.transcriptEpoch || undefined);
+        ctx.trace(
+            `session=${ctx.sessionId} first turn: deleted the stored snapshot v${found.version} of an earlier use ` +
+            "(store has no conditional discardSnapshot)",
+        );
+        return true;
+    }
     const discarded = await ctx.store.discardSnapshot(ctx.sessionId, found, ctx.transcriptEpoch);
     ctx.trace(
         discarded
@@ -448,7 +463,7 @@ export async function discardSnapshotOfEarlierUse(ctx: TurnLifecycleContext): Pr
  * then the delete, so a delete that stops part-way leaves no partial folder
  * under the session's name.
  */
-// TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtRow
+// TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtRemoveDir
 export async function removeFolderOfEarlierUse(ctx: TurnLifecycleContext): Promise<void> {
     await ctx.dropWarmSession();
     await removeLocalSessionDir(ctx.sessionStateDir, ctx.sessionId);
@@ -464,6 +479,7 @@ export async function removeFolderOfEarlierUse(ctx: TurnLifecycleContext): Promi
  * the error fail the attempt, so that a stored snapshot is never replayed over.
  */
 // TLA+: docs/formal/session-consistency/TurnConsistency.tla Recov
+// TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtOpenRecover
 export async function attemptStoreRecovery(ctx: TurnLifecycleContext): Promise<number | null> {
     const probe = await ctx.store.probeSnapshot(ctx.sessionId, ctx.transcriptEpoch);
     if (!probe.exists) return null;

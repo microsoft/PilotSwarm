@@ -4480,7 +4480,7 @@ export class SessionManager {
                     `[SessionManager] stale in-memory Copilot session found for turn 0 (${sessionId}); ` +
                     `discarding it and creating a fresh session.`,
                 );
-                await this._resetSessionState(sessionId, { keepStoredSnapshot: true });
+                await this._resetSessionState(sessionId, { keepStoredSnapshot: supportsVersionedSnapshots(this.sessionStore) });
                 // The reset forgets the client binding; this turn still runs on `client`.
                 this.sessionClientKeys.set(sessionId, desiredClientKey);
             } else if (epochStart) {
@@ -4535,18 +4535,19 @@ export class SessionManager {
         );
 
         // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open, OpenFail, Lossy, LossyFail
-        // TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtEnter
+        // TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtOpen
         if (turnIndex === 0) {
             if (localExists || storedExists) {
                 // Issue 520: the reset is local. The runTurn activity has discarded the snapshot of an earlier use of
                 // this id before this open; a snapshot stored now was saved since (by another attempt of this turn,
                 // or after a lossy replay's probe), and this turn's save adopts it or yields to it.
+                const keepStoredSnapshot = supportsVersionedSnapshots(this.sessionStore);
                 console.warn(
                     `[SessionManager] stale persisted Copilot session found for turn 0 (${sessionId}); ` +
                     `discarding its local state and creating a fresh session` +
-                    (storedExists ? "; the stored snapshot is kept." : "."),
+                    (storedExists && keepStoredSnapshot ? "; the stored snapshot is kept." : "."),
                 );
-                await this._resetSessionState(sessionId, { keepStoredSnapshot: true });
+                await this._resetSessionState(sessionId, { keepStoredSnapshot });
                 this.sessionClientKeys.set(sessionId, desiredClientKey);
             }
 

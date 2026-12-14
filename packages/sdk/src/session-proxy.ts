@@ -3253,11 +3253,32 @@ export function registerActivities(
         // A stale first attempt can find a later turn's save instead. A later turn starts (the row's turn high mark
         // grows) before it saves, so the row is read after the preamble: when a later turn has started, or the session
         // is deleted, nothing is discarded. An error here fails the attempt, which is retried.
-        // TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtRow
-        if (lifecycle?.foundSnapshot && input.turnIndex === 0) {
+        // TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtRemoveDir, FtReadRow
+        let firstTurnDiscardCtx: TurnLifecycleContext | null =
+            lifecycle?.foundSnapshot && input.turnIndex === 0 ? lifecycle : null;
+        if (!firstTurnDiscardCtx && !lifecycle && sessionStore && input.turnIndex === 0 && supportsVersionedSnapshots(sessionStore)) {
+            // Compatibility path: a payload without snapshot coordinates on a versioned store skipped the preamble.
+            // Probe the store so a reused session id discards its earlier snapshot before getOrCreate keeps it.
+            const epoch = input.transcriptEpoch ?? 0;
+            const probe = await sessionStore.probeSnapshot(input.sessionId, epoch);
+            if (probe.exists) {
+                firstTurnDiscardCtx = {
+                    store: sessionStore,
+                    sessionStateDir: sessionManager.getSessionStateDir(),
+                    sessionId: input.sessionId,
+                    expectedVersion: 0,
+                    turnKey: "",
+                    transcriptEpoch: epoch,
+                    dropWarmSession: () => sessionManager.dropWarmSession(input.sessionId),
+                    trace,
+                    foundSnapshot: { version: probe.version, ...(probe.turnKey ? { turnKey: probe.turnKey } : {}) },
+                };
+            }
+        }
+        if (firstTurnDiscardCtx) {
             // The folder goes first (the open below would remove it): the preamble may have restored the earlier
             // use's conversation into it, and once nothing is stored a later turn would trust a clean folder.
-            await removeFolderOfEarlierUse(lifecycle);
+            await removeFolderOfEarlierUse(firstTurnDiscardCtx);
             const row = catalog
                 ? await cmsRetryCritical(
                     `runTurn.firstTurnDiscard getSession session=${input.sessionId}`,
@@ -3271,8 +3292,8 @@ export function registerActivities(
                 trace(`session=${input.sessionId} first turn: ${deleted ? "the session is deleted" : "a later turn has started"}; no stored snapshot is discarded`);
             } else {
                 // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open, OpenFail, DiscardFail
-                // TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtDiscardHead, FtDiscardDelete, FtDiscardFs
-                await discardSnapshotOfEarlierUse(lifecycle);
+                // TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtDiscardHead, FtDiscardDelete, FtDiscardFsProbe, FtDiscardFsUnlink, FtDiscardFallback
+                await discardSnapshotOfEarlierUse(firstTurnDiscardCtx);
             }
         }
         try {
@@ -3307,6 +3328,7 @@ export function registerActivities(
                 // the orchestration retries the turn under the same key.
                 if (lifecycle) {
                     // TLA+: docs/formal/session-consistency/TurnConsistency.tla Recov
+                    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtOpenRecover
                     const recoveredVersion = await attemptStoreRecovery(lifecycle).catch((storeRecoveryErr: any) => {
                         trace(
                             `session=${input.sessionId} snapshot-store recovery failed: ` +
@@ -5499,7 +5521,7 @@ export function registerActivities(
                     `runTurn.preTurn turnStart session=${input.sessionId} turn=${tc.turn}`,
                     () => {
                         // TLA+: docs/formal/session-consistency/TurnConsistency.tla TStart
-                        // TLA+: docs/formal/session-orchestration/SnapshotStore.tla StartTurn, FtEnter
+                        // TLA+: docs/formal/session-orchestration/SnapshotStore.tla StartTurn, FtTurnStart
                         if (lockCut()) return Promise.resolve(null);
                         return catalog!.turnStart(input.sessionId, tc.turn, promptRecords, workerNodeId, tc.attemptId);
                     },
