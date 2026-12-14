@@ -145,6 +145,18 @@ test("without identity sessions every CMS migration but Run-as-me's runs, includ
     const all = names(migrations);
     const off = names(cmsMigrationsFor(SCHEMA, {}));
     assert.ok(off.includes("0106:copilot_sdk_v2_flag"), "main's 0106 runs without identity");
+    assert.ok(off.includes("0110:session_events_after_seq_zero"), "main's 0110 runs without identity");
     assert.deepEqual(all.filter((n) => !off.includes(n)), ["0111:identity_sessions", "0112:identity_signin_pending", "0113:identity_token_stop"]);
     assert.deepEqual(names(cmsMigrationsFor(SCHEMA, { includeIdentity: true })), all);
+});
+
+test("0110 replaces both cms_get_session_events overloads with p_after_seq >= 0 and escapes quoted schemas", () => {
+    const m110 = migrations.find((m) => m.version === "0110");
+    assert.ok(m110, "migration 0110 must be registered");
+    assert.equal(m110.name, "session_events_after_seq_zero");
+    const quoted110 = CMS_MIGRATIONS('pilot"swarm').find((m) => m.version === "0110");
+    assert.ok(quoted110?.sql.includes('"pilot""swarm".'), '0110 must write the schema as "pilot""swarm"');
+    assert.ok(!quoted110?.sql.includes('"pilot"swarm"'), "0110 must not write the schema name unescaped");
+    const matches = m110.sql.match(/IF p_after_seq IS NOT NULL AND p_after_seq >= 0 THEN/g) || [];
+    assert.equal(matches.length, 2, "0110 must update both 3-arg and 4-arg cms_get_session_events overloads");
 });
