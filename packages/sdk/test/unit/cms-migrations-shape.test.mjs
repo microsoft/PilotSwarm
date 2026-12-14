@@ -138,3 +138,14 @@ test("0028: drops the old SETOF signature and joins owners", () => {
     const code = sql.split("\n").filter((ln) => !ln.trimStart().startsWith("--")).join("\n");
     assert.doesNotMatch(code, /RETURNS SETOF/, "paged list must not regress to SETOF sessions");
 });
+
+test("0110 replaces both cms_get_session_events overloads with p_after_seq >= 0 and escapes quoted schemas", () => {
+    const m110 = migrations.find((m) => m.version === "0110");
+    assert.ok(m110, "migration 0110 must be registered");
+    assert.equal(m110.name, "session_events_after_seq_zero");
+    const quoted110 = CMS_MIGRATIONS('pilot"swarm').find((m) => m.version === "0110");
+    assert.ok(quoted110?.sql.includes('"pilot""swarm".'), '0110 must write the schema as "pilot""swarm"');
+    assert.ok(!quoted110?.sql.includes('"pilot"swarm"'), "0110 must not write the schema name unescaped");
+    const matches = m110.sql.match(/IF p_after_seq IS NOT NULL AND p_after_seq >= 0 THEN/g) || [];
+    assert.equal(matches.length, 2, "0110 must update both 3-arg and 4-arg cms_get_session_events overloads");
+});
