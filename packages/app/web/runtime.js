@@ -1,6 +1,6 @@
 import { NodeSdkTransport } from "pilotswarm/host";
 import { identityToolCallView, IDENTITY_TOKEN_STOPPED, IDENTITY_TOKEN_STOP_REASON_MAX } from "pilotswarm-sdk";
-import { systemSessionSharingError, workflowApprovalAnswers, workflowReaderView, IdentitySessionError, IDENTITY_TRANSPORT_INCOMPATIBLE, IDENTITY_FACTS_DISABLED, IDENTITY_TOOL_NOT_SUPPORTED, identitySessionsEnabled, configureUserSessionSettings, parseUserSessionSettings, runAsMeEligibilityFromSnapshot } from "pilotswarm-sdk";
+import { systemSessionSharingError, workflowApprovalAnswers, workflowReaderView, IdentitySessionError, IDENTITY_TRANSPORT_INCOMPATIBLE, IDENTITY_FACTS_DISABLED, IDENTITY_TOOL_NOT_SUPPORTED, identitySessionsEnabled, configureUserSessionSettings, parseUserSessionSettings, runAsMeEligibilityFromSnapshot, runAsMeCopyKey } from "pilotswarm-sdk";
 import { resolveAuthProviderId } from "./auth/config.js";
 import { sealIdentityToken, keyProviderFromEnv, identityTokenConfigFromEnv, isAuthenticIdentityTokenKeyProvider, identityTokenHandoffBinding, resolveIdentityTokenResources, getIdentityTokenResource, credentialTargetOf, identityTokenTargetBinding, encodeDelegatedCredential, IDENTITY_TOKEN_NOT_IDENTITY_TREE, IDENTITY_TOKEN_REQUEST_NOT_FOUND, IDENTITY_TOKEN_HANDOFF_MAX_TTL_MS, sanitizeIdentityTokenRequestedScope } from "pilotswarm-sdk";
 import { createPortalDelegatedCredentialProviders, assertPortalCredentialSettings } from "./identity-credential-providers.js";
@@ -1453,13 +1453,44 @@ export class PortalRuntime {
         }
     }
 
-    /** With identity sessions on, each creatable agent row says whether it can run as you, and why not. */
+    /** The worker fence; a transport that cannot report workers closes it. */
+    async _runAsMeWorkerFence() {
+        if (typeof this.transport.runAsMeWorkerFence !== "function") {
+            return { ok: false, reason: "This deployment cannot check its workers for Run as me.", blockingWorkers: [] };
+        }
+        try {
+            const fence = await this.transport.runAsMeWorkerFence();
+            if (fence && !fence.ok && fence.blockingWorkers?.length) {
+                console.warn(`[portal] Run-as-me fence closed by workers without the check: ${fence.blockingWorkers.join(", ")}`);
+            }
+            return fence?.ok === true ? fence : { ok: false, reason: fence?.reason || "Run as me cannot be checked right now.", blockingWorkers: fence?.blockingWorkers ?? [] };
+        } catch (error) {
+            console.warn(`[portal] Run-as-me fence could not be read: ${error?.message ?? error}`);
+            return { ok: false, reason: "Run as me cannot be checked right now.", blockingWorkers: [] };
+        }
+    }
+
+    /** The eligibility key of the copy a create would start for this viewer, or null (none visible). */
+    async _runAsMeCopyKey(agentName, owner, isAdmin) {
+        if (typeof this.transport.runAsMeCopyKey !== "function") return null;
+        try {
+            return await this.transport.runAsMeCopyKey(String(agentName ?? ""), owner, isAdmin);
+        } catch {
+            return null;
+        }
+    }
+
+    /** With identity sessions on, each creatable agent row says whether its own copy can run as you, and why not. */
     async _withRunAsMeRows(rows) {
         if (!Array.isArray(rows) || !identitySessionsEnabled(process.env)) return rows;
-        const snapshot = await this._readRunAsMeEligibility();
+        const fence = await this._runAsMeWorkerFence();
+        const snapshot = fence.ok ? await this._readRunAsMeEligibility() : null;
         return rows.map((row) => {
             if (!row || typeof row.name !== "string") return row;
-            const { eligible, reason } = runAsMeEligibilityFromSnapshot(snapshot, row.name);
+            if (!fence.ok) return { ...row, runAsMe: { eligible: false, reason: fence.reason } };
+            const key = typeof row.packageId === "string" && row.packageId
+                ? runAsMeCopyKey({ name: row.name, packageId: row.packageId }) : runAsMeCopyKey({ name: row.name });
+            const { eligible, reason } = runAsMeEligibilityFromSnapshot(snapshot, key);
             return { ...row, runAsMe: { eligible, reason } };
         });
     }
@@ -2071,6 +2102,13 @@ export class PortalRuntime {
                         throw Object.assign(new Error("An identity session requires a signed-in user."), { code: "UNAUTHORIZED", status: 401 });
                     }
                     if (role === "anonymous") throw forbiddenError("An identity session requires a signed-in user.");
+                    // A transport that reports workers: no Run-as-me session while a worker without the check serves.
+                    if (typeof this.transport.runAsMeWorkerFence === "function") {
+                        const fence = await this._runAsMeWorkerFence();
+                        if (!fence.ok) {
+                            throw Object.assign(new Error(`Run as me is not available right now. ${fence.reason}`), { code: "IDENTITY_SESSION_DENIED", status: 400 });
+                        }
+                    }
                 }
                 await this._assertPlacementGroupOwned(safeParams.groupId, authContext, { isAdmin });
                 const created = await this.transport.createSession({
@@ -2094,7 +2132,13 @@ export class PortalRuntime {
                         throw Object.assign(new Error("An identity session requires a signed-in user."), { code: "UNAUTHORIZED", status: 401 });
                     }
                     if (role === "anonymous") throw forbiddenError("An identity session requires a signed-in user.");
-                    const eligibility = runAsMeEligibilityFromSnapshot(await this._readRunAsMeEligibility(), String(safeParams.agentName ?? ""));
+                    const fence = await this._runAsMeWorkerFence();
+                    if (!fence.ok) {
+                        throw Object.assign(new Error(`Run as me is not available for ${safeParams.agentName}. ${fence.reason}`), { code: "IDENTITY_SESSION_DENIED", status: 400 });
+                    }
+                    // Only the copy this viewer would start is judged; another owner's copy reads like an unknown name.
+                    const copyKey = await this._runAsMeCopyKey(safeParams.agentName, owner, resourceAdmin);
+                    const eligibility = runAsMeEligibilityFromSnapshot(await this._readRunAsMeEligibility(), copyKey);
                     if (!eligibility.eligible) {
                         throw Object.assign(new Error(`Run as me is not available for ${safeParams.agentName}. ${eligibility.reason}`),
                             { code: "IDENTITY_SESSION_DENIED", status: 400, blockers: eligibility.unsupported });

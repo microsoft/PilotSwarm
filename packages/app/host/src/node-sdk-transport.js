@@ -8,6 +8,8 @@ import { createRequire } from "node:module";
 import {
     FilesystemArtifactStore,
     loadAgentFiles,
+    runAsMeCopyKey,
+    runAsMeWorkerFence,
     PilotSwarmClient,
     PilotSwarmManagementClient,
     createSessionBlobStore,
@@ -740,6 +742,7 @@ export class NodeSdkTransport {
                         startedBy: Array.isArray(agent.startedBy) && agent.startedBy.length ? agent.startedBy : undefined,
                         supportsDirectStart: typeof agent.supportsDirectStart === "boolean" ? agent.supportsDirectStart : undefined,
                         source: "package",
+                        packageId: pkg.packageId,
                         packageName: pkg.name,
                         // Friendly section header. plugin.json "title" when the
                         // author set one; the DNS-label name otherwise.
@@ -1670,6 +1673,30 @@ export class NodeSdkTransport {
             agentName,
             ...(identityMode === "user" ? { identityMode: "user" } : {}),
         };
+    }
+
+    /**
+     * The copy a create of `agentName` would start for this viewer, as an eligibility key: the baked (deployment)
+     * agent, else the viewer's own or a shared package copy. Null when the viewer can start none, so a hidden copy reads
+     * like an unknown one.
+     */
+    async runAsMeCopyKey(agentName, owner, isAdmin) {
+        const normalized = normalizeAgentName(agentName);
+        const baked = this.creatableAgents.find((agent) => normalizeAgentName(agent.name) === normalized);
+        if (baked) return runAsMeCopyKey({ name: baked.name });
+        const registry = await this._listRegistryCreatableAgents(owner ?? null, Boolean(isAdmin));
+        const match = registry.find((entry) => normalizeAgentName(entry.name) === normalized);
+        return match?.packageId ? runAsMeCopyKey({ name: match.name, packageId: match.packageId }) : null;
+    }
+
+    /** Whether every live worker runs the Run-as-me agent check (fails closed when the registry cannot be read). */
+    async runAsMeWorkerFence() {
+        try {
+            return runAsMeWorkerFence(await this.mgmt.listWorkers(), { now: new Date() });
+        } catch (error) {
+            console.warn(`[transport] worker registry unavailable for the Run-as-me fence: ${error?.message || error}`);
+            return { ok: false, reason: "The worker registry cannot be read, so Run as me cannot be checked.", blockingWorkers: [] };
+        }
     }
 
     /** The Run-as-me eligibility snapshot the workers published, or null (read it fail-closed). */

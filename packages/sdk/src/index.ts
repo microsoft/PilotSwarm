@@ -460,8 +460,8 @@ export { loadSkills, loadSkillsSync, composeDeclaredSkillsPrompt } from "./skill
 export { loadAgentFiles, systemAgentUUID, systemChildAgentUUID, listBundledAgentNames, agentSupportsDirectStart } from "./agent-loader.js";
 export { loadMcpConfig, mcpAllowlistAdmits, listRestrictedMcpServerNames, listDeploymentMcpServerNames } from "./mcp-loader.js";
 export { runAsMeAdmittingPaths } from "./identity-mcp-paths.js";
-export { runAsMeEligibility, staticRunAsMeSupport, runAsMeBlockerSummary, buildRunAsMeEligibilitySnapshot, runAsMeEligibilityFromSnapshot, RUN_AS_ME_SNAPSHOT_SCHEMA } from "./identity-eligibility.js";
-export type { RunAsMeAgentDef, RunAsMeBlocker, RunAsMeCatalogEntry, RunAsMeEligibility, RunAsMeEligibilityFlags, RunAsMeEligibilityOptions, RunAsMeSupport, RunAsMeSupportSource, RunAsMeToolContext, RunAsMeAgentEligibility, RunAsMeEligibilitySnapshot } from "./identity-eligibility.js";
+export { runAsMeEligibility, staticRunAsMeSupport, runAsMeBlockerSummary, buildRunAsMeEligibilitySnapshot, runAsMeEligibilityFromSnapshot, RUN_AS_ME_SNAPSHOT_SCHEMA, RUN_AS_ME_WORKER_CHECK, runAsMeCopyKey, runAsMeWorkerFence } from "./identity-eligibility.js";
+export type { RunAsMeAgentDef, RunAsMeBlocker, RunAsMeCatalogEntry, RunAsMeEligibility, RunAsMeEligibilityFlags, RunAsMeEligibilityOptions, RunAsMeSupport, RunAsMeSupportSource, RunAsMeToolContext, RunAsMeAgentEligibility, RunAsMeEligibilitySnapshot, RunAsMeWorkerFence } from "./identity-eligibility.js";
 export type { RunAsMeAdmission, RunAsMeAgent, RunAsMeCatalogServer, RunAsMePath, RunAsMePathKind } from "./identity-mcp-paths.js";
 export {
     readCanvasKv, writeCanvasKv, validateCanvasKvKey, canvasKvGlobMatches, resolveCanvasKvViewer, decideCanvasKvWrite,

@@ -5,7 +5,7 @@ import { isWorkflowTestBench } from "./workflow/test-bench.js";
 import { workflowScriptsEnabledFromEnv } from "./workflow/scripts-gate.js";
 import { deploymentStepKindPolicy, workflowStepKindPolicyFromEnv, type WorkflowStepKindPolicy } from "./workflow/step-kind-policy.js";
 import { configureUserSessionSettings, parseUserSessionSettings, userSessionSettings } from "./user-session-settings.js";
-import { buildRunAsMeEligibilitySnapshot, runAsMeEligibility, type RunAsMeAgentDef, type RunAsMeCatalogEntry, type RunAsMeEligibility, type RunAsMeEligibilityOptions } from "./identity-eligibility.js";
+import { buildRunAsMeEligibilitySnapshot, runAsMeEligibility, RUN_AS_ME_WORKER_CHECK, type RunAsMeAgentDef, type RunAsMeCatalogEntry, type RunAsMeEligibility, type RunAsMeEligibilityOptions, type RunAsMeEligibilitySnapshot } from "./identity-eligibility.js";
 import { skillsIndexLine, skillsIndexSection, WORKFLOW_SKILLS_DIR, WORKFLOW_TEST_MODE_SKILLS_DIR } from "./workflow/guidance.js";
 import { workflowTestModeFromEnv } from "./workflow/test-mode-switch.js";
 import { AGENT_HANDOFF_CAPABILITY, TURN_CONTROL_CAPABILITY, WORKSPACE_CAPABILITY } from "./activity-routing.js";
@@ -2139,15 +2139,22 @@ export class PilotSwarmWorker {
         return this._rawLoadedAgents
             .filter((agent: any) => agent.name !== "default" && !agent.system && !agent.pinnedRevision
                 && (agent.promptLayerKind ?? "app-agent") === "app-agent")
-            .map((agent: any) => ({
-                name: agent.name,
-                namespace: agent.namespace,
-                packageId: agent.packageId,
-                packageScope: agent.packageScope,
-                tools: agent.tools ?? null,
-                mcpServers: agent.mcpServers ?? null,
-                inheritDefaultMcpServers: agent.inheritDefaultMcpServers === true,
-            }));
+            .map((agent: any) => {
+                // The servers this exact copy resolves, as sessions bound to it get them (package servers included).
+                const mcpKey = agent.packageId ? packageAgentKey(agent.packageId, agent.name)
+                    : agent.namespace ? `${agent.namespace}:${agent.name}` : agent.name;
+                const resolved = this._agentMcpServers[mcpKey] ?? (agent.packageId ? undefined : this._agentMcpServers[agent.name]);
+                return {
+                    name: agent.name,
+                    namespace: agent.namespace,
+                    packageId: agent.packageId,
+                    packageScope: agent.packageScope,
+                    tools: agent.tools ?? null,
+                    mcpServers: agent.mcpServers ?? null,
+                    inheritDefaultMcpServers: agent.inheritDefaultMcpServers === true,
+                    resolvedMcpServers: Object.keys(resolved ?? {}),
+                };
+            });
     }
 
     /**
@@ -2155,11 +2162,26 @@ export class PilotSwarmWorker {
      * packageId, else the deployment copy, else the only copy; null when the worker does not have the agent.
      */
     runAsMeAgentEligibility(agent: { name: string; packageId?: string | null }): RunAsMeEligibility | null {
-        const copies = this._runAsMeAgentDefs().filter((def) => def.name === agent.name);
+        const defs = this._runAsMeAgentDefs();
+        let copies = defs.filter((def) => def.name === agent.name);
+        // A spawned deployment child may carry namespace:name.
+        const sep = agent.name.indexOf(":");
+        if (copies.length === 0 && sep > 0) {
+            const ns = agent.name.slice(0, sep);
+            const name = agent.name.slice(sep + 1);
+            copies = defs.filter((def) => def.name === name && def.namespace === ns);
+        }
         const copy = agent.packageId
             ? copies.find((def) => def.packageId === agent.packageId)
             : copies.find((def) => !def.packageId) ?? (copies.length === 1 ? copies[0] : undefined);
         return copy ? runAsMeEligibility(copy, this._runAsMeEligibilityOptions()) : null;
+    }
+
+    /** Every named agent copy's eligibility on this worker, as one document. */
+    runAsMeEligibilitySnapshot(): RunAsMeEligibilitySnapshot {
+        const sdkVersion = String((this._buildRegistrarInfo() as any).sdkVersion ?? "unknown");
+        return buildRunAsMeEligibilitySnapshot(this._runAsMeAgentDefs(), this._runAsMeEligibilityOptions(),
+            { workerVersion: sdkVersion, computedAt: new Date().toISOString() });
     }
 
     /** Publish this worker's eligibility snapshot (identity sessions on only). Never throws. */
@@ -2168,9 +2190,7 @@ export class PilotSwarmWorker {
         const store = (this._catalog as any)?.runAsMeEligibilityStore?.();
         if (!store) return;
         try {
-            const sdkVersion = String((this._buildRegistrarInfo() as any).sdkVersion ?? "unknown");
-            await store.write(buildRunAsMeEligibilitySnapshot(this._runAsMeAgentDefs(), this._runAsMeEligibilityOptions(),
-                { workerVersion: sdkVersion, computedAt: new Date().toISOString() }));
+            await store.write(this.runAsMeEligibilitySnapshot());
         } catch (error: any) {
             console.warn(`[PilotSwarmWorker] Run-as-me eligibility was not published: ${error?.message ?? error}`);
         }
@@ -2185,6 +2205,8 @@ export class PilotSwarmWorker {
         } catch { /* packed layouts without a reachable package.json */ }
         this._registrarInfo = {
             sdkVersion,
+            // This worker runs the Run-as-me agent check at bind and spawn (the portal's rollout fence reads it).
+            runAsMeAgentCheck: RUN_AS_ME_WORKER_CHECK,
             authz: { adminScope: loadAdminScope(), policyVersion: ADMIN_SCOPE_POLICY_VERSION },
             orchestrationVersions: DURABLE_SESSION_ORCHESTRATION_REGISTRY.map((r) => r.version),
             consumes: [...(this._agentPackagesCacheDir ? ["agent-packages"] : []), "feature-flags"],

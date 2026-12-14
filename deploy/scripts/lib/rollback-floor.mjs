@@ -23,7 +23,7 @@
 
 import { run } from "./common.mjs";
 
-export const IDENTITY_ROLLBACK_FLOOR_MARKER = "deploy/identity-rollback-floor";
+export const IDENTITY_ROLLBACK_FLOOR_MARKER = "deploy/identity-rollback-floor-agents";
 export const IMAGE_REVISION_LABEL = "org.opencontainers.image.revision";
 
 const FLOOR_SERVICES = new Set(["worker", "portal"]);

@@ -9,7 +9,7 @@ export function identityRefusalText(error) {
     if (code === "IDENTITY_SESSIONS_DISABLED") return "Run as me is unavailable on this deployment. The session was not created.";
     if (code === "IDENTITY_SESSION_DENIED") {
         // The server names why an agent cannot run as you; show it as it is.
-        if (status === 400 && /^Run as me is not available for /.test(String(error?.message ?? ""))) {
+        if (status === 400 && /^Run as me is not available /.test(String(error?.message ?? ""))) {
             return `${String(error.message).replace(/\.?\s*$/, "")}. The session was not created.`;
         }
         return status === 400 ? IDENTITY_CREATE_OPTION_REFUSED : "This action is not allowed for the signed-in owner.";

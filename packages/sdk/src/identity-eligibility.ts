@@ -22,6 +22,11 @@ export interface RunAsMeAgentDef extends McpAllowlistAgent {
     tools?: readonly string[] | null;
     mcpServers?: readonly string[] | null;
     inheritDefaultMcpServers?: boolean;
+    /**
+     * The MCP servers this exact copy resolves at run time (deployment servers it is admitted to, and the servers its
+     * own package ships). A resolved server the deployment catalog does not hold never runs as you, so it blocks.
+     */
+    resolvedMcpServers?: readonly string[] | null;
 }
 
 export interface RunAsMeCatalogEntry {
@@ -113,12 +118,18 @@ export function runAsMeEligibility(agent: RunAsMeAgentDef | null, opts: RunAsMeE
         const answer = source.toolSupported(name, ctx);
         if (!answer.ok) blockers.push({ kind: "tool", name, reason: answer.reason });
     }
-    const servers = new Set<string>((agent.mcpServers ?? []).filter((s): s is string => typeof s === "string" && s.length > 0));
+    const named = (list: readonly string[] | null | undefined) => (list ?? []).filter((s): s is string => typeof s === "string" && s.length > 0);
+    const resolved = new Set(named(agent.resolvedMcpServers));
+    const servers = new Set<string>([...named(agent.mcpServers), ...resolved]);
     if (agent.inheritDefaultMcpServers === true) {
         for (const [name, cfg] of Object.entries(opts.catalog)) if (cfg?.default === true) servers.add(name);
     }
     for (const server of servers) {
-        if (!Object.hasOwn(opts.catalog, server)) { warnings.push(`MCP server ${server} is not in the deployment catalog`); continue; }
+        if (!Object.hasOwn(opts.catalog, server)) {
+            if (resolved.has(server)) blockers.push({ kind: "mcp", name: server, reason: "a package server, which never runs as you" });
+            else warnings.push(`MCP server ${server} is not in the deployment catalog`);
+            continue;
+        }
         const answer = source.mcpSupported(server, agent);
         if (!answer.ok) blockers.push({ kind: "mcp", name: server, reason: answer.reason });
     }
@@ -132,7 +143,10 @@ export function runAsMeBlockerSummary(blockers: readonly RunAsMeBlocker[], limit
     return `Off as you: ${shown.join(", ")}${more > 0 ? `, and ${more} more` : ""}`;
 }
 
-export const RUN_AS_ME_SNAPSHOT_SCHEMA = 1;
+export const RUN_AS_ME_SNAPSHOT_SCHEMA = 2;
+
+/** A worker advertises this in its registry info when it runs the Run-as-me agent check (bind and spawn). */
+export const RUN_AS_ME_WORKER_CHECK = 1;
 
 export interface RunAsMeAgentEligibility {
     eligible: boolean;
@@ -140,7 +154,7 @@ export interface RunAsMeAgentEligibility {
 }
 
 /**
- * One worker's view of every named agent's eligibility, written as a whole document so a reader never mixes two
+ * One worker's view of every named agent copy's eligibility, written as a whole document so a reader never mixes two
  * catalogs. The last writer wins; each worker re-checks when it binds an agent.
  */
 export interface RunAsMeEligibilitySnapshot {
@@ -148,8 +162,13 @@ export interface RunAsMeEligibilitySnapshot {
     catalogHash: string;
     workerVersion: string;
     computedAt: string;
-    /** By agent name, as the portal's picker and create call name it. */
+    /** By copy key (runAsMeCopyKey). */
     agents: Record<string, RunAsMeAgentEligibility>;
+}
+
+/** The stable identity of one agent copy: its package and name, or the deployment and name. */
+export function runAsMeCopyKey(agent: { name: string; packageId?: string | null }): string {
+    return agent.packageId ? `package:${agent.packageId}:${agent.name}` : `deployment:${agent.name}`;
 }
 
 function canonical(value: unknown): unknown {
@@ -161,8 +180,8 @@ function canonical(value: unknown): unknown {
 }
 
 /**
- * The snapshot for `agents`. Several copies of one name (a deployment agent and package copies) are eligible only
- * if every copy is; their blockers are merged.
+ * The snapshot for `agents`, one entry per copy. Two deployment copies of one name (two namespaces) share a key and
+ * are eligible only if both are; package copies never share a key with anything else.
  */
 export function buildRunAsMeEligibilitySnapshot(
     agents: readonly RunAsMeAgentDef[],
@@ -172,17 +191,19 @@ export function buildRunAsMeEligibilitySnapshot(
     const out: Record<string, RunAsMeAgentEligibility> = {};
     for (const agent of agents) {
         if (!agent?.name) continue;
+        const key = runAsMeCopyKey(agent);
         const result = runAsMeEligibility(agent, opts);
-        const prev = out[agent.name];
+        const prev = Object.hasOwn(out, key) ? out[key] : undefined;
         const unsupported = [...(prev?.unsupported ?? [])];
         for (const b of result.blockers) {
             if (!unsupported.some(u => u.kind === b.kind && u.name === b.name)) unsupported.push(b);
         }
-        out[agent.name] = { eligible: (prev ? prev.eligible : true) && result.eligible, unsupported };
+        out[key] = { eligible: (prev ? prev.eligible : true) && result.eligible, unsupported };
     }
     const inputs = canonical({
         agents: agents.map(a => ({ name: a.name, namespace: a.namespace ?? null, packageId: a.packageId ?? null, packageScope: a.packageScope ?? null,
-            tools: [...(a.tools ?? [])].sort(), mcpServers: [...(a.mcpServers ?? [])].sort(), inherit: a.inheritDefaultMcpServers === true }))
+            tools: [...(a.tools ?? [])].sort(), mcpServers: [...(a.mcpServers ?? [])].sort(),
+            resolvedMcpServers: [...(a.resolvedMcpServers ?? [])].sort(), inherit: a.inheritDefaultMcpServers === true }))
             .sort((x, y) => JSON.stringify(x).localeCompare(JSON.stringify(y))),
         catalog: opts.catalog, flags: opts.flags, context: opts.context ?? "root",
     });
@@ -195,19 +216,51 @@ export function buildRunAsMeEligibilitySnapshot(
     };
 }
 
+const NOT_PUBLISHED = "Run as me availability for agents is not published on this deployment yet";
+const NOT_KNOWN = "Run as me availability is not known for this agent";
+
 /**
- * One agent's eligibility as a published snapshot records it. Fails closed: a missing or unreadable snapshot, or an
- * agent it does not list, is not eligible.
+ * One copy's eligibility as a published snapshot records it. Fails closed: a missing, older or unreadable snapshot,
+ * or a copy it does not list (or no copy the viewer may start), is not eligible. A hidden copy reads like an unknown one.
  */
-export function runAsMeEligibilityFromSnapshot(snapshot: unknown, agentName: string): RunAsMeAgentEligibility & { reason: string | null } {
+export function runAsMeEligibilityFromSnapshot(snapshot: unknown, copyKey: string | null): RunAsMeAgentEligibility & { reason: string | null } {
     const snap = snapshot as Partial<RunAsMeEligibilitySnapshot> | null | undefined;
     if (!snap || snap.schema !== RUN_AS_ME_SNAPSHOT_SCHEMA || !snap.agents || typeof snap.agents !== "object") {
-        return { eligible: false, unsupported: [], reason: "Run as me availability for agents is not published on this deployment yet" };
+        return { eligible: false, unsupported: [], reason: NOT_PUBLISHED };
     }
-    const entry = Object.hasOwn(snap.agents, agentName) ? snap.agents[agentName] : undefined;
+    const entry = typeof copyKey === "string" && Object.hasOwn(snap.agents, copyKey) ? snap.agents[copyKey] : undefined;
     if (!entry || typeof entry.eligible !== "boolean" || !Array.isArray(entry.unsupported)) {
-        return { eligible: false, unsupported: [], reason: `Run as me availability is not known for ${agentName}` };
+        return { eligible: false, unsupported: [], reason: NOT_KNOWN };
     }
     if (entry.eligible) return { eligible: true, unsupported: [], reason: null };
     return { eligible: false, unsupported: entry.unsupported, reason: entry.unsupported.length > 0 ? runAsMeBlockerSummary(entry.unsupported) : "Not available as you" };
+}
+
+export interface RunAsMeWorkerFence {
+    ok: boolean;
+    reason: string | null;
+    /** For operators' logs; never shown to people. */
+    blockingWorkers: string[];
+}
+
+/**
+ * Whether every live worker runs the Run-as-me agent check. A worker that is draining, or has not reported for
+ * `staleMs`, does not count. No live worker, or any live worker without the check, closes the fence.
+ */
+export function runAsMeWorkerFence(
+    workers: ReadonlyArray<{ workerNodeId?: string; phase?: string; updatedAt?: Date | string | null; info?: Record<string, unknown> | null }> | null | undefined,
+    opts: { now?: Date; staleMs?: number } = {},
+): RunAsMeWorkerFence {
+    const now = (opts.now ?? new Date()).getTime();
+    const staleMs = opts.staleMs ?? 120_000;
+    const live = (Array.isArray(workers) ? workers : []).filter(w => {
+        if (!w || w.phase === "draining") return false;
+        const at = w.updatedAt instanceof Date ? w.updatedAt.getTime() : Date.parse(String(w.updatedAt ?? ""));
+        return Number.isFinite(at) && now - at <= staleMs;
+    });
+    if (live.length === 0) return { ok: false, reason: "No worker is serving, so Run as me cannot be checked.", blockingWorkers: [] };
+    const blocking = live.filter(w => !(Number(w.info?.runAsMeAgentCheck) >= RUN_AS_ME_WORKER_CHECK)).map(w => String(w.workerNodeId ?? "unknown"));
+    return blocking.length > 0
+        ? { ok: false, reason: "A worker that cannot check Run as me is still serving. Try again after the rollout finishes.", blockingWorkers: blocking }
+        : { ok: true, reason: null, blockingWorkers: [] };
 }
