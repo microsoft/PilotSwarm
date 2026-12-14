@@ -2159,7 +2159,8 @@ export class PilotSwarmWorker {
 
     /**
      * Whether this agent copy may run as you, computed now (the bind re-check). The copy is the package copy named by
-     * packageId, else the deployment copy, else the only copy; null when the worker does not have the agent.
+     * packageId, else the deployment copy; null when the worker has neither. A name alone never selects a package copy:
+     * the only copy of a name may be another owner's private copy, and its blockers would name private servers.
      */
     runAsMeAgentEligibility(agent: { name: string; packageId?: string | null }): RunAsMeEligibility | null {
         const defs = this._runAsMeAgentDefs();
@@ -2173,7 +2174,7 @@ export class PilotSwarmWorker {
         }
         const copy = agent.packageId
             ? copies.find((def) => def.packageId === agent.packageId)
-            : copies.find((def) => !def.packageId) ?? (copies.length === 1 ? copies[0] : undefined);
+            : copies.find((def) => !def.packageId);
         return copy ? runAsMeEligibility(copy, this._runAsMeEligibilityOptions()) : null;
     }
 
@@ -2298,6 +2299,8 @@ export class PilotSwarmWorker {
     }
 
     private _loadPlugins(): void {
+        // Inline deployment servers are reserved before any plugin dir loads, so a package can never take one's name.
+        for (const name of Object.keys(this.config.mcpServers ?? {})) this._deploymentMcpNames.add(name);
         // ── Tier 1: SDK system plugins (always loaded) ───────────────
         const sdkPluginsDir = path.resolve(__sdkDir, "..", "plugins");
         const systemDir = path.join(sdkPluginsDir, "system");
@@ -2362,7 +2365,9 @@ export class PilotSwarmWorker {
             }
         }
         if (this.config.mcpServers) {
-            Object.assign(this._loadedMcpServers, this.config.mcpServers);
+            // Copies: resolving the catalog strips identityContexts and the other catalog fields in place, and a reload
+            // must read the configured values again, not the stripped ones.
+            Object.assign(this._loadedMcpServers, structuredClone(this.config.mcpServers));
             // Direct worker-config servers keep their documented every-session
             // semantics (legacy): they join the catalog AND the base map.
             this._directConfigMcpNames = Object.keys(this.config.mcpServers);
