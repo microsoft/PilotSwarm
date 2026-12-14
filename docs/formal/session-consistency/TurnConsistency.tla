@@ -666,12 +666,22 @@ OpenFail(w) ==
 (* "nothing stored" enters the lossy replay; a failed recovery or a second *)
 (* open that fails throws out of the attempt so the orchestration retries  *)
 (* it. Before F520, all four went to the lossy replay.                     *)
+(* Guard-throw ghost flags: guardThrew records any guarded throw;           *)
+(* guardTry1..guardTry3 record guarded throws by the lock-holding attempt  *)
+(* of prompt 1 on attempt 1, 2 and 3 (oTry 0, 1, 2), so W_NoGuardGiveUp    *)
+(* requires three guarded failures of the same prompt.                     *)
+GuardThrowFlags(w, guard) ==
+    Flag("guardThrew", guard)
+    \cup Flag("guardTry1", guard /\ Holds(w) /\ at[w].t = 1 /\ oTry = 0)
+    \cup Flag("guardTry2", guard /\ Holds(w) /\ at[w].t = 1 /\ oTry = 1)
+    \cup Flag("guardTry3", guard /\ Holds(w) /\ at[w].t = 1 /\ oTry = 2)
+
 Recov(w) ==
     /\ at[w].pc = "recov"
     /\ LET guard == F520
        IN \/ /\ Has("store") /\ Spend("store")          \* the recovery's probe or download fails
              /\ IF guard THEN Thrown(w) ELSE at' = [at EXCEPT ![w].pc = "lossy"] /\ UNCHANGED orchV
-             /\ gh' = gh \cup Flag("guardThrew", guard)
+             /\ gh' = gh \cup GuardThrowFlags(w, guard)
              /\ UNCHANGED <<d, wm>>
           \/ /\ head.k = "none"                           \* nothing is stored
              /\ at' = [at EXCEPT ![w].pc = "lossy"]
@@ -693,13 +703,13 @@ Recov(w) ==
              /\ d' = [d EXCEPT ![w] = Restored]
              /\ wm' = [wm EXCEPT ![w] = NoWarm]
              /\ IF guard THEN Thrown(w) ELSE at' = [at EXCEPT ![w].pc = "lossy"] /\ UNCHANGED orchV
-             /\ gh' = gh \cup Flag("guardThrew", guard)
+             /\ gh' = gh \cup GuardThrowFlags(w, guard)
           \/ /\ head.k # "none" /\ Has("rt") /\ Spend("rt")     \* restored, and the session's setup fails
              /\ ~("hydrate-key" \in Fix /\ head.k = "ver" /\ head.key = KeyOf(at[w]))
              /\ d' = [d EXCEPT ![w] = Restored]
              /\ wm' = [wm EXCEPT ![w] = NoWarm]
              /\ IF guard THEN Thrown(w) ELSE at' = [at EXCEPT ![w].pc = "lossy"] /\ UNCHANGED orchV
-             /\ gh' = gh \cup Flag("guardThrew", guard)
+             /\ gh' = gh \cup GuardThrowFlags(w, guard)
     /\ UNCHANGED <<sw, tch, stoV, cmsV>>
 
 (* The lossy replay: the session is opened again as a first turn. That     *)
@@ -1377,7 +1387,8 @@ Heads == [k : {"none", "legacy", "ver"}, v : 0..MaxV, key : Keys, c : Contents,
 GhostFlags == {"warmStale", "deadReuse", "tornReuse", "staleOverNewerRow", "staleOverNewerHead", "staleStopClose",
                "staleCommit", "fencedWb", "unsavedNoRecord", "blind317", "openFail", "handoff", "handoffThrown",
                "strayStop", "orchWriteFailed", "fatal", "staleLossyDelete", "stopClosedByStale", "ranPastStop",
-               "recovAdopt", "staleErrorText", "idleReadAfterGiveUp", "errorToIdleAsFiled", "guardThrew"}
+               "recovAdopt", "staleErrorText", "idleReadAfterGiveUp", "errorToIdleAsFiled", "guardThrew",
+               "guardTry1", "guardTry2", "guardTry3"}
 TypeOK ==
     /\ oT \in 1..(MaxTurn + 1) /\ oG \in 0..MaxG /\ oIx \in 1..MaxIx /\ oTry \in 0..MaxTry
     /\ hold \in 0..MaxId /\ nid \in 1..(MaxId + 1)
@@ -1579,5 +1590,6 @@ W_NoRecoveryAdoption == "recovAdopt" \notin gh
 (* common end commits the fatal error as a snapshot.                       *)
 W_NoFatalCommit == ~(head.k = "ver" /\ head.res = "fatal")
 W_NoGuardThrow == "guardThrew" \notin gh
-W_NoGuardGiveUp == ~("guardThrew" \in gh /\ \E t \in Turns : rep[t] = "gaveup")
+W_NoGuardGiveUp == ~(rep[1] = "gaveup" /\ {"guardTry1", "guardTry2", "guardTry3"} \subseteq gh
+                     /\ head.k = "ver" /\ head.v = 1 /\ head.c = Base)
 =============================================================================

@@ -187,6 +187,7 @@ wit.orch-failure	wit.orch-failure.cfg	TurnConsistency
 wit.fatal-commit	wit.fatal-commit.cfg	TurnConsistency
 wit.520-guard-throws	wit.520-guard-throws.cfg	TurnConsistency
 wit.520-guard-gives-up	wit.520-guard-gives-up.cfg	TurnConsistency
+wit.520-stale-lossy-delete	wit.520-stale-lossy-delete.cfg	TurnConsistency
 wit.recovery-adopts	wit.recovery-adopts.cfg	TurnConsistency
 wit.giveup-index-lossy-replay	wit.giveup-index-lossy-replay.cfg	TurnConsistency
 wit.fresh-by-design	wit.fresh-by-design.cfg	TurnConsistency

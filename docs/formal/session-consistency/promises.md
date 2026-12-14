@@ -1,6 +1,6 @@
 # Promises of one session turn
 
-Status: written on 2026-12-12 (PST) against `bb54dcfc2`, before the fixes were read. The model that checks them is bound to `b48d49b6` (issue 520 guard shipped).
+Status: written on 2026-12-12 (PST) against `bb54dcfc2`, before the fixes were read. The model that checks them is bound to `6951613a` (issue 520 guard shipped).
 
 These are the promises that a user of a session relies on. Each one is stated from the user's side.
 `TurnConsistency.tla` checks each promise as an invariant or an action property.

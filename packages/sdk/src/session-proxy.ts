@@ -1013,16 +1013,14 @@ function buildLossyReplayMessage(sessionId: string, detail: string): string {
 }
 
 /**
- * Issue 520: the store holds a snapshot that this attempt restored and could not resume. The attempt fails with this
- * text and the orchestration retries it; the snapshot stays. The orchestration classifies a thrown attempt by its
- * text, so the text adds nothing that a classifier reads: no missing-state marker (the state is not missing, and that
- * marker fails the session for good) and no number of its own (a stored version 401 would read as a credential
- * failure). The cause's own wording is kept, so a cause that is a credential or a connection failure stays one.
+ * Issue 520: fixed message thrown when the refused-resume guard fails an attempt (a recovery probe/download error or a
+ * second open failure after restore). The orchestration classifies a thrown activity error by its message text, so this
+ * sentence intentionally contains no session id, no snapshot version, no digits, none of the cause's wording, and no
+ * classifier tokens (missing-state prefix, connection-closed phrase, or credential phrases). Every guard failure thus
+ * takes the bounded generic retry path; the original error stays in `cause` and is logged in the worker trace.
  */
-function buildStoredSnapshotResumeFailureMessage(sessionId: string, detail: string): string {
-    return `Could not resume session ${sessionId} from its stored snapshot. ` +
-        `The stored snapshot was kept and this turn was not run. Cause: ${stripMissingSessionStatePrefix(detail)}`;
-}
+const STORED_SNAPSHOT_RESUME_FAILURE_MESSAGE =
+    "Could not resume this session from its stored snapshot; the stored snapshot was kept and this turn was not run.";
 
 function normalizeEventData(eventData?: Record<string, unknown>): Record<string, unknown> | null {
     return eventData && typeof eventData === "object" ? eventData : null;
@@ -3283,7 +3281,7 @@ export function registerActivities(
                             `${storeRecoveryErr?.message ?? storeRecoveryErr}; failing the attempt ` +
                             "(no lossy replay while a snapshot may be stored)",
                         );
-                        throw storeRecoveryErr;
+                        throw new Error(STORED_SNAPSHOT_RESUME_FAILURE_MESSAGE, { cause: storeRecoveryErr });
                     });
                     if (recoveredVersion != null) {
                         trace(
@@ -3303,10 +3301,11 @@ export function registerActivities(
                             if (resumeErr instanceof PackageToolBindingError
                                 || resumeErr instanceof BoundAgentPackageUnavailableError
                                 || isSessionLockAcquireTimeoutError(resumeErr)) throw resumeErr;
-                            const failure = buildStoredSnapshotResumeFailureMessage(
-                                input.sessionId, resumeErr?.message || String(resumeErr));
-                            trace(`session=${input.sessionId} snapshot v${recoveredVersion}: ${failure}`);
-                            throw new Error(failure, { cause: resumeErr });
+                            trace(
+                                `session=${input.sessionId} snapshot v${recoveredVersion} second open failed: ` +
+                                `${resumeErr?.message ?? resumeErr}; failing the attempt with stored snapshot kept`,
+                            );
+                            throw new Error(STORED_SNAPSHOT_RESUME_FAILURE_MESSAGE, { cause: resumeErr });
                         }
                         activeSession = session;
                         lifecycleBaseVersion = recoveredVersion;

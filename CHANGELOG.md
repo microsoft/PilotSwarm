@@ -116,19 +116,24 @@ across two workers.
 ### A refused resume keeps the session's stored snapshot
 
 When the Copilot SDK refuses to resume a session on the versioned snapshot
-protocol and the snapshot store holds a snapshot, the turn attempt now fails
-with the stored snapshot kept, and the orchestration retries it: 3 attempts
-(15 s and 30 s delays, releasing worker affinity on blob-backed stamps), then
-state `error` (Fixes #520). Before, a failed store recovery or a second refused
-open fell through to a lossy replay that deleted the intact snapshot, and the
-session continued on an empty conversation. The lossy replay now runs only when
+protocol and the store recovery fails or the second open fails, the guarded
+fallback deletes nothing and fails the attempt with one fixed constant message
+(Fixes #520). Every non-typed guard failure keeps the original error in `cause`
+and worker trace and enters the generic bounded retry path: on current
+orchestration `1.0.88`, 3 attempts (15 s and 30 s delays, releasing worker
+affinity when durable storage is enabled), then state `error` with the stored
+snapshot kept; sessions on older frozen orchestration versions use their own
+exhaustion handler. The three typed second-open errors (`PackageToolBindingError`,
+`BoundAgentPackageUnavailableError`, `SessionLockAcquireTimeoutError`) pass
+through to `runTurn`'s outer catch unchanged. The lossy replay runs only when
 the recovery probe answers "nothing stored". No setting, event, public
 signature, store method, or orchestration code changes.
 
 `docs/formal/session-consistency/` follows the fixed code (`F520`): the six
-non-stale-lock F11 cases pass on shipped code, their `old.520-*` comparison
-twins reproduce the loss with the guard off, and F11's regression test is an
-ordinary test now. The first-turn reset and F2 remain unchanged.
+non-stale-lock F11 cases pass on shipped code, their `old.520-*` twins
+reproduce the pre-520 loss, and F11's regression test is an ordinary test now.
+The first-turn reset (F2), stale lossy delete (`wit.520-stale-lossy-delete`),
+and other existing resets remain unchanged.
 
 ### Turn consistency model (TLA+)
 

@@ -399,11 +399,11 @@ fixed("find.f11-failed-delete-moves-back", ["Prop_HeadKeepsTurns"],
       "empty conversation, and its commit replaced the snapshot with a higher version that held less.",
       MaxTurn=1, BRefuse=2, BStore=1)
 finding("find.f11-stale-lossy-delete", ["Path_NoStaleLossyDelete"],
-        "F11 beside a lost lock (still open on shipped code): the guard is not enough beside a lost lock. The "
-        "second prompt of a session that never saved a turn loses its lock. It has no proof that nothing was saved "
-        "(one failed CMS call: the first turn's record is not written, or its read fails), so it goes to the store "
-        "recovery, which finds nothing stored; the retry saves the turn; the stale attempt's lossy replay then "
-        "deletes that snapshot.",
+        "F11 beside a lost lock (isolated with the unshipped hydrate-key fix; still open on shipped code, see "
+        "wit.520-stale-lossy-delete): the guard is not enough beside a lost lock. The second prompt of a session "
+        "that never saved a turn loses its lock. It has no proof that nothing was saved (one failed CMS call: the "
+        "first turn's record is not written, or its read fails), so it goes to the store recovery, which finds "
+        "nothing stored; the retry saves the turn; the stale attempt's lossy replay then deletes that snapshot.",
         Head0="none", BStop=1, BLock=1, BCms=1, Fix=["hydrate-key"])
 fix("fix.f11-guard-and-reset", ["Inv_SavedTurnKept", "Prop_HeadKeepsTurns", "Path_NoStaleLossyDelete"],
     "The same with the proposed first-reset (not shipped): a reset that does not delete the stored snapshot.",
@@ -577,8 +577,11 @@ witness("wit.520-guard-throws", "W_NoGuardThrow",
         "Issue 520: a second refused resume on a stored snapshot hits the guard and throws instead of replaying lossily.",
         MaxTurn=1, BRefuse=2)
 witness("wit.520-guard-gives-up", "W_NoGuardGiveUp",
-        "Issue 520: repeated refused resumes hit the guard until the orchestration gives up and parks in error with the stored snapshot intact.",
-        MaxTurn=1, BRefuse=3, BStore=1)
+        "Issue 520: three consecutive guarded recovery failures of prompt 1 (MaxTry=3) exhaust the generic retry budget and park in error with the version-1 stored snapshot intact.",
+        MaxTurn=1, MaxTry=3, BRefuse=3, BStore=3)
+witness("wit.520-stale-lossy-delete", "Path_NoStaleLossyDelete",
+        "Issue 520 (shipped settings, Fix={}): on a session that never saved a turn, a stale later-turn attempt whose recovery probe saw nothing stored still deletes the retry's saved snapshot when its lossy replay runs.",
+        Head0="none", BStop=1, BLock=1, BCms=1)
 witness("wit.recovery-adopts", "W_NoRecoveryAdoption",
         "With the proposed key check, a store recovery finds this turn's own commit and returns its result.",
         MaxTurn=1, BLock=1, BRefuse=1, Fix=["hydrate-key"])
