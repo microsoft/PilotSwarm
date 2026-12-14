@@ -276,6 +276,10 @@
     "blob": "1f63ed2bab956cc6b3aa217b718aa127ad169ec2"
   },
   {
+    "path": "src/migrations/0111_diff.md",
+    "blob": "23013d83a360edad44e9fc98f32ef0f1ec5f510d"
+  },
+  {
     "path": "src/migrations/base-agent-v2-0079.ts",
     "blob": "43e8d89bb3bb63bbfd93992f99d3d93f3ccb8c1d"
   },
@@ -353,7 +357,7 @@
   },
   {
     "path": "src/migrations/provider-delete-moves-sessions-0111.ts",
-    "blob": "e367f272025d4b5e5a89aebf60508403600e8fd6"
+    "blob": "067bba8d3da1839876ce5b97052033b26d9e7cbf"
   },
   {
     "path": "src/migrations/provider-inference-latency-0101.ts",

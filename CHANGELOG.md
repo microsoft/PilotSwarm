@@ -9,14 +9,16 @@ rollback.
 ### Deleting a provider moves its sessions to their default model
 
 Deleting a provider used to leave every session that named it waiting on a
-name that no longer existed. Now the delete moves each of those sessions, in
-the same transaction, to its first usable default:
+name that no longer existed. Now the delete moves each live session among
+them, in the same transaction, to its first usable default:
 
 | Session | Candidates, in order |
 |---|---|
 | Ordinary session | The owner's personal default, then the cluster default |
 | System session | Its agent's override, the system-session default, then the cluster default |
 
+A session that has ended (completed, failed, error or cancelled) keeps its
+model and its transcript, as the waiting count already leaves it out.
 A default is usable when its model names the provider stored beside it, that
 provider exists, the session may run it, and the worker's model catalog lists
 the model. Its reasoning effort and context tier go with it. Each moved
@@ -44,9 +46,9 @@ session's next turn adopts the catalog model, and a later model switch
 keeps the moved session's effort and tier. A child that a moved session
 spawns without a model inherits the model it moved to, unless the parent
 is a system session on a provider that only system sessions may use: then
-the child takes its own default. Sessions that an earlier delete left
-waiting stay as they are: switch them, or create a provider with the old
-name.
+the child takes its own default. The orchestration's spawn path follows the
+same rule. Sessions that an earlier delete left waiting stay as they are:
+switch them, or create a provider with the old name.
 
 ### Sub-agents can call their MCP servers again
 

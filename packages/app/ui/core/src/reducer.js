@@ -89,6 +89,13 @@ function normalizeProviderName(value) {
     return name ? name : null;
 }
 
+/** The Model Providers pane without its notice, which tells of one finished change only. */
+function withoutProviderNotice(modelProviders) {
+    const mutation = modelProviders?.mutation;
+    if (mutation?.notice == null) return modelProviders;
+    return { ...modelProviders, mutation: { ...mutation, notice: null } };
+}
+
 function cloneHistoryMap(historyMap) {
     return new Map(historyMap);
 }
@@ -3876,7 +3883,7 @@ function baseReducer(state, action) {
                 admin: {
                     ...state.admin,
                     modelProviders: {
-                        ...state.admin.modelProviders,
+                        ...withoutProviderNotice(state.admin.modelProviders),
                         loading: true,
                         error: null,
                     },
@@ -3954,16 +3961,9 @@ function baseReducer(state, action) {
             };
         }
         /**
-         * Put the banner down.
-         *
-         * A failed mutation writes mutation.error, which the Model Providers
-         * pane renders as a red band. Nothing cleared it except the NEXT
-         * mutation, so cancelling a failed sheet left the band sitting there
-         * over an unchanged list, and it survived until something else
-         * succeeded. The sheet that raised it owns it; when that sheet goes,
-         * so does this.
+         * What a finished change did, said once under the pane's heading (a
+         * provider delete: sessions moved). A reload or the other page drops it.
          */
-        /** What a finished change did, said once under the pane's heading (a provider delete: sessions moved). */
         case "admin/modelProviders/notice": {
             return {
                 ...state,
@@ -3979,6 +3979,16 @@ function baseReducer(state, action) {
                 },
             };
         }
+        /**
+         * Put the banner down.
+         *
+         * A failed mutation writes mutation.error, which the Model Providers
+         * pane renders as a red band. Nothing cleared it except the NEXT
+         * mutation, so cancelling a failed sheet left the band sitting there
+         * over an unchanged list, and it survived until something else
+         * succeeded. The sheet that raised it owns it; when that sheet goes,
+         * so does this.
+         */
         case "admin/modelProviders/mutationDismissed": {
             if (!state.admin?.modelProviders?.mutation?.error) return state;
             return {
@@ -4016,7 +4026,7 @@ function baseReducer(state, action) {
                 admin: {
                     ...state.admin,
                     modelProviders: {
-                        ...state.admin.modelProviders,
+                        ...withoutProviderNotice(state.admin.modelProviders),
                         page,
                         selection: {
                             ...state.admin.modelProviders.selection,

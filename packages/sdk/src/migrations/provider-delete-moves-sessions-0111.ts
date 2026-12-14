@@ -1,5 +1,6 @@
 /**
  * Migration 0111: deleting a provider moves its sessions to their default model.
+ * See migrations/0111_diff.md and docs/proposals/providers-and-budgets.md.
  *
  * Until now a deleted provider left every session that named it waiting on a
  * name that no longer resolved, until somebody created that name again or
@@ -35,6 +36,11 @@
  * next turn adopts the new model because the catalog row is authoritative for
  * every turn. A session with no usable candidate keeps the old name and waits
  * as before; only those count as waiting.
+ *
+ * Only live sessions move. A session that is completed, failed, in error or
+ * cancelled keeps its model, its transcript and its updated_at, and counts in
+ * neither answer. This is the test that the waiting count and the paused-session
+ * list already use for the sessions of a provider.
  *
  * The delete is still refused while any default names the provider
  * (PROVIDER_IN_USE), so a candidate never names the provider being deleted.
@@ -174,12 +180,14 @@ BEGIN
              WHERE k.provider_name = p_name
                FOR UPDATE NOWAIT;
 
+            -- Live sessions only, by the same test as the waiting count below.
             v_busy := 'its sessions';
             SELECT COALESCE(array_agg(x.session_id), '{}') INTO v_sessions
               FROM (SELECT ss.session_id
                       FROM ${s}.sessions ss
                       CROSS JOIN LATERAL ${s}.cms_provider_split_ref(ss.model) sp
                      WHERE ss.deleted_at IS NULL
+                       AND ss.state NOT IN ('completed', 'failed', 'error', 'cancelled')
                        AND sp.provider_name = p_name
                        FOR NO KEY UPDATE OF ss NOWAIT) x;
 

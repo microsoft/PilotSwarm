@@ -149,6 +149,14 @@ test("Admin Console controller uses canonical provider/default APIs without reta
         + "1 session has no usable default model and waits for a provider named shared-a.";
     assert.equal(store.getState().ui.statusText, deletedText);
     assert.equal(selectAdminConsole(store.getState()).modelProviders.mutation.notice, deletedText);
+    // The notice tells of that one delete: a refresh, or the other page, drops it.
+    await controller.refreshAdminModelProviders();
+    assert.equal(selectAdminConsole(store.getState()).modelProviders.mutation.notice, null);
+    store.dispatch({ type: "admin/modelProviders/notice", notice: deletedText });
+    const otherPage = selectAdminConsole(store.getState()).modelProviders.page === "shared" ? "mine" : "shared";
+    controller.setAdminModelProviderPage(otherPage);
+    assert.equal(selectAdminConsole(store.getState()).modelProviders.page, otherPage);
+    assert.equal(selectAdminConsole(store.getState()).modelProviders.mutation.notice, null);
     assert.equal(JSON.stringify(store.getState()).includes("secret-token"), false);
 });
 

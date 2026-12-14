@@ -115,9 +115,12 @@ concept, no binding step, and nothing to rebind later.
 
 ### When the provider is gone
 
-Deleting a provider moves every session that names it, in the same
-transaction, to its first usable candidate. The candidates are the
-defaults a new session gets, in this order:
+Deleting a provider moves every live session that names it, in the same
+transaction, to its first usable candidate. A live session is not
+deleted, and its state is not completed, failed, error or cancelled. An
+ended session keeps its model, its transcript and its place in the
+session list. The candidates are the defaults a new session gets, in
+this order:
 
 | Session | Candidates, in order |
 |---|---|
@@ -141,7 +144,10 @@ moved to. A child that a moved session spawns without a model inherits
 the model its parent moved to when the child may run it. A system
 session's child is an ordinary session of the System user. It takes its
 own default when its parent moved to a provider that only system
-sessions may use. A later model switch keeps the effort and tier that
+sessions may use. The orchestration's spawn path follows the same rule.
+That path receives one model and cannot tell a chosen model from an
+inherited one. So there, a model that the child may not run counts as
+the parent's old model. A later model switch keeps the effort and tier that
 the moved session runs with. The delete confirmation says that sessions
 move, and the delete answers how many moved (`movedSessions`).
 
@@ -197,6 +203,8 @@ Known limits:
 | A moved session's orchestration keeps the deleted model until its next model switch | `get_info` and `list_models` report the deleted model. The next switch's transcript line shows the deleted model, effort and tier as the old values. After a failed switch, the notice to the model can name the deleted model. Turns, children and settings use the moved model. |
 | The portal and the workers load different model catalogs | The delete checks the portal's catalog. Until both reload, it can choose a model that the workers no longer offer, or skip one that they do. |
 | A session was left waiting by a delete before this change | It stays as it is. Switch it, or create a provider with the old name. |
+| A session in the `error` state names the provider | It keeps the deleted model, and the waiting count leaves it out. If it takes a new prompt, it waits on the name. Switch its model. |
+| A provider is created again under the deleted name, and a moved session spawns a child through the orchestration's spawn path | That path cannot tell an inherited model from a chosen one, and the old model can run again. So the child runs on the new provider of that name, not on the parent's moved model. The turn's spawn path is not affected. |
 
 ---
 

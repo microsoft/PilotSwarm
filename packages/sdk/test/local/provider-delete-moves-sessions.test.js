@@ -8,8 +8,15 @@
  * moved session spawns without a model must inherit the model the parent moved
  * to when the child may run it. A moved system session's child must take its
  * own default when the parent runs a provider that only system sessions may use.
+ * The orchestration's spawn path, which sends one model, follows the same rule.
  */
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { ModelProviderRegistry } from "../../src/model-providers.ts";
+import { SessionManager } from "../../src/session-manager.ts";
+import { childModelCreationOptions, movedParentChildModel, orchestrationSpawnChildConfig } from "../../src/session-proxy.ts";
 import { useSuiteEnv } from "../helpers/local-env.js";
 import { createCatalog } from "../helpers/cms-helpers.js";
 import {
@@ -215,5 +222,107 @@ describe("deleting a provider moves its sessions to their default model", () => 
                 await catalog.close?.();
             }
         });
+    });
+});
+
+describe("the model of a moved session's child, in both spawn paths", () => {
+    const movedRow = {
+        model: "kept:m", reasoningEffort: "high", contextTier: "long_context", modelResolutionSource: "provider_removed",
+    };
+    const childOwner = { provider: "test", subject: "child-owner" };
+    const inherits = { model: "kept:m", reasoningEffort: "high", contextTier: "long_context" };
+    const ownDefault = { model: undefined, reasoningEffort: undefined, contextTier: undefined };
+    /** A provider store in which the child's owner (user 7) may run the named providers. */
+    const storeRunning = (...providers) => ({
+        lookupUserId: async (principal) => (principal ? 7 : null),
+        getCredential: async (name, viewer) => (viewer === 7 && providers.includes(name) ? { name } : null),
+    });
+
+    it("changes nothing for a parent that did not move", async () => {
+        const row = { ...movedRow, modelResolutionSource: "model_switch" };
+        expect(await movedParentChildModel(row, storeRunning("kept"), childOwner)).toBeNull();
+        expect(await movedParentChildModel(row, storeRunning("kept"), childOwner, { model: "deleted:m" })).toBeNull();
+    });
+
+    it("inherits the moved model when the child's owner may run it, and otherwise takes the own default", async () => {
+        expect(await movedParentChildModel(movedRow, storeRunning("kept"), childOwner)).toEqual(inherits);
+        expect(await movedParentChildModel(movedRow, storeRunning(), childOwner)).toEqual(ownDefault);
+        const down = { lookupUserId: async () => { throw new Error("down"); }, getCredential: async () => { throw new Error("down"); } };
+        expect(await movedParentChildModel(movedRow, down, childOwner)).toEqual(ownDefault);
+    });
+
+    it("in the orchestration's path, replaces only a requested model that the child may not run", async () => {
+        // The orchestration's copy of the parent still names the deleted provider.
+        expect(await movedParentChildModel(movedRow, storeRunning("kept"), childOwner, { model: "deleted:m" })).toEqual(inherits);
+        expect(await movedParentChildModel(movedRow, storeRunning(), childOwner, { model: "deleted:m" })).toEqual(ownDefault);
+        // A model the child may run stays, as a chosen model does in the turn's path.
+        expect(await movedParentChildModel(movedRow, storeRunning("kept", "chosen"), childOwner, { model: "chosen:x" })).toBeNull();
+        expect(await movedParentChildModel(movedRow, storeRunning("kept"), childOwner, { model: undefined })).toEqual(inherits);
+        // A failed lookup proves nothing: the requested model stays for the model check at creation.
+        const flaky = { ...storeRunning("kept"), getCredential: async (name) => {
+            if (name === "chosen") throw new Error("down");
+            return name === "kept" ? { name } : null;
+        } };
+        expect(await movedParentChildModel(movedRow, flaky, childOwner, { model: "chosen:x" })).toBeNull();
+        const noOwner = { ...storeRunning("kept"), lookupUserId: async () => { throw new Error("down"); } };
+        expect(await movedParentChildModel(movedRow, noOwner, childOwner, { model: "chosen:x" })).toBeNull();
+        expect(await movedParentChildModel(movedRow, storeRunning("kept"), null, { model: "chosen:x", ownerKnown: false })).toBeNull();
+    });
+
+    /** The orchestration's spawn path, with a real model check: the worker's registry no longer has "deleted". */
+    async function spawnPathConfig(config, { usable = ["kept", "other"], getCredential, lineageFails = false } = {}) {
+        const home = mkdtempSync(join(tmpdir(), "ps-moved-spawn-"));
+        const parentRow = {
+            sessionId: "parent", owner: childOwner, isSystem: false, ...movedRow,
+            model: "kept:m", reasoningEffort: "low", contextTier: null,
+        };
+        const providers = {
+            lookupUserId: async (principal) => (principal ? 7 : null),
+            getCredential: getCredential ?? (async (name, viewer) => (viewer === 7 && usable.includes(name) ? { name } : null)),
+            listProviders: async () => usable.map((name) => ({ name, usableByMe: true })),
+        };
+        const catalog = { providers, getSession: async (id) => (id === "parent" ? parentRow : null) };
+        const manager = new SessionManager(undefined, null, {
+            modelProviders: new ModelProviderRegistry({ providers: [
+                { id: "kept", type: "openai", baseUrl: "http://127.0.0.1:9", apiKey: "synthetic",
+                    models: [{ name: "m", supportedReasoningEfforts: ["low", "high"], defaultReasoningEffort: "high" }] },
+                { id: "other", type: "openai", baseUrl: "http://127.0.0.1:9", apiKey: "synthetic", models: [{ name: "x" }] },
+            ] }),
+        }, join(home, "sessions"));
+        manager.setSessionCatalog(catalog);
+        try {
+            return await orchestrationSpawnChildConfig({
+                config, parentSessionId: "parent", sessionManager: manager, catalog,
+                getLineageOwner: async () => {
+                    if (lineageFails) throw new Error("the parent's lineage could not be read");
+                    return childOwner;
+                },
+                trace: () => {},
+            });
+        } finally {
+            await manager.shutdown();
+            rmSync(home, { recursive: true, force: true });
+        }
+    }
+
+    it("the orchestration's path creates the child on the moved model, not the deleted one", async () => {
+        const created = childModelCreationOptions(await spawnPathConfig({ model: "deleted:m", reasoningEffort: "max" }));
+        expect(created).toMatchObject({ model: "kept:m", reasoningEffort: "low", contextTier: undefined });
+    });
+
+    it("the orchestration's path leaves a child to its owner's defaults, not the worker's default model", async () => {
+        const created = childModelCreationOptions(await spawnPathConfig({ model: "deleted:m", reasoningEffort: "max" }, { usable: [] }));
+        expect(created).toMatchObject({ model: undefined, reasoningEffort: undefined, contextTier: undefined });
+    });
+
+    it("the orchestration's path keeps a model the child may run, also when a lookup fails", async () => {
+        expect((await spawnPathConfig({ model: "other:x" })).model).toBe("other:x");
+        const flaky = async (name) => { if (name === "other") throw new Error("down"); return { name }; };
+        expect((await spawnPathConfig({ model: "other:x" }, { getCredential: flaky })).model).toBe("other:x");
+        // "kept" is shared; "other" is the owner's own provider, which a reader without an owner cannot see.
+        // A lineage that could not be read is not an ownerless one: the chosen model stays.
+        const personal = async (name, viewer) => (name === "kept" || (viewer === 7 && name === "other") ? { name } : null);
+        expect((await spawnPathConfig({ model: "other:x" }, { getCredential: personal, lineageFails: true })).model)
+            .toBe("other:x");
     });
 });

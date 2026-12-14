@@ -698,6 +698,32 @@ describe("deleting a provider moves its sessions to their default model", () => 
         expect((await check("waits")).verdict).toBe("no_provider");
     });
 
+    it("leaves ended sessions alone even when their owner has a usable default", async () => {
+        const alice = await makeUser("alice");
+        await createShared("team");
+        await createShared("other");
+        await sql(`SELECT @cms_provider_set_user_default($1,'other','other:gpt-b',NULL,NULL)`, [alice]);
+        await makeSession("live", { model: "team:gpt", userId: alice });
+        const ended = ["completed", "failed", "error", "cancelled"];
+        for (const state of ended) {
+            await makeSession(state, { model: "team:gpt", userId: alice });
+            await sql(`UPDATE @sessions SET state = $2, updated_at = '2026-01-02T03:04:05Z' WHERE session_id = $1`,
+                [state, state]);
+        }
+
+        expect(await deleteMoving("team")).toEqual({ moved: 1, waiting: 0 });
+        expect((await sessionRow("live")).model).toBe("other:gpt-b");
+        for (const state of ended) {
+            const row = await one(`SELECT model, model_resolution_source, updated_at FROM @sessions WHERE session_id = $1`, [state]);
+            expect(row, state).toEqual({
+                model: "team:gpt",
+                model_resolution_source: null,
+                updated_at: new Date("2026-01-02T03:04:05Z"),
+            });
+            expect(await modelChanges(state), state).toEqual([]);
+        }
+    });
+
     it("the owner's personal provider moves the owner's sessions and leaves a deleted session alone", async () => {
         const alice = await makeUser("alice");
         await createShared("team");
