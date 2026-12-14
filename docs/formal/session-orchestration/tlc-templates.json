@@ -172,9 +172,7 @@
     "constants": [
       "Kind",
       "Rule",
-      "MaxDelay",
-      "InterruptSources",
-      "DropMode"
+      "MaxDelay"
     ],
     "lists": "block",
     "deadlockFirst": true

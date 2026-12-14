@@ -136,7 +136,9 @@ its first prompt as a `user.message` with its real sender and the marker
 the transcript started at the agent's first answer. The portal and the
 terminal draw the first prompt as one collapsed row named after its sender,
 and the session dump prints it as `First prompt (<sender>)`. The first prompt
-has one record, however many attempts its turn takes. Orchestration 1.0.88
+has one record, however many attempts its turn takes, except in three cases of
+a prompt that a budget or workspace gate holds. The design document
+(`docs/botdocs/issue-513/design-spec.md`) names them. Orchestration 1.0.88
 keeps the bootstrap flag on a retry and on the fresh attempt after a lossy
 handoff, and the worker reads no transcript. One bit, `promptRecorded`, says
 that a record step wrote the record: the turn activity's result sets it, and
@@ -236,12 +238,15 @@ The model found one more trace on the first form of this fix. That form read the
 | Orchestration | 1.0.88 changes in place. No frozen version changes. There is no 1.0.89. |
 | Existing tests | None edited |
 
-Two cases stay open. Both are in the design spec, "What the fix does not cover".
+Three cases of the hold path stay open. They are in the design spec, "What the fix does not cover", as hold cases (a) to (c).
 
-| Case | Why it is open |
-|---|---|
-| The hold path's write runs twice when its activity's reply is lost | It holds for every held prompt, on main too. A fix needs a write that the catalog can deduplicate. |
-| An abandoned attempt starts its turn after a gate refused the retry | It needs a worker that lost its session lock and still runs. The model does not cover it. |
+| Case | Result | Why it is open |
+|---|---|---|
+| (a) The hold's event write fails | No record | The writer is best-effort. A third review found the case at head `dafe988f`. |
+| (b) The hold activity's reply is lost after its write, and the activity runs again | Two records | The write has no key that the catalog can deduplicate. |
+| (c) An abandoned attempt starts its turn after the hold's write | Two records | It needs a worker that lost its session lock and still runs. The model does not cover it. |
+
+An ordinary held prompt on main behaves the same in each case. The follow-up is one confirmed, idempotent write for held prompts.
 
 ## Follow-Ups
 

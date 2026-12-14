@@ -1522,7 +1522,6 @@ export interface OrchestrationInput {
         reason: string;
         shouldRehydrate: boolean;
         waitPlan?: { shouldDehydrate: boolean; resetAffinityOnDehydrate: boolean; preserveAffinityOnHydrate: boolean };
-        interruptKind?: "child" | "user";
         budget?: boolean;
         gate?: "budget" | "workspace";
     };
