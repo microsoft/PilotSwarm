@@ -1,6 +1,6 @@
 # Issue 529 Design Spec: Phone Manage Session Dialog Layering and Viewport Fit
 
-**Status:** Proposed
+**Status:** Implemented
 **Repo:** `microsoft/PilotSwarm` (`pilotswarm`)
 **Base commit:** `498c7bf06d42a8119f0bb29878b5bf04380f0918` (`origin/main`)
 **Owner:** `@affandar`
@@ -41,7 +41,7 @@ Both `SessionModifyModal` (Manage session) and `SessionLinkModal` (Link copied) 
 
 Three faults follow from that placement:
 
-1. **WebKit overflow clipping (WebKit Bug 160953).** `.ps-mobile-workspace` and `.ps-workspace` set `position: relative` and `overflow: hidden`. Their child `.ps-mobile-session-slideover` sets `position: absolute` and `z-index: 31`. WebKit lays out the descendant `position: fixed` overlay against the viewport, then clips its painted layer to the `overflow: hidden` workspace box (`y >= 164 px`).
+1. **Inferred WebKit overflow clipping (related to WebKit Bug 160953).** `.ps-mobile-workspace` and `.ps-workspace` set `position: relative` and `overflow: hidden`. Their child `.ps-mobile-session-slideover` sets `position: absolute` and `z-index: 31`. In iPhone Safari, this ancestor chain is inferred to clip the `position: fixed` overlay to the workspace box (`y >= 164 px`). WebKit system libraries are absent in this Linux builder, so WebKit was not run locally.
 2. **Stacking-context trap in all browsers.** `.ps-share-overlay` sets `z-index: 1000`, but `.ps-mobile-session-slideover` traps it inside `z-index: 31` (and `.ps-chat-focus-overlay` traps it inside `z-index: 6`). Any root or sibling layer above `31` paints over the dialog, and a slide-over `transform` during animation captures `position: fixed` inside the `86%`-wide drawer.
 3. **Visual-viewport drift on phones.** `.ps-share-overlay` uses `inset: 0` with no `--ps-app-top` or `--ps-app-height` tracking and no `env(safe-area-inset-top)`. When iOS Safari shrinks or pans `window.visualViewport`, `.portal-app-shell` follows `--ps-app-top`, while `.ps-share-overlay` stays at layout `top: 0` and pushes its head above the visible window.
 
@@ -68,7 +68,7 @@ Portal `.ps-share-overlay` to `document.body` in both `SessionModifyModal` and `
 ## (f) What the fix does not cover
 
 - **Other non-share overlays.** `ModalLayer`, `AdminAddPackageDialog`, and `BudgetSheet` do not use `.ps-share-overlay`. For example, `AdminAddPackageDialog` still mounts inside `AdminConsolePanel`.
-- **Keyboard Escape inside Manage session.** Pressing Escape while Manage session is open keeps its existing behavior; for example, it does not add a new global keybinding.
+- **Keyboard Escape inside Manage session.** No new Escape keybinding is added to Manage session. On phones, `MobileWorkspace` still closes the slide-over on Escape. Before this fix, closing the slide-over hid the inline dialog (`visibility: hidden; inert`) while leaving `manageOpen` true. Now the portalled dialog stays visible and usable over the closed drawer.
 - **Browser chrome auto-hide animations.** Transient Safari scroll animations while dragging the address bar remain controlled by iOS Safari.
 
 ## (g) Rejected alternatives
@@ -85,6 +85,8 @@ Portal `.ps-share-overlay` to `document.body` in both `SessionModifyModal` and `
 - **No breaking changes.** No SDK export, API route, MCP tool, event payload, CLI flag, CSS class name, or stored state changes.
 - **React event propagation preserved.** `createPortal(overlay, document.body)` keeps React context and synthetic event bubbling intact. Clicking the modal stops propagation at `.ps-share-modal`; clicking the backdrop calls `onClose`.
 - **MoA layering preserved.** `.ps-share-overlay` moves from `z-index: 1000` to `10100`, above `.ps-moa-backdrop` (`10050`) and below `.ps-icon-tooltip` (`100000`).
+- **Other body-mounted `:root` consumers.** Mirroring `--ps-app-height` and `--ps-app-top` onto `:root` also activates existing `var(--ps-app-height)` rules on `.ps-moa-dialog` (`moa.css`) and `.ps-session-search-overlay` inside MoA. Both `mobile-feedback.spec.mjs` and `mobile-session-search-controls.spec.mjs` pass on Chromium with this mirror.
+- **MoA dialog font inheritance.** In MoA, Manage session now mounts on `document.body` instead of `.ps-moa-workspace`. It uses standard body line-height and share-modal input styling, matching the non-MoA Manage dialog.
 - **Existing tests untouched.** No existing test file or helper (`dialog-reach.mjs`) is modified.
 
 ## (i) Rules relaxed for this change

@@ -1,6 +1,6 @@
 # Issue 529 Implementation Spec
 
-**Status:** Proposed
+**Status:** Implemented
 **Repo:** `microsoft/PilotSwarm` (`pilotswarm`)
 **Base commit:** `498c7bf06d42a8119f0bb29878b5bf04380f0918` (`origin/main`)
 
