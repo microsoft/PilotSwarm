@@ -77,6 +77,11 @@ a condition on the legacy upload, and a reaper and an install that are renames o
 states). The five cases that failed on purpose in batch ss2 pass on the third pass's code, and the same cases on the
 second pass's code (Mode `pass2`) still fail.
 
+Batch ss4 (2026-12-13, bound to `0d7b8b2b` by `session-orchestration/CORRESPONDENCE-0d7b8b2b-ss4.md`) adds the
+conditional delete of issue #520 (`discardSnapshot`) and the first turn that uses it, for the blob store and the
+filesystem store. It has 73 more cases. It found one code defect, which is fixed: the filesystem discard reported a
+delete that it did not make. Six findings stay as `find.*` cases. The README of the folder has them.
+
 ### Workflow custom-tool callback lifetime (2026-12-07)
 
 [`workflow/tool-invocation/`](workflow/tool-invocation/README.md) complements

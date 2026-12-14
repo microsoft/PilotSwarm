@@ -4,6 +4,8 @@ Status: **IMPLEMENTED** (2026-12-13 PST, approved in the second review round). I
 
 Rebuilt on 2026-12-13 on top of PR 526, branch `waldemort/batch3-2026-12`, which holds PR 514. The [implementation report](implementation-report.md) describes the merge.
 
+The storage model ran on this change on 2026-12-13. "The Storage Model" under "Formal Model" has what it found.
+
 ## Summary
 
 A session can lose its whole saved conversation when the Copilot SDK refuses to resume it. The worker then starts the session again from nothing and deletes the saved copy, although that copy is intact.
@@ -157,6 +159,7 @@ A late first attempt is the reason for the second condition.
 | A folder of an earlier use with nothing stored | A reused session id whose old folder is still on one worker's disk, and the first turn runs on another worker and saves nothing | Unchanged. A later turn on the first worker can trust the old folder. The model records it as finding F17. |
 | A stale first attempt after a key change at the same turn index | The first prompt's attempts throw three times, the retry gets a new turn key and saves, and a stale first attempt starts after that save | The stale attempt discards the saved turn. Before the change its open deleted it at any moment. The model records it as finding F18. |
 | An attempt of the earlier use that goes on after a restart | A restarted system session whose old attempt is still running on a worker | The restart resets the row's turn high mark. The old attempt's read of the row cannot tell it is stale. Before the change its open deleted with no condition. |
+| A first turn's save after another attempt saved the same turn | An earlier use stored version 1. Attempt A deletes it and loses its lock. Attempt B saves the turn as version 1. Then A saves. | A's save replaces B's saved turn. A first turn keeps the deleted snapshot's version as its save base. It is on main too. The storage model records it. |
 | A reused session id whose first turn cannot read the row | The session catalog is not configured (a worker without the session database) | The discard runs without the second condition. With a catalog, a missing or deleted row means no discard. |
 | A session without a snapshot store | A worker with no blob store | Unchanged. Nothing is stored, so the lossy replay runs as before. |
 | The other findings of the turn consistency model | F1, F3 to F10, F12 to F15 | Unchanged. |
@@ -231,6 +234,37 @@ Every `find.f2-*` and `find.f11-*` case must pass with both flags on. An `old.52
 Findings F16, F17 and F18 are rows four to six of "What the Fix Does Not Cover". Each exists before this change, and the model has a case for each on both codes.
 
 A first design of the discard had no condition on the row. TLC then found that a stale first attempt deleted a later turn's save. The second condition closed that path.
+
+### The Storage Model
+
+The store's own model is `docs/formal/session-orchestration/SnapshotStore.tla`. It now has the conditional delete as a store operation, for both stores. Its README section "batch ss4" has the steps, the promises and the cases.
+
+| Item | Value |
+|---|---|
+| New steps | `FtTake`, `FtProbe`, `FtRow`, `FtDiscardHead`, `FtDiscardDelete`, `FtDiscardFs`, `FtEnter` |
+| New modes | `pr525` is this change as first published. `d520` adds the filesystem rule below. |
+| New constant | `Store`: the blob store or the filesystem store |
+| Other writers | A second worker's first turn, a commit, an old-format upload, a restore, the idle cleanup |
+| Environment | A lost reply, a failed call, a crash between steps, a retry, a lost store lock, a new turn key |
+| New cases | 73: 26 holds, 4 isolation holds, 5 comparisons, 4 faults, 24 witnesses, 10 finding cases |
+
+The model gave one new rule for the code: the filesystem store's discard throws when it cannot delete a stored file. A missing file is not an error. Before, the discard dropped the error and reported a delete.
+
+| Promise | Blob store | Filesystem store |
+|---|---|---|
+| A discard never removes a turn that this session saved | Holds with one turn key per turn. Fails after a key change: finding F18. | The same. It also fails after a lost store lock: issue 527. |
+| A first turn's save does not replace another attempt's save of the same turn | Fails: the stale save base. Follow-up. | The same commit rule. A test shows it. |
+| No write from before the discard lands after it | Holds | Fails: finding, follow-up |
+| A discard removes only the snapshot that the start found, not a newer copy | Fails for old-format snapshots: design limit | The same |
+| A reported delete was made | Holds | Holds with the new rule |
+| The earlier conversation is never stored again | Fails: a leftover folder can be uploaded | The same |
+
+The model checks two proposed fixes for the stale save base. Neither is in this change.
+
+| Proposed fix | What it does | Why it is not in this change |
+|---|---|---|
+| Base 0 | A first turn's save builds on no stored version | The first save on a reused id then gets version 1. An existing test of main expects the earlier version plus 1. |
+| A commit that expects no stored snapshot | The first turn's commit says so. The store adopts a save under its key and refuses any other. | It adds a field to the commit's input in both stores. The owner decides. |
 
 ## Source References
 

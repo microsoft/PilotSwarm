@@ -223,6 +223,56 @@ A reviewer from another model family (GPT-6.2 Sol) read the rebuilt head `e31166
 
 The reviewer confirmed two points by reading the code. The new test D7 fails with a delete in place. The new expected value `[2]` hides no lost turn.
 
+## Storage Model Pass
+
+The owner asked on 2026-12-13 that the store's own model covers the new delete. The model is `SnapshotStore.tla` in `docs/formal/session-orchestration`. This pass added the delete to it and ran every case of that folder.
+
+### What the Model Found
+
+| # | Finding | Store | Result |
+|---|---|---|---|
+| 1 | The discard dropped unlink errors and reported a delete. | Filesystem | **Fixed.** It throws, except for a missing file. Test added. |
+| 2 | A first turn keeps the version of the snapshot it deleted as its save base. Its save can replace another attempt's save of the same turn. | Both | Open. It is on main too. A test marked `it.fails` shows it. Follow-up. |
+| 3 | After a key change, a stale attempt under the first key deletes the turn that was saved under the new key. | Both | Open. It is finding F18, now shown at the store. |
+| 4 | The discard does not tell two old-format snapshots apart. | Both | Design limit. In the model no saved turn is lost. Follow-up. |
+| 5 | An old-format write that looked at the store before the discard lands after it. | Filesystem | Follow-up. Related to issue 527. |
+| 6 | A leftover folder of the earlier use is uploaded after the discard. | Both | Follow-up. It is finding F17, a second way. |
+| 7 | A discard that loses the store's lock removes another attempt's save. | Filesystem | Issue 527. |
+
+Finding 2 was fixed first, with a save base of 0 for a first turn. That fix was withdrawn. An existing test of main, in `workflow-intake-adoption.test.js`, expects version 2 after a first turn that deleted version 1. No existing test may change. The model checks that fix and a second one as proposed fixes.
+
+### What Changed
+
+| File | Change |
+|---|---|
+| `packages/sdk/src/session-store.ts` | The filesystem discard throws on an unlink error other than a missing file. An epoch chain gets the same rule. |
+| Six files under `packages/sdk/src` | `TLA+:` comments for `SnapshotStore.tla`. The comments for `TurnConsistency.tla` are unchanged. |
+| `packages/sdk/test/local/refused-resume-keeps-snapshot.test.js` | A test of the fix. A test of finding 2: one part reaches the trace, one part is marked `it.fails`. |
+| `docs/formal/session-orchestration` | The model, 73 cases, a correspondence file, `check-annotations.py`, the README section. |
+| `CHANGELOG.md` | Two sentences in the entry of this change. |
+
+### Tests and Model Runs of This Pass
+
+| Check | Result |
+|---|---|
+| Test of the fix, before the fix | Fails: the discard returns true while the snapshot is stored |
+| Test of finding 2 | The store ends at version 2 with the other attempt's turn gone. The `it.fails` part fails as expected. |
+| Main `498c7bf0` (PR 519, migration 0110) merged into the branch: merge commit `cc940d3f` | No conflict. The two changes share no file. |
+| `npm run build`, `npm run lint`, `node scripts/check-repository-privacy.mjs` on the merged code | Passed; 0 privacy findings |
+| 15 local test files on the merged code | 229 tests: 225 pass, 0 fail, 3 written to fail (`it.fails`), 1 skipped. The list is below the table. |
+| SDK unit tests (`npm run test:unit`) on the merged code | 3,386 tests: 3,385 pass, 0 fail, 1 skipped |
+| `session-orchestration`: `./check-packet.sh` | `OK: 437 cases; SHA256SUMS OK` |
+| `session-orchestration`: `./run-tlc.sh`, every case | 437 of 437 as expected, 0 PARTIAL, 0 VOID: 177 PASS, 250 expected safety violations, 10 expected liveness violations |
+| `session-orchestration/check-annotations.py` | `67 comments in the code, every name defined: yes; CORRESPONDENCE-0d7b8b2b-ss4.md: 13 rows with a comment, 13 comments that name a new definition, 0 differences` |
+| `session-consistency/check-annotations.py` | `119 rows with a comment, 119 comments in the code, 0 differences` |
+| Independent review | GPT-6.2 Sol, read only: "changes required", 8 points. Each is applied or answered in the README section. No second round. |
+
+The 15 test files are this change's tests, the snapshot protocol tests of both stores, the hostile-environment and lineage tests, and the turn tests. The list also has `workflow-intake-adoption.test.js`, `blob-store.test.js`, `session-store-layout.test.js` and the two local tests that the merge brought. The skipped test is the blob conformance file: the pod has no Azure storage account.
+
+The merge of main came while the model run was in progress. It changes no input of the `session-orchestration` folder: the hashes of the inputs are the same before and after it. Two of its files are near a model. `docs/formal/SessionEventWake.tla` is a model outside both folders. `packages/sdk/src/client.ts` carries one comment of the `OwnedRetry` model; the merge changes another function of that file. The 35 `OwnedRetry` cases ran again on the merged code. Each ends as in the full run, and each passing case has the same state count.
+
+The `session-consistency` folder did not run again. None of its inputs changed.
+
 ## Compatibility
 
 No existing surface changed: no SDK export, route, tool, flag, setting, event type, stored field, migration or orchestration code. The additions are an optional store method, an optional field on the lifecycle context and two helper functions.
@@ -273,18 +323,20 @@ No other existing test, fixture, snapshot or helper behavior is edited or delete
 
 | Follow-up | Why |
 |---|---|
-| Give the discard an identity for old-format snapshots | An old-format snapshot has no version or key. The blob store can carry the ETag of the turn's first probe; the filesystem store needs an equal identity. |
-| Filesystem store: a strict head read in the discard, and no swallowed unlink error | The discard uses the lenient metadata read. PR 526 added a strict read for the legacy write only. |
-| Filesystem store: a legacy write after a discard | Its check is "no versioned snapshot is stored". The blob store's upload is bound to the ETag of its probe. |
+| A first turn's save base after its discard | The base stays the version of the deleted snapshot. The save can replace another attempt's save of the same turn. It is on main too. The model cases are `find.ss-d520-stale-base-blob` and `-loop-blob`. Two proposed fixes pass in the model: `comparison.ss-d520-first-base-0` and `comparison.ss-d520-commit-no-head`. The owner chooses. |
+| Give the discard an identity for old-format snapshots | An old-format snapshot has no version or key. In the storage model no saved turn is lost this way. Its case `comparison.ss-d520-found-etag` checks the ETag fix for the blob store. |
+| Filesystem store: a strict head read in the discard | The discard uses the lenient metadata read. PR 526 added a strict read for the legacy write only. |
+| Filesystem store: a legacy write after a discard | Its check is "no versioned snapshot is stored". The model case is `find.ss-d520-stale-legacy-write-fs`. Issue 527, the store's lock, is the related issue. |
+| Filesystem store: a discard that loses the store's lock | The model case is `find.ss-d520-lock-lost-fs`. Issue 527 owns it. |
 | The epoch reset deletes its epoch's chain with no condition | `_resetSessionStateForEpoch`. It is on main. |
 | Bind the default cases of the turn consistency model to the merged code | They describe `9c9f6f01`: issue 520 on main, without issue 466 and the rest of issue 317. That needs four switches on in every case, new left-out lists and new line numbers in the code map. PR 526 has the same gap for its own cases. |
-| Finding F17, a second way | A crashed restore leaves the folder of the earlier use. The idle cleanup uploads it after the first turn's discard. The trace was seen while the merged cases were chosen. It does not depend on PR 526. |
+| Finding F17, a second way | A crashed restore leaves the folder of the earlier use. The idle cleanup uploads it after the first turn's discard. The trace was seen while the merged cases were chosen. It does not depend on PR 526. The storage model has it as `find.ss-d520-earlier-comes-back-blob` and `-fs`. |
 | Run `npm run test:local:snapshot-blob` where an Azure storage account exists | The blob store's conditional delete is the production path. It ran only against a fake container that enforces `If-Match`. |
 | Check the found snapshot's key before the row read of the first-turn discard | A failed row read fails an attempt that had nothing to discard. The model has no such step. |
 | Skip the first-turn discard in an attempt that knows it lost its lock | It narrows finding F18. |
 | Finding F16: a first prompt that saved and then gave up unheard | The next prompt drops that save. The model's proposed fix `giveup-index` closes it. |
 | Finding F17: a clean folder that a crashed restore left is trusted on a reused session id | The trust decision with nothing stored cannot tell that folder from this session's own. |
-| Finding F18: a stale first attempt after a key change at the same turn index | Its discard deletes the saved turn. Before this change its reset deleted it at any moment. |
+| Finding F18: a stale first attempt after a key change at the same turn index | Its discard deletes the saved turn. Before this change its reset deleted it at any moment. The storage model has it as `find.ss-d520-key-change-blob` and `-fs`. |
 | A stored snapshot that the SDK refuses on every worker | Every prompt ends in state `error` after 3 attempts, with the snapshot kept. No path starts the session fresh by itself. |
 | The explicit reset of the corrupted-transcript recovery | It still deletes the stored snapshot with no condition. |
 | An attempt of the earlier use that goes on after a system-session restart | The restart resets the row's turn high mark, so that attempt's discard cannot see that it is stale. |

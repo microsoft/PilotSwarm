@@ -74,6 +74,7 @@ continue-as-new. Models and batches below name the paths of the commit they were
 | Batch 3 combination (2026-12-13, `4298b88b`: the merge of the 1.0.88 pull requests `#510`, `#511`, `#522` and `#524` with pull request `#508`) | Every case of the folder, after the case lists of the two lines were merged (260 cases and the 89 `SnapshotStore` cases): 349 of 349 as expected (141 PASS, 198 expected safety and 10 expected liveness violations), 0 PARTIAL, 0 VOID. TLC 2.19, two workers, 2,400 s per case, the longest case 600 s. The run included 10 `TimerInterrupt` cases of pull request `#524`, which the batch no longer holds |
 | Batch 3 audit fixes (2026-12-13, `ea435651`: finding 1 of the audit of the batch 3 pull request) | The new `OpeningPrompt` models the attempts of a session's opening prompt (issue #513): 12 cases. The transcript rule of the batch head before the fix breaks `RepeatRecorded` on two traces and `AtMostOnce` on one. The known limit for a later attempt that 1.0.87 or older built is two expected violations. Every case of the folder ran again: 363 of 363 as expected, 0 PARTIAL, 0 VOID. They are 143 PASS, 210 expected safety violations and 10 expected liveness violations. TLC 2.19, two workers, 2,400 s per case, the longest case 614 s. The run included 12 `TimerInterrupt` cases that the batch no longer holds |
 | Batch 3 delta review (2026-12-13, `3bb8fae3`: rulings R1 to R3 of the review of the audit-fix delta) | `OpeningPrompt` (issue #513) gets the paths that the review named. An attempt can return an error before its turn start. A gate (workspace or budget) can refuse a first or a later attempt, and the hold path then writes the record or leaves it. The new promise `Delivered` says: exactly one record once an attempt completed or a gate held the prompt. Mode `returned` is the head `1dd04397`: it breaks `Delivered` and `AtMostOnce` in four comparison cases. TLC found one more trace on the first form of the fix: a record, a throw, then an error before turn start. The fix covers it. 13 more cases, 25 in the model. Every case of the folder ran again: 379 of 379 as expected, 0 PARTIAL, 0 VOID. They are 144 PASS, 225 expected safety violations and 10 expected liveness violations. TLC 2.19, two workers, 2,400 s per case, the longest case 598 s. The run included 15 `TimerInterrupt` cases that the batch no longer holds |
+| Batch ss4 (2026-12-13, `0d7b8b2b`: issue #520, pull request `#525`, on main `6f89252e`) | `SnapshotStore` gets the store's new conditional delete (`discardSnapshot`) and the first turn that uses it. It covers the blob store and the filesystem store (`Store`). Mode `pr525` is the pull request as published; Mode `d520` is this head. 73 more cases. The model found one code defect, which is fixed: the filesystem discard reported a delete that it did not make. It keeps six findings as `find.*` cases. A stale save base of a first turn and a key change can lose a saved turn; both exist on main. Every case of the folder ran again: 437 of 437 as expected, 0 PARTIAL, 0 VOID. They are 177 PASS, 250 expected safety violations and 10 expected liveness violations. TLC 2.19, two workers, 2,400 s per case, the longest case 862 s |
 | Batch 3 without issue #517 (2026-12-13, `45a8509b`: the owner dropped the change for issue #517) | An interrupted wait always resumes, by design. `TimerInterrupt` is the model of main again, with its 5 cases. The 15 cases of the dropped rule are removed. Every case of the folder ran again: 364 of 364 as expected, 0 PARTIAL, 0 VOID. They are 143 PASS, 211 expected safety violations and 10 expected liveness violations. TLC 2.19, two workers, 2,400 s per case, the longest case 599 s |
 
 1.0.83 (`src/orchestration/`, the durable Workflow intake) is the latest
@@ -121,7 +122,7 @@ by `RehydrationNotice` and `SnapshotWarmDrop`, bound to `e76a6133`
 | `WorkerShutdown.tla` | Every worker: graceful shutdown under one deadline (drain, workspace release, release sweep, close). As written, each step is started even after the deadline, with a zero budget, and only its wait is abandoned, so later steps can overlap a still-running one and the close can cut a legacy upload; the sweep deletes only marked (committed) sessions' local copies and dehydrates unmarked legacy ones | 11 (including 2 faults, 1 comparison and 4 witnesses) |
 | `RuntimeLoss.tla` | Issue #329: the Copilot runtime child behind a pooled client dies during a turn or between turns. The turn settles at the child's exit, not at the inactivity watchdog; the lost turn's local dir is not committed and its turn sentinel stays dirty, so the retry hydrates the last commit; the dead warm session and the dead client are dropped, so the retry starts a fresh runtime, on this worker or on another one; the turn commits when there are fewer deaths than attempts. Batch rl2 adds the store's head before the turn (none, legacy or versioned), the eviction sweep and the legacy publish paths (dehydrate and checkpoint) with the guard that refuses to publish a dir whose turn sentinel is dirty | 23 (including 4 faults, 7 comparisons and 5 witnesses) |
 | `TurnCut.tla` | A runTurn attempt cut by a drain, a lost activity lock or a terminal cancel, and its retry under the same turnKey on any worker. The cut attempt is never saved; the retry never adopts a saved cancelled result (from an earlier release either) and runs from the last commit; a graceful shutdown keeps a cut session's workspace and dir; no legacy dehydrate, checkpoint or sweep publishes the cut files; a live worker reclaims a cut session whose retry ran elsewhere; a session that ends clears its mark. Modes: v0.6.0-0.8.15, 0.8.16/0.8.17, the branch before its review, and upgrades from either release | 26 (including 11 faults, 6 comparisons, 5 witnesses) |
-| `SnapshotStore.tla` | Issue #317: one session across two workers against the shared epoch-0 blob (`none`, `legacy`, or `versioned` with version and ETag). Models `commitSnapshot` (`ifMatch` / `ifNoneMatch`), the turn preamble's choice of a warm, hydrated or fresh start, `hydrate`, `dehydrate`, `checkpoint`, idle sweep, drain sweep plus worker exit, and bounded lock loss under `known`, `absent` (404 `BlobNotFound`), and `failed` (error or non-`BlobNotFound` 404) probes across modes `main`, `pr499`, `item3` (the first pass), `pass2` (the second pass) and `fix` (the third pass). Batch ss2 adds a hostile environment (`Hostile`, `MaxEnvFaults`): an upload that lands while its reply is lost, a crash between two steps, a local delete or in-place extract that stops part-way (five code sites), and steps between a legacy path's probe and its upload; a local folder can be partial, with or without its sentinel, its marker and `workspace.yaml`; and six promises (`Inv_SavedTurnsKept`, `Inv_TurnBaseSaved`, `Inv_StoreNeverGoesBack`, `Inv_OnlyCopyNotDeleted`, `Inv_StoreNeverTorn`, `Inv_TurnSavedOnce`) Batch ss3 adds the hostile kind `reap` (a hydrate in three steps, `HydrateBegin`, `ReapRoot` and `HydrateInstall`: the sweep's reaper may take the temp root of a hydrate that still runs), the condition of a legacy upload (`CondLegacy`), and Mode `pass2`; in Mode `fix` the preamble's discard, a stale legacy probe and the reaper break no promise | 89 (37 holds, 10 fault-isolation holds, 15 comparisons, 10 deliberate faults, 13 witnesses, 4 design-limit witnesses) |
+| `SnapshotStore.tla` | Issue #317: one session across two workers against the shared epoch-0 blob (`none`, `legacy`, or `versioned` with version and ETag). Models `commitSnapshot` (`ifMatch` / `ifNoneMatch`), the turn preamble's choice of a warm, hydrated or fresh start, `hydrate`, `dehydrate`, `checkpoint`, idle sweep, drain sweep plus worker exit, and bounded lock loss under `known`, `absent` (404 `BlobNotFound`), and `failed` (error or non-`BlobNotFound` 404) probes across modes `main`, `pr499`, `item3` (the first pass), `pass2` (the second pass) and `fix` (the third pass). Batch ss2 adds a hostile environment (`Hostile`, `MaxEnvFaults`): an upload that lands while its reply is lost, a crash between two steps, a local delete or in-place extract that stops part-way (five code sites), and steps between a legacy path's probe and its upload; a local folder can be partial, with or without its sentinel, its marker and `workspace.yaml`; and six promises (`Inv_SavedTurnsKept`, `Inv_TurnBaseSaved`, `Inv_StoreNeverGoesBack`, `Inv_OnlyCopyNotDeleted`, `Inv_StoreNeverTorn`, `Inv_TurnSavedOnce`) Batch ss3 adds the hostile kind `reap` (a hydrate in three steps, `HydrateBegin`, `ReapRoot` and `HydrateInstall`: the sweep's reaper may take the temp root of a hydrate that still runs), the condition of a legacy upload (`CondLegacy`), and Mode `pass2`; in Mode `fix` the preamble's discard, a stale legacy probe and the reaper break no promise. Batch ss4 adds issue #520. The first turn on a reused session id is `FtTake`, `FtProbe`, `FtRow` and `FtEnter`. The store's conditional delete is `FtDiscardHead` and `FtDiscardDelete` for the blob store, and `FtDiscardFs` for the filesystem store (`Store`). The new modes are `pr525` and `d520`. The new hostile kinds are `cas-loop`, `key-change`, `fs-lock-lost` and `unlink-fail`. Five promises cover the discard: `Inv_DiscardKeepsSavedTurns`, `Inv_DiscardOnlyFound`, `Inv_DiscardedStaysGone`, `Inv_NoStaleWriteAfterDiscard` and `Inv_DiscardReportIsTrue` | 162 (63 holds, 14 fault-isolation holds, 20 comparisons, 14 deliberate faults, 37 witnesses, 4 design-limit witnesses, 10 findings) |
 
 `SnapshotStore.tla` discharges `RuntimeLoss`'s assumption that the store head is known on every probe and `TurnCommit`'s assumption of the snapshot-store CAS and idempotency contract.
 
@@ -205,7 +206,7 @@ and mode `"pass2"` to `07da727c`, the second pass, whose own binding is `CORRESP
 
 ## 3. Case taxonomy and expected results
 
-`cases.tsv` lists all 364 cases with their module; `cases.json` gives each case
+`cases.tsv` lists all 437 cases with their module; `cases.json` gives each case
 its `mode`, expected result, `meaning`, constants, invariants and properties.
 `expected` is `PASS`, or `safety` or `liveness` when a violation is expected.
 
@@ -294,6 +295,18 @@ on the second pass's code. Three deliberate faults (`fault.ss-legacy-no-conditio
 each. Three `wit.ss-*` witnesses (safety) reach a legacy upload that loses its condition, a reaped hydrate that
 fails, and a slow hydrate that installs. Two ss2 groups changed: the four `ss.hostile-all-*` holds also turn on `tear-discard` and `reap`, and
 `wit.ss-torn-left` runs on Mode `pass2`, because Mode `fix` leaves no partial folder to witness.
+
+Batch ss4 has 73 `SnapshotStore` cases for issue #520. 24 `ss.d520-*` holds (`impl`/`confirmed`, PASS) are
+the code of this pull request in Mode `d520`: 15 on the blob store and 9 on the filesystem store
+(`ss.d520-fs-*`), from each thing that an earlier use of the session id can leave, and under each hostile kind. Two
+`ss.hostile-cas-loop-*` holds run the commit's loop on Mode `fix`. `comparison.ss-pr525-unlink-swallowed-fs`
+(`comparison`/`code-before-fix`, safety) reproduces the fixed defect on the pull request as published. 10
+`find.ss-d520-*` cases (`impl`, safety) are six findings on the code as it is: 8 `candidate-defect` and
+2 `design-limit`. 4 `comparison.ss-d520-*` cases (`comparison`/`proposed-fix`, PASS) check a proposed
+fix each. 4 `fault.ss-*` deliberate faults (safety), each with its `ss.iso-*` isolation hold (PASS), remove
+one guard of the discard each. 24 `wit.ss-d520-*` witnesses (safety) reach the discard, each refusal of its
+conditions and each race. Every earlier `SnapshotStore` case gained the two new constants with the values of the code
+it describes (`Store = "blob"`, `Proposed = "none"`); its state count did not change.
 
 ## 4. Results
 
@@ -673,15 +686,187 @@ functions, its legacy write runs under its CAS lock, and the limits of that lock
 epoch `>= 1` chains; more than one session; eviction timers; whether the Copilot runtime resumes a partial folder (the
 model assumes that it does).
 
-Issue #520 (2026-12-13) adds a first turn's discard of an earlier use of the session id (`session-lifecycle.ts`
-`removeFolderOfEarlierUse` and `discardSnapshotOfEarlierUse`). In this model's terms it is a session reset, so it stays
-outside `SnapshotStore`; `TurnConsistency` (`docs/formal/session-consistency`) models it. Its folder removal goes
-through `discardLocalDir`: one rename, then the delete. Its delete in the store names the version and the turn key that
-the turn's start found, so a versioned commit that lands first is kept. An old-format snapshot has no version and no
-key: the discard does not tell one old-format upload from another. In `SessionBlobStore` the delete carries `If-Match`
-on the ETag of its own HEAD, and a legacy upload whose probe saw the head that the discard removed fails its condition
-and writes nothing. In `FilesystemSessionStore` both run under the CAS lock; its legacy write checks only that no
-versioned snapshot is stored, so it can write after a discard. No model input of this folder changed.
+### `SnapshotStore` (batch ss4, bound to `0d7b8b2b`, 2026-12-13): the conditional delete of issue #520
+
+**Result.** With one turn key per turn, the new delete removes no turn that this session saved, in both stores.
+The model found one code defect in the pull request as published, and it is fixed: the filesystem store's delete
+reported a delete that it did not make. The model also has six findings that stay open as `find.*` cases. Two of
+them can lose a saved turn on the blob store; both exist on main and are known or follow-ups.
+
+| What the model shows | Blob store (production) | Filesystem store |
+|---|---|---|
+| The delete removes no saved turn of this session | Holds with one turn key per turn. Fails after a key change (finding F18 of `TurnConsistency`) | The same; it also fails when the store's lock is lost (issue #527) |
+| A first turn's save does not replace another attempt's save of the same turn | **Fails** (`find.ss-d520-stale-base-*`; on main too) | The same commit rule; a test shows it |
+| A write that looked at the store before the delete cannot land after it | Holds: the upload's condition fails | **Fails**: the old-format write lands (`find.ss-d520-stale-legacy-write-fs`) |
+| The delete tells one old-format snapshot from another | No. No saved turn is lost this way in the model | No. The same |
+| A delete that is reported was made | Holds | Holds since the fix |
+
+#### Background
+
+A session id can be used again: a restarted system session keeps its id, and a client can reuse one. The stored
+snapshot of the earlier use is then still in the store. The first turn (turn index 0) of the new use starts an empty
+conversation. Pull request `#525` makes that first turn delete the old snapshot with a new store operation,
+`discardSnapshot`. Before, the first turn's open deleted whatever was stored, with no condition.
+
+| Name | Meaning |
+|---|---|
+| Found snapshot | What the first turn's start saw in the store: nothing, an old-format snapshot, or a version with its turn key |
+| Old-format (legacy) snapshot | A snapshot without a version and a turn key. The legacy checkpoint and dehydrate paths write it |
+| Turn high mark | A number in the session's row: the highest turn index that has started |
+| Save base | The stored version that a turn's save builds on. The store accepts the save when its head is at that version |
+| Earlier use | The conversation that the session id had before. In modes `pr525` and `d520` the initial store head and the initial local folder belong to it |
+
+#### The modelled steps
+
+One first turn is these steps. Other steps of either worker can run between any two of them.
+
+| Step | Model action | What it does |
+|---|---|---|
+| 1 | `FtTake` | An attempt takes the first prompt under the orchestration's lock |
+| 2 | `FtProbe` | The preamble reads the store and records the found snapshot. It restores it into the local folder. A save under the turn's own key is restored and returned: no body, no delete |
+| 3 | `FtRow` | The attempt removes the local folder and reads the session's row. A turn high mark above 0 means a later turn has started: no delete |
+| 4a | `FtDiscardHead` | Blob store: the delete's own HEAD. It compares version and turn key with the found snapshot (`SameAsFound`) |
+| 4b | `FtDiscardDelete` | Blob store: the DELETE, with `If-Match` on the ETag of that HEAD |
+| 4 | `FtDiscardFs` | Filesystem store: the compare and the unlinks as one step under the store's lock |
+| 5 | `FtEnter` | The open creates an empty conversation. The turn start writes the turn high mark. The save base stays what step 2 returned |
+
+The filesystem store is new in this model (`Store = "fs"`): its commit and its discard each check and write in one
+step, and its old-format write checks only that no versioned snapshot is stored. Mode `pr525` is the pull request as
+published (`bcca8481`); Mode `d520` is this head.
+
+#### The promises
+
+Each invariant states one promise to the user. The earlier promises of this model (saved turns kept, the store never
+goes back, a turn saved once, and the others of batches ss1 and ss2) are checked in the same cases.
+
+| Invariant | Promise | Blob | Filesystem |
+|---|---|---|---|
+| `Inv_DiscardKeepsSavedTurns` | A discard never removes a snapshot that a turn of this session saved. That covers another attempt's save of the same turn and a later turn's save | PASS; fails after a key change (`find`) | PASS; fails after a key change and under `fs-lock-lost` (`find`) |
+| `Inv_DiscardOnlyFound` | A discard removes only the snapshot that its turn's start found, not a newer copy with the same version and key | Fails for old-format snapshots (`find`) | Fails for old-format snapshots (`find`) |
+| `Inv_NoStaleWriteAfterDiscard` | No write whose probe is older than the discard brings the earlier use's conversation back | PASS | Fails (`find`) |
+| `Inv_DiscardedStaysGone` | After a first turn's discard, the store never holds the earlier use's conversation again | Fails (`find`) | Fails (`find`) |
+| `Inv_DiscardReportIsTrue` | A discard that reports a delete has removed the snapshot | PASS | PASS since the fix |
+| `Inv_SavedTurnsKept`, `Inv_TurnSavedOnce` (batch ss2) | A saved turn stays saved, and a turn is saved once | Fail on a reused id whose earlier use stored a version (`find`) | PASS in the model |
+
+#### The defect that the model found, and its fix
+
+**The filesystem store's discard reported a delete that it did not make.** It dropped every unlink error and returned
+true. The fix (`session-store.ts`, `UnlinkThrows`) unlinks the archive that the head names, then the head file. Any
+error other than "no such file" throws: the attempt fails and is retried, as with the blob store. An epoch chain gets
+the same rule. `comparison.ss-pr525-unlink-swallowed-fs` reproduces the defect (`Inv_DiscardReportIsTrue`);
+`ss.d520-fs-hostile-unlink-fail-*` pass with the fix.
+
+#### Findings that stay open
+
+| Case | Store | What happens | Violated | Status |
+|---|---|---|---|---|
+| `find.ss-d520-stale-base-blob`, `-loop-blob` | Blob in the model; the same rule in both stores | A first turn keeps the version of the snapshot it deleted as its save base. Its save replaces another attempt's save of the same turn. Example below | `Inv_SavedTurnsKept`, `Inv_TurnSavedOnce` | On main too. Follow-up; two proposed fixes are checked |
+| `find.ss-d520-key-change-blob`, `-fs` | Both | The first prompt is sent again under a new turn key and saved. A stale attempt under the first key finds that save under "another key" and deletes it | `Inv_DiscardKeepsSavedTurns` | Finding F18 of `TurnConsistency`, shown at the store. Known follow-up |
+| `find.ss-d520-legacy-alias-blob`, `-fs` | Both | Review point 1. Between the turn's start and its delete, another worker uploads an old-format snapshot again. The delete removes that newer upload: both have no version and no key | `Inv_DiscardOnlyFound` | Design limit. Follow-up |
+| `find.ss-d520-stale-legacy-write-fs` | Filesystem | Review point 2. A checkpoint looks at the store, the first turn deletes the old snapshot, and the checkpoint's write lands after it. The earlier use's conversation is stored again | `Inv_NoStaleWriteAfterDiscard` | Follow-up; related to issue #527 |
+| `find.ss-d520-earlier-comes-back-blob`, `-fs` | Both | A worker still holds a clean folder of the earlier use. After the delete its checkpoint or the idle sweep finds nothing stored and uploads that folder | `Inv_DiscardedStaysGone` | Follow-up (finding F17 of `TurnConsistency`, a second way) |
+| `find.ss-d520-lock-lost-fs` | Filesystem | The discard stalls after its compare. The store's lock is taken from it after 60 seconds. Another attempt saves the turn. The discard's unlinks remove that save | `Inv_DiscardKeepsSavedTurns` | Issue #527 |
+
+**The stale save base.** Example, with an earlier use that stored version 1:
+
+| Step | What happens | Store |
+|---|---|---|
+| 1 | Attempt A of the first prompt finds version 1 of the earlier use and deletes it. A keeps "version 1" as the base of its save | Nothing |
+| 2 | A loses its lock. Attempt B takes the prompt, finds nothing stored, runs it and saves version 1. The user gets B's reply | Version 1: B's turn |
+| 3 | A saves. The store holds version 1, which equals A's base. A's save passes as the next version | **Version 2: A's turn. B's saved turn is gone** |
+
+The trace needs an earlier use that stored exactly version 1, a lost lock, and A's save after B's. It is on main too:
+there the first turn's delete had no condition, and the base was the same. The pull request does not fix it. A test
+shows it with `it.fails` in `refused-resume-keeps-snapshot.test.js`. Two proposed fixes pass every promise in the
+model:
+
+| Proposed fix | Case | What it does | Cost |
+|---|---|---|---|
+| Base 0 | `comparison.ss-d520-first-base-0` | A first turn's save base is 0. A finds B's save under its own key and adopts it | A first turn on a reused id then saves version 1, not the earlier version plus 1. An existing test of main expects the latter |
+| A commit that expects no stored snapshot | `comparison.ss-d520-commit-no-head` | The first turn's commit says so. A stored snapshot under its key is adopted, any other is a conflict | A new field of the commit's input, in both stores. The version numbers stay |
+
+**Old-format snapshots (review point 1).** The model answers the question whether this can lose saved turns: in the
+model it cannot. `Inv_DiscardKeepsSavedTurns` passes in every `ss.d520-*` hold that starts from an old-format
+snapshot. Those are the configurations where `find.ss-d520-legacy-alias-*` fails `Inv_DiscardOnlyFound`. Under a first
+turn, an old-format snapshot in the model is always a copy of the earlier use's conversation: this session has saved
+no turn yet, and a save of this turn is versioned. So the delete removes a second copy of what it was meant to remove.
+The model does not cover a session of an older build that saves only old-format snapshots.
+`comparison.ss-d520-found-etag` shows the proposed fix (the turn's start keeps the ETag, and the delete compares it):
+`Inv_DiscardOnlyFound` passes. That fix would keep the newer upload, and the next turn would restore the earlier
+use's conversation from it.
+
+**Why the earlier use can come back.** The delete removes the store's copy. It does not remove a clean folder that
+another worker holds. When the first turn then saves its turn, that save replaces what came back, or stops at it.
+When the first turn saves nothing (a stopped turn), the next turn restores the earlier use's conversation. The blob
+store refuses an upload whose probe saw the snapshot that the delete removed
+(`wit.ss-d520-legacy-lost-after-discard`). It cannot refuse an upload whose probe is newer than the delete.
+`comparison.ss-d520-fs-legacy-bound` shows that a filesystem write bound to its first check closes review point 2.
+
+#### The hostile environment, and where each race is reached
+
+| Race or failure beside the discard | Witness case |
+|---|---|
+| The discard happens (blob, filesystem) | `wit.ss-d520-discard-landed`, `-discard-landed-fs` |
+| The compare refuses it: the store holds another snapshot | `wit.ss-d520-compare-refused`, `-compare-refused-fs` |
+| A second worker's first turn deleted the snapshot first | `wit.ss-d520-found-gone`, `wit.ss-d520-twin-first-attempts` |
+| The DELETE is refused (gone or changed); a versioned commit landed between HEAD and DELETE | `wit.ss-d520-etag-refused`, `wit.ss-d520-lost-to-commit` |
+| An old-format upload landed between HEAD and DELETE | `wit.ss-d520-lost-to-legacy` |
+| A later turn has started | `wit.ss-d520-skipped-later-turn` |
+| The DELETE fails; its reply is lost; the repeated DELETE finds nothing | `wit.ss-d520-delete-failed`, `wit.ss-d520-reply-lost`, `wit.ss-d520-retry-refused` |
+| A crash between the steps; the retry makes the discard | `wit.ss-d520-crash-in-first-turn`, `wit.ss-d520-discard-after-crash` |
+| An upload from before the discard loses its condition | `wit.ss-d520-legacy-lost-after-discard` |
+| A hydrate beside the discard | `wit.ss-d520-hydrate-beside-discard` |
+| The idle sweep probes beside the first turn, and uploads after the discard | `wit.ss-d520-sweep-beside-first-turn`, `wit.ss-d520-sweep-upload-after-discard` |
+| A commit's write loses its condition; its loop probes again | `wit.ss-d520-cas-looped`, `wit.ss-d520-cas-reprobed` |
+| The first prompt is sent again under a new key | `wit.ss-d520-key-changed` |
+| The filesystem lock is lost; an unlink fails | `wit.ss-d520-fs-lock-lost`, `wit.ss-d520-unlink-failed` |
+
+Four deliberate faults remove one guard each, and each breaks its own promise: `fault.ss-discard-no-compare`,
+`fault.ss-discard-no-etag` and `fault.ss-discard-no-row-check` break `Inv_DiscardKeepsSavedTurns`;
+`fault.ss-discard-swallow-unlink` breaks `Inv_DiscardReportIsTrue`. Their `ss.iso-*` holds pass with the invariants
+that the fault does not reach.
+
+#### The independent review
+
+A model of another family (GPT-6.2 Sol, read only) checked the model against the code step by step.
+
+| Reviewer's point | What was done |
+|---|---|
+| The stale-write promise checked the upload's condition, not the order of probe and discard | Accepted. The promise now flags every old-format probe that is older than a discard (`OldFlag`). An upload after a create and a second discard needs three holders of the folder: listed under "Not modelled" |
+| A stale first attempt can delete a save under a new key at the same turn index | Accepted. New hostile kind `key-change` and the `find.ss-d520-key-change-*` cases |
+| A restore under the turn's own key can end as a restored start, not as "already saved" | Not a step of the discard: the discard refuses its own key before any store call. Listed under "Not modelled" |
+| Fused steps hide interleavings | The fused steps are listed in the module's header, each with the reason that it changes no verdict. The row read can now fail in both stores |
+| The old-format alias claim was too wide; the report check could not fail in Mode `d520` | The claim is narrowed to the model's bounds. An unlink failure now has both outcomes: the snapshot stays, or it is gone |
+| After a lost lock the code unlinks the paths that it captured, one by one | The model removes what is stored at that moment. The correspondence file states the difference |
+| The unlink fix covered only epoch 0 | Accepted. The code applies the rule to an epoch chain too, with a test |
+| Three witnesses stopped short | Two stronger witnesses added (`wit.ss-d520-cas-reprobed`, `wit.ss-d520-sweep-upload-after-discard`) |
+| The base-0 fix | The reviewer agreed with its withdrawal and prefers the commit that expects no stored snapshot |
+
+The reviewer's verdict was "changes required". It reviewed the first version of this batch. The points above were applied or answered, and every case ran again after that. No second review round was run.
+
+#### The run
+
+TLC 2.19, two workers, 2,400 s per case, on the builder pod, 2026-12-13. `./check-packet.sh` prints
+`OK: 437 cases; SHA256SUMS OK`. Every case of the folder ran: 437 of 437 as expected, 0 PARTIAL,
+0 VOID (177 PASS, 250 expected safety violations, 10 expected liveness violations; the longest case
+862 s). The 162 `SnapshotStore` cases are 82 PASS and 80 expected safety
+violations; the largest is `ss.hostile-everything-legacy` with 37,732,727 distinct states. The largest new case is
+`ss.d520-hostile-crash-legacy` with 21,866,104 distinct states. The 89 earlier
+`SnapshotStore` cases have the state counts of batch ss3 (`ss.safety-none` 45,149; `ss.safety-legacy`
+410,580; `ss.safety-versioned` 38,410). `python3 check-annotations.py` prints: `67 comments in the code, every name defined: yes; CORRESPONDENCE-0d7b8b2b-ss4.md: 13 rows with a comment, 13 comments that name a new definition, 0 differences`.
+
+Main `498c7bf0` (pull request `#519`) was merged into the branch while the run was in progress (merge commit
+`cc940d3f`). The merge changes no input of this folder: the hashes of the model inputs are the same before and after
+it. One file of the merge carries a comment of this folder, `packages/sdk/src/client.ts` (`OwnedRetry.tla`
+`StatusRead`); the merge changes another function there. The 35 `OwnedRetry` cases ran again on the merged code. Each ends as in the full run, and each passing case has the same state count.
+
+Bounds: two workers, one session, one first turn and at most one later turn (`MaxCommits` 1 or 2), one lock loss,
+`MaxEnvFaults` 0 to 2. Fused steps and what is not modelled are listed in the module's header. The main limits: the
+gap between the preamble's probe and its download (finding F1 of `TurnConsistency`); a turn that counts and saves
+nothing; a store without the optional `discardSnapshot`; three holders of a folder of the earlier use; an attempt of
+the earlier use that still runs; a session of an older build that saves only old-format snapshots; an epoch `>= 1`
+chain of the filesystem store; a lost lock in the filesystem store's commit and old-format write (issue #527); the
+explicit reset, the epoch reset and the session delete, whose store delete has no condition.
 
 ## 5. How to run
 
@@ -711,7 +896,11 @@ violation but not the verdicts. `SHA256SUMS` pins every file named above. The se
 A comment `// TLA+: docs/formal/session-orchestration/<Model>.tla <Action>[, <Action>]` in the code marks a function, a
 guard or a statement that a model action or definition stands for. The comments equal the model's correspondence file.
 `SnapshotStore.tla` has them in `packages/sdk/src/blob-store.ts`, `packages/sdk/src/session-manager.ts`,
-`packages/sdk/src/session-store.ts` and `packages/sdk/src/session-lifecycle.ts`.
+`packages/sdk/src/session-store.ts`, `packages/sdk/src/session-lifecycle.ts`, `packages/sdk/src/session-proxy.ts` and
+`packages/sdk/src/snapshot-protocol.ts`.
+
+`python3 check-annotations.py` checks the comments of `SnapshotStore.tla`: every name in a comment is a definition of
+the model, and the comments of the steps that batch ss4 added equal the rows of `CORRESPONDENCE-0d7b8b2b-ss4.md`.
 
 The rule: a `// TLA+:` comment near a line that you edit means that the model must be updated and every one of its
 cases run again, before the change ships. Update the correspondence file to the new head, and keep the comment true:

@@ -272,7 +272,9 @@
       "Mode",
       "Fault",
       "Hostile",
-      "MaxEnvFaults"
+      "MaxEnvFaults",
+      "Store",
+      "Proposed"
     ],
     "lists": "block",
     "deadlockFirst": false
