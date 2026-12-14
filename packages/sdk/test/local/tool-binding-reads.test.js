@@ -427,6 +427,43 @@ describe("delegated tool authority read budgets", () => {
         expect(policy).toHaveBeenCalledTimes(1);
     });
 
+    // Copilot runtime 1.0.112 names the method `<server>-<method>` in the permission request; its prompt carries the bare method.
+    it("MCP admits the runtime's server-prefixed name of a declared method, and only that method", async () => {
+        const h = await fixture({ mcp: true });
+        const permission = h.opened.at(-1).config.onPermissionRequest;
+        await expect(permission({ kind: "mcp", serverName: "lookup", toolName: "lookup-read" }))
+            .resolves.toMatchObject({ kind: "approve-once" });
+        await expect(permission({ kind: "mcp", serverName: "lookup", toolName: "lookup-read" },
+            { promptRequest: { kind: "mcp", serverName: "lookup", toolName: "read" } })).resolves.toMatchObject({ kind: "approve-once" });
+        await expect(permission({ kind: "mcp", serverName: "lookup", toolName: "lookup-write" }))
+            .resolves.toEqual({ kind: "reject", feedback: "The MCP method is outside the declared server's tools." });
+        await expect(permission({ kind: "mcp", serverName: "lookup", toolName: "lookup-write" },
+            { promptRequest: { kind: "mcp", serverName: "lookup", toolName: "write" } }))
+            .resolves.toEqual({ kind: "reject", feedback: "The MCP method is outside the declared server's tools." });
+    });
+
+    it("MCP admits the runtime's server-prefixed name of a method granted without a declaration", async () => {
+        const h = await fixture({ mcp: true });
+        const config = await h.spawn("parent", "granted");
+        expect(config.toolGrant.mcpSources).toBeUndefined();
+        expect(config.toolGrant.tools.map(tool => tool.name)).toContain("lookup-read");
+        await h.turn("granted");
+        const permission = h.opened.at(-1).config.onPermissionRequest;
+        await expect(permission({ kind: "mcp", serverName: "lookup", toolName: "lookup-read" }))
+            .resolves.toMatchObject({ kind: "approve-once" });
+        await expect(permission({ kind: "mcp", serverName: "lookup", toolName: "lookup-write" }))
+            .resolves.toEqual({ kind: "reject", feedback: "The MCP method is outside this session's pinned grant." });
+    });
+
+    it("MCP checks the tool ceiling against the method that the runtime's server-prefixed name names", async () => {
+        const h = await fixture({ mcp: true });
+        await h.spawn("parent", "limited", { ceiling: ["lookup-read"] });
+        await h.turn("limited");
+        const permission = h.opened.at(-1).config.onPermissionRequest;
+        await expect(permission({ kind: "mcp", serverName: "lookup", toolName: "lookup-read" }))
+            .resolves.toMatchObject({ kind: "approve-once" });
+    });
+
     it("agent-step MCP keeps the baseline temporary bundle-load refusal", async () => {
         const h = await fixture({ mcp: true, step: true });
         const permission = h.opened.at(-1).config.onPermissionRequest;
