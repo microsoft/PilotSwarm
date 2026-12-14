@@ -15360,15 +15360,14 @@
    "Inv_StoreNeverTorn",
    "Inv_TurnSavedOnce",
    "Inv_DiscardKeepsSavedTurns",
-   "Inv_NoStaleWriteAfterDiscard",
    "Inv_DiscardReportIsTrue"
   ],
   "properties": [],
   "deadlock": true,
-  "note": "Issue 520, blob store, a lost reply, a crash and a stale probe together, one hostile transition; a versioned snapshot of the earlier use. The commit loop is left out: it reaches the open finding find.ss-d520-stale-base-loop-blob.",
+  "note": "Issue 520, blob store: reply-lost, crash and stale-probe together. Splitting FtOpen from FtTurnStart exposes 2-worker Blob absence ABA (see find.ss-d520-absence-aba-crash-blob); the remaining 16 promises hold.",
   "batch": "ss4",
   "tlc": {
-   "comment": "ss.d520-hostile-all-versioned (ss4; expected PASS): Issue 520, blob store, a lost reply, a crash and a stale probe together, one hostile transition; a versioned snapshot of the earlier use. The commit loop is left out: it reaches the open finding find.ss-d520-stale-base-loop-blob.",
+   "comment": "ss.d520-hostile-all-versioned (ss4/ss5; expected PASS): Issue 520, blob store: reply-lost, crash and stale-probe together. Splitting FtOpen from FtTurnStart exposes 2-worker Blob absence ABA (see find.ss-d520-absence-aba-crash-blob); the remaining 16 promises hold.",
    "spec": "Spec",
    "constants": {
     "InitialHead": "\"versioned\"",
@@ -15401,7 +15400,6 @@
     "Inv_StoreNeverTorn",
     "Inv_TurnSavedOnce",
     "Inv_DiscardKeepsSavedTurns",
-    "Inv_NoStaleWriteAfterDiscard",
     "Inv_DiscardReportIsTrue"
    ],
    "properties": [],
@@ -15579,7 +15577,9 @@
    "Inv_NoStaleWriteAfterDiscard",
    "Inv_DiscardReportIsTrue",
    "Inv_DiscardOnlyFound",
-   "Inv_DiscardedStaysGone"
+   "Inv_DiscardedStaysGone",
+   "Inv_FsNoStaleMeta",
+   "Inv_FsNoTornSnapshot"
   ],
   "properties": [],
   "deadlock": true,
@@ -15622,7 +15622,9 @@
     "Inv_NoStaleWriteAfterDiscard",
     "Inv_DiscardReportIsTrue",
     "Inv_DiscardOnlyFound",
-    "Inv_DiscardedStaysGone"
+    "Inv_DiscardedStaysGone",
+    "Inv_FsNoStaleMeta",
+    "Inv_FsNoTornSnapshot"
    ],
    "properties": [],
    "deadlock": true
@@ -15653,7 +15655,9 @@
    "Inv_TurnSavedOnce",
    "Inv_DiscardKeepsSavedTurns",
    "Inv_NoStaleWriteAfterDiscard",
-   "Inv_DiscardReportIsTrue"
+   "Inv_DiscardReportIsTrue",
+   "Inv_FsNoStaleMeta",
+   "Inv_FsNoTornSnapshot"
   ],
   "properties": [],
   "deadlock": true,
@@ -15694,7 +15698,9 @@
     "Inv_TurnSavedOnce",
     "Inv_DiscardKeepsSavedTurns",
     "Inv_NoStaleWriteAfterDiscard",
-    "Inv_DiscardReportIsTrue"
+    "Inv_DiscardReportIsTrue",
+    "Inv_FsNoStaleMeta",
+    "Inv_FsNoTornSnapshot"
    ],
    "properties": [],
    "deadlock": true
@@ -15725,7 +15731,9 @@
    "Inv_TurnSavedOnce",
    "Inv_DiscardKeepsSavedTurns",
    "Inv_NoStaleWriteAfterDiscard",
-   "Inv_DiscardReportIsTrue"
+   "Inv_DiscardReportIsTrue",
+   "Inv_FsNoStaleMeta",
+   "Inv_FsNoTornSnapshot"
   ],
   "properties": [],
   "deadlock": true,
@@ -15766,7 +15774,9 @@
     "Inv_TurnSavedOnce",
     "Inv_DiscardKeepsSavedTurns",
     "Inv_NoStaleWriteAfterDiscard",
-    "Inv_DiscardReportIsTrue"
+    "Inv_DiscardReportIsTrue",
+    "Inv_FsNoStaleMeta",
+    "Inv_FsNoTornSnapshot"
    ],
    "properties": [],
    "deadlock": true
@@ -15797,7 +15807,9 @@
    "Inv_TurnSavedOnce",
    "Inv_DiscardKeepsSavedTurns",
    "Inv_NoStaleWriteAfterDiscard",
-   "Inv_DiscardReportIsTrue"
+   "Inv_DiscardReportIsTrue",
+   "Inv_FsNoStaleMeta",
+   "Inv_FsNoTornSnapshot"
   ],
   "properties": [],
   "deadlock": true,
@@ -15838,7 +15850,9 @@
     "Inv_TurnSavedOnce",
     "Inv_DiscardKeepsSavedTurns",
     "Inv_NoStaleWriteAfterDiscard",
-    "Inv_DiscardReportIsTrue"
+    "Inv_DiscardReportIsTrue",
+    "Inv_FsNoStaleMeta",
+    "Inv_FsNoTornSnapshot"
    ],
    "properties": [],
    "deadlock": true
@@ -15869,7 +15883,9 @@
    "Inv_TurnSavedOnce",
    "Inv_DiscardKeepsSavedTurns",
    "Inv_NoStaleWriteAfterDiscard",
-   "Inv_DiscardReportIsTrue"
+   "Inv_DiscardReportIsTrue",
+   "Inv_FsNoStaleMeta",
+   "Inv_FsNoTornSnapshot"
   ],
   "properties": [],
   "deadlock": true,
@@ -15910,7 +15926,9 @@
     "Inv_TurnSavedOnce",
     "Inv_DiscardKeepsSavedTurns",
     "Inv_NoStaleWriteAfterDiscard",
-    "Inv_DiscardReportIsTrue"
+    "Inv_DiscardReportIsTrue",
+    "Inv_FsNoStaleMeta",
+    "Inv_FsNoTornSnapshot"
    ],
    "properties": [],
    "deadlock": true
@@ -15941,7 +15959,9 @@
    "Inv_TurnSavedOnce",
    "Inv_DiscardKeepsSavedTurns",
    "Inv_NoStaleWriteAfterDiscard",
-   "Inv_DiscardReportIsTrue"
+   "Inv_DiscardReportIsTrue",
+   "Inv_FsNoStaleMeta",
+   "Inv_FsNoTornSnapshot"
   ],
   "properties": [],
   "deadlock": true,
@@ -15982,7 +16002,9 @@
     "Inv_TurnSavedOnce",
     "Inv_DiscardKeepsSavedTurns",
     "Inv_NoStaleWriteAfterDiscard",
-    "Inv_DiscardReportIsTrue"
+    "Inv_DiscardReportIsTrue",
+    "Inv_FsNoStaleMeta",
+    "Inv_FsNoTornSnapshot"
    ],
    "properties": [],
    "deadlock": true
@@ -16013,7 +16035,9 @@
    "Inv_TurnSavedOnce",
    "Inv_DiscardKeepsSavedTurns",
    "Inv_NoStaleWriteAfterDiscard",
-   "Inv_DiscardReportIsTrue"
+   "Inv_DiscardReportIsTrue",
+   "Inv_FsNoStaleMeta",
+   "Inv_FsNoTornSnapshot"
   ],
   "properties": [],
   "deadlock": true,
@@ -16054,7 +16078,9 @@
     "Inv_TurnSavedOnce",
     "Inv_DiscardKeepsSavedTurns",
     "Inv_NoStaleWriteAfterDiscard",
-    "Inv_DiscardReportIsTrue"
+    "Inv_DiscardReportIsTrue",
+    "Inv_FsNoStaleMeta",
+    "Inv_FsNoTornSnapshot"
    ],
    "properties": [],
    "deadlock": true
@@ -16085,7 +16111,9 @@
    "Inv_TurnSavedOnce",
    "Inv_DiscardKeepsSavedTurns",
    "Inv_NoStaleWriteAfterDiscard",
-   "Inv_DiscardReportIsTrue"
+   "Inv_DiscardReportIsTrue",
+   "Inv_FsNoStaleMeta",
+   "Inv_FsNoTornSnapshot"
   ],
   "properties": [],
   "deadlock": true,
@@ -16126,7 +16154,9 @@
     "Inv_TurnSavedOnce",
     "Inv_DiscardKeepsSavedTurns",
     "Inv_NoStaleWriteAfterDiscard",
-    "Inv_DiscardReportIsTrue"
+    "Inv_DiscardReportIsTrue",
+    "Inv_FsNoStaleMeta",
+    "Inv_FsNoTornSnapshot"
    ],
    "properties": [],
    "deadlock": true
@@ -16157,7 +16187,9 @@
    "Inv_TurnSavedOnce",
    "Inv_DiscardKeepsSavedTurns",
    "Inv_NoStaleWriteAfterDiscard",
-   "Inv_DiscardReportIsTrue"
+   "Inv_DiscardReportIsTrue",
+   "Inv_FsNoStaleMeta",
+   "Inv_FsNoTornSnapshot"
   ],
   "properties": [],
   "deadlock": true,
@@ -16198,7 +16230,9 @@
     "Inv_TurnSavedOnce",
     "Inv_DiscardKeepsSavedTurns",
     "Inv_NoStaleWriteAfterDiscard",
-    "Inv_DiscardReportIsTrue"
+    "Inv_DiscardReportIsTrue",
+    "Inv_FsNoStaleMeta",
+    "Inv_FsNoTornSnapshot"
    ],
    "properties": [],
    "deadlock": true
@@ -19506,6 +19540,1178 @@
    ],
    "properties": [],
    "deadlock": false
+  }
+ },
+ {
+  "id": "ss.d520-fs-leftover-legacy-unlink",
+  "module": "SnapshotStore",
+  "config": "ss.d520-fs-leftover-legacy-unlink.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_HydrateOnlyCommitted",
+   "Inv_NoUploadAfterFailedProbe",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_NoSweepOverwrite",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_SavedTurnsKept",
+   "Inv_TurnBaseSaved",
+   "Inv_StoreNeverGoesBack",
+   "Inv_OnlyCopyNotDeleted",
+   "Inv_StoreNeverTorn",
+   "Inv_TurnSavedOnce",
+   "Inv_DiscardKeepsSavedTurns",
+   "Inv_NoStaleWriteAfterDiscard",
+   "Inv_DiscardReportIsTrue",
+   "Inv_FsNoStaleMeta",
+   "Inv_FsNoTornSnapshot"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Fix A (P1), filesystem store: leftover fixed-name archive and late unlink failures with interrupted save; meta.json unlinked before versioned archive keeps store free of stale metadata and torn snapshots.",
+  "batch": "ss5",
+  "tlc": {
+   "comment": "ss.d520-fs-leftover-legacy-unlink (ss5; expected PASS): Fix A (P1), filesystem store: leftover fixed-name archive and late unlink failures with interrupted save; meta.json unlinked before versioned archive keeps store free of stale metadata and torn snapshots.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"versioned\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "FALSE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"d520\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"leftover-legacy\", \"unlink-fail\"}",
+    "MaxEnvFaults": "2",
+    "Store": "\"fs\"",
+    "Proposed": "\"none\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_HydrateOnlyCommitted",
+    "Inv_NoUploadAfterFailedProbe",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_NoSweepOverwrite",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_SavedTurnsKept",
+    "Inv_TurnBaseSaved",
+    "Inv_StoreNeverGoesBack",
+    "Inv_OnlyCopyNotDeleted",
+    "Inv_StoreNeverTorn",
+    "Inv_TurnSavedOnce",
+    "Inv_DiscardKeepsSavedTurns",
+    "Inv_NoStaleWriteAfterDiscard",
+    "Inv_DiscardReportIsTrue",
+    "Inv_FsNoStaleMeta",
+    "Inv_FsNoTornSnapshot"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.d520-fs-epoch-leftover-unlink",
+  "module": "SnapshotStore",
+  "config": "ss.d520-fs-epoch-leftover-unlink.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_HydrateOnlyCommitted",
+   "Inv_NoUploadAfterFailedProbe",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_NoSweepOverwrite",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_SavedTurnsKept",
+   "Inv_TurnBaseSaved",
+   "Inv_StoreNeverGoesBack",
+   "Inv_OnlyCopyNotDeleted",
+   "Inv_StoreNeverTorn",
+   "Inv_TurnSavedOnce",
+   "Inv_DiscardKeepsSavedTurns",
+   "Inv_NoStaleWriteAfterDiscard",
+   "Inv_DiscardReportIsTrue",
+   "Inv_FsNoStaleMeta",
+   "Inv_FsNoTornSnapshot"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Fix A (P1), filesystem store epoch chain: parseable epoch leftover and unlink failures; meta.json unlinked before versioned archive prevents stale metadata and torn snapshots.",
+  "batch": "ss5",
+  "tlc": {
+   "comment": "ss.d520-fs-epoch-leftover-unlink (ss5; expected PASS): Fix A (P1), filesystem store epoch chain: parseable epoch leftover and unlink failures; meta.json unlinked before versioned archive prevents stale metadata and torn snapshots.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"versioned\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "FALSE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"d520\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"epoch-leftover\", \"unlink-fail\"}",
+    "MaxEnvFaults": "2",
+    "Store": "\"fs\"",
+    "Proposed": "\"none\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_HydrateOnlyCommitted",
+    "Inv_NoUploadAfterFailedProbe",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_NoSweepOverwrite",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_SavedTurnsKept",
+    "Inv_TurnBaseSaved",
+    "Inv_StoreNeverGoesBack",
+    "Inv_OnlyCopyNotDeleted",
+    "Inv_StoreNeverTorn",
+    "Inv_TurnSavedOnce",
+    "Inv_DiscardKeepsSavedTurns",
+    "Inv_NoStaleWriteAfterDiscard",
+    "Inv_DiscardReportIsTrue",
+    "Inv_FsNoStaleMeta",
+    "Inv_FsNoTornSnapshot"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.d520-fs-cms-fail",
+  "module": "SnapshotStore",
+  "config": "ss.d520-fs-cms-fail.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_VersionedNeverReplaced",
+   "Inv_NoCommittedTurnLost",
+   "Inv_HydrateOnlyCommitted",
+   "Inv_NoUploadAfterFailedProbe",
+   "Inv_SweepSkipsFailedProbe",
+   "Inv_NoSweepOverwrite",
+   "Inv_CasProtectsVersionedHead",
+   "Inv_SavedTurnsKept",
+   "Inv_TurnBaseSaved",
+   "Inv_StoreNeverGoesBack",
+   "Inv_OnlyCopyNotDeleted",
+   "Inv_StoreNeverTorn",
+   "Inv_TurnSavedOnce",
+   "Inv_DiscardKeepsSavedTurns",
+   "Inv_NoStaleWriteAfterDiscard",
+   "Inv_DiscardReportIsTrue",
+   "Inv_FsNoStaleMeta",
+   "Inv_FsNoTornSnapshot"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Filesystem store with independent CMS row-read failure (decoupled from storage faults): all promises hold.",
+  "batch": "ss5",
+  "tlc": {
+   "comment": "ss.d520-fs-cms-fail (ss5; expected PASS): Filesystem store with independent CMS row-read failure (decoupled from storage faults): all promises hold.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"versioned\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "FALSE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"d520\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"cms-fail\"}",
+    "MaxEnvFaults": "1",
+    "Store": "\"fs\"",
+    "Proposed": "\"none\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_VersionedNeverReplaced",
+    "Inv_NoCommittedTurnLost",
+    "Inv_HydrateOnlyCommitted",
+    "Inv_NoUploadAfterFailedProbe",
+    "Inv_SweepSkipsFailedProbe",
+    "Inv_NoSweepOverwrite",
+    "Inv_CasProtectsVersionedHead",
+    "Inv_SavedTurnsKept",
+    "Inv_TurnBaseSaved",
+    "Inv_StoreNeverGoesBack",
+    "Inv_OnlyCopyNotDeleted",
+    "Inv_StoreNeverTorn",
+    "Inv_TurnSavedOnce",
+    "Inv_DiscardKeepsSavedTurns",
+    "Inv_NoStaleWriteAfterDiscard",
+    "Inv_DiscardReportIsTrue",
+    "Inv_FsNoStaleMeta",
+    "Inv_FsNoTornSnapshot"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "fault.ss-discard-archive-first-stale-meta",
+  "module": "SnapshotStore",
+  "config": "fault.ss-discard-archive-first-stale-meta.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_FsNoStaleMeta"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Deliberate fault removing Fix A (archive unlinked before metadata): leaves metadata pointing at a deleted versioned archive.",
+  "batch": "ss5",
+  "tlc": {
+   "comment": "fault.ss-discard-archive-first-stale-meta (ss5; expected safety): Deliberate fault removing Fix A (archive unlinked before metadata): leaves metadata pointing at a deleted versioned archive.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"versioned\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "FALSE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"d520\"",
+    "Fault": "\"discard-archive-first\"",
+    "Hostile": "{\"unlink-fail\"}",
+    "MaxEnvFaults": "1",
+    "Store": "\"fs\"",
+    "Proposed": "\"none\""
+   },
+   "invariants": [
+    "Inv_FsNoStaleMeta"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "fault.ss-discard-archive-first-torn",
+  "module": "SnapshotStore",
+  "config": "fault.ss-discard-archive-first-torn.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_FsNoTornSnapshot"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Deliberate fault removing Fix A: late metadata unlink failure followed by retry reusing v1 tar slot exposes a torn snapshot.",
+  "batch": "ss5",
+  "tlc": {
+   "comment": "fault.ss-discard-archive-first-torn (ss5; expected safety): Deliberate fault removing Fix A: late metadata unlink failure followed by retry reusing v1 tar slot exposes a torn snapshot.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"versioned\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "FALSE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"d520\"",
+    "Fault": "\"discard-archive-first\"",
+    "Hostile": "{\"unlink-fail\"}",
+    "MaxEnvFaults": "2",
+    "Store": "\"fs\"",
+    "Proposed": "\"none\""
+   },
+   "invariants": [
+    "Inv_FsNoTornSnapshot"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "fault.ss-discard-archive-first-legacy-torn",
+  "module": "SnapshotStore",
+  "config": "fault.ss-discard-archive-first-legacy-torn.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_FsNoTornSnapshot"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Deliberate fault removing Fix A at epoch 0: leftover fixed-name archive unlink failure leaves stale metadata over a retry's reused v1 tar.",
+  "batch": "ss5",
+  "tlc": {
+   "comment": "fault.ss-discard-archive-first-legacy-torn (ss5; expected safety): Deliberate fault removing Fix A at epoch 0: leftover fixed-name archive unlink failure leaves stale metadata over a retry's reused v1 tar.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"versioned\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "FALSE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"d520\"",
+    "Fault": "\"discard-archive-first\"",
+    "Hostile": "{\"leftover-legacy\", \"unlink-fail\"}",
+    "MaxEnvFaults": "2",
+    "Store": "\"fs\"",
+    "Proposed": "\"none\""
+   },
+   "invariants": [
+    "Inv_FsNoTornSnapshot"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.iso-discard-archive-first",
+  "module": "SnapshotStore",
+  "config": "ss.iso-discard-archive-first.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_DiscardKeepsSavedTurns",
+   "Inv_DiscardReportIsTrue",
+   "Inv_NoStaleWriteAfterDiscard"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Isolation: removing Fix A breaks Inv_FsNoStaleMeta and Inv_FsNoTornSnapshot without violating discard reporting or saved-turn protection.",
+  "batch": "ss5",
+  "tlc": {
+   "comment": "ss.iso-discard-archive-first (ss5; expected PASS): Isolation: removing Fix A breaks Inv_FsNoStaleMeta and Inv_FsNoTornSnapshot without violating discard reporting or saved-turn protection.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"versioned\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "FALSE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"d520\"",
+    "Fault": "\"discard-archive-first\"",
+    "Hostile": "{\"unlink-fail\"}",
+    "MaxEnvFaults": "1",
+    "Store": "\"fs\"",
+    "Proposed": "\"none\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_DiscardKeepsSavedTurns",
+    "Inv_DiscardReportIsTrue",
+    "Inv_NoStaleWriteAfterDiscard"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.d520-custom-legacy",
+  "module": "SnapshotStore",
+  "config": "ss.d520-custom-legacy.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_ReuseStartsFresh",
+   "Inv_StoreNeverTorn"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Fix B (P2): custom legacy SessionStateStore without versioned methods deletes earlier snapshot on turn-0 open; stopped first turn does not restore earlier conversation.",
+  "batch": "ss5",
+  "tlc": {
+   "comment": "ss.d520-custom-legacy (ss5; expected PASS): Fix B (P2): custom legacy SessionStateStore without versioned methods deletes earlier snapshot on turn-0 open; stopped first turn does not restore earlier conversation.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"versioned\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "2",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "FALSE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"d520\"",
+    "Fault": "\"none\"",
+    "Hostile": "{}",
+    "MaxEnvFaults": "0",
+    "Store": "\"custom-legacy\"",
+    "Proposed": "\"none\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_ReuseStartsFresh",
+    "Inv_StoreNeverTorn"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.d520-custom-nodiscard",
+  "module": "SnapshotStore",
+  "config": "ss.d520-custom-nodiscard.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_ReuseStartsFresh",
+   "Inv_StoreNeverTorn"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Fix B (P2): custom versioned store without optional discardSnapshot deletes earlier snapshot via guarded fallback; stopped first turn does not restore earlier conversation.",
+  "batch": "ss5",
+  "tlc": {
+   "comment": "ss.d520-custom-nodiscard (ss5; expected PASS): Fix B (P2): custom versioned store without optional discardSnapshot deletes earlier snapshot via guarded fallback; stopped first turn does not restore earlier conversation.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"versioned\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "2",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "FALSE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"d520\"",
+    "Fault": "\"none\"",
+    "Hostile": "{}",
+    "MaxEnvFaults": "0",
+    "Store": "\"custom-nodiscard\"",
+    "Proposed": "\"none\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_ReuseStartsFresh",
+    "Inv_StoreNeverTorn"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "ss.d520-custom-nodiscard-fresh",
+  "module": "SnapshotStore",
+  "config": "ss.d520-custom-nodiscard-fresh.cfg",
+  "mode": "impl",
+  "meaning": "confirmed",
+  "spec": "Spec",
+  "expected": "PASS",
+  "invariants": [
+   "TypeOK",
+   "Inv_DiscardKeepsSavedTurns",
+   "Inv_SavedTurnsKept",
+   "Inv_TurnSavedOnce"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Fix B (P2): custom versioned store without optional discardSnapshot keeps a racing winner on a brand-new session (foundSnapshot is absent, turn-0 open keeps stored snapshot).",
+  "batch": "ss5",
+  "tlc": {
+   "comment": "ss.d520-custom-nodiscard-fresh (ss5; expected PASS): Fix B (P2): custom versioned store without optional discardSnapshot keeps a racing winner on a brand-new session (foundSnapshot is absent, turn-0 open keeps stored snapshot).",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"none\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "FALSE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"d520\"",
+    "Fault": "\"none\"",
+    "Hostile": "{}",
+    "MaxEnvFaults": "0",
+    "Store": "\"custom-nodiscard\"",
+    "Proposed": "\"none\""
+   },
+   "invariants": [
+    "TypeOK",
+    "Inv_DiscardKeepsSavedTurns",
+    "Inv_SavedTurnsKept",
+    "Inv_TurnSavedOnce"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "fault.ss-compat-legacy-no-delete",
+  "module": "SnapshotStore",
+  "config": "fault.ss-compat-legacy-no-delete.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_ReuseStartsFresh"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Deliberate fault removing Fix B on custom legacy store (58d103f5 behavior): stopped first turn leaves earlier snapshot for turn 2 to restore.",
+  "batch": "ss5",
+  "tlc": {
+   "comment": "fault.ss-compat-legacy-no-delete (ss5; expected safety): Deliberate fault removing Fix B on custom legacy store (58d103f5 behavior): stopped first turn leaves earlier snapshot for turn 2 to restore.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"versioned\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "2",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "FALSE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"d520\"",
+    "Fault": "\"no-compat-discard\"",
+    "Hostile": "{}",
+    "MaxEnvFaults": "0",
+    "Store": "\"custom-legacy\"",
+    "Proposed": "\"none\""
+   },
+   "invariants": [
+    "Inv_ReuseStartsFresh"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "fault.ss-compat-nodiscard-no-delete",
+  "module": "SnapshotStore",
+  "config": "fault.ss-compat-nodiscard-no-delete.cfg",
+  "mode": "deliberate",
+  "meaning": "deliberate",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_ReuseStartsFresh"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Deliberate fault removing Fix B on custom versioned store without discardSnapshot (58d103f5 behavior): stopped first turn leaves earlier snapshot for turn 2 to restore.",
+  "batch": "ss5",
+  "tlc": {
+   "comment": "fault.ss-compat-nodiscard-no-delete (ss5; expected safety): Deliberate fault removing Fix B on custom versioned store without discardSnapshot (58d103f5 behavior): stopped first turn leaves earlier snapshot for turn 2 to restore.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"versioned\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "2",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "FALSE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"d520\"",
+    "Fault": "\"no-compat-discard\"",
+    "Hostile": "{}",
+    "MaxEnvFaults": "0",
+    "Store": "\"custom-nodiscard\"",
+    "Proposed": "\"none\""
+   },
+   "invariants": [
+    "Inv_ReuseStartsFresh"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "find.ss-d520-absence-aba-blob",
+  "module": "SnapshotStore",
+  "config": "find.ss-d520-absence-aba-blob.cfg",
+  "mode": "impl",
+  "meaning": "finding",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_NoStaleWriteAfterDiscard"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Open finding (SS4-1 / Finding 5): two workers on Blob store; w2 holds If-None-Match:* probe while w1 checkpoints and discards; w2's stale upload lands into absence.",
+  "batch": "ss5",
+  "tlc": {
+   "comment": "find.ss-d520-absence-aba-blob (ss5; expected safety): Open finding (SS4-1 / Finding 5): two workers on Blob store; w2 holds If-None-Match:* probe while w1 checkpoints and discards; w2's stale upload lands into absence.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"none\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "FALSE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"d520\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"stale-probe\", \"absence-aba\"}",
+    "MaxEnvFaults": "0",
+    "Store": "\"blob\"",
+    "Proposed": "\"none\""
+   },
+   "invariants": [
+    "Inv_NoStaleWriteAfterDiscard"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "find.ss-d520-absence-aba-crash-blob",
+  "module": "SnapshotStore",
+  "config": "find.ss-d520-absence-aba-crash-blob.cfg",
+  "mode": "impl",
+  "meaning": "finding",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_NoStaleWriteAfterDiscard"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Open finding (SS4-1 / Finding 5): two workers on Blob store; w1 crashes between FtOpen and FtTurnStart, sweep uploads empty folder, retry discards it, w2's stale If-None-Match:* lands.",
+  "batch": "ss5",
+  "tlc": {
+   "comment": "find.ss-d520-absence-aba-crash-blob (ss5; expected safety): Open finding (SS4-1 / Finding 5): two workers on Blob store; w1 crashes between FtOpen and FtTurnStart, sweep uploads empty folder, retry discards it, w2's stale If-None-Match:* lands.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"versioned\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "FALSE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"d520\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"crash\", \"stale-probe\"}",
+    "MaxEnvFaults": "1",
+    "Store": "\"blob\"",
+    "Proposed": "\"none\""
+   },
+   "invariants": [
+    "Inv_NoStaleWriteAfterDiscard"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "find.ss-d520-own-key-rerun-blob",
+  "module": "SnapshotStore",
+  "config": "find.ss-d520-own-key-rerun-blob.cfg",
+  "mode": "impl",
+  "meaning": "finding",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_SavedTurnsKept",
+   "Inv_TurnSavedOnce"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Open finding (SS4-3): own-key restore degraded to hydrated (cancelled/missing commit file) keeps base version, skips discard, opens fresh and overwrites v1 at v2.",
+  "batch": "ss5",
+  "tlc": {
+   "comment": "find.ss-d520-own-key-rerun-blob (ss5; expected safety): Open finding (SS4-3): own-key restore degraded to hydrated (cancelled/missing commit file) keeps base version, skips discard, opens fresh and overwrites v1 at v2.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"none\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "FALSE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"d520\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"own-key-rerun\"}",
+    "MaxEnvFaults": "1",
+    "Store": "\"blob\"",
+    "Proposed": "\"none\""
+   },
+   "invariants": [
+    "Inv_SavedTurnsKept",
+    "Inv_TurnSavedOnce"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "find.ss-d520-open-recover-overwrite-blob",
+  "module": "SnapshotStore",
+  "config": "find.ss-d520-open-recover-overwrite-blob.cfg",
+  "mode": "impl",
+  "meaning": "finding",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_SavedTurnsKept",
+   "Inv_TurnSavedOnce"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Open finding (Finding 3 / SS4-3): failed-open recovery hydrates an intervening turn-1 save and assigns its version as save base before retrying turn-0 open, overwriting v1 at v2.",
+  "batch": "ss5",
+  "tlc": {
+   "comment": "find.ss-d520-open-recover-overwrite-blob (ss5; expected safety): Open finding (Finding 3 / SS4-3): failed-open recovery hydrates an intervening turn-1 save and assigns its version as save base before retrying turn-0 open, overwriting v1 at v2.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"none\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "FALSE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"d520\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"open-recover\"}",
+    "MaxEnvFaults": "1",
+    "Store": "\"blob\"",
+    "Proposed": "\"none\""
+   },
+   "invariants": [
+    "Inv_SavedTurnsKept",
+    "Inv_TurnSavedOnce"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.ss-d520-inflight-delete-after-retry",
+  "module": "SnapshotStore",
+  "config": "wit.ss-d520-inflight-delete-after-retry.cfg",
+  "mode": "impl",
+  "meaning": "witness",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_NoInflightDeleteAfterRetry"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Witness: Blob DELETE sent before worker crash lands after a retry has started (Finding 3).",
+  "batch": "ss5",
+  "tlc": {
+   "comment": "wit.ss-d520-inflight-delete-after-retry (ss5; expected safety): Witness: Blob DELETE sent before worker crash lands after a retry has started (Finding 3).",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"versioned\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "FALSE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"d520\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"crash\"}",
+    "MaxEnvFaults": "1",
+    "Store": "\"blob\"",
+    "Proposed": "\"none\""
+   },
+   "invariants": [
+    "W_NoInflightDeleteAfterRetry"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.ss-d520-open-recover-base",
+  "module": "SnapshotStore",
+  "config": "wit.ss-d520-open-recover-base.cfg",
+  "mode": "impl",
+  "meaning": "witness",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_NoOpenRecoverBase"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Witness: failed-open recovery hydrates an intervening snapshot and assigns its version as save base (Finding 3).",
+  "batch": "ss5",
+  "tlc": {
+   "comment": "wit.ss-d520-open-recover-base (ss5; expected safety): Witness: failed-open recovery hydrates an intervening snapshot and assigns its version as save base (Finding 3).",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"none\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "FALSE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"d520\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"open-recover\"}",
+    "MaxEnvFaults": "1",
+    "Store": "\"blob\"",
+    "Proposed": "\"none\""
+   },
+   "invariants": [
+    "W_NoOpenRecoverBase"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.ss-d520-fs-partial-discard-safe",
+  "module": "SnapshotStore",
+  "config": "wit.ss-d520-fs-partial-discard-safe.cfg",
+  "mode": "impl",
+  "meaning": "witness",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_NoFsPartialDiscardSafe"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Witness: late archive unlink failure after meta.json removal leaves store absent and safe under Fix A.",
+  "batch": "ss5",
+  "tlc": {
+   "comment": "wit.ss-d520-fs-partial-discard-safe (ss5; expected safety): Witness: late archive unlink failure after meta.json removal leaves store absent and safe under Fix A.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"versioned\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "FALSE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"d520\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"unlink-fail\"}",
+    "MaxEnvFaults": "1",
+    "Store": "\"fs\"",
+    "Proposed": "\"none\""
+   },
+   "invariants": [
+    "W_NoFsPartialDiscardSafe"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.ss-d520-fs-orphan-after-reap",
+  "module": "SnapshotStore",
+  "config": "wit.ss-d520-fs-orphan-after-reap.cfg",
+  "mode": "impl",
+  "meaning": "witness",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_NoFsOrphanAfterReap"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Witness: after CAS lock reaping, stale discard removes replacement metadata and leaves replacement's newer-version archive orphaned (Finding 4).",
+  "batch": "ss5",
+  "tlc": {
+   "comment": "wit.ss-d520-fs-orphan-after-reap (ss5; expected safety): Witness: after CAS lock reaping, stale discard removes replacement metadata and leaves replacement's newer-version archive orphaned (Finding 4).",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"versioned\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "FALSE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"d520\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"fs-lock-lost\"}",
+    "MaxEnvFaults": "1",
+    "Store": "\"fs\"",
+    "Proposed": "\"none\""
+   },
+   "invariants": [
+    "W_NoFsOrphanAfterReap"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.ss-d520-compat-legacy",
+  "module": "SnapshotStore",
+  "config": "wit.ss-d520-compat-legacy.cfg",
+  "mode": "impl",
+  "meaning": "witness",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_NoCompatDiscardRan"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Witness: Fix B compatibility delete executes on custom legacy SessionStateStore.",
+  "batch": "ss5",
+  "tlc": {
+   "comment": "wit.ss-d520-compat-legacy (ss5; expected safety): Witness: Fix B compatibility delete executes on custom legacy SessionStateStore.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"versioned\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "FALSE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"d520\"",
+    "Fault": "\"none\"",
+    "Hostile": "{}",
+    "MaxEnvFaults": "0",
+    "Store": "\"custom-legacy\"",
+    "Proposed": "\"none\""
+   },
+   "invariants": [
+    "W_NoCompatDiscardRan"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.ss-d520-compat-nodiscard",
+  "module": "SnapshotStore",
+  "config": "wit.ss-d520-compat-nodiscard.cfg",
+  "mode": "impl",
+  "meaning": "witness",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_NoCompatDiscardRan"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Witness: Fix B guarded fallback delete executes on custom versioned store without discardSnapshot.",
+  "batch": "ss5",
+  "tlc": {
+   "comment": "wit.ss-d520-compat-nodiscard (ss5; expected safety): Witness: Fix B guarded fallback delete executes on custom versioned store without discardSnapshot.",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"versioned\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "FALSE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"d520\"",
+    "Fault": "\"none\"",
+    "Hostile": "{}",
+    "MaxEnvFaults": "0",
+    "Store": "\"custom-nodiscard\"",
+    "Proposed": "\"none\""
+   },
+   "invariants": [
+    "W_NoCompatDiscardRan"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.ss-d520-hydrate-span-across-discard",
+  "module": "SnapshotStore",
+  "config": "wit.ss-d520-hydrate-span-across-discard.cfg",
+  "mode": "impl",
+  "meaning": "witness",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_NoHydrateSpanAcrossDiscard"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Witness: slow hydrate begins downloading earlier-use snapshot before discard and installs after discard (SS4-8).",
+  "batch": "ss5",
+  "tlc": {
+   "comment": "wit.ss-d520-hydrate-span-across-discard (ss5; expected safety): Witness: slow hydrate begins downloading earlier-use snapshot before discard and installs after discard (SS4-8).",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"versioned\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "TRUE",
+    "AllowStorageFault": "FALSE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"d520\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"reap\"}",
+    "MaxEnvFaults": "1",
+    "Store": "\"blob\"",
+    "Proposed": "\"none\""
+   },
+   "invariants": [
+    "W_NoHydrateSpanAcrossDiscard"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.ss-d520-dehydrate-lost-after-discard",
+  "module": "SnapshotStore",
+  "config": "wit.ss-d520-dehydrate-lost-after-discard.cfg",
+  "mode": "impl",
+  "meaning": "witness",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_NoDehydrateLostAfterDiscard"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Witness: directed dehydrate PUT loses its condition after first-turn discard (SS4-8).",
+  "batch": "ss5",
+  "tlc": {
+   "comment": "wit.ss-d520-dehydrate-lost-after-discard (ss5; expected safety): Witness: directed dehydrate PUT loses its condition after first-turn discard (SS4-8).",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"legacy\"",
+    "InitialLegacyLocal": "TRUE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "FALSE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"d520\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"stale-probe\"}",
+    "MaxEnvFaults": "0",
+    "Store": "\"blob\"",
+    "Proposed": "\"none\""
+   },
+   "invariants": [
+    "W_NoDehydrateLostAfterDiscard"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.ss-d520-missing-etag",
+  "module": "SnapshotStore",
+  "config": "wit.ss-d520-missing-etag.cfg",
+  "mode": "impl",
+  "meaning": "witness",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_NoDiscardMissingEtag"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Witness: Blob HEAD returning no ETag refuses conditional discard (Finding 3).",
+  "batch": "ss5",
+  "tlc": {
+   "comment": "wit.ss-d520-missing-etag (ss5; expected safety): Witness: Blob HEAD returning no ETag refuses conditional discard (Finding 3).",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"versioned\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "FALSE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"d520\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"missing-etag\"}",
+    "MaxEnvFaults": "1",
+    "Store": "\"blob\"",
+    "Proposed": "\"none\""
+   },
+   "invariants": [
+    "W_NoDiscardMissingEtag"
+   ],
+   "properties": [],
+   "deadlock": true
+  }
+ },
+ {
+  "id": "wit.ss-d520-deleted-row",
+  "module": "SnapshotStore",
+  "config": "wit.ss-d520-deleted-row.cfg",
+  "mode": "impl",
+  "meaning": "witness",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "W_NoDiscardSkippedDeletedRow"
+  ],
+  "properties": [],
+  "deadlock": true,
+  "note": "Witness: deleted or missing CMS session row skips first-turn discard (Finding 3).",
+  "batch": "ss5",
+  "tlc": {
+   "comment": "wit.ss-d520-deleted-row (ss5; expected safety): Witness: deleted or missing CMS session row skips first-turn discard (Finding 3).",
+   "spec": "Spec",
+   "constants": {
+    "InitialHead": "\"versioned\"",
+    "InitialLegacyLocal": "FALSE",
+    "MaxCommits": "1",
+    "AllowLockLoss": "FALSE",
+    "AllowStorageFault": "FALSE",
+    "PermanentOutage": "FALSE",
+    "LocalSurvivesExit": "FALSE",
+    "Mode": "\"d520\"",
+    "Fault": "\"none\"",
+    "Hostile": "{\"deleted-row\"}",
+    "MaxEnvFaults": "1",
+    "Store": "\"blob\"",
+    "Proposed": "\"none\""
+   },
+   "invariants": [
+    "W_NoDiscardSkippedDeletedRow"
+   ],
+   "properties": [],
+   "deadlock": true
   }
  }
 ]

@@ -868,6 +868,71 @@ the earlier use that still runs; a session of an older build that saves only old
 chain of the filesystem store; a lost lock in the filesystem store's commit and old-format write (issue #527); the
 explicit reset, the epoch reset and the session delete, whose store delete has no condition.
 
+
+### `SnapshotStore` (batch ss5, bound to `75b59a9e`, 2026-12-14): split steps, physical filesystem discard, and store compatibility
+
+**Result.** Following the final review of batch ss4, batch ss5 fixes two product defects and reworks the storage model to split fused calls, track physical filesystem files, and test custom stores without conditional discard.
+
+- **Fix A (P1, `session-store.ts`).** For every snapshot whose metadata names an archive (`tarFile`, all versioned snapshots at epoch 0 and epoch >= 1), `FilesystemSessionStore.discardSnapshot` unlinks any leftover epoch-0 fixed-name archive first, then `meta.json` (the single delete point), then the versioned archive. No partial unlink failure leaves metadata pointing at a missing or reused archive name. Fixed-name legacy snapshots (no `tarFile`) unlink the fixed-name archive first, then `meta.json`.
+- **Fix B (P2, `session-manager.ts`, `session-lifecycle.ts`, `session-proxy.ts`).** Custom `SessionStateStore` instances without versioned methods keep main's turn-0 delete. Custom versioned stores omitting optional `discardSnapshot` fall back to `delete()` under the `foundSnapshot`, own-key and turn-high-mark guards. Payloads without snapshot coordinates on versioned stores probe and discard earlier snapshots on turn 0. No new flag, export, setting, event or stored field is added.
+
+#### Split-step model and physical filesystem state
+
+One TLA+ action now matches one real atomic step:
+
+| Step | Actions | Atomic boundary modelled |
+|---|---|---|
+| Entry & preamble | `FtTake`, `FtProbe`, `FtRestore` | `probeSnapshot` is separate from `hydrateSnapshot`/install and own-key adoption (`"own-key-rerun"` models degraded hydrated reruns, SS4-3). |
+| Local cleanup & catalog | `FtRemoveDir`, `FtReadRow` | Folder removal is separate from CMS `catalog.getSession`; CMS failure (`"cms-fail"`) and deleted/missing rows (`"deleted-row"`) are independent of the snapshot store. |
+| Blob discard | `FtDiscardHead`, `FtDiscardDelete`, `InflightDeleteLand` | Separate HEAD (including `"missing-etag"` refusal) and `If-Match` DELETE (412 vs 404, transient throw, lost reply + client retry, or crash with wire-delayed delivery landing after a retry starts). |
+| Physical filesystem | `FtDiscardFsProbe`, `FsLockReap`, `FtDiscardFsUnlink`, `FsCommitRenameTar`, `FsCommitRenameMeta` | Tracks physical `fsMeta`, `fsTars[0..MaxVer]`, `fsEpochLeftover`, and scoped `fsLockHolder` (unlocked readers and CMS run freely). Enforces ordered per-file unlinks (`MetaBeforeArchive`), ENOENT continuation, non-ENOENT throw under intact lock or after reaping, orphan archives after reaping, and independent reader-visible checks (`Inv_DiscardReportIsTrue`, `Inv_FsNoStaleMeta`, `Inv_FsNoTornSnapshot`). |
+| Compatibility stores | `FtDiscardFallback`, `FtOpen` (`CompatDiscard`) | Models `Store = "custom-legacy"` and `Store = "custom-nodiscard"`, plus stopped first turns (`FtStopTurn`) checked by `Inv_ReuseStartsFresh`. |
+| Open, recovery, turn start | `FtOpen`, `FtOpenRecover`, `FtTurnStart` | `getOrCreate(0)` is separate from failed-open `attemptStoreRecovery` base assignment (`"open-recover"`) and from dirty sentinel / `lockCut()` / CMS `turnStart`. |
+
+#### Bounds on promises and open findings
+
+Where a promise holds only inside stated bounds, the table below states both the bound and the finding case that breaks it outside that bound:
+
+| Promise | Blob store | Filesystem store | Custom stores (`custom-legacy`, `custom-nodiscard`) |
+|---|---|---|---|
+| `Inv_DiscardKeepsSavedTurns` | Holds for one turn key per turn without degraded own-key rerun (`find.ss-d520-key-change-blob`). Protected ancestry checked (`ProtectedContent`). | Holds for one turn key per turn while CAS lock holds (`find.ss-d520-key-change-fs`, `find.ss-d520-lock-lost-fs`). | Holds on brand-new session for `custom-nodiscard` (`ss.d520-custom-nodiscard-fresh`). |
+| `Inv_NoStaleWriteAfterDiscard` | Holds when no two workers execute absence ABA; **fails** with two workers under absence ABA (`find.ss-d520-absence-aba-blob`, `find.ss-d520-absence-aba-crash-blob`). | **Fails**: locked legacy write checks only absence of a versioned head (`find.ss-d520-stale-legacy-write-fs`). | Not checked (unconditional `delete()`). |
+| `Inv_SavedTurnsKept`, `Inv_TurnSavedOnce` | **Fails** on retained stale base (`find.ss-d520-stale-base-*`), degraded own-key rerun (`find.ss-d520-own-key-rerun-blob`), and failed-open recovery base assignment (`find.ss-d520-open-recover-overwrite-blob`); all exist on main. | Same commit rule as Blob; stale-base test is `it.fails`. | Holds on brand-new session (`ss.d520-custom-nodiscard-fresh`). |
+| `Inv_FsNoStaleMeta`, `Inv_FsNoTornSnapshot` | Not applicable (single blob). | **Holds** across epoch-0 leftover legacy archive, epoch leftovers, late unlink failures and interrupted saves (`ss.d520-fs-*`). Removing Fix A breaks both (`fault.ss-discard-archive-first-*`). | Not applicable. |
+| `Inv_ReuseStartsFresh` | Holds for conditional discard. | Holds for conditional discard. | **Holds** (`ss.d520-custom-legacy`, `ss.d520-custom-nodiscard`). Removing Fix B breaks it (`fault.ss-compat-*`). |
+| `Inv_DiscardReportIsTrue` | Holds. | Holds (checked independently against reader-visible state). | Holds. |
+
+#### Stale-base comparison cases and witnesses
+
+The two stale-base comparison cases (`comparison.ss-d520-first-base-0` and `comparison.ss-d520-commit-no-head`) are **Blob-only**, start from a **versioned** initial head, and omit `Inv_DiscardOnlyFound` and `Inv_DiscardedStaysGone`. They do not pass every promise in the model: in particular, `first-base-0` can overwrite a foreign keyless legacy `v0` head instead of stopping at every other head. Both remain comparison-only; the stale save base is pre-existing on main and gets its own PR.
+
+Witnesses were strengthened and ten new ss5 witnesses were added: `W_NoDiscardAfterCrash` now binds the discard to the crashed attempt's turn key (`crashedFtKey`); `W_NoDiscardRetryRefused` checks 404 absence (`discardRetryGone`) separately from 412 replacement; `W_NoDiscardCondRefused` fires only on 412 ETag mismatch; `wit.ss-d520-hydrate-span-across-discard` proves a slow hydrate whose download started before the discard and installed after it; `wit.ss-d520-dehydrate-lost-after-discard` proves a directed dehydrate PUT losing its condition after a discard; and `wit.ss-d520-inflight-delete-after-retry`, `wit.ss-d520-open-recover-base`, `wit.ss-d520-fs-partial-discard-safe`, `wit.ss-d520-fs-orphan-after-reap`, `wit.ss-d520-compat-legacy`, `wit.ss-d520-compat-nodiscard`, `wit.ss-d520-missing-etag`, and `wit.ss-d520-deleted-row` prove each new boundary.
+
+#### Disposition of final-review findings and SS4-1 through SS4-8
+
+| Finding | Status | Where or why |
+|---|---|---|
+| Final #1 / P1 (`session-store.ts:1224`, SS4-7) | Fixed | `FilesystemSessionStore.discardSnapshot` unlinks epoch-0 fixed-name archive, then `meta.json`, then versioned archive (`packages/sdk/src/session-store.ts`). Epoch-0 and epoch-1 late-unlink + name-reuse + interrupted-save tests added in `refused-resume-keeps-snapshot.test.js`. Modelled with `MetaBeforeArchive` and `fault.ss-discard-archive-first-*`. |
+| Final #2 / P2 (`session-proxy.ts:3257`) | Fixed | `SessionManager` keeps stored snapshot on turn-0 reset only for versioned stores; `discardSnapshotOfEarlierUse` falls back to `delete()` when optional `discardSnapshot` is absent; `session-proxy.ts` probes/discards on turn 0 when payload omits `snapshot`. Custom-store and no-snapshot tests added; `design-spec.md` updated; modelled with `CompatDiscard` and `fault.ss-compat-*`. |
+| Final #3 (`SnapshotStore.tla:1238`, SS4-3, SS4-4) | Fixed | Split `FtProbe`/`FtRestore`, `FtRemoveDir`/`FtReadRow`, `FtDiscard*`/`FtOpen`, `FtOpen`/`FtTurnStart`, added `FtOpenRecover`, `InflightDeleteLand`, `"cms-fail"`, `"deleted-row"`, `"missing-etag"`, `"own-key-rerun"`, and scoped `fsLockHolder` (removed global `InGap` FS exclusion). Updated `CORRESPONDENCE-75b59a9e-ss5.md` and `TLA+:` comments. |
+| Final #4 (`SnapshotStore.tla:1413`, SS4-6) | Fixed | Added physical `fsMeta`, `fsTars[0..MaxVer]`, `fsEpochLeftover`, ordered `wFsPlan` unlinks (`FtDiscardFsProbe`, `FsLockReap`, `FtDiscardFsUnlink`), two-step FS commit (`FsCommitRenameTar`, `FsCommitRenameMeta`), ENOENT continuation, non-ENOENT throws before/after reap, orphan archive witness (`wit.ss-d520-fs-orphan-after-reap`), and independent reader-visible D4 check. |
+| Final #5 (`README.md:700`, SS4-1, SS4-5) | Fixed | Added 2-worker Blob absence ABA findings (`find.ss-d520-absence-aba-blob`, `find.ss-d520-absence-aba-crash-blob`), versioned lineage check in `CommitWrite`/`FsCommitRenameMeta`, `ProtectedContent` ancestry check in D1, independent reader-visible D4 check, and explicit bounds tables in README and `design-spec.md`. |
+| Final #6 (`README.md:780`, SS4-8) | Fixed | Documented stale-base comparison bounds (Blob-only, versioned head, omitted invariants, `first-base-0` keyless v0 overwrite). Strengthened crash, retry-refused, cond-refused, hydrate-span and dehydrate-lost witnesses. |
+| Final #7 (`implementation-report.md:326`) | Fixed | Separated pre-existing main risks (F18, legacy alias, FS stale legacy write, F17, lock reaping) from mechanisms introduced by PR 525 (captured-path discard under reaped CAS lock, discard before open) in `implementation-report.md`. |
+| Final #8 (`session-proxy.ts:6091`) | Fixed | Scoped the replay promise to the refused-open recovery path in `design-spec.md` and `implementation-report.md`; separated pre-existing live corrupted-transcript recovery, epoch-start reset, and the omitted `transcriptEpoch` on the retried open. |
+| SS4-2 (Key change at turn 0) | Fixed | Already handled in ss4 (`find.ss-d520-key-change-blob`, `-fs`); kept in ss5. |
+
+#### The ss5 run
+
+TLC 2.19 (`tla2tools.jar` v1.7.4), Java 21, `-workers 2 -Xmx2g`, `TLC_CASE_SECONDS=2400`, on `pse-devws8`, 2026-12-14.
+`./check-packet.sh` prints `OK: 463 cases; SHA256SUMS OK`.
+All 463 cases ran (26 new ss5 cases added to the 437 existing cases): **463 of 463 as expected**, 0 PARTIAL, 0 VOID (184 PASS, 269 expected safety violations, 10 expected liveness violations; total elapsed sum 6,082 s, longest `ss.hostile-everything-legacy` 876 s).
+The 188 `SnapshotStore` cases are 89 PASS and 99 expected safety violations.
+Largest overall case: `ss.hostile-everything-legacy` (37,732,727 distinct states). Largest ss4/ss5 case: `ss.d520-hostile-crash-legacy` (34,779,757 distinct states).
+Every earlier ss1–ss3 PASS state count is unchanged (`ss.safety-none` 45,149; `ss.safety-legacy` 410,580; `ss.safety-versioned` 38,410).
+`python3 check-annotations.py` prints: `SnapshotStore.tla: 71 comments in the code, every name defined: yes; CORRESPONDENCE-75b59a9e-ss5.md: 17 rows with a comment, 17 comments that name a new definition, 0 differences`.
+`python3 ../session-consistency/check-annotations.py` prints: `CORRESPONDENCE-9c9f6f01.md: 119 rows with a comment, 119 comments in the code, 0 differences`.
+
 ## 5. How to run
 
 Java 17 or later is required.
