@@ -57,6 +57,8 @@ function managerFixture(t) {
     const userTool = { name: USER_TOOL, description: "owner token", parameters: { type: "object", properties: {} },
         identityCredential: "user", handler: async () => ({}) };
     attachIdentityToolDelegates([userTool], null);
+    // The worker's Run-as-me check: these named agents may run as you.
+    manager.workerDefaults.runAsMeAgentEligibility = () => ({ eligible: true, blockers: [], warnings: [] });
     manager.setToolRegistry(new Map([[USER_TOOL, userTool]]), { staticNames: new Set([USER_TOOL]) });
     t.after(async () => {
         for (const id of [...manager.sessions.keys()]) await manager.dropWarmSession(id);

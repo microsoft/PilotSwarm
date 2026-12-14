@@ -694,6 +694,10 @@ export class WebPilotSwarmManagementClient {
         return this.ops.listAgentWorkerState();
     }
 
+    async readRunAsMeEligibility(): Promise<unknown | null> {
+        throw webModeUnsupported("readRunAsMeEligibility", "the portal reads the published snapshot server-side; each creatable agent row carries its runAsMe state");
+    }
+
     async listWorkers(): Promise<any[]> {
         return this.ops.listWorkers();
     }
