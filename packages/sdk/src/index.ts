@@ -459,6 +459,8 @@ export { loadExtensionModules, parseExtensionModules, type ExtensionModuleContex
 export { loadSkills, loadSkillsSync, composeDeclaredSkillsPrompt } from "./skills.js";
 export { loadAgentFiles, systemAgentUUID, systemChildAgentUUID, listBundledAgentNames, agentSupportsDirectStart } from "./agent-loader.js";
 export { loadMcpConfig, mcpAllowlistAdmits, listRestrictedMcpServerNames, listDeploymentMcpServerNames } from "./mcp-loader.js";
+export { runAsMeAdmittingPaths } from "./identity-mcp-paths.js";
+export type { RunAsMeAdmission, RunAsMeAgent, RunAsMeCatalogServer, RunAsMePath, RunAsMePathKind, RunAsMeSettings } from "./identity-mcp-paths.js";
 export {
     readCanvasKv, writeCanvasKv, validateCanvasKvKey, canvasKvGlobMatches, resolveCanvasKvViewer, decideCanvasKvWrite,
     CanvasKvError, CANVAS_KV_KEY_MAX, CANVAS_KV_VALUE_MAX_BYTES, CANVAS_KV_MAX_KEYS, CANVAS_KV_MAX_BYTES, CANVAS_KV_LIST_PAGE,
