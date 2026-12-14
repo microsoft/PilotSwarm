@@ -335,6 +335,10 @@ export interface AgentCopyEntry {
     initialRequiredTool?: string;
     workflows?: string[];
     nativeTaskTools?: NativeTaskTools;
+    /** The agent's platform tool ceiling (agent front matter, schemaVersion 6); absent means none. */
+    toolCeiling?: string[];
+    /** The agent runs only as a top-level session (agent front matter, schemaVersion 6). */
+    rootOnly?: boolean;
     kind: "app-agent" | "app-system-agent" | "pilotswarm-system-agent";
     descriptor?: import("./prompt-layers.js").PromptLayerDescriptor;
     namespace?: string | null;
@@ -374,6 +378,17 @@ export class BoundAgentPackageUnavailableError extends Error {
     constructor(readonly packageId: string, message = `The bound agent package "${packageId}" is no longer available to this session.`) {
         super(message);
         this.name = "BoundAgentPackageUnavailableError";
+    }
+}
+
+/** A root-only agent (front matter rootOnly) was bound as a child, a Workflow agent node, or where its place is unknown. */
+export class AgentPlacementError extends Error {
+    readonly code = "AGENT_ROOT_ONLY";
+    readonly status = 400;
+
+    constructor(message: string) {
+        super(message);
+        this.name = "AgentPlacementError";
     }
 }
 
@@ -710,6 +725,19 @@ export function identityMcpToolAllowlist(servers: readonly string[], workflowAll
         const bare = name.startsWith("mcp:") ? name.slice("mcp:".length) : name;
         return bare.startsWith(`${server}-`) || bare.startsWith(`${server}/`);
     }));
+}
+
+/**
+ * The tools offered to a session bound to an agent with a tool ceiling: its platform tools (those the session would be offered
+ * otherwise, or every name the ceiling lists when nothing else limits them) cut to the ceiling, plus the MCP tools of the
+ * servers it keeps. The ceiling never adds a tool another limit removed.
+ */
+export function agentCeilingToolAllowlist(ceiling: readonly string[], platformAllowlist: readonly string[] | null,
+    servers: readonly string[], workflowAllowlist: readonly string[] | null): string[] {
+    const named = (name: string) => ceiling.includes(name) || ceiling.includes(`custom:${name}`)
+        || (name.startsWith("custom:") && ceiling.includes(name.slice("custom:".length)));
+    const platform = (platformAllowlist ?? ceiling).filter(name => !name.startsWith("mcp:") && named(name));
+    return [...new Set([...platform, ...identityMcpToolAllowlist(servers, workflowAllowlist)])].sort();
 }
 
 /** May an identity session call this MCP tool? Its server is kept, the server lists it, and a Workflow limit names it. */
@@ -3639,8 +3667,11 @@ export class SessionManager {
             : boundAgentCopy.packageId
                 ? this.workerDefaults.agentMcpServers?.[packageAgentKey(boundAgentCopy.packageId, effectiveSerializableConfig.boundAgentName)]
                 : this.workerDefaults.agentMcpServers?.[effectiveSerializableConfig.boundAgentName];
+        // An agent with a tool ceiling gets only the MCP servers it declares: no base or default map, no attachment.
+        const agentCeiling = Array.isArray(boundAgentCopy?.toolCeiling) ? [...boundAgentCopy!.toolCeiling] : null;
+        const agentOwnMcpNames = new Set(Object.keys(boundAgentMcpServers ?? {}));
         const effectiveMcpServers = {
-            ...(this.workerDefaults.baseMcpServers ?? {}),
+            ...(agentCeiling ? {} : this.workerDefaults.baseMcpServers ?? {}),
             ...(boundAgentMcpServers ?? {}),
         };
 
@@ -3735,6 +3766,8 @@ export class SessionManager {
         // below means requiresModelRebind() also recreates a warm CLI
         // session that was frozen on the wrong model.
         let catalogRow: any = null;
+        // A root-only agent needs the catalog to prove the session is top level: with no catalog, it is refused.
+        if (!this.sessionCatalog && boundAgentCopy?.rootOnly === true) await this._checkRootOnlyPlacement(sessionId, boundAgentCopy, effectiveSerializableConfig, null);
         if (this.sessionCatalog) {
             try {
                 catalogRow = admissionRow ?? await this.sessionCatalog.getSession(sessionId);
@@ -3743,6 +3776,7 @@ export class SessionManager {
                 // Root sessions retain their configured-model fallback.
             }
             if (spawnBinding) await this.checkSpawnBindingRow(sessionId, catalogRow, spawnBinding);
+            if (boundAgentCopy?.rootOnly === true) await this._checkRootOnlyPlacement(sessionId, boundAgentCopy, effectiveSerializableConfig, catalogRow);
             const catalogModel = String(catalogRow?.model || "").trim();
             const configuredModel = String(config.model || "").trim();
             if (config.admittedModel && catalogModel !== config.admittedModel) {
@@ -4108,7 +4142,8 @@ export class SessionManager {
             && (this.featureFlags?.resolve("copilot.native_tasks", nativeOwner, { fallback: false }).enabled ?? false));
         const nativeEnabled = this.workerDefaults.nativeSubagents === "sync" && config.nativeFeatureAllowed()
             && !catalogRow?.isSystem && !isServiceSession && !isTunerSession && !identityRestricted
-            && config.promptLayering?.kind !== "pilotswarm-system-agent";
+            && config.promptLayering?.kind !== "pilotswarm-system-agent"
+            && (!agentCeiling || agentCeiling.includes("task"));
         config.nativeSubagents = nativeEnabled ? "sync" : "off";
         config.identityRestricted = identityRestricted;
         if (identityRestricted) {
@@ -4227,7 +4262,7 @@ export class SessionManager {
         // "me" context: never a tool, a cluster-only server or a published package's server. Its Workflow and agent-step
         // bindings attach nothing, as before.
         const identityOwnSelections = identityRestricted && !agentBinding && !workflowBinding;
-        const attached = isServiceSession || isTunerSession || (identityRestricted && !identityOwnSelections) ? { tools: [], mcpServers: {}, unavailable: [], fingerprint: "" }
+        const attached = isServiceSession || isTunerSession || agentCeiling || (identityRestricted && !identityOwnSelections) ? { tools: [], mcpServers: {}, unavailable: [], fingerprint: "" }
             : bindCapabilities(getSources(), capabilityOwner,
                 identityOwnSelections ? identityMcpSelections(selections, getSources(), this.workerDefaults.mcpIdentityContexts) : selections,
                 originalTools, originalMcp, capabilityAgent);
@@ -4302,6 +4337,16 @@ export class SessionManager {
         });
         Object.assign(effectiveMcpServers, attached.mcpServers);
         keepContextMcpServers();
+        if (agentCeiling) {
+            // Whatever path added a server (a Workflow pin, an attachment), a ceilinged agent keeps only its own.
+            for (const server of Object.keys(effectiveMcpServers)) {
+                if (!agentOwnMcpNames.has(server)) {
+                    delete effectiveMcpServers[server];
+                    admittedMcpTargets.delete(server);
+                    admittedMcpDefinitions.delete(server);
+                }
+            }
+        }
         config.capabilityFingerprint = attached.fingerprint;
         config.capabilityServices = {
             search: async args => {
@@ -4533,11 +4578,15 @@ export class SessionManager {
         const identityContext: IdentityToolPolicyContext = config.workflowAgentChild ? "workflow-agent-step" : catalogRow?.parentSessionId ? "sub-agent" : "root";
         const identityFlags = { canvas: config.identityTreeCanvas === true, facts: false,
             workflows: config.identityTreeWorkflows === true, delegatedApp: true };
-        const agentToolAllowlist = identityRestricted
-            ? [...identityToolPolicy((workflowToolAllowlist ?? [...pilotswarmDeclaredNames]).filter(name =>
-                pilotswarmDeclaredNames.has(name.startsWith("custom:") ? name.slice("custom:".length) : name)), identityContext, identityFlags),
-            ...identityMcpToolAllowlist(Object.keys(effectiveMcpServers), workflowToolAllowlist)]
-            : workflowToolAllowlist;
+        const identityPlatformTools = identityRestricted
+            ? identityToolPolicy((workflowToolAllowlist ?? [...pilotswarmDeclaredNames]).filter(name =>
+                pilotswarmDeclaredNames.has(name.startsWith("custom:") ? name.slice("custom:".length) : name)), identityContext, identityFlags)
+            : null;
+        const agentToolAllowlist = agentCeiling
+            ? agentCeilingToolAllowlist(agentCeiling, identityPlatformTools ?? workflowToolAllowlist, Object.keys(effectiveMcpServers), workflowToolAllowlist)
+            : identityRestricted
+                ? [...identityPlatformTools!, ...identityMcpToolAllowlist(Object.keys(effectiveMcpServers), workflowToolAllowlist)]
+                : workflowToolAllowlist;
         const nativeLimit = nativeWorkflowToolLimit(config.workflowToolLimit);
         const bindingFingerprint = bindingFingerprintDigest(buildBindingFingerprintInput({
             capabilityFingerprint: config.capabilityFingerprint,
@@ -4809,6 +4858,28 @@ export class SessionManager {
                 const refused = identityRouteRefusal(name, identityToolRoute(name, identityContext, identityFlags))
                     ?? identityRouteRefusal(name, "refuse-stamp")!;
                 return { kind: "reject", feedback: `${refused.code}: ${refused.message}` };
+            };
+        }
+        if (agentCeiling) {
+            // The ceiling's last word on every request: a platform tool it does not name, or an MCP server the agent does not
+            // declare, is refused before its handler, relay or upstream runs.
+            const ceilingInner = typeof sessionConfig.onPermissionRequest === "function"
+                ? sessionConfig.onPermissionRequest : approvePermissionForSession;
+            const offered = new Set(agentToolAllowlist ?? []);
+            sessionConfig.onPermissionRequest = async (request: any, invocation: any) => {
+                if (request?.kind === "mcp") {
+                    if (typeof request.serverName !== "string" || !agentOwnMcpNames.has(request.serverName)
+                        || !Object.hasOwn(effectiveMcpServers, request.serverName)) {
+                        return { kind: "reject", feedback: "AGENT_TOOL_CEILING: this agent does not use that MCP server." };
+                    }
+                    return ceilingInner(request, invocation);
+                }
+                const name = request?.kind === "custom-tool" ? request.toolName : request?.kind;
+                if (request?.kind === "custom-tool" && typeof name === "string" && (offered.has(name) || offered.has(`custom:${name}`))) {
+                    return ceilingInner(request, invocation);
+                }
+                if (request?.kind !== "custom-tool" && typeof name === "string" && offered.has(name)) return ceilingInner(request, invocation);
+                return { kind: "reject", feedback: `AGENT_TOOL_CEILING: ${String(name ?? "this tool")} is outside this agent's tools.` };
             };
         }
         // What a workflow this session starts inherits (captureWorkflowToolBinding). Recorded here for the warm path and
@@ -6248,6 +6319,23 @@ export class SessionManager {
         const owner = this.sessionCatalog ? await resolveEffectiveSpawnOwner(id =>
             id === parentSessionId ? Promise.resolve(parent) : this.sessionCatalog!.getSession(id), parentSessionId) : null;
         return { parent, owner };
+    }
+
+    /**
+     * A root-only agent runs only as a top-level session: its catalog row must exist and name no parent, and it must not be a
+     * Workflow agent node. Checked at every bind (create, warm resume, cold replay), before any model session or relay.
+     */
+    private async _checkRootOnlyPlacement(sessionId: string, copy: AgentCopyEntry | null | undefined,
+        config: { boundAgentName?: string; workflowAgentChild?: boolean }, row: { parentSessionId?: string | null } | null): Promise<void> {
+        if (copy?.rootOnly !== true) return;
+        const why = (config as any).workflowAgentChild === true ? "a Workflow agent node"
+            : !row ? "a session whose place in its tree cannot be read"
+            : row.parentSessionId ? "a sub-agent" : null;
+        if (!why) return;
+        // No reusable handle may keep this copy's grants.
+        await this.dropWarmSession(sessionId);
+        this.sessionAgentCopies.delete(sessionId);
+        throw new AgentPlacementError(`The agent ${config.boundAgentName ?? ""} runs only as a top-level session, not as ${why}.`);
     }
 
     /**

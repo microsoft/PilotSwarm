@@ -104,6 +104,18 @@ export interface AgentConfig {
      * nothing else reads this field.
      */
     workflowInterface?: AgentWorkflowInterfaceDeclaration;
+    /**
+     * The most platform tools (PilotSwarm tools and CLI built-ins) a session bound to this agent is offered (schemaVersion 6).
+     * Absent: no ceiling. `[]`: no platform tools. It only removes: the MCP tools of the agent's own servers stay, and every
+     * other limit still applies. Such an agent also gets only the MCP servers it declares, no native tasks unless `task` is
+     * named, and no capability attachments.
+     */
+    toolCeiling?: string[];
+    /**
+     * When true, the agent runs only as a top-level session (schemaVersion 6): never as a spawned child, a Workflow agent node
+     * or a native task. Checked at every bind.
+     */
+    rootOnly?: boolean;
     /** If true, this is a system agent started automatically by workers. */
     system?: boolean;
     /** Deterministic ID slug for system agents (e.g. "sweeper"). Used to derive a fixed session UUID. */
@@ -181,21 +193,44 @@ export type AgentWorkflowInterfaceDeclaration = { [field: string]: string | stri
 /** A `workflows` entry: `<package>/<name>` or `<name>` (Workflow Simplified stage 2.3, P4; package-card.ts parses it). */
 const AGENT_WORKFLOW_REF = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\/)?[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
+/** The lowest front matter schemaVersion that declares toolCeiling or rootOnly. */
+export const AGENT_RESTRICTION_SCHEMA_VERSION = 6;
+
+const AGENT_TOOL_NAME = /^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}$/;
+
 /** The lowest front matter schemaVersion that declares a workflow interface. */
 export const AGENT_WORKFLOW_INTERFACE_SCHEMA_VERSION = 5;
 
 export interface AgentDefinitionIssue {
-    code: "initial_required_tool_schema" | "initial_required_tool_not_declared" | "native_task_policy" | "workflow_interface_requires_schema_v5" | "invalid_workflow_ref";
+    code: "initial_required_tool_schema" | "initial_required_tool_not_declared" | "native_task_policy" | "workflow_interface_requires_schema_v5" | "invalid_workflow_ref"
+        | "agent_restriction";
     message: string;
 }
 
 export function validateAgentDefinition(
-    agent: Pick<AgentConfig, "schemaVersion" | "tools" | "initialRequiredTool" | "nativeTaskTools" | "workflowInterface" | "workflows">,
+    agent: Pick<AgentConfig, "schemaVersion" | "tools" | "initialRequiredTool" | "nativeTaskTools" | "workflowInterface" | "workflows">
+        & { toolCeiling?: unknown; rootOnly?: unknown },
 ): AgentDefinitionIssue[] {
     const requiredTool = typeof agent.initialRequiredTool === "string"
         ? agent.initialRequiredTool.trim()
         : "";
     const issues: AgentDefinitionIssue[] = [];
+    // toolCeiling and rootOnly restrict an agent. A loader that does not know them must skip the agent rather than run it
+    // without them, so they need schemaVersion 6; a malformed value skips the agent rather than dropping the restriction.
+    if (agent.toolCeiling !== undefined) {
+        if (!Array.isArray(agent.toolCeiling) || !agent.toolCeiling.every((name) => typeof name === "string" && AGENT_TOOL_NAME.test(name))) {
+            issues.push({ code: "agent_restriction", message: "toolCeiling must be a list of tool names" });
+        }
+        if ((agent.schemaVersion ?? 1) < AGENT_RESTRICTION_SCHEMA_VERSION) {
+            issues.push({ code: "agent_restriction", message: "toolCeiling requires schemaVersion 6 so older loaders skip the agent rather than run it without the ceiling" });
+        }
+    }
+    if (agent.rootOnly !== undefined) {
+        if (typeof agent.rootOnly !== "boolean") issues.push({ code: "agent_restriction", message: "rootOnly must be true or false" });
+        if ((agent.schemaVersion ?? 1) < AGENT_RESTRICTION_SCHEMA_VERSION) {
+            issues.push({ code: "agent_restriction", message: "rootOnly requires schemaVersion 6 so older loaders skip the agent rather than run it as a child" });
+        }
+    }
     for (const ref of agent.workflows ?? []) {
         if (!AGENT_WORKFLOW_REF.test(ref)) {
             issues.push({
@@ -206,7 +241,7 @@ export function validateAgentDefinition(
     }
     if (agent.nativeTaskTools !== undefined) {
         try {
-            if (![4, 5].includes(agent.schemaVersion ?? 1)) throw new Error("nativeTaskTools requires schemaVersion 4 or 5");
+            if (![4, 5, 6].includes(agent.schemaVersion ?? 1)) throw new Error("nativeTaskTools requires schemaVersion 4 or later");
             validateNativeTaskTools(agent.nativeTaskTools);
         } catch (error: any) { issues.push({code: "native_task_policy", message: error.message}); }
     }
@@ -217,7 +252,7 @@ export function validateAgentDefinition(
         });
     }
     if (!requiredTool) return issues;
-    if (![3, 4, 5].includes(agent.schemaVersion ?? 1)) {
+    if (![3, 4, 5, 6].includes(agent.schemaVersion ?? 1)) {
         issues.push({
             code: "initial_required_tool_schema",
             message: "initialRequiredTool requires schemaVersion 3 so older workers skip rather than silently ignore the contract",
@@ -335,10 +370,10 @@ export function agentFrontmatterProblem(content: string): string | null {
  * Handles simple `key: value` pairs and YAML list syntax for `tools` and `skills`.
  */
 function parseAgentFrontmatter(content: string): {
-    meta: { nativeTaskTools?: NativeTaskTools; workflowInterface?: AgentWorkflowInterfaceDeclaration; name?: string; description?: string; tools?: string[]; skills?: string[]; mcpServers?: string[]; inheritDefaultMcpServers?: boolean; system?: boolean; id?: string; title?: string; parent?: string; splash?: string; splashMobile?: string; initialPrompt?: string; initialRequiredTool?: string; crawler?: boolean; harvester?: boolean; schemaVersion?: number; version?: string; startedBy?: string[]; supportsDirectStart?: boolean; workflows?: string[] };
+    meta: { nativeTaskTools?: NativeTaskTools; workflowInterface?: AgentWorkflowInterfaceDeclaration; name?: string; description?: string; tools?: string[]; skills?: string[]; mcpServers?: string[]; inheritDefaultMcpServers?: boolean; system?: boolean; id?: string; title?: string; parent?: string; splash?: string; splashMobile?: string; initialPrompt?: string; initialRequiredTool?: string; crawler?: boolean; harvester?: boolean; schemaVersion?: number; version?: string; startedBy?: string[]; supportsDirectStart?: boolean; workflows?: string[]; toolCeiling?: string[] | string; rootOnly?: boolean | string };
     body: string;
 } {
-    const meta: { nativeTaskTools?: NativeTaskTools; workflowInterface?: AgentWorkflowInterfaceDeclaration; name?: string; description?: string; tools?: string[]; skills?: string[]; mcpServers?: string[]; inheritDefaultMcpServers?: boolean; system?: boolean; id?: string; title?: string; parent?: string; splash?: string; splashMobile?: string; initialPrompt?: string; initialRequiredTool?: string; crawler?: boolean; harvester?: boolean; schemaVersion?: number; version?: string; startedBy?: string[]; supportsDirectStart?: boolean; workflows?: string[] } = {};
+    const meta: { nativeTaskTools?: NativeTaskTools; workflowInterface?: AgentWorkflowInterfaceDeclaration; name?: string; description?: string; tools?: string[]; skills?: string[]; mcpServers?: string[]; inheritDefaultMcpServers?: boolean; system?: boolean; id?: string; title?: string; parent?: string; splash?: string; splashMobile?: string; initialPrompt?: string; initialRequiredTool?: string; crawler?: boolean; harvester?: boolean; schemaVersion?: number; version?: string; startedBy?: string[]; supportsDirectStart?: boolean; workflows?: string[]; toolCeiling?: string[] | string; rootOnly?: boolean | string } = {};
 
     if (!content.startsWith("---")) {
         return { meta, body: content };
@@ -426,7 +461,8 @@ function parseAgentFrontmatter(content: string): {
         if (trimmed.startsWith("#")) continue;
 
         // YAML list item (e.g. "  - view")
-        if (trimmed.startsWith("- ") && (currentKey === "tools" || currentKey === "skills" || currentKey === "mcpServers" || currentKey === "startedBy" || currentKey === "workflows")) {
+        if (trimmed.startsWith("- ") && (currentKey === "tools" || currentKey === "skills" || currentKey === "mcpServers" || currentKey === "startedBy" || currentKey === "workflows"
+            || currentKey === "toolCeiling")) {
             let item = trimmed.slice(2).trim();
             if ((item.startsWith('"') && item.endsWith('"') && item.length >= 2) ||
                 (item.startsWith("'") && item.endsWith("'") && item.length >= 2)) {
@@ -441,6 +477,9 @@ function parseAgentFrontmatter(content: string): {
             } else if (currentKey === "workflows") {
                 if (!meta.workflows) meta.workflows = [];
                 meta.workflows.push(item);
+            } else if (currentKey === "toolCeiling") {
+                if (!Array.isArray(meta.toolCeiling)) meta.toolCeiling = [];
+                (meta.toolCeiling as string[]).push(item);
             } else if (currentKey === "skills") {
                 if (!meta.skills) meta.skills = [];
                 meta.skills.push(item);
@@ -517,6 +556,13 @@ function parseAgentFrontmatter(content: string): {
             // false (which `value === "true"` would) silently drops an entry
             // point out of the startable set over a missing word.
             meta.supportsDirectStart = value === "true";
+        } else if (key === "toolCeiling") {
+            // Inline `[a, b]`, `[]`, or a block list that follows. Anything else stays as text and fails validation.
+            meta.toolCeiling = !value ? [] : /^\[.*\]$/.test(value)
+                ? value.slice(1, -1).split(",").map(s => s.trim().replace(/^['"]|['"]$/g, "")).filter(Boolean)
+                : value;
+        } else if (key === "rootOnly") {
+            meta.rootOnly = value === "true" ? true : value === "false" ? false : value;
         } else if (key === "inheritDefaultMcpServers") {
             meta.inheritDefaultMcpServers = value === "true";
         } else if (key === "splash") {
@@ -573,8 +619,8 @@ export function loadAgentFiles(agentsDir: string, options: LoadAgentFilesOptions
                 continue;
             }
 
-            if (meta.schemaVersion !== undefined && ![1, 2, 3, 4, 5].includes(meta.schemaVersion)) {
-                console.warn(`[agent-loader] Skipping ${entry.name}: unsupported schemaVersion ${meta.schemaVersion}; expected schemaVersion 1, 2, 3, 4, or 5`);
+            if (meta.schemaVersion !== undefined && ![1, 2, 3, 4, 5, 6].includes(meta.schemaVersion)) {
+                console.warn(`[agent-loader] Skipping ${entry.name}: unsupported schemaVersion ${meta.schemaVersion}; expected schemaVersion 1, 2, 3, 4, 5, or 6`);
                 continue;
             }
 
@@ -613,6 +659,8 @@ export function loadAgentFiles(agentsDir: string, options: LoadAgentFilesOptions
                 startedBy: meta.startedBy && meta.startedBy.length > 0 ? meta.startedBy : undefined,
                 supportsDirectStart: meta.supportsDirectStart,
                 ...(meta.workflows && meta.workflows.length > 0 ? { workflows: meta.workflows } : {}),
+                ...(meta.toolCeiling !== undefined ? { toolCeiling: meta.toolCeiling as string[] } : {}),
+                ...(meta.rootOnly !== undefined ? { rootOnly: meta.rootOnly as boolean } : {}),
                 sourcePath: filePath,
             };
             const definitionIssues = validateAgentDefinition(agent);

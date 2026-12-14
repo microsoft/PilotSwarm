@@ -2149,7 +2149,10 @@ export class PilotSwarmWorker {
                     namespace: agent.namespace,
                     packageId: agent.packageId,
                     packageScope: agent.packageScope,
-                    tools: agent.tools ?? null,
+                    // A tool ceiling is the most the agent's sessions are offered, so it is what is judged.
+                    tools: Array.isArray(agent.toolCeiling)
+                        ? (agent.tools ? agent.tools.filter((name: string) => agent.toolCeiling.includes(name)) : [...agent.toolCeiling])
+                        : agent.tools ?? null,
                     mcpServers: agent.mcpServers ?? null,
                     inheritDefaultMcpServers: agent.inheritDefaultMcpServers === true,
                     resolvedMcpServers: Object.keys(resolved ?? {}),
@@ -2772,6 +2775,8 @@ export class PilotSwarmWorker {
                 ...(agent.initialRequiredTool ? { initialRequiredTool: agent.initialRequiredTool } : {}),
                 ...(Array.isArray(agent.workflows) && agent.workflows.length > 0 ? { workflows: [...agent.workflows] } : {}),
                 nativeTaskTools: agent.nativeTaskTools,
+                ...(Array.isArray(agent.toolCeiling) ? { toolCeiling: [...agent.toolCeiling] } : {}),
+                ...(agent.rootOnly === true ? { rootOnly: true } : {}),
                 kind: agent.promptLayerKind ?? "app-agent",
                 descriptor: agent.layerDescriptor,
                 namespace: agent.namespace ?? null,

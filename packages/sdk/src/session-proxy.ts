@@ -402,6 +402,8 @@ export interface ResolvedAgentDefinition {
     namespace?: string;
     promptLayerKind?: "app-agent" | "app-system-agent" | "pilotswarm-system-agent";
     creatable?: boolean;
+    /** The agent runs only as a top-level session (front matter rootOnly). */
+    rootOnly?: boolean;
     /** Present when the definition came from an agent package. */
     packageId?: string;
     packageScope?: "shared" | "user";
@@ -4250,6 +4252,10 @@ export function registerActivities(
                         return `[SYSTEM: spawn_agent failed — model "${agentModel}" is not allowed. ` +
                             `When overriding a sub-agent model, first call list_available_models and then use the exact provider:model value from that list. ` +
                             `If you are unsure, omit model so the sub-agent inherits your current model.]`;
+                    }
+                    // A root-only agent never runs as anyone's child; the worker refuses it again at bind.
+                    if (agentDef?.rootOnly === true) {
+                        return `[SYSTEM: spawn_agent failed — AGENT_ROOT_ONLY: the agent ${resolvedAgentName} runs only as a top-level session. No child was created.]`;
                     }
                     // A named child in a Run-as-me tree inherits Run-as-me: the same eligibility check as a root create.
                     if (agentDef) {
