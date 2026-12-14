@@ -34,6 +34,23 @@ function shellCommandIdentifiers(request: PermissionRequestLike): string[] {
     );
 }
 
+/**
+ * The MCP method that an MCP permission request names. Copilot runtime 1.0.112 sends its tool name
+ * `<server>-<method>` as `toolName`; earlier runtimes sent the bare method. The prompt request, when the runtime
+ * sends one, carries the bare method and settles a method whose own name starts with `<server>-`.
+ */
+export function mcpPermissionMethod(request?: PermissionRequestLike, invocation?: unknown): string | null {
+    const toolName = stringOrNull(request?.toolName);
+    if (!toolName) return null;
+    const serverName = stringOrNull(request?.serverName);
+    const prompt = (invocation as { promptRequest?: PermissionRequestLike } | null | undefined)?.promptRequest;
+    if (serverName && prompt?.kind === "mcp" && prompt.serverName === serverName) {
+        const method = stringOrNull(prompt.toolName);
+        if (method && (toolName === method || toolName === `${serverName}-${method}`)) return method;
+    }
+    return serverName && toolName.startsWith(`${serverName}-`) ? stringOrNull(toolName.slice(serverName.length + 1)) : toolName;
+}
+
 export function sessionApprovalForPermissionRequest(request?: PermissionRequestLike): SessionApproval | null {
     if (!request || typeof request !== "object") return null;
 
