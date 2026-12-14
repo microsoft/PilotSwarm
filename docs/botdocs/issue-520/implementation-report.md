@@ -289,7 +289,7 @@ An independent review of head `58d103f5` returned `changes_required` with 5 bloc
 | Re-uploading an earlier-use local folder after discard (F17) | Yes (trusting old local folder and republishing it after reset) | Unchanged; follow-up incarnation fence for built-in stores. |
 | Filesystem CAS lock reaping (issue 527) | Yes (lock reap and overwrite exist on main) | **New caller:** captured-path `discardSnapshot` under a reaped CAS lock is new because main's reset did not take that lock. Modelled accurately in batch ss5 (including orphaned newer-version archive). |
 | Partial filesystem discard leaving stale metadata over a reused archive name (P1) | No (PR 525's strict unlink loop stopped before `meta.json`) | **Fixed in Fix A:** versioned discard unlinks leftover epoch-0 legacy archive, then `meta.json`, then versioned archive. |
-| Reused session id keeping earlier snapshot on stores without `discardSnapshot` or payloads without `snapshot` (P2) | No (main's turn-0 reset deleted it) | **Fixed in Fix B:** restored main parity for custom legacy stores, custom versioned stores without `discardSnapshot`, and payloads without `snapshot`. |
+| Reused session id keeping earlier snapshot on stores without `discardSnapshot` or payloads without `snapshot` (P2) | No (main's turn-0 reset deleted it) | **Fixed in Fix Round 3:** removed round-2 pre-open deletes; non-conditional paths run main's turn-0 reset inside `getOrCreate`. |
 
 ### Scope of the Replay Promise
 
@@ -328,6 +328,61 @@ The lossy-replay guard covers the pre-open refused-resume recovery path (`attemp
 | `docs/formal/session-orchestration/check-annotations.py` | `71 comments in the code, every name defined: yes; CORRESPONDENCE-75b59a9e-ss5.md: 17 rows with a comment, 17 comments that name a new definition, 0 differences`. |
 | `docs/formal/session-consistency/check-annotations.py` | `119 rows with a comment, 119 comments in the code, 0 differences`. |
 | Existing-on-main test lines changed in Fix Round 2 | None (the only 3 lines changed vs main remain the 3 owner-approved lines from earlier rounds). |
+| New public flags, settings, exports, events, or stored fields | None. |
+
+
+## Fix Round 3 (Batch ss6)
+
+Review round 2 on head `6e757678` returned `changes_required` with 4 blockers and 3 important findings. Fix round 3 simplified Fix B by removing code, narrowed Fix A to `tarFile`-named snapshots, and aligned `SnapshotStore.tla` and all documents with the code.
+
+### Product Code Removed and Simplified
+
+- **Removed** `SessionStateStore.delete` fallback and its trace/return-true branch from `discardSnapshotOfEarlierUse` (`session-lifecycle.ts`, 15 lines removed). Without `discardSnapshot`, it returns `false` and logs nothing.
+- **Removed** the turn-0 pre-open probe-and-discard block for payloads without snapshot coordinates (`session-proxy.ts`, 21 lines removed).
+- **Added** `conditionalDiscardActive = Boolean(lifecycle && typeof lifecycle.store.discardSnapshot === "function")` in `session-proxy.ts`, threaded through `SessionManager.getOrCreate`'s existing internal options object (`keepStoredSnapshot`).
+- **Scope statement:** the issue 520 guard and conditional discard apply only when the store is versioned with `discardSnapshot` and the payload carries snapshot coordinates. Every other path runs main's exact turn-0 reset inside `getOrCreate`, after SDK client initialization, with main's best-effort delete and known races.
+
+### Disposition of Round 2 Findings and Round 1 "Partly" Rows
+
+| Item | Status | Where or why |
+|---|---|---|
+| R2 #1 (`session-proxy.ts`, R1 Final 2) | Fixed | Removed pre-open fallback delete and no-snapshot probe/discard; non-conditional paths run main's reset inside `getOrCreate`. Added failed-open winner tests failing on `6e757678`. |
+| R2 #2 (`session-lifecycle.ts`, R1 SS4-5) | Fixed | Removed `delete()` fallback that logged and returned `true` without confirmation; modelled best-effort `"delete-noop"` inside `FtOpen`. |
+| R2 #3 (`SnapshotStore.tla`, R1 Final 3, SS4-3, SS4-4) | Fixed | Added `Store = "no-snapshot"`; fixed `FtRestore` to branch on `wProbeOwnKey` (foreign HEAD -> own-key download hydrates, exposing `find.ss-d520-foreign-head-own-key-blob`); added `FtRemoveDir` failure; split `FtOpenRecoverProbe`/`FtOpenRecoverHydrate`/`FtOpenRetry`/`FtLossyOpen` and `FtWriteSentinel`/`FtTurnStart`; allowed `FtOpen` failure before/after reset delete; listed remaining combined steps in `README.md`. |
+| R2 #4 (`SnapshotStore.tla`, R1 Final 1, Final 4, SS4-6, SS4-7) | Fixed / Narrowed | Narrowed Fix A guarantee to `tarFile`-named (versioned) snapshots under intact lock (`design-spec.md`, `README.md`, `SnapshotStore.tla` "Not modelled"); added observation test for pre-existing fixed-name legacy two-file window; enabled D4 check after lock reap; bound `W_NoFsOrphanAfterReap` to replacement's different-version archive; carried reaped-lock cleanup under issue 527. |
+| R2 #5 (`refused-resume-keeps-snapshot.test.js`) | Fixed | Labelled the conditional-discard racing-winner test as a control (passes on `58d103f5` and `6e757678`). Added failed-open winner tests and turn-2 fresh-preamble checks. |
+| R2 #6 (`SnapshotStore.tla`, R1 Final 5, Final 6, SS4-1, SS4-8) | Fixed / Narrowed | Fed `commit_probed` into `ProbesNowOld` (`earlierCameBackStale`); synced ss4 and ss5/ss6 README tables so Blob stale-write is bounded; bound `W_NoDiscardAfterCrash` to `wNewC[w] > crashedFtC` and `W_NoInflightDeleteAfterRetry` to `attemptC`. |
+| R2 #7 (`session-proxy.ts`) | Narrowed | Kept stale save base (own PR), issue 527 reaped-lock cleanup, F17/F18, legacy identity, and legacy-write fencing separate from compatibility parity. |
+
+### Truthful Test Matrix (on `58d103f5`, `6e757678`, and `b8ca718d`)
+
+| Test case in `refused-resume-keeps-snapshot.test.js` | `58d103f5` | `6e757678` | `b8ca718d` |
+|---|---|---|---|
+| P1: epoch 0 leftover fixed-name archive unlink fail | Fail | Pass | Pass |
+| P1: epoch 0 and epoch 1 meta.json unlink fail + name reuse | Fail | Pass | Pass |
+| P1: epoch 0 and epoch 1 archive unlink fail after meta removal | Fail | Pass | Pass |
+| Fix A limit: fixed-name legacy two-file window (observation) | Pass | Pass | Pass |
+| P2: custom legacy store stopped first turn + turn 2 cold check | Fail | Pass | Pass |
+| P2: custom versioned store without `discardSnapshot` stopped first turn + turn 2 | Fail | Pass | Pass |
+| P2: custom versioned store without `discardSnapshot` replacement + failed open | Pass | **Fail** | Pass |
+| P2: no-snapshot payload stopped first turn + turn 2 | Fail | Pass | Pass |
+| P2: no-snapshot payload saved winner + failed open | Pass | **Fail** | Pass |
+| Control: conditional-discard store keeps racing winner (fresh & `turnHigh=1`) | Pass | Pass | Pass |
+
+### Verification of Fix Round 3
+
+| Check | Result |
+|---|---|
+| `npm run build`, `npm run lint`, `node scripts/check-repository-privacy.mjs` | Passed; 3,457 files, 0 privacy findings. |
+| Repository wording scan (`packages/app/web/test`) | 3 of 3 pass. |
+| `npm run test:api --workspace=pilotswarm-sdk` | 64 of 64 pass. |
+| `npm run test:unit --workspace=pilotswarm-sdk` | 3,386 tests: 3,385 pass, 0 fail, 1 skipped. |
+| 15 targeted local test files on disposable PG16 (`refused-resume-keeps-snapshot.test.js`: 37 pass + 1 `it.fails`) | 243 tests: 239 pass, 0 fail, 3 expected fail (`it.fails`), 1 skipped. |
+| `docs/formal/session-orchestration`: `./check-packet.sh` | `OK: 468 cases; SHA256SUMS OK` (437 before fix rounds, 463 after round 2, 468 after round 3). |
+| `docs/formal/session-orchestration`: `./run-tlc.sh` (all 468 cases) | 468 of 468 as expected (184 PASS, 274 expected safety, 10 expected liveness), 0 PARTIAL, 0 VOID; total 6,472 s; largest `ss.d520-hostile-crash-legacy` (38,428,252 distinct states). |
+| `docs/formal/session-orchestration/check-annotations.py` | `74 comments in the code, every name defined: yes; CORRESPONDENCE-b8ca718d-ss6.md: 20 rows with a comment, 20 comments that name a new definition, 0 differences`. |
+| `docs/formal/session-consistency/check-annotations.py` | `119 rows with a comment, 119 comments in the code, 0 differences`. |
+| Existing-on-main test lines changed | None new (only the 3 owner-approved lines from earlier rounds remain). |
 | New public flags, settings, exports, events, or stored fields | None. |
 
 ## Compatibility

@@ -123,18 +123,19 @@ for this (`discardSnapshot`, internal): `SessionBlobStore` sends `If-Match` on
 the ETag of its own HEAD, and `FilesystemSessionStore` compares under its CAS
 lock. No setting, event, public signature or orchestration code changes.
 
-The filesystem store's discard removes metadata before the versioned archive
-(after any leftover fixed-name archive) and fails on non-ENOENT unlink errors,
-so no partial discard leaves stale metadata over a missing or reused archive
-name, and it never reports a delete that it did not make. Custom stores without
-conditional `discardSnapshot` and payloads without snapshot coordinates retain
-main's reused-session-id reset behavior without adding any new public surface.
+For snapshots whose metadata names a `tarFile` (all versioned snapshots), the
+filesystem store's discard removes any leftover fixed-name archive first, then
+`meta.json`, then the versioned archive, and fails on non-ENOENT unlink errors.
+Fixed-name legacy snapshots (no `tarFile`) keep main's two-file window. The
+refused-open guard and conditional first-turn discard apply to versioned stores
+with `discardSnapshot` and payloads with snapshot coordinates; every other path
+keeps main's turn-0 reset behavior at `getOrCreate`, with no new public surface.
 
 `docs/formal/session-consistency/` follows the fixed code: its findings F2 and
 F11 are fixed, and their regression tests are ordinary tests now.
 `docs/formal/session-orchestration/SnapshotStore.tla` models the conditional
-delete, split atomic steps, physical filesystem files and compatibility stores
-(batches ss4 and ss5). Its open findings are `find.*` cases there.
+delete, split steps, physical filesystem files and compatibility paths (batches
+ss4 to ss6). Its open findings are `find.*` cases there.
 
 ### Turn consistency model (TLA+)
 

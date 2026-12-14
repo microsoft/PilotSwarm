@@ -163,6 +163,8 @@ A late first attempt is the reason for the second condition.
 | A first turn's save after another attempt saved the same turn | An earlier use stored version 1. Attempt A deletes it and loses its lock. Attempt B saves the turn as version 1. Then A saves. | A's save replaces B's saved turn. A first turn keeps the deleted snapshot's version as its save base. It is on main too. The storage model records it. |
 | A reused session id whose first turn cannot read the row | The session catalog is not configured (a worker without the session database) | The discard runs without the second condition. With a catalog, a missing or deleted row means no discard. |
 | A session without a snapshot store | A worker with no blob store | Unchanged. Nothing is stored, so the lossy replay runs as before. |
+| A store without `discardSnapshot` or a payload without snapshot coordinates | Custom legacy `SessionStateStore`, custom versioned store without `discardSnapshot`, or turn-0 payload without `snapshot` | Runs main's exact code at main's open boundary (`getOrCreate`), including main's best-effort delete and known races. The issue 520 guard and conditional discard apply only when the store has `discardSnapshot` and the payload has snapshot coordinates. |
+| A fixed-name legacy filesystem snapshot (no `tarFile` in metadata) | Pre-protocol `S.tar.gz` plus `S.meta.json` with a failed `meta.json` unlink during discard | Keeps main's pre-existing two-file window. An interrupted legacy write can place new bytes at `S.tar.gz` under stale `S.meta.json` codec metadata. Fix A covers `tarFile`-named (versioned) snapshots only. |
 | The other findings of the turn consistency model | F1, F3 to F10, F12 to F15 | Unchanged. |
 
 ## Rejected Alternatives
@@ -190,7 +192,7 @@ A late first attempt is the reason for the second condition.
 | `session.lossy_handoff` event | No longer recorded in that case, because no lossy replay runs. It is still recorded when nothing is stored. |
 | First turn over a snapshot of an earlier use | Before: the open deleted it, with no condition, and dropped a failed delete. After: the activity deletes it under the three conditions, and a failed delete fails the attempt. |
 | First turn, a stale attempt | Before: its open deleted the save of the retry or of a later turn. After: it deletes neither. |
-| Reused session id whose first turn saves nothing | Built-in stores use conditional `discardSnapshot`. Custom legacy stores without versioned methods keep main's turn-0 reset delete. Custom versioned stores without `discardSnapshot` fall back to `delete` under the `foundSnapshot`, own-key and turn-high-mark guards. Payloads without snapshot coordinates probe and discard on turn 0. Tests pin every path. |
+| Reused session id whose first turn saves nothing | On the conditional path (versioned store with `discardSnapshot` and snapshot coordinates), `runTurn` runs conditional `discardSnapshot`. Every other path runs main's turn-0 reset inside `getOrCreate`, with main's best-effort delete and known races. Tests pin every path. |
 | One more read of the session's row | Only in a first turn whose start found a stored snapshot. |
 | First turn after a discard | The open's reset does not run: the activity already removed the warm session and the folder, and nothing is stored. So the reset's delete of the SDK's record of the session does not run on that worker. A first-turn retry on the same worker already opens this way. |
 | Wrapped error of the second open | It keeps its cause. A package-tool binding error, an unavailable bound agent package and a session lock timeout pass through with their own type. |
@@ -238,28 +240,28 @@ A first design of the discard had no condition on the row. TLC then found that a
 
 ### The Storage Model
 
-The store's own model is `docs/formal/session-orchestration/SnapshotStore.tla`. Batch ss4 added the conditional delete. Batch ss5 split every fused step into atomic actions, modelled physical filesystem files and unlink order, and added custom stores without conditional discard. Its README sections "batch ss4" and "batch ss5" list all steps, promises, bounds and cases.
+The store's own model is `docs/formal/session-orchestration/SnapshotStore.tla`. Batch ss4 added conditional discard. Batches ss5 and ss6 separated store/catalog/open/recovery/sentinel steps, modelled physical filesystem files and unlink order, and modelled non-conditional paths at main's open boundary. Its README lists every action, remaining combined step, bound and case.
 
 | Item | Value |
 |---|---|
-| Split steps (ss5) | `FtTake`, `FtProbe`, `FtRestore`, `FtRemoveDir`, `FtReadRow`, `FtDiscardHead`, `FtDiscardDelete`, `InflightDeleteLand`, `FtDiscardFsProbe`, `FsLockReap`, `FtDiscardFsUnlink`, `FtDiscardFallback`, `FtOpen`, `FtOpenRecover`, `FtTurnStart`, `FtStopTurn`, `FsCommitRenameTar`, `FsCommitRenameMeta` |
+| Steps (ss6) | `FtTake`, `FtProbe`, `FtRestore`, `FtRemoveDir`, `FtReadRow`, `FtDiscardHead`, `FtDiscardDelete`, `InflightDeleteLand`, `FtDiscardFsProbe`, `FsLockReap`, `FtDiscardFsUnlink`, `FtOpen`, `FtOpenRecoverProbe`, `FtOpenRecoverHydrate`, `FtOpenRetry`, `FtLossyOpen`, `FtWriteSentinel`, `FtTurnStart`, `FtStopTurn`, `FsCommitRenameTar`, `FsCommitRenameMeta` |
 | Modes | `pr525` is PR 525 as first published. `d520` adds strict filesystem unlinks, Fix A (`MetaBeforeArchive`) and Fix B (`CompatDiscard`). |
-| Stores | `blob`, `fs`, `custom-legacy`, `custom-nodiscard` |
-| Total cases | 463 in the folder (73 from ss4 plus 26 from ss5). All 463 end as expected. |
+| Stores | `blob`, `fs`, `custom-legacy`, `custom-nodiscard`, `no-snapshot` |
+| Total cases | 468 in the folder (437 from ss4, 25 kept from ss5, 6 new in ss6). All 468 end as expected. |
 
-Two product rules came from the storage model and its review:
+Two product rules came from the storage model and its reviews:
 
-1. In `FilesystemSessionStore.discardSnapshot`, versioned snapshots (metadata names `tarFile`) unlink any leftover epoch-0 fixed-name archive first, then `meta.json`, then the versioned archive. No partial failure leaves metadata pointing at a missing or replaced archive. Fixed-name legacy snapshots unlink the fixed-name archive first, then `meta.json`. Non-ENOENT unlink errors throw.
-2. Stores without conditional `discardSnapshot` and payloads without snapshot coordinates match main on reused session ids.
+1. In `FilesystemSessionStore.discardSnapshot`, snapshots whose metadata names `tarFile` (all versioned snapshots) unlink any leftover epoch-0 fixed-name archive first, then `meta.json`, then the versioned archive. Non-ENOENT unlink errors throw. Fixed-name legacy snapshots (no `tarFile`) keep main's pre-existing two-file window.
+2. Only attempts on the conditional-discard path keep the stored snapshot during turn-0 reset. Every other path runs main's turn-0 reset inside `getOrCreate`, with main's best-effort semantics and known races.
 
-| Promise | Blob store | Filesystem store | Custom stores |
+| Promise | Blob store | Filesystem store | Non-conditional paths |
 |---|---|---|---|
-| A discard never removes a saved turn of this session | Holds within one turn key per turn; fails on key change (F18). | Same; also fails after CAS lock reaping (issue 527). | Holds on brand-new session for custom versioned store without `discardSnapshot`. |
-| No write from before the discard lands after it | Holds without absence ABA; fails with two workers under absence ABA (`find.ss-d520-absence-aba-*`). | Fails: locked legacy write checks only versioned absence (`find.ss-d520-stale-legacy-write-fs`). | Not checked (uses `delete`). |
-| No partial discard leaves stale metadata or a torn snapshot | Not applicable. | Holds across epoch-0 and epoch chains with Fix A (`ss.d520-fs-*`). | Not applicable. |
-| Reused session id starts fresh after stopped turn 0 | Holds. | Holds. | Holds with Fix B (`ss.d520-custom-*`). |
-| A reported delete was made | Holds. | Holds (checked against reader-visible state). | Holds. |
-| A first turn's save does not replace another attempt's save | Fails on stale base, degraded own-key rerun, and failed-open recovery base assignment (all on main). | Same commit rule. | Not in scope. |
+| A discard never removes a saved turn of this session | Holds within one turn key per turn; fails on key change (F18). | Same under intact lock; fails after CAS lock reaping (issue 527). | Runs main's turn-0 reset inside `getOrCreate` (keeps winners on failed `ensureClient`). |
+| No write from before the discard lands after it | Bounded: fails with two workers under absence ABA (`find.ss-d520-absence-aba-*`). | Fails: locked legacy write checks only versioned absence (`find.ss-d520-stale-legacy-write-fs`). | Not applicable (main's reset). |
+| No partial discard leaves stale metadata or a torn snapshot | Not applicable. | Holds for `tarFile`-named snapshots under intact lock (`ss.d520-fs-*`). Fixed-name legacy snapshots are not covered. | Not applicable. |
+| Reused session id starts fresh after stopped turn 0 | Holds. | Holds. | Holds when main's best-effort `delete` removes the copy (`ss.d520-custom-*`, `ss.d520-no-snapshot`). |
+| A reported delete was made | Holds. | Holds (checked against reader-visible state, including after lock reap). | Not applicable (`delete` returns void). |
+| A first turn's save does not replace another attempt's save | Fails on stale base, foreign HEAD -> own-key download (`find.ss-d520-foreign-head-own-key-blob`), degraded own-key rerun, and failed-open recovery base assignment (all on main). | Same commit rule. | Not in scope. |
 
 The two stale-base comparison cases (`comparison.ss-d520-first-base-0` and `comparison.ss-d520-commit-no-head`) are Blob-only, start from a versioned head, and omit `Inv_DiscardOnlyFound` and `Inv_DiscardedStaysGone`. Neither is shipped here; the stale save base is pre-existing on main and gets its own PR.
 
