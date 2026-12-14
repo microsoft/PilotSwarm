@@ -3,8 +3,10 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { describe, expect, it } from "vitest";
-import { durableSessionOrchestration_1_0_87 } from "../../src/orchestration/index.ts";
+import { durableSessionOrchestration_1_0_89 } from "../../src/orchestration/index.ts";
 import { durableSessionOrchestration_1_0_86 } from "../../src/orchestration_1_0_86/index.ts";
+import { durableSessionOrchestration_1_0_87 } from "../../src/orchestration_1_0_87/index.ts";
+import { durableSessionOrchestration_1_0_88 } from "../../src/orchestration_1_0_88/index.ts";
 import { durableSessionOrchestration_1_0_82 } from "../../src/orchestration_1_0_82/index.ts";
 import { PilotSwarmClient } from "../../src/client.ts";
 import { commandResponseKey } from "../../src/types.ts";
@@ -53,6 +55,8 @@ async function withRuntimeTest(body) {
         runtime.registerOrchestrationVersioned(NAME, "1.0.82", durableSessionOrchestration_1_0_82);
         runtime.registerOrchestrationVersioned(NAME, "1.0.86", durableSessionOrchestration_1_0_86);
         runtime.registerOrchestrationVersioned(NAME, "1.0.87", durableSessionOrchestration_1_0_87);
+        runtime.registerOrchestrationVersioned(NAME, "1.0.88", durableSessionOrchestration_1_0_88);
+        runtime.registerOrchestrationVersioned(NAME, "1.0.89", durableSessionOrchestration_1_0_89);
         for (const name of ["recordSessionEvent", "updateCmsState", "loadKnowledgeIndex", "getWorkerSessionPolicy",
             "getOrchestrationStats", "releaseWorkspace", "checkWorkspace", HANDOFF_ACTIVITY_NAMES.listChildSessions,
             HANDOFF_ACTIVITY_NAMES.runTurn, HANDOFF_ACTIVITY_NAMES.runTurn2,
@@ -136,7 +140,7 @@ async function withRuntimeTest(body) {
         signal: createSessionSignal(name, options, { kind: "api", actorId: "fixture-operator" },
             { signalId: id, raisedAt: new Date().toISOString() }),
     });
-    const start = (client, input = {}, version = "1.0.87") => client.startOrchestrationVersioned(IID, NAME, {
+    const start = (client, input = {}, version = "1.0.89") => client.startOrchestrationVersioned(IID, NAME, {
         sessionId: SID, config: {}, isSystem: true, blobEnabled: true, idleTimeout: -1, prompt: "Wait for ready", ...input,
     }, version);
     try {
@@ -156,7 +160,7 @@ async function withRuntimeTest(body) {
 }
 
 describe.concurrent("durable signals on the native runtime", () => {
-    it.each(["1.0.82", "1.0.86"])("replays upstream %s unchanged, rejects signals there, then upgrades at CAN to 1.0.87", { timeout: 60_000 }, async sourceVersion => {
+    it.each(["1.0.82", "1.0.86", "1.0.87", "1.0.88"])("replays upstream %s unchanged, rejects signals there, then upgrades at CAN to 1.0.89", { timeout: 60_000 }, async sourceVersion => {
         await withRuntimeTest(async ({ createWorker, stop, statusUntil, start, turns, forceCan, instanceId, sessionId }) => {
             const original = await createWorker("main", false);
             const workspace = sourceVersion === "1.0.86" ? { schema: 1, root: "fixture", folder: "repo" } : undefined;
@@ -176,7 +180,7 @@ describe.concurrent("durable signals on the native runtime", () => {
             // This ordinary legacy turn kept its affinity: a different worker
             // must wait for the native ownership lease (about 30 seconds).
             await statusUntil(upgraded.client, async status => status?.status === "idle"
-                && (await upgraded.client.getInstanceInfo(instanceId)).orchestrationVersion === "1.0.87", 45_000);
+                && (await upgraded.client.getInstanceInfo(instanceId)).orchestrationVersion === "1.0.89", 45_000);
             const historicalTurn = sourceVersion === "1.0.82" ? TURN_CONTROL_ACTIVITY_NAMES.runTurn : COMPOSITION_TURN_ACTIVITY_NAMES.runTurn;
             expect(turns.map(turn => turn.name)).toEqual([historicalTurn, historicalTurn]);
             expect(turns.every(turn => !turn.config.durableSignals)).toBe(true);
@@ -392,7 +396,7 @@ describe.concurrent("durable signals on the native runtime", () => {
     it("preserves an ordinary signal wait across worker replacement without turning it into a race", { timeout: 45_000 }, async () => {
         await withRuntimeTest(async ({ createWorker, start, stop, statusUntil, enqueueSignal, turns }) => {
             const old = await createWorker("signal-first");
-            await start(old.client, {}, "1.0.87");
+            await start(old.client, {}, "1.0.89");
             const pending = await statusUntil(old.client, status => status?.signalWait && status.status === "waiting");
             expect(pending.signalWait.mode).toBeUndefined();
             expect(turns[0].name).toBe(SIGNAL_ACTIVITY_NAMES.runTurn);

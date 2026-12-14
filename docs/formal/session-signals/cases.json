@@ -337,9 +337,9 @@
     "module": "RollingDeploy",
     "config": "deploy.recreate.cfg",
     "expected": "PASS",
-    "note": "Reuse the existing generic deployment model: symbols 82/83 stand for 1.0.86/1.0.87; two workers, abandon cap 2.",
+    "note": "Reuse the existing generic deployment model: symbols 82/83 stand for 1.0.86/1.0.89; two workers, abandon cap 2.",
     "tlc": {
-      "comment": "PASS: Reuse the existing generic deployment model: symbols 82/83 stand for 1.0.86/1.0.87; two workers, abandon cap 2.",
+      "comment": "PASS: Reuse the existing generic deployment model: symbols 82/83 stand for 1.0.86/1.0.89; two workers, abandon cap 2.",
       "spec": "LiveSpec",
       "constants": {
         "Strategy": "\"recreate\"",
@@ -362,9 +362,9 @@
     "module": "RollingDeploy",
     "config": "deploy.two-phase.cfg",
     "expected": "PASS",
-    "note": "Reuse the existing generic deployment model: symbols 82/83 stand for 1.0.86/1.0.87; two workers, abandon cap 2.",
+    "note": "Reuse the existing generic deployment model: symbols 82/83 stand for 1.0.86/1.0.89; two workers, abandon cap 2.",
     "tlc": {
-      "comment": "PASS: Reuse the existing generic deployment model: symbols 82/83 stand for 1.0.86/1.0.87; two workers, abandon cap 2.",
+      "comment": "PASS: Reuse the existing generic deployment model: symbols 82/83 stand for 1.0.86/1.0.89; two workers, abandon cap 2.",
       "spec": "LiveSpec",
       "constants": {
         "Strategy": "\"two-phase\"",
@@ -387,9 +387,9 @@
     "module": "RollingDeploy",
     "config": "deploy.one-phase.cfg",
     "expected": "violation of Inv_NoPoison",
-    "note": "Reuse the existing generic deployment model: symbols 82/83 stand for 1.0.86/1.0.87; two workers, abandon cap 2.",
+    "note": "Reuse the existing generic deployment model: symbols 82/83 stand for 1.0.86/1.0.89; two workers, abandon cap 2.",
     "tlc": {
-      "comment": "violation of Inv_NoPoison: Reuse the existing generic deployment model: symbols 82/83 stand for 1.0.86/1.0.87; two workers, abandon cap 2.",
+      "comment": "violation of Inv_NoPoison: Reuse the existing generic deployment model: symbols 82/83 stand for 1.0.86/1.0.89; two workers, abandon cap 2.",
       "spec": "Spec",
       "constants": {
         "Strategy": "\"one-phase\"",

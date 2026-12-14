@@ -1,9 +1,10 @@
 # Durable signals: waits, cancellation and version hand-off
 
-These models bind the integrated orchestration 1.0.87 to code commit
-`c209b62973dbc7435f26c16b5098ee8045933826`. The previous upstream 1.0.86
-handler remains registered and frozen. See
-[the action correspondence](CORRESPONDENCE-c209b629.md).
+The refreshed model checks the integrated orchestration 1.0.89 and the
+88-to-89 hand-off, retaining upstream's immutable 1.0.82–1.0.88 handlers.
+The previous 86-to-87 check was bound to code commit
+`c209b62973dbc7435f26c16b5098ee8045933826`; see its historical
+[action correspondence](CORRESPONDENCE-c209b629.md).
 The [85-to-86 correspondence](CORRESPONDENCE-32662381.md) is historical.
 The earlier [1.0.84 correspondence](CORRESPONDENCE-9b44e791.md) is historical;
 upstream has since released its own 1.0.84, 1.0.85 and 1.0.86.
@@ -14,8 +15,8 @@ This is a bounded model check, not a proof of the TypeScript implementation.
 |---|---|---|
 | `SignalWait` | One parked wait; one arrival each of Stop, accepted input, matching signal and timeout; time 0..3, deadline 2; one continue-as-new. Ordinary waits interrupt/resume; explicit races choose one winner. | 2 PASS, 4 deliberate violations |
 | `WaitScopes` | One observed wait, one replacement (wait IDs 1/2 or turn 7), one stale timer and one Stop request. A stale request cannot cancel the replacement. | 1 PASS, 3 deliberate violations, 1 implementation-shaped comparison |
-| `SignalHandoff` | One 86-to-87 hand-off; historical replay, 19 abstract durable-state tokens including two unread inputs, title lock and tool bindings, and activation of signals only on the new handler. | 1 PASS, 2 deliberate violations, 1 implementation-shaped comparison |
-| `RollingDeploy` | Existing generic model reused unchanged: two workers, abandonment cap 2, one tagged turn and one affinity lock. Here its symbols 82/83 denote actual versions 86/87. | 2 PASS, 1 expected deployment hazard |
+| `SignalHandoff` | One 88-to-89 hand-off; historical replay, 21 abstract durable-state tokens including two unread inputs, title lock and tool bindings, and activation of signals only on the new handler. | 1 PASS, 2 deliberate violations, 1 implementation-shaped comparison |
+| `RollingDeploy` | Existing generic model reused unchanged: two workers, abandonment cap 2, one tagged turn and one affinity lock. Here its symbols 82/83 denote actual versions 88/89. | 2 PASS, 1 expected deployment hazard |
 
 The waiting liveness cases assume weak fairness of `Tick`, `Decide` and
 `Return`; they do not force free Stop/input/signal arrivals. The hand-off
@@ -25,7 +26,7 @@ The passing deployment cases assume weak fairness of deployment actions
 and `LockLapse`, and check eventual turn execution. The one-phase hazard
 case checks safety with `Spec`, without fairness.
 
-## Recorded results
+## Historical recorded results
 
 2026-12-07, TLC 2.19 (`tla2tools` 1.7.4), Java 17, two TLC workers:
 **18 of 18 cases matched their expectations: 6 PASS, 12 expected safety

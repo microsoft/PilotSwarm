@@ -90,6 +90,19 @@ describe("native task observation", () => {
         expect(h.summaries().at(-1).model).toBe("actual-critic");
     });
 
+    it("maps an SDK 2 runtime model id of any length to the catalog name before clipping it", async () => {
+        vi.useFakeTimers();
+        const runtimeId = `azure-openai/${"x".repeat(300)}`;
+        const row = { type: "agent", id: "agent", toolCallId: "call", status: "running", resolvedModel: runtimeId };
+        const h = harness({ list: async () => ({ tasks: [row] }) },
+            { catalogModel: model => model === runtimeId ? "catalog/model" : model });
+        h.start();
+        h.emit("session.background_tasks_changed");
+        await vi.advanceTimersByTimeAsync(600);
+        expect(h.tick().tasks[0].model).toBe("catalog/model");
+        h.observer.finish();
+    });
+
     it("coalesces bursts, refreshes once more after an in-flight change, and bounds progress", async () => {
         vi.useFakeTimers();
         let release;

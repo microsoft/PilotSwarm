@@ -1,4 +1,4 @@
-/** Migration 0107: bounded webhook history; delivery and creation identities never expire. */
+/** Migration 0112: bounded webhook history; delivery and creation identities never expire. */
 export function webhookRetentionMigration(schema: string): string[] {
     const s = `"${schema.replace(/"/g, '""')}"`;
     return [`

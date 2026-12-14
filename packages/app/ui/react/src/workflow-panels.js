@@ -579,6 +579,9 @@ export function WorkflowNodeSummary({ selected, nodes, select, openSession = nul
     const visit = workflowNodeDetailsVisit(selected, { runId, selection, branch, replay });
     const visitReceive = selected.kind === "receive"
         ? workflowNodeSummary(selected, { execution: visit ?? current, sessionName }).receive : null;
+    const visitDecision = summary.decision
+        ? (visit && visit !== current ? workflowNodeSummary(selected, { execution: visit }).decision : summary.decision)
+        : null;
     const io = visit ? workflowVisitIo(selected, visit, { recorded: workflowRecordedVisit(visits, visit), atMs: replay?.frame?.atMs ?? null,
         numberOf: rerun?.numberOf ?? null, workflowNumber: rerun?.workflowNumber ?? null }) : null;
     const apart = summary.result && (!io || (!replay && io.output.kind === "pending" && summary.result.executionId !== io.id)) ? summary.result : null;
@@ -610,26 +613,26 @@ export function WorkflowNodeSummary({ selected, nodes, select, openSession = nul
                     ? `${visitReceive.taken.contract} from ${visitReceive.taken.senderName}`
                     : visitReceive.taken.contract,
                 { "data-fact": "receive-taken" }) : null,
-            summary.decision ? fact("Type", "Decision", { "data-fact": "decision-type" }) : null,
-            summary.decision?.model ? fact("Model", summary.decision.model, { "data-fact": "decision-model" }) : null,
-            summary.decision?.questionType ? fact("Question", summary.decision.questionType === "noul" ? "Yes or no"
-                : summary.decision.questionType[0].toUpperCase() + summary.decision.questionType.slice(1), { "data-fact": "decision-question" }) : null,
-            summary.decision?.threshold !== null && summary.decision?.threshold !== undefined
-                ? fact("Threshold", workflowDecisionPercentage(summary.decision.threshold), { "data-fact": "decision-threshold" }) : null,
-            summary.decision ? fact("Outcome", summary.decision.outcome, { "data-fact": "decision-outcome" }) : null,
-            summary.decision?.uncertain !== null && summary.decision?.uncertain !== undefined
-                ? fact("Uncertain", summary.decision.uncertain ? "Yes" : "No", { "data-fact": "decision-uncertain" }) : null,
-            summary.decision?.confidence ? fact("Confidence", summary.decision.confidence, { "data-fact": "decision-confidence" }) : null,
-            summary.decision?.probabilities?.length
-                ? fact("Probabilities", summary.decision.probabilities
+            visitDecision ? fact("Type", "Decision", { "data-fact": "decision-type" }) : null,
+            visitDecision?.model ? fact("Model", visitDecision.model, { "data-fact": "decision-model" }) : null,
+            visitDecision?.questionType ? fact("Question", visitDecision.questionType === "noul" ? "Yes or no"
+                : visitDecision.questionType[0].toUpperCase() + visitDecision.questionType.slice(1), { "data-fact": "decision-question" }) : null,
+            visitDecision?.threshold !== null && visitDecision?.threshold !== undefined
+                ? fact("Threshold", workflowDecisionPercentage(visitDecision.threshold), { "data-fact": "decision-threshold" }) : null,
+            visitDecision ? fact("Outcome", visitDecision.outcome, { "data-fact": "decision-outcome" }) : null,
+            visitDecision?.uncertain !== null && visitDecision?.uncertain !== undefined
+                ? fact("Uncertain", visitDecision.uncertain ? "Yes" : "No", { "data-fact": "decision-uncertain" }) : null,
+            visitDecision?.confidence ? fact("Confidence", visitDecision.confidence, { "data-fact": "decision-confidence" }) : null,
+            visitDecision?.probabilities?.length
+                ? fact("Probabilities", visitDecision.probabilities
                     .map(item => `${item.label} ${workflowDecisionPercentage(item.probability)}`).join(" · "), { "data-fact": "decision-probabilities" }) : null,
-            summary.decision?.score !== null && summary.decision?.score !== undefined
-                ? fact("Score", String(summary.decision.score), { "data-fact": "decision-score" }) : null,
-            summary.decision?.levels?.length
-                ? fact("Levels", summary.decision.levels
+            visitDecision?.score !== null && visitDecision?.score !== undefined
+                ? fact("Score", String(visitDecision.score), { "data-fact": "decision-score" }) : null,
+            visitDecision?.levels?.length
+                ? fact("Levels", visitDecision.levels
                     .map(item => `${item.label} ${workflowDecisionPercentage(item.probability)}`).join(" · "), { "data-fact": "decision-levels" }) : null,
-            summary.decision?.latency ? fact("Latency", summary.decision.latency, { "data-fact": "decision-latency" }) : null),
-        summary.decision?.warning ? h("p", { className: "ps-wf-muted", role: "status", "data-field": "decision-warning" }, summary.decision.warning) : null,
+            visitDecision?.latency ? fact("Latency", visitDecision.latency, { "data-fact": "decision-latency" }) : null),
+        visitDecision?.warning ? h("p", { className: "ps-wf-muted", role: "status", "data-field": "decision-warning" }, visitDecision.warning) : null,
         io ? h(WorkflowVisitSection, { key: io.id, io, result: !result, runId, executionValues, onReadWholeValue, onOpenOrigin: openSession }) : null,
         result ? h("div", { className: `ps-wf-result${result.error ? " is-error" : ""}`, "data-fact": "result" },
             h("h3", null, result.label),

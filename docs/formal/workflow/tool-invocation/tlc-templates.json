@@ -1,0 +1,8 @@
+{
+  "WorkflowToolInvocation": {
+    "indent": 4,
+    "constants": ["Owners", "Attempts", "Fault"],
+    "lists": "block",
+    "deadlockFirst": false
+  }
+}

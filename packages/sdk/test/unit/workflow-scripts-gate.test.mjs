@@ -228,9 +228,9 @@ test("d52e5ed2: a session definition's Start gates the revision it would start b
 });
 
 // Stage 2.4 (PR 235 2b893906): Start keeps spawn_agent's limits, after the scripts gate and before the binding is captured or
-// anything is made: a session at the deepest level starts no Workflow, and a session with 50 running children (sub-agents and
-// active Workflows) starts no more. A repeat of a start that made its Workflow is not refused by it.
-test("stage 2.4: Start keeps spawn_agent's depth limit and its budget of 50 running children", async () => {
+// anything is made: a session at the deepest level starts no Workflow, and a session with 100 non-ended children (sub-agents
+// and active Workflows) starts no more. A repeat of a start that made its Workflow is not refused by it.
+test("stage 2.4: Start keeps spawn_agent's depth limit and its budget of 100 non-ended children", async () => {
     const compiled = compileWorkflow(WAIT_YAML);
     let running = 0;
     let made = null;
@@ -283,17 +283,17 @@ test("stage 2.4: Start keeps spawn_agent's depth limit and its budget of 50 runn
     }
     level = 0;
     hasWorkflow = false;
-    running = 50;
+    running = 100;
     const full = await start({ nestingLevel: 1 });
     assert.equal(full?.code, "CHILD_LIMIT");
-    assert.match(full.message, /^This session already has 50 running sub-agents and Workflows \(max 50\)\. .* Nothing was started\.$/);
+    assert.match(full.message, /^This session already has 100 sub-agents and active Workflows that have not ended, idle ones included \(max 100\)\. .* Nothing was started\.$/);
     assert.equal(captured, 0, "refused before the binding is captured");
-    // A level-1 session with 49 running children goes on (to the store that throws here).
-    running = 49;
+    // A level-1 session with 99 non-ended children goes on (to the store that throws here).
+    running = 99;
     assert.match(String((await start({ nestingLevel: 1 }))?.message), /was used$/);
     assert.equal(captured, 1);
     // A repeat of a start whose Workflow exists is answered as before, whatever the budget now (S2RT-F5: from its pin).
-    running = 50;
+    running = 100;
     made = { workflowSessionId: "w", state: "published", sessionDefinitionId: "def-1", sessionRevision: 1 };
     assert.match(String((await start({ nestingLevel: 1 }))?.message), /was used$/);
 });

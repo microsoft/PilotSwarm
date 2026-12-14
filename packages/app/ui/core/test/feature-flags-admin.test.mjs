@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { PilotSwarmUiController, appReducer, createInitialState, createStore, selectAdminConsole } from "../src/index.js";
-import { FeatureFlagsPanel, featureWorkerStatus } from "../../react/src/feature-flags-panel.js";
+import { FeatureFlagsPanel, copilotSdkOverrideText, featureWorkerStatus } from "../../react/src/feature-flags-panel.js";
 import { projectWorker } from "../../../../sdk/api/src/admin-diagnostics.js";
 
 // Generic flag machinery runs on a normal (not always-on) flag.
@@ -210,6 +210,20 @@ test("delivery accepts only lossless positive BIGINT revisions and separates old
         assert.equal(result.updated, 0); assert.equal(result.unknown, 1, "malformed revisions must stay unknown");
         assert.equal(result.capable, 1, "configuration capability is separate from revision validity");
     }
+});
+
+test("copilot.sdk_v2 names the workers whose PILOTSWARM_COPILOT_SDK_V2 override beats the switch", () => {
+    const SDK = "copilot.sdk_v2";
+    const sdkFlag = flag("5", { featureKey: SDK });
+    const row = (id, copilotSdkOverride, extra) => telemetryWorker(id, { supportedKeys: [SDK], appliedRevisions: { [SDK]: "5" },
+        ...(copilotSdkOverride !== undefined ? { copilotSdkOverride } : {}) }, extra);
+    const status = featureWorkerStatus(sdkFlag, [row("a", "v1"), row("b", "v2"), row("c"), row("d", "bogus"),
+        row("e", "v1", { phase: "draining" })], NOW);
+    assert.equal(status.sdkForcedV1, 1); assert.equal(status.sdkForcedV2, 1);
+    assert.equal(copilotSdkOverrideText(sdkFlag, status),
+        "1 of 4 reporting workers always use Copilot SDK 1; 1 of 4 reporting workers always use Copilot SDK 2. The worker setting overrides this switch there.");
+    assert.equal(copilotSdkOverrideText(sdkFlag, featureWorkerStatus(sdkFlag, [row("c")], NOW)), null, "no override, no note");
+    assert.equal(copilotSdkOverrideText(flag("5"), status), null, "other flags never show it");
 });
 
 test("delivery counts recent ready workers and separates unknown, stale, draining, and unsupported reports", () => {

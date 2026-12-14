@@ -748,7 +748,7 @@ Sub-agents are first-class orchestration state. The parent tracks them in
 
 | Action | Effect |
 |---|---|
-| `spawn_agent` | enforce nesting cap (`MAX_NESTING_LEVEL = 2`) and count cap (`MAX_SUB_AGENTS = 50`); resolve agent definition if `agentName` given; build child config (model / tools / system message); `manager.spawnChildSession`; push entry; queueFollowup `[SYSTEM: Sub-agent spawned…]` |
+| `spawn_agent` | enforce nesting cap (`MAX_NESTING_LEVEL = 2`) and count cap (`MAX_SUB_AGENTS = 100`); resolve agent definition if `agentName` given; build child config (model / tools / system message); `manager.spawnChildSession`; push entry; queueFollowup `[SYSTEM: Sub-agent spawned…]` |
 | `message_agent` | `manager.sendToSession(child, msg)` |
 | `check_agents` | poll `getSessionStatus` for each tracked agent, update local status, return summary as followup |
 | `list_sessions` | `manager.listSessions(filters)` and return as followup |
@@ -828,8 +828,14 @@ termination string (`"done"` / `"cancelled"` / `"deleted"` / `"failed"`).
 `runLoop` returns it on the next check.
 
 For `delete`, `cancelSession` additionally enumerates descendants via
-`getDescendantSessionIds` and calls `deleteSession` on each before deleting
-self.
+`getDescendantSessionIds` and calls `deleteSession` on each (non-fatal) before
+deleting self with `{ skipOrchestrationCancel: true }` (v1.0.88). The shared
+`deleteSession` activity retries transient PostgreSQL faults under
+`cmsRetryCritical`. On self-delete success, `cancelSession` writes the
+`"Session deleted"` command response and sets `orchestrationResult = "deleted"`.
+If self-delete still fails after retries, `cancelSession` writes an error
+command response, publishes `customStatus.status = "failed"`, attempts
+`updateCmsState(..., "failed", ...)`, and sets `orchestrationResult = "failed"`.
 
 ---
 
@@ -948,10 +954,14 @@ Except on Windows, the worker also kills what each shell left behind:
   deadline, so nothing is signalled after the caller gives up.
 - An eviction sweep tears down up to eight sessions at a time.
 
-This also works when the worker is PID 1 of its container, as in the deploy
-images. A killed process whose parent has gone is reaped only if PID 1 is a
-reaping init, such as `tini` or `docker run --init`. Otherwise it stays a
-zombie, which holds only its PID slot.
+This also works when the worker runs as PID 1 of a custom container. The
+deploy images (`deploy/Dockerfile.worker` and `deploy/Dockerfile.portal`)
+install `tini` and run it as PID 1 (`ENTRYPOINT ["tini", "--", "node", ...]`),
+so orphaned processes killed during teardown are reaped instead of staying as
+zombies. In a custom container whose PID 1 does not reap, run it with
+`docker run --init`, use a reaping init, or enable
+`shareProcessNamespace: true`; otherwise a killed orphan stays a zombie and
+holds only its PID slot.
 
 **Shutdown.** A running turn must still be ended by `CopilotClient.stop()`,
 which aborts it so the attempt saves nothing. Cancelling its shells first

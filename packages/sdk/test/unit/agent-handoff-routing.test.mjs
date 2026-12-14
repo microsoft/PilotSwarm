@@ -9,7 +9,7 @@ const { OrchestrationContext } = createRequire(import.meta.url)("duroxide");
 const context = () => new OrchestrationContext({ instanceId: "parent", executionId: "1", orchestrationName: "test", orchestrationVersion: "1.0.82" });
 const wire = (value) => JSON.parse(JSON.stringify(value));
 
-test("registry retains 1.0.82 through 1.0.86 separately and activates 1.0.87 as latest", () => {
+test("registry retains 1.0.82 through 1.0.86 separately and activates 1.0.89 as latest", () => {
     const latest = DURABLE_SESSION_ORCHESTRATION_REGISTRY.at(-1);
     assert.equal(latest.handler.name, `durableSessionOrchestration_${latest.version.replaceAll(".", "_")}`);
     assert.equal(DURABLE_SESSION_ORCHESTRATION_REGISTRY.find(r => r.version === "1.0.82").handler.name, "durableSessionOrchestration_1_0_82");
@@ -17,7 +17,7 @@ test("registry retains 1.0.82 through 1.0.86 separately and activates 1.0.87 as 
     assert.equal(DURABLE_SESSION_ORCHESTRATION_REGISTRY.find(r => r.version === "1.0.84").handler.name, "durableSessionOrchestration_1_0_84");
     assert.equal(DURABLE_SESSION_ORCHESTRATION_REGISTRY.find(r => r.version === "1.0.85").handler.name, "durableSessionOrchestration_1_0_85");
     assert.equal(DURABLE_SESSION_ORCHESTRATION_REGISTRY.find(r => r.version === "1.0.86").handler.name, "durableSessionOrchestration_1_0_86");
-    assert.equal(latest.version, "1.0.87");
+    assert.equal(latest.version, "1.0.89");
 });
 
 test("legacy proxy descriptors retain their serialized names, inputs and affinity, without tags", () => {

@@ -35,8 +35,13 @@ import { decisionDefaultProviderRoutingMigration } from "./migrations/decision-d
 import { workflowChildWorkflowsMigration } from "./migrations/workflow-child-workflows-0103.js";
 import { workflowRerunMigration } from "./migrations/workflow-rerun-0104.js";
 import { catalogAndEventWakeMigration } from "./migrations/catalog-and-event-wake-0105.js";
-import { webhooksMigration } from "./migrations/webhooks-0106.js";
-import { webhookRetentionMigration } from "./migrations/webhook-retention-0107.js";
+import { copilotSdkV2FlagMigration } from "./migrations/copilot-sdk-v2-flag-0106.js";
+import { turnControlSoftDeleteMigration } from "./migrations/turn-control-soft-delete-0107.js";
+import { decisionPerformanceMigration } from "./migrations/decision-performance-0108.js";
+import { turnControlAttemptFenceMigration } from "./migrations/turn-control-attempt-fence-0109.js";
+import { webhooksMigration } from "./migrations/webhooks-0111.js";
+import { webhookRetentionMigration } from "./migrations/webhook-retention-0112.js";
+import { sessionEventsAfterSeqZeroMigration } from "./migrations/session-events-after-seq-zero-0110.js";
 
 /**
  * Return the ordered list of CMS migrations for a given schema.
@@ -452,8 +457,13 @@ export function CMS_MIGRATIONS(schema: string): MigrationEntry[] {
         { version: "0103", name: "workflow_child_workflows", sql: workflowChildWorkflowsMigration(schema) },
         { version: "0104", name: "workflow_rerun", steps: workflowRerunMigration(schema) },
         { version: "0105", name: "session_catalog_perf_and_event_notify", sql: catalogAndEventWakeMigration(schema) },
-        { version: "0106", name: "durable_webhooks", sql: webhooksMigration(schema) },
-        { version: "0107", name: "webhook_retention", steps: webhookRetentionMigration(schema) },
+        { version: "0106", name: "copilot_sdk_v2_flag", sql: copilotSdkV2FlagMigration(schema) },
+        { version: "0107", name: "turn_control_soft_delete", sql: turnControlSoftDeleteMigration(schema) },
+        { version: "0108", name: "decision_performance", steps: decisionPerformanceMigration(schema) },
+        { version: "0109", name: "turn_control_attempt_fence", sql: turnControlAttemptFenceMigration(schema) },
+        { version: "0110", name: "session_events_after_seq_zero", sql: sessionEventsAfterSeqZeroMigration(schema) },
+        { version: "0111", name: "durable_webhooks", sql: webhooksMigration(schema) },
+        { version: "0112", name: "webhook_retention", steps: webhookRetentionMigration(schema) },
     ];
 }
 

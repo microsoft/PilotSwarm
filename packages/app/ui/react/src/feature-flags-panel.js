@@ -28,7 +28,9 @@ export function featureWorkerStatus(flag, workers = [], now = Date.now()) {
         }
         const capability = eligible && validState && ["sync", "off"].includes(state.nativeCapability)
             ? state.nativeCapability : "unknown";
-        return { workerNodeId: worker.workerNodeId, phase: worker.phase, recent, eligible, delivery, capability,
+        const sdkOverride = eligible && validState && ["v1", "v2"].includes(state.copilotSdkOverride)
+            ? state.copilotSdkOverride : null;
+        return { workerNodeId: worker.workerNodeId, phase: worker.phase, recent, eligible, delivery, capability, sdkOverride,
             revision: validState && validRevision(state.appliedRevisions[flag.featureKey]) ? state.appliedRevisions[flag.featureKey] : null,
             refreshError: eligible && validState && (state.hasRefreshError === true || typeof state.lastError === "string" && state.lastError.length > 0) };
     });
@@ -40,10 +42,21 @@ export function featureWorkerStatus(flag, workers = [], now = Date.now()) {
         capable: eligible.filter(report => report.capability === "sync").length,
         incapable: eligible.filter(report => report.capability === "off").length,
         capabilityUnknown: eligible.filter(report => report.capability === "unknown").length,
+        sdkForcedV1: eligible.filter(report => report.sdkOverride === "v1").length,
+        sdkForcedV2: eligible.filter(report => report.sdkOverride === "v2").length,
         refreshErrors: eligible.filter(report => report.refreshError).length,
         stale: reports.filter(report => !report.recent && report.phase !== "draining").length,
         draining: reports.filter(report => report.phase === "draining").length,
         other: reports.filter(report => report.recent && !report.eligible && report.phase !== "draining").length };
+}
+
+/** copilot.sdk_v2 only: a worker override beats this setting on that worker. */
+export function copilotSdkOverrideText(flag, status) {
+    if (flag.featureKey !== "copilot.sdk_v2" || !status.eligible) return null;
+    const parts = [];
+    if (status.sdkForcedV1) parts.push(`${status.sdkForcedV1} of ${status.eligible} reporting workers always use Copilot SDK 1`);
+    if (status.sdkForcedV2) parts.push(`${status.sdkForcedV2} of ${status.eligible} reporting workers always use Copilot SDK 2`);
+    return parts.length ? `${parts.join("; ")}. The worker setting overrides this switch there.` : null;
 }
 
 function deliveryText(status, workersError) {
@@ -176,6 +189,7 @@ function FeatureFlagRow({ flag, mode, busy, saving, controller, workers, workers
             conflict ? h("button", { type: "button", className: "ps-mini-button", disabled: busy || conflictNeedsRefresh,
                 onClick: () => controller.reviewFeatureDraft(flag.featureKey) }, "Review latest settings") : null),
         isAdmin ? h("p", { className: "ps-feature-delivery", role: "status" }, deliveryText(status, workersError)) : null,
+        copilotSdkOverrideText(flag, status) ? h("p", { className: "ps-feature-delivery ps-feature-override", role: "status" }, copilotSdkOverrideText(flag, status)) : null,
         h("details", { className: "ps-feature-details" }, h("summary", null, "Technical details"),
             h("p", null, h("code", null, flag.featureKey), ` · Saved revision ${flag.revision}`),
             h("p", null, "Workers normally check for settings changes within 20 seconds. Settings delivery does not confirm that each session has refreshed its tools."),

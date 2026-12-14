@@ -2,7 +2,7 @@
 
 Durable signals let an authorized caller resume a session waiting for an
 external event, without polling or running model turns while it is parked.
-They require orchestration **1.0.87 or later** and a signal-capable worker.
+They require orchestration **1.0.89 or later** and a signal-capable worker.
 
 This is the durable-wait foundation of [#79](https://github.com/affandar/PilotSwarm/issues/79).
 [Webhook ingress](webhooks.md) adds opt-in public capability URLs,
@@ -60,7 +60,7 @@ behavior.
 
 ## Race signals against user input
 
-Orchestration **1.0.87+** includes `wait_for_any` on the same capability-routed
+Orchestration **1.0.89+** includes `wait_for_any` on the same capability-routed
 `pilotswarm.signals.v1` turns as `wait_for_signal`. It accepts the same 1-8 names, optional timeout,
 and reason as `wait_for_signal`, but the first winner ends the wait:
 
@@ -166,7 +166,7 @@ supported boundary. They are not injected into an in-flight call. At dispatch,
 queued interactive input precedes matching signals, and a matching signal is
 checked before a queued timeout. Timeout records are bound to wait IDs so stale
 timers cannot complete a replacement wait. The explicit typed race result and
-full loser-disposition contract are provided by `wait_for_any` on 1.0.87+.
+full loser-disposition contract are provided by `wait_for_any` on 1.0.89+.
 
 Payload fields never choose the owner, destination session, agent, model,
 provider, namespace, tools, or credentials. Signal turns are runtime-attributed,
@@ -204,7 +204,7 @@ the corresponding management/Web API/MCP reads.
 
 ## Rollout and coverage
 
-Main's Workflow-intake-capable, non-signal 1.0.85 handler is frozen alongside earlier
+Main's non-signal 1.0.88 handler is frozen alongside earlier
 versions. Older executions keep their prior scheduling behavior until their
 existing continue-as-new upgrade boundary; a raise to an
 older decoder fails explicitly rather than disappearing into its queue.
@@ -212,17 +212,17 @@ Signal-aware run-turn and epoch-start activities require
 `pilotswarm.signals.v1`, so an old worker cannot claim them. Older run-turn
 activities retain their original names, payloads, and tool declarations.
 All signals, explicit races and webhook prompt dispatch ship together in the
-single new 1.0.87 handler under `orchestration/`. The new frozen directory
-is upstream's `orchestration_1_0_86/`; there is no intermediate signal-only
+single new 1.0.89 handler under `orchestration/`. The new frozen directory
+is upstream's `orchestration_1_0_88/`; there is no intermediate signal-only
 snapshot or separate race release.
 
 Earlier unmerged drafts used version numbers that now belong to upstream
 releases, including 1.0.80 for signals and webhooks. Those draft-test histories
 are not supported by this release. Use fresh isolated state for draft testing;
 do not reset an ordinary upstream deployment or reuse the old draft lab.
-Upstream's retained released histories from 1.0.82 through 1.0.86 remain supported by their unchanged
+Upstream's retained released histories from 1.0.82 through 1.0.88 remain supported by their unchanged
 freezes. Workspace support still starts at 1.0.80; signals, races and webhook
-prompt dispatch require 1.0.87. Earlier versions below the 1.0.82 compatibility
+prompt dispatch require 1.0.89. Earlier versions below the 1.0.82 compatibility
 floor require the explicit legacy build documented in the contributor guide.
 
 `durable-signals.test.js` covers envelopes, limits, FIFO, deduplication,

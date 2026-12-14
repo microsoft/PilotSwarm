@@ -229,9 +229,9 @@ The stored `controllerVersion` is the run's admission version for its whole life
 ### Durable signals and webhooks
 
 Signals, `wait_for_any` and webhook prompt dispatch require orchestration
-1.0.87+ and explicit `pilotswarm.signals.v1` turn routing. Historical V4/V5/V6
+1.0.89+ and explicit `pilotswarm.signals.v1` turn routing. Historical V4/V5/V6
 activity names, inputs and tools remain unchanged, regardless of session
-configuration. Preserve upstream's released 1.0.82–1.0.86 trees and the
+configuration. Preserve upstream's released 1.0.82–1.0.88 trees and the
 1.0.82 compatibility floor; do not retain intermediate draft signal handlers.
 Preserve wait IDs and absolute deadlines across interruption and continue-as-new,
 bounded payload slots, metadata-only status/audit, typed winners, explicit loser

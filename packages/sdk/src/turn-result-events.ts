@@ -35,11 +35,18 @@ export const STREAMING_EVENT_TYPES: ReadonlySet<string> = new Set([
     // Tool-call argument streaming fragments. The assembled call is recorded
     // as tool.execution_start.
     "assistant.tool_call_delta",
+    // Live output of a running shell command, in chunks of up to 4 KB, from
+    // the session or (native.) from a native sub-agent. The Copilot SDK marks
+    // it ephemeral. A command that keeps running after the bash tool returns
+    // can send a million chunks in one turn and fill the worker heap (#471).
+    // The tool's result is recorded as tool.execution_complete.
+    "tool.shell_output",
+    "native.tool.shell_output",
 ]);
 
 /**
  * Event types ManagedSession does not keep in a turn's collected events: the
- * streaming types, and `model.messages_snapshot`, a full copy of the
+ * streaming types and `model.messages_snapshot`, a full copy of the
  * conversation (1–14 MB each in the data behind #121). Nothing in the turn
  * reads them back. Live consumers still get them through `onEvent`.
  */

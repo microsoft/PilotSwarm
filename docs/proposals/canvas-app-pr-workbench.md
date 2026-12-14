@@ -191,7 +191,7 @@ replies.
 |---|---|---|
 | Bake into the document | 900 KB doc | works for small PRs; makes the app unpublishable (data-baked) and re-authored on every redraw |
 | KV values | 16 KB each, 1000 keys, **2 MB total** | wrong lane — burns the collaborative budget on static bytes |
-| `update_canvas` ticks | 32 KB merged | far too small |
+| `update_canvas` ticks | 64 KB merged (32 KB at the time; 64 KB since #390) | far too small |
 | `fetch` from the page | **impossible** — sandbox has no `allow-same-origin`, no network | measured: 0 network calls in the real app |
 | Ask the agent per file | one LLM turn | seconds-to-minutes and real tokens, to expand a file |
 
