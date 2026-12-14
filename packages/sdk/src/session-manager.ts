@@ -4262,7 +4262,7 @@ export class SessionManager {
         // "me" context: never a tool, a cluster-only server or a published package's server. Its Workflow and agent-step
         // bindings attach nothing, as before.
         const identityOwnSelections = identityRestricted && !agentBinding && !workflowBinding;
-        const attached = isServiceSession || isTunerSession || agentCeiling || (identityRestricted && !identityOwnSelections) ? { tools: [], mcpServers: {}, unavailable: [], fingerprint: "" }
+        const attached = isServiceSession || isTunerSession || (identityRestricted && !identityOwnSelections) || agentCeiling ? { tools: [], mcpServers: {}, unavailable: [], fingerprint: "" }
             : bindCapabilities(getSources(), capabilityOwner,
                 identityOwnSelections ? identityMcpSelections(selections, getSources(), this.workerDefaults.mcpIdentityContexts) : selections,
                 originalTools, originalMcp, capabilityAgent);
@@ -4578,15 +4578,15 @@ export class SessionManager {
         const identityContext: IdentityToolPolicyContext = config.workflowAgentChild ? "workflow-agent-step" : catalogRow?.parentSessionId ? "sub-agent" : "root";
         const identityFlags = { canvas: config.identityTreeCanvas === true, facts: false,
             workflows: config.identityTreeWorkflows === true, delegatedApp: true };
-        const identityPlatformTools = identityRestricted
-            ? identityToolPolicy((workflowToolAllowlist ?? [...pilotswarmDeclaredNames]).filter(name =>
-                pilotswarmDeclaredNames.has(name.startsWith("custom:") ? name.slice("custom:".length) : name)), identityContext, identityFlags)
-            : null;
+        const sessionToolAllowlist = identityRestricted
+            ? [...identityToolPolicy((workflowToolAllowlist ?? [...pilotswarmDeclaredNames]).filter(name =>
+                pilotswarmDeclaredNames.has(name.startsWith("custom:") ? name.slice("custom:".length) : name)), identityContext, identityFlags),
+            ...identityMcpToolAllowlist(Object.keys(effectiveMcpServers), workflowToolAllowlist)]
+            : workflowToolAllowlist;
+        // An agent's tool ceiling cuts what the session would otherwise be offered; it never adds a tool.
         const agentToolAllowlist = agentCeiling
-            ? agentCeilingToolAllowlist(agentCeiling, identityPlatformTools ?? workflowToolAllowlist, Object.keys(effectiveMcpServers), workflowToolAllowlist)
-            : identityRestricted
-                ? [...identityPlatformTools!, ...identityMcpToolAllowlist(Object.keys(effectiveMcpServers), workflowToolAllowlist)]
-                : workflowToolAllowlist;
+            ? agentCeilingToolAllowlist(agentCeiling, sessionToolAllowlist, Object.keys(effectiveMcpServers), workflowToolAllowlist)
+            : sessionToolAllowlist;
         const nativeLimit = nativeWorkflowToolLimit(config.workflowToolLimit);
         const bindingFingerprint = bindingFingerprintDigest(buildBindingFingerprintInput({
             capabilityFingerprint: config.capabilityFingerprint,

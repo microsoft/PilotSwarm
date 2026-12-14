@@ -1126,6 +1126,14 @@ export async function validateAgentPackageDir(
                 }
             }
         }
+        // schemaVersion 6 (toolCeiling, rootOnly) restricts deployment agents only: a package agent never carries it.
+        agents = agents.filter((agent) => {
+            if ((agent.schemaVersion ?? 1) < 6) return true;
+            const f = path.basename(agent.sourcePath ?? `${agent.name}.agent.md`);
+            err(errors, "unsupported_agent_schema_version",
+                `agents/${f}: schemaVersion ${agent.schemaVersion} is not supported in a package (use 1, 2, 3, 4, or 5)`, `agents/${f}`);
+            return false;
+        });
         const reserved = new Set((opts.reservedAgentNames ?? []).flatMap((n) => agentNameVariants(n)));
         const seenNames = new Map<string, string>();
         for (const agent of agents) {

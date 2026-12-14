@@ -21,7 +21,7 @@ const ALLOWED = [
     ["session-manager.ts", "identityOwnerTokenToolNames()", "credential swap: offer the delegated tools this worker registered"],
     ["session-manager.ts", "const attached = isServiceSession || isTunerSession || (identityRestricted && !identityOwnSelections)",
         "capability attachment: only the session's own selections, narrowed to deployment MCP servers of the me context (identityMcpSelections); no tool"],
-    ["session-manager.ts", "const agentToolAllowlist = identityRestricted", "applies identityToolPolicy"],
+    ["session-manager.ts", "const sessionToolAllowlist = identityRestricted", "applies identityToolPolicy"],
 ];
 
 function sourceFiles(dir) {
