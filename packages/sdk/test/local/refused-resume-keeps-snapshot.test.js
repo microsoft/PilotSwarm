@@ -923,7 +923,55 @@ describe("issue 520 fix2 (P1): partial filesystem discard leaves no stale metada
     });
 });
 
-describe("issue 520 fix2 (P2): stores without conditional discard and payloads without snapshot coordinates match main on reused session ids", () => {
+describe("issue 520 fix3 (Fix A limit): fixed-name legacy snapshot (no tarFile) keeps main's two-file window", () => {
+    it("pins observed behavior: failed meta.json unlink after fixed-name archive unlink leaves stale gzip metadata if a brotli legacy write is interrupted", async () => {
+        const w = twoWorkers();
+        const storeDir = path.join(w.root, "session-store");
+        // Seed a pre-protocol fixed-name gzip legacy snapshot (no tarFile field, codec: "gzip").
+        makeSessionLayout(w.a.sessionStateDir, w.sessionId, "old-gzip-turn");
+        await w.a.store.checkpoint(w.sessionId);
+        const fixedTar = path.join(storeDir, `${w.sessionId}.tar.gz`);
+        const metaPath = path.join(storeDir, `${w.sessionId}.meta.json`);
+        const meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+        delete meta.tarFile;
+        meta.codec = "gzip";
+        fs.writeFileSync(metaPath, JSON.stringify(meta));
+        expect(await w.a.store.probeSnapshot(w.sessionId)).toMatchObject({ exists: true, legacy: true, version: 0 });
+
+        // Partial discard: S.tar.gz unlinks first, then meta.json unlink fails with EBUSY.
+        const realUnlink = fs.unlinkSync.bind(fs);
+        let failedMeta = false;
+        const spy = vi.spyOn(fs, "unlinkSync").mockImplementation((target) => {
+            if (!failedMeta && path.resolve(String(target)) === path.resolve(metaPath)) {
+                failedMeta = true;
+                throw Object.assign(new Error("EBUSY: resource busy"), { code: "EBUSY" });
+            }
+            return realUnlink(target);
+        });
+        try {
+            await expect(w.a.store.discardSnapshot(w.sessionId, { version: 0 })).rejects.toThrow("EBUSY");
+        } finally {
+            spy.mockRestore();
+        }
+        expect(failedMeta).toBe(true);
+        expect(fs.existsSync(fixedTar)).toBe(false);
+        expect(fs.existsSync(metaPath)).toBe(true);
+        expect((await w.a.store.probeSnapshot(w.sessionId)).exists).toBe(false);
+
+        // Simulate an interrupted brotli legacy write: new brotli bytes land at S.tar.gz before meta.json is renamed.
+        // (Main has this same two-file window in writeLegacySnapshot.)
+        const bId = `rr-${randomUUID()}`;
+        makeSessionLayout(w.b.sessionStateDir, bId, "new-brotli-turn");
+        await w.b.store.checkpoint(bId);
+        fs.copyFileSync(path.join(storeDir, `${bId}.tar.gz`), fixedTar);
+
+        // Observed today: probe sees exists:true with stale gzip metadata over brotli bytes, so hydrate fails gzip decode.
+        expect(await w.b.store.probeSnapshot(w.sessionId)).toMatchObject({ exists: true, legacy: true, version: 0 });
+        await expect(w.b.store.hydrateSnapshot(w.sessionId)).rejects.toThrow();
+    });
+});
+
+describe("issue 520 fix3 (P2): non-conditional paths match main at main's open boundary", () => {
     /** Custom legacy SessionStateStore double (no versioned methods, no discardSnapshot). */
     function customLegacyStore() {
         const stored = new Map();
@@ -957,13 +1005,9 @@ describe("issue 520 fix2 (P2): stores without conditional discard and payloads w
         };
     }
 
-    it("custom legacy SessionStateStore: reused session id whose first turn saves nothing does not keep the earlier conversation", async () => {
-        const w = twoWorkers();
-        const legacyStore = customLegacyStore();
-        legacyStore.stored.set(w.sessionId, "earlier-conversation");
-
-        // Real SessionManager wired to the custom legacy SessionStateStore.
-        const manager = new SessionManager(undefined, legacyStore, {
+    /** Real SessionManager wired to an arbitrary store, with controllable ensureClient. */
+    function managerWithStore(w, store, { failClient = false } = {}) {
+        const manager = new SessionManager(undefined, store, {
             nativeSubagents: "off",
             modelProviders: new ModelProviderRegistry({ providers: [{
                 id: "fixture", type: "openai", baseUrl: "http://127.0.0.1:9/v1", apiKey: "synthetic",
@@ -973,15 +1017,24 @@ describe("issue 520 fix2 (P2): stores without conditional discard and payloads w
         manager.setToolRegistry(new Map(), { staticNames: new Set() });
         manager.setFactStore({ readFacts: async () => ({ count: 0, facts: [] }) });
         const sdkSession = () => ({ disconnect: async () => {}, on() {}, rpc: { tools: { initializeAndValidate: async () => {} } } });
-        manager.ensureClient = async () => ({ createSession: async () => sdkSession(), resumeSession: async () => sdkSession() });
+        manager.ensureClient = failClient
+            ? async () => { throw new Error("SDK client init failed"); }
+            : async () => ({ createSession: async () => sdkSession(), resumeSession: async () => sdkSession() });
+        return manager;
+    }
 
+    it("custom legacy SessionStateStore: reused session id with a stopped first turn removes the earlier copy and turn 2 does not restore it", async () => {
+        const w = twoWorkers();
+        const legacyStore = customLegacyStore();
+        legacyStore.stored.set(w.sessionId, "earlier-conversation");
+
+        const manager = managerWithStore(w, legacyStore);
         const run = activity(w, {
             store: legacyStore,
             open: async (options, h) => {
-                await manager.getOrCreate(w.sessionId, { model: "fixture:gpt-5.6-terra", workingDirectory: w.root }, options);
+                await manager.getOrCreate(w.sessionId, { model: "fixture:gpt-5.6-terra", workingDirectory: w.root }, { ...options, lockHeld: false });
                 return h.session;
             },
-            // User stops the fresh first turn before it saves anything.
             turn: async () => ({ type: "cancelled", content: "", events: [] }),
         });
 
@@ -989,19 +1042,21 @@ describe("issue 520 fix2 (P2): stores without conditional discard and payloads w
 
         expect(await legacyStore.exists(w.sessionId)).toBe(false);
         expect(legacyStore.calls.some(([op]) => op === "delete")).toBe(true);
+        // Cold worker turn 2: nothing left in store to hydrate.
+        await expect(legacyStore.hydrate(w.sessionId)).rejects.toThrow("not found");
     });
 
-    it("custom versioned store without optional discardSnapshot: reused session id whose first turn saves nothing removes the earlier snapshot", async () => {
+    it("custom versioned store without optional discardSnapshot: reused session id with a successful stopped first turn removes the earlier snapshot (as on main)", async () => {
         const w = twoWorkers();
         await saveTurn(w.a, w.sessionId, "old-1", "old-turn");
         fs.rmSync(w.a.sessionDir, { recursive: true, force: true });
 
         const storeWithoutDiscard = customVersionedStoreWithoutDiscard(w.a.store);
-        const manager = realManager(w);
+        const manager = managerWithStore(w, storeWithoutDiscard);
         const run = activity(w, {
             store: storeWithoutDiscard,
-            open: async (_options, h) => {
-                await openAsFirstTurn(manager, w);
+            open: async (options, h) => {
+                await manager.getOrCreate(w.sessionId, { model: "fixture:gpt-5.6-terra", workingDirectory: w.root }, { ...options, lockHeld: false });
                 return h.session;
             },
             turn: async () => ({ type: "cancelled", content: "", events: [] }),
@@ -1010,39 +1065,108 @@ describe("issue 520 fix2 (P2): stores without conditional discard and payloads w
         await run.h.runTurn(w.sessionId, { turnIndex: 0, snapshot: { turnKey: "new-1" } }, "runTurnV4");
 
         expect((await w.a.store.probeSnapshot(w.sessionId)).exists).toBe(false);
+        // Cold worker turn 2 preamble finds nothing stored (does not restore earlier conversation).
+        const turn2Pre = await runTurnPreamble(w.b.ctx("new-2"));
+        expect(turn2Pre.kind).toBe("fresh");
     });
 
-    it("payload without snapshot coordinates on a built-in store: reused session id whose first turn saves nothing removes the earlier snapshot", async () => {
+    it("custom versioned store without optional discardSnapshot: a replacement saved after the row read is kept when the open fails (as on main)", async () => {
         const w = twoWorkers();
         await saveTurn(w.a, w.sessionId, "old-1", "old-turn");
         fs.rmSync(w.a.sessionDir, { recursive: true, force: true });
 
-        const manager = realManager(w);
+        const baseStore = customVersionedStoreWithoutDiscard(w.a.store);
+        let probed = false;
+        const storeWithoutDiscard = {
+            ...baseStore,
+            probeSnapshot: async (...args) => {
+                const res = await baseStore.probeSnapshot(...args);
+                probed = true;
+                return res;
+            },
+        };
+        const manager = managerWithStore(w, storeWithoutDiscard, { failClient: true });
+        let savedReplacement = false;
+        const saveReplacementAfterProbe = async () => {
+            if (!probed || savedReplacement) return;
+            savedReplacement = true;
+            await saveTurn(w.b, w.sessionId, "new-1", "winner-replacement");
+        };
         const run = activity(w, {
-            open: async (_options, h) => {
-                await openAsFirstTurn(manager, w);
+            store: storeWithoutDiscard,
+            catalog: {
+                getSession: vi.fn(async () => {
+                    await saveReplacementAfterProbe();
+                    return { sessionId: w.sessionId, turnHigh: 0 };
+                }),
+            },
+            open: async (options, h) => {
+                await saveReplacementAfterProbe();
+                await manager.getOrCreate(w.sessionId, { model: "fixture:gpt-5.6-terra", workingDirectory: w.root }, { ...options, lockHeld: false });
+                return h.session;
+            },
+        });
+
+        await expect(
+            run.h.runTurn(w.sessionId, { turnIndex: 0, snapshot: { turnKey: "new-1" } }, "runTurnV4"),
+        ).rejects.toThrow("SDK client init failed");
+
+        const after = await stored(w);
+        expect(after.version).toBe(2);
+        expect(after.runs("winner-replacement")).toBe(1);
+    });
+
+    it("payload without snapshot coordinates on a built-in store: reused session id with a successful stopped first turn removes the earlier snapshot (as on main)", async () => {
+        const w = twoWorkers();
+        await saveTurn(w.a, w.sessionId, "old-1", "old-turn");
+        fs.rmSync(w.a.sessionDir, { recursive: true, force: true });
+
+        const manager = managerWithStore(w, w.a.store);
+        const run = activity(w, {
+            open: async (options, h) => {
+                await manager.getOrCreate(w.sessionId, { model: "fixture:gpt-5.6-terra", workingDirectory: w.root }, { ...options, lockHeld: false });
                 return h.session;
             },
             turn: async () => ({ type: "cancelled", content: "", events: [] }),
         });
 
-        // No snapshot field on the runTurn payload.
         await run.h.runTurn(w.sessionId, { turnIndex: 0 }, "runTurnV4");
 
         expect((await w.a.store.probeSnapshot(w.sessionId)).exists).toBe(false);
+        const turn2Pre = await runTurnPreamble(w.b.ctx("new-2"));
+        expect(turn2Pre.kind).toBe("fresh");
     });
 
-    it("custom versioned store without optional discardSnapshot still keeps a racing winner on a fresh session and a later turn", async () => {
+    it("payload without snapshot coordinates on a built-in store: a saved winner is kept when the open fails (as on main)", async () => {
         const w = twoWorkers();
-        const storeWithoutDiscard = customVersionedStoreWithoutDiscard(w.a.store);
+        await saveTurn(w.b, w.sessionId, "new-1", "saved-winner");
+
+        const manager = managerWithStore(w, w.a.store, { failClient: true });
+        const run = activity(w, {
+            open: async (options, h) => {
+                await manager.getOrCreate(w.sessionId, { model: "fixture:gpt-5.6-terra", workingDirectory: w.root }, { ...options, lockHeld: false });
+                return h.session;
+            },
+        });
+
+        await expect(
+            run.h.runTurn(w.sessionId, { turnIndex: 0 }, "runTurnV4"),
+        ).rejects.toThrow("SDK client init failed");
+
+        const after = await stored(w);
+        expect(after.version).toBe(1);
+        expect(after.runs("saved-winner")).toBe(1);
+    });
+
+    it("control (passes on 58d103f5 and 6e757678): a store with conditional discard keeps a racing winner on a fresh session and after a later turn starts", async () => {
+        const w = twoWorkers();
         const manager = realManager(w);
 
         // 1. Fresh session: preamble finds nothing stored; worker b saves v1 before worker a opens turn 0.
         const freshRun = activity(w, {
-            store: storeWithoutDiscard,
-            open: async (_options, h) => {
+            open: async (options, h) => {
                 await saveTurn(w.b, w.sessionId, "n1", "winner-turn-1");
-                await openAsFirstTurn(manager, w);
+                await manager.getOrCreate(w.sessionId, { model: "fixture:gpt-5.6-terra", workingDirectory: w.root }, { ...options, lockHeld: false });
                 return h.session;
             },
             turn: async () => ({ type: "cancelled", content: "", events: [] }),
@@ -1050,12 +1174,11 @@ describe("issue 520 fix2 (P2): stores without conditional discard and payloads w
         await freshRun.h.runTurn(w.sessionId, { turnIndex: 0, snapshot: { turnKey: "n1" } }, "runTurnV4");
         expect((await stored(w)).runs("winner-turn-1")).toBe(1);
 
-        // 2. Stale first attempt after turn 1 started (turnHigh === 1): row check prevents delete.
+        // 2. Stale first attempt after turn 1 started (turnHigh === 1): row check prevents discard.
         const staleRun = activity(w, {
-            store: storeWithoutDiscard,
             catalog: { getSession: vi.fn(async () => ({ sessionId: w.sessionId, turnHigh: 1 })) },
-            open: async (_options, h) => {
-                await openAsFirstTurn(manager, w);
+            open: async (options, h) => {
+                await manager.getOrCreate(w.sessionId, { model: "fixture:gpt-5.6-terra", workingDirectory: w.root }, { ...options, lockHeld: false });
                 return h.session;
             },
             turn: async () => ({ type: "cancelled", content: "", events: [] }),

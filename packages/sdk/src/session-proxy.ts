@@ -3253,32 +3253,15 @@ export function registerActivities(
         // A stale first attempt can find a later turn's save instead. A later turn starts (the row's turn high mark
         // grows) before it saves, so the row is read after the preamble: when a later turn has started, or the session
         // is deleted, nothing is discarded. An error here fails the attempt, which is retried.
+        // Conditional discard applies only when this attempt runs the versioned lifecycle protocol AND the store
+        // implements discardSnapshot. Every other path (custom legacy store, custom versioned store without
+        // discardSnapshot, or payload without snapshot coordinates) runs main's turn-0 reset inside getOrCreate.
+        const conditionalDiscardActive = Boolean(lifecycle && typeof lifecycle.store.discardSnapshot === "function");
         // TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtRemoveDir, FtReadRow
-        let firstTurnDiscardCtx: TurnLifecycleContext | null =
-            lifecycle?.foundSnapshot && input.turnIndex === 0 ? lifecycle : null;
-        if (!firstTurnDiscardCtx && !lifecycle && sessionStore && input.turnIndex === 0 && supportsVersionedSnapshots(sessionStore)) {
-            // Compatibility path: a payload without snapshot coordinates on a versioned store skipped the preamble.
-            // Probe the store so a reused session id discards its earlier snapshot before getOrCreate keeps it.
-            const epoch = input.transcriptEpoch ?? 0;
-            const probe = await sessionStore.probeSnapshot(input.sessionId, epoch);
-            if (probe.exists) {
-                firstTurnDiscardCtx = {
-                    store: sessionStore,
-                    sessionStateDir: sessionManager.getSessionStateDir(),
-                    sessionId: input.sessionId,
-                    expectedVersion: 0,
-                    turnKey: "",
-                    transcriptEpoch: epoch,
-                    dropWarmSession: () => sessionManager.dropWarmSession(input.sessionId),
-                    trace,
-                    foundSnapshot: { version: probe.version, ...(probe.turnKey ? { turnKey: probe.turnKey } : {}) },
-                };
-            }
-        }
-        if (firstTurnDiscardCtx) {
+        if (conditionalDiscardActive && lifecycle?.foundSnapshot && input.turnIndex === 0) {
             // The folder goes first (the open below would remove it): the preamble may have restored the earlier
             // use's conversation into it, and once nothing is stored a later turn would trust a clean folder.
-            await removeFolderOfEarlierUse(firstTurnDiscardCtx);
+            await removeFolderOfEarlierUse(lifecycle);
             const row = catalog
                 ? await cmsRetryCritical(
                     `runTurn.firstTurnDiscard getSession session=${input.sessionId}`,
@@ -3292,8 +3275,8 @@ export function registerActivities(
                 trace(`session=${input.sessionId} first turn: ${deleted ? "the session is deleted" : "a later turn has started"}; no stored snapshot is discarded`);
             } else {
                 // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open, OpenFail, DiscardFail
-                // TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtDiscardHead, FtDiscardDelete, FtDiscardFsProbe, FtDiscardFsUnlink, FtDiscardFallback
-                await discardSnapshotOfEarlierUse(firstTurnDiscardCtx);
+                // TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtDiscardHead, FtDiscardDelete, FtDiscardFsProbe, FtDiscardFsUnlink
+                await discardSnapshotOfEarlierUse(lifecycle);
             }
         }
         try {
@@ -3304,6 +3287,7 @@ export function registerActivities(
                 ...(epochCreate ? { epochStart: true } : {}),
                 trace,
                 lockHeld: true,
+                keepStoredSnapshot: conditionalDiscardActive,
                 ...(workflowAgentTools ? { workflowAgentTools } : {}),
             });
             activeSession = session;
@@ -3328,7 +3312,7 @@ export function registerActivities(
                 // the orchestration retries the turn under the same key.
                 if (lifecycle) {
                     // TLA+: docs/formal/session-consistency/TurnConsistency.tla Recov
-                    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtOpenRecover
+                    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtOpenRecoverProbe, FtOpenRecoverHydrate
                     const recoveredVersion = await attemptStoreRecovery(lifecycle).catch((storeRecoveryErr: any) => {
                         trace(
                             `session=${input.sessionId} snapshot-store recovery failed: ` +
@@ -3344,10 +3328,12 @@ export function registerActivities(
                         );
                         try {
                             // TLA+: docs/formal/session-consistency/TurnConsistency.tla Recov
+                            // TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtOpenRetry
                             session = await sessionManager.getOrCreate(input.sessionId, runConfig, {
                                 turnIndex: input.turnIndex,
                                 trace,
                                 lockHeld: true,
+                                keepStoredSnapshot: conditionalDiscardActive,
                                 ...(workflowAgentTools ? { workflowAgentTools } : {}),
                             });
                         } catch (resumeErr: any) {
@@ -3404,10 +3390,12 @@ export function registerActivities(
                 }
                 try {
                     // TLA+: docs/formal/session-consistency/TurnConsistency.tla Lossy
+                    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtLossyOpen
                     session = await measureLifecycle("hydration", () => sessionManager.getOrCreate(input.sessionId, runConfig, {
                         turnIndex: 0,
                         trace,
                         lockHeld: true,
+                        keepStoredSnapshot: conditionalDiscardActive,
                         ...(workflowAgentTools ? { workflowAgentTools } : {}),
                     }), () => "lossy_handoff");
                     activeSession = session;
@@ -3435,6 +3423,7 @@ export function registerActivities(
         // the turn-0 reset path cannot wipe it, before any body mutation.
         if (lifecycle) {
             // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open, Recov, Lossy
+            // TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtWriteSentinel
             writeTurnSentinel(
                 path.join(sessionManager.getSessionStateDir(), input.sessionId),
                 input.snapshot!.turnKey,
@@ -6042,6 +6031,7 @@ export function registerActivities(
                         turnIndex: input.turnIndex,
                         trace,
                         lockHeld: true,
+                        keepStoredSnapshot: conditionalDiscardActive,
                         ...(workflowAgentTools ? { workflowAgentTools } : {}),
                     });
                     activeSession = session;
@@ -6152,6 +6142,7 @@ export function registerActivities(
                         turnIndex: 0,
                         trace,
                         lockHeld: true,
+                        keepStoredSnapshot: conditionalDiscardActive,
                         ...(workflowAgentTools ? { workflowAgentTools } : {}),
                     }), () => "lossy_handoff");
                     activeSession = session;

@@ -46,7 +46,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { faultPoint } from "./fault-injection.js";
 import { measureLifecycle } from "./runtime-metrics.js";
-import { removeLocalSessionDir, type SessionStateStore } from "./session-store.js";
+import { removeLocalSessionDir } from "./session-store.js";
 import {
     SnapshotConflictError,
     clearTurnSentinel,
@@ -425,24 +425,11 @@ export async function runTurnPreamble(ctx: TurnLifecycleContext): Promise<TurnPr
  * retried. The caller removes the folder first (removeFolderOfEarlierUse).
  */
 // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open, OpenFail, DiscardFail
-// TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtDiscardHead, FtDiscardDelete, FtDiscardFsProbe, FtDiscardFsUnlink, FtDiscardFallback
+// TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtDiscardHead, FtDiscardDelete, FtDiscardFsProbe, FtDiscardFsUnlink
 export async function discardSnapshotOfEarlierUse(ctx: TurnLifecycleContext): Promise<boolean> {
     const found = ctx.foundSnapshot;
-    if (!found) return false;
+    if (!found || typeof ctx.store.discardSnapshot !== "function") return false;
     if (found.turnKey && found.turnKey === ctx.turnKey) return false;
-    if (typeof ctx.store.discardSnapshot !== "function") {
-        // Compatibility path for a versioned store without the optional conditional discardSnapshot:
-        // remove the earlier snapshot with SessionStateStore.delete, matching main on a reused session id
-        // while keeping the foundSnapshot, own-key and turn-high-mark guards.
-        const deletable = ctx.store as Partial<Pick<SessionStateStore, "delete">>;
-        if (typeof deletable.delete !== "function") return false;
-        await deletable.delete(ctx.sessionId, ctx.transcriptEpoch || undefined);
-        ctx.trace(
-            `session=${ctx.sessionId} first turn: deleted the stored snapshot v${found.version} of an earlier use ` +
-            "(store has no conditional discardSnapshot)",
-        );
-        return true;
-    }
     const discarded = await ctx.store.discardSnapshot(ctx.sessionId, found, ctx.transcriptEpoch);
     ctx.trace(
         discarded
@@ -479,7 +466,7 @@ export async function removeFolderOfEarlierUse(ctx: TurnLifecycleContext): Promi
  * the error fail the attempt, so that a stored snapshot is never replayed over.
  */
 // TLA+: docs/formal/session-consistency/TurnConsistency.tla Recov
-// TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtOpenRecover
+// TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtOpenRecoverProbe, FtOpenRecoverHydrate
 export async function attemptStoreRecovery(ctx: TurnLifecycleContext): Promise<number | null> {
     const probe = await ctx.store.probeSnapshot(ctx.sessionId, ctx.transcriptEpoch);
     if (!probe.exists) return null;
