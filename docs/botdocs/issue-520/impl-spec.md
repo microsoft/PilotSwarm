@@ -1,23 +1,23 @@
 # Issue 520: Guard-Only Implementation Spec
 
-**Status:** Bound to product commit `b48d49b6` on top of `main` (`498c7bf0`).
+**Status:** Bound to product commit `6951613a` on top of `main` (`498c7bf0`).
 
 This change modifies only two product files in `packages/sdk/src`.
 Every other product file equals `main` byte for byte.
 
 ## Product Changes
 
-Only `session-proxy.ts` changes runtime behavior; `session-lifecycle.ts` updates one JSDoc comment to match the guard contract.
+Only `session-proxy.ts` changes runtime behavior; `session-lifecycle.ts` updates one JSDoc comment.
 
 | File | Hunk | Why the Guard Needs It |
 |---|---|---|
-| `packages/sdk/src/session-proxy.ts` | Add private `buildStoredSnapshotResumeFailureMessage` | Builds a retryable error message that strips `SESSION_STATE_MISSING_PREFIX` and omits the version number so `401` cannot trip auth classification. |
-| `packages/sdk/src/session-proxy.ts` | Replace swallowing `try / catch` in `if (lifecycle)` refused-resume recovery | Rethrows probe or download failures; retries `getOrCreate` when `recoveredVersion != null`; preserves typed non-retryable or lock-timeout errors and wraps other second-open errors with `{ cause }`. |
-| `packages/sdk/src/session-lifecycle.ts` | Update `attemptStoreRecovery` JSDoc comment | Replaces the inaccurate comment that assumed every failure ended against an empty store. |
+| `packages/sdk/src/session-proxy.ts` | Add private constant `STORED_SNAPSHOT_RESUME_FAILURE_MESSAGE` | One fixed sentence with no session ID, version, digits, cause text, or classifier tokens so every guard throw takes the bounded generic retry path. |
+| `packages/sdk/src/session-proxy.ts` | Replace swallowing `try / catch` in `if (lifecycle)` refused-resume recovery | Traces and throws `STORED_SNAPSHOT_RESUME_FAILURE_MESSAGE` with `{ cause }` on probe/download errors or non-typed second-open errors; preserves the three typed second-open errors unchanged. |
+| `packages/sdk/src/session-lifecycle.ts` | Update `attemptStoreRecovery` JSDoc comment | Replaces the stale comment that assumed every failure ended against an empty store. |
 
 ## Restored Files
 
-Every file touched by earlier revisions of PR 525 for the conditional delete and reset redesign is restored byte for byte to `498c7bf0`.
+Every file touched by earlier revisions of PR 525 for conditional delete and reset redesign equals `498c7bf0` byte for byte.
 
 | Restored Path | Status Against `498c7bf0` |
 |---|---|
@@ -31,27 +31,30 @@ Every file touched by earlier revisions of PR 525 for the conditional delete and
 
 ## Execution Paths After the Guard
 
-When `getOrCreate` throws a missing-state or lost-session error in `runTurn` and `lifecycle` is present, four outcomes exist.
+When `getOrCreate` throws a missing-state or lost-session error in `runTurn` and `lifecycle` is present, six outcomes exist.
 
 | `attemptStoreRecovery` Outcome | Second `getOrCreate` Outcome | Activity Result |
 |---|---|---|
-| Throws (probe or download error) | Not called | Rethrows store error; snapshot stays intact; orchestration retries. |
-| Returns `null` (probe answered `!exists`) | Not called | Falls through to lossy replay (`turnIndex: 0`), unchanged from `main`. |
-| Returns version `v` (snapshot restored) | Succeeds | Runs turn on restored snapshot with `lifecycleBaseVersion = v` and `lifecycleRehydrated = true`. |
-| Returns version `v` (snapshot restored) | Throws typed binding or lock error | Rethrows unchanged so outer catch returns the exact typed activity result. |
-| Returns version `v` (snapshot restored) | Throws any other error | Throws `Error(buildStoredSnapshotResumeFailureMessage(...), { cause })`; snapshot stays intact; orchestration retries. |
+| Throws (probe or download error) | Not called | Traces session ID and cause; throws `STORED_SNAPSHOT_RESUME_FAILURE_MESSAGE` with `{ cause }`; generic bounded retry. |
+| Returns `null` (`!probe.exists`) | Not called | Falls through to lossy replay (`turnIndex: 0`), unchanged from `main`. |
+| Returns version `v` | Succeeds | Runs turn on restored snapshot with `lifecycleBaseVersion = v` and `lifecycleRehydrated = true`. |
+| Returns version `v` | Throws `PackageToolBindingError` or `BoundAgentPackageUnavailableError` | Rethrows unchanged; outer catch returns `{ type: "error", retryable: false }`. |
+| Returns version `v` | Throws `SessionLockAcquireTimeoutError` | Rethrows unchanged; outer catch records `session.error` (`session_lock_timeout`), updates CMS `error`, returns `{ type: "error" }`. |
+| Returns version `v` | Throws any other error | Traces session ID, version, and cause; throws `STORED_SNAPSHOT_RESUME_FAILURE_MESSAGE` with `{ cause }`; generic bounded retry. |
 
 ## Formal Model Alignment
 
-`TurnConsistency.tla` promotes the proposed `lossy-guard` switch to shipped mode flag `F520` (`TRUE` by default).
-Proposed switch `first-reset` stays unshipped in `Fixes`.
-All `// TLA+:` comments in `packages/sdk/src` map 1-to-1 to `CORRESPONDENCE-b48d49b6.md` (`118` rows, `118` comments, `0` differences in both default and `--lines` checks).
+`TurnConsistency.tla` promotes `lossy-guard` to shipped flag `F520` (`TRUE` by default) and keeps `first-reset` unshipped.
+Because every non-typed guard failure throws one fixed constant message, `Recov(w)`'s single bounded `Thrown(w)` transition matches the code.
+`Recov(w)` collapses probe, download, and second open into one step (no race coverage between them) and omits the three typed second-open errors.
+All `118` `// TLA+:` comments in `packages/sdk/src` match `CORRESPONDENCE-6951613a.md` (`0` differences in default and `--lines` checks).
 
 ## Source References
 
 | Item | Location | Commit |
 |---|---|---|
-| `buildStoredSnapshotResumeFailureMessage` | `packages/sdk/src/session-proxy.ts:1015-1025` | `b48d49b6` |
-| Guarded `if (lifecycle)` block | `packages/sdk/src/session-proxy.ts:3270-3314` | `b48d49b6` |
-| `attemptStoreRecovery` comment | `packages/sdk/src/session-lifecycle.ts:392-400` | `b48d49b6` |
-| Correspondence map | `docs/formal/session-consistency/CORRESPONDENCE-b48d49b6.md` | `8814645a` |
+| `STORED_SNAPSHOT_RESUME_FAILURE_MESSAGE` | `packages/sdk/src/session-proxy.ts:1015-1024` | `6951613a` |
+| Guarded `if (lifecycle)` block | `packages/sdk/src/session-proxy.ts:3270-3316` | `6951613a` |
+| Outer catch typed error handling | `packages/sdk/src/session-proxy.ts:6548-6585` | `6951613a` |
+| `attemptStoreRecovery` comment | `packages/sdk/src/session-lifecycle.ts:392-400` | `6951613a` |
+| Correspondence map | `docs/formal/session-consistency/CORRESPONDENCE-6951613a.md` | `098751f2` |
