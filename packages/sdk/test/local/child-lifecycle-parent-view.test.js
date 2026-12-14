@@ -179,8 +179,8 @@ describe('a parent sees a child lifecycle as the child left it', () => {
         expect(parent.runtime.state.pendingPrompt).toMatch(/spawn_agent failed/);
     });
 
-    it.each([[49, 'allowed'], [50, 'refused']])('with %i live children the next spawn is %s', (live, outcome) => {
-        expect(MAX_SUB_AGENTS).toBe(50);
+    it.each([[99, 'allowed'], [100, 'refused']])('with %i live children the next spawn is %s', (live, outcome) => {
+        expect(MAX_SUB_AGENTS).toBe(100);
         const others = Array.from({ length: live - 1 }, (_, i) => ({ sessionId: `k${i}`, orchId: `session-k${i}`, task: 't', status: 'running' }));
         const parent = parentAfter(null, { others });
         const spawn = () => parent.drive(handleSubAgentAction(parent.runtime, { type: 'spawn_agent', task: 'one more' }));
@@ -188,7 +188,7 @@ describe('a parent sees a child lifecycle as the child left it', () => {
             expect(spawn).toThrow('spawn_agent passed the sub-agent cap check');
         } else {
             spawn();
-            expect(parent.runtime.state.pendingPrompt).toMatch(/spawn_agent failed — you already have 50 /);
+            expect(parent.runtime.state.pendingPrompt).toMatch(/spawn_agent failed — This session already has 100 sub-agents and active Workflows that have not ended, idle ones included \(max 100\)/);
         }
     });
 
