@@ -10,7 +10,7 @@ In this file "main" means the bound code: main at `e5785173` with issue 520's ch
 |---|---|
 | Code the model is bound to | `9c9f6f01`: issue 520's change on main `e5785173` (after PR 505 and PR 455; orchestration 1.0.87). Release 0.8.25 (`e72cfe00`) has the source files of `e5785173`. |
 | The branch follows PR 526 (batch 3) | Section 12: what the merge changed under the model, and six cases that run with the switches of PR 526 on |
-| Last full TLC run | 2026-12-13, started 13:28 PST, on the merge with PR 526, TLC 2.19 (`tla2tools.jar` v1.7.4), `-workers 2 -Xmx2g` |
+| Last full TLC run | 2026-12-13, 13:31 to 14:15 PST, on the merge with PR 526, TLC 2.19 (`tla2tools.jar` v1.7.4), `-workers 2 -Xmx2g` |
 | Result | 217 cases: 217 of 217 as expected (69 pass, 148 expected violations), 0 timeouts. The 211 earlier cases end as in the run before: the same exit code, the same violated check, and the same state count for each pass. |
 | Plain-English version | [TurnConsistency.plain.md](TurnConsistency.plain.md) |
 | Promises, written first | [promises.md](promises.md) |
@@ -400,10 +400,10 @@ A passing case explored its whole state space. For a violation the count stops a
 | `wit.520-lossy-keeps` | witness | Head0 none, BStop 1, BLock 1, BCms 1, Fix hydrate-key | violation | violation of `W_NoLossyKeeps` | 217,465 (to the counterexample) | 5 | as expected |
 | `wit.fresh-by-design` | witness | Head0 none, BStop 1 | violation | violation of `W_NoFreshByDesign` | 162 (to the counterexample) | 1 | as expected |
 | `on526.guard-gives-up-read` | merged | MaxTurn 1, BRefuse 3, BStore 1, BRead 1, F317c, F466, Fix cond-upload and legacy-swap | passes | passes | 507 | 1 | as expected |
-| `on526.guard-gives-up-read.without-f466` | merged-twin | MaxTurn 1, BRefuse 3, BStore 1, BRead 1, F317c, Fix cond-upload and legacy-swap | violation | violation of `Inv_FailureStaysVisible` | 135 (to the counterexample) | 1 | as expected |
+| `on526.guard-gives-up-read.without-f466` | merged-twin | MaxTurn 1, BRefuse 3, BStore 1, BRead 1, F317c, Fix cond-upload and legacy-swap | violation | violation of `Inv_FailureStaysVisible` | 171 (to the counterexample) | 2 | as expected |
 | `on526.reuse-sweep` | merged | BStop 1, BSweep 1, BStore 1, Reuse0, F317c, F466, Fix cond-upload and legacy-swap | passes | passes | 3,770 | 2 | as expected |
 | `on526.reuse-upload` | merged | BRt 1, BSweep 1, Reuse0, F317c, F466, Fix cond-upload and legacy-swap | passes | passes | 1,872 | 2 | as expected |
-| `on526.reuse-upload.without-cond-upload` | merged-twin | BRt 1, BSweep 1, Reuse0, F317c, F466, Fix legacy-swap | violation | violation of `Prop_HeadKeepsTurns` | 397 (to the counterexample) | 1 | as expected |
+| `on526.reuse-upload.without-cond-upload` | merged-twin | BRt 1, BSweep 1, Reuse0, F317c, F466, Fix legacy-swap | violation | violation of `Prop_HeadKeepsTurns` | 338 (to the counterexample) | 2 | as expected |
 | `on526.reuse-upload-legacy` | merged | Head0 legacy, BRt 1, BSweep 1, Reuse0, F317c, F466, Fix cond-upload and legacy-swap | passes | passes | 1,850 | 2 | as expected |
 
 Groups: `promise` is main under a failure budget. `fix` adds a proposed fix that is not in the code.

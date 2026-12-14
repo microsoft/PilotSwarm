@@ -673,6 +673,16 @@ functions, its legacy write runs under its CAS lock, and the limits of that lock
 epoch `>= 1` chains; more than one session; eviction timers; whether the Copilot runtime resumes a partial folder (the
 model assumes that it does).
 
+Issue #520 (2026-12-13) adds a first turn's discard of an earlier use of the session id (`session-lifecycle.ts`
+`removeFolderOfEarlierUse` and `discardSnapshotOfEarlierUse`). In this model's terms it is a session reset, so it stays
+outside `SnapshotStore`; `TurnConsistency` (`docs/formal/session-consistency`) models it. Its folder removal goes
+through `discardLocalDir`: one rename, then the delete. Its delete in the store names the version and the turn key that
+the turn's start found, so a versioned commit that lands first is kept. An old-format snapshot has no version and no
+key: the discard does not tell one old-format upload from another. In `SessionBlobStore` the delete carries `If-Match`
+on the ETag of its own HEAD, and a legacy upload whose probe saw the head that the discard removed fails its condition
+and writes nothing. In `FilesystemSessionStore` both run under the CAS lock; its legacy write checks only that no
+versioned snapshot is stored, so it can write after a discard. No model input of this folder changed.
+
 ## 5. How to run
 
 Java 17 or later is required.

@@ -2,13 +2,44 @@
 
 Issue 520. Design: [design-spec.md](design-spec.md). Steps: [impl-spec.md](impl-spec.md). Tests: [test-spec.md](test-spec.md).
 
-Status: **IMPLEMENTED** (2026-12-13 PST). Approved in the second review round. Stacked on PR 514, branch `waldemort/issue-507-turn-consistency-model`, commit `43f1fe2d1`. Main is `e72cfe00e`.
+Status: **IMPLEMENTED** (2026-12-13 PST). Approved in the second review round. First built on PR 514, branch `waldemort/issue-507-turn-consistency-model`, commit `43f1fe2d1`. Rebuilt on 2026-12-13 on top of PR 526, branch `waldemort/batch3-2026-12`, commit `45a8509bd`: see "Rebuild on PR 526". Main is `e72cfe00e`.
 
 ## Summary
 
 A refused resume no longer ends in a lossy replay over an intact stored snapshot. The attempt fails with the snapshot kept, and the orchestration retries the turn.
 
 The open of a first turn deletes nothing in the store. A real first turn still removes the snapshot of an earlier use of its session id, by a delete with three conditions.
+
+## Rebuild on PR 526
+
+PR 526 is the batch pull request of seven other fixes. It holds PR 514, which this change was built on, and PR 508 (issue 317), which changes the same snapshot code. This change now follows PR 526 as its own pull request. The change of this pull request alone is the diff against `waldemort/batch3-2026-12`.
+
+| Item | Value |
+|---|---|
+| First merge | `b6fcf5a93`: the published head `b5fce6996` and the batch head `1dd043977`. A merge, not a rebase. |
+| Second merge | `351cdd98e`: the batch branch gained commits during the rebuild, up to `16d5b97d5`. They change issue 513's record of the opening prompt. |
+| Third merge | `45c9c4078`: the batch head `45a8509bd`, where the code of PR 526 is final. It removes issue 517 from the batch (the rule that drops an interrupted wait): an owner decision of 2026-12-13. |
+| Fourth merge | `7b79742a3`: the batch head `69160a225`, documents only. It changes no file under `packages/` and no model input. |
+| Textual conflicts | None in any of the four merges. Git merged the shared source files, the changelog and the model folders by itself. |
+| Earlier merge of the two lines | An earlier step merged the two lines once, on an older batch head. It made the same one code change. The other files of this change are equal to its result. |
+| Code changed after the merge | One function: `removeFolderOfEarlierUse` in `session-lifecycle.ts`. |
+| Existing test edited | One expected value in `workflow-intake-adoption.test.js`. Approved. |
+| New test | D7 in `refused-resume-keeps-snapshot.test.js`. |
+| `CHANGELOG.md` | Gains the entry of this change, in the "Unreleased" section that PR 526 writes. |
+
+### Where Both Changes Act on the Same Step
+
+A clean merge does not prove that two changes agree. Each place where both act on one step was read on the merged code.
+
+| Step | What PR 526 does there | What this change does there | Result |
+|---|---|---|---|
+| A session folder is discarded | Issue 317: one rule, `discardLocalDir`. The folder leaves its name by one rename and is deleted there. | The first-turn discard removed the folder of the earlier use with a delete in place. | **Changed.** The removal uses `removeLocalSessionDir`. Test D7 fails on the merge commit and passes now. |
+| The first-turn reset, `_resetSessionState` | Its folder delete uses the rename rule. | It takes the option to keep the stored snapshot. | Both hold in the merged function. No change. |
+| An old-format upload beside the discard, blob store | The upload carries the condition of its probe: `If-Match` on the probed ETag, or `If-None-Match: *`. | The discard deletes with `If-Match` on the ETag of its own HEAD, when that HEAD has the version and key that the turn's start found. | An upload whose probe saw the head that the discard removed fails its condition. A versioned commit is never discarded as another snapshot. An old-format snapshot has no version or key, so the discard does not tell two old-format uploads apart: follow-up. No change. |
+| The same, filesystem store | The upload and its check run under the CAS lock. The check reads the metadata file strictly and stops when it cannot. | The discard compares and deletes under the same lock. It reads the metadata file with the older, lenient read. | The two never interleave. Two gaps stay, on the filesystem store only. The upload can write after a discard. A metadata file that cannot be read can pass as an old-format snapshot. Follow-ups. No change. |
+| The first turn of a session, `runTurn` activity | Issue 513: the opening prompt is recorded at turn start. A returned error or a gate's wait says whether a record step confirmed the record (`promptRecorded`). | The first-turn discard runs before the open. A failed discard or a failed guard throws. | The discard and the guard are before the open. The record is after it. A thrown attempt returns no result, keeps its turn index and leaves the bit as it was, so its retry records the prompt once. Both read the session's row, each for its own question. No change. |
+| A session that deletes itself | Issue 193: the row is deleted and the orchestration is not cancelled. | The first-turn discard reads the row and skips a deleted session. | No change. |
+| Callers of the reset and of the store deletes | None added. | The two first-turn opens keep the snapshot. The explicit reset still deletes it. | Same call sites as on the published head. |
 
 ## What Changed and Why
 
@@ -33,7 +64,109 @@ The open of a first turn deletes nothing in the store. A real first turn still r
 
 ## Tests Run
 
-All commands ran on the builder pod `pse-devws2-builder-0`, in `/workspace/tasks/pilotswarm-issue-520`, on the published head. `git merge origin/main` reported that the branch was up to date: main is the parent of the base commit.
+### On the Rebuilt Head
+
+The full local suite ran on the builder pod `pse-devws2-builder-0`, in `/workspace/tasks/pilotswarm-issue-520-rebuild`, on commit `e31166b5c`. That commit is this change on the batch head `1dd043977`, and it holds every change of this pull request under `packages/`. The batch branch then gained commits. The section "After the Second Merge" has the tests that ran again on the final code.
+
+The first build of this change ran selected test files and missed the failing test of `workflow-intake-adoption.test.js`. This run is the repository's full local suite.
+
+| Item | Value |
+|---|---|
+| Command | `PS_TEST_SKIP_STALE_CLEANUP=1 PS_TEST_MAX_WORKERS=3 PILOTSWARM_TEST_RESULTS_DIR=<folder> ./scripts/run-tests.sh --all-providers`, after `npm run build`, `npm run lint` and `node scripts/check-repository-privacy.mjs` |
+| Providers | Local PostgreSQL 16.15 only. No HorizonDB settings file exists, so the script ends after the PostgreSQL phase. |
+| When | 2026-12-13, 10:08 to 12:13 PST, 125 minutes |
+| Node | 24.22.1. Every `PG*` and `AZURE_*` variable was unset first. |
+
+| Suite | Tests | Pass | Fail | Skipped |
+|---|---|---|---|---|
+| Build, lint and privacy check | not counted | Pass | 0 | 0 |
+| Deploy script tests | 448 | 405 | 0 | 43 |
+| MCP server unit tests | 3 | 3 | 0 | 0 |
+| SDK unit and API tests | 3,447 | 3,446 | 0 | 1 |
+| HorizonDB store unit tests | 42 | 42 | 0 | 0 |
+| App tests: host, CLI, web, UI core | 2,552 | 2,552 | 0 | 0 |
+| SDK integration tests on PostgreSQL (497 files) | 5,130 | 5,090 | 13 | 27 |
+
+The 5,090 passes include 2 tests that are written to fail (`it.fails`, findings F1 and F3). `workflow-intake-adoption.test.js` passes with the approved edit: 8 of 8.
+
+No failure comes from this change. All 13 failed tests call a live model. Three need a model that the pod's catalog does not have. The other ten waited for a model answer that came late or got HTTP 429 from the model endpoint.
+
+Each failure was run again, on the same pod.
+
+| Run | When (PST) | What ran |
+|---|---|---|
+| R1 | 12:17 to 12:38 | The eight files of failures 4 to 13, alone, on this head |
+| R2 | 12:38 to 13:03 | `wait-affinity`, `workflow-release-features-real-model` and `turn-control`, on this head and on the batch head `1dd043977` at the same time |
+| R3 | 13:05 to 13:14 | `turn-control`, on both heads at the same time |
+| R4 | 13:19 | Test 12 alone, on this head |
+
+In R2 and R3 both heads used the same model endpoint in the same minutes.
+
+| # | File and test | Error in the full run | Cause | Evidence |
+|---|---|---|---|---|
+| 1 | `model-catalog-truth.test.js`, "adopts the catalog model and records session.model_mismatch when the runtime config disagrees" | `target model resolves to an exact provider:model reference: Expected non-null value but got undefined` | Test environment | The pod's catalog has no `claude-sonnet-5`. The batch report lists the same failure on main. |
+| 2 | `model-selection.test.js`, "Different Models on Same Worker" | `configured Claude model for claude-sonnet-5: Expected non-null value but got undefined` | Test environment | The same |
+| 3 | `model-selection.test.js`, "Mid-Session Model Switch" | The same | Test environment | The same |
+| 4 | `durability.test.js`, "Durable Timer CMS States" | `did not reach state [waiting] within 30000ms. Current state: running` | Test environment | R1: 6 of 6 pass |
+| 5 | `session-policy-behavior.test.js`, "Orch Does Not Block Sub-Agent Spawns" | `Timeout waiting for response (180000ms)` | Test environment | R1: 21 of 21 pass |
+| 6 | `session-regen.test.js`, "regenerates in place" | `session.epoch_committed must be emitted by the new execution`; the test logged no outcome after 120 s | Test environment | R1: passes |
+| 7 | `turn-control.test.js`, "a steer during a multi-tool turn is delivered before the next model call" | `Timeout waiting for response (180000ms)` | Test environment | R1, R2 and R3: passes |
+| 8 | `wait-affinity.test.js`, "long wait rotates affinity by default" | `Test timed out in 180000ms` | Test environment | R1 and R2: passes |
+| 9 | `wait-affinity.test.js`, "long wait preserves affinity when requested" | `Timed out waiting for session … to reach status waiting` | Test environment; fails on the batch branch too | R2: passes on this head, and fails on the batch head with the same error |
+| 10 | `wait-interrupt.test.js`, "interrupt during wait emits a user-visible reply before resuming wait" | `Timed out waiting for initial waiting status` | Test environment | R1: passes |
+| 11 | `workflow-release-features-real-model.test.js`, "Sean: a named agent receives and calls a granted required tool" | `expected [ 'MODEL_HTTP_429' ] to deeply equal []` | Test environment; fails on the batch branch too | R2: passes on this head, and fails on the batch head with the same HTTP 429 |
+| 12 | The same file, "Sean: without a grant the tool is absent, and requiring it refuses Start" | The same | Test environment | R4: passes on this head, with 15 model requests and no 429. In the full run, in R1 and in R2 it got one HTTP 429 each time. In R2 the batch head got the same 429 in test 11. |
+| 13 | `sub-agents/check-agents.test.js`, "Check Agents Returns Status" | `Timeout waiting for response (180000ms)` | Test environment | R1: passes |
+
+Tests 11 and 12 fail when the model endpoint answers one request of the case with HTTP 429. The test's own recorder shows it: 1 answer of 23 to 31 was a 429, on this head and on the batch head alike.
+
+`turn-control.test.js` has 15 tests, and each of them waits for a live model. It failed one other test in R1 and two other tests in R2 on this head, each on a wait for the model. Each of those tests passes in the other runs. In R3 all 15 pass on this head and on the batch head.
+
+Not run: `npm run test:local:snapshot-blob`. It needs an Azure storage account, and the pod has none. It stays under "Before merge" in the pull request.
+
+### After the Later Merges
+
+The second merge brought issue 513's changes of `session-proxy.ts`, `orchestration/turn.ts` and `types.ts`, and new tests. This change touches `session-proxy.ts` in other places. The third merge removed issue 517: it changes `orchestration/queue.ts`, `turn.ts`, `agents.ts` and `types.ts`, and no file that this change edits.
+
+The same commands ran on the same pod after each of the two merges. The table has both results.
+The file count is the same by chance. The third merge removed one child test of the batch with issue 517, and `interrupted-wait-always-resumes.test.js` came in.
+
+| Command | On `351cdd98e` (second merge) | On `45c9c4078` (third merge, the final code) |
+|---|---|---|
+| `npm ci`, `npm run build`, `npm run lint`, `node scripts/check-repository-privacy.mjs` | Passed; 0 privacy findings | Passed; 0 privacy findings |
+| SDK unit and API tests (`node --test`) | 3,447 tests: 3,446 pass, 0 fail, 1 skipped | 3,447 tests: 3,446 pass, 0 fail, 1 skipped |
+| The affected local test files. They are this change's own tests, the snapshot and turn tests, and every `opening-prompt-*` and `workflow-intake-*` file. They include the child tests that the batch added. The final code adds `interrupted-wait-always-resumes.test.js`. | 27 files, 454 tests: 451 pass, 0 fail, 3 written to fail (`it.fails`) | 27 files, 449 tests: 446 pass, 0 fail, 3 written to fail (`it.fails`) |
+| `multi-worker.test.js`, the two first-turn and lossy-replay tests, live worker | 2 pass | 2 pass |
+| `session-failures.test.js`, the lossy-replay test, live worker | 1 pass | 1 pass |
+
+After the fourth merge (`7b79742a3`, documents only) the same commands ran once more: the same results as on `45c9c4078` in each row.
+
+The full local suite ran once, on `e31166b5c`. That base still held issue 517. It did not run again after the later merges. It takes two hours, and the task asks for the affected tests after a new batch commit.
+
+### Formal Models on the Rebuilt Head
+
+TLC 2.19, `-workers 2 -Xmx2g`, a limit of 2,400 seconds for each case. A case counts only when it ends as its case list expects.
+
+| Model folder | Cases | As expected | Pass | Expected violations | Timeouts | Longest case |
+|---|---|---|---|---|---|---|
+| `docs/formal/session-consistency` (`TurnConsistency`), run after the first merge; no later merge changed its inputs | 217 | 217 | 69 | 148 | 0 | 1,099 seconds |
+| `docs/formal/session-orchestration` (23 models, `SnapshotStore` and `OpeningPrompt` among them), on the final code `45c9c4078` | 364 | 364 | 143 | 221 | 0 | 912 seconds |
+| The same folder on the second merge `351cdd98e`, which still held issue 517 | 379 | 379 | 144 | 235 | 0 | 705 seconds |
+
+| Check | Result |
+|---|---|
+| The 211 `TurnConsistency` cases of the first build | Each ends as in the run on `b5fce6996`: the same exit code, the same violated check, and the same state count for each pass |
+| The 6 new `TurnConsistency` cases | Section 12 of the model's README. Two of them are twins that show which switch of PR 526 acts. |
+| `session-consistency/check-annotations.py`, on the final code | 119 rows with a comment, 119 comments in the code, 0 differences |
+| The `--lines` form of that check | Not applicable on the merged code: the code map's line numbers are those of `9c9f6f01`. The map says so. |
+| `session-orchestration` comments against the batch head `45a8509bd` | 65 comments (`SnapshotStore` 54, `OpeningPrompt` 8, `OwnedRetry` 3). The same actions above the same code lines. |
+| `check-packet.sh` in both folders | Passes: the case lists generate, and `SHA256SUMS` matches |
+
+This change edits no model input of `session-orchestration`: its README has one new paragraph, and `SHA256SUMS` is written again. The fourth merge added one more README row there. The model files, the case tables and the scripts have the checksums of the run.
+
+### On the First Build
+
+All commands ran on the builder pod `pse-devws2-builder-0`, in `/workspace/tasks/pilotswarm-issue-520`, on the head `b5fce6996` that was published first. `git merge origin/main` reported that the branch was up to date: main is the parent of the base commit.
 
 | Command | Result |
 |---|---|
@@ -73,6 +206,23 @@ The 211 model cases split into 65 that pass and 146 that end in their expected v
 
 The change after the approval is small. It adds one test case to a helper and corrects sentences in two documents. No product code changed after the reviewed head.
 
+### Review of the Rebuild
+
+A reviewer from another model family (GPT-6.2 Sol) read the rebuilt head `e31166b5c` and the draft documents. It did not run tests. Its verdict was "changes required", with eight findings. None is a fault of the merge. Three were wrong statements in the drafts, and they are corrected. The others exist without the rebuild, and they are follow-ups.
+
+| # | Finding | Where it comes from | What was done |
+|---|---|---|---|
+| 1 | The discard names an old-format snapshot as version 0 with no key. A second old-format upload looks the same, so the discard can delete it. | The design of this change, as approved in round 2 | Follow-up. On a first turn every old-format snapshot is a copy of an earlier use, or a folder that saved no turn. The delete before this change had no condition at all. |
+| 2 | The filesystem store's discard reads the metadata file leniently, and it ignores a failed unlink. | This change; the strict read is new in PR 526 | Follow-up. It needs a metadata file that cannot be read. The blob store, which production uses, has no such read. The draft sentence that said otherwise is corrected. |
+| 3 | A stale first attempt can still delete a save that a new key made at the same turn index. | Finding F18, known since round 2 | Follow-up, as before. The changelog sentence now says "under the same turn key". |
+| 4 | A returned error before the turn start marks the opening prompt as recorded. | PR 526, issue 513 | Outside this change. Reported to the coordinator for PR 526. |
+| 5 | The epoch reset and the corrupted-transcript reset still delete without a condition. | Main | Follow-ups. The second one was already listed. |
+| 6 | A leftover folder of an earlier use is trusted. | Finding F17, known | Follow-up, as before. |
+| 7 | The draft's three model cases did not reach the conditional upload or the swapping restore. | The draft | Correct. The cases were replaced: each names the switch that acts, and two have a twin that shows it. The limits are stated in the model's README. |
+| 8 | The draft diff had no generated case tables and checksums. | The review input only | The branch has them, and `check-packet.sh` passes. |
+
+The reviewer confirmed two points by reading the code. The new test D7 fails with a delete in place. The new expected value `[2]` hides no lost turn.
+
 ## Compatibility
 
 No existing surface changed: no SDK export, route, tool, flag, setting, event type, stored field, migration or orchestration code. The additions are an optional store method, an optional field on the lifecycle context and two helper functions.
@@ -82,6 +232,7 @@ No existing surface changed: no SDK export, route, tool, flag, setting, event ty
 | Rule | Why the fix needs it | What it touched | Approval |
 |---|---|---|---|
 | `existing-test-edit` | PR 514 wrote the promise tests of F2 and F11 with `it.fails`. They fail once the promise holds. | File `packages/sdk/test/local/turn-consistency-findings.test.js`, two tests. Each changes from `it.fails(` to `it(`. The assertions do not change. The file's header comment gains two lines. | Affan Dar, 2026-12-12 21:50 PST, for issue 520 only |
+| `existing-test-edit` | The test's session-manager double does no first-turn reset, so the folder of the lost attempts stayed. The fix moves the removal of that folder into the turn activity, which the test runs for real. | File `packages/sdk/test/local/workflow-intake-adoption.test.js`, case "lossy-fresh control". One expected value changes. Old: `[1, 2]`. New: `[2]`. A two-line comment says why. The fixture is not edited. | Affan Dar, 2026-12-13 08:14 PST, for issue 520 only |
 
 Every edited line of an existing test:
 
@@ -96,32 +247,38 @@ Every edited line of an existing test:
          expect(seen.turn1RunsInStore).toBe(1);
 ```
 
+```diff
+             expect(await h.snapshots.probe()).toMatchObject({ version: 2, turnKey: keyOf(fresh) });
+-            expect(h.snapshots.modelRuns().map(run => run.modelRun)).toEqual([1, 2]);
++            // Issue 520: the fresh attempt is a first turn, and the turn activity now removes the folder that the lost
++            // attempts left (the real session manager's first-turn open did that; this fixture's double does not).
++            expect(h.snapshots.modelRuns().map(run => run.modelRun)).toEqual([2]);
+```
+
+Why production behavior is the same. The check reads the model runs in the local session folder. The fresh attempt after the lossy handoff runs with turn index 0. On main the real session manager removes the folder at such an open (`getOrCreate`, turn index 0, `_resetSessionState`). The fixture replaces the session manager, and its double never removed the folder. With this change the turn activity removes it before the open, and the test runs that activity for real.
+
 | Check | Command | Result |
 |---|---|---|
-| Test files that differ from the base of this change | `git diff --stat 43f1fe2d1..HEAD -- packages/sdk/test` | Three files: the new test file, the file above, and the conformance helper with added lines only |
-| Lines of the edited existing test | `git diff 43f1fe2d1..HEAD -- packages/sdk/test/local/turn-consistency-findings.test.js` | The six changed lines above |
-| The same against main | `git diff --stat origin/main...HEAD -- packages/sdk/test` and `git diff origin/main...HEAD -- packages/sdk/test` | They also list the tests that PR 514 added, because this change is stacked on it |
+| Test files that differ from the batch branch | `git diff --stat origin/waldemort/batch3-2026-12..HEAD -- packages/sdk/test` | Four files: the new test file, the two edited files above, and the conformance helper with added lines only |
+| Lines of the edited existing tests | `git diff origin/waldemort/batch3-2026-12..HEAD -- packages/sdk/test/local/turn-consistency-findings.test.js packages/sdk/test/local/workflow-intake-adoption.test.js` | The changed lines above: six in the first file, one changed and two added in the second |
+| The same against main | `git diff --stat origin/main...HEAD -- packages/sdk/test` | It also lists the tests of PR 526, because this change follows it |
 
-No other existing test, fixture, snapshot or helper behavior is edited or deleted. `CHANGELOG.md` is not edited.
+No other existing test, fixture, snapshot or helper behavior is edited or deleted.
 
-## Changelog entry
+## Changelog Entry
 
-```markdown
-### Fixed
-
-- A refused resume no longer ends in a lossy replay that deletes the session's stored snapshot. When the Copilot SDK
-  refuses to resume a session and the snapshot store still holds its snapshot, the turn's attempt now fails with the
-  snapshot kept, and the orchestration retries it (3 attempts, then state `error`). The lossy replay runs only when
-  nothing is stored. (#520)
-- The open of a session's first turn no longer deletes the stored snapshot without a condition. A first turn discards
-  only the snapshot that its own start found, when that is not a save of the same turn, no later turn has started and
-  the store still holds exactly it. A stale first attempt can no longer delete the snapshot that the retry saved. (#520)
-```
+`CHANGELOG.md` has the entry now, in the "Unreleased" section that PR 526 writes: "A refused resume keeps the session's stored snapshot". The first build did not edit the file and kept the text here.
 
 ## Follow-ups
 
 | Follow-up | Why |
 |---|---|
+| Give the discard an identity for old-format snapshots | An old-format snapshot has no version or key. The blob store can carry the ETag of the turn's first probe; the filesystem store needs an equal identity. |
+| Filesystem store: a strict head read in the discard, and no swallowed unlink error | The discard uses the lenient metadata read. PR 526 added a strict read for the legacy write only. |
+| Filesystem store: a legacy write after a discard | Its check is "no versioned snapshot is stored". The blob store's upload is bound to the ETag of its probe. |
+| The epoch reset deletes its epoch's chain with no condition | `_resetSessionStateForEpoch`. It is on main. |
+| Bind the default cases of the turn consistency model to the merged code | They describe `9c9f6f01`: issue 520 on main, without issue 466 and the rest of issue 317. That needs four switches on in every case, new left-out lists and new line numbers in the code map. PR 526 has the same gap for its own cases. |
+| Finding F17, a second way | A crashed restore leaves the folder of the earlier use. The idle cleanup uploads it after the first turn's discard. The trace was seen while the merged cases were chosen. It does not depend on PR 526. |
 | Run `npm run test:local:snapshot-blob` where an Azure storage account exists | The blob store's conditional delete is the production path. It ran only against a fake container that enforces `If-Match`. |
 | Check the found snapshot's key before the row read of the first-turn discard | A failed row read fails an attempt that had nothing to discard. The model has no such step. |
 | Skip the first-turn discard in an attempt that knows it lost its lock | It narrows finding F18. |
