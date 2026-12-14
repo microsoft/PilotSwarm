@@ -140,6 +140,22 @@ describe.concurrent("webhook authentication and bounded normalization", () => {
 });
 
 describe.concurrent("webhook management web-mode contract", () => {
+    it.each([false, true])("destroys a pooled connection only if rollback fails (%s)", async brokenRollback => {
+        const releases = [];
+        const store = new WebhookStore({ connect: async () => ({
+            query: async query => {
+                if (typeof query === "object") throw new Error("WEBHOOK_FORBIDDEN: denied");
+                if (query === "ROLLBACK" && brokenRollback) throw new Error("Connection lost");
+                return { rows: [] };
+            },
+            release: error => { releases.push(error); },
+        }) }, "fixture");
+        await expect(store.listWebhookConnectors({ principal: { provider: "test", subject: "owner" }, isAdmin: false }))
+            .rejects.toMatchObject({ code: "WEBHOOK_FORBIDDEN" });
+        expect(releases).toHaveLength(1);
+        expect(Boolean(releases[0])).toBe(brokenRollback);
+    });
+
     it("accepts principal presentation fields but persists only the approved owner identity", async () => {
         const calls = [];
         const store = new WebhookStore({ connect: async () => ({
@@ -228,6 +244,19 @@ describe.concurrent("webhook management web-mode contract", () => {
         await runtime.stop();
         expect(codes).toEqual(["WEBHOOK_STORAGE_UNAVAILABLE"]);
         expect(() => new WebhookRuntime(store, { client: {} }).start()).toThrow(/observer/);
+    });
+    it("keeps pumping after a throwing error observer and surfaces its error during shutdown", async () => {
+        let claims = 0, resumed;
+        const subsequentClaim = new Promise(resolve => { resumed = resolve; });
+        const runtime = new WebhookRuntime({ claim: async () => {
+            if (++claims === 1) throw new Error("Storage unavailable");
+            resumed();
+            return [];
+        } }, { client: {}, onError: () => { throw new Error("Observer failed"); } });
+        runtime.start(100);
+        await subsequentClaim;
+        await expect(runtime.stop()).rejects.toThrow("Observer failed");
+        expect(claims).toBe(2);
     });
     it("finishes an in-flight route but claims no additional work after stop is requested", async () => {
         let entered, release;

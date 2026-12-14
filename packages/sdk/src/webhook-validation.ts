@@ -292,9 +292,11 @@ export function normalizeProviderWebhook(provider: WebhookProvider, body: unknow
             const run = webhookObject(input[type]);
             event = { ...common, eventType: type === "workflow_run" ? "workflow.completed" : "check.completed", action: "completed",
                 buildId: providerId(run.id, "run ID"), status: optionalText(run.status), conclusion: optionalText(run.conclusion),
-                ref: optionalText(run.head_branch), title: optionalText(run.name), url: safeUrl(run.html_url) };
+                ref: optionalText(type === "check_run" ? run.check_suite?.head_branch : run.head_branch),
+                title: optionalText(run.name), url: safeUrl(run.html_url) };
             if (Array.isArray(run.pull_requests) && run.pull_requests.length === 1) {
-                event.pullRequestNumber = webhookInteger(run.pull_requests[0].number, "PR number", 1, 2147483647);
+                const pr = webhookObject(run.pull_requests[0]);
+                event.pullRequestNumber = webhookInteger(pr.number, "PR number", 1, 2147483647);
             }
         } else if (type === "pull_request") {
             const pr = webhookObject(input.pull_request);

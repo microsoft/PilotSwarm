@@ -26,7 +26,8 @@ Use an actual deployment origin, without a path, query, or credentials.
 `PILOTSWARM_WEBHOOK_ALLOW_LOOPBACK_HTTP=true` is an explicit local-test escape
 hatch for an actual loopback socket peer, not a way to trust forwarded IPs.
 The server refuses publicly bound, enabled ingress if portal authentication
-is disabled. Management still uses normal portal authentication; `/hooks`
+is disabled or uses the development provider. Explicit loopback development
+remains available. Management still uses normal portal authentication; `/hooks`
 uses its own capability or provider credentials.
 
 The shipped host starts the leased outbox pump and stops it before closing
@@ -214,6 +215,13 @@ Connectors, bindings and templates have owner/admin-scoped list, create, update
 and revoke methods. Updates require `expectedRevision`. States are `active`,
 `disabled`, `quarantined`, and permanently `revoked`. Source and owner identity
 cannot be patched.
+Only a currently admitted administrator may quarantine a resource, restore it,
+or modify/revoke an already quarantined resource. Owners can enable/disable
+non-quarantined resources without revalidating an obsolete target.
+The shipped host supports template namespace `app` only; package namespaces
+are refused rather than silently invoking an unrelated app agent.
+Workflow controller sessions are never webhook targets. Signals and prompts
+to Workflow children also enforce the current Workflow human-input gate.
 
 Template creation and configuration changes require administrator approval.
 An administrator may assign a connector/template to an already-admitted owner.
@@ -370,6 +378,15 @@ and exponential backoff capped at five minutes. Crashed claims count toward
 the bound. At most three explicitly confirmed replays can reset attempts.
 Replay never silently retargets a receipt after a binding change; unavailable
 routing data or unauthorized/currently leased work refuses explicitly.
+Routing has a 45-second deadline by default, below the 60-second lease;
+`routeTimeoutMs` may be set from 1 through 45,000. A deadline produces
+`WEBHOOK_ROUTE_TIMEOUT`, a dead letter with an **unknown outcome**, never an
+automatic retry. Callback returns after that deadline cannot begin another
+operation. An SDK operation already in flight cannot be recalled: inspect its
+stable session/signal/message identity before explicitly replaying.
+An error observer that throws is recorded and reported on shutdown without
+silently abandoning the pump. Shutdown attempts all host cleanup before
+propagating errors.
 
 Every attempt checks current persisted owner membership, connector/binding
 state and revisions, source scope, template approval/revision, target ownership,
@@ -394,7 +411,7 @@ retention removes it under the bounded policy below.
 
 ### Production retention
 
-Migration **0091** adds automatic, database-coordinated cleanup. It does not
+Migration **0112** adds automatic, database-coordinated cleanup. It does not
 change orchestration 1.0.89 or the signal wait contract.
 
 | Data | Default policy |
@@ -403,7 +420,8 @@ change orchestration 1.0.89 or the signal wait contract.
 | Failed receipt replay data | 30 days from its first replayable terminal failure |
 | Consumed/dropped payloads and successful no-op payloads | Eligible for deletion on the next bounded cleanup pass |
 | Unmatched provider bodies | Never retained; redacted receipt metadata follows the terminal retention policy |
-| Queued receipts/signals and pending or leased routing work | Never removed because of age |
+| Queued webhook receipt metadata and redundant routing copies | Metadata expires after 30 days from durable queue acknowledgement; redundant payloads are eligible for cleanup |
+| Durable queued signals/messages and pending or leased outbox work | Never removed because of age |
 | Delivery deduplication rows and session-creation tombstones | Retained permanently; cleanup never makes an old delivery new again |
 
 The current policy is returned by `getWebhookMetrics().retention.policy`.
@@ -423,8 +441,10 @@ Both durations are whole days, from 1 through 3,650, and replay retention cannot
 exceed receipt retention. Changes apply to future terminal dispositions. A
 captured replay deadline is never extended by duplicate deliveries, replay
 attempts or a later policy change. Already accepted routing work is protected
-even if it completes after the replay window. Queued receipts are retained until
-their correlated disposition; retention does not clear Duroxide queues, signal
+even if it completes after the replay window. Queue acknowledgement captures
+the receipt deadline once; later consumption never extends it. A receipt can
+expire before consumption, without affecting the actual durable input.
+Retention does not clear Duroxide queues, signal
 buffers, session transcripts, artifacts or the private SDK snapshot. It removes
 the webhook store's routing copy, not every derived copy of event data.
 
@@ -567,7 +587,7 @@ cancellable loop, `runOnce()` is available for an external scheduler, and
 An external scheduler must also await any `runOnce()` call it started before
 closing providers.
 
-Migration 0090 atomically correlates trusted webhook-sourced
+Migration 0111 atomically correlates trusted webhook-sourced
 `session.signal_consumed` / `session.signal_dropped` CMS events through a trigger.
 It works for older signal-aware workers too; a crash after event persistence
 cannot lose a separate receipt callback. A host-specific recorder can also call

@@ -1,5 +1,5 @@
 import { selectSessionSignalWait } from "./session-signals.js";
-import { formatDisplayDateTime } from "./formatting.js";
+import { formatLocalTime } from "./formatting.js";
 import { WEBHOOK_CAPABILITY_WARNING, WEBHOOK_DRY_RUN_HELP, WEBHOOK_POLICY_HELP, webhookText } from "./webhook-validation.js";
 import { createWebhookState, webhookViewer, webhookIsOpen, webhookResourceId, webhookCanManage, WEBHOOK_TABS } from "./webhook-state.js";
 
@@ -61,8 +61,8 @@ export function selectWebhookConsole(state) {
         : selected.payloadRetained === false ? "Routing data is no longer retained. This receipt cannot be replayed."
             : selected.replayAvailable !== true ? "Replay is not currently available. Refresh to check status, retained data and replay limits." : null;
     if (value.tab === "receipts" && selected) {
-        if (selected.replayExpiresAt) detailLines.unshift(`Replay deadline: ${formatDisplayDateTime(selected.replayExpiresAt)}`);
-        if (selected.receiptExpiresAt) detailLines.unshift(`History expires: ${formatDisplayDateTime(selected.receiptExpiresAt)}`);
+        if (selected.replayExpiresAt) detailLines.unshift(`Replay deadline: ${formatLocalTime(selected.replayExpiresAt)}`);
+        if (selected.receiptExpiresAt) detailLines.unshift(`History expires: ${formatLocalTime(selected.receiptExpiresAt)}`);
         if (replayUnavailable) detailLines.unshift(replayUnavailable);
     }
     const busy = Boolean(value.pending || value.activating);
@@ -113,7 +113,7 @@ export function selectWebhookConsole(state) {
         receipts: value.receipts, health: value.health,
         help: editor ? "Tab/Shift+Tab field · ↑/↓ choice · Enter submit · Ctrl+J JSON newline · Esc cancel"
             : value.capabilityId ? "c copy capability URL · Ctrl+U/D scroll · Esc close and erase"
-                : `${value.tab === "connectors" ? "c copy delivery URL/path · " : ""}1–6/Tab page · j/k select · n create · e edit${value.tab === "health" ? " retention policy" : ""} · d revoke · t dry-run · s session · u raise · f filters · p replay · o session · v related receipts · [/] receipts · r refresh · Ctrl+U/D scroll · m providers · Esc close`,
+                : `${value.tab === "connectors" ? "c copy delivery URL/path · " : ""}1–6/Tab page · j/k select · n create · e edit${value.tab === "health" ? " retention policy" : ""} · d revoke · t dry-run · s target session · u raise · f filters · p replay · o open receipt session · v related receipts · [/] receipts · r refresh · Ctrl+U/D scroll · m providers · Esc close`,
     };
 }
 
@@ -139,7 +139,7 @@ export function buildWebhookConsoleLines(view) {
             if (retention) {
                 lines.push(line(`Retention: history ${retention.policy.receiptRetentionDays} days · replay ${retention.policy.replayRetentionDays} days`),
                     line(`Cleaned: ${retention.receiptsDeleted} receipts · ${retention.payloadsDeleted} payloads`),
-                    line(`Last cleanup: ${retention.lastSweepAt ? formatDisplayDateTime(retention.lastSweepAt) : "Not yet run"}`),
+                    line(`Last cleanup: ${retention.lastSweepAt ? formatLocalTime(retention.lastSweepAt) : "Not yet run"}`),
                     line("Active work and delivery/creation identities are never aged out.", "gray"));
             } else lines.push(line("Retention policy is unavailable on this server.", "yellow"));
         } else if (!view.loading && !view.loadError) lines.push(line("No health snapshot loaded.", "gray"));

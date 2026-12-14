@@ -31,6 +31,7 @@ export class WebhookRuntime {
     private readonly resolveSecret;
     constructor(private readonly store: WebhookStore, private readonly options: WebhookRuntimeOptions) {
         if (options.publicOrigin) validateWebhookPublicOrigin(options.publicOrigin);
+        if (options.routeTimeoutMs !== undefined) webhookInteger(options.routeTimeoutMs, "routeTimeoutMs", 1, 45_000);
         const resolve = options.secretResolver ?? defaultWebhookSecretResolver;
         this.resolveSecret = async (reference: string): Promise<string> => {
             const secret = await resolve(webhookSecretRef(reference));
@@ -69,6 +70,7 @@ export class WebhookRuntime {
     private async acceptDelivery(kind: "endpoint" | "connector", key: string, request: WebhookIngressRequest,
         traceContext?: WebhookRouteClaim["traceContext"]): Promise<WebhookAcceptance> {
         let origin: string | undefined;
+        let refusalPersisted = false;
         try {
             requireWebhookTransport(request, this.options.allowLoopbackHttp);
             if (!await this.store.preflight(webhookHash(request.peerAddress.replace(/^::ffff:/i, "").toLowerCase()))) {
@@ -84,9 +86,6 @@ export class WebhookRuntime {
             }
             const config = await this.store.ingressConfig(kind, kind === "endpoint" ? webhookHash(key) : key);
             origin = config.id;
-            if (!await this.store.originRate(origin)) {
-                throw new WebhookError("WEBHOOK_RATE_LIMITED", "Webhook endpoint rate limit exceeded.", 429);
-            }
             if (kind === "connector") {
                 if (!config.auth || !config.provider) throw new WebhookError("WEBHOOK_CONFIG_INVALID", "Connector configuration is incomplete.", 503);
                 await authenticateWebhook(config.auth, request, this.resolveSecret);
@@ -95,12 +94,16 @@ export class WebhookRuntime {
                     throw new WebhookError("WEBHOOK_AUTH_FAILED", "Invalid authentication.", 401);
                 }
             }
+            if (!await this.store.originRate(origin)) {
+                throw new WebhookError("WEBHOOK_RATE_LIMITED", "Webhook endpoint rate limit exceeded.", 429);
+            }
             const parsed = parseWebhookBody(request, kind === "endpoint");
             const delivery = kind === "connector"
                 ? normalizeProviderWebhook(config.provider!, parsed, request, config.source)
                 : { deliveryId: webhookHeader(request, "idempotency-key") ?? randomUUID(), event: parsed };
             const accepted = await this.store.accept(kind, config.id, config.revision, delivery.deliveryId, webhookHash(request.rawBody), delivery.event, traceContext);
             if (!accepted.accepted) {
+                refusalPersisted = accepted.failureRecorded === true;
                 const code = accepted.code ?? "WEBHOOK_REJECTED";
                 throw new WebhookError(code, "Webhook delivery was not accepted.",
                     code === "WEBHOOK_RATE_LIMITED" ? 429 : code === "WEBHOOK_TARGET_TERMINAL" ? 410 : code === "WEBHOOK_SOURCE_FORBIDDEN" ? 403 : 409);
@@ -109,14 +112,15 @@ export class WebhookRuntime {
         } catch (error) {
             // Counters contain bounded outcomes only: no token, peer, headers, body or credential.
             // Failure to persist diagnostics also fails this request, never a success-shaped reply.
-            if (errorCode(error) !== "WEBHOOK_STORAGE_UNAVAILABLE") {
+            if (!refusalPersisted && errorCode(error) !== "WEBHOOK_STORAGE_UNAVAILABLE") {
                 await this.store.ingressFailure(origin ?? "", errorCode(error) === "WEBHOOK_RATE_LIMITED" ? "rate_limited" : "rejected");
             }
             throw error;
         }
     }
-    private async authorizedContext(receiptId: string, leaseToken: string): Promise<WebhookRouteClaim> {
+    private async authorizedContext(receiptId: string, leaseToken: string, guard: () => void): Promise<WebhookRouteClaim> {
         const claim = await this.store.routeContext(receiptId, leaseToken);
+        guard();
         if (claim.template) {
             if (!this.options.authorizeTemplate) {
                 throw new WebhookError("WEBHOOK_TEMPLATE_AUTH_UNAVAILABLE", "The host must provide current template/agent/namespace authorization.", 503);
@@ -124,13 +128,15 @@ export class WebhookRuntime {
             if (!await this.options.authorizeTemplate(claim.template, claim.owner)) {
                 throw new WebhookError("WEBHOOK_FORBIDDEN", "Template placement is no longer authorized.", 403);
             }
+            guard();
             // The policy callback can do I/O. Recheck persisted revocation and ownership after it.
             return this.store.routeContext(receiptId, leaseToken);
         }
         return claim;
     }
-    private async route(receiptId: string, leaseToken: string): Promise<void> {
-        let claim = await this.authorizedContext(receiptId, leaseToken);
+    private async route(receiptId: string, leaseToken: string, guard: () => void): Promise<void> {
+        let claim = await this.authorizedContext(receiptId, leaseToken, guard);
+        guard();
         const parent = claim.traceContext;
         const link: SpanContext | undefined = parent && typeof parent.traceId === "string" && typeof parent.spanId === "string"
             && (parent.traceFlags === 0 || parent.traceFlags === 1) && isSpanContextValid(parent)
@@ -157,17 +163,23 @@ export class WebhookRuntime {
                 if (action.type === "create_session") {
                     if (!claim.template || !claim.event) throw new WebhookError("WEBHOOK_CONFIG_INVALID", "Approved template data is missing.", 409);
                     const { agentName, namespace: _namespace, ...config } = claim.template.config;
+                    if (_namespace !== "app") throw new WebhookError("WEBHOOK_CONFIG_INVALID",
+                        "Webhook creation currently supports app agents only; package namespaces require host composition.", 409);
+                    guard();
                     const options = { ...config, owner: claim.owner, sessionId: claim.sessionId, idempotencyKey: `webhook:${receiptId}` };
                     if (agentName) await this.options.client.createSessionForAgent(agentName, options);
                     else await this.options.client.createSession(options);
-                    claim = await this.authorizedContext(receiptId, leaseToken);
+                    guard();
+                    claim = await this.authorizedContext(receiptId, leaseToken, guard);
                 }
                 const prompt = action.type === "create_session" ? claim.template!.prompt : action.prompt;
                 if (!claim.event) throw new WebhookError("WEBHOOK_CONFIG_INVALID", "Normalized event is missing.", 409);
+                guard();
                 await this.options.client._enqueueWebhookPrompt(
                     claim.sessionId, renderWebhookPrompt(prompt, claim.event), `webhook:${receiptId}`, action.type === "create_session",
                 );
             }
+            guard();
             await this.store.finish(receiptId, leaseToken, "queued", null, false);
         } catch (error) {
             outcome = "failed";
@@ -189,7 +201,23 @@ export class WebhookRuntime {
             if (this.controller?.signal.aborted) break;
             const [claim] = await this.store.claim(1);
             if (!claim) break;
-            try { await this.route(claim.receiptId, claim.leaseToken); }
+            let expired = false;
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            const guard = () => {
+                if (expired || this.controller?.signal.aborted) throw new WebhookError("WEBHOOK_ROUTE_TIMEOUT",
+                    "Routing stopped with an unknown outcome; inspect before explicit replay.", 503);
+            };
+            try {
+                await Promise.race([
+                    this.route(claim.receiptId, claim.leaseToken, guard),
+                    new Promise<never>((_, reject) => {
+                        timer = setTimeout(() => {
+                            expired = true;
+                            reject(new WebhookError("WEBHOOK_ROUTE_TIMEOUT", "Routing deadline exceeded.", 503));
+                        }, this.options.routeTimeoutMs ?? 45_000);
+                    }),
+                ]);
+            }
             catch (error) {
                 const code = errorCode(error);
                 if (code === "WEBHOOK_LEASE_LOST") continue;
@@ -198,9 +226,12 @@ export class WebhookRuntime {
                     SESSION_NOT_ACTIVE: "target_terminal", WEBHOOK_FORBIDDEN: "rejected",
                     WEBHOOK_COALESCING_KEY: "dead_lettered", WEBHOOK_CONFIG_INVALID: "dead_lettered",
                     WEBHOOK_CONFLICT: "dead_lettered", WEBHOOK_PAYLOAD_UNAVAILABLE: "dead_lettered",
+                    WEBHOOK_ROUTE_TIMEOUT: "dead_lettered", WORKFLOW_HUMAN_INPUT_DENIED: "rejected",
+                    SIGNALS_UNSUPPORTED: "target_terminal", WEBHOOK_SESSION_VERSION_UNSUPPORTED: "target_terminal",
                 };
                 await this.store.finish(claim.receiptId, claim.leaseToken, terminal[code] ?? "routing_failed", code, !terminal[code]);
             }
+            finally { clearTimeout(timer); expired = true; }
         }
         return processed;
     }
@@ -214,7 +245,10 @@ export class WebhookRuntime {
         this.loop = (async () => {
             while (!controller.signal.aborted) {
                 try { await this.runOnce(); }
-                catch (error) { this.options.onError!(errorCode(error)); }
+                catch (error) {
+                    try { this.options.onError!(errorCode(error)); }
+                    catch (observerError) { this.loopError ??= observerError; }
+                }
                 try { await delay(pollIntervalMs, undefined, { signal: controller.signal, ref: false }); }
                 catch (error) { if (!controller.signal.aborted) throw error; }
             }

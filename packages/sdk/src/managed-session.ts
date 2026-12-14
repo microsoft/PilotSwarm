@@ -166,14 +166,14 @@ const CREATE_SIGNAL_WEBHOOK_TOOL_SPEC = {
 } as const;
 
 /**
- * show_artifact â€” the declaration AND the per-turn handler both build from this
+ * show_artifact — the declaration AND the per-turn handler both build from this
  * one spec.
  *
  * Every other system tool here carries a "keep in sync with systemToolDefs()"
  * comment because the schema is written twice: once as a declaration stub (what
  * the LLM is shown at session-create time) and once as the real handler in
  * runTurn(). A tool that exists in only one of those two places is broken in a
- * particularly quiet way â€” a handler with no declaration is invisible to the
+ * particularly quiet way — a handler with no declaration is invisible to the
  * model, and a declaration with no handler returns "stub". Sharing the object
  * removes the drift instead of commenting about it.
  */
@@ -184,7 +184,7 @@ const SHOW_ARTIFACT_TOOL_SPEC = {
         + "HTML renders as a real rendered page (charts, tables, layout, its own scripts), not as source. "
         + "Markdown, diffs, CSV, images and source files each get their matching viewer. "
         + "Use it the moment you finish building or updating something visual, and when the user asks to see, show, open, or look at a file. "
-        + "The artifact must already exist on this session â€” write it first, then show it. "
+        + "The artifact must already exist on this session — write it first, then show it. "
         + "This does NOT end your turn and does not replace explaining your work: keep writing your normal reply. "
         + "Returns a shareable deep link that reopens this exact preview, so include that link in your reply for anyone reading later.",
     parameters: {
@@ -211,11 +211,11 @@ const SHOW_ARTIFACT_TOOL_SPEC = {
 } as const;
 
 /**
- * The canvas tools â€” declaration AND per-turn handler both build from these
+ * The canvas tools — declaration AND per-turn handler both build from these
  * specs, the same drift-proofing SHOW_ARTIFACT_TOOL_SPEC uses.
  *
  * Every session has them, root and sub-agent alike, and every session draws
- * only its OWN canvases â€” up to ten slots (canvas.html, canvas2..canvas10),
+ * only its OWN canvases — up to ten slots (canvas.html, canvas2..canvas10),
  * each with a rev and an agent-chosen name. The parent's canvases and a
  * child's are fully independent surfaces.
  */
@@ -225,8 +225,8 @@ const SHOW_ARTIFACT_TOOL_SPEC = {
  * The contract is the SECURITY boundary for interactive canvases: the browser
  * accepts a postMessage from the canvas iframe only when it names a declared
  * action and matches its field types exactly, and accepts NOTHING when no
- * contract was drawn. Keeping the grammar tiny â€” flat actions, primitive
- * fields, hard caps â€” is what keeps the browser-side validator simple enough
+ * contract was drawn. Keeping the grammar tiny — flat actions, primitive
+ * fields, hard caps — is what keeps the browser-side validator simple enough
  * to trust.
  */
 // The contract grammar and the CANVAS-APP-MANIFEST extractor live together in
@@ -239,7 +239,7 @@ const DRAW_CANVAS_TOOL_SPEC = {
     description:
         `Replace one of this session's canvases (persistent visual surfaces rendered live in the portal; slot ${CANVAS_SLOT_RANGE}, `
         + "default 1) with a complete self-contained HTML document. Draw when the user asks for something visual or a "
-        + "graphic would greatly clarify an outcome â€” most replies need no drawing, and drawing switches the user's view. "
+        + "graphic would greatly clarify an outcome — most replies need no drawing, and drawing switches the user's view. "
         + "Layout change = draw_canvas; content change = update_canvas(patch) (far cheaper). Exactly one source: inline "
         + "html (empty string clears), or fromArtifact to render a stored app server-side without the bytes entering your "
         + "context. Do not paste canvas links in replies. Before an interactive or shared canvas, load_skill(\"canvas-apps\"); "
@@ -300,10 +300,10 @@ const CANVAS_LIVE_STATE_MAX_KB = Math.round(CANVAS_LIVE_STATE_MAX_BYTES / 1024);
 const UPDATE_CANVAS_TOOL_SPEC = {
     description:
         `Send a data tick to a canvas page WITHOUT replacing the document (slot ${CANVAS_SLOT_RANGE}, default 1): content changed, `
-        + "layout did not. Exactly one of data (REPLACE the whole state â€” first tick after a draw, wholesale refresh) or "
-        + "patch (RFC 7386 merge patch â€” ONLY the changed subtree; null deletes a key; tens of tokens). The page's "
+        + "layout did not. Exactly one of data (REPLACE the whole state — first tick after a draw, wholesale refresh) or "
+        + "patch (RFC 7386 merge patch — ONLY the changed subtree; null deletes a key; tens of tokens). The page's "
         + "applyData(state) always gets the complete merged state. Ticks never steal the screen but DO mark the canvas "
-        + `unseen. Cap ${CANVAS_LIVE_STATE_MAX_KB} KB merged; â‰¥100 ms between ticks per slot. For state several PEOPLE write, use canvas_kv instead.`,
+        + `unseen. Cap ${CANVAS_LIVE_STATE_MAX_KB} KB merged; ≥100 ms between ticks per slot. For state several PEOPLE write, use canvas_kv instead.`,
     parameters: {
         type: "object",
         properties: {
@@ -355,7 +355,7 @@ const SHOW_CANVAS_TOOL_SPEC = {
 const READ_CANVAS_TOOL_SPEC = {
     description:
         `Read one of this session's canvases back as HTML, paged (slot ${CANVAS_SLOT_RANGE}, default 1). `
-        + "Use it before iterating on an existing drawing, and after context regeneration â€” the canvas survives even "
+        + "Use it before iterating on an existing drawing, and after context regeneration — the canvas survives even "
         + "when your memory of drawing it does not. "
         + "Read selectively: page with offset/maxBytes rather than round-tripping a large document every turn.",
     parameters: {
@@ -366,7 +366,7 @@ const READ_CANVAS_TOOL_SPEC = {
             maxBytes: { type: "number", description: "Maximum characters to return (default 65536, cap 262144)." },
             manifestOnly: {
                 type: "boolean",
-                description: "Only the interface card (manifest summary + armed responseContract), no bytes â€” the cheap way to re-learn an interactive canvas.",
+                description: "Only the interface card (manifest summary + armed responseContract), no bytes — the cheap way to re-learn an interactive canvas.",
             },
             include_data: {
                 type: "boolean",
@@ -386,18 +386,18 @@ const CANVAS_KV_TOOL_SPEC = {
         `The canvas KV store: durable per-key shared state for an interactive canvas app (slot ${CANVAS_SLOT_RANGE}, default 1). `
         + "Every permitted viewer and you write it; every viewer sees each change live (~50 ms) with NO redraw and NO turn. "
         + "Use it for app state (app/<item>), requests from the page (req/<id>: read on wake, land each in done|failed), "
-        + "and notes to the page (evt/<n>). One key per item â€” never a list in one key. "
+        + "and notes to the page (evt/<n>). One key per item — never a list in one key. "
         + "get/list read; put/delete write (put accepts ifMatch: 0 = create only, N = current rev must be N). "
-        + "Values are â‰¤16 KB; 1000 keys and 2 MB per canvas. Load the canvas-apps skill (load_skill) for the protocol.",
+        + "Values are ≤16 KB; 1000 keys and 2 MB per canvas. Load the canvas-apps skill (load_skill) for the protocol.",
     parameters: {
         type: "object",
         properties: {
-            op: { type: "string", enum: ["get", "put", "list", "delete"], description: "get one key Â· list a prefix Â· put a value Â· delete a key." },
+            op: { type: "string", enum: ["get", "put", "list", "delete"], description: "get one key · list a prefix · put a value · delete a key." },
             key: { type: "string", description: "Key for get/put/delete, e.g. app/item/5502432 or req/7f3a. Letters, digits, . _ / - only." },
             value: { description: "put: the value to store (any JSON). The page reads it back as-is." },
             prefix: { type: "string", description: "list: key prefix, e.g. req/ or app/. Omit for everything." },
-            limit: { type: "number", description: "list: page size (â‰¤200)." },
-            after: { type: "string", description: "list: cursor â€” the last key of the previous page." },
+            limit: { type: "number", description: "list: page size (≤200)." },
+            after: { type: "string", description: "list: cursor — the last key of the previous page." },
             ifMatch: { type: "number", description: "put/delete: compare-and-swap. 0 = the key must not exist (claim); N = the current rev must be N." },
             slot: { type: "number", description: `Which canvas, ${CANVAS_SLOT_RANGE}. Default 1.` },
             session_id: { type: "string", description: "Use an ANCESTOR session's canvas, not your own. Pass its id, or \"parent\": the agent that started your Workflow, else your parent agent. Siblings, children and unrelated sessions are refused." },
@@ -411,7 +411,7 @@ const PUBLISH_CANVAS_APP_TOOL_SPEC = {
     description:
         "Publish the canvas on a slot as a reusable app that EVERY session in the deployment can find and draw. "
         + "Copies the document to a pinned artifact app-<name>.html and writes the catalog card (shared fact apps/<name>) "
-        + "from the document's CANVAS-APP-MANIFEST â€” which MUST carry an `interface` block (keys, requests, events) so "
+        + "from the document's CANVAS-APP-MANIFEST — which MUST carry an `interface` block (keys, requests, events) so "
         + "another agent can drive the app from the card alone. Call it when the user says to share the app with the "
         + "team. Publishing is a disclosure: publish the SHELL, never a page with data baked in.",
     parameters: {
@@ -433,7 +433,7 @@ const FIND_CANVAS_APP_TOOL_SPEC = {
         "Search the deployment's catalog of published canvas apps. LOOK BEFORE BUILDING: when the user asks for an app "
         + "(a board, a poll, a sign-off sheet, a review workbench), search first and offer an existing one. Returns ranked "
         + "cards {key, name, description, tags, kv, source}. Then read_facts(key_pattern=\"apps/<name>\", scope=\"shared\") "
-        + "for the full card â€” its `interface` tells you the KV keys and req/* ops the app speaks â€” and "
+        + "for the full card — its `interface` tells you the KV keys and req/* ops the app speaks — and "
         + "draw_canvas({fromArtifact: card.source}) to put it on screen.",
     parameters: {
         type: "object",
@@ -450,7 +450,7 @@ const LOAD_SKILL_TOOL_SPEC = {
     description:
         "Load a skill's full instructions on demand. The system prompt lists the available skills by name with a "
         + "one-line description; call this with a name when the task at hand matches one (e.g. canvas-apps before building "
-        + "an interactive canvas, html-visuals before a dashboard). The body is returned once as this tool's result â€” "
+        + "an interactive canvas, html-visuals before a dashboard). The body is returned once as this tool's result — "
         + "do not call it again for the same skill in one session.",
     parameters: {
         type: "object",
@@ -564,7 +564,7 @@ function hasAssistantToolCalls(message: any): boolean {
 //
 // Observed: an agent on a fast monitoring cron was told to "end the turn
 // silently" on a quiet cycle. Having no way to emit nothing, it produced a
-// zero-width space each cycle â€” a real assistant.message the SDK dutifully
+// zero-width space each cycle — a real assistant.message the SDK dutifully
 // recorded and every UI dutifully rendered as an empty "Agent:" line, once a
 // minute, forever.
 const INVISIBLE_CONTENT_CHARS = /[\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u2064\ufeff]/g;
@@ -607,7 +607,7 @@ function sanitizeMessageContent(message: any): number {
  * Response-only message fields that carry no information when null.
  *
  * OpenAI and Azure emit these and accept them coming back. Strict
- * OpenAI-compatible endpoints do not â€” they validate the request schema and
+ * OpenAI-compatible endpoints do not — they validate the request schema and
  * reject unknown keys outright instead of ignoring them. Fireworks answers
  * `400 Extra inputs are not permitted, field: 'messages[N].refusal', value:
  * None`, and only once the conversation is long enough for a message carrying
@@ -723,7 +723,7 @@ function backgroundTaskRuns(task: { type?: string; status?: string; pid?: unknow
 
 const TERMINAL_TURN_BOUNDARY_ACTIONS = new Set(["completed", "wait", "signal-wait", "input_required", "wait_for_agents", "list_sessions", "check_agents", "set_workspace"]);
 
-// â”€â”€ Session workspaces (docs/proposals/session-workspaces.md 4.3) â”€â”€
+// ── Session workspaces (docs/proposals/session-workspaces.md 4.3) ──
 // One spec per tool: the declaration and the per-turn handler build from it.
 
 const SET_SESSION_WORKSPACE_TOOL_SPEC = {
@@ -840,14 +840,14 @@ function formatCurrentModelConfig(config: ManagedSessionConfig): string {
     ].join("\n");
 }
 
-// â”€â”€ Tool-call-as-text guard â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── Tool-call-as-text guard ──────────────────────────────────────
 // Some models (observed on claude-opus-4.8, especially on repetitive keepalive
 // cron cycles) intermittently emit a tool call as literal
 // `<invoke name="...">`/`<parameter>` text inside the assistant message instead
 // of a real tool_use block. That text is never executed, so a consequential
 // call (store_fact, complete_agent, an ADO write, etc.) would be silently
 // dropped while the transcript implies it happened. We detect the malformed
-// text and re-prompt the model â€” bounded â€” to actually invoke the tool.
+// text and re-prompt the model — bounded — to actually invoke the tool.
 const MAX_TEXT_TOOL_CALL_CORRECTIONS = 2;
 const MAX_REQUIRED_TOOL_CORRECTIONS = 1;
 const MAX_MODEL_ERROR_CONTINUATIONS = 1;
@@ -866,7 +866,7 @@ const RUNTIME_EXIT_GRACE_MS = 1_500;
 // only via events; if it dies mid-turn (e.g. V8 heap OOM), session.idle never
 // arrives, runTurn awaits forever, and the durable runTurn activity stays
 // in-flight permanently while the session's queue backs up. Two guards settle
-// the turn instead. Both are per-turn and worker-side only â€” no orchestration
+// the turn instead. Both are per-turn and worker-side only — no orchestration
 // change. An explicit 0 disables either guard.
 export const DEFAULT_TURN_TIMEOUT_MS = 20 * 60_000;
 export const DEFAULT_TURN_INACTIVITY_TIMEOUT_MS = 5 * 60_000;
@@ -887,8 +887,8 @@ export const WATCHDOG_PROBE_TIMEOUT_MS = 5_000;
  */
 export const TURN_LOSS_SHELL_CANCEL_MS = 15_000;
 /**
- * Issue 478 (review r1): the part of TURN_LOSS_SHELL_CANCEL_MS reserved for the pid-kill fallback. A hung RPC â€” the
- * wedged-CLI case the watchdog's error names â€” makes the cancel consume its whole budget before it throws; without the
+ * Issue 478 (review r1): the part of TURN_LOSS_SHELL_CANCEL_MS reserved for the pid-kill fallback. A hung RPC — the
+ * wedged-CLI case the watchdog's error names — makes the cancel consume its whole budget before it throws; without the
  * reserve the fallback would start past the deadline, read no process table, and signal nothing. Kills are synchronous
  * signals, so a few seconds suffice.
  */
@@ -989,7 +989,7 @@ function detectTextEmittedToolCall(content: unknown): { toolName: string; rawCon
 function buildTextEmittedToolCallCorrection(toolName: string): string {
     const named = toolName && toolName !== "the requested tool" ? `the "${toolName}" tool` : "the intended tool";
     return `[SYSTEM: Tool-call protocol error. Your previous message contained a tool call written as literal text ` +
-        `(for example \`<invoke name="${toolName}">\` with <parameter> tags). Text formatted like that is NOT executed â€” ` +
+        `(for example \`<invoke name="${toolName}">\` with <parameter> tags). Text formatted like that is NOT executed — ` +
         `the tool did not run and produced no result, so anything you implied there has NOT actually happened. ` +
         `Come to your senses and actually invoke ${named} now using the real tool-calling mechanism, not text. ` +
         `Do not write <invoke> or <parameter> tags as message content. ` +
@@ -1051,15 +1051,15 @@ function isEmptyAnswerQueryError(eventData: any): boolean {
 }
 
 /**
- * ManagedSession â€” wraps a CopilotSession and provides the interface
+ * ManagedSession — wraps a CopilotSession and provides the interface
  * that the orchestration calls into (via SessionProxy).
  *
  * Key design decisions:
  *  1. Uses send() + on() internally, never sendAndWait().
- *  2. runTurn() returns a TurnResult to the orchestration â€” the orchestration
+ *  2. runTurn() returns a TurnResult to the orchestration — the orchestration
  *     decides what to do with wait/input_required/completed.
  *  3. The session stays alive in memory across runTurn() calls.
- *  4. Abort is cooperative â€” the orchestration cancels via race, which
+ *  4. Abort is cooperative — the orchestration cancels via race, which
  *     triggers abort() on this session.
  *
  * @internal
@@ -1075,7 +1075,7 @@ export class ManagedSession {
     private skillCatalog: Array<{ name: string; description: string; prompt: string }> = [];
     // `invocation.facts` for worker-registered tools; set by SessionManager
     // right after construction (it owns the fact store). Null on a worker
-    // without one â€” tools must check.
+    // without one — tools must check.
     private factsAccessor: ToolFactsAccessor | null = null;
     setFactsAccessor(accessor: ToolFactsAccessor | null): void {
         this.factsAccessor = accessor;
@@ -1267,9 +1267,9 @@ export class ManagedSession {
      * Workflow intake (runTurnV5): the running turn's interruption (RunInterrupt), read before its initial send. Null between runs.
      */
     private runInterrupt: RunInterrupt | null = null;
-    /** Resolver for the current turn's completion promise â€” hang escalation hook. */
+    /** Resolver for the current turn's completion promise — hang escalation hook. */
     private settleTurnResolver: (() => void) | null = null;
-    /** Rejecter for the current turn's completion promise â€” failTurn(). */
+    /** Rejecter for the current turn's completion promise — failTurn(). */
     private settleTurnRejecter: ((err: unknown) => void) | null = null;
     /** Session turn control: the running turn's send gate and steers (null without turn control). */
     private steer: SteerTurnState | null = null;
@@ -1331,7 +1331,7 @@ export class ManagedSession {
     /**
      * System tool definitions for session creation.
      * These are registered at createSession time so the LLM sees them.
-     * Handlers are placeholder stubs â€” real handlers are set per-turn in runTurn().
+     * Handlers are placeholder stubs — real handlers are set per-turn in runTurn().
      *
      * `agentIdentity` selects the bundles only some agents carry. A tool
      * declaration is resident context on every turn of every session that
@@ -1478,7 +1478,7 @@ export class ManagedSession {
             description:
                 "Report the outcome of the current recurring cron/cron_at watcher cycle when something material happened. " +
                 "Use status='material' when the parent should be notified, and status='blocked' when the cycle found a blocker or failure that needs parent attention. " +
-                "On an uneventful cycle, prefer NOT calling this tool at all â€” just end the turn silently; status='quiet' is accepted but unnecessary. " +
+                "On an uneventful cycle, prefer NOT calling this tool at all — just end the turn silently; status='quiet' is accepted but unnecessary. " +
                 "This tool does not end the turn; after calling it, finish normally. It is ignored outside recurring watcher cycles.",
             parameters: {
                 type: "object",
@@ -1534,7 +1534,7 @@ export class ManagedSession {
         // Declaration stubs for the regeneration tools. Real per-turn handlers
         // (with controlBridge wiring) are set in runTurn()'s systemToolsForTurn;
         // these mirror their schemas so the declarations reach the CLI server via
-        // sessionConfig.tools â€” without them the LLM never sees the tools.
+        // sessionConfig.tools — without them the LLM never sees the tools.
         const regenerateContextTool = defineTool("regenerate_context", {
             ...(opts?.sdkVersion === "v2" ? { isTerminal: true } : {}),
             description:
@@ -1543,7 +1543,7 @@ export class ManagedSession {
                 + "Durable state (facts, artifacts, children, schedule, chat history) is untouched; "
                 + "workspace files are dropped (the package maps how to recreate them). Use when "
                 + "context_health reads degraded, or you notice yourself losing track of earlier work. "
-                + "Rate-limited (once per epoch, 6h cooldown). Finish the current step FIRST â€” this ends the turn.",
+                + "Rate-limited (once per epoch, 6h cooldown). Finish the current step FIRST — this ends the turn.",
             parameters: {
                 type: "object",
                 properties: {
@@ -1557,7 +1557,7 @@ export class ManagedSession {
                     instructions: {
                         type: "string",
                         description:
-                            "Optional distilling instructions â€” HOW to distill (e.g. 'preserve every SQL "
+                            "Optional distilling instructions — HOW to distill (e.g. 'preserve every SQL "
                             + "snippet verbatim', 'drop the debugging tangents'). Max 4000 chars.",
                     },
                 },
@@ -1577,7 +1577,7 @@ export class ManagedSession {
                 properties: {
                     agent_id: { type: "string", description: "The child session id (raw UUID or session-<uuid>)." },
                     handoff: { type: "string", description: "Optional hint to the child's distiller about what the child should stay focused on (max 4000 chars)." },
-                    instructions: { type: "string", description: "Optional distilling instructions â€” HOW to distill the child's transcript (max 4000 chars)." },
+                    instructions: { type: "string", description: "Optional distilling instructions — HOW to distill the child's transcript (max 4000 chars)." },
                 },
                 required: ["agent_id"],
             },
@@ -1650,7 +1650,7 @@ export class ManagedSession {
     /**
      * Sub-agent tool definitions.
      * These are the LLM-visible tools for spawning and managing sub-agents.
-     * Like wait/ask_user, handlers are stubs â€” real handlers set per-turn in runTurn().
+     * Like wait/ask_user, handlers are stubs — real handlers set per-turn in runTurn().
      */
     static subAgentToolDefs(opts?: { toolComposition?: boolean; workspaceTools?: boolean; workflowMilestone?: boolean; workflowAgentChild?: boolean; workflowInsideWorkflow?: boolean;
         workflowContext?: WorkflowContextMode; workflowOnDemand?: boolean }): Tool<any>[] {
@@ -1733,9 +1733,9 @@ export class ManagedSession {
         const checkAgentsTool = defineTool("check_agents", {
             description:
                 "Check the current status and latest output of your RUNNING sub-agents (spawned with spawn_agent). " +
-                "Returns each sub-agent's ID, task, status (running/completed/failed), and result â€” in full for children that changed since your last call, one roster line for the rest (pass full=true for everything; Output is capped at 1,000 chars, use read_agent_events for a complete result). " +
+                "Returns each sub-agent's ID, task, status (running/completed/failed), and result — in full for children that changed since your last call, one roster line for the rest (pass full=true for everything; Output is capped at 1,000 chars, use read_agent_events for a complete result). " +
                 "This is an on-demand snapshot, not a scheduling primitive; do not schedule wait or cron solely to call check_agents. " +
-                "This is NOT the same as ps_list_agents â€” ps_list_agents shows available agent blueprints, check_agents shows your live sub-agent instances.",
+                "This is NOT the same as ps_list_agents — ps_list_agents shows available agent blueprints, check_agents shows your live sub-agent instances.",
             parameters: {
                 type: "object",
                 properties: {
@@ -1927,9 +1927,9 @@ export class ManagedSession {
      * Similarly, if onUserInputRequest fires, we abort and return
      * "input_required" so the orchestration can wait for the user's answer.
      *
-     * Stop classification: a user stop (requestStop â†’ abort) reclassifies the
+     * Stop classification: a user stop (requestStop → abort) reclassifies the
      * unwind as `{ type: "stopped" }` regardless of how the inner turn settled
-     * â€” checked BEFORE pendingActions so a stop that races a wait()/ask_user
+     * — checked BEFORE pendingActions so a stop that races a wait()/ask_user
      * control-tool abort wins instead of being swallowed into a durable timer,
      * and applied to error unwinds so a forced settle/disconnect is not
      * misclassified as a retryable error.
@@ -2026,7 +2026,7 @@ export class ManagedSession {
         }
     }
 
-    // â”€â”€ Session turn control: the send gate (design 4.6) â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // ── Session turn control: the send gate (design 4.6) ─────────
 
     /** Close the running turn's send gate, if it has one (Stop, abort, forced settle, failure, idle). */
     private closeSteerGate(): void {
@@ -2356,7 +2356,7 @@ export class ManagedSession {
     /**
      * Mark the in-flight turn as user-stopped so its unwind classifies as
      * `stopped`. Returns the active turn info, or null when no turn is
-     * running. Does NOT abort by itself â€” callers pair this with abort().
+     * running. Does NOT abort by itself — callers pair this with abort().
      */
     requestStop(reason: string): { turnIndex: number } | null {
         if (!this.activeTurn) return null;
@@ -2578,6 +2578,11 @@ export class ManagedSession {
                     turnState.queuedActions.push({ type: "signal-wait", ...request });
                     return JSON.stringify({ status: "cancel_requested" });
                 }
+                const refusal = controlBridge?.workflowScheduleDeadline
+                    ? await workflowScheduleRefusal(controlBridge.workflowScheduleDeadline, {
+                        seconds: request.timeoutSeconds ?? Number.MAX_SAFE_INTEGER,
+                    }) : null;
+                if (refusal) return refusal;
                 turnState.pendingActions.push({ type: "signal-wait", ...request, waitMode: "any" });
                 return acknowledgeTurnBoundary("wait_for_any");
             },
@@ -2598,6 +2603,11 @@ export class ManagedSession {
                     turnState.queuedActions.push({ type: "signal-wait", ...request });
                     return JSON.stringify({ status: "cancel_requested" });
                 }
+                const refusal = controlBridge?.workflowScheduleDeadline
+                    ? await workflowScheduleRefusal(controlBridge.workflowScheduleDeadline, {
+                        seconds: request.timeoutSeconds ?? Number.MAX_SAFE_INTEGER,
+                    }) : null;
+                if (refusal) return refusal;
                 turnState.pendingActions.push({ type: "signal-wait", ...request });
                 return acknowledgeTurnBoundary("wait_for_signal");
             },
@@ -2605,7 +2615,7 @@ export class ManagedSession {
 
         // Build system tools (wait tool + ask_user tool)
         const waitTool = defineTool("wait", {
-            // Keep in sync with systemToolDefs() â€” defensive override.
+            // Keep in sync with systemToolDefs() — defensive override.
             overridesBuiltInTool: true,
             description: opts?.durableSignals ? SIGNAL_AWARE_WAIT_DESCRIPTION : DEFAULT_WAIT_TOOL_DESCRIPTION,
             parameters: {
@@ -2668,7 +2678,7 @@ export class ManagedSession {
             description:
                 "Report the outcome of the current recurring cron/cron_at watcher cycle when something material happened. " +
                 "Use status='material' when the parent should be notified, and status='blocked' when the cycle found a blocker or failure that needs parent attention. " +
-                "On an uneventful cycle, prefer NOT calling this tool at all â€” just end the turn silently; status='quiet' is accepted but unnecessary. " +
+                "On an uneventful cycle, prefer NOT calling this tool at all — just end the turn silently; status='quiet' is accepted but unnecessary. " +
                 "This tool does not end the turn; after calling it, finish normally. It is ignored outside recurring watcher cycles.",
             parameters: {
                 type: "object",
@@ -2898,7 +2908,7 @@ export class ManagedSession {
         });
 
         const askUserTool = defineTool("ask_user", {
-            // Keep in sync with systemToolDefs() â€” defensive override.
+            // Keep in sync with systemToolDefs() — defensive override.
             overridesBuiltInTool: true,
             description:
                 "Ask the user a question and wait for their response. " +
@@ -2945,12 +2955,12 @@ export class ManagedSession {
             },
         });
 
-        // show_artifact â€” schema comes from the shared spec so the declaration
+        // show_artifact — schema comes from the shared spec so the declaration
         // the LLM sees and the handler that runs cannot drift apart.
         //
         // This is a pure presentation signal: it records a durable event and
         // returns. It does NOT end the turn (the agent should keep talking) and
-        // it deliberately does not verify the artifact exists â€” the worker's
+        // it deliberately does not verify the artifact exists — the worker's
         // artifact store is not reachable from here, and a portal that receives
         // a name it cannot find simply leaves the preview where it was. Naming
         // a file that was never written costs the agent one wasted event, not a
@@ -2977,7 +2987,7 @@ export class ManagedSession {
                 } catch {
                     return failureToolResult(`could not present ${filename}.`);
                 }
-                // artifact:// is the portal's own link scheme â€” the transcript
+                // artifact:// is the portal's own link scheme — the transcript
                 // renderer turns it into a button that reopens this preview, so
                 // the reply stays useful long after the live push is gone.
                 return JSON.stringify({
@@ -2985,7 +2995,7 @@ export class ManagedSession {
                     filename,
                     fullscreen,
                     // this.sessionId, not the durableSessionId const declared
-                    // further down runTurn â€” a closure over a not-yet-evaluated
+                    // further down runTurn — a closure over a not-yet-evaluated
                     // const is a temporal-dead-zone trap waiting for someone to
                     // move this block.
                     link: artifactUri(this.sessionId, filename),
@@ -3013,7 +3023,7 @@ export class ManagedSession {
                 const hasHtml = typeof args?.html === "string";
                 const fromArtifact = args?.fromArtifact && typeof args.fromArtifact === "object" ? args.fromArtifact : null;
                 if (hasHtml === Boolean(fromArtifact)) {
-                    return failureToolResult("pass exactly one source â€” html (inline document; empty string clears) OR fromArtifact ({filename, sessionId?}).");
+                    return failureToolResult("pass exactly one source — html (inline document; empty string clears) OR fromArtifact ({filename, sessionId?}).");
                 }
                 if (fromArtifact && !String(fromArtifact.filename || "").trim()) {
                     return failureToolResult("fromArtifact.filename is required.");
@@ -3070,7 +3080,7 @@ export class ManagedSession {
                     ...(result.name !== undefined ? { name: result.name } : {}),
                     sizeBytes: result.sizeBytes,
                     // The interface card: manifest summary + the EFFECTIVE
-                    // contract (post-precedence, post-normalization â€” what the
+                    // contract (post-precedence, post-normalization — what the
                     // browser will actually enforce). This is how the agent
                     // learns a stored app's I/O without reading the file.
                     ...(result.source ? { source: result.source } : {}),
@@ -3078,7 +3088,7 @@ export class ManagedSession {
                     ...(result.responseContract ? { responseContract: result.responseContract } : {}),
                     ...(result.manifestWarning ? { manifestWarning: result.manifestWarning } : {}),
                     ...(result.sizeBytes > 524_288
-                        ? { warning: "Canvas over 512 KB â€” consider aggregating; large documents cost output tokens on every redraw." }
+                        ? { warning: "Canvas over 512 KB — consider aggregating; large documents cost output tokens on every redraw." }
                         : {}),
                     // Named `reminder`, not `note`: the tool's `note` ARGUMENT
                     // is the revision caption, and echoing a different string
@@ -3098,12 +3108,12 @@ export class ManagedSession {
                 const hasData = args?.data !== undefined;
                 const hasPatch = args?.patch !== undefined;
                 if (hasData === hasPatch) {
-                    return failureToolResult("pass exactly one of data (replace the whole state) or patch (RFC 7386 merge patch â€” only the changed subtree; null deletes a key).");
+                    return failureToolResult("pass exactly one of data (replace the whole state) or patch (RFC 7386 merge patch — only the changed subtree; null deletes a key).");
                 }
                 const body = hasData ? args.data : args.patch;
                 const label = hasData ? "data" : "patch";
                 if (Array.isArray(body)) {
-                    return failureToolResult(`${label} must be a JSON object, not an array â€” wrap it: { items: [...] }.`);
+                    return failureToolResult(`${label} must be a JSON object, not an array — wrap it: { items: [...] }.`);
                 }
                 if (!body || typeof body !== "object") {
                     return failureToolResult(`${label} must be a JSON object.`);
@@ -3130,7 +3140,7 @@ export class ManagedSession {
                     mode: result.mode ?? label,
                     ...(result.dataRev !== undefined ? { dataRev: result.dataRev } : {}),
                     ...(result.seq !== undefined ? { seq: result.seq } : {}),
-                    // The MERGED size â€” what the whole state weighs after this
+                    // The MERGED size — what the whole state weighs after this
                     // tick, not the size of the message body.
                     sizeBytes: result.sizeBytes ?? sizeBytes,
                     reminder: "The page received the tick live; it patches itself in place. No chat mention needed.",
@@ -3299,7 +3309,7 @@ export class ManagedSession {
             },
         }));
 
-        // list_available_models â€” returns data inline (no abort/continuation needed)
+        // list_available_models — returns data inline (no abort/continuation needed)
         const listModelsTool = defineTool("list_available_models", {
             description:
                 "List all available LLM models across all configured providers. " +
@@ -3333,7 +3343,7 @@ export class ManagedSession {
                 + "Durable state (facts, artifacts, children, schedule, chat history) is untouched; "
                 + "workspace files are dropped (the package maps how to recreate them). Use when "
                 + "context_health reads degraded, or you notice yourself losing track of earlier work. "
-                + "Rate-limited (once per epoch, 6h cooldown). Finish the current step FIRST â€” this ends the turn.",
+                + "Rate-limited (once per epoch, 6h cooldown). Finish the current step FIRST — this ends the turn.",
             parameters: {
                 type: "object",
                 properties: {
@@ -3347,7 +3357,7 @@ export class ManagedSession {
                     instructions: {
                         type: "string",
                         description:
-                            "Optional distilling instructions â€” HOW to distill (e.g. 'preserve every SQL "
+                            "Optional distilling instructions — HOW to distill (e.g. 'preserve every SQL "
                             + "snippet verbatim', 'drop the debugging tangents'). Max 4000 chars.",
                     },
                 },
@@ -3384,7 +3394,7 @@ export class ManagedSession {
                 properties: {
                     agent_id: { type: "string", description: "The child session id (raw UUID or session-<uuid>)." },
                     handoff: { type: "string", description: "Optional hint to the child's distiller about what the child should stay focused on (max 4000 chars)." },
-                    instructions: { type: "string", description: "Optional distilling instructions â€” HOW to distill the child's transcript (max 4000 chars)." },
+                    instructions: { type: "string", description: "Optional distilling instructions — HOW to distill the child's transcript (max 4000 chars)." },
                 },
                 required: ["agent_id"],
             },
@@ -3684,9 +3694,9 @@ export class ManagedSession {
         const checkAgentsTool = defineTool("check_agents", {
             description:
                 "Check the current status and latest output of your RUNNING sub-agents (spawned with spawn_agent). " +
-                "Returns each sub-agent's ID, task, status (running/completed/failed), and result â€” in full for children that changed since your last call, one roster line for the rest (pass full=true for everything; Output is capped at 1,000 chars, use read_agent_events for a complete result). " +
+                "Returns each sub-agent's ID, task, status (running/completed/failed), and result — in full for children that changed since your last call, one roster line for the rest (pass full=true for everything; Output is capped at 1,000 chars, use read_agent_events for a complete result). " +
                 "This is an on-demand snapshot, not a scheduling primitive; do not schedule wait or cron solely to call check_agents. " +
-                "This is NOT the same as ps_list_agents â€” ps_list_agents shows available agent blueprints, check_agents shows your live sub-agent instances.",
+                "This is NOT the same as ps_list_agents — ps_list_agents shows available agent blueprints, check_agents shows your live sub-agent instances.",
             parameters: {
                 type: "object",
                 properties: {
@@ -3909,7 +3919,7 @@ export class ManagedSession {
 
         // Wrap user tool handlers to augment invocation with the PilotSwarm
         // durable session ID. The Copilot SDK's invocation.sessionId is an
-        // internal SDK session ID â€” we add durableSessionId so tool handlers
+        // internal SDK session ID — we add durableSessionId so tool handlers
         // can identify which durable session is calling without closures.
         // Both IDs are available: invocation.sessionId (SDK) and
         // invocation.durableSessionId (PilotSwarm).
@@ -3954,7 +3964,7 @@ export class ManagedSession {
         // Service sessions (tree-scoped machinery, e.g. the regen distiller)
         // get NO system or sub-agent tools: their toolset is exactly their
         // user tools (the transcript pager). Their system message also forbids
-        // side effects, but hard exclusion beats instructions â€” defense in
+        // side effects, but hard exclusion beats instructions — defense in
         // depth on top of the pager's CMS-column call-time gate. Generalize to
         // a config.serviceKind check if a second service kind ever appears.
         const isServiceSession = this.config.agentIdentity === "regen-distiller";
@@ -4627,7 +4637,7 @@ export class ManagedSession {
         // create/resume; this call only refreshes the client-side handler map
         // so per-turn closures dispatch correctly. copilot-sdk 1.0.6 removed
         // registerTools from the public types (it was always @internal) but
-        // ships it unchanged in dist/session.js â€” cast until a public
+        // ships it unchanged in dist/session.js — cast until a public
         // handler-refresh API exists.
         (this.copilotSession as any).registerTools(this.config.nativeSubagents === "sync"
             ? guardNativeExternalTools(allTools, this.copilotSession.sessionId, this.config.nativeTaskAccess) : allTools);
@@ -4711,7 +4721,7 @@ export class ManagedSession {
         // Streaming progress + turn timing state.
         // Token-level deltas (`assistant.message_delta`,
         // `assistant.streaming_delta`, `assistant.reasoning_delta`) stay
-        // ephemeral â€” see EPHEMERAL_TYPES in session-proxy.ts. We collapse
+        // ephemeral — see EPHEMERAL_TYPES in session-proxy.ts. We collapse
         // them into a coarse `assistant.streaming_progress` heartbeat so the
         // activity pane has a live signal during long generations without
         // flooding CMS. Also augment `assistant.turn_end` with `durationMs`
@@ -4876,7 +4886,7 @@ export class ManagedSession {
             // agentId -> toolCallId from subagent.started so UI/smoke projections keep
             // exact parent toolCallId correlation.
             const nativeSubagentToolCalls = new Map<string, string>();
-            // Catch-all event handler â€” captures every event and fires onEvent immediately.
+            // Catch-all event handler — captures every event and fires onEvent immediately.
             unsubscribers.push(
                 (this.copilotSession as any).on((event: any) => {
                     lastEventAt = Date.now();
@@ -5127,11 +5137,11 @@ export class ManagedSession {
                         if (typeof deltaText === "string") streamingDeltaChars += deltaText.length;
                         if (typeof deltaText === "string" && deltaText.length > 0) sawAnswerText = true;
                         liveTurn?.messageDelta(eventData);
-                        // Don't record the delta itself in collectedEvents â€”
+                        // Don't record the delta itself in collectedEvents —
                         // it's pure noise for replay. Only emit the throttled
                         // synthetic when we actually received text; some
                         // deltas carry no content and would render as
-                        // "[streaming] 4s Â· 0 chars".
+                        // "[streaming] 4s · 0 chars".
                         if (streamingDeltaChars > 0) flushStreamingProgress(false);
                         if (opts?.onEvent) {
                             // Forward the raw delta too in case onDelta-style
@@ -5268,6 +5278,10 @@ export class ManagedSession {
                         const tail = finishCapabilityStream(key);
                         if (key.startsWith("callback:") && tail) opts?.onDelta?.(tail);
                         if (key.startsWith("reasoning:")) currentReasoning += tail;
+                        if (key.startsWith("event:assistant.message_delta:") && tail && opts?.onEvent) {
+                            const [, , messageId, field] = key.split(":");
+                            opts.onEvent({ eventType: "assistant.message_delta", data: { messageId, [field]: tail } });
+                        }
                     }
                     flushStreamingProgress(true);
                     publishReasoningSnapshot("session.idle", true);
@@ -5294,7 +5308,7 @@ export class ManagedSession {
             );
         });
 
-        // Wall-clock turn cap â€” the blunt backstop. On by default (see
+        // Wall-clock turn cap — the blunt backstop. On by default (see
         // DEFAULT_TURN_TIMEOUT_MS); an explicit turnTimeoutMs of 0 disables it.
         const TURN_TIMEOUT = this.config.turnTimeoutMs ?? DEFAULT_TURN_TIMEOUT_MS;
         let turnTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
@@ -5309,7 +5323,7 @@ export class ManagedSession {
             })
             : null;
 
-        // Inactivity watchdog â€” the sharp detector for a dead CLI subprocess.
+        // Inactivity watchdog — the sharp detector for a dead CLI subprocess.
         // Re-arms from lastEventAt so any event resets it; fires only on total
         // silence. The threshold must exceed the longest legitimate quiet gap
         // (a non-streaming external tool call), hence minutes, not seconds.
@@ -5348,7 +5362,7 @@ export class ManagedSession {
                             }
                             this.closeSteerGate();
                             reject(new Error(
-                                `No events from the Copilot CLI subprocess for ${Math.round(quietMs / 1000)}s â€” `
+                                `No events from the Copilot CLI subprocess for ${Math.round(quietMs / 1000)}s — `
                                 + `${TURN_INACTIVITY_ERROR_MARKER}; treating the turn as lost.`,
                             ));
                         });
@@ -5574,7 +5588,7 @@ export class ManagedSession {
                 return { type: "cancelled" };
             }
 
-            // Fire the prompt â€” non-blocking. Image attachments arrive as
+            // Fire the prompt — non-blocking. Image attachments arrive as
             // ready-to-send base64 blobs (fetched + vision-gated by the runTurn
             // activity host); the Copilot runtime packs them into the
             // provider-specific multimodal content.
@@ -5635,7 +5649,7 @@ export class ManagedSession {
             }
             runLive = false;
 
-            // â”€â”€ Guard: final model step ended with finishReason "error" and no output â”€â”€
+            // ── Guard: final model step ended with finishReason "error" and no output ──
             let modelErrorContinuations = 0;
             while (
                 modelErrorContinuations < MAX_MODEL_ERROR_CONTINUATIONS
@@ -5653,7 +5667,7 @@ export class ManagedSession {
             }
             if (hasUnrecoveredModelStepError()) return failModelStepError();
 
-            // â”€â”€ Guard: tool call emitted as text instead of executed â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+            // ── Guard: tool call emitted as text instead of executed ──────────
             // If the model typed a tool call as `<invoke .../>` text rather than
             // calling it, that call did not run. Re-prompt it (bounded) to
             // actually invoke the tool so a consequential call is never silently
@@ -5835,12 +5849,12 @@ export class ManagedSession {
                 if (runLive) await this.quiesceAfterControlFailure(this.steer);
                 return { type: "error", message: errMsg, ...acceptedChange } as any;
             }
-            // Inactivity watchdog â€” the CLI subprocess is presumed dead or
+            // Inactivity watchdog — the CLI subprocess is presumed dead or
             // wedged (the probe found no live background work). Settle as a
             // retryable transport-loss error: the message matches
             // isCopilotConnectionClosedError(), so the orchestration retries
             // on a fresh subprocess and lossy-hands-off after bounded
-            // attempts. This is the zombie-turn fix â€” the activity must settle.
+            // attempts. This is the zombie-turn fix — the activity must settle.
             // Issue 478: the retry may land on another worker, so nothing of
             // this turn may survive it: end the turn's background shells here,
             // on the worker that owns them, before the error returns.
@@ -5854,13 +5868,13 @@ export class ManagedSession {
                     ...acceptedChange,
                 } as any;
             }
-            // Timeout â€” kill it
+            // Timeout — kill it
             if (errMsg.includes("timed out")) {
                 try { await this.copilotSession.abort(); } catch {}
                 // A shell the turn started keeps writing after the abort.
                 // Cancel it before the turn returns, so a retry does not race
                 // it (test F10). Issue 478: for every session, not only
-                // workspace sessions â€” a leaked shell outlives the runtime
+                // workspace sessions — a leaked shell outlives the runtime
                 // either way.
                 await this.endTurnShellsAfterLoss();
                 return {
@@ -5878,7 +5892,7 @@ export class ManagedSession {
             if (lost) {
                 return { type: "error", message: lost, transportLoss: true, events: collectedEvents, ...acceptedChange } as any;
             }
-            // Other send() errors â€” check if any handler aborted first
+            // Other send() errors — check if any handler aborted first
             if (turnState.pendingActions.length === 0) {
                 return { type: "error", message: errMsg, ...acceptedChange } as any;
             }
@@ -6027,7 +6041,7 @@ export class ManagedSession {
             };
         }
 
-        // Check if the SDK emitted a session.error â€” if so, treat as an error
+        // Check if the SDK emitted a session.error — if so, treat as an error
         // even though session.idle fired (the SDK fires idle after retries exhaust).
         // PR 270: a Workflow agent session's turn (opts.sessionErrorEndsTurn) ends as an error even after text: a step whose
         // session's model failed must not end its turn "completed" in silence, so its retries and failure report apply.
@@ -6070,7 +6084,7 @@ export class ManagedSession {
     }
 
     /**
-     * Destroy the session â€” release resources, flush to disk. Issue 385: a kill of shells the runtime's exit left reads
+     * Destroy the session — release resources, flush to disk. Issue 385: a kill of shells the runtime's exit left reads
      * and signals nothing after `deadline` (Date.now() ms), when the caller has one.
      */
     async destroy({ deadline }: { deadline?: number } = {}): Promise<void> {
@@ -6441,7 +6455,7 @@ export class ManagedSession {
 
     /**
      * Get conversation messages from the underlying session.
-     * copilot-sdk 1.0.6 renamed getMessages() â†’ getEvents() (same
+     * copilot-sdk 1.0.6 renamed getMessages() → getEvents() (same
      * "session.getMessages" RPC underneath); keep our wrapper name stable.
      */
     async getMessages(): Promise<unknown[]> {
@@ -6494,7 +6508,7 @@ export class ManagedSession {
         const nextReasoningEffort = config.reasoningEffort !== undefined
             ? config.reasoningEffort ?? null
             : this.config.reasoningEffort ?? null;
-        // Context tier is a session-creation option on the Copilot side â€”
+        // Context tier is a session-creation option on the Copilot side —
         // changing it (like model or effort) requires a fresh CopilotSession.
         const currentContextTier = this.config.contextTier ?? null;
         const nextContextTier = config.contextTier !== undefined
@@ -6539,7 +6553,7 @@ class SteerTurnState {
     sends = 0;
     /** send() calls not yet resolved. */
     inFlight = 0;
-    /** Sent steers whose user.message has not been seen: messageId â†’ callback. */
+    /** Sent steers whose user.message has not been seen: messageId → callback. */
     readonly unconfirmed = new Map<string, (messageId: string) => void>();
     /** user.message ids seen, with their event order (a confirmation can come before send() resolves). */
     readonly seen = new Map<string, number>();

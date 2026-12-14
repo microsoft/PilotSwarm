@@ -169,7 +169,7 @@ export function projectSerializableSessionConfig(
 /** @internal Signals must never reach an execution with the legacy message decoder. */
 export async function requireSignalExecution(duroxideClient: any, sessionId: string): Promise<any> {
     const info = await duroxideClient.getInstanceInfo(`session-${sessionId}`);
-    if (!supportsSignalOrchestration(info?.orchestrationVersion)) {
+    if (info?.orchestrationName !== DURABLE_SESSION_ORCHESTRATION_NAME || !supportsSignalOrchestration(info?.orchestrationVersion)) {
         throw Object.assign(new Error(
             `Session ${sessionId} does not support durable signals (orchestration version ${info?.orchestrationVersion ?? "unknown"}). `
             + `Use a new session on workers supporting orchestration ${SIGNAL_MIN_ORCHESTRATION_VERSION} or later; existing executions are not upgraded by raising a signal.`,
@@ -1357,7 +1357,7 @@ export class PilotSwarmClient {
     async _enqueueWebhookPrompt(sessionId: string, prompt: string, messageId: string, bootstrap = false): Promise<void> {
         if (!this.duroxideClient) throw new Error("Not started.");
         const row = await this._catalog.getSession(sessionId);
-        if (!row || row.deletedAt || row.isSystem || row.serviceKind
+        if (!row || row.deletedAt || row.isSystem || row.serviceKind || row.sessionKind === "workflow"
             || ["completed", "cancelled", "failed", "error"].includes(row.state)) {
             throw Object.assign(new Error("The webhook destination is not an active session."),
                 { code: "SESSION_NOT_ACTIVE", status: 409 });
@@ -1365,7 +1365,8 @@ export class PilotSwarmClient {
         const orchestrationId = `session-${sessionId}`;
         const status = await this.duroxideClient.getStatus(orchestrationId);
         if (!["Running", "NotFound"].includes(status?.status)
-            || (status.status === "NotFound" && (row.state !== "pending" || row.orchestrationId))) {
+            || (status.status === "NotFound" && (!["pending", "running"].includes(row.state)
+                || (row.orchestrationId && row.orchestrationId !== orchestrationId)))) {
             throw Object.assign(new Error("The webhook destination has no live or startable execution."),
                 { code: "SESSION_NOT_ACTIVE", status: 409 });
         }
@@ -1394,7 +1395,7 @@ export class PilotSwarmClient {
     ): Promise<RaiseSignalResult> {
         if (!this.duroxideClient) throw new Error("Not started.");
         const normalizedSender = normalizeMessageSender(sender);
-        if (!trustedSource && normalizedSender?.kind !== "agent" && normalizedSender?.kind !== "system") {
+        if (trustedSource?.kind === "webhook" || (!trustedSource && normalizedSender?.kind !== "agent" && normalizedSender?.kind !== "system")) {
             await assertWorkflowHumanInputAllowed(this._workflowStoreOrNull(), sessionId, "event");
         }
         const actorId = messageSenderKey(normalizedSender);
@@ -1416,7 +1417,7 @@ export class PilotSwarmClient {
         if (!row || row.deletedAt) {
             throw Object.assign(new Error(`Session ${sessionId} was not found.`), { code: "NOT_FOUND", status: 404 });
         }
-        if (row.serviceKind || ["completed", "cancelled", "failed", "error"].includes(row.state)) {
+        if (row.serviceKind || row.sessionKind === "workflow" || ["completed", "cancelled", "failed", "error"].includes(row.state)) {
             throw Object.assign(new Error(`Session ${sessionId} is terminal or a service session and cannot accept signals.`),
                 { code: "SESSION_NOT_ACTIVE", status: 409 });
         }

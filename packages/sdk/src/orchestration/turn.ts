@@ -1838,11 +1838,13 @@ export function* processTimer(
     const timer = timerItem.timer;
     switch (timer.type) {
         case "signal-timeout": {
+            if (state.blockedError) return;
             const prompt = yield* timeoutSignalWait(runtime, timer.signalWaitId);
             if (prompt) {
                 const outcome = state.lastSignalRaceOutcome;
                 const prefix = outcome && outcome.waitId === timer.signalWaitId ? `${formatSignalRaceOutcome(outcome)}\n\n` : "";
-                yield* processPrompt(runtime, prefix + prompt, true);
+                yield* processPrompt(runtime, prefix + prompt, true, undefined, undefined, undefined,
+                    { kind: "system", display: "Signal timeout", origin: "api" });
             }
             return;
         }

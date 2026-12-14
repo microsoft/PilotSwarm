@@ -2,6 +2,7 @@
 export function webhookRetentionMigration(schema: string): string[] {
     const s = `"${schema.replace(/"/g, '""')}"`;
     return [`
+SET LOCAL lock_timeout = '5s';
 CREATE TABLE IF NOT EXISTS ${s}.webhook_retention_policy (
     singleton BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
     revision INTEGER NOT NULL DEFAULT 1,
@@ -59,9 +60,9 @@ $$;
 CREATE OR REPLACE FUNCTION ${s}.cms_webhook_retention_stamp() RETURNS TRIGGER LANGUAGE plpgsql AS $$
 DECLARE v_policy ${s}.webhook_retention_policy;
 BEGIN
-    IF NEW.status IN ('consumed','dropped','unmatched','rejected','disabled','expired','target_terminal','dead_lettered','routed','routing_failed')
+    IF NEW.status IN ('queued','consumed','dropped','unmatched','rejected','disabled','expired','target_terminal','dead_lettered','routed','routing_failed')
         AND NOT EXISTS(SELECT 1 FROM ${s}.webhook_outbox WHERE receipt_id=NEW.receipt_id) THEN
-        IF NEW.settled_at IS NULL OR (TG_OP='UPDATE' AND NEW.status IS DISTINCT FROM OLD.status) THEN
+        IF NEW.settled_at IS NULL THEN
             SELECT * INTO STRICT v_policy FROM ${s}.webhook_retention_policy WHERE singleton;
             NEW.settled_at:=now();
             NEW.receipt_expires_at:=now()+make_interval(days=>v_policy.receipt_days);
@@ -112,7 +113,7 @@ BEGIN
         'nextSweepAt',v_policy.next_sweep_at); END IF;
     FOR v_row IN
         SELECT r.* FROM ${s}.webhook_receipts r
-        WHERE r.status IN ('consumed','dropped','unmatched','rejected','disabled','expired','target_terminal','dead_lettered','routed','routing_failed')
+        WHERE r.status IN ('queued','consumed','dropped','unmatched','rejected','disabled','expired','target_terminal','dead_lettered','routed','routing_failed')
             AND COALESCE(LEAST(r.payload_expires_at,r.receipt_expires_at),'-infinity'::timestamptz)<=now()
             AND NOT EXISTS(SELECT 1 FROM ${s}.webhook_outbox o WHERE o.receipt_id=r.receipt_id)
         ORDER BY COALESCE(LEAST(r.payload_expires_at,r.receipt_expires_at),'-infinity'::timestamptz),r.receipt_id
@@ -170,6 +171,7 @@ CREATE OR REPLACE FUNCTION ${s}.cms_webhook_replay(p_id TEXT,p_confirmed BOOLEAN
 RETURNS JSONB LANGUAGE plpgsql AS $$
 DECLARE v_actor BIGINT := ${s}.cms_webhook_actor(p_provider,p_subject); v_row ${s}.webhook_receipts; v_resource ${s}.webhook_resources; v_endpoint ${s}.signal_endpoints;
 BEGIN
+    p_admin := ${s}.cms_webhook_admin(v_actor,p_admin);
     IF NOT COALESCE(p_confirmed,FALSE) THEN RAISE EXCEPTION 'WEBHOOK_CONFIRMATION_REQUIRED: Receipt replay must be explicitly confirmed'; END IF;
     PERFORM 1 FROM ${s}.webhook_outbox WHERE receipt_id=p_id FOR UPDATE;
     SELECT * INTO v_row FROM ${s}.webhook_receipts WHERE receipt_id=p_id AND (p_admin OR owner_id=v_actor) FOR UPDATE;
@@ -195,7 +197,16 @@ BEGIN
         THEN RAISE EXCEPTION 'WEBHOOK_DISABLED: Binding changed; create a new delivery rather than retargeting an old one'; END IF;
         IF ${s}.cms_webhook_binding_check(v_row.owner_id,v_resource.spec) IS DISTINCT FROM v_resource.target_owner_id
         THEN RAISE EXCEPTION 'WEBHOOK_FORBIDDEN: Target ownership changed'; END IF;
+        IF v_resource.spec->'action'->>'type'='create_session' THEN
+            SELECT * INTO v_resource FROM ${s}.webhook_resources
+                WHERE resource_id=v_resource.spec->'action'->>'templateId' AND kind='template';
+            IF NOT FOUND OR v_resource.state<>'active' OR v_resource.revision IS DISTINCT FROM v_row.template_revision
+            THEN RAISE EXCEPTION 'WEBHOOK_DISABLED: Approved template changed'; END IF;
+        END IF;
     END IF;
+    IF EXISTS(SELECT 1 FROM ${s}.sessions WHERE session_id=v_row.session_id
+        AND (deleted_at IS NOT NULL OR session_kind='workflow' OR state IN ('completed','cancelled','failed','error')))
+    THEN RAISE EXCEPTION 'WEBHOOK_TARGET_TERMINAL: Target session is terminal'; END IF;
     UPDATE ${s}.webhook_receipts SET replay_count=replay_count+1 WHERE receipt_id=p_id;
     INSERT INTO ${s}.webhook_outbox(receipt_id) VALUES(p_id) ON CONFLICT(receipt_id)
         DO UPDATE SET next_attempt_at=now(),lease_token=NULL,leased_until=NULL,attempts=0,contract_version=1;
@@ -210,6 +221,7 @@ RETURNS JSONB LANGUAGE plpgsql AS $$
 DECLARE v_actor BIGINT := ${s}.cms_webhook_actor(p_provider,p_subject,p_admin); v_counts JSONB; v_pending BIGINT; v_dead BIGINT;
     v_pending_age DOUBLE PRECISION; v_dead_age DOUBLE PRECISION; v_retention JSONB;
 BEGIN
+    p_admin := ${s}.cms_webhook_admin(v_actor,p_admin);
     SELECT COALESCE(jsonb_agg(jsonb_build_object('provider',provider,'status',status,'count',n)),'[]'::jsonb) INTO v_counts
     FROM (SELECT provider,status,sum(n)::bigint AS n FROM (
         SELECT provider,status,count(*) AS n FROM ${s}.webhook_receipts WHERE p_admin OR owner_id=v_actor GROUP BY provider,status
@@ -234,6 +246,6 @@ $$;
     `DROP INDEX CONCURRENTLY IF EXISTS ${s}.webhook_retention_due`,
     `CREATE INDEX CONCURRENTLY IF NOT EXISTS webhook_retention_due ON ${s}.webhook_receipts
         (COALESCE(LEAST(payload_expires_at,receipt_expires_at),'-infinity'::timestamptz),receipt_id)
-        WHERE status IN ('consumed','dropped','unmatched','rejected','disabled','expired','target_terminal','dead_lettered','routed','routing_failed')`,
+        WHERE status IN ('queued','consumed','dropped','unmatched','rejected','disabled','expired','target_terminal','dead_lettered','routed','routing_failed')`,
     ];
 }

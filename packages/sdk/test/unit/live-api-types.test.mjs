@@ -9,6 +9,16 @@ test("the published API declaration supports typed live subscriptions and reads"
         noEmit: true, strict: true, skipLibCheck: true,
         target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.NodeNext,
     });
+
+    test("all published webhook transport methods have checked wire-only inputs and outputs", () => {
+        const file = fileURLToPath(new URL("../fixtures/webhook-api-consumer.mts", import.meta.url));
+        const program = ts.createProgram([file], {
+            noEmit: true, strict: true, skipLibCheck: true,
+            target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.NodeNext,
+        });
+        const diagnostics = ts.getPreEmitDiagnostics(program);
+        assert.equal(diagnostics.length, 0, diagnostics.map(d => ts.flattenDiagnosticMessageText(d.messageText, "\n")).join("\n"));
+    });
     const diagnostics = ts.getPreEmitDiagnostics(program);
     assert.equal(diagnostics.length, 0, diagnostics.map((d) => ts.flattenDiagnosticMessageText(d.messageText, "\n")).join("\n"));
 });

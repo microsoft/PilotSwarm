@@ -1,4 +1,5 @@
 import express from "express";
+import { isIP } from "node:net";
 import { WEBHOOK_MAX_BODY_BYTES, WEBHOOK_MAX_GENERIC_BYTES } from "pilotswarm-sdk";
 
 const HEADERS = new Set([
@@ -8,24 +9,37 @@ const HEADERS = new Set([
 const normalizePeer = value => String(value || "").replace(/^::ffff:/i, "");
 
 export function webhookRequestContext(req, trustedProxyIps = []) {
-    const peerAddress = normalizePeer(req.socket.remoteAddress);
+    const socketPeer = normalizePeer(req.socket.remoteAddress);
+    let peerAddress = socketPeer;
     const headers = {};
     const forwarded = [];
+    const addresses = [];
     if (req.rawHeaders.length > 200) throw Object.assign(new Error("Too many request headers."), { status: 400, code: "WEBHOOK_INVALID" });
     for (let index = 0; index < req.rawHeaders.length; index += 2) {
         const name = req.rawHeaders[index].toLowerCase();
         const value = req.rawHeaders[index + 1];
         if (name === "x-forwarded-proto") forwarded.push(value);
+        if (name === "x-forwarded-for") addresses.push(value);
         if (!HEADERS.has(name)) continue;
         if (Object.hasOwn(headers, name) || typeof value !== "string" || value.length > 2048) {
             throw Object.assign(new Error("Invalid webhook headers."), { status: 400, code: "WEBHOOK_INVALID" });
         }
         headers[name] = value;
     }
+    const trusted = new Set(trustedProxyIps.map(normalizePeer));
+    if (trusted.has(socketPeer) && addresses.length === 1 && typeof addresses[0] === "string") {
+        const chain = addresses[0].split(",").map(value => normalizePeer(value.trim()));
+        if (chain.length <= 16 && chain.every(value => isIP(value))) {
+            for (let index = chain.length - 1; index >= 0; index--) {
+                peerAddress = chain[index];
+                if (!trusted.has(peerAddress)) break;
+            }
+        }
+    }
     return {
         headers, peerAddress,
         secure: req.socket.encrypted === true
-            || (trustedProxyIps.map(normalizePeer).includes(peerAddress) && forwarded.length === 1 && forwarded[0] === "https"),
+            || (trusted.has(socketPeer) && forwarded.length === 1 && forwarded[0] === "https"),
     };
 }
 
@@ -56,7 +70,21 @@ export function createWebhookRouter({ runtime, config, onError = code => console
             limit: kind === "s" ? WEBHOOK_MAX_GENERIC_BYTES : WEBHOOK_MAX_BODY_BYTES });
         router.post(`/${kind}/:key`, (req, res) => {
             let context;
-            try { context = webhookRequestContext(req, config.trustedProxyIps); }
+            try {
+                context = webhookRequestContext(req, config.trustedProxyIps);
+                if (kind === "s" && !/^pswh_[A-Za-z0-9_-]{43}$/.test(req.params.key)
+                    || kind === "c" && !/^whc_[a-zA-Z0-9-]{36}$/.test(req.params.key)) {
+                    throw Object.assign(new Error("Endpoint not found."), { status: 404, code: "WEBHOOK_NOT_FOUND" });
+                }
+                if (!context.secure && !(config.allowLoopbackHttp
+                    && ["127.0.0.1", "::1"].includes(normalizePeer(req.socket.remoteAddress)))) {
+                    throw Object.assign(new Error("HTTPS is required."), { status: 400, code: "WEBHOOK_HTTPS_REQUIRED" });
+                }
+                if (!/^application\/json(?:\s*;.*)?$/i.test(context.headers["content-type"] || "")
+                    || context.headers["content-encoding"] && context.headers["content-encoding"] !== "identity") {
+                    throw Object.assign(new Error("Uncompressed JSON is required."), { status: 415, code: "WEBHOOK_CONTENT_TYPE" });
+                }
+            }
             catch (error) { fail(res, error); return; }
             raw(req, res, error => {
                 if (error) { fail(res, error); return; }

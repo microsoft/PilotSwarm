@@ -273,6 +273,8 @@ export interface WebhookAcceptance {
     body: { accepted: true };
 }
 export interface WebhookRuntimeOptions {
+    /** Routing deadline below the 60-second lease. Timeout is terminal/unknown, never automatically retried. */
+    routeTimeoutMs?: number;
     /** Fully configured trusted SDK client with current agent allowlist/session policy. */
     client: PilotSwarmClient;
     secretResolver?: WebhookSecretResolver;

@@ -24,8 +24,12 @@ export function webhookHostConfig(env = process.env) {
     if (trustedProxyIps.length > 16 || trustedProxyIps.some(value => !isIP(value))) {
         throw new WebhookError("WEBHOOK_CONFIG_INVALID", "Webhook trusted proxy IPs must be at most 16 explicit IP addresses.");
     }
+    const enabled = boolean("PILOTSWARM_WEBHOOKS_ENABLED");
+    if (enabled && env.PORTAL_AUTH_PROVIDER === "dev" && publicOrigin) {
+        throw new WebhookError("WEBHOOK_CONFIG_INVALID", "Public webhook ingress cannot use development authentication.");
+    }
     return {
-        enabled: boolean("PILOTSWARM_WEBHOOKS_ENABLED"),
+        enabled,
         allowLoopbackHttp: boolean("PILOTSWARM_WEBHOOK_ALLOW_LOOPBACK_HTTP"),
         publicOrigin,
         trustedProxyIps,
@@ -36,6 +40,7 @@ export function webhookHostConfig(env = process.env) {
 export async function authorizeWebhookTemplate(transport, template, owner) {
     if (!owner?.provider || !owner.subject || !template?.source?.repositoryId) return false;
     const { agentName, namespace } = template.config;
+    if (namespace !== "app") return false;
     if (!agentName) {
         const policy = transport.getSessionCreationPolicy();
         return namespace === "app" && (policy?.creation?.mode !== "allowlist" || policy.creation.allowGeneric === true);

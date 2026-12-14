@@ -50,7 +50,7 @@ export function webhookResourceId(kind, resource) {
 }
 export function webhookCanManage(state, resource) {
     const viewer = webhookViewer(state);
-    return viewer.isAdmin || Boolean(viewer.principal?.provider && viewer.principal?.subject
+    return viewer.isAdmin || Boolean(resource?.state !== "quarantined" && viewer.principal?.provider && viewer.principal?.subject
         && viewer.principal.provider === resource?.owner?.provider && viewer.principal.subject === resource?.owner?.subject);
 }
 
@@ -83,6 +83,7 @@ export function reduceWebhookUi(previous, next, action) {
             value.signalState = { data: null, loading: false, loaded: false, error: null, requestId: 0 };
         }
     } else if (action.type === "admin/webhooks/closeDialog") {
+        if (!old.editor && !old.capabilityId && !old.pending) return next;
         value = clearTransient(old);
         if (old.pending) value.notice = "The request may still complete. Refresh to check its result; it will not be retried automatically.";
     } else if ((webhookIsOpen(previous) && !webhookIsOpen(next))

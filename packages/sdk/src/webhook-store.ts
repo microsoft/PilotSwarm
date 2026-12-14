@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { validateSignalName } from "./session-signals.js";
+import { loadAdminScope } from "../api/src/admin-scope.js";
 import {
     WEBHOOK_CONTRACT_VERSION, WebhookError,
     type WebhookViewer, type CreateSignalEndpointOptions, type CreatedSignalEndpoint, type SignalEndpoint,
@@ -88,7 +89,12 @@ export class WebhookStore {
             client.release();
             return rows[0]?.result as T;
         } catch (error: any) {
-            client.release(error instanceof Error ? error : new Error("Webhook database operation failed"));
+            try {
+                await client.query("ROLLBACK");
+                client.release();
+            } catch (rollbackError) {
+                client.release(rollbackError instanceof Error ? rollbackError : new Error("Webhook rollback failed"));
+            }
             const match = /^(WEBHOOK_[A-Z_]+):\s*(.*)$/s.exec(error?.message ?? "");
             if (match) throw new WebhookError(match[1], match[2], STATUS_CODES[match[1]] ?? 400);
             throw new WebhookError("WEBHOOK_STORAGE_UNAVAILABLE", "Webhook storage operation failed.", 503);
@@ -96,7 +102,7 @@ export class WebhookStore {
     }
     private actor(viewer?: WebhookViewer): [string, string, boolean] {
         if (!viewer?.principal) throw new WebhookError("WEBHOOK_FORBIDDEN", "An authenticated webhook viewer is required.", 403);
-        const scope = viewer.adminScope ?? process.env.AUTHZ_ADMIN_SCOPE ?? "unrestricted";
+        const scope = viewer.adminScope ?? loadAdminScope();
         if (scope !== "unrestricted" && scope !== "cluster") webhookInvalid("Invalid administrator scope.");
         return [webhookText(viewer.principal.provider, "provider", 128), webhookText(viewer.principal.subject, "subject", 256),
             viewer.isAdmin === true && scope === "unrestricted"];
@@ -225,7 +231,7 @@ export class WebhookStore {
         return this.call("cms_webhook_ingress_failure", [origin, outcome]);
     }
     accept(kind: "endpoint" | "connector", origin: string, revision: number | undefined, deliveryId: string, payloadHash: string, data: unknown,
-        traceContext?: WebhookRouteClaim["traceContext"]): Promise<{ accepted: boolean; duplicate?: boolean; code?: string }> {
+        traceContext?: WebhookRouteClaim["traceContext"]): Promise<{ accepted: boolean; duplicate?: boolean; code?: string; failureRecorded?: boolean }> {
         return this.call("cms_webhook_accept", [kind, origin, revision ?? null, webhookText(deliveryId, "deliveryId"), payloadHash, JSON.stringify(data),
             `whd_${randomUUID()}`, JSON.stringify(traceContext ?? {})]);
     }

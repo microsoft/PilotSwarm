@@ -56,7 +56,8 @@ async function fixture(run) {
         const queued = [];
         const native = {
             getStatus: async id => ({ status: starts.has(id) ? "Running" : "NotFound", customStatusVersion: 0 }),
-            getInstanceInfo: async id => ({ status: starts.has(id) ? "Running" : "Unknown", orchestrationVersion: "1.0.89" }),
+            getInstanceInfo: async id => ({ status: starts.has(id) ? "Running" : "Unknown",
+                orchestrationName: "durable-session-v2", orchestrationVersion: "1.0.89" }),
             startOrchestrationVersioned: async (id, _name, input, version) => { starts.set(id, { input, version }); },
             enqueueEvent: async (id, queue, payload) => { queued.push({ id, queue, payload: JSON.parse(payload) }); },
         };
@@ -150,7 +151,7 @@ describe.concurrent("durable webhook PostgreSQL and public SDK backend", () => {
         }
         const app = express();
         app.use("/hooks", createWebhookRouter({ runtime: { getWebhookRuntime: async () => ingress },
-            config: { enabled: true, trustedProxyIps: [] } }));
+            config: { enabled: true, allowLoopbackHttp: true, trustedProxyIps: [] } }));
         const server = http.createServer(app);
         const instance = `session-${f.target}`;
         const waitFor = async predicate => {
@@ -474,11 +475,17 @@ describe.concurrent("durable webhook PostgreSQL and public SDK backend", () => {
         await f.runtime.runOnce();
         expect((await f.management.getWebhookReceipt(receipt.receiptId, alice))).toMatchObject({ status: "queued", replayCount: 1 });
         await f.runtime.acceptConnector(connector.id, event("before-quarantine"));
-        const changed = await f.management.updateWebhookBinding(binding.id, { expectedRevision: binding.revision, state: "quarantined" }, alice);
+        await expect(f.management.updateWebhookBinding(binding.id, {
+            expectedRevision: binding.revision, state: "quarantined",
+        }, alice)).rejects.toMatchObject({ code: "WEBHOOK_FORBIDDEN" });
+        const changed = await f.management.updateWebhookBinding(binding.id, { expectedRevision: binding.revision, state: "quarantined" }, admin);
+        await expect(f.management.updateWebhookBinding(binding.id, {
+            expectedRevision: changed.revision, state: "active",
+        }, alice)).rejects.toMatchObject({ code: "WEBHOOK_FORBIDDEN" });
         await f.runtime.runOnce();
         const [disabled] = await f.management.listWebhookReceipts({ status: "disabled" }, alice);
         expect(disabled).toBeDefined();
-        await f.management.updateWebhookBinding(binding.id, { expectedRevision: changed.revision, state: "active" }, alice);
+        await f.management.updateWebhookBinding(binding.id, { expectedRevision: changed.revision, state: "active" }, admin);
         await expect(f.management.replayWebhookReceipt(disabled.receiptId, { confirmed: true }, alice)).rejects.toMatchObject({ code: "WEBHOOK_DISABLED" });
         const { rows: audit } = await pool.query(`SELECT action FROM "${f.schema}".authz_audit WHERE action LIKE 'webhook.%'`);
         expect(audit.map(row => row.action)).toContain("webhook.receipt.replay");
@@ -595,12 +602,12 @@ describe.concurrent("durable webhook PostgreSQL and public SDK backend", () => {
 
     it("requires the same 1.0.89 floor for both webhook signals and approved prompts", () => fixture(async f => {
         f.native.getStatus = async () => ({ status: "Running" });
-        f.native.getInstanceInfo = async () => ({ status: "Running", orchestrationVersion: "1.0.80" });
+        f.native.getInstanceInfo = async () => ({ status: "Running", orchestrationName: "durable-session-v2", orchestrationVersion: "1.0.80" });
         await expect(f.client._raiseSignal(f.target, "ready")).rejects.toMatchObject({ code: "SIGNALS_UNSUPPORTED" });
         await expect(f.client._enqueueWebhookPrompt(f.target, "Approved prompt", "webhook:test"))
             .rejects.toMatchObject({ code: "WEBHOOK_SESSION_VERSION_UNSUPPORTED" });
         expect(f.queued).toHaveLength(0);
-        f.native.getInstanceInfo = async () => ({ status: "Running", orchestrationVersion: "1.0.89" });
+        f.native.getInstanceInfo = async () => ({ status: "Running", orchestrationName: "durable-session-v2", orchestrationVersion: "1.0.89" });
         await f.client._raiseSignal(f.target, "ready");
         await f.client._enqueueWebhookPrompt(f.target, "Approved prompt", "webhook:test");
         expect(f.queued).toHaveLength(2);
@@ -661,7 +668,7 @@ describe.concurrent("durable webhook PostgreSQL and public SDK backend", () => {
         await pool.query(`DELETE FROM "${f.schema}".sessions WHERE session_id=$1`, [sessionId]);
         await expect(f.client.createSessionForAgent("reviewer", { sessionId, idempotencyKey: key, owner: alice.principal })).rejects.toMatchObject({ code: "WEBHOOK_TARGET_TERMINAL" });
         await pool.query(webhooksMigration(f.schema));
-        const { rows } = await pool.query(`SELECT version FROM "${f.schema}".schema_migrations WHERE version='0081'`);
+        const { rows } = await pool.query(`SELECT version FROM "${f.schema}".schema_migrations WHERE version='0111'`);
         expect(rows).toHaveLength(1);
     }));
 
@@ -837,7 +844,7 @@ describe.concurrent("durable webhook PostgreSQL and public SDK backend", () => {
         expect((await f.management.getWebhookMetrics(admin)).retention.receiptsDeleted).toBe(1);
     }));
 
-    it("never ages out queued signals or pending and leased routing work", () => fixture(async f => {
+    it("ages queued receipt copies without deleting pending or leased routing work", () => fixture(async f => {
         await f.store.stopRetention();
         const endpoint = await f.management.createSignalEndpoint(f.target, "ready", {}, alice);
         for (const id of ["queued", "pending", "leased"]) {
@@ -850,9 +857,9 @@ describe.concurrent("durable webhook PostgreSQL and public SDK backend", () => {
         await f.store.routeContext(leased.receiptId, leased.leaseToken);
         await pool.query(`UPDATE "${f.schema}".webhook_receipts SET received_at=now()-interval '500 days',
             updated_at=now()-interval '500 days',receipt_expires_at=now()-interval '1 day',payload_expires_at=now()-interval '1 day'`);
-        expect(await sweepRetention(f)).toMatchObject({ processed: 0, receiptsDeleted: 0, payloadsDeleted: 0 });
-        expect((await pool.query(`SELECT count(*)::int AS n FROM "${f.schema}".webhook_payloads`)).rows[0].n).toBe(3);
-        expect(await f.management.listWebhookReceipts({}, alice)).toHaveLength(3);
+        expect(await sweepRetention(f)).toMatchObject({ processed: 1, receiptsDeleted: 1, payloadsDeleted: 1 });
+        expect((await pool.query(`SELECT count(*)::int AS n FROM "${f.schema}".webhook_payloads`)).rows[0].n).toBe(2);
+        expect(await f.management.listWebhookReceipts({}, alice)).toHaveLength(2);
         expect((await f.management.getWebhookMetrics(alice)).pending).toBe(2);
     }));
 
@@ -937,7 +944,7 @@ describe.concurrent("durable webhook PostgreSQL and public SDK backend", () => {
         await f.runtime.runOnce();
         const queued = await f.management.getWebhookReceipt(claim.receiptId, alice);
         expect(queued).toMatchObject({ status: "queued", payloadRetained: true });
-        expect(queued.receiptExpiresAt).toBeUndefined();
+        expect(Date.parse(queued.receiptExpiresAt)).toBeGreaterThan(Date.now());
     }));
 
     it("bounds cleanup batches, resumes after restart and backfills older terminal receipts without bulk expiry", () => fixture(async f => {
@@ -985,6 +992,64 @@ describe.concurrent("durable webhook PostgreSQL and public SDK backend", () => {
         expect((await f.management.getWebhookMetrics(alice)).retention.payloadsDeleted).toBe(0);
         expect(await f.store.sweepRetention()).toMatchObject({ payloadsDeleted: 1 });
         expect((await f.management.getWebhookMetrics(alice)).retention.payloadsDeleted).toBe(1);
+    }));
+
+    it("intersects SQL admin claims with persisted roles rather than trusting caller flags", () => fixture(async f => {
+        const endpoint = await f.management.createSignalEndpoint(f.target, "ready", {}, alice);
+        await f.runtime.acceptSignalEndpoint(endpoint.token, request({ value: 1 }));
+        const { rows } = await pool.query(`SELECT "${f.schema}".cms_webhook_receipts(NULL,'{}',$1,$2,TRUE) AS result`,
+            [bob.principal.provider, bob.principal.subject]);
+        expect(rows[0].result).toEqual([]);
+        await expect(pool.query(`SELECT "${f.schema}".cms_webhook_endpoint('revoke',$1,'{}',$2,$3,TRUE,FALSE)`,
+            [endpoint.endpointId, bob.principal.provider, bob.principal.subject])).rejects.toMatchObject({ code: "P0001" });
+        expect((await f.management.listSignalEndpoints(f.target, alice))[0].revokedAt).toBeNull();
+    }));
+
+    it("allows metadata disabling a binding after its target is deleted and rejects Workflow controller targets", () => fixture(async f => {
+        const connector = await f.connector();
+        const binding = await f.management.createWebhookBinding({ label: "Cleanup", connectorId: connector.id, filters: {},
+            action: { type: "raise_signal", sessionId: f.target, signalName: "ready" } }, alice);
+        await pool.query(`DELETE FROM "${f.schema}".sessions WHERE session_id=$1`, [f.target]);
+        expect((await f.management.updateWebhookBinding(binding.id, {
+            expectedRevision: binding.revision, state: "disabled",
+        }, alice)).state).toBe("disabled");
+        const workflow = `workflow_${randomUUID()}`;
+        await f.catalog.createSession(workflow, { owner: alice.principal, sessionKind: "workflow" });
+        await expect(f.management.createSignalEndpoint(workflow, "ready", {}, alice)).rejects.toMatchObject({ code: "WEBHOOK_FORBIDDEN" });
+    }));
+
+    it("does not let a full exhausted-claim batch hide the next routable receipt", () => fixture(async f => {
+        const endpoint = await f.management.createSignalEndpoint(f.target, "ready", {}, alice);
+        await f.runtime.acceptSignalEndpoint(endpoint.token, request({ value: 1 }, { "idempotency-key": "exhausted" }));
+        await pool.query(`UPDATE "${f.schema}".webhook_outbox SET attempts=8,next_attempt_at=now()-interval '1 day'`);
+        await pool.query(`WITH duplicates AS (
+            INSERT INTO "${f.schema}".webhook_receipts(receipt_id,delivery_pk,owner_id,provider,origin_id,status,signal_id)
+            SELECT 'exhausted-'||n,delivery_pk,owner_id,provider,origin_id,status,'signal-'||n
+            FROM "${f.schema}".webhook_receipts CROSS JOIN generate_series(1,500) n RETURNING receipt_id
+        ) INSERT INTO "${f.schema}".webhook_outbox(receipt_id,contract_version,attempts,next_attempt_at)
+          SELECT receipt_id,1,8,now()-interval '1 day' FROM duplicates`);
+        await f.runtime.acceptSignalEndpoint(endpoint.token, request({ value: 2 }, { "idempotency-key": "ready" }));
+        const claims = await f.store.claim();
+        expect(claims).toHaveLength(1);
+        expect((await f.management.listWebhookReceipts({ status: "dead_lettered" }, alice))).toHaveLength(0);
+        expect(await f.store.claim()).toEqual([]);
+        expect((await f.management.listWebhookReceipts({ status: "dead_lettered", limit: 100 }, alice))).toHaveLength(100);
+    }));
+
+    it("replaces abandoned coalescing reservations after denied template placement", () => fixture(async f => {
+        const connector = await f.connector(), template = await f.template();
+        await f.management.createWebhookBinding({ label: "Reservations", connectorId: connector.id, filters: {},
+            action: { type: "create_session", templateId: template.id,
+                coalescing: { key: "repository_pull_request", onMatch: { type: "noop" } } } }, alice);
+        const denied = f.management.createWebhookRuntime({ ...f.options, authorizeTemplate: async () => false });
+        await f.runtime.acceptConnector(connector.id, event("denied-reservation"));
+        await denied.runOnce();
+        await f.runtime.acceptConnector(connector.id, event("new-reservation"));
+        await f.runtime.runOnce();
+        expect(f.queued).toHaveLength(1);
+        const receipts = await f.management.listWebhookReceipts({}, alice);
+        expect(receipts.map(row => row.status).sort()).toEqual(["queued", "rejected"]);
+        expect(new Set(receipts.map(row => row.sessionId)).size).toBe(2);
     }));
 
     it("cleans at most 500 receipts per default pass and durably schedules the remaining batch", () => fixture(async f => {

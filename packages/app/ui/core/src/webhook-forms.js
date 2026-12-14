@@ -23,7 +23,9 @@ export function createWebhookEditor(kind, mode, { resource = null, isAdmin = fal
         fields.push(field("label", "Label", "text", resource?.label || "", "A descriptive operator label; rendered as plain text."));
         if (!creating) {
             fixed.push(`Resource ID: ${resource.id}`, `Expected revision: ${resource.revision} (captured when this edit opened)`);
-            fields.push(field("state", "State", "choice", resource.state, "Revocation is a separate confirmed action. Quarantined resources do not deliver.", WEBHOOK_RESOURCE_STATES));
+            fields.push(field("state", "State", "choice", resource.state,
+                "Revocation is separate. Only administrators can quarantine, restore, or edit quarantined resources.",
+                isAdmin ? WEBHOOK_RESOURCE_STATES : WEBHOOK_RESOURCE_STATES.filter(state => state !== "quarantined")));
         }
     }
     if (kind === "connectors") {
@@ -58,7 +60,7 @@ export function createWebhookEditor(kind, mode, { resource = null, isAdmin = fal
             field("prompt", "Approved prompt (JSON)", "json", json(resource?.prompt || promptExample),
                 `instruction is trusted operator text; fields is an allowlisted array: ${WEBHOOK_EVENT_FIELDS.join(", ")}. Event values are passed separately as untrusted data.`),
         );
-        description = `${WEBHOOK_POLICY_HELP} Only administrators approve or change config/prompt; owners can change label/state.`;
+        description = `${WEBHOOK_POLICY_HELP} Only administrators approve or change config/prompt; owners can change labels or enable/disable resources that are not quarantined.`;
     } else if (kind === "endpoints") {
         title = "Mint session signal endpoint";
         submitLabel = "Mint one-time capability";
@@ -87,7 +89,8 @@ export function createWebhookEditor(kind, mode, { resource = null, isAdmin = fal
         const connector = webhooks?.connectors.rows.find(row => row.id === resource?.connectorId);
         fixed.push(`Binding ID: ${resource?.id}`);
         fields.push(field("event", "Normalized event (JSON)", "json", json({
-            version: 1, provider: connector?.provider || "github", eventType: "pull_request.lifecycle", action: "opened",
+            version: 1, provider: connector?.provider || "github", eventType: "pull_request.lifecycle",
+            action: connector?.provider === "azure-devops" ? "created" : "opened",
             repositoryId: connector?.source?.repositoryId || "", ...(connector?.source?.projectId ? { projectId: connector.source.projectId } : {}),
             pullRequestNumber: 1,
         }), "Use a normalized event, not a raw provider body. No external request is sent. URLs remain plain text."));

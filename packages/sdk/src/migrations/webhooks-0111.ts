@@ -2,6 +2,7 @@
 export function webhooksMigration(schema: string): string {
     const s = `"${schema.replace(/"/g, '""')}"`;
     return `
+SET LOCAL lock_timeout = '5s';
 CREATE TABLE IF NOT EXISTS ${s}.webhook_resources (
     resource_id TEXT PRIMARY KEY,
     kind TEXT NOT NULL CHECK (kind IN ('connector','binding','template')),
@@ -71,7 +72,7 @@ CREATE TABLE IF NOT EXISTS ${s}.webhook_receipts (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE(delivery_pk, binding_id)
 );
-CREATE INDEX IF NOT EXISTS webhook_receipts_owner ON ${s}.webhook_receipts(owner_id, received_at DESC, receipt_id);
+CREATE INDEX IF NOT EXISTS webhook_receipts_owner ON ${s}.webhook_receipts(owner_id, received_at DESC, receipt_id DESC);
 CREATE INDEX IF NOT EXISTS webhook_receipts_session ON ${s}.webhook_receipts(session_id, received_at DESC);
 CREATE INDEX IF NOT EXISTS webhook_receipts_origin ON ${s}.webhook_receipts(origin_id, received_at DESC);
 -- Payload storage is separate from receipt metadata; no management read returns it.
@@ -101,6 +102,7 @@ CREATE TABLE IF NOT EXISTS ${s}.webhook_rate_windows (
     minute TIMESTAMPTZ NOT NULL,
     uses INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS webhook_rate_windows_minute ON ${s}.webhook_rate_windows(minute,bucket);
 CREATE TABLE IF NOT EXISTS ${s}.webhook_ingress_counters (
     owner_id BIGINT NOT NULL,
     provider TEXT NOT NULL,
@@ -131,13 +133,19 @@ $$;
 CREATE OR REPLACE FUNCTION ${s}.cms_webhook_user_active(p_id BIGINT) RETURNS BOOLEAN LANGUAGE sql STABLE AS $$
     SELECT EXISTS(SELECT 1 FROM ${s}.users WHERE user_id=p_id AND role IN ('admin','user','anonymous'));
 $$;
+CREATE OR REPLACE FUNCTION ${s}.cms_webhook_admin(p_actor BIGINT,p_requested BOOLEAN) RETURNS BOOLEAN LANGUAGE sql STABLE AS $$
+    SELECT COALESCE(p_requested,FALSE) AND EXISTS(
+        SELECT 1 FROM ${s}.users WHERE user_id=p_actor AND
+            (role IN ('admin','anonymous') OR (provider='system' AND subject='system')));
+$$;
 CREATE OR REPLACE FUNCTION ${s}.cms_webhook_target_owner(p_actor BIGINT, p_session TEXT, p_expected BIGINT DEFAULT NULL)
 RETURNS BIGINT LANGUAGE plpgsql AS $$
 DECLARE v_owner BIGINT; v_root TEXT; v_visibility TEXT;
 BEGIN
     IF NOT ${s}.cms_webhook_user_active(p_actor) THEN RAISE EXCEPTION 'WEBHOOK_FORBIDDEN: Routing owner is no longer authorized'; END IF;
     SELECT COALESCE(ss.root_session_id,ss.session_id) INTO v_root FROM ${s}.sessions ss
-        WHERE ss.session_id=p_session AND ss.deleted_at IS NULL AND NOT ss.is_system AND ss.service_kind IS NULL;
+        WHERE ss.session_id=p_session AND ss.deleted_at IS NULL AND NOT ss.is_system AND ss.service_kind IS NULL
+            AND ss.session_kind<>'workflow';
     SELECT so.user_id, ss.visibility INTO v_owner,v_visibility FROM ${s}.sessions ss
         JOIN ${s}.session_owners so ON so.session_id=ss.session_id WHERE ss.session_id=v_root AND ss.deleted_at IS NULL AND NOT ss.is_system;
     IF v_owner IS NULL OR (p_expected IS NOT NULL AND v_owner<>p_expected)
@@ -195,9 +203,10 @@ CREATE OR REPLACE FUNCTION ${s}.cms_webhook_mutate(
 DECLARE v_actor BIGINT; v_owner BIGINT; v_row ${s}.webhook_resources; v_connector ${s}.webhook_resources; v_spec JSONB; v_expected INTEGER; v_target BIGINT; v_can_approve BOOLEAN;
 BEGIN
     v_actor := ${s}.cms_webhook_actor(p_provider,p_subject);
+    p_admin := ${s}.cms_webhook_admin(v_actor,p_admin);
     SELECT COALESCE(p_approve,FALSE) AND role IN ('admin','anonymous') INTO v_can_approve FROM ${s}.users WHERE user_id=v_actor;
     IF p_kind NOT IN ('connector','binding','template') OR octet_length(p_input::text)>16384 THEN RAISE EXCEPTION 'WEBHOOK_INVALID: Invalid resource'; END IF;
-    PERFORM pg_advisory_xact_lock(hashtextextended('webhook-control-plane',0));
+    PERFORM pg_advisory_xact_lock(hashtextextended('${s.replace(/'/g, "''")}.webhook-control-plane',0));
     IF p_operation='create' THEN
         v_owner := v_actor;
         IF p_input ? 'owner' THEN
@@ -223,6 +232,8 @@ BEGIN
         SELECT * INTO v_row FROM ${s}.webhook_resources WHERE resource_id=p_id AND kind=p_kind FOR UPDATE;
         IF NOT FOUND OR (NOT p_admin AND v_row.owner_id<>v_actor) THEN RAISE EXCEPTION 'WEBHOOK_NOT_FOUND: Resource not found'; END IF;
         IF v_row.state='revoked' THEN RAISE EXCEPTION 'WEBHOOK_CONFLICT: Resource is revoked'; END IF;
+        IF (v_row.state='quarantined' OR p_input->>'state'='quarantined') AND NOT v_can_approve
+        THEN RAISE EXCEPTION 'WEBHOOK_FORBIDDEN: Quarantine transitions require an administrator'; END IF;
         IF p_operation='revoke' THEN
             UPDATE ${s}.webhook_resources SET state='revoked',revision=revision+1,updated_at=now() WHERE resource_id=p_id RETURNING * INTO v_row;
         ELSIF p_operation='update' THEN
@@ -234,7 +245,10 @@ BEGIN
             IF p_kind='connector' AND ((v_spec->>'provider'='github' AND v_spec->'auth'->>'mode'<>'github-hmac-sha256')
                 OR (v_spec->>'provider'='azure-devops' AND v_spec->'auth'->>'mode'<>'ado-basic'))
             THEN RAISE EXCEPTION 'WEBHOOK_INVALID: Authentication mode does not match provider'; END IF;
-            IF p_kind='binding' THEN v_target := ${s}.cms_webhook_binding_check(v_row.owner_id,v_spec); ELSE v_target:=v_row.target_owner_id; END IF;
+            IF p_kind='binding' AND (p_input ? 'action' OR p_input ? 'filters'
+                OR (p_input->>'state'='active' AND v_row.state<>'active')) THEN
+                v_target := ${s}.cms_webhook_binding_check(v_row.owner_id,v_spec);
+            ELSE v_target:=v_row.target_owner_id; END IF;
             UPDATE ${s}.webhook_resources SET spec=v_spec,label=COALESCE(p_input->>'label',label),
                 state=COALESCE(p_input->>'state',state),revision=revision+1,updated_at=now(),target_owner_id=v_target,
                 approved_by=CASE WHEN p_kind='template' AND (p_input ? 'config' OR p_input ? 'prompt') THEN v_actor ELSE approved_by END
@@ -252,6 +266,7 @@ CREATE OR REPLACE FUNCTION ${s}.cms_webhook_list(p_kind TEXT,p_provider TEXT,p_s
 RETURNS JSONB LANGUAGE plpgsql AS $$
 DECLARE v_actor BIGINT := ${s}.cms_webhook_actor(p_provider,p_subject); v_result JSONB;
 BEGIN
+    p_admin := ${s}.cms_webhook_admin(v_actor,p_admin);
     SELECT COALESCE(jsonb_agg(${s}.cms_webhook_resource_json(x)),'[]'::jsonb) INTO v_result
         FROM (SELECT * FROM ${s}.webhook_resources WHERE kind=p_kind AND (p_admin OR owner_id=v_actor)
             ORDER BY (state='revoked'),created_at DESC,resource_id LIMIT 100) x;
@@ -263,6 +278,7 @@ CREATE OR REPLACE FUNCTION ${s}.cms_webhook_endpoint(
 ) RETURNS JSONB LANGUAGE plpgsql AS $$
 DECLARE v_actor BIGINT := ${s}.cms_webhook_actor(p_provider,p_subject); v_row ${s}.signal_endpoints; v_owner BIGINT; v_expiry TIMESTAMPTZ;
 BEGIN
+    p_admin := ${s}.cms_webhook_admin(v_actor,p_admin);
     IF p_operation='create' THEN
         v_owner := ${s}.cms_webhook_target_owner(v_actor,p_input->>'sessionId');
         IF p_input ? 'hmacSecretRef' AND (NOT COALESCE(p_approve,FALSE)
@@ -270,7 +286,7 @@ BEGIN
         THEN RAISE EXCEPTION 'WEBHOOK_FORBIDDEN: Setting secret references requires an administrator'; END IF;
         v_expiry := COALESCE((p_input->>'expiresAt')::timestamptz,now()+interval '30 days');
         IF v_expiry<=now() OR v_expiry>now()+interval '90 days' THEN RAISE EXCEPTION 'WEBHOOK_INVALID: Endpoint expiry must be within 90 days'; END IF;
-        PERFORM pg_advisory_xact_lock(hashtextextended('webhook-endpoints:'||(p_input->>'sessionId'),0));
+        PERFORM pg_advisory_xact_lock(hashtextextended('${s.replace(/'/g, "''")}.webhook-endpoints:'||(p_input->>'sessionId'),0));
         IF (SELECT count(*) FROM ${s}.signal_endpoints WHERE session_id=p_input->>'sessionId' AND revoked_at IS NULL AND expires_at>now())>=100
         THEN RAISE EXCEPTION 'WEBHOOK_LIMIT: Endpoint limit reached'; END IF;
         INSERT INTO ${s}.signal_endpoints(endpoint_id,token_hash,owner_id,session_id,target_owner_id,signal_name,label,hmac_secret_ref,wake,expires_at,max_uses,rate_limit)
@@ -290,6 +306,7 @@ CREATE OR REPLACE FUNCTION ${s}.cms_webhook_endpoints(p_session TEXT,p_provider 
 RETURNS JSONB LANGUAGE plpgsql AS $$
 DECLARE v_actor BIGINT := ${s}.cms_webhook_actor(p_provider,p_subject); v_result JSONB;
 BEGIN
+    p_admin := ${s}.cms_webhook_admin(v_actor,p_admin);
     SELECT COALESCE(jsonb_agg(${s}.cms_webhook_endpoint_json(x)),'[]'::jsonb) INTO v_result
         FROM (SELECT * FROM ${s}.signal_endpoints WHERE session_id=p_session AND (p_admin OR owner_id=v_actor)
             ORDER BY (revoked_at IS NOT NULL OR expires_at<=now()),created_at DESC,endpoint_id LIMIT 100) x;
@@ -406,7 +423,7 @@ BEGIN
                 OR p_data->>'buildDefinitionId'=v_connector.spec->'source'->>'buildDefinitionId')
             AND p_data->>'provider'=v_provider;
     END IF;
-    PERFORM pg_advisory_xact_lock(hashtextextended('webhook-delivery:'||p_origin||':'||p_delivery_id,0));
+    PERFORM pg_advisory_xact_lock(hashtextextended('${s.replace(/'/g, "''")}.webhook-delivery:'||p_origin||':'||p_delivery_id,0));
     SELECT * INTO v_delivery FROM ${s}.webhook_deliveries WHERE origin_id=p_origin AND delivery_id=p_delivery_id;
     IF FOUND THEN
         IF v_delivery.payload_hash<>p_payload_hash THEN RETURN jsonb_build_object('accepted',FALSE,'code','WEBHOOK_DELIVERY_CONFLICT'); END IF;
@@ -416,14 +433,15 @@ BEGIN
                 WHERE x.ordinality>GREATEST(jsonb_array_length(timeline)-31,0))
                 || jsonb_build_array(jsonb_build_object('status','duplicate','at',now()))
             WHERE delivery_pk=v_delivery.delivery_pk;
-        RETURN jsonb_build_object('accepted',v_delivery.accepted,'duplicate',TRUE,'code',v_delivery.rejection_code);
+        RETURN jsonb_build_object('accepted',v_delivery.accepted,'duplicate',TRUE,'code',v_delivery.rejection_code,
+            'failureRecorded',NOT v_delivery.accepted);
     END IF;
     IF p_kind='endpoint' THEN
         IF v_endpoint.max_uses IS NOT NULL AND v_endpoint.use_count>=v_endpoint.max_uses
         THEN RAISE EXCEPTION 'WEBHOOK_NOT_FOUND: Endpoint not found'; END IF;
         PERFORM ${s}.cms_webhook_target_owner(v_owner,v_endpoint.session_id,v_endpoint.target_owner_id);
     END IF;
-    PERFORM pg_advisory_xact_lock(hashtextextended('${s}.webhook-outbox-capacity',0));
+    PERFORM pg_advisory_xact_lock(hashtextextended('${s.replace(/'/g, "''")}.webhook-outbox-capacity',0));
     IF (SELECT count(*) FROM ${s}.webhook_outbox)>9984
        OR (SELECT count(*) FROM ${s}.webhook_outbox o JOIN ${s}.webhook_receipts r USING(receipt_id) WHERE r.origin_id=p_origin)>984
     THEN RETURN jsonb_build_object('accepted',FALSE,'code','WEBHOOK_RATE_LIMITED'); END IF;
@@ -434,10 +452,14 @@ BEGIN
                 AND spec->>'connectorId'=p_origin AND ${s}.cms_webhook_matches(spec->'filters',p_data)
                 ORDER BY resource_id LIMIT 16) x;
         IF v_bindings IS NOT NULL THEN
+            BEGIN
             FOREACH v_binding IN ARRAY v_bindings LOOP
                 IF NOT ${s}.cms_webhook_rate('binding:'||v_binding.resource_id,(v_binding.spec->>'rateLimitPerMinute')::int)
-                THEN RETURN jsonb_build_object('accepted',FALSE,'code','WEBHOOK_RATE_LIMITED'); END IF;
+                THEN RAISE EXCEPTION USING ERRCODE='PWH01', MESSAGE='Binding quota refused'; END IF;
             END LOOP;
+            EXCEPTION WHEN SQLSTATE 'PWH01' THEN
+                RETURN jsonb_build_object('accepted',FALSE,'code','WEBHOOK_RATE_LIMITED');
+            END;
         END IF;
     END IF;
     INSERT INTO ${s}.webhook_deliveries(delivery_pk,origin_id,delivery_id,payload_hash,trace_context)
@@ -486,6 +508,7 @@ BEGIN
             WHERE delivery_pk=p_delivery_pk;
     END IF;
     RETURN jsonb_build_object('accepted',v_status IS DISTINCT FROM 'rejected' AND v_status IS DISTINCT FROM 'target_terminal',
+        'failureRecorded',v_status IN ('rejected','target_terminal'),
         'code',CASE WHEN v_status='rejected' THEN 'WEBHOOK_SOURCE_FORBIDDEN' WHEN v_status='target_terminal' THEN 'WEBHOOK_TARGET_TERMINAL' END);
 END;
 $$;
@@ -499,7 +522,7 @@ BEGIN
     IF p_contract<>1 OR p_limit NOT BETWEEN 1 AND 16 THEN RAISE EXCEPTION 'WEBHOOK_INVALID: Unsupported outbox contract'; END IF;
     FOR v_row IN SELECT o.* FROM ${s}.webhook_outbox o
         WHERE o.contract_version=p_contract AND o.next_attempt_at<=now() AND (o.leased_until IS NULL OR o.leased_until<=now())
-        ORDER BY o.next_attempt_at,o.receipt_id FOR UPDATE SKIP LOCKED LIMIT p_limit
+        ORDER BY (o.attempts>=8),o.next_attempt_at,o.receipt_id FOR UPDATE SKIP LOCKED LIMIT 500
     LOOP
         IF v_row.attempts>=8 THEN
             PERFORM ${s}.cms_webhook_transition(v_row.receipt_id,'dead_lettered','WEBHOOK_ATTEMPTS_EXHAUSTED');
@@ -509,6 +532,7 @@ BEGIN
                 WHERE receipt_id=v_row.receipt_id;
             UPDATE ${s}.webhook_receipts SET attempts=attempts+1,updated_at=now() WHERE receipt_id=v_row.receipt_id;
             v_claims:=v_claims||jsonb_build_array(jsonb_build_object('receiptId',v_row.receipt_id,'leaseToken',p_token));
+            EXIT WHEN jsonb_array_length(v_claims)>=p_limit;
         END IF;
     END LOOP;
     RETURN v_claims;
@@ -558,14 +582,22 @@ BEGIN
             IF v_action ? 'coalescing' THEN
                 IF v_payload->>'pullRequestNumber' IS NULL THEN RAISE EXCEPTION 'WEBHOOK_COALESCING_KEY: Event has no PR coalescing key'; END IF;
                 v_key:=v_receipt.provider||':'||COALESCE(v_payload->>'projectId','')||':'||(v_payload->>'repositoryId')||':'||(v_payload->>'pullRequestNumber');
-                PERFORM pg_advisory_xact_lock(hashtextextended('webhook-coalesce:'||v_binding.resource_id||':'||v_key,0));
+                PERFORM pg_advisory_xact_lock(hashtextextended('${s.replace(/'/g, "''")}.webhook-coalesce:'||v_binding.resource_id||':'||v_key,0));
                 SELECT session_id INTO v_session FROM ${s}.webhook_coalescing WHERE binding_id=v_binding.resource_id AND coalesce_key=v_key AND owner_id=v_receipt.owner_id;
                 IF v_session IS NOT NULL AND EXISTS(SELECT 1 FROM ${s}.sessions WHERE session_id=v_session AND
                     (deleted_at IS NOT NULL OR state IN ('completed','cancelled','failed','error'))) THEN v_session:=NULL; END IF;
                 IF v_session IS NOT NULL AND EXISTS(SELECT 1 FROM ${s}.session_creation_keys WHERE session_id=v_session)
                     AND NOT EXISTS(SELECT 1 FROM ${s}.sessions WHERE session_id=v_session) THEN v_session:=NULL; END IF;
+                IF v_session IS NOT NULL AND NOT EXISTS(SELECT 1 FROM ${s}.sessions WHERE session_id=v_session)
+                    AND v_session<>md5('webhook-session:'||v_binding.resource_id||':'||(SELECT delivery_id FROM ${s}.webhook_deliveries WHERE delivery_pk=v_receipt.delivery_pk))::uuid::text THEN
+                    IF EXISTS(SELECT 1 FROM ${s}.webhook_receipts r JOIN ${s}.webhook_outbox o USING(receipt_id)
+                        WHERE r.session_id=v_session AND r.receipt_id<>p_id) THEN
+                        RAISE EXCEPTION 'WEBHOOK_TARGET_PENDING: The coalesced session creator is still routing';
+                    END IF;
+                    v_session:=NULL;
+                END IF;
                 IF v_session IS NULL THEN
-                    v_session:=v_receipt.session_id;
+                    v_session:=md5('webhook-session:'||v_binding.resource_id||':'||(SELECT delivery_id FROM ${s}.webhook_deliveries WHERE delivery_pk=v_receipt.delivery_pk))::uuid::text;
                     INSERT INTO ${s}.webhook_coalescing(binding_id,coalesce_key,session_id,owner_id)
                         VALUES(v_binding.resource_id,v_key,v_session,v_receipt.owner_id)
                         ON CONFLICT(binding_id,coalesce_key) DO UPDATE SET session_id=EXCLUDED.session_id,owner_id=EXCLUDED.owner_id;
@@ -675,6 +707,7 @@ CREATE OR REPLACE FUNCTION ${s}.cms_webhook_receipts(p_id TEXT,p_query JSONB,p_p
 RETURNS JSONB LANGUAGE plpgsql AS $$
 DECLARE v_actor BIGINT := ${s}.cms_webhook_actor(p_provider,p_subject,p_admin); v_row ${s}.webhook_receipts; v_result JSONB; v_before TIMESTAMPTZ; v_limit INTEGER;
 BEGIN
+    p_admin := ${s}.cms_webhook_admin(v_actor,p_admin);
     IF p_id IS NOT NULL THEN
         SELECT * INTO v_row FROM ${s}.webhook_receipts WHERE receipt_id=p_id AND (p_admin OR owner_id=v_actor);
         IF NOT FOUND THEN RAISE EXCEPTION 'WEBHOOK_NOT_FOUND: Receipt not found'; END IF;
@@ -701,6 +734,7 @@ CREATE OR REPLACE FUNCTION ${s}.cms_webhook_test(p_id TEXT,p_event JSONB,p_provi
 RETURNS JSONB LANGUAGE plpgsql AS $$
 DECLARE v_actor BIGINT := ${s}.cms_webhook_actor(p_provider,p_subject); v_binding ${s}.webhook_resources; v_connector ${s}.webhook_resources; v_matches BOOLEAN;
 BEGIN
+    p_admin := ${s}.cms_webhook_admin(v_actor,p_admin);
     SELECT * INTO v_binding FROM ${s}.webhook_resources WHERE resource_id=p_id AND kind='binding' AND (p_admin OR owner_id=v_actor);
     IF NOT FOUND THEN RAISE EXCEPTION 'WEBHOOK_NOT_FOUND: Binding not found'; END IF;
     PERFORM ${s}.cms_webhook_binding_check(v_binding.owner_id,v_binding.spec);
@@ -721,6 +755,7 @@ CREATE OR REPLACE FUNCTION ${s}.cms_webhook_replay(p_id TEXT,p_confirmed BOOLEAN
 RETURNS JSONB LANGUAGE plpgsql AS $$
 DECLARE v_actor BIGINT := ${s}.cms_webhook_actor(p_provider,p_subject); v_row ${s}.webhook_receipts; v_resource ${s}.webhook_resources; v_endpoint ${s}.signal_endpoints;
 BEGIN
+    p_admin := ${s}.cms_webhook_admin(v_actor,p_admin);
     IF NOT COALESCE(p_confirmed,FALSE) THEN RAISE EXCEPTION 'WEBHOOK_CONFIRMATION_REQUIRED: Receipt replay must be explicitly confirmed'; END IF;
     PERFORM 1 FROM ${s}.webhook_outbox WHERE receipt_id=p_id FOR UPDATE;
     SELECT * INTO v_row FROM ${s}.webhook_receipts WHERE receipt_id=p_id AND (p_admin OR owner_id=v_actor) FOR UPDATE;
@@ -759,6 +794,7 @@ CREATE OR REPLACE FUNCTION ${s}.cms_webhook_metrics(p_provider TEXT,p_subject TE
 RETURNS JSONB LANGUAGE plpgsql AS $$
 DECLARE v_actor BIGINT := ${s}.cms_webhook_actor(p_provider,p_subject,p_admin); v_counts JSONB; v_pending BIGINT; v_dead BIGINT; v_pending_age DOUBLE PRECISION; v_dead_age DOUBLE PRECISION;
 BEGIN
+    p_admin := ${s}.cms_webhook_admin(v_actor,p_admin);
     SELECT COALESCE(jsonb_agg(jsonb_build_object('provider',provider,'status',status,'count',n)),'[]'::jsonb) INTO v_counts
     FROM (SELECT provider,status,sum(n)::bigint AS n FROM (
         SELECT provider,status,count(*) AS n FROM ${s}.webhook_receipts WHERE p_admin OR owner_id=v_actor GROUP BY provider,status
@@ -786,7 +822,7 @@ BEGIN
     IF NOT ${s}.cms_webhook_user_active(v_owner) THEN RAISE EXCEPTION 'WEBHOOK_FORBIDDEN: Owner is no longer authorized'; END IF;
     IF octet_length(p_key) NOT BETWEEN 1 AND 256 OR octet_length(p_session) NOT BETWEEN 1 AND 128
     THEN RAISE EXCEPTION 'WEBHOOK_INVALID: Invalid session creation identity'; END IF;
-    PERFORM pg_advisory_xact_lock(hashtextextended('session-create-once:'||p_session,0));
+    PERFORM pg_advisory_xact_lock(hashtextextended('${s.replace(/'/g, "''")}.session-create-once:'||p_session,0));
     SELECT * INTO v_key FROM ${s}.session_creation_keys WHERE session_id=p_session;
     IF FOUND THEN
         IF v_key.creation_key<>p_key OR v_key.owner_id<>v_owner OR v_key.agent_id IS DISTINCT FROM p_agent

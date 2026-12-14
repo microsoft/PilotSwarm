@@ -231,6 +231,11 @@ function isInteractiveFifoItem(item: any): boolean {
     return item?.kind === "prompt" || item?.kind === "answer";
 }
 
+function isDispatchPriorityFifoItem(runtime: DurableSessionRuntime, item: any): boolean {
+    return isInteractiveFifoItem(item)
+        && !(runtime.state.pendingSignalWait?.mode === "any" && item?.kind === "prompt" && item.bootstrap === true);
+}
+
 /**
  * Pop the next item to dispatch: the first prompt or answer anywhere in the
  * FIFO, else the head. `before` is how many queued items preceded it; they
@@ -241,7 +246,7 @@ function popNextDispatchFifoItem(runtime: DurableSessionRuntime): { item: any; b
     let before = 0;
     for (let i = 0; i < FIFO_BUCKET_COUNT; i++) {
         const items = readFifoBucket(ctx, i);
-        const index = items.findIndex(isInteractiveFifoItem);
+        const index = items.findIndex(item => isDispatchPriorityFifoItem(runtime, item));
         if (index >= 0) {
             const [item] = items.splice(index, 1);
             writeFifoBucket(ctx, i, items);
@@ -262,7 +267,7 @@ function peekNextDispatchFifoItem(runtime: DurableSessionRuntime): any | null {
     let head: any = null;
     for (let i = 0; i < FIFO_BUCKET_COUNT; i++) {
         const items = readFifoBucket(runtime.ctx, i);
-        const interactive = items.find(isInteractiveFifoItem);
+        const interactive = items.find(item => isDispatchPriorityFifoItem(runtime, item));
         if (interactive) return interactive;
         head ??= items[0] ?? null;
     }
@@ -1076,6 +1081,7 @@ export function* drain(runtime: DurableSessionRuntime): Generator<any, void, any
 
         if (Object.hasOwn(msg, "signal")) {
             yield* receiveSignal(runtime, msg.signal);
+            continue;
         } else if (Object.hasOwn(msg, "workflowIntake")) {
             // 1.0.83 (design 3, 5.3): an enveloped copy takes the intake path
             // only; it is never a prompt, an answer or a child update.
@@ -1441,6 +1447,7 @@ function* sweepMessagesBeforePromptDispatch(runtime: DurableSessionRuntime): Gen
 
         if (Object.hasOwn(msg, "signal")) {
             yield* receiveSignal(runtime, msg.signal);
+            continue;
         } else if (Object.hasOwn(msg, "workflowIntake")) {
             // 1.0.83 (design 5.3, 6.2): the sweep's intake path: claim before
             // any cancel, no timer release, no note, no digest taken.
@@ -1748,7 +1755,7 @@ export function* decide(runtime: DurableSessionRuntime): Generator<any, boolean,
     // FIFO, which is KV, so the next execution runs it, once. Before, the
     // prompt was taken first and that continue-as-new lost it.
     const next = peekNextDispatchFifoItem(runtime);
-    if (!next || !isInteractiveFifoItem(next)) {
+    if (!state.blockedError && (!next || !isDispatchPriorityFifoItem(runtime, next))) {
         const raceWaitId = state.pendingSignalWait?.mode === "any" ? state.pendingSignalWait.waitId : undefined;
         const signal = yield* takeReadySignal(runtime);
         if (signal) {
@@ -1756,7 +1763,8 @@ export function* decide(runtime: DurableSessionRuntime): Generator<any, boolean,
             state.pendingRequiredTool = undefined;
             const outcome = state.lastSignalRaceOutcome;
             const prefix = outcome && outcome.waitId === raceWaitId ? `${formatSignalRaceOutcome(outcome)}\n\n` : "";
-            yield* processPrompt(runtime, prefix + formatSignalPrompt(signal), true, requiredTool);
+            yield* processPrompt(runtime, prefix + formatSignalPrompt(signal), true, requiredTool,
+                undefined, undefined, { kind: "system", display: "Signal event", origin: "api" });
             return true;
         }
     }
@@ -1885,7 +1893,7 @@ export function* decide(runtime: DurableSessionRuntime): Generator<any, boolean,
         return true;
     }
 
-    if (state.pendingSignalWait && state.signalWaitInterrupted && !state.activeTimer) {
+    if (!state.blockedError && state.pendingSignalWait && state.signalWaitInterrupted && !state.activeTimer) {
         yield* armSignalWait(runtime);
         return false;
     }

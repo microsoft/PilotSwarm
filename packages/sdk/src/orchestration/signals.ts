@@ -52,7 +52,7 @@ export function publishSignalState(
 }
 
 function readySignalIndex(runtime: DurableSessionRuntime, buffered: SessionSignalV1[]): number {
-    if (runtime.state.pendingShutdown) return -1;
+    if (runtime.state.pendingShutdown || runtime.state.blockedError) return -1;
     const wait = runtime.state.pendingSignalWait;
     const matchingWake = wait && buffered.some(signal => signal.wake && wait.names.includes(signal.name));
     if (wait && (!runtime.state.signalWaitInterrupted || matchingWake)) {
@@ -185,7 +185,7 @@ export function* armSignalWait(
 ): Generator<any, void, any> {
     const { state, ctx } = runtime;
     const wait = state.pendingSignalWait;
-    if (!wait) return;
+    if (!wait || state.blockedError) return;
     const resumed = state.signalWaitInterrupted;
     state.signalWaitInterrupted = false;
     const now: number = startedNow ?? (yield ctx.utcNow());

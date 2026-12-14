@@ -1081,7 +1081,7 @@ export function* handleCommand(
             const matched = waitId !== undefined && waitId === cmdMsg.args?.waitId;
             if (matched) {
                 yield* cancelSignalWait(runtime, "stopped");
-                if (!runtime.state.activeTimer) {
+                if (!runtime.state.activeTimer && !runtime.state.blockedError) {
                     yield runtime.manager.updateCmsState(runtime.input.sessionId, "idle");
                 }
             }
@@ -1091,6 +1091,13 @@ export function* handleCommand(
                 result: matched ? { outcome: "stopped", waitId } : { outcome: "no_active_turn" },
             });
             if (!matched) return;
+            if (runtime.state.blockedError) {
+                publishStatus(runtime, "error", {
+                    error: runtime.state.blockedError.message,
+                    ...(runtime.state.blockedError.authFailure ? { authFailure: true } : {}),
+                });
+                return;
+            }
             const timer = runtime.state.activeTimer;
             if (timer) {
                 // Input accepted after the Stop request may now be budget-paused.

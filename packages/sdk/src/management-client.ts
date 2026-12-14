@@ -975,6 +975,9 @@ export interface ExecutionHistoryEvent {
 
 /** Options for PilotSwarmManagementClient. */
 export interface PilotSwarmManagementClientOptions {
+    /** Current creation policy for management paths that start an unstarted session (including signals). */
+    sessionPolicy?: import("./types.js").SessionPolicy;
+    allowedAgentNames?: string[];
     /** PostgreSQL connection string. PilotSwarm requires PostgreSQL for CMS and facts. */
     store: string;
     /** Resolved storage config. Must match the worker when supplied. */

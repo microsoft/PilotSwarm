@@ -1,5 +1,5 @@
 import React from "react";
-import { selectWebhookConsole, webhookReceiptMeaning, webhookText, formatDisplayDateTime } from "pilotswarm/ui-core";
+import { selectWebhookConsole, webhookReceiptMeaning, webhookText, formatLocalTime } from "pilotswarm/ui-core";
 import { useControllerSelector } from "./use-controller-state.js";
 
 const h = React.createElement;
@@ -44,7 +44,8 @@ function WebhookDialog({ title, close, children }) {
     const ref = React.useRef(null);
     React.useEffect(() => {
         const previous = globalThis.document?.activeElement;
-        const first = ref.current?.querySelector("input,textarea,select,button");
+        const first = ref.current?.querySelector("input:not(:disabled),textarea:not(:disabled),select:not(:disabled)")
+            ?? ref.current?.querySelector("button:not(:disabled)");
         first?.focus();
         return () => previous?.isConnected && previous.focus?.();
     }, []);
@@ -150,7 +151,7 @@ function Health({ controller, view }) {
             data.retention ? h("section", { "aria-label": "Webhook retention" },
                 h("h4", null, "Retention"),
                 note(`Terminal receipt history: ${data.retention.policy.receiptRetentionDays} days. Replay window: ${data.retention.policy.replayRetentionDays} days.`),
-                note(`Cleaned: ${data.retention.receiptsDeleted} receipts and ${data.retention.payloadsDeleted} payloads. Last cleanup: ${data.retention.lastSweepAt ? formatDisplayDateTime(data.retention.lastSweepAt) : "Not yet run"}.`),
+                note(`Cleaned: ${data.retention.receiptsDeleted} receipts and ${data.retention.payloadsDeleted} payloads. Last cleanup: ${data.retention.lastSweepAt ? formatLocalTime(data.retention.lastSweepAt) : "Not yet run"}.`),
                 note("Status counts cover retained receipts. Cleanup counts are cumulative and viewer-scoped. Active work and deduplication/creation identities are never aged out."),
                 button("Edit retention policy…", () => controller.openWebhookEditor("health", "edit"), !view.canEditRetention))
                 : note("Retention policy is unavailable on this server."),

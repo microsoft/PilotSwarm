@@ -30,7 +30,7 @@ async function harness() {
     };
     mgmt._duroxideClient = {
         getStatus: async () => ({ status: "Running" }),
-        getInstanceInfo: async () => ({ status: "Running", orchestrationVersion: version }),
+        getInstanceInfo: async () => ({ status: "Running", orchestrationName: "durable-session-v2", orchestrationVersion: version }),
         enqueueEvent: async (id, queue, payload) => enqueues.push({ id, queue, payload: JSON.parse(payload) }),
         getValue: async (id, key) => {
             reads.push({ id, key });

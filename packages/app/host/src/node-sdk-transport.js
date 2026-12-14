@@ -30,7 +30,7 @@ import { startEmbeddedWorkers, stopEmbeddedWorkers } from "./embedded-workers.js
 import { getPluginDirsFromEnv } from "./plugin-config.js";
 import { authorizeWebhookTemplate, webhookHostConfig } from "./webhook-host.js";
 import { guessArtifactContentType as guessSharedArtifactContentType } from "pilotswarm/ui-core";
-import { artifactUri } from "pilotswarm-sdk/api";
+import { artifactUri, loadAdminScope } from "pilotswarm-sdk/api";
 
 const EXPORTS_DIR = path.resolve(
     expandUserPath(process.env.PILOTSWARM_EXPORT_DIR || path.join(os.homedir(), "pilotswarm-exports")),
@@ -527,6 +527,8 @@ export class NodeSdkTransport {
         this.artifactStore = createArtifactStore();
         this.webhookConfig = webhookHostConfig();
         this.webhookRuntime = null;
+        this._managementCreationPolicy = {};
+        this.allowedAgentNames = [];
         this.mgmt = new PilotSwarmManagementClient({
             store,
             ...(useManagedIdentity !== undefined ? { useManagedIdentity } : {}),
@@ -537,6 +539,8 @@ export class NodeSdkTransport {
             blobEnabled: Boolean(process.env.AZURE_STORAGE_ACCOUNT_URL || process.env.AZURE_STORAGE_CONNECTION_STRING),
             artifactStore: this.artifactStore,
             webhookPublicOrigin: this.webhookConfig.publicOrigin,
+            sessionPolicy: this._managementCreationPolicy,
+            allowedAgentNames: this.allowedAgentNames,
             // The Workspace pane: this process's own mount of the workspace
             // roots (PORTAL_WORKSPACE_ROOTS), and the file size limit.
             workspaceFiles: workspaceFilesConfigFromEnv(),
@@ -551,7 +555,6 @@ export class NodeSdkTransport {
         this._liveEventWakeConnected = false;
         this.workers = [];
         this.sessionPolicy = null;
-        this.allowedAgentNames = [];
         this.creatableAgents = [];
         this.logProc = null;
         this.logTailHandle = null;
@@ -600,6 +603,15 @@ export class NodeSdkTransport {
     }
 
     async start() {
+        try { await this._start(); }
+        catch (error) {
+            try { await this.stop(); }
+            catch (cleanupError) { throw new AggregateError([error, cleanupError], "Transport startup and cleanup failed"); }
+            throw error;
+        }
+    }
+
+    async _start() {
         const workerCount = this.mode === "remote" ? 0 : parseInt(process.env.WORKERS || "4", 10);
         if (workerCount > 0) {
             this.workers = await startEmbeddedWorkers({
@@ -609,7 +621,9 @@ export class NodeSdkTransport {
         }
         const sessionCreationMetadata = this.resolveSessionCreationMetadata();
         this.sessionPolicy = sessionCreationMetadata.sessionPolicy;
-        this.allowedAgentNames = sessionCreationMetadata.allowedAgentNames;
+        for (const key of Object.keys(this._managementCreationPolicy)) delete this._managementCreationPolicy[key];
+        Object.assign(this._managementCreationPolicy, this.sessionPolicy || {});
+        this.allowedAgentNames.splice(0, this.allowedAgentNames.length, ...sessionCreationMetadata.allowedAgentNames);
         this.creatableAgents = sessionCreationMetadata.creatableAgents;
         await this.mgmt.start();
         this.client = this._createClientInstance({
@@ -641,18 +655,22 @@ export class NodeSdkTransport {
 
     async stop() {
         this.sessionHandles.clear();
-        await this.stopLogTail();
-        await this.webhookRuntime?.stop();
+        const failures = [];
+        try { await this.stopLogTail(); } catch (error) { failures.push(error); }
+        try { await this.webhookRuntime?.stop(); } catch (error) { failures.push(error); }
         this.webhookRuntime = null;
         // Stop client BEFORE mgmt so borrowed PG pools remain open while client drains active waits.
         if (this.client) {
-            await this.client.stop().catch(() => {});
+            try { await this.client.stop(); } catch (error) { failures.push(error); }
             this.client = null;
         }
-        await Promise.allSettled([
+        const cleanup = await Promise.allSettled([
             this.mgmt.stop(),
             stopEmbeddedWorkers(this.workers),
         ]);
+        this.workers = [];
+        failures.push(...cleanup.filter(result => result.status === "rejected").map(result => result.reason));
+        if (failures.length) throw new AggregateError(failures, "Portal transport cleanup failed.");
     }
 
     getWebhookRuntime() {
@@ -666,11 +684,10 @@ export class NodeSdkTransport {
         const viewer = await this._modelProviderViewer();
         const role = await this.mgmt.getUserRole(viewer.principal);
         if (!["user", "admin", "anonymous"].includes(role?.role)) {
-            // The direct host is a trusted operator surface; it uses its local user,
-            // never a caller-supplied webhook identity.
-            await this.mgmt.recordUserRole(viewer.principal, viewer.isAdmin ? "admin" : "user");
+            throw Object.assign(new Error("Webhook management requires current registered membership."),
+                { code: "WEBHOOK_FORBIDDEN", status: 403 });
         }
-        return { ...viewer, adminScope: process.env.AUTHZ_ADMIN_SCOPE || "unrestricted" };
+        return { ...viewer, isAdmin: viewer.isAdmin && ["admin", "anonymous"].includes(role.role), adminScope: loadAdminScope() };
     }
 
     async createSignalEndpoint(sessionId, signalName, options = {}) {

@@ -43,28 +43,32 @@ export function createLazyWebhookController(load = async () => {
         }
         const state = this.getState();
         if (!webhookIsOpen(state)) return;
+        if (name === "refreshAdminWebhooks" && (state.admin.webhooks.pending || state.admin.webhooks.activating)) return;
         const generation = state.admin.webhooks.generation;
         const epoch = entry.epoch;
         if (name === "refreshAdminWebhooks") {
-            this.dispatch({ type: "admin/webhooks/patch", patch: { activating: true }, generation });
+            this.dispatch({ type: "admin/webhooks/patch", patch: { activating: true, error: null }, generation });
         }
         return (async () => {
             let module;
             try { module = await (modulePromise ??= load()); }
             catch {
+                modulePromise = undefined;
                 if (entry.epoch === epoch && this.getState().admin.webhooks.generation === generation && webhookIsOpen(this.getState())) {
                     this.dispatch({ type: "admin/webhooks/patch", generation, patch: {
-                        activating: false, error: "Unable to load webhook settings. Reload the portal before trying again.",
+                        activating: false, error: "Unable to load webhook settings. Refresh to try loading again, or Reload the portal.",
                     } });
                 }
                 return;
             }
             if (entry.epoch !== epoch || !webhookIsOpen(this.getState())
                 || this.getState().admin.webhooks.generation !== generation) return;
-            entry.module = module;
-            module.initializeWebhookController(this);
-            Object.assign(this, module.webhookControllerMethods);
-            this.dispatch({ type: "admin/webhooks/patch", generation, patch: { activating: false } });
+            if (!entry.module) {
+                entry.module = module;
+                module.initializeWebhookController(this);
+                Object.assign(this, module.webhookControllerMethods);
+            }
+            this.dispatch({ type: "admin/webhooks/patch", generation, patch: { activating: false, error: null } });
             return module.webhookControllerMethods[name].apply(this, args);
         })();
     }]));

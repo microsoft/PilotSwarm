@@ -535,6 +535,36 @@ describe.concurrent("durable signal orchestration", () => {
         expect(JSON.parse(driver.kv.get(commandResponseKey("stop-before-timeout"))).result.outcome).toBe("stopped");
     });
 
+    it.each(["signal", "timeout", "stop"])("preserves a carried authentication error across parked-wait %s", kind => {
+        const driver = new Driver({
+            input: { iteration: 1, blockedError: { message: "Authentication denied", authFailure: true },
+                pendingSignalWait: { waitId: "blocked-wait", names: ["ready"], reason: "External completion",
+                    startedAt: new Date(START).toISOString(), deadline: new Date(START + 1000).toISOString() } },
+            now: START + 2000,
+            messages: kind === "signal" ? [{ signal: signal("blocked-signal", "ready", { wake: true }) }]
+                : kind === "stop" ? [{ type: "cmd", cmd: "cancel_signal_wait", id: "blocked-stop",
+                    args: { waitId: "blocked-wait" } }] : [],
+        });
+        driver.run();
+        expect(driver.turns).toHaveLength(0);
+        expect(driver.status).toMatchObject({ status: "error", error: "Authentication denied", authFailure: true });
+        expect(driver.events.some(event => event.eventType === "session.signal_wait_timeout")).toBe(false);
+        if (kind === "stop") expect(driver.signals.pendingWait).toBeUndefined();
+    });
+
+    it("a FIFO bootstrap prompt is not mislabeled as the human winner of a signal race", () => {
+        const driver = new Driver({
+            input: { iteration: 1,
+                pendingSignalWait: { waitId: "bootstrap-race", names: ["ready"], reason: "Completion",
+                    mode: "any", startedAt: new Date(START).toISOString() } },
+            messages: [{ prompt: "Internal bootstrap", bootstrap: true }, { signal: signal("bootstrap-match") }],
+        });
+        driver.run();
+        expect(driver.signals.lastRaceOutcome.winner).toMatchObject({ kind: "signal", signalId: "bootstrap-match" });
+        expect(driver.turns[0].prompt).toContain("[WAIT_FOR_ANY RESULT]");
+        expect(driver.turns[0].sender).toMatchObject({ kind: "system", display: "Signal event", origin: "api" });
+    });
+
     it("enforces a named agent's initial required tool on its first signal-driven turn only", () => {
         const driver = new Driver({
             input: { isSystem: false, agentId: "grounded-agent" },
@@ -562,6 +592,7 @@ describe.concurrent("durable signal orchestration", () => {
         driver.run();
         expect(driver.turns).toHaveLength(2);
         expect(driver.turns[1]).toMatchObject({ bootstrap: true });
+        expect(driver.turns[1].sender).toMatchObject({ kind: "system", display: "Signal event", origin: "api" });
         expect(driver.turns[1].prompt).toContain('"status": "done"');
         expect(driver.signals.pendingWait).toBeUndefined();
         expect(driver.events.filter(event => event.eventType === "session.signal_consumed")).toMatchObject([

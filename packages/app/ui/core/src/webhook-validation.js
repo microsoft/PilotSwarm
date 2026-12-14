@@ -147,7 +147,7 @@ export function validateWebhookEvent(value) {
     text(value.repositoryId, "Event repositoryId");
     for (const [key, entry] of Object.entries(value)) {
         if (key === "version") continue;
-        if (key === "pullRequestNumber") integer(entry, "Pull request number", 1);
+        if (key === "pullRequestNumber") integer(entry, "Pull request number", 1, 2147483647);
         else text(entry, `Event ${key}`);
     }
     return value;
@@ -220,7 +220,7 @@ export function webhookFormInput(editor, { isAdmin = false, now = Date.now() } =
                 if (!Number.isFinite(at) || at <= now || at > now + 90 * 86400_000) throw new Error("Expiry must be a future timestamp within 90 days. Leave blank for 30 days.");
                 input.expiresAt = new Date(at).toISOString();
             }
-            optionalNumber("maxUses", "Maximum uses");
+            optionalNumber("maxUses", "Maximum uses", 1000000);
             optionalNumber("rateLimitPerMinute", "Rate limit per minute", 600);
             input.wake = oneOf(fields.wake, ["true", "false"], "Wake session") === "true";
             if (isAdmin && fields.hmacSecretRef?.trim()) input.hmacSecretRef = validateWebhookReference(fields.hmacSecretRef.trim(), "HMAC secret reference");

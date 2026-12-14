@@ -167,6 +167,7 @@ function requireUserPrincipal(authContext, methodName) {
 // message previews, and the definition's revisions), so every one of its
 // selectors is gated whatever the switch says (adversarial review SF-1).
 const ENFORCED_NEW_METHODS = new Set(["updateWorkflow", "sendWorkflowInput", "readWorkflow", "listSessionWorkflowDefinitions", "readSessionWorkflowDefinition",
+    "raiseSignal", "getSessionSignalState", "createSignalEndpoint", "listSignalEndpoints",
     "readSessionWorkflowCard",
     "saveSessionWorkflowDefinition", "startSessionWorkflowDefinition", "deleteSessionWorkflowDefinition",
     // Stage 2.3: a person's Make a copy and newer package version.
@@ -743,6 +744,11 @@ export class PortalRuntime {
                     const wakeConnected = this._liveEventWakeConnected || Boolean(this.livePlane?.isConnected?.());
                     this.transport.setLiveEventWakeConnected?.(wakeConnected);
                 })
+                .catch(async error => {
+                    await this.transport.stop().catch(() => {});
+                    this.started = false;
+                    throw error;
+                })
                 .finally(() => {
                     this.startPromise = null;
                 });
@@ -756,8 +762,8 @@ export class PortalRuntime {
             await this.startPromise.catch(() => {});
         }
         if (this.started) {
-            await this.transport.stop();
-            this.started = false;
+            try { await this.transport.stop(); }
+            finally { this.started = false; }
         }
     }
 

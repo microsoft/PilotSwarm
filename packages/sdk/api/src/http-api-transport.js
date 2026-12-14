@@ -229,10 +229,10 @@ export class HttpApiTransport {
     async listWebhookSessionTemplates() { return this.api.call("listWebhookSessionTemplates"); }
     async updateWebhookSessionTemplate(templateId, patch) { return this.api.call("updateWebhookSessionTemplate", { templateId, patch }); }
     async revokeWebhookSessionTemplate(templateId) { return this.api.call("revokeWebhookSessionTemplate", { templateId }); }
-    async testWebhookBinding(bindingId, { event }) { return this.api.call("testWebhookBinding", { bindingId, event }); }
+    async testWebhookBinding(bindingId, { event } = {}) { return this.api.call("testWebhookBinding", { bindingId, event }); }
     async listWebhookReceipts(query = {}) { return this.api.call("listWebhookReceipts", { query }); }
     async getWebhookReceipt(receiptId) { return this.api.call("getWebhookReceipt", { receiptId }); }
-    async replayWebhookReceipt(receiptId, { confirmed }) { return this.api.call("replayWebhookReceipt", { receiptId, confirmed }); }
+    async replayWebhookReceipt(receiptId, { confirmed } = {}) { return this.api.call("replayWebhookReceipt", { receiptId, confirmed }); }
     async getWebhookMetrics() { return this.api.call("getWebhookMetrics"); }
     async updateWebhookRetentionPolicy(patch) { return this.api.call("updateWebhookRetentionPolicy", { patch }); }
 

@@ -14,7 +14,7 @@ export function useMobileAdminNavigation(controller, mobile, visible) {
         historyRef.current.path = next;
         setPath(next);
         const section = next[1]?.section;
-        if (section) controller.setAdminSection(section);
+        if (section && controller.getState().admin.section !== section) controller.setAdminSection(section);
         if (next.length === 2 && section === "packages") void controller.selectAdminPackage(null);
         const pkg = next[2], file = next[3];
         if (pkg?.kind === "package") {

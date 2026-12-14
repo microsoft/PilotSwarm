@@ -414,6 +414,35 @@ describe("inline control tool execution", () => {
         expect(ordinaryDeltas.join("")).toBe("help");
     });
 
+    it.each(["p", "ps", "psw", "pswh"])("flushes an ordinary trailing %s prefix to durable delta consumers on idle", async ending => {
+        const fake = new FakeCopilotSession();
+        fake.scriptedSends = [{ assistantDeltas: ["The value is ", ending], assistantContent: `The value is ${ending}` }];
+        const events = [];
+        await new ManagedSession(`ordinary-prefix-${ending}`, fake, {}).runTurn("Report the value", {
+            onEvent: event => events.push(event),
+        });
+        expect(events.filter(event => event.eventType === "assistant.message_delta")
+            .map(event => event.data.deltaContent).join("")).toBe(`The value is ${ending}`);
+    });
+
+    it.each([
+        ["wait_for_signal", undefined], ["wait_for_signal", 120],
+        ["wait_for_any", undefined], ["wait_for_any", 120],
+    ])("refuses %s waits beyond a Workflow visit deadline (%s)", async (name, timeout_seconds) => {
+        const fake = new FakeCopilotSession(), results = [];
+        fake.scriptedToolCalls = [{ name, args: { names: ["ready"], reason: "External completion",
+            ...(timeout_seconds !== undefined ? { timeout_seconds } : {}) } }];
+        fake.on("tool.execution_complete", event => results.push(event.data.result));
+        const result = await new ManagedSession(`workflow-${name}`, fake, {}).runTurn("Wait for completion", {
+            durableSignals: true, controlToolBridge: {
+                workflowScheduleDeadline: async () => ({ deadlineAt: new Date(Date.now() + 60_000).toISOString() }),
+            },
+        });
+        expect(result.type).toBe("completed");
+        expect(results).toHaveLength(1);
+        expect(results[0]).toContain("Workflow visit deadline");
+    });
+
     it("declares and executes wait_for_any on the same contract as wait_for_signal", async () => {
         expect(ManagedSession.systemToolDefs().some(tool => tool.name === "wait_for_any")).toBe(false);
         const declaration = ManagedSession.systemToolDefs({ durableSignals: true })

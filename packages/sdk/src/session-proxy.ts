@@ -867,7 +867,9 @@ export function isQuietSystemOnlyTurn(input: {
  */
 export function isSessionOpeningPrompt(input: { bootstrap?: boolean; sender?: unknown }, promptForRecord: string): boolean {
     if (input.bootstrap !== true) return false;
-    if (normalizeMessageSender(input.sender) === undefined) return false;
+    const sender = normalizeMessageSender(input.sender);
+    if (sender === undefined) return false;
+    if (sender.kind === "system" && sender.origin === "api" && ["Signal event", "Signal timeout"].includes(sender.display ?? "")) return false;
     const bare = promptForRecord.trim();
     return bare.length > 0 && bare !== SYSTEM_ONLY_TURN_PROMPT;
 }
@@ -3661,6 +3663,7 @@ export function registerActivities(
                 const observation = await catalog.getUserRole(owner);
                 const role = evaluateRoleObservation(observation, { principal: owner });
                 const management = PilotSwarmManagementClient._webhookTools(catalog, process.env.PILOTSWARM_WEBHOOK_PUBLIC_ORIGIN);
+                bridgeStep("create_signal_webhook", "creating the signal endpoint");
                 return management.createSignalEndpoint(input.sessionId, args.signal_name, {
                     ...(args.label !== undefined ? { label: args.label } : {}),
                     ...(args.expires_at !== undefined ? { expiresAt: args.expires_at } : {}),

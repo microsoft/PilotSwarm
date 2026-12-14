@@ -53,7 +53,7 @@ function harness(options = {}) {
         getInstanceInfo: async () => {
             calls.push(["instance", status]);
             if (status === "NotFound") throw new Error("Instance not found");
-            return { status, orchestrationVersion: version };
+            return { status, orchestrationVersion: version, orchestrationName: options.orchestrationName ?? "durable-session-v2" };
         },
         startOrchestrationVersioned: async (id, name, input, requestedVersion) => {
             starts.push({ id, name, input, version: requestedVersion });
@@ -129,6 +129,22 @@ for (const surface of ["session", "management"]) {
         assert.equal(h.session.lastOrchestrationId, undefined, "a signal does not pretend send()/wait() has a user turn");
     });
 }
+
+test("a Workflow controller cannot accept signals even at a compatible numeric version", async () => {
+    const h = harness({ status: "Running", orchestrationName: "workflow-controller" });
+    await assert.rejects(h.session.raiseSignal("ready"), error => error.code === "SIGNALS_UNSUPPORTED");
+    assert.equal(h.enqueues.length, 0);
+});
+
+test("webhook provenance never bypasses Workflow child human-input policy", async () => {
+    const h = harness({ status: "Running" });
+    h.client._workflowStoreOrNull = () => ({ readWorkflowLineage: async () => ({
+        agentRoot: { workflowSessionId: "workflow", controllingSessionId: "parent" },
+    }) });
+    await assert.rejects(h.client._raiseSignal("s1", "ready", {}, undefined,
+        { kind: "webhook", receiptId: "receipt" }), error => error.code === "WORKFLOW_HUMAN_INPUT_DENIED");
+    assert.equal(h.enqueues.length, 0);
+});
 
 test("signals reuse the prompt start path's fail-closed lineage restoration", async () => {
     const h = harness({ row: { parentSessionId: "missing" } });

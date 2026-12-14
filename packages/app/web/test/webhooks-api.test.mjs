@@ -17,6 +17,82 @@ const config = { enabled: true, allowLoopbackHttp: true, trustedProxyIps: [] };
 const fixtureBody = '{\n"repository":{"id":123},"action":"completed","workflow_run":{"id":456,"status":"completed","conclusion":"success"}\n}';
 const sign = raw => `sha256=${createHmac("sha256", secret).update(raw).digest("hex")}`;
 
+test("trusted proxy chains charge the rightmost nontrusted address and ignore spoofed or invalid chains", () => {
+    const request = values => ({ socket: { remoteAddress: "::ffff:10.0.0.2" }, rawHeaders: [
+        "X-Forwarded-Proto", "https", "X-Forwarded-For", values,
+    ] });
+    assert.equal(webhookRequestContext(request("203.0.113.9, 198.51.100.3, 10.0.0.1"), ["10.0.0.2", "10.0.0.1"]).peerAddress, "198.51.100.3");
+    assert.equal(webhookRequestContext(request("not-an-ip"), ["10.0.0.2"]).peerAddress, "10.0.0.2");
+    assert.equal(webhookRequestContext(request("198.51.100.3"), []).peerAddress, "10.0.0.2");
+});
+
+test("public development-auth webhook hosts are rejected while explicit local development remains available", () => {
+    assert.throws(() => webhookHostConfig({ PORTAL_AUTH_PROVIDER: "dev", PILOTSWARM_WEBHOOKS_ENABLED: "true",
+        PILOTSWARM_WEBHOOK_PUBLIC_ORIGIN: "https://example.invalid" }), /development authentication/);
+    assert.equal(webhookHostConfig({ PORTAL_AUTH_PROVIDER: "dev", PILOTSWARM_WEBHOOKS_ENABLED: "true",
+        PILOTSWARM_WEBHOOK_ALLOW_LOOPBACK_HTTP: "true" }).enabled, true);
+});
+
+test("failed connector authentication never consumes a known connector's origin quota", async () => {
+    let rates = 0;
+    const store = { preflight: async () => true,
+        ingressConfig: async () => ({ id: connectorId, provider: "github",
+            auth: { mode: "github-hmac-sha256", secretRef: "FIXTURE" } }),
+        originRate: async () => { rates++; return true; }, ingressFailure: async () => {} };
+    const runtime = new WebhookRuntime(store, { client: {}, secretResolver: async () => secret });
+    await assert.rejects(runtime.acceptConnector(connectorId, {
+        rawBody: Buffer.from("{}"), headers: { "content-type": "application/json" },
+        peerAddress: "127.0.0.1", secure: true,
+    }), error => error.code === "WEBHOOK_AUTH_FAILED");
+    assert.equal(rates, 0);
+});
+
+test("persisted refused receipts are not counted again as ingress failures", async () => {
+    let failures = 0;
+    const store = { preflight: async () => true, originRate: async () => true,
+        ingressConfig: async () => ({ id: "endpoint" }), ingressFailure: async () => { failures++; },
+        accept: async () => ({ accepted: false, code: "WEBHOOK_SOURCE_FORBIDDEN", failureRecorded: true }) };
+    const runtime = new WebhookRuntime(store, { client: {} });
+    await assert.rejects(runtime.acceptSignalEndpoint(`pswh_${"a".repeat(43)}`, {
+        rawBody: Buffer.from("{}"), headers: { "content-type": "application/json" },
+        peerAddress: "127.0.0.1", secure: true,
+    }), error => error.code === "WEBHOOK_SOURCE_FORBIDDEN");
+    assert.equal(failures, 0);
+});
+
+test("routing deadline is terminal and fences side effects after a late policy callback", async () => {
+    let resolvePolicy, enqueued = 0, finishes = [];
+    const claim = { receiptId: "receipt", leaseToken: "lease", owner: actor, sessionId: "session", signalId: "signal",
+        action: { type: "create_session" }, template: { config: { namespace: "app" }, prompt: {} },
+        event: { provider: "github" }, coalesced: false };
+    let claimed = false;
+    const store = { claim: async () => claimed ? [] : (claimed = true, [claim]), routeContext: async () => claim,
+        finish: async (...args) => { finishes.push(args); } };
+    const runtime = new WebhookRuntime(store, { routeTimeoutMs: 5,
+        authorizeTemplate: () => new Promise(resolve => { resolvePolicy = resolve; }),
+        client: { createSession: async () => { enqueued++; } } });
+    assert.equal(await runtime.runOnce(), 1);
+    assert.equal(finishes[0][2], "dead_lettered");
+    assert.equal(finishes[0][3], "WEBHOOK_ROUTE_TIMEOUT");
+    assert.equal(finishes[0][4], false);
+    resolvePolicy(true);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(enqueued, 0);
+});
+
+test("transport start failure always cleans up and can be retried", async () => {
+    const runtime = Object.create(PortalRuntime.prototype);
+    let stops = 0, starts = 0;
+    Object.assign(runtime, { started: false, startPromise: null,
+        transport: { start: async () => { if (++starts === 1) throw new Error("partial start"); },
+            stop: async () => { stops++; } } });
+    await assert.rejects(runtime.start(), /partial start/);
+    assert.equal(stops, 1);
+    await runtime.start();
+    assert.equal(runtime.started, true);
+    await runtime.stop();
+});
+
 async function serverFor(app) {
     const server = http.createServer(app);
     await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
@@ -173,7 +249,11 @@ test("template placement rechecks current agent, namespace and generic-creation 
     assert.equal(await authorizeWebhookTemplate(transport, template({ namespace: "app" }), actor), false);
     assert.equal(await authorizeWebhookTemplate(transport, template({ agentName: "reviewer", namespace: "app" }), actor), false);
     assert.equal(await authorizeWebhookTemplate(transport, template({ agentName: "internal", namespace: "app" }), actor), false);
-    assert.equal(await authorizeWebhookTemplate(transport, template({ agentName: "reviewer", namespace: "devops" }), actor), true);
+    assert.equal(await authorizeWebhookTemplate(transport, template({ agentName: "reviewer", namespace: "devops" }), actor), false,
+        "Package templates must fail closed until webhook routing composes the host package agent.");
+    assert.equal(calls, 0);
+    transport.listCreatableAgents = async () => [{ name: "reviewer", source: "app", namespace: "app" }];
+    assert.equal(await authorizeWebhookTemplate(transport, template({ agentName: "reviewer", namespace: "app" }), actor), true);
     assert.equal(calls, 1);
     transport.listCreatableAgents = async () => [];
     assert.equal(await authorizeWebhookTemplate(transport, template({ agentName: "reviewer", namespace: "devops" }), actor), false);

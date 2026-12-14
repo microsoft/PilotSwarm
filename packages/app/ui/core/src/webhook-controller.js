@@ -36,7 +36,7 @@ function errorMessage(error) {
     const code = error?.code ? `${webhookText(error.code)}: ` : "";
     const message = webhookText(error?.message || "Webhook operation failed.")
         .replace(/(?:https?:\/\/[^\s"'<>]+)?\/hooks\/s\/[^\s"'<>]+/gu, "[redacted endpoint capability]");
-    return `${code}${message}`.slice(0, 1000);
+    return `${code}${message}`.replace(/pswh_[A-Za-z0-9_-]+/g, "[redacted endpoint capability]").slice(0, 1000);
 }
 function conflict(error) {
     return Number(error?.status) === 409 || /REVISION|STALE|CONFLICT/iu.test(String(error?.code || ""));
@@ -92,6 +92,7 @@ export const webhookControllerMethods = {
     async refreshAdminWebhooks() {
         const state = this.getState();
         if (!webhookIsOpen(state)) return;
+        if (state.admin.webhooks.pending || state.admin.webhooks.activating) return;
         // HttpApiTransport exposes the already-loaded getBootstrap DTO. Read
         // only its public metadata, never reach into the API client or infer
         // an origin from env, private transport options or browser location.
@@ -307,6 +308,8 @@ export const webhookControllerMethods = {
         }
     },
     closeWebhookDialog() {
+        const value = this.getState().admin.webhooks;
+        if (!value.editor && !value.capabilityId && !value.pending) return;
         this.dispatch({ type: "admin/webhooks/closeDialog" });
     },
     async submitWebhookEditor() {
@@ -420,7 +423,11 @@ export const webhookControllerMethods = {
             this._patchWebhooks({ error: view.replayUnavailable || "Replay is no longer available. Refresh the receipt." }, generation);
             return;
         }
-        if (view.selectedId !== id || (modal.action === "webhookReplay" ? !view.canReplay : !view.canRevoke || view.tab !== kind)) return;
+        if (view.selectedId !== id || (modal.action === "webhookReplay" ? !view.canReplay : !view.canRevoke || view.tab !== kind)) {
+            this.dispatch({ type: "ui/modal", modal: null });
+            this._patchWebhooks({ error: "The selection or authorization changed. Reopen the confirmation." }, generation);
+            return;
+        }
         this.dispatch({ type: "ui/modal", modal: null });
         const name = modal.action === "webhookReplay" ? "replayWebhookReceipt" : operations[kind]?.revoke;
         this._patchWebhooks({ pending: name, error: null, notice: null }, generation);

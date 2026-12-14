@@ -84,6 +84,46 @@ test("normal app UI test discovery includes core and React test directories", ()
     assert.match(scripts["test:ui"], /ui\/react\/test\/\*\.test\.mjs/);
 });
 
+test("a failed lazy webhook chunk can be refreshed without reloading the application", async () => {
+    let loads = 0;
+    const adapter = createLazyWebhookController(() => ++loads === 1
+        ? Promise.reject(new Error("Chunk unavailable")) : Promise.resolve(sharedWebhookController));
+    const { controller, calls, value } = setupWebhooks();
+    Object.assign(controller, adapter.webhookControllerMethods);
+    adapter.initializeWebhookController(controller);
+    await controller.refreshAdminWebhooks();
+    assert.match(value().error, /Unable to load/);
+    await controller.refreshAdminWebhooks();
+    assert.equal(loads, 2);
+    assert.equal(value().error, null);
+    assert.ok(calls.some(call => call[0] === "listWebhookConnectors"));
+});
+
+test("StrictMode empty dialog cleanup does not invalidate initial deferred activation", async () => {
+    const pending = deferred();
+    const adapter = createLazyWebhookController(() => pending.promise);
+    const { controller, calls } = setupWebhooks();
+    Object.assign(controller, adapter.webhookControllerMethods);
+    adapter.initializeWebhookController(controller);
+    const activation = controller.refreshAdminWebhooks();
+    controller.closeWebhookDialog();
+    pending.resolve(sharedWebhookController);
+    await activation;
+    assert.ok(calls.some(call => call[0] === "listWebhookConnectors"));
+});
+
+test("concurrent deferred activation initializes once and sends a single refresh", async () => {
+    const pending = deferred();
+    const adapter = createLazyWebhookController(() => pending.promise);
+    const { controller, calls } = setupWebhooks();
+    Object.assign(controller, adapter.webhookControllerMethods);
+    adapter.initializeWebhookController(controller);
+    const first = controller.refreshAdminWebhooks(), second = controller.refreshAdminWebhooks();
+    pending.resolve(sharedWebhookController);
+    await Promise.all([first, second]);
+    assert.equal(calls.filter(call => call[0] === "listWebhookConnectors").length, 1);
+});
+
 test("Webhooks is a shared Admin Console section for ordinary, admin and auth-disabled viewers without inferring admin", async () => {
     for (const [isAdmin, authDisabled] of [[true, false], [false, false], [false, true], [true, true]]) {
         const { controller, store } = setupWebhooks({ isAdmin, authDisabled });
@@ -128,6 +168,27 @@ test("bootstrap ingress is informational, not CRUD authorization or verified aut
     const ordinary = setupWebhooks({ isAdmin: false, overrides: { bootstrap: { webhooks: { enabled: true } } } });
     await ordinary.controller.refreshAdminWebhooks();
     assert.equal(selectWebhookConsole(ordinary.store.getState()).canCreate, false, "enabled ingress cannot grant admin powers");
+});
+
+test("quarantined resources require administrator editing and ordinary owners cannot select quarantine", async () => {
+    const ordinary = setupWebhooks({ isAdmin: false });
+    await ordinary.controller.refreshAdminWebhooks();
+    ordinary.controller.openWebhookEditor("connectors", "edit");
+    assert.equal(ordinary.value().editor.fields.find(field => field.id === "state").options.includes("quarantined"), false);
+    for (const isAdmin of [false, true]) {
+        const fixture = setupWebhooks({ isAdmin, rows: { connectors: [connector({ state: "quarantined" })] } });
+        await fixture.controller.refreshAdminWebhooks();
+        assert.equal(selectWebhookConsole(fixture.controller.getState()).canEdit, isAdmin);
+    }
+});
+
+test("transport error text redacts a bare endpoint token outside a capability URL", async () => {
+    const fixture = setupWebhooks({ overrides: {
+        listWebhookConnectors: async () => { throw new Error(`Operation refused for ${TEST_TOKEN}`); },
+    } });
+    await fixture.controller.refreshAdminWebhooks();
+    assert.equal(JSON.stringify(fixture.value()).includes(TEST_TOKEN), false);
+    assert.match(fixture.value().connectors.error, /redacted endpoint capability/);
 });
 
 test("connector delivery addresses use only bootstrap publicOrigin and the selected public ID", async () => {
