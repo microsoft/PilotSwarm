@@ -6,12 +6,12 @@ TLC checks nine promises on it. A TLC pass is a bounded check, not a proof.
 
 | Item | Value |
 |---|---|
-| Code the model is bound to | `e5785173` (main after PR 505 and PR 455; orchestration 1.0.87). Release 0.8.25 (`e72cfe00`) has the same source files. |
-| Last full TLC run | 2026-12-12 (PST), TLC 2.19 (`tla2tools.jar` v1.7.4), `-workers 2 -Xmx2g` |
-| Result | 184 cases: 184 of 184 as expected (53 pass, 131 expected violations), 0 timeouts |
+| Code the model is bound to | `6951613a` (issue 520 guard-only with fixed constant guard message on top of `498c7bf0`; orchestration 1.0.88). |
+| Last TLC run | 2026-12-14 (PST), directed run of 22 edited/new/`BRefuse > 0` cases at `6951613a` (plus 17 unchanged `Head0 = none` / `Fix` directed cases verified at `b48d49b6` and 154 unchanged unreachable cases carried from `e5785173` / `b48d49b6`), TLC 2.19 (`tla2tools.jar` v1.7.4), `-workers 2 -Xmx2g` |
+| Result | 193 cases: 22 of 22 directed cases as expected on `6951613a` (total 59 pass, 134 expected violations), 0 timeouts |
 | Plain-English version | [TurnConsistency.plain.md](TurnConsistency.plain.md) |
 | Promises, written first | [promises.md](promises.md) |
-| Code map | [CORRESPONDENCE-e5785173.md](CORRESPONDENCE-e5785173.md) |
+| Code map | [CORRESPONDENCE-6951613a.md](CORRESPONDENCE-6951613a.md) |
 | Review log | [REVIEW.md](REVIEW.md) |
 
 ## 1. What the model covers
@@ -70,7 +70,7 @@ The module header lists what is assumed and what is not modelled. Section 10 rep
 | `cases.json`, `cases.tsv`, `tlc-templates.json` | The cases and their TLC settings |
 | `run-tlc.sh`, `check-packet.sh` | The runner and the packet check, as in `session-orchestration/` |
 | `SHA256SUMS` | Checksums of the committed inputs |
-| `CORRESPONDENCE-e5785173.md` | Every action and guard, mapped to a code line |
+| `CORRESPONDENCE-6951613a.md` | Every action and guard, mapped to a code line |
 | `check-annotations.py` | Compares the `// TLA+:` comments in the code with the correspondence file |
 | `TurnConsistency.plain.md` | The model in plain English, action by action |
 | `REVIEW.md` | The adversarial review rounds and the answer to each finding |
@@ -142,6 +142,7 @@ The table is generated from `cases.json`.
 | `tc.runtime` | Warm0, BRt 2, BCrash 1 | all 25 | none |
 | `tc.runtime-handoff` | MaxTurn 1, Warm0, BRt 3 | all 25 | none |
 | `tc.refuse` | Warm0, BRefuse 1, BCrash 1 | all 25 | none |
+| `tc.refuse-twice` | BRefuse 2, BStore 1, BRt 1 | all 25 | none |
 | `tc.sweep` | Warm0, BSweep 2, BCrash 1, BStore 2 | all 25 | none |
 | `tc.stop` | Warm0, BStop 1, BErr 1 | all 25 | none |
 | `tc.stop-new` | Head0 none, BStop 1, BErr 1, BRt 1 | all 25 | none |
@@ -183,6 +184,7 @@ A passing case explored its whole state space. For a violation the count stops a
 | `tc.runtime` | promise | Warm0, BRt 2, BCrash 1 | passes | passes | 85,717 | 2 | as expected |
 | `tc.runtime-handoff` | promise | MaxTurn 1, Warm0, BRt 3 | passes | passes | 5,118 | 2 | as expected |
 | `tc.refuse` | promise | Warm0, BRefuse 1, BCrash 1 | passes | passes | 1,775 | 1 | as expected |
+| `tc.refuse-twice` | promise | BRefuse 2, BStore 1, BRt 1 | passes | passes | 22,888 | 2 | as expected |
 | `tc.sweep` | promise | Warm0, BSweep 2, BCrash 1, BStore 2 | passes | passes | 39,505 | 2 | as expected |
 | `tc.stop` | promise | Warm0, BStop 1, BErr 1 | passes | passes | 1,299 | 0 | as expected |
 | `tc.stop-new` | promise | Head0 none, BStop 1, BErr 1, BRt 1 | passes | passes | 18,918 | 2 | as expected |
@@ -253,7 +255,7 @@ A passing case explored its whole state space. For a violation the count stops a
 | `find.f4d-late-running-update` | finding | MaxTurn 1, BLock 1, Fix hydrate-key+fence-start+fence-end | violation | violation of `Inv_CmsQuietAtEnd` | 840 (to the counterexample) | 1 | as expected |
 | `fix.f4-fences` | fix | BLock 2, Fix hydrate-key+end-state+fence-start+fence-end+fence-run | passes | passes | 37,893 | 2 | as expected |
 | `fix.f4-fences-stop-cms` | fix | MaxTurn 1, BLock 1, BCms 1, BStop 1, Fix hydrate-key+end-state+fence-start+fence-end+fence-run | passes | passes | 34,801 | 2 | as expected |
-| `fix.all-new-session` | fix | Head0 none, BLock 1, BStop 1, Fix hydrate-key+first-reset+lossy-guard+end-state+fence-start+fence-end+fence-run | passes | passes | 21,068 | 2 | as expected |
+| `fix.all-new-session` | fix | Head0 none, BLock 1, BStop 1, Fix hydrate-key+first-reset+end-state+fence-start+fence-end+fence-run | passes | passes | 21,068 | 2 | as expected |
 | `find.f5-legacy-upload-race` | finding | Head0 legacy, MaxTurn 1, BCrash 1, BStore 1, BSweep 1 | violation | violation of `Prop_NoLegacyOverVersioned` | 1,571 (to the counterexample) | 1 | as expected |
 | `find.f5-legacy-upload-rollback` | finding | Head0 legacy, MaxTurn 1, BCrash 1, BStore 1, BSweep 1 | violation | violation of `Inv_SavedTurnKept` | 1,678 (to the counterexample) | 1 | as expected |
 | `fix.f5-cond-upload` | fix | Head0 legacy, MaxTurn 1, BCrash 1, BStore 1, BSweep 1, Fix cond-upload | passes | passes | 1,941 | 1 | as expected |
@@ -269,7 +271,7 @@ A passing case explored its whole state space. For a violation the count stops a
 | `find.f8-holder-runs-past-stop` | finding | MaxTurn 1, BLock 1, BStop 1, Fix hydrate-key+end-state+fence-start+fence-end+fence-run | violation | violation of `Path_NoHolderRunsPastStop` | 3,410 (to the counterexample) | 1 | as expected |
 | `find.f8-holder-runs-past-stop-main` | finding | MaxTurn 1, BLock 1, BStop 1 | violation | violation of `Path_NoHolderRunsPastStop` | 2,949 (to the counterexample) | 1 | as expected |
 | `find.f4e-stale-after-giveup` | finding | MaxTurn 1, BLock 1, BStore 2, Fix hydrate-key+end-state+fence-start+fence-end+fence-run | violation | violation of `Inv_FailureStaysVisible` | 638 (to the counterexample) | 1 | as expected |
-| `find.f4f-stale-failed-write` | finding | MaxTurn 1, BLock 1, BRefuse 2, BRt 1, Fix hydrate-key+end-state+fence-start+fence-end+fence-run | violation | violation of `Inv_StaleLeavesNewerRow` | 4,055 (to the counterexample) | 1 | as expected |
+| `find.f4f-stale-failed-write` | finding | Head0 none, BStop 1, BCms 1, BLock 1, BRt 1, Fix hydrate-key+end-state+fence-start+fence-end+fence-run | violation | violation of `Inv_StaleLeavesNewerRow` | 16,638 (to the counterexample) | 1 | as expected |
 | `find.f4e-stale-error-text` | finding | MaxTurn 1, BLock 1, BStore 2, BErr 1, Fix hydrate-key+end-state+fence-start+fence-end+fence-run | violation | violation of `Path_NoStaleErrorText` | 2,083 (to the counterexample) | 1 | as expected |
 | `find.f9-unsaved-reply-no-record` | finding | MaxTurn 1, BLock 1, BRt 1, BCms 1, Fix hydrate-key | violation | violation of `Inv_UnsavedReplyRecorded` | 128,946 (to the counterexample) | 3 | as expected |
 | `find.f10-as-filed` | finding | MaxTurn 1, BErr 2, BRead 1 | violation | violation of `Path_NoErrorResetToIdle` | 428 (to the counterexample) | 1 | as expected |
@@ -279,15 +281,20 @@ A passing case explored its whole state space. For a violation the count stops a
 | `find.f10b-after-466` | finding | BErr 2, BRead 1, F466 | violation | violation of `Inv_CmsShowsRunningTurn` | 1,464 (to the counterexample) | 1 | as expected |
 | `find.f10c-read-race-after-466` | finding | MaxTurn 1, BErr 2, BRead 1, F466 | violation | violation of `Inv_FailureStaysVisible` | 468 (to the counterexample) | 1 | as expected |
 | `fix.f10-read-cond` | fix | BErr 2, BRead 1, F466, Fix read-cond | passes | passes | 2,913 | 1 | as expected |
-| `find.f11-lossy-replay-delete` | finding | MaxTurn 1, BRefuse 2 | violation | violation of `Inv_SavedTurnKept` | 25 (to the counterexample) | 1 | as expected |
-| `find.f11-recovery-fails` | finding | MaxTurn 1, BRefuse 1, BStore 1 | violation | violation of `Inv_SavedTurnKept` | 48 (to the counterexample) | 1 | as expected |
-| `find.f11-setup-fails` | finding | MaxTurn 1, BRefuse 1, BRt 1 | violation | violation of `Inv_SavedTurnKept` | 45 (to the counterexample) | 0 | as expected |
-| `find.f11-next-turn-blind` | finding | BRefuse 2 | violation | violation of `Inv_RunSeesSavedTurns` | 34 (to the counterexample) | 1 | as expected |
-| `find.f11-failed-delete-moves-back` | finding | MaxTurn 1, BRefuse 2, BStore 1 | violation | violation of `Prop_HeadKeepsTurns` | 191 (to the counterexample) | 1 | as expected |
-| `fix.f11-lossy-guard` | fix | BRefuse 2, BStore 1, BRt 1, Fix lossy-guard | passes | passes | 20,000 | 1 | as expected |
-| `find.f11-stale-lossy-delete` | finding | Head0 none, BStop 1, BLock 1, BCms 1, Fix lossy-guard+hydrate-key | violation | violation of `Path_NoStaleLossyDelete` | 239,128 (to the counterexample) | 5 | as expected |
-| `fix.f11-guard-and-reset` | fix | Head0 none, BStop 1, BLock 1, BCms 1, Fix lossy-guard+first-reset+hydrate-key | passes | passes | 423,003 | 7 | as expected |
-| `find.f11-fatal-commit-moves-back` | finding | MaxTurn 1, BRefuse 2, BStore 1, BRt 1 | violation | violation of `Prop_Path_NoFatalOverSnapshot` | 330 (to the counterexample) | 1 | as expected |
+| `find.f11-lossy-replay-delete` | promise | MaxTurn 1, BRefuse 2 | passes | passes | 85 | 1 | as expected |
+| `old.520-f11-lossy-replay-delete` | known-bug | MaxTurn 1, BRefuse 2, F520 FALSE | violation | violation of `Inv_SavedTurnKept` | 24 (to the counterexample) | 1 | as expected |
+| `find.f11-recovery-fails` | promise | MaxTurn 1, BRefuse 1, BStore 1 | passes | passes | 239 | 1 | as expected |
+| `old.520-f11-recovery-fails` | known-bug | MaxTurn 1, BRefuse 1, BStore 1, F520 FALSE | violation | violation of `Inv_SavedTurnKept` | 46 (to the counterexample) | 0 | as expected |
+| `find.f11-setup-fails` | promise | MaxTurn 1, BRefuse 1, BRt 1 | passes | passes | 533 | 1 | as expected |
+| `old.520-f11-setup-fails` | known-bug | MaxTurn 1, BRefuse 1, BRt 1, F520 FALSE | violation | violation of `Inv_SavedTurnKept` | 37 (to the counterexample) | 1 | as expected |
+| `find.f11-next-turn-blind` | promise | BRefuse 2 | passes | passes | 295 | 1 | as expected |
+| `old.520-f11-next-turn-blind` | known-bug | BRefuse 2, F520 FALSE | violation | violation of `Inv_RunSeesSavedTurns` | 38 (to the counterexample) | 1 | as expected |
+| `find.f11-failed-delete-moves-back` | promise | MaxTurn 1, BRefuse 2, BStore 1 | passes | passes | 379 | 1 | as expected |
+| `old.520-f11-failed-delete-moves-back` | known-bug | MaxTurn 1, BRefuse 2, BStore 1, F520 FALSE | violation | violation of `Prop_HeadKeepsTurns` | 195 (to the counterexample) | 1 | as expected |
+| `find.f11-stale-lossy-delete` | finding | Head0 none, BStop 1, BLock 1, BCms 1, Fix hydrate-key (isolated) | violation | violation of `Path_NoStaleLossyDelete` | 230,392 (to the counterexample) | 4 | as expected |
+| `fix.f11-guard-and-reset` | fix | Head0 none, BStop 1, BLock 1, BCms 1, Fix first-reset+hydrate-key | passes | passes | 423,003 | 9 | as expected |
+| `find.f11-fatal-commit-moves-back` | promise | MaxTurn 1, BRefuse 2, BStore 1, BRt 1 | passes | passes | 3,521 | 1 | as expected |
+| `old.520-f11-fatal-commit-moves-back` | known-bug | MaxTurn 1, BRefuse 2, BStore 1, BRt 1, F520 FALSE | violation | violation of `Prop_Path_NoFatalOverSnapshot` | 277 (to the counterexample) | 1 | as expected |
 | `fix.f1-hydrate-key-refuse` | fix | MaxTurn 1, BLock 1, BRefuse 1, Fix hydrate-key | passes | passes | 3,731 | 1 | as expected |
 | `find.f13-deleted-row-active-turn` | finding | MaxTurn 1, BDel 1 | violation | violation of `Inv_DeletedRowQuiet` | 80 (to the counterexample) | 1 | as expected |
 | `fix.f13-del-fence` | fix | BDel 1, BStop 1, Fix del-fence | passes | passes | 1,208 | 1 | as expected |
@@ -326,9 +333,9 @@ A passing case explored its whole state space. For a violation the count stops a
 | `fault.no-sentinel.breaks.storeclean` | fault | Fault no-sentinel, Warm0, BStop 1 | violation | violation of `Inv_StoreClean` | 246 (to the counterexample) | 1 | as expected |
 | `fault.no-sentinel.breaks.warmonlyonhead` | fault | Fault no-sentinel, Warm0, BStop 1 | violation | violation of `Inv_WarmOnlyOnHead` | 117 (to the counterexample) | 1 | as expected |
 | `fault.no-sentinel-others` | fault | Fault no-sentinel, Warm0, BStop 1 | passes | passes | 289 | 0 | as expected |
-| `fault.no-wb-fence` | fault | Fault no-wb-fence, BLock 1, Fix hydrate-key+first-reset+lossy-guard+end-state+fence-start+fence-end+fence-run | violation | violation of `Inv_CmsShowsRunningTurn` | 656 (to the counterexample) | 1 | as expected |
-| `fault.no-wb-fence.breaks.staleleavesnewerrow` | fault | Fault no-wb-fence, BLock 1, Fix hydrate-key+first-reset+lossy-guard+end-state+fence-start+fence-end+fence-run | violation | violation of `Inv_StaleLeavesNewerRow` | 519 (to the counterexample) | 1 | as expected |
-| `fault.no-wb-fence-others` | fault | Fault no-wb-fence, BLock 1, Fix hydrate-key+first-reset+lossy-guard+end-state+fence-start+fence-end+fence-run | passes | passes | 3,995 | 1 | as expected |
+| `fault.no-wb-fence` | fault | Fault no-wb-fence, BLock 1, Fix hydrate-key+first-reset+end-state+fence-start+fence-end+fence-run | violation | violation of `Inv_CmsShowsRunningTurn` | 653 (to the counterexample) | 1 | as expected |
+| `fault.no-wb-fence.breaks.staleleavesnewerrow` | fault | Fault no-wb-fence, BLock 1, Fix hydrate-key+first-reset+end-state+fence-start+fence-end+fence-run | violation | violation of `Inv_StaleLeavesNewerRow` | 494 (to the counterexample) | 1 | as expected |
+| `fault.no-wb-fence-others` | fault | Fault no-wb-fence, BLock 1, Fix hydrate-key+first-reset+end-state+fence-start+fence-end+fence-run | passes | passes | 3,995 | 2 | as expected |
 | `fault.warm-no-compare` | fault | Fault warm-no-compare, Warm0 | violation | violation of `Inv_WarmOnlyOnHead` | 55 (to the counterexample) | 1 | as expected |
 | `fault.warm-no-compare.breaks.runseessavedturns` | fault | Fault warm-no-compare, Warm0 | violation | violation of `Inv_RunSeesSavedTurns` | 58 (to the counterexample) | 1 | as expected |
 | `fault.warm-no-compare-others` | fault | Fault warm-no-compare, Warm0 | passes | passes | 63 | 1 | as expected |
@@ -347,14 +354,17 @@ A passing case explored its whole state space. For a violation the count stops a
 | `wit.stopped` | witness | MaxTurn 1, BStop 1 | violation | violation of `W_NoStoppedTurn` | 69 (to the counterexample) | 1 | as expected |
 | `wit.unpublished-reply` | witness | MaxTurn 1, BLock 1, BRt 1 | violation | violation of `W_NoUnpublishedReply` | 23,553 (to the counterexample) | 1 | as expected |
 | `wit.fenced-writeback` | witness | MaxTurn 1, BLock 1 | violation | violation of `W_NoFencedWriteback` | 535 (to the counterexample) | 1 | as expected |
-| `wit.lossy-replay` | witness | MaxTurn 1, BRefuse 2 | violation | violation of `W_NoLossyReplay` | 34 (to the counterexample) | 1 | as expected |
+| `wit.lossy-replay` | witness | Head0 none, BStop 1, BCms 1 | violation | violation of `W_NoLossyReplay` | 1,347 (to the counterexample) | 1 | as expected |
 | `wit.open-fail` | witness | Head0 none, MaxTurn 1, BRt 1 | violation | violation of `W_NoOpenFail` | 9 (to the counterexample) | 1 | as expected |
 | `wit.handoff` | witness | MaxTurn 1, Warm0, BRt 3 | violation | violation of `W_NoHandoff` | 1,160 (to the counterexample) | 1 | as expected |
 | `wit.handoff-returned` | witness | MaxTurn 1, Warm0, BRt 3 | violation | violation of `W_NoReturnedHandoff` | 2,949 (to the counterexample) | 1 | as expected |
 | `wit.handoff-thrown` | witness | MaxTurn 1, Warm0, BRt 3 | violation | violation of `W_NoThrownHandoff` | 2,201 (to the counterexample) | 1 | as expected |
-| `wit.fatal` | witness | MaxTurn 1, BRefuse 2, BRt 1 | violation | violation of `W_NoFatal` | 179 (to the counterexample) | 0 | as expected |
+| `wit.fatal` | witness | Head0 none, BStop 1, BCms 1, BRt 1 | violation | violation of `W_NoFatal` | 11,587 (to the counterexample) | 1 | as expected |
 | `wit.orch-failure` | witness | MaxTurn 1, BCms 1, BErr 2 | violation | violation of `W_NoOrchFailure` | 420 (to the counterexample) | 1 | as expected |
-| `wit.fatal-commit` | witness | MaxTurn 1, BRefuse 2, BRt 1 | violation | violation of `W_NoFatalCommit` | 124 (to the counterexample) | 1 | as expected |
+| `wit.fatal-commit` | witness | Head0 none, BStop 1, BCms 1, BRt 1 | violation | violation of `W_NoFatalCommit` | 8,817 (to the counterexample) | 1 | as expected |
+| `wit.520-guard-throws` | witness | MaxTurn 1, BRefuse 2 | violation | violation of `W_NoGuardThrow` | 19 (to the counterexample) | 1 | as expected |
+| `wit.520-guard-gives-up` | witness | MaxTurn 1, MaxTry 3, BRefuse 3, BStore 3 | violation | violation of `W_NoGuardGiveUp` | 830 (to the counterexample) | 1 | as expected |
+| `wit.520-stale-lossy-delete` | witness | Head0 none, BStop 1, BLock 1, BCms 1 | violation | violation of `Path_NoStaleLossyDelete` | 246,336 (to the counterexample) | 5 | as expected |
 | `wit.recovery-adopts` | witness | MaxTurn 1, BLock 1, BRefuse 1, Fix hydrate-key | violation | violation of `W_NoRecoveryAdoption` | 1,086 (to the counterexample) | 1 | as expected |
 | `wit.giveup-index-lossy-replay` | witness | Head0 none, BStore 2, Fix giveup-index | violation | violation of `W_NoLossyReplay` | 155 (to the counterexample) | 1 | as expected |
 | `wit.fresh-by-design` | witness | Head0 none, BStop 1 | violation | violation of `W_NoFreshByDesign` | 174 (to the counterexample) | 0 | as expected |
@@ -406,7 +416,7 @@ F5, F14 and F15 also need no lost lock. F15 needs one failed CMS call.
 | F10 | A client read hides a final error: it writes `idle`, or on main `running` | Known, issue 466 | Low | Retries ran out, and a read | Issue 466 adds its own |
 | F10b | The same read's write clears the next prompt's active turn | Real defect on main and with issue 466's change | Low | A read, then the next prompt, then the write | None |
 | F10c | With issue 466's change, a read during a retry still hides the final failure | Real defect in the pending change | Low | A read while a retry runs; its write lands after the give-up | None |
-| F11 | The lossy replay deletes an intact stored snapshot | Real defect | High impact, low likelihood | The SDK refuses a resume; then the recovery fails, the SDK refuses again, or the session's setup fails | Yes, expected to fail |
+| F11 | The lossy replay deletes an intact stored snapshot | Fixed for normal turns by issue 520 (`F520`); stale-lock form (`find.f11-stale-lossy-delete`) still open | High impact before #520; low likelihood beside a lost lock | Stale-lock form: a session that never saved a turn loses its lock with a failed CMS record/read | Yes, passing for F11 (`it`) |
 | F12 | A failed CMS write of the orchestration fails the orchestration | Real defect | Low | A CMS outage that outlasts the critical retries | None |
 | F13 | A turn start after the delete names an active turn on the deleted row | Real defect | Low | A delete while an attempt is before its turn start | None |
 | F14 | The Stop of a prompt that gave up stops the next prompt | Real defect | Low | A Stop, then every attempt of the prompt throws | None |
@@ -635,35 +645,37 @@ Proposed fix `read-cond`: the update applies only to the row version that the cl
 
 ### F11. The lossy replay deletes an intact stored snapshot
 
-Case `find.f11-lossy-replay-delete`. A saved session. No lost lock and no failed store call.
+Historical pre-520 scenario (`old.520-f11-lossy-replay-delete`, `F520 = FALSE`). A saved session. No lost lock and no failed store call.
 
 1. Worker b takes a prompt. It restores version 1, which holds the saved conversation.
 2. The Copilot SDK refuses to resume the session from the folder ("Session not found").
 3. The activity tries the store. It restores version 1 again and resumes again.
-4. The SDK refuses again. The activity's `catch` reads that as "not recovered".
-5. The activity starts the lossy replay. It opens the session as a first turn, with turn index 0.
-6. The first-turn reset finds a stored snapshot and deletes it.
-7. The turn runs on an empty conversation and commits it as version 2.
+4. Before issue 520, the SDK refused again and the activity's `catch` read that as "not recovered".
+5. The activity started the lossy replay by opening the session as a first turn, with turn index 0.
+6. The first-turn reset found a stored snapshot and deleted it.
+7. The turn ran on an empty conversation and committed it as version 2.
 
-The user loses every earlier turn. The reply to this prompt is written without them (`find.f11-next-turn-blind`).
-A comment in the activity says that the replay's delete is safe because nothing is stored. No path checks that.
+Before issue 520, the user lost every earlier turn (`old.520-f11-next-turn-blind`).
 
-| Case | Way into the lossy replay | What breaks |
-|---|---|---|
-| `find.f11-lossy-replay-delete` | Two refused resumes | P1: the snapshot is deleted |
-| `find.f11-recovery-fails` | One refusal, then the recovery's probe or download fails | P1 |
-| `find.f11-setup-fails` | One refusal, then the second open fails for another reason | P1 |
-| `find.f11-failed-delete-moves-back` | Two refusals, and the reset's delete fails; the code drops that error | P2: the old snapshot is replaced by a higher version that holds less |
-| `find.f11-fatal-commit-moves-back` | Two refusals, the reset's delete fails, and the replay's own session creation fails after the SDK made the folder | P2: the activity's common end commits the fatal error as version 2 over the intact version 1 |
-| `wit.fatal`, `wit.fatal-commit` | The replay's own session creation fails after its reset | The session is failed for good and its snapshot is deleted; with a folder, the fatal error is committed as a snapshot |
+| Pre-520 Twin (`F520 = FALSE`) | Shipped Case (`F520 = TRUE`, passes) | Way into the lossy replay (pre-520) | What broke before issue 520 |
+|---|---|---|---|
+| `old.520-f11-lossy-replay-delete` | `find.f11-lossy-replay-delete` | Two refused resumes | P1: the snapshot was deleted |
+| `old.520-f11-recovery-fails` | `find.f11-recovery-fails` | One refusal, then the recovery's probe or download failed | P1 |
+| `old.520-f11-setup-fails` | `find.f11-setup-fails` | One refusal, then the second open failed for another reason | P1 |
+| `old.520-f11-next-turn-blind` | `find.f11-next-turn-blind` | Two refused resumes | P1: next turn ran on an empty conversation |
+| `old.520-f11-failed-delete-moves-back` | `find.f11-failed-delete-moves-back` | Two refusals, and the reset's delete failed (error dropped) | P2: the old snapshot was replaced by a higher version holding less |
+| `old.520-f11-fatal-commit-moves-back` | `find.f11-fatal-commit-moves-back` | Two refusals, the reset's delete failed, and replay creation failed after making the folder | P2: common end committed the fatal error as version 2 over intact version 1 |
+| `wit.fatal`, `wit.fatal-commit` | (unchanged: nothing stored) | Replay creation fails when nothing is stored (`Head0 = none`) | The session is failed for good; with a folder, the fatal error is committed as a snapshot |
 
 After a failed creation the activity writes state `failed` (best effort) and returns a fatal error (`LossyFail`, `FailWrite`).
 The orchestration then writes `failed` itself and ends on purpose. Either write can fail; the second one fails the orchestration (F12).
 If the commit of the fatal error throws a store error, the orchestration hears an ordinary failure and retries the prompt.
 
-Proposed fix `lossy-guard`: the replay starts only after the recovery's probe answered "nothing stored".
-Otherwise the attempt fails and the orchestration retries it. Case `fix.f11-lossy-guard` passes with it.
-The guard is not enough beside a lost lock (`find.f11-stale-lossy-delete`).
+Shipped fix `F520` (issue 520, bound at `6951613a`): the replay starts only after the recovery's probe answered "nothing stored".
+Every non-typed guard failure throws one fixed constant sentence (`Could not recover session state. No fresh replay was attempted.`) with the original error in `cause`, so it always takes the generic bounded retry path (`Thrown(w)` in `Recov(w)`): 3 attempts, then give-up (`wit.520-guard-throws`, and `wit.520-guard-gives-up` requiring all three attempts of prompt 1 to throw through the guard and reach give-up with the saved head intact; the CMS row projection is a separate model step, `OrchCms`).
+The six non-stale-lock F11 cases above and `tc.refuse-twice` now pass on shipped code; their `old.520-*` twins reproduce the pre-520 loss with `F520 = FALSE`.
+**`Recov` scope:** `Recov(w)` collapses probe, download, and second open into one transition (giving no coverage of races between those three steps), and does not model the three typed second-open errors (`PackageToolBindingError` and `BoundAgentPackageUnavailableError` return non-retryable `{ type: "error", retryable: false }`; `SessionLockAcquireTimeoutError` records `session.error` with `session_lock_timeout`, updates CMS `error`, and returns `{ type: "error" }`).
+The guard is not enough beside a lost lock: `wit.520-stale-lossy-delete` reaches the stale lossy delete directly on shipped settings (`Fix = {}`), and `find.f11-stale-lossy-delete` isolates the same loss with the unshipped `hydrate-key` proposed fix. Proposed fix `first-reset` remains unshipped.
 There the second prompt of a session that never saved a turn loses its lock.
 It has no proof that nothing was saved: the first turn's record was not written, or its read fails.
 With no proof it goes to the store recovery, which finds nothing stored, so the guard lets it pass.
@@ -742,7 +754,6 @@ Each is a sketch of a rule, not a design.
 |---|---|---|---|
 | `hydrate-key` | Every restore that returns this turn's own commit takes the already-committed path: the preamble's, the store recovery's and the legacy hydrate | F1 | `fix.f1-hydrate-key`, `fix.f1-hydrate-key-refuse`, `fix.all-new-session` |
 | `first-reset` | The reset of a first turn and of the lossy replay does not delete the stored snapshot | F2; F11 beside a lost lock | `fix.f2-first-reset`, `fix.f11-guard-and-reset` |
-| `lossy-guard` | The lossy replay starts only after the recovery's probe answered "nothing stored". A failed recovery or a failed second open fails the attempt | F11 without a lost lock | `fix.f11-lossy-guard`, `fix.f11-guard-and-reset` |
 | `end-state` | The turn end also writes the row's state, unless a newer turn index started | F3 | `fix.f3-end-state` |
 | `fence-start`, `fence-end`, `fence-run` | The turn start, the turn end and the pre-turn update refuse an attempt older than the one the row names. The pre-turn update and the turn end name their attempt | F4a to F4d; not F4e, F4f | `fix.f4-fences`, `fix.f4-fences-stop-cms` |
 | `cond-upload` | The legacy upload is conditional on the head that its probe saw | F5 | `fix.f5-cond-upload`, `fix.f5-new-session-cond-upload` |
@@ -888,4 +899,4 @@ PR 455 lets one worker run sessions on Copilot SDK 1.0.34 and 2.0.6.
 While a session keeps one SDK version and one model, it changes no step of this model.
 Both versions use the same session folder and the same runtime monitor. A version change drops the warm handle.
 The model does not have that rebind: section 10 lists it as a code path that is not modelled.
-`CORRESPONDENCE-e5785173.md` gives the code lines.
+`CORRESPONDENCE-6951613a.md` gives the code lines.

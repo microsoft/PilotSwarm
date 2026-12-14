@@ -191,7 +191,7 @@ CONSTANTS
     Warm0,      \* worker "a" starts with the session warm on its committed folder (Head0 = "ver")
     DiskLoss,   \* a crash may lose the worker's folder
     BStore, BLost, BStale, BCms, BLock, BCrash, BRt, BRefuse, BSweep, BStop, BErr, BDel, BRead,
-    F317a, F317b, F317c, F376, F386, F329, F175, F466,
+    F317a, F317b, F317c, F376, F386, F329, F175, F466, F520,
     OldB,
     Fault,
     Fix         \* proposed fixes that are NOT in the code (see Fixes); {} is the code
@@ -205,7 +205,7 @@ ASSUME MaxTurn \in 1..2 /\ MaxTry \in 1..3
 ASSUME Head0 \in {"none", "ver", "legacy"} /\ Warm0 \in BOOLEAN /\ DiskLoss \in BOOLEAN
 ASSUME Warm0 => Head0 = "ver"
 ASSUME {BStore, BLost, BStale, BCms, BLock, BCrash, BRt, BRefuse, BSweep, BStop, BErr, BDel, BRead} \subseteq 0..3
-ASSUME {F317a, F317b, F317c, F376, F386, F329, F175, F466} \subseteq BOOLEAN
+ASSUME {F317a, F317b, F317c, F376, F386, F329, F175, F466, F520} \subseteq BOOLEAN
 (* Proposed fixes, one per finding, to show that the finding has exactly   *)
 (* that cause. None is in the code.                                        *)
 (*   "hydrate-key"  every restore (the preamble's, the store recovery's    *)
@@ -214,9 +214,6 @@ ASSUME {F317a, F317b, F317c, F376, F386, F329, F175, F466} \subseteq BOOLEAN
 (*                  already-committed path                                 *)
 (*   "first-reset"  the reset of a first turn (and of the lossy replay)    *)
 (*                  does not delete the stored snapshot                    *)
-(*   "lossy-guard"  the lossy replay starts only after the recovery's      *)
-(*                  probe answered that nothing is stored; a failed        *)
-(*                  recovery or a second refused resume fails the attempt  *)
 (*   "end-state"    the turn end also writes the session state, unless a   *)
 (*                  newer turn started                                     *)
 (*   "fence-start", "fence-end", "fence-run"                               *)
@@ -236,7 +233,7 @@ ASSUME {F317a, F317b, F317c, F376, F386, F329, F175, F466} \subseteq BOOLEAN
 (*                  recorded for                                           *)
 (*   "legacy-swap"  getOrCreate's legacy hydrate extracts beside the       *)
 (*                  folder and swaps it in, as hydrateSnapshot does        *)
-Fixes == {"hydrate-key", "first-reset", "lossy-guard", "end-state", "fence-start", "fence-end", "fence-run",
+Fixes == {"hydrate-key", "first-reset", "end-state", "fence-start", "fence-end", "fence-run",
           "cond-upload", "read-cond", "del-fence", "giveup-index", "legacy-swap"}
 ASSUME OldB \subseteq W /\ Fault \in Faults /\ Fix \subseteq Fixes
 
@@ -665,15 +662,27 @@ OpenFail(w) ==
 
 (* Store recovery, after getOrCreate failed with a missing session state   *)
 (* or a refused resume: probe; if a snapshot is stored, restore it (with   *)
-(* its marker) and resume again. A failed recovery, a second open that     *)
-(* fails (a refused resume, or any other failure of the session's setup),  *)
-(* and "nothing stored" all go to the lossy replay.                        *)
+(* its marker) and resume again. With F520 (issue 520, shipped), only      *)
+(* "nothing stored" enters the lossy replay; a failed recovery or a second *)
+(* open that fails throws out of the attempt so the orchestration retries  *)
+(* it. Before F520, all four went to the lossy replay.                     *)
+(* Guard-throw ghost flags: guardThrew records any guarded throw;           *)
+(* guardTry1..guardTry3 record guarded throws by the lock-holding attempt  *)
+(* of prompt 1 on attempt 1, 2 and 3 (oTry 0, 1, 2), so W_NoGuardGiveUp    *)
+(* requires three guarded failures of the same prompt.                     *)
+GuardThrowFlags(w, guard) ==
+    Flag("guardThrew", guard)
+    \cup Flag("guardTry1", guard /\ Holds(w) /\ at[w].t = 1 /\ oTry = 0)
+    \cup Flag("guardTry2", guard /\ Holds(w) /\ at[w].t = 1 /\ oTry = 1)
+    \cup Flag("guardTry3", guard /\ Holds(w) /\ at[w].t = 1 /\ oTry = 2)
+
 Recov(w) ==
     /\ at[w].pc = "recov"
-    /\ LET guard == "lossy-guard" \in Fix
+    /\ LET guard == F520
        IN \/ /\ Has("store") /\ Spend("store")          \* the recovery's probe or download fails
              /\ IF guard THEN Thrown(w) ELSE at' = [at EXCEPT ![w].pc = "lossy"] /\ UNCHANGED orchV
-             /\ UNCHANGED <<d, wm, gh>>
+             /\ gh' = gh \cup GuardThrowFlags(w, guard)
+             /\ UNCHANGED <<d, wm>>
           \/ /\ head.k = "none"                           \* nothing is stored
              /\ at' = [at EXCEPT ![w].pc = "lossy"]
              /\ UNCHANGED <<orchV, d, wm, bud, gh>>
@@ -694,13 +703,13 @@ Recov(w) ==
              /\ d' = [d EXCEPT ![w] = Restored]
              /\ wm' = [wm EXCEPT ![w] = NoWarm]
              /\ IF guard THEN Thrown(w) ELSE at' = [at EXCEPT ![w].pc = "lossy"] /\ UNCHANGED orchV
-             /\ UNCHANGED gh
+             /\ gh' = gh \cup GuardThrowFlags(w, guard)
           \/ /\ head.k # "none" /\ Has("rt") /\ Spend("rt")     \* restored, and the session's setup fails
              /\ ~("hydrate-key" \in Fix /\ head.k = "ver" /\ head.key = KeyOf(at[w]))
              /\ d' = [d EXCEPT ![w] = Restored]
              /\ wm' = [wm EXCEPT ![w] = NoWarm]
              /\ IF guard THEN Thrown(w) ELSE at' = [at EXCEPT ![w].pc = "lossy"] /\ UNCHANGED orchV
-             /\ UNCHANGED gh
+             /\ gh' = gh \cup GuardThrowFlags(w, guard)
     /\ UNCHANGED <<sw, tch, stoV, cmsV>>
 
 (* The lossy replay: the session is opened again as a first turn. That     *)
@@ -1378,7 +1387,8 @@ Heads == [k : {"none", "legacy", "ver"}, v : 0..MaxV, key : Keys, c : Contents,
 GhostFlags == {"warmStale", "deadReuse", "tornReuse", "staleOverNewerRow", "staleOverNewerHead", "staleStopClose",
                "staleCommit", "fencedWb", "unsavedNoRecord", "blind317", "openFail", "handoff", "handoffThrown",
                "strayStop", "orchWriteFailed", "fatal", "staleLossyDelete", "stopClosedByStale", "ranPastStop",
-               "recovAdopt", "staleErrorText", "idleReadAfterGiveUp", "errorToIdleAsFiled"}
+               "recovAdopt", "staleErrorText", "idleReadAfterGiveUp", "errorToIdleAsFiled", "guardThrew",
+               "guardTry1", "guardTry2", "guardTry3"}
 TypeOK ==
     /\ oT \in 1..(MaxTurn + 1) /\ oG \in 0..MaxG /\ oIx \in 1..MaxIx /\ oTry \in 0..MaxTry
     /\ hold \in 0..MaxId /\ nid \in 1..(MaxId + 1)
@@ -1579,4 +1589,7 @@ W_NoRecoveryAdoption == "recovAdopt" \notin gh
 (* The lossy replay's failed creation leaves a folder, and the activity's  *)
 (* common end commits the fatal error as a snapshot.                       *)
 W_NoFatalCommit == ~(head.k = "ver" /\ head.res = "fatal")
+W_NoGuardThrow == "guardThrew" \notin gh
+W_NoGuardGiveUp == ~(rep[1] = "gaveup" /\ {"guardTry1", "guardTry2", "guardTry3"} \subseteq gh
+                     /\ head.k = "ver" /\ head.v = 1 /\ head.c = Base)
 =============================================================================
