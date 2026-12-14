@@ -228,23 +228,23 @@ export declare class HttpApiTransport {
     getSessionSignalState(sessionId: string): Promise<SessionSignalState>;
     createSignalEndpoint(sessionId: string, signalName: string, options?: CreateSignalEndpointOptions): Promise<CreatedSignalEndpoint>;
     listSignalEndpoints(sessionId: string): Promise<SignalEndpoint[]>;
-    revokeSignalEndpoint(endpointId: string): Promise<void>;
+    revokeSignalEndpoint(endpointId: string): Promise<SignalEndpoint>;
     createWebhookConnector(input: CreateWebhookConnectorInput): Promise<WebhookConnector>;
     listWebhookConnectors(): Promise<WebhookConnector[]>;
     updateWebhookConnector(connectorId: string, patch: UpdateWebhookConnectorInput): Promise<WebhookConnector>;
-    revokeWebhookConnector(connectorId: string): Promise<void>;
+    revokeWebhookConnector(connectorId: string): Promise<WebhookConnector>;
     createWebhookBinding(input: CreateWebhookBindingInput): Promise<WebhookBinding>;
     listWebhookBindings(): Promise<WebhookBinding[]>;
     updateWebhookBinding(bindingId: string, patch: UpdateWebhookBindingInput): Promise<WebhookBinding>;
-    revokeWebhookBinding(bindingId: string): Promise<void>;
+    revokeWebhookBinding(bindingId: string): Promise<WebhookBinding>;
     createWebhookSessionTemplate(input: CreateWebhookSessionTemplateInput): Promise<WebhookSessionTemplate>;
     listWebhookSessionTemplates(): Promise<WebhookSessionTemplate[]>;
     updateWebhookSessionTemplate(templateId: string, patch: UpdateWebhookSessionTemplateInput): Promise<WebhookSessionTemplate>;
-    revokeWebhookSessionTemplate(templateId: string): Promise<void>;
+    revokeWebhookSessionTemplate(templateId: string): Promise<WebhookSessionTemplate>;
     testWebhookBinding(bindingId: string, input?: { event?: WebhookEvent }): Promise<WebhookBindingTest>;
     listWebhookReceipts(query?: WebhookReceiptQuery): Promise<WebhookReceipt[]>;
     getWebhookReceipt(receiptId: string): Promise<WebhookReceipt>;
-    replayWebhookReceipt(receiptId: string, input?: { confirmed?: boolean }): Promise<{ replayed: boolean }>;
+    replayWebhookReceipt(receiptId: string, input?: { confirmed?: true }): Promise<WebhookReceipt>;
     getWebhookMetrics(): Promise<WebhookMetrics>;
     updateWebhookRetentionPolicy(patch: UpdateWebhookRetentionPolicyInput): Promise<WebhookRetentionPolicy>;
     /** @deprecated Use raiseSignal. */

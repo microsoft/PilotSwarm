@@ -16,3 +16,13 @@ handoff.fault-contract	handoff.fault-contract.cfg	SignalHandoff
 deploy.recreate	deploy.recreate.cfg	RollingDeploy
 deploy.two-phase	deploy.two-phase.cfg	RollingDeploy
 deploy.one-phase	deploy.one-phase.cfg	RollingDeploy
+review.correct	review.correct.cfg	ReviewBoundaries
+review.code-error-status	review.code-error-status.cfg	ReviewBoundaries
+review.code-error-dispatch	review.code-error-dispatch.cfg	ReviewBoundaries
+review.code-mint-fence	review.code-mint-fence.cfg	ReviewBoundaries
+review.code-async-retarget	review.code-async-retarget.cfg	ReviewBoundaries
+review.fault-pending-purge	review.fault-pending-purge.cfg	ReviewBoundaries
+review.witness-error	review.witness-error.cfg	ReviewBoundaries
+review.witness-closed-await	review.witness-closed-await.cfg	ReviewBoundaries
+review.witness-async-replacement	review.witness-async-replacement.cfg	ReviewBoundaries
+review.witness-queued-copy-purge	review.witness-queued-copy-purge.cfg	ReviewBoundaries

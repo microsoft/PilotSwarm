@@ -5,8 +5,10 @@ The refreshed model checks the integrated orchestration 1.0.89 and the
 The previous 86-to-87 check was bound to code commit
 `c209b62973dbc7435f26c16b5098ee8045933826`; see its historical
 [action correspondence](CORRESPONDENCE-c209b629.md).
-The refreshed code binding is
-[`b6ad025513df28a75463b5434c7522982f6a5ebb`](CORRESPONDENCE-b6ad0255.md).
+The current review-boundary code binding is
+[`27079f62b2c08eeccad3b634f2f32172e3419c38`](CORRESPONDENCE-27079f62.md).
+The integration binding at [`b6ad0255`](CORRESPONDENCE-b6ad0255.md) is retained
+as historical correspondence.
 The [85-to-86 correspondence](CORRESPONDENCE-32662381.md) is historical.
 The earlier [1.0.84 correspondence](CORRESPONDENCE-9b44e791.md) is historical;
 upstream has since released its own 1.0.84, 1.0.85 and 1.0.86.
@@ -19,6 +21,7 @@ This is a bounded model check, not a proof of the TypeScript implementation.
 | `WaitScopes` | One observed wait, one replacement (wait IDs 1/2 or turn 7), one stale timer and one Stop request. A stale request cannot cancel the replacement. | 1 PASS, 3 deliberate violations, 1 implementation-shaped comparison |
 | `SignalHandoff` | One 88-to-89 hand-off; historical replay, 21 abstract durable-state tokens including two unread inputs, title lock and tool bindings, and activation of signals only on the new handler. | 1 PASS, 2 deliberate violations, 1 implementation-shaped comparison |
 | `RollingDeploy` | Existing generic model reused unchanged: two workers, abandonment cap 2, one tagged turn and one affinity lock. Here its symbols 82/83 denote actual versions 88/89. | 2 PASS, 1 expected deployment hazard |
+| `ReviewBoundaries` | One error/signal, one turn-close/mint lookup, two wait IDs across a version-check await, one outbox acknowledgement/copy purge. | 1 PASS, 5 fault/comparison violations, 4 reachability witnesses |
 
 The waiting liveness cases assume weak fairness of `Tick`, `Decide` and
 `Return`; they do not force free Stop/input/signal arrivals. The hand-off
@@ -29,6 +32,15 @@ and `LockLapse`, and check eventual turn execution. The one-phase hazard
 case checks safety with `Spec`, without fairness.
 
 ## Refreshed results
+
+Review validation, at code head `27079f62b2c08eeccad3b634f2f32172e3419c38`,
+Java 17 / TLC 2.19 (`tla2tools` 1.7.4), two workers:
+**28/28 expected: 7 PASS, 21 expected safety violations, 0 unexpected,
+0 PARTIAL, 0 VOID; five SANY checks passed.**
+The new correct case reaches 180 distinct states; its four witnesses establish
+that the guarded asynchronous boundaries are reachable. See the exact-head
+correspondence for action mappings, regression evidence and exclusions.
+This safety-only addition does not strengthen the historical liveness bounds.
 
 2026-12-14, at code head `b6ad025513df28a75463b5434c7522982f6a5ebb`,
 Java 17 / TLC 2.19 (`tla2tools` 1.7.4), two workers:

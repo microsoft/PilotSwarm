@@ -22,6 +22,15 @@ const ghRequest = (rawBody = body, headers = {}) => request(rawBody, {
 });
 
 describe.concurrent("webhook authentication and bounded normalization", () => {
+    it("reads check-run branches from the suite and refuses null pull-request entries as invalid input", () => {
+        const input = { action: "completed", repository: { id: 123 },
+            check_run: { id: 456, status: "completed", check_suite: { head_branch: "feature" }, pull_requests: [{ number: 7 }] } };
+        const request = ghRequest(body, { "x-github-event": "check_run" });
+        expect(normalizeProviderWebhook("github", input, request).event).toMatchObject({ ref: "feature", pullRequestNumber: 7 });
+        input.check_run.pull_requests = [null];
+        expect(() => normalizeProviderWebhook("github", input, request)).toThrow(expect.objectContaining({ code: "WEBHOOK_INVALID" }));
+    });
+
     it("preserves every supported reasoning-effort value in approved template policy", () => {
         for (const reasoningEffort of ["none", "minimal", "low", "medium", "high", "xhigh", "max"]) {
             expect(validateWebhookTemplateConfig({ namespace: "app", reasoningEffort })).toEqual({ namespace: "app", reasoningEffort });

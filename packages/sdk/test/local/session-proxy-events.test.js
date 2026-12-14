@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { registerActivities } from "../../src/session-proxy.ts";
 import { BoundAgentPackageUnavailableError, PackageToolBindingError } from "../../src/session-manager.ts";
 import { SESSION_STATE_MISSING_PREFIX } from "../../src/types.ts";
+import { SIGNAL_ACTIVITY_NAMES } from "../../src/activity-routing.ts";
 
 function makeHarness(options = {}) {
     const handlers = {};
@@ -65,6 +66,7 @@ function makeHarness(options = {}) {
 
     return {
         runTurn: handlers.runTurn,
+        runTurnSignals: handlers[SIGNAL_ACTIVITY_NAMES.runTurn],
         hydrateSession: handlers.hydrateSession,
         recordedEvents,
         session,
@@ -74,6 +76,38 @@ function makeHarness(options = {}) {
 }
 
 describe("session-proxy CMS prompt classification", () => {
+    it("refuses a webhook mint whose owner-role lookup returns after its turn closed", async () => {
+        const harness = makeHarness();
+        let resolveRole, lateMint;
+        const role = new Promise(resolve => { resolveRole = resolve; });
+        const owner = { provider: "test", subject: "owner" };
+        const mint = vi.fn(async () => ({ endpointId: "must-not-be-created" }));
+        Object.assign(harness.catalog, {
+            getSession: async id => ({ sessionId: id, owner }),
+            getUserRole: async () => role,
+            turnStart: async () => ({ controls: [], stopped: false }),
+            turnEnd: async () => ({ late: [], stopped: false }),
+            webhooks: { createSignalEndpoint: mint },
+        });
+        harness.session.runTurn.mockImplementation(async (_prompt, opts) => {
+            lateMint = opts.controlToolBridge.createSignalWebhook({ signal_name: "ready" });
+            return { type: "completed", content: "Done.", events: [] };
+        });
+        const original = process.env.PILOTSWARM_WEBHOOKS_ENABLED;
+        process.env.PILOTSWARM_WEBHOOKS_ENABLED = "true";
+        try {
+            await harness.runTurnSignals({ traceInfo: () => {}, isCancelled: () => false },
+                { sessionId: "late-webhook-owner", prompt: "Create webhook", config: {}, turnIndex: 1 });
+            const rejected = expect(lateMint).rejects.toMatchObject({ name: "ControlBridgeClosedError" });
+            resolveRole({ role: "user", active: true });
+            await rejected;
+            expect(mint).not.toHaveBeenCalled();
+        } finally {
+            if (original === undefined) delete process.env.PILOTSWARM_WEBHOOKS_ENABLED;
+            else process.env.PILOTSWARM_WEBHOOKS_ENABLED = original;
+        }
+    });
+
     it("returns detached package-tool misuse as a non-retryable turn error", async () => {
         const { runTurn } = makeHarness({
             getOrCreateError: new PackageToolBindingError("package_catalog"),

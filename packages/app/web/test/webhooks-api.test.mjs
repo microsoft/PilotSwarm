@@ -9,6 +9,7 @@ import { PortalRuntime } from "../runtime.js";
 import { createApiRouter } from "../api/router.js";
 import { installJsonBodyLimits } from "../server.js";
 import { webhookHostConfig, authorizeWebhookTemplate } from "../../host/src/webhook-host.js";
+import { NodeSdkTransport } from "../../host/src/node-sdk-transport.js";
 
 const secret = "local-only-synthetic-hook-secret";
 const connectorId = "whc_00000000-0000-4000-8000-000000000001";
@@ -91,6 +92,29 @@ test("transport start failure always cleans up and can be retried", async () => 
     await runtime.start();
     assert.equal(runtime.started, true);
     await runtime.stop();
+});
+
+test("a direct host start failure cleans partially initialized transport resources", async () => {
+    const transport = Object.create(NodeSdkTransport.prototype);
+    let cleaned = false;
+    Object.assign(transport, { _start: async () => { throw new Error("Partial host startup"); },
+        stop: async () => { cleaned = true; } });
+    await assert.rejects(transport.start(), /Partial host startup/);
+    assert.equal(cleaned, true);
+});
+
+test("a webhook shutdown error does not prevent log/client/management cleanup", async () => {
+    const transport = Object.create(NodeSdkTransport.prototype), calls = [];
+    Object.assign(transport, { sessionHandles: new Map(), workers: [],
+        stopLogTail: async () => { calls.push("logs"); },
+        webhookRuntime: { stop: async () => { calls.push("webhook"); throw new Error("Observer failed"); } },
+        client: { stop: async () => { calls.push("client"); } },
+        mgmt: { stop: async () => { calls.push("management"); } } });
+    await assert.rejects(transport.stop(), AggregateError);
+    assert.deepEqual(calls, ["logs", "webhook", "client", "management"]);
+    assert.equal(transport.webhookRuntime, null);
+    assert.equal(transport.client, null);
+    assert.deepEqual(transport.workers, []);
 });
 
 async function serverFor(app) {

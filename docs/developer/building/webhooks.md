@@ -105,6 +105,12 @@ refusal. Revocation is permanent; mint a new endpoint to replace one.
 An administrator can set `hmacSecretRef` when creating an endpoint. Such
 requests additionally require `X-Signature-256: sha256=<hex>`, verified over the
 exact raw bytes. This generic header is distinct from GitHub's native header.
+It authenticates the **body only**, not the delivery key or timestamp. It is
+not a cryptographic anti-replay envelope: someone holding a captured valid
+body/signature and the bearer endpoint can submit it under another key.
+Use HTTPS, short endpoint lifetimes and `maxUses`; keep a stable delivery key
+for legitimate retries. Changing this signing contract would require a
+separately versioned protocol, not silently changing existing senders.
 
 ## Provider authentication and secret rotation
 
@@ -423,6 +429,13 @@ change orchestration 1.0.89 or the signal wait contract.
 | Queued webhook receipt metadata and redundant routing copies | Metadata expires after 30 days from durable queue acknowledgement; redundant payloads are eligible for cleanup |
 | Durable queued signals/messages and pending or leased outbox work | Never removed because of age |
 | Delivery deduplication rows and session-creation tombstones | Retained permanently; cleanup never makes an old delivery new again |
+
+Permanent identities are compact, not constant-space. Keyless endpoint requests
+intentionally allocate a fresh identity even for identical bodies; distinct
+provider deliveries do too. Operators must budget this metadata growth and
+apply source quotas/endpoint use caps. Deleting identities on the receipt TTL
+would resurrect old deliveries, and body-only deduplication would incorrectly
+collapse legitimate repeated signals.
 
 The current policy is returned by `getWebhookMetrics().retention.policy`.
 Administrators can change it through the shared Health page, MCP or the typed

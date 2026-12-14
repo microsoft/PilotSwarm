@@ -1,4 +1,5 @@
 {
+  "ReviewBoundaries": {"indent": 2, "constants": ["Fault"], "lists": "block", "deadlockFirst": true},
   "SignalWait": {
     "indent": 2,
     "constants": [
