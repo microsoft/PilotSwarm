@@ -410,8 +410,11 @@ export class HttpApiTransport {
         return this.api.call("submitIdentityToken", { sessionId, requestId, action, token });
     }
 
-    async denyIdentityToken(sessionId, requestId, action) {
-        return this.api.call("denyIdentityToken", { sessionId, requestId, action });
+    /** why: { reason, code } for the portal's denial log (deny_button or signin_failed, and an allowlisted error code). */
+    async denyIdentityToken(sessionId, requestId, action, why = {}) {
+        const reason = typeof why?.reason === "string" ? why.reason : undefined;
+        const code = typeof why?.code === "string" ? why.code : undefined;
+        return this.api.call("denyIdentityToken", { sessionId, requestId, action, ...(reason ? { reason } : {}), ...(code ? { code } : {}) });
     }
 
     async revokeIdentityToken(sessionId, resource) {

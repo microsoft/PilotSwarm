@@ -874,7 +874,7 @@ export function createInitialState({ mode = "local", branding = null, docs = nul
         motd: createMotdState(),
         // Identity sessions: the owner's pending token approval requests from every session they own,
         // oldest first. The head is the one the Allow prompt shows. Display fields only, never a token.
-        identityApprovals: { queue: [], waiting: [] },
+        identityApprovals: { queue: [], waiting: [], parked: [] },
         // Inspector "As you": per Run as me session, the calls made as the owner. Display fields only.
         identityToolCalls: { bySessionId: {} },
         admin: {

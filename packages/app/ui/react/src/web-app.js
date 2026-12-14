@@ -110,6 +110,7 @@ import {
     selectSessionStatusSummary,
     selectStatusBar,
     selectIdentityWaitingBar,
+    selectIdentityParkedBar,
     selectThemePickerModal,
     selectTurnControlView,
     selectTurnStateLabel,
@@ -8450,9 +8451,20 @@ export function activeSessionIsWorkflowSession(state) {
  */
 function IdentityWaitingBar({ controller }) {
     const bar = useControllerSelector(controller, selectIdentityWaitingBar, shallowEqualObject);
+    const parked = useControllerSelector(controller, selectIdentityParkedBar, shallowEqualObject);
     const [busy, setBusy] = React.useState(false);
-    if (!bar) return null;
-    return React.createElement("div", { className: "ps-identity-waiting-bar", role: "status" },
+    // A sign-in prompt the owner closed without answering: still open; Review shows it again.
+    const parkedBar = parked
+        ? React.createElement("div", { className: "ps-identity-waiting-bar", role: "status" },
+            React.createElement("span", { className: "ps-identity-waiting-text" }, parked.text),
+            React.createElement("button", {
+                type: "button",
+                className: "ps-identity-waiting-button",
+                onClick: () => { void controller.reviewIdentityTokenRequest(parked.requestId); },
+            }, parked.buttonLabel))
+        : null;
+    if (!bar) return parkedBar;
+    const waitingBar = React.createElement("div", { className: "ps-identity-waiting-bar", role: "status" },
         React.createElement("span", { className: "ps-identity-waiting-text" }, bar.text),
         React.createElement("button", {
             type: "button",
@@ -8463,6 +8475,7 @@ function IdentityWaitingBar({ controller }) {
                 Promise.resolve(controller.wakeIdentityWaitingSession(bar.sessionId)).finally(() => setBusy(false));
             },
         }, bar.buttonLabel));
+    return parkedBar ? React.createElement(React.Fragment, null, parkedBar, waitingBar) : waitingBar;
 }
 
 function ChatPane(props) {
@@ -15754,7 +15767,7 @@ export function ModalLayer({ controller }) {
         const isRegen = modal.action === "regenerateSession";
         const extras = modal.extras || {};
         const titleId = `${confirmDialogId}-title`, messageId = `${confirmDialogId}-message`;
-        return React.createElement("div", { className: "ps-modal-backdrop", onClick: close },
+        return React.createElement("div", { className: "ps-modal-backdrop", onClick: modalState.confirm.closesOnBackdrop === false ? undefined : close },
             React.createElement(ModalDialog, { className: "ps-modal is-narrow", titleId, messageId },
                 React.createElement("div", { className: "ps-modal-header" },
                     React.createElement("div", { className: "ps-modal-title", id: titleId }, modalState.confirm.title),
@@ -15813,7 +15826,11 @@ export function ModalLayer({ controller }) {
                     )
                     : null),
                 React.createElement("div", { className: "ps-modal-footer" },
-                    isAlert ? null : React.createElement("button", { type: "button", className: "ps-modal-button", onClick: close }, "Cancel"),
+                    isAlert ? null : React.createElement("button", {
+                        type: "button",
+                        className: "ps-modal-button",
+                        onClick: modalState.confirm.cancelDenies ? () => controller.denyIdentityTokenPrompt() : close,
+                    }, modalState.confirm.cancelLabel || "Cancel"),
                     React.createElement("button", {
                         type: "button",
                         className: `ps-modal-button ${isDestructive ? "is-danger" : "is-primary"}`,

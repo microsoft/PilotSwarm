@@ -13,7 +13,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { PilotSwarmUiController, appReducer, createInitialState, createStore, selectConfirmModal, selectSessionRows, selectIdentityWaitingBar, IDENTITY_WAKE_PROMPT, registerBrowserDelegatedCredentialAdapter, browserDelegatedCredentialAdapter } from "../src/index.js";
+import { PilotSwarmUiController, appReducer, createInitialState, createStore, selectConfirmModal, selectSessionRows, selectIdentityWaitingBar, selectIdentityParkedBar, IDENTITY_WAKE_PROMPT, registerBrowserDelegatedCredentialAdapter, browserDelegatedCredentialAdapter } from "../src/index.js";
 
 const CANARY = "CANARY-eyJ0eXAiOiJKV1Qi.ui-canary.sig";
 const SCOPE = "api://example-api/.default";
@@ -43,7 +43,7 @@ function makeController({ acquire, submit, sessions: seed, pending, waiting, rem
             posted.delete(requestId);
             return { ok: true };
         },
-        denyIdentityToken: async (sessionId, requestId, action) => { calls.deny.push({ sessionId, requestId, action }); posted.delete(requestId); return { ok: true }; },
+        denyIdentityToken: async (sessionId, requestId, action, why) => { calls.deny.push({ sessionId, requestId, action, ...(why ? { why } : {}) }); posted.delete(requestId); return { ok: true }; },
         getIdentitySessionsCapability: () => "available",
         sendMessage: async (sessionId, prompt, options) => { calls.sent.push({ sessionId, prompt, options }); return { ok: true }; },
     };
@@ -140,16 +140,56 @@ test("TP-02b an API request keeps the provider's opaque browser request and pass
     assert.equal(calls.acquire[0].request, request);
 });
 
-test("TP-03 Deny (closing the prompt) tells the portal; no token is acquired", async () => {
+test("TP-03 the Deny button tells the portal, with its reason; no token is acquired", async () => {
     const { controller, store, calls } = makeController();
     controller.mergeSessionEvent("idc", approvalEvent());
     await settle();
-    controller.closeModal();
+    controller.denyIdentityTokenPrompt();
     await settle();
-    assert.deepEqual(calls.deny, [{ sessionId: "idc", requestId: "r-1", action: "Use Example API as you (example_rest GET)" }]);
+    assert.deepEqual(calls.deny, [{ sessionId: "idc", requestId: "r-1", action: "Use Example API as you (example_rest GET)", why: { reason: "deny_button" } }]);
     assert.equal(calls.acquire.length, 0);
     assert.equal(calls.submit.length, 0);
     assert.equal(modalOf(store), null);
+    assert.equal(selectIdentityParkedBar(store.getState()), null, "a denied request is not parked");
+});
+
+test("TP-03b closing the prompt (✕, Escape, n) is not a Deny: the request stays open under Review", async () => {
+    const { controller, store, calls } = makeController();
+    controller.mergeSessionEvent("idc", approvalEvent({ provider: "Example API" }));
+    await settle();
+    controller.closeModal();
+    await settle();
+    assert.deepEqual(calls.deny, [], "nothing is denied");
+    assert.equal(calls.acquire.length, 0);
+    assert.equal(modalOf(store), null);
+    assert.match(String(store.getState().ui.statusText ?? ""), /Example API access not answered\. The request is still open: click Review/);
+    assert.deepEqual(selectIdentityParkedBar(store.getState()), { requestId: "r-1", text: "Example API access request not answered", buttonLabel: "Review" });
+    // Review shows the same request again, after the server confirms it is still open; Allow then completes it.
+    assert.deepEqual(await controller.reviewIdentityTokenRequest("r-1"), { ok: true });
+    assert.equal(modalOf(store)?.requestId, "r-1");
+    assert.equal(selectIdentityParkedBar(store.getState()), null);
+    await controller.confirmModal();
+    await settle();
+    assert.deepEqual(calls.submit.map((c) => c.requestId), ["r-1"]);
+    assert.deepEqual(calls.deny, []);
+    noCanary(store);
+});
+
+test("TP-03d the sign-in prompt is answered only by its buttons: Deny is labelled Deny and a click beside it does not close it", async () => {
+    const { controller, store } = makeController();
+    controller.mergeSessionEvent("idc", approvalEvent());
+    await settle();
+    const view = selectConfirmModal(store.getState());
+    assert.equal(view.confirmLabel, "Allow");
+    assert.equal(view.cancelLabel, "Deny");
+    assert.equal(view.cancelDenies, true);
+    assert.equal(view.closesOnBackdrop, false);
+    // Any other confirm keeps its old behaviour.
+    store.dispatch({ type: "ui/modal", modal: { type: "confirm", action: "clearSessionWorkspace", title: "Clear?" } });
+    const other = selectConfirmModal(store.getState());
+    assert.equal(other.cancelLabel, "Cancel");
+    assert.equal(other.cancelDenies, false);
+    assert.equal(other.closesOnBackdrop, true);
 });
 
 test("TP-04 a renewal near expiry is answered silently, without a prompt", async () => {
@@ -186,7 +226,7 @@ test("TP-06 a sign-in failure after Allow denies the request and reaches the sta
     await controller.confirmModal();
     await settle();
     assert.equal(calls.submit.length, 0);
-    assert.deepEqual(calls.deny, [{ sessionId: "idc", requestId: "r-1", action: "Use Example API as you (example_rest GET)" }]);
+    assert.deepEqual(calls.deny, [{ sessionId: "idc", requestId: "r-1", action: "Use Example API as you (example_rest GET)", why: { reason: "signin_failed", code: "consent_required" } }]);
     assert.match(String(store.getState().ui.statusText ?? ""), /sign-in|consent/i);
 });
 
@@ -352,7 +392,7 @@ test("TP-15 several pending requests stack in one queue: the prompt says 1 of 2,
     assert.deepEqual(modalOf(store).identityTokenQueue, { position: 1, total: 2 });
     assert.equal(selectConfirmModal(store.getState()).queueText, "Request 1 of 2 waiting for you");
     assert.deepEqual(store.getState().identityApprovals.queue.map((r) => r.requestId), ["q-1", "q-2"]);
-    controller.closeModal();
+    controller.denyIdentityTokenPrompt();
     await settle();
     assert.deepEqual(calls.deny.map((d) => [d.sessionId, d.requestId]), [["cron1", "q-1"]]);
     assert.equal(modalOf(store)?.requestId, "q-2", "the next request is shown at once");
@@ -606,7 +646,7 @@ test("TP-28 a prompt raised from the parent's stream answers for the asking chil
     const deny = makeController();
     deny.controller.mergeSessionEvent("ida", approvalEvent({ requestId: "r-ask", askingSessionId: "idc" }));
     await settle();
-    deny.controller.closeModal();
+    deny.controller.denyIdentityTokenPrompt();
     await settle();
     assert.deepEqual(deny.calls.deny.map((c) => [c.sessionId, c.requestId]), [["idc", "r-ask"]], "denied for the asking child");
 });
@@ -1084,4 +1124,21 @@ test("TP-URL-2 a request URL that carries a query, fragment or userinfo is not s
     await controller.refreshIdentityTokenRequests();
     await settle();
     assert.equal(detailsOf(store)["Request URL"].text, long);
+});
+
+test("TP-03c a parked request the server no longer lists (answered elsewhere, revoked or expired) leaves the Review bar", async () => {
+    let pending = [queued({ requestId: "q-p" })];
+    const { controller, store, calls } = makeController({ pending: () => pending });
+    await controller.refreshIdentityTokenRequests();
+    await settle();
+    controller.closeModal();
+    await settle();
+    assert.equal(selectIdentityParkedBar(store.getState())?.requestId, "q-p");
+    pending = [];
+    await controller.refreshIdentityTokenRequests();
+    await settle();
+    assert.equal(selectIdentityParkedBar(store.getState()), null);
+    assert.deepEqual(await controller.reviewIdentityTokenRequest("q-p"), { ok: false }, "nothing to review");
+    assert.equal(modalOf(store), null);
+    assert.deepEqual(calls.deny, []);
 });

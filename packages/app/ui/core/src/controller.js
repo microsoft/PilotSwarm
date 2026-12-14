@@ -97,6 +97,8 @@ export const IDENTITY_TOKEN_EXPIRED_STATUS = "Expired — the agent will ask aga
 /** Submit refusals that a fresh Allow can fix; any other refusal means the request is closed for good. */
 const IDENTITY_TOKEN_RETRYABLE_CODES = new Set(["IDENTITY_TOKEN_INVALID", "INTERNAL_ERROR", "IDENTITY_TOKEN_STORE_UNAVAILABLE", "IDENTITY_TOKEN_KEY_PROVIDER_UNAVAILABLE"]);
 /** Sign-in library codes for a pop-up the browser blocked or the owner closed: the owner can click Allow again. */
+/** An error code that may be logged with a denial: an MSAL or provider code, never message text. */
+const IDENTITY_TOKEN_DENY_CODE = /^[A-Za-z0-9_]{1,64}$/;
 const IDENTITY_TOKEN_POPUP_CODES = new Set(["popup_window_error", "empty_window_error", "user_cancelled", "monitor_window_timeout", "interaction_in_progress", "block_nested_popups"]);
 const IDENTITY_TOKEN_POPUP_BLOCKED_TEXT = "The sign-in pop-up was blocked or closed. Allow pop-ups for this site, then click Allow again, or Deny.";
 /** The wake sent by "Retry and ask me". It carries nothing from the expired request: the session asks again from scratch. */
@@ -8877,6 +8879,9 @@ export class PilotSwarmUiController {
             }
             this._enqueueIdentityTokenRequest(request);
         }
+        const parked = this._identityParked();
+        const stillParked = parked.filter((r) => listed.has(r.requestId) && live.has(r.requestId) && !this._identityTokenExpiredHas(r.requestId));
+        if (stillParked.length !== parked.length) this.dispatch({ type: "identityApprovals/parked", parked: stillParked });
         // Only requests queued before this read started can be missing from it for a reason.
         const gone = this._identityApprovalQueue().filter((r) => !listed.has(r.requestId) && r.queuedSeq <= startedSeq);
         for (const request of gone) this._dequeueIdentityTokenRequest(request.requestId, { expired: !identityTokenRequestLive(request) });
@@ -9266,7 +9271,7 @@ export class PilotSwarmUiController {
                 return;
             }
             this.dispatch({ type: "ui/status", text: identityTokenSignInFailure(error) });
-            await this._denyIdentityToken(clean, { quiet: true });
+            await this._denyIdentityToken(clean, { quiet: true, reason: "signin_failed", code });
             return;
         }
         const live = await this._confirmIdentityTokenRequest(clean);
@@ -9309,9 +9314,42 @@ export class PilotSwarmUiController {
         }
     }
 
-    async _denyIdentityToken(request, { quiet = false } = {}) {
+    _identityParked() {
+        return this.getState().identityApprovals?.parked ?? [];
+    }
+
+    /** A prompt closed without an answer: the request stays open on the server and waits under Review. */
+    _parkIdentityTokenRequest(request) {
+        this._dequeueIdentityTokenRequest(request.requestId);
+        const { retryError: _retryError, forceRefresh: _forceRefresh, queuedSeq: _queuedSeq, ...clean } = request;
+        const parked = this._identityParked().filter((r) => r.requestId !== clean.requestId);
+        this.dispatch({ type: "identityApprovals/parked", parked: [...parked, clean] });
+        this.dispatch({ type: "ui/status", text: `${identityTokenServiceLabel(clean.resource, clean.provider)} access not answered. The request is still open: click Review to answer it.` });
+    }
+
+    /** Review: show a parked request's prompt again, once the server confirms it is still open. */
+    async reviewIdentityTokenRequest(requestId) {
+        const request = this._identityParked().find((r) => r.requestId === requestId);
+        this.dispatch({ type: "identityApprovals/parked", parked: this._identityParked().filter((r) => r.requestId !== requestId) });
+        if (!request) return { ok: false };
+        return { ok: await this._reofferIdentityTokenRequest(request, "", { forceRefresh: false }) };
+    }
+
+    /** The prompt's Deny button: the only way the owner refuses a request. */
+    denyIdentityTokenPrompt() {
+        const modal = this.getState().ui.modal;
+        if (modal?.type !== "confirm" || modal.action !== "identityTokenApproval" || !modal.identityTokenRequest) return;
+        this.dispatch({ type: "ui/modal", modal: null });
+        if (modal.previousFocus) this.setFocus(modal.previousFocus);
+        this._dequeueIdentityTokenRequest(modal.identityTokenRequest.requestId);
+        this._showNextIdentityTokenRequest();
+        void this._denyIdentityToken(modal.identityTokenRequest, { reason: "deny_button" });
+    }
+
+    async _denyIdentityToken(request, { quiet = false, reason = "deny_button", code = "" } = {}) {
         try {
-            await this.transport.denyIdentityToken(request.sessionId, request.requestId, request.action);
+            const why = { reason, ...(IDENTITY_TOKEN_DENY_CODE.test(String(code)) ? { code: String(code) } : {}) };
+            await this.transport.denyIdentityToken(request.sessionId, request.requestId, request.action, why);
             if (!quiet) this.dispatch({ type: "ui/status", text: `${identityTokenServiceLabel(request.resource)} access denied` });
         } catch (error) {
             if (!quiet) this.dispatch({ type: "ui/status", text: identityTokenRefusalText("Deny failed", error) });
@@ -12433,9 +12471,10 @@ export class PilotSwarmUiController {
             this.setFocus(modal.previousFocus);
         }
         if (modal.type === "confirm" && modal.action === "identityTokenApproval" && modal.identityTokenRequest) {
-            this._dequeueIdentityTokenRequest(modal.identityTokenRequest.requestId);
+            // Closing the prompt (✕, Escape, n) is not an answer: the request stays open and waits under Review.
+            // Only the Deny button denies.
+            this._parkIdentityTokenRequest(modal.identityTokenRequest);
             this._showNextIdentityTokenRequest();
-            void this._denyIdentityToken(modal.identityTokenRequest);
             return;
         }
         const text = modal.type === "confirm" && modal.action === "clearSessionWorkspace"

@@ -551,6 +551,8 @@ export interface ManagementOps {
         sessionId: string;
         requestId?: any;
         action?: any;
+        reason?: any;
+        code?: any;
     }): Promise<any>;
 
     /**

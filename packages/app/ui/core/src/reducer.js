@@ -4169,6 +4169,8 @@ function baseReducer(state, action) {
         }
         case "identityApprovals/queue":
             return { ...state, identityApprovals: { ...state.identityApprovals, queue: Array.isArray(action.queue) ? action.queue : [] } };
+        case "identityApprovals/parked":
+            return { ...state, identityApprovals: { ...state.identityApprovals, parked: Array.isArray(action.parked) ? action.parked : [] } };
         case "identityApprovals/waiting":
             return { ...state, identityApprovals: { ...state.identityApprovals, waiting: Array.isArray(action.waiting) ? action.waiting : [] } };
         case "identityToolCalls/patch": {

@@ -38,7 +38,7 @@ import {
     getContextHeaderBadge,
 } from "./context-usage.js";
 import { canonicalSystemTitle } from "./system-titles.js";
-import { identityTokenApprovalDetails } from "./identity-token-prompt.js";
+import { identityTokenApprovalDetails, identityTokenServiceLabel } from "./identity-token-prompt.js";
 import { runAsMeForSelection } from "./identity-ui.js";
 import { isWorkflowSession, WORKFLOW_SESSION_GLYPH } from "./workflow-sessions.js";
 import { isWorkflowChild, sessionGrowsWorkflows, WORKFLOW_OWNER_MARK_TITLE, workflowHighlightedSessionId, workflowNodeSessionTitle, workflowRowTitle, workflowStateOf,
@@ -8209,6 +8209,25 @@ export function selectIdentityWaitingBar(state) {
     return { sessionId: row.sessionId, text: IDENTITY_WAITING_BAR_TEXT, buttonLabel: IDENTITY_WAITING_BAR_BUTTON };
 }
 
+export const IDENTITY_PARKED_BAR_BUTTON = "Review";
+
+/**
+ * A sign-in request the owner closed without answering. It is still open: the bar names its service and Review shows
+ * its prompt again. The shown session's own request (or its tree's) is preferred; otherwise the oldest one, so a
+ * closed request never waits out of sight.
+ */
+export function selectIdentityParkedBar(state) {
+    const parked = state?.identityApprovals?.parked;
+    if (!Array.isArray(parked) || parked.length === 0) return null;
+    const activeId = state?.sessions?.activeSessionId;
+    const row = parked.find((r) => r.sessionId === activeId || r.rootSessionId === activeId) || parked[0];
+    return {
+        requestId: row.requestId,
+        text: `${identityTokenServiceLabel(row.resource, row.provider)} access request not answered${parked.length > 1 ? ` (${parked.length} waiting)` : ""}`,
+        buttonLabel: IDENTITY_PARKED_BAR_BUTTON,
+    };
+}
+
 /** Whether a queued token approval request comes from this session or from a session in its tree. */
 function identityApprovalPending(state, sessionId) {
     const queue = state?.identityApprovals?.queue;
@@ -10643,6 +10662,10 @@ export function selectConfirmModal(state) {
         title: modal.title || "Confirm",
         message: modal.message || "Are you sure?",
         confirmLabel: modal.confirmLabel || "Confirm",
+        cancelLabel: modal.cancelLabel || "Cancel",
+        // A sign-in prompt is answered only by its own buttons: a click beside it does nothing, and its cancel button is Deny.
+        closesOnBackdrop: modal.action !== "identityTokenApproval",
+        cancelDenies: modal.action === "identityTokenApproval",
         details: modal.action === "identityTokenApproval" && modal.identityTokenRequest
             ? identityTokenApprovalDetails(modal.identityTokenRequest, identityTokenLiveTitle(state, modal))
             : [],

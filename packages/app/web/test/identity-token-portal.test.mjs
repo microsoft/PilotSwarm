@@ -709,6 +709,29 @@ test("PT-27 a failed send keeps the waiting flag, so the Retry bar stays", async
     assert.deepEqual((await runtime.call("listIdentityTokenRequests", {}, as(ALICE))).waiting.map((w) => w.sessionId), ["idc"]);
 });
 
+test("PT-10b each denial logs its reason and an allowlisted code, never a message or token", async () => {
+    const cases = [
+        [{ reason: "deny_button" }, { reason: "deny_button", code: null }],
+        [{ reason: "signin_failed", code: "consent_required" }, { reason: "signin_failed", code: "consent_required" }],
+        [{ reason: "signin_failed", code: "AADSTS65001: The user has not consented eyJ0eXAi" }, { reason: "signin_failed", code: null }],
+        [{ reason: "because I said so" }, { reason: "unspecified", code: null }],
+        [{}, { reason: "unspecified", code: null }],
+    ];
+    for (const [why, want] of cases) {
+        const { runtime, handoffs } = fixture({ requests: REQ });
+        const con = captureConsole();
+        try {
+            await runtime.call("denyIdentityToken", { sessionId: "idc", requestId: "r-1", action: "read repos", ...why }, as(ALICE));
+        } finally { con.restore(); }
+        assert.equal(handoffs.length, 1);
+        assert.equal(handoffs[0].status, "denied");
+        const lines = con.lines.filter((line) => line.includes("identity_token_denied"));
+        assert.equal(lines.length, 1, JSON.stringify(why));
+        assert.deepEqual(JSON.parse(lines[0]), { event: "identity_token_denied", ...want, requestId: "r-1", sessionId: "idc" });
+        assert.ok(!lines[0].includes("eyJ") && !lines[0].includes("consented"), "no message or token text");
+    }
+});
+
 test("PT-26 revoke clears the waiting flag for the owner at once", async () => {
     const { runtime } = fixture({ waitingRows: WAITING_ROWS });
     assert.equal((await runtime.call("listIdentityTokenRequests", {}, as(ALICE))).waiting.length, 1);
