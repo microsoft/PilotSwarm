@@ -1,6 +1,6 @@
 # Promises of one session turn
 
-Status: written on 2026-12-12 (PST) against `bb54dcfc2`, before the fixes were read. The model that checks them is bound to `e5785173`.
+Status: written on 2026-12-12 (PST) against `bb54dcfc2`, before the fixes were read. The model that checks them is bound to `6951613a` (issue 520 guard shipped).
 
 These are the promises that a user of a session relies on. Each one is stated from the user's side.
 `TurnConsistency.tla` checks each promise as an invariant or an action property.
@@ -55,7 +55,7 @@ The promises above were not reworded. The review showed that six of them were ch
 
 Four more statements about the limits of the promises:
 
-- The lossy replay is a deliberate reset only when nothing is stored that could be restored. Finding F11 is a replay on an intact snapshot. P1 counts it as a loss.
+- The lossy replay is a deliberate reset only when nothing is stored that could be restored. Issue 520 closed F11 without a lost lock; its stale-lock form remains open. P1 counts any replay over an intact snapshot as a loss.
 - P6 is a promise about the decision at the probe. The store can move after the probe. P2 and P7 cover that.
 - Progress is checked beside the promises as `Prop_TurnsEnd`: every prompt ends. It is not a numbered promise.
 - The checks on the row at the end leave a failed orchestration out. A client's read shows that session as failed. Finding F12 is that failure.
