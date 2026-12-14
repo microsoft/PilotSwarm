@@ -1,7 +1,7 @@
 [
   {
     "path": "src/cms-migrations.ts",
-    "blob": "dbad1e9a2dc29feba0194541ef98b8b240cc71cc"
+    "blob": "8d4734342a1a6bd8c9222d909b0487d627d1b8aa"
   },
   {
     "path": "src/facts-migrations.ts",
@@ -324,16 +324,16 @@
     "blob": "89080d388eff1ac515a5cea17f281277b34232c0"
   },
   {
-    "path": "src/migrations/identity-sessions-0110.ts",
-    "blob": "4920f35c2bfe74217d02d9a0d319eaa58ce2caa8"
+    "path": "src/migrations/identity-sessions-0111.ts",
+    "blob": "8ce5471d430cd147633d4e6981e133d481a30bbf"
   },
   {
-    "path": "src/migrations/identity-signin-pending-0111.ts",
-    "blob": "bd2fb9f022bb2a81deda384b1decbd0ad01c1d6f"
+    "path": "src/migrations/identity-signin-pending-0112.ts",
+    "blob": "366b825d8ffd1001f6c03fb43e3a83e8afff4ffa"
   },
   {
-    "path": "src/migrations/identity-token-stop-0112.ts",
-    "blob": "0e698430ca6dafc57d8bf715391f3e12a7e7e2a8"
+    "path": "src/migrations/identity-token-stop-0113.ts",
+    "blob": "1c52c5fd258b339b35a22b196b37e22ada53926c"
   },
   {
     "path": "src/migrations/model-event-logging-flag-0081.ts",

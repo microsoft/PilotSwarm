@@ -145,7 +145,7 @@ describe("identity schema compatibility", () => {
         }
     }, 120_000);
 
-    it("keeps migrated 0111 identity state protected after identity creation is turned off", async () => {
+    it("keeps migrated 0112 identity state protected after identity creation is turned off", async () => {
         const env = getEnv();
         process.env[FLAG] = "1";
         const migrated = await PgSessionCatalog.create(env.store, env.cmsSchema);

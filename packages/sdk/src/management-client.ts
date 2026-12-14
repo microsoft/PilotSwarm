@@ -1598,7 +1598,7 @@ export class PilotSwarmManagementClient {
     }
 
     /**
-     * Run-as-me emergency stop: the operator flag (migration 0112). Throws when the catalog has no token store or the
+     * Run-as-me emergency stop: the operator flag (migration 0113). Throws when the catalog has no token store or the
      * flag cannot be read, so callers fail closed.
      */
     async getIdentityTokenStopState(): Promise<IdentityTokenStopState> {

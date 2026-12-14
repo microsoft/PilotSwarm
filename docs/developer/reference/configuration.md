@@ -1109,8 +1109,8 @@ is not enough.
 | `PILOTSWARM_IDENTITY_PORTAL_VAULT_CLIENT_ID` | none (required for `key-vault`) | The client ID (lowercase GUID) of the portal's dedicated vault identity. Set it on the portal and the workers. |
 | `PILOTSWARM_IDENTITY_WORKER_VAULT_CLIENT_ID` | none (required for `key-vault`) | The client ID (lowercase GUID) of the workers' dedicated vault identity. Set it on the portal and the workers. |
 | `PILOTSWARM_IDENTITY_VAULT_CLIENT_ID` | none (required for `key-vault`) | This process's own vault identity: the portal's or the worker's client ID from the two settings above. It must equal the projected workload identity (`AZURE_CLIENT_ID`); the provider never falls back to another identity. The projected tenant (`AZURE_TENANT_ID`) must be a canonical GUID (`8-4-4-4-12` hex). |
-| `PILOTSWARM_IDENTITY_TOOL_AUDIT` | `off` | `on` writes one `identity_tool_calls` row (migration 0110) for every tool call made as the user in a Run-as-me session (every tool that declares `identityCredential: "user"`): chat calls, agent-step sessions and Workflow script steps. The trusted delegate writes it: an `attempt` row before the send (if it cannot be written, nothing is sent), settled after; a refused call gets one row with its code. No token, header, argument or result is stored. `on` with no audit table in the catalog gives no user-token delegation (`IDENTITY_AUDIT_UNAVAILABLE`), so such calls refuse. Unset or `off`: no row for any source; only the services' own logs and the worker's `[identity] ...` log line remain. Any other value, a blank one included, stops the worker at startup (`IDENTITY_TOOL_AUDIT_INVALID`). The `identityToolAudit` worker option wins. |
-| `PILOTSWARM_IDENTITY_TOKEN_STOP_POLL_MS` | `15000` | How often each worker with user-token delegation reads the operator's emergency stop (migration 0112), in milliseconds; at least `1000`. Unset or not a whole number: 15 s. When it reads a new stop, the worker aborts its calls made as users and its waits for an owner's approval, and closes its MCP relays. Every call also checks the stop itself before a token is handed out or sent, so this only bounds how fast calls already in flight end. See [Emergency stop of user tokens](#emergency-stop-of-user-tokens). |
+| `PILOTSWARM_IDENTITY_TOOL_AUDIT` | `off` | `on` writes one `identity_tool_calls` row (migration 0111) for every tool call made as the user in a Run-as-me session (every tool that declares `identityCredential: "user"`): chat calls, agent-step sessions and Workflow script steps. The trusted delegate writes it: an `attempt` row before the send (if it cannot be written, nothing is sent), settled after; a refused call gets one row with its code. No token, header, argument or result is stored. `on` with no audit table in the catalog gives no user-token delegation (`IDENTITY_AUDIT_UNAVAILABLE`), so such calls refuse. Unset or `off`: no row for any source; only the services' own logs and the worker's `[identity] ...` log line remain. Any other value, a blank one included, stops the worker at startup (`IDENTITY_TOOL_AUDIT_INVALID`). The `identityToolAudit` worker option wins. |
+| `PILOTSWARM_IDENTITY_TOKEN_STOP_POLL_MS` | `15000` | How often each worker with user-token delegation reads the operator's emergency stop (migration 0113), in milliseconds; at least `1000`. Unset or not a whole number: 15 s. When it reads a new stop, the worker aborts its calls made as users and its waits for an owner's approval, and closes its MCP relays. Every call also checks the stop itself before a token is handed out or sent, so this only bounds how fast calls already in flight end. See [Emergency stop of user tokens](#emergency-stop-of-user-tokens). |
 | `PILOTSWARM_IDENTITY_TOKEN_STOP_UNVERIFIED_MS` | three polls (`45000` with the default poll) | How long a worker with user-token delegation lets its calls made as users go on while it cannot verify the operator's emergency stop, in milliseconds; at least one poll (`PILOTSWARM_IDENTITY_TOKEN_STOP_POLL_MS`). Unset or not a whole number: three polls. Each read of the stop gives up after one poll, and never later than 10 s; a read that fails or gives up does not count as verified. Once no read has succeeded for this long, the worker aborts its calls made as users and its waits for an approval with `IDENTITY_TOKEN_STOP_UNAVAILABLE` and closes its MCP relays, and keeps doing so at each poll until a read succeeds again. It logs one line when this starts and one when it ends. See [Emergency stop of user tokens](#emergency-stop-of-user-tokens). |
 | `PILOTSWARM_WORKER_SHUTDOWN_GRACE_MS` | `15000` | A worker's shutdown waits for its runtime to drain (`PILOTSWARM_WORKER_SHUTDOWN_TIMEOUT_MS`, 60 s by default), then this long for the release of its sessions and the closes; a step still waiting then is left behind and the process exits. |
 | `PILOTSWARM_PORTAL_SHUTDOWN_TIMEOUT_MS` | `20000` | The portal's whole shutdown ends within this. Unset with embedded workers: their own budget (`PILOTSWARM_WORKER_SHUTDOWN_TIMEOUT_MS` plus `PILOTSWARM_WORKER_SHUTDOWN_GRACE_MS`) plus 5 s. |
@@ -1153,7 +1153,7 @@ rate limit (`init.rateLimit`, refused with `IDENTITY_RATE_LIMITED` and a
 retry-after time). A tool that declares `identityCredential: "stamp"` uses
 the deployment's own credential and is refused in a Run-as-me session.
 
-User-token storage is created by migration 0110 and is forward-only. Every
+User-token storage is created by migration 0111 and is forward-only. Every
 token write and every revoke or eviction locks the tree's generation row
 first. An insert trigger refuses a request, handoff or token row that lacks
 this release's writer epoch: the insert fails at once with
@@ -1204,7 +1204,7 @@ worker (or the reverse) during a rollout; its token traffic fails closed as
 above. The catalog sets the epoch through the `onConnect` hook of `pg-pool`
 3.13 or later; with an older `pg-pool` no connection carries the epoch and
 every Run-as-me token operation fails closed. Do not revert the schema below
-0110. Sessions are only soft-deleted online; deleting session rows outright is
+0111. Sessions are only soft-deleted online; deleting session rows outright is
 an offline operation, with every portal and worker stopped.
 
 Rollback floor: a worker or portal built before Run-as-me has no identity
@@ -1255,7 +1255,7 @@ refusal is audited. That includes every visitor of a portal without sign-in
 other operations. The changer recorded is the signed-in admin from the
 portal's authentication, never a field of the request. Every change is
 audited as `identity_token_stop`. The flag is one row in the catalog
-(migration 0112), created only when identity sessions are on.
+(migration 0113), created only when identity sessions are on.
 
 While the stop is on:
 

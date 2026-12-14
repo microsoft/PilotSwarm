@@ -1,5 +1,5 @@
 /**
- * Run-as-me emergency stop (migration 0112).
+ * Run-as-me emergency stop (migration 0113).
  *
  * One operator flag, read from the catalog, closes user-token intake and ends calls made as users without a restart:
  * - every gate reads it and fails closed: the broker at the start of getToken and on every poll of a wait for the
