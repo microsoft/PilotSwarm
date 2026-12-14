@@ -1,244 +1,233 @@
 ---------------------------- MODULE SnapshotStore ----------------------------
 (***************************************************************************)
-(* Issue #317 + #520: session snapshot storage across two workers and the  *)
-(* hydrate / dehydrate / checkpoint / commit / sweep / first-turn discard  *)
-(* protocol.                                                               *)
+(* Issue #317: blob session storage across two workers and the             *)
+(* hydrate / dehydrate / checkpoint / commit / sweep protocol.             *)
 (*                                                                         *)
-(* One session, two workers ("w1", "w2"). Store head is "none", "legacy"   *)
-(* (version 0), or "versioned" (version >= 1 with ETag and turnKey).       *)
+(* One session, two workers ("w1", "w2"), one shared epoch-0 blob          *)
+(* (<sessionId>.tar.gz). Store head is "none", "legacy" (version 0), or    *)
+(* "versioned" (version >= 1 with ETag and turnKey).                       *)
+(*                                                                         *)
+(* Probe outcomes for headSnapshot / probeSnapshot:                        *)
+(*  - "versioned" / "legacy" (known head)                                  *)
+(*  - "absent" (HTTP 404 with Azure error code BlobNotFound)               *)
+(*  - "failed" (transient error: 503, timeout, reset)                      *)
+(*  - "other404" (HTTP 404 without BlobNotFound, e.g. gateway/container)   *)
 (*                                                                         *)
 (* Modes:                                                                  *)
-(*  - "main", "pr499", "item3", "pass2", "fix": issue #317 batches ss1-ss3 *)
-(*    (unchanged).                                                         *)
-(*  - "pr525": PR 525 as first published (bcca8481): conditional discard   *)
-(*    on first turn; filesystem discard swallows unlink errors and unlinks *)
-(*    archive before metadata.                                             *)
-(*  - "d520": PR 525 after fix rounds (ss4 + ss5):                         *)
-(*      (1) Filesystem discard throws on unlink errors other than ENOENT;  *)
-(*      (2) Fix A (P1): for snapshots whose metadata names tarFile (all    *)
-(*          versioned snapshots at epoch 0 and epoch >= 1), filesystem     *)
-(*          discard removes any leftover epoch-0 fixed-name archive first, *)
-(*          then meta.json (single atomic delete point), then the versioned*)
-(*          archive. Fixed-name legacy snapshots (no tarFile) keep main's  *)
-(*          pre-existing two-file metadata/archive window (not covered).   *)
-(*      (3) Fix B (P2): non-conditional paths (custom-legacy, custom-      *)
-(*          nodiscard, and built-in store with no-snapshot payload) skip   *)
-(*          pre-open discard and run main's best-effort turn-0 reset       *)
-(*          delete inside getOrCreate (FtOpen), after SDK client init.     *)
+(*  - "main": before PR #499 (dehydrate/checkpoint catch probe errors and  *)
+(*    upload anyway; any 404 means absent; sweepIdleSessions swallows      *)
+(*    probeSnapshot failures with .catch(() => null)).                     *)
+(*  - "pr499": items 1 and 2 of #317 (blob-store.ts dehydrate/checkpoint   *)
+(*    rethrow probe failures; headSnapshot requires BlobNotFound on 404).  *)
+(*  - "item3": plus item 3 of #317 (session-manager.ts sweepIdleSessions   *)
+(*    checks _legacyPublishBlocker before probing so dirty/cut unmarked    *)
+(*    dirs reclaim locally without probing, and skips clean unmarked dirs  *)
+(*    on probe failure without legacy dehydrate). The code of the first    *)
+(*    pass.                                                                *)
+(*  - "pass2": plus the second pass: the replace or delete of the local    *)
+(*    session folder at four sites in blob-store.ts and session-manager.ts *)
+(*    first moves the folder away with one rename, so a delete that stops  *)
+(*    part-way never leaves a partial folder under the session's name.     *)
+(*  - "fix": plus the third pass. (1) One rule for every local folder that *)
+(*    is discarded (session-store.ts discardLocalDir): the turn preamble's *)
+(*    discard uses it too. (2) Item 4 of #317: the legacy upload of        *)
+(*    checkpoint and dehydrate carries the condition of the probe that     *)
+(*    allowed it (If-Match on the probed ETag, or If-None-Match "*").      *)
+(*    (3) The sweep's reaper takes an old hydrate temp root by one rename  *)
+(*    before it deletes it, and a hydrate installs its temp root by one    *)
+(*    rename of the same directory entry, so exactly one of the two wins.  *)
 (*                                                                         *)
-(* Batch ss6 actions and remaining combined steps:                         *)
-(*  - FtTake, FtProbe, FtRestore (foreign HEAD -> own-key download always  *)
-(*    hydrates via resolveFromStore; only own-key HEAD calls               *)
-(*    recoverAlreadyCommitted), FtRemoveDir (can fail before rename),      *)
-(*    FtReadRow (independent CMS read, deleted-row), FtDiscardHead/Delete/ *)
-(*    InflightDeleteLand, FtDiscardFsProbe/FsLockReap/FtDiscardFsUnlink,   *)
-(*    FtOpen (pre-reset failure, best-effort compat delete + no-op option, *)
-(*    post-delete failure), FtOpenRecoverProbe/Hydrate/FtOpenRetry/        *)
-(*    FtLossyOpen, FtWriteSentinel, FtTurnStart, FtStopTurn.               *)
-(*  - Remaining combined steps (stated explicitly): FtRestore combines     *)
-(*    download, temp-dir extract, atomic swap and marker write;            *)
-(*    FsCommitRenameMeta combines temp-meta write, atomic meta rename and  *)
-(*    best-effort superseded-tar GC; PutLegacyFs combines legacy tar and   *)
-(*    meta rename; StartTurn keeps ss1-ss3 turn>1 preamble+open+sentinel.  *)
+(* Second pass (hostile environment). Hostile names the transitions that   *)
+(* a case turns on; MaxEnvFaults bounds how many times they fire:          *)
+(*  - "reply-lost": an upload lands in the store and its reply is lost     *)
+(*    (CommitWrite outcome "lost"; LegacyStep outcome "lost").             *)
+(*  - "crash": the worker process dies between two steps (CommitWrite      *)
+(*    outcome "crash-after-marker"; LegacyDeleteCrash; SwapCrashUnmarked;  *)
+(*    SwapCrashAbsent).                                                    *)
+(*  - "tear-swap", "tear-extract", "tear-delete", "tear-sweep": a          *)
+(*    recursive delete or an in-place extract of the local folder stops    *)
+(*    part-way, at one code site each (SwapTear: hydrateSnapshot;          *)
+(*    ExtractTear: the legacy hydrate; LegacyDeleteTear: dehydrate;        *)
+(*    SweepDeleteTear: sweepIdleSessions). Modes "pass2" and "fix" close   *)
+(*    these four.                                                          *)
+(*  - "tear-discard": the same for the turn preamble's discard of an       *)
+(*    untrusted folder when the store is empty (DiscardTear,               *)
+(*    session-lifecycle.ts). Mode "fix" closes it.                         *)
+(*  - "stale-probe": other steps may run between a legacy path's probe     *)
+(*    and the upload that the probe guarded (item 4 of #317). Without it   *)
+(*    the probe and its upload are one step, as in the first pass. In mode *)
+(*    "fix" the upload's condition fails when the head changed in between. *)
+(*  - "reap": a hydrate outlives the sweep's reap age (one hour). The      *)
+(*    hydrate is then three steps: HydrateBegin (download and extract into *)
+(*    a temp root), any steps of the other worker, and HydrateInstall. The *)
+(*    sweep's reaper may take the temp root in between (ReapRoot). Before  *)
+(*    mode "fix" the reaper deletes inside the root in place, its delete   *)
+(*    can stop part-way, and the hydrate puts the damaged folder in place. *)
+(*    In mode "fix" the reap and the install are renames of one entry: if  *)
+(*    the reap was first, the install fails and puts nothing in place.     *)
 (*                                                                         *)
-(* Not modelled:                                                           *)
-(*  - fixed-name legacy (no tarFile) two-file codec/metadata window on     *)
-(*    partial discard + interrupted legacy write (pre-existing on main);   *)
-(*  - actual epoch directory enumeration and per-file epoch GC failures;   *)
-(*  - multi-session interference; two processes sharing one local folder;  *)
-(*  - wall-clock eviction timers; two legacy copies with different content *)
-(*    (last writer wins); blob meta.json mirror and size cache;            *)
-(*  - explicit corrupted-transcript reset, epoch-start reset, and session  *)
-(*    delete (unconditional store deletes that predate this PR);           *)
-(*  - an older build that saves only legacy snapshots on every turn;       *)
-(*  - an attempt of the earlier use still running after a system-session   *)
-(*    restart resets turnHigh;                                             *)
-(*  - lost CAS lock inside FS commitSnapshot or writeLegacySnapshot (#527);*)
-(*  - corrupt/unreadable metadata file in FS discardSnapshot (lenient read)*)
+(* A local folder is trusted by the turn preamble when it has no turn      *)
+(* sentinel and has the layout anchor (workspace.yaml). A partial folder   *)
+(* (localTorn) keeps or loses its sentinel, its marker and its anchor      *)
+(* independently.                                                          *)
+(*                                                                         *)
+(* Discharges RuntimeLoss assumption that the store head is known on every *)
+(* probe and TurnCommit assumption of the snapshot-store CAS contract.     *)
+(*                                                                         *)
+(* Not modelled: epoch >= 1 blobs (versioned-only); multi-session          *)
+(* interference; two processes that share one local session folder (each   *)
+(* worker has its own folder; only the reaper reaches into another         *)
+(* process's temp root); wall-clock eviction timers (the reap age is a     *)
+(* step that may fire, not a clock); two legacy copies with different      *)
+(* content (last writer wins); the in-place retry loops (commitSnapshot's CAS  *)
+(* loop, _dehydrateUnlocked's store retries: a later step probes again);   *)
+(* a session reset or delete (it discards the folder by the same rule);    *)
+(* turns of builds before the lifecycle protocol (a legacy blob            *)
+(* changes only by a legacy upload of a local folder); a partial folder    *)
+(* left by the restore of a turn's own commit (CommitProbe idempotent      *)
+(* branch) or by the sweep's delete of a stale unmarked folder (its        *)
+(* remainder is never trusted while the head is versioned); a local folder *)
+(* lost with the disk at a crash (as WorkerExit without LocalSurvivesExit);*)
+(* the sweep's candidate list after a restart (the model lets the sweep    *)
+(* run at once; in the code a turn's run-turn lock must touch the session  *)
+(* first, and a failed preamble probe after that touch gives this state);  *)
+(* the FilesystemSessionStore's own steps (same contract, same local-      *)
+(* folder rule; no network outcomes; its legacy write and the check that   *)
+(* allows it are one step under its CAS lock, where the blob store uses a  *)
+(* condition; two legacy writers there are last-writer-wins).              *)
 (***************************************************************************)
-EXTENDS Naturals, FiniteSets, Sequences
+EXTENDS Naturals, FiniteSets
 
 CONSTANTS
     InitialHead,        \* "none", "legacy", "versioned"
     InitialLegacyLocal, \* TRUE: w1 starts with an unmarked clean legacy-only local folder
     MaxCommits,         \* maximum new versioned turns committed (1..2)
     AllowLockLoss,      \* TRUE: at most one lock loss so both workers hold local folders
-    AllowStorageFault,  \* TRUE: probes/calls may return "failed" or "other404"
+    AllowStorageFault,  \* TRUE: probes may return "failed" or "other404"
     PermanentOutage,    \* TRUE: every probe returns "failed" or "other404"
     LocalSurvivesExit,  \* TRUE: worker-local folder survives process exit after drain
-    Mode,               \* "main", "pr499", "item3", "pass2", "fix", "pr525", "d520"
-    Fault,              \* "none", or one deliberate fault switch
+    Mode,               \* "main", "pr499", "item3", "pass2", "fix"
+    Fault,              \* "none", "fail-open-dehydrate", "fail-open-checkpoint",
+                        \* "any-404-absent", "swallow-sweep-probe",
+                        \* "no-cas-condition", "hydrate-uncommitted",
+                        \* "torn-local-replace", "legacy-no-condition",
+                        \* "reap-in-place"
     Hostile,            \* subset of HostileKinds
-    MaxEnvFaults,       \* 0..2: how many hostile transitions may fire
-    Store,              \* "blob", "fs", "custom-legacy", "custom-nodiscard", "no-snapshot"
-    Proposed            \* "none", "found-etag", "fs-legacy-bound", "first-base-0", "commit-no-head"
+    MaxEnvFaults        \* 0..2: how many hostile transitions may fire
 
 TearKinds == {"tear-swap", "tear-extract", "tear-delete", "tear-sweep"}
-HostileKinds == {
-    "reply-lost", "crash", "tear-discard", "stale-probe", "reap",
-    "cas-loop", "fs-lock-lost", "unlink-fail", "key-change",
-    "absence-aba", "own-key-rerun", "open-recover", "deleted-row",
-    "missing-etag", "cms-fail", "leftover-legacy", "epoch-leftover",
-    "stop-turn", "open-fail-early", "delete-noop"
-} \cup TearKinds
+HostileKinds == {"reply-lost", "crash", "tear-discard", "stale-probe", "reap"} \cup TearKinds
 
 ASSUME InitialHead \in {"none", "legacy", "versioned"}
 ASSUME InitialLegacyLocal \in BOOLEAN
 ASSUME MaxCommits \in 1..2
 ASSUME AllowLockLoss \in BOOLEAN /\ AllowStorageFault \in BOOLEAN
 ASSUME PermanentOutage \in BOOLEAN /\ LocalSurvivesExit \in BOOLEAN
-ASSUME Mode \in {"main", "pr499", "item3", "pass2", "fix", "pr525", "d520"}
+ASSUME Mode \in {"main", "pr499", "item3", "pass2", "fix"}
 ASSUME Fault \in {
     "none", "fail-open-dehydrate", "fail-open-checkpoint",
     "any-404-absent", "swallow-sweep-probe",
     "no-cas-condition", "hydrate-uncommitted", "torn-local-replace",
-    "legacy-no-condition", "reap-in-place",
-    "discard-no-compare", "discard-no-etag", "discard-no-row-check",
-    "discard-swallow-unlink", "discard-archive-first", "no-compat-discard"
+    "legacy-no-condition", "reap-in-place"
 }
 ASSUME Hostile \subseteq HostileKinds
 ASSUME MaxEnvFaults \in 0..2
-ASSUME Store \in {"blob", "fs", "custom-legacy", "custom-nodiscard", "no-snapshot"}
-ASSUME Proposed \in {"none", "found-etag", "fs-legacy-bound", "first-base-0", "commit-no-head"}
-ASSUME Store = "fs" =>
-    /\ Mode \in {"pr525", "d520"} /\ ~AllowStorageFault /\ ~PermanentOutage
-    /\ Hostile \cap {"reply-lost", "cas-loop", "missing-etag"} = {}
-ASSUME Store \in {"custom-legacy", "custom-nodiscard", "no-snapshot"} =>
-    /\ Mode \in {"pr525", "d520"} /\ ~PermanentOutage
-    /\ Hostile \cap {"fs-lock-lost", "unlink-fail", "leftover-legacy", "epoch-leftover"} = {}
-ASSUME Store = "blob" => Hostile \cap {"fs-lock-lost", "unlink-fail", "leftover-legacy", "epoch-leftover"} = {}
-ASSUME (Hostile \cap {"key-change", "absence-aba", "own-key-rerun", "open-recover", "deleted-row",
-                      "missing-etag", "cms-fail", "leftover-legacy", "epoch-leftover", "stop-turn",
-                      "open-fail-early", "delete-noop"} # {})
-    => Mode \in {"pr525", "d520"}
-ASSUME (Fault \in {"discard-no-compare", "discard-no-etag", "discard-no-row-check",
-                   "discard-swallow-unlink", "discard-archive-first", "no-compat-discard"}
-        \/ Proposed # "none")
-    => Mode \in {"pr525", "d520"}
 
 Workers == {"w1", "w2"}
 InitVer == IF InitialHead = "versioned" THEN 1 ELSE 0
 InitEtag == IF InitialHead = "none" THEN 0 ELSE 1
 InitContent == IF InitialHead = "none" THEN 0 ELSE 1
-MaxVer == IF Mode \in {"pr525", "d520"} THEN InitVer + MaxCommits + 1 ELSE InitVer + MaxCommits
+MaxVer == InitVer + MaxCommits
 MaxStarts == MaxCommits + 1
 MaxContent == 1 + MaxStarts + 1
-MaxLegacyOps == IF "absence-aba" \in Hostile THEN 2 ELSE 1
+MaxLegacyOps == 1
 MaxSweeps == 2
 MaxEtag == InitEtag + MaxStarts + MaxLegacyOps + (2 * MaxSweeps) + 2 + MaxEnvFaults
 
-AfterPr499 == Mode \in {"pr499", "item3", "pass2", "fix", "pr525", "d520"}
+AfterPr499 == Mode \in {"pr499", "item3", "pass2", "fix"}
 FailClosedDehydrate == AfterPr499 /\ Fault # "fail-open-dehydrate"
 FailClosedCheckpoint == AfterPr499 /\ Fault # "fail-open-checkpoint"
 Strict404 == AfterPr499 /\ Fault # "any-404-absent"
-FailClosedSweep == Mode \in {"item3", "pass2", "fix", "pr525", "d520"} /\ Fault # "swallow-sweep-probe"
+FailClosedSweep == Mode \in {"item3", "pass2", "fix"} /\ Fault # "swallow-sweep-probe"
 CasEnabled == Fault # "no-cas-condition"
-AtomicLocal == Mode \in {"pass2", "fix", "pr525", "d520"} /\ Fault # "torn-local-replace"
-AtomicDiscard == Mode \in {"fix", "pr525", "d520"} /\ Fault # "torn-local-replace"
-CondLegacy == Mode \in {"fix", "pr525", "d520"} /\ Fault # "legacy-no-condition"
-ReapByRename == Mode \in {"fix", "pr525", "d520"} /\ Fault # "reap-in-place"
-D520 == Mode \in {"pr525", "d520"}
-UnlinkThrows == Mode = "d520" /\ Fault # "discard-swallow-unlink"
-MetaBeforeArchive == Mode = "d520" /\ Fault # "discard-archive-first"
-CompatDiscard == Mode = "d520" /\ Fault # "no-compat-discard"
-Earlier == IF D520 THEN {1} ELSE {}
-Fs == Store = "fs"
-CustomLegacy == Store = "custom-legacy"
-CustomNoDiscard == Store = "custom-nodiscard"
-NoSnapshot == Store = "no-snapshot"
-CompatReset == CustomLegacy \/ CustomNoDiscard \/ NoSnapshot
-AltKey == MaxCommits + 1
-TurnOf(k) == IF k = AltKey THEN 1 ELSE k
+\* Second pass: the local folder is replaced or deleted through one rename (four sites).
+AtomicLocal == Mode \in {"pass2", "fix"} /\ Fault # "torn-local-replace"
+\* Third pass: the turn preamble's discard goes through the same rename (one helper for all sites).
+AtomicDiscard == Mode = "fix" /\ Fault # "torn-local-replace"
+\* Third pass, item 4: a legacy upload carries the condition of its probe.
+CondLegacy == Mode = "fix" /\ Fault # "legacy-no-condition"
+\* Third pass: the reaper takes a hydrate temp root by one rename before it deletes it.
+ReapByRename == Mode = "fix" /\ Fault # "reap-in-place"
 
 VARIABLES
-    storeHead,
-    storeVer,
-    storeEtag,
-    storeContent,
-    storeTurnKey,
-    storeTorn,
-    wPhase,
-    wProbeRes,
-    wDraining,
-    localDir,
-    localContent,
-    localMarker,
-    localHash,
-    localDirty,
-    localTorn,
-    wBaseVer,
-    wTurnKey,
-    wCondKind,
-    wCondEtag,
-    wNextVer,
-    lastHydrated,
-    hydRoot,
-    hydContent,
-    hydVer,
-    hydTorn,
-    hydPreDiscard,
-    lockOwner,
-    nextTurn,
-    lockLosses,
-    turnStarts,
-    legacyOps,
-    sweepCount,
-    envFaults,
-    committedContents,
-    saved,
-    everVersioned,
-    maxCommittedVer,
-    maxCommittedContent,
-    basis,
-    landedKeys,
-    gh,
-    wFoundKind,
-    wFoundVer,
-    wFoundKey,
-    wFoundEtag,
-    wNewC,
-    turnHigh,
-    firstKey,
-    fsMeta,
-    fsTars,
-    fsLockHolder,
-    fsEpochLeftover,
-    wFsPlan,
-    wFsTarSlot,
-    inflightDel,
-    crashedFtC,
-    wProbeOwnKey
+    \* store
+    storeHead,          \* "none", "legacy", "versioned"
+    storeVer,           \* 0..MaxVer
+    storeEtag,          \* 0..MaxEtag
+    storeContent,       \* 0..MaxContent
+    storeTurnKey,       \* 0..MaxCommits
+    storeTorn,          \* BOOLEAN: the blob was built from a partial folder
+    \* worker
+    wPhase,             \* [Workers -> Phases]
+    wProbeRes,          \* [Workers -> ProbeResults] (the probe a later step acts on)
+    wDraining,          \* [Workers -> BOOLEAN]
+    \* worker-local session folder
+    localDir,           \* [Workers -> BOOLEAN]
+    localContent,       \* [Workers -> 0..MaxContent]
+    localMarker,        \* [Workers -> 0..MaxVer] (0 = no marker)
+    localHash,          \* [Workers -> 0..MaxContent] (the content hash that the marker records; 0 = none)
+    localDirty,         \* [Workers -> BOOLEAN] (turn sentinel present)
+    localTorn,          \* [Workers -> {"no", "anchor", "noanchor"}] (partial folder, with or without workspace.yaml)
+    \* a turn's commit context
+    wBaseVer,           \* [Workers -> 0..MaxVer]
+    wTurnKey,           \* [Workers -> 0..MaxCommits]
+    wCondKind,          \* [Workers -> {"none", "ifNoneMatch", "ifMatch"}] (also the condition of a legacy path's probe)
+    wCondEtag,          \* [Workers -> 0..MaxEtag]
+    wNextVer,           \* [Workers -> 0..MaxVer]
+    lastHydrated,       \* [Workers -> 0..MaxContent]
+    \* a slow hydrate's temp root (hostile "reap")
+    hydRoot,            \* [Workers -> {"none", "live", "taken", "damaged"}]
+    hydContent,         \* [Workers -> 0..MaxContent] (the head's content that was downloaded)
+    hydVer,             \* [Workers -> 0..MaxVer] (the head's version that was downloaded; 0 = legacy)
+    hydTorn,            \* [Workers -> BOOLEAN] (the downloaded blob was built from a partial folder)
+    \* orchestration and bounds
+    lockOwner,          \* Workers \cup {"none"}
+    nextTurn,           \* 1..(MaxCommits + 1)
+    lockLosses,         \* 0..1
+    turnStarts,         \* 0..MaxStarts
+    legacyOps,          \* 0..MaxLegacyOps
+    sweepCount,         \* 0..MaxSweeps
+    envFaults,          \* 0..MaxEnvFaults
+    \* history (read by no guard)
+    committedContents,  \* SUBSET (1..MaxContent): content a hydrate may return
+    saved,              \* SUBSET (1..MaxContent): content the store held as a full copy
+    everVersioned,      \* BOOLEAN
+    maxCommittedVer,    \* 0..MaxVer
+    maxCommittedContent,\* 0..MaxContent
+    basis,              \* [0..MaxContent -> SUBSET (1..MaxContent)]: the saved content a content builds on, and itself
+    landedKeys,         \* SUBSET (1..MaxCommits): turn keys with a commit in the store
+    gh                  \* ghost flags
 
 store == <<storeHead, storeVer, storeEtag, storeContent, storeTurnKey, storeTorn>>
 local == <<localDir, localContent, localMarker, localHash, localDirty, localTorn>>
 commitCtx == <<wBaseVer, wTurnKey, wCondKind, wCondEtag, wNextVer>>
 counters == <<lockLosses, turnStarts, legacyOps, sweepCount, envFaults>>
 history == <<committedContents, saved, everVersioned, maxCommittedVer, maxCommittedContent, basis, landedKeys>>
-hydr == <<hydRoot, hydContent, hydVer, hydTorn, hydPreDiscard>>
-histNoBasis == <<committedContents, saved, everVersioned, maxCommittedVer, maxCommittedContent, landedKeys>>
-found == <<wFoundKind, wFoundVer, wFoundKey, wFoundEtag, wNewC>>
-fsVars == <<fsMeta, fsTars, fsLockHolder, fsEpochLeftover, wFsPlan, wFsTarSlot>>
-d520 == <<found, turnHigh, firstKey, inflightDel, crashedFtC, wProbeOwnKey>>
+hydr == <<hydRoot, hydContent, hydVer, hydTorn>>
 
 vars == <<
     store, wPhase, wProbeRes, wDraining, local, commitCtx, lastHydrated, hydr,
-    lockOwner, nextTurn, counters, history, gh, d520, fsVars
+    lockOwner, nextTurn, counters, history, gh
 >>
 
 ProbedPhases == {"ckpt_probed", "deh_probed", "sweep_ckpt_probed", "sweep_deh_probed"}
 DeletePhases == {"deh_delete", "sweep_deh_delete"}
 HydPhases == {"hyd_swap", "hyd_extract"}
-FtPhases == {
-    "ft_taken", "ft_restore", "ft_rm_dir", "ft_row",
-    "ft_discard", "ft_delete", "ft_delete_retry", "ft_fs_unlink",
-    "ft_open", "ft_open_recover", "ft_open_recover_hyd", "ft_open_retry", "ft_lossy_open",
-    "ft_sentinel", "ft_turn_start"
-}
 Phases == {
-    "idle", "turn_running", "commit_probed", "commit_loop", "fs_commit_tar",
+    "idle", "turn_running", "commit_probed",
     "sweep_probed", "sweep_ckpt", "sweep_deh",
     "draining", "exited"
-} \cup ProbedPhases \cup DeletePhases \cup HydPhases \cup FtPhases
+} \cup ProbedPhases \cup DeletePhases \cup HydPhases
 ProbeResults == {"none", "versioned", "legacy", "absent", "failed", "other404"}
 
 KnownProbe(h) ==
@@ -257,23 +246,27 @@ Add404(p) == IF p = "other404" /\ ~Strict404 THEN {"other404TreatedAbsent"} ELSE
 OutageFlag == IF PermanentOutage THEN {"outageBlockedPublish"} ELSE {}
 
 Max2(a, b) == IF a >= b THEN a ELSE b
+
 HostileOn(k) == k \in Hostile /\ envFaults < MaxEnvFaults
 
+\* The saved content that the store's blob holds.
 StoreBasis == IF storeHead = "none" \/ storeTorn THEN {} ELSE basis[storeContent]
-WentBack(nb) == IF ~((StoreBasis \ Earlier) \subseteq nb) THEN {"storeWentBack"} ELSE {}
-OldFlag(w) == IF w = "w1" THEN "probeOld-w1" ELSE "probeOld-w2"
-ProbesNowOld == {OldFlag(v) : v \in {x \in Workers : wPhase[x] \in ProbedPhases \cup {"commit_probed"}}}
-Release(w) == IF lockOwner = w THEN "none" ELSE lockOwner
+\* A write that puts content with basis nb over the blob drops saved content.
+WentBack(nb) == IF ~(StoreBasis \subseteq nb) THEN {"storeWentBack"} ELSE {}
 
+\* session-lifecycle.ts runTurnPreamble: localTrusted (no sentinel, layout anchor present).
 Trusted(w) == localDir[w] /\ ~localDirty[w] /\ localTorn[w] # "noanchor"
+\* The warm fast path for resolved probe rp. For a versioned head the marker must name the
+\* head's version and content hash. The hash is the marker's record, not a hash of the files.
 Warm(w, rp) ==
     /\ Trusted(w)
     /\ \/ rp \in {"absent", "legacy"}
        \/ (rp = "versioned" /\ localMarker[w] = storeVer /\ localHash[w] = storeContent)
 
+\* A delete or replace of w's folder drops a clean, whole copy that the store does not hold.
 DeleteFlags(w) ==
     IF localDir[w] /\ ~localDirty[w] /\ localTorn[w] = "no"
-       /\ ~((basis[localContent[w]] \ Earlier) \subseteq StoreBasis)
+       /\ ~(basis[localContent[w]] \subseteq StoreBasis)
     THEN (IF storeHead = "versioned" THEN {"staleCopyDeleted"} ELSE {"onlyCopyDeleted"})
     ELSE {}
 
@@ -293,6 +286,8 @@ ClearLocal(w) ==
     /\ localDirty' = [localDirty EXCEPT ![w] = FALSE]
     /\ localTorn' = [localTorn EXCEPT ![w] = "no"]
 
+\* A recursive delete of w's folder stopped part-way: the sentinel, the marker and the
+\* layout anchor each survive or not.
 TearLocal(w) ==
     \E a \in {"anchor", "noanchor"}, keepSentinel \in BOOLEAN, keepMarker \in BOOLEAN :
         /\ localTorn' = [localTorn EXCEPT ![w] = a]
@@ -300,27 +295,6 @@ TearLocal(w) ==
         /\ localMarker' = [localMarker EXCEPT ![w] = IF keepMarker THEN localMarker[w] ELSE 0]
         /\ localHash' = [localHash EXCEPT ![w] = IF keepMarker THEN localHash[w] ELSE 0]
         /\ UNCHANGED <<localDir, localContent>>
-
-EmptyFsMeta == [present |-> FALSE, ver |-> 0, key |-> 0, hash |-> 0, tarVer |-> 0, etag |-> 0]
-EmptyFsTar == [present |-> FALSE, content |-> 0, torn |-> FALSE]
-EmptyInflight == [active |-> FALSE, etag |-> 0, foundEtag |-> 0, noEtag |-> FALSE, attemptC |-> 0]
-
-FsSlotOf(m) == IF m.present /\ m.tarVer > 0 THEN m.tarVer ELSE 0
-FsVisOf(m, tars) == tars[FsSlotOf(m)].present
-FsIsVerOf(m, tars) == FsVisOf(m, tars) /\ m.present /\ m.ver >= 1
-FsTornOf(m, tars) == FsIsVerOf(m, tars) /\ m.hash # tars[FsSlotOf(m)].content
-
-SyncStoreFromFs(m, tars, fallbackEtag) ==
-    LET slot == FsSlotOf(m)
-        vis == tars[slot].present
-        isV == vis /\ m.present /\ m.ver >= 1
-    IN
-    /\ storeHead' = IF ~vis THEN "none" ELSE IF isV THEN "versioned" ELSE "legacy"
-    /\ storeVer' = IF isV THEN m.ver ELSE 0
-    /\ storeContent' = IF vis THEN tars[slot].content ELSE 0
-    /\ storeTurnKey' = IF isV THEN m.key ELSE 0
-    /\ storeTorn' = IF vis THEN (tars[slot].torn \/ (isV /\ m.hash # tars[slot].content)) ELSE FALSE
-    /\ storeEtag' = IF vis /\ m.present THEN m.etag ELSE fallbackEtag
 
 PutLegacy(c, torn) ==
     /\ storeHead' = "legacy"
@@ -330,37 +304,12 @@ PutLegacy(c, torn) ==
     /\ storeTurnKey' = 0
     /\ storeTorn' = torn
 
-PutLegacyFs(c, torn) ==
-    LET ne == storeEtag + 1
-        nm == [present |-> TRUE, ver |-> 0, key |-> 0, hash |-> 0, tarVer |-> 0, etag |-> ne]
-        nt == [fsTars EXCEPT ![0] = [present |-> TRUE, content |-> c, torn |-> torn]]
-    IN
-    /\ fsMeta' = nm
-    /\ fsTars' = nt
-    /\ SyncStoreFromFs(nm, nt, ne)
-    /\ UNCHANGED <<fsLockHolder, fsEpochLeftover, wFsPlan, wFsTarSlot>>
-
 Bump(ll, ts, lo, sc, ef) ==
     /\ lockLosses' = lockLosses + ll
     /\ turnStarts' = turnStarts + ts
     /\ legacyOps' = legacyOps + lo
     /\ sweepCount' = sweepCount + sc
     /\ envFaults' = envFaults + ef
-
-InitFsMeta ==
-    IF ~Fs \/ InitialHead = "none" THEN EmptyFsMeta
-    ELSE IF InitialHead = "versioned"
-         THEN [present |-> TRUE, ver |-> 1, key |-> 0, hash |-> 1, tarVer |-> 1, etag |-> 1]
-         ELSE [present |-> TRUE, ver |-> 0, key |-> 0, hash |-> 0, tarVer |-> 0, etag |-> 1]
-
-InitFsTars ==
-    [p \in 0..MaxVer |->
-        IF ~Fs THEN EmptyFsTar
-        ELSE IF p = 0 /\ (InitialHead = "legacy" \/ "leftover-legacy" \in Hostile)
-             THEN [present |-> TRUE, content |-> 1, torn |-> FALSE]
-        ELSE IF p = 1 /\ InitialHead = "versioned"
-             THEN [present |-> TRUE, content |-> 1, torn |-> FALSE]
-        ELSE EmptyFsTar]
 
 Init ==
     /\ storeHead = InitialHead
@@ -372,8 +321,8 @@ Init ==
     /\ wPhase = [w \in Workers |-> "idle"]
     /\ wProbeRes = [w \in Workers |-> "none"]
     /\ wDraining = [w \in Workers |-> FALSE]
-    /\ localDir = [w \in Workers |-> ((w = "w1" /\ InitialLegacyLocal) \/ "absence-aba" \in Hostile)]
-    /\ localContent = [w \in Workers |-> IF (w = "w1" /\ InitialLegacyLocal) \/ "absence-aba" \in Hostile THEN 1 ELSE 0]
+    /\ localDir = [w \in Workers |-> (w = "w1" /\ InitialLegacyLocal)]
+    /\ localContent = [w \in Workers |-> IF w = "w1" /\ InitialLegacyLocal THEN 1 ELSE 0]
     /\ localMarker = [w \in Workers |-> 0]
     /\ localHash = [w \in Workers |-> 0]
     /\ localDirty = [w \in Workers |-> FALSE]
@@ -388,7 +337,6 @@ Init ==
     /\ hydContent = [w \in Workers |-> 0]
     /\ hydVer = [w \in Workers |-> 0]
     /\ hydTorn = [w \in Workers |-> FALSE]
-    /\ hydPreDiscard = [w \in Workers |-> FALSE]
     /\ lockOwner = "none"
     /\ nextTurn = 1
     /\ lockLosses = 0
@@ -398,33 +346,17 @@ Init ==
     /\ envFaults = 0
     /\ committedContents =
         (IF InitialHead # "none" THEN {InitContent} ELSE {})
-        \cup (IF InitialLegacyLocal \/ "absence-aba" \in Hostile THEN {1} ELSE {})
-    /\ saved = IF InitialHead # "none" /\ ~D520 THEN {InitContent} ELSE {}
-    /\ everVersioned = (InitialHead = "versioned" /\ ~D520)
-    /\ maxCommittedVer = IF D520 THEN 0 ELSE InitVer
-    /\ maxCommittedContent = IF InitialHead = "versioned" /\ ~D520 THEN InitContent ELSE 0
+        \cup (IF InitialLegacyLocal THEN {1} ELSE {})
+    /\ saved = IF InitialHead # "none" THEN {InitContent} ELSE {}
+    /\ everVersioned = (InitialHead = "versioned")
+    /\ maxCommittedVer = InitVer
+    /\ maxCommittedContent = IF InitialHead = "versioned" THEN InitContent ELSE 0
     /\ basis = [c \in 0..MaxContent |-> IF c = 1 THEN {1} ELSE {}]
     /\ landedKeys = {}
     /\ gh = {}
-    /\ wFoundKind = [w \in Workers |-> "none"]
-    /\ wFoundVer = [w \in Workers |-> 0]
-    /\ wFoundKey = [w \in Workers |-> 0]
-    /\ wFoundEtag = [w \in Workers |-> 0]
-    /\ wNewC = [w \in Workers |-> 0]
-    /\ turnHigh = 0
-    /\ firstKey = 1
-    /\ fsMeta = InitFsMeta
-    /\ fsTars = InitFsTars
-    /\ fsLockHolder = "none"
-    /\ fsEpochLeftover = (Fs /\ "epoch-leftover" \in Hostile)
-    /\ wFsPlan = [w \in Workers |-> <<>>]
-    /\ wFsTarSlot = [w \in Workers |-> 0]
-    /\ inflightDel = EmptyInflight
-    /\ crashedFtC = 0
-    /\ wProbeOwnKey = [w \in Workers |-> FALSE]
 
 HydrateFlags ==
-    (IF storeContent > 0 /\ storeContent \notin committedContents THEN {"hydratedUncommitted"}
+    (IF storeContent \notin committedContents THEN {"hydratedUncommitted"}
      ELSE IF storeHead = "versioned" THEN {"hydratedCommitted"} ELSE {})
     \cup (IF storeTorn THEN {"hydratedTorn"} ELSE {})
 
@@ -457,14 +389,12 @@ Hydrate(w) ==
 StartTurn(w) ==
     /\ wPhase[w] = "idle" /\ lockOwner = "none"
     /\ nextTurn <= MaxCommits
-    \* Issue #520: the first turn starts through FtTake and the steps after it.
-    /\ ~(D520 /\ nextTurn = 1)
     /\ \E p \in ProbeOutcomes(storeHead) :
         IF ProbeThrows(p) THEN
             /\ turnStarts < MaxStarts
             /\ gh' = gh \cup OutageFlag
             /\ UNCHANGED <<store, wPhase, wProbeRes, wDraining, local, commitCtx, lastHydrated,
-                           lockOwner, nextTurn, counters, history, turnHigh, firstKey>>
+                           lockOwner, nextTurn, counters, history>>
         ELSE
             LET rp == ResolvedProbe(p) IN
             IF rp = "versioned" /\ storeTurnKey = nextTurn THEN
@@ -473,7 +403,7 @@ StartTurn(w) ==
                 /\ lastHydrated' = [lastHydrated EXCEPT ![w] = storeContent]
                 /\ nextTurn' = nextTurn + 1
                 /\ gh' = gh \cup HydrateFlags \cup DeleteFlags(w) \cup {"recoveredCommitted"}
-                /\ UNCHANGED <<store, wPhase, wProbeRes, wDraining, commitCtx, lockOwner, counters, history, turnHigh, firstKey>>
+                /\ UNCHANGED <<store, wPhase, wProbeRes, wDraining, commitCtx, lockOwner, counters, history>>
             ELSE
                 LET warm == Warm(w, rp)
                     hydrate == ~warm /\ rp # "absent"
@@ -490,7 +420,7 @@ StartTurn(w) ==
                     warmFlags ==
                         IF warm THEN
                             (IF localTorn[w] # "no" THEN {"turnOnTorn"} ELSE {})
-                            \cup (IF localContent[w] > 0 /\ localContent[w] \notin committedContents THEN {"turnOnUnsaved"} ELSE {})
+                            \cup (IF localContent[w] \notin committedContents THEN {"turnOnUnsaved"} ELSE {})
                         ELSE {}
                 IN
                 /\ turnStarts < MaxStarts
@@ -502,14 +432,9 @@ StartTurn(w) ==
                 /\ lastHydrated' = IF hydrate THEN [lastHydrated EXCEPT ![w] = storeContent] ELSE lastHydrated
                 /\ basis' = [basis EXCEPT ![newC] = baseBasis \cup {newC}]
                 /\ Bump(0, 1, 0, 0, 0)
-                \* The turn's start writes the session row's turn high mark (session-proxy.ts, cms turnStart)
-                \* after the preamble and before the body: a later turn has started before it saves.
-                /\ turnHigh' = IF D520 THEN Max2(turnHigh, nextTurn - 1) ELSE turnHigh
                 /\ gh' = gh \cup Add404(p) \cup warmFlags
                      \cup (IF hydrate THEN HydrateFlags ELSE {})
                      \cup (IF ~warm THEN DeleteFlags(w) ELSE {})
-                     \cup (IF D520 /\ nextTurn > 1 /\ hydrate /\ storeEtag = InitEtag /\ storeContent \in Earlier
-                           THEN {"reusedEarlierAfterFreshStart"} ELSE {})
                 /\ UNCHANGED <<store, wProbeRes, wDraining, wCondKind, wCondEtag, wNextVer, nextTurn,
                                committedContents, saved, everVersioned, maxCommittedVer,
                                maxCommittedContent, landedKeys>>
@@ -519,8 +444,7 @@ StartTurn(w) ==
 (* run while w still holds its local folder (or its prepared commit).      *)
 LockLoss(w) ==
     /\ AllowLockLoss /\ lockLosses < 1 /\ lockOwner = w
-    \* Issue #520: also before the body of a first turn, and in the commit's loop. That attempt goes on.
-    /\ wPhase[w] \in {"turn_running", "commit_probed", "commit_loop"} \cup FtPhases
+    /\ wPhase[w] \in {"turn_running", "commit_probed"}
     /\ lockOwner' = "none"
     /\ Bump(1, 0, 0, 0, 0)
     /\ wPhase' = IF wPhase[w] = "turn_running"
@@ -529,39 +453,31 @@ LockLoss(w) ==
     /\ UNCHANGED <<store, wProbeRes, wDraining, local, commitCtx, lastHydrated, nextTurn, history, gh>>
 
 (* commitSnapshot step 1: HEAD probe + version/idempotency check.          *)
-\* Proposed "commit-no-head": a first turn's commit says that it expects no stored snapshot. A stored snapshot
-\* under its own turn key is adopted, any other one is a conflict, and nothing stored commits at base + 1.
-NoHead(w) == Proposed = "commit-no-head" /\ D520 /\ TurnOf(wTurnKey[w]) = 1
-Reprobed(w) == IF wPhase[w] = "commit_loop" THEN {"casReprobed"} ELSE {}
-
 CommitProbe(w) ==
-    \* "commit_loop": the loop of commitSnapshot probes again after a failed condition (hostile "cas-loop").
-    /\ ~Fs /\ ~CustomLegacy /\ ~NoSnapshot
-    /\ \/ (wPhase[w] = "turn_running" /\ lockOwner = w)
-       \/ wPhase[w] = "commit_loop"
+    /\ wPhase[w] = "turn_running" /\ lockOwner = w
     /\ \E p \in ProbeOutcomes(storeHead) :
         IF ProbeThrows(p) THEN
             \* Transient probe failure: abort commit, keep local dir, release lock.
             /\ wPhase' = [wPhase EXCEPT ![w] = "idle"]
-            /\ lockOwner' = Release(w)
-            /\ gh' = gh \cup Reprobed(w) \cup OutageFlag
+            /\ lockOwner' = "none"
+            /\ gh' = gh \cup OutageFlag
             /\ UNCHANGED <<store, wProbeRes, wDraining, local, commitCtx, lastHydrated, nextTurn, counters, history>>
         ELSE
             LET rp == ResolvedProbe(p) IN
-            IF rp = "versioned" /\ storeTurnKey = wTurnKey[w] /\ (storeVer = wBaseVer[w] + 1 \/ NoHead(w)) THEN
+            IF rp = "versioned" /\ storeVer = wBaseVer[w] + 1 /\ storeTurnKey = wTurnKey[w] THEN
                 \* Idempotent retry: already committed under this turnKey; restore, never replay.
                 /\ wPhase' = [wPhase EXCEPT ![w] = "idle"]
-                /\ lockOwner' = Release(w)
+                /\ lockOwner' = "none"
                 /\ SetLocal(w, storeContent, storeVer, storeContent, FALSE)
-                /\ nextTurn' = IF TurnOf(wTurnKey[w]) = nextTurn THEN nextTurn + 1 ELSE nextTurn
+                /\ nextTurn' = IF wTurnKey[w] = nextTurn THEN nextTurn + 1 ELSE nextTurn
                 /\ lastHydrated' = [lastHydrated EXCEPT ![w] = storeContent]
-                /\ gh' = gh \cup Reprobed(w) \cup Add404(p) \cup HydrateFlags
+                /\ gh' = gh \cup Add404(p) \cup HydrateFlags
                 /\ UNCHANGED <<store, wProbeRes, wDraining, commitCtx, counters, history>>
-            ELSE IF rp # "absent" /\ (storeVer # wBaseVer[w] \/ NoHead(w)) THEN
+            ELSE IF rp # "absent" /\ storeVer # wBaseVer[w] THEN
                 \* SnapshotConflictError: store head moved away from baseVersion.
                 /\ wPhase' = [wPhase EXCEPT ![w] = "idle"]
-                /\ lockOwner' = Release(w)
-                /\ gh' = gh \cup Reprobed(w) \cup Add404(p)
+                /\ lockOwner' = "none"
+                /\ gh' = gh \cup Add404(p)
                 /\ UNCHANGED <<store, wProbeRes, wDraining, local, commitCtx, lastHydrated, nextTurn, counters, history>>
             ELSE
                 \* Prepare conditional PUT: ifNoneMatch "*" when absent, else ifMatch ETag.
@@ -569,7 +485,7 @@ CommitProbe(w) ==
                 /\ wCondKind' = [wCondKind EXCEPT ![w] = IF rp = "absent" THEN "ifNoneMatch" ELSE "ifMatch"]
                 /\ wCondEtag' = [wCondEtag EXCEPT ![w] = IF rp = "absent" THEN 0 ELSE storeEtag]
                 /\ wNextVer' = [wNextVer EXCEPT ![w] = IF rp = "absent" THEN wBaseVer[w] + 1 ELSE storeVer + 1]
-                /\ gh' = (gh \ {OldFlag(w)}) \cup Reprobed(w) \cup Add404(p)
+                /\ gh' = gh \cup Add404(p)
                 /\ UNCHANGED <<store, wProbeRes, wDraining, local, wBaseVer, wTurnKey, lastHydrated,
                                lockOwner, nextTurn, counters, history>>
 
@@ -582,28 +498,21 @@ CommitProbe(w) ==
 (* is also a crash before the marker); "crash-after-marker" (the marker    *)
 (* is written, the sentinel is not cleared).                               *)
 CommitWrite(w) ==
-    /\ ~Fs /\ wPhase[w] = "commit_probed"
+    /\ wPhase[w] = "commit_probed"
     /\ LET condOK ==
             \/ (wCondKind[w] = "ifNoneMatch" /\ storeHead = "none")
             \/ (wCondKind[w] = "ifMatch" /\ storeHead # "none" /\ storeEtag = wCondEtag[w])
        IN
        IF ~condOK /\ CasEnabled THEN
            \* 409/412 precondition failed: reject write, store untouched.
+           /\ wPhase' = [wPhase EXCEPT ![w] = "idle"]
            /\ wCondKind' = [wCondKind EXCEPT ![w] = "none"]
            /\ wCondEtag' = [wCondEtag EXCEPT ![w] = 0]
            /\ wNextVer' = [wNextVer EXCEPT ![w] = 0]
+           /\ lockOwner' = IF lockOwner = w THEN "none" ELSE lockOwner
+           /\ gh' = gh \cup {"casRejected"}
            /\ UNCHANGED <<store, wProbeRes, wDraining, local, wBaseVer, wTurnKey, lastHydrated,
-                          nextTurn, history>>
-           /\ \/ /\ wPhase' = [wPhase EXCEPT ![w] = "idle"]
-                 /\ lockOwner' = IF lockOwner = w THEN "none" ELSE lockOwner
-                 /\ gh' = (gh \ {OldFlag(w)}) \cup {"casRejected"}
-                 /\ UNCHANGED counters
-              \/ \* commitSnapshot's loop: probe the head again and decide again, in place
-                 /\ HostileOn("cas-loop")
-                 /\ wPhase' = [wPhase EXCEPT ![w] = "commit_loop"]
-                 /\ gh' = (gh \ {OldFlag(w)}) \cup {"casRejected", "casLooped"}
-                 /\ Bump(0, 0, 0, 0, 1)
-                 /\ UNCHANGED lockOwner
+                          nextTurn, counters, history>>
        ELSE
            LET nv == wNextVer[w]
                nc == localContent[w]
@@ -614,9 +523,6 @@ CommitWrite(w) ==
                     \cup (IF casFault THEN {"casOverwrite"} ELSE {})
                     \cup WentBack(basis[nc])
                     \cup (IF wTurnKey[w] \in landedKeys THEN {"turnSavedTwice"} ELSE {})
-                    \cup (IF "discardLanded" \in gh /\ basis[nc] \cap Earlier # {}
-                          THEN {"earlierCameBack"} \cup (IF OldFlag(w) \in gh THEN {"earlierCameBackStale"} ELSE {})
-                          ELSE {})
            IN
            /\ storeHead' = "versioned"
            /\ storeVer' = nv
@@ -638,20 +544,20 @@ CommitWrite(w) ==
                  /\ SetLocal(w, nc, nv, nc, FALSE)
                  /\ wPhase' = [wPhase EXCEPT ![w] = "idle"]
                  /\ lockOwner' = IF lockOwner = w THEN "none" ELSE lockOwner
-                 /\ nextTurn' = IF TurnOf(wTurnKey[w]) = nextTurn THEN nextTurn + 1 ELSE nextTurn
-                 /\ gh' = (gh \ {OldFlag(w)}) \cup landFlags
+                 /\ nextTurn' = IF wTurnKey[w] = nextTurn THEN nextTurn + 1 ELSE nextTurn
+                 /\ gh' = gh \cup landFlags
                  /\ UNCHANGED counters
               \/ \* "lost", retried in place (commitTurnSnapshot's transient retry)
                  /\ HostileOn("reply-lost") /\ lockOwner = w
                  /\ wPhase' = [wPhase EXCEPT ![w] = "turn_running"]
-                 /\ gh' = (gh \ {OldFlag(w)}) \cup landFlags \cup {"commitReplyLost"}
+                 /\ gh' = gh \cup landFlags \cup {"commitReplyLost"}
                  /\ Bump(0, 0, 0, 0, 1)
                  /\ UNCHANGED <<local, lockOwner, nextTurn>>
               \/ \* "lost", given up: the activity fails (or the process died before the marker)
                  /\ (HostileOn("reply-lost") \/ HostileOn("crash"))
                  /\ wPhase' = [wPhase EXCEPT ![w] = "idle"]
                  /\ lockOwner' = IF lockOwner = w THEN "none" ELSE lockOwner
-                 /\ gh' = (gh \ {OldFlag(w)}) \cup landFlags \cup {"commitReplyLost"}
+                 /\ gh' = gh \cup landFlags \cup {"commitReplyLost"}
                  /\ Bump(0, 0, 0, 0, 1)
                  /\ UNCHANGED <<local, nextTurn>>
               \/ \* "crash-after-marker"
@@ -659,7 +565,7 @@ CommitWrite(w) ==
                  /\ SetLocal(w, nc, nv, nc, TRUE)
                  /\ wPhase' = [wPhase EXCEPT ![w] = "idle"]
                  /\ lockOwner' = IF lockOwner = w THEN "none" ELSE lockOwner
-                 /\ gh' = (gh \ {OldFlag(w)}) \cup landFlags \cup {"crashAfterMarker"}
+                 /\ gh' = gh \cup landFlags \cup {"crashAfterMarker"}
                  /\ Bump(0, 0, 0, 0, 1)
                  /\ UNCHANGED nextTurn
 
@@ -672,7 +578,6 @@ CommitWrite(w) ==
 (* If-None-Match "*" for an absent head, If-Match on the ETag for a legacy *)
 (* head. A versioned or failed probe uploads nothing.                      *)
 LegacyProbe(w, kind) ==
-    /\ ("stale-probe" \in Hostile \/ ~(Fs /\ fsLockHolder # "none"))
     /\ CASE kind = "ckpt" -> wPhase[w] = "idle" /\ lockOwner # w /\ localDir[w] /\ ~localDirty[w] /\ legacyOps < MaxLegacyOps
          [] kind = "deh" -> wPhase[w] = "idle" /\ lockOwner # w /\ localDir[w] /\ ~localDirty[w] /\ legacyOps < MaxLegacyOps
          [] kind = "sweep_ckpt" -> wPhase[w] = "sweep_ckpt"
@@ -690,8 +595,7 @@ LegacyProbe(w, kind) ==
         /\ wCondEtag' = [wCondEtag EXCEPT ![w] =
                 IF ~ProbeThrows(p) /\ ResolvedProbe(p) = "legacy" THEN storeEtag ELSE 0]
     /\ IF kind \in {"ckpt", "deh"} THEN Bump(0, 0, 1, 0, 0) ELSE UNCHANGED counters
-    /\ gh' = gh \ {OldFlag(w)}
-    /\ UNCHANGED <<store, wDraining, local, wBaseVer, wTurnKey, wNextVer, lastHydrated, lockOwner, nextTurn, history>>
+    /\ UNCHANGED <<store, wDraining, local, wBaseVer, wTurnKey, wNextVer, lastHydrated, lockOwner, nextTurn, history, gh>>
 
 (* The step after a legacy path's probe: act on the probe result that the  *)
 (* worker holds (not on the head as it is now). A checkpoint uploads and   *)
@@ -703,7 +607,6 @@ LegacyProbe(w, kind) ==
 (* is written, the folder stays, the path reports the lost write.          *)
 LegacyStep(w) ==
     /\ wPhase[w] \in ProbedPhases
-    /\ (Fs => fsLockHolder = "none")
     /\ LET ph == wPhase[w]
            p == wProbeRes[w]
            isCkpt == ph \in {"ckpt_probed", "sweep_ckpt_probed"}
@@ -720,21 +623,9 @@ LegacyStep(w) ==
                        THEN {"versionedReplacedByLegacy"} \cup (IF isSweep THEN {"sweepOverwroteVersioned"} ELSE {})
                        ELSE {}
            failFlag == IF isCkpt THEN "checkpointUploadAfterFail" ELSE "dehydrateUploadAfterFail"
-           \* The head is still the one that the probe saw (the blob store's condition).
-           probeHolds ==
+           condOK ==
                 \/ (wCondKind[w] = "ifNoneMatch" /\ storeHead = "none")
                 \/ (wCondKind[w] = "ifMatch" /\ storeHead # "none" /\ storeEtag = wCondEtag[w])
-           \* The filesystem store's write checks, under its CAS lock, only that no versioned snapshot is stored
-           \* (session-store.ts writeLegacySnapshot).
-           condOK == IF Fs /\ Proposed # "fs-legacy-bound" THEN storeHead # "versioned" ELSE probeHolds
-           \* Issue #520: the upload puts the conversation of the earlier use back after a first turn's discard.
-           \* "Stale": the probe that allowed the upload is older than the discard.
-           cameBack ==
-                (IF "discardLanded" \in gh /\ basis[localContent[w]] \cap Earlier # {}
-                 THEN {"earlierCameBack"} \cup (IF OldFlag(w) \in gh THEN {"earlierCameBackStale"} ELSE {})
-                 ELSE {})
-                \cup (IF isSweep /\ "discardLanded" \in gh THEN {"sweepUploadAfterDiscard"} ELSE {})
-           g0 == gh \ {OldFlag(w)}
        IN
        /\ wProbeRes' = [wProbeRes EXCEPT ![w] = "none"]
        /\ wCondKind' = [wCondKind EXCEPT ![w] = "none"]
@@ -742,53 +633,51 @@ LegacyStep(w) ==
        /\ IF ProbeThrows(p) /\ failClosed THEN
               \* Fail closed: keep local dir, no upload.
               /\ wPhase' = [wPhase EXCEPT ![w] = IF isCkpt THEN afterCkpt ELSE afterDehFail]
-              /\ gh' = g0 \cup OutageFlag
-              /\ UNCHANGED <<store, local, counters, history, fsVars>>
+              /\ gh' = gh \cup OutageFlag
+              /\ UNCHANGED <<store, local, counters, history>>
           ELSE IF ProbeThrows(p) THEN
               \* Fail open (main / fault): upload the legacy blob without a known head.
               /\ PutLegacy(localContent[w], torn)
               /\ wPhase' = [wPhase EXCEPT ![w] = IF isCkpt THEN afterCkpt ELSE delPhase]
-              /\ gh' = g0 \cup {failFlag} \cup replaced \cup WentBack(upBasis)
-              /\ UNCHANGED <<local, counters, history, fsVars>>
+              /\ gh' = gh \cup {failFlag} \cup replaced \cup WentBack(upBasis)
+              /\ UNCHANGED <<local, counters, history>>
           ELSE IF ResolvedProbe(p) = "versioned" THEN
               \* Versioned head seen: no upload; a dehydrate releases the local files only.
               /\ wPhase' = [wPhase EXCEPT ![w] = IF isCkpt THEN afterCkpt ELSE delPhase]
-              /\ gh' = g0 \cup Add404(p)
-              /\ UNCHANGED <<store, local, counters, history, fsVars>>
+              /\ gh' = gh \cup Add404(p)
+              /\ UNCHANGED <<store, local, counters, history>>
           ELSE IF ~isCkpt /\ localTorn[w] = "noanchor" THEN
               \* dehydrate's layout check (waitForSessionSnapshot) refuses a folder without workspace.yaml.
               \* On the sweep's path, _dehydrateUnlocked then deletes the folder when its checkpoint did
               \* not throw (the checkpoint fallback); the model lets either happen.
               /\ \/ wPhase' = [wPhase EXCEPT ![w] = afterDehFail]
                  \/ (isSweep /\ wPhase' = [wPhase EXCEPT ![w] = delPhase])
-              /\ gh' = g0 \cup Add404(p)
-              /\ UNCHANGED <<store, local, counters, history, fsVars>>
+              /\ gh' = gh \cup Add404(p)
+              /\ UNCHANGED <<store, local, counters, history>>
           ELSE IF CondLegacy /\ ~condOK THEN
               \* Item 4: the head changed after the probe; the upload's condition fails (409/412).
               \* Nothing is written and the folder stays. _dehydrateUnlocked logs a lost checkpoint
               \* and goes on to its dehydrate, which probes again; a lost dehydrate throws.
               /\ wPhase' = [wPhase EXCEPT ![w] = IF isCkpt THEN afterCkpt ELSE afterDehFail]
-              /\ gh' = g0 \cup Add404(p) \cup {"legacyCondLost"}
-                   \cup (IF "discardLanded" \in gh THEN {"legacyLostAfterDiscard"} ELSE {})
-                   \cup (IF ~isCkpt /\ "discardLanded" \in gh THEN {"dehydrateLostAfterDiscard"} ELSE {})
-              /\ UNCHANGED <<store, local, counters, history, fsVars>>
+              /\ gh' = gh \cup Add404(p) \cup {"legacyCondLost"}
+              /\ UNCHANGED <<store, local, counters, history>>
           ELSE
               \* Absent or legacy probe (or other404 misread as absent): the legacy upload. Before
               \* the third pass it is unconditional; with it, the probe's condition holds here.
-              /\ IF Fs THEN PutLegacyFs(localContent[w], torn) ELSE (/\ PutLegacy(localContent[w], torn) /\ UNCHANGED fsVars)
+              /\ PutLegacy(localContent[w], torn)
               /\ committedContents' = IF storeHead # "versioned" /\ localContent[w] > 0 /\ ~torn
                                       THEN committedContents \cup {localContent[w]}
                                       ELSE committedContents
-              /\ saved' = IF torn \/ localContent[w] = 0 THEN saved ELSE saved \cup ({localContent[w]} \ Earlier)
+              /\ saved' = IF torn THEN saved ELSE saved \cup {localContent[w]}
               /\ UNCHANGED <<everVersioned, maxCommittedVer, maxCommittedContent, basis, landedKeys, local>>
               /\ \/ \* the reply arrives
                     /\ wPhase' = [wPhase EXCEPT ![w] = IF isCkpt THEN afterCkpt ELSE delPhase]
-                    /\ gh' = g0 \cup Add404(p) \cup replaced \cup WentBack(upBasis) \cup cameBack
+                    /\ gh' = gh \cup Add404(p) \cup replaced \cup WentBack(upBasis)
                     /\ UNCHANGED counters
                  \/ \* the upload landed and its reply is lost: dehydrate throws and keeps the folder
                     /\ ~isCkpt /\ HostileOn("reply-lost")
                     /\ wPhase' = [wPhase EXCEPT ![w] = afterDehFail]
-                    /\ gh' = g0 \cup Add404(p) \cup replaced \cup WentBack(upBasis) \cup cameBack \cup {"legacyReplyLost"}
+                    /\ gh' = gh \cup Add404(p) \cup replaced \cup WentBack(upBasis) \cup {"legacyReplyLost"}
                     /\ Bump(0, 0, 0, 0, 1)
     /\ UNCHANGED <<wDraining, wBaseVer, wTurnKey, wNextVer, lastHydrated, lockOwner, nextTurn>>
 
@@ -1033,7 +922,6 @@ HydrateBegin(w, kind) ==
     /\ hydContent' = [hydContent EXCEPT ![w] = storeContent]
     /\ hydVer' = [hydVer EXCEPT ![w] = IF storeHead = "versioned" THEN storeVer ELSE 0]
     /\ hydTorn' = [hydTorn EXCEPT ![w] = storeTorn]
-    /\ hydPreDiscard' = [hydPreDiscard EXCEPT ![w] = D520 /\ "discardLanded" \notin gh /\ storeContent \in Earlier]
     /\ Bump(0, 0, 0, 0, 1)
     /\ UNCHANGED <<store, wProbeRes, wDraining, commitCtx, lastHydrated, lockOwner, nextTurn, history>>
 
@@ -1050,7 +938,7 @@ ReapRoot(w) ==
        THEN hydRoot' = [hydRoot EXCEPT ![w] = "taken"]
        ELSE \E r \in {"damaged", "taken"} : hydRoot' = [hydRoot EXCEPT ![w] = r]
     /\ UNCHANGED <<store, wPhase, wProbeRes, wDraining, local, commitCtx, lastHydrated, hydContent, hydVer, hydTorn,
-                   hydPreDiscard, lockOwner, nextTurn, counters, history, gh>>
+                   lockOwner, nextTurn, counters, history, gh>>
 
 (* The hydrate installs its temp root (session-store.ts swapInSessionDir). *)
 (* With the third pass the old folder leaves the session's name, then the  *)
@@ -1070,7 +958,7 @@ HydrateInstall(w) ==
            m == IF swap THEN hydVer[w] ELSE 0
            h == IF swap /\ hydVer[w] > 0 THEN hydContent[w] ELSE 0
            returned ==
-                (IF hydContent[w] > 0 /\ hydContent[w] \notin committedContents THEN {"hydratedUncommitted"}
+                (IF hydContent[w] \notin committedContents THEN {"hydratedUncommitted"}
                  ELSE IF hydVer[w] > 0 THEN {"hydratedCommitted"} ELSE {})
                 \cup (IF hydTorn[w] THEN {"hydratedTorn"} ELSE {})
        IN
@@ -1079,12 +967,10 @@ HydrateInstall(w) ==
        /\ hydContent' = [hydContent EXCEPT ![w] = 0]
        /\ hydVer' = [hydVer EXCEPT ![w] = 0]
        /\ hydTorn' = [hydTorn EXCEPT ![w] = FALSE]
-       /\ hydPreDiscard' = [hydPreDiscard EXCEPT ![w] = FALSE]
        /\ CASE hydRoot[w] = "live" ->
                 /\ SetLocal(w, hydContent[w], m, h, FALSE)
                 /\ lastHydrated' = [lastHydrated EXCEPT ![w] = hydContent[w]]
                 /\ gh' = gh \cup returned \cup {"slowHydrateInstalled"} \cup DeleteFlags(w)
-                     \cup (IF hydPreDiscard[w] /\ "discardLanded" \in gh THEN {"hydrateSpanAcrossDiscard"} ELSE {})
             [] hydRoot[w] = "damaged" ->
                 /\ localDir' = [localDir EXCEPT ![w] = TRUE]
                 /\ localContent' = [localContent EXCEPT ![w] = hydContent[w]]
@@ -1104,725 +990,32 @@ HydrateInstall(w) ==
                 /\ UNCHANGED lastHydrated
     /\ UNCHANGED <<store, wProbeRes, wDraining, commitCtx, lockOwner, nextTurn, counters, history>>
 
------------------------------------------------------------------------------
-(* Physical two-step filesystem commit under scoped fsLockHolder           *)
-(* (session-store.ts commitSnapshot lines 880-940). Unlocked readers and   *)
-(* CMS run freely between FsCommitRenameTar and FsCommitRenameMeta.        *)
-
-FsCommitRenameTar(w) ==
-    /\ Fs /\ fsLockHolder = "none"
-    /\ wPhase[w] = "turn_running" /\ lockOwner = w
-    /\ IF storeHead = "versioned" /\ storeTurnKey = wTurnKey[w] /\ (storeVer = wBaseVer[w] + 1 \/ NoHead(w)) THEN
-           /\ wPhase' = [wPhase EXCEPT ![w] = "idle"]
-           /\ lockOwner' = Release(w)
-           /\ SetLocal(w, storeContent, storeVer, storeContent, FALSE)
-           /\ nextTurn' = IF TurnOf(wTurnKey[w]) = nextTurn THEN nextTurn + 1 ELSE nextTurn
-           /\ lastHydrated' = [lastHydrated EXCEPT ![w] = storeContent]
-           /\ gh' = gh \cup HydrateFlags
-           /\ UNCHANGED <<store, wProbeRes, wDraining, commitCtx, counters, history, fsVars>>
-       ELSE IF storeHead # "none" /\ (storeVer # wBaseVer[w] \/ NoHead(w)) THEN
-           /\ wPhase' = [wPhase EXCEPT ![w] = "idle"]
-           /\ lockOwner' = Release(w)
-           /\ UNCHANGED <<store, wProbeRes, wDraining, local, commitCtx, lastHydrated, nextTurn, counters, history, gh, fsVars>>
-       ELSE
-           LET nv == IF storeHead = "none" THEN wBaseVer[w] + 1 ELSE storeVer + 1
-               nc == localContent[w]
-               nt == [fsTars EXCEPT ![nv] = [present |-> TRUE, content |-> nc, torn |-> FALSE]]
-           IN
-           /\ fsLockHolder' = w
-           /\ fsTars' = nt
-           /\ SyncStoreFromFs(fsMeta, nt, storeEtag)
-           /\ wPhase' = [wPhase EXCEPT ![w] = "fs_commit_tar"]
-           /\ wNextVer' = [wNextVer EXCEPT ![w] = nv]
-           /\ UNCHANGED <<fsMeta, fsEpochLeftover, wFsPlan, wFsTarSlot, wProbeRes, wDraining, local,
-                          wBaseVer, wTurnKey, wCondKind, wCondEtag, lastHydrated, lockOwner, nextTurn, counters, history, gh>>
-
-FsCommitRenameMeta(w) ==
-    /\ Fs /\ wPhase[w] = "fs_commit_tar"
-    /\ \/ /\ (HostileOn("crash") \/ HostileOn("unlink-fail"))
-          /\ fsLockHolder' = IF fsLockHolder = w THEN "none" ELSE fsLockHolder
-          /\ wPhase' = [wPhase EXCEPT ![w] = "idle"]
-          /\ lockOwner' = Release(w)
-          /\ wNextVer' = [wNextVer EXCEPT ![w] = 0]
-          /\ Bump(0, 0, 0, 0, 1)
-          /\ UNCHANGED <<store, fsMeta, fsTars, fsEpochLeftover, wFsPlan, wFsTarSlot, wProbeRes, wDraining,
-                         local, wBaseVer, wTurnKey, wCondKind, wCondEtag, lastHydrated, nextTurn, history, gh>>
-       \/ LET nv == wNextVer[w]
-              nc == localContent[w]
-              ne == storeEtag + 1
-              prevSlot == FsSlotOf(fsMeta)
-              nm == [present |-> TRUE, ver |-> nv, key |-> wTurnKey[w], hash |-> nc, tarVer |-> nv, etag |-> ne]
-              nt == IF fsMeta.present /\ prevSlot # nv
-                    THEN [fsTars EXCEPT ![prevSlot] = EmptyFsTar]
-                    ELSE fsTars
-              regressed == everVersioned /\ (nv < maxCommittedVer \/ (nv = maxCommittedVer /\ nc # maxCommittedContent))
-              landFlags ==
-                   (IF regressed THEN {"versionedRegressed"} ELSE {})
-                   \cup WentBack(basis[nc])
-                   \cup (IF wTurnKey[w] \in landedKeys THEN {"turnSavedTwice"} ELSE {})
-                   \cup (IF "discardLanded" \in gh /\ basis[nc] \cap Earlier # {} THEN {"earlierCameBack"} ELSE {})
-          IN
-          /\ fsMeta' = nm
-          /\ fsTars' = nt
-          /\ fsLockHolder' = IF fsLockHolder = w THEN "none" ELSE fsLockHolder
-          /\ SyncStoreFromFs(nm, nt, ne)
-          /\ everVersioned' = TRUE
-          /\ maxCommittedVer' = Max2(maxCommittedVer, nv)
-          /\ maxCommittedContent' = IF nv > maxCommittedVer THEN nc ELSE maxCommittedContent
-          /\ committedContents' = committedContents \cup {nc}
-          /\ saved' = saved \cup {nc}
-          /\ landedKeys' = landedKeys \cup {wTurnKey[w]}
-          /\ wNextVer' = [wNextVer EXCEPT ![w] = 0]
-          /\ UNCHANGED <<fsEpochLeftover, wFsPlan, wFsTarSlot, wProbeRes, wDraining, wBaseVer, wTurnKey,
-                         wCondKind, wCondEtag, lastHydrated, basis>>
-          /\ \/ /\ SetLocal(w, nc, nv, nc, FALSE)
-                /\ wPhase' = [wPhase EXCEPT ![w] = "idle"]
-                /\ lockOwner' = Release(w)
-                /\ nextTurn' = IF TurnOf(wTurnKey[w]) = nextTurn THEN nextTurn + 1 ELSE nextTurn
-                /\ gh' = gh \cup landFlags
-                /\ UNCHANGED counters
-             \/ /\ HostileOn("crash")
-                /\ wPhase' = [wPhase EXCEPT ![w] = "idle"]
-                /\ lockOwner' = Release(w)
-                /\ gh' = gh \cup landFlags \cup {"crashAfterMarker"}
-                /\ Bump(0, 0, 0, 0, 1)
-                /\ UNCHANGED <<local, nextTurn>>
-
------------------------------------------------------------------------------
-(* Issue #520 (modes "pr525" and "d520"): split-step first-turn start,     *)
-(* conditional discard (Blob / physical FS / compat stores), open,         *)
-(* failed-open recovery, turn start, and stopped first turn.               *)
-
-ClearFoundMeta(w) ==
-    /\ wFoundKind' = [wFoundKind EXCEPT ![w] = "none"]
-    /\ wFoundVer' = [wFoundVer EXCEPT ![w] = 0]
-    /\ wFoundKey' = [wFoundKey EXCEPT ![w] = 0]
-    /\ wFoundEtag' = [wFoundEtag EXCEPT ![w] = 0]
-    /\ wProbeOwnKey' = [wProbeOwnKey EXCEPT ![w] = FALSE]
-
-ClearFound(w) ==
-    /\ ClearFoundMeta(w)
-    /\ wNewC' = [wNewC EXCEPT ![w] = 0]
-
-ClearFsWork(w) ==
-    /\ wFsPlan' = [wFsPlan EXCEPT ![w] = <<>>]
-    /\ wFsTarSlot' = [wFsTarSlot EXCEPT ![w] = 0]
-    /\ fsLockHolder' = IF fsLockHolder = w THEN "none" ELSE fsLockHolder
-
-FtEnd(w) ==
-    /\ wPhase' = [wPhase EXCEPT ![w] = "idle"]
-    /\ lockOwner' = Release(w)
-    /\ ClearFound(w)
-    /\ wBaseVer' = [wBaseVer EXCEPT ![w] = 0]
-    /\ wTurnKey' = [wTurnKey EXCEPT ![w] = 0]
-    /\ wCondKind' = [wCondKind EXCEPT ![w] = "none"]
-    /\ wCondEtag' = [wCondEtag EXCEPT ![w] = 0]
-    /\ wNextVer' = [wNextVer EXCEPT ![w] = 0]
-    /\ wProbeRes' = [wProbeRes EXCEPT ![w] = "none"]
-
-FtTake(w) ==
-    /\ D520 /\ wPhase[w] = "idle" /\ lockOwner = "none" /\ nextTurn = 1
-    /\ turnStarts < MaxStarts
-    /\ wPhase' = [wPhase EXCEPT ![w] = IF CustomLegacy \/ NoSnapshot THEN "ft_open" ELSE "ft_taken"]
-    /\ lockOwner' = w
-    /\ wTurnKey' = [wTurnKey EXCEPT ![w] = IF CustomLegacy \/ NoSnapshot THEN 0 ELSE firstKey]
-    /\ wNewC' = [wNewC EXCEPT ![w] = 2 + turnStarts]
-    /\ Bump(0, 1, 0, 0, 0)
-    /\ UNCHANGED <<store, wProbeRes, wDraining, local, wBaseVer, wCondKind, wCondEtag, wNextVer, lastHydrated,
-                   nextTurn, history, gh, wFoundKind, wFoundVer, wFoundKey, wFoundEtag, wProbeOwnKey, turnHigh,
-                   firstKey, inflightDel, crashedFtC, fsVars>>
-
-FtProbe(w) ==
-    /\ wPhase[w] = "ft_taken"
-    /\ \E p \in ProbeOutcomes(storeHead) :
-        IF ProbeThrows(p) THEN
-            /\ FtEnd(w)
-            /\ gh' = gh \cup OutageFlag
-            /\ UNCHANGED <<store, wDraining, local, lastHydrated,
-                           nextTurn, counters, history, turnHigh, firstKey, inflightDel, crashedFtC, fsVars>>
-        ELSE
-            LET rp == ResolvedProbe(p)
-                ownProbe == rp = "versioned" /\ storeTurnKey = wTurnKey[w]
-            IN
-            IF rp = "absent" THEN
-                /\ wBaseVer' = [wBaseVer EXCEPT ![w] = IF Trusted(w) THEN localMarker[w] ELSE 0]
-                /\ wPhase' = [wPhase EXCEPT ![w] = "ft_open"]
-                /\ gh' = gh \cup Add404(p)
-                /\ UNCHANGED <<store, wProbeRes, wDraining, local, wTurnKey, wCondKind, wCondEtag, wNextVer,
-                               lastHydrated, lockOwner, nextTurn, counters, history, found, wProbeOwnKey,
-                               turnHigh, firstKey, inflightDel, crashedFtC, fsVars>>
-            ELSE IF Warm(w, rp) /\ ~ownProbe THEN
-                /\ wBaseVer' = [wBaseVer EXCEPT ![w] = IF rp = "versioned" THEN localMarker[w] ELSE 0]
-                /\ IF CustomNoDiscard THEN
-                       /\ wPhase' = [wPhase EXCEPT ![w] = "ft_open"]
-                       /\ UNCHANGED <<wFoundKind, wFoundVer, wFoundKey, wFoundEtag>>
-                   ELSE
-                       /\ wFoundKind' = [wFoundKind EXCEPT ![w] = storeHead]
-                       /\ wFoundVer' = [wFoundVer EXCEPT ![w] = storeVer]
-                       /\ wFoundKey' = [wFoundKey EXCEPT ![w] = storeTurnKey]
-                       /\ wFoundEtag' = [wFoundEtag EXCEPT ![w] = storeEtag]
-                       /\ wPhase' = [wPhase EXCEPT ![w] = "ft_rm_dir"]
-                /\ gh' = gh \cup Add404(p)
-                /\ UNCHANGED <<store, wProbeRes, wDraining, local, wTurnKey, wCondKind, wCondEtag, wNextVer,
-                               lastHydrated, lockOwner, nextTurn, counters, history, wNewC, wProbeOwnKey,
-                               turnHigh, firstKey, inflightDel, crashedFtC, fsVars>>
-            ELSE
-                /\ wProbeOwnKey' = [wProbeOwnKey EXCEPT ![w] = ownProbe]
-                /\ wPhase' = [wPhase EXCEPT ![w] = "ft_restore"]
-                /\ gh' = gh \cup Add404(p)
-                /\ UNCHANGED <<store, wProbeRes, wDraining, local, wBaseVer, wTurnKey, wCondKind, wCondEtag, wNextVer,
-                               lastHydrated, lockOwner, nextTurn, counters, history, found, turnHigh, firstKey,
-                               inflightDel, crashedFtC, fsVars>>
-
-FtRestore(w) ==
-    /\ wPhase[w] = "ft_restore"
-    /\ (Fs => fsLockHolder = "none")
-    /\ \/ /\ (storeHead = "none" \/ AllowStorageFault \/ (Fs /\ FsTornOf(fsMeta, fsTars)))
-          /\ FtEnd(w)
-          /\ UNCHANGED <<store, wDraining, local, lastHydrated, gh,
-                         nextTurn, counters, history, turnHigh, firstKey, inflightDel, crashedFtC, fsVars>>
-       \/ /\ storeHead # "none" /\ ~(Fs /\ FsTornOf(fsMeta, fsTars))
-          /\ LET isV == storeHead = "versioned"
-                 ownKey == isV /\ storeTurnKey = wTurnKey[w]
-             IN
-             IF wProbeOwnKey[w] /\ ownKey THEN
-                 /\ SetLocal(w, storeContent, storeVer, storeContent, FALSE)
-                 /\ lastHydrated' = [lastHydrated EXCEPT ![w] = storeContent]
-                 /\ \/ /\ nextTurn' = IF TurnOf(wTurnKey[w]) = nextTurn THEN nextTurn + 1 ELSE nextTurn
-                       /\ FtEnd(w)
-                       /\ gh' = gh \cup HydrateFlags \cup DeleteFlags(w) \cup {"recoveredCommitted"}
-                       /\ UNCHANGED <<store, wDraining, counters, history,
-                                      turnHigh, firstKey, inflightDel, crashedFtC, fsVars>>
-                    \/ /\ HostileOn("own-key-rerun")
-                       /\ wBaseVer' = [wBaseVer EXCEPT ![w] = storeVer]
-                       /\ wProbeOwnKey' = [wProbeOwnKey EXCEPT ![w] = FALSE]
-                       /\ IF CustomNoDiscard THEN
-                              /\ wPhase' = [wPhase EXCEPT ![w] = "ft_open"]
-                              /\ UNCHANGED <<wFoundKind, wFoundVer, wFoundKey, wFoundEtag>>
-                          ELSE
-                              /\ wFoundKind' = [wFoundKind EXCEPT ![w] = storeHead]
-                              /\ wFoundVer' = [wFoundVer EXCEPT ![w] = storeVer]
-                              /\ wFoundKey' = [wFoundKey EXCEPT ![w] = storeTurnKey]
-                              /\ wFoundEtag' = [wFoundEtag EXCEPT ![w] = storeEtag]
-                              /\ wPhase' = [wPhase EXCEPT ![w] = "ft_rm_dir"]
-                       /\ gh' = gh \cup HydrateFlags \cup DeleteFlags(w)
-                       /\ Bump(0, 0, 0, 0, 1)
-                       /\ UNCHANGED <<store, wProbeRes, wDraining, wTurnKey, wCondKind, wCondEtag, wNextVer,
-                                      lockOwner, nextTurn, history, wNewC, turnHigh, firstKey, inflightDel, crashedFtC, fsVars>>
-             ELSE
-                 /\ SetLocal(w, storeContent, IF isV THEN storeVer ELSE 0, IF isV THEN storeContent ELSE 0, FALSE)
-                 /\ lastHydrated' = [lastHydrated EXCEPT ![w] = storeContent]
-                 /\ wBaseVer' = [wBaseVer EXCEPT ![w] = IF isV THEN storeVer ELSE 0]
-                 /\ wProbeOwnKey' = [wProbeOwnKey EXCEPT ![w] = FALSE]
-                 /\ IF CustomNoDiscard THEN
-                        /\ wPhase' = [wPhase EXCEPT ![w] = "ft_open"]
-                        /\ UNCHANGED <<wFoundKind, wFoundVer, wFoundKey, wFoundEtag>>
-                    ELSE
-                        /\ wFoundKind' = [wFoundKind EXCEPT ![w] = storeHead]
-                        /\ wFoundVer' = [wFoundVer EXCEPT ![w] = storeVer]
-                        /\ wFoundKey' = [wFoundKey EXCEPT ![w] = storeTurnKey]
-                        /\ wFoundEtag' = [wFoundEtag EXCEPT ![w] = storeEtag]
-                        /\ wPhase' = [wPhase EXCEPT ![w] = "ft_rm_dir"]
-                 /\ gh' = gh \cup HydrateFlags \cup DeleteFlags(w)
-                      \cup (IF ~wProbeOwnKey[w] /\ ownKey THEN {"foreignHeadOwnKeyHydrate"} ELSE {})
-                 /\ UNCHANGED <<store, wProbeRes, wDraining, wTurnKey, wCondKind, wCondEtag, wNextVer,
-                                lockOwner, nextTurn, counters, history, wNewC, turnHigh, firstKey,
-                                inflightDel, crashedFtC, fsVars>>
-
-FtRemoveDir(w) ==
-    /\ wPhase[w] = "ft_rm_dir"
-    /\ \/ /\ AllowStorageFault
-          /\ FtEnd(w)
-          /\ UNCHANGED <<store, wDraining, local, lastHydrated, nextTurn, counters, history, gh,
-                         turnHigh, firstKey, inflightDel, crashedFtC, fsVars>>
-       \/ /\ ClearLocal(w)
-          /\ wPhase' = [wPhase EXCEPT ![w] = "ft_row"]
-          /\ gh' = gh \cup DeleteFlags(w)
-          /\ UNCHANGED <<store, wProbeRes, wDraining, commitCtx, lastHydrated, lockOwner, nextTurn, counters,
-                         history, found, wProbeOwnKey, turnHigh, firstKey, inflightDel, crashedFtC, fsVars>>
-
-FtReadRow(w) ==
-    /\ wPhase[w] = "ft_row"
-    /\ \/ /\ (AllowStorageFault \/ HostileOn("cms-fail"))
-          /\ FtEnd(w)
-          /\ IF "cms-fail" \in Hostile /\ ~AllowStorageFault THEN Bump(0, 0, 0, 0, 1) ELSE UNCHANGED counters
-          /\ UNCHANGED <<store, wDraining, local, lastHydrated, gh,
-                         nextTurn, history, turnHigh, firstKey, inflightDel, crashedFtC, fsVars>>
-       \/ /\ HostileOn("deleted-row") /\ Fault # "discard-no-row-check"
-          /\ wPhase' = [wPhase EXCEPT ![w] = "ft_open"]
-          /\ ClearFoundMeta(w)
-          /\ Bump(0, 0, 0, 0, 1)
-          /\ gh' = gh \cup {"discardSkippedDeletedRow"}
-          /\ UNCHANGED <<store, wProbeRes, wDraining, local, commitCtx, lastHydrated, lockOwner, nextTurn,
-                         history, wNewC, turnHigh, firstKey, inflightDel, crashedFtC, fsVars>>
-       \/ /\ turnHigh > 0 /\ Fault # "discard-no-row-check"
-          /\ wPhase' = [wPhase EXCEPT ![w] = "ft_open"]
-          /\ ClearFoundMeta(w)
-          /\ gh' = gh \cup {"discardSkippedLaterTurn"}
-          /\ UNCHANGED <<store, wProbeRes, wDraining, local, commitCtx, lastHydrated, lockOwner, nextTurn,
-                         counters, history, wNewC, turnHigh, firstKey, inflightDel, crashedFtC, fsVars>>
-       \/ /\ ~(turnHigh > 0 /\ Fault # "discard-no-row-check")
-          /\ IF wFoundKey[w] > 0 /\ wFoundKey[w] = wTurnKey[w] THEN
-                 /\ wPhase' = [wPhase EXCEPT ![w] = "ft_open"]
-                 /\ ClearFoundMeta(w)
-             ELSE
-                 /\ wPhase' = [wPhase EXCEPT ![w] = "ft_discard"]
-                 /\ UNCHANGED <<wFoundKind, wFoundVer, wFoundKey, wFoundEtag, wProbeOwnKey>>
-          /\ UNCHANGED <<store, wProbeRes, wDraining, local, commitCtx, lastHydrated, lockOwner, nextTurn,
-                         counters, history, gh, wNewC, turnHigh, firstKey, inflightDel, crashedFtC, fsVars>>
-
-SameAsFound(w) ==
-    /\ storeHead # "none"
-    /\ \/ Fault = "discard-no-compare"
-       \/ /\ storeVer = wFoundVer[w] /\ storeTurnKey = wFoundKey[w]
-          /\ (Proposed = "found-etag" => storeEtag = wFoundEtag[w])
-
-ProtectedContent ==
-    storeContent \in saved
-    \/ (storeHead = "versioned" /\ storeTurnKey > 0)
-    \/ (storeHead # "none" /\ basis[storeContent] \cap saved # {})
-
-DiscardFlagsFor(w, fEtag) ==
-    {"discardLanded"} \cup ProbesNowOld
-    \cup (IF ProtectedContent THEN {"discardedSavedTurn"} ELSE {})
-    \cup (IF storeEtag # fEtag THEN {"discardedNotFound"} ELSE {})
-    \cup (IF crashedFtC > 0 /\ wNewC[w] > crashedFtC THEN {"discardAfterCrash"} ELSE {})
-
-RemoveStored ==
-    /\ storeHead' = "none"
-    /\ storeVer' = 0
-    /\ storeContent' = 0
-    /\ storeTurnKey' = 0
-    /\ storeTorn' = FALSE
-    /\ UNCHANGED storeEtag
-
-FtDiscardHead(w) ==
-    /\ wPhase[w] = "ft_discard" /\ Store = "blob"
-    /\ \E p \in ProbeOutcomes(storeHead) :
-        IF ProbeThrows(p) THEN
-            /\ FtEnd(w)
-            /\ gh' = gh \cup OutageFlag
-            /\ UNCHANGED <<store, wDraining, local, lastHydrated,
-                           nextTurn, counters, history, turnHigh, firstKey, inflightDel, crashedFtC, fsVars>>
-        ELSE IF ~SameAsFound(w) THEN
-            /\ wPhase' = [wPhase EXCEPT ![w] = "ft_open"]
-            /\ ClearFoundMeta(w)
-            /\ gh' = gh \cup {"discardRefused"} \cup (IF storeHead = "none" THEN {"discardFoundGone"} ELSE {})
-            /\ UNCHANGED <<store, wProbeRes, wDraining, local, commitCtx, lastHydrated, lockOwner, nextTurn,
-                           counters, history, wNewC, turnHigh, firstKey, inflightDel, crashedFtC, fsVars>>
-        ELSE
-            /\ \/ /\ wPhase' = [wPhase EXCEPT ![w] = "ft_delete"]
-                  /\ wCondKind' = [wCondKind EXCEPT ![w] = "ifMatch"]
-                  /\ wCondEtag' = [wCondEtag EXCEPT ![w] = storeEtag]
-                  /\ UNCHANGED <<counters, gh, wFoundKind, wFoundVer, wFoundKey, wFoundEtag, wProbeOwnKey>>
-               \/ /\ HostileOn("missing-etag")
-                  /\ wPhase' = [wPhase EXCEPT ![w] = "ft_open"]
-                  /\ ClearFoundMeta(w)
-                  /\ Bump(0, 0, 0, 0, 1)
-                  /\ gh' = gh \cup {"discardRefused", "discardMissingEtag"}
-                  /\ UNCHANGED <<wCondKind, wCondEtag>>
-            /\ UNCHANGED <<store, wProbeRes, wDraining, local, wBaseVer, wTurnKey, wNextVer, lastHydrated,
-                           lockOwner, nextTurn, history, wNewC, turnHigh, firstKey, inflightDel, crashedFtC, fsVars>>
-
-FtDiscardDelete(w) ==
-    /\ Store = "blob" /\ wPhase[w] \in {"ft_delete", "ft_delete_retry"}
-    /\ \/ /\ AllowStorageFault
-          /\ FtEnd(w)
-          /\ gh' = gh \cup {"discardFailed"}
-          /\ UNCHANGED <<store, wDraining, local, lastHydrated,
-                         nextTurn, counters, history, turnHigh, firstKey, inflightDel, crashedFtC, fsVars>>
-       \/ /\ wPhase[w] = "ft_delete" /\ ~inflightDel.active /\ HostileOn("crash")
-          /\ inflightDel' = [active |-> TRUE, etag |-> wCondEtag[w], foundEtag |-> wFoundEtag[w],
-                             noEtag |-> (Fault = "discard-no-etag"), attemptC |-> wNewC[w]]
-          /\ crashedFtC' = IF crashedFtC = 0 THEN wNewC[w] ELSE crashedFtC
-          /\ FtEnd(w)
-          /\ Bump(0, 0, 0, 0, 1)
-          /\ gh' = gh \cup {"crashInFirstTurn"}
-          /\ UNCHANGED <<store, wDraining, local, lastHydrated,
-                         nextTurn, history, turnHigh, firstKey, fsVars>>
-       \/ LET condOK == storeHead # "none" /\ (Fault = "discard-no-etag" \/ storeEtag = wCondEtag[w])
-              is412 == storeHead # "none" /\ storeEtag # wCondEtag[w]
-              is404 == storeHead = "none"
-          IN
-          IF ~condOK THEN
-              /\ wPhase' = [wPhase EXCEPT ![w] = "ft_open"]
-              /\ ClearFoundMeta(w)
-              /\ wCondKind' = [wCondKind EXCEPT ![w] = "none"]
-              /\ wCondEtag' = [wCondEtag EXCEPT ![w] = 0]
-              /\ gh' = gh
-                   \cup (IF is412 THEN {"discardCondRefused"} ELSE {})
-                   \cup (IF wPhase[w] = "ft_delete_retry" /\ is404 THEN {"discardRetryGone"} ELSE {})
-                   \cup (IF storeHead = "versioned" /\ storeTurnKey = wTurnKey[w] THEN {"discardLostToCommit"} ELSE {})
-                   \cup (IF storeHead = "legacy" THEN {"discardLostToLegacy"} ELSE {})
-              /\ UNCHANGED <<store, wProbeRes, wDraining, local, wBaseVer, wTurnKey, wNextVer, lastHydrated,
-                             lockOwner, nextTurn, counters, history, wNewC, turnHigh, firstKey, inflightDel, crashedFtC, fsVars>>
-          ELSE
-              /\ RemoveStored
-              /\ UNCHANGED <<wDraining, lastHydrated, nextTurn, history,
-                             turnHigh, firstKey, inflightDel, fsVars>>
-              /\ \/ /\ wPhase' = [wPhase EXCEPT ![w] = "ft_open"]
-                    /\ ClearFoundMeta(w)
-                    /\ wCondKind' = [wCondKind EXCEPT ![w] = "none"]
-                    /\ wCondEtag' = [wCondEtag EXCEPT ![w] = 0]
-                    /\ gh' = gh \cup DiscardFlagsFor(w, wFoundEtag[w])
-                    /\ UNCHANGED <<wProbeRes, local, wBaseVer, wTurnKey, wNextVer, lockOwner, counters, wNewC, crashedFtC>>
-                 \/ /\ HostileOn("reply-lost")
-                    /\ wPhase' = [wPhase EXCEPT ![w] = "ft_delete_retry"]
-                    /\ gh' = gh \cup DiscardFlagsFor(w, wFoundEtag[w]) \cup {"discardReplyLost"}
-                    /\ Bump(0, 0, 0, 0, 1)
-                    /\ UNCHANGED <<wProbeRes, local, wBaseVer, wTurnKey, wNextVer, wCondKind, wCondEtag, lockOwner,
-                                   found, wProbeOwnKey, crashedFtC>>
-                 \/ /\ (HostileOn("reply-lost") \/ HostileOn("crash"))
-                    /\ crashedFtC' = IF HostileOn("crash") /\ crashedFtC = 0 THEN wNewC[w] ELSE crashedFtC
-                    /\ FtEnd(w)
-                    /\ gh' = gh \cup DiscardFlagsFor(w, wFoundEtag[w]) \cup {"discardReplyLost"}
-                         \cup (IF HostileOn("crash") THEN {"crashInFirstTurn"} ELSE {})
-                    /\ Bump(0, 0, 0, 0, 1)
-                    /\ UNCHANGED local
-
-InflightDeleteLand ==
-    /\ Store = "blob" /\ inflightDel.active
-    /\ inflightDel' = EmptyInflight
-    /\ LET condOK == storeHead # "none" /\ (inflightDel.noEtag \/ storeEtag = inflightDel.etag)
-           newerRetryActive ==
-                \E v \in Workers : wPhase[v] \in FtPhases \cup {"turn_running", "commit_probed"}
-                    /\ (wNewC[v] > inflightDel.attemptC \/ (wPhase[v] \in {"turn_running", "commit_probed"} /\ localContent[v] > inflightDel.attemptC))
-       IN
-       IF ~condOK THEN
-           /\ gh' = gh \cup (IF newerRetryActive THEN {"inflightDeleteAfterRetry"} ELSE {})
-           /\ UNCHANGED store
-       ELSE
-           /\ RemoveStored
-           /\ gh' = gh \cup {"discardLanded"} \cup ProbesNowOld
-                \cup (IF newerRetryActive THEN {"inflightDeleteAfterRetry"} ELSE {})
-                \cup (IF ProtectedContent THEN {"discardedSavedTurn"} ELSE {})
-                \cup (IF storeEtag # inflightDel.foundEtag THEN {"discardedNotFound"} ELSE {})
-    /\ UNCHANGED <<wPhase, wProbeRes, wDraining, local, commitCtx, lastHydrated, lockOwner, nextTurn,
-                   counters, history, found, wProbeOwnKey, turnHigh, firstKey, crashedFtC, fsVars>>
-
-FtDiscardFsProbe(w) ==
-    /\ Fs /\ wPhase[w] = "ft_discard" /\ fsLockHolder = "none"
-    /\ IF ~SameAsFound(w) THEN
-           /\ wPhase' = [wPhase EXCEPT ![w] = "ft_open"]
-           /\ ClearFoundMeta(w)
-           /\ gh' = gh \cup {"discardRefused"} \cup (IF storeHead = "none" THEN {"discardFoundGone"} ELSE {})
-           /\ UNCHANGED <<store, wProbeRes, wDraining, local, commitCtx, lastHydrated, lockOwner, nextTurn,
-                          counters, history, wNewC, turnHigh, firstKey, inflightDel, crashedFtC, fsVars>>
-       ELSE
-           LET slot == FsSlotOf(fsMeta)
-               hasTarFile == fsMeta.present /\ fsMeta.tarVer > 0
-               plan ==
-                   IF ~hasTarFile THEN <<"legacyTar", "meta">>
-                   ELSE IF ~MetaBeforeArchive THEN
-                       IF "epoch-leftover" \in Hostile THEN <<"curTar", "meta", "epochLeftover">>
-                       ELSE <<"curTar", "legacyTar", "meta">>
-                   ELSE
-                       IF "epoch-leftover" \in Hostile THEN <<"meta", "curTar", "epochLeftover">>
-                       ELSE <<"legacyTar", "meta", "curTar">>
-           IN
-           /\ fsLockHolder' = w
-           /\ wFsTarSlot' = [wFsTarSlot EXCEPT ![w] = slot]
-           /\ wFsPlan' = [wFsPlan EXCEPT ![w] = plan]
-           /\ wPhase' = [wPhase EXCEPT ![w] = "ft_fs_unlink"]
-           /\ UNCHANGED <<store, fsMeta, fsTars, fsEpochLeftover, wProbeRes, wDraining, local, commitCtx,
-                          lastHydrated, lockOwner, nextTurn, counters, history, gh, found, wProbeOwnKey,
-                          turnHigh, firstKey, inflightDel, crashedFtC>>
-
-FsLockReap(w) ==
-    /\ Fs /\ wPhase[w] = "ft_fs_unlink" /\ fsLockHolder = w
-    /\ HostileOn("fs-lock-lost")
-    /\ fsLockHolder' = "none"
-    /\ gh' = gh \cup {"fsLockLost"}
-    /\ Bump(0, 0, 0, 0, 1)
-    /\ UNCHANGED <<store, fsMeta, fsTars, fsEpochLeftover, wFsPlan, wFsTarSlot, wPhase, wProbeRes, wDraining,
-                   local, commitCtx, lastHydrated, lockOwner, nextTurn, history, found, wProbeOwnKey,
-                   turnHigh, firstKey, inflightDel, crashedFtC>>
-
-FtDiscardFsUnlink(w) ==
-    /\ Fs /\ wPhase[w] = "ft_fs_unlink"
-    /\ IF wFsPlan[w] = <<>> THEN
-           LET stillVisible ==
-                   storeHead # "none" /\ storeVer = wFoundVer[w]
-                   /\ storeTurnKey = wFoundKey[w] /\ storeEtag = wFoundEtag[w]
-               replacementOrphan ==
-                   ~fsMeta.present /\ \E p \in 1..MaxVer : p # wFsTarSlot[w] /\ fsTars[p].present
-           IN
-           /\ ClearFsWork(w)
-           /\ ClearFoundMeta(w)
-           /\ wPhase' = [wPhase EXCEPT ![w] = "ft_open"]
-           /\ gh' = gh
-                \cup (IF stillVisible THEN {"discardReportedKept"} ELSE {})
-                \cup (IF fsLockHolder # w /\ replacementOrphan THEN {"fsOrphanAfterReap"} ELSE {})
-           /\ UNCHANGED <<store, fsMeta, fsTars, fsEpochLeftover, wProbeRes, wDraining, local, commitCtx,
-                          lastHydrated, lockOwner, nextTurn, counters, history, wNewC, turnHigh, firstKey,
-                          inflightDel, crashedFtC>>
-       ELSE
-           LET step == Head(wFsPlan[w])
-               rest == Tail(wFsPlan[w])
-               slot == wFsTarSlot[w]
-               targetPresent ==
-                   CASE step = "legacyTar" -> fsTars[0].present
-                     [] step = "meta" -> fsMeta.present
-                     [] step = "curTar" -> fsTars[slot].present
-                     [] OTHER -> fsEpochLeftover
-               nm == IF step = "meta" THEN EmptyFsMeta ELSE fsMeta
-               nt == CASE step = "legacyTar" -> [fsTars EXCEPT ![0] = EmptyFsTar]
-                       [] step = "curTar" -> [fsTars EXCEPT ![slot] = EmptyFsTar]
-                       [] OTHER -> fsTars
-               newVis == FsVisOf(nm, nt)
-               becameAbsent == storeHead # "none" /\ ~newVis
-           IN
-           IF ~targetPresent THEN
-               /\ wFsPlan' = [wFsPlan EXCEPT ![w] = rest]
-               /\ UNCHANGED <<store, fsMeta, fsTars, fsLockHolder, fsEpochLeftover, wFsTarSlot,
-                              wPhase, wProbeRes, wDraining, local, commitCtx, lastHydrated, lockOwner,
-                              nextTurn, counters, history, gh, found, wProbeOwnKey, turnHigh, firstKey,
-                              inflightDel, crashedFtC>>
-           ELSE
-               /\ \/ /\ fsMeta' = nm
-                     /\ fsTars' = nt
-                     /\ fsEpochLeftover' = IF step = "epochLeftover" THEN FALSE ELSE fsEpochLeftover
-                     /\ SyncStoreFromFs(nm, nt, storeEtag)
-                     /\ wFsPlan' = [wFsPlan EXCEPT ![w] = rest]
-                     /\ gh' = gh \cup (IF becameAbsent THEN DiscardFlagsFor(w, wFoundEtag[w]) ELSE {})
-                     /\ UNCHANGED <<fsLockHolder, wFsTarSlot, wPhase, wProbeRes, wDraining, local, commitCtx,
-                                    lastHydrated, lockOwner, nextTurn, counters, history, found, wProbeOwnKey,
-                                    turnHigh, firstKey, inflightDel, crashedFtC>>
-                  \/ /\ step # "epochLeftover" /\ HostileOn("unlink-fail")
-                     /\ Bump(0, 0, 0, 0, 1)
-                     /\ IF UnlinkThrows THEN
-                            /\ ClearFsWork(w)
-                            /\ FtEnd(w)
-                            /\ gh' = gh \cup {"discardUnlinkFailed"}
-                                 \cup (IF storeHead = "none" THEN {"fsPartialDiscardSafe"} ELSE {})
-                            /\ UNCHANGED <<store, fsMeta, fsTars, fsEpochLeftover, wDraining, local,
-                                           lastHydrated, nextTurn, history, turnHigh, firstKey,
-                                           inflightDel, crashedFtC>>
-                        ELSE
-                            /\ wFsPlan' = [wFsPlan EXCEPT ![w] = rest]
-                            /\ UNCHANGED <<store, fsMeta, fsTars, fsLockHolder, fsEpochLeftover, wFsTarSlot,
-                                           wPhase, wProbeRes, wDraining, local, commitCtx, lastHydrated,
-                                           lockOwner, nextTurn, history, gh, found, wProbeOwnKey,
-                                           turnHigh, firstKey, inflightDel, crashedFtC>>
-
-FtOpen(w) ==
-    /\ wPhase[w] = "ft_open"
-    /\ LET c == wNewC[w]
-           compatDeletes == CompatReset /\ CompatDiscard /\ storeHead # "none"
-           noLifecycle == CustomLegacy \/ NoSnapshot
-       IN
-       /\ \/ /\ (AllowStorageFault \/ HostileOn("open-fail-early"))
-             /\ IF "open-fail-early" \in Hostile /\ ~AllowStorageFault THEN Bump(0, 0, 0, 0, 1) ELSE UNCHANGED counters
-             /\ FtEnd(w)
-             /\ gh' = gh \cup (IF CompatReset /\ ProtectedContent THEN {"compatFailedOpenKeptWinner"} ELSE {})
-             /\ UNCHANGED <<store, wDraining, local, lastHydrated, nextTurn, history,
-                            turnHigh, firstKey, inflightDel, crashedFtC, fsVars>>
-          \/ /\ \/ /\ IF compatDeletes THEN RemoveStored ELSE UNCHANGED store
-                   /\ UNCHANGED counters
-                \/ /\ compatDeletes /\ HostileOn("delete-noop")
-                   /\ UNCHANGED store
-                   /\ Bump(0, 0, 0, 0, 1)
-             /\ IF noLifecycle THEN
-                    /\ SetLocal(w, c, 0, 0, FALSE)
-                    /\ basis' = [basis EXCEPT ![c] = {c}]
-                    /\ wPhase' = [wPhase EXCEPT ![w] = "turn_running"]
-                    /\ ClearFound(w)
-                ELSE
-                    /\ SetLocal(w, 0, 0, 0, FALSE)
-                    /\ wPhase' = [wPhase EXCEPT ![w] = "ft_sentinel"]
-                    /\ ClearFoundMeta(w)
-                    /\ UNCHANGED <<basis, wNewC>>
-             /\ wCondKind' = [wCondKind EXCEPT ![w] = "none"]
-             /\ wCondEtag' = [wCondEtag EXCEPT ![w] = 0]
-             /\ gh' = gh \cup DeleteFlags(w) \cup (IF compatDeletes THEN {"compatDiscardRan"} ELSE {})
-             /\ UNCHANGED <<wProbeRes, wDraining, wBaseVer, wTurnKey, wNextVer, lastHydrated, lockOwner,
-                            nextTurn, histNoBasis, turnHigh, firstKey, inflightDel, crashedFtC, fsVars>>
-          \/ /\ compatDeletes /\ AllowStorageFault
-             /\ RemoveStored
-             /\ ClearLocal(w)
-             /\ FtEnd(w)
-             /\ gh' = gh \cup DeleteFlags(w) \cup {"compatDiscardRan"}
-             /\ UNCHANGED <<wDraining, lastHydrated, nextTurn, counters, history,
-                            turnHigh, firstKey, inflightDel, crashedFtC, fsVars>>
-          \/ /\ ~noLifecycle /\ HostileOn("open-recover")
-             /\ wPhase' = [wPhase EXCEPT ![w] = "ft_open_recover"]
-             /\ Bump(0, 0, 0, 0, 1)
-             /\ UNCHANGED <<store, wProbeRes, wDraining, local, commitCtx, lastHydrated, lockOwner, nextTurn,
-                            history, gh, found, wProbeOwnKey, turnHigh, firstKey, inflightDel, crashedFtC, fsVars>>
-
-FtOpenRecoverProbe(w) ==
-    /\ wPhase[w] = "ft_open_recover"
-    /\ \E p \in ProbeOutcomes(storeHead) :
-        IF ProbeThrows(p) THEN
-            /\ FtEnd(w)
-            /\ gh' = gh \cup OutageFlag
-            /\ UNCHANGED <<store, wDraining, local, lastHydrated, nextTurn, counters, history,
-                           turnHigh, firstKey, inflightDel, crashedFtC, fsVars>>
-        ELSE IF ResolvedProbe(p) = "absent" THEN
-            /\ wPhase' = [wPhase EXCEPT ![w] = "ft_lossy_open"]
-            /\ gh' = gh \cup Add404(p)
-            /\ UNCHANGED <<store, wProbeRes, wDraining, local, commitCtx, lastHydrated, lockOwner, nextTurn,
-                           counters, history, found, wProbeOwnKey, turnHigh, firstKey, inflightDel, crashedFtC, fsVars>>
-        ELSE
-            /\ wPhase' = [wPhase EXCEPT ![w] = "ft_open_recover_hyd"]
-            /\ gh' = gh \cup Add404(p)
-            /\ UNCHANGED <<store, wProbeRes, wDraining, local, commitCtx, lastHydrated, lockOwner, nextTurn,
-                           counters, history, found, wProbeOwnKey, turnHigh, firstKey, inflightDel, crashedFtC, fsVars>>
-
-FtOpenRecoverHydrate(w) ==
-    /\ wPhase[w] = "ft_open_recover_hyd"
-    /\ (Fs => fsLockHolder = "none")
-    /\ \/ /\ (storeHead = "none" \/ AllowStorageFault \/ (Fs /\ FsTornOf(fsMeta, fsTars)))
-          /\ FtEnd(w)
-          /\ UNCHANGED <<store, wDraining, local, lastHydrated, nextTurn, counters, history, gh,
-                         turnHigh, firstKey, inflightDel, crashedFtC, fsVars>>
-       \/ /\ storeHead # "none" /\ ~(Fs /\ FsTornOf(fsMeta, fsTars))
-          /\ LET isV == storeHead = "versioned" IN
-             /\ SetLocal(w, storeContent, IF isV THEN storeVer ELSE 0, IF isV THEN storeContent ELSE 0, FALSE)
-             /\ lastHydrated' = [lastHydrated EXCEPT ![w] = storeContent]
-             /\ wNextVer' = [wNextVer EXCEPT ![w] = IF isV THEN storeVer ELSE 0]
-             /\ wPhase' = [wPhase EXCEPT ![w] = "ft_open_retry"]
-             /\ gh' = gh \cup HydrateFlags \cup DeleteFlags(w)
-             /\ UNCHANGED <<store, wProbeRes, wDraining, wBaseVer, wTurnKey, wCondKind, wCondEtag,
-                            lockOwner, nextTurn, counters, history, found, wProbeOwnKey, turnHigh,
-                            firstKey, inflightDel, crashedFtC, fsVars>>
-
-FtOpenRetry(w) ==
-    /\ wPhase[w] = "ft_open_retry"
-    /\ \/ /\ AllowStorageFault
-          /\ FtEnd(w)
-          /\ UNCHANGED <<store, wDraining, local, lastHydrated, nextTurn, counters, history, gh,
-                         turnHigh, firstKey, inflightDel, crashedFtC, fsVars>>
-       \/ /\ SetLocal(w, 0, 0, 0, FALSE)
-          /\ wBaseVer' = [wBaseVer EXCEPT ![w] = wNextVer[w]]
-          /\ wNextVer' = [wNextVer EXCEPT ![w] = 0]
-          /\ wPhase' = [wPhase EXCEPT ![w] = "ft_sentinel"]
-          /\ ClearFoundMeta(w)
-          /\ gh' = gh \cup DeleteFlags(w) \cup {"openRecoverAssignedBase"}
-          /\ UNCHANGED <<store, wProbeRes, wDraining, wTurnKey, wCondKind, wCondEtag, lastHydrated,
-                         lockOwner, nextTurn, counters, history, wNewC, turnHigh, firstKey,
-                         inflightDel, crashedFtC, fsVars>>
-
-FtLossyOpen(w) ==
-    /\ wPhase[w] = "ft_lossy_open"
-    /\ \/ /\ AllowStorageFault
-          /\ FtEnd(w)
-          /\ UNCHANGED <<store, wDraining, local, lastHydrated, nextTurn, counters, history, gh,
-                         turnHigh, firstKey, inflightDel, crashedFtC, fsVars>>
-       \/ /\ SetLocal(w, 0, 0, 0, FALSE)
-          /\ wPhase' = [wPhase EXCEPT ![w] = "ft_sentinel"]
-          /\ ClearFoundMeta(w)
-          /\ gh' = gh \cup DeleteFlags(w)
-          /\ UNCHANGED <<store, wProbeRes, wDraining, commitCtx, lastHydrated, lockOwner, nextTurn,
-                         counters, history, wNewC, turnHigh, firstKey, inflightDel, crashedFtC, fsVars>>
-
-FtWriteSentinel(w) ==
-    /\ wPhase[w] = "ft_sentinel"
-    /\ LET c == wNewC[w] IN
-       /\ SetLocal(w, c, 0, 0, TRUE)
-       /\ basis' = [basis EXCEPT ![c] = {c}]
-       /\ wNewC' = [wNewC EXCEPT ![w] = 0]
-       /\ wPhase' = [wPhase EXCEPT ![w] = "ft_turn_start"]
-       /\ UNCHANGED <<store, wProbeRes, wDraining, commitCtx, lastHydrated, lockOwner, nextTurn, counters,
-                      histNoBasis, gh, wFoundKind, wFoundVer, wFoundKey, wFoundEtag, wProbeOwnKey,
-                      turnHigh, firstKey, inflightDel, crashedFtC, fsVars>>
-
-FtTurnStart(w) ==
-    /\ wPhase[w] = "ft_turn_start"
-    /\ LET stale == turnHigh > 0 \/ lockOwner # w IN
-       /\ wBaseVer' = [wBaseVer EXCEPT ![w] = IF stale THEN 0 ELSE IF Proposed = "first-base-0" THEN 0 ELSE wBaseVer[w]]
-       /\ wTurnKey' = [wTurnKey EXCEPT ![w] = IF stale THEN 0 ELSE wTurnKey[w]]
-       /\ wPhase' = [wPhase EXCEPT ![w] = IF stale THEN "idle" ELSE "turn_running"]
-       /\ lockOwner' = IF stale THEN Release(w) ELSE lockOwner
-       /\ UNCHANGED <<store, wProbeRes, wDraining, local, wCondKind, wCondEtag, wNextVer, lastHydrated,
-                      nextTurn, counters, history, gh, found, wProbeOwnKey, turnHigh, firstKey,
-                      inflightDel, crashedFtC, fsVars>>
-
-FtStopTurn(w) ==
-    /\ D520 /\ wPhase[w] = "turn_running" /\ lockOwner = w
-    /\ (nextTurn = 1 /\ (CompatReset \/ "stop-turn" \in Hostile))
-       \/ (nextTurn <= MaxCommits /\ (CustomLegacy \/ NoSnapshot))
-    /\ wPhase' = [wPhase EXCEPT ![w] = "idle"]
-    /\ lockOwner' = "none"
-    /\ wBaseVer' = [wBaseVer EXCEPT ![w] = 0]
-    /\ wTurnKey' = [wTurnKey EXCEPT ![w] = 0]
-    /\ nextTurn' = nextTurn + 1
-    /\ turnHigh' = Max2(turnHigh, IF nextTurn = 1 THEN 1 ELSE MaxCommits)
-    /\ UNCHANGED <<store, wProbeRes, wDraining, local, wCondKind, wCondEtag, wNextVer, lastHydrated, counters,
-                   history, gh, found, wProbeOwnKey, firstKey, inflightDel, crashedFtC, fsVars>>
-
-FtKeyChange ==
-    /\ D520 /\ nextTurn = 1 /\ firstKey = 1 /\ lockOwner = "none" /\ turnStarts >= 1
-    /\ HostileOn("key-change")
-    /\ firstKey' = AltKey
-    /\ gh' = gh \cup {"keyChanged"}
-    /\ Bump(0, 0, 0, 0, 1)
-    /\ UNCHANGED <<store, wPhase, wProbeRes, wDraining, local, commitCtx, lastHydrated, hydr, lockOwner, nextTurn,
-                   history, found, wProbeOwnKey, turnHigh, inflightDel, crashedFtC, fsVars>>
-
-FtCrash(w) ==
-    /\ wPhase[w] \in FtPhases /\ HostileOn("crash")
-    /\ crashedFtC' = IF crashedFtC = 0 /\ wNewC[w] > 0 THEN wNewC[w] ELSE crashedFtC
-    /\ ClearFsWork(w)
-    /\ FtEnd(w)
-    /\ gh' = gh \cup {"crashInFirstTurn"}
-    /\ Bump(0, 0, 0, 0, 1)
-    /\ UNCHANGED <<store, fsMeta, fsTars, fsEpochLeftover, wDraining, local,
-                   lastHydrated, nextTurn, history, turnHigh, firstKey, inflightDel>>
-
+(* Clean terminal stuttering: only enabled when no worker is stuck mid-op. *)
 Done ==
     /\ lockOwner = "none"
-    /\ ~inflightDel.active
-    /\ fsLockHolder = "none"
     /\ \A w \in Workers : wPhase[w] \in {"idle", "exited"}
     /\ UNCHANGED vars
 
+\* Without "stale-probe", nothing runs between a legacy path's probe and the step that
+\* acts on it. Without "crash" and "tear-delete", nothing runs between a dehydrate's upload and
+\* its local delete. This keeps the first pass's steps.
 InGap(w) ==
-    /\ ~(Fs /\ fsLockHolder # "none")
-    /\ \/ (wPhase[w] \in ProbedPhases /\ "stale-probe" \notin Hostile)
-       \/ (wPhase[w] \in DeletePhases /\ Hostile \cap {"crash", "tear-delete", "stale-probe"} = {})
+    \/ (wPhase[w] \in ProbedPhases /\ "stale-probe" \notin Hostile)
+    \/ (wPhase[w] \in DeletePhases /\ Hostile \cap {"crash", "tear-delete", "stale-probe"} = {})
 
 Next ==
     IF \E w \in Workers : InGap(w) THEN
-        /\ \E w \in Workers : InGap(w) /\ (LegacyStep(w) \/ (LegacyDelete(w) /\ UNCHANGED fsVars))
-        /\ UNCHANGED <<hydr, d520>>
+        /\ \E w \in Workers : InGap(w) /\ (LegacyStep(w) \/ LegacyDelete(w))
+        /\ UNCHANGED hydr
     ELSE
-        \/ /\ \E w \in Workers : StartTurn(w)
-           /\ UNCHANGED <<hydr, found, firstKey, inflightDel, crashedFtC, wProbeOwnKey, fsVars>>
-        \/ /\ \E w \in Workers :
-                \/ FtTake(w)
-                \/ FtProbe(w)
-                \/ FtRestore(w)
-                \/ FtRemoveDir(w)
-                \/ FtReadRow(w)
-                \/ FtDiscardHead(w)
-                \/ FtDiscardDelete(w)
-                \/ FtDiscardFsProbe(w)
-                \/ FsLockReap(w)
-                \/ FtDiscardFsUnlink(w)
-                \/ FtOpen(w)
-                \/ FtOpenRecoverProbe(w)
-                \/ FtOpenRecoverHydrate(w)
-                \/ FtOpenRetry(w)
-                \/ FtLossyOpen(w)
-                \/ FtWriteSentinel(w)
-                \/ FtTurnStart(w)
-                \/ FtStopTurn(w)
-                \/ FtCrash(w)
-           /\ UNCHANGED hydr
-        \/ /\ InflightDeleteLand
-           /\ UNCHANGED hydr
-        \/ FtKeyChange
-        \/ /\ \E w \in Workers : (FsCommitRenameTar(w) \/ FsCommitRenameMeta(w))
-           /\ UNCHANGED <<hydr, d520>>
-        \/ /\ \E w \in Workers : LegacyStep(w)
-           /\ UNCHANGED <<hydr, d520>>
         \/ /\ \E w \in Workers :
                 \/ Hydrate(w)
+                \/ StartTurn(w)
                 \/ LockLoss(w)
                 \/ CommitProbe(w)
                 \/ CommitWrite(w)
                 \/ \E kind \in {"ckpt", "deh", "sweep_ckpt", "sweep_deh"} : LegacyProbe(w, kind)
+                \/ LegacyStep(w)
                 \/ LegacyDelete(w)
                 \/ LegacyDeleteCrash(w)
                 \/ LegacyDeleteTear(w)
@@ -1837,30 +1030,22 @@ Next ==
                 \/ SwapCrashAbsent(w)
                 \/ ExtractTear(w)
                 \/ DiscardTear(w)
-           /\ UNCHANGED <<hydr, d520, fsVars>>
-        \/ /\ \E w \in Workers :
-                \/ \E kind \in {"swap", "extract"} : HydrateBegin(w, kind)
-                \/ ReapRoot(w)
-                \/ HydrateInstall(w)
-           /\ UNCHANGED <<d520, fsVars>>
+           /\ UNCHANGED hydr
+        \/ \E w \in Workers :
+            \/ \E kind \in {"swap", "extract"} : HydrateBegin(w, kind)
+            \/ ReapRoot(w)
+            \/ HydrateInstall(w)
         \/ Done
 
 Spec == Init /\ [][Next]_vars
 
 -----------------------------------------------------------------------------
-FsMetaDomain == [
-    present: BOOLEAN, ver: 0..MaxVer, key: 0..AltKey,
-    hash: 0..MaxContent, tarVer: 0..MaxVer, etag: 0..MaxEtag
-]
-FsTarDomain == [present: BOOLEAN, content: 0..MaxContent, torn: BOOLEAN]
-FsPlanSteps == {"legacyTar", "meta", "curTar", "epochLeftover"}
-
 TypeOK ==
     /\ storeHead \in {"none", "legacy", "versioned"}
     /\ storeVer \in 0..MaxVer
     /\ storeEtag \in 0..MaxEtag
     /\ storeContent \in 0..MaxContent
-    /\ storeTurnKey \in 0..AltKey
+    /\ storeTurnKey \in 0..MaxCommits
     /\ storeTorn \in BOOLEAN
     /\ wPhase \in [Workers -> Phases]
     /\ wProbeRes \in [Workers -> ProbeResults]
@@ -1872,7 +1057,7 @@ TypeOK ==
     /\ localDirty \in [Workers -> BOOLEAN]
     /\ localTorn \in [Workers -> {"no", "anchor", "noanchor"}]
     /\ wBaseVer \in [Workers -> 0..MaxVer]
-    /\ wTurnKey \in [Workers -> 0..AltKey]
+    /\ wTurnKey \in [Workers -> 0..MaxCommits]
     /\ wCondKind \in [Workers -> {"none", "ifNoneMatch", "ifMatch"}]
     /\ wCondEtag \in [Workers -> 0..MaxEtag]
     /\ wNextVer \in [Workers -> 0..MaxVer]
@@ -1881,7 +1066,6 @@ TypeOK ==
     /\ hydContent \in [Workers -> 0..MaxContent]
     /\ hydVer \in [Workers -> 0..MaxVer]
     /\ hydTorn \in [Workers -> BOOLEAN]
-    /\ hydPreDiscard \in [Workers -> BOOLEAN]
     /\ lockOwner \in Workers \cup {"none"}
     /\ nextTurn \in 1..(MaxCommits + 1)
     /\ lockLosses \in 0..1
@@ -1895,66 +1079,69 @@ TypeOK ==
     /\ maxCommittedVer \in 0..MaxVer
     /\ maxCommittedContent \in 0..MaxContent
     /\ basis \in [0..MaxContent -> SUBSET (1..MaxContent)]
-    /\ landedKeys \subseteq 1..AltKey
-    /\ wFoundKind \in [Workers -> {"none", "legacy", "versioned"}]
-    /\ wFoundVer \in [Workers -> 0..MaxVer]
-    /\ wFoundKey \in [Workers -> 0..AltKey]
-    /\ wFoundEtag \in [Workers -> 0..MaxEtag]
-    /\ wNewC \in [Workers -> 0..MaxContent]
-    /\ turnHigh \in 0..MaxCommits
-    /\ firstKey \in {1, AltKey}
-    /\ fsMeta \in FsMetaDomain
-    /\ fsTars \in [0..MaxVer -> FsTarDomain]
-    /\ fsLockHolder \in Workers \cup {"none"}
-    /\ fsEpochLeftover \in BOOLEAN
-    /\ \A w \in Workers : Len(wFsPlan[w]) <= 3 /\ \A i \in 1..Len(wFsPlan[w]) : wFsPlan[w][i] \in FsPlanSteps
-    /\ wFsTarSlot \in [Workers -> 0..MaxVer]
-    /\ inflightDel \in [active: BOOLEAN, etag: 0..MaxEtag, foundEtag: 0..MaxEtag, noEtag: BOOLEAN, attemptC: 0..MaxContent]
-    /\ crashedFtC \in 0..MaxContent
-    /\ wProbeOwnKey \in [Workers -> BOOLEAN]
+    /\ landedKeys \subseteq 1..MaxCommits
 
+(* Promises to the user (second pass). Each is stated on the store and the *)
+(* local folders, not on a guard of the fix.                               *)
+
+(* P1. Saved content is never lost: every content that the store held as a *)
+(*     full copy is still part of what the store holds.                    *)
 Inv_SavedTurnsKept ==
     \A c \in saved : storeHead # "none" /\ ~storeTorn /\ c \in basis[storeContent]
 
+(* P2. A turn starts only from saved content (or from nothing): never from *)
+(*     a partial folder, never from a turn that was not saved; a hydrate   *)
+(*     never returns a blob built from a partial folder; and a hydrate     *)
+(*     that reports success leaves a whole copy of what it downloaded.     *)
 Inv_TurnBaseSaved ==
     /\ "turnOnTorn" \notin gh
     /\ "turnOnUnsaved" \notin gh
     /\ "hydratedTorn" \notin gh
     /\ "hydratedDamaged" \notin gh
 
+(* P3. No write replaces the store's content with content that does not    *)
+(*     build on it.                                                        *)
 Inv_StoreNeverGoesBack == "storeWentBack" \notin gh
+
+(* P4. A clean, whole local folder is never deleted while the store holds  *)
+(*     neither its content nor a versioned chain.                          *)
 Inv_OnlyCopyNotDeleted == "onlyCopyDeleted" \notin gh
+(*     The stronger form (also when a versioned chain exists) is a design  *)
+(*     limit: the store wins over an unmarked local folder.                *)
 Inv_NoCopyDeletedEver ==
     /\ "onlyCopyDeleted" \notin gh
     /\ "staleCopyDeleted" \notin gh
+
+(* P5. The store never holds a blob built from a partial folder. This      *)
+(*     checks the legacy uploads. A versioned commit of a turn that        *)
+(*     started on a partial folder, or on a hydrate of such a blob, breaks *)
+(*     P2 at the turn's start, earlier in the same trace.                  *)
 Inv_StoreNeverTorn == ~storeTorn
+
+(* P6. A turn is saved at most once.                                       *)
 Inv_TurnSavedOnce == "turnSavedTwice" \notin gh
 
-Inv_DiscardKeepsSavedTurns == "discardedSavedTurn" \notin gh
-Inv_DiscardOnlyFound == "discardedNotFound" \notin gh
-Inv_DiscardedStaysGone == "earlierCameBack" \notin gh
-Inv_NoStaleWriteAfterDiscard == "earlierCameBackStale" \notin gh
-Inv_DiscardReportIsTrue == "discardReportedKept" \notin gh
+(* Core safety invariants (first pass)                                     *)
 
-Inv_FsNoStaleMeta == ~(Fs /\ fsMeta.present /\ fsMeta.tarVer > 0 /\ ~fsTars[fsMeta.tarVer].present)
-Inv_FsNoTornSnapshot == ~(Fs /\ FsTornOf(fsMeta, fsTars))
-Inv_ReuseStartsFresh == "reusedEarlierAfterFreshStart" \notin gh
-
+(* 1. A versioned head is never replaced by a legacy upload or older state.*)
 Inv_VersionedNeverReplaced ==
     /\ "versionedReplacedByLegacy" \notin gh
     /\ "versionedRegressed" \notin gh
     /\ everVersioned => (storeHead = "versioned" /\ storeVer = maxCommittedVer)
 
+(* 2. A committed turn is never lost from the store.                       *)
 Inv_NoCommittedTurnLost ==
     maxCommittedVer > 0 =>
         /\ storeHead = "versioned"
         /\ storeVer = maxCommittedVer
         /\ storeContent = maxCommittedContent
 
+(* 3. Hydrate returns only committed content.                              *)
 Inv_HydrateOnlyCommitted ==
     /\ "hydratedUncommitted" \notin gh
     /\ \A w \in Workers : lastHydrated[w] = 0 \/ lastHydrated[w] \in committedContents
 
+(* 4. No upload follows a failed probe (per-guard + combined).             *)
 Inv_NoDehydrateUploadAfterFail == "dehydrateUploadAfterFail" \notin gh
 Inv_NoCheckpointUploadAfterFail == "checkpointUploadAfterFail" \notin gh
 Inv_NoOther404Absent == "other404TreatedAbsent" \notin gh
@@ -1963,13 +1150,22 @@ Inv_NoUploadAfterFailedProbe ==
     /\ Inv_NoCheckpointUploadAfterFail
     /\ Inv_NoOther404Absent
 
+(* 5. Item 3: sweepIdleSessions skips (never enters legacy dehydrate)      *)
+(*    when probeSnapshot fails.                                            *)
 Inv_SweepSkipsFailedProbe == "sweepEnteredLegacyAfterFail" \notin gh
 Inv_NoSweepOverwrite == "sweepOverwroteVersioned" \notin gh
+
+(* 6. Conditional CAS prevents a stale CommitWrite from overwriting.       *)
 Inv_CasProtectsVersionedHead == "casOverwrite" \notin gh
+
+(* Design-limit safety check: nothing publishes during permanent outage.   *)
 Inv_NothingPublishedInOutage ==
     storeHead = InitialHead /\ storeVer = InitVer /\ storeEtag = InitEtag
+
+(* Control check: when local disk survives exit, drain loses no legacy dir.*)
 Inv_LegacySurvivesWhenDiskSurvives == "drainLegacyLost" \notin gh
 
+(* Non-vacuity and design-limit witnesses (each expected to be violated).  *)
 W_NoStaleUnmarkedSkipped == "staleUnmarkedSkipped" \notin gh
 W_NoCasRejected == "casRejected" \notin gh
 W_NoHydratedCommitted == "hydratedCommitted" \notin gh
@@ -1986,40 +1182,4 @@ W_NoStaleCopyDeleted == "staleCopyDeleted" \notin gh
 W_NoLegacyCondLost == "legacyCondLost" \notin gh
 W_NoReapedHydrateFailed == "reapedHydrateFailed" \notin gh
 W_NoSlowHydrateInstalled == "slowHydrateInstalled" \notin gh
-W_NoDiscardLanded == "discardLanded" \notin gh
-W_NoDiscardRefused == "discardRefused" \notin gh
-W_NoDiscardFoundGone == "discardFoundGone" \notin gh
-W_NoDiscardCondRefused == "discardCondRefused" \notin gh
-W_NoDiscardLostToCommit == "discardLostToCommit" \notin gh
-W_NoDiscardLostToLegacy == "discardLostToLegacy" \notin gh
-W_NoDiscardSkippedLaterTurn == "discardSkippedLaterTurn" \notin gh
-W_NoDiscardReplyLost == "discardReplyLost" \notin gh
-W_NoDiscardRetryRefused == "discardRetryGone" \notin gh
-W_NoDiscardFailed == "discardFailed" \notin gh
-W_NoCrashInFirstTurn == "crashInFirstTurn" \notin gh
-W_NoDiscardAfterCrash == "discardAfterCrash" \notin gh
-W_NoLegacyLostAfterDiscard == "legacyLostAfterDiscard" \notin gh
-W_NoCasLooped == "casLooped" \notin gh
-W_NoCasReprobed == "casReprobed" \notin gh
-W_NoSweepUploadAfterDiscard == "sweepUploadAfterDiscard" \notin gh
-W_NoKeyChanged == "keyChanged" \notin gh
-W_NoFsLockLost == "fsLockLost" \notin gh
-W_NoDiscardUnlinkFailed == "discardUnlinkFailed" \notin gh
-W_NoTwinFirstAttempts == ~(\A w \in Workers : wPhase[w] \in FtPhases)
-W_NoSweepBesideFirstTurn ==
-    ~(\E w, v \in Workers : wPhase[w] \in FtPhases
-        /\ wPhase[v] \in {"sweep_probed", "sweep_ckpt", "sweep_deh", "sweep_ckpt_probed", "sweep_deh_probed"})
-W_NoEarlierCopyAfterDiscard ==
-    ~("discardLanded" \in gh /\ \E w \in Workers : localDir[w] /\ ~localDirty[w] /\ localContent[w] \in Earlier)
-W_NoInflightDeleteAfterRetry == "inflightDeleteAfterRetry" \notin gh
-W_NoOpenRecoverBase == "openRecoverAssignedBase" \notin gh
-W_NoFsPartialDiscardSafe == "fsPartialDiscardSafe" \notin gh
-W_NoFsOrphanAfterReap == "fsOrphanAfterReap" \notin gh
-W_NoCompatDiscardRan == "compatDiscardRan" \notin gh
-W_NoHydrateSpanAcrossDiscard == "hydrateSpanAcrossDiscard" \notin gh
-W_NoDiscardMissingEtag == "discardMissingEtag" \notin gh
-W_NoDiscardSkippedDeletedRow == "discardSkippedDeletedRow" \notin gh
-W_NoDehydrateLostAfterDiscard == "dehydrateLostAfterDiscard" \notin gh
-W_NoCompatFailedOpenKeptWinner == "compatFailedOpenKeptWinner" \notin gh
-W_NoForeignHeadOwnKeyHydrate == "foreignHeadOwnKeyHydrate" \notin gh
 =============================================================================

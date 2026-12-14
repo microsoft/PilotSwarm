@@ -78,7 +78,7 @@ import os from "node:os";
 import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
-import { attemptStoreRecovery, discardSnapshotOfEarlierUse, removeFolderOfEarlierUse, runTurnCommit, runTurnPreamble, savedControlCursor, savedTurnVisitFence, type TurnLifecycleContext } from "./session-lifecycle.js";
+import { attemptStoreRecovery, runTurnCommit, runTurnPreamble, savedControlCursor, savedTurnVisitFence, type TurnLifecycleContext } from "./session-lifecycle.js";
 import { readTurnCommitFile, supportsVersionedSnapshots, writeTurnSentinel } from "./snapshot-protocol.js";
 import { LiveTurnControl } from "./turn-control.js";
 import { workflowVisitOfStopRequestId, type WorkflowAgentMemoryLossReason, type WorkflowLineage, type WorkflowStore, type WorkflowTurnVisit } from "./workflow/store.js";
@@ -3245,40 +3245,6 @@ export function registerActivities(
         }
         // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open
         const epochCreate = (input.epochStart === true && (!lifecycle || lifecyclePreambleFresh)) || emptyByDesign;
-        // Issue 520: a first turn starts a fresh conversation. A snapshot that its preamble found belongs to an earlier
-        // use of this session id, or to an earlier prompt that gave up unheard: discard exactly that snapshot, so that
-        // no later turn restores it. The open below no longer deletes anything in the store (its delete had no
-        // condition, and removed a save that another attempt of this same turn had made).
-        //
-        // A stale first attempt can find a later turn's save instead. A later turn starts (the row's turn high mark
-        // grows) before it saves, so the row is read after the preamble: when a later turn has started, or the session
-        // is deleted, nothing is discarded. An error here fails the attempt, which is retried.
-        // Conditional discard applies only when this attempt runs the versioned lifecycle protocol AND the store
-        // implements discardSnapshot. Every other path (custom legacy store, custom versioned store without
-        // discardSnapshot, or payload without snapshot coordinates) runs main's turn-0 reset inside getOrCreate.
-        const conditionalDiscardActive = Boolean(lifecycle && typeof lifecycle.store.discardSnapshot === "function");
-        // TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtRemoveDir, FtReadRow
-        if (conditionalDiscardActive && lifecycle?.foundSnapshot && input.turnIndex === 0) {
-            // The folder goes first (the open below would remove it): the preamble may have restored the earlier
-            // use's conversation into it, and once nothing is stored a later turn would trust a clean folder.
-            await removeFolderOfEarlierUse(lifecycle);
-            const row = catalog
-                ? await cmsRetryCritical(
-                    `runTurn.firstTurnDiscard getSession session=${input.sessionId}`,
-                    () => catalog!.getSession(input.sessionId),
-                    (msg) => activityCtx.traceInfo(msg),
-                )
-                : null;
-            const laterTurnStarted = typeof row?.turnHigh === "number" && row.turnHigh > 0;
-            const deleted = catalog != null && (!row || row.deletedAt != null);
-            if (laterTurnStarted || deleted) {
-                trace(`session=${input.sessionId} first turn: ${deleted ? "the session is deleted" : "a later turn has started"}; no stored snapshot is discarded`);
-            } else {
-                // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open, OpenFail, DiscardFail
-                // TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtDiscardHead, FtDiscardDelete, FtDiscardFsProbe, FtDiscardFsUnlink
-                await discardSnapshotOfEarlierUse(lifecycle);
-            }
-        }
         try {
             // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open, OpenFail
             session = await sessionManager.getOrCreate(input.sessionId, runConfig, {
@@ -3287,7 +3253,6 @@ export function registerActivities(
                 ...(epochCreate ? { epochStart: true } : {}),
                 trace,
                 lockHeld: true,
-                keepStoredSnapshot: conditionalDiscardActive,
                 ...(workflowAgentTools ? { workflowAgentTools } : {}),
             });
             activeSession = session;
@@ -3312,7 +3277,6 @@ export function registerActivities(
                 // the orchestration retries the turn under the same key.
                 if (lifecycle) {
                     // TLA+: docs/formal/session-consistency/TurnConsistency.tla Recov
-                    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtOpenRecoverProbe, FtOpenRecoverHydrate
                     const recoveredVersion = await attemptStoreRecovery(lifecycle).catch((storeRecoveryErr: any) => {
                         trace(
                             `session=${input.sessionId} snapshot-store recovery failed: ` +
@@ -3328,12 +3292,10 @@ export function registerActivities(
                         );
                         try {
                             // TLA+: docs/formal/session-consistency/TurnConsistency.tla Recov
-                            // TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtOpenRetry
                             session = await sessionManager.getOrCreate(input.sessionId, runConfig, {
                                 turnIndex: input.turnIndex,
                                 trace,
                                 lockHeld: true,
-                                keepStoredSnapshot: conditionalDiscardActive,
                                 ...(workflowAgentTools ? { workflowAgentTools } : {}),
                             });
                         } catch (resumeErr: any) {
@@ -3390,12 +3352,10 @@ export function registerActivities(
                 }
                 try {
                     // TLA+: docs/formal/session-consistency/TurnConsistency.tla Lossy
-                    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtLossyOpen
                     session = await measureLifecycle("hydration", () => sessionManager.getOrCreate(input.sessionId, runConfig, {
                         turnIndex: 0,
                         trace,
                         lockHeld: true,
-                        keepStoredSnapshot: conditionalDiscardActive,
                         ...(workflowAgentTools ? { workflowAgentTools } : {}),
                     }), () => "lossy_handoff");
                     activeSession = session;
@@ -3423,7 +3383,6 @@ export function registerActivities(
         // the turn-0 reset path cannot wipe it, before any body mutation.
         if (lifecycle) {
             // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open, Recov, Lossy
-            // TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtWriteSentinel
             writeTurnSentinel(
                 path.join(sessionManager.getSessionStateDir(), input.sessionId),
                 input.snapshot!.turnKey,
@@ -5510,7 +5469,6 @@ export function registerActivities(
                     `runTurn.preTurn turnStart session=${input.sessionId} turn=${tc.turn}`,
                     () => {
                         // TLA+: docs/formal/session-consistency/TurnConsistency.tla TStart
-                        // TLA+: docs/formal/session-orchestration/SnapshotStore.tla StartTurn, FtTurnStart
                         if (lockCut()) return Promise.resolve(null);
                         return catalog!.turnStart(input.sessionId, tc.turn, promptRecords, workerNodeId, tc.attemptId);
                     },
@@ -6031,7 +5989,6 @@ export function registerActivities(
                         turnIndex: input.turnIndex,
                         trace,
                         lockHeld: true,
-                        keepStoredSnapshot: conditionalDiscardActive,
                         ...(workflowAgentTools ? { workflowAgentTools } : {}),
                     });
                     activeSession = session;
@@ -6142,7 +6099,6 @@ export function registerActivities(
                         turnIndex: 0,
                         trace,
                         lockHeld: true,
-                        keepStoredSnapshot: conditionalDiscardActive,
                         ...(workflowAgentTools ? { workflowAgentTools } : {}),
                     }), () => "lossy_handoff");
                     activeSession = session;

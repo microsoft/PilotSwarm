@@ -23,8 +23,6 @@ import {
     type SnapshotHydrateResult,
     type SnapshotProbe,
     type VersionedSnapshotStore,
-    isSameStoredSnapshot,
-    type StoredSnapshotRef,
 } from "./snapshot-protocol.js";
 
 const DEFAULT_SESSION_STATE_DIR = path.join(os.homedir(), ".copilot", "session-state");
@@ -847,7 +845,6 @@ export class FilesystemSessionStore implements SessionStateStore, VersionedSnaps
     }
 
     // TLA+: docs/formal/session-consistency/TurnConsistency.tla Cas
-    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla FsCommitRenameTar, FsCommitRenameMeta
     async commitSnapshot(sessionId: string, input: SnapshotCommitInput, epoch?: number): Promise<SnapshotCommitResult> {
         const sessionDir = path.join(this.sessionStateDir, sessionId);
         const snapshot = await waitForSessionSnapshot(this.sessionStateDir, sessionId);
@@ -1190,6 +1187,7 @@ export class FilesystemSessionStore implements SessionStateStore, VersionedSnaps
         return fs.existsSync(this.currentTarPath(sessionId, this.readStoredMeta(sessionId)));
     }
 
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open
     async delete(sessionId: string, epoch?: number): Promise<void> {
         if (!isLegacyEpoch(epoch)) {
             this.deleteEpochObjects(sessionId, epoch);
@@ -1199,43 +1197,6 @@ export class FilesystemSessionStore implements SessionStateStore, VersionedSnaps
         try { fs.unlinkSync(this.currentTarPath(sessionId, meta)); } catch {}
         try { fs.unlinkSync(this.tarPath(sessionId)); } catch {}
         try { fs.unlinkSync(this.metaPath(sessionId)); } catch {}
-    }
-
-    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open, OpenFail
-    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtDiscardFsProbe, FsLockReap, FtDiscardFsUnlink, SameAsFound
-    async discardSnapshot(sessionId: string, expected: StoredSnapshotRef, epoch?: number): Promise<boolean> {
-        // Under the commit lock: the compare and the delete are one step against a concurrent commit.
-        return await this.withCasLock(sessionId, () => {
-            const probe = this.probeUnlocked(sessionId, epoch);
-            if (!isSameStoredSnapshot(probe, expected)) return false;
-            // When metadata names an archive (tarFile — every versioned snapshot at epoch 0 or >= 1), meta.json is
-            // the single commit/delete point. Remove any leftover epoch-0 fixed-name archive first (so unlinking
-            // meta.json cannot expose it as a legacy snapshot), then unlink meta.json (atomically making the snapshot
-            // absent with no stale pointer), then unlink the now-unreferenced archive. For a fixed-name legacy
-            // snapshot (no tarFile pointer; meta.json holds its declared codec), unlink the fixed-name archive first
-            // so a failed archive unlink leaves the snapshot readable on retry, then unlink meta.json. Any error other
-            // than ENOENT throws: a discard never reports a delete that it could not make.
-            const currentTar = this.currentTarPath(sessionId, probe.meta);
-            const legacyTar = this.tarPath(sessionId);
-            const metaFile = this.metaPath(sessionId, epoch);
-            const files = probe.meta?.tarFile
-                ? [
-                    ...(isLegacyEpoch(epoch) && legacyTar !== currentTar ? [legacyTar] : []),
-                    metaFile,
-                    currentTar,
-                ]
-                : [currentTar, metaFile];
-            for (const file of files) {
-                try {
-                    fs.unlinkSync(file);
-                } catch (error: any) {
-                    if (error?.code !== "ENOENT") throw error;
-                }
-            }
-            // Other leftovers of the epoch's chain: best effort, as before.
-            if (!isLegacyEpoch(epoch)) this.deleteEpochObjects(sessionId, epoch);
-            return true;
-        });
     }
 
     async deleteAllEpochs(sessionId: string): Promise<void> {

@@ -295,9 +295,7 @@ describe.each(INTAKE_NATIVE_VARIANTS)("workflow durable intake: owed retry on th
             expect(h.prompts).toHaveLength(2);
             expect(h.prompts.every(prompt => prompt.includes(P))).toBe(true);
             expect(await h.snapshots.probe()).toMatchObject({ version: 2, turnKey: keyOf(fresh) });
-            // Issue 520: the fresh attempt is a first turn, and the turn activity now removes the folder that the lost
-            // attempts left (the real session manager's first-turn open did that; this fixture's double does not).
-            expect(h.snapshots.modelRuns().map(run => run.modelRun)).toEqual([2]);
+            expect(h.snapshots.modelRuns().map(run => run.modelRun)).toEqual([1, 2]);
             // Natively: the retries' continue-as-new inputs owe P with T at counts 1 to 3; the handoff's owes it fresh.
             const starts = (await h.histories()).map(history => eventText(history[0]));
             for (const count of [1, 2, 3]) expect(starts.filter(text => text.includes(owedP(T, count)))).toHaveLength(1);

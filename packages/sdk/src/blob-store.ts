@@ -48,8 +48,6 @@ import {
     type SnapshotHydrateResult,
     type SnapshotProbe,
     type VersionedSnapshotStore,
-    isSameStoredSnapshot,
-    type StoredSnapshotRef,
 } from "./snapshot-protocol.js";
 import {
     DEFAULT_SESSION_STATE_DIR,
@@ -607,6 +605,7 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
     }
 
     /** Delete a dehydrated session from blob storage (epoch >= 1: only that epoch's chain). */
+    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open
     async delete(sessionId: string, epoch?: number): Promise<void> {
         logBlobStore("info", sessionId, "delete start", {
             container: this.containerName,
@@ -843,46 +842,6 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
         } finally {
             try { fs.unlinkSync(tarPath); } catch {}
         }
-    }
-
-    // TLA+: docs/formal/session-consistency/TurnConsistency.tla Open, OpenFail
-    // TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtDiscardHead, FtDiscardDelete, InflightDeleteLand
-    async discardSnapshot(sessionId: string, expected: StoredSnapshotRef, epoch?: number): Promise<boolean> {
-        // TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtDiscardHead, SameAsFound
-        const head = await this.headSnapshot(sessionId, epoch);
-        // No ETag, no condition: never delete without one.
-        if (!isSameStoredSnapshot(head, expected) || !head.etag) return false;
-        const blob = this.containerClient.getBlockBlobClient(this.snapshotBlobName(sessionId, epoch));
-        try {
-            // If-Match binds the delete to the HEAD above: a commit that landed since changed the ETag.
-            // TLA+: docs/formal/session-orchestration/SnapshotStore.tla FtDiscardDelete, InflightDeleteLand
-            await blob.delete({ conditions: { ifMatch: head.etag } });
-        } catch (error: any) {
-            if (error?.statusCode === 412 || isBlobNotFound(error)) {
-                logBlobStore("info", sessionId, "discard skipped: the stored snapshot changed", {
-                    version: expected.version,
-                    status: error?.statusCode,
-                });
-                return false;
-            }
-            throw error;
-        }
-        if (isLegacyEpoch(epoch)) {
-            // The meta.json mirror is informational only (see commitSnapshot): best effort.
-            try {
-                await this.containerClient.getBlockBlobClient(`${sessionId}.meta.json`).deleteIfExists();
-            } catch (metaErr: unknown) {
-                logBlobStore("warn", sessionId, "discard meta.json delete failed (non-fatal)", {
-                    error: errorMessage(metaErr),
-                });
-            }
-        }
-        this.snapshotSizeBySession.delete(this.sizeCacheKey(sessionId, epoch));
-        logBlobStore("info", sessionId, "discard complete", {
-            version: expected.version,
-            ...(isLegacyEpoch(epoch) ? {} : { epoch }),
-        });
-        return true;
     }
 
     // TLA+: docs/formal/session-consistency/TurnConsistency.tla Hyd, Rec, Adopt
