@@ -1,6 +1,6 @@
 import { NodeSdkTransport } from "pilotswarm/host";
 import { identityToolCallView, IDENTITY_TOKEN_STOPPED, IDENTITY_TOKEN_STOP_REASON_MAX } from "pilotswarm-sdk";
-import { systemSessionSharingError, workflowApprovalAnswers, workflowReaderView, IdentitySessionError, IDENTITY_TRANSPORT_INCOMPATIBLE, IDENTITY_FACTS_DISABLED, IDENTITY_TOOL_NOT_SUPPORTED, identitySessionsEnabled, configureUserSessionSettings, parseUserSessionSettings } from "pilotswarm-sdk";
+import { systemSessionSharingError, workflowApprovalAnswers, workflowReaderView, IdentitySessionError, IDENTITY_TRANSPORT_INCOMPATIBLE, IDENTITY_FACTS_DISABLED, IDENTITY_TOOL_NOT_SUPPORTED, identitySessionsEnabled, configureUserSessionSettings, parseUserSessionSettings, runAsMeEligibilityFromSnapshot } from "pilotswarm-sdk";
 import { resolveAuthProviderId } from "./auth/config.js";
 import { sealIdentityToken, keyProviderFromEnv, identityTokenConfigFromEnv, isAuthenticIdentityTokenKeyProvider, identityTokenHandoffBinding, resolveIdentityTokenResources, getIdentityTokenResource, credentialTargetOf, identityTokenTargetBinding, encodeDelegatedCredential, IDENTITY_TOKEN_NOT_IDENTITY_TREE, IDENTITY_TOKEN_REQUEST_NOT_FOUND, IDENTITY_TOKEN_HANDOFF_MAX_TTL_MS, sanitizeIdentityTokenRequestedScope } from "pilotswarm-sdk";
 import { createPortalDelegatedCredentialProviders, assertPortalCredentialSettings } from "./identity-credential-providers.js";
@@ -41,6 +41,15 @@ const IDENTITY_CANVAS_PORTAL_UNSUPPORTED = new Set(["readCanvasKv", "writeCanvas
 function assertManagedOnlyCreate(identityMode) {
     if (identityMode == null || identityMode === "managed") return;
     throw Object.assign(new Error("Run as me sessions cannot use this create option."), { code: "IDENTITY_SESSION_DENIED", status: 400 });
+}
+
+/** The identity mode a create asks for: null (managed) or "user"; anything else is a bad request. */
+function requestedIdentityMode(value) {
+    const mode = value == null || value === "managed" ? null : value;
+    if (mode !== null && mode !== "user") {
+        throw Object.assign(new Error("identityMode must be managed | user"), { code: "INVALID_REQUEST", status: 400 });
+    }
+    return mode;
 }
 
 function normalizeParams(params) {
@@ -1433,6 +1442,28 @@ export class PortalRuntime {
     }
 
     /** A creator-supplied groupId is an initial placement: it must be one of the caller's groups. */
+    /** The workers' published Run-as-me eligibility snapshot, or null when there is none or it cannot be read. */
+    async _readRunAsMeEligibility() {
+        if (typeof this.transport.readRunAsMeEligibility !== "function") return null;
+        try {
+            return await this.transport.readRunAsMeEligibility();
+        } catch (error) {
+            console.warn(`[portal] Run-as-me eligibility could not be read: ${error?.message ?? error}`);
+            return null;
+        }
+    }
+
+    /** With identity sessions on, each creatable agent row says whether it can run as you, and why not. */
+    async _withRunAsMeRows(rows) {
+        if (!Array.isArray(rows) || !identitySessionsEnabled(process.env)) return rows;
+        const snapshot = await this._readRunAsMeEligibility();
+        return rows.map((row) => {
+            if (!row || typeof row.name !== "string") return row;
+            const { eligible, reason } = runAsMeEligibilityFromSnapshot(snapshot, row.name);
+            return { ...row, runAsMe: { eligible, reason } };
+        });
+    }
+
     async _assertPlacementGroupOwned(groupId, authContext, { isAdmin }) {
         const normalized = groupId == null ? null : String(groupId).trim() || null;
         if (!normalized) return;
@@ -1556,7 +1587,7 @@ export class PortalRuntime {
                 // principal, non-admin) so no user-scope package ever rides
                 // the shared bootstrap payload. Pickers fetch the
                 // viewer-scoped union per open via the listCreatableAgents op.
-                ? await this.transport.listCreatableAgents(null, false)
+                ? await this._withRunAsMeRows(await this.transport.listCreatableAgents(null, false))
                 : [],
             sessionCreationPolicy: typeof this.transport.getSessionCreationPolicy === "function"
                 ? this.transport.getSessionCreationPolicy()
@@ -2055,8 +2086,20 @@ export class PortalRuntime {
                 return this._ensureCreatedPlacement(created, safeParams.groupId, authContext, isAdmin);
             }
             case "createSessionForAgent": {
-                // Run as me is Generic-only; agent and Workflow creates take no identity mode.
-                assertManagedOnlyCreate(safeParams.identityMode);
+                // Run as me for a named agent only when the workers' published snapshot finds it eligible. This check
+                // decides; the worker checks again when it binds the agent.
+                const identityMode = requestedIdentityMode(safeParams.identityMode);
+                if (identityMode === "user") {
+                    if (!owner) {
+                        throw Object.assign(new Error("An identity session requires a signed-in user."), { code: "UNAUTHORIZED", status: 401 });
+                    }
+                    if (role === "anonymous") throw forbiddenError("An identity session requires a signed-in user.");
+                    const eligibility = runAsMeEligibilityFromSnapshot(await this._readRunAsMeEligibility(), String(safeParams.agentName ?? ""));
+                    if (!eligibility.eligible) {
+                        throw Object.assign(new Error(`Run as me is not available for ${safeParams.agentName}. ${eligibility.reason}`),
+                            { code: "IDENTITY_SESSION_DENIED", status: 400, blockers: eligibility.unsupported });
+                    }
+                }
                 await this._assertPlacementGroupOwned(safeParams.groupId, authContext, { isAdmin });
                 const created = await this.transport.createSessionForAgent(safeParams.agentName, {
                     model: safeParams.model,
@@ -2069,19 +2112,20 @@ export class PortalRuntime {
                     groupId: safeParams.groupId,
                     owner,
                     isAdmin: resourceAdmin,
-                    visibility: normalizeVisibility(safeParams.visibility, this.authz.defaultVisibility),
+                    visibility: identityMode === "user" ? "private" : normalizeVisibility(safeParams.visibility, this.authz.defaultVisibility),
                     ...(safeParams.workspace != null ? { workspace: safeParams.workspace } : {}),
+                    ...(identityMode === "user" ? { identityMode: "user" } : {}),
                 });
                 return this._ensureCreatedPlacement(created, safeParams.groupId, authContext, isAdmin);
             }
             case "listCreatableAgents":
-                return this.transport.listCreatableAgents(owner, resourceAdmin);
+                return this._withRunAsMeRows(await this.transport.listCreatableAgents(owner, resourceAdmin));
             // Stage 2.3 (P1, P2): the package Workflow Definitions the caller can make a session for, and making one. The caller's
             // own packages and the shared ones; the session is theirs.
             case "listCreatableWorkflows":
                 return this.transport.listCreatableWorkflows(owner);
             case "createSessionForWorkflow": {
-                // Run as me is Generic-only; agent and Workflow creates take no identity mode.
+                // A Workflow does not run as you: a Workflow create takes no identity mode.
                 assertManagedOnlyCreate(safeParams.identityMode);
                 await this._assertPlacementGroupOwned(safeParams.groupId, authContext, { isAdmin });
                 if (typeof safeParams.ref !== "string" || !safeParams.ref.includes("/")) {

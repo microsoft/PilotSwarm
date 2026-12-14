@@ -4251,6 +4251,15 @@ export function registerActivities(
                             `When overriding a sub-agent model, first call list_available_models and then use the exact provider:model value from that list. ` +
                             `If you are unsure, omit model so the sub-agent inherits your current model.]`;
                     }
+                    // A named child in a Run-as-me tree inherits Run-as-me: the same eligibility check as a root create.
+                    if (agentDef) {
+                        try {
+                            await sessionManager.assertRunAsMeChildAgent(input.sessionId, agentDef);
+                        } catch (error: any) {
+                            if (error?.code === "IDENTITY_SESSION_DENIED") return `[SYSTEM: spawn_agent failed — ${error.message} No child was created.]`;
+                            throw error;
+                        }
+                    }
                     const composition = toolCompositionTurn
                         ? await sessionManager.captureSpawnTools(input.sessionId, input.config, args.grant, args.tools, agentDef,
                             args.tool_names !== undefined) : null;

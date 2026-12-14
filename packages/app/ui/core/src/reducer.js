@@ -15,6 +15,7 @@ import { SYSTEM_OWNER_KEY, isSessionListed, ownerKeyForOwner, selectSessionRows 
 import { systemSessionSortOrder } from "./system-titles.js";
 import { createMotdState, createMotdAdminState, canReadMotd, motdPrincipal } from "./motd.js";
 import { positiveEventSeq } from "./canvas-actions.js";
+import { runAsMeOffReason } from "./identity-ui.js";
 import {
     normalizeWorkflowPanelHeights, normalizeWorkflowPanelWidths, selectWorkflowTabContext, WORKFLOW_SIDE_TAB, workflowAncestorOf, workflowDefinitionName, workflowNodeStateOfSession, workflowOwnerId,
     workflowSelectionTarget,
@@ -2062,9 +2063,9 @@ function baseReducer(state, action) {
             }
             const nextIndex = Math.max(0, Math.min(action.index ?? 0, modal.items.length - 1));
             const previewThemeId = modal.type === "themePicker" ? modal.items[nextIndex]?.id : null;
-            // Moving off Generic turns "Run as me" off; it is Generic-only.
+            // Moving to a row that cannot run as you turns "Run as me" off.
             const runAsMeOff = modal.type === "sessionAgentPicker" && modal.runAsMe?.checked
-                && modal.items[nextIndex]?.kind !== "generic";
+                && runAsMeOffReason(modal.items[nextIndex]) !== null;
             return {
                 ...state,
                 ui: {

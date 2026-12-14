@@ -4,7 +4,8 @@ import type { WorkflowToolBinding } from "./workflow/tool-policy.js";
 import { isWorkflowTestBench } from "./workflow/test-bench.js";
 import { workflowScriptsEnabledFromEnv } from "./workflow/scripts-gate.js";
 import { deploymentStepKindPolicy, workflowStepKindPolicyFromEnv, type WorkflowStepKindPolicy } from "./workflow/step-kind-policy.js";
-import { configureUserSessionSettings, parseUserSessionSettings } from "./user-session-settings.js";
+import { configureUserSessionSettings, parseUserSessionSettings, userSessionSettings } from "./user-session-settings.js";
+import { buildRunAsMeEligibilitySnapshot, runAsMeEligibility, type RunAsMeAgentDef, type RunAsMeCatalogEntry, type RunAsMeEligibility, type RunAsMeEligibilityOptions } from "./identity-eligibility.js";
 import { skillsIndexLine, skillsIndexSection, WORKFLOW_SKILLS_DIR, WORKFLOW_TEST_MODE_SKILLS_DIR } from "./workflow/guidance.js";
 import { workflowTestModeFromEnv } from "./workflow/test-mode-switch.js";
 import { AGENT_HANDOFF_CAPABILITY, TURN_CONTROL_CAPABILITY, WORKSPACE_CAPABILITY } from "./activity-routing.js";
@@ -599,6 +600,7 @@ export class PilotSwarmWorker {
                 mcpIdentityContexts: this._mcpIdentityContexts,
                 mcpCredentialTargets: this._mcpCredentialTargets,
                 identityMcpRelay: () => this._identityMcpRelayWhenReady(),
+                runAsMeAgentEligibility: (agent: { name: string; packageId?: string | null }) => this.runAsMeAgentEligibility(agent),
                 deploymentMcpNames: this._deploymentMcpNames,
                 provider: options.provider,
                 modelProviders: this._modelProviders ?? undefined,
@@ -1458,6 +1460,8 @@ export class PilotSwarmWorker {
             this._identityMcpRelayWhenReady = afterIdentityTokenStopBaseline(() =>
                 (this._identityMcpRelay = createIdentityMcpRelayHost({ delegation })));
         }
+        // Tool classes and the MCP catalog are final here: publish which named agents may run as you.
+        await this._publishRunAsMeEligibility();
 
         // Runtime.start resolves after native initialization; dispatch continues
         // in the background. Await it so stop cannot close the catalog while a
@@ -1987,6 +1991,8 @@ export class PilotSwarmWorker {
             this._agentPackageTools = packageTools;
             this._agentPackageToolsByPackage = packageToolsByPackage;
             this._pushMergedToolRegistry();
+            // A package was enabled, published or pinned (the registry epoch moved): recompute the published eligibility.
+            await this._publishRunAsMeEligibility();
 
             this._agentPackagesEpoch = result.epoch;
             // Heartbeat state keys by name for the common case, but two
@@ -2107,6 +2113,67 @@ export class PilotSwarmWorker {
         return this.config.workerPool
             || process.env.PILOTSWARM_WORKER_POOL
             || (process.env.KUBERNETES_SERVICE_HOST ? "aks-default" : "default");
+    }
+
+    /** The catalog and flags that decide whether an agent may run as you on this worker. */
+    private _runAsMeEligibilityOptions(): RunAsMeEligibilityOptions {
+        const catalog: Record<string, RunAsMeCatalogEntry> = {};
+        for (const name of this._deploymentMcpNames) {
+            const allowed = this._mcpAllowedAgents.get(name);
+            const target = this._mcpCredentialTargets.get(name);
+            catalog[name] = {
+                identityContexts: [...(this._mcpIdentityContexts.get(name) ?? [])],
+                ...(allowed ? { allowedAgents: [...allowed] } : {}),
+                ...(target ? { credentialTarget: target } : {}),
+                ...(this._defaultMcpServerNames.includes(name) ? { default: true } : {}),
+            };
+        }
+        const settings = userSessionSettings();
+        const delegated = this._identityUserDelegation != null;
+        return { catalog, flags: { canvas: settings.canvas === true, workflows: settings.workflows === true, facts: false,
+            delegatedApp: delegated, relay: delegated } };
+    }
+
+    /** The named agents a person can start, with what they declare (system, base and pinned copies excluded). */
+    private _runAsMeAgentDefs(): RunAsMeAgentDef[] {
+        return this._rawLoadedAgents
+            .filter((agent: any) => agent.name !== "default" && !agent.system && !agent.pinnedRevision
+                && (agent.promptLayerKind ?? "app-agent") === "app-agent")
+            .map((agent: any) => ({
+                name: agent.name,
+                namespace: agent.namespace,
+                packageId: agent.packageId,
+                packageScope: agent.packageScope,
+                tools: agent.tools ?? null,
+                mcpServers: agent.mcpServers ?? null,
+                inheritDefaultMcpServers: agent.inheritDefaultMcpServers === true,
+            }));
+    }
+
+    /**
+     * Whether this agent copy may run as you, computed now (the bind re-check). The copy is the package copy named by
+     * packageId, else the deployment copy, else the only copy; null when the worker does not have the agent.
+     */
+    runAsMeAgentEligibility(agent: { name: string; packageId?: string | null }): RunAsMeEligibility | null {
+        const copies = this._runAsMeAgentDefs().filter((def) => def.name === agent.name);
+        const copy = agent.packageId
+            ? copies.find((def) => def.packageId === agent.packageId)
+            : copies.find((def) => !def.packageId) ?? (copies.length === 1 ? copies[0] : undefined);
+        return copy ? runAsMeEligibility(copy, this._runAsMeEligibilityOptions()) : null;
+    }
+
+    /** Publish this worker's eligibility snapshot (identity sessions on only). Never throws. */
+    private async _publishRunAsMeEligibility(): Promise<void> {
+        if (!identityFlagOn(process.env)) return;
+        const store = (this._catalog as any)?.runAsMeEligibilityStore?.();
+        if (!store) return;
+        try {
+            const sdkVersion = String((this._buildRegistrarInfo() as any).sdkVersion ?? "unknown");
+            await store.write(buildRunAsMeEligibilitySnapshot(this._runAsMeAgentDefs(), this._runAsMeEligibilityOptions(),
+                { workerVersion: sdkVersion, computedAt: new Date().toISOString() }));
+        } catch (error: any) {
+            console.warn(`[PilotSwarmWorker] Run-as-me eligibility was not published: ${error?.message ?? error}`);
+        }
     }
 
     /** Write-once identity/build/capability record for the workers row. */

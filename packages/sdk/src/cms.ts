@@ -1,4 +1,5 @@
 import { createPgIdentityToolCallStore, type IdentityToolCallStore } from "./identity-tool-audit.js";
+import { createPgRunAsMeEligibilityStore, type RunAsMeEligibilityStore } from "./identity-eligibility-store.js";
 import { normalizeCapabilityState, type CapabilityState } from "./capability-catalog.js";
 import { childBudgetCountSql, childBudgetWords } from "./child-budget.js";
 /**
@@ -1257,6 +1258,8 @@ export interface SessionCatalog {
     identityTokenStore?(): IdentityTokenStore;
     /** The audit of every tool call made as the user (migration 0111). */
     identityToolCallStore?(): IdentityToolCallStore;
+    /** The published Run-as-me eligibility of named agents (migration 0114). Optional for other stores. */
+    runAsMeEligibilityStore?(): RunAsMeEligibilityStore;
     /** S2RT-F3: the parent's running children as the shared budget counts them (child-budget.ts). */
     countBudgetChildren?(parentSessionId: string, excluding?: string): Promise<number>;
 
@@ -1812,6 +1815,14 @@ export class PgSessionCatalog implements SessionCatalog {
     identityToolCallStore(): IdentityToolCallStore {
         this._identityToolCallStore ??= createPgIdentityToolCallStore({ pool: this.pool, schema: this.sql.schema });
         return this._identityToolCallStore;
+    }
+
+    private _runAsMeEligibilityStore: RunAsMeEligibilityStore | null = null;
+
+    /** The published Run-as-me eligibility of named agents (migration 0114). */
+    runAsMeEligibilityStore(): RunAsMeEligibilityStore {
+        this._runAsMeEligibilityStore ??= createPgRunAsMeEligibilityStore({ pool: this.pool, schema: this.sql.schema });
+        return this._runAsMeEligibilityStore;
     }
 
     static readonly DEFAULT_POOL_MAX = 3;

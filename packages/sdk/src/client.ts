@@ -450,6 +450,8 @@ export class PilotSwarmClient {
         visibility?: SessionVisibility | null;
         /** Session workspaces: the working folder, { root, folder? }. */
         workspace?: SessionWorkspace | { root: string; folder?: string } | null;
+        /** "user": a Run-as-me root bound to this agent. The caller checks the agent's eligibility; the worker re-checks at bind. */
+        identityMode?: SessionIdentityMode;
     }): Promise<PilotSwarmSession> {
         // Validate the agent exists and is non-system
         const allowed = this._allowedAgentNames;
@@ -472,6 +474,7 @@ export class PilotSwarmClient {
             groupId: opts?.groupId ?? null,
             visibility: opts?.visibility ?? null,
             ...(opts?.workspace != null ? { workspace: opts.workspace } : {}),
+            ...(opts?.identityMode === "user" ? { identityMode: "user" as const } : {}),
         });
 
         // Set agent metadata in CMS (agentId + prefixed title)

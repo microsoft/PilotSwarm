@@ -6,10 +6,9 @@
  * Paths:
  *   root-generic  a Generic Run-as-me root: the server is in the base map (a base agent declares it, or it is a default
  *                 server a base agent inherits) and carries no allowedAgents (a Generic session has no bound agent).
- *   root-named    a Run-as-me root bound to a named agent the deployment allows as a Run-as-me root. None today: the
- *                 portal and server allow Run-as-me roots only for Generic sessions.
- *   child         a named agent spawned inside a Run-as-me tree: it inherits Run-as-me and keeps the servers it
- *                 declares that allowedAgents admits.
+ *   root-named    a Run-as-me root bound to a named agent that may run as you (runAsMeEligibility).
+ *   child         the same agent spawned inside a Run-as-me tree: it inherits Run-as-me and passes the same check.
+ * A named path also needs the agent to declare the server and allowedAgents to admit it.
  *
  * Every path also needs "me" in identityContexts. Attachment with use_package depends on the live capability catalog
  * and is not counted.
@@ -40,11 +39,8 @@ export interface RunAsMeAgent extends McpAllowlistAgent {
     base?: boolean;
     /** A system agent never runs in a Run-as-me tree. */
     system?: boolean;
-}
-
-export interface RunAsMeSettings {
-    /** Named agents allowed as Run-as-me roots. Empty today: Run-as-me roots are Generic-only. */
-    namedRootAgents?: readonly string[];
+    /** Whether the agent may run as you (from runAsMeEligibility). Absent or false: it may not. */
+    eligible?: boolean;
 }
 
 export interface RunAsMeAdmission {
@@ -62,7 +58,6 @@ export function runAsMeAdmittingPaths(
     server: string,
     catalog: Readonly<Record<string, RunAsMeCatalogServer>>,
     agents: readonly RunAsMeAgent[],
-    settings: RunAsMeSettings = {},
 ): RunAsMeAdmission {
     const cfg = Object.hasOwn(catalog, server) ? catalog[server] : undefined;
     if (!cfg) return { server, paths: [], blocked: ["not in the deployment catalog"] };
@@ -81,20 +76,12 @@ export function runAsMeAdmittingPaths(
     else if (!admits(null)) blocked.push(`root-generic: ${restriction} admits no Generic session, which has no bound agent`);
     else paths.push({ path: "root-generic" });
 
-    const named = agents.filter(agent => !agent.base && !agent.system);
-    const rootNames = new Set(settings.namedRootAgents ?? []);
-    if (rootNames.size === 0) blocked.push("root-named: Run-as-me roots are Generic-only (no named root agents allowed)");
-    for (const agent of named.filter(a => rootNames.has(agentLabel(a)) || rootNames.has(a.name))) {
-        if (!declares(agent)) blocked.push(`root-named: ${agentLabel(agent)} does not declare it`);
-        else if (!admits(agent)) blocked.push(`root-named: ${restriction} does not admit ${agentLabel(agent)}`);
-        else paths.push({ path: "root-named", agent: agentLabel(agent) });
-    }
-
-    const declaring = named.filter(declares);
-    if (declaring.length === 0) blocked.push("child: no named agent declares it");
+    const declaring = agents.filter(agent => !agent.base && !agent.system && declares(agent));
+    if (declaring.length === 0) blocked.push("root-named, child: no named agent declares it");
     for (const agent of declaring) {
-        if (admits(agent)) paths.push({ path: "child", agent: agentLabel(agent) });
-        else blocked.push(`child: ${restriction} does not admit ${agentLabel(agent)}`);
+        if (!admits(agent)) blocked.push(`root-named, child: ${restriction} does not admit ${agentLabel(agent)}`);
+        else if (agent.eligible !== true) blocked.push(`root-named, child: ${agentLabel(agent)} cannot run as you`);
+        else paths.push({ path: "root-named", agent: agentLabel(agent) }, { path: "child", agent: agentLabel(agent) });
     }
     return { server, paths, blocked };
 }

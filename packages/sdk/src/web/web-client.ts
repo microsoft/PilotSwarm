@@ -90,6 +90,8 @@ export class WebPilotSwarmClient {
         groupId?: string | null;
         /** Session workspaces: the working folder, { root, folder? }. */
         workspace?: { root: string; folder?: string } | null;
+        /** "user": a Run-as-me root bound to this agent, if the deployment finds it eligible. */
+        identityMode?: "managed" | "user";
         onUserInputRequest?: UserInputHandler;
     }): Promise<WebPilotSwarmSession> {
         const view = await this._api.call("createSessionForAgent", {
@@ -103,6 +105,7 @@ export class WebPilotSwarmClient {
             initialPrompt: opts?.initialPrompt,
             groupId: opts?.groupId,
             ...(opts?.workspace != null ? { workspace: opts.workspace } : {}),
+            ...(opts?.identityMode === "user" ? { identityMode: "user" } : {}),
         });
         return new WebPilotSwarmSession(view.sessionId, this._api, opts?.onUserInputRequest);
     }

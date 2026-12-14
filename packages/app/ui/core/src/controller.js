@@ -9474,7 +9474,11 @@ export class PilotSwarmUiController {
         }
         try {
             const requestOptions = this.applyActiveGroupDefault(options);
-            const created = await this.transport.createSessionForAgent(agentName, requestOptions);
+            let created = await this.transport.createSessionForAgent(agentName, requestOptions);
+            // The new row wears the "Run as me" badge before the next catalog refresh.
+            if (requestOptions.identityMode === "user" && created?.sessionId && created.identityMode == null) {
+                created = { ...created, identityMode: "user" };
+            }
             // Count the start for this person's "most used" ordering. Deliberately
             // not awaited: the picker's sort order must never delay opening the
             // session that was just created, and a lost count only reorders a list.
@@ -10206,6 +10210,9 @@ export class PilotSwarmUiController {
                 // knows whether a creator actually resolved.
                 supportsDirectStart: typeof agent?.supportsDirectStart === "boolean" ? agent.supportsDirectStart : undefined,
                 builtin: agent?.source !== "package",
+                // Whether this agent can run as you, from the server (absent: not known, so not offered).
+                ...(agent?.runAsMe && typeof agent.runAsMe === "object" ? { runAsMe: { eligible: agent.runAsMe.eligible === true,
+                    reason: typeof agent.runAsMe.reason === "string" ? agent.runAsMe.reason : null } } : {}),
             });
         }
         const catalog = [
@@ -12793,7 +12800,7 @@ export class PilotSwarmUiController {
                 });
                 return;
             }
-            // Run as me is Generic-only; for any other row the box is off and disabled.
+            // Run as me only for a row that can run as you (Generic, or an eligible agent); otherwise the box is off.
             const runAsMe = runAsMeForSelection(modal.runAsMe, item)?.checked === true;
             const previousFocus = modal.previousFocus;
             const sessionOptions = modal.sessionOptions || {};
@@ -12817,6 +12824,7 @@ export class PilotSwarmUiController {
                 ...(item.splash ? { splash: item.splash } : {}),
                 ...(item.splashMobile ? { splashMobile: item.splashMobile } : {}),
                 ...(item.initialPrompt ? { initialPrompt: item.initialPrompt } : {}),
+                ...(runAsMe ? { identityMode: "user" } : {}),
             });
             return;
         }

@@ -100,7 +100,8 @@ import { approvePermissionForSession } from "./permissions.js";
 import { workflowTestPermission } from "./workflow/test-agent-tools.js";
 import { createHash, randomUUID } from "node:crypto";
 import { readSnapshotMarker, readTurnSentinel, supportsVersionedSnapshots, writeSnapshotMarker, type SnapshotProbe } from "./snapshot-protocol.js";
-import { IDENTITY_SESSIONS_DISABLED, identityFlagOn, identitySessionBasePrompt, identitySessionToolDeclarations, IDENTITY_TRANSPORT_INCOMPATIBLE, IdentitySessionError, identitySessionsDisabledReason, IDENTITY_LOOKUP_UNAVAILABLE } from "./identity-sessions.js";
+import { IDENTITY_SESSIONS_DISABLED, IDENTITY_SESSION_DENIED, identityFlagOn, identitySessionBasePrompt, identitySessionToolDeclarations, IDENTITY_TRANSPORT_INCOMPATIBLE, IdentitySessionError, identitySessionsDisabledReason, IDENTITY_LOOKUP_UNAVAILABLE } from "./identity-sessions.js";
+import { runAsMeBlockerSummary, type RunAsMeEligibility } from "./identity-eligibility.js";
 import { userSessionSettings } from "./user-session-settings.js";
 import { identityRouteRefusal, identityToolPolicy, identityToolRoute, identityUsePackageRefusal, isIdentityDeniedTool, isIdentityFactsOffTool, type IdentityToolPolicyContext } from "./identity-tool-policy.js";
 import fs from "node:fs";
@@ -524,6 +525,11 @@ export interface WorkerDefaults {
     mcpCredentialTargets?: Map<string, string>;
     /** The worker's identity MCP relay, or null when user-token delegation is off. */
     identityMcpRelay?: () => IdentityMcpRelayHost | null;
+    /**
+     * Whether a named agent copy may run as you, computed by the worker now (null: the worker does not have it).
+     * Without it, no named agent starts in a Run-as-me tree.
+     */
+    runAsMeAgentEligibility?: (agent: { name: string; packageId?: string | null }) => RunAsMeEligibility | null;
     /** Every server name the deployment defines — a package may not redefine one. Held BY REFERENCE. */
     deploymentMcpNames?: Set<string>;
     /**
@@ -3615,6 +3621,17 @@ export class SessionManager {
             this.sessionAgentCopies.delete(sessionId);
             throw error;
         }
+        // Re-check at bind: the catalog or the tool classes may have changed since the portal or the spawn checked it,
+        // and workers of mixed versions may serve one tree. Root, child or Workflow agent: one check, one refusal.
+        if (identityRestricted && effectiveSerializableConfig.boundAgentName) {
+            const refusal = this._runAsMeAgentRefusal(effectiveSerializableConfig.boundAgentName,
+                boundAgentCopy?.packageId ?? effectiveSerializableConfig.boundAgentPackageId ?? null);
+            if (refusal) {
+                await this.dropWarmSession(sessionId);
+                this.sessionAgentCopies.delete(sessionId);
+                throw refusal;
+            }
+        }
         // Capture MCP grants with the same registry snapshot, before asynchronous
         // provider/catalog work below can allow a package reload to intervene.
         const boundAgentMcpServers = !effectiveSerializableConfig.boundAgentName || !boundAgentCopy
@@ -6233,6 +6250,28 @@ export class SessionManager {
         return { parent, owner };
     }
 
+    /**
+     * The refusal for starting `name` in a Run-as-me tree, or null when the worker finds that copy eligible. Every path
+     * (portal create, named spawn, bind) uses this one check and this one error.
+     */
+    private _runAsMeAgentRefusal(name: string, packageId: string | null): IdentitySessionError | null {
+        const check = this.workerDefaults.runAsMeAgentEligibility;
+        const result = check ? check({ name, packageId }) : null;
+        if (result?.eligible) return null;
+        const why = !check ? "This worker cannot check which agents may run as you."
+            : !result ? `This worker does not have the agent ${name}.`
+            : runAsMeBlockerSummary(result.blockers);
+        return new IdentitySessionError(`Run as me is not available for ${name}. ${why}`, IDENTITY_SESSION_DENIED, 400);
+    }
+
+    /** Refuse a named child in a Run-as-me tree that may not run as you, before the child exists. Unnamed children pass. */
+    async assertRunAsMeChildAgent(parentSessionId: string, agent: { name?: string | null; packageId?: string | null } | null): Promise<void> {
+        if (!agent?.name) return;
+        if (!(await this._identityRestrictedSession(parentSessionId))) return;
+        const refusal = this._runAsMeAgentRefusal(agent.name, agent.packageId ?? null);
+        if (refusal) throw refusal;
+    }
+
     async captureSpawnTools(parentSessionId: string, childConfig: SerializableSessionConfig,
         grant: import("./tool-grant.js").CapabilityToolGrant | undefined, ceiling: import("./tool-grant.js").ToolCeiling | undefined,
         agent: WorkflowAgentDefinition | null, legacyToolNames = false,
@@ -6261,6 +6300,8 @@ export class SessionManager {
         if (legacyToolNames) return effectiveCeiling ? { toolCeiling: [...effectiveCeiling] } : {};
         // A child in a Run-as-me tree gets no Workflow binding: its tools are the identity allowlist (cut by the ceiling).
         if (await this._identityRestrictedSession(parentSessionId)) {
+            const refusal = agent?.name ? this._runAsMeAgentRefusal(agent.name, agent.packageId ?? null) : null;
+            if (refusal) throw refusal;
             if (agent?.initialRequiredTool && effectiveCeiling
                 && !effectiveCeiling.includes(agent.initialRequiredTool) && !effectiveCeiling.includes(`custom:${agent.initialRequiredTool}`)) {
                 throw new WorkflowToolAuthorityError(`tools leaves out required tool '${agent.initialRequiredTool}'. No child was created.`);

@@ -8,23 +8,40 @@ export function identityRefusalText(error) {
     const status = Number(error?.status);
     if (code === "IDENTITY_SESSIONS_DISABLED") return "Run as me is unavailable on this deployment. The session was not created.";
     if (code === "IDENTITY_SESSION_DENIED") {
+        // The server names why an agent cannot run as you; show it as it is.
+        if (status === 400 && /^Run as me is not available for /.test(String(error?.message ?? ""))) {
+            return `${String(error.message).replace(/\.?\s*$/, "")}. The session was not created.`;
+        }
         return status === 400 ? IDENTITY_CREATE_OPTION_REFUSED : "This action is not allowed for the signed-in owner.";
     }
     if (code === "IDENTITY_FACTS_DISABLED") return "The fact store is off in this Run as me session.";
     return null;
 }
 
-/** This version allows Run as me only for a Generic session. */
-export const RUN_AS_ME_GENERIC_ONLY = "Generic sessions only";
+export const RUN_AS_ME_WORKFLOW_OFF = "Workflows cannot run as you";
+export const RUN_AS_ME_AGENT_UNKNOWN = "Not available as you on this deployment";
 
 /**
- * The "Run as me" box as the picker shows it for the highlighted row: off and disabled for a named agent or a
- * Workflow, otherwise the deployment's availability and the owner's choice.
+ * Why the highlighted picker row cannot run as you, or null when it can. Generic always can; a Workflow never does; a
+ * named agent can when its row says so (the workers compute it from what the agent declares; the server decides again).
+ */
+export function runAsMeOffReason(item) {
+    if (!item || item.kind === "generic") return null;
+    if (item.kind === "workflow") return RUN_AS_ME_WORKFLOW_OFF;
+    const state = item.runAsMe;
+    if (state?.eligible === true) return null;
+    return typeof state?.reason === "string" && state.reason ? state.reason : RUN_AS_ME_AGENT_UNKNOWN;
+}
+
+/**
+ * The "Run as me" box as the picker shows it for the highlighted row: off and disabled when the deployment or the
+ * sign-in does not allow it, or when the row cannot run as you (with the row's reason); otherwise the owner's choice.
  */
 export function runAsMeForSelection(runAsMe, selectedItem) {
     if (!runAsMe) return null;
     if (runAsMe.enabled !== true) return { checked: false, enabled: false, reason: runAsMe.reason ?? null };
-    if (selectedItem?.kind !== "generic") return { checked: false, enabled: false, reason: RUN_AS_ME_GENERIC_ONLY };
+    const off = runAsMeOffReason(selectedItem);
+    if (off) return { checked: false, enabled: false, reason: off };
     return { checked: runAsMe.checked === true, enabled: true, reason: null };
 }
 

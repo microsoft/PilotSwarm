@@ -462,7 +462,7 @@ export { loadMcpConfig, mcpAllowlistAdmits, listRestrictedMcpServerNames, listDe
 export { runAsMeAdmittingPaths } from "./identity-mcp-paths.js";
 export { runAsMeEligibility, staticRunAsMeSupport, runAsMeBlockerSummary, buildRunAsMeEligibilitySnapshot, runAsMeEligibilityFromSnapshot, RUN_AS_ME_SNAPSHOT_SCHEMA } from "./identity-eligibility.js";
 export type { RunAsMeAgentDef, RunAsMeBlocker, RunAsMeCatalogEntry, RunAsMeEligibility, RunAsMeEligibilityFlags, RunAsMeEligibilityOptions, RunAsMeSupport, RunAsMeSupportSource, RunAsMeToolContext, RunAsMeAgentEligibility, RunAsMeEligibilitySnapshot } from "./identity-eligibility.js";
-export type { RunAsMeAdmission, RunAsMeAgent, RunAsMeCatalogServer, RunAsMePath, RunAsMePathKind, RunAsMeSettings } from "./identity-mcp-paths.js";
+export type { RunAsMeAdmission, RunAsMeAgent, RunAsMeCatalogServer, RunAsMePath, RunAsMePathKind } from "./identity-mcp-paths.js";
 export {
     readCanvasKv, writeCanvasKv, validateCanvasKvKey, canvasKvGlobMatches, resolveCanvasKvViewer, decideCanvasKvWrite,
     CanvasKvError, CANVAS_KV_KEY_MAX, CANVAS_KV_VALUE_MAX_BYTES, CANVAS_KV_MAX_KEYS, CANVAS_KV_MAX_BYTES, CANVAS_KV_LIST_PAGE,

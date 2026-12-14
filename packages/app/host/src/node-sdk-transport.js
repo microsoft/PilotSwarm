@@ -1641,7 +1641,7 @@ export class NodeSdkTransport {
         };
     }
 
-    async createSessionForAgent(agentName, { model, reasoningEffort, contextTier, title, splash, splashMobile, initialPrompt, owner, isAdmin, groupId, visibility, workspace } = {}) {
+    async createSessionForAgent(agentName, { model, reasoningEffort, contextTier, title, splash, splashMobile, initialPrompt, owner, isAdmin, groupId, visibility, workspace, identityMode } = {}) {
         // Registry (package) agents are not in the static baked allowlist —
         // resolve the union, enforce user-scope ownership, then delegate the
         // CANONICAL catalog name (the client's allowlist and the CMS row use
@@ -1659,6 +1659,7 @@ export class NodeSdkTransport {
             ...(groupId ? { groupId } : {}),
             ...(visibility ? { visibility } : {}),
             ...(workspace != null ? { workspace } : {}),
+            ...(identityMode === "user" ? { identityMode: "user" } : {}),
         });
         this.sessionHandles.set(session.sessionId, session);
         const created = await this.mgmt.getSession(session.sessionId).catch(() => null);
@@ -1667,7 +1668,14 @@ export class NodeSdkTransport {
             model: created?.model || null,
             reasoningEffort: created?.reasoningEffort || reasoningEffort || undefined,
             agentName,
+            ...(identityMode === "user" ? { identityMode: "user" } : {}),
         };
+    }
+
+    /** The Run-as-me eligibility snapshot the workers published, or null (read it fail-closed). */
+    async readRunAsMeEligibility() {
+        if (typeof this.mgmt?.readRunAsMeEligibility !== "function") return null;
+        return this.mgmt.readRunAsMeEligibility();
     }
 
 

@@ -6899,6 +6899,16 @@ export class PilotSwarmManagementClient {
         return this._catalog!.listAgentWorkerState();
     }
 
+    /**
+     * The Run-as-me eligibility snapshot the workers published (migration 0114), or null when there is none or the
+     * catalog cannot hold one. Callers read it with runAsMeEligibilityFromSnapshot, which fails closed.
+     */
+    async readRunAsMeEligibility(): Promise<unknown | null> {
+        this._ensureStarted();
+        if (typeof this._catalog!.runAsMeEligibilityStore !== "function") return null;
+        return this._catalog!.runAsMeEligibilityStore().read();
+    }
+
     async listWorkers(): Promise<WorkerRow[]> {
         this._ensureStarted();
         return this._catalog!.listWorkers();
