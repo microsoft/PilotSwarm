@@ -536,25 +536,40 @@ test("P24: bootstrap advertises the Run as me capability from the deployment fla
     }
 });
 
-const SNAPSHOT = { schema: 1, catalogHash: "h", workerVersion: "t", computedAt: "t", agents: {
-    reader: { eligible: true, unsupported: [] },
-    alpha: { eligible: false, unsupported: [{ kind: "tool", name: "create_work_pod", reason: "uses the cluster identity" }] },
+const SNAPSHOT = { schema: 2, catalogHash: "h", workerVersion: "t", computedAt: "t", agents: {
+    "deployment:reader": { eligible: true, unsupported: [] },
+    "deployment:alpha": { eligible: false, unsupported: [{ kind: "tool", name: "create_work_pod", reason: "uses the cluster identity" }] },
+    "package:pa:helper": { eligible: false, unsupported: [{ kind: "mcp", name: "alice-private-db", reason: "a package server, which never runs as you" }] },
+    "package:pb:helper": { eligible: true, unsupported: [] },
 } };
+// The copy each owner would start: baked deployment agents by name; a package agent only as the viewer's own or shared copy.
+const COPIES = { reader: "deployment:reader", alpha: "deployment:alpha" };
+const copyKeyFor = (name, owner) => COPIES[name]
+    ?? (name === "helper" && owner?.subject === "alice" ? "package:pa:helper" : name === "helper" && owner?.subject === "bob" ? "package:pb:helper" : null);
+const FENCE_OK = async () => ({ ok: true, reason: null, blockingWorkers: [] });
 
-test("P25: an agent create as you follows the published eligibility; a Workflow create as you is refused", async () => {
-    const { runtime, called } = fixture();
-    const agentCalls = [];
-    runtime.transport.createSessionForAgent = async (name, opts) => { agentCalls.push([name, opts]); return { sessionId: "new-agent" }; };
-    runtime.transport.readRunAsMeEligibility = async () => SNAPSHOT;
-    const denied = (pattern) => (err) => {
-        assert.equal(err.status, 400, `expected 400, got ${err.status} ${err.code}: ${err.message}`);
-        assert.equal(err.code, "IDENTITY_SESSION_DENIED");
-        assert.match(err.message, pattern);
-        return true;
-    };
+function eligibilityFixture() {
+    const fx = fixture();
+    fx.agentCalls = [];
+    fx.runtime.transport.createSessionForAgent = async (name, opts) => { fx.agentCalls.push([name, opts]); return { sessionId: "new-agent" }; };
+    fx.runtime.transport.readRunAsMeEligibility = async () => SNAPSHOT;
+    fx.runtime.transport.runAsMeCopyKey = async (name, owner) => copyKeyFor(name, owner);
+    fx.runtime.transport.runAsMeWorkerFence = FENCE_OK;
+    return fx;
+}
+const denied = (pattern) => (err) => {
+    assert.equal(err.status, 400, `expected 400, got ${err.status} ${err.code}: ${err.message}`);
+    assert.equal(err.code, "IDENTITY_SESSION_DENIED");
+    assert.match(err.message, pattern);
+    return true;
+};
+
+test("P25: an agent create as you follows the published eligibility of the copy it starts; a Workflow create as you is refused", async () => {
+    const { runtime, called, agentCalls } = eligibilityFixture();
     await assert.rejects(runtime.call("createSessionForAgent", { agentName: "alpha", identityMode: "user" }, alice),
         denied(/^Run as me is not available for alpha\. Off as you: create_work_pod \(uses the cluster identity\)/));
-    await assert.rejects(runtime.call("createSessionForAgent", { agentName: "unknown", identityMode: "user" }, alice), denied(/not known for unknown/));
+    await assert.rejects(runtime.call("createSessionForAgent", { agentName: "unknown", identityMode: "user" }, alice),
+        denied(/^Run as me is not available for unknown\. Run as me availability is not known for this agent$/));
     await assert.rejects(runtime.call("createSessionForWorkflow", { ref: "pkg/wf", identityMode: "user" }, alice), denied(/./));
     await assert.rejects(runtime.call("createSessionForAgent", { agentName: "reader", identityMode: "other" }, alice),
         (err) => err.status === 400 && err.code === "INVALID_REQUEST");
@@ -570,11 +585,14 @@ test("P25: an agent create as you follows the published eligibility; a Workflow 
     assert.equal(agentCalls[0][1].visibility, "private", "an identity session is always private");
     assert.deepEqual({ provider: agentCalls[0][1].owner?.provider, subject: agentCalls[0][1].owner?.subject }, ALICE);
 
-    // Fail closed: no snapshot, or one that cannot be read.
+    // Fail closed: no snapshot, an unreadable one, or no way to resolve the copy.
     for (const read of [async () => null, async () => { throw new Error("database unavailable"); }]) {
         runtime.transport.readRunAsMeEligibility = read;
         await assert.rejects(runtime.call("createSessionForAgent", { agentName: "reader", identityMode: "user" }, alice), denied(/not published/));
     }
+    runtime.transport.readRunAsMeEligibility = async () => SNAPSHOT;
+    delete runtime.transport.runAsMeCopyKey;
+    await assert.rejects(runtime.call("createSessionForAgent", { agentName: "reader", identityMode: "user" }, alice), denied(/not known for this agent/));
     assert.equal(agentCalls.length, 1);
 
     await runtime.call("createSessionForAgent", { agentName: "alpha", identityMode: "managed" }, alice);
@@ -584,22 +602,65 @@ test("P25: an agent create as you follows the published eligibility; a Workflow 
     assert.equal(called("createSessionForWorkflow").length, 1);
 });
 
-test("P25b: with identity sessions on, each creatable agent row says whether it can run as you, and why not", async () => {
+test("P25b: with identity sessions on, each creatable agent row says whether its own copy can run as you, and why not", async () => {
     const saved = process.env.PILOTSWARM_IDENTITY_SESSIONS;
     try {
-        const { runtime } = fixture();
-        runtime.transport.listCreatableAgents = async () => [{ name: "reader" }, { name: "alpha" }, { name: "legacy" }];
-        runtime.transport.readRunAsMeEligibility = async () => SNAPSHOT;
+        const { runtime } = eligibilityFixture();
+        runtime.transport.listCreatableAgents = async (owner) => [{ name: "reader", source: "builtin" }, { name: "alpha", source: "builtin" },
+            { name: "legacy", source: "builtin" },
+            ...(owner?.subject === "alice" ? [{ name: "helper", source: "package", packageId: "pa", scope: "user" }] : []),
+            ...(owner?.subject === "bob" ? [{ name: "helper", source: "package", packageId: "pb", scope: "user" }] : [])];
         process.env.PILOTSWARM_IDENTITY_SESSIONS = "1";
         const rows = await runtime.call("listCreatableAgents", {}, alice);
         const by = Object.fromEntries(rows.map((r) => [r.name, r.runAsMe]));
         assert.deepEqual(by.reader, { eligible: true, reason: null });
         assert.deepEqual(by.alpha, { eligible: false, reason: "Off as you: create_work_pod (uses the cluster identity)" });
-        assert.equal(by.legacy.eligible, false);
-        assert.match(by.legacy.reason, /not known for legacy/);
+        assert.deepEqual(by.legacy, { eligible: false, reason: "Run as me availability is not known for this agent" });
+        assert.deepEqual(by.helper, { eligible: false, reason: "Off as you: alice-private-db (a package server, which never runs as you)" });
+        const bobRows = await runtime.call("listCreatableAgents", {}, bob);
+        assert.deepEqual(bobRows.find((r) => r.name === "helper").runAsMe, { eligible: true, reason: null }, "Bob sees only his own copy's status");
+        assert.ok(!JSON.stringify(bobRows).includes("alice-private-db"), "no other owner's dependency names");
         delete process.env.PILOTSWARM_IDENTITY_SESSIONS;
         const plain = await runtime.call("listCreatableAgents", {}, alice);
         assert.ok(plain.every((r) => r.runAsMe === undefined), "no Run as me field when identity sessions are off");
+    } finally {
+        if (saved === undefined) delete process.env.PILOTSWARM_IDENTITY_SESSIONS;
+        else process.env.PILOTSWARM_IDENTITY_SESSIONS = saved;
+    }
+});
+
+test("P25c: two owners with same-named copies each get their own answer; a name only another owner has reads as unknown", async () => {
+    const { runtime, agentCalls } = eligibilityFixture();
+    await assert.rejects(runtime.call("createSessionForAgent", { agentName: "helper", identityMode: "user" }, alice),
+        denied(/alice-private-db/));
+    await runtime.call("createSessionForAgent", { agentName: "helper", identityMode: "user" }, bob);
+    assert.equal(agentCalls.length, 1);
+    const carol = as(CAROL);
+    let unknownMessage, foreignMessage;
+    await assert.rejects(runtime.call("createSessionForAgent", { agentName: "nobody-has-this", identityMode: "user" }, carol), (e) => { unknownMessage = e.message; return true; });
+    await assert.rejects(runtime.call("createSessionForAgent", { agentName: "helper", identityMode: "user" }, carol), (e) => { foreignMessage = e.message; return true; });
+    assert.equal(foreignMessage.replace("helper", "X"), unknownMessage.replace("nobody-has-this", "X"), "hidden and unknown read the same");
+    assert.ok(!foreignMessage.includes("alice-private-db"));
+});
+
+test("P25d: while a worker without the Run-as-me check serves, no Run-as-me session starts, Generic or named", async () => {
+    const saved = process.env.PILOTSWARM_IDENTITY_SESSIONS;
+    try {
+        process.env.PILOTSWARM_IDENTITY_SESSIONS = "1";
+        const { runtime, called, agentCalls } = eligibilityFixture();
+        runtime.transport.runAsMeWorkerFence = async () => ({ ok: false, reason: "A worker that cannot check Run as me is still serving. Try again after the rollout finishes.", blockingWorkers: ["old-1"] });
+        await assert.rejects(runtime.call("createSessionForAgent", { agentName: "reader", identityMode: "user" }, alice), denied(/cannot check Run as me is still serving/));
+        await assert.rejects(runtime.call("createSession", { identityMode: "user" }, alice), denied(/cannot check Run as me is still serving/));
+        assert.equal(agentCalls.length, 0);
+        const before = called("createSession").length;
+        runtime.transport.listCreatableAgents = async () => [{ name: "reader", source: "builtin" }];
+        const rows = await runtime.call("listCreatableAgents", {}, alice);
+        assert.deepEqual(rows[0].runAsMe, { eligible: false, reason: "A worker that cannot check Run as me is still serving. Try again after the rollout finishes." });
+        assert.ok(!JSON.stringify(rows).includes("old-1"), "worker ids stay out of the answer");
+        delete runtime.transport.runAsMeWorkerFence;
+        await assert.rejects(runtime.call("createSessionForAgent", { agentName: "reader", identityMode: "user" }, alice), denied(/./), "a transport with no fence refuses named agents");
+        await runtime.call("createSession", { identityMode: "managed" }, alice);
+        assert.equal(called("createSession").length, before + 1, "managed creates are not fenced");
     } finally {
         if (saved === undefined) delete process.env.PILOTSWARM_IDENTITY_SESSIONS;
         else process.env.PILOTSWARM_IDENTITY_SESSIONS = saved;

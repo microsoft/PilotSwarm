@@ -5,7 +5,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { runAsMeEligibility, runAsMeBlockerSummary, buildRunAsMeEligibilitySnapshot, runAsMeEligibilityFromSnapshot } from "../../dist/identity-eligibility.js";
+import { runAsMeEligibility, runAsMeBlockerSummary, buildRunAsMeEligibilitySnapshot, runAsMeEligibilityFromSnapshot, runAsMeCopyKey, runAsMeWorkerFence } from "../../dist/identity-eligibility.js";
 import { registerDelegatedTool } from "../../dist/identity-tool-policy.js";
 
 registerDelegatedTool("example_rest_as_user");
@@ -74,26 +74,58 @@ test("a replacement source decides instead of the static one", () => {
     assert.deepEqual(calls, [["tool", "create_work_pod", "assistant", "root"], ["tool", "load_skill", "assistant", "root"], ["mcp", "clusterOnly"]]);
 });
 
-test("the snapshot holds every agent by name; a name with an ineligible copy is ineligible; the hash follows the inputs", () => {
+test("a resolved server the deployment catalog does not hold (a package's own server) is a blocker; an absent reference is a warning", () => {
+    const out = runAsMeEligibility({ name: "pkg-reader", packageId: "p1", packageScope: "shared", mcpServers: ["localdb", "gone"],
+        resolvedMcpServers: ["localdb"] }, opts());
+    assert.equal(out.eligible, false);
+    assert.deepEqual(out.blockers, [{ kind: "mcp", name: "localdb", reason: "a package server, which never runs as you" }]);
+    assert.deepEqual(out.warnings, ["MCP server gone is not in the deployment catalog"]);
+});
+
+test("the snapshot keys each copy on its own: a deployment copy and package copies of one name never mix", () => {
     const meta = { workerVersion: "0.0.0-test", computedAt: "2026-12-14T00:00:00.000Z" };
     const agents = [{ name: "reader", mcpServers: ["wiki"] }, { name: "assistant", tools: ["create_work_pod"] },
-        { name: "reader", packageId: "p1", packageScope: "shared", tools: ["read_facts"] }];
+        { name: "reader", packageId: "p1", packageScope: "user", tools: ["read_facts"] }];
     const snap = buildRunAsMeEligibilitySnapshot(agents, opts(), meta);
-    assert.equal(snap.schema, 1);
-    assert.deepEqual(Object.keys(snap.agents).sort(), ["assistant", "reader"]);
-    assert.deepEqual(snap.agents.reader, { eligible: false, unsupported: [{ kind: "tool", name: "read_facts", reason: "the fact store is off as you" }] });
+    assert.equal(snap.schema, 2);
+    assert.deepEqual(Object.keys(snap.agents).sort(), ["deployment:assistant", "deployment:reader", "package:p1:reader"]);
+    assert.deepEqual(snap.agents["deployment:reader"], { eligible: true, unsupported: [] });
+    assert.deepEqual(snap.agents["package:p1:reader"], { eligible: false, unsupported: [{ kind: "tool", name: "read_facts", reason: "the fact store is off as you" }] });
+    assert.equal(runAsMeCopyKey({ name: "reader" }), "deployment:reader");
+    assert.equal(runAsMeCopyKey({ name: "reader", packageId: "p1" }), "package:p1:reader");
     assert.equal(snap.catalogHash, buildRunAsMeEligibilitySnapshot([...agents].reverse(), opts(), meta).catalogHash, "order does not change the hash");
     assert.notEqual(snap.catalogHash, buildRunAsMeEligibilitySnapshot(agents, opts({ flags: { ...FLAGS, facts: true } }), meta).catalogHash);
 });
 
-test("reading the snapshot fails closed: no snapshot, a bad one, or an unlisted agent is not eligible", () => {
+test("reading the snapshot fails closed: no snapshot, an older schema, a bad one, or an unlisted copy is not eligible", () => {
     const snap = buildRunAsMeEligibilitySnapshot([{ name: "reader", mcpServers: ["wiki"] }, { name: "assistant", tools: ["create_work_pod"] }],
         opts(), { workerVersion: "t", computedAt: "t" });
-    assert.deepEqual(runAsMeEligibilityFromSnapshot(snap, "reader"), { eligible: true, unsupported: [], reason: null });
-    const blocked = runAsMeEligibilityFromSnapshot(snap, "assistant");
+    assert.deepEqual(runAsMeEligibilityFromSnapshot(snap, "deployment:reader"), { eligible: true, unsupported: [], reason: null });
+    const blocked = runAsMeEligibilityFromSnapshot(snap, "deployment:assistant");
     assert.equal(blocked.eligible, false);
     assert.equal(blocked.reason, "Off as you: create_work_pod (uses the cluster identity)");
-    for (const bad of [null, undefined, {}, { schema: 2, agents: {} }, "x"]) assert.equal(runAsMeEligibilityFromSnapshot(bad, "reader").eligible, false);
-    assert.equal(runAsMeEligibilityFromSnapshot(snap, "unknown").eligible, false);
-    assert.equal(runAsMeEligibilityFromSnapshot(snap, "__proto__").eligible, false);
+    for (const bad of [null, undefined, {}, { schema: 1, agents: { "deployment:reader": { eligible: true, unsupported: [] } } }, "x"]) {
+        assert.equal(runAsMeEligibilityFromSnapshot(bad, "deployment:reader").eligible, false);
+    }
+    for (const key of ["deployment:unknown", "__proto__", null]) {
+        const out = runAsMeEligibilityFromSnapshot(snap, key);
+        assert.equal(out.eligible, false);
+        assert.equal(out.reason, "Run as me availability is not known for this agent", "a hidden or unknown agent reads the same");
+    }
+});
+
+test("the worker fence: every live worker must run the Run-as-me agent check; draining and stale workers do not count", () => {
+    const now = new Date("2026-12-14T12:00:00Z");
+    const at = (s) => new Date(now.getTime() - s * 1000);
+    const w = (id, phase, ago, info) => ({ workerNodeId: id, phase, updatedAt: at(ago), info });
+    const ok = runAsMeWorkerFence([w("new-1", "ready", 5, { runAsMeAgentCheck: 1 }), w("old-gone", "ready", 600, {}),
+        w("old-draining", "draining", 5, {})], { now });
+    assert.deepEqual(ok, { ok: true, reason: null, blockingWorkers: [] });
+    const mixed = runAsMeWorkerFence([w("new-1", "ready", 5, { runAsMeAgentCheck: 1 }), w("old-1", "ready", 5, { sdkVersion: "0.8.25" }),
+        w("old-2", "starting", 5, { runAsMeAgentCheck: 0 })], { now });
+    assert.equal(mixed.ok, false);
+    assert.equal(mixed.reason, "A worker that cannot check Run as me is still serving. Try again after the rollout finishes.");
+    assert.deepEqual(mixed.blockingWorkers, ["old-1", "old-2"]);
+    assert.equal(runAsMeWorkerFence([], { now }).ok, false, "no live worker: nothing can check");
+    assert.equal(runAsMeWorkerFence(null, { now }).ok, false);
 });
